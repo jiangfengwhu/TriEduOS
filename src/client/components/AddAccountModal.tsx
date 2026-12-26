@@ -222,7 +222,7 @@ export function AddAccountModal({
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder={t.auth.emailPlaceholder}
-                    className={`h-11 w-full rounded-xl border border-[var(--surface-border)] pr-3.5 pl-10 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] transition focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1 ${
+                    className={`h-11 w-full rounded-xl border border-[var(--surface-border)] pr-3.5 pl-10 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] transition focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)] ${
                       isReauthMode ? "bg-[var(--surface-muted)]" : "bg-[var(--surface-input)]"
                     }`}
                   />
@@ -245,7 +245,7 @@ export function AddAccountModal({
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder={t.auth.passwordPlaceholder}
-                    className="h-11 w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] pr-11 pl-3.5 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] transition focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                    className="h-11 w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] pr-11 pl-3.5 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] transition focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                   />
                   <button
                     type="button"

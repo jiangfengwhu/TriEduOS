@@ -182,7 +182,7 @@ export function StudentOverviewPanel({
                   value={inviteCode}
                   onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
                   placeholder={t.student.joinClassPlaceholder}
-                  className="flex-1 rounded-xl border border-emerald-200 bg-white px-3.5 py-2.5 font-mono text-sm uppercase focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                  className="flex-1 rounded-xl border border-emerald-200 bg-white px-3.5 py-2.5 font-mono text-sm uppercase focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                 />
                 <button
                   type="submit"
@@ -875,7 +875,7 @@ export function StudentOverviewPanel({
                       value={inviteCode}
                       onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
                       placeholder={t.student.joinClassPlaceholder}
-                      className="flex-1 rounded-xl border border-slate-200 bg-white px-3.5 py-2 font-mono text-xs uppercase focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                      className="flex-1 rounded-xl border border-slate-200 bg-white px-3.5 py-2 font-mono text-xs uppercase focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                     />
                     <button
                       type="submit"

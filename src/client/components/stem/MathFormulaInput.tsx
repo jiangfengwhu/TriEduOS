@@ -175,7 +175,7 @@ export default function MathFormulaInput({
             ref={fieldRef}
             read-only={disabled || undefined}
             math-virtual-keyboard-policy="auto"
-            className="block w-full rounded-lg border border-[var(--role-border)] bg-[var(--surface-input)] px-3 py-2 text-base text-[var(--ink-primary)] shadow-inner focus-within:border-[var(--role-primary)] focus-within:bg-[var(--surface-input-focus)] focus-within:ring-2 focus-within:ring-[var(--role-border)]"
+            className="block w-full rounded-lg border border-[var(--role-border)] bg-[var(--surface-input)] px-3 py-2 text-base text-[var(--ink-primary)] shadow-inner focus-within:border-[var(--surface-border-focus)] focus-within:bg-[var(--surface-input-focus)] focus-within:ring-1 focus-within:ring-[var(--input-focus-ring)]"
             style={{ minHeight: compact ? "38px" : "46px" }}
           />
         ) : (
@@ -195,7 +195,7 @@ export default function MathFormulaInput({
               ? "Enter LaTeX e.g. \\frac{1}{2} or x^2 + 2x + 1"
               : "输入 LaTeX，例如 \\frac{1}{2} 或 \\ce{2H2 + O2 -> 2H2O}")
           }
-          className="w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-2 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+          className="w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-2 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
         />
       )}
     </div>

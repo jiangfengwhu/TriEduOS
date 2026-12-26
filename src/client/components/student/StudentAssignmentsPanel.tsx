@@ -2219,7 +2219,7 @@ export function StudentAssignmentsPanel({
                                   setQuizAnswers((prev) => ({ ...prev, [q.id]: e.target.value }));
                                 }}
                                 placeholder={t.student.quizAnswerPlaceholder}
-                                className="flex-1 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                                className="flex-1 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                               />
                               <button
                                 type="button"
@@ -2454,7 +2454,7 @@ export function StudentAssignmentsPanel({
                         setAnswerText(e.target.value);
                       }}
                       placeholder={t.student.answerTextPlaceholder}
-                      className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm focus:border-emerald-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                      className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                     />
                   );
                 })()}

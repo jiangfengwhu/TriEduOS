@@ -66,7 +66,7 @@ export const CommandInput = forwardRef<
   ComponentPropsWithoutRef<typeof CommandPrimitive.Input>
 >(({ className, ...props }, ref) => (
   <div
-    className="flex items-center gap-2.5 border-b border-[var(--surface-border)] px-4"
+    className="flex items-center gap-2.5 border-b border-[var(--surface-border)] px-4 transition-colors focus-within:border-[var(--surface-border-focus)]"
     cmdk-input-wrapper=""
   >
     <Search className="h-4 w-4 shrink-0 text-[var(--ink-muted)]" aria-hidden="true" />

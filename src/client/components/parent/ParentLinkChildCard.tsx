@@ -92,7 +92,7 @@ export function ParentLinkChildCard({
           value={linkCode}
           onChange={(e) => setLinkCode(e.target.value.toUpperCase())}
           placeholder={t.parent.linkCodePlaceholder}
-          className="min-w-[200px] flex-1 rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-3.5 py-2 font-mono text-xs uppercase text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+          className="min-w-[200px] flex-1 rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-3.5 py-2 font-mono text-xs uppercase text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
         />
         <select
           value={relationship}

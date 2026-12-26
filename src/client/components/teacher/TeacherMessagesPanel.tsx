@@ -601,7 +601,7 @@ export function TeacherMessagesPanel({
                 value={contactSearch}
                 onChange={(e) => setContactSearch(e.target.value)}
                 placeholder={t.teacher.messagesSearchPlaceholder}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 py-1.5 pr-3 pl-8 text-xs focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 py-1.5 pr-3 pl-8 text-xs focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
               />
             </div>
             <div className="flex items-center justify-between gap-2">
@@ -936,7 +936,7 @@ export function TeacherMessagesPanel({
                 ? "Subject (supports {{studentName}}, {{parentName}}, {{className}})"
                 : "主题（可选，支持 {{studentName}}、{{parentName}}、{{className}}）"
             }
-            className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-1.5 text-xs text-[var(--ink-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+            className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-1.5 text-xs text-[var(--ink-primary)] focus:bg-[var(--surface-input-focus)] focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
           />
 
           <textarea
@@ -953,7 +953,7 @@ export function TeacherMessagesPanel({
                 ? "Message body (supports {{parentName}}, {{studentName}}, {{className}})"
                 : "私信正文（支持插入 {{parentName}}、{{studentName}}、{{className}}，发送时自动按收件人渲染）"
             }
-            className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-2 text-xs text-[var(--ink-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+            className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-2 text-xs text-[var(--ink-primary)] focus:bg-[var(--surface-input-focus)] focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
           />
 
           {/* Live Per-Recipient Personalized Preview */}

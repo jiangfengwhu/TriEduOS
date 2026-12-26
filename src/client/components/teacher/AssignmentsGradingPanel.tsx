@@ -1808,7 +1808,7 @@ export function AssignmentsGradingPanel({
             <select
               value={selectedClassId}
               onChange={(e) => void handleSelectClassWithGuard(e.target.value)}
-              className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-800 focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+              className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-800 focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
             >
               {classes.map((cls) => (
                 <option key={cls.id} value={cls.id}>
@@ -2335,7 +2335,7 @@ export function AssignmentsGradingPanel({
                                           score: e.target.value,
                                         })
                                       }
-                                      className="w-20 rounded-lg border border-slate-200 bg-white px-2 py-1 text-right text-xs font-bold text-[var(--role-soft-ink)] tabular-nums focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                                      className="w-20 rounded-lg border border-slate-200 bg-white px-2 py-1 text-right text-xs font-bold text-[var(--role-soft-ink)] tabular-nums focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                                     />
                                     <span className="text-xs text-slate-500">/ {q.points}</span>
                                   </div>
@@ -2365,7 +2365,7 @@ export function AssignmentsGradingPanel({
                                         ? "本题评语（选填，将用于逐题共性错误分析）"
                                         : "Per-question note (optional)"
                                     }
-                                    className="flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                                    className="flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                                   />
                                 </div>
                               </div>
@@ -2476,7 +2476,7 @@ export function AssignmentsGradingPanel({
                 value={subSearch}
                 onChange={(e) => setSubSearch(e.target.value)}
                 placeholder={t.teacher.subSearchPlaceholder}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-3 text-xs focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-3 text-xs focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
               />
             </div>
 
@@ -2724,7 +2724,7 @@ export function AssignmentsGradingPanel({
                                         }
                                         placeholder="分"
                                         title={locale === "zh-CN" ? "本题得分" : "Question score"}
-                                        className="w-14 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-right text-[11px] font-bold text-[var(--role-soft-ink)] tabular-nums focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                                        className="w-14 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-right text-[11px] font-bold text-[var(--role-soft-ink)] tabular-nums focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                                       />
                                     )}
                                     <span className="shrink-0 rounded bg-[var(--role-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--role-soft-ink)] tabular-nums">
@@ -3102,7 +3102,7 @@ export function AssignmentsGradingPanel({
                                       [sub.id]: String(sum),
                                     }));
                                   }}
-                                  className="w-16 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-right text-xs font-semibold tabular-nums focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                                  className="w-16 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-right text-xs font-semibold tabular-nums focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                                 />
                                 <span className="text-[11px] text-slate-500 tabular-nums">
                                   / {r.maxPoints}
@@ -3131,7 +3131,7 @@ export function AssignmentsGradingPanel({
                               onChange={(e) =>
                                 setDraftScores((prev) => ({ ...prev, [sub.id]: e.target.value }))
                               }
-                              className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-2 text-base font-bold text-[var(--role-soft-ink)] tabular-nums focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                              className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-2 text-base font-bold text-[var(--role-soft-ink)] tabular-nums focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                             />
                           </div>
                           <div className="sm:col-span-3">
@@ -3180,7 +3180,7 @@ export function AssignmentsGradingPanel({
                                 }))
                               }
                               placeholder={t.teacher.subFeedbackPlaceholder}
-                              className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-2 text-xs leading-relaxed text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                              className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-2 text-xs leading-relaxed text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                             />
                           </div>
                         </div>
@@ -3297,7 +3297,7 @@ export function AssignmentsGradingPanel({
                     value={aiTopic}
                     onChange={(e) => setAiTopic(e.target.value)}
                     placeholder={t.teacher.lpTopicPlaceholder}
-                    className="min-w-[160px] flex-1 rounded-lg border border-[var(--role-border)] bg-white px-3 py-1.5 text-xs focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                    className="min-w-[160px] flex-1 rounded-lg border border-[var(--role-border)] bg-white px-3 py-1.5 text-xs focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                   />
                   <div className="flex items-center gap-1">
                     <span className="text-[11px] font-medium text-[var(--role-soft-ink)]">
@@ -3367,7 +3367,7 @@ export function AssignmentsGradingPanel({
                     value={knowledgePointsText}
                     onChange={(e) => setKnowledgePointsText(e.target.value)}
                     placeholder={t.textbooks.knowledgePointsPlaceholder}
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                   />
                 </div>
 
@@ -3427,7 +3427,7 @@ export function AssignmentsGradingPanel({
                           value={titleZh}
                           onChange={(e) => setTitleZh(e.target.value)}
                           placeholder={t.teacher.asgTitlePlaceholder}
-                          className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                          className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                         />
                       </div>
                       <div>
@@ -3439,7 +3439,7 @@ export function AssignmentsGradingPanel({
                           value={titleEn}
                           onChange={(e) => setTitleEn(e.target.value)}
                           placeholder={t.teacher.asgTitlePlaceholder}
-                          className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                          className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                         />
                       </div>
                     </div>
@@ -3453,7 +3453,7 @@ export function AssignmentsGradingPanel({
                         else setTitleZh(e.target.value);
                       }}
                       placeholder={t.teacher.asgTitlePlaceholder}
-                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                     />
                   )}
                 </div>
@@ -3473,7 +3473,7 @@ export function AssignmentsGradingPanel({
                           value={descriptionZh}
                           onChange={(e) => setDescriptionZh(e.target.value)}
                           placeholder={t.teacher.asgInstructionsPlaceholder}
-                          className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                          className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                         />
                       </div>
                       <div>
@@ -3485,7 +3485,7 @@ export function AssignmentsGradingPanel({
                           value={descriptionEn}
                           onChange={(e) => setDescriptionEn(e.target.value)}
                           placeholder={t.teacher.asgInstructionsPlaceholder}
-                          className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                          className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                         />
                       </div>
                     </div>
@@ -3498,7 +3498,7 @@ export function AssignmentsGradingPanel({
                         else setDescriptionZh(e.target.value);
                       }}
                       placeholder={t.teacher.asgInstructionsPlaceholder}
-                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                     />
                   )}
                 </div>
@@ -3512,7 +3512,7 @@ export function AssignmentsGradingPanel({
                       type="datetime-local"
                       value={dueDateTime}
                       onChange={(e) => setDueDateTime(e.target.value)}
-                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                     />
                     <div className="mt-1.5 flex flex-wrap items-center gap-1">
                       <span className="text-[10px] text-slate-400">
@@ -3544,7 +3544,7 @@ export function AssignmentsGradingPanel({
                       type="datetime-local"
                       value={publishAtInput}
                       onChange={(e) => setPublishAtInput(e.target.value)}
-                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                     />
                     <p className="mt-0.5 text-[10px] text-slate-400">{t.loop7.publishAtHint}</p>
                   </div>
@@ -3559,7 +3559,7 @@ export function AssignmentsGradingPanel({
                       placeholder={locale === "en" ? "Optional" : "留空表示不限时"}
                       value={timeLimitMinutesInput}
                       onChange={(e) => setTimeLimitMinutesInput(e.target.value)}
-                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm tabular-nums focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm tabular-nums focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                     />
                   </div>
                 </div>
@@ -3734,7 +3734,7 @@ export function AssignmentsGradingPanel({
                     <select
                       value={latePolicy}
                       onChange={(e) => setLatePolicy(e.target.value as AssignmentLatePolicy)}
-                      className="w-full rounded-xl border border-slate-200 bg-[var(--surface-card)] px-3 py-2 text-xs font-medium focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                      className="w-full rounded-xl border border-slate-200 bg-[var(--surface-card)] px-3 py-2 text-xs font-medium focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                     >
                       <option value="allow">{t.assignmentPolicy.latePolicyAllow}</option>
                       <option value="block">{t.assignmentPolicy.latePolicyBlock}</option>
@@ -3752,7 +3752,7 @@ export function AssignmentsGradingPanel({
                           max={43200}
                           value={lateWindowMinutes}
                           onChange={(e) => setLateWindowMinutes(Number(e.target.value) || 60)}
-                          className="w-full rounded-xl border border-slate-200 bg-[var(--surface-card)] px-3 py-1.5 text-xs tabular-nums focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                          className="w-full rounded-xl border border-slate-200 bg-[var(--surface-card)] px-3 py-1.5 text-xs tabular-nums focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                         />
                       </div>
                     )}
@@ -3767,7 +3767,7 @@ export function AssignmentsGradingPanel({
                           max={100}
                           value={lateDeductPercent}
                           onChange={(e) => setLateDeductPercent(Number(e.target.value) || 10)}
-                          className="w-full rounded-xl border border-slate-200 bg-[var(--surface-card)] px-3 py-1.5 text-xs tabular-nums focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                          className="w-full rounded-xl border border-slate-200 bg-[var(--surface-card)] px-3 py-1.5 text-xs tabular-nums focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                         />
                       </div>
                     )}
@@ -3780,7 +3780,7 @@ export function AssignmentsGradingPanel({
                     <select
                       value={autoRemindBeforeMinutes}
                       onChange={(e) => setAutoRemindBeforeMinutes(e.target.value)}
-                      className="w-full rounded-xl border border-slate-200 bg-[var(--surface-card)] px-3 py-2 text-xs font-medium focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                      className="w-full rounded-xl border border-slate-200 bg-[var(--surface-card)] px-3 py-2 text-xs font-medium focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                     >
                       <option value="">{t.assignmentPolicy.autoRemindOff}</option>
                       <option value="60">{t.assignmentPolicy.autoRemind1h}</option>
@@ -4005,7 +4005,7 @@ export function AssignmentsGradingPanel({
                             )
                           }
                           placeholder={t.teacher.asgQuestionPromptPlaceholder}
-                          className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                          className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                         />
                         <div className="flex flex-wrap items-center gap-1.5">
                           <button
@@ -4173,7 +4173,7 @@ export function AssignmentsGradingPanel({
                               )
                             }
                             placeholder={t.teacher.asgQuestionAnswerKeyPlaceholder}
-                            className="flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                            className="flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                           />
                           <button
                             type="button"
@@ -4267,7 +4267,7 @@ export function AssignmentsGradingPanel({
                               )
                             }
                             placeholder={t.teacher.asgRubricCriterionPlaceholder}
-                            className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                            className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                           />
                           <input
                             type="number"
@@ -4308,7 +4308,7 @@ export function AssignmentsGradingPanel({
                             )
                           }
                           placeholder={t.teacher.asgRubricDescPlaceholder}
-                          className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                          className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                         />
                       </div>
                     ))}
@@ -4507,7 +4507,7 @@ export function AssignmentsGradingPanel({
                 value={returnReasonInput}
                 onChange={(e) => setReturnReasonInput(e.target.value)}
                 placeholder={t.loop7.returnReasonPlaceholder}
-                className="mt-1.5 w-full rounded-xl border border-slate-200 p-2.5 text-xs text-slate-800 focus:border-amber-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                className="mt-1.5 w-full rounded-xl border border-slate-200 p-2.5 text-xs text-slate-800 focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
               />
             </div>
 

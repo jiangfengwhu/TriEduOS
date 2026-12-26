@@ -408,7 +408,7 @@ export function StudentProfile360Drawer({
                     rows={3}
                     value={messageBody}
                     onChange={(e) => setMessageBody(e.target.value)}
-                    className="w-full rounded-lg border border-slate-200 bg-white p-2.5 text-xs focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                    className="w-full rounded-lg border border-slate-200 bg-white p-2.5 text-xs focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                   />
                   <div className="flex justify-end gap-2">
                     <button

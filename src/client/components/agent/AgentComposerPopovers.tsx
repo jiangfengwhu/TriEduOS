@@ -506,7 +506,7 @@ export function AgentManualEntityPicker({
               ? "Search class, student, assignment, announcement, textbook, or lesson plan…"
               : "搜索班级、学生、作业、公告、教材或教案以附加到上下文…"
           }
-          className="w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] py-1.5 pr-8 pl-8 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+          className="w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] py-1.5 pr-8 pl-8 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
         />
         <button
           type="button"

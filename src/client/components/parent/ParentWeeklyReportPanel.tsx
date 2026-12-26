@@ -934,7 +934,7 @@ export function ParentWeeklyReportPanel({
                 value={weekStart}
                 max={weekEnd || undefined}
                 onChange={(e) => setWeekStart(e.target.value)}
-                className="rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                className="rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
               />
             </div>
             <div>
@@ -946,7 +946,7 @@ export function ParentWeeklyReportPanel({
                 value={weekEnd}
                 min={weekStart || undefined}
                 onChange={(e) => setWeekEnd(e.target.value)}
-                className="rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                className="rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
               />
             </div>
             <button

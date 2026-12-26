@@ -106,6 +106,8 @@
   --surface-input-focus: #ffffff;
   --surface-border: rgba(17, 24, 39, 0.08);
   --surface-border-subtle: rgba(17, 24, 39, 0.05);
+  --surface-border-focus: rgba(17, 24, 39, 0.26);
+  --input-focus-ring: rgba(17, 24, 39, 0.08);
   --surface-hairline: rgba(17, 24, 39, 0.08);
   --surface-highlight-top: inset 0 1px 0 rgba(255, 255, 255, 0.9);
   --ink-primary: #111827;
@@ -183,6 +185,8 @@
   --surface-input-focus: #141418;
   --surface-border: rgba(255, 255, 255, 0.08);
   --surface-border-subtle: rgba(255, 255, 255, 0.05);
+  --surface-border-focus: rgba(244, 244, 245, 0.26);
+  --input-focus-ring: rgba(244, 244, 245, 0.1);
   --surface-hairline: rgba(255, 255, 255, 0.08);
   --surface-highlight-top: inset 0 1px 0 rgba(255, 255, 255, 0.05);
   --ink-primary: #f4f4f5;
@@ -334,6 +338,8 @@
   --surface-input-focus: #ffffff;
   --surface-border: rgba(45, 38, 32, 0.09);
   --surface-border-subtle: rgba(45, 38, 32, 0.05);
+  --surface-border-focus: rgba(45, 38, 32, 0.28);
+  --input-focus-ring: rgba(45, 38, 32, 0.08);
   --ink-primary: #1c1917;
   --ink-secondary: #57534e;
   --ink-muted: #67625c;
@@ -374,6 +380,21 @@
 
 @layer base {
   html,
+  body,
+  * {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+
+  html::-webkit-scrollbar,
+  body::-webkit-scrollbar,
+  *::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+
+  html,
   body {
     font-family: var(--font-sans);
     font-feature-settings: "cv02" 1, "cv03" 1, "cv04" 1, "cv11" 1;
@@ -409,6 +430,14 @@
     outline: 2px solid var(--role-primary);
     outline-offset: 2px;
     box-shadow: 0 0 0 4px var(--focus-ring);
+  }
+
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="button"]):not([type="submit"]):not([type="reset"]):focus-visible,
+  textarea:focus-visible,
+  select:focus-visible {
+    outline: none;
+    border-color: var(--surface-border-focus);
+    box-shadow: none;
   }
 
   button:not(:disabled):not(.btn-3d-emerald) {
@@ -1351,6 +1380,12 @@
   color: var(--ink-primary);
 }
 
+[data-theme="dark"] input:not([aria-invalid="true"]):focus,
+[data-theme="dark"] textarea:not([aria-invalid="true"]):focus,
+[data-theme="dark"] select:not([aria-invalid="true"]):focus {
+  border-color: var(--surface-border-focus);
+}
+
 :root input::placeholder,
 :root textarea::placeholder,
 [data-theme="light"] input::placeholder,
@@ -1514,28 +1549,16 @@
   display: none;
 }
 
-/* Architectural Matte ScrollArea & Command Palette Helpers */
+/* Architectural Matte ScrollArea & Command Palette Helpers (scrollbars hidden, scrolling preserved) */
 .k12-scroll-area {
-  scrollbar-width: thin;
-  scrollbar-color: var(--surface-border) transparent;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
 }
 
 .k12-scroll-area::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-
-.k12-scroll-area::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.k12-scroll-area::-webkit-scrollbar-thumb {
-  background-color: var(--surface-border);
-  border-radius: 9999px;
-}
-
-.k12-scroll-area::-webkit-scrollbar-thumb:hover {
-  background-color: var(--ink-muted);
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 /* Student Global Focus Mode — collapses desktop sidebar & maximizes centered study canvas */
@@ -1573,7 +1596,7 @@ html[data-student-focus-mode="true"] #main-content {
 
 [data-theme="dark"] math-field:focus-within {
   background-color: var(--surface-input-focus);
-  border-color: var(--role-primary);
+  border-color: var(--surface-border-focus);
 }
 
 [data-theme="dark"] math-field::part(virtual-keyboard-toggle),

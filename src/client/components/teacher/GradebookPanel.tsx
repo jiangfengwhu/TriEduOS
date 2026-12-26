@@ -573,7 +573,7 @@ export function GradebookPanel({
               aria-label={t.teacher.selectClassLabel}
               value={selectedClassId}
               onChange={(e) => setSelectedClassId(e.target.value)}
-              className="h-8 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 text-xs font-medium text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              className="h-8 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 text-xs font-medium text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
             >
               {classes.map((cls) => (
                 <option key={cls.id} value={cls.id}>
@@ -588,14 +588,14 @@ export function GradebookPanel({
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder={t.teacher.gbSearchPlaceholder}
-                className="h-8 w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] pl-7 pr-2.5 text-xs text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                className="h-8 w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] pl-7 pr-2.5 text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
               />
             </div>
             <select
               aria-label={t.teacher.gbFilterMasteryAll}
               value={masteryFilter}
               onChange={(e) => setMasteryFilter(e.target.value)}
-              className="h-8 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 text-xs font-medium text-[var(--ink-secondary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              className="h-8 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 text-xs font-medium text-[var(--ink-secondary)] focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
             >
               <option value="all">{t.teacher.gbFilterMasteryAll}</option>
               <option value="excellent">{t.teacher.gbMasteryExcellent}</option>
@@ -607,7 +607,7 @@ export function GradebookPanel({
               aria-label={t.teacher.gbSortName}
               value={sortBy}
               onChange={(e) => setSortBy(e.target.value as SortKey)}
-              className="h-8 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 text-xs font-medium text-[var(--ink-secondary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              className="h-8 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 text-xs font-medium text-[var(--ink-secondary)] focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
             >
               <option value="name">{t.teacher.gbSortName}</option>
               <option value="avgDesc">{t.teacher.gbSortAvgDesc}</option>
@@ -1199,7 +1199,7 @@ export function GradebookPanel({
                   required
                   value={inlineCell.score}
                   onChange={(e) => setInlineCell({ ...inlineCell, score: e.target.value })}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold tabular-nums focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold tabular-nums focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                 />
               </div>
               <div>
@@ -1211,7 +1211,7 @@ export function GradebookPanel({
                   value={inlineCell.feedback}
                   onChange={(e) => setInlineCell({ ...inlineCell, feedback: e.target.value })}
                   placeholder={t.teacher.subFeedbackPlaceholder}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                 />
               </div>
               {inlineError && <p className="text-xs font-medium text-rose-600">{inlineError}</p>}
@@ -1302,7 +1302,7 @@ export function GradebookPanel({
                           [cat.key]: Number(e.target.value) || 0,
                         }))
                       }
-                      className="w-20 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-right text-xs font-semibold tabular-nums focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                      className="w-20 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-right text-xs font-semibold tabular-nums focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                     />
                     <span className="text-xs text-slate-400">%</span>
                   </div>

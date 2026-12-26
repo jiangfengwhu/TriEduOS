@@ -17,10 +17,10 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
       "flex h-10.5 w-full rounded-xl border bg-[var(--surface-input)] px-3.5 text-sm text-[var(--ink-primary)] transition-[border-color,background-color,box-shadow] duration-150",
       "placeholder:text-[var(--ink-muted)]",
       "hover:border-[var(--ink-muted)]/40",
-      "focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus:ring-3 focus:ring-[var(--focus-ring)] focus-visible:outline-none",
+      "focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus:ring-1 focus:ring-[var(--input-focus-ring)] focus-visible:outline-none",
       "disabled:cursor-not-allowed disabled:opacity-55",
       invalid
-        ? "border-[var(--tone-danger-border)] focus:border-[var(--tone-danger-ink)]"
+        ? "border-[var(--tone-danger-border)] focus:border-[var(--tone-danger-ink)]/60"
         : "border-[var(--surface-border)]",
       leadingIcon ? "pl-10" : "",
       trailingSlot ? "pr-11" : "",

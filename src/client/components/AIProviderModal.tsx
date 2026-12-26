@@ -823,7 +823,7 @@ export function AIProviderModal({
                             updateSchoolField("model", e.target.value);
                           }
                         }}
-                        className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-2 text-xs text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                        className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-2 text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                       >
                         {schoolPresets.map((preset) => (
                           <option key={preset.id} value={preset.id}>
@@ -847,7 +847,7 @@ export function AIProviderModal({
                         value={schoolDraft.model}
                         onChange={(e) => updateSchoolField("model", e.target.value)}
                         placeholder={DEFAULT_PROVIDER_MODELS[schoolDraft.provider]}
-                        className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3.5 py-2 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                        className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3.5 py-2 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                       />
                     </div>
                   </div>
@@ -882,7 +882,7 @@ export function AIProviderModal({
                             ? t.ai.schoolKeyPlaceholderExisting
                             : t.ai.schoolKeyPlaceholderNew
                         }
-                        className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3.5 py-2 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                        className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3.5 py-2 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                       />
                       <button
                         type="button"
@@ -914,10 +914,10 @@ export function AIProviderModal({
                       value={schoolDraft.baseUrl}
                       onChange={(e) => updateSchoolField("baseUrl", e.target.value)}
                       placeholder={t.ai.baseUrlPlaceholder}
-                      className={`w-full rounded-xl border bg-[var(--surface-input)] px-3.5 py-2 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                      className={`w-full rounded-xl border bg-[var(--surface-input)] px-3.5 py-2 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)] ${
                         schoolBaseUrlError
                           ? "border-[var(--tone-danger-border)]"
-                          : "border-[var(--surface-border)] focus:border-[var(--role-primary)]"
+                          : "border-[var(--surface-border)] focus:border-[var(--surface-border-focus)]"
                       }`}
                     />
                     {schoolBaseUrlError ? (
@@ -1130,7 +1130,7 @@ export function AIProviderModal({
                           updateField("model", e.target.value);
                         }
                       }}
-                      className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-2 text-xs text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                      className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-2 text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                     >
                       {personalPresets.map((preset) => (
                         <option key={preset.id} value={preset.id}>
@@ -1154,7 +1154,7 @@ export function AIProviderModal({
                       value={currentConfig.model}
                       onChange={(e) => updateField("model", e.target.value)}
                       placeholder={DEFAULT_PROVIDER_MODELS[selectedId]}
-                      className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3.5 py-2 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                      className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3.5 py-2 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                     />
                   </div>
                 </div>
@@ -1176,7 +1176,7 @@ export function AIProviderModal({
                           value={currentConfig.apiKey}
                           onChange={(e) => updateField("apiKey", e.target.value)}
                           placeholder={t.ai.apiKeyPlaceholder}
-                          className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3.5 py-2 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                          className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3.5 py-2 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                         />
                         <button
                           type="button"
@@ -1218,10 +1218,10 @@ export function AIProviderModal({
                         value={currentConfig.baseUrl}
                         onChange={(e) => updateField("baseUrl", e.target.value)}
                         placeholder={t.ai.baseUrlPlaceholder}
-                        className={`w-full rounded-xl border bg-[var(--surface-input)] px-3.5 py-2 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                        className={`w-full rounded-xl border bg-[var(--surface-input)] px-3.5 py-2 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)] ${
                           baseUrlError
                             ? "border-[var(--tone-danger-border)]"
-                            : "border-[var(--surface-border)] focus:border-[var(--role-primary)]"
+                            : "border-[var(--surface-border)] focus:border-[var(--surface-border-focus)]"
                         }`}
                       />
                       {baseUrlError && (

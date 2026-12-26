@@ -1169,7 +1169,7 @@ export function LessonPrepStudio({
                       if (found.subject) setSubject(found.subject);
                     }
                   }}
-                  className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-1.5 text-sm text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                  className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-1.5 text-sm text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                 >
                   <option value="">—</option>
                   {classes.map((cls) => (
@@ -1187,7 +1187,7 @@ export function LessonPrepStudio({
                   value={gradeLevel}
                   title={`${formatGradeLevel(gradeLevel, locale)} · ${t.stages[inferStage(gradeLevel)]}`}
                   onChange={(e) => setGradeLevel(Number(e.target.value))}
-                  className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-1.5 text-sm text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                  className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-1.5 text-sm text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                 >
                   {Array.from({ length: 12 }, (_, idx) => idx + 1).map((g) => (
                     <option key={g} value={g}>
@@ -1206,7 +1206,7 @@ export function LessonPrepStudio({
                   value={subject}
                   onChange={(e) => setSubject(e.target.value)}
                   placeholder={t.teacher.lpSubjectPlaceholder}
-                  className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-1.5 text-sm text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                  className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-1.5 text-sm text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                 />
               </div>
               <div>
@@ -1219,7 +1219,7 @@ export function LessonPrepStudio({
                   max={180}
                   value={durationMinutes}
                   onChange={(e) => setDurationMinutes(Number(e.target.value) || 45)}
-                  className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-1.5 text-sm text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                  className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-1.5 text-sm text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                 />
               </div>
             </div>
@@ -1235,7 +1235,7 @@ export function LessonPrepStudio({
                   value={topic}
                   onChange={(e) => setTopic(e.target.value)}
                   placeholder={t.teacher.lpTopicPlaceholder}
-                  className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3.5 py-1.5 text-sm text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                  className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3.5 py-1.5 text-sm text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                 />
               </div>
               <button
@@ -1324,7 +1324,7 @@ export function LessonPrepStudio({
                           ? "输入该层级学生的具体达成目标..."
                           : "Enter tier-specific learning objectives..."
                       }
-                      className="w-full rounded-xl border border-slate-200 bg-white p-2.5 text-xs leading-relaxed focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                      className="w-full rounded-xl border border-slate-200 bg-white p-2.5 text-xs leading-relaxed focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                     />
                   </div>
                   <div>
@@ -1346,7 +1346,7 @@ export function LessonPrepStudio({
                           ? "说明讲授节奏、脚手架提示或拓展探究要求..."
                           : "Describe pacing adjustments, scaffolding, or extension tasks..."
                       }
-                      className="w-full rounded-xl border border-slate-200 bg-white p-2.5 text-xs leading-relaxed focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                      className="w-full rounded-xl border border-slate-200 bg-white p-2.5 text-xs leading-relaxed focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                     />
                   </div>
                 </div>
@@ -1435,7 +1435,7 @@ export function LessonPrepStudio({
                           value={step.phase}
                           onChange={(e) => updateFlowStep(idx, { phase: e.target.value })}
                           placeholder={t.teacher.lpPhaseLabel}
-                          className="min-w-[120px] flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-900 focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                          className="min-w-[120px] flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-900 focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                         />
                         <div className="flex items-center gap-1">
                           <input
@@ -1449,7 +1449,7 @@ export function LessonPrepStudio({
                               })
                             }
                             aria-label={t.teacher.lpDurationShortLabel}
-                            className="w-16 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-semibold tabular-nums text-[var(--role-soft-ink)] focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                            className="w-16 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-semibold tabular-nums text-[var(--role-soft-ink)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                           />
                           <span className="text-[11px] text-slate-500">{t.teacher.lpMinutesUnit}</span>
                         </div>
@@ -1486,7 +1486,7 @@ export function LessonPrepStudio({
                         value={step.activity}
                         onChange={(e) => updateFlowStep(idx, { activity: e.target.value })}
                         placeholder={t.teacher.lpActivityLabel}
-                        className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-700 focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                        className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-700 focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                       />
                     </div>
                   ))}
@@ -1553,14 +1553,14 @@ export function LessonPrepStudio({
                         value={ex.prompt}
                         onChange={(e) => updateExercise(idx, { prompt: e.target.value })}
                         placeholder={t.teacher.lpExercisePromptLabel}
-                        className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-800 focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                        className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-800 focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                       />
                       <input
                         type="text"
                         value={ex.hint ?? ""}
                         onChange={(e) => updateExercise(idx, { hint: e.target.value })}
                         placeholder={t.teacher.lpExerciseHintLabel}
-                        className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] text-slate-600 focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                        className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] text-slate-600 focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                       />
                     </div>
                   ))}
@@ -1743,7 +1743,7 @@ export function LessonPrepStudio({
                         )
                       }
                       aria-label={locale === "zh-CN" ? "选择转为作业的练习层级" : "Exercise layer filter"}
-                      className="border-r border-emerald-200 bg-transparent px-2 py-2 text-xs font-medium text-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                      className="border-r border-emerald-200 bg-transparent px-2 py-2 text-xs font-medium text-emerald-800 focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                     >
                       <option value="all">{locale === "zh-CN" ? "全部练习" : "All"}</option>
                       <option value="foundation">{locale === "zh-CN" ? "仅基础" : "Basic"}</option>
@@ -1994,7 +1994,7 @@ export function LessonPrepStudio({
                     value={filename}
                     onChange={(e) => setFilename(e.target.value)}
                     placeholder={t.teacher.filenamePlaceholder}
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                   />
                 </div>
                 <div>
@@ -2006,7 +2006,7 @@ export function LessonPrepStudio({
                     value={fileContent}
                     onChange={(e) => setFileContent(e.target.value)}
                     placeholder={t.teacher.contentPlaceholder}
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                   />
                 </div>
                 {uploadNotice && (
