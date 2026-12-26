@@ -352,48 +352,93 @@ export function InlineContextualAgentBar({
       data-inline-contextual-ai="true"
       data-inline-slot={slotId}
       data-inline-ai-focus-target="true"
+      data-inline-ai-expanded={expanded ? "true" : "false"}
       aria-label={title}
-      className={`rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] ${
-        compact ? "p-3" : "p-3.5 sm:p-4"
-      } shadow-2xs transition ${className}`}
+      className={`rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] transition ${
+        expanded
+          ? compact
+            ? "p-3 shadow-xs"
+            : "p-3.5 shadow-xs"
+          : "px-3 py-2"
+      } ${className}`}
     >
-      {/* Top Contextual Focal Header + Quick Action Chips */}
+      {/* Low-Noise Single-Line Contextual Trigger Bar + Lightweight Intent Capsules */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2.5">
+        <div
+          className="flex min-w-0 items-center gap-2"
+          title={subtitle ?? title}
+        >
           <span
-            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-xl ${iconBg}`}
+            className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-lg ${iconBg}`}
           >
             {isRunning ? (
               <Loader2
-                className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none"
+                className="h-3 w-3 animate-spin motion-reduce:animate-none"
                 aria-hidden="true"
               />
             ) : (
-              <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+              <Sparkles className="h-3 w-3" aria-hidden="true" />
             )}
           </span>
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-1.5">
-              <h3 className="truncate text-xs font-semibold text-[var(--ink-primary)] sm:text-[13px]">
+              <h3 className="truncate text-xs font-semibold text-[var(--ink-primary)]">
                 {title}
               </h3>
               {socraticGuardrail && (
                 <span
                   data-testid={`${testId}-socratic-badge`}
-                  className="inline-flex items-center gap-1 rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--role-soft-ink)]"
+                  className="inline-flex items-center gap-1 rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-0.5 text-[10px] font-medium text-[var(--role-soft-ink)]"
                 >
                   <ShieldCheck className="h-2.5 w-2.5" aria-hidden="true" />
                   {isEn ? "Socratic Hints Only" : "苏格拉底引导 · 不直接给答案"}
                 </span>
               )}
             </div>
-            {subtitle && (
+            {expanded && subtitle && (
               <p className="mt-0.5 truncate text-[11px] text-[var(--ink-muted)]">{subtitle}</p>
             )}
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          {/* Lightweight Inline Intent Capsules */}
+          {resolvedActions.length > 0 && (
+            <div
+              className="flex flex-wrap items-center gap-1"
+              role="group"
+              aria-label={title}
+            >
+              {resolvedActions.map((act) => {
+                const isSelected = activeActionId === act.id && isRunning;
+                const isActiveChip = activeActionId === act.id && expanded;
+                return (
+                  <button
+                    key={act.id}
+                    type="button"
+                    data-testid={`${testId}-action-${act.id}`}
+                    disabled={isRunning && !isSelected}
+                    title={act.description ?? act.label}
+                    onClick={() => void executePrompt(act.prompt, act.id)}
+                    className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-left text-[11px] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:cursor-not-allowed disabled:opacity-60 ${
+                      isActiveChip
+                        ? "border-[var(--role-primary)] bg-[var(--role-primary)] text-[var(--role-primary-ink)]"
+                        : "border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] hover:text-[var(--role-soft-ink)]"
+                    }`}
+                  >
+                    {isSelected && (
+                      <Loader2
+                        className="h-2.5 w-2.5 shrink-0 animate-spin motion-reduce:animate-none"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span>{act.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
           <button
             type="button"
             data-testid={`${testId}-ask-toggle`}
@@ -407,9 +452,10 @@ export function InlineContextualAgentBar({
                 return next;
               });
             }}
-            className="inline-flex items-center gap-1 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink-secondary)] transition hover:border-[var(--role-border)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+            className="inline-flex items-center gap-1 rounded-full border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)] transition hover:border-[var(--role-border)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
           >
-            <span>{isEn ? "Custom Ask" : "自定义追问"}</span>
+            <span>{isEn ? "Ask AI" : "追问"}</span>
+            <kbd className="hidden font-mono text-[10px] text-[var(--ink-muted)] sm:inline">⌘J</kbd>
           </button>
 
           {(hasTriggeredLocally || composerOpen) && (
@@ -418,48 +464,22 @@ export function InlineContextualAgentBar({
               data-testid={`${testId}-expand-toggle`}
               aria-expanded={expanded}
               onClick={() => setExpanded((v) => !v)}
-              className="inline-flex h-7 w-7 items-center justify-center rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
-              aria-label={expanded ? (isEn ? "Collapse AI panel" : "收起 AI 面板") : isEn ? "Expand AI panel" : "展开 AI 面板"}
+              className="inline-flex h-6 w-6 items-center justify-center rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              aria-label={
+                expanded
+                  ? isEn
+                    ? "Collapse AI panel"
+                    : "收起 AI 面板"
+                  : isEn
+                    ? "Expand AI panel"
+                    : "展开 AI 面板"
+              }
             >
               {expanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
             </button>
           )}
         </div>
       </div>
-
-      {/* Contextual Action Chips */}
-      {resolvedActions.length > 0 && (
-        <div className="mt-2.5 flex flex-wrap gap-1.5" role="group" aria-label={title}>
-          {resolvedActions.map((act) => {
-            const isSelected = activeActionId === act.id && isRunning;
-            return (
-              <button
-                key={act.id}
-                type="button"
-                data-testid={`${testId}-action-${act.id}`}
-                disabled={isRunning && !isSelected}
-                title={act.description ?? act.label}
-                onClick={() => void executePrompt(act.prompt, act.id)}
-                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-left text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:cursor-not-allowed disabled:opacity-60 ${
-                  activeActionId === act.id && expanded
-                    ? "border-[var(--role-primary)] bg-[var(--role-primary)] text-[var(--role-primary-ink)]"
-                    : "border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)] hover:border-[var(--role-primary)] hover:bg-[var(--surface-hover)]"
-                }`}
-              >
-                {isSelected ? (
-                  <Loader2
-                    className="h-3 w-3 shrink-0 animate-spin motion-reduce:animate-none"
-                    aria-hidden="true"
-                  />
-                ) : (
-                  <Sparkles className="h-3 w-3 shrink-0" aria-hidden="true" />
-                )}
-                <span>{act.label}</span>
-              </button>
-            );
-          })}
-        </div>
-      )}
 
       {/* Expandable Inline Composer + Streaming Result / Generative Cards / HITL */}
       {expanded && (

@@ -1,5 +1,6 @@
 import {
   AlertTriangle,
+  ArrowLeft,
   BookMarked,
   Camera,
   CheckCircle2,
@@ -11,6 +12,7 @@ import {
   Flag,
   Layers,
   Lock,
+  Maximize2,
   Paperclip,
   Pencil,
   Play,
@@ -184,6 +186,7 @@ export function StudentAssignmentsPanel({
   const agentActions = useOptionalGlobalAgentActions();
   const [filter, setFilter] = useState<StatusFilter>("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [immersiveAnswering, setImmersiveAnswering] = useState(false);
 
   const [answerText, setAnswerText] = useState("");
   const [quizAnswers, setQuizAnswers] = useState<Record<string, string>>({});
@@ -829,6 +832,12 @@ export function StudentAssignmentsPanel({
   const quizLockedBeforeStart = Boolean(isTimedQuiz && !activeStartedAt);
   // 限时测验已开考且尚未提交时，激活前后端双端考中 AI 锁定
   const isTimedQuizInProgress = Boolean(isTimedQuiz && Boolean(activeStartedAt));
+
+  useEffect(() => {
+    if (isTimedQuizInProgress) {
+      setImmersiveAnswering(true);
+    }
+  }, [isTimedQuizInProgress]);
   const workspaceActiveEntry =
     timedQuizGuard && effectiveSelected
       ? (timedQuizGuard.activeQuizzes.find((entry) => entry.assignment.id === effectiveSelected.id) ??
@@ -1154,16 +1163,42 @@ export function StudentAssignmentsPanel({
     return { label: t.common.submissionPending, cls: "bg-amber-100 text-amber-800" };
   };
 
+  const isImmersiveView = Boolean(immersiveAnswering && effectiveSelected);
+
   return (
     <div className="space-y-5">
-      {/* Filter Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs">
-        <div className="flex items-center gap-2">
-          <ClipboardCheck className="h-5 w-5 text-emerald-600" />
-          <div>
-            <h2 className="text-base font-semibold text-slate-900">{t.student.homeworkTitle}</h2>
-            <p className="text-xs text-slate-500">{t.student.homeworkSubtitle}</p>
+      {/* Immersive Answering Top Strip */}
+      {isImmersiveView && effectiveSelected && (
+        <div
+          data-testid="student-assignment-focus-view"
+          className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-4 py-2.5 shadow-2xs"
+        >
+          <button
+            type="button"
+            data-testid="student-assignment-exit-focus-btn"
+            onClick={() => setImmersiveAnswering(false)}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-1.5 text-xs font-semibold text-[var(--ink-primary)] transition hover:bg-[var(--surface-hover)]"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            {locale === "en" ? "Back to Assignment List" : "返回作业列表"}
+          </button>
+          <div className="min-w-0 flex-1 truncate text-right text-xs text-[var(--ink-secondary)]">
+            <span className="font-semibold text-[var(--ink-primary)]">
+              {pick(effectiveSelected.titleZh, effectiveSelected.titleEn)}
+            </span>
+            <span className="ml-2 text-[11px] text-[var(--ink-muted)]">
+              {pick(effectiveSelected.courseNameZh, effectiveSelected.courseNameEn)}
+            </span>
           </div>
+        </div>
+      )}
+
+      {/* Filter Bar (hidden during immersive answering) */}
+      {!isImmersiveView && (
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-4 py-3 shadow-2xs">
+        <div className="flex items-center gap-2">
+          <ClipboardCheck className="h-4 w-4 text-[var(--role-primary)]" />
+          <h2 className="text-sm font-semibold text-[var(--ink-primary)]">{t.student.homeworkTitle}</h2>
         </div>
         <div className="flex flex-wrap gap-1.5">
           {(
@@ -1181,7 +1216,7 @@ export function StudentAssignmentsPanel({
               className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
                 filter === key
                   ? "bg-[var(--role-primary)] text-[var(--role-primary-ink)]"
-                  : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                  : "bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
               }`}
             >
               {label}
@@ -1189,16 +1224,18 @@ export function StudentAssignmentsPanel({
           ))}
         </div>
       </div>
+      )}
 
       {loading && assignments.length === 0 ? (
         <SplitWorkbenchSkeleton />
       ) : filtered.length === 0 ? (
-        <div className="rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-500">
+        <div className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-6 text-sm text-[var(--ink-muted)]">
           {t.common.noData}
         </div>
       ) : (
-        <ContentFadeIn className="grid gap-6 lg:grid-cols-12">
-          {/* Left List */}
+        <ContentFadeIn className={isImmersiveView ? "mx-auto max-w-4xl" : "grid gap-6 lg:grid-cols-12"}>
+          {/* Left List (hidden during immersive answering) */}
+          {!isImmersiveView && (
           <div className="space-y-3 lg:col-span-5">
             {filtered.map((asg) => {
               const badge = badgeFor(asg.submissionStatus);
@@ -1318,10 +1355,11 @@ export function StudentAssignmentsPanel({
               );
             })}
           </div>
+          )}
 
           {/* Right Detail & Submission Panel */}
           {effectiveSelected && (
-            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs lg:col-span-7">
+            <div className={`rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-5 shadow-2xs ${isImmersiveView ? "" : "lg:col-span-7"}`}>
               {effectiveSelected.submissionStatus === "returned" && (
                 <div className="mb-4 rounded-xl border border-orange-200 bg-orange-50 p-3.5 text-xs text-orange-900">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1515,34 +1553,47 @@ export function StudentAssignmentsPanel({
                     />
                   </div>
                 </div>
-                {isTimedQuizInProgress ? (
-                  <span
-                    data-testid="timed-quiz-ai-locked-banner"
-                    className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800"
-                  >
-                    <Lock className="h-3.5 w-3.5 shrink-0" />
-                    {locale === "en"
-                      ? "Timed quiz in progress — AI locked"
-                      : "限时测验进行中，AI 助手已锁定"}
-                  </span>
-                ) : (
-                  <button
-                    type="button"
-                    data-testid="assignment-ask-tutor-btn"
-                    onClick={() =>
-                      onStartTutor({
-                        subject: pick(effectiveSelected.courseNameZh, effectiveSelected.courseNameEn),
-                        assignmentId: effectiveSelected.id,
-                        textbookId: effectiveSelected.textbookId ?? undefined,
-                        chapterId: effectiveSelected.chapterId ?? undefined,
-                      })
-                    }
-                    className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
-                  >
-                    <Sparkles className="h-3.5 w-3.5" />
-                    {t.student.askTutorBtn}
-                  </button>
-                )}
+                <div className="flex shrink-0 flex-wrap items-center gap-2">
+                  {!isImmersiveView && (
+                    <button
+                      type="button"
+                      data-testid="student-assignment-enter-focus-btn"
+                      onClick={() => setImmersiveAnswering(true)}
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 text-xs font-semibold text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                    >
+                      <Maximize2 className="h-3.5 w-3.5" />
+                      {locale === "en" ? "Focus Mode" : "专注作答"}
+                    </button>
+                  )}
+                  {isTimedQuizInProgress ? (
+                    <span
+                      data-testid="timed-quiz-ai-locked-banner"
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800"
+                    >
+                      <Lock className="h-3.5 w-3.5 shrink-0" />
+                      {locale === "en"
+                        ? "Timed quiz in progress — AI locked"
+                        : "限时测验进行中，AI 助手已锁定"}
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      data-testid="assignment-ask-tutor-btn"
+                      onClick={() =>
+                        onStartTutor({
+                          subject: pick(effectiveSelected.courseNameZh, effectiveSelected.courseNameEn),
+                          assignmentId: effectiveSelected.id,
+                          textbookId: effectiveSelected.textbookId ?? undefined,
+                          chapterId: effectiveSelected.chapterId ?? undefined,
+                        })
+                      }
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      {t.student.askTutorBtn}
+                    </button>
+                  )}
+                </div>
               </div>
 
               {effectiveSelected.attachmentKey && (

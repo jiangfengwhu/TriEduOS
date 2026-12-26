@@ -11,6 +11,7 @@ import {
   FileEdit,
   FilePlus2,
   FileText,
+  FolderOpen,
   Layers,
   LayoutList,
   Loader2,
@@ -20,9 +21,11 @@ import {
   Printer,
   RefreshCw,
   Save,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   Upload,
+  X,
 } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type SubmitEvent } from "react";
 import type {
@@ -330,6 +333,8 @@ export function LessonPrepStudio({
     keyPoints: string;
   } | null>(null);
   const [textbookSelectorOpen, setTextbookSelectorOpen] = useState(false);
+  const [metaExpanded, setMetaExpanded] = useState(false);
+  const [libraryDrawerOpen, setLibraryDrawerOpen] = useState(false);
   const [linkedChapterLabel, setLinkedChapterLabel] = useState<string>("");
   const autoFilledObjectivesRef = useRef<string>("");
   const autoFilledKeyPointsRef = useRef<string>("");
@@ -1200,32 +1205,75 @@ export function LessonPrepStudio({
         onUndo={lessonDraftConsumer.undoDraft}
         onDismiss={lessonDraftConsumer.dismissBanner}
       />
-      <div className="print-hidden grid gap-5 xl:grid-cols-12">
-        {/* Left: Structured AI Lesson Plan Builder */}
-        <section className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-4 shadow-2xs xl:col-span-7">
-          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <Sparkles className="h-4 w-4 text-[var(--role-primary)]" />
-                <h2 className="text-sm font-semibold text-[var(--ink-primary)] sm:text-base">
-                  {t.teacher.lpStudioTitle}
-                </h2>
-              </div>
-              <p className="mt-0.5 text-xs text-[var(--ink-muted)]">{t.teacher.lpStudioSubtitle}</p>
+      <div className="print-hidden">
+        {/* Full-Width Immersive Lesson Plan Canvas (Rich Text Editor as Single Visual Focal Point) */}
+        <section
+          data-testid="lesson-prep-editor-canvas"
+          className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-4 shadow-2xs sm:p-5"
+        >
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <Sparkles className="h-4 w-4 shrink-0 text-[var(--role-primary)]" />
+              <h2 className="truncate text-sm font-semibold text-[var(--ink-primary)] sm:text-base">
+                {t.teacher.lpStudioTitle}
+              </h2>
+              <span className="hidden rounded-full border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)] sm:inline-flex">
+                {formatGradeLevel(gradeLevel, locale)} · {subject || t.common.defaultSubjectMath} · {durationMinutes}
+                {t.teacher.lpMinutesUnit}
+              </span>
             </div>
-            <button
-              type="button"
-              onClick={() => void handleResetToBlankWithGuard()}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>{t.teacher.lpNewBlankBtn}</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="lesson-prep-meta-toggle"
+                aria-expanded={metaExpanded}
+                onClick={() => setMetaExpanded((prev) => !prev)}
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition ${
+                  metaExpanded
+                    ? "border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
+                    : "border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                }`}
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                <span>{locale === "zh-CN" ? "课程信息与教材" : "Course & Textbook"}</span>
+                {metaExpanded ? (
+                  <ChevronUp className="h-3.5 w-3.5" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5" />
+                )}
+              </button>
+              <button
+                type="button"
+                data-testid="lesson-prep-library-drawer-trigger"
+                onClick={() => setLibraryDrawerOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)] transition hover:border-[var(--role-border)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+              >
+                <FolderOpen className="h-3.5 w-3.5" />
+                <span>
+                  {locale === "zh-CN" ? "教案库与素材" : "Plans & Materials"}
+                  {plans.length > 0 ? ` (${plans.length})` : ""}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleResetToBlankWithGuard()}
+                className="inline-flex items-center gap-1 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>{t.teacher.lpNewBlankBtn}</span>
+              </button>
+            </div>
           </div>
 
           <form onSubmit={handleSavePlan} className="space-y-3">
+            {/* Collapsible Metadata & Textbook Binding Drawer-in-Place */}
+            {metaExpanded && (
+              <div
+                data-testid="lesson-prep-meta-panel"
+                className="space-y-3 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/45 p-3"
+              >
             {/* Collapsible Textbook & Chapter Binding */}
-            <div className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/60">
+            <div className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)]">
               <button
                 type="button"
                 data-testid="lesson-prep-textbook-toggle"
@@ -1416,6 +1464,8 @@ export function LessonPrepStudio({
                 />
               </div>
             </div>
+              </div>
+            )}
 
             <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
               <div className="flex-1">
@@ -2068,10 +2118,41 @@ export function LessonPrepStudio({
             </div>
           </form>
         </section>
+      </div>
 
-        {/* Right: Saved Lesson Plans & Courseware Upload */}
-        <div className="space-y-6 xl:col-span-5">
-          <section className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-5 shadow-2xs">
+      {/* On-Demand Slide-Over Drawer for Saved Lesson Plans & Courseware Upload */}
+      {libraryDrawerOpen && (
+        <div
+          className="print-hidden fixed inset-0 z-50 flex justify-end bg-slate-950/45 backdrop-blur-xs"
+          onClick={() => setLibraryDrawerOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={locale === "zh-CN" ? "教案库与课件素材" : "Saved Plans & Courseware"}
+            data-testid="lesson-prep-library-drawer"
+            onClick={(e) => e.stopPropagation()}
+            className="flex h-full w-full max-w-lg flex-col border-l border-[var(--surface-border)] bg-[var(--surface-canvas)] shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-[var(--surface-border)] bg-[var(--surface-card)] px-5 py-3.5">
+              <div className="flex items-center gap-2">
+                <FolderOpen className="h-4 w-4 text-[var(--role-primary)]" />
+                <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
+                  {locale === "zh-CN" ? "教案库与课件素材" : "Saved Plans & Materials"}
+                </h2>
+              </div>
+              <button
+                type="button"
+                data-testid="lesson-prep-library-drawer-close"
+                onClick={() => setLibraryDrawerOpen(false)}
+                aria-label={t.common.closeDialog}
+                className="rounded-lg p-1.5 text-[var(--ink-muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="flex-1 space-y-5 overflow-y-auto p-4 sm:p-5">
+          <section className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-4 shadow-2xs">
             <div className="mb-3 flex items-center gap-2">
               <BookOpen className="h-5 w-5 text-[var(--role-soft-ink)]" />
               <h2 className="text-base font-semibold text-[var(--ink-primary)]">
@@ -2198,7 +2279,10 @@ export function LessonPrepStudio({
                         </button>
                         <button
                           type="button"
-                          onClick={() => void handleLoadPlanWithGuard(plan)}
+                          onClick={() => {
+                            void handleLoadPlanWithGuard(plan);
+                            setLibraryDrawerOpen(false);
+                          }}
                           title={t.teacher.lpEditBtn}
                           className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-100"
                         >
@@ -2300,8 +2384,10 @@ export function LessonPrepStudio({
               </form>
             )}
           </section>
+            </div>
+          </div>
         </div>
-      </div>
+      )}
 
       {previewDocId && (
         <Suspense

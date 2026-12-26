@@ -18,6 +18,8 @@ import {
   KeyRound,
   Link2,
   Loader2,
+  Maximize2,
+  Minimize2,
   Pencil,
   Plus,
   PlusCircle,
@@ -51,8 +53,8 @@ import type {
   WorkspaceDashboardResponse,
 } from "../../shared/types";
 import { useAgentContextBridge } from "../agent/useAgentContextBridge";
-import { AgentQuickLaunchCard } from "../components/agent/AgentQuickLaunchCard";
 import { InlineContextualAgentBar } from "../components/agent/InlineContextualAgentBar";
+import { useWorkspaceFocusMode } from "../hooks/useWorkspaceFocusMode";
 import {
   ClassCollaboratorsDrawer,
   EditClassModal,
@@ -187,6 +189,14 @@ export function TeacherWorkspace({
   const { locale, t, pick } = useI18n();
   const isAdmin = authUserRole === "admin" || dashboard.currentUser.role === "admin";
   const confirm = useConfirm();
+  const supportsFocusMode =
+    activeTab === "lesson-prep" || activeTab === "grading" || activeTab === "textbooks";
+  const {
+    focusMode: teacherFocusMode,
+    exitFocusMode: exitTeacherFocusMode,
+    toggleFocusMode: toggleTeacherFocusMode,
+  } = useWorkspaceFocusMode({ enabled: supportsFocusMode });
+  const [showAllOverviewClasses, setShowAllOverviewClasses] = useState(false);
   const [lessonPrepLaunchContext, setLessonPrepLaunchContext] =
     useState<TextbookPrepLaunchPayload | null>(null);
   const [assignmentLaunchContext, setAssignmentLaunchContext] =
@@ -1038,8 +1048,38 @@ export function TeacherWorkspace({
 
   return (
     <div className="space-y-4">
-      {/* Header Banner (Calm Deep Ocean Blue on Overview) / Single-Line Neutral Slate Context Header (Sub-Pages) */}
-      {isOverview ? (
+      {/* Header Banner (Calm Deep Ocean Blue on Overview) / Slim Focus Strip / Single-Line Neutral Context Header (Sub-Pages) */}
+      {teacherFocusMode ? (
+        <section
+          data-testid="teacher-focus-strip"
+          aria-label={locale === "en" ? "Focus Mode Strip" : "专注模式状态栏"}
+          className="print-hidden flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--role-border)] bg-[var(--surface-card)] px-4 py-2 shadow-2xs"
+        >
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--role-soft-ink)]">
+              <span className="h-2 w-2 rounded-full bg-[var(--role-primary)]" aria-hidden="true" />
+              {locale === "en" ? "Focus Mode" : "专注模式"}
+            </span>
+            <h1 className="truncate text-sm font-bold tracking-tight text-[var(--ink-primary)]">
+              {subpageTitle}
+            </h1>
+          </div>
+          <div className="flex items-center gap-2.5">
+            <span className="hidden text-[11px] text-[var(--ink-muted)] sm:inline">
+              {locale === "en" ? "Press Esc to exit" : "按 Esc 快速退出"}
+            </span>
+            <button
+              type="button"
+              data-testid="teacher-focus-exit-btn"
+              onClick={exitTeacherFocusMode}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-1 text-xs font-semibold text-[var(--ink-primary)] transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] hover:text-[var(--role-soft-ink)]"
+            >
+              <Minimize2 className="h-3.5 w-3.5" />
+              <span>{locale === "en" ? "Exit Focus" : "退出专注"}</span>
+            </button>
+          </div>
+        </section>
+      ) : isOverview ? (
         <section
           data-testid="teacher-overview-header"
           className="rounded-2xl border border-[var(--teacher-hero-border)] bg-[var(--role-primary)] bg-[image:var(--teacher-hero-bg)] px-5 py-4 text-white shadow-sm"
@@ -1119,20 +1159,19 @@ export function TeacherWorkspace({
               <h1 className="truncate text-sm font-bold tracking-tight text-[var(--ink-primary)] sm:text-base">
                 {subpageTitle}
               </h1>
-              <div className="hidden h-4 w-px bg-[var(--surface-border)] md:block" />
-              <div className="hidden flex-wrap items-center gap-1.5 text-[11px] font-medium tabular-nums md:flex">
-                <span className="rounded-full border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-0.5 text-[var(--ink-secondary)]">
-                  {t.teacher.statClasses} {dashboard.stats.primaryCount}
-                </span>
-                <span className="rounded-full border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-0.5 text-[var(--ink-secondary)]">
-                  {t.teacher.statAssignments} {dashboard.stats.secondaryCount}
-                </span>
-                <span className="rounded-full border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-2.5 py-0.5 text-[var(--tone-success-ink)]">
-                  {t.teacher.statAttendance} {dashboard.stats.tertiaryValue}
-                </span>
-              </div>
             </div>
             <div className="flex items-center gap-2">
+              {supportsFocusMode && (
+                <button
+                  type="button"
+                  data-testid="teacher-focus-mode-toggle"
+                  onClick={toggleTeacherFocusMode}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)] transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] hover:text-[var(--role-soft-ink)]"
+                >
+                  <Maximize2 className="h-3.5 w-3.5" />
+                  <span>{locale === "en" ? "Focus Mode" : "专注模式"}</span>
+                </button>
+              )}
               <button
                 type="button"
                 aria-expanded={subtabStatsExpanded}
@@ -1282,11 +1321,11 @@ export function TeacherWorkspace({
                   }
                 />
               ) : (
-                <div className="space-y-3">
-                  {dashboard.classes.map((cls) => (
+                <div className="space-y-2.5">
+                  {(showAllOverviewClasses ? dashboard.classes : dashboard.classes.slice(0, 3)).map((cls) => (
                     <div
                       key={cls.id}
-                      className="flex items-center justify-between rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-3.5"
+                      className="flex items-center justify-between rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/65 p-3"
                     >
                       <div>
                         <div className="flex items-center gap-2">
@@ -1304,6 +1343,21 @@ export function TeacherWorkspace({
                       </span>
                     </div>
                   ))}
+                  {dashboard.classes.length > 3 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAllOverviewClasses((v) => !v)}
+                      className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] py-1.5 text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                    >
+                      {showAllOverviewClasses
+                        ? locale === "en"
+                          ? "Show fewer classes"
+                          : "收起部分班级"
+                        : locale === "en"
+                          ? `Show all ${dashboard.classes.length} classes`
+                          : `展开全部 ${dashboard.classes.length} 个班级`}
+                    </button>
+                  )}
                 </div>
               )}
             </section>
@@ -1393,7 +1447,7 @@ export function TeacherWorkspace({
 
       {/* AI Lesson Prep Studio & Assistant */}
       {activeTab === "lesson-prep" && (
-        <div className="space-y-6">
+        <div className="space-y-4">
           <Suspense fallback={<CardListSkeleton count={3} />}>
             <LessonPrepStudio
               classes={dashboard.classes}
@@ -1411,13 +1465,6 @@ export function TeacherWorkspace({
               onConvertToAssignment={handleConvertLessonPlanToAssignment}
             />
           </Suspense>
-          <AgentQuickLaunchCard
-            role="teacher"
-            title={t.teacher.lessonPrepTitle}
-            subtitle={t.teacher.lessonPrepSubtitle}
-            quickPrompts={[t.ai.quickPromptTeacher1, t.ai.quickPromptTeacher2]}
-            testId="teacher-lesson-prep-agent-quick-launch"
-          />
         </div>
       )}
 

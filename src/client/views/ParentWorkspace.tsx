@@ -1,5 +1,7 @@
 import {
   BookOpen,
+  Focus,
+  Minimize2,
   Plus,
   Settings2,
   Trash2,
@@ -45,6 +47,7 @@ const TextbookLibraryPanel = lazy(() =>
   })),
 );
 import { useI18n } from "../i18n/context";
+import { useWorkspaceFocusMode } from "../hooks/useWorkspaceFocusMode";
 import {
   unlinkParentChildApi,
   updateParentChildRelationshipApi,
@@ -448,6 +451,10 @@ export function ParentWorkspace({
   );
 
   const isOverview = activeTab === "overview";
+  const supportsFocusMode = activeTab === "weekly-reports" || activeTab === "textbooks";
+  const { focusMode, toggleFocusMode, exitFocusMode } = useWorkspaceFocusMode({
+    enabled: supportsFocusMode,
+  });
   const subTabTitle: Record<string, string> = {
     textbooks: t.nav.parent.textbooks,
     "weekly-reports": t.nav.parent.weeklyReports,
@@ -650,6 +657,35 @@ export function ParentWorkspace({
           {/* Expandable Child Bind / Manage Drawers (Opened on demand from Topbar or Subpage Controls) */}
           {(showBindDrawer || showManageDrawer) && childDrawers}
         </section>
+      ) : focusMode && supportsFocusMode ? (
+        <div
+          data-testid="parent-focus-strip"
+          className="print-hidden flex items-center justify-between gap-3 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-4 py-2 shadow-2xs"
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <Focus className="h-4 w-4 shrink-0 text-[var(--role-primary)]" />
+            <h1 className="truncate text-sm font-semibold text-[var(--ink-primary)]">
+              {subpageTitle}
+            </h1>
+            {activeChildName && (
+              <span
+                data-testid="parent-hero-child-badge"
+                className="rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--role-soft-ink)]"
+              >
+                {activeChildName}
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            data-testid="parent-focus-exit-btn"
+            onClick={exitFocusMode}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-1 text-xs font-semibold text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+          >
+            <Minimize2 className="h-3.5 w-3.5" />
+            {locale === "en" ? "Exit Focus (Esc)" : "退出专注 (Esc)"}
+          </button>
+        </div>
       ) : (
         <section
           data-testid="parent-subpage-header"
@@ -714,16 +750,18 @@ export function ParentWorkspace({
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium tabular-nums">
-              <span className="hidden whitespace-nowrap rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-0.5 text-[var(--role-soft-ink)] md:inline-flex">
-                {t.parent.statAttendanceRate}:{" "}
-                <strong className="ml-1 font-semibold">{attendanceDisplay}</strong>
-              </span>
-              <span className="hidden whitespace-nowrap rounded-full border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-0.5 text-[var(--ink-secondary)] md:inline-flex">
-                {t.parent.statAvgScore}:{" "}
-                <strong className="ml-1 font-semibold text-[var(--ink-primary)]">
-                  {avgScoreDisplay}
-                </strong>
-              </span>
+              {supportsFocusMode && (
+                <button
+                  type="button"
+                  data-testid="parent-focus-mode-toggle"
+                  onClick={toggleFocusMode}
+                  aria-pressed={focusMode}
+                  className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-1 text-xs font-semibold text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                >
+                  <Focus className="h-3.5 w-3.5 shrink-0" />
+                  <span>{locale === "en" ? "Focus Mode" : "专注阅读"}</span>
+                </button>
+              )}
 
               {linkedChildren.length > 0 && (
                 <>

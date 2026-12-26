@@ -374,6 +374,8 @@ export function ParentWeeklyReportPanel({
     failedActionId: string;
   } | null>(null);
   const [sessionInitialPrompt, setSessionInitialPrompt] = useState<string | null>(null);
+  const [showGeneratorControls, setShowGeneratorControls] = useState(false);
+  const [showHistoryList, setShowHistoryList] = useState(false);
 
   const activeStudentIdRef = useRef<string | undefined>(studentId);
   activeStudentIdRef.current = studentId;
@@ -877,19 +879,63 @@ export function ParentWeeklyReportPanel({
   ];
 
   return (
-    <div className="space-y-6">
-      {/* Top Action & Period Bar */}
-      <section className="parent-editorial-card print-hidden rounded-2xl p-5">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <div className="flex items-center gap-2">
-              <Sparkles className="h-5 w-5 text-[var(--role-primary)]" />
-              <h2 className="text-base font-bold text-[var(--ink-primary)]">{t.parent.weeklyReportTitle}</h2>
-            </div>
-            <p className="mt-1 text-xs text-[var(--ink-secondary)]">{t.parent.weeklyReportSubtitle}</p>
+    <div className="space-y-5">
+      {/* Compact Top Reading Bar with On-Demand History & Generator Toggles */}
+      <section className="parent-editorial-card print-hidden rounded-2xl px-4 py-3 sm:px-5">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2">
+            <Sparkles className="h-4 w-4 text-[var(--role-primary)]" />
+            <h2 className="text-sm font-bold text-[var(--ink-primary)] sm:text-base">
+              {t.parent.weeklyReportTitle}
+            </h2>
+            {reports.length > 0 && (
+              <span className="rounded-full border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)] tabular-nums">
+                {reports.length}
+              </span>
+            )}
           </div>
 
-          <div className="flex flex-wrap items-end gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="weekly-report-history-toggle"
+              aria-expanded={showHistoryList}
+              onClick={() => setShowHistoryList((v) => !v)}
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+                showHistoryList
+                  ? "border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
+                  : "border-[var(--surface-border)] bg-[var(--parent-card-sub)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+              }`}
+            >
+              <FileText className="h-3.5 w-3.5" />
+              <span>{t.parent.weeklyReportHistoryTitle}</span>
+              <span className="rounded-full bg-[var(--surface-card)] px-1.5 py-0.2 text-[10px] font-bold tabular-nums">
+                {reports.length}
+              </span>
+            </button>
+            <button
+              type="button"
+              data-testid="weekly-report-generator-toggle"
+              aria-expanded={showGeneratorControls}
+              onClick={() => setShowGeneratorControls((v) => !v)}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold transition ${
+                showGeneratorControls
+                  ? "border border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
+                  : "bg-[var(--role-primary)] text-[var(--role-primary-ink)] shadow-2xs hover:bg-[var(--role-primary-hover)]"
+              }`}
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              <span>{t.parent.weeklyReportGenerateBtn}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Collapsible Date-Range & Period Generator Controls */}
+        {(showGeneratorControls || reports.length === 0) && (
+          <div
+            data-testid="weekly-report-generator-panel"
+            className="mt-3 flex flex-wrap items-end justify-between gap-2.5 border-t border-[var(--surface-border)] pt-3"
+          >
             {/* Quick Period Presets */}
             <div className="flex items-center gap-1 rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] p-1">
               <button
@@ -926,64 +972,70 @@ export function ParentWeeklyReportPanel({
               </button>
             </div>
 
-            <div>
-              <label className="mb-1 block text-[11px] font-medium text-[var(--ink-secondary)]">
-                {t.parent.weeklyReportWeekStartLabel}
-              </label>
-              <input
-                type="date"
-                value={weekStart}
-                max={weekEnd || undefined}
-                onChange={(e) => setWeekStart(e.target.value)}
-                className="rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
-              />
+            <div className="flex flex-wrap items-end gap-2">
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-[var(--ink-secondary)]">
+                  {t.parent.weeklyReportWeekStartLabel}
+                </label>
+                <input
+                  type="date"
+                  value={weekStart}
+                  max={weekEnd || undefined}
+                  onChange={(e) => setWeekStart(e.target.value)}
+                  className="rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-[var(--ink-secondary)]">
+                  {t.parent.weeklyReportWeekEndLabel}
+                </label>
+                <input
+                  type="date"
+                  value={weekEnd}
+                  min={weekStart || undefined}
+                  onChange={(e) => setWeekEnd(e.target.value)}
+                  className="rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                />
+              </div>
+              <button
+                type="button"
+                disabled={generating || isDateRangeInvalid}
+                onClick={() => void handleGenerateReport()}
+                className="inline-flex items-center gap-2 rounded-xl bg-[var(--role-primary)] px-4 py-2 text-xs font-semibold text-[var(--role-primary-ink)] shadow-2xs transition hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
+              >
+                {generating ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Sparkles className="h-4 w-4" />
+                )}
+                <span>
+                  {generating ? t.parent.weeklyReportGeneratingBtn : t.parent.weeklyReportGenerateBtn}
+                </span>
+              </button>
             </div>
-            <div>
-              <label className="mb-1 block text-[11px] font-medium text-[var(--ink-secondary)]">
-                {t.parent.weeklyReportWeekEndLabel}
-              </label>
-              <input
-                type="date"
-                value={weekEnd}
-                min={weekStart || undefined}
-                onChange={(e) => setWeekEnd(e.target.value)}
-                className="rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
-              />
-            </div>
-            <button
-              type="button"
-              disabled={generating || isDateRangeInvalid}
-              onClick={() => void handleGenerateReport()}
-              className="inline-flex items-center gap-2 rounded-xl bg-[var(--role-primary)] px-4 py-2 text-xs font-semibold text-[var(--role-primary-ink)] shadow-2xs transition hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
-            >
-              {generating ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <Sparkles className="h-4 w-4" />
-              )}
-              <span>
-                {generating ? t.parent.weeklyReportGeneratingBtn : t.parent.weeklyReportGenerateBtn}
-              </span>
-            </button>
           </div>
-        </div>
+        )}
 
         {isDateRangeInvalid && (
-          <p className="mt-3 text-xs font-medium text-[var(--tone-warning-ink)]">{t.parent.weeklyInvalidDateRange}</p>
+          <p className="mt-2.5 text-xs font-medium text-[var(--tone-warning-ink)]">{t.parent.weeklyInvalidDateRange}</p>
         )}
         {notice && (
-          <p className="mt-3 inline-flex items-center gap-1.5 text-xs font-medium text-[var(--tone-success-ink)]">
+          <p className="mt-2.5 inline-flex items-center gap-1.5 text-xs font-medium text-[var(--tone-success-ink)]">
             <CheckCircle2 className="h-4 w-4" />
             {notice}
           </p>
         )}
-        {error && <p className="mt-3 text-xs font-medium text-[var(--tone-warning-ink)]">{error}</p>}
+        {error && <p className="mt-2.5 text-xs font-medium text-[var(--tone-warning-ink)]">{error}</p>}
       </section>
 
-      {/* Main Report Grid */}
-      <div className="grid gap-6 xl:grid-cols-12">
-        {/* Past Reports List */}
-        <aside className="parent-editorial-card print-hidden rounded-2xl p-4 xl:col-span-4">
+      {/* Main Report Grid (Centered editorial view by default; expands to split grid when History is opened) */}
+      <div className={showHistoryList ? "grid gap-6 xl:grid-cols-12" : "mx-auto max-w-4xl"}>
+        {/* On-Demand Past Reports List */}
+        {showHistoryList && (
+        <aside
+          data-testid="weekly-report-history-panel"
+          className="parent-editorial-card print-hidden rounded-2xl p-4 xl:col-span-4"
+        >
           <div className="mb-3 flex items-center gap-2">
             <FileText className="h-4 w-4 text-[var(--role-primary)]" />
             <h3 className="text-sm font-bold text-[var(--ink-primary)]">{t.parent.weeklyReportHistoryTitle}</h3>
@@ -1005,7 +1057,10 @@ export function ParentWeeklyReportPanel({
                   <button
                     key={rep.id}
                     type="button"
-                    onClick={() => setSelectedReportId(rep.id)}
+                    onClick={() => {
+                      setSelectedReportId(rep.id);
+                      setShowHistoryList(false);
+                    }}
                     className={`w-full rounded-xl border p-3 text-left transition ${
                       active
                         ? "border-[var(--role-primary)] bg-[var(--role-soft)] ring-1 ring-[var(--role-border)]"
@@ -1028,9 +1083,10 @@ export function ParentWeeklyReportPanel({
             </ContentFadeIn>
           )}
         </aside>
+        )}
 
         {/* Active Report Detail (Magazine Editorial Print Surface) */}
-        <div className="xl:col-span-8">
+        <div className={showHistoryList ? "xl:col-span-8" : ""}>
           {!activeReport || !m ? (
             <section className="parent-editorial-card rounded-2xl p-8 text-center text-sm text-[var(--ink-secondary)]">
               {t.parent.weeklyReportEmpty}

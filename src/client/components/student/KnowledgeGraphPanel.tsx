@@ -525,90 +525,73 @@ export default function KnowledgeGraphPanel({
   const developingPct = Math.round(MASTERY_THRESHOLD_DEVELOPING * 100);
 
   return (
-    <div className="space-y-5">
-      {/* Weak Prerequisite Diagnosis Banner */}
-      {weakPrerequisites.length > 0 ? (
-        <div className="rounded-2xl border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] p-4">
-          <div className="flex items-start gap-3">
-            <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-[var(--tone-danger-ink)]" />
-            <div className="flex-1">
-              <h4 className="text-sm font-bold text-[var(--tone-danger-ink)]">
-                {isZh
-                  ? "前置基础薄弱提醒（建议优先巩固以下基础知识点）"
-                  : "Foundational Skills to Strengthen First"}
-              </h4>
-              <div className="mt-2 flex flex-wrap gap-2">
-                {weakPrerequisites.map((wp) => (
-                  <button
-                    key={wp.nodeId}
-                    type="button"
-                    onClick={() => openNodeDrawer(wp.nodeId)}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--tone-danger-border)] bg-[var(--surface-card)] px-3 py-1.5 text-xs font-medium text-[var(--tone-danger-ink)] shadow-2xs transition hover:opacity-90"
-                  >
-                    <GitBranch className="h-3.5 w-3.5" />
-                    <span>{isZh ? wp.nameZh : wp.nameEn}</span>
-                    <span className="rounded bg-rose-600 px-1.5 py-0.5 text-[10px] font-bold text-white tabular-nums">
-                      {Math.round(wp.pKnow * 100)}%
-                    </span>
-                    {wp.blocksNodes.length > 0 && (
-                      <span className="text-[11px] opacity-85">
-                        → {isZh ? "影响" : "unlocks"} {wp.blocksNodes.join(isZh ? "、" : ", ")}
-                      </span>
-                    )}
-                  </button>
-                ))}
-              </div>
+    <div className="space-y-4">
+      {/* Weak Prerequisite Diagnosis Banner (compact) */}
+      {weakPrerequisites.length > 0 && (
+        <div className="rounded-xl border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-4 py-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--tone-danger-ink)]">
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              {isZh ? "薄弱前置建议优先巩固：" : "Strengthen first:"}
+            </span>
+            <div className="flex flex-wrap gap-1.5">
+              {weakPrerequisites.map((wp) => (
+                <button
+                  key={wp.nodeId}
+                  type="button"
+                  onClick={() => openNodeDrawer(wp.nodeId)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--tone-danger-border)] bg-[var(--surface-card)] px-2.5 py-1 text-xs font-medium text-[var(--tone-danger-ink)] shadow-2xs transition hover:opacity-90"
+                >
+                  <GitBranch className="h-3 w-3" />
+                  <span>{isZh ? wp.nameZh : wp.nameEn}</span>
+                  <span className="rounded bg-rose-600 px-1 py-0.5 text-[10px] font-bold text-white tabular-nums">
+                    {Math.round(wp.pKnow * 100)}%
+                  </span>
+                </button>
+              ))}
             </div>
           </div>
-        </div>
-      ) : (
-        <div className="flex items-center gap-2.5 rounded-2xl border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-4 py-3 text-xs font-medium text-[var(--tone-success-ink)]">
-          <CheckCircle2 className="h-4 w-4 shrink-0" />
-          {isZh
-            ? "当前前置知识点掌握稳固，可继续向高阶综合专题推进。"
-            : "Foundational knowledge is solid. Ready for advanced topics."}
         </div>
       )}
 
       {/* Interactive Knowledge Map Canvas */}
       <div className="overflow-hidden rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] shadow-xs">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--surface-border)] px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--surface-border)] px-4 py-2.5">
           <div className="flex items-center gap-2">
             <GitBranch className="h-4 w-4 text-emerald-600" />
-            <div>
-              <h4 className="text-sm font-bold text-[var(--ink-primary)]">
-                {isZh ? "学科学习路径图 · 知识点掌握度" : "Subject Knowledge Map · Mastery Progress"}
-              </h4>
-              <p className="text-[11px] text-[var(--ink-secondary)]">
-                {isZh
-                  ? "点击任意知识点卡片，即可在右侧抽屉开始针对性练习或跳转教材"
-                  : "Click any topic card to practice, review textbook chapters, or ask your AI tutor"}
-              </p>
-            </div>
+            <h4 className="text-sm font-bold text-[var(--ink-primary)]">
+              {isZh ? "学科学习路径图" : "Subject Knowledge Map"}
+            </h4>
+            {weakPrerequisites.length === 0 && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-2 py-0.5 text-[11px] font-medium text-[var(--tone-success-ink)]">
+                <CheckCircle2 className="h-3 w-3" />
+                {isZh ? "前置基础稳固" : "Foundations solid"}
+              </span>
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-3 text-[11px] text-[var(--ink-secondary)] tabular-nums">
             <span className="inline-flex items-center gap-1">
-              <span className="h-2.5 w-2.5 rounded-full bg-emerald-500" />
+              <span className="h-2 w-2 rounded-full bg-emerald-500" />
               {isZh ? `已掌握 ≥${masteredPct}%` : `Mastered ≥${masteredPct}%`}
             </span>
             <span className="inline-flex items-center gap-1">
-              <span className="h-2.5 w-2.5 rounded-full bg-[var(--role-primary)]" />
+              <span className="h-2 w-2 rounded-full bg-[var(--role-primary)]" />
               {isZh
                 ? `巩固中 ${developingPct}–${masteredPct - 1}%`
                 : `Developing ${developingPct}–${masteredPct - 1}%`}
             </span>
             <span className="inline-flex items-center gap-1">
-              <span className="h-2.5 w-2.5 rounded-full bg-amber-500" />
+              <span className="h-2 w-2 rounded-full bg-amber-500" />
               {isZh ? `需加强 <${developingPct}%` : `Needs Focus <${developingPct}%`}
             </span>
             <span className="inline-flex items-center gap-1">
-              <span className="h-2.5 w-2.5 rounded-full bg-rose-600" />
-              {isZh ? "薄弱前置点" : "Weak Prerequisite"}
+              <span className="h-2 w-2 rounded-full bg-rose-600" />
+              {isZh ? "薄弱前置" : "Weak Prereq"}
             </span>
           </div>
         </div>
 
-        <div className="h-[380px] w-full bg-[var(--surface-canvas)]">
+        <div className="h-[460px] w-full bg-[var(--surface-canvas)] lg:h-[520px]">
           <ReactFlow
             nodes={nodes}
             edges={edges}

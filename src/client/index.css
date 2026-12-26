@@ -1539,18 +1539,35 @@
 
 /* Student Global Focus Mode — collapses desktop sidebar & maximizes centered study canvas */
 @media (min-width: 1024px) {
-  html[data-student-focus-mode="true"] #mobile-nav-drawer:not([role="dialog"]) {
+  html[data-student-focus-mode="true"] #mobile-nav-drawer:not([role="dialog"]),
+  html[data-workspace-focus-mode="true"] #mobile-nav-drawer:not([role="dialog"]) {
+    display: none;
+  }
+
+  html[data-workspace-focus-mode="true"] [data-testid="parent-desktop-nav"] {
     display: none;
   }
 }
 
-html[data-student-focus-mode="true"] div:has(> #main-content) {
+html[data-student-focus-mode="true"] [data-testid="workspace-breadcrumbs"],
+html[data-workspace-focus-mode="true"] [data-testid="workspace-breadcrumbs"] {
+  display: none;
+}
+
+html[data-student-focus-mode="true"] div:has(> #main-content),
+html[data-workspace-focus-mode="true"] div:has(> #main-content) {
   padding-top: 0.75rem;
   padding-bottom: 0.75rem;
 }
 
 html[data-student-focus-mode="true"] #main-content {
   max-width: 68rem;
+  margin-inline: auto;
+  padding-bottom: 2.5rem;
+}
+
+html[data-workspace-focus-mode="true"] #main-content {
+  max-width: 74rem;
   margin-inline: auto;
   padding-bottom: 2.5rem;
 }

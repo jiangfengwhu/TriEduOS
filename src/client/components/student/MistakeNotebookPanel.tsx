@@ -2505,7 +2505,13 @@ export function MistakeNotebookPanel({
     [t.student],
   );
 
-  const showFiltersAndImport = !focusMode || showFocusFilters;
+  const hasActiveMistakeFilters = Boolean(
+    searchQuery.trim() ||
+      subjectFilter !== "all" ||
+      difficultyFilter !== "all" ||
+      masteryFilter !== "all",
+  );
+  const showFiltersAndImport = showFocusFilters;
 
   return (
     <div className={immersiveMode || focusMode ? "space-y-4" : "space-y-6"}>
@@ -2534,24 +2540,29 @@ export function MistakeNotebookPanel({
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2 print-hidden">
-            {focusMode && (
-              <button
-                type="button"
-                data-testid="mistake-focus-filter-toggle"
-                aria-expanded={showFocusFilters}
-                onClick={() => setShowFocusFilters((v) => !v)}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-1.5 text-xs font-semibold text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-              >
-                <SlidersHorizontal className="h-3.5 w-3.5" />
-                {showFocusFilters
-                  ? locale === "en"
-                    ? "Hide Filters"
-                    : "收起筛选"
-                  : locale === "en"
-                    ? "Filters & Import"
-                    : "筛选与导入"}
-              </button>
-            )}
+            <button
+              type="button"
+              data-testid="mistake-focus-filter-toggle"
+              aria-expanded={showFocusFilters}
+              onClick={() => setShowFocusFilters((v) => !v)}
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+                showFocusFilters || hasActiveMistakeFilters
+                  ? "border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
+                  : "border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+              }`}
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              {showFocusFilters
+                ? locale === "en"
+                  ? "Hide Filters"
+                  : "收起筛选"
+                : locale === "en"
+                  ? "Filters & Import"
+                  : "筛选与导入"}
+              {hasActiveMistakeFilters && !showFocusFilters && (
+                <span className="h-1.5 w-1.5 rounded-full bg-[var(--role-primary)]" />
+              )}
+            </button>
             {mistakes.length > 0 && !focusMode && (
               <>
                 <button

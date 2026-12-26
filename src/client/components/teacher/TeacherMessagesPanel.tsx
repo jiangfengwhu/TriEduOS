@@ -533,24 +533,19 @@ export function TeacherMessagesPanel({
   };
 
   return (
-    <div className="space-y-4">
-      <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
-        <div>
-          <div className="flex items-center gap-2">
-            <MessageSquareHeart className="h-5 w-5 text-[var(--role-soft-ink)]" />
-            <h2 className="text-base font-semibold text-slate-900">{t.teacher.messagesTitle}</h2>
-          </div>
-          <p className="mt-0.5 text-xs text-slate-500">{t.teacher.messagesSubtitle}</p>
+    <div className="space-y-3">
+      <section className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-4 py-2.5 shadow-2xs">
+        <div className="flex items-center gap-2">
+          <MessageSquareHeart className="h-4 w-4 text-[var(--role-soft-ink)]" />
+          <h2 className="text-sm font-semibold text-[var(--ink-primary)]">{t.teacher.messagesTitle}</h2>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <label className="text-xs font-medium text-slate-600">
-            {t.teacher.messagesFilterClass}:
-          </label>
           <select
+            aria-label={t.teacher.messagesFilterClass}
             value={selectedClassId}
             onChange={(e) => setSelectedClassId(e.target.value)}
-            className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700"
+            className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)]"
           >
             <option value="">{t.teacher.allClassesOption}</option>
             {classes.map((cls) => (
@@ -564,7 +559,7 @@ export function TeacherMessagesPanel({
             data-testid="teacher-batch-notify-button"
             onClick={openBatchNotifyModal}
             disabled={filteredContacts.length === 0}
-            className="inline-flex items-center gap-1 rounded-xl border border-[var(--role-border)] bg-[var(--role-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--role-soft-ink)] transition hover:bg-[var(--role-soft)] disabled:opacity-50"
+            className="inline-flex items-center gap-1 rounded-xl border border-[var(--role-border)] bg-[var(--role-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90 disabled:opacity-50"
           >
             <Users className="h-3.5 w-3.5" />
             <span>{locale === "en" ? "Batch Notify" : "批量发送通知"}</span>
@@ -574,10 +569,10 @@ export function TeacherMessagesPanel({
             data-testid="teacher-messages-refresh-button"
             onClick={() => void handleManualRefresh()}
             disabled={refreshing}
-            className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100 disabled:opacity-60"
+            className="inline-flex items-center gap-1 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-60"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
-            <span>
+            <span className="hidden sm:inline">
               {refreshing ? t.teacher.messagesRefreshingBtn : t.teacher.messagesRefreshBtn}
             </span>
           </button>

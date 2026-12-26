@@ -1,5 +1,6 @@
 import {
   AlertTriangle,
+  ArrowLeft,
   BellRing,
   BookOpen,
   CheckCircle2,
@@ -241,6 +242,9 @@ export function AssignmentsGradingPanel({
   });
 
   const [assignments, setAssignments] = useState<AssignmentItem[]>([]);
+  const [workspaceView, setWorkspaceView] = useState<"list" | "grading">(() =>
+    initialAssignmentId ? "grading" : "list",
+  );
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loadErrorInfo, setLoadErrorInfo] = useState<LocalizedErrorInfo | null>(null);
@@ -1887,25 +1891,43 @@ export function AssignmentsGradingPanel({
         }
         testId="teacher-grading-inline-ai"
       />
-      {/* Compact Command Bar: Class Selector + Batch AI + New Assignment */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-2.5 shadow-2xs">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="flex items-center gap-1.5">
-            <ClipboardCheck className="h-4 w-4 text-[var(--role-soft-ink)]" />
-            <select
-              value={selectedClassId}
-              onChange={(e) => void handleSelectClassWithGuard(e.target.value)}
-              className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-800 focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
-            >
-              {classes.map((cls) => (
-                <option key={cls.id} value={cls.id}>
-                  {pick(cls.className, cls.classNameEn)}
-                </option>
-              ))}
-            </select>
-          </div>
+      {/* Compact Command Bar: Class Selector + View Switcher + New Assignment */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-4 py-2.5 shadow-2xs">
+        <div className="flex flex-wrap items-center gap-2">
+          {workspaceView === "grading" && activeAssignment ? (
+            <>
+              <button
+                type="button"
+                data-testid="grading-back-to-list-btn"
+                onClick={() => setWorkspaceView("list")}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-1.5 text-xs font-semibold text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                <span>{locale === "zh-CN" ? "返回作业列表" : "Back to List"}</span>
+              </button>
+              <span className="hidden h-4 w-px bg-[var(--surface-border)] sm:inline-block" />
+              <span className="max-w-[260px] truncate text-sm font-semibold text-[var(--ink-primary)]">
+                {pick(activeAssignment.titleZh, activeAssignment.titleEn)}
+              </span>
+            </>
+          ) : (
+            <div className="flex items-center gap-1.5">
+              <ClipboardCheck className="h-4 w-4 text-[var(--role-soft-ink)]" />
+              <select
+                value={selectedClassId}
+                onChange={(e) => void handleSelectClassWithGuard(e.target.value)}
+                className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-1.5 text-xs font-semibold text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+              >
+                {classes.map((cls) => (
+                  <option key={cls.id} value={cls.id}>
+                    {pick(cls.className, cls.classNameEn)}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
-          {activeAssignment && pendingToGradeCount > 0 && (
+          {workspaceView === "grading" && activeAssignment && pendingToGradeCount > 0 && (
             batchAiProgress ? (
               <div className="inline-flex items-center gap-2 rounded-xl border border-[var(--role-border)] bg-[var(--role-soft)] px-3 py-1.5 text-xs font-medium text-[var(--role-soft-ink)]">
                 <Sparkles className="h-3.5 w-3.5 animate-pulse" />
@@ -1919,7 +1941,7 @@ export function AssignmentsGradingPanel({
                   onClick={() => {
                     batchCancelRef.current = true;
                   }}
-                  className="rounded-md bg-white px-2 py-0.5 text-[11px] font-semibold text-rose-600 hover:bg-rose-50"
+                  className="rounded-md bg-[var(--surface-card)] px-2 py-0.5 text-[11px] font-semibold text-[var(--tone-danger-ink)] hover:opacity-90"
                 >
                   {t.teacher.subBatchAiCancelBtn}
                 </button>
@@ -1928,7 +1950,7 @@ export function AssignmentsGradingPanel({
               <button
                 type="button"
                 onClick={() => void handleBatchAiPreGrade()}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--role-border)] bg-[var(--role-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--role-soft-ink)] transition hover:bg-[var(--role-soft)]"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--role-border)] bg-[var(--role-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90"
               >
                 <Sparkles className="h-3.5 w-3.5" />
                 <span>
@@ -1938,7 +1960,7 @@ export function AssignmentsGradingPanel({
             )
           )}
 
-          {activeAssignment && draftableSubmissions.length > 0 && (
+          {workspaceView === "grading" && activeAssignment && draftableSubmissions.length > 0 && (
             <button
               type="button"
               disabled={batchConfirming}
@@ -1955,7 +1977,7 @@ export function AssignmentsGradingPanel({
               </span>
             </button>
           )}
-          {batchConfirmFailures.length > 0 && !batchConfirming && (
+          {workspaceView === "grading" && batchConfirmFailures.length > 0 && !batchConfirming && (
             <button
               type="button"
               onClick={() => {
@@ -1963,7 +1985,7 @@ export function AssignmentsGradingPanel({
                 const retrySubs = submissions.filter((s) => failedIds.has(s.id));
                 void handleBatchConfirmDrafts(retrySubs);
               }}
-              className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+              className="inline-flex items-center gap-1 rounded-xl border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-3 py-1.5 text-xs font-semibold text-[var(--tone-danger-ink)] hover:opacity-90"
             >
               <AlertTriangle className="h-3.5 w-3.5" />
               <span>
@@ -1974,11 +1996,48 @@ export function AssignmentsGradingPanel({
         </div>
 
         <div className="flex items-center gap-2">
-          {selectedClassId && (
+          {assignments.length > 0 && (
+            <div
+              role="tablist"
+              aria-label={locale === "zh-CN" ? "作业工作台视图" : "Assignment workbench view"}
+              className="inline-flex rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-0.5 text-xs font-semibold"
+            >
+              <button
+                type="button"
+                role="tab"
+                data-testid="assignments-tab-list"
+                aria-selected={workspaceView === "list"}
+                onClick={() => setWorkspaceView("list")}
+                className={`rounded-lg px-2.5 py-1 transition ${
+                  workspaceView === "list"
+                    ? "bg-[var(--surface-card)] text-[var(--ink-primary)] shadow-2xs"
+                    : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                }`}
+              >
+                {locale === "zh-CN" ? "作业列表" : "Assignments"}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                data-testid="assignments-tab-grading"
+                aria-selected={workspaceView === "grading"}
+                disabled={!activeAssignment}
+                onClick={() => setWorkspaceView("grading")}
+                className={`rounded-lg px-2.5 py-1 transition disabled:opacity-45 ${
+                  workspaceView === "grading"
+                    ? "bg-[var(--surface-card)] text-[var(--ink-primary)] shadow-2xs"
+                    : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                }`}
+              >
+                {locale === "zh-CN" ? "沉浸批改台" : "Grading Bench"}
+              </button>
+            </div>
+          )}
+          {selectedClassId && workspaceView === "list" && (
             <button
               type="button"
               onClick={() => setStudyGroupsDrawerOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)]/50 hover:text-[var(--role-soft-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-3 py-1.5 text-xs font-semibold text-[var(--ink-secondary)] shadow-2xs transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)]/50 hover:text-[var(--role-soft-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
             >
               <Users className="h-3.5 w-3.5" />
               <span>
@@ -2023,10 +2082,14 @@ export function AssignmentsGradingPanel({
         />
       )}
 
-      {/* Compact Horizontal Assignment Strip */}
-      <section className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-2.5 shadow-2xs">
+      {/* View 1: Clean Assignments Directory Grid */}
+      {(workspaceView === "list" || !activeAssignment) && (
+      <section
+        data-testid="assignments-view-list"
+        className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-4 shadow-2xs"
+      >
         {loading ? (
-          <CardListSkeleton count={2} />
+          <CardListSkeleton count={3} />
         ) : assignments.length === 0 ? (
           <EmptyState
             illustration="assignments"
@@ -2047,17 +2110,20 @@ export function AssignmentsGradingPanel({
             }
           />
         ) : (
-          <ContentFadeIn className="flex flex-nowrap gap-2 overflow-x-auto pb-0.5">
+          <ContentFadeIn className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
             {assignments.map((asg) => {
               const isSelected = activeAssignment?.id === asg.id;
               return (
                 <div
                   key={asg.id}
-                  onClick={() => void handleSelectAssignmentWithGuard(asg)}
-                  className={`group flex min-w-[216px] max-w-[264px] shrink-0 cursor-pointer flex-col justify-between rounded-xl border px-2.5 py-2 transition ${
+                  onClick={() => {
+                    void handleSelectAssignmentWithGuard(asg);
+                    setWorkspaceView("grading");
+                  }}
+                  className={`group flex cursor-pointer flex-col justify-between rounded-xl border p-3.5 transition ${
                     isSelected
-                      ? "border-[var(--role-primary)] bg-[var(--role-soft)]/70 ring-1 ring-[var(--role-border)]"
-                      : "border-[var(--surface-border)] bg-[var(--surface-muted)]/50 hover:border-[var(--role-border)] hover:bg-[var(--surface-card)]"
+                      ? "border-[var(--role-primary)] bg-[var(--role-soft)]/55 ring-1 ring-[var(--role-border)]"
+                      : "border-[var(--surface-border)] bg-[var(--surface-muted)]/45 hover:border-[var(--role-border)] hover:bg-[var(--surface-card)]"
                   }`}
                 >
                   <div>
@@ -2192,10 +2258,11 @@ export function AssignmentsGradingPanel({
           </ContentFadeIn>
         )}
       </section>
+      )}
 
-      {/* Split-Pane Grading Workspace (Per-Student or Per-Question Mode) */}
-      {activeAssignment && (
-        <div className="space-y-3">
+      {/* View 2: Immersive Split-Pane Grading Workspace (Per-Student or Per-Question Mode) */}
+      {workspaceView === "grading" && activeAssignment && (
+        <div data-testid="assignments-view-grading" className="space-y-3">
           {(activeAssignment.questions?.length ?? 0) > 0 && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-2.5 shadow-2xs">
               <div className="inline-flex rounded-xl bg-slate-100 p-1 text-xs font-semibold">
