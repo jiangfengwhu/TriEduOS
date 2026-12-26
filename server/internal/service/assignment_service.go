@@ -1367,6 +1367,38 @@ func (s *AssignmentService) ListAssignmentSubmissionsPaginated(
 	}, nil
 }
 
+func validateStartAttemptPolicy(rec repository.AssignmentRecord, now time.Time) error {
+	if rec.Status == "closed" {
+		return apierror.BadRequest("ASSIGNMENT_CLOSED", "This assignment is closed")
+	}
+	if rec.Status == "draft" || (rec.PublishAt != nil && rec.PublishAt.After(now)) {
+		return apierror.Forbidden("FORBIDDEN", "This assignment is not yet published")
+	}
+	if _, lateErr := evaluateLateSubmissionPolicy(rec, now); lateErr != nil {
+		return lateErr
+	}
+	return nil
+}
+
+func validateUnsubmitPolicy(rec repository.AssignmentRecord, submissionStatus string, startedAt *time.Time, now time.Time) error {
+	if rec.Status == "closed" {
+		return apierror.BadRequest("ASSIGNMENT_CLOSED", "Cannot unsubmit a closed assignment")
+	}
+	if submissionStatus == "graded" {
+		return apierror.Conflict("ALREADY_GRADED", "Graded submissions cannot be unsubmitted")
+	}
+	if _, lateErr := evaluateLateSubmissionPolicy(rec, now); lateErr != nil {
+		return lateErr
+	}
+	if rec.TimeLimitMinutes != nil && *rec.TimeLimitMinutes > 0 && startedAt != nil {
+		expiresAt := startedAt.Add(time.Duration(*rec.TimeLimitMinutes) * time.Minute)
+		if !now.Before(expiresAt) {
+			return apierror.BadRequest("TIMED_QUIZ_EXPIRED", "Cannot unsubmit a timed quiz after its time limit has expired")
+		}
+	}
+	return nil
+}
+
 func (s *AssignmentService) StartAssignmentAttempt(ctx context.Context, student *auth.AuthUser, assignmentID string) (map[string]any, error) {
 	rec, err := s.repo.GetAssignmentByID(ctx, assignmentID)
 	if err != nil {
@@ -1376,14 +1408,14 @@ func (s *AssignmentService) StartAssignmentAttempt(ctx context.Context, student 
 	if err != nil || !ok {
 		return nil, apierror.Forbidden("FORBIDDEN", "You are not enrolled in this class")
 	}
-	if rec.Status == "draft" || (rec.PublishAt != nil && rec.PublishAt.After(time.Now().UTC())) {
-		return nil, apierror.Forbidden("FORBIDDEN", "This assignment is not yet published")
-	}
 	if !isAssignmentVisibleToStudent(rec.TargetStudentIDsJSON, student.ID) {
 		return nil, apierror.Forbidden("FORBIDDEN", "This assignment is not assigned to you")
 	}
 
 	now := time.Now().UTC()
+	if err := validateStartAttemptPolicy(*rec, now); err != nil {
+		return nil, err
+	}
 	var (
 		subID       string
 		startedAt   time.Time
@@ -1686,20 +1718,25 @@ func (s *AssignmentService) UnsubmitAssignment(ctx context.Context, student *aut
 	if rec.Status == "closed" {
 		return nil, apierror.BadRequest("ASSIGNMENT_CLOSED", "Cannot unsubmit a closed assignment")
 	}
-	var subID, status string
+	var (
+		subID     string
+		status    string
+		startedAt *time.Time
+	)
 	err = s.repo.Pool().QueryRow(
 		ctx,
-		`SELECT id, status FROM submissions WHERE assignment_id = $1 AND student_user_id = $2 LIMIT 1`,
+		`SELECT id, status, started_at FROM submissions WHERE assignment_id = $1 AND student_user_id = $2 LIMIT 1`,
 		assignmentID, student.ID,
-	).Scan(&subID, &status)
+	).Scan(&subID, &status, &startedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, apierror.NotFound("NOT_FOUND", "Submission not found")
 		}
 		return nil, apierror.Internal("Failed to load submission")
 	}
-	if status == "graded" {
-		return nil, apierror.Conflict("ALREADY_GRADED", "Graded submissions cannot be unsubmitted")
+	now := time.Now().UTC()
+	if err := validateUnsubmitPolicy(*rec, status, startedAt, now); err != nil {
+		return nil, err
 	}
 	_, err = s.repo.Pool().Exec(
 		ctx,

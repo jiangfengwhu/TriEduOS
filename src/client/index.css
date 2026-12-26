@@ -1556,3 +1556,34 @@ html[data-student-focus-mode="true"] #main-content {
   padding-bottom: 2.5rem;
 }
 
+/* MathLive <math-field> dark theme variable overrides */
+[data-theme="dark"] math-field {
+  background-color: var(--surface-input);
+  color: var(--ink-primary);
+  border-color: var(--role-border);
+  --caret-color: var(--role-soft-ink);
+  --selection-background-color: rgba(52, 211, 153, 0.28);
+  --selection-color: var(--ink-primary);
+  --contains-highlight-background-color: rgba(255, 255, 255, 0.08);
+  --placeholder-color: var(--ink-muted);
+  --smart-fence-color: var(--ink-secondary);
+  --primary: var(--role-soft-ink);
+  --text-highlight-background-color: rgba(52, 211, 153, 0.22);
+}
+
+[data-theme="dark"] math-field:focus-within {
+  background-color: var(--surface-input-focus);
+  border-color: var(--role-primary);
+}
+
+[data-theme="dark"] math-field::part(virtual-keyboard-toggle),
+[data-theme="dark"] math-field::part(menu-toggle) {
+  color: var(--ink-secondary);
+}
+
+[data-theme="dark"] math-field::part(virtual-keyboard-toggle):hover,
+[data-theme="dark"] math-field::part(menu-toggle):hover {
+  color: var(--ink-primary);
+}
+
+

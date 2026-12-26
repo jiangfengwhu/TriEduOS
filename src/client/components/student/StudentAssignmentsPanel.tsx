@@ -34,7 +34,6 @@ import {
 import type { QuizAnswerItem, StudentAssignmentDetail } from "../../../shared/types";
 import { useOptionalGlobalAgentActions } from "../../agent/GlobalAgentProvider";
 import { useI18n } from "../../i18n/context";
-import { formatLocalDateTime } from "../../lib/datetime";
 import { safeScrollIntoView } from "../../lib/motion";
 import {
   buildStorageDownloadUrl,
@@ -44,6 +43,13 @@ import {
   unsubmitStudentAssignment,
   uploadStorageFile,
 } from "../../lib/api";
+import {
+  evaluateStudentAssignmentPolicy,
+  formatLatePolicyBadgeText,
+  formatLatePolicyLockMessage,
+  formatLateSubmissionStatusLabels,
+  formatStudentDueDateTime,
+} from "../../lib/assignment-deadline";
 import {
   buildAutoSubmitPayload,
   buildServerFlaggedMap,
@@ -56,6 +62,14 @@ import {
   resolveDraftHydration,
   type LocalDraftPayload,
 } from "../../lib/assignment-draft-timer";
+import {
+  formatCountdownClock,
+  resolveTimedQuizAlertLevel,
+  TimedQuizSubmissionLock,
+  type LiveDraftSnapshot,
+  type TimedQuizAutoSubmitPhase,
+  type WorkspaceTimedQuizGuardController,
+} from "../../lib/timed-quiz-guard";
 import type { ProcessedPhotoResult } from "../../lib/image-preprocess";
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import { useConfirm } from "../ui/ConfirmDialog";
@@ -68,8 +82,6 @@ import {
   insertTextAtCursor,
   normalizeMathFormulaLocale,
   resolveGradedReadOnlyDisplay,
-  unwrapInlineLatexFormula,
-  wrapInlineLatexFormula,
 } from "../stem/stemWorkbenchUtils";
 import type { TutorLaunchContext } from "./SocraticTutorPanel";
 
@@ -140,10 +152,17 @@ interface StudentAssignmentsPanelProps {
   onConsumeInitialAssignment?: () => void;
   onRefresh: () => Promise<void>;
   onStartTutor: (opts: TutorLaunchContext) => void;
+  timedQuizGuard?: WorkspaceTimedQuizGuardController;
 }
 
 type StatusFilter = "all" | "pending" | "submitted" | "graded";
-type AutoSubmitPhase = "idle" | "submitting" | "failed" | "submitted";
+type AutoSubmitPhase = TimedQuizAutoSubmitPhase;
+
+export function shouldShowShortAnswerFormulaPreview(answer: string): boolean {
+  const trimmed = answer.trim();
+  if (!trimmed) return false;
+  return trimmed.includes("$") || /\\[a-zA-Z]+/.test(trimmed);
+}
 
 function draftStorageKey(userId: string, assignmentId: string): string {
   return `triedu:draft:${userId}:${assignmentId}`;
@@ -157,6 +176,7 @@ export function StudentAssignmentsPanel({
   onConsumeInitialAssignment,
   onRefresh,
   onStartTutor,
+  timedQuizGuard,
 }: StudentAssignmentsPanelProps) {
   const { locale, t, pick } = useI18n();
   const confirm = useConfirm();
@@ -172,23 +192,38 @@ export function StudentAssignmentsPanel({
   const [attachmentTouched, setAttachmentTouched] = useState(false);
   const [photoModalOpen, setPhotoModalOpen] = useState(false);
 
-  // Timed quiz state (server-anchored startedAt, deadlineAt & clockOffsetMs countdown)
-  const [startedAtMap, setStartedAtMap] = useState<Record<string, string>>({});
-  const [deadlineAtMap, setDeadlineAtMap] = useState<Record<string, string>>({});
-  const [clockOffsetMs, setClockOffsetMs] = useState<number>(0);
+  // Timed quiz state (prefers workspace-level guard controller when mounted inside StudentWorkspace)
+  const [localStartedAtMap, setLocalStartedAtMap] = useState<Record<string, string>>({});
+  const [localDeadlineAtMap, setLocalDeadlineAtMap] = useState<Record<string, string>>({});
+  const [localClockOffsetMs, setLocalClockOffsetMs] = useState<number>(0);
   const [nowTickMs, setNowTickMs] = useState<number>(() => Date.now());
-  const [remainingSec, setRemainingSec] = useState<number | null>(null);
+  const [localRemainingSec, setLocalRemainingSec] = useState<number | null>(null);
   const [startingQuiz, setStartingQuiz] = useState(false);
-  const [autoSubmitPhaseMap, setAutoSubmitPhaseMap] = useState<Record<string, AutoSubmitPhase>>(
-    {},
+  const [localAutoSubmitPhaseMap, setLocalAutoSubmitPhaseMap] = useState<
+    Record<string, AutoSubmitPhase>
+  >({});
+  const localAutoSubmitPhaseRef = useRef<Record<string, AutoSubmitPhase>>({});
+  const localSubmissionLockRef = useRef<TimedQuizSubmissionLock>(new TimedQuizSubmissionLock());
+  const submissionLock = timedQuizGuard?.submissionLock ?? localSubmissionLockRef.current;
+
+  const startedAtMap = timedQuizGuard?.startedAtMap ?? localStartedAtMap;
+  const deadlineAtMap = timedQuizGuard?.deadlineAtMap ?? localDeadlineAtMap;
+  const clockOffsetMs = timedQuizGuard?.clockOffsetMs ?? localClockOffsetMs;
+  const autoSubmitPhaseMap = timedQuizGuard?.autoSubmitPhaseMap ?? localAutoSubmitPhaseMap;
+
+  const setAutoSubmitPhase = useCallback(
+    (assignmentId: string, phase: AutoSubmitPhase) => {
+      if (timedQuizGuard) {
+        timedQuizGuard.setAutoSubmitPhase(assignmentId, phase);
+        return;
+      }
+      localAutoSubmitPhaseRef.current[assignmentId] = phase;
+      setLocalAutoSubmitPhaseMap((prev) =>
+        prev[assignmentId] === phase ? prev : { ...prev, [assignmentId]: phase },
+      );
+    },
+    [timedQuizGuard],
   );
-  const autoSubmitPhaseRef = useRef<Record<string, AutoSubmitPhase>>({});
-  const setAutoSubmitPhase = useCallback((assignmentId: string, phase: AutoSubmitPhase) => {
-    autoSubmitPhaseRef.current[assignmentId] = phase;
-    setAutoSubmitPhaseMap((prev) =>
-      prev[assignmentId] === phase ? prev : { ...prev, [assignmentId]: phase },
-    );
-  }, []);
   const submittingRef = useRef(false);
 
   // Session-level original answer snapshots for returned assignments
@@ -206,12 +241,17 @@ export function StudentAssignmentsPanel({
   const [error, setError] = useState<string | null>(null);
   const [importingKey, setImportingKey] = useState<string | null>(null);
   const [activeFormulaQuestionId, setActiveFormulaQuestionId] = useState<string | null>(null);
+  const [shortAnswerFormulaDrafts, setShortAnswerFormulaDrafts] = useState<Record<string, string>>(
+    {},
+  );
   const [showWrittenFormula, setShowWrittenFormula] = useState(false);
   const [writtenFormulaDraft, setWrittenFormulaDraft] = useState("");
   const [writtenViewMode, setWrittenViewMode] = useState<"edit" | "preview">("edit");
   const [stemDrawerOpen, setStemDrawerOpen] = useState(false);
   const writtenTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const writtenSelectionRef = useRef<{ start: number; end: number }>({ start: 0, end: 0 });
+  const shortAnswerInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const shortAnswerSelectionRef = useRef<Record<string, { start: number; end: number }>>({});
   const normalizedLocale = normalizeMathFormulaLocale(locale);
 
   const filtered = useMemo(
@@ -234,6 +274,22 @@ export function StudentAssignmentsPanel({
     null;
 
   const effectiveNowMs = nowTickMs + clockOffsetMs;
+  const activeStartedAt = effectiveSelected
+    ? (startedAtMap[effectiveSelected.id] ?? effectiveSelected.startedAt ?? null)
+    : null;
+  const activeDeadlineAt = effectiveSelected ? (deadlineAtMap[effectiveSelected.id] ?? null) : null;
+
+  const policyEval = useMemo(
+    () =>
+      effectiveSelected
+        ? evaluateStudentAssignmentPolicy(effectiveSelected, effectiveNowMs, {
+            overrideStartedAt: activeStartedAt,
+            overrideDeadlineAt: activeDeadlineAt,
+          })
+        : null,
+    [effectiveSelected, effectiveNowMs, activeStartedAt, activeDeadlineAt],
+  );
+
   const lateLockState = useMemo<StudentLateLockState>(
     () =>
       effectiveSelected
@@ -246,6 +302,7 @@ export function StudentAssignmentsPanel({
   const selectedStatusForLateTick = effectiveSelected?.status;
   const selectedSubStatusForLateTick = effectiveSelected?.submissionStatus;
   const selectedLatePolicyForTick = effectiveSelected?.latePolicy;
+  const selectedTimeLimitForTick = effectiveSelected?.timeLimitMinutes;
 
   useEffect(() => {
     if (
@@ -256,7 +313,9 @@ export function StudentAssignmentsPanel({
       return;
     }
     const policy = selectedLatePolicyForTick ?? "allow";
-    if (policy !== "block" && policy !== "window") return;
+    const needsTick =
+      policy === "block" || policy === "window" || (selectedTimeLimitForTick ?? 0) > 0;
+    if (!needsTick) return;
     setNowTickMs(Date.now());
     const timer = window.setInterval(() => {
       setNowTickMs(Date.now());
@@ -267,16 +326,22 @@ export function StudentAssignmentsPanel({
     selectedStatusForLateTick,
     selectedSubStatusForLateTick,
     selectedLatePolicyForTick,
+    selectedTimeLimitForTick,
   ]);
 
   const renderLatePolicyBadge = (
-    asg: Pick<StudentAssignmentDetail, "latePolicy" | "lateWindowMinutes" | "lateDeductPercent">,
+    asg: Pick<
+      StudentAssignmentDetail,
+      "dueAt" | "latePolicy" | "lateWindowMinutes" | "lateDeductPercent"
+    >,
+    includeGraceDeadline = false,
   ) => {
+    const label = formatLatePolicyBadgeText(asg, locale, { includeGraceDeadline });
     if (asg.latePolicy === "block") {
       return (
         <span className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700">
           <Lock className="h-2.5 w-2.5" />
-          {locale === "en" ? "Locks at deadline" : "截止即锁定"}
+          {label}
         </span>
       );
     }
@@ -284,9 +349,7 @@ export function StudentAssignmentsPanel({
       return (
         <span className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
           <Clock className="h-2.5 w-2.5" />
-          {locale === "en"
-            ? `${asg.lateWindowMinutes}m grace window`
-            : `宽限 ${asg.lateWindowMinutes} 分钟`}
+          {label}
         </span>
       );
     }
@@ -294,13 +357,15 @@ export function StudentAssignmentsPanel({
       return (
         <span className="inline-flex items-center gap-1 rounded-md border border-orange-200 bg-orange-50 px-1.5 py-0.5 text-[10px] font-semibold text-orange-800">
           <AlertTriangle className="h-2.5 w-2.5" />
-          {locale === "en"
-            ? `-${asg.lateDeductPercent}% if late`
-            : `逾期扣 ${asg.lateDeductPercent}%`}
+          {label}
         </span>
       );
     }
-    return null;
+    return (
+      <span className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+        {label}
+      </span>
+    );
   };
 
   const clearLocalDraft = useCallback(
@@ -345,9 +410,12 @@ export function StudentAssignmentsPanel({
       setNotice(null);
       setError(null);
 
-      if (asg.startedAt) {
-        setStartedAtMap((prev) => ({ ...prev, [asg.id]: asg.startedAt! }));
+      if (asg.startedAt && !timedQuizGuard) {
+        setLocalStartedAtMap((prev) => ({ ...prev, [asg.id]: asg.startedAt! }));
       }
+      setActiveFormulaQuestionId(null);
+      setShortAnswerFormulaDrafts({});
+      shortAnswerSelectionRef.current = {};
       if (asg.submissionStatus === "returned") {
         setReturnedSnapshots((prev) => {
           if (prev[asg.id]) return prev;
@@ -496,20 +564,42 @@ export function StudentAssignmentsPanel({
     document.addEventListener("visibilitychange", handleVisibilityChange);
     window.addEventListener("beforeunload", handleBeforeUnload);
     return () => {
+      flushLocalDraftNow();
       window.removeEventListener("pagehide", handlePageHide);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       window.removeEventListener("beforeunload", handleBeforeUnload);
     };
   }, [flushLocalDraftNow]);
 
-  // Sync server clock offset from assignment list/detail serverNow (supports refresh continuation)
+  // Register live in-memory draft provider so workspace cross-tab auto-submit reads latest edits
   useEffect(() => {
-    if (!effectiveSelected?.serverNow) return;
+    if (!timedQuizGuard) return;
+    timedQuizGuard.registerLiveDraftProvider((assignmentId: string): LiveDraftSnapshot | null => {
+      const state = latestSubmissionStateRef.current;
+      if (!state.effectiveSelected || state.selectedId !== assignmentId) {
+        return null;
+      }
+      return {
+        answerText: state.answerText,
+        quizAnswers: state.quizAnswers,
+        flaggedIds: state.flaggedIds,
+        attachmentKey: state.attachmentKey,
+        attachmentTouched: state.attachmentTouched,
+      };
+    });
+    return () => {
+      timedQuizGuard.registerLiveDraftProvider(null);
+    };
+  }, [timedQuizGuard]);
+
+  // Sync server clock offset when running standalone (without workspace guard)
+  useEffect(() => {
+    if (timedQuizGuard || !effectiveSelected?.serverNow) return;
     const offset = computeClockOffsetMs(effectiveSelected.serverNow);
     if (offset !== null) {
-      setClockOffsetMs(offset);
+      setLocalClockOffsetMs(offset);
     }
-  }, [effectiveSelected?.id, effectiveSelected?.serverNow]);
+  }, [effectiveSelected?.id, effectiveSelected?.serverNow, timedQuizGuard]);
 
   // Handle deep-link from Overview / other panels
   useEffect(() => {
@@ -612,7 +702,7 @@ export function StudentAssignmentsPanel({
       submitting ||
       submittingRef.current ||
       quizLockedBeforeStart ||
-      lateLockState.isLocked
+      !(policyEval?.canSubmit ?? !lateLockState.isLocked)
     ) {
       return;
     }
@@ -653,9 +743,14 @@ export function StudentAssignmentsPanel({
       if (!ok) return;
     }
 
+    if (!submissionLock.tryAcquire(effectiveSelected.id)) {
+      return;
+    }
+
     const flaggedList = Object.keys(flaggedIds).filter((k) => flaggedIds[k]);
     submittingRef.current = true;
     setAutoSubmitPhase(effectiveSelected.id, "submitting");
+    timedQuizGuard?.clearAutoSubmitError(effectiveSelected.id);
     setSubmitting(true);
     try {
       await submitStudentAssignment(effectiveSelected.id, {
@@ -675,32 +770,44 @@ export function StudentAssignmentsPanel({
       setAutoSubmitPhase(effectiveSelected.id, isTimedQuiz && remainingSec === 0 ? "failed" : "idle");
       setError(getLocalizedErrorMessage(err, t));
     } finally {
+      submissionLock.release(effectiveSelected.id);
       submittingRef.current = false;
       setSubmitting(false);
     }
   }
 
   async function handleStartTimedQuiz() {
-    if (!effectiveSelected || startingQuiz) return;
+    if (!effectiveSelected || startingQuiz || !(policyEval?.canStart ?? !lateLockState.isLocked)) {
+      return;
+    }
     setStartingQuiz(true);
     setError(null);
     try {
       const res = await startStudentAssignment(effectiveSelected.id);
-      setStartedAtMap((prev) => ({ ...prev, [effectiveSelected.id]: res.startedAt }));
-      if (res.deadlineAt) {
-        setDeadlineAtMap((prev) => ({ ...prev, [effectiveSelected.id]: res.deadlineAt! }));
-      }
-      const nextOffset = computeClockOffsetMs(res.serverNow);
-      if (nextOffset !== null) {
-        setClockOffsetMs(nextOffset);
-      }
-      const deadlineMs = computeDeadlineMs(
-        res.startedAt,
-        effectiveSelected.timeLimitMinutes ?? 0,
-        res.deadlineAt,
-      );
-      if (deadlineMs !== null) {
-        setRemainingSec(computeRemainingSeconds(deadlineMs, nextOffset ?? clockOffsetMs));
+      if (timedQuizGuard) {
+        timedQuizGuard.registerStartedAttempt({
+          assignmentId: effectiveSelected.id,
+          startedAt: res.startedAt,
+          deadlineAt: res.deadlineAt,
+          serverNow: res.serverNow,
+        });
+      } else {
+        setLocalStartedAtMap((prev) => ({ ...prev, [effectiveSelected.id]: res.startedAt }));
+        if (res.deadlineAt) {
+          setLocalDeadlineAtMap((prev) => ({ ...prev, [effectiveSelected.id]: res.deadlineAt! }));
+        }
+        const nextOffset = computeClockOffsetMs(res.serverNow);
+        if (nextOffset !== null) {
+          setLocalClockOffsetMs(nextOffset);
+        }
+        const deadlineMs = computeDeadlineMs(
+          res.startedAt,
+          effectiveSelected.timeLimitMinutes ?? 0,
+          res.deadlineAt,
+        );
+        if (deadlineMs !== null) {
+          setLocalRemainingSec(computeRemainingSeconds(deadlineMs, nextOffset ?? clockOffsetMs));
+        }
       }
       await onRefresh();
     } catch (err) {
@@ -710,11 +817,7 @@ export function StudentAssignmentsPanel({
     }
   }
 
-  // Server-synced countdown timer for timed quizzes
-  const activeStartedAt = effectiveSelected
-    ? (startedAtMap[effectiveSelected.id] ?? effectiveSelected.startedAt ?? null)
-    : null;
-  const activeDeadlineAt = effectiveSelected ? (deadlineAtMap[effectiveSelected.id] ?? null) : null;
+  // Server-synced countdown timer for timed quizzes (delegated to workspace guard when available)
   const isTimedQuiz = Boolean(
     effectiveSelected &&
       effectiveSelected.timeLimitMinutes &&
@@ -726,9 +829,20 @@ export function StudentAssignmentsPanel({
   const quizLockedBeforeStart = Boolean(isTimedQuiz && !activeStartedAt);
   // 限时测验已开考且尚未提交时，激活前后端双端考中 AI 锁定
   const isTimedQuizInProgress = Boolean(isTimedQuiz && Boolean(activeStartedAt));
+  const workspaceActiveEntry =
+    timedQuizGuard && effectiveSelected
+      ? (timedQuizGuard.activeQuizzes.find((entry) => entry.assignment.id === effectiveSelected.id) ??
+        null)
+      : null;
+  const remainingSec = timedQuizGuard ? (workspaceActiveEntry?.remainingSec ?? null) : localRemainingSec;
+  const workspaceAutoSubmitError =
+    timedQuizGuard && effectiveSelected
+      ? (timedQuizGuard.autoSubmitErrorMap[effectiveSelected.id] ?? null)
+      : null;
 
   useEffect(() => {
-    if (!agentActions) return;
+    // When workspace guard is present, StudentWorkspace owns global examLockState across all tabs
+    if (timedQuizGuard || !agentActions) return;
     if (isTimedQuizInProgress && effectiveSelected) {
       agentActions.setExamLockState({
         locked: true,
@@ -738,18 +852,23 @@ export function StudentAssignmentsPanel({
     } else {
       agentActions.setExamLockState({ locked: false });
     }
-  }, [agentActions, effectiveSelected, isTimedQuizInProgress, pick]);
+  }, [agentActions, effectiveSelected, isTimedQuizInProgress, pick, timedQuizGuard]);
 
   useEffect(() => {
+    if (timedQuizGuard) return;
     return () => {
       agentActions?.setExamLockState({ locked: false });
     };
-  }, [agentActions]);
+  }, [agentActions, timedQuizGuard]);
 
   const executeAutoSubmit = useCallback(
     async (assignmentId: string, options?: { manualRetry?: boolean }) => {
+      if (timedQuizGuard) {
+        await timedQuizGuard.triggerAutoSubmit(assignmentId, options);
+        return;
+      }
       if (submittingRef.current) return;
-      const currentPhase = autoSubmitPhaseRef.current[assignmentId] ?? "idle";
+      const currentPhase = localAutoSubmitPhaseRef.current[assignmentId] ?? "idle";
       if (options?.manualRetry) {
         if (currentPhase !== "failed" && currentPhase !== "idle") return;
       } else if (currentPhase !== "idle") {
@@ -765,6 +884,10 @@ export function StudentAssignmentsPanel({
         target.submissionStatus === "late"
       ) {
         setAutoSubmitPhase(assignmentId, "submitted");
+        return;
+      }
+
+      if (!submissionLock.tryAcquire(assignmentId)) {
         return;
       }
 
@@ -806,30 +929,32 @@ export function StudentAssignmentsPanel({
           );
         }
       } finally {
+        submissionLock.release(assignmentId);
         submittingRef.current = false;
         setSubmitting(false);
       }
     },
-    [clearLocalDraft, locale, onRefresh, setAutoSubmitPhase, t],
+    [clearLocalDraft, locale, onRefresh, setAutoSubmitPhase, submissionLock, t, timedQuizGuard],
   );
 
   const activeAssignmentId = effectiveSelected?.id ?? null;
   const activeTimeLimitMinutes = effectiveSelected?.timeLimitMinutes ?? null;
 
   useEffect(() => {
+    if (timedQuizGuard) return;
     if (!isTimedQuiz || !activeStartedAt || !activeAssignmentId || !activeTimeLimitMinutes) {
-      setRemainingSec(null);
+      setLocalRemainingSec(null);
       return;
     }
     const deadlineMs = computeDeadlineMs(activeStartedAt, activeTimeLimitMinutes, activeDeadlineAt);
     if (deadlineMs === null) {
-      setRemainingSec(null);
+      setLocalRemainingSec(null);
       return;
     }
     const tick = () => {
       const rem = computeRemainingSeconds(deadlineMs, clockOffsetMs);
-      setRemainingSec(rem);
-      const phase = autoSubmitPhaseRef.current[activeAssignmentId] ?? "idle";
+      setLocalRemainingSec(rem);
+      const phase = localAutoSubmitPhaseRef.current[activeAssignmentId] ?? "idle";
       if (rem === 0 && phase === "idle" && !submittingRef.current) {
         void executeAutoSubmit(activeAssignmentId);
       }
@@ -845,6 +970,7 @@ export function StudentAssignmentsPanel({
     clockOffsetMs,
     executeAutoSubmit,
     isTimedQuiz,
+    timedQuizGuard,
   ]);
 
   function syncWrittenSelection(el: HTMLTextAreaElement | null) {
@@ -882,6 +1008,46 @@ export function StudentAssignmentsPanel({
     }
   }
 
+  function syncShortAnswerSelection(questionId: string, el: HTMLInputElement | null) {
+    if (!el) return;
+    shortAnswerSelectionRef.current[questionId] = {
+      start: el.selectionStart ?? el.value.length,
+      end: el.selectionEnd ?? el.value.length,
+    };
+  }
+
+  function insertIntoShortAnswer(questionId: string, snippet: string) {
+    if (!effectiveSelected) return;
+    const baseText =
+      selectedId === effectiveSelected.id
+        ? (quizAnswers[questionId] ?? "")
+        : (effectiveSelected.quizAnswers.find((a) => a.questionId === questionId)?.answer ?? "");
+    if (selectedId !== effectiveSelected.id) {
+      hydrateDraftFromAssignment(effectiveSelected);
+    }
+    const selection = shortAnswerSelectionRef.current[questionId] ?? {
+      start: baseText.length,
+      end: baseText.length,
+    };
+    const { nextValue, nextCursor } = insertTextAtCursor(
+      baseText,
+      snippet,
+      selection.start,
+      selection.end,
+      { padInlineSpace: true },
+    );
+    setQuizAnswers((prev) => ({ ...prev, [questionId]: nextValue }));
+    shortAnswerSelectionRef.current[questionId] = { start: nextCursor, end: nextCursor };
+    if (typeof window !== "undefined") {
+      window.requestAnimationFrame(() => {
+        const el = shortAnswerInputRefs.current[questionId];
+        if (!el) return;
+        el.focus();
+        el.setSelectionRange(nextCursor, nextCursor);
+      });
+    }
+  }
+
   async function handleHomeworkPhotoConfirmed(result: ProcessedPhotoResult) {
     setPhotoModalOpen(false);
     await handleUploadFile(result.file);
@@ -900,7 +1066,13 @@ export function StudentAssignmentsPanel({
   }
 
   async function handleUnsubmit() {
-    if (!effectiveSelected || unsubmitting) return;
+    if (
+      !effectiveSelected ||
+      unsubmitting ||
+      !(policyEval?.canUnsubmit ?? !lateLockState.isLocked)
+    ) {
+      return;
+    }
     const ok = await confirm({
       title: t.loop7.unsubmitTitle,
       description: t.loop7.unsubmitDesc,
@@ -916,7 +1088,19 @@ export function StudentAssignmentsPanel({
       setNotice(t.loop7.unsubmitSuccess);
       await onRefresh();
     } catch (err) {
-      setError(getLocalizedErrorMessage(err, t));
+      const code =
+        err && typeof err === "object" && "code" in err
+          ? String((err as { code?: unknown }).code ?? "")
+          : "";
+      if (code === "TIMED_QUIZ_EXPIRED") {
+        setError(
+          formatLatePolicyLockMessage("timed_quiz_expired", effectiveSelected, locale, "unsubmit"),
+        );
+      } else if (code === "ASSIGNMENT_CLOSED") {
+        setError(formatLatePolicyLockMessage("closed", effectiveSelected, locale, "unsubmit"));
+      } else {
+        setError(getLocalizedErrorMessage(err, t));
+      }
     } finally {
       setUnsubmitting(false);
     }
@@ -1093,9 +1277,32 @@ export function StudentAssignmentsPanel({
                   <div className="mt-3 flex flex-wrap items-center justify-between gap-1.5 text-xs text-slate-500 tabular-nums">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span>
-                        {t.common.dueDate}: {formatLocalDateTime(asg.dueAt, locale)}
+                        {t.common.dueDate}: {formatStudentDueDateTime(asg.dueAt, locale)}
                       </span>
+                      {asg.status === "closed" && (
+                        <span className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
+                          <Lock className="h-2.5 w-2.5" />
+                          {locale === "en" ? "Closed" : "已关闭"}
+                        </span>
+                      )}
                       {renderLatePolicyBadge(asg)}
+                      {(() => {
+                        const lateLabels = formatLateSubmissionStatusLabels(asg, locale);
+                        return (
+                          <>
+                            {lateLabels.lateLabel && asg.submissionStatus !== "pending" && (
+                              <span className="rounded-md bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700">
+                                {lateLabels.lateLabel}
+                              </span>
+                            )}
+                            {lateLabels.penaltyLabel && (
+                              <span className="rounded-md bg-orange-100 px-1.5 py-0.5 text-[10px] font-semibold text-orange-800">
+                                {lateLabels.penaltyLabel}
+                              </span>
+                            )}
+                          </>
+                        );
+                      })()}
                     </div>
                     {typeof asg.score === "number" ? (
                       <span className="font-bold text-emerald-700">
@@ -1236,9 +1443,33 @@ export function StudentAssignmentsPanel({
                   <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-slate-500 tabular-nums">
                     <span className="inline-flex items-center gap-1">
                       <Clock className="h-3.5 w-3.5 text-slate-400" />
-                      {t.common.dueDate}: {formatLocalDateTime(effectiveSelected.dueAt, locale)}
+                      {t.common.dueDate}: {formatStudentDueDateTime(effectiveSelected.dueAt, locale)}
                     </span>
-                    {renderLatePolicyBadge(effectiveSelected)}
+                    {effectiveSelected.status === "closed" && (
+                      <span className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
+                        <Lock className="h-2.5 w-2.5" />
+                        {locale === "en" ? "Closed" : "已关闭"}
+                      </span>
+                    )}
+                    {renderLatePolicyBadge(effectiveSelected, true)}
+                    {(() => {
+                      const lateLabels = formatLateSubmissionStatusLabels(effectiveSelected, locale);
+                      return (
+                        <>
+                          {lateLabels.lateLabel &&
+                            effectiveSelected.submissionStatus !== "pending" && (
+                              <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-semibold text-rose-700">
+                                {lateLabels.lateLabel}
+                              </span>
+                            )}
+                          {lateLabels.penaltyLabel && (
+                            <span className="rounded-full bg-orange-100 px-2 py-0.5 text-[10px] font-semibold text-orange-800">
+                              {lateLabels.penaltyLabel}
+                            </span>
+                          )}
+                        </>
+                      );
+                    })()}
                   </div>
                   {(effectiveSelected.textbookTitle ||
                     effectiveSelected.chapterTitle ||
@@ -1494,76 +1725,112 @@ export function StudentAssignmentsPanel({
                 </div>
               )}
 
-              {/* Loop 8: Timed Quiz Server-Synced Timer Banner & Start Gate */}
-              {effectiveSelected.timeLimitMinutes && effectiveSelected.timeLimitMinutes > 0 && (
-                <div
-                  className={`mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs ${
-                    remainingSec !== null && remainingSec <= 120
-                      ? "border-rose-300 bg-rose-50 text-rose-800"
-                      : "border-[var(--role-border)] bg-[var(--role-soft)]/80 text-[var(--role-soft-ink)]"
-                  }`}
-                >
-                  <div className="flex items-center gap-2 font-semibold">
-                    <Clock className="h-4 w-4 shrink-0" />
-                    {quizLockedBeforeStart ? (
-                      <span>
-                        {locale === "en"
-                          ? `Timed Quiz (${effectiveSelected.timeLimitMinutes} min) — Click Start to begin server timer`
-                          : `限时测验（限时 ${effectiveSelected.timeLimitMinutes} 分钟）— 点击“开始答题”启动服务端计时`}
-                      </span>
-                    ) : remainingSec !== null ? (
-                      <span className="tabular-nums">
-                        {locale === "en" ? "Remaining Time" : "剩余时间"}:{" "}
-                        {String(Math.floor(remainingSec / 60)).padStart(2, "0")}:
-                        {String(remainingSec % 60).padStart(2, "0")}
-                      </span>
-                    ) : (
-                      <span>
-                        {locale === "en"
-                          ? `Time Limit: ${effectiveSelected.timeLimitMinutes} min`
-                          : `测验限时：${effectiveSelected.timeLimitMinutes} 分钟`}
-                      </span>
+              {/* Loop 8 + Wave 25-1: Timed Quiz Server-Synced Timer Banner & Start Gate */}
+              {effectiveSelected.timeLimitMinutes && effectiveSelected.timeLimitMinutes > 0 && (() => {
+                const alertLevel =
+                  remainingSec !== null ? resolveTimedQuizAlertLevel(remainingSec) : "normal";
+                const startDisabled = startingQuiz || !(policyEval?.canStart ?? !lateLockState.isLocked);
+                const startLockReason = policyEval?.lockReason ?? null;
+                return (
+                  <div
+                    className={`mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs ${
+                      alertLevel === "warn1m" || alertLevel === "expired"
+                        ? "border-rose-300 bg-rose-50 text-rose-800"
+                        : alertLevel === "warn5m"
+                          ? "border-amber-300 bg-amber-50 text-amber-900"
+                          : "border-[var(--role-border)] bg-[var(--role-soft)]/80 text-[var(--role-soft-ink)]"
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center gap-2 font-semibold">
+                      <Clock className="h-4 w-4 shrink-0" />
+                      {quizLockedBeforeStart ? (
+                        <span>
+                          {locale === "en"
+                            ? `Timed Quiz (${effectiveSelected.timeLimitMinutes} min) — Click Start to begin server timer`
+                            : `限时测验（限时 ${effectiveSelected.timeLimitMinutes} 分钟）— 点击“开始答题”启动服务端计时`}
+                        </span>
+                      ) : remainingSec !== null ? (
+                        <>
+                          <span className="tabular-nums">
+                            {locale === "en" ? "Remaining Time" : "剩余时间"}:{" "}
+                            {formatCountdownClock(remainingSec)}
+                          </span>
+                          {alertLevel === "warn5m" && (
+                            <span className="rounded-full bg-amber-200/70 px-2 py-0.5 text-[10px] font-bold text-amber-950">
+                              {locale === "en" ? "Under 5 min left" : "剩余不足 5 分钟"}
+                            </span>
+                          )}
+                          {alertLevel === "warn1m" && (
+                            <span className="rounded-full bg-rose-200/80 px-2 py-0.5 text-[10px] font-bold text-rose-950">
+                              {locale === "en" ? "Under 1 min left" : "剩余不足 1 分钟"}
+                            </span>
+                          )}
+                        </>
+                      ) : (
+                        <span>
+                          {locale === "en"
+                            ? `Time Limit: ${effectiveSelected.timeLimitMinutes} min`
+                            : `测验限时：${effectiveSelected.timeLimitMinutes} 分钟`}
+                        </span>
+                      )}
+                    </div>
+                    {quizLockedBeforeStart && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        {startLockReason && (
+                          <span
+                            data-testid="timed-quiz-start-disabled-reason"
+                            className="text-[11px] font-medium text-rose-700"
+                          >
+                            {formatLatePolicyLockMessage(
+                              startLockReason,
+                              effectiveSelected,
+                              locale,
+                              "start",
+                            )}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          data-testid="start-timed-quiz-btn"
+                          disabled={startDisabled}
+                          onClick={() => void handleStartTimedQuiz()}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--role-primary)] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
+                        >
+                          <Play className="h-3.5 w-3.5" />
+                          {startingQuiz
+                            ? locale === "en"
+                              ? "Starting..."
+                              : "正在开始..."
+                            : locale === "en"
+                              ? "Start Timed Quiz"
+                              : "开始限时答题"}
+                        </button>
+                      </div>
                     )}
+                    {!quizLockedBeforeStart &&
+                      autoSubmitPhaseMap[effectiveSelected.id] === "failed" && (
+                        <button
+                          type="button"
+                          data-testid="panel-timed-quiz-retry-btn"
+                          disabled={submitting}
+                          onClick={() =>
+                            void executeAutoSubmit(effectiveSelected.id, { manualRetry: true })
+                          }
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          {submitting
+                            ? locale === "en"
+                              ? "Retrying..."
+                              : "正在重试..."
+                            : locale === "en"
+                              ? "Retry Submit"
+                              : "重新交卷"}
+                        </button>
+                      )}
                   </div>
-                  {quizLockedBeforeStart && (
-                    <button
-                      type="button"
-                      disabled={startingQuiz}
-                      onClick={() => void handleStartTimedQuiz()}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--role-primary)] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
-                    >
-                      <Play className="h-3.5 w-3.5" />
-                      {startingQuiz
-                        ? locale === "en"
-                          ? "Starting..."
-                          : "正在开始..."
-                        : locale === "en"
-                          ? "Start Timed Quiz"
-                          : "开始限时答题"}
-                    </button>
-                  )}
-                  {!quizLockedBeforeStart &&
-                    autoSubmitPhaseMap[effectiveSelected.id] === "failed" && (
-                      <button
-                        type="button"
-                        disabled={submitting}
-                        onClick={() =>
-                          void executeAutoSubmit(effectiveSelected.id, { manualRetry: true })
-                        }
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
-                      >
-                        <RotateCcw className="h-3.5 w-3.5" />
-                        {submitting
-                          ? locale === "en"
-                            ? "Retrying..."
-                            : "正在重试..."
-                          : locale === "en"
-                            ? "Retry Submit"
-                            : "重新交卷"}
-                      </button>
-                    )}
-                </div>
-              )}
+                );
+              })()}
 
               {/* Structured Quiz Questions */}
               {effectiveSelected.questions.length > 0 && !quizLockedBeforeStart && (
@@ -1935,12 +2202,20 @@ export function StudentAssignmentsPanel({
                           <div className="mt-2 space-y-2">
                             <div className="flex items-center gap-1.5">
                               <input
+                                ref={(el) => {
+                                  shortAnswerInputRefs.current[q.id] = el;
+                                }}
                                 type="text"
                                 value={currentAnswer}
+                                onSelect={(e) => syncShortAnswerSelection(q.id, e.currentTarget)}
+                                onClick={(e) => syncShortAnswerSelection(q.id, e.currentTarget)}
+                                onKeyUp={(e) => syncShortAnswerSelection(q.id, e.currentTarget)}
+                                onBlur={(e) => syncShortAnswerSelection(q.id, e.currentTarget)}
                                 onChange={(e) => {
                                   if (selectedId !== effectiveSelected.id) {
                                     hydrateDraftFromAssignment(effectiveSelected);
                                   }
+                                  syncShortAnswerSelection(q.id, e.currentTarget);
                                   setQuizAnswers((prev) => ({ ...prev, [q.id]: e.target.value }));
                                 }}
                                 placeholder={t.student.quizAnswerPlaceholder}
@@ -1958,7 +2233,7 @@ export function StudentAssignmentsPanel({
                                     ? "border-emerald-400 bg-emerald-50 text-emerald-700"
                                     : "border-slate-200 bg-white text-slate-600 hover:border-emerald-300 hover:text-emerald-700"
                                 }`}
-                                title={locale === "en" ? "Visual formula input" : "可视化公式输入"}
+                                title={locale === "en" ? "Insert inline formula at cursor" : "在光标处插入行内公式"}
                               >
                                 <Sigma className="h-3.5 w-3.5" />
                                 <span>{locale === "en" ? "Formula" : "公式"}</span>
@@ -1966,19 +2241,34 @@ export function StudentAssignmentsPanel({
                             </div>
                             {activeFormulaQuestionId === q.id && (
                               <LazyMathFormulaInput
-                                value={unwrapInlineLatexFormula(currentAnswer)}
+                                value={shortAnswerFormulaDrafts[q.id] ?? ""}
                                 locale={normalizedLocale}
                                 onChange={(latex) => {
-                                  if (selectedId !== effectiveSelected.id) {
-                                    hydrateDraftFromAssignment(effectiveSelected);
-                                  }
-                                  setQuizAnswers((prev) => ({
+                                  setShortAnswerFormulaDrafts((prev) => ({
                                     ...prev,
-                                    [q.id]: wrapInlineLatexFormula(latex),
+                                    [q.id]: latex,
+                                  }));
+                                }}
+                                onInsert={(wrapped) => {
+                                  insertIntoShortAnswer(q.id, wrapped);
+                                  setShortAnswerFormulaDrafts((prev) => ({
+                                    ...prev,
+                                    [q.id]: "",
                                   }));
                                 }}
                                 compact
                               />
+                            )}
+                            {shouldShowShortAnswerFormulaPreview(currentAnswer) && (
+                              <div
+                                data-testid={`short-answer-preview-${q.id}`}
+                                className="rounded-lg border border-[var(--role-border)] bg-[var(--surface-card)] px-3 py-2 text-xs text-[var(--ink-primary)]"
+                              >
+                                <span className="mb-1 block text-[10px] font-semibold text-[var(--ink-muted)]">
+                                  {locale === "en" ? "Live Formula Preview" : "公式混排实时预览"}
+                                </span>
+                                <RichContentRenderer content={currentAnswer} compact />
+                              </div>
                             )}
                           </div>
                         )}
@@ -2264,37 +2554,58 @@ export function StudentAssignmentsPanel({
                   {notice}
                 </p>
               )}
-              {error && <p className="mt-3 text-xs font-medium text-rose-600">{error}</p>}
+              {(error || workspaceAutoSubmitError) && (
+                <p className="mt-3 text-xs font-medium text-rose-600">
+                  {error ?? workspaceAutoSubmitError}
+                </p>
+              )}
 
               {effectiveSelected.submissionStatus !== "graded" &&
-                effectiveSelected.status === "published" && (
+                (effectiveSelected.status === "published" ||
+                  effectiveSelected.status === "closed") && (
                   <>
-                    {lateLockState.isLocked && (
+                    {(policyEval?.isLocked ?? lateLockState.isLocked) && (
                       <div
                         role="alert"
+                        data-testid="assignment-policy-lock-banner"
                         className="mt-4 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800"
                       >
                         <Lock className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
                         <span>
-                          {lateLockState.lockReason === "window_expired"
-                            ? locale === "en"
-                              ? `The ${effectiveSelected.lateWindowMinutes ?? 0}-minute grace window after the deadline has expired. Submissions are now closed.`
-                              : `该作业已超过截止后 ${effectiveSelected.lateWindowMinutes ?? 0} 分钟宽限窗口，当前无法提交或重新提交。`
-                            : locale === "en"
-                              ? "This assignment is past its deadline and locked against late submissions."
-                              : "该作业已过截止时间且设置为「截止即锁定」，当前无法提交或重新提交。"}
+                          {formatLatePolicyLockMessage(
+                            policyEval?.lockReason ?? lateLockState.lockReason,
+                            effectiveSelected,
+                            locale,
+                            "submit",
+                          )}
                         </span>
                       </div>
                     )}
-                    {!lateLockState.isLocked &&
-                      lateLockState.isPastDue &&
-                      lateLockState.graceDeadlineIso && (
+                    {!(policyEval?.isLocked ?? lateLockState.isLocked) &&
+                      (policyEval?.isPastDue ?? lateLockState.isPastDue) &&
+                      (policyEval?.graceDeadlineIso ?? lateLockState.graceDeadlineIso) && (
                         <div className="mt-4 flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-900">
                           <Clock className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
                           <span>
                             {locale === "en"
-                              ? `Past due, but still within the grace window until ${formatLocalDateTime(lateLockState.graceDeadlineIso, locale)}.`
-                              : `已过截止时间，宽限窗口内仍可提交（宽限截止：${formatLocalDateTime(lateLockState.graceDeadlineIso, locale)}）。`}
+                              ? `Past due, but still within the grace window until ${formatStudentDueDateTime(policyEval?.graceDeadlineIso ?? lateLockState.graceDeadlineIso, locale)}.`
+                              : `已过截止时间，宽限窗口内仍可提交（宽限截止：${formatStudentDueDateTime(policyEval?.graceDeadlineIso ?? lateLockState.graceDeadlineIso, locale)}）。`}
+                          </span>
+                        </div>
+                      )}
+                    {!(policyEval?.isLocked ?? lateLockState.isLocked) &&
+                      policyEval?.unsubmitLockReason === "timed_quiz_expired" &&
+                      (effectiveSelected.submissionStatus === "submitted" ||
+                        effectiveSelected.submissionStatus === "late") && (
+                        <div className="mt-4 flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-900">
+                          <Lock className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                          <span>
+                            {formatLatePolicyLockMessage(
+                              "timed_quiz_expired",
+                              effectiveSelected,
+                              locale,
+                              "unsubmit",
+                            )}
                           </span>
                         </div>
                       )}
@@ -2312,7 +2623,21 @@ export function StudentAssignmentsPanel({
                         effectiveSelected.submissionStatus === "late") && (
                         <button
                           type="button"
-                          disabled={unsubmitting || lateLockState.isLocked}
+                          data-testid="unsubmit-assignment-btn"
+                          disabled={
+                            unsubmitting ||
+                            !(policyEval?.canUnsubmit ?? !lateLockState.isLocked)
+                          }
+                          title={
+                            policyEval?.unsubmitLockReason
+                              ? formatLatePolicyLockMessage(
+                                  policyEval.unsubmitLockReason,
+                                  effectiveSelected,
+                                  locale,
+                                  "unsubmit",
+                                )
+                              : undefined
+                          }
                           onClick={() => void handleUnsubmit()}
                           className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2 text-xs font-semibold text-amber-800 transition hover:bg-amber-100 disabled:opacity-50"
                         >
@@ -2322,7 +2647,20 @@ export function StudentAssignmentsPanel({
                       )}
                       <button
                         type="button"
-                        disabled={submitting || lateLockState.isLocked}
+                        data-testid="submit-assignment-btn"
+                        disabled={
+                          submitting || !(policyEval?.canSubmit ?? !lateLockState.isLocked)
+                        }
+                        title={
+                          policyEval?.lockReason
+                            ? formatLatePolicyLockMessage(
+                                policyEval.lockReason,
+                                effectiveSelected,
+                                locale,
+                                "submit",
+                              )
+                            : undefined
+                        }
                         onClick={() => void handleSubmit()}
                         className="btn-3d-emerald inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-xs font-semibold text-white disabled:opacity-50"
                       >

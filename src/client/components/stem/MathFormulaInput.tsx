@@ -124,7 +124,7 @@ export default function MathFormulaInput({
             type="button"
             disabled={disabled}
             onClick={() => setMode((m) => (m === "visual" ? "text" : "visual"))}
-            className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-white px-2 py-0.5 text-[11px] font-medium text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)] disabled:opacity-50"
+            className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--surface-card)] px-2 py-0.5 text-[11px] font-medium text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)] disabled:opacity-50"
           >
             {mode === "visual" ? (
               <>
@@ -162,7 +162,7 @@ export default function MathFormulaInput({
             disabled={disabled}
             title={isEn ? sym.titleEn : sym.titleZh}
             onClick={() => handleQuickSymbol(sym.latex)}
-            className="rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 shadow-2xs transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] hover:text-[var(--role-soft-ink)] disabled:opacity-50"
+            className="rounded-md border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-primary)] shadow-2xs transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] hover:text-[var(--role-soft-ink)] disabled:opacity-50"
           >
             {sym.label}
           </button>
@@ -175,11 +175,11 @@ export default function MathFormulaInput({
             ref={fieldRef}
             read-only={disabled || undefined}
             math-virtual-keyboard-policy="auto"
-            className="block w-full rounded-lg border border-[var(--role-border)] bg-white px-3 py-2 text-base text-slate-900 shadow-inner focus-within:border-[var(--role-primary)] focus-within:ring-2 focus-within:ring-[var(--role-border)]"
+            className="block w-full rounded-lg border border-[var(--role-border)] bg-[var(--surface-input)] px-3 py-2 text-base text-[var(--ink-primary)] shadow-inner focus-within:border-[var(--role-primary)] focus-within:bg-[var(--surface-input-focus)] focus-within:ring-2 focus-within:ring-[var(--role-border)]"
             style={{ minHeight: compact ? "38px" : "46px" }}
           />
         ) : (
-          <div className="flex h-11 items-center justify-center rounded-lg border border-[var(--role-border)] bg-white text-xs text-slate-500">
+          <div className="flex h-11 items-center justify-center rounded-lg border border-[var(--role-border)] bg-[var(--surface-input)] text-xs text-[var(--ink-muted)]">
             {isEn ? "Loading formula keyboard..." : "正在按需加载公式键盘…"}
           </div>
         )
@@ -195,7 +195,7 @@ export default function MathFormulaInput({
               ? "Enter LaTeX e.g. \\frac{1}{2} or x^2 + 2x + 1"
               : "输入 LaTeX，例如 \\frac{1}{2} 或 \\ce{2H2 + O2 -> 2H2O}")
           }
-          className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-xs text-slate-800 focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+          className="w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-2 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
         />
       )}
     </div>
