@@ -46,6 +46,8 @@ export const API_ERROR_CODES = [
   // Assignments, grading & attendance
   "INVALID_SCORE",
   "ALREADY_GRADED",
+  "LATE_SUBMISSION_BLOCKED",
+  "LATE_WINDOW_EXPIRED",
   "REMIND_COOLDOWN",
   "TIMETABLE_CONFLICT",
   "INVALID_CLASS_NAME",

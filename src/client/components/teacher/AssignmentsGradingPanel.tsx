@@ -265,6 +265,7 @@ export function AssignmentsGradingPanel({
   const [targetMode, setTargetMode] = useState<"all" | "groups" | "students">("all");
   const [selectedTargetGroupIds, setSelectedTargetGroupIds] = useState<string[]>([]);
   const [selectedTargetStudentIds, setSelectedTargetStudentIds] = useState<string[]>([]);
+  const [targetSelectionError, setTargetSelectionError] = useState<string | null>(null);
   const [lockedTargetStudent, setLockedTargetStudent] = useState<{
     id: string;
     name: string;
@@ -522,6 +523,7 @@ export function AssignmentsGradingPanel({
     setTargetMode("all");
     setSelectedTargetGroupIds([]);
     setSelectedTargetStudentIds([]);
+    setTargetSelectionError(null);
     setLockedTargetStudent(null);
     setPendingLayerFilter(null);
     setLayerAutoMatchBanner(null);
@@ -948,6 +950,25 @@ export function AssignmentsGradingPanel({
   ) {
     if (e) e.preventDefault();
     if (!selectedClassId || !hasAnyTitle) return;
+    if (targetMode === "groups" && selectedTargetGroupIds.length === 0) {
+      const msg =
+        locale === "en"
+          ? "Please select at least one study group, or switch to Whole Class before saving."
+          : "请至少选择一个分层学习小组，或切换为「全班学生」后再提交。";
+      setTargetSelectionError(msg);
+      setAsgError(msg);
+      return;
+    }
+    if (targetMode === "students" && selectedTargetStudentIds.length === 0) {
+      const msg =
+        locale === "en"
+          ? "Please select at least one target student, or switch to Whole Class before saving."
+          : "请至少选择一名目标学生，或切换为「全班学生」后再提交。";
+      setTargetSelectionError(msg);
+      setAsgError(msg);
+      return;
+    }
+    setTargetSelectionError(null);
     setSavingAsg(true);
     setAsgError(null);
     setAsgNotice(null);
@@ -987,6 +1008,7 @@ export function AssignmentsGradingPanel({
         knowledgePoints: parsedKnowledgePoints,
         questions,
         rubric,
+        targetScope: targetMode,
         targetGroupIds: resolvedTargetGroupIds,
         targetStudentIds: resolvedTargetStudentIds,
         latePolicy,
@@ -3567,6 +3589,7 @@ export function AssignmentsGradingPanel({
                             type="button"
                             onClick={() => {
                               setTargetMode(mode);
+                              setTargetSelectionError(null);
                               setLayerAutoMatchBanner(null);
                             }}
                             className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
@@ -3600,13 +3623,14 @@ export function AssignmentsGradingPanel({
                                   <button
                                     key={grp.id}
                                     type="button"
-                                    onClick={() =>
+                                    onClick={() => {
+                                      setTargetSelectionError(null);
                                       setSelectedTargetGroupIds((prev) =>
                                         prev.includes(grp.id)
                                           ? prev.filter((id) => id !== grp.id)
                                           : [...prev, grp.id],
-                                      )
-                                    }
+                                      );
+                                    }}
                                     className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                                       checked
                                         ? "border-[var(--role-primary)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
@@ -3645,13 +3669,14 @@ export function AssignmentsGradingPanel({
                                   <button
                                     key={stu.studentId}
                                     type="button"
-                                    onClick={() =>
+                                    onClick={() => {
+                                      setTargetSelectionError(null);
                                       setSelectedTargetStudentIds((prev) =>
                                         prev.includes(stu.studentId)
                                           ? prev.filter((id) => id !== stu.studentId)
                                           : [...prev, stu.studentId],
-                                      )
-                                    }
+                                      );
+                                    }}
                                     className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                                       checked
                                         ? "border-[var(--role-primary)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
@@ -3665,6 +3690,14 @@ export function AssignmentsGradingPanel({
                             )}
                           </div>
                         </div>
+                      )}
+                      {targetSelectionError && (
+                        <p
+                          role="alert"
+                          className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-medium text-rose-700"
+                        >
+                          {targetSelectionError}
+                        </p>
                       )}
                     </>
                   )}

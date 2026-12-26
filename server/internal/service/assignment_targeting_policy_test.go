@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/db"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
@@ -286,6 +287,76 @@ func TestWave16_StudyGroupsTargetingLatePolicyAndDualReminders(t *testing.T) {
 	if _, err := asgSvc.SubmitAssignment(ctx, stu2, targetedAsgID, SubmitAssignmentInput{Content: "done"}); err != nil {
 		t.Fatalf("stu2 submit failed: %v", err)
 	}
+
+	// 2b. Verify Gradebook targeted denominators, Student 360 filtering, AI Weekly Report filtering, and targetScope validation
+	gb, err := asgSvc.GetClassGradebook(ctx, teacher, cls.ID)
+	if err != nil {
+		t.Fatalf("GetClassGradebook failed: %v", err)
+	}
+	gbAsgs := gb["assignments"].([]gradebookAssignmentCol)
+	if len(gbAsgs) != 1 || gbAsgs[0].TargetStudentCount != 2 || gbAsgs[0].CompletionRate != 50 {
+		t.Fatalf("expected gradebook targeted assignment TargetStudentCount=2 CompletionRate=50, got %+v", gbAsgs)
+	}
+	if gb["overallCompletion"] != 50.0 {
+		t.Fatalf("expected gradebook overallCompletion=50, got %v", gb["overallCompletion"])
+	}
+	gbStudents := gb["students"].([]map[string]any)
+	for _, row := range gbStudents {
+		if row["studentId"] == stu3.ID {
+			scoresMap := row["scores"].(map[string]any)
+			cell := scoresMap[targetedAsgID].(map[string]any)
+			if cell["status"] != "not_assigned" {
+				t.Fatalf("expected stu3 cell status=not_assigned, got %+v", cell)
+			}
+			if row["totalAssignments"] != 0 || row["completionRate"] != 0.0 {
+				t.Fatalf("expected stu3 totalAssignments=0 completionRate=0, got total=%v rate=%v", row["totalAssignments"], row["completionRate"])
+			}
+		}
+	}
+
+	twRepo := repository.NewTeacherWorkflowRepository(pool)
+	twSvc := NewTeacherWorkflowService(twRepo, asgRepo, classRepo, nil)
+	profileStu1, err := twSvc.GetStudentProfile360(ctx, teacher, cls.ID, stu1.ID)
+	if err != nil {
+		t.Fatalf("GetStudentProfile360 stu1 failed: %v", err)
+	}
+	if len(profileStu1["recentScores"].([]map[string]any)) != 1 {
+		t.Fatalf("expected stu1 360 profile to include 1 targeted assignment, got %d", len(profileStu1["recentScores"].([]map[string]any)))
+	}
+	profileStu3, err := twSvc.GetStudentProfile360(ctx, teacher, cls.ID, stu3.ID)
+	if err != nil {
+		t.Fatalf("GetStudentProfile360 stu3 failed: %v", err)
+	}
+	if len(profileStu3["recentScores"].([]map[string]any)) != 0 {
+		t.Fatalf("expected stu3 360 profile to exclude non-target assignment, got %d", len(profileStu3["recentScores"].([]map[string]any)))
+	}
+
+	aiRepo := repository.NewAIRepository(pool)
+	startDate := time.Now().UTC().Add(-24 * time.Hour).Format("2006-01-02")
+	endDate := time.Now().UTC().Add(72 * time.Hour).Format("2006-01-02")
+	aggStu1, err := aiRepo.AggregateWeeklyPeriodData(ctx, stu1.ID, []string{cls.ID}, startDate, endDate, "zh-CN")
+	if err != nil {
+		t.Fatalf("AggregateWeeklyPeriodData stu1 failed: %v", err)
+	}
+	if aggStu1.TotalAssignments != 1 {
+		t.Fatalf("expected stu1 AI weekly report TotalAssignments=1, got %d", aggStu1.TotalAssignments)
+	}
+	aggStu3, err := aiRepo.AggregateWeeklyPeriodData(ctx, stu3.ID, []string{cls.ID}, startDate, endDate, "zh-CN")
+	if err != nil {
+		t.Fatalf("AggregateWeeklyPeriodData stu3 failed: %v", err)
+	}
+	if aggStu3.TotalAssignments != 0 {
+		t.Fatalf("expected stu3 AI weekly report TotalAssignments=0, got %d", aggStu3.TotalAssignments)
+	}
+
+	_, _, err = asgSvc.CreateClassAssignment(ctx, teacher, cls.ID, CreateAssignmentInput{
+		TitleZh: "空分组拦截", DueAt: dueFuture, TargetScope: "groups", TargetGroupIDs: []string{},
+	})
+	assertAPIErrorStatus(t, err, http.StatusBadRequest, "empty groups with targetScope=groups")
+	_, _, err = asgSvc.CreateClassAssignment(ctx, teacher, cls.ID, CreateAssignmentInput{
+		TitleZh: "空学生拦截", DueAt: dueFuture, TargetScope: "students", TargetStudentIDs: []string{},
+	})
+	assertAPIErrorStatus(t, err, http.StatusBadRequest, "empty students with targetScope=students")
 	remRes, err := asgSvc.RemindMissingStudents(ctx, teacher, targetedAsgID, nil)
 	if err != nil {
 		t.Fatalf("RemindMissingStudents failed: %v", err)
@@ -1058,3 +1129,119 @@ func TestRunAutoRemindOnce_PostgresBatchQueryBoundAndRollbackRetry(t *testing.T)
 		t.Fatalf("expected constant-bounded SQL queries (<=15) for %d assignments, got %d", numAssignments, queries)
 	}
 }
+
+func TestValidateTargetScope(t *testing.T) {
+	// Legacy callers omitting targetScope remain backward-compatible with empty arrays
+	if scope, err := validateTargetScope("", 0, 0); err != nil || scope != "" {
+		t.Fatalf("omitted targetScope should allow legacy empty arrays, got scope=%q err=%v", scope, err)
+	}
+	if scope, err := validateTargetScope("all", 0, 0); err != nil || scope != "all" {
+		t.Fatalf("targetScope=all should succeed, got scope=%q err=%v", scope, err)
+	}
+	if scope, err := validateTargetScope("groups", 1, 0); err != nil || scope != "groups" {
+		t.Fatalf("targetScope=groups with groupCount=1 should succeed, got scope=%q err=%v", scope, err)
+	}
+	if scope, err := validateTargetScope("students", 0, 2); err != nil || scope != "students" {
+		t.Fatalf("targetScope=students with studentCount=2 should succeed, got scope=%q err=%v", scope, err)
+	}
+
+	// Non-all scopes with empty targets must return 400 VALIDATION_ERROR
+	for _, tc := range []struct {
+		name     string
+		scope    string
+		groups   int
+		students int
+	}{
+		{"empty groups", "groups", 0, 0},
+		{"empty students", "students", 0, 0},
+		{"groups scope but only students provided", "groups", 0, 2},
+		{"students scope but only groups provided", "students", 1, 0},
+		{"unknown scope", "invalid_scope", 1, 1},
+	} {
+		_, err := validateTargetScope(tc.scope, tc.groups, tc.students)
+		var apiErr *apierror.AppError
+		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusBadRequest || apiErr.Code != "VALIDATION_ERROR" {
+			t.Fatalf("%s: expected 400 VALIDATION_ERROR, got %v", tc.name, err)
+		}
+	}
+}
+
+func TestComputeGradebookTargetedMatrix(t *testing.T) {
+	// 10 students in class; 1 targeted assignment for 2 students (s1, s2), only s1 submitted & graded 80/100
+	students := make([]repository.ClassStudentSummary, 10)
+	for i := range 10 {
+		id := fmt.Sprintf("stu_%02d", i+1)
+		students[i] = repository.ClassStudentSummary{
+			StudentID:     id,
+			DisplayName:   fmt.Sprintf("学生%02d", i+1),
+			DisplayNameEn: fmt.Sprintf("Student %02d", i+1),
+		}
+	}
+	asgList := []gradebookAssignmentCol{
+		{
+			ID:        "asg_targeted",
+			TitleZh:   "定向补弱",
+			TitleEn:   "Targeted Drill",
+			Type:      "homework",
+			MaxScore:  100,
+			Status:    "published",
+			TargetSet: parseTargetStudentIDSet(`["stu_01","stu_02"]`),
+		},
+	}
+	score80 := 80.0
+	subMatrix := map[string]map[string]gradebookCellData{
+		"stu_01": {
+			"asg_targeted": {
+				SubmissionID: "sub_1",
+				Status:       "graded",
+				Score:        &score80,
+			},
+		},
+	}
+
+	res := computeGradebookTargetedMatrix(students, asgList, subMatrix, false, nil, "normalize")
+
+	// Assignment completion rate denominator must be 2 (not 10): 1/2 = 50%
+	if asgList[0].TargetStudentCount != 2 || asgList[0].SubmittedCount != 1 || asgList[0].CompletionRate != 50 {
+		t.Fatalf("unexpected targeted assignment stats: %+v", asgList[0])
+	}
+	if res.totalExpectedCells != 2 || res.totalSubmittedCell != 1 {
+		t.Fatalf("expected totalExpectedCells=2 totalSubmitted=1, got expected=%d submitted=%d", res.totalExpectedCells, res.totalSubmittedCell)
+	}
+
+	// Verify s1 (target, submitted), s2 (target, pending), s3..s10 (not_assigned, 0% safe without div-by-zero)
+	for _, row := range res.studentRows {
+		sid := row["studentId"].(string)
+		scores := row["scores"].(map[string]any)
+		switch sid {
+		case "stu_01":
+			if row["totalAssignments"] != 1 || row["submittedCount"] != 1 || row["completionRate"] != 100.0 {
+				t.Fatalf("unexpected stu_01 row: %+v", row)
+			}
+			avg := row["averageScore"].(*float64)
+			if avg == nil || *avg != 80 {
+				t.Fatalf("expected stu_01 averageScore=80, got %v", avg)
+			}
+		case "stu_02":
+			cell := scores["asg_targeted"].(map[string]any)
+			if cell["status"] != "pending" {
+				t.Fatalf("expected stu_02 cell status=pending, got %+v", cell)
+			}
+			if row["totalAssignments"] != 1 || row["completionRate"] != 0.0 {
+				t.Fatalf("unexpected stu_02 row: %+v", row)
+			}
+		default:
+			cell := scores["asg_targeted"].(map[string]any)
+			if cell["status"] != "not_assigned" || cell["score"] != nil {
+				t.Fatalf("expected %s cell status=not_assigned, got %+v", sid, cell)
+			}
+			if row["totalAssignments"] != 0 || row["completionRate"] != 0.0 {
+				t.Fatalf("expected %s totalAssignments=0 completionRate=0, got total=%v rate=%v", sid, row["totalAssignments"], row["completionRate"])
+			}
+			if row["averageScore"].(*float64) != nil {
+				t.Fatalf("expected %s averageScore=nil, got %v", sid, row["averageScore"])
+			}
+		}
+	}
+}
+

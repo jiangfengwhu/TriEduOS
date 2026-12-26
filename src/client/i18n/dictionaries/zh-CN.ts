@@ -376,6 +376,8 @@ export const zhCN: TranslationDictionary = {
     MAIL_DELIVERY_FAILED: "重置邮件发送失败，请稍后重试，或联系任课教师/学校管理员获取一次性重置口令。",
     INVALID_CURRENT_PASSWORD: "当前密码不正确，请重新输入。",
     RATE_LIMITED: "操作过于频繁，请稍后再试。",
+    LATE_SUBMISSION_BLOCKED: "该作业已超过截止时间且不支持逾期补交，无法提交。",
+    LATE_WINDOW_EXPIRED: "该作业已超过逾期宽限窗口，无法继续提交。",
     REMIND_COOLDOWN: "距离上次催促不足 5 分钟，请稍后再试。",
     TIMETABLE_CONFLICT: "排课存在时间冲突（班级、教师或教室重叠），请调整后再保存。",
     DAG_CYCLE_DETECTED: "知识图谱连线存在闭环（必须保持有向无环图 DAG），请调整前置关系。",

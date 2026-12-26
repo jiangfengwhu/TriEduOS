@@ -6,6 +6,7 @@ import type {
   ParentChildHubResponse,
   StudentTimetableSlot,
 } from "../../shared/types";
+import { formatLocalDateTime } from "./datetime";
 
 const ORDERED_DAYS: DayOfWeek[] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
@@ -91,11 +92,13 @@ export function buildTodayCompanionSummary(
       pendingCount++;
       const dueMs = Date.parse(asg.dueAt);
       if (!Number.isNaN(dueMs)) {
-        const dueKey = getLocalDateKey(new Date(dueMs));
-        if (dueKey === todayDateKey) {
-          dueTodayCount++;
-        } else if (dueMs < nowMs) {
+        if (dueMs < nowMs) {
           overdueCount++;
+        } else {
+          const dueKey = getLocalDateKey(new Date(dueMs));
+          if (dueKey === todayDateKey) {
+            dueTodayCount++;
+          }
         }
       }
     }
@@ -212,11 +215,12 @@ export function buildHomeworkTutoringContext(
   asg: ParentChildAssignmentItem,
   childName: string,
   locale: "zh-CN" | "en",
+  timeZone?: string,
 ): { prompt: string; entity: AgentFocusedEntity } {
   const title = locale === "en" ? asg.titleEn || asg.titleZh : asg.titleZh || asg.titleEn;
   const subject =
     locale === "en" ? asg.courseNameEn || asg.courseNameZh : asg.courseNameZh || asg.courseNameEn;
-  const dueDate = asg.dueAt ? asg.dueAt.slice(0, 10) : "";
+  const dueDate = asg.dueAt ? formatLocalDateTime(asg.dueAt, locale, timeZone) : "";
   const feedbackText = asg.feedback?.trim() || "";
   const childLabel = childName || (locale === "en" ? "my child" : "孩子");
 
