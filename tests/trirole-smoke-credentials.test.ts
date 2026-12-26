@@ -2,7 +2,12 @@ import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { beforeAll, describe, expect, it } from "vitest";
+import { AuthScreen } from "../src/client/components/AuthScreen";
+import { I18nProvider } from "../src/client/i18n/context";
+import { ThemeProvider } from "../src/client/theme/context";
 
 const ROOT = resolve(process.cwd());
 const SMOKE_SCRIPT = resolve(ROOT, "e2e/trirole-smoke.mjs");
@@ -53,6 +58,9 @@ interface ResolvedAuthPlan {
 
 interface SmokeModuleExports {
   DESKTOP_NAV_SELECTOR: string;
+  LOGIN_IDENTIFIER_SELECTOR: string;
+  LOGIN_PASSWORD_SELECTOR: string;
+  LOGIN_SUBMIT_SELECTOR: string;
   resolveRoleAuthPlan: (
     argv?: string[],
     env?: Record<string, string | undefined>,
@@ -61,6 +69,9 @@ interface SmokeModuleExports {
 
 let resolveRoleAuthPlanFn: SmokeModuleExports["resolveRoleAuthPlan"];
 let desktopNavSelector: string;
+let loginIdentifierSelector: string;
+let loginPasswordSelector: string;
+let loginSubmitSelector: string;
 
 function evalResolveRoleAuthPlan(
   argv: string[],
@@ -112,6 +123,9 @@ describe("trirole-smoke credential auth & backward compatibility", () => {
     const mod = (await import(moduleUrl)) as SmokeModuleExports;
     resolveRoleAuthPlanFn = mod.resolveRoleAuthPlan;
     desktopNavSelector = mod.DESKTOP_NAV_SELECTOR;
+    loginIdentifierSelector = mod.LOGIN_IDENTIFIER_SELECTOR;
+    loginPasswordSelector = mod.LOGIN_PASSWORD_SELECTOR;
+    loginSubmitSelector = mod.LOGIN_SUBMIT_SELECTOR;
   });
 
   it("fails fast in --live mode when credential env vars are missing and lists all missing keys", () => {
@@ -466,5 +480,51 @@ describe("trirole-smoke credential auth & backward compatibility", () => {
     expect(scriptContent).not.toMatch(/locator\(["']aside nav["']\)/);
     const usages = scriptContent.match(/page\.locator\(DESKTOP_NAV_SELECTOR\)/g) ?? [];
     expect(usages.length).toBe(3);
+  });
+
+  it("keeps login form locator contract aligned between AuthScreen and trirole-smoke (supporting email, phone, and student ID)", () => {
+    // 1. trirole-smoke exports and uses resilient login selectors instead of hardcoded form input[type="email"]
+    expect(loginIdentifierSelector).toContain('form input[data-testid="auth-login-identifier-input"]');
+    expect(loginIdentifierSelector).toContain('form input[name="identifier"]');
+    expect(loginIdentifierSelector).toContain('form input[name="email"]');
+    expect(loginIdentifierSelector).toContain('form input[autocomplete="username"]');
+    expect(loginIdentifierSelector).toContain('form input[type="email"]');
+    expect(loginIdentifierSelector).toContain('form input[type="text"]');
+
+    expect(loginPasswordSelector).toContain('form input[data-testid="auth-login-password-input"]');
+    expect(loginPasswordSelector).toContain('form input[name="password"]');
+    expect(loginPasswordSelector).toContain('form input[type="password"]');
+    expect(loginPasswordSelector).toContain('form input[autocomplete="current-password"]');
+
+    expect(loginSubmitSelector).toContain('form button[data-testid="auth-login-submit"]');
+    expect(loginSubmitSelector).toContain('form button[type="submit"]');
+
+    const scriptContent = readFileSync(SMOKE_SCRIPT, "utf8");
+    expect(scriptContent).not.toMatch(/page\.locator\(['"]form input\[type="email"\]['"]\)/);
+    expect(scriptContent).toContain("page.locator(LOGIN_IDENTIFIER_SELECTOR)");
+    expect(scriptContent).toContain("page.locator(LOGIN_PASSWORD_SELECTOR)");
+    expect(scriptContent).toContain("page.locator(LOGIN_SUBMIT_SELECTOR)");
+
+    // 2. AuthScreen in login mode renders semantic testids/names matching the smoke selectors
+    const loginHtml = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        null,
+        createElement(
+          ThemeProvider,
+          null,
+          createElement(AuthScreen, {
+            onAuthenticated: () => {},
+            initialMode: "login",
+          }),
+        ),
+      ),
+    );
+    expect(loginHtml).toContain('data-testid="auth-login-identifier-input"');
+    expect(loginHtml).toContain('name="identifier"');
+    expect(loginHtml).toMatch(/autocomplete="username"/i);
+    expect(loginHtml).toContain('data-testid="auth-login-password-input"');
+    expect(loginHtml).toContain('name="password"');
+    expect(loginHtml).toContain('data-testid="auth-login-submit"');
   });
 });
