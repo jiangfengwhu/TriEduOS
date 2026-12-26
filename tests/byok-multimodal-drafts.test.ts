@@ -46,9 +46,9 @@ describe("BYOK quota recovery, multimodal chat attachments & Socratic draft isol
     expect(html).toContain("geometry-note.png");
   });
 
-  it("defaults AIProviderModal to personal BYOK tab for student and parent roles without exposing school tab", () => {
+  it("defaults AIProviderModal to personal BYOK tab for teacher, student, and parent roles without exposing school tab", () => {
     const defaultSettings = createDefaultAISettings();
-    for (const role of ["student", "parent"] as const) {
+    for (const role of ["teacher", "student", "parent"] as const) {
       const html = renderToStaticMarkup(
         createElement(
           I18nProvider,
@@ -68,11 +68,11 @@ describe("BYOK quota recovery, multimodal chat attachments & Socratic draft isol
         ),
       );
       expect(html).not.toContain("保存并全校生效");
-      expect(html).not.toContain("学校级共享 AI 配置");
+      expect(html).not.toContain("学校级共享配置");
       expect(html).toContain("API Key");
     }
 
-    const teacherHtml = renderToStaticMarkup(
+    const adminHtml = renderToStaticMarkup(
       createElement(
         I18nProvider,
         null,
@@ -83,15 +83,15 @@ describe("BYOK quota recovery, multimodal chat attachments & Socratic draft isol
             open: true,
             providersData: null,
             aiSettings: defaultSettings,
-            userRole: "teacher",
+            userRole: "admin",
             onClose: () => {},
             onSaveSettings: () => {},
           }),
         ),
       ),
     );
-    expect(teacherHtml).toContain("保存并全校生效");
-    expect(teacherHtml).toContain("启用学校级共享 AI 配置");
+    expect(adminHtml).toContain("保存并全校生效");
+    expect(adminHtml).toContain("启用学校级共享 AI 配置");
   });
 
   it("renders BYOK recovery CTA in InlineErrorAlert when errorCode is AI_DAILY_QUOTA_EXCEEDED", () => {

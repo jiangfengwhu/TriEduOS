@@ -113,7 +113,7 @@ export function AuthScreen({
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [displayName, setDisplayName] = useState("");
-  const [role, setRole] = useState<WorkspaceRole>(deepLinkLock.lockedRole ?? "teacher");
+  const [role, setRole] = useState<WorkspaceRole>(deepLinkLock.lockedRole ?? "student");
   const [activeSlideIndex, setActiveSlideIndex] = useState(0);
   const [isCarouselPaused, setIsCarouselPaused] = useState(false);
   const [registerConfirmPassword, setRegisterConfirmPassword] = useState("");
@@ -366,7 +366,6 @@ export function AuthScreen({
     label: string;
     icon: React.ReactNode;
   }> = [
-    { value: "teacher", label: t.roles.teacher, icon: <School className="h-3.5 w-3.5 shrink-0" /> },
     { value: "student", label: t.roles.student, icon: <GraduationCap className="h-3.5 w-3.5 shrink-0" /> },
     { value: "parent", label: t.roles.parent, icon: <HeartHandshake className="h-3.5 w-3.5 shrink-0" /> },
   ];
@@ -1172,13 +1171,21 @@ export function AuthScreen({
                                 </span>
                               </div>
                             ) : (
-                              <SegmentedControl
-                                value={role}
-                                onValueChange={setRole}
-                                options={roleSegmentOptions}
-                                ariaLabel={t.auth.selectRoleLabel}
-                                size="sm"
-                              />
+                              <>
+                                <SegmentedControl
+                                  value={role}
+                                  onValueChange={setRole}
+                                  options={roleSegmentOptions}
+                                  ariaLabel={t.auth.selectRoleLabel}
+                                  size="sm"
+                                />
+                                <p
+                                  data-testid="teacher-admin-provision-notice"
+                                  className="mt-2 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)]/60 px-2.5 py-1.5 text-[11px] leading-relaxed text-[var(--ink-secondary)]"
+                                >
+                                  {t.auth.teacherAccountAdminOnlyHint}
+                                </p>
+                              </>
                             )}
                           </div>
                         </motion.div>

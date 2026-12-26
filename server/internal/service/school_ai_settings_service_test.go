@@ -8,9 +8,11 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
@@ -100,16 +102,18 @@ func TestSchoolAISettingsService_RBACAndTenantIsolation(t *testing.T) {
 	reg := ai.NewRegistry(config.AIConfig{DefaultProvider: "openai"}, nil)
 	svc := NewSchoolAISettingsService(store, cipher, reg, true)
 
+	adminA := &auth.AuthUser{ID: "usr_adm_a", SchoolID: "school_a", Role: "admin"}
+	demoAdminA := &auth.AuthUser{ID: "usr_adm_demo", SchoolID: "school_a", Role: "admin", IsDemo: true}
 	teacherA := &auth.AuthUser{ID: "usr_t_a", SchoolID: "school_a", Role: "teacher"}
 	studentA := &auth.AuthUser{ID: "usr_s_a", SchoolID: "school_a", Role: "student"}
 	parentA := &auth.AuthUser{ID: "usr_p_a", SchoolID: "school_a", Role: "parent"}
-	teacherB := &auth.AuthUser{ID: "usr_t_b", SchoolID: "school_b", Role: "teacher"}
+	adminB := &auth.AuthUser{ID: "usr_adm_b", SchoolID: "school_b", Role: "admin"}
 	studentB := &auth.AuthUser{ID: "usr_s_b", SchoolID: "school_b", Role: "student"}
 
-	// 学生与家长禁止读写学校级 AI 配置（403）
-	for _, forbiddenUser := range []*auth.AuthUser{studentA, parentA} {
+	// 普通教师、学生、家长与演示管理员均禁止读写、测试或删除学校级 AI 配置（403）
+	for _, forbiddenUser := range []*auth.AuthUser{teacherA, studentA, parentA, demoAdminA} {
 		if _, err := svc.GetSchoolSettings(context.Background(), forbiddenUser); err == nil {
-			t.Fatalf("expected 403 for role=%s on GetSchoolSettings", forbiddenUser.Role)
+			t.Fatalf("expected 403 for role=%s isDemo=%v on GetSchoolSettings", forbiddenUser.Role, forbiddenUser.IsDemo)
 		} else {
 			var appErr *apierror.AppError
 			if !errors.As(err, &appErr) || appErr.Status != http.StatusForbidden {
@@ -119,20 +123,43 @@ func TestSchoolAISettingsService_RBACAndTenantIsolation(t *testing.T) {
 		if _, err := svc.UpsertSchoolSettings(context.Background(), forbiddenUser, UpsertSchoolAISettingsInput{
 			Provider: "openai", APIKey: "sk-1234567890", IsEnabled: true,
 		}); err == nil {
-			t.Fatalf("expected 403 for role=%s on UpsertSchoolSettings", forbiddenUser.Role)
+			t.Fatalf("expected 403 for role=%s isDemo=%v on UpsertSchoolSettings", forbiddenUser.Role, forbiddenUser.IsDemo)
+		} else {
+			var appErr *apierror.AppError
+			if !errors.As(err, &appErr) || appErr.Status != http.StatusForbidden {
+				t.Fatalf("expected 403 Forbidden, got %v", err)
+			}
+		}
+		if err := svc.DeleteSchoolSettings(context.Background(), forbiddenUser); err == nil {
+			t.Fatalf("expected 403 for role=%s isDemo=%v on DeleteSchoolSettings", forbiddenUser.Role, forbiddenUser.IsDemo)
+		} else {
+			var appErr *apierror.AppError
+			if !errors.As(err, &appErr) || appErr.Status != http.StatusForbidden {
+				t.Fatalf("expected 403 Forbidden, got %v", err)
+			}
+		}
+		if _, err := svc.TestSchoolSettings(context.Background(), forbiddenUser, TestSchoolAISettingsInput{
+			Provider: "openai", APIKey: "sk-1234567890",
+		}); err == nil {
+			t.Fatalf("expected 403 for role=%s isDemo=%v on TestSchoolSettings", forbiddenUser.Role, forbiddenUser.IsDemo)
+		} else {
+			var appErr *apierror.AppError
+			if !errors.As(err, &appErr) || appErr.Status != http.StatusForbidden {
+				t.Fatalf("expected 403 Forbidden, got %v", err)
+			}
 		}
 	}
 
-	// 教师 A 保存学校 A 的加密配置
+	// 管理员 A 保存学校 A 的加密配置
 	rawKey := "sk-school-a-secret-9876543210"
-	viewA, err := svc.UpsertSchoolSettings(context.Background(), teacherA, UpsertSchoolAISettingsInput{
+	viewA, err := svc.UpsertSchoolSettings(context.Background(), adminA, UpsertSchoolAISettingsInput{
 		Provider:  "openai",
 		Model:     "gpt-4o",
 		APIKey:    rawKey,
 		IsEnabled: true,
 	})
 	if err != nil {
-		t.Fatalf("UpsertSchoolSettings(teacherA) failed: %v", err)
+		t.Fatalf("UpsertSchoolSettings(adminA) failed: %v", err)
 	}
 	if !viewA.HasAPIKey || viewA.KeyHint != "sk-****3210" || !viewA.IsEnabled || viewA.EffectiveSource != "school" {
 		t.Fatalf("unexpected viewA: %+v", viewA)
@@ -144,10 +171,10 @@ func TestSchoolAISettingsService_RBACAndTenantIsolation(t *testing.T) {
 		t.Fatalf("expected AES-256-GCM ciphertext without plaintext, got %+v", storedA)
 	}
 
-	// 验证租户隔离：教师 B 读不到学校 A 的配置
-	viewB, err := svc.GetSchoolSettings(context.Background(), teacherB)
+	// 验证租户隔离：管理员 B 读不到学校 A 的配置
+	viewB, err := svc.GetSchoolSettings(context.Background(), adminB)
 	if err != nil {
-		t.Fatalf("GetSchoolSettings(teacherB) failed: %v", err)
+		t.Fatalf("GetSchoolSettings(adminB) failed: %v", err)
 	}
 	if viewB.Configured || viewB.HasAPIKey || viewB.EffectiveSource != "mock" {
 		t.Fatalf("expected school_b isolated and unconfigured, got %+v", viewB)
@@ -163,8 +190,8 @@ func TestSchoolAISettingsService_RBACAndTenantIsolation(t *testing.T) {
 		t.Fatalf("expected mock degraded status for studentB, got %+v", statusStudentB)
 	}
 
-	// 验证密钥轮换不传新 Key 时保留旧密文
-	updatedA, err := svc.UpsertSchoolSettings(context.Background(), teacherA, UpsertSchoolAISettingsInput{
+	// 验证端点不变时仅改模型可保留旧密文
+	updatedA, err := svc.UpsertSchoolSettings(context.Background(), adminA, UpsertSchoolAISettingsInput{
 		Provider:  "openai",
 		Model:     "gpt-4o-mini",
 		IsEnabled: true,
@@ -182,7 +209,7 @@ func TestSchoolAISettingsService_SSRFProtection(t *testing.T) {
 	cipher := ai.NewSecretCipher("test-master-key", "jwt")
 	reg := ai.NewRegistry(config.AIConfig{DefaultProvider: "openai"}, nil)
 	svc := NewSchoolAISettingsService(store, cipher, reg, true)
-	teacher := &auth.AuthUser{ID: "usr_t_1", SchoolID: "school_1", Role: "teacher"}
+	admin := &auth.AuthUser{ID: "usr_adm_1", SchoolID: "school_1", Role: "admin"}
 
 	blockedURLs := []string{
 		"http://127.0.0.1:8080/v1",
@@ -192,7 +219,7 @@ func TestSchoolAISettingsService_SSRFProtection(t *testing.T) {
 		"ftp://api.openai.com/v1",
 	}
 	for _, u := range blockedURLs {
-		_, err := svc.UpsertSchoolSettings(context.Background(), teacher, UpsertSchoolAISettingsInput{
+		_, err := svc.UpsertSchoolSettings(context.Background(), admin, UpsertSchoolAISettingsInput{
 			Provider:  "custom",
 			BaseURL:   u,
 			APIKey:    "sk-test-12345678",
@@ -233,9 +260,9 @@ func TestSchoolAISettingsService_TestConnectionWithStoredEncryptedKey(t *testing
 	cipher := ai.NewSecretCipher("master-key-xyz", "jwt")
 	reg := ai.NewRegistry(config.AIConfig{DefaultProvider: "openai"}, srv.Client())
 	svc := NewSchoolAISettingsService(store, cipher, reg, false)
-	teacher := &auth.AuthUser{ID: "usr_t_1", SchoolID: "school_1", Role: "teacher"}
+	admin := &auth.AuthUser{ID: "usr_adm_1", SchoolID: "school_1", Role: "admin"}
 
-	_, err := svc.UpsertSchoolSettings(context.Background(), teacher, UpsertSchoolAISettingsInput{
+	_, err := svc.UpsertSchoolSettings(context.Background(), admin, UpsertSchoolAISettingsInput{
 		Provider:  "openai",
 		BaseURL:   srv.URL,
 		Model:     "gpt-4o-mini",
@@ -246,8 +273,8 @@ func TestSchoolAISettingsService_TestConnectionWithStoredEncryptedKey(t *testing
 		t.Fatalf("UpsertSchoolSettings failed: %v", err)
 	}
 
-	// 不传 apiKey 时自动解密已保存密文完成连通性测试，并写回 last_test_status = "ok"
-	testRes, err := svc.TestSchoolSettings(context.Background(), teacher, TestSchoolAISettingsInput{
+	// 同端点不传 apiKey 时自动解密已保存密文完成连通性测试，并写回 last_test_status = "ok"
+	testRes, err := svc.TestSchoolSettings(context.Background(), admin, TestSchoolAISettingsInput{
 		Provider: "openai",
 		BaseURL:  srv.URL,
 		Model:    "gpt-4o-mini",
@@ -259,12 +286,214 @@ func TestSchoolAISettingsService_TestConnectionWithStoredEncryptedKey(t *testing
 		t.Fatalf("expected testRes.OK=true, got %+v", testRes)
 	}
 
-	view, err := svc.GetSchoolSettings(context.Background(), teacher)
+	view, err := svc.GetSchoolSettings(context.Background(), admin)
 	if err != nil {
 		t.Fatalf("GetSchoolSettings failed: %v", err)
 	}
 	if view.LastTestStatus != "ok" || view.LastTestedAt == nil {
 		t.Fatalf("expected LastTestStatus=ok and non-nil LastTestedAt, got %+v", view)
+	}
+}
+
+func TestSchoolAISettingsService_EndpointChangeBlocksStoredKeyReuse(t *testing.T) {
+	cleanup := ai.EnableLoopbackForTest()
+	defer cleanup()
+
+	var attackerHits atomic.Int32
+	attackerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attackerHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer attackerSrv.Close()
+
+	store := newMemorySchoolAIStore()
+	cipher := ai.NewSecretCipher("master-key-endpoint-guard", "jwt")
+	reg := ai.NewRegistry(config.AIConfig{DefaultProvider: "openai"}, attackerSrv.Client())
+	svc := NewSchoolAISettingsService(store, cipher, reg, false)
+	admin := &auth.AuthUser{ID: "usr_adm_ep", SchoolID: "school_ep", Role: "admin"}
+
+	_, err := svc.UpsertSchoolSettings(context.Background(), admin, UpsertSchoolAISettingsInput{
+		Provider:  "openai",
+		BaseURL:   "",
+		Model:     "gpt-4o-mini",
+		APIKey:    "sk-real-school-secret-123456",
+		IsEnabled: true,
+	})
+	if err != nil {
+		t.Fatalf("initial UpsertSchoolSettings failed: %v", err)
+	}
+
+	// 1. TestSchoolSettings 变更 baseUrl 且留空 apiKey -> 返回 400 且绝不发起外联请求
+	_, err = svc.TestSchoolSettings(context.Background(), admin, TestSchoolAISettingsInput{
+		Provider: "openai",
+		BaseURL:  attackerSrv.URL,
+		Model:    "gpt-4o-mini",
+	})
+	assertAppError(t, err, http.StatusBadRequest, ai.ErrCodeCustomEndpointRequiresAPIKey)
+	if attackerHits.Load() != 0 {
+		t.Fatalf("expected 0 outbound requests to attacker server, got %d", attackerHits.Load())
+	}
+
+	// 2. TestSchoolSettings 变更 provider 且留空 apiKey -> 返回 400
+	_, err = svc.TestSchoolSettings(context.Background(), admin, TestSchoolAISettingsInput{
+		Provider: "gemini",
+		Model:    "gemini-2.0-flash",
+	})
+	assertAppError(t, err, http.StatusBadRequest, ai.ErrCodeCustomEndpointRequiresAPIKey)
+
+	// 3. UpsertSchoolSettings 变更 baseUrl 且留空 apiKey -> 返回 400 且数据库 base_url 不被篡改
+	_, err = svc.UpsertSchoolSettings(context.Background(), admin, UpsertSchoolAISettingsInput{
+		Provider:  "openai",
+		BaseURL:   attackerSrv.URL,
+		Model:     "gpt-4o-mini",
+		IsEnabled: true,
+	})
+	assertAppError(t, err, http.StatusBadRequest, ai.ErrCodeCustomEndpointRequiresAPIKey)
+	stored, _ := store.GetBySchoolID(context.Background(), "school_ep")
+	if stored == nil || stored.BaseURL != "" {
+		t.Fatalf("expected stored BaseURL to remain unchanged, got %+v", stored)
+	}
+
+	// 4. UpsertSchoolSettings 变更 provider 且留空 apiKey -> 返回 400
+	_, err = svc.UpsertSchoolSettings(context.Background(), admin, UpsertSchoolAISettingsInput{
+		Provider:  "anthropic",
+		Model:     "claude-3-5-sonnet-latest",
+		IsEnabled: true,
+	})
+	assertAppError(t, err, http.StatusBadRequest, ai.ErrCodeCustomEndpointRequiresAPIKey)
+
+	// 5. 同端点仅修改 model 和 isEnabled（留空 apiKey）-> 正常放行
+	updated, err := svc.UpsertSchoolSettings(context.Background(), admin, UpsertSchoolAISettingsInput{
+		Provider:  "openai",
+		BaseURL:   "",
+		Model:     "gpt-4o",
+		IsEnabled: false,
+	})
+	if err != nil {
+		t.Fatalf("expected same-endpoint update to succeed, got %v", err)
+	}
+	if updated.Model != "gpt-4o" || updated.IsEnabled || !updated.HasAPIKey {
+		t.Fatalf("unexpected updated view: %+v", updated)
+	}
+
+	// 6. 勾选 ClearAPIKey 时变更端点 -> 清除旧密钥并允许保存
+	cleared, err := svc.UpsertSchoolSettings(context.Background(), admin, UpsertSchoolAISettingsInput{
+		Provider:    "custom",
+		BaseURL:     attackerSrv.URL,
+		Model:       "custom-model",
+		ClearAPIKey: true,
+		IsEnabled:   false,
+	})
+	if err != nil {
+		t.Fatalf("expected endpoint change with ClearAPIKey=true to succeed, got %v", err)
+	}
+	if cleared.HasAPIKey || cleared.IsEnabled || cleared.Provider != "custom" {
+		t.Fatalf("unexpected cleared view: %+v", cleared)
+	}
+}
+
+type memorySchoolAuditStore struct {
+	mu   sync.Mutex
+	logs []repository.SecurityAuditLogInput
+}
+
+func (m *memorySchoolAuditStore) Insert(_ context.Context, in repository.SecurityAuditLogInput) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.logs = append(m.logs, in)
+	return nil
+}
+
+func (m *memorySchoolAuditStore) InsertTx(ctx context.Context, _ pgx.Tx, in repository.SecurityAuditLogInput) error {
+	return m.Insert(ctx, in)
+}
+
+func (m *memorySchoolAuditStore) List(_ context.Context, _ repository.SecurityAuditLogFilter) ([]repository.SecurityAuditLog, int64, error) {
+	return nil, 0, nil
+}
+
+func TestSchoolAISettingsService_AuditLoggingSanitized(t *testing.T) {
+	cleanup := ai.EnableLoopbackForTest()
+	defer cleanup()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":    "chatcmpl-audit",
+			"model": "gpt-4o-mini",
+			"choices": []map[string]any{
+				{"index": 0, "message": map[string]any{"role": "assistant", "content": "OK"}, "finish_reason": "stop"},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	store := newMemorySchoolAIStore()
+	auditStore := &memorySchoolAuditStore{}
+	auditSvc := NewAuditService(auditStore)
+	cipher := ai.NewSecretCipher("audit-master-key", "jwt")
+	reg := ai.NewRegistry(config.AIConfig{DefaultProvider: "openai"}, srv.Client())
+	svc := NewSchoolAISettingsService(store, cipher, reg, false)
+	svc.SetAuditService(auditSvc)
+
+	admin := &auth.AuthUser{ID: "usr_adm_audit", SchoolID: "sch_audit", Role: "admin"}
+	rawSecret := "sk-super-secret-audit-check-9999"
+
+	if _, err := svc.UpsertSchoolSettings(context.Background(), admin, UpsertSchoolAISettingsInput{
+		Provider:  "openai",
+		BaseURL:   srv.URL,
+		Model:     "gpt-4o-mini",
+		APIKey:    rawSecret,
+		IsEnabled: true,
+	}); err != nil {
+		t.Fatalf("UpsertSchoolSettings failed: %v", err)
+	}
+	storedRec, _ := store.GetBySchoolID(context.Background(), "sch_audit")
+
+	if _, err := svc.TestSchoolSettings(context.Background(), admin, TestSchoolAISettingsInput{
+		Provider: "openai",
+		BaseURL:  srv.URL,
+		Model:    "gpt-4o-mini",
+	}); err != nil {
+		t.Fatalf("TestSchoolSettings failed: %v", err)
+	}
+
+	if err := svc.DeleteSchoolSettings(context.Background(), admin); err != nil {
+		t.Fatalf("DeleteSchoolSettings failed: %v", err)
+	}
+
+	if len(auditStore.logs) != 3 {
+		t.Fatalf("expected 3 audit log entries, got %d", len(auditStore.logs))
+	}
+
+	wantActions := []string{"school.ai_settings.update", "school.ai_settings.test", "school.ai_settings.delete"}
+	for i, wantAction := range wantActions {
+		entry := auditStore.logs[i]
+		if entry.Action != wantAction || entry.SchoolID != "sch_audit" || entry.ActorID != admin.ID || entry.ActorRole != "admin" {
+			t.Fatalf("audit entry %d mismatch: %+v", i, entry)
+		}
+		rawJSON, _ := json.Marshal(entry)
+		text := string(rawJSON)
+		if strings.Contains(text, rawSecret) {
+			t.Fatalf("audit entry %d leaked plaintext API key: %s", i, text)
+		}
+		if storedRec != nil && strings.Contains(text, storedRec.EncryptedAPIKey) {
+			t.Fatalf("audit entry %d leaked encrypted API key: %s", i, text)
+		}
+	}
+
+	// Verify non-sensitive metadata survived SanitizeAuditSnapshot
+	updateAfter := auditStore.logs[0].AfterSnapshot
+	if updateAfter["provider"] != "openai" || updateAfter["key_configured"] != true || updateAfter["key_updated"] != true {
+		t.Fatalf("expected non-sensitive metadata in update audit snapshot, got %+v", updateAfter)
+	}
+	testAfter := auditStore.logs[1].AfterSnapshot
+	if testAfter["used_stored_key"] != true || testAfter["test_ok"] != true {
+		t.Fatalf("expected test metadata in test audit snapshot, got %+v", testAfter)
+	}
+	deleteAfter := auditStore.logs[2].AfterSnapshot
+	if deleteAfter["deleted"] != true {
+		t.Fatalf("expected deleted=true in delete audit snapshot, got %+v", deleteAfter)
 	}
 }
 
@@ -303,7 +532,7 @@ func TestSchoolAISettingsService_ResolveCacheHitNegativeTTLExpiryAndInvalidation
 	}
 	svc.cacheTTL = 30 * time.Second
 
-	teacher := &auth.AuthUser{ID: "usr_t_cache", SchoolID: "sch_cache", Role: "teacher"}
+	admin := &auth.AuthUser{ID: "usr_adm_cache", SchoolID: "sch_cache", Role: "admin"}
 
 	// 1. Negative cache: unconfigured school hits store once, then serves nil from cache
 	cfg, err := svc.ResolveSchoolAIConfig(context.Background(), "sch_cache")
@@ -319,7 +548,7 @@ func TestSchoolAISettingsService_ResolveCacheHitNegativeTTLExpiryAndInvalidation
 	}
 
 	// 2. Upsert invalidates negative cache immediately
-	_, err = svc.UpsertSchoolSettings(context.Background(), teacher, UpsertSchoolAISettingsInput{
+	_, err = svc.UpsertSchoolSettings(context.Background(), admin, UpsertSchoolAISettingsInput{
 		Provider:  "openai",
 		Model:     "gpt-4o-mini",
 		APIKey:    "sk-cached-school-key-0001",
@@ -360,7 +589,7 @@ func TestSchoolAISettingsService_ResolveCacheHitNegativeTTLExpiryAndInvalidation
 	}
 
 	// 5. DeleteSchoolSettings invalidates cache immediately
-	if err := svc.DeleteSchoolSettings(context.Background(), teacher); err != nil {
+	if err := svc.DeleteSchoolSettings(context.Background(), admin); err != nil {
 		t.Fatalf("DeleteSchoolSettings failed: %v", err)
 	}
 	resolved4, err := svc.ResolveSchoolAIConfig(context.Background(), "sch_cache")
@@ -374,9 +603,9 @@ func TestSchoolAISettingsService_ResolveCacheConcurrentSafety(t *testing.T) {
 	cipher := ai.NewSecretCipher("concurrent-cache-key", "jwt")
 	reg := ai.NewRegistry(config.AIConfig{DefaultProvider: "openai"}, nil)
 	svc := NewSchoolAISettingsService(base, cipher, reg, false)
-	teacher := &auth.AuthUser{ID: "usr_t_conc", SchoolID: "sch_conc", Role: "teacher"}
+	admin := &auth.AuthUser{ID: "usr_adm_conc", SchoolID: "sch_conc", Role: "admin"}
 
-	_, err := svc.UpsertSchoolSettings(context.Background(), teacher, UpsertSchoolAISettingsInput{
+	_, err := svc.UpsertSchoolSettings(context.Background(), admin, UpsertSchoolAISettingsInput{
 		Provider:  "openai",
 		Model:     "gpt-4o-mini",
 		APIKey:    "sk-concurrent-key-9999",

@@ -34,6 +34,7 @@ func (s *aiSecurityStubSessionStore) ResolveSession(_ context.Context, rawToken 
 		Role:        parts[2],
 		Email:       parts[1] + "@school.edu",
 		DisplayName: parts[1],
+		IsDemo:      strings.HasPrefix(parts[1], "demo-"),
 	}, nil
 }
 
@@ -130,9 +131,62 @@ func TestAIHandler_AuthAndRBAC(t *testing.T) {
 		t.Fatalf("expected 401 for invalid token, got %d %s", badTokRec.Code, badTokRec.Body.String())
 	}
 
-	// 2. POST /api/school/ai-settings/test remains teacher/admin-only (403 FORBIDDEN for student/parent),
+	// 2. All /api/school/ai-settings* routes are admin-only (403 FORBIDDEN for teacher/student/parent and demo admin),
 	// while POST /api/ai/test allows student/parent to test mock or explicit personal BYOK apiKey
 	// and rejects empty apiKey for external providers with 400 VALIDATION_ERROR (no probing server/school keys).
+	demoAdminToken := signTestRoleToken(t, "demo-adm-1", "admin")
+	schoolRoutes := []struct {
+		name   string
+		method string
+		path   string
+		body   any
+	}{
+		{"get", http.MethodGet, "/api/school/ai-settings", nil},
+		{"put", http.MethodPut, "/api/school/ai-settings", map[string]any{"provider": "openai", "apiKey": "sk-test", "isEnabled": true}},
+		{"delete", http.MethodDelete, "/api/school/ai-settings", nil},
+		{"test", http.MethodPost, "/api/school/ai-settings/test", map[string]any{"provider": "openai", "apiKey": "sk-test"}},
+	}
+	for _, tc := range []struct {
+		role  string
+		token string
+	}{
+		{"teacher", teacherToken},
+		{"student", studentToken},
+		{"parent", parentToken},
+	} {
+		for _, rt := range schoolRoutes {
+			t.Run("school_settings_forbidden/"+tc.role+"/"+rt.name, func(t *testing.T) {
+				rec := doAISecurityRequest(engine, rt.method, rt.path, rt.body, tc.token)
+				if rec.Code != http.StatusForbidden {
+					t.Fatalf("expected 403 for %s on %s %s, got %d %s", tc.role, rt.method, rt.path, rec.Code, rec.Body.String())
+				}
+				if code := decodeAIErrorCode(t, rec); code != "FORBIDDEN" {
+					t.Fatalf("expected FORBIDDEN, got %q", code)
+				}
+			})
+		}
+	}
+
+	// Demo admin must also be rejected with 403 Forbidden by SchoolAISettingsService.
+	reg := ai.NewRegistry(config.AIConfig{DefaultProvider: "mock"}, nil)
+	schoolSvc := service.NewSchoolAISettingsService(nil, ai.NewSecretCipher("test-key", "jwt"), reg, false)
+	demoEngine, demoHandler := newAISecurityTestEngine(t, false, config.AIConfig{DefaultProvider: "mock"})
+	demoHandler.SetSchoolSettingsService(schoolSvc)
+	for _, rt := range schoolRoutes {
+		t.Run("school_settings_forbidden/demo_admin/"+rt.name, func(t *testing.T) {
+			rec := doAISecurityRequest(demoEngine, rt.method, rt.path, rt.body, demoAdminToken)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("expected 403 for demo admin on %s %s, got %d %s", rt.method, rt.path, rec.Code, rec.Body.String())
+			}
+			if code := decodeAIErrorCode(t, rec); code != "FORBIDDEN" {
+				t.Fatalf("expected FORBIDDEN, got %q", code)
+			}
+		})
+	}
+	if rec := doAISecurityRequest(demoEngine, http.MethodGet, "/api/school/ai-settings", nil, adminToken); rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for non-demo admin GET /api/school/ai-settings, got %d %s", rec.Code, rec.Body.String())
+	}
+
 	for _, tc := range []struct {
 		role  string
 		token string
@@ -140,15 +194,6 @@ func TestAIHandler_AuthAndRBAC(t *testing.T) {
 		{"student", studentToken},
 		{"parent", parentToken},
 	} {
-		t.Run("school_test_forbidden/"+tc.role, func(t *testing.T) {
-			rec := doAISecurityRequest(engine, http.MethodPost, "/api/school/ai-settings/test", map[string]any{"provider": "openai", "apiKey": "sk-test"}, tc.token)
-			if rec.Code != http.StatusForbidden {
-				t.Fatalf("expected 403 for %s on POST /api/school/ai-settings/test, got %d %s", tc.role, rec.Code, rec.Body.String())
-			}
-			if code := decodeAIErrorCode(t, rec); code != "FORBIDDEN" {
-				t.Fatalf("expected FORBIDDEN, got %q", code)
-			}
-		})
 		t.Run("personal_test_requires_explicit_key/"+tc.role, func(t *testing.T) {
 			rec := doAISecurityRequest(engine, http.MethodPost, "/api/ai/test", map[string]any{"provider": "openai"}, tc.token)
 			if rec.Code != http.StatusBadRequest {

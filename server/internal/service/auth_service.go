@@ -250,8 +250,11 @@ func (s *AuthService) Register(ctx context.Context, input RegisterInput) (*auth.
 	if displayName == "" {
 		return nil, "", apierror.BadRequest("INVALID_NAME", "Display name is required")
 	}
-	if input.Role != "teacher" && input.Role != "student" && input.Role != "parent" {
-		return nil, "", apierror.BadRequest("INVALID_ROLE", "Role must be teacher, student, or parent")
+	if input.Role == "teacher" {
+		return nil, "", apierror.Forbidden("TEACHER_REGISTRATION_DISABLED", "教师账号不支持公开自助注册，请联系学校管理员统一开通。")
+	}
+	if input.Role != "student" && input.Role != "parent" {
+		return nil, "", apierror.BadRequest("INVALID_ROLE", "Role must be student or parent")
 	}
 
 	exists, err := s.authRepo.EmailExists(ctx, email)

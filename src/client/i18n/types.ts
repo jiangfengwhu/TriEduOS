@@ -138,6 +138,7 @@ export interface TranslationDictionary {
     schoolTestRequiredTitle: string;
     schoolTestRequiredDesc: string;
     schoolReadOnlyNotice: string;
+    schoolEndpointChangeRequiresApiKey: string;
     modelPresetLabel: string;
     modelPresetCustom: string;
     lastTestOk: string;
@@ -184,6 +185,7 @@ export interface TranslationDictionary {
     displayNameLabel: string;
     displayNamePlaceholder: string;
     selectRoleLabel: string;
+    teacherAccountAdminOnlyHint: string;
     signInButton: string;
     signingIn: string;
     registerButton: string;

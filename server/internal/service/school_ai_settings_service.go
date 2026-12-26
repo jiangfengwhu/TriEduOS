@@ -78,6 +78,7 @@ type SchoolAISettingsService struct {
 	store    repository.SchoolAISettingsStore
 	cipher   *ai.SecretCipher
 	registry *ai.Registry
+	auditSvc *AuditService
 	isProd   bool
 
 	cacheMu     sync.Mutex
@@ -86,6 +87,14 @@ type SchoolAISettingsService struct {
 	cacheTTL    time.Duration
 	cacheMax    int
 	now         func() time.Time
+}
+
+// SetAuditService 注入学校级安全审计日志服务。
+func (s *SchoolAISettingsService) SetAuditService(auditSvc *AuditService) {
+	if s == nil {
+		return
+	}
+	s.auditSvc = auditSvc
 }
 
 // NewSchoolAISettingsService 构造学校级 AI 配置服务。
@@ -214,14 +223,47 @@ func requireSchoolConfigManager(user *auth.AuthUser) (string, error) {
 	if user == nil || strings.TrimSpace(user.ID) == "" {
 		return "", apierror.Unauthorized("UNAUTHORIZED", "请先登录后再操作学校级 AI 配置。")
 	}
-	if user.Role != "teacher" && user.Role != "admin" {
-		return "", apierror.Forbidden("FORBIDDEN", "仅教师或学校管理员可查看或修改学校级 AI 配置。")
+	if user.Role != "admin" {
+		return "", apierror.Forbidden("FORBIDDEN", "仅学校管理员可查看或修改学校级 AI 配置。")
+	}
+	if user.IsDemo || auth.IsDemoUserID(user.ID) {
+		return "", apierror.Forbidden("FORBIDDEN", "演示账号无权查看或修改学校级 AI 配置。")
 	}
 	schoolID := strings.TrimSpace(user.SchoolID)
 	if schoolID == "" {
 		return "", apierror.Forbidden("FORBIDDEN", "当前账号未绑定学校租户，无法操作学校级 AI 配置。")
 	}
 	return schoolID, nil
+}
+
+func normalizeComparableBaseURL(raw string) string {
+	return strings.TrimRight(strings.TrimSpace(raw), "/")
+}
+
+func schoolEndpointChanged(existing *repository.SchoolAISettingsRecord, providerID ai.ProviderID, baseURL string) bool {
+	if existing == nil {
+		return false
+	}
+	existingProvider := strings.ToLower(strings.TrimSpace(existing.Provider))
+	existingBaseURL := normalizeComparableBaseURL(existing.BaseURL)
+	targetBaseURL := normalizeComparableBaseURL(baseURL)
+	return existingProvider != string(providerID) || existingBaseURL != targetBaseURL
+}
+
+func schoolAISettingsAuditSnapshot(rec *repository.SchoolAISettingsRecord) map[string]any {
+	if rec == nil {
+		return map[string]any{
+			"configured": false,
+		}
+	}
+	return map[string]any{
+		"configured":     true,
+		"provider":       rec.Provider,
+		"base_url":       rec.BaseURL,
+		"model":          rec.Model,
+		"is_enabled":     rec.IsEnabled,
+		"key_configured": strings.TrimSpace(rec.EncryptedAPIKey) != "",
+	}
 }
 
 func normalizeSchoolProvider(raw string) (ai.ProviderID, error) {
@@ -368,6 +410,13 @@ func (s *SchoolAISettingsService) UpsertSchoolSettings(
 	}
 
 	trimmedNewKey := strings.TrimSpace(in.APIKey)
+	endpointChanged := schoolEndpointChanged(existing, providerID, baseURL)
+	if existing != nil && strings.TrimSpace(existing.EncryptedAPIKey) != "" && !in.ClearAPIKey && trimmedNewKey == "" && endpointChanged {
+		return SchoolAISettingsView{}, apierror.BadRequest(
+			ai.ErrCodeCustomEndpointRequiresAPIKey,
+			"变更 AI 提供商或 Base URL 时必须重新输入 API Key，或先清除已保存密钥。",
+		)
+	}
 	if in.ClearAPIKey {
 		encryptedKey = ""
 		keyHint = ""
@@ -404,6 +453,24 @@ func (s *SchoolAISettingsService) UpsertSchoolSettings(
 		return SchoolAISettingsView{}, apierror.Internal("保存学校级 AI 配置失败。")
 	}
 	s.InvalidateSchoolAIConfigCache(schoolID)
+	if s.auditSvc != nil {
+		afterSnap := schoolAISettingsAuditSnapshot(saved)
+		afterSnap["key_updated"] = trimmedNewKey != ""
+		afterSnap["key_cleared"] = in.ClearAPIKey
+		afterSnap["endpoint_changed"] = endpointChanged
+		if auditErr := s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:       schoolID,
+			ActorID:        user.ID,
+			ActorRole:      user.Role,
+			Action:         "school.ai_settings.update",
+			ResourceType:   "school_ai_settings",
+			ResourceID:     saved.ID,
+			BeforeSnapshot: schoolAISettingsAuditSnapshot(existing),
+			AfterSnapshot:  afterSnap,
+		}); auditErr != nil {
+			return SchoolAISettingsView{}, auditErr
+		}
+	}
 	return s.toView(schoolID, saved), nil
 }
 
@@ -416,10 +483,35 @@ func (s *SchoolAISettingsService) DeleteSchoolSettings(ctx context.Context, user
 	if s.store == nil {
 		return nil
 	}
+	var existing *repository.SchoolAISettingsRecord
+	if s.auditSvc != nil {
+		existing, _ = s.store.GetBySchoolID(ctx, schoolID)
+	}
 	if err := s.store.DeleteBySchoolID(ctx, schoolID); err != nil {
 		return apierror.Internal("清除学校级 AI 配置失败。")
 	}
 	s.InvalidateSchoolAIConfigCache(schoolID)
+	if s.auditSvc != nil {
+		resourceID := schoolID
+		if existing != nil && strings.TrimSpace(existing.ID) != "" {
+			resourceID = existing.ID
+		}
+		if auditErr := s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:       schoolID,
+			ActorID:        user.ID,
+			ActorRole:      user.Role,
+			Action:         "school.ai_settings.delete",
+			ResourceType:   "school_ai_settings",
+			ResourceID:     resourceID,
+			BeforeSnapshot: schoolAISettingsAuditSnapshot(existing),
+			AfterSnapshot: map[string]any{
+				"deleted":    true,
+				"configured": false,
+			},
+		}); auditErr != nil {
+			return auditErr
+		}
+	}
 	return nil
 }
 
@@ -455,14 +547,23 @@ func (s *SchoolAISettingsService) TestSchoolSettings(
 	}
 
 	apiKey := strings.TrimSpace(in.APIKey)
-	if apiKey == "" && existing != nil && strings.TrimSpace(existing.EncryptedAPIKey) != "" && s.cipher != nil {
-		decrypted, decErr := s.cipher.Decrypt(existing.EncryptedAPIKey)
-		if decErr != nil {
-			return ai.TestConnectionResponse{}, apierror.Internal("解密已保存的学校 AI 密钥失败，请重新输入新密钥。")
+	providedNewKey := apiKey != ""
+	endpointChanged := schoolEndpointChanged(existing, providerID, baseURL)
+	usedStoredKey := false
+	if apiKey == "" && existing != nil && strings.TrimSpace(existing.EncryptedAPIKey) != "" {
+		if endpointChanged {
+			return ai.TestConnectionResponse{}, apierror.BadRequest(
+				ai.ErrCodeCustomEndpointRequiresAPIKey,
+				"变更 AI 提供商或 Base URL 时必须重新输入 API Key，严禁将已保存密钥发往新端点。",
+			)
 		}
-		apiKey = decrypted
-		if baseURL == "" && existing.Provider == string(providerID) {
-			baseURL = existing.BaseURL
+		if s.cipher != nil {
+			decrypted, decErr := s.cipher.Decrypt(existing.EncryptedAPIKey)
+			if decErr != nil {
+				return ai.TestConnectionResponse{}, apierror.Internal("解密已保存的学校 AI 密钥失败，请重新输入新密钥。")
+			}
+			apiKey = decrypted
+			usedStoredKey = true
 		}
 	}
 
@@ -491,6 +592,34 @@ func (s *SchoolAISettingsService) TestSchoolSettings(
 			status = "ok"
 		}
 		_ = s.store.UpdateTestStatus(ctx, schoolID, status, time.Now().UTC())
+	}
+
+	if s.auditSvc != nil {
+		resourceID := schoolID
+		if existing != nil && strings.TrimSpace(existing.ID) != "" {
+			resourceID = existing.ID
+		}
+		if auditErr := s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:       schoolID,
+			ActorID:        user.ID,
+			ActorRole:      user.Role,
+			Action:         "school.ai_settings.test",
+			ResourceType:   "school_ai_settings",
+			ResourceID:     resourceID,
+			BeforeSnapshot: schoolAISettingsAuditSnapshot(existing),
+			AfterSnapshot: map[string]any{
+				"provider":         string(providerID),
+				"base_url":         baseURL,
+				"model":            model,
+				"used_stored_key":  usedStoredKey,
+				"provided_new_key": providedNewKey,
+				"endpoint_changed": endpointChanged,
+				"test_ok":          res.OK,
+				"latency_ms":       res.LatencyMs,
+			},
+		}); auditErr != nil {
+			return ai.TestConnectionResponse{}, auditErr
+		}
 	}
 
 	return res, nil
