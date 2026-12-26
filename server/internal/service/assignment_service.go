@@ -472,6 +472,18 @@ func (s *AssignmentService) formatAssignmentForUser(
 	user *auth.AuthUser,
 	submissionStatus string,
 ) map[string]any {
+	return s.formatAssignmentForUserAt(a, user, submissionStatus, time.Now().UTC())
+}
+
+func (s *AssignmentService) formatAssignmentForUserAt(
+	a repository.AssignmentRecord,
+	user *auth.AuthUser,
+	submissionStatus string,
+	now time.Time,
+) map[string]any {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
 	questions := make([]AssignmentQuestion, 0)
 	if !isTrivialJSONArray(a.QuestionsJSON) {
 		_ = json.Unmarshal([]byte(a.QuestionsJSON), &questions)
@@ -479,9 +491,20 @@ func (s *AssignmentService) formatAssignmentForUser(
 			questions = make([]AssignmentQuestion, 0)
 		}
 	}
-	// CRITICAL: Strip answerKey for students whenever submission is not yet graded!
+	answerReleasePolicy := NormalizeAnswerReleasePolicy(a.AnswerReleasePolicy)
+	multiSelectScoring := NormalizeMultiSelectScoring(a.MultiSelectScoring)
+	graceSec := a.TimeLimitGraceSeconds
+	if graceSec < 0 {
+		graceSec = DefaultTimeLimitGraceSeconds
+	}
+	answersReleased := true
+	// CRITICAL: Enforce delayed answer release & deterministic shuffling for students!
 	if user.Role == "student" {
-		questions = StripAnswerKeysForStudent(questions, submissionStatus == "graded")
+		answersReleased = CanRevealAnswersForStudent(a, submissionStatus, now)
+		questions = StripAnswerKeysForStudent(questions, answersReleased)
+		if a.ShuffleQuestions || a.ShuffleOptions {
+			questions = ShuffleQuestionsForStudent(questions, a.ID, user.ID, a.ShuffleQuestions, a.ShuffleOptions)
+		}
 	}
 
 	rubric := make([]map[string]any, 0)
@@ -498,7 +521,6 @@ func (s *AssignmentService) formatAssignmentForUser(
 			kps = make([]string, 0)
 		}
 	}
-	now := time.Now().UTC()
 	isScheduled := a.PublishAt != nil && a.PublishAt.After(now)
 	targetStudentIDs := parseTargetIDsJSON(a.TargetStudentIDsJSON)
 	targetGroupIDs := parseTargetIDsJSON(a.TargetGroupIDsJSON)
@@ -536,6 +558,13 @@ func (s *AssignmentService) formatAssignmentForUser(
 		"lateDeductPercent":       a.LateDeductPercent,
 		"autoRemindBeforeMinutes": a.AutoRemindBeforeMinutes,
 		"autoRemindedAt":          repository.FormatISOPtr(a.AutoRemindedAt),
+		"answerReleasePolicy":     answerReleasePolicy,
+		"answersReleasedAt":       repository.FormatISOPtr(a.AnswersReleasedAt),
+		"answersReleased":         answersReleased,
+		"shuffleQuestions":        a.ShuffleQuestions,
+		"shuffleOptions":          a.ShuffleOptions,
+		"timeLimitGraceSeconds":   graceSec,
+		"multiSelectScoring":      multiSelectScoring,
 		"serverNow":               repository.FormatISO(now),
 		"createdAt":               repository.FormatISO(a.CreatedAt),
 	}
@@ -559,6 +588,8 @@ func (s *AssignmentService) ListClassAssignments(ctx context.Context, user *auth
 			       a.time_limit_minutes,
 			       a.target_student_ids_json, a.target_group_ids_json, a.late_policy,
 			       a.late_window_minutes, a.late_deduct_percent, a.auto_remind_before_minutes, a.auto_reminded_at,
+			       a.answer_release_policy, a.answers_released_at, a.shuffle_questions, a.shuffle_options,
+			       a.time_limit_grace_seconds, a.multi_select_scoring,
 			       a.created_at
 			FROM assignments a
 			WHERE a.class_id = $1%s
@@ -588,6 +619,8 @@ func (s *AssignmentService) ListClassAssignments(ctx context.Context, user *auth
 		       sa.time_limit_minutes,
 		       sa.target_student_ids_json, sa.target_group_ids_json, sa.late_policy,
 		       sa.late_window_minutes, sa.late_deduct_percent, sa.auto_remind_before_minutes, sa.auto_reminded_at,
+		       sa.answer_release_policy, sa.answers_released_at, sa.shuffle_questions, sa.shuffle_options,
+		       sa.time_limit_grace_seconds, sa.multi_select_scoring,
 		       sa.created_at,
 		       COALESCE(sub_counts.submitted_count, 0) AS submitted_count,
 		       COALESCE(enr_counts.total_students, 0) AS total_students,
@@ -631,6 +664,8 @@ func (s *AssignmentService) ListClassAssignments(ctx context.Context, user *auth
 			&a.TextbookID, &a.ChapterID, &a.KnowledgePtsJSON, &a.TimeLimitMinutes,
 			&a.TargetStudentIDsJSON, &a.TargetGroupIDsJSON, &a.LatePolicy,
 			&a.LateWindowMinutes, &a.LateDeductPercent, &a.AutoRemindBeforeMinutes, &a.AutoRemindedAt,
+			&a.AnswerReleasePolicy, &a.AnswersReleasedAt, &a.ShuffleQuestions, &a.ShuffleOptions,
+			&a.TimeLimitGraceSeconds, &a.MultiSelectScoring,
 			&a.CreatedAt,
 			&row.submittedCount, &row.totalStudents,
 			&row.courseNameZh, &row.courseNameEn,
@@ -734,6 +769,11 @@ type CreateAssignmentInput struct {
 	LateWindowMinutes       int                  `json:"lateWindowMinutes"`
 	LateDeductPercent       int                  `json:"lateDeductPercent"`
 	AutoRemindBeforeMinutes *int                 `json:"autoRemindBeforeMinutes"`
+	AnswerReleasePolicy     string               `json:"answerReleasePolicy"`
+	ShuffleQuestions        *bool                `json:"shuffleQuestions"`
+	ShuffleOptions          *bool                `json:"shuffleOptions"`
+	TimeLimitGraceSeconds   *int                 `json:"timeLimitGraceSeconds"`
+	MultiSelectScoring      string               `json:"multiSelectScoring"`
 }
 
 func (s *AssignmentService) CreateClassAssignment(ctx context.Context, user *auth.AuthUser, classID string, in CreateAssignmentInput) (map[string]any, []map[string]any, error) {
@@ -774,6 +814,20 @@ func (s *AssignmentService) CreateClassAssignment(ctx context.Context, user *aut
 	if err != nil {
 		return nil, nil, err
 	}
+	answerReleasePolicy, err := validateAndNormalizeAnswerReleasePolicy(in.AnswerReleasePolicy)
+	if err != nil {
+		return nil, nil, err
+	}
+	multiSelectScoring, err := validateAndNormalizeMultiSelectScoring(in.MultiSelectScoring)
+	if err != nil {
+		return nil, nil, err
+	}
+	graceSec, err := validateAndNormalizeTimeLimitGraceSeconds(in.TimeLimitGraceSeconds, DefaultTimeLimitGraceSeconds)
+	if err != nil {
+		return nil, nil, err
+	}
+	shuffleQuestions := in.ShuffleQuestions != nil && *in.ShuffleQuestions
+	shuffleOptions := in.ShuffleOptions != nil && *in.ShuffleOptions
 
 	targetIDs := []string{classID}
 	seen := map[string]struct{}{classID: {}}
@@ -867,14 +921,18 @@ func (s *AssignmentService) CreateClassAssignment(ctx context.Context, user *aut
 			   time_limit_minutes,
 			   target_student_ids_json, target_group_ids_json, late_policy,
 			   late_window_minutes, late_deduct_percent, auto_remind_before_minutes,
+			   answer_release_policy, shuffle_questions, shuffle_options,
+			   time_limit_grace_seconds, multi_select_scoring,
 			   created_at
-			 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27)`,
+			 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32)`,
 			id, courseID, cid, user.ID, titleZh, titleEn, descZh, descEn,
 			validatedAttachmentKey, dueAt, publishAt, maxScore, status, asgType,
 			string(qsJSON), string(rubJSON), in.TextbookID, in.ChapterID, string(kpJSON),
 			in.TimeLimitMinutes,
 			string(tStuJSON), string(tGrpJSON), latePolicy,
 			lateWindowMin, lateDeductPct, autoRemindMin,
+			answerReleasePolicy, shuffleQuestions, shuffleOptions,
+			graceSec, multiSelectScoring,
 			now,
 		)
 		if err != nil {
@@ -1048,6 +1106,34 @@ func (s *AssignmentService) UpdateAssignment(ctx context.Context, user *auth.Aut
 	if resetAutoReminded {
 		autoRemindedAt = nil
 	}
+	answerReleasePolicy := NormalizeAnswerReleasePolicy(rec.AnswerReleasePolicy)
+	if strings.TrimSpace(in.AnswerReleasePolicy) != "" {
+		arp, err := validateAndNormalizeAnswerReleasePolicy(in.AnswerReleasePolicy)
+		if err != nil {
+			return nil, err
+		}
+		answerReleasePolicy = arp
+	}
+	multiSelectScoring := NormalizeMultiSelectScoring(rec.MultiSelectScoring)
+	if strings.TrimSpace(in.MultiSelectScoring) != "" {
+		mss, err := validateAndNormalizeMultiSelectScoring(in.MultiSelectScoring)
+		if err != nil {
+			return nil, err
+		}
+		multiSelectScoring = mss
+	}
+	graceSec, err := validateAndNormalizeTimeLimitGraceSeconds(in.TimeLimitGraceSeconds, rec.TimeLimitGraceSeconds)
+	if err != nil {
+		return nil, err
+	}
+	shuffleQuestions := rec.ShuffleQuestions
+	if in.ShuffleQuestions != nil {
+		shuffleQuestions = *in.ShuffleQuestions
+	}
+	shuffleOptions := rec.ShuffleOptions
+	if in.ShuffleOptions != nil {
+		shuffleOptions = *in.ShuffleOptions
+	}
 
 	_, err = s.repo.Pool().Exec(
 		ctx,
@@ -1058,13 +1144,17 @@ func (s *AssignmentService) UpdateAssignment(ctx context.Context, user *auth.Aut
 		   knowledge_points_json = $13, time_limit_minutes = $14,
 		   target_student_ids_json = $15, target_group_ids_json = $16,
 		   late_policy = $17, late_window_minutes = $18, late_deduct_percent = $19,
-		   auto_remind_before_minutes = $20, auto_reminded_at = $21
-		 WHERE id = $22`,
+		   auto_remind_before_minutes = $20, auto_reminded_at = $21,
+		   answer_release_policy = $22, shuffle_questions = $23, shuffle_options = $24,
+		   time_limit_grace_seconds = $25, multi_select_scoring = $26
+		 WHERE id = $27`,
 		titleZh, titleEn, descZh, descEn, attachKey, dueAt, publishAt, maxScore,
 		status, asgType, qsJSON, rubJSON, kpJSON, timeLimit,
 		targetStudentsJSON, targetGroupsJSON,
 		latePolicy, lateWindowMin, lateDeductPct,
-		autoRemindMin, autoRemindedAt, assignmentID,
+		autoRemindMin, autoRemindedAt,
+		answerReleasePolicy, shuffleQuestions, shuffleOptions,
+		graceSec, multiSelectScoring, assignmentID,
 	)
 	if err != nil {
 		return nil, apierror.Internal("Failed to update assignment")
@@ -1170,12 +1260,16 @@ func (s *AssignmentService) CloneAssignment(ctx context.Context, user *auth.Auth
 			   time_limit_minutes,
 			   target_student_ids_json, target_group_ids_json, late_policy,
 			   late_window_minutes, late_deduct_percent, auto_remind_before_minutes,
+			   answer_release_policy, shuffle_questions, shuffle_options,
+			   time_limit_grace_seconds, multi_select_scoring,
 			   created_at
-			 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, '[]', '[]', $21, $22, $23, $24, NOW())`,
+			 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, '[]', '[]', $21, $22, $23, $24, $25, $26, $27, $28, $29, NOW())`,
 			newID, courseID, cid, user.ID, rec.TitleZh, rec.TitleEn, rec.DescriptionZh, rec.DescriptionEn,
 			rec.AttachmentKey, dueAt, publishAt, rec.MaxScore, "published", rec.AssignmentType,
 			rec.QuestionsJSON, rec.RubricJSON, rec.TextbookID, rec.ChapterID, rec.KnowledgePtsJSON,
 			rec.TimeLimitMinutes, rec.LatePolicy, rec.LateWindowMinutes, rec.LateDeductPercent, rec.AutoRemindBeforeMinutes,
+			NormalizeAnswerReleasePolicy(rec.AnswerReleasePolicy), rec.ShuffleQuestions, rec.ShuffleOptions,
+			rec.TimeLimitGraceSeconds, NormalizeMultiSelectScoring(rec.MultiSelectScoring),
 		)
 		if err != nil {
 			return nil, apierror.Internal("Failed to clone assignment")
@@ -1311,8 +1405,11 @@ type assignmentSubmissionRowParams struct {
 	RevisionCount      *int
 	StartedAt          *time.Time
 	FlaggedJSON        *string
-	IsLate             *bool
-	LatePenaltyApplied *float64
+	IsLate                   *bool
+	LatePenaltyApplied       *float64
+	TimedOut                 *bool
+	TimeLimitExceededSeconds *int
+	TimeoutReason            *string
 }
 
 func buildAssignmentSubmissionItem(p assignmentSubmissionRowParams) map[string]any {
@@ -1381,37 +1478,45 @@ func buildAssignmentSubmissionItem(p assignmentSubmissionRowParams) map[string]a
 	if p.LatePenaltyApplied != nil {
 		latePenalty = *p.LatePenaltyApplied
 	}
+	timedOut := p.TimedOut != nil && *p.TimedOut
+	exceededSec := 0
+	if p.TimeLimitExceededSeconds != nil {
+		exceededSec = *p.TimeLimitExceededSeconds
+	}
 
 	return map[string]any{
-		"id":                   effectiveID,
-		"assignmentId":         p.AssignmentID,
-		"studentId":            p.StudentID,
-		"studentUserId":        p.StudentID,
-		"studentName":          p.StudentName,
-		"studentNameEn":        p.StudentNameEn,
-		"studentEmail":         p.StudentEmail,
-		"content":              cntStr,
-		"attachmentKey":        p.AttachmentKey,
-		"answers":              answers,
-		"quizAnswers":          answers,
-		"score":                p.Score,
-		"feedback":             p.Feedback,
-		"aiSuggestedScore":     p.AISuggestedScore,
-		"aiFeedback":           aiFB,
-		"rubricScores":         rubScores,
-		"autoObjectiveScore":   p.AutoObjectiveScore,
-		"autoObjectiveSummary": autoObjSummary,
-		"questionScores":       questionScores,
-		"status":               st,
-		"isLate":               isLate,
-		"latePenaltyApplied":   latePenalty,
-		"submittedAt":          repository.FormatISOPtr(p.SubmittedAt),
-		"gradedAt":             repository.FormatISOPtr(p.GradedAt),
-		"returnedAt":           repository.FormatISOPtr(p.ReturnedAt),
-		"returnReason":         p.ReturnReason,
-		"revisionCount":        rc,
-		"startedAt":            repository.FormatISOPtr(p.StartedAt),
-		"flaggedQuestionIds":   flagged,
+		"id":                       effectiveID,
+		"assignmentId":             p.AssignmentID,
+		"studentId":                p.StudentID,
+		"studentUserId":            p.StudentID,
+		"studentName":              p.StudentName,
+		"studentNameEn":            p.StudentNameEn,
+		"studentEmail":             p.StudentEmail,
+		"content":                  cntStr,
+		"attachmentKey":            p.AttachmentKey,
+		"answers":                  answers,
+		"quizAnswers":              answers,
+		"score":                    p.Score,
+		"feedback":                 p.Feedback,
+		"aiSuggestedScore":         p.AISuggestedScore,
+		"aiFeedback":               aiFB,
+		"rubricScores":             rubScores,
+		"autoObjectiveScore":       p.AutoObjectiveScore,
+		"autoObjectiveSummary":     autoObjSummary,
+		"questionScores":           questionScores,
+		"status":                   st,
+		"isLate":                   isLate,
+		"latePenaltyApplied":       latePenalty,
+		"timedOut":                 timedOut,
+		"timeLimitExceededSeconds": exceededSec,
+		"timeoutReason":            p.TimeoutReason,
+		"submittedAt":              repository.FormatISOPtr(p.SubmittedAt),
+		"gradedAt":                 repository.FormatISOPtr(p.GradedAt),
+		"returnedAt":               repository.FormatISOPtr(p.ReturnedAt),
+		"returnReason":             p.ReturnReason,
+		"revisionCount":            rc,
+		"startedAt":                repository.FormatISOPtr(p.StartedAt),
+		"flaggedQuestionIds":       flagged,
 	}
 }
 
@@ -1449,7 +1554,8 @@ func (s *AssignmentService) ListAssignmentSubmissionsPaginated(
 			        s.auto_objective_score, s.auto_objective_summary_json, s.question_scores_json,
 			        s.status, s.submitted_at, s.graded_at, s.returned_at, s.return_reason,
 			        s.revision_count, s.started_at, s.flagged_question_ids_json,
-			        s.is_late, s.late_penalty_applied
+			        s.is_late, s.late_penalty_applied,
+			        s.timed_out, s.time_limit_exceeded_seconds, s.timeout_reason
 			 FROM class_enrollments ce
 			 JOIN users u ON u.id = ce.student_user_id
 			 LEFT JOIN submissions s ON s.assignment_id = $1 AND s.student_user_id = u.id
@@ -1467,7 +1573,8 @@ func (s *AssignmentService) ListAssignmentSubmissionsPaginated(
 			        s.auto_objective_score, s.auto_objective_summary_json, s.question_scores_json,
 			        s.status, s.submitted_at, s.graded_at, s.returned_at, s.return_reason,
 			        s.revision_count, s.started_at, s.flagged_question_ids_json,
-			        s.is_late, s.late_penalty_applied
+			        s.is_late, s.late_penalty_applied,
+			        s.timed_out, s.time_limit_exceeded_seconds, s.timeout_reason
 			 FROM class_enrollments ce
 			 JOIN users u ON u.id = ce.student_user_id
 			 LEFT JOIN submissions s ON s.assignment_id = $1 AND s.student_user_id = u.id
@@ -1493,6 +1600,7 @@ func (s *AssignmentService) ListAssignmentSubmissionsPaginated(
 			&p.Status, &p.SubmittedAt, &p.GradedAt, &p.ReturnedAt, &p.ReturnReason,
 			&p.RevisionCount, &p.StartedAt, &p.FlaggedJSON,
 			&p.IsLate, &p.LatePenaltyApplied,
+			&p.TimedOut, &p.TimeLimitExceededSeconds, &p.TimeoutReason,
 		) != nil {
 			continue
 		}
@@ -1676,13 +1784,23 @@ func (s *AssignmentService) SubmitAssignment(ctx context.Context, student *auth.
 	var existingStatus string
 	var existingRev int
 	var existingAutoSummaryJSON *string
+	var existingStartedAt *time.Time
 	_ = s.repo.Pool().QueryRow(
 		ctx,
-		`SELECT id, status, revision_count, auto_objective_summary_json FROM submissions WHERE assignment_id = $1 AND student_user_id = $2 LIMIT 1`,
+		`SELECT id, status, revision_count, auto_objective_summary_json, started_at FROM submissions WHERE assignment_id = $1 AND student_user_id = $2 LIMIT 1`,
 		assignmentID, student.ID,
-	).Scan(&existingSubID, &existingStatus, &existingRev, &existingAutoSummaryJSON)
+	).Scan(&existingSubID, &existingStatus, &existingRev, &existingAutoSummaryJSON, &existingStartedAt)
 	if existingStatus == "graded" {
 		return nil, apierror.Conflict("ALREADY_GRADED", "Graded submissions cannot be modified unless returned by the teacher")
+	}
+
+	// Server-side UTC time-limit enforcement (prevents local clock tampering).
+	timeLimitEval, timeLimitErr := EvaluateTimeLimitPolicy(*rec, existingStartedAt, now)
+	if timeLimitErr != nil {
+		return nil, timeLimitErr
+	}
+	if timeLimitEval.TimedOut {
+		isLate = true
 	}
 
 	var validatedAttachmentKey *string
@@ -1728,7 +1846,7 @@ func (s *AssignmentService) SubmitAssignment(ctx context.Context, student *auth.
 	}
 
 	// Evaluate objective questions (retaining objective scores even for mixed assignments)
-	evalRes := EvaluateObjectiveQuestions(questions, ansByQID, rec.MaxScore)
+	evalRes := EvaluateObjectiveQuestionsWithPolicy(questions, ansByQID, rec.MaxScore, rec.MultiSelectScoring)
 
 	nextStatus := "submitted"
 	if isLate {
@@ -1780,6 +1898,12 @@ func (s *AssignmentService) SubmitAssignment(ctx context.Context, student *auth.
 		flagJSON = []byte("[]")
 	}
 
+	var timeoutReasonPtr *string
+	if timeLimitEval.TimeoutReason != "" {
+		r := timeLimitEval.TimeoutReason
+		timeoutReasonPtr = &r
+	}
+
 	var subID string
 	err = s.repo.Pool().QueryRow(
 		ctx,
@@ -1787,8 +1911,11 @@ func (s *AssignmentService) SubmitAssignment(ctx context.Context, student *auth.
 		   id, assignment_id, student_user_id, content, attachment_key, answers_json,
 		   flagged_question_ids_json, score, feedback,
 		   auto_objective_score, auto_objective_summary_json, question_scores_json,
-		   status, is_late, late_penalty_applied, submitted_at, graded_at
-		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+		   status, is_late, late_penalty_applied,
+		   timed_out, time_limit_exceeded_seconds, timeout_reason,
+		   draft_answers_json, draft_updated_at,
+		   submitted_at, graded_at
+		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, NULL, NULL, $19, $20)
 		 ON CONFLICT (assignment_id, student_user_id) DO UPDATE SET
 		   content = EXCLUDED.content,
 		   attachment_key = EXCLUDED.attachment_key,
@@ -1802,13 +1929,20 @@ func (s *AssignmentService) SubmitAssignment(ctx context.Context, student *auth.
 		   status = EXCLUDED.status,
 		   is_late = EXCLUDED.is_late,
 		   late_penalty_applied = EXCLUDED.late_penalty_applied,
+		   timed_out = EXCLUDED.timed_out,
+		   time_limit_exceeded_seconds = EXCLUDED.time_limit_exceeded_seconds,
+		   timeout_reason = EXCLUDED.timeout_reason,
+		   draft_answers_json = NULL,
+		   draft_updated_at = NULL,
 		   submitted_at = EXCLUDED.submitted_at,
 		   graded_at = EXCLUDED.graded_at
 		 RETURNING id`,
 		auth.NewID("sub", 10), assignmentID, student.ID, strings.TrimSpace(in.Content),
 		validatedAttachmentKey, string(ansJSON), string(flagJSON), score, feedback,
 		evalRes.AutoObjectiveScore, autoSummaryJSON, qScoresJSON,
-		nextStatus, isLate, latePenaltyApplied, now, gradedAt,
+		nextStatus, isLate, latePenaltyApplied,
+		timeLimitEval.TimedOut, timeLimitEval.ExceededSeconds, timeoutReasonPtr,
+		now, gradedAt,
 	).Scan(&subID)
 	if err != nil {
 		return nil, apierror.Internal("Failed to submit assignment")
@@ -1894,27 +2028,38 @@ func (s *AssignmentService) SubmitAssignment(ctx context.Context, student *auth.
 	if flaggedOut == nil {
 		flaggedOut = make([]string, 0)
 	}
+	answersReleased := CanRevealAnswersForStudent(*rec, nextStatus, now)
+	var responseAutoSummary any = evalRes.AutoSummary
+	var responseQuestionScores any = evalRes.QuestionScores
+	if !answersReleased {
+		responseAutoSummary = nil
+		responseQuestionScores = nil
+	}
 	return map[string]any{
-		"id":                   subID,
-		"assignmentId":         assignmentID,
-		"studentId":            student.ID,
-		"studentUserId":        student.ID,
-		"content":              trimmedContent,
-		"attachmentKey":        in.AttachmentKey,
-		"answers":              rawAnswers,
-		"quizAnswers":          rawAnswers,
-		"flaggedQuestionIds":   flaggedOut,
-		"score":                score,
-		"feedback":             feedback,
-		"autoObjectiveScore":   evalRes.AutoObjectiveScore,
-		"autoObjectiveSummary": evalRes.AutoSummary,
-		"questionScores":       evalRes.QuestionScores,
-		"status":               nextStatus,
-		"isLate":               isLate,
-		"latePenaltyApplied":   latePenaltyApplied,
-		"submittedAt":          repository.FormatISO(now),
-		"gradedAt":             repository.FormatISOPtr(gradedAt),
-		"revisionCount":        existingRev,
+		"id":                       subID,
+		"assignmentId":             assignmentID,
+		"studentId":                student.ID,
+		"studentUserId":            student.ID,
+		"content":                  trimmedContent,
+		"attachmentKey":            in.AttachmentKey,
+		"answers":                  rawAnswers,
+		"quizAnswers":              rawAnswers,
+		"flaggedQuestionIds":       flaggedOut,
+		"score":                    score,
+		"feedback":                 feedback,
+		"autoObjectiveScore":       evalRes.AutoObjectiveScore,
+		"autoObjectiveSummary":     responseAutoSummary,
+		"questionScores":           responseQuestionScores,
+		"answersReleased":          answersReleased,
+		"status":                   nextStatus,
+		"isLate":                   isLate,
+		"latePenaltyApplied":       latePenaltyApplied,
+		"timedOut":                 timeLimitEval.TimedOut,
+		"timeLimitExceededSeconds": timeLimitEval.ExceededSeconds,
+		"timeoutReason":            timeoutReasonPtr,
+		"submittedAt":              repository.FormatISO(now),
+		"gradedAt":                 repository.FormatISOPtr(gradedAt),
+		"revisionCount":            existingRev,
 	}, nil
 }
 
@@ -2783,14 +2928,19 @@ type StudentAssignmentRowParams struct {
 	AIFeedbackJSON       *string
 	RubricScoresJSON     *string
 	QuestionScoresJSON   *string
-	IsLate               *bool
-	LatePenaltyApplied   *float64
-	ImportedMistakeCount int
-	Now                  time.Time
+	IsLate                   *bool
+	LatePenaltyApplied       *float64
+	DraftAnswersJSON         *string
+	DraftUpdatedAt           *time.Time
+	TimedOut                 *bool
+	TimeLimitExceededSeconds *int
+	TimeoutReason            *string
+	ImportedMistakeCount     int
+	Now                      time.Time
 }
 
 // BuildStudentAssignmentItem serializes an assignment + student submission row into the student API payload,
-// stripping answerKey whenever submissionStatus != "graded" and attaching dynamic questionGrades when graded.
+// enforcing delayed answer release and attaching dynamic questionGrades only when answers are released.
 func (s *AssignmentService) BuildStudentAssignmentItem(p StudentAssignmentRowParams) map[string]any {
 	st := "pending"
 	if p.SubmissionStatus != nil && *p.SubmissionStatus != "" {
@@ -2801,7 +2951,7 @@ func (s *AssignmentService) BuildStudentAssignmentItem(p StudentAssignmentRowPar
 		now = time.Now().UTC()
 	}
 
-	item := s.formatAssignmentForUser(p.Assignment, p.Student, st)
+	item := s.formatAssignmentForUserAt(p.Assignment, p.Student, st, now)
 	item["serverNow"] = repository.FormatISO(now)
 	item["className"] = p.ClassName
 	item["classNameEn"] = p.ClassNameEn
@@ -2831,6 +2981,16 @@ func (s *AssignmentService) BuildStudentAssignmentItem(p StudentAssignmentRowPar
 	}
 	item["isLate"] = isLate
 	item["latePenaltyApplied"] = latePenalty
+	timedOut := p.TimedOut != nil && *p.TimedOut
+	exceededSec := 0
+	if p.TimeLimitExceededSeconds != nil {
+		exceededSec = *p.TimeLimitExceededSeconds
+	}
+	item["timedOut"] = timedOut
+	item["timeLimitExceededSeconds"] = exceededSec
+	item["timeoutReason"] = p.TimeoutReason
+	item["cloudDraft"] = parseCloudDraftJSON(p.DraftAnswersJSON, p.DraftUpdatedAt)
+	item["draftUpdatedAt"] = repository.FormatISOPtr(p.DraftUpdatedAt)
 
 	subContentStr := ""
 	if p.SubContent != nil {
@@ -2877,13 +3037,23 @@ func (s *AssignmentService) BuildStudentAssignmentItem(p StudentAssignmentRowPar
 		item["revisionCount"] = 0
 	}
 
-	if st == "graded" {
-		rawQuestions, _ := item["questions"].([]AssignmentQuestion)
+	answersReleased := CanRevealAnswersForStudent(p.Assignment, st, now)
+	if st == "graded" && answersReleased {
+		// Grade against canonical unshuffled questions so option keys always match.
+		canonicalQuestions := make([]AssignmentQuestion, 0)
+		if !isTrivialJSONArray(p.Assignment.QuestionsJSON) {
+			_ = json.Unmarshal([]byte(p.Assignment.QuestionsJSON), &canonicalQuestions)
+		}
 		var qScores []QuestionScoreItem
 		if !isTrivialJSONArrayPtr(p.QuestionScoresJSON) {
 			_ = json.Unmarshal([]byte(*p.QuestionScoresJSON), &qScores)
 		}
-		item["questionGrades"] = BuildQuestionGradeSummaries(rawQuestions, answers, qScores)
+		item["questionGrades"] = BuildQuestionGradeSummariesWithPolicy(
+			canonicalQuestions,
+			answers,
+			p.Assignment.MultiSelectScoring,
+			qScores,
+		)
 	}
 
 	if p.SubmissionID != nil {
@@ -2906,13 +3076,17 @@ func (s *AssignmentService) ListStudentAssignments(ctx context.Context, student 
 		        a.textbook_id, a.chapter_id, a.knowledge_points_json, a.time_limit_minutes,
 		        a.target_student_ids_json, a.target_group_ids_json, a.late_policy,
 		        a.late_window_minutes, a.late_deduct_percent, a.auto_remind_before_minutes, a.auto_reminded_at,
+		        a.answer_release_policy, a.answers_released_at, a.shuffle_questions, a.shuffle_options,
+		        a.time_limit_grace_seconds, a.multi_select_scoring,
 		        a.created_at,
 		        gc.class_name, gc.class_name_en,
 		        COALESCE(sc.name_zh, ''), COALESCE(sc.name_en, ''),
 		        s.id, s.status, s.score, s.feedback, s.content, s.attachment_key,
 		        s.answers_json, s.submitted_at, s.graded_at, s.returned_at, s.return_reason, s.revision_count, s.started_at,
 		        s.flagged_question_ids_json, s.ai_suggested_score, s.ai_feedback_json, s.rubric_scores_json,
-		        s.question_scores_json, s.is_late, s.late_penalty_applied, COALESCE(sm.mistake_count, 0)
+		        s.question_scores_json, s.is_late, s.late_penalty_applied,
+		        s.draft_answers_json, s.draft_updated_at, s.timed_out, s.time_limit_exceeded_seconds, s.timeout_reason,
+		        COALESCE(sm.mistake_count, 0)
 		 FROM class_enrollments ce
 		 JOIN grades_classes gc ON gc.id = ce.class_id
 		 JOIN assignments a ON a.class_id = ce.class_id
@@ -2943,10 +3117,11 @@ func (s *AssignmentService) ListStudentAssignments(ctx context.Context, student 
 			cname, cnameEn, courseNameZh, courseNameEn                      string
 			subID, subStatus, fb, subContent, subAttKey, ansJSON, retReason *string
 			flaggedJSON, aiFBJSON, rubScoresJSON, qScoresJSON               *string
+			draftAnswersJSON, timeoutReason                                 *string
 			score, aiScore, latePenalty                                     *float64
-			subAt, gradAt, retAt, startAt                                   *time.Time
-			revCount                                                        *int
-			isLate                                                          *bool
+			subAt, gradAt, retAt, startAt, draftUpdatedAt                   *time.Time
+			revCount, exceededSec                                           *int
+			isLate, timedOut                                                *bool
 			importedMistakeCount                                            int
 		)
 		if rows.Scan(
@@ -2956,12 +3131,16 @@ func (s *AssignmentService) ListStudentAssignments(ctx context.Context, student 
 			&a.TextbookID, &a.ChapterID, &a.KnowledgePtsJSON, &a.TimeLimitMinutes,
 			&a.TargetStudentIDsJSON, &a.TargetGroupIDsJSON, &a.LatePolicy,
 			&a.LateWindowMinutes, &a.LateDeductPercent, &a.AutoRemindBeforeMinutes, &a.AutoRemindedAt,
+			&a.AnswerReleasePolicy, &a.AnswersReleasedAt, &a.ShuffleQuestions, &a.ShuffleOptions,
+			&a.TimeLimitGraceSeconds, &a.MultiSelectScoring,
 			&a.CreatedAt,
 			&cname, &cnameEn, &courseNameZh, &courseNameEn,
 			&subID, &subStatus, &score, &fb, &subContent, &subAttKey,
 			&ansJSON, &subAt, &gradAt, &retAt, &retReason, &revCount, &startAt,
 			&flaggedJSON, &aiScore, &aiFBJSON, &rubScoresJSON,
-			&qScoresJSON, &isLate, &latePenalty, &importedMistakeCount,
+			&qScoresJSON, &isLate, &latePenalty,
+			&draftAnswersJSON, &draftUpdatedAt, &timedOut, &exceededSec, &timeoutReason,
+			&importedMistakeCount,
 		) != nil {
 			continue
 		}
@@ -2969,34 +3148,39 @@ func (s *AssignmentService) ListStudentAssignments(ctx context.Context, student 
 			continue
 		}
 		item := s.BuildStudentAssignmentItem(StudentAssignmentRowParams{
-			Assignment:           a,
-			Student:              student,
-			ClassName:            cname,
-			ClassNameEn:          cnameEn,
-			CourseNameZh:         courseNameZh,
-			CourseNameEn:         courseNameEn,
-			SubmissionID:         subID,
-			SubmissionStatus:     subStatus,
-			Score:                score,
-			Feedback:             fb,
-			SubContent:           subContent,
-			SubAttachmentKey:     subAttKey,
-			AnswersJSON:          ansJSON,
-			SubmittedAt:          subAt,
-			GradedAt:             gradAt,
-			ReturnedAt:           retAt,
-			ReturnReason:         retReason,
-			RevisionCount:        revCount,
-			StartedAt:            startAt,
-			FlaggedJSON:          flaggedJSON,
-			AISuggestedScore:     aiScore,
-			AIFeedbackJSON:       aiFBJSON,
-			RubricScoresJSON:     rubScoresJSON,
-			QuestionScoresJSON:   qScoresJSON,
-			IsLate:               isLate,
-			LatePenaltyApplied:   latePenalty,
-			ImportedMistakeCount: importedMistakeCount,
-			Now:                  now,
+			Assignment:               a,
+			Student:                  student,
+			ClassName:                cname,
+			ClassNameEn:              cnameEn,
+			CourseNameZh:             courseNameZh,
+			CourseNameEn:             courseNameEn,
+			SubmissionID:             subID,
+			SubmissionStatus:         subStatus,
+			Score:                    score,
+			Feedback:                 fb,
+			SubContent:               subContent,
+			SubAttachmentKey:         subAttKey,
+			AnswersJSON:              ansJSON,
+			SubmittedAt:              subAt,
+			GradedAt:                 gradAt,
+			ReturnedAt:               retAt,
+			ReturnReason:             retReason,
+			RevisionCount:            revCount,
+			StartedAt:                startAt,
+			FlaggedJSON:              flaggedJSON,
+			AISuggestedScore:         aiScore,
+			AIFeedbackJSON:           aiFBJSON,
+			RubricScoresJSON:         rubScoresJSON,
+			QuestionScoresJSON:       qScoresJSON,
+			IsLate:                   isLate,
+			LatePenaltyApplied:       latePenalty,
+			DraftAnswersJSON:         draftAnswersJSON,
+			DraftUpdatedAt:           draftUpdatedAt,
+			TimedOut:                 timedOut,
+			TimeLimitExceededSeconds: exceededSec,
+			TimeoutReason:            timeoutReason,
+			ImportedMistakeCount:     importedMistakeCount,
+			Now:                      now,
 		})
 		out = append(out, item)
 	}

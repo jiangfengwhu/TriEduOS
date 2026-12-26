@@ -41,6 +41,7 @@ import { safeScrollIntoView } from "../../lib/motion";
 import {
   buildStorageDownloadUrl,
   importMistakeFromSubmission,
+  saveAssignmentDraft,
   startStudentAssignment,
   submitStudentAssignment,
   unsubmitStudentAssignment,
@@ -55,6 +56,7 @@ import {
 } from "../../lib/assignment-deadline";
 import {
   buildAutoSubmitPayload,
+  buildCloudDraftPayload,
   buildServerFlaggedMap,
   buildServerQuizAnswerMap,
   computeClockOffsetMs,
@@ -537,6 +539,48 @@ export function StudentAssignmentsPanel({
     attachmentKey,
     attachmentTouched,
     flushLocalDraftNow,
+  ]);
+
+  // 2.5s debounced lightweight cloud draft sync for cross-device recovery
+  useEffect(() => {
+    if (!effectiveSelected || selectedId !== effectiveSelected.id) return;
+    if (effectiveSelected.submissionStatus === "graded") return;
+    if (!isDirty) return;
+
+    const assignmentId = effectiveSelected.id;
+    const timer = window.setTimeout(() => {
+      const state = latestSubmissionStateRef.current;
+      if (!state.effectiveSelected || state.effectiveSelected.id !== assignmentId) return;
+      if (state.effectiveSelected.submissionStatus === "graded" || !state.isDirty) return;
+      void saveAssignmentDraft(
+        assignmentId,
+        buildCloudDraftPayload({
+          answerText: state.answerText,
+          quizAnswers: state.quizAnswers,
+          attachmentKey: state.attachmentKey,
+          flaggedIds: state.flaggedIds,
+        }),
+      )
+        .then((res) => {
+          if (res?.draftUpdatedAt) {
+            setDraftSavedAt(res.draftUpdatedAt);
+          }
+        })
+        .catch(() => {
+          // Silently degrade; localStorage draft remains intact
+        });
+    }, 2500);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    effectiveSelected,
+    selectedId,
+    isDirty,
+    answerText,
+    quizAnswers,
+    flaggedIds,
+    attachmentKey,
+    attachmentTouched,
   ]);
 
   // Synchronous flush on pagehide / visibilitychange (hidden) and beforeunload guard when dirty
@@ -2105,6 +2149,19 @@ export function StudentAssignmentsPanel({
                     </div>
                   </div>
 
+                  {effectiveSelected.submissionStatus === "graded" &&
+                    effectiveSelected.answersReleased === false && (
+                      <div className="rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-xs text-amber-800 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-300">
+                        {locale === "en"
+                          ? effectiveSelected.answerReleasePolicy === "after_due"
+                            ? "Your work has been graded. Reference answers and question-by-question explanations will be revealed automatically after the deadline."
+                            : "Your work has been graded. Reference answers and question-by-question explanations are currently hidden until your teacher releases them."
+                          : effectiveSelected.answerReleasePolicy === "after_due"
+                            ? "作业已完成批改。标准答案与逐题解析将在截止时间后自动公开。"
+                            : "作业已完成批改。标准答案与逐题解析暂未公开，待教师手动公布后可查看。"}
+                      </div>
+                    )}
+
                   {effectiveSelected.questions.map((q, idx) => {
                     const qImportKey = effectiveSelected.submissionId
                       ? `${effectiveSelected.submissionId}:${q.id}`
@@ -2326,15 +2383,16 @@ export function StudentAssignmentsPanel({
                             )}
                             {q.options!.map((opt, optIdx) => {
                               const letter = String.fromCharCode(65 + optIdx);
+                              const optionKey = q.optionKeys?.[optIdx] || letter;
                               const optLabel = opt.trim();
                               const checked = q.allowMultiple
-                                ? selectedMulti.includes(letter) ||
+                                ? selectedMulti.includes(optionKey) ||
                                   selectedMulti.includes(optLabel)
-                                : currentAnswer.trim().toUpperCase() === letter ||
+                                : currentAnswer.trim().toUpperCase() === optionKey.toUpperCase() ||
                                   currentAnswer.trim() === optLabel;
                               return (
                                 <label
-                                  key={optIdx}
+                                  key={`${q.id}-${optionKey}-${optIdx}`}
                                   className={`flex cursor-pointer items-center gap-2.5 rounded-lg border px-3 py-2 text-xs transition ${
                                     checked
                                       ? "border-emerald-400 bg-emerald-50 font-semibold text-emerald-950"
@@ -2351,9 +2409,9 @@ export function StudentAssignmentsPanel({
                                         hydrateDraftFromAssignment(effectiveSelected);
                                       }
                                       if (q.allowMultiple) {
-                                        toggleMultiChoiceOption(q.id, letter);
+                                        toggleMultiChoiceOption(q.id, optionKey);
                                       } else {
-                                        setQuizAnswers((prev) => ({ ...prev, [q.id]: letter }));
+                                        setQuizAnswers((prev) => ({ ...prev, [q.id]: optionKey }));
                                       }
                                     }}
                                     className="accent-emerald-600"

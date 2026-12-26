@@ -1,4 +1,5 @@
 import type {
+  CloudSubmissionDraft,
   QuizAnswerItem,
   StudentAssignmentDetail,
   StudentSubmitAssignmentRequest,
@@ -14,12 +15,32 @@ export interface LocalDraftPayload {
 
 export interface DraftHydrationResult {
   restored: boolean;
+  restoredSource?: "local" | "cloud";
   answerText: string;
   quizAnswers: Record<string, string>;
   attachmentKey: string | null;
   attachmentTouched: boolean;
   flaggedIds: Record<string, boolean>;
   draftSavedAt: string | null;
+}
+
+export function buildCloudDraftPayload(params: {
+  answerText: string;
+  quizAnswers: Record<string, string>;
+  attachmentKey: string | null;
+  flaggedIds: Record<string, boolean>;
+}): {
+  answerText: string;
+  quizAnswers: Record<string, string>;
+  attachmentKey: string | null;
+  flaggedQuestionIds: string[];
+} {
+  return {
+    answerText: params.answerText,
+    quizAnswers: { ...params.quizAnswers },
+    attachmentKey: params.attachmentKey,
+    flaggedQuestionIds: Object.keys(params.flaggedIds).filter((k) => params.flaggedIds[k]),
+  };
 }
 
 export function buildServerQuizAnswerMap(
@@ -102,8 +123,10 @@ export function resolveDraftHydration(
     | "quizAnswers"
     | "flaggedQuestionIds"
     | "questions"
+    | "cloudDraft"
   >,
   rawDraft: string | null,
+  cloudDraftOverride?: CloudSubmissionDraft | null,
 ): DraftHydrationResult {
   const serverContent = asg.submissionContent || "";
   const serverQuiz = buildServerQuizAnswerMap(asg);
@@ -120,17 +143,55 @@ export function resolveDraftHydration(
     draftSavedAt: null,
   };
 
-  if (asg.submissionStatus === "graded" || !rawDraft) {
+  if (asg.submissionStatus === "graded") {
     return defaultResult;
   }
 
-  let parsed: Partial<LocalDraftPayload>;
-  try {
-    parsed = JSON.parse(rawDraft) as Partial<LocalDraftPayload>;
-  } catch {
-    return defaultResult;
+  let parsedLocal: Partial<LocalDraftPayload> | null = null;
+  if (rawDraft) {
+    try {
+      const candidate = JSON.parse(rawDraft) as Partial<LocalDraftPayload>;
+      if (candidate && typeof candidate === "object") {
+        parsedLocal = candidate;
+      }
+    } catch {
+      parsedLocal = null;
+    }
   }
-  if (!parsed || typeof parsed !== "object") {
+
+  const effectiveCloud = cloudDraftOverride !== undefined ? cloudDraftOverride : (asg.cloudDraft ?? null);
+  let parsedCloud: Partial<LocalDraftPayload> | null = null;
+  if (effectiveCloud && typeof effectiveCloud === "object") {
+    parsedCloud = {
+      answerText: effectiveCloud.answerText,
+      quizAnswers: effectiveCloud.quizAnswers,
+      attachmentKey: effectiveCloud.attachmentKey,
+      flaggedIds: buildServerFlaggedMap(effectiveCloud.flaggedQuestionIds),
+      savedAt: effectiveCloud.savedAt,
+    };
+  }
+
+  let parsed: Partial<LocalDraftPayload> | null = null;
+  let restoredSource: "local" | "cloud" | undefined;
+  if (parsedLocal && parsedCloud) {
+    const localMs = typeof parsedLocal.savedAt === "string" ? Date.parse(parsedLocal.savedAt) : Number.NaN;
+    const cloudMs = typeof parsedCloud.savedAt === "string" ? Date.parse(parsedCloud.savedAt) : Number.NaN;
+    if (Number.isFinite(cloudMs) && (!Number.isFinite(localMs) || cloudMs > localMs)) {
+      parsed = parsedCloud;
+      restoredSource = "cloud";
+    } else {
+      parsed = parsedLocal;
+      restoredSource = "local";
+    }
+  } else if (parsedLocal) {
+    parsed = parsedLocal;
+    restoredSource = "local";
+  } else if (parsedCloud) {
+    parsed = parsedCloud;
+    restoredSource = "cloud";
+  }
+
+  if (!parsed) {
     return defaultResult;
   }
 
@@ -169,6 +230,7 @@ export function resolveDraftHydration(
 
   return {
     restored: true,
+    restoredSource,
     answerText: nextAnswerText,
     quizAnswers: nextQuizAnswers,
     attachmentKey: nextAttachmentKey,
@@ -307,7 +369,8 @@ export function isNonRetryableAutoSubmitError(err: unknown): boolean {
   if (
     maybeCode === "ALREADY_GRADED" ||
     maybeCode === "ALREADY_SUBMITTED" ||
-    maybeCode === "ASSIGNMENT_CLOSED"
+    maybeCode === "ASSIGNMENT_CLOSED" ||
+    maybeCode === "TIME_LIMIT_EXCEEDED"
   ) {
     return true;
   }
