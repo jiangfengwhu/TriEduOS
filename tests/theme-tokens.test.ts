@@ -363,14 +363,12 @@ describe("Theme Design Tokens, Anti-FOUC & Focus-Visible Guards", () => {
   });
 
   it("prevents legacy indigo-* brand classes across governed client TSX modules (excluding parallel Track 15-A files)", () => {
-    // Track 15-A is concurrently governing these 6 TSX files; temporarily skipped here to keep parallel CI green.
+    // Track 15-A is concurrently governing these 4 TSX files; temporarily skipped here to keep parallel CI green.
     const TRACK_15A_SKIP_FILES = new Set([
       "src/client/App.tsx",
       "src/client/components/AuthScreen.tsx",
       "src/client/components/parent/ParentLinkChildCard.tsx",
       "src/client/views/TeacherWorkspace.tsx",
-      "src/client/components/textbooks/TextbookLibraryPanel.tsx",
-      "src/client/components/textbooks/PdfAnnotatorViewer.tsx",
     ]);
 
     const indigoClassRegex = /\b[a-z0-9:/_-]*indigo-\d{2,3}(?:\/\d+)?\b/g;
