@@ -84,6 +84,8 @@ import {
   type AutoScheduleClassConfig,
   type BulkOverwritePreview,
 } from "../../lib/timetable-utils";
+import type { ParsedWorkbook } from "../../lib/roster-import";
+import type { ParsedTimetableResult } from "../../lib/timetable-import";
 import type { TimetableWorkerResponse } from "../../workers/timetable-solver.worker";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { Dialog } from "../ui/Dialog";
@@ -665,9 +667,16 @@ export function AttendanceTimetablePanel({
     [weekStart],
   );
 
-  // Loop 7: CSV Import Modal State
+  // Loop 7: Timetable File / 2D Matrix / CSV Import Modal State
   const [csvModalOpen, setCsvModalOpen] = useState(false);
   const [csvText, setCsvText] = useState("");
+  const [csvFileName, setCsvFileName] = useState<string | null>(null);
+  const [csvWorkbook, setCsvWorkbook] = useState<ParsedWorkbook | null>(null);
+  const [csvSheetIndex, setCsvSheetIndex] = useState<number>(0);
+  const [csvTargetClassId, setCsvTargetClassId] = useState<string>("");
+  const [csvParsedTimetable, setCsvParsedTimetable] = useState<ParsedTimetableResult | null>(null);
+  const [csvDragActive, setCsvDragActive] = useState(false);
+  const csvFileInputRef = useRef<HTMLInputElement | null>(null);
   const [csvImporting, setCsvImporting] = useState(false);
   const [csvFeedback, setCsvFeedback] = useState<string | null>(null);
   const [csvError, setCsvError] = useState<string | null>(null);
@@ -994,47 +1003,113 @@ export function AttendanceTimetablePanel({
     );
   }
 
-  function handleImportTimetableCsv() {
-    const lines = csvText
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter((l) => l.length > 0 && !l.toLowerCase().startsWith("classid,"));
-    if (lines.length === 0) {
+  async function recomputeTimetableFilePreview(
+    wb: ParsedWorkbook,
+    sheetIdx: number,
+    targetClassOverride?: string,
+  ) {
+    const sheet = wb.sheets[sheetIdx] ?? wb.sheets[0];
+    if (!sheet) {
+      setCsvParsedTimetable(null);
+      return;
+    }
+    const { parseTimetableSheet } = await import("../../lib/timetable-import");
+    const resolvedTarget = targetClassOverride ?? csvTargetClassId ?? selectedClassId;
+    const parsed = parseTimetableSheet(sheet.rows, {
+      classes,
+      targetClassId: resolvedTarget || classes[0]?.id,
+      encoding: wb.encoding,
+    });
+    setCsvParsedTimetable(parsed);
+  }
+
+  async function handleTimetableFileSelected(file: File) {
+    setCsvError(null);
+    setCsvFeedback(null);
+    const lowerName = file.name.toLowerCase();
+    try {
+      const { isLegacyXlsFile, parseTimetableXlsxWorkbook } = await import(
+        "../../lib/timetable-import"
+      );
+      const { decodeTextBufferAuto, parseCsvMatrix } = await import("../../lib/roster-import");
+      if (isLegacyXlsFile(lowerName)) {
+        setCsvError(t.loop7.timetableXlsUnsupported);
+        setCsvFileName(null);
+        setCsvWorkbook(null);
+        setCsvParsedTimetable(null);
+        return;
+      }
+      const buffer = new Uint8Array(await file.arrayBuffer());
+      let wb: ParsedWorkbook;
+      if (lowerName.endsWith(".xlsx")) {
+        wb = parseTimetableXlsxWorkbook(buffer);
+      } else {
+        const { text, encoding } = decodeTextBufferAuto(buffer);
+        wb = {
+          sheets: [
+            {
+              name: file.name,
+              path: file.name,
+              rows: parseCsvMatrix(text),
+              mergeRanges: [],
+            },
+          ],
+          encoding,
+        };
+      }
+      const resolvedTarget = csvTargetClassId || selectedClassId || classes[0]?.id || "";
+      setCsvTargetClassId(resolvedTarget);
+      setCsvFileName(file.name);
+      setCsvWorkbook(wb);
+      setCsvSheetIndex(0);
+      await recomputeTimetableFilePreview(wb, 0, resolvedTarget);
+    } catch {
+      setCsvError(t.loop7.csvEmptyError);
+    }
+  }
+
+  async function handleImportTimetableCsv() {
+    setCsvError(null);
+    setCsvFeedback(null);
+
+    let parsed = csvParsedTimetable;
+    if (!parsed) {
+      if (!csvText.trim()) {
+        setCsvError(t.loop7.csvEmptyError);
+        return;
+      }
+      const { parseTimetableCsvText } = await import("../../lib/timetable-import");
+      parsed = parseTimetableCsvText(csvText, {
+        classes,
+        targetClassId: csvTargetClassId || selectedClassId || classes[0]?.id,
+      });
+      setCsvParsedTimetable(parsed);
+    }
+
+    if (parsed.errors.length > 0) {
+      setCsvError(
+        t.loop7.timetableValidationErrorsTitle.replace("{count}", String(parsed.errors.length)),
+      );
+      return;
+    }
+
+    if (parsed.slots.length === 0) {
       setCsvError(t.loop7.csvEmptyError);
       return;
     }
-    setCsvError(null);
-    setCsvFeedback(null);
-    const parsedSlots = lines.map((line) => {
-      const cols = line.split(",").map((c) => c.trim());
-      const [rawClassId, rawDay, rawPeriod, rawStart, rawEnd, rawSubject, rawRoom] = cols;
-      const targetClassId = rawClassId || selectedClassId;
-      const targetClass = classes.find((c) => c.id === targetClassId);
-      return {
-        classId: targetClassId,
-        teacherUserId: targetClass?.homeroomTeacherId ?? "",
-        dayOfWeek: (DAYS_ORDER.includes(rawDay as DayOfWeek) ? rawDay : "Mon") as DayOfWeek,
-        periodLabel: rawPeriod || "",
-        startTime: rawStart || "08:00",
-        endTime: rawEnd || "08:45",
-        subject: rawSubject || targetClass?.subject || activeClass?.subject || "",
-        room: rawRoom || "",
-        note: "",
-      };
-    });
-    const replaceClassIds = Array.from(new Set(parsedSlots.map((s) => s.classId).filter(Boolean)));
+
     const preview = buildBulkOverwritePreview(
       schoolSlots,
-      parsedSlots,
-      replaceClassIds,
+      parsed.slots,
+      parsed.replaceClassIds,
       classes,
       pick,
     );
     setBulkConfirm({
       source: "csv",
       payload: {
-        replaceClassIds,
-        slots: parsedSlots,
+        replaceClassIds: parsed.replaceClassIds,
+        slots: parsed.slots,
       },
       preview,
     });
@@ -2608,63 +2683,234 @@ export function AttendanceTimetablePanel({
             </form>
           </Dialog>
 
-          {/* Loop 7: Timetable CSV Batch Import Modal */}
+          {/* Loop 7: Timetable 2D Matrix / Excel / CSV Batch Import Modal */}
           <Dialog
             open={csvModalOpen}
             onClose={() => setCsvModalOpen(false)}
             variant="modal"
             ariaLabel={t.loop7.timetableCsvTitle}
-            panelClassName="w-full max-w-lg rounded-2xl bg-[var(--surface-card)] p-5 shadow-2xl"
+            panelClassName="w-full max-w-2xl rounded-2xl bg-[var(--surface-card)] p-5 shadow-2xl"
           >
-            <div className="space-y-4">
+            <div className="max-h-[85vh] space-y-4 overflow-y-auto">
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <h3 className="text-base font-bold text-[var(--ink-primary)]">
                     {t.loop7.timetableCsvTitle}
                   </h3>
-                  <p className="mt-0.5 text-xs text-[var(--ink-muted)]">{t.loop7.timetableCsvSubtitle}</p>
+                  <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
+                    {t.loop7.timetableFileUploadHint}
+                  </p>
                 </div>
                 <button
                   type="button"
                   onClick={() => setCsvModalOpen(false)}
-                  className="rounded-lg p-1 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-secondary)]"
+                  className="rounded-lg p-1 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-secondary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                 >
                   <X className="h-4 w-4" />
                 </button>
               </div>
 
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-mono text-[var(--ink-muted)]">
-                  classId,dayOfWeek,periodLabel,startTime,endTime,subject,room
+              {/* Target Class & Worksheet Selectors */}
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <label className="space-y-1 text-xs">
+                  <span className="block text-[11px] font-medium text-[var(--ink-secondary)]">
+                    {t.loop7.timetableTargetClassLabel}
+                  </span>
+                  <select
+                    data-testid="timetable-import-class-select"
+                    value={csvTargetClassId || selectedClassId || classes[0]?.id || ""}
+                    onChange={(e) => {
+                      const nextClassId = e.target.value;
+                      setCsvTargetClassId(nextClassId);
+                      if (csvWorkbook) {
+                        void recomputeTimetableFilePreview(csvWorkbook, csvSheetIndex, nextClassId);
+                      } else if (csvText.trim()) {
+                        void import("../../lib/timetable-import").then(({ parseTimetableCsvText }) => {
+                          setCsvParsedTimetable(
+                            parseTimetableCsvText(csvText, {
+                              classes,
+                              targetClassId: nextClassId,
+                            }),
+                          );
+                        });
+                      }
+                    }}
+                    className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-1.5 text-xs text-[var(--ink-primary)]"
+                  >
+                    {classes.map((cls) => (
+                      <option key={cls.id} value={cls.id}>
+                        {pick(cls.className, cls.classNameEn)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                {csvWorkbook && csvWorkbook.sheets.length > 1 && (
+                  <label className="space-y-1 text-xs">
+                    <span className="block text-[11px] font-medium text-[var(--ink-secondary)]">
+                      {t.loop7.timetableSheetLabel}
+                    </span>
+                    <select
+                      data-testid="timetable-import-sheet-select"
+                      value={csvSheetIndex}
+                      onChange={(e) => {
+                        const nextIdx = Number(e.target.value);
+                        setCsvSheetIndex(nextIdx);
+                        void recomputeTimetableFilePreview(csvWorkbook, nextIdx);
+                      }}
+                      className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-1.5 text-xs text-[var(--ink-primary)]"
+                    >
+                      {csvWorkbook.sheets.map((s, idx) => (
+                        <option key={`${s.name}-${idx}`} value={idx}>
+                          {s.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+              </div>
+
+              {/* File Upload Dropzone (.xlsx / .csv) */}
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setCsvDragActive(true);
+                }}
+                onDragLeave={() => setCsvDragActive(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setCsvDragActive(false);
+                  const file = e.dataTransfer.files?.[0];
+                  if (file) void handleTimetableFileSelected(file);
+                }}
+                onClick={() => csvFileInputRef.current?.click()}
+                className={`flex cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border px-4 py-3 text-center transition ${
+                  csvDragActive
+                    ? "border-[var(--role-primary)] bg-[var(--role-soft)]/60"
+                    : "border-[var(--surface-border)] bg-[var(--surface-muted)] hover:border-[var(--role-border)]"
+                }`}
+              >
+                <p className="text-xs font-semibold text-[var(--ink-primary)]">
+                  {csvFileName ? csvFileName : t.loop7.timetableFileUploadBtn}
+                </p>
+                <p className="text-[11px] text-[var(--ink-muted)]">
+                  .xlsx / .csv (UTF-8 &amp; GBK)
+                </p>
+                <input
+                  ref={csvFileInputRef}
+                  type="file"
+                  accept=".xlsx,.csv,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) void handleTimetableFileSelected(file);
+                    e.target.value = "";
+                  }}
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] text-[var(--ink-muted)]">
+                  {t.loop7.timetableCsvSubtitle}
                 </span>
                 <button
                   type="button"
                   onClick={() => {
                     const sampleClass = activeClass ?? classes[0];
-                    const sampleClassId = sampleClass?.id || selectedClassId || "";
                     const sampleSubject = sampleClass?.subject || t.teacher.subjectPlaceholder;
-                    const sampleRoom = schoolRooms[0] || "";
-                    setCsvText(
-                      `classId,dayOfWeek,periodLabel,startTime,endTime,subject,room\n${sampleClassId},Mon,第1节,08:00,08:45,${sampleSubject},${sampleRoom}\n${sampleClassId},Tue,第2节,08:55,09:40,${sampleSubject},${sampleRoom}`,
-                    );
+                    const sampleRoom = schoolRooms[0] || "302室";
+                    const matrixSample = [
+                      `节次\t周一\t周二\t周三\t周四\t周五`,
+                      `第1节 08:00-08:45\t${sampleSubject} ${sampleRoom}\t语文\t英语\t${sampleSubject} ${sampleRoom}\t物理`,
+                      `第2节 08:55-09:40\t语文\t${sampleSubject} ${sampleRoom}\t数学\t英语\t化学`,
+                    ].join("\n");
+                    setCsvFileName(null);
+                    setCsvWorkbook(null);
+                    setCsvText(matrixSample);
+                    void import("../../lib/timetable-import").then(({ parseTimetableCsvText }) => {
+                      setCsvParsedTimetable(
+                        parseTimetableCsvText(matrixSample, {
+                          classes,
+                          targetClassId: csvTargetClassId || selectedClassId || classes[0]?.id,
+                        }),
+                      );
+                    });
                   }}
-                  className="text-xs font-semibold text-[var(--role-soft-ink)] hover:text-[var(--role-soft-ink)]"
+                  className="shrink-0 text-xs font-semibold text-[var(--role-soft-ink)] hover:underline"
                 >
                   {t.loop7.timetableCsvTemplate}
                 </button>
               </div>
 
               <textarea
-                rows={6}
+                rows={5}
                 value={csvText}
-                onChange={(e) => setCsvText(e.target.value)}
-                placeholder={`classId,dayOfWeek,periodLabel,startTime,endTime,subject,room`}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setCsvText(val);
+                  if (csvFileName) {
+                    setCsvFileName(null);
+                    setCsvWorkbook(null);
+                  }
+                  if (!val.trim()) {
+                    setCsvParsedTimetable(null);
+                    setCsvError(null);
+                    return;
+                  }
+                  void import("../../lib/timetable-import").then(({ parseTimetableCsvText }) => {
+                    setCsvParsedTimetable(
+                      parseTimetableCsvText(val, {
+                        classes,
+                        targetClassId: csvTargetClassId || selectedClassId || classes[0]?.id,
+                      }),
+                    );
+                  });
+                }}
+                placeholder={`节次\t周一\t周二\t周三\t周四\t周五\n第1节 08:00-08:45\t数学 302室\t语文\t英语\t数学\t物理`}
                 className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-3 font-mono text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
               />
 
-              {csvError && <p className="text-xs font-medium text-rose-600">{csvError}</p>}
+              {/* Live Parsed Summary & Validation Errors */}
+              {csvParsedTimetable && (
+                <div className="space-y-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--role-soft-ink)]">
+                      {csvParsedTimetable.format === "matrix"
+                        ? t.loop7.timetableFormatMatrixBadge
+                        : t.loop7.timetableFormatLongBadge}
+                    </span>
+                    <span className="text-[11px] font-medium text-[var(--ink-secondary)]">
+                      {t.loop7.timetablePreviewSummary
+                        .replace("{count}", String(csvParsedTimetable.slots.length))
+                        .replace("{classes}", String(csvParsedTimetable.replaceClassIds.length))}
+                    </span>
+                  </div>
+
+                  {csvParsedTimetable.errors.length > 0 && (
+                    <div
+                      role="alert"
+                      data-testid="timetable-import-errors"
+                      className="rounded-lg border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] p-2.5 text-[11px] text-[var(--tone-danger-ink)]"
+                    >
+                      <p className="font-semibold">
+                        {t.loop7.timetableValidationErrorsTitle.replace(
+                          "{count}",
+                          String(csvParsedTimetable.errors.length),
+                        )}
+                      </p>
+                      <ul className="mt-1 max-h-28 space-y-0.5 overflow-y-auto font-mono text-[10px]">
+                        {csvParsedTimetable.errors.map((err, idx) => (
+                          <li key={`${err.row}-${err.code}-${idx}`}>{err.message}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {csvError && <p className="text-xs font-medium text-[var(--tone-danger-ink)]">{csvError}</p>}
               {csvFeedback && (
-                <p className="rounded-lg bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-700">
+                <p className="rounded-lg border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-3 py-2 text-xs font-medium text-[var(--tone-success-ink)]">
                   {csvFeedback}
                 </p>
               )}
@@ -2673,15 +2919,19 @@ export function AttendanceTimetablePanel({
                 <button
                   type="button"
                   onClick={() => setCsvModalOpen(false)}
-                  className="rounded-xl border border-[var(--surface-border)] px-3.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
+                  className="rounded-xl border border-[var(--surface-border)] px-3.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                 >
                   {t.confirm.cancel}
                 </button>
                 <button
                   type="button"
-                  disabled={csvImporting || !csvText.trim()}
-                  onClick={handleImportTimetableCsv}
-                  className="rounded-xl bg-[var(--role-primary)] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
+                  disabled={
+                    csvImporting ||
+                    (!csvText.trim() && !csvParsedTimetable) ||
+                    Boolean(csvParsedTimetable && csvParsedTimetable.errors.length > 0)
+                  }
+                  onClick={() => void handleImportTimetableCsv()}
+                  className="rounded-xl bg-[var(--role-primary)] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[var(--role-primary-hover)] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                 >
                   {csvImporting ? t.common.loading : t.loop7.timetableCsvImportConfirm}
                 </button>

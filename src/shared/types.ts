@@ -374,8 +374,11 @@ export interface ClassStudentPreInvite {
 
 export interface BatchImportStudentRowInput {
   row?: number;
-  email: string;
+  email?: string;
   displayName?: string;
+  studentNo?: string;
+  parentPhone?: string;
+  allowDuplicateName?: boolean;
 }
 
 export interface BatchImportRowError {
@@ -391,6 +394,7 @@ export interface BatchImportClassStudentsRequest {
 
 export interface BatchImportClassStudentsResponse {
   added: ClassStudentSummary[];
+  unclaimedCreated?: ClassStudentSummary[];
   alreadyEnrolled: string[];
   notFound: string[];
   preInvited?: ClassStudentPreInvite[];
@@ -414,6 +418,7 @@ export interface BatchParentLinkItem {
   studentId: string;
   displayName: string;
   displayNameEn: string;
+  accountStatus?: string;
   code: string;
   maxUses: number;
   useCount: number;
@@ -1000,6 +1005,9 @@ export interface ClassStudentSummary {
   displayName: string;
   displayNameEn: string;
   email: string;
+  studentNo?: string;
+  status?: string;
+  parentPhone?: string;
   enrolledAt?: string;
 }
 

@@ -10,12 +10,14 @@ import {
   EyeOff,
   Globe,
   GraduationCap,
+  Hash,
   HeartHandshake,
   KeyRound,
   Lightbulb,
   Lock,
   Mail,
   Moon,
+  Phone,
   School,
   Sparkles,
   Sun,
@@ -33,10 +35,12 @@ import {
 } from "../lib/account-recovery";
 import { type AIStatusResponse, fetchAIStatus } from "../lib/ai-settings-api";
 import {
+  claimStudentAccount,
   getAuthRecoveryStatus,
   loginAccount,
   loginDemoAccount,
   registerAccount,
+  registerParentWithPhone,
   requestPasswordResetApi,
   resetPasswordApi,
   startSandboxTour,
@@ -68,7 +72,7 @@ interface AuthScreenProps {
   onClearInviteCode?: () => void;
 }
 
-export type AuthViewMode = "login" | "register" | "forgot" | "reset";
+export type AuthViewMode = "login" | "register" | "claim" | "forgot" | "reset";
 
 export const AUTH_CAROUSEL_INTERVAL_MS = 5000;
 export const AUTH_SHOWCASE_ORDER: readonly WorkspaceRole[] = ["teacher", "student", "parent"];
@@ -118,6 +122,18 @@ export function AuthScreen({
   const [activeSlideIndex, setActiveSlideIndex] = useState(0);
   const [isCarouselPaused, setIsCarouselPaused] = useState(false);
   const [registerConfirmPassword, setRegisterConfirmPassword] = useState("");
+  const [parentRegMethod, setParentRegMethod] = useState<"phone" | "email">(
+    deepLinkLock.kind === "link" ? "phone" : "email",
+  );
+  const [parentPhone, setParentPhone] = useState("");
+  const [parentLinkCodeInput, setParentLinkCodeInput] = useState(
+    deepLinkLock.kind === "link" ? (deepLinkLock.code ?? "") : "",
+  );
+  const [claimCode, setClaimCode] = useState(
+    deepLinkLock.kind === "join" ? (deepLinkLock.code ?? "") : "",
+  );
+  const [claimStudentNo, setClaimStudentNo] = useState("");
+  const [claimOptionalEmail, setClaimOptionalEmail] = useState("");
 
   // Password recovery state
   const [resetToken, setResetToken] = useState(initialResetToken);
@@ -141,6 +157,11 @@ export function AuthScreen({
   const emailId = useId();
   const passwordId = useId();
   const registerConfirmPasswordId = useId();
+  const parentPhoneId = useId();
+  const parentLinkCodeId = useId();
+  const claimCodeId = useId();
+  const claimStudentNoId = useId();
+  const claimOptionalEmailId = useId();
   const forgotEmailId = useId();
   const resetTokenId = useId();
   const newPasswordId = useId();
@@ -154,7 +175,14 @@ export function AuthScreen({
     if (deepLinkLock.lockedRole) {
       setRole(deepLinkLock.lockedRole);
     }
-  }, [deepLinkLock.lockedRole]);
+    if (deepLinkLock.kind === "link" && deepLinkLock.code) {
+      setParentRegMethod("phone");
+      setParentLinkCodeInput(deepLinkLock.code);
+    }
+    if (deepLinkLock.kind === "join" && deepLinkLock.code) {
+      setClaimCode(deepLinkLock.code);
+    }
+  }, [deepLinkLock.lockedRole, deepLinkLock.kind, deepLinkLock.code]);
 
   function handleClearInvite() {
     setInviteDismissed(true);
@@ -257,7 +285,7 @@ export function AuthScreen({
     e.preventDefault();
     setError(null);
     setInfoNotice(null);
-    if (mode === "register") {
+    if (mode === "register" || mode === "claim") {
       if (password.length < 8) {
         setError(t.errors.WEAK_PASSWORD);
         return;
@@ -269,6 +297,35 @@ export function AuthScreen({
     }
     setSubmitting(true);
     try {
+      if (mode === "claim") {
+        const trimmedCode = claimCode.trim().toUpperCase();
+        const isJoinCode = trimmedCode.startsWith("CLS-") || Boolean(deepLinkLock.kind === "join" && deepLinkLock.code === trimmedCode);
+        const res = await claimStudentAccount({
+          joinCode: isJoinCode ? trimmedCode : undefined,
+          schoolCode: isJoinCode ? undefined : trimmedCode,
+          displayName: displayName.trim(),
+          studentNo: claimStudentNo.trim(),
+          password,
+          email: claimOptionalEmail.trim() || undefined,
+          preferredLocale: locale,
+        });
+        onAuthenticated(res.user);
+        return;
+      }
+
+      if (mode === "register" && effectiveRole === "parent" && parentRegMethod === "phone") {
+        const linkCodeToUse = (deepLinkLock.kind === "link" ? deepLinkLock.code : "") || parentLinkCodeInput.trim();
+        const res = await registerParentWithPhone({
+          phone: parentPhone.trim(),
+          password,
+          displayName: displayName.trim(),
+          linkCode: linkCodeToUse,
+          preferredLocale: locale,
+        });
+        onAuthenticated(res.user);
+        return;
+      }
+
       const res =
         mode === "login"
           ? await loginAccount({ email, password })
@@ -1084,15 +1141,19 @@ export function AuthScreen({
                 </div>
               )}
 
-              {(mode === "login" || mode === "register") && (
+              {(mode === "login" || mode === "register" || mode === "claim") && (
                 <>
                   {/* Card Heading */}
                   <div className="mb-5">
                     <h2 className="text-lg font-bold tracking-tight text-[var(--ink-primary)] sm:text-xl">
-                      {mode === "login" ? t.auth.signInTab : t.auth.registerTab}
+                      {mode === "login"
+                        ? t.auth.signInTab
+                        : mode === "claim"
+                          ? t.auth.claimStudentTitle
+                          : t.auth.registerTab}
                     </h2>
                     <p className="mt-1 text-xs text-[var(--ink-secondary)]">
-                      {t.brand.subtitle}
+                      {mode === "claim" ? t.auth.claimStudentSubtitle : t.brand.subtitle}
                     </p>
                   </div>
 
@@ -1105,7 +1166,7 @@ export function AuthScreen({
                       aria-hidden="true"
                       className={cn(
                         "pointer-events-none absolute top-1 bottom-1 left-1 w-[calc(50%-0.25rem)] rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] shadow-xs transition-transform duration-200 ease-out",
-                        mode === "register" ? "translate-x-full" : "translate-x-0",
+                        mode === "register" || mode === "claim" ? "translate-x-full" : "translate-x-0",
                       )}
                     />
                     <button
@@ -1131,11 +1192,11 @@ export function AuthScreen({
                     <button
                       type="button"
                       role="tab"
-                      aria-selected={mode === "register"}
+                      aria-selected={mode === "register" || mode === "claim"}
                       onClick={() => switchMode("register")}
                       className={cn(
                         "relative z-10 inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-2 text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]",
-                        mode === "register"
+                        mode === "register" || mode === "claim"
                           ? "font-semibold text-[var(--ink-primary)]"
                           : "font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
                       )}
@@ -1143,14 +1204,14 @@ export function AuthScreen({
                       <UserPlus
                         className={cn(
                           "h-3.5 w-3.5 shrink-0",
-                          mode === "register" ? "text-[var(--role-primary)]" : "",
+                          mode === "register" || mode === "claim" ? "text-[var(--role-primary)]" : "",
                         )}
                       />
                       <span>{t.auth.registerTab}</span>
                     </button>
                   </div>
 
-                  {/* Login / Register Form */}
+                  {/* Login / Register / Claim Form */}
                   <form onSubmit={handleSubmit} className="space-y-3.5">
                     <AnimatePresence initial={false}>
                       {shouldShowRoleSelector(mode) && (
@@ -1212,6 +1273,130 @@ export function AuthScreen({
                       )}
                     </AnimatePresence>
 
+                    {/* Student Claim Account shortcut or Parent Phone/Email toggle */}
+                    {mode === "register" && effectiveRole === "student" && (
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          data-testid="auth-switch-to-claim"
+                          onClick={() => switchMode("claim")}
+                          className="rounded text-xs font-medium text-[var(--role-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                        >
+                          {t.auth.switchToClaimLink}
+                        </button>
+                      </div>
+                    )}
+
+                    {mode === "register" && effectiveRole === "parent" && (
+                      <div className="space-y-1.5">
+                        <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-1 text-xs">
+                          <button
+                            type="button"
+                            data-testid="auth-parent-phone-toggle"
+                            onClick={() => setParentRegMethod("phone")}
+                            className={cn(
+                              "rounded-lg px-2.5 py-1.5 font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]",
+                              parentRegMethod === "phone"
+                                ? "bg-[var(--surface-card)] font-semibold text-[var(--ink-primary)] shadow-xs"
+                                : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
+                            )}
+                          >
+                            {t.auth.parentPhoneRegisterToggle}
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="auth-parent-email-toggle"
+                            onClick={() => setParentRegMethod("email")}
+                            className={cn(
+                              "rounded-lg px-2.5 py-1.5 font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]",
+                              parentRegMethod === "email"
+                                ? "bg-[var(--surface-card)] font-semibold text-[var(--ink-primary)] shadow-xs"
+                                : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
+                            )}
+                          >
+                            {t.auth.parentEmailRegisterToggle}
+                          </button>
+                        </div>
+                        {parentRegMethod === "phone" && (
+                          <p className="text-[11px] text-[var(--ink-muted)]">
+                            {t.auth.parentPhoneRegisterHint}
+                          </p>
+                        )}
+                      </div>
+                    )}
+
+                    {mode === "claim" && (
+                      <>
+                        <div className="flex justify-end">
+                          <button
+                            type="button"
+                            data-testid="auth-switch-to-email-register"
+                            onClick={() => switchMode("register")}
+                            className="rounded text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                          >
+                            {t.auth.switchToEmailRegisterLink}
+                          </button>
+                        </div>
+                        <div>
+                          <Label htmlFor={claimCodeId} className="mb-1.5">
+                            {t.auth.claimCodeLabel}
+                          </Label>
+                          <Input
+                            id={claimCodeId}
+                            type="text"
+                            required
+                            value={claimCode}
+                            onChange={(e) => setClaimCode(e.target.value)}
+                            placeholder={t.auth.claimCodePlaceholder}
+                            leadingIcon={<School className="h-4 w-4" />}
+                          />
+                        </div>
+                        <div>
+                          <Label htmlFor={displayNameId} className="mb-1.5">
+                            {t.auth.displayNameLabel}
+                          </Label>
+                          <Input
+                            id={displayNameId}
+                            type="text"
+                            required
+                            autoComplete="name"
+                            value={displayName}
+                            onChange={(e) => setDisplayName(e.target.value)}
+                            placeholder={t.auth.displayNamePlaceholder}
+                            leadingIcon={<User className="h-4 w-4" />}
+                          />
+                        </div>
+                        <div>
+                          <Label htmlFor={claimStudentNoId} className="mb-1.5">
+                            {t.auth.claimStudentNoLabel}
+                          </Label>
+                          <Input
+                            id={claimStudentNoId}
+                            type="text"
+                            required
+                            value={claimStudentNo}
+                            onChange={(e) => setClaimStudentNo(e.target.value)}
+                            placeholder={t.auth.claimStudentNoPlaceholder}
+                            leadingIcon={<Hash className="h-4 w-4" />}
+                          />
+                        </div>
+                        <div>
+                          <Label htmlFor={claimOptionalEmailId} className="mb-1.5">
+                            {t.auth.claimOptionalEmailLabel}
+                          </Label>
+                          <Input
+                            id={claimOptionalEmailId}
+                            type="email"
+                            autoComplete="email"
+                            value={claimOptionalEmail}
+                            onChange={(e) => setClaimOptionalEmail(e.target.value)}
+                            placeholder={t.auth.emailPlaceholder}
+                            leadingIcon={<Mail className="h-4 w-4" />}
+                          />
+                        </div>
+                      </>
+                    )}
+
                     {mode === "register" && (
                       <div>
                         <Label htmlFor={displayNameId} className="mb-1.5">
@@ -1230,21 +1415,57 @@ export function AuthScreen({
                       </div>
                     )}
 
-                    <div>
-                      <Label htmlFor={emailId} className="mb-1.5">
-                        {t.auth.emailLabel}
-                      </Label>
-                      <Input
-                        id={emailId}
-                        type="email"
-                        required
-                        autoComplete="email"
-                        value={email}
-                        onChange={(e) => setEmail(e.target.value)}
-                        placeholder={t.auth.emailPlaceholder}
-                        leadingIcon={<Mail className="h-4 w-4" />}
-                      />
-                    </div>
+                    {mode === "register" && effectiveRole === "parent" && parentRegMethod === "phone" ? (
+                      <>
+                        <div>
+                          <Label htmlFor={parentPhoneId} className="mb-1.5">
+                            {t.auth.parentPhoneLabel}
+                          </Label>
+                          <Input
+                            id={parentPhoneId}
+                            type="tel"
+                            required
+                            autoComplete="tel"
+                            value={parentPhone}
+                            onChange={(e) => setParentPhone(e.target.value)}
+                            placeholder={t.auth.parentPhonePlaceholder}
+                            leadingIcon={<Phone className="h-4 w-4" />}
+                          />
+                        </div>
+                        {!deepLinkLock.code && (
+                          <div>
+                            <Label htmlFor={parentLinkCodeId} className="mb-1.5">
+                              {t.auth.parentLinkCodeLabel}
+                            </Label>
+                            <Input
+                              id={parentLinkCodeId}
+                              type="text"
+                              required
+                              value={parentLinkCodeInput}
+                              onChange={(e) => setParentLinkCodeInput(e.target.value)}
+                              placeholder={t.auth.parentLinkCodePlaceholder}
+                              leadingIcon={<KeyRound className="h-4 w-4" />}
+                            />
+                          </div>
+                        )}
+                      </>
+                    ) : mode !== "claim" ? (
+                      <div>
+                        <Label htmlFor={emailId} className="mb-1.5">
+                          {mode === "login" ? t.auth.emailOrPhoneLabel : t.auth.emailLabel}
+                        </Label>
+                        <Input
+                          id={emailId}
+                          type={mode === "login" ? "text" : "email"}
+                          required
+                          autoComplete={mode === "login" ? "username" : "email"}
+                          value={email}
+                          onChange={(e) => setEmail(e.target.value)}
+                          placeholder={mode === "login" ? t.auth.emailOrPhonePlaceholder : t.auth.emailPlaceholder}
+                          leadingIcon={<Mail className="h-4 w-4" />}
+                        />
+                      </div>
+                    ) : null}
 
                     <div>
                       <div className="mb-1.5 flex items-center justify-between">
@@ -1300,14 +1521,14 @@ export function AuthScreen({
                           </button>
                         }
                       />
-                      {mode === "register" && (
+                      {(mode === "register" || mode === "claim") && (
                         <p className="mt-1.5 text-[11px] text-[var(--ink-muted)]">
                           {t.auth.passwordMinLengthHint}
                         </p>
                       )}
                     </div>
 
-                    {mode === "register" && (
+                    {(mode === "register" || mode === "claim") && (
                       <div>
                         <Label htmlFor={registerConfirmPasswordId} className="mb-1.5">
                           {t.auth.confirmPasswordLabel}
@@ -1354,9 +1575,13 @@ export function AuthScreen({
                           ? submitting
                             ? t.auth.signingIn
                             : t.auth.signInButton
-                          : submitting
-                            ? t.auth.registering
-                            : t.auth.registerButton}
+                          : mode === "claim"
+                            ? submitting
+                              ? t.auth.claimingButton
+                              : t.auth.claimSubmitButton
+                            : submitting
+                              ? t.auth.registering
+                              : t.auth.registerButton}
                       </Button>
                     </div>
                   </form>

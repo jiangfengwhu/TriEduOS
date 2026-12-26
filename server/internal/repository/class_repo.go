@@ -116,6 +116,9 @@ type ClassStudentSummary struct {
 	DisplayName   string `json:"displayName"`
 	DisplayNameEn string `json:"displayNameEn"`
 	Email         string `json:"email"`
+	StudentNo     string `json:"studentNo,omitempty"`
+	Status        string `json:"status,omitempty"`
+	ParentPhone   string `json:"parentPhone,omitempty"`
 	EnrolledAt    string `json:"enrolledAt"`
 }
 
@@ -134,6 +137,30 @@ type MatchedStudentRow struct {
 	Email         string
 	DisplayName   string
 	DisplayNameEn string
+	StudentNo     string
+	Status        string
+	ParentPhone   string
+}
+
+type UnclaimedStudentImportRow struct {
+	UserID        string
+	ProfileID     string
+	EnrollmentID  string
+	Email         string
+	DisplayName   string
+	DisplayNameEn string
+	StudentNo     string
+	ParentPhone   string
+}
+
+type UnclaimedStudentRecord struct {
+	UserID        string
+	SchoolID      string
+	Email         string
+	DisplayName   string
+	DisplayNameEn string
+	StudentNo     string
+	Status        string
 }
 
 func (r *ClassRepository) GetUserClassRole(ctx context.Context, user *auth.AuthUser, classID string) (string, error) {
@@ -806,9 +833,11 @@ func (r *ClassRepository) ListClassStudents(ctx context.Context, classID string)
 	}
 	rows, err := r.pool.Query(
 		ctx,
-		`SELECT ce.student_user_id, u.display_name, u.display_name_en, u.email, ce.created_at
+		`SELECT ce.student_user_id, u.display_name, u.display_name_en, u.email,
+		        COALESCE(rp.student_no, ''), u.status, COALESCE(u.parent_phone, ''), ce.created_at
 		 FROM class_enrollments ce
 		 JOIN users u ON u.id = ce.student_user_id
+		 LEFT JOIN role_profiles rp ON rp.user_id = u.id
 		 WHERE ce.class_id = $1
 		 ORDER BY u.display_name ASC`,
 		classID,
@@ -824,7 +853,10 @@ func (r *ClassRepository) ListClassStudents(ctx context.Context, classID string)
 			s          ClassStudentSummary
 			enrolledAt time.Time
 		)
-		if err := rows.Scan(&s.StudentID, &s.DisplayName, &s.DisplayNameEn, &s.Email, &enrolledAt); err != nil {
+		if err := rows.Scan(
+			&s.StudentID, &s.DisplayName, &s.DisplayNameEn, &s.Email,
+			&s.StudentNo, &s.Status, &s.ParentPhone, &enrolledAt,
+		); err != nil {
 			return nil, err
 		}
 		s.EnrolledAt = FormatISO(enrolledAt)
@@ -886,9 +918,11 @@ func (r *ClassRepository) FindSchoolStudentsByEmails(ctx context.Context, school
 	}
 	rows, err := r.pool.Query(
 		ctx,
-		`SELECT id, email, display_name, display_name_en
-		 FROM users
-		 WHERE school_id = $1 AND role = 'student' AND LOWER(email) = ANY($2)`,
+		`SELECT u.id, u.email, u.display_name, u.display_name_en,
+		        COALESCE(rp.student_no, ''), u.status, COALESCE(u.parent_phone, '')
+		 FROM users u
+		 LEFT JOIN role_profiles rp ON rp.user_id = u.id
+		 WHERE u.school_id = $1 AND u.role = 'student' AND LOWER(u.email) = ANY($2)`,
 		schoolID, lowerEmails,
 	)
 	if err != nil {
@@ -899,12 +933,184 @@ func (r *ClassRepository) FindSchoolStudentsByEmails(ctx context.Context, school
 	out := make([]MatchedStudentRow, 0)
 	for rows.Next() {
 		var m MatchedStudentRow
-		if err := rows.Scan(&m.ID, &m.Email, &m.DisplayName, &m.DisplayNameEn); err != nil {
+		if err := rows.Scan(&m.ID, &m.Email, &m.DisplayName, &m.DisplayNameEn, &m.StudentNo, &m.Status, &m.ParentPhone); err != nil {
 			return nil, err
 		}
 		out = append(out, m)
 	}
 	return out, rows.Err()
+}
+
+func (r *ClassRepository) FindSchoolStudentsByStudentNos(ctx context.Context, schoolID string, studentNos []string) ([]MatchedStudentRow, error) {
+	if len(studentNos) == 0 {
+		return nil, nil
+	}
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	rows, err := r.pool.Query(
+		ctx,
+		`SELECT u.id, u.email, u.display_name, u.display_name_en,
+		        COALESCE(rp.student_no, ''), u.status, COALESCE(u.parent_phone, '')
+		 FROM users u
+		 JOIN role_profiles rp ON rp.user_id = u.id
+		 WHERE u.school_id = $1 AND u.role = 'student' AND rp.student_no = ANY($2)`,
+		schoolID, studentNos,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]MatchedStudentRow, 0)
+	for rows.Next() {
+		var m MatchedStudentRow
+		if err := rows.Scan(&m.ID, &m.Email, &m.DisplayName, &m.DisplayNameEn, &m.StudentNo, &m.Status, &m.ParentPhone); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+func (r *ClassRepository) CreateUnclaimedStudentsAndEnroll(
+	ctx context.Context,
+	schoolID, classID string,
+	items []UnclaimedStudentImportRow,
+) error {
+	if len(items) == 0 {
+		return nil
+	}
+	if err := RequirePool(r.pool); err != nil {
+		return err
+	}
+	return WithTx(ctx, r.pool, func(tx pgx.Tx) error {
+		userIDs := make([]string, len(items))
+		emails := make([]string, len(items))
+		displayNames := make([]string, len(items))
+		displayNamesEn := make([]string, len(items))
+		parentPhones := make([]*string, len(items))
+		profileIDs := make([]string, len(items))
+		studentNos := make([]*string, len(items))
+		enrIDs := make([]string, len(items))
+
+		for i, item := range items {
+			userIDs[i] = item.UserID
+			emails[i] = item.Email
+			displayNames[i] = item.DisplayName
+			displayNamesEn[i] = item.DisplayNameEn
+			if strings.TrimSpace(item.ParentPhone) != "" {
+				p := strings.TrimSpace(item.ParentPhone)
+				parentPhones[i] = &p
+			}
+			profileIDs[i] = item.ProfileID
+			if strings.TrimSpace(item.StudentNo) != "" {
+				sn := strings.TrimSpace(item.StudentNo)
+				studentNos[i] = &sn
+			}
+			enrIDs[i] = item.EnrollmentID
+		}
+
+		if _, err := tx.Exec(
+			ctx,
+			`INSERT INTO users (id, school_id, email, parent_phone, display_name, display_name_en, role, preferred_locale, status)
+			 SELECT id, $1, email, parent_phone, display_name, display_name_en, 'student', 'zh-CN', 'unclaimed'
+			 FROM UNNEST($2::text[], $3::text[], $4::text[], $5::text[], $6::text[])
+			      AS t(id, email, parent_phone, display_name, display_name_en)`,
+			schoolID, userIDs, emails, parentPhones, displayNames, displayNamesEn,
+		); err != nil {
+			return err
+		}
+
+		if _, err := tx.Exec(
+			ctx,
+			`INSERT INTO role_profiles (id, school_id, user_id, role, class_id, student_no)
+			 SELECT id, $1, user_id, 'student', $2, student_no
+			 FROM UNNEST($3::text[], $4::text[], $5::text[])
+			      AS t(id, user_id, student_no)`,
+			schoolID, classID, profileIDs, userIDs, studentNos,
+		); err != nil {
+			return err
+		}
+
+		_, err := tx.Exec(
+			ctx,
+			`INSERT INTO class_enrollments (id, class_id, student_user_id, enrolled_via_code)
+			 SELECT id, $1, student_user_id, 'ROSTER_IMPORT'
+			 FROM UNNEST($2::text[], $3::text[]) AS t(id, student_user_id)
+			 ON CONFLICT (class_id, student_user_id) DO NOTHING`,
+			classID, enrIDs, userIDs,
+		)
+		return err
+	})
+}
+
+func (r *ClassRepository) FindSchoolIDByCode(ctx context.Context, schoolCode string) (string, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return "", err
+	}
+	var id string
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT id FROM schools WHERE UPPER(code) = UPPER($1) LIMIT 1`,
+		strings.TrimSpace(schoolCode),
+	).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+func (r *ClassRepository) FindUnclaimedStudentForClaim(
+	ctx context.Context,
+	schoolID, classID, displayName, studentNo string,
+) (*UnclaimedStudentRecord, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	var rec UnclaimedStudentRecord
+	var err error
+	if strings.TrimSpace(classID) != "" {
+		err = r.pool.QueryRow(
+			ctx,
+			`SELECT u.id, u.school_id, u.email, u.display_name, u.display_name_en,
+			        COALESCE(rp.student_no, ''), u.status
+			 FROM class_enrollments ce
+			 JOIN users u ON u.id = ce.student_user_id
+			 JOIN role_profiles rp ON rp.user_id = u.id
+			 WHERE ce.class_id = $1
+			   AND u.school_id = $2
+			   AND u.role = 'student'
+			   AND BTRIM(u.display_name) = BTRIM($3)
+			   AND BTRIM(COALESCE(rp.student_no, '')) = BTRIM($4)
+			 LIMIT 1`,
+			classID, schoolID, displayName, studentNo,
+		).Scan(&rec.UserID, &rec.SchoolID, &rec.Email, &rec.DisplayName, &rec.DisplayNameEn, &rec.StudentNo, &rec.Status)
+	} else {
+		err = r.pool.QueryRow(
+			ctx,
+			`SELECT u.id, u.school_id, u.email, u.display_name, u.display_name_en,
+			        COALESCE(rp.student_no, ''), u.status
+			 FROM users u
+			 JOIN role_profiles rp ON rp.user_id = u.id
+			 WHERE u.school_id = $1
+			   AND u.role = 'student'
+			   AND BTRIM(u.display_name) = BTRIM($2)
+			   AND BTRIM(COALESCE(rp.student_no, '')) = BTRIM($3)
+			 LIMIT 1`,
+			schoolID, displayName, studentNo,
+		).Scan(&rec.UserID, &rec.SchoolID, &rec.Email, &rec.DisplayName, &rec.DisplayNameEn, &rec.StudentNo, &rec.Status)
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &rec, nil
 }
 
 func (r *ClassRepository) ListEnrolledStudentIDs(ctx context.Context, classID string) (map[string]struct{}, error) {
