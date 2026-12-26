@@ -217,9 +217,9 @@ func TestGradebookLedger_PGIntegration(t *testing.T) {
 	twRepo := repository.NewTeacherWorkflowRepository(pool)
 	twSvc := NewTeacherWorkflowService(twRepo, asgRepo, classRepo, nil)
 
-	// Load seeded teacher, class, and students from 0002_seed_demo_data.sql
+	// Load seeded teacher, class, and students from 0002_seed_demo_data.sql & 0003_auth_and_invites.sql (cls_mid_8a has seeded students and courses)
 	var schoolID, teacherID, classID string
-	if err := pool.QueryRow(ctx, `SELECT id, school_id, homeroom_teacher_id FROM grades_classes WHERE homeroom_teacher_id IS NOT NULL LIMIT 1`).Scan(&classID, &schoolID, &teacherID); err != nil {
+	if err := pool.QueryRow(ctx, `SELECT id, school_id, homeroom_teacher_id FROM grades_classes WHERE id = 'cls_mid_8a' AND homeroom_teacher_id IS NOT NULL LIMIT 1`).Scan(&classID, &schoolID, &teacherID); err != nil {
 		t.Fatalf("load seeded class: %v", err)
 	}
 	teacher := &auth.AuthUser{ID: teacherID, SchoolID: schoolID, Role: "teacher"}
@@ -343,7 +343,7 @@ func TestGradebookLedger_PGIntegration(t *testing.T) {
 	var auditCount int
 	if err := pool.QueryRow(
 		ctx,
-		`SELECT COUNT(*) FROM audit_logs WHERE action IN ('gradebook.upsert_cell', 'gradebook.batch_grade_column', 'gradebook.csv_import')`,
+		`SELECT COUNT(*) FROM security_audit_logs WHERE action IN ('gradebook.upsert_cell', 'gradebook.batch_grade_column', 'gradebook.csv_import')`,
 	).Scan(&auditCount); err != nil || auditCount < 4 {
 		t.Fatalf("expected >=4 gradebook audit logs, got %d (err=%v)", auditCount, err)
 	}
