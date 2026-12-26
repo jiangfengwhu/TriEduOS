@@ -127,22 +127,22 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 
 	migrationsDir := filepath.Join("..", "..", "migrations")
 
-	// First run: all 47 migrations should apply cleanly in exact order.
+	// First run: all 48 migrations should apply cleanly in exact order.
 	firstRes, err := RunMigrations(ctx, pool, migrationsDir)
 	if err != nil {
 		t.Fatalf("first RunMigrations failed: %v", err)
 	}
-	if firstRes.Total != 47 {
-		t.Fatalf("expected 47 migration files, got %d", firstRes.Total)
+	if firstRes.Total != 48 {
+		t.Fatalf("expected 48 migration files, got %d", firstRes.Total)
 	}
-	if len(firstRes.Applied) != 47 {
-		t.Fatalf("expected 47 applied migrations on first run, got %d", len(firstRes.Applied))
+	if len(firstRes.Applied) != 48 {
+		t.Fatalf("expected 48 applied migrations on first run, got %d", len(firstRes.Applied))
 	}
 	if len(firstRes.Skipped) != 0 {
 		t.Fatalf("expected 0 skipped migrations on first run, got %d", len(firstRes.Skipped))
 	}
-	if firstRes.Applied[0] != "0001_initial_schema.sql" || firstRes.Applied[46] != "0047_observability_group_triage_and_event_id_index.sql" {
-		t.Fatalf("unexpected migration boundaries: first=%q last=%q", firstRes.Applied[0], firstRes.Applied[46])
+	if firstRes.Applied[0] != "0001_initial_schema.sql" || firstRes.Applied[47] != "0048_ai_guardrail_events.sql" {
+		t.Fatalf("unexpected migration boundaries: first=%q last=%q", firstRes.Applied[0], firstRes.Applied[47])
 	}
 
 	// Verify key tables from early, mid, and latest (0027) migrations exist in the isolated schema.
@@ -182,6 +182,7 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 		"class_teachers",
 		"user_textbook_shelf",
 		"bkt_observation_idempotency",
+		"ai_guardrail_events",
 		"schema_migrations",
 	}
 	for _, table := range requiredTables {
@@ -275,6 +276,9 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 		"idx_obs_error_groups_school_status_last_seen",
 		"idx_obs_error_groups_school_status_count",
 		"idx_obs_error_events_school_event_id",
+		"idx_ai_guardrail_events_student_created",
+		"idx_ai_guardrail_events_school_status_created",
+		"idx_ai_guardrail_events_session",
 	}
 	for _, idxName := range requiredIndexes {
 		var exists bool
@@ -291,7 +295,7 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 			t.Fatalf("expected index %q to exist in schema %s (exists=%v, err=%v)", idxName, schemaName, exists, err)
 		}
 	}
-	for _, migFile := range []string{"0032_hub_progress_composite_indexes.sql", "0033_observability_school_isolation.sql", "0034_teacher_message_batches.sql", "0035_school_ai_settings.sql", "0036_class_pre_invites_and_parent_link_reuse.sql", "0037_assignment_targeting_and_deadline_policy.sql", "0038_global_search_trgm_indexes.sql", "0039_period_attendance_timetable_overrides_behavior.sql", "0040_pep_grade9_textbooks_and_reader.sql", "0041_class_collaborators_and_lifecycle.sql", "0042_multimodal_chat_attachments.sql", "0043_parent_weekly_checklist.sql", "0044_ai_metering_cost_and_token_details.sql", "0045_user_textbook_shelf.sql", "0047_observability_group_triage_and_event_id_index.sql"} {
+	for _, migFile := range []string{"0032_hub_progress_composite_indexes.sql", "0033_observability_school_isolation.sql", "0034_teacher_message_batches.sql", "0035_school_ai_settings.sql", "0036_class_pre_invites_and_parent_link_reuse.sql", "0037_assignment_targeting_and_deadline_policy.sql", "0038_global_search_trgm_indexes.sql", "0039_period_attendance_timetable_overrides_behavior.sql", "0040_pep_grade9_textbooks_and_reader.sql", "0041_class_collaborators_and_lifecycle.sql", "0042_multimodal_chat_attachments.sql", "0043_parent_weekly_checklist.sql", "0044_ai_metering_cost_and_token_details.sql", "0045_user_textbook_shelf.sql", "0047_observability_group_triage_and_event_id_index.sql", "0048_ai_guardrail_events.sql"} {
 		rawMig, err := fs.ReadFile(embeddedmigrations.FS, migFile)
 		if err != nil {
 			t.Fatalf("read embedded %s migration: %v", migFile, err)
@@ -346,7 +350,7 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 		t.Fatalf("expected 27 national_pep grade 9 textbooks with pdf_source_id and chapters, got total=%d pdf=%d chapters=%d", pepCount, pepWithPDFCount, pepWithChaptersCount)
 	}
 
-	// Second run: must be completely idempotent (0 applied, 47 skipped).
+	// Second run: must be completely idempotent (0 applied, 48 skipped).
 	secondRes, err := RunMigrations(ctx, pool, migrationsDir)
 	if err != nil {
 		t.Fatalf("second RunMigrations failed: %v", err)
@@ -354,8 +358,8 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 	if len(secondRes.Applied) != 0 {
 		t.Fatalf("expected 0 migrations applied on idempotent re-run, got %d: %v", len(secondRes.Applied), secondRes.Applied)
 	}
-	if len(secondRes.Skipped) != 47 {
-		t.Fatalf("expected 47 skipped migrations on re-run, got %d", len(secondRes.Skipped))
+	if len(secondRes.Skipped) != 48 {
+		t.Fatalf("expected 48 skipped migrations on re-run, got %d", len(secondRes.Skipped))
 	}
 
 	// Also verify embedded FS re-run is idempotent.
@@ -363,8 +367,8 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunMigrationsFS re-run failed: %v", err)
 	}
-	if len(embedRes.Applied) != 0 || len(embedRes.Skipped) != 47 {
-		t.Fatalf("expected 0 applied and 47 skipped via embed.FS, got applied=%d skipped=%d", len(embedRes.Applied), len(embedRes.Skipped))
+	if len(embedRes.Applied) != 0 || len(embedRes.Skipped) != 48 {
+		t.Fatalf("expected 0 applied and 48 skipped via embed.FS, got applied=%d skipped=%d", len(embedRes.Applied), len(embedRes.Skipped))
 	}
 
 	// Verify CheckHealth works against the live PostgreSQL 16 pool.
