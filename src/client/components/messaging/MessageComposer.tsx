@@ -2,6 +2,7 @@ import { Paperclip, Send, Sparkles, X } from "lucide-react";
 import { useState, type SubmitEvent } from "react";
 import type { PendingMessageAttachment } from "../../hooks/useHomeSchoolMessaging";
 import { useI18n } from "../../i18n/context";
+import { InlineAIPolishTextarea } from "../common/InlineAIPolishTextarea";
 import { FileUploadDropzone } from "../ui/FileUploadDropzone";
 
 export type MessagingThemeVariant = "parent" | "teacher";
@@ -101,7 +102,7 @@ export function MessageComposer({
   sendingLabel,
   quickTemplates,
 }: MessageComposerProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const l9 = t.loop9;
   const [dropzoneUploading, setDropzoneUploading] = useState(false);
   const styles = COMPOSER_THEME_STYLES[variant];
@@ -170,13 +171,30 @@ export function MessageComposer({
         className={styles.subjectInput}
       />
       <div className="flex items-end gap-2">
-        <textarea
-          rows={2}
-          value={body}
-          onChange={(e) => onBodyChange(e.target.value)}
-          placeholder={bodyPlaceholder}
-          className={styles.bodyTextarea}
-        />
+        {variant === "teacher" ? (
+          <div className="min-w-0 flex-1">
+            <InlineAIPolishTextarea
+              rows={2}
+              value={body}
+              onValueChange={onBodyChange}
+              disabled={sending}
+              role="teacher"
+              polishScenario="direct_message"
+              contextHint={locale === "en" ? "1:1 Teacher Message" : "教师一对一私信"}
+              testId="teacher-direct-message-polish"
+              placeholder={bodyPlaceholder}
+              className={styles.bodyTextarea.replace(/\bflex-1\b/, "w-full")}
+            />
+          </div>
+        ) : (
+          <textarea
+            rows={2}
+            value={body}
+            onChange={(e) => onBodyChange(e.target.value)}
+            placeholder={bodyPlaceholder}
+            className={styles.bodyTextarea}
+          />
+        )}
         <button
           type="submit"
           disabled={sending || isUploading || (!body.trim() && !pendingAttachment)}

@@ -61,6 +61,7 @@ import {
 } from "../../agent/useWorkspaceDraftConsumer";
 import { AiPrefillBanner } from "../agent/AiPrefillBanner";
 import { InlineContextualAgentBar } from "../agent/InlineContextualAgentBar";
+import { InlineAIPolishTextarea } from "../common/InlineAIPolishTextarea";
 import { useI18n } from "../../i18n/context";
 import { EmptyState } from "../ui/EmptyState";
 import { getActiveProviderRequestConfig, saveClientAISettings } from "../../lib/ai-settings";
@@ -3588,15 +3589,20 @@ export function AssignmentsGradingPanel({
                                   </button>
                                 ))}
                             </div>
-                            <textarea
+                            <InlineAIPolishTextarea
                               rows={3}
                               value={draftFeedbacks[sub.id] ?? ""}
-                              onChange={(e) =>
+                              onValueChange={(nextValue) =>
                                 setDraftFeedbacks((prev) => ({
                                   ...prev,
-                                  [sub.id]: e.target.value,
+                                  [sub.id]: nextValue,
                                 }))
                               }
+                              aiSettings={aiSettings}
+                              role="teacher"
+                              polishScenario="grading_feedback"
+                              contextHint={locale === "en" ? "Assignment Grading Feedback" : "作业批改评语"}
+                              testId="grading-feedback-polish"
                               placeholder={t.teacher.subFeedbackPlaceholder}
                               className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-2 text-xs leading-relaxed text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                             />
@@ -5175,12 +5181,17 @@ export function AssignmentsGradingPanel({
               <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
                 {t.loop7.returnReasonLabel}
               </label>
-              <textarea
+              <InlineAIPolishTextarea
                 rows={4}
                 value={returnReasonInput}
-                onChange={(e) => setReturnReasonInput(e.target.value)}
+                onValueChange={setReturnReasonInput}
+                aiSettings={aiSettings}
+                role="teacher"
+                polishScenario="return_reason"
+                contextHint={locale === "en" ? "Assignment Return-for-Revision Reason" : "作业退回重做原因"}
+                testId="return-reason-polish"
                 placeholder={t.loop7.returnReasonPlaceholder}
-                className="mt-1.5 w-full rounded-xl border border-[var(--surface-border)] p-2.5 text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                className="mt-1.5 w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] p-2.5 text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
               />
             </div>
 

@@ -38,6 +38,9 @@ var toolEditableFieldWhitelist = map[string][]string{
 	"collect_questions_to_bank":       {"subjectCode", "difficulty", "gradeLevel", "knowledgePoints"},
 	"create_teacher_comment_template": {"category", "content", "isPinned"},
 	"update_class_gradebook_weights":  {"weights", "missingCategoryPolicy"},
+	"create_timetable_date_override":  {"overrideDate", "overrideType", "startTime", "endTime", "subject", "room", "reason"},
+	"award_class_behavior":            {"studentUserIds", "labelZh", "category", "delta", "comment", "notifyParents"},
+	"send_batch_parent_messages":      {"subjectTemplate", "bodyTemplate"},
 }
 
 var fieldLabels = map[string]string{
@@ -99,6 +102,18 @@ var fieldLabels = map[string]string{
 	"isPinned":              "是否置顶",
 	"weights":               "权重配置",
 	"missingCategoryPolicy": "缺失类别策略",
+	"overrideDate":          "生效日期",
+	"overrideType":          "调代课类型",
+	"startTime":             "开始时间",
+	"endTime":               "结束时间",
+	"room":                  "教室",
+	"studentUserIds":        "目标学生列表",
+	"labelZh":               "行为标签",
+	"delta":                 "积分分值",
+	"comment":               "课堂点评",
+	"notifyParents":         "通知家长",
+	"subjectTemplate":       "群发主题模板",
+	"bodyTemplate":          "群发正文模板",
 }
 
 type fieldUIMetadata struct {
@@ -322,6 +337,50 @@ var fieldUIMetaMap = map[string]fieldUIMetadata{
 	"missingCategoryPolicy": {
 		LabelEn: "Missing Category Policy", Widget: "segmented", Group: "details",
 	},
+	"overrideDate": {
+		LabelEn: "Override Date", Widget: "date", Group: "schedule",
+	},
+	"overrideType": {
+		LabelEn: "Override Type", Widget: "segmented", Group: "basic",
+	},
+	"startTime": {
+		LabelEn: "Start Time", Widget: "text", Group: "schedule",
+		Placeholder: "HH:MM（如 08:00）", PlaceholderEn: "HH:MM (e.g. 08:00)",
+	},
+	"endTime": {
+		LabelEn: "End Time", Widget: "text", Group: "schedule",
+		Placeholder: "HH:MM（如 08:45）", PlaceholderEn: "HH:MM (e.g. 08:45)",
+	},
+	"room": {
+		LabelEn: "Room", Widget: "text", Group: "details",
+		Placeholder: "如 教学楼 302", PlaceholderEn: "e.g. Room 302",
+	},
+	"studentUserIds": {
+		LabelEn: "Target Students", Widget: "tag_list", Group: "recipients",
+		Placeholder: "输入学生 ID 后按回车添加", PlaceholderEn: "Enter student ID and press Enter",
+	},
+	"labelZh": {
+		LabelEn: "Behavior Label", Widget: "text", Group: "basic",
+		Placeholder: "如 积极发言、作业工整", PlaceholderEn: "e.g. Active participation",
+	},
+	"delta": {
+		LabelEn: "Points Delta", Widget: "number", Group: "basic", Step: new(1.0),
+	},
+	"comment": {
+		LabelEn: "Comment", Widget: "textarea", Group: "content",
+		Placeholder: "可选，输入课堂点评说明", PlaceholderEn: "Optional classroom comment",
+	},
+	"notifyParents": {
+		LabelEn: "Notify Parents", Widget: "boolean", Group: "recipients",
+	},
+	"subjectTemplate": {
+		LabelEn: "Subject Template", Widget: "text", Group: "basic",
+		Placeholder: "支持 {{studentName}}、{{parentName}}、{{className}}", PlaceholderEn: "Supports {{studentName}}, {{parentName}}, {{className}}",
+	},
+	"bodyTemplate": {
+		LabelEn: "Body Template", Widget: "textarea", Group: "content",
+		Placeholder: "支持 {{parentName}}、{{studentName}}、{{className}}", PlaceholderEn: "Supports {{parentName}}, {{studentName}}, {{className}}",
+	},
 }
 
 var fieldEnumLabelsMap = map[string]map[string]LocalizedOptionLabel{
@@ -372,6 +431,21 @@ var fieldEnumLabelsMap = map[string]map[string]LocalizedOptionLabel{
 	"missingCategoryPolicy": {
 		"normalize": {Zh: "按已有类别归一化", En: "Normalize Remaining"},
 		"zero":      {Zh: "缺失按 0 分计入", En: "Count Missing as Zero"},
+	},
+	"overrideType": {
+		"substitute": {Zh: "临时代课", En: "Substitute"},
+		"reschedule": {Zh: "临时调课", En: "Reschedule"},
+		"cancelled":  {Zh: "临时停课", En: "Cancelled"},
+	},
+	"category": {
+		"positive":   {Zh: "表扬加分", En: "Positive"},
+		"needs_work": {Zh: "待改进", En: "Needs Work"},
+	},
+	"latePolicy": {
+		"allow":  {Zh: "允许补交", En: "Allow Late"},
+		"block":  {Zh: "截止后禁止", En: "Block Late"},
+		"window": {Zh: "宽限窗口内补交", En: "Grace Window"},
+		"deduct": {Zh: "逾期扣分", En: "Late Deduction"},
 	},
 }
 
@@ -643,6 +717,25 @@ func BuildImpactSummary(tool *ToolDefinition, args map[string]any, effectiveRisk
 	case "update_class_gradebook_weights":
 		cid, _ := args["classId"].(string)
 		return fmt.Sprintf("%s将更新班级 %s 的成绩册加权配置并影响加权总分计算，确认前不会修改配置。", riskTag, cid)
+	case "create_timetable_date_override":
+		cid, _ := args["classId"].(string)
+		ovDate, _ := args["overrideDate"].(string)
+		ovType := formatOverrideTypeLabel(strArg(args, "overrideType"))
+		return fmt.Sprintf("%s将为班级 %s 在 %s 创建「%s」单日课表覆盖并向学生及家长推送课表变更通知，确认前不会写入。", riskTag, cid, ovDate, ovType)
+	case "award_class_behavior":
+		cid, _ := args["classId"].(string)
+		count := len(strSliceArg(args, "studentUserIds"))
+		return fmt.Sprintf("%s将为班级 %s 的 %d 名学生登记课堂行为积分并按设置通知家长，确认前不会写入。", riskTag, cid, count)
+	case "send_batch_parent_messages":
+		cid, _ := args["classId"].(string)
+		count := 0
+		if recips, ok := toAnySlice(args["recipients"]); ok {
+			count = len(recips)
+		}
+		if count > 0 {
+			return fmt.Sprintf("%s将向班级 %s 的 %d 位家长批量发送个性化私信（受确认令牌幂等键保护），确认前不会投递。", riskTag, cid, count)
+		}
+		return fmt.Sprintf("%s将向班级 %s 的目标家长群体批量发送个性化私信（受确认令牌幂等键保护），确认前不会投递。", riskTag, cid)
 	default:
 		return fmt.Sprintf("%s将执行工具 %s 并修改业务数据，请核对参数后确认执行。", riskTag, tool.Name)
 	}

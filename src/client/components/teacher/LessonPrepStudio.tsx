@@ -1857,6 +1857,7 @@ export function LessonPrepStudio({
                   value={objectivesText}
                   onValueChange={setObjectivesText}
                   aiSettings={aiSettings}
+                  polishScenario="lesson_plan"
                   contextHint={locale === "en" ? "Lesson Plan Learning Objectives" : "教案教学目标"}
                   testId="lesson-prep-objectives-polish"
                   className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-2.5 text-xs leading-relaxed focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
@@ -1871,6 +1872,7 @@ export function LessonPrepStudio({
                   value={keyPointsText}
                   onValueChange={setKeyPointsText}
                   aiSettings={aiSettings}
+                  polishScenario="lesson_plan"
                   contextHint={locale === "en" ? "Lesson Plan Key Teaching Points" : "教案教学重点"}
                   testId="lesson-prep-keypoints-polish"
                   className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-2.5 text-xs leading-relaxed focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
@@ -1885,6 +1887,7 @@ export function LessonPrepStudio({
                   value={difficultPointsText}
                   onValueChange={setDifficultPointsText}
                   aiSettings={aiSettings}
+                  polishScenario="lesson_plan"
                   contextHint={locale === "en" ? "Lesson Plan Difficult Teaching Points" : "教案教学难点"}
                   testId="lesson-prep-difficult-polish"
                   className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-2.5 text-xs leading-relaxed focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
@@ -2180,6 +2183,7 @@ export function LessonPrepStudio({
                 onValueChange={setNotes}
                 aiSettings={aiSettings}
                 placeholder={t.teacher.lpNotesPlaceholder}
+                polishScenario="lesson_plan"
                 contextHint={locale === "en" ? "Lesson Plan Teaching Notes" : "教案备注与课堂反思"}
                 testId="lesson-prep-notes-polish"
                 className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3.5 py-2 text-sm text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"

@@ -14,6 +14,7 @@ import type {
   AIChatRequest,
   AIChatResponse,
   AIGradeSuggestion,
+  AIInlinePolishRequest,
   AIProvidersResponse,
   AIRequestProviderConfig,
   AITestConnectionRequest,
@@ -765,6 +766,13 @@ export function streamAIChat(
   options?: { signal?: AbortSignal; onDelta?: (delta: string) => void },
 ): Promise<AIChatResponse> {
   return streamSSEPost<AIChatResponse>("/ai/chat", { ...payload, stream: true }, options);
+}
+
+export function streamAIInlinePolish(
+  payload: AIInlinePolishRequest,
+  options?: { signal?: AbortSignal; onDelta?: (delta: string) => void },
+): Promise<AIChatResponse> {
+  return streamSSEPost<AIChatResponse>("/ai/inline-polish", { ...payload, stream: true }, options);
 }
 
 export async function testAIConnection(

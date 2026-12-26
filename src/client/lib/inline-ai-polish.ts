@@ -1,11 +1,28 @@
 import type {
+  AIInlinePolishRequest,
   AIMessage,
+  AIProviderId,
   InlinePolishActionId,
   InlinePolishOptions,
+  InlinePolishScenarioId,
   Locale,
 } from "../../shared/types";
 
-export type { InlinePolishActionId, InlinePolishOptions };
+export type {
+  AIInlinePolishRequest,
+  InlinePolishActionId,
+  InlinePolishOptions,
+  InlinePolishScenarioId,
+};
+
+export const INLINE_POLISH_SCENARIOS: readonly InlinePolishScenarioId[] = [
+  "lesson_plan",
+  "announcement",
+  "grading_feedback",
+  "return_reason",
+  "direct_message",
+  "batch_message",
+] as const;
 
 export interface InlinePolishActionSpec {
   id: InlinePolishActionId;
@@ -76,16 +93,51 @@ export function getInlinePolishAction(actionId: InlinePolishActionId): InlinePol
 }
 
 /**
+ * 构造发送给 POST /api/ai/inline-polish 的服务端白名单内联润色请求体。
+ * 客户端仅提交白名单动作、白名单场景、语言与待润色文本，严禁发送 system 提示词。
+ */
+export function buildInlinePolishRequest(params: {
+  actionId: InlinePolishActionId;
+  scenario: InlinePolishScenarioId;
+  sourceText: string;
+  locale: Locale;
+  contextHint?: string;
+  provider?: AIProviderId;
+  model?: string;
+  apiKey?: string;
+  baseUrl?: string;
+  allowFallback?: boolean;
+}): AIInlinePolishRequest {
+  const hint = params.contextHint?.trim();
+  return {
+    action: params.actionId,
+    scenario: params.scenario,
+    text: params.sourceText,
+    language: params.locale === "en" ? "en" : "zh",
+    locale: params.locale,
+    ...(hint ? { contextHint: hint } : {}),
+    ...(params.provider ? { provider: params.provider } : {}),
+    ...(params.model ? { model: params.model } : {}),
+    ...(params.apiKey ? { apiKey: params.apiKey } : {}),
+    ...(params.baseUrl ? { baseUrl: params.baseUrl } : {}),
+    ...(params.allowFallback !== undefined ? { allowFallback: params.allowFallback } : {}),
+  };
+}
+
+/**
  * 构造发送给 POST /api/ai/chat 的白名单结构化润色参数，由服务端注入权威 system 提示词与 contextHint。
  */
 export function buildInlinePolishOptions(params: {
   actionId: InlinePolishActionId;
+  scenario?: InlinePolishScenarioId;
   contextHint?: string;
 }): InlinePolishOptions {
   const hint = params.contextHint?.trim();
-  return hint
-    ? { action: params.actionId, contextHint: hint }
-    : { action: params.actionId };
+  return {
+    action: params.actionId,
+    ...(params.scenario ? { scenario: params.scenario } : {}),
+    ...(hint ? { contextHint: hint } : {}),
+  };
 }
 
 /**

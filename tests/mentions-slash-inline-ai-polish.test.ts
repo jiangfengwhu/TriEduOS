@@ -371,8 +371,9 @@ describe("Wave 19-B: 可复用内联 AI 润色文本域（InlineAIPolishTextarea
       path.resolve(process.cwd(), "src/client/components/common/InlineAIPolishTextarea.tsx"),
       "utf8",
     );
-    expect(componentSrc).toContain("buildInlinePolishOptions");
-    expect(componentSrc).toContain("inlinePolish,");
+    expect(componentSrc).toContain("buildInlinePolishRequest");
+    expect(componentSrc).toContain("streamAIInlinePolish");
+    expect(componentSrc).not.toContain("streamAIChat");
   });
 
   it("支持选区提取、整段提取、替换选区、追加到末尾、一步撤销快照及空返回保底", () => {

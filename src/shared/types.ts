@@ -135,9 +135,35 @@ export interface AgentContextPayload {
 
 export type InlinePolishActionId = "polish" | "concise" | "expand" | "parent_tone";
 
+export type InlinePolishScenarioId =
+  | "lesson_plan"
+  | "announcement"
+  | "grading_feedback"
+  | "return_reason"
+  | "direct_message"
+  | "batch_message";
+
 export interface InlinePolishOptions {
   action: InlinePolishActionId;
+  scenario?: InlinePolishScenarioId;
   contextHint?: string;
+}
+
+export interface AIInlinePolishRequest {
+  action: InlinePolishActionId;
+  scenario: InlinePolishScenarioId;
+  text: string;
+  contextHint?: string;
+  language?: "zh" | "en";
+  locale?: Locale;
+  provider?: AIProviderId;
+  model?: string;
+  apiKey?: string;
+  baseUrl?: string;
+  temperature?: number;
+  maxTokens?: number;
+  allowFallback?: boolean;
+  stream?: boolean;
 }
 
 export interface AIChatRequest {

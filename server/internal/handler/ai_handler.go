@@ -294,6 +294,7 @@ func (h *AIHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.POST("/school/ai-settings/test", adminOnly, h.rateLimitMiddleware(&h.testLimiter), h.testSchoolAISettings)
 	api.POST("/ai/test", quotaRoles, h.rateLimitMiddleware(&h.testLimiter), h.governMiddleware("ai.test"), h.testConnection)
 	api.POST("/ai/chat", requireAuth, h.rateLimitMiddleware(&h.chatLimiter), h.governMiddleware("ai.chat"), h.chat)
+	api.POST("/ai/inline-polish", requireAuth, h.rateLimitMiddleware(&h.chatLimiter), h.governMiddleware("ai.inline_polish"), h.inlinePolish)
 
 	// Teacher AI endpoints
 	api.POST("/teacher/lesson-plans/generate", teacherOrAdmin, h.governMiddleware("teacher.lesson_plan"), h.generateLessonPlan)
@@ -744,6 +745,62 @@ func (h *AIHandler) chat(c *gin.Context) {
 			h.reportSSEError(c, "ai_chat_stream_error", errCode, errMsg, map[string]any{
 				"provider": strings.TrimSpace(string(in.Provider)),
 				"model":    strings.TrimSpace(in.Model),
+			})
+			sse.send("error", gin.H{"error": gin.H{
+				"code":    errCode,
+				"message": errMsg,
+			}})
+			return
+		}
+		sse.send("done", resp)
+		return
+	}
+
+	resp, err := h.svc.Chat(c.Request.Context(), prep)
+	if err == nil {
+		setAIObservabilityHeaders(c, string(resp.Provider), resp.Model, resp.UsedFallback)
+	}
+	h.writeJSON(c, http.StatusOK, resp, mapAISecurityError(err))
+}
+
+func (h *AIHandler) inlinePolish(c *gin.Context) {
+	var in service.InlinePolishRequest
+	if !h.bindJSON(c, &in, false) {
+		return
+	}
+	if err := h.validateOptionalBaseURL(in.BaseURL); err != nil {
+		h.writeError(c, err)
+		return
+	}
+
+	user := h.currentUser(c)
+	prep, err := h.svc.PrepareInlinePolish(c.Request.Context(), user, in)
+	if err != nil {
+		h.writeError(c, mapAISecurityError(err))
+		return
+	}
+
+	if wantsSSEStream(c, in.Stream) {
+		sse := h.beginSSE(c)
+		defer sse.Close()
+		resp, err := h.svc.ChatStream(c.Request.Context(), prep, func(delta string) {
+			sse.send("delta", gin.H{"delta": delta})
+		})
+		if err != nil {
+			errCode := "AI_ERROR"
+			errMsg := ai.SanitizeSecret(err.Error(), in.APIKey)
+			if strings.Contains(errMsg, ai.ErrCodeCustomEndpointRequiresAPIKey) {
+				errCode = ai.ErrCodeCustomEndpointRequiresAPIKey
+				errMsg = "Custom baseUrl requires an explicit apiKey"
+			} else if strings.Contains(errMsg, ai.ErrCodeInvalidBaseURL) {
+				errCode = ai.ErrCodeInvalidBaseURL
+				errMsg = "Invalid or restricted baseUrl"
+			}
+			h.reportSSEError(c, "ai_inline_polish_stream_error", errCode, errMsg, map[string]any{
+				"provider": strings.TrimSpace(string(in.Provider)),
+				"model":    strings.TrimSpace(in.Model),
+				"action":   strings.TrimSpace(in.Action),
+				"scenario": strings.TrimSpace(in.Scenario),
 			})
 			sse.send("error", gin.H{"error": gin.H{
 				"code":    errCode,

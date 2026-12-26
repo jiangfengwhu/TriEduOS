@@ -12,24 +12,26 @@ import {
   X,
 } from "lucide-react";
 import {
+  useCallback,
   useEffect,
   useRef,
   useState,
+  type Ref,
   type TextareaHTMLAttributes,
 } from "react";
 import type { ClientAISettings, WorkspaceRole } from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
 import { getActiveProviderRequestConfig, loadClientAISettings } from "../../lib/ai-settings";
-import { ApiError, streamAIChat } from "../../lib/api";
+import { ApiError, streamAIInlinePolish } from "../../lib/api";
 import { isAIDailyQuotaExceededError, openAISettingsModal } from "../../lib/errors";
 import {
   applyInlinePolishResult,
-  buildInlinePolishMessages,
-  buildInlinePolishOptions,
+  buildInlinePolishRequest,
   extractPolishTargetText,
   getInlinePolishAction,
   INLINE_POLISH_ACTIONS,
   type InlinePolishActionId,
+  type InlinePolishScenarioId,
   type TextSelectionRange,
 } from "../../lib/inline-ai-polish";
 import { isAbortError } from "../../lib/useAsyncResource";
@@ -44,8 +46,12 @@ export interface InlineAIPolishTextareaProps
   userId?: string;
   /** 业务角色上下文（默认 teacher） */
   role?: WorkspaceRole;
+  /** 服务端白名单写作场景枚举（对应 POST /api/ai/inline-polish 的 scenario 字段） */
+  polishScenario?: InlinePolishScenarioId;
   /** 当前写作场景提示（如“家校公告正文”、“教案教学目标”） */
   contextHint?: string;
+  /** 透传底层原生 textarea ref（用于光标位置插入模板变量等场景） */
+  textareaRef?: Ref<HTMLTextAreaElement>;
   /** 可选自定义 data-testid 前缀 */
   testId?: string;
 }
@@ -93,7 +99,7 @@ export function shouldOfferPersonalAIKeyAction(err: unknown): boolean {
  * 可复用的内联 AI 润色文本域组件：
  * - 封装原生 `<textarea>`，完全保留纯文本与受控表单契约，不引入富文本编辑器。
  * - 选中文本时展示浮动操作条；未选中文本时在角落提供整段润色快捷 AI 按钮。
- * - 复用 POST /api/ai/chat 流式获取改写建议，展示原文/新文对比预览，支持替换、追加、一步撤销与取消。
+ * - 复用 POST /api/ai/inline-polish 服务端白名单接口流式获取改写建议，展示原文/新文对比预览，支持替换、追加、一步撤销与取消。
  * - 网络异常或模型降级时给出明确提示，绝不清空用户已输入正文。
  */
 export function InlineAIPolishTextarea({
@@ -101,8 +107,10 @@ export function InlineAIPolishTextarea({
   onValueChange,
   aiSettings,
   userId,
-  role = "teacher",
+  role: _role = "teacher",
+  polishScenario = "lesson_plan",
   contextHint,
+  textareaRef: externalTextareaRef,
   testId = "inline-ai-polish",
   className = "",
   disabled = false,
@@ -111,7 +119,18 @@ export function InlineAIPolishTextarea({
   const { locale } = useI18n();
   const isEn = locale === "en";
 
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const internalTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const setMergedTextareaRef = useCallback(
+    (node: HTMLTextAreaElement | null) => {
+      internalTextareaRef.current = node;
+      if (typeof externalTextareaRef === "function") {
+        externalTextareaRef(node);
+      } else if (externalTextareaRef && "current" in externalTextareaRef) {
+        (externalTextareaRef as { current: HTMLTextAreaElement | null }).current = node;
+      }
+    },
+    [externalTextareaRef],
+  );
   const abortRef = useRef<AbortController | null>(null);
 
   const [selectionRange, setSelectionRange] = useState<TextSelectionRange | null>(null);
@@ -146,7 +165,7 @@ export function InlineAIPolishTextarea({
   }, []);
 
   function syncSelectionFromTextarea() {
-    const el = textareaRef.current;
+    const el = internalTextareaRef.current;
     if (!el || disabled || isLockedForPreview) {
       if (disabled) setSelectionRange(null);
       return;
@@ -223,39 +242,28 @@ export function InlineAIPolishTextarea({
     try {
       const resolvedSettings = aiSettings ?? loadClientAISettings(userId);
       const providerCfg = getActiveProviderRequestConfig(resolvedSettings);
-      const messages = buildInlinePolishMessages({
+      const polishRequest = buildInlinePolishRequest({
         actionId,
+        scenario: polishScenario,
         sourceText: extracted.targetText,
         locale,
         contextHint,
-      });
-      const inlinePolish = buildInlinePolishOptions({
-        actionId,
-        contextHint,
+        provider: providerCfg.provider,
+        model: providerCfg.model,
+        apiKey: providerCfg.apiKey,
+        baseUrl: providerCfg.baseUrl,
+        allowFallback: true,
       });
 
       let accumulated = "";
-      const response = await streamAIChat(
-        {
-          provider: providerCfg.provider,
-          model: providerCfg.model,
-          apiKey: providerCfg.apiKey,
-          baseUrl: providerCfg.baseUrl,
-          role,
-          locale,
-          allowFallback: true,
-          inlinePolish,
-          messages,
+      const response = await streamAIInlinePolish(polishRequest, {
+        signal: controller.signal,
+        onDelta: (delta) => {
+          if (controller.signal.aborted) return;
+          accumulated += delta;
+          setStreamingText(accumulated);
         },
-        {
-          signal: controller.signal,
-          onDelta: (delta) => {
-            if (controller.signal.aborted) return;
-            accumulated += delta;
-            setStreamingText(accumulated);
-          },
-        },
-      );
+      });
 
       if (controller.signal.aborted) return;
 
@@ -330,14 +338,14 @@ export function InlineAIPolishTextarea({
     }
     setSelectionRange(null);
     handleDiscardPreview();
-    textareaRef.current?.focus();
+    internalTextareaRef.current?.focus();
   }
 
   function handleUndo() {
     if (undoSnapshot === null) return;
     onValueChange(undoSnapshot);
     setUndoSnapshot(null);
-    textareaRef.current?.focus();
+    internalTextareaRef.current?.focus();
   }
 
   const hasSelection = Boolean(selectionRange && selectionRange.end > selectionRange.start);
@@ -379,7 +387,7 @@ export function InlineAIPolishTextarea({
       <div className="relative">
         <textarea
           {...textareaProps}
-          ref={textareaRef}
+          ref={setMergedTextareaRef}
           value={value}
           disabled={disabled}
           readOnly={isReadOnly}
