@@ -1751,12 +1751,6 @@ export function deleteTimetableOverride(overrideId: string): Promise<{ deleted: 
   );
 }
 
-export function listBehaviorRules(classId: string): Promise<{ rules: BehaviorRule[] }> {
-  return requestJson<{ rules: BehaviorRule[] }>(
-    `/classes/${encodeURIComponent(classId)}/behavior/rules`,
-  );
-}
-
 export function createBehaviorRule(
   classId: string,
   payload: {
@@ -2399,10 +2393,6 @@ export function fetchTextbooks(
     `/textbooks${suffix}`,
     { signal },
   );
-}
-
-export function buildTextbookPdfUrl(textbookId: string): string {
-  return `${API_BASE}/textbooks/${encodeURIComponent(textbookId)}/pdf`;
 }
 
 export function openBuiltinTextbookReaderApi(
@@ -3366,19 +3356,6 @@ export function createSchoolQuestionApi(
   });
 }
 
-export function updateSchoolQuestionApi(
-  id: string,
-  payload: Partial<CreateSchoolQuestionRequest>,
-): Promise<{ question: SchoolQuestionItem }> {
-  return requestJson<{ question: SchoolQuestionItem }>(
-    `/teacher/question-bank/${encodeURIComponent(id)}`,
-    {
-      method: "PUT",
-      body: JSON.stringify(payload),
-    },
-  );
-}
-
 export function deleteSchoolQuestionApi(id: string): Promise<{ deleted: boolean }> {
   return requestJson<{ deleted: boolean }>(
     `/teacher/question-bank/${encodeURIComponent(id)}`,
@@ -3455,16 +3432,6 @@ export function deleteCommentTemplateApi(id: string): Promise<{ deleted: boolean
     {
       method: "DELETE",
     },
-  );
-}
-
-export function fetchGradebookWeightsApi(
-  classId: string,
-  signal?: AbortSignal,
-): Promise<{ weightConfig: GradebookWeightConfig }> {
-  return requestJson<{ weightConfig: GradebookWeightConfig }>(
-    `/classes/${encodeURIComponent(classId)}/gradebook/weights`,
-    { signal },
   );
 }
 

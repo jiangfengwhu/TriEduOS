@@ -426,13 +426,6 @@ export interface GlobalAgentBridgeContextValue {
   tutorSyncVersion: number;
 }
 
-export interface GlobalAgentContextValue
-  extends GlobalAgentActionsContextValue,
-    GlobalAgentShellContextValue,
-    GlobalAgentStreamContextValue {
-  draftInput: string;
-}
-
 const GlobalAgentActionsContext = createContext<GlobalAgentActionsContextValue | null>(null);
 const GlobalAgentShellContext = createContext<GlobalAgentShellContextValue | null>(null);
 const GlobalAgentBridgeContext = createContext<GlobalAgentBridgeContextValue | null>(null);
@@ -3232,14 +3225,6 @@ export function useOptionalGlobalAgentShell(): GlobalAgentShellContextValue | nu
   return useContext(GlobalAgentShellContext);
 }
 
-export function useGlobalAgentBridge(): GlobalAgentBridgeContextValue {
-  const ctx = useContext(GlobalAgentBridgeContext);
-  if (!ctx) {
-    throw new Error("useGlobalAgentBridge must be used inside GlobalAgentProvider");
-  }
-  return ctx;
-}
-
 export function useOptionalGlobalAgentBridge(): GlobalAgentBridgeContextValue | null {
   return useContext(GlobalAgentBridgeContext);
 }
@@ -3262,30 +3247,4 @@ export function useGlobalAgentDraft(): string {
     throw new Error("useGlobalAgentDraft must be used inside GlobalAgentProvider");
   }
   return ctx;
-}
-
-export function useOptionalGlobalAgentDraft(): string | null {
-  return useContext(GlobalAgentDraftContext);
-}
-
-export function useGlobalAgent(): GlobalAgentContextValue {
-  const actions = useGlobalAgentActions();
-  const shell = useGlobalAgentShell();
-  const stream = useGlobalAgentStream();
-  const draftInput = useGlobalAgentDraft();
-  return useMemo(
-    () => ({ ...actions, ...shell, ...stream, draftInput }),
-    [actions, shell, stream, draftInput],
-  );
-}
-
-export function useOptionalGlobalAgent(): GlobalAgentContextValue | null {
-  const actions = useContext(GlobalAgentActionsContext);
-  const shell = useContext(GlobalAgentShellContext);
-  const stream = useContext(GlobalAgentStreamContext);
-  const draftInput = useContext(GlobalAgentDraftContext);
-  return useMemo(() => {
-    if (!actions || !shell || !stream || draftInput === null) return null;
-    return { ...actions, ...shell, ...stream, draftInput };
-  }, [actions, shell, stream, draftInput]);
 }

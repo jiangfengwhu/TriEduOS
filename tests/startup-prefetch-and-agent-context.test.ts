@@ -288,7 +288,7 @@ describe("Agent Context splitting, memoization, on-demand bootstrap & visibility
     expect(providerSrc).toContain("GlobalAgentStreamContext");
     expect(providerSrc).toContain("GlobalAgentDraftContext");
 
-    // Fine-grained hooks + backward-compatible combined hooks
+    // Fine-grained hooks
     expect(providerSrc).toContain("export function useGlobalAgentActions()");
     expect(providerSrc).toContain("export function useOptionalGlobalAgentActions()");
     expect(providerSrc).toContain("export function useGlobalAgentShell()");
@@ -296,9 +296,6 @@ describe("Agent Context splitting, memoization, on-demand bootstrap & visibility
     expect(providerSrc).toContain("export function useGlobalAgentStream()");
     expect(providerSrc).toContain("export function useOptionalGlobalAgentStream()");
     expect(providerSrc).toContain("export function useGlobalAgentDraft()");
-    expect(providerSrc).toContain("export function useOptionalGlobalAgentDraft()");
-    expect(providerSrc).toContain("export function useGlobalAgent()");
-    expect(providerSrc).toContain("export function useOptionalGlobalAgent()");
 
     // mergeSteps no longer calls setLastSeqByRunId inside setStepsByRunId updater
     const mergeStepsStart = providerSrc.indexOf("const mergeSteps = useCallback(");
