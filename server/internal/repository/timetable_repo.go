@@ -34,10 +34,19 @@ type TimetableSlot struct {
 	StartTime     string `json:"startTime"`
 	EndTime       string `json:"endTime"`
 	Subject       string `json:"subject"`
-	Room          string `json:"room"`
-	Note          string `json:"note"`
-	CreatedAt     string `json:"createdAt"`
-	UpdatedAt     string `json:"updatedAt"`
+	Room                  string `json:"room"`
+	Note                  string `json:"note"`
+	CreatedAt             string `json:"createdAt"`
+	UpdatedAt             string `json:"updatedAt"`
+	OverrideID            string `json:"overrideId,omitempty"`
+	OverrideType          string `json:"overrideType,omitempty"`
+	OverrideReason        string `json:"overrideReason,omitempty"`
+	OverrideDate          string `json:"overrideDate,omitempty"`
+	OverrideTeacherName   string `json:"overrideTeacherName,omitempty"`
+	OverrideTeacherNameEn string `json:"overrideTeacherNameEn,omitempty"`
+	OriginalRoom          string `json:"originalRoom,omitempty"`
+	OriginalSubject       string `json:"originalSubject,omitempty"`
+	IsCancelled           bool   `json:"isCancelled,omitempty"`
 }
 
 type TimetableSlotInsert struct {

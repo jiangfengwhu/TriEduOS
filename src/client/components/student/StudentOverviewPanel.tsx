@@ -33,9 +33,13 @@ import { formatGradeLevel, formatLocalDate } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import {
   analyzeTodaySchedule,
+  computeStudentTaskCounts,
+  deriveMasteryPathNodes,
   sortStudentOverviewTasks,
+  STUDENT_XP_REWARDS,
   WEEK_DAYS,
 } from "../../lib/student-daily-flow";
+import { StudentHeroMathVisual } from "../common/EduIllustrations";
 import { EmptyState } from "../ui/EmptyState";
 import { CardListSkeleton, ContentFadeIn } from "../ui/Skeleton";
 import type { TutorLaunchContext } from "./SocraticTutorPanel";
@@ -146,8 +150,25 @@ export function StudentOverviewPanel({
     return () => clearInterval(interval);
   }, []);
 
-  // Prioritize returned (needs revision) & pending assignments at the top
+  // Prioritize returned (needs revision) & pending assignments sorted by dueAt ascending
   const todayTasks = useMemo(() => sortStudentOverviewTasks(assignments, 5), [assignments]);
+  const taskCounts = useMemo(() => computeStudentTaskCounts(assignments), [assignments]);
+  const masteryPathNodes = useMemo(
+    () => deriveMasteryPathNodes(hub, pick, 6),
+    [hub, pick],
+  );
+  const heroAssignment = useMemo(
+    () =>
+      todayTasks.find(
+        (a) => a.submissionStatus === "returned" || a.submissionStatus === "pending",
+      ) ?? null,
+    [todayTasks],
+  );
+  const heroSubject = heroAssignment
+    ? pick(heroAssignment.courseNameZh, heroAssignment.courseNameEn)
+    : dueMistakeCount > 0
+      ? undefined
+      : masteryPathNodes[0]?.subjectLabel;
 
   const scheduleAnalysis = useMemo(
     () => analyzeTodaySchedule(timetable, scheduleNow),
@@ -155,6 +176,28 @@ export function StudentOverviewPanel({
   );
   const { todayDow, todaySlots, nextUpcomingSlot } = scheduleAnalysis;
   const visibleTodaySlots = showAllTodaySlots ? todaySlots : todaySlots.slice(0, 4);
+
+  const overrideBadgeMeta = (overrideType?: "substitute" | "reschedule" | "cancelled") => {
+    if (overrideType === "cancelled") {
+      return {
+        label: locale === "en" ? "Cancelled" : "停课",
+        cls: "bg-rose-100 text-rose-700 border border-rose-200",
+      };
+    }
+    if (overrideType === "substitute") {
+      return {
+        label: locale === "en" ? "Substitute" : "代课",
+        cls: "bg-sky-100 text-sky-800 border border-sky-200",
+      };
+    }
+    if (overrideType === "reschedule") {
+      return {
+        label: locale === "en" ? "Rescheduled" : "调课",
+        cls: "bg-amber-100 text-amber-800 border border-amber-200",
+      };
+    }
+    return null;
+  };
 
   const activeWeekDays = WEEK_DAYS.filter(
     (day) => (day !== "Sat" && day !== "Sun") || timetable.some((s) => s.dayOfWeek === day),
@@ -239,14 +282,237 @@ export function StudentOverviewPanel({
         </section>
       )}
 
+      {/* Hero Daily Focus & Unified XP Motivation Card */}
+      {!showColdStartJoinCard && (
+        <section
+          data-testid="student-overview-hero"
+          className="flex flex-col justify-between gap-4 rounded-2xl border border-emerald-200/80 bg-gradient-to-r from-emerald-50/90 via-white to-teal-50/60 p-5 shadow-2xs sm:flex-row sm:items-center"
+        >
+          <div className="min-w-0 flex-1 space-y-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-600 px-2.5 py-0.5 text-[11px] font-bold text-white">
+                <Sparkles className="h-3 w-3" />
+                {heroAssignment
+                  ? locale === "en"
+                    ? "Priority Task"
+                    : "当前优先任务"
+                  : dueMistakeCount > 0
+                    ? locale === "en"
+                      ? "Due Review"
+                      : "到期错题复习"
+                    : locale === "en"
+                      ? "Daily Momentum"
+                      : "今日学习节奏"}
+              </span>
+              <span
+                data-testid="hero-xp-badge"
+                className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[11px] font-bold text-amber-800 tabular-nums"
+              >
+                {heroAssignment
+                  ? `+${STUDENT_XP_REWARDS.assignment} XP`
+                  : dueMistakeCount > 0
+                    ? `+${STUDENT_XP_REWARDS.mistakeReview} XP`
+                    : locale === "en"
+                      ? `Homework +${STUDENT_XP_REWARDS.assignment} XP · Review +${STUDENT_XP_REWARDS.mistakeReview} XP`
+                      : `完成作业 +${STUDENT_XP_REWARDS.assignment} XP · 掌握错题 +${STUDENT_XP_REWARDS.mistakeReview} XP`}
+              </span>
+            </div>
+            <h2 className="text-base font-bold text-slate-900">
+              {heroAssignment
+                ? pick(heroAssignment.titleZh, heroAssignment.titleEn)
+                : dueMistakeCount > 0
+                  ? locale === "en"
+                    ? `Complete ${dueMistakeCount} due mistake review(s)`
+                    : `完成 ${dueMistakeCount} 道到期错题智能复习`
+                  : locale === "en"
+                    ? "All priority tasks are up to date"
+                    : "当前优先待办已清空，可继续巩固知识图谱"}
+            </h2>
+            <p className="text-xs text-slate-600">
+              {heroAssignment
+                ? `${pick(heroAssignment.courseNameZh, heroAssignment.courseNameEn)} · ${t.common.dueDate}: ${formatLocalDate(heroAssignment.dueAt, locale)}`
+                : dueMistakeCount > 0
+                  ? locale === "en"
+                    ? "Each mastered mistake awards +25 XP and updates your BKT knowledge graph."
+                    : `每掌握 1 道错题奖励 +${STUDENT_XP_REWARDS.mistakeReview} XP，并实时更新你的 BKT 知识掌握度。`
+                  : locale === "en"
+                    ? "Practice OER textbook problems or review weak nodes to boost mastery."
+                    : "可以前往教材习题或知识图谱巩固薄弱节点。"}
+            </p>
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              {heroAssignment ? (
+                <button
+                  type="button"
+                  onClick={() => onOpenAssignment(heroAssignment.id)}
+                  className="btn-3d-emerald inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold text-white"
+                >
+                  {heroAssignment.submissionStatus === "returned"
+                    ? locale === "en"
+                      ? "Revise Now"
+                      : "立即订正"
+                    : t.student.startNowBtn}
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </button>
+              ) : dueMistakeCount > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => (onOpenDueMistakes ? onOpenDueMistakes() : onOpenTab("mistakes"))}
+                  className="btn-3d-emerald inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold text-white"
+                >
+                  {locale === "en" ? "Start Mistake Review" : "立即复习错题"}
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => onOpenTab("progress")}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-emerald-700"
+                >
+                  {locale === "en" ? "Open Knowledge Graph" : "查看知识图谱"}
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="shrink-0 self-center">
+            <StudentHeroMathVisual subject={heroSubject} className="h-24 w-32" />
+          </div>
+        </section>
+      )}
+
+      {/* Real BKT Knowledge Mastery Path */}
+      <section
+        data-testid="student-bkt-mastery-path"
+        className="rounded-2xl border border-[var(--student-soft-border)] bg-[var(--surface-card)] p-5 shadow-2xs"
+      >
+        <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Sparkles className="h-4 w-4 text-emerald-600" />
+            <h2 className="text-sm font-bold text-[var(--ink-primary)]">
+              {locale === "en" ? "Knowledge Mastery Path (BKT)" : "知识点掌握路径"}
+            </h2>
+            {hub?.knowledgeMastery && hub.knowledgeMastery.totalNodes > 0 && (
+              <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 tabular-nums">
+                {locale === "en"
+                  ? `${hub.knowledgeMastery.masteredCount}/${hub.knowledgeMastery.totalNodes} mastered`
+                  : `已掌握 ${hub.knowledgeMastery.masteredCount}/${hub.knowledgeMastery.totalNodes}`}
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => onOpenTab("progress")}
+            className="text-xs font-semibold text-[var(--role-soft-ink)] transition hover:opacity-80"
+          >
+            {locale === "en" ? "View full graph →" : "查看完整图谱 →"}
+          </button>
+        </div>
+
+        {masteryPathNodes.length === 0 ? (
+          <div
+            data-testid="bkt-mastery-empty"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-4 py-3.5 text-xs text-slate-600"
+          >
+            <p>
+              {locale === "en"
+                ? "No BKT mastery observations yet. Complete textbook exercises, practice sessions, or graded assignments to build your real mastery path."
+                : "暂无真实知识点掌握观测记录。完成课本习题、变式练习或老师批改作业后，系统将基于 BKT 模型实时点亮你的掌握路径。"}
+            </p>
+            <button
+              type="button"
+              onClick={() => onOpenTab("textbooks")}
+              className="shrink-0 rounded-lg border border-emerald-200 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-50"
+            >
+              {locale === "en" ? "Start Practice" : "去做题积累"}
+            </button>
+          </div>
+        ) : (
+          <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+            {masteryPathNodes.map((node) => {
+              const badge =
+                node.status === "mastered"
+                  ? {
+                      label: locale === "en" ? "Mastered" : "已掌握",
+                      cls: "bg-emerald-100 text-emerald-800 border-emerald-200",
+                      barCls: "bg-emerald-500",
+                    }
+                  : node.status === "in_progress"
+                    ? {
+                        label: locale === "en" ? "In Progress" : "学习中",
+                        cls: "bg-amber-100 text-amber-800 border-amber-200",
+                        barCls: "bg-amber-500",
+                      }
+                    : {
+                        label: locale === "en" ? "Upcoming" : "待学习",
+                        cls: "bg-slate-100 text-slate-600 border-slate-200",
+                        barCls: "bg-slate-300",
+                      };
+              return (
+                <div
+                  key={node.id}
+                  data-testid={`mastery-node-${node.status}`}
+                  className="rounded-xl border border-[var(--student-soft-border)] bg-[var(--student-soft-card)] p-3"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <span className="text-[11px] font-medium text-emerald-700">
+                        {node.subjectLabel}
+                      </span>
+                      <p className="truncate text-xs font-bold text-slate-900">{node.label}</p>
+                    </div>
+                    <span
+                      className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${badge.cls}`}
+                    >
+                      {badge.label}
+                    </span>
+                  </div>
+                  <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80">
+                    <div
+                      className={`h-full rounded-full transition-all ${badge.barCls}`}
+                      style={{ width: `${Math.max(6, node.pKnowPercent)}%` }}
+                    />
+                  </div>
+                  <div className="mt-1.5 flex items-center justify-between text-[11px] text-slate-500 tabular-nums">
+                    <span>
+                      {locale === "en"
+                        ? `Mastery ${node.pKnowPercent}%`
+                        : `掌握度 ${node.pKnowPercent}%`}
+                    </span>
+                    <span>
+                      {locale === "en"
+                        ? `${node.attempts} attempt(s)`
+                        : `观测 ${node.attempts} 次`}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
       {/* Row 1: Balanced 7:3 Two-Column Layout (Left 70%: Priority Assignments; Right 30%: Notices + Today Schedule & AI Prompts) */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-10">
         {/* Left Column (70%) */}
         <section className="rounded-2xl border border-[var(--student-soft-border)] bg-[var(--surface-card)] p-5 shadow-2xs lg:col-span-7">
           <div className="mb-4 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <ClipboardCheck className="h-5 w-5 text-[var(--role-primary)]" />
               <h2 className="text-base font-bold text-[var(--ink-primary)]">{t.student.todayTasksTitle}</h2>
+              {assignments.length > 0 && (
+                <span
+                  data-testid="today-tasks-badge"
+                  className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold tabular-nums ${
+                    taskCounts.pendingCount > 0
+                      ? "bg-amber-100 text-amber-800"
+                      : "bg-emerald-50 text-emerald-700"
+                  }`}
+                >
+                  {locale === "en"
+                    ? `${taskCounts.pendingCount} pending · ${assignments.length} total`
+                    : `待办 ${taskCounts.pendingCount} 项 · 共 ${assignments.length} 项`}
+                </span>
+              )}
             </div>
             <button
               type="button"
@@ -434,6 +700,22 @@ export function StudentOverviewPanel({
                   </article>
                 );
               })}
+              {assignments.length > todayTasks.length && (
+                <div className="flex items-center justify-between rounded-xl border border-[var(--student-soft-border)] bg-[var(--student-soft-card)] px-3.5 py-2 text-xs text-slate-600">
+                  <span className="tabular-nums">
+                    {locale === "en"
+                      ? `Showing top ${todayTasks.length} of ${assignments.length} assignments (sorted by due date)`
+                      : `已展示前 ${todayTasks.length} / 共 ${assignments.length} 项作业（按截止时间优先排列）`}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onOpenTab("homework")}
+                    className="font-semibold text-emerald-700 hover:underline"
+                  >
+                    {t.student.viewAllTasks} →
+                  </button>
+                </div>
+              )}
             </ContentFadeIn>
           )}
         </section>
@@ -544,22 +826,27 @@ export function StudentOverviewPanel({
                             ? `In ${startsInMinutes}m`
                             : `${startsInMinutes}分钟后`
                         : null;
+                    const ovMeta = overrideBadgeMeta(slot.overrideType);
+                    const isCancelledSlot = status === "cancelled" || slot.isCancelled;
+                    const subTeacher = pick(slot.overrideTeacherName, slot.overrideTeacherNameEn);
                     return (
                       <li
                         key={slot.id}
                         className={`flex items-start justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
-                          status === "in_progress"
-                            ? "border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
-                            : status === "ended"
-                              ? "border-transparent bg-[var(--surface-muted)] text-[var(--ink-muted)]"
-                              : "border-[var(--surface-border)] bg-[var(--surface-elevated)] text-[var(--ink-primary)]"
+                          isCancelledSlot
+                            ? "border-rose-200/80 bg-rose-50/50 text-rose-800/80"
+                            : status === "in_progress"
+                              ? "border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
+                              : status === "ended"
+                                ? "border-transparent bg-[var(--surface-muted)] text-[var(--ink-muted)]"
+                                : "border-[var(--surface-border)] bg-[var(--surface-elevated)] text-[var(--ink-primary)]"
                         }`}
                       >
                         <div className="min-w-0 flex-1 space-y-0.5">
                           <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
                             <span
                               className={`font-mono text-[11px] font-semibold tabular-nums ${
-                                status === "ended"
+                                isCancelledSlot || status === "ended"
                                   ? "line-through text-[var(--ink-muted)]"
                                   : status === "in_progress"
                                     ? "text-[var(--tone-success-ink)]"
@@ -570,38 +857,71 @@ export function StudentOverviewPanel({
                             </span>
                             {slot.room && (
                               <span className="text-[11px] text-[var(--ink-muted)]">
-                                · {slot.room}
+                                ·{" "}
+                                {slot.originalRoom && slot.originalRoom !== slot.room ? (
+                                  <>
+                                    <span className="line-through opacity-60">{slot.originalRoom}</span>{" "}
+                                    <span className="font-semibold text-amber-800">{slot.room}</span>
+                                  </>
+                                ) : (
+                                  slot.room
+                                )}
+                              </span>
+                            )}
+                            {ovMeta && (
+                              <span
+                                data-testid={`timetable-override-${slot.overrideType}`}
+                                className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${ovMeta.cls}`}
+                              >
+                                {ovMeta.label}
                               </span>
                             )}
                           </div>
                           <p
                             className={`break-words text-xs font-semibold leading-snug ${
-                              status === "ended" ? "line-through text-[var(--ink-muted)]" : ""
+                              isCancelledSlot || status === "ended" ? "line-through text-[var(--ink-muted)]" : ""
                             }`}
                           >
                             {slot.subject}
                           </p>
+                          {(subTeacher || slot.overrideReason) && (
+                            <p className="text-[11px] text-slate-600">
+                              {subTeacher
+                                ? locale === "en"
+                                  ? `Sub: ${subTeacher}`
+                                  : `代课：${subTeacher}`
+                                : ""}
+                              {subTeacher && slot.overrideReason ? " · " : ""}
+                              {slot.overrideReason}
+                            </p>
+                          )}
                         </div>
                         <span
                           className={`mt-0.5 shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                            status === "in_progress"
-                              ? "bg-[var(--role-primary)] text-white"
-                              : status === "ended"
-                                ? "bg-[var(--surface-card)] text-[var(--ink-muted)]"
-                                : countdownText
-                                  ? "bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]"
-                                  : "text-[var(--ink-muted)]"
+                            isCancelledSlot
+                              ? "bg-rose-100 text-rose-700"
+                              : status === "in_progress"
+                                ? "bg-[var(--role-primary)] text-white"
+                                : status === "ended"
+                                  ? "bg-[var(--surface-card)] text-[var(--ink-muted)]"
+                                  : countdownText
+                                    ? "bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]"
+                                    : "text-[var(--ink-muted)]"
                           }`}
                         >
-                          {status === "in_progress"
+                          {isCancelledSlot
                             ? locale === "en"
-                              ? "In Progress"
-                              : "上课中"
-                            : status === "ended"
+                              ? "Cancelled"
+                              : "已停课"
+                            : status === "in_progress"
                               ? locale === "en"
-                                ? "Ended"
-                                : "已结束"
-                              : countdownText ?? (slot.room || dayLabel[slot.dayOfWeek])}
+                                ? "In Progress"
+                                : "上课中"
+                              : status === "ended"
+                                ? locale === "en"
+                                  ? "Ended"
+                                  : "已结束"
+                                : countdownText ?? (slot.room || dayLabel[slot.dayOfWeek])}
                         </span>
                       </li>
                     );
@@ -713,25 +1033,62 @@ export function StudentOverviewPanel({
                     <p className="text-xs text-[var(--ink-muted)]">—</p>
                   ) : (
                     <div className="space-y-2">
-                      {slots.map((slot) => (
-                        <div
-                          key={slot.id}
-                          className="rounded-lg border border-emerald-100 bg-white p-2.5 shadow-2xs"
-                        >
-                          <p className="text-[11px] font-semibold text-emerald-700 tabular-nums">
-                            {slot.startTime}–{slot.endTime}
-                            {slot.periodLabel ? ` · ${slot.periodLabel}` : ""}
-                          </p>
-                          <p className="mt-0.5 text-xs font-semibold text-slate-900">
-                            {slot.subject}
-                          </p>
-                          <p className="mt-0.5 text-[11px] text-slate-500">
-                            {slot.room ? `${t.common.roomLabel} ${slot.room}` : ""}
-                            {slot.room && slot.note ? " · " : ""}
-                            {slot.note}
-                          </p>
-                        </div>
-                      ))}
+                      {slots.map((slot) => {
+                        const ovMeta = isTodayColumn ? overrideBadgeMeta(slot.overrideType) : null;
+                        const subTeacher = isTodayColumn
+                          ? pick(slot.overrideTeacherName, slot.overrideTeacherNameEn)
+                          : "";
+                        return (
+                          <div
+                            key={slot.id}
+                            className={`rounded-lg border p-2.5 shadow-2xs ${
+                              isTodayColumn && slot.isCancelled
+                                ? "border-rose-200 bg-rose-50/70"
+                                : "border-emerald-100 bg-white"
+                            }`}
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-1">
+                              <p
+                                className={`text-[11px] font-semibold tabular-nums ${
+                                  isTodayColumn && slot.isCancelled
+                                    ? "line-through text-rose-600"
+                                    : "text-emerald-700"
+                                }`}
+                              >
+                                {slot.startTime}–{slot.endTime}
+                                {slot.periodLabel ? ` · ${slot.periodLabel}` : ""}
+                              </p>
+                              {ovMeta && (
+                                <span
+                                  className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${ovMeta.cls}`}
+                                >
+                                  {ovMeta.label}
+                                </span>
+                              )}
+                            </div>
+                            <p
+                              className={`mt-0.5 text-xs font-semibold ${
+                                isTodayColumn && slot.isCancelled
+                                  ? "line-through text-slate-400"
+                                  : "text-slate-900"
+                              }`}
+                            >
+                              {slot.subject}
+                            </p>
+                            <p className="mt-0.5 text-[11px] text-slate-500">
+                              {slot.room ? `${t.common.roomLabel} ${slot.room}` : ""}
+                              {slot.room && (subTeacher || slot.overrideReason || slot.note)
+                                ? " · "
+                                : ""}
+                              {subTeacher
+                                ? `${locale === "en" ? "Sub: " : "代课："}${subTeacher}`
+                                : ""}
+                              {subTeacher && (slot.overrideReason || slot.note) ? " · " : ""}
+                              {(isTodayColumn && slot.overrideReason) || slot.note}
+                            </p>
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
                 </div>
