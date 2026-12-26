@@ -334,3 +334,73 @@ func TestResetPasswordConcurrentReplayAllowsOnlySingleSuccess(t *testing.T) {
 		t.Fatalf("expected exactly 1 success and %d failures under concurrent replay, got successes=%d failures=%d", workers-1, successes, failures)
 	}
 }
+
+func (f *fakeAuthStore) EmailExists(_ context.Context, lowerEmail string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	_, ok := f.usersByEmail[lowerEmail]
+	return ok, nil
+}
+
+func (f *fakeAuthStore) EnsureDefaultSchool(_ context.Context) (string, error) {
+	return "sch_default", nil
+}
+
+func (f *fakeAuthStore) CreateUserWithCredentials(_ context.Context, user auth.AuthUser, _ string, cred auth.PasswordHashResult) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	cp := user
+	f.usersByID[cp.ID] = &cp
+	f.usersByEmail[strings.ToLower(cp.Email)] = &cp
+	f.credentials[cp.ID] = cred
+	return nil
+}
+
+func (f *fakeAuthStore) CreateSession(_ context.Context, _, _, _ string, _ time.Time) error {
+	return nil
+}
+
+func TestAuthService_RegisterBlocksPublicTeacherSelfRegistration(t *testing.T) {
+	store := newFakeAuthStore()
+	svc := NewAuthServiceWithStores(store, &fakeClassAuthzStore{})
+
+	// 1. Public teacher self-registration must be rejected with 403 TEACHER_REGISTRATION_DISABLED
+	_, _, err := svc.Register(context.Background(), RegisterInput{
+		Email:       "external-teacher@example.com",
+		Password:    "StrongPass123!",
+		DisplayName: "外部教师",
+		Role:        "teacher",
+	})
+	assertAppError(t, err, http.StatusForbidden, "TEACHER_REGISTRATION_DISABLED")
+
+	// 2. Admin role must be rejected with 400 INVALID_ROLE
+	_, _, err = svc.Register(context.Background(), RegisterInput{
+		Email:       "external-admin@example.com",
+		Password:    "StrongPass123!",
+		DisplayName: "外部管理员",
+		Role:        "admin",
+	})
+	assertAppError(t, err, http.StatusBadRequest, "INVALID_ROLE")
+
+	// 3. Student and parent self-registration remain allowed
+	for _, tc := range []struct {
+		email string
+		role  string
+	}{
+		{"new-student@example.com", "student"},
+		{"new-parent@example.com", "parent"},
+	} {
+		user, token, regErr := svc.Register(context.Background(), RegisterInput{
+			Email:       tc.email,
+			Password:    "StrongPass123!",
+			DisplayName: "新用户",
+			Role:        tc.role,
+		})
+		if regErr != nil {
+			t.Fatalf("expected %s self-registration to succeed, got %v", tc.role, regErr)
+		}
+		if user == nil || user.Role != tc.role || user.SchoolID != "sch_default" || token == "" {
+			t.Fatalf("unexpected registered user/token for %s: user=%+v tokenEmpty=%v", tc.role, user, token == "")
+		}
+	}
+}

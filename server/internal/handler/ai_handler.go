@@ -163,6 +163,10 @@ func mapAISecurityError(err error) error {
 	if err == nil {
 		return nil
 	}
+	var appErr *apierror.AppError
+	if errors.As(err, &appErr) && (appErr.Code == ai.ErrCodeCustomEndpointRequiresAPIKey || appErr.Code == ai.ErrCodeInvalidBaseURL || appErr.Code == ai.ErrCodeBYOKRequired) {
+		return err
+	}
 	msg := err.Error()
 	if errors.Is(err, ai.ErrBYOKRequired) || strings.Contains(msg, ai.ErrCodeBYOKRequired) {
 		return apierror.TooManyRequests(ai.ErrCodeBYOKRequired, "当前学校或角色今日平台 AI Token 配额已用尽，请明日再试或在设置中配置自有 API Key（BYOK）。")
@@ -179,6 +183,7 @@ func mapAISecurityError(err error) error {
 func (h *AIHandler) RegisterRoutes(api *gin.RouterGroup) {
 	requireAuth := h.authenticator.RequireAuth()
 	quotaRoles := h.authenticator.RequireAuth("teacher", "student", "parent", "admin")
+	adminOnly := h.authenticator.RequireAuth("admin")
 	teacherOrAdmin := h.authenticator.RequireAuth("teacher", "admin")
 	studentOnly := h.authenticator.RequireAuth("student")
 	parentOnly := h.authenticator.RequireAuth("parent")
@@ -188,10 +193,10 @@ func (h *AIHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.GET("/ai/status", h.authenticator.OptionalAuth(), h.getAIStatus)
 	api.GET("/ai/quota/me", quotaRoles, h.getMyAIQuota)
 	api.GET("/ai/providers", requireAuth, h.listProviders)
-	api.GET("/school/ai-settings", teacherOrAdmin, h.getSchoolAISettings)
-	api.PUT("/school/ai-settings", teacherOrAdmin, h.upsertSchoolAISettings)
-	api.DELETE("/school/ai-settings", teacherOrAdmin, h.deleteSchoolAISettings)
-	api.POST("/school/ai-settings/test", teacherOrAdmin, h.rateLimitMiddleware(&h.testLimiter), h.testSchoolAISettings)
+	api.GET("/school/ai-settings", adminOnly, h.getSchoolAISettings)
+	api.PUT("/school/ai-settings", adminOnly, h.upsertSchoolAISettings)
+	api.DELETE("/school/ai-settings", adminOnly, h.deleteSchoolAISettings)
+	api.POST("/school/ai-settings/test", adminOnly, h.rateLimitMiddleware(&h.testLimiter), h.testSchoolAISettings)
 	api.POST("/ai/test", quotaRoles, h.rateLimitMiddleware(&h.testLimiter), h.governMiddleware("ai.test"), h.testConnection)
 	api.POST("/ai/chat", requireAuth, h.rateLimitMiddleware(&h.chatLimiter), h.governMiddleware("ai.chat"), h.chat)
 

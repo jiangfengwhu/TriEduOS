@@ -149,8 +149,11 @@ describe("UI & Motion Foundation Contracts", () => {
     expect(registerHtml).toContain('data-testid="register-role-selector"');
     expect(registerHtml).toContain('role="radiogroup"');
     expect(registerHtml).toContain('role="radio"');
-    expect(registerHtml).toContain("教师端");
     expect(registerHtml).toContain("学生端");
     expect(registerHtml).toContain("家长端");
+    expect(registerHtml).toContain('data-testid="teacher-admin-provision-notice"');
+    expect(registerHtml).toContain("教师账号由学校管理员统一开通");
+    const radioGroupMatch = registerHtml.match(/role="radiogroup"[\s\S]*?<\/div>/);
+    expect(radioGroupMatch?.[0] ?? "").not.toContain("教师端");
   });
 });

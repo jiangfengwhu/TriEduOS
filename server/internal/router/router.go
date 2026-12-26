@@ -188,6 +188,7 @@ func New(deps Dependencies) *gin.Engine {
 	}
 	aiSecretCipher := ai.NewSecretCipher(deps.Config.AI.SettingsEncryptionKey, deps.Config.JWTSecret)
 	schoolAISvc := service.NewSchoolAISettingsService(schoolAIStore, aiSecretCipher, aiRegistry, isProd)
+	schoolAISvc.SetAuditService(auditSvc)
 	aiRegistry.SetSchoolConfigResolver(schoolAISvc.ResolveSchoolAIConfig)
 
 	aiSvc := service.NewAIService(aiRegistry, aiRepo, classRepo, mistakeRepo, textbookSvc)

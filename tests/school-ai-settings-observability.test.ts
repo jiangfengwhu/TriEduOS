@@ -4,7 +4,10 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AIFallbackBanner } from "../src/client/components/AIFallbackBanner";
-import { AIProviderModal } from "../src/client/components/AIProviderModal";
+import {
+  AIProviderModal,
+  requiresApiKeyForSchoolEndpointChange,
+} from "../src/client/components/AIProviderModal";
 import { AuthScreen } from "../src/client/components/AuthScreen";
 import { ConfirmProvider } from "../src/client/components/ui/ConfirmDialog";
 import { I18nProvider } from "../src/client/i18n/context";
@@ -362,8 +365,8 @@ describe("AIFallbackBanner, AuthScreen, and AIProviderModal observability UI", (
     expect(src).toContain("fetchAIStatus");
   });
 
-  it("AIProviderModal renders school shared config tab and model preset selector", () => {
-    const html = renderToStaticMarkup(
+  it("AIProviderModal renders school shared config tab only for admin and enforces endpoint-change API key re-entry", () => {
+    const adminHtml = renderToStaticMarkup(
       createElement(
         I18nProvider,
         null,
@@ -374,16 +377,75 @@ describe("AIFallbackBanner, AuthScreen, and AIProviderModal observability UI", (
             open: true,
             providersData: null,
             aiSettings: createDefaultAISettings(),
+            userRole: "admin",
             onClose: () => {},
             onSaveSettings: () => {},
           }),
         ),
       ),
     );
-    expect(html).toContain("主流模型快捷预设");
-    expect(html).toContain("gpt-4o-mini");
-    expect(html).toContain("启用学校级共享 AI 配置");
-    expect(html).toContain("保存并全校生效");
-    expect(html).toContain("清除学校配置");
+    expect(adminHtml).toContain("主流模型快捷预设");
+    expect(adminHtml).toContain("gpt-4o-mini");
+    expect(adminHtml).toContain("启用学校级共享 AI 配置");
+    expect(adminHtml).toContain("保存并全校生效");
+    expect(adminHtml).toContain("清除学校配置");
+
+    // 普通教师不可见学校级共享配置页签
+    const teacherHtml = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        null,
+        createElement(
+          ConfirmProvider,
+          null,
+          createElement(AIProviderModal, {
+            open: true,
+            providersData: null,
+            aiSettings: createDefaultAISettings(),
+            userRole: "teacher",
+            onClose: () => {},
+            onSaveSettings: () => {},
+          }),
+        ),
+      ),
+    );
+    expect(teacherHtml).not.toContain("保存并全校生效");
+    expect(teacherHtml).not.toContain("学校级共享配置");
+
+    // 端点变更必须重新输入 API Key
+    const savedView = {
+      configured: true,
+      hasApiKey: true,
+      provider: "openai",
+      baseUrl: "https://api.openai.com/v1",
+    };
+    expect(
+      requiresApiKeyForSchoolEndpointChange(savedView, {
+        provider: "openai",
+        baseUrl: "https://api.openai.com/v1/",
+        apiKey: "",
+      }),
+    ).toBe(false);
+    expect(
+      requiresApiKeyForSchoolEndpointChange(savedView, {
+        provider: "openai",
+        baseUrl: "https://attacker.example.com/v1",
+        apiKey: "",
+      }),
+    ).toBe(true);
+    expect(
+      requiresApiKeyForSchoolEndpointChange(savedView, {
+        provider: "gemini",
+        baseUrl: "https://api.openai.com/v1",
+        apiKey: "",
+      }),
+    ).toBe(true);
+    expect(
+      requiresApiKeyForSchoolEndpointChange(savedView, {
+        provider: "openai",
+        baseUrl: "https://new-gateway.example.com/v1",
+        apiKey: "sk-new-key-1234",
+      }),
+    ).toBe(false);
   });
 });

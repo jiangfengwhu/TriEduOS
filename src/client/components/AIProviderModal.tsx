@@ -83,6 +83,27 @@ function normalizeExternalProvider(raw: string | undefined): ExternalAIProviderI
   return "openai";
 }
 
+export function normalizeComparableBaseUrl(raw: string | undefined): string {
+  return (raw ?? "").trim().replace(/\/+$/, "");
+}
+
+export function requiresApiKeyForSchoolEndpointChange(
+  schoolView: Pick<SchoolAISettingsView, "configured" | "hasApiKey" | "provider" | "baseUrl"> | null,
+  draft: Pick<SchoolDraftState, "provider" | "baseUrl" | "apiKey">,
+): boolean {
+  if (!schoolView || !schoolView.configured || !schoolView.hasApiKey) {
+    return false;
+  }
+  if (draft.apiKey.trim() !== "") {
+    return false;
+  }
+  const providerChanged = schoolView.provider !== draft.provider;
+  const baseUrlChanged =
+    normalizeComparableBaseUrl(schoolView.baseUrl) !==
+    normalizeComparableBaseUrl(draft.baseUrl);
+  return providerChanged || baseUrlChanged;
+}
+
 export function AIProviderModal({
   open,
   onClose,
@@ -96,10 +117,7 @@ export function AIProviderModal({
   const confirm = useConfirm();
   const globalAgentShell = useOptionalGlobalAgentShell();
   const resolvedRole = userRole ?? globalAgentShell?.userRole ?? globalAgentShell?.role;
-  const canManageSchoolSettings =
-    resolvedRole === undefined
-      ? true
-      : resolvedRole === "teacher" || resolvedRole === "admin";
+  const canManageSchoolSettings = resolvedRole === "admin";
   const effectiveInitialTab: ModalScopeTab = canManageSchoolSettings ? initialTab : "personal";
   const titleId = useId();
   const modelPresetId = useId();
@@ -333,6 +351,10 @@ export function AIProviderModal({
       setSchoolBaseUrlError(urlErr);
       return;
     }
+    if (requiresApiKeyForSchoolEndpointChange(schoolView, schoolDraft)) {
+      setSchoolError(t.ai.schoolEndpointChangeRequiresApiKey);
+      return;
+    }
     setSchoolTesting(true);
     setSchoolTestResult(null);
     setSchoolError(null);
@@ -364,6 +386,10 @@ export function AIProviderModal({
     const urlErr = validateUrlField(schoolDraft.provider, schoolDraft.baseUrl);
     if (urlErr) {
       setSchoolBaseUrlError(urlErr);
+      return;
+    }
+    if (requiresApiKeyForSchoolEndpointChange(schoolView, schoolDraft)) {
+      setSchoolError(t.ai.schoolEndpointChangeRequiresApiKey);
       return;
     }
     setSchoolError(null);
@@ -695,23 +721,25 @@ export function AIProviderModal({
         )}
       </div>
 
-      {/* Scope Tabs: School Shared Config vs Personal Browser Override */}
+      {/* Scope Tabs: School Shared Config (admin only) vs Personal Browser Override */}
       <div className="border-b border-[var(--surface-border)] bg-[var(--surface-muted)]/35 px-6 py-3">
         <div role="tablist" className="inline-flex rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-1">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={scopeTab === "school"}
-            onClick={() => setScopeTab("school")}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
-              scopeTab === "school"
-                ? "bg-[var(--role-primary)] text-white shadow-xs"
-                : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-            }`}
-          >
-            <Building2 className="h-3.5 w-3.5" />
-            <span>{t.ai.schoolTabLabel}</span>
-          </button>
+          {canManageSchoolSettings && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={scopeTab === "school"}
+              onClick={() => setScopeTab("school")}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                scopeTab === "school"
+                  ? "bg-[var(--role-primary)] text-white shadow-xs"
+                  : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+              }`}
+            >
+              <Building2 className="h-3.5 w-3.5" />
+              <span>{t.ai.schoolTabLabel}</span>
+            </button>
+          )}
           <button
             type="button"
             role="tab"
@@ -731,7 +759,7 @@ export function AIProviderModal({
 
       {/* Body */}
       <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5">
-        {scopeTab === "school" ? (
+        {scopeTab === "school" && canManageSchoolSettings ? (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--role-border)] bg-[var(--role-soft)]/50 px-3.5 py-2.5 text-xs text-[var(--ink-secondary)]">
               <p className="min-w-0 flex-1 leading-relaxed">{t.ai.schoolTabDesc}</p>
@@ -894,6 +922,15 @@ export function AIProviderModal({
                         {schoolShowKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                       </button>
                     </div>
+                    {requiresApiKeyForSchoolEndpointChange(schoolView, schoolDraft) && (
+                      <p
+                        role="alert"
+                        data-testid="school-endpoint-api-key-required-hint"
+                        className="mt-1 text-xs font-medium text-[var(--tone-warning-ink)]"
+                      >
+                        {t.ai.schoolEndpointChangeRequiresApiKey}
+                      </p>
+                    )}
                   </div>
 
                   {/* Base URL */}
@@ -1292,7 +1329,7 @@ export function AIProviderModal({
 
       {/* Footer */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--surface-border)] px-6 py-4">
-        {scopeTab === "school" ? (
+        {scopeTab === "school" && canManageSchoolSettings ? (
           <>
             <button
               type="button"
