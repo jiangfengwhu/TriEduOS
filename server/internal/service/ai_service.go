@@ -1562,6 +1562,9 @@ func (s *AIService) SubmitTutorMasteryCheck(
 	sessionID, practiceID string,
 	in SubmitTutorMasteryCheckRequest,
 ) (SubmitTutorMasteryCheckResponse, error) {
+	if err := s.CheckExamAILock(ctx, student); err != nil {
+		return SubmitTutorMasteryCheckResponse{}, err
+	}
 	ctx = withUserCallMeta(ctx, student, "student.tutor.mastery_submit")
 	detail, err := s.aiRepo.GetTutorSessionDetail(ctx, student.ID, sessionID)
 	if err != nil {
@@ -1590,6 +1593,7 @@ func (s *AIService) SubmitTutorMasteryCheck(
 	var isCorrect bool
 	var earned int
 	var feedback string
+	var safetyBlocked bool
 	if q.Type == "single_choice" || q.Type == "multiple_choice" || q.Type == "multiple-choice" || q.Type == "true_false" {
 		isCorrect = GradeMultipleChoiceAnswer(studentAns, q.ReferenceAnswer, q.Options)
 		if isCorrect {
@@ -1599,42 +1603,21 @@ func (s *AIService) SubmitTutorMasteryCheck(
 			feedback = "还差一点点，参考答案：" + q.ReferenceAnswer + "。建议结合解析再复盘关键一步。"
 		}
 	} else {
-		usedAI := false
-		if DetectPromptInjection(studentAns) {
-			logGuardrailAudit(ctx, student.ID, "student", SafetyCategoryInjection, "fallback_subjective_grading", practiceID)
-		} else if s.registry != nil && studentAns != "" {
-			gradeLocale := in.Locale
-			if gradeLocale != "en" {
-				gradeLocale = "zh-CN"
-			}
-			pii := NewPIISanitizer()
-			pii.RegisterStudentName(student.DisplayName, student.DisplayNameEn)
-			pii.RegisterEmail(student.Email)
-			pii.RegisterPhone(student.Phone)
-			wrappedAns := pii.Mask(WrapUntrustedStudentAnswer(studentAns, gradeLocale))
-			if aiGraded, _ := ai.GradePracticeSubjectiveAnswer(ctx, s.registry, ai.PracticeSubjectiveGradeInput{
-				RequestProviderConfig: in.RequestProviderConfig,
-				Subject:               sess.Subject,
-				QuestionPrompt:        q.Prompt,
-				ReferenceAnswer:       q.ReferenceAnswer,
-				Explanation:           q.Explanation,
-				StudentAnswer:         wrappedAns,
-				MaxPoints:             pts,
-			}); aiGraded != nil {
-				// Validate AI grading bounds before trusting BKT mastery write-back.
-				if aiGraded.EarnedPoints >= 0 && aiGraded.EarnedPoints <= pts && !(aiGraded.IsCorrect && aiGraded.EarnedPoints == 0) {
-					isCorrect = aiGraded.IsCorrect
-					earned = aiGraded.EarnedPoints
-					feedback = pii.Restore(aiGraded.Feedback)
-					usedAI = true
-				} else {
-					logGuardrailAudit(ctx, student.ID, "student", SafetyCategoryInjection, "invalid_ai_grade_bounds_fallback", practiceID)
-				}
-			}
-		}
-		if !usedAI {
-			isCorrect, earned, feedback = GradeSubjectiveByKeyPoints(studentAns, q)
-		}
+		graded := GradeSubjectiveAnswerSafely(ctx, SafeSubjectiveGradeInput{
+			ProviderConfig: in.RequestProviderConfig,
+			Registry:       s.registry,
+			Student:        student,
+			Subject:        sess.Subject,
+			Question:       q,
+			StudentAnswer:  studentAns,
+			MaxPoints:      pts,
+			AuditDetail:    practiceID,
+			Endpoint:       "student.tutor.mastery_submit",
+		})
+		isCorrect = graded.IsCorrect
+		earned = graded.EarnedPoints
+		feedback = graded.Feedback
+		safetyBlocked = graded.SafetyBlocked
 	}
 
 	score := 0.0
@@ -1668,7 +1651,7 @@ func (s *AIService) SubmitTutorMasteryCheck(
 		kp = strings.TrimSpace(detail.Session.KnowledgePoint)
 	}
 	bktUpdate := &repository.BKTUpdateResult{Matched: false}
-	if kp != "" {
+	if kp != "" && !safetyBlocked {
 		if obs, obsErr := RecordKnowledgeObservation(ctx, s.mistakeRepo.Pool(), KnowledgeObservationInput{
 			StudentID:          student.ID,
 			SchoolID:           student.SchoolID,
@@ -1709,6 +1692,9 @@ func (s *AIService) GenerateWeakPointPractice(
 	questionCount int,
 	locale string,
 ) (GeneratePracticeResponse, error) {
+	if err := s.CheckExamAILock(ctx, student); err != nil {
+		return GeneratePracticeResponse{}, err
+	}
 	ctx = withUserCallMeta(ctx, student, "student.weak_point_practice")
 	subj := strings.TrimSpace(subject)
 	if subj == "" {

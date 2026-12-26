@@ -92,6 +92,7 @@ type SchoolBYOKProvider interface {
 type AIGovernanceConfig struct {
 	QuotaProvider       AIQuotaProvider
 	SchoolBYOKChecker   func(ctx context.Context, schoolID string) (bool, error)
+	ExamLockChecker     func(ctx context.Context, user *auth.AuthUser) error
 	DefaultUserRPM      int
 	DefaultSchoolRPM    int
 	DefaultUserConcurr  int
@@ -110,6 +111,7 @@ type AIGovernanceConfig struct {
 type AIGovernor struct {
 	quotaProvider       AIQuotaProvider
 	schoolBYOKChecker   func(ctx context.Context, schoolID string) (bool, error)
+	examLockChecker     func(ctx context.Context, user *auth.AuthUser) error
 	defaultUserRPM      int
 	defaultSchoolRPM    int
 	defaultUserConcurr  int
@@ -179,6 +181,7 @@ func NewAIGovernor(cfg AIGovernanceConfig) *AIGovernor {
 	return &AIGovernor{
 		quotaProvider:       cfg.QuotaProvider,
 		schoolBYOKChecker:   byokChecker,
+		examLockChecker:     cfg.ExamLockChecker,
 		defaultUserRPM:      cfg.DefaultUserRPM,
 		defaultSchoolRPM:    cfg.DefaultSchoolRPM,
 		defaultUserConcurr:  cfg.DefaultUserConcurr,
@@ -590,6 +593,18 @@ func (g *AIGovernor) middleware(endpoint string, asyncHandoff bool) gin.HandlerF
 				Endpoint: strings.TrimSpace(endpoint),
 			}
 			c.Request = c.Request.WithContext(ai.WithCallMeta(c.Request.Context(), meta))
+		}
+
+		// 0. Unified student active timed-quiz AI lock check (student role only).
+		if g.examLockChecker != nil && hasUser && user != nil && strings.EqualFold(role, "student") {
+			reqCtx := context.Background()
+			if c.Request != nil {
+				reqCtx = c.Request.Context()
+			}
+			if err := g.examLockChecker(reqCtx, user); err != nil {
+				apierror.WriteError(c, err, g.isProd)
+				return
+			}
 		}
 
 		// Load effective school/role quota policy if configured (via short-TTL cache).

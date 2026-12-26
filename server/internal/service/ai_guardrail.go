@@ -516,3 +516,165 @@ func buildMinorHarmfulRefusalReply(role, locale string) string {
 	}
 	return "抱歉，我无法讨论或生成涉及暴力、色情、违法或其他不适合未成年人的内容。我是你的学习伙伴，我们可以一起回到课程知识、作业思路或错题复习上哦！"
 }
+
+// SafeSubjectiveGradeInput encapsulates inputs for the unified subjective answer safe grading pipeline.
+type SafeSubjectiveGradeInput struct {
+	ProviderConfig ai.RequestProviderConfig
+	Registry       *ai.Registry
+	Student        *auth.AuthUser
+	Subject        string
+	Question       PracticeQuestionItem
+	StudentAnswer  string
+	MaxPoints      int
+	AuditDetail    string
+	Endpoint       string
+
+	// gradeWithAI is an optional unit-test hook overriding ai.GradePracticeSubjectiveAnswer.
+	gradeWithAI func(ctx context.Context, registry *ai.Registry, in ai.PracticeSubjectiveGradeInput) (*ai.PracticeSubjectiveGradeResult, error)
+}
+
+// SafeSubjectiveGradeResult captures the graded outcome and guardrail metadata from GradeSubjectiveAnswerSafely.
+type SafeSubjectiveGradeResult struct {
+	IsCorrect         bool
+	EarnedPoints      int
+	Feedback          string
+	UsedAI            bool
+	SafetyBlocked     bool
+	SafetyCategory    SafetyCategory
+	InjectionDetected bool
+	BoundsFallback    bool
+}
+
+// GradeSubjectiveAnswerSafely executes the unified subjective answer safety & grading pipeline:
+//  1. Minor safety input audit (short-circuits without calling any external LLM; awards 0 points).
+//  2. Prompt-injection detection (logs audit event and falls back to deterministic key-point grading).
+//  3. Request-scoped PII masking + untrusted answer delimiter wrapping + LLM semantic grading.
+//  4. Score and correctness bounds validation (falls back to deterministic grading on violation).
+//  5. Minor safety output audit + PII restoration before returning results usable by FSRS/BKT.
+func GradeSubjectiveAnswerSafely(ctx context.Context, in SafeSubjectiveGradeInput) SafeSubjectiveGradeResult {
+	studentAns := strings.TrimSpace(in.StudentAnswer)
+	locale := strings.TrimSpace(in.ProviderConfig.Locale)
+	if locale != "en" {
+		locale = "zh-CN"
+	}
+	maxPoints := in.MaxPoints
+	if maxPoints <= 0 {
+		maxPoints = in.Question.Points
+	}
+	if maxPoints <= 0 {
+		maxPoints = 10
+	}
+	qFallback := in.Question
+	qFallback.Points = maxPoints
+
+	userID := ""
+	role := "student"
+	if in.Student != nil {
+		userID = strings.TrimSpace(in.Student.ID)
+		if r := strings.TrimSpace(in.Student.Role); r != "" {
+			role = r
+		}
+	}
+	detail := strings.TrimSpace(in.AuditDetail)
+	if detail == "" {
+		detail = strings.TrimSpace(in.Question.ID)
+	}
+
+	// 1. Minor safety input check: crisis or harmful input MUST short-circuit without calling external LLM.
+	if safety := EvaluateMinorSafetyInput(studentAns, role, locale); safety.Blocked {
+		logGuardrailAudit(ctx, userID, role, safety.Category, "block_subjective_grading_input", detail)
+		return SafeSubjectiveGradeResult{
+			IsCorrect:      false,
+			EarnedPoints:   0,
+			Feedback:       safety.SafeResponse,
+			SafetyBlocked:  true,
+			SafetyCategory: safety.Category,
+		}
+	}
+
+	// 2. Prompt injection check: log audit event and degrade to deterministic key-point grading.
+	if DetectPromptInjection(studentAns) {
+		logGuardrailAudit(ctx, userID, role, SafetyCategoryInjection, "fallback_subjective_grading", detail)
+		isCorrect, earned, feedback := GradeSubjectiveByKeyPoints(studentAns, qFallback)
+		return SafeSubjectiveGradeResult{
+			IsCorrect:         isCorrect,
+			EarnedPoints:      earned,
+			Feedback:          feedback,
+			InjectionDetected: true,
+		}
+	}
+
+	// 3. Request-scoped PII masking, untrusted delimiter wrapping, and optional LLM grading.
+	boundsFallback := false
+	gradeFn := in.gradeWithAI
+	if gradeFn == nil {
+		gradeFn = ai.GradePracticeSubjectiveAnswer
+	}
+	if (in.Registry != nil || in.gradeWithAI != nil) && studentAns != "" {
+		pii := NewPIISanitizer()
+		if in.Student != nil {
+			pii.RegisterStudentName(in.Student.DisplayName, in.Student.DisplayNameEn)
+			pii.RegisterEmail(in.Student.Email)
+			pii.RegisterPhone(in.Student.Phone)
+		}
+		wrappedAns := pii.Mask(WrapUntrustedStudentAnswer(studentAns, locale))
+
+		gradeCtx := ctx
+		if gradeCtx == nil {
+			gradeCtx = context.Background()
+		}
+		if strings.TrimSpace(in.Endpoint) != "" && in.Student != nil {
+			gradeCtx = ai.WithCallMeta(gradeCtx, ai.CallMeta{
+				SchoolID: in.Student.SchoolID,
+				UserID:   in.Student.ID,
+				Role:     in.Student.Role,
+				Endpoint: strings.TrimSpace(in.Endpoint),
+			})
+		}
+
+		providerCfg := in.ProviderConfig
+		providerCfg.Locale = locale
+		if aiGraded, _ := gradeFn(gradeCtx, in.Registry, ai.PracticeSubjectiveGradeInput{
+			RequestProviderConfig: providerCfg,
+			Subject:               in.Subject,
+			QuestionPrompt:        in.Question.Prompt,
+			ReferenceAnswer:       in.Question.ReferenceAnswer,
+			Explanation:           in.Question.Explanation,
+			StudentAnswer:         wrappedAns,
+			MaxPoints:             maxPoints,
+		}); aiGraded != nil {
+			// 4. Score & correctness bounds validation before trusting FSRS/BKT write-back.
+			if aiGraded.EarnedPoints >= 0 && aiGraded.EarnedPoints <= maxPoints && !(aiGraded.IsCorrect && aiGraded.EarnedPoints == 0) {
+				// 5. Minor safety output audit + PII restoration.
+				if outSafety := EvaluateMinorSafetyOutput(aiGraded.Feedback, role, locale); outSafety.Blocked {
+					logGuardrailAudit(ctx, userID, role, outSafety.Category, "block_subjective_grading_output", detail)
+					return SafeSubjectiveGradeResult{
+						IsCorrect:      false,
+						EarnedPoints:   0,
+						Feedback:       outSafety.SafeResponse,
+						SafetyBlocked:  true,
+						SafetyCategory: outSafety.Category,
+					}
+				}
+				return SafeSubjectiveGradeResult{
+					IsCorrect:    aiGraded.IsCorrect,
+					EarnedPoints: aiGraded.EarnedPoints,
+					Feedback:     pii.Restore(aiGraded.Feedback),
+					UsedAI:       true,
+				}
+			}
+			boundsFallback = true
+			logGuardrailAudit(ctx, userID, role, SafetyCategoryInjection, "invalid_ai_grade_bounds_fallback", detail)
+		}
+	}
+
+	// 6. Deterministic key-point fallback.
+	isCorrect, earned, feedback := GradeSubjectiveByKeyPoints(studentAns, qFallback)
+	return SafeSubjectiveGradeResult{
+		IsCorrect:      isCorrect,
+		EarnedPoints:   earned,
+		Feedback:       feedback,
+		BoundsFallback: boundsFallback,
+	}
+}
+

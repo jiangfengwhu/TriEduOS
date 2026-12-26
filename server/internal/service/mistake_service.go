@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
@@ -16,8 +17,24 @@ import (
 )
 
 type MistakeService struct {
-	repo       *repository.MistakeRepository
-	aiRegistry *ai.Registry
+	repo            *repository.MistakeRepository
+	aiRegistry      *ai.Registry
+	examLockChecker func(ctx context.Context, user *auth.AuthUser) error
+}
+
+// CheckExamAILock 校验学生是否处于活跃限时测验倒计时中；命中时返回 403 EXAM_IN_PROGRESS_AI_LOCKED。
+func (s *MistakeService) CheckExamAILock(ctx context.Context, user *auth.AuthUser) error {
+	if s == nil {
+		return nil
+	}
+	if s.examLockChecker != nil {
+		return s.examLockChecker(ctx, user)
+	}
+	var pool *pgxpool.Pool
+	if s.repo != nil {
+		pool = s.repo.Pool()
+	}
+	return CheckStudentActiveTimedQuizLock(ctx, pool, user)
 }
 
 func NewMistakeService(repo *repository.MistakeRepository, aiRegistry ...*ai.Registry) *MistakeService {
@@ -895,6 +912,9 @@ type SubmitPracticeInput struct {
 }
 
 func (s *MistakeService) SubmitPracticeSession(ctx context.Context, student *auth.AuthUser, sessionID string, in SubmitPracticeInput) (map[string]any, error) {
+	if err := s.CheckExamAILock(ctx, student); err != nil {
+		return nil, err
+	}
 	sess, err := s.repo.GetPracticeSessionByID(ctx, sessionID)
 	if err != nil {
 		return nil, err
@@ -919,6 +939,7 @@ func (s *MistakeService) SubmitPracticeSession(ctx context.Context, student *aut
 	gradedAnswers := make([]map[string]any, 0, len(questions))
 	totalEarned := 0
 	totalPossible := 0
+	anySafetyBlocked := false
 	for _, q := range questions {
 		pts := q.Points
 		if pts <= 0 {
@@ -938,31 +959,22 @@ func (s *MistakeService) SubmitPracticeSession(ctx context.Context, student *aut
 				feedback = "参考答案：" + q.ReferenceAnswer
 			}
 		} else {
-			usedAI := false
-			if s.aiRegistry != nil && strings.TrimSpace(studentAns) != "" {
-				gradeCtx := ai.WithCallMeta(ctx, ai.CallMeta{
-					SchoolID: student.SchoolID,
-					UserID:   student.ID,
-					Role:     student.Role,
-					Endpoint: "student.practice.subjective_grade",
-				})
-				if aiGraded, _ := ai.GradePracticeSubjectiveAnswer(gradeCtx, s.aiRegistry, ai.PracticeSubjectiveGradeInput{
-					RequestProviderConfig: in.RequestProviderConfig,
-					Subject:               sess.Subject,
-					QuestionPrompt:        q.Prompt,
-					ReferenceAnswer:       q.ReferenceAnswer,
-					Explanation:           q.Explanation,
-					StudentAnswer:         studentAns,
-					MaxPoints:             pts,
-				}); aiGraded != nil {
-					isCorrect = aiGraded.IsCorrect
-					earned = aiGraded.EarnedPoints
-					feedback = aiGraded.Feedback
-					usedAI = true
-				}
-			}
-			if !usedAI {
-				isCorrect, earned, feedback = GradeSubjectiveByKeyPoints(studentAns, q)
+			graded := GradeSubjectiveAnswerSafely(ctx, SafeSubjectiveGradeInput{
+				ProviderConfig: in.RequestProviderConfig,
+				Registry:       s.aiRegistry,
+				Student:        student,
+				Subject:        sess.Subject,
+				Question:       q,
+				StudentAnswer:  studentAns,
+				MaxPoints:      pts,
+				AuditDetail:    sessionID + ":" + q.ID,
+				Endpoint:       "student.practice.subjective_grade",
+			})
+			isCorrect = graded.IsCorrect
+			earned = graded.EarnedPoints
+			feedback = graded.Feedback
+			if graded.SafetyBlocked {
+				anySafetyBlocked = true
 			}
 		}
 		totalEarned += earned
@@ -1009,38 +1021,41 @@ func (s *MistakeService) SubmitPracticeSession(ctx context.Context, student *aut
 
 	// If linked to a mistake, automatically apply FSRS review based on score ratio.
 	// Otherwise (e.g., textbook chapter targeted practice with mistakeId == nil), record BKT mastery directly.
+	// Skip FSRS/BKT updates if any subjective answer triggered minor safety blocking.
 	var updatedMistake map[string]any
 	var masteryUpdate *MasteryUpdateResult
-	if sess.MistakeID != nil && *sess.MistakeID != "" {
-		rating := ScoreRatioToFSRSRating(ratio)
-		if rev, revErr := s.ReviewMistake(ctx, student, *sess.MistakeID, rating, nil, "practice"); revErr == nil {
-			if m, ok := rev["mistake"].(map[string]any); ok {
-				updatedMistake = m
+	if !anySafetyBlocked {
+		if sess.MistakeID != nil && *sess.MistakeID != "" {
+			rating := ScoreRatioToFSRSRating(ratio)
+			if rev, revErr := s.ReviewMistake(ctx, student, *sess.MistakeID, rating, nil, "practice"); revErr == nil {
+				if m, ok := rev["mistake"].(map[string]any); ok {
+					updatedMistake = m
+				}
 			}
-		}
-	} else {
-		kp := strings.TrimSpace(sess.KnowledgePoint)
-		if kp == "" && sess.ChapterID != nil && strings.TrimSpace(*sess.ChapterID) != "" {
-			var chapterTitle string
-			if s.repo.Pool().QueryRow(
-				ctx,
-				`SELECT title_zh FROM textbook_chapters WHERE id = $1 LIMIT 1`,
-				strings.TrimSpace(*sess.ChapterID),
-			).Scan(&chapterTitle) == nil {
-				kp = strings.TrimSpace(chapterTitle)
+		} else {
+			kp := strings.TrimSpace(sess.KnowledgePoint)
+			if kp == "" && sess.ChapterID != nil && strings.TrimSpace(*sess.ChapterID) != "" {
+				var chapterTitle string
+				if s.repo.Pool().QueryRow(
+					ctx,
+					`SELECT title_zh FROM textbook_chapters WHERE id = $1 LIMIT 1`,
+					strings.TrimSpace(*sess.ChapterID),
+				).Scan(&chapterTitle) == nil {
+					kp = strings.TrimSpace(chapterTitle)
+				}
 			}
-		}
-		if kp != "" {
-			if obs, obsErr := RecordKnowledgeObservation(ctx, s.repo.Pool(), KnowledgeObservationInput{
-				StudentID:          student.ID,
-				SchoolID:           student.SchoolID,
-				KnowledgePointName: kp,
-				Subject:            sess.Subject,
-				IdempotencyKey:     "practice_session:" + sessionID,
-				Source:             "practice_session",
-				IsCorrect:          ratio >= PracticeSessionCorrectThreshold,
-			}); obsErr == nil && obs != nil {
-				masteryUpdate = obs
+			if kp != "" {
+				if obs, obsErr := RecordKnowledgeObservation(ctx, s.repo.Pool(), KnowledgeObservationInput{
+					StudentID:          student.ID,
+					SchoolID:           student.SchoolID,
+					KnowledgePointName: kp,
+					Subject:            sess.Subject,
+					IdempotencyKey:     "practice_session:" + sessionID,
+					Source:             "practice_session",
+					IsCorrect:          ratio >= PracticeSessionCorrectThreshold,
+				}); obsErr == nil && obs != nil {
+					masteryUpdate = obs
+				}
 			}
 		}
 	}
