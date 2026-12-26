@@ -1456,6 +1456,12 @@ export function AuthScreen({
                         </Label>
                         <Input
                           id={emailId}
+                          name={mode === "login" ? "identifier" : "email"}
+                          data-testid={
+                            mode === "login"
+                              ? "auth-login-identifier-input"
+                              : "auth-register-email-input"
+                          }
                           type={mode === "login" ? "text" : "email"}
                           required
                           autoComplete={mode === "login" ? "username" : "email"}
@@ -1498,6 +1504,12 @@ export function AuthScreen({
                       </div>
                       <Input
                         id={passwordId}
+                        name="password"
+                        data-testid={
+                          mode === "login"
+                            ? "auth-login-password-input"
+                            : "auth-register-password-input"
+                        }
                         type={showPassword ? "text" : "password"}
                         required
                         minLength={8}
@@ -1566,6 +1578,13 @@ export function AuthScreen({
                     <div className="pt-1">
                       <Button
                         type="submit"
+                        data-testid={
+                          mode === "login"
+                            ? "auth-login-submit"
+                            : mode === "claim"
+                              ? "auth-claim-submit"
+                              : "auth-register-submit"
+                        }
                         variant="default"
                         size="lg"
                         loading={submitting}

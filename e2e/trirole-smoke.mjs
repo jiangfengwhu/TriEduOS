@@ -37,6 +37,24 @@ import { chromium } from "@playwright/test";
 export const DEFAULT_LOCAL_BASE_URL = "http://127.0.0.1:8787";
 export const DEFAULT_LIVE_BASE_URL = "https://eduos.297782.xyz";
 export const DESKTOP_NAV_SELECTOR = "aside nav, header nav[data-testid='parent-desktop-nav']";
+export const LOGIN_IDENTIFIER_SELECTOR = [
+  'form input[data-testid="auth-login-identifier-input"]',
+  'form input[name="identifier"]',
+  'form input[name="email"]',
+  'form input[autocomplete="username"]',
+  'form input[type="email"]',
+  'form input[type="text"]',
+].join(", ");
+export const LOGIN_PASSWORD_SELECTOR = [
+  'form input[data-testid="auth-login-password-input"]',
+  'form input[name="password"]',
+  'form input[type="password"]',
+  'form input[autocomplete="current-password"]',
+].join(", ");
+export const LOGIN_SUBMIT_SELECTOR = [
+  'form button[data-testid="auth-login-submit"]',
+  'form button[type="submit"]',
+].join(", ");
 export const CONTRAST_VIEWPORTS = [
   { id: "desktop", width: 1440, height: 900 },
   { id: "mobile", width: 390, height: 844 },
@@ -1145,17 +1163,15 @@ async function loginDemoRole(page, baseUrl, roleSpec, timeoutMs, settleMs) {
 async function loginWithCredentials(page, baseUrl, roleSpec, credentials, timeoutMs, settleMs) {
   await page.goto(baseUrl, { waitUntil: "domcontentloaded", timeout: timeoutMs });
 
-  const emailInput = page.locator('form input[type="email"]').first();
-  const passwordInput = page
-    .locator('form input[type="password"], form input[autocomplete="current-password"]')
-    .first();
-  const submitBtn = page.locator('form button[type="submit"]').first();
+  const identifierInput = page.locator(LOGIN_IDENTIFIER_SELECTOR).first();
+  const passwordInput = page.locator(LOGIN_PASSWORD_SELECTOR).first();
+  const submitBtn = page.locator(LOGIN_SUBMIT_SELECTOR).first();
 
-  await emailInput.waitFor({ state: "visible", timeout: timeoutMs });
+  await identifierInput.waitFor({ state: "visible", timeout: timeoutMs });
   await passwordInput.waitFor({ state: "visible", timeout: timeoutMs });
   await submitBtn.waitFor({ state: "visible", timeout: timeoutMs });
 
-  await emailInput.fill(credentials.email);
+  await identifierInput.fill(credentials.email);
   await passwordInput.fill(credentials.password);
   await submitBtn.click();
 
