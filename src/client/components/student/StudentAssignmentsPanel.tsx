@@ -556,7 +556,6 @@ export function StudentAssignmentsPanel({
       ) {
         flushLocalDraftNow();
         e.preventDefault();
-        e.returnValue = "";
       }
     };
 

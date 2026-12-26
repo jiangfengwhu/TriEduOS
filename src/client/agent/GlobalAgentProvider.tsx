@@ -2484,17 +2484,17 @@ export function GlobalAgentProvider({
   );
 
   return (
-    <GlobalAgentActionsContext.Provider value={actionsValue}>
-      <GlobalAgentShellContext.Provider value={shellValue}>
-        <GlobalAgentBridgeContext.Provider value={bridgeValue}>
-          <GlobalAgentStreamContext.Provider value={streamValue}>
-            <GlobalAgentDraftContext.Provider value={draftInput}>
+    <GlobalAgentActionsContext value={actionsValue}>
+      <GlobalAgentShellContext value={shellValue}>
+        <GlobalAgentBridgeContext value={bridgeValue}>
+          <GlobalAgentStreamContext value={streamValue}>
+            <GlobalAgentDraftContext value={draftInput}>
               {children}
-            </GlobalAgentDraftContext.Provider>
-          </GlobalAgentStreamContext.Provider>
-        </GlobalAgentBridgeContext.Provider>
-      </GlobalAgentShellContext.Provider>
-    </GlobalAgentActionsContext.Provider>
+            </GlobalAgentDraftContext>
+          </GlobalAgentStreamContext>
+        </GlobalAgentBridgeContext>
+      </GlobalAgentShellContext>
+    </GlobalAgentActionsContext>
   );
 }
 

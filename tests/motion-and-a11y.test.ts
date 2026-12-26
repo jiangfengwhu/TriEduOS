@@ -112,7 +112,7 @@ describe("Accessible Motion & Smooth Scroll Guards (src/client/lib/motion.ts)", 
     expect(() => safeScrollTo(null, { top: 100, behavior: "smooth" })).not.toThrow();
   });
 
-  it("subscribes to matchMedia change events and unsubscribes cleanly (including SSR and legacy listener fallback)", () => {
+  it("subscribes to matchMedia change events and unsubscribes cleanly (including SSR and missing addEventListener fallback)", () => {
     // SSR / no window
     const noopUnsub = subscribePrefersReducedMotion(() => {});
     expect(() => noopUnsub()).not.toThrow();
@@ -141,28 +141,18 @@ describe("Accessible Motion & Smooth Scroll Guards (src/client/lib/motion.ts)", 
     unsubModern();
     expect(removeEventListener).toHaveBeenCalledWith("change", expect.any(Function));
 
-    // Legacy addListener / removeListener
-    const legacyListeners: Array<(ev: MediaQueryListEvent) => void> = [];
-    const addListener = vi.fn((cb: (ev: MediaQueryListEvent) => void) => {
-      legacyListeners.push(cb);
-    });
-    const removeListener = vi.fn();
+    // Safe no-op when addEventListener is unavailable in minimal test/SSR mocks
     vi.stubGlobal("window", {
       matchMedia: vi.fn().mockReturnValue({
         matches: false,
         media: "(prefers-reduced-motion: reduce)",
-        addListener,
-        removeListener,
       }),
     });
 
-    const legacyReceived: boolean[] = [];
-    const unsubLegacy = subscribePrefersReducedMotion((val) => legacyReceived.push(val));
-    expect(addListener).toHaveBeenCalledTimes(1);
-    legacyListeners[0]?.({ matches: true } as MediaQueryListEvent);
-    expect(legacyReceived).toEqual([true]);
-    unsubLegacy();
-    expect(removeListener).toHaveBeenCalledTimes(1);
+    const fallbackReceived: boolean[] = [];
+    const unsubFallback = subscribePrefersReducedMotion((val) => fallbackReceived.push(val));
+    expect(() => unsubFallback()).not.toThrow();
+    expect(fallbackReceived).toEqual([]);
   });
 
   it("evaluates usePrefersReducedMotion safely in SSR and reflects matchMedia preference", () => {

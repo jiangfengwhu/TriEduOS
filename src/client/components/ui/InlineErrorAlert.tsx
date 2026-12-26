@@ -17,33 +17,15 @@ export interface InlineErrorAlertProps {
 }
 
 async function copyDiagnosticsText(text: string): Promise<boolean> {
-  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(text);
-      return true;
-    } catch {
-      // fall through to legacy textarea copy
-    }
+  if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+    return false;
   }
-  if (typeof document !== "undefined" && document.body) {
-    const textarea = document.createElement("textarea");
-    textarea.value = text;
-    textarea.setAttribute("readonly", "");
-    textarea.style.position = "fixed";
-    textarea.style.opacity = "0";
-    textarea.style.pointerEvents = "none";
-    document.body.appendChild(textarea);
-    textarea.select();
-    try {
-      const ok = typeof document.execCommand === "function" && document.execCommand("copy");
-      return Boolean(ok);
-    } catch {
-      return false;
-    } finally {
-      document.body.removeChild(textarea);
-    }
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
   }
-  return false;
 }
 
 export function InlineErrorAlert({

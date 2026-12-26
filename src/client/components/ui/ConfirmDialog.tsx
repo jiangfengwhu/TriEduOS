@@ -43,7 +43,7 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
   const isDanger = (options?.variant ?? "danger") === "danger";
 
   return (
-    <ConfirmContext.Provider value={{ confirm }}>
+    <ConfirmContext value={{ confirm }}>
       {children}
       <Dialog
         open={Boolean(options)}
@@ -98,7 +98,7 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
           </div>
         )}
       </Dialog>
-    </ConfirmContext.Provider>
+    </ConfirmContext>
   );
 }
 

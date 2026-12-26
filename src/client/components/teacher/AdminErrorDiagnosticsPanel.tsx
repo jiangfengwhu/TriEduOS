@@ -15,7 +15,7 @@ import {
   Terminal,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type SubmitEvent } from "react";
 import { useI18n } from "../../i18n/context";
 import {
   fetchObservabilityErrorEventsApi,
@@ -98,31 +98,15 @@ export interface AdminErrorDiagnosticsPanelProps {
 const PAGE_SIZE = 20;
 
 async function copyText(text: string): Promise<boolean> {
-  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(text);
-      return true;
-    } catch {
-      // fallback
-    }
+  if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+    return false;
   }
-  if (typeof document !== "undefined" && document.body) {
-    const textarea = document.createElement("textarea");
-    textarea.value = text;
-    textarea.setAttribute("readonly", "");
-    textarea.style.position = "fixed";
-    textarea.style.opacity = "0";
-    document.body.appendChild(textarea);
-    textarea.select();
-    try {
-      return Boolean(typeof document.execCommand === "function" && document.execCommand("copy"));
-    } catch {
-      return false;
-    } finally {
-      document.body.removeChild(textarea);
-    }
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
   }
-  return false;
 }
 
 export function AdminErrorDiagnosticsPanel({ isAdmin }: AdminErrorDiagnosticsPanelProps) {
@@ -253,7 +237,7 @@ export function AdminErrorDiagnosticsPanel({ isAdmin }: AdminErrorDiagnosticsPan
     panelRef: detailDrawerRef,
   });
 
-  const handleRequestIdSearch = async (e?: FormEvent) => {
+  const handleRequestIdSearch = async (e?: SubmitEvent<HTMLFormElement>) => {
     e?.preventDefault();
     if (!isAdmin) return;
     const trimmed = requestIdInput.trim();

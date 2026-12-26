@@ -8,7 +8,7 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { useEffect, useId, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useId, useMemo, useState, type SubmitEvent } from "react";
 import type { K12Stage, Locale, SchoolTeacherOption } from "../../../shared/types";
 import { listSchoolTeachers } from "../../lib/api";
 import {
@@ -195,7 +195,7 @@ export function EditClassModal({
     setError(null);
   }, [open, target]);
 
-  async function handleSubmit(e: FormEvent) {
+  async function handleSubmit(e: SubmitEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!target || !className.trim()) return;
     setSubmitting(true);
@@ -416,7 +416,7 @@ export function ClassCollaboratorsDrawer({
     [schoolTeachers, existingIds],
   );
 
-  async function handleAdd(e: FormEvent) {
+  async function handleAdd(e: SubmitEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!target) return;
     if (!selectedTeacherId && !emailInput.trim()) {
@@ -708,7 +708,7 @@ export function PromoteClassModal({
     setError(null);
   }, [open, target]);
 
-  async function handleSubmit(e: FormEvent) {
+  async function handleSubmit(e: SubmitEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!target || !className.trim()) return;
     setSubmitting(true);

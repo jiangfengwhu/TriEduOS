@@ -28,4 +28,30 @@ export default defineConfig([
       ],
     },
   },
+  {
+    files: ["src/client/**/*.{ts,tsx}", "src/shared/**/*.{ts,tsx}"],
+    // PdfAnnotatorViewer.tsx is currently owned by a parallel PR wave; keep excluded until reconciled.
+    ignores: ["src/client/components/textbooks/PdfAnnotatorViewer.tsx"],
+    languageOptions: {
+      parserOptions: {
+        project: "./tsconfig.client.json",
+        tsconfigRootDir: import.meta.dirname,
+      },
+    },
+    rules: {
+      "@typescript-eslint/no-deprecated": "error",
+    },
+  },
+  {
+    files: ["tests/**/*.{ts,tsx}"],
+    languageOptions: {
+      parserOptions: {
+        project: "./tsconfig.test.json",
+        tsconfigRootDir: import.meta.dirname,
+      },
+    },
+    rules: {
+      "@typescript-eslint/no-deprecated": "error",
+    },
+  },
 ]);
