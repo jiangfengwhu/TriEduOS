@@ -1,25 +1,29 @@
 import { useEffect, useState } from "react";
 import { AlertTriangle, BarChart3, CheckCircle2, Sparkles, X } from "lucide-react";
 import { fetchAssignmentQuestionAnalyticsApi } from "../../lib/api";
+import { buildQuestionAnalyticsRemediationContext } from "../../lib/remediation-context";
 import { Dialog } from "../ui/Dialog";
 import { EmptyState } from "../ui/EmptyState";
 import type {
   AssignmentQuestionAnalyticsResponse,
   Locale,
   QuestionAnalyticsItem,
+  RemediationLessonContext,
 } from "../../../shared/types";
 
 interface QuestionAnalyticsModalProps {
   open: boolean;
   assignmentId: string | null;
+  classId?: string;
   locale: Locale;
   onClose: () => void;
-  onCreateRemediationLesson?: (topic: string) => void;
+  onCreateRemediationLesson?: (context: RemediationLessonContext) => void;
 }
 
 export function QuestionAnalyticsModal({
   open,
   assignmentId,
+  classId,
   locale,
   onClose,
   onCreateRemediationLesson,
@@ -148,14 +152,12 @@ export function QuestionAnalyticsModal({
                   <button
                     type="button"
                     onClick={() => {
-                      const lowest = data.questions[0];
-                      const topic = lowest
-                        ? `${data.titleZh} 错题讲评：${lowest.prompt.slice(0, 24)}`
-                        : `${data.titleZh} 错题补救讲评`;
-                      onCreateRemediationLesson(topic);
+                      onCreateRemediationLesson(
+                        buildQuestionAnalyticsRemediationContext(data, undefined, classId),
+                      );
                       onClose();
                     }}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--role-primary)] px-3 py-1.5 text-xs font-medium text-white hover:bg-[var(--role-primary-hover)]"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--role-primary)] px-3 py-1.5 text-xs font-medium text-white hover:bg-[var(--role-primary-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                   >
                     <Sparkles className="h-3.5 w-3.5" />
                     {zh ? "一键发起补救教案" : "Create Remediation Lesson"}
@@ -264,11 +266,11 @@ export function QuestionAnalyticsModal({
                         type="button"
                         onClick={() => {
                           onCreateRemediationLesson(
-                            `${data.titleZh} 第${q.index}题专项补救：${q.prompt.slice(0, 24)}`,
+                            buildQuestionAnalyticsRemediationContext(data, q, classId),
                           );
                           onClose();
                         }}
-                        className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)]"
+                        className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                       >
                         <Sparkles className="h-3 w-3" />
                         {zh ? "针对本题生成补救教案" : "Remediate this question"}

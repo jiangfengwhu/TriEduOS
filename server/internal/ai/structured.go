@@ -263,29 +263,67 @@ type LessonPlanDraft struct {
 	ChapterID               *string                `json:"chapterId,omitempty"`
 }
 
+// ClassLearningWeakPoint 表示脱敏后的班级薄弱知识点摘要（严禁包含任何学生个人信息）。
+type ClassLearningWeakPoint struct {
+	Name          string  `json:"name"`
+	AvgMasteryPct float64 `json:"avgMasteryPct"`
+	StudentCount  int     `json:"studentCount"`
+}
+
+// ClassLearningMistakeItem 表示脱敏后的班级高频错题摘要（严禁包含任何学生个人信息）。
+type ClassLearningMistakeItem struct {
+	KnowledgePoint string `json:"knowledgePoint"`
+	QuestionText   string `json:"questionText"`
+	ErrorReason    string `json:"errorReason,omitempty"`
+	MistakeCount   int    `json:"mistakeCount"`
+	StudentCount   int    `json:"studentCount"`
+}
+
+// ClassLearningContext 表示注入 AI 备课提示词的脱敏班级学情上下文。
+type ClassLearningContext struct {
+	TotalStudents           int                        `json:"totalStudents"`
+	TotalUnmasteredMistakes int                        `json:"totalUnmasteredMistakes"`
+	AffectedStudents        int                        `json:"affectedStudents"`
+	WeakPoints              []ClassLearningWeakPoint   `json:"weakPoints,omitempty"`
+	FrequentMistakes        []ClassLearningMistakeItem `json:"frequentMistakes,omitempty"`
+	PromptText              string                     `json:"-"`
+}
+
+// ClassLearningContextSummary 返回给前端展示本次备课引用的脱敏学情依据摘要。
+type ClassLearningContextSummary struct {
+	TotalStudents           int      `json:"totalStudents"`
+	TotalUnmasteredMistakes int      `json:"totalUnmasteredMistakes"`
+	AffectedStudents        int      `json:"affectedStudents"`
+	WeakPointNames          []string `json:"weakPointNames"`
+	FrequentMistakeCount    int      `json:"frequentMistakeCount"`
+	InjectedRuneCount       int      `json:"injectedRuneCount"`
+}
+
 type GenerateLessonPlanInput struct {
 	RequestProviderConfig
-	ClassID           string                  `json:"classId,omitempty"`
-	Stage             string                  `json:"stage,omitempty"`
-	GradeLevel        int                     `json:"gradeLevel,omitempty"`
-	Subject           string                  `json:"subject"`
-	Topic             string                  `json:"topic"`
-	DurationMinutes   int                     `json:"durationMinutes,omitempty"`
-	AdditionalContext string                  `json:"additionalContext,omitempty"`
-	TextbookID        *string                 `json:"textbookId,omitempty"`
-	ChapterID         *string                 `json:"chapterId,omitempty"`
-	AttachmentKeys    []string                `json:"attachmentKeys,omitempty"`
-	TextbookContext   *TextbookContextSummary `json:"-"`
-	CoursewareContext string                  `json:"-"`
+	ClassID              string                  `json:"classId,omitempty"`
+	Stage                string                  `json:"stage,omitempty"`
+	GradeLevel           int                     `json:"gradeLevel,omitempty"`
+	Subject              string                  `json:"subject"`
+	Topic                string                  `json:"topic"`
+	DurationMinutes      int                     `json:"durationMinutes,omitempty"`
+	AdditionalContext    string                  `json:"additionalContext,omitempty"`
+	TextbookID           *string                 `json:"textbookId,omitempty"`
+	ChapterID            *string                 `json:"chapterId,omitempty"`
+	AttachmentKeys       []string                `json:"attachmentKeys,omitempty"`
+	TextbookContext      *TextbookContextSummary `json:"-"`
+	CoursewareContext    string                  `json:"-"`
+	ClassLearningContext *ClassLearningContext   `json:"-"`
 }
 
 type GenerateLessonPlanResponse struct {
-	Draft         LessonPlanDraft `json:"draft"`
-	Provider      ProviderID      `json:"provider"`
-	Model         string          `json:"model"`
-	UsedFallback  bool            `json:"usedFallback"`
-	Degraded      bool            `json:"degraded"`
-	DegradeReason string          `json:"degradeReason,omitempty"`
+	Draft               LessonPlanDraft              `json:"draft"`
+	Provider            ProviderID                   `json:"provider"`
+	Model               string                       `json:"model"`
+	UsedFallback        bool                         `json:"usedFallback"`
+	Degraded            bool                         `json:"degraded"`
+	DegradeReason       string                       `json:"degradeReason,omitempty"`
+	ClassContextSummary *ClassLearningContextSummary `json:"classContextSummary,omitempty"`
 }
 
 func buildFallbackLessonPlan(in GenerateLessonPlanInput, locale string) LessonPlanDraft {
@@ -415,8 +453,14 @@ func GenerateStructuredLessonPlan(ctx context.Context, registry *Registry, in Ge
 	fallback := buildFallbackLessonPlan(in, locale)
 
 	systemPrompt := "你是 K12 资深教研专家。请严格只输出一个合法 JSON 对象，不要包含额外文字。"
+	if in.ClassLearningContext != nil && strings.TrimSpace(in.ClassLearningContext.PromptText) != "" {
+		systemPrompt += " 当输入提供了班级高频错题与薄弱知识点学情上下文时，请务必在教学重难点、课堂错题讲评环节和分层练习中针对性覆盖这些共性易错点，且不要虚构或提及任何学生个人身份信息。"
+	}
 	if locale == "en" {
 		systemPrompt = "You are a senior K12 curriculum designer. Respond ONLY with a valid JSON object matching the schema."
+		if in.ClassLearningContext != nil && strings.TrimSpace(in.ClassLearningContext.PromptText) != "" {
+			systemPrompt += " When anonymized class mistake and weak knowledge point context is provided, explicitly address those recurring misconceptions in key/difficult points, error-review teaching flow steps, and differentiated exercises without referencing any student personal identifiers."
+		}
 	}
 
 	var lines []string
@@ -431,6 +475,9 @@ func GenerateStructuredLessonPlan(ctx context.Context, registry *Registry, in Ge
 		if len(tb.KeyPoints) > 0 {
 			lines = append(lines, "- Key Knowledge Points: "+strings.Join(tb.KeyPoints, " / "))
 		}
+	}
+	if in.ClassLearningContext != nil && strings.TrimSpace(in.ClassLearningContext.PromptText) != "" {
+		lines = append(lines, "- Anonymized Class Mistake & Weak Knowledge Point Context (prioritize addressing these in difficultPoints, error-review teachingFlow, and differentiatedExercises):\n"+strings.TrimSpace(in.ClassLearningContext.PromptText))
 	}
 	if strings.TrimSpace(in.AdditionalContext) != "" {
 		lines = append(lines, "- Teacher Notes: "+strings.TrimSpace(in.AdditionalContext))

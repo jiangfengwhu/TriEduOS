@@ -21,6 +21,7 @@ import type {
   GradebookStudentRow,
   GradebookWeightMissingPolicy,
   LessonPlanToAssignmentDraft,
+  RemediationLessonContext,
   SchoolClassSummary,
 } from "../../../shared/types";
 import { useAgentContextBridge } from "../../agent/useAgentContextBridge";
@@ -41,6 +42,7 @@ import { EmptyState } from "../ui/EmptyState";
 import { ContentFadeIn, TableSkeleton } from "../ui/Skeleton";
 import { QuestionAnalyticsModal } from "./QuestionAnalyticsModal";
 import { StudentProfile360Drawer } from "./StudentProfile360Drawer";
+import { ClassMistakesAnalyticsPanel } from "./ClassMistakesAnalyticsPanel";
 import { useSelectedClassId } from "./useSelectedClassId";
 
 const ASSESSMENT_CATEGORIES: Array<{
@@ -68,7 +70,10 @@ interface GradebookPanelProps {
   selectedClassId?: string;
   onSelectClassId?: (classId: string) => void;
   onOpenAssignmentGrading?: (assignmentId: string, studentId?: string) => void;
-  onCreateRemediationLesson?: (topic: string, classId: string) => void;
+  onCreateRemediationLesson?: (
+    context: RemediationLessonContext | string,
+    classId?: string,
+  ) => void;
   onCreateRemediationAssignment?: (draft: LessonPlanToAssignmentDraft) => void;
   onGoToParentLinkCode?: (studentId: string) => void;
 }
@@ -1113,12 +1118,20 @@ export function GradebookPanel({
                         <button
                           type="button"
                           onClick={() =>
-                            onCreateRemediationLesson(
-                              wp.knowledgeGaps[0] || pick(wp.titleZh, wp.titleEn),
-                              selectedClassId,
-                            )
+                            onCreateRemediationLesson({
+                              topic:
+                                wp.knowledgeGaps[0]
+                                  ? `${pick(wp.titleZh, wp.titleEn)} · ${wp.knowledgeGaps[0]} 专项补救`
+                                  : `${pick(wp.titleZh, wp.titleEn)} 补救讲评`,
+                              classId: selectedClassId,
+                              textbookId: wp.textbookId ?? null,
+                              chapterId: wp.chapterId ?? null,
+                              sourceAssignmentId: wp.assignmentId,
+                              sourceLabel: pick(wp.titleZh, wp.titleEn),
+                              knowledgePoints: wp.knowledgeGaps,
+                            })
                           }
-                          className="inline-flex items-center gap-1 rounded-lg bg-[var(--role-primary)] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[var(--role-primary-hover)]"
+                          className="inline-flex items-center gap-1 rounded-lg bg-[var(--role-primary)] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[var(--role-primary-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                         >
                           <BookOpen className="h-3 w-3" />
                           <span>{t.teacher.gbCreateRemediationBtn}</span>
@@ -1130,6 +1143,20 @@ export function GradebookPanel({
               </div>
             )}
           </section>
+
+          {/* 全班高频错题聚合分析与一键讲评卷/补救教案面板 */}
+          {selectedClassId && (
+            <ClassMistakesAnalyticsPanel
+              classId={selectedClassId}
+              locale={locale}
+              onCreateRemediationLesson={
+                onCreateRemediationLesson
+                  ? (ctx) => onCreateRemediationLesson(ctx)
+                  : undefined
+              }
+              onCreateRemediationAssignment={onCreateRemediationAssignment}
+            />
+          )}
         </ContentFadeIn>
       )}
 
@@ -1387,11 +1414,12 @@ export function GradebookPanel({
       <QuestionAnalyticsModal
         open={Boolean(analyticsAssignmentId)}
         assignmentId={analyticsAssignmentId}
+        classId={selectedClassId}
         locale={locale}
         onClose={() => setAnalyticsAssignmentId(null)}
         onCreateRemediationLesson={
           onCreateRemediationLesson
-            ? (topic) => onCreateRemediationLesson(topic, selectedClassId)
+            ? (ctx) => onCreateRemediationLesson({ ...ctx, classId: ctx.classId || selectedClassId })
             : undefined
         }
       />

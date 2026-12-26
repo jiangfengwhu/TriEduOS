@@ -31,19 +31,34 @@ type TutorReviewStore interface {
 	InsertUrgentGuardrailNotifications(ctx context.Context, items []repository.NotificationInput) error
 }
 
+// ClassMistakesAnalyticsProvider 抽象班级错题与薄弱点聚合查询，便于 AI 备课注入与单元测试解耦。
+type ClassMistakesAnalyticsProvider interface {
+	GetClassMistakesAnalytics(ctx context.Context, user *auth.AuthUser, classID string, filter ClassMistakesAnalyticsFilter) (*ClassMistakesAnalyticsResult, error)
+}
+
 type AIService struct {
-	registry         *ai.Registry
-	aiRepo           *repository.AIRepository
-	classRepo        *repository.ClassRepository
-	mistakeRepo      *repository.MistakeRepository
-	textbookSvc      *TextbookService
-	tutorReviewStore TutorReviewStore
+	registry              *ai.Registry
+	aiRepo                *repository.AIRepository
+	classRepo             *repository.ClassRepository
+	mistakeRepo           *repository.MistakeRepository
+	textbookSvc           *TextbookService
+	tutorReviewStore      TutorReviewStore
+	classMistakesProvider ClassMistakesAnalyticsProvider
 
 	// Optional hooks for deterministic unit testing without PostgreSQL.
 	persistTutorMessagesFn func(ctx context.Context, studentID, sessionID, userContent, assistantContent string, hintLevel int, provider, model string) (repository.TutorSessionItem, repository.TutorMessageItem, repository.TutorMessageItem, error)
 	saveOCRPageFn          func(ctx context.Context, docID string, chapterID *string, pageNumber int, ocrText string) error
 	getDocDetailFn         func(ctx context.Context, user *auth.AuthUser, docID string) (map[string]any, error)
 	examLockChecker        func(ctx context.Context, user *auth.AuthUser) error
+	classOwnershipChecker  func(ctx context.Context, user *auth.AuthUser, classID string) (bool, error)
+}
+
+// SetClassMistakesAnalyticsProvider 注入班级错题与 BKT 薄弱点聚合提供者，用于 AI 备课自动消费班级学情。
+func (s *AIService) SetClassMistakesAnalyticsProvider(provider ClassMistakesAnalyticsProvider) {
+	if s == nil {
+		return
+	}
+	s.classMistakesProvider = provider
 }
 
 // SetTutorReviewStore overrides the tutor review & guardrail event store (primarily for unit testing).
@@ -535,8 +550,17 @@ func (s *AIService) GenerateLessonPlan(ctx context.Context, user *auth.AuthUser,
 	if _, err := validateOptionalProvider(in.Provider); err != nil {
 		return ai.GenerateLessonPlanResponse{}, err
 	}
-	if strings.TrimSpace(in.ClassID) != "" {
-		owns, err := s.classRepo.IsTeacherOfClass(ctx, user, strings.TrimSpace(in.ClassID))
+	classID := strings.TrimSpace(in.ClassID)
+	if classID != "" {
+		var (
+			owns bool
+			err  error
+		)
+		if s.classOwnershipChecker != nil {
+			owns, err = s.classOwnershipChecker(ctx, user, classID)
+		} else if s.classRepo != nil {
+			owns, err = s.classRepo.IsTeacherOfClass(ctx, user, classID)
+		}
 		if err != nil {
 			return ai.GenerateLessonPlanResponse{}, err
 		}
@@ -546,8 +570,36 @@ func (s *AIService) GenerateLessonPlan(ctx context.Context, user *auth.AuthUser,
 	}
 
 	tbID, chID := derefStr(in.TextbookID), derefStr(in.ChapterID)
-	tbCtx, _ := s.aiRepo.GetTextbookChapterContext(ctx, tbID, chID)
-	cwCtx, _ := s.aiRepo.BuildCoursewareContext(ctx, user.SchoolID, in.AttachmentKeys, tbID, chID, 6000)
+	var (
+		tbCtx *ai.TextbookContextSummary
+		cwCtx string
+	)
+	if s.aiRepo != nil {
+		tbCtx, _ = s.aiRepo.GetTextbookChapterContext(ctx, tbID, chID)
+		cwCtx, _ = s.aiRepo.BuildCoursewareContext(ctx, user.SchoolID, in.AttachmentKeys, tbID, chID, 6000)
+	}
+
+	// 自动拉取脱敏后的班级高频错题与 BKT 薄弱点上下文；无错题或查询失败时平滑降级，不阻断备课。
+	var classCtxSummary *ai.ClassLearningContextSummary
+	if classID != "" && s.classMistakesProvider != nil {
+		analytics, aErr := s.classMistakesProvider.GetClassMistakesAnalytics(ctx, user, classID, ClassMistakesAnalyticsFilter{
+			TextbookID: tbID,
+			ChapterID:  chID,
+			Subject:    strings.TrimSpace(in.Subject),
+			Days:       30,
+			Limit:      DefaultClassMistakesLimit,
+		})
+		if aErr == nil && analytics != nil {
+			sanitizedCtx, summary := BuildSanitizedLessonPrepClassContext(
+				analytics,
+				LessonPrepMaxWeakPoints,
+				LessonPrepMaxFrequentMistakes,
+				LessonPrepClassContextMaxRunes,
+			)
+			in.ClassLearningContext = sanitizedCtx
+			classCtxSummary = summary
+		}
+	}
 
 	in.Subject = strings.TrimSpace(in.Subject)
 	in.Topic = strings.TrimSpace(in.Topic)
@@ -564,6 +616,7 @@ func (s *AIService) GenerateLessonPlan(ctx context.Context, user *auth.AuthUser,
 	if err != nil {
 		return ai.GenerateLessonPlanResponse{}, aiBadGatewayError(err, in.APIKey)
 	}
+	res.ClassContextSummary = classCtxSummary
 	return res, nil
 }
 

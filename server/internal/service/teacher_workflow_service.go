@@ -742,6 +742,8 @@ func (s *TeacherWorkflowService) GetAssignmentQuestionAnalytics(ctx context.Cont
 		"maxScore":         rec.MaxScore,
 		"totalSubmissions": len(subs),
 		"knowledgePoints":  kps,
+		"textbookId":       rec.TextbookID,
+		"chapterId":        rec.ChapterID,
 		"questions":        items,
 	}, nil
 }

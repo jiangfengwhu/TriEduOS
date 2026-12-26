@@ -49,6 +49,7 @@ import type {
   ClassStudentSummary,
   ClientAISettings,
   LessonPlanToAssignmentDraft,
+  RemediationLessonContext,
   ParentLinkCodeInfo,
   WorkspaceDashboardResponse,
 } from "../../shared/types";
@@ -269,10 +270,7 @@ export function TeacherWorkspace({
     assignmentId: string;
     studentId?: string;
   } | null>(null);
-  const [remediationContext, setRemediationContext] = useState<{
-    topic: string;
-    classId?: string;
-  } | null>(null);
+  const [remediationContext, setRemediationContext] = useState<RemediationLessonContext | null>(null);
   const [createAssignmentSignal, setCreateAssignmentSignal] = useState<number>(0);
   const [lessonPlanAssignmentDraft, setLessonPlanAssignmentDraft] =
     useState<LessonPlanToAssignmentDraft | null>(null);
@@ -1010,9 +1008,18 @@ export function TeacherWorkspace({
     setGradingTarget(null);
   }, []);
 
-  function handleCreateRemediationLesson(topic: string, classId: string) {
-    setSelectedClassId(classId);
-    setRemediationContext({ topic, classId });
+  function handleCreateRemediationLesson(
+    input: RemediationLessonContext | string,
+    classId?: string,
+  ) {
+    const normalized: RemediationLessonContext =
+      typeof input === "string"
+        ? { topic: input, classId }
+        : { ...input, classId: input.classId || classId };
+    if (normalized.classId) {
+      setSelectedClassId(normalized.classId);
+    }
+    setRemediationContext(normalized);
     onChangeTab?.("lesson-prep");
   }
 
