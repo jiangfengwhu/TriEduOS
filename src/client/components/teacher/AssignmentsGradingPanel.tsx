@@ -27,6 +27,7 @@ import {
   Sigma,
   Sparkles,
   Trash2,
+  Upload,
   Users,
   X,
 } from "lucide-react";
@@ -45,6 +46,7 @@ import type {
   ClientAISettings,
   LessonPlanToAssignmentDraft,
   MultiSelectScoringMode,
+  ParseExamResponse,
   QuestionScoreItem,
   RegradeSummaryResponse,
   RubricScoreItem,
@@ -78,6 +80,7 @@ import {
   listClassStudents,
   listClassStudyGroups,
   listCommentTemplatesApi,
+  parseExamToAssignmentApi,
   executeRegradeAssignment,
   previewRegradeAssignment,
   releaseAssignmentAnswers,
@@ -315,6 +318,9 @@ export function AssignmentsGradingPanel({
   const [aiTopic, setAiTopic] = useState("");
   const [aiQuestionCount, setAiQuestionCount] = useState(3);
   const [generatingAI, setGeneratingAI] = useState(false);
+  const [importingExam, setImportingExam] = useState(false);
+  const [examPreview, setExamPreview] = useState<ParseExamResponse | null>(null);
+  const examFileInputRef = useRef<HTMLInputElement | null>(null);
   const [aiGenDegradation, setAiGenDegradation] = useState<AIDegradationInfo | null>(null);
   const [aiConfigModalOpen, setAiConfigModalOpen] = useState(false);
   const [savingAsg, setSavingAsg] = useState(false);
@@ -998,6 +1004,55 @@ export function AssignmentsGradingPanel({
     } finally {
       setGeneratingAI(false);
     }
+  }
+
+  async function handleExamFileSelected(file: File | null) {
+    if (!file) return;
+    setImportingExam(true);
+    setAsgError(null);
+    setAsgErrorInfo(null);
+    try {
+      const providerCfg = getActiveProviderRequestConfig(aiSettings);
+      const res = await parseExamToAssignmentApi({
+        file,
+        subject: selectedClass?.subject || t.common.defaultSubjectMath,
+        gradeLevel: selectedClass?.gradeLevel ?? 8,
+        stage: selectedClass?.stage,
+        locale,
+        maxScore,
+        provider: providerCfg.provider,
+        model: providerCfg.model,
+        apiKey: providerCfg.apiKey,
+        baseUrl: providerCfg.baseUrl,
+      });
+      setExamPreview(res);
+      setAiGenDegradation(extractAIDegradation(res));
+    } catch (err) {
+      const info = getLocalizedErrorInfo(err, t, t.ai.errorMessage);
+      setAsgError(info.message);
+      setAsgErrorInfo(info);
+    } finally {
+      setImportingExam(false);
+      if (examFileInputRef.current) {
+        examFileInputRef.current.value = "";
+      }
+    }
+  }
+
+  function handleApplyExamPreview() {
+    if (!examPreview) return;
+    setTitleZh(examPreview.titleZh || examPreview.titleEn);
+    setTitleEn(examPreview.titleEn || examPreview.titleZh);
+    setDescriptionZh(examPreview.descriptionZh || examPreview.descriptionEn);
+    setDescriptionEn(examPreview.descriptionEn || examPreview.descriptionZh);
+    setQuestions(examPreview.questions);
+    if (examPreview.rubric.length > 0) {
+      setRubric(examPreview.rubric);
+    }
+    if (examPreview.maxScore > 0) {
+      setMaxScore(examPreview.maxScore);
+    }
+    setExamPreview(null);
   }
 
   async function handleSaveAssignment(
@@ -3649,6 +3704,161 @@ export function AssignmentsGradingPanel({
         </div>
 
             <div className="flex-1 overflow-y-auto p-5">
+              {/* Exam Import & AI Auto-Split Bar */}
+              <div
+                data-testid="asg-exam-import-box"
+                className="mb-4 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/60 p-3.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-semibold text-[var(--ink-primary)]">
+                      {t.teacher.asgExamImportTitle}
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-[var(--ink-secondary)]">
+                      {t.teacher.asgExamImportSubtitle}
+                    </p>
+                  </div>
+                  <input
+                    ref={examFileInputRef}
+                    type="file"
+                    accept=".pdf,.docx,.png,.jpg,.jpeg,.webp,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,image/png,image/jpeg,image/webp"
+                    className="hidden"
+                    onChange={(e) => {
+                      const picked = e.target.files?.[0] ?? null;
+                      void handleExamFileSelected(picked);
+                    }}
+                  />
+                  <button
+                    type="button"
+                    data-testid="asg-exam-import-btn"
+                    disabled={importingExam}
+                    onClick={() => examFileInputRef.current?.click()}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:opacity-50"
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    <span>
+                      {importingExam ? t.teacher.asgExamImportingBtn : t.teacher.asgExamImportBtn}
+                    </span>
+                  </button>
+                </div>
+
+                {examPreview && (
+                  <div
+                    data-testid="asg-exam-preview-panel"
+                    className="mt-3 space-y-2.5 rounded-xl border border-[var(--role-border)] bg-[var(--surface-card)] p-3"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-[var(--ink-primary)]">
+                        {t.teacher.asgExamPreviewTitle} ({examPreview.questions.length})
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setExamPreview(null)}
+                          className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                        >
+                          {t.teacher.asgExamDiscardBtn}
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="asg-exam-apply-btn"
+                          onClick={handleApplyExamPreview}
+                          className="inline-flex items-center gap-1 rounded-lg bg-[var(--role-primary)] px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-[var(--role-primary-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                        >
+                          <CheckCircle2 className="h-3 w-3" />
+                          <span>{t.teacher.asgExamApplyBtn}</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {examPreview.warnings && examPreview.warnings.length > 0 && (
+                      <div className="rounded-lg border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2.5 py-1.5 text-[11px] text-[var(--tone-warning-ink)]">
+                        {examPreview.warnings.join(" ")}
+                      </div>
+                    )}
+
+                    <input
+                      type="text"
+                      value={examPreview.titleZh}
+                      onChange={(e) =>
+                        setExamPreview((prev) =>
+                          prev ? { ...prev, titleZh: e.target.value, titleEn: e.target.value } : prev,
+                        )
+                      }
+                      className="w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 py-1.5 text-xs font-semibold text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                    />
+
+                    <div className="max-h-52 space-y-2 overflow-y-auto pr-1">
+                      {examPreview.questions.map((q, idx) => (
+                        <div
+                          key={q.id || idx}
+                          className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)]/60 p-2"
+                        >
+                          <div className="mb-1 flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-semibold text-[var(--role-soft-ink)]">
+                              #{idx + 1} · {q.type}
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="number"
+                                min={1}
+                                max={100}
+                                value={q.points}
+                                onChange={(e) => {
+                                  const nextPts = Math.max(1, Number(e.target.value) || 5);
+                                  setExamPreview((prev) => {
+                                    if (!prev) return prev;
+                                    const nextQs = prev.questions.map((item, i) =>
+                                      i === idx ? { ...item, points: nextPts } : item,
+                                    );
+                                    const total = nextQs.reduce((acc, item) => acc + item.points, 0);
+                                    return { ...prev, questions: nextQs, maxScore: total };
+                                  });
+                                }}
+                                className="w-14 rounded border border-[var(--surface-border)] bg-[var(--surface-input)] px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-[var(--ink-primary)]"
+                              />
+                              <button
+                                type="button"
+                                aria-label={locale === "en" ? "Delete question" : "删除该题"}
+                                onClick={() =>
+                                  setExamPreview((prev) => {
+                                    if (!prev) return prev;
+                                    const nextQs = prev.questions.filter((_, i) => i !== idx);
+                                    const total = nextQs.reduce((acc, item) => acc + item.points, 0);
+                                    return { ...prev, questions: nextQs, maxScore: total || prev.maxScore };
+                                  })
+                                }
+                                className="rounded p-1 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--tone-danger-ink)]"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                              </button>
+                            </div>
+                          </div>
+                          <textarea
+                            rows={2}
+                            value={q.prompt}
+                            onChange={(e) => {
+                              const nextPrompt = e.target.value;
+                              setExamPreview((prev) =>
+                                prev
+                                  ? {
+                                      ...prev,
+                                      questions: prev.questions.map((item, i) =>
+                                        i === idx ? { ...item, prompt: nextPrompt } : item,
+                                      ),
+                                    }
+                                  : prev,
+                              );
+                            }}
+                            className="w-full rounded border border-[var(--surface-border)] bg-[var(--surface-input)] px-2 py-1 text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
               {/* AI Question & Rubric Generator Bar */}
               <div className="mb-4 rounded-xl border border-[var(--role-border)] bg-[var(--role-soft)]/60 p-3.5">
                 <label className="mb-1.5 block text-xs font-semibold text-[var(--role-soft-ink)]">

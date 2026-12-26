@@ -2,9 +2,11 @@ package service
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -42,6 +44,7 @@ type AIService struct {
 	classRepo             *repository.ClassRepository
 	mistakeRepo           *repository.MistakeRepository
 	textbookSvc           *TextbookService
+	store                 storage.Store
 	tutorReviewStore      TutorReviewStore
 	classMistakesProvider ClassMistakesAnalyticsProvider
 
@@ -51,6 +54,14 @@ type AIService struct {
 	getDocDetailFn         func(ctx context.Context, user *auth.AuthUser, docID string) (map[string]any, error)
 	examLockChecker        func(ctx context.Context, user *auth.AuthUser) error
 	classOwnershipChecker  func(ctx context.Context, user *auth.AuthUser, classID string) (bool, error)
+}
+
+// SetStorage 注入对象存储实例，用于读取学生作业拍照附件与整卷解析文档。
+func (s *AIService) SetStorage(store storage.Store) {
+	if s == nil {
+		return
+	}
+	s.store = store
 }
 
 // SetClassMistakesAnalyticsProvider 注入班级错题与 BKT 薄弱点聚合提供者，用于 AI 备课自动消费班级学情。
@@ -648,6 +659,206 @@ func (s *AIService) GenerateAssignment(ctx context.Context, user *auth.AuthUser,
 	return res, nil
 }
 
+const (
+	maxSubmissionVisionImageBytes = 4 * 1024 * 1024 // 4 MiB raw image cap (~5.3 MiB base64 data URL)
+	MaxExamUploadBytes            = 20 * 1024 * 1024
+)
+
+func detectVisionAttachmentImageMIME(data []byte, key, contentType string) (string, bool) {
+	if mime, ok := detectSupportedImageMIME(data, key, contentType); ok {
+		return mime, true
+	}
+	lowerMime := strings.ToLower(strings.TrimSpace(contentType))
+	if lowerMime == "image/gif" || strings.HasSuffix(strings.ToLower(key), ".gif") {
+		return "image/gif", true
+	}
+	if len(data) > 0 {
+		sniffed := strings.ToLower(http.DetectContentType(data))
+		if strings.HasPrefix(sniffed, "image/png") || strings.HasPrefix(sniffed, "image/jpeg") || strings.HasPrefix(sniffed, "image/webp") || strings.HasPrefix(sniffed, "image/gif") {
+			return strings.Split(sniffed, ";")[0], true
+		}
+	}
+	return "", false
+}
+
+func mapVisionGradingError(err error, apiKey string) error {
+	if err == nil {
+		return nil
+	}
+	switch {
+	case errors.Is(err, ai.ErrVisionImageTooLarge):
+		return apierror.BadRequest("IMAGE_TOO_LARGE", ai.SanitizeSecret(err.Error(), apiKey))
+	case errors.Is(err, ai.ErrVisionNotConfigured):
+		return apierror.ServiceUnavailable("VISION_NOT_CONFIGURED", ai.SanitizeSecret(err.Error(), apiKey))
+	case errors.Is(err, ai.ErrVisionTimeout):
+		return apierror.New(http.StatusGatewayTimeout, "VISION_TIMEOUT", ai.SanitizeSecret(err.Error(), apiKey))
+	case errors.Is(err, ai.ErrVisionRequestFailed):
+		return apierror.New(http.StatusBadGateway, "VISION_REQUEST_FAILED", ai.SanitizeSecret(err.Error(), apiKey))
+	default:
+		return aiBadGatewayError(err, apiKey)
+	}
+}
+
+type ParseExamRequest struct {
+	ai.RequestProviderConfig
+	FileName     string `json:"fileName,omitempty"`
+	MimeType     string `json:"mimeType,omitempty"`
+	FileBase64   string `json:"fileBase64,omitempty"`
+	ImageDataURL string `json:"imageDataUrl,omitempty"`
+	DocumentKey  string `json:"documentKey,omitempty"`
+	RawText      string `json:"rawText,omitempty"`
+	Subject      string `json:"subject,omitempty"`
+	GradeLevel   int    `json:"gradeLevel,omitempty"`
+	Stage        string `json:"stage,omitempty"`
+	MaxScore     int    `json:"maxScore,omitempty"`
+	FileBytes    []byte `json:"-"`
+}
+
+// ParseExamToAssignment parses an uploaded digital PDF/DOCX/TXT/MD or photographed exam image into structured assignment questions.
+func (s *AIService) ParseExamToAssignment(ctx context.Context, user *auth.AuthUser, in ParseExamRequest) (ai.ParseExamResponse, error) {
+	ctx = withUserCallMeta(ctx, user, "teacher.parse_exam")
+	if _, err := validateOptionalProvider(in.Provider); err != nil {
+		return ai.ParseExamResponse{}, err
+	}
+
+	locale := "zh-CN"
+	if in.Locale == "en" {
+		locale = "en"
+	}
+	in.Locale = locale
+
+	fileName := strings.TrimSpace(in.FileName)
+	mimeType := strings.TrimSpace(in.MimeType)
+	data := in.FileBytes
+
+	if len(data) == 0 && strings.TrimSpace(in.FileBase64) != "" {
+		rawB64 := strings.TrimSpace(in.FileBase64)
+		if idx := strings.Index(rawB64, ","); idx > 0 && strings.HasPrefix(rawB64, "data:") {
+			header := rawB64[:idx]
+			if mimeType == "" {
+				if semi := strings.Index(header, ";"); semi > len("data:") {
+					mimeType = header[len("data:"):semi]
+				}
+			}
+			rawB64 = rawB64[idx+1:]
+		}
+		decoded, decErr := base64.StdEncoding.DecodeString(rawB64)
+		if decErr != nil {
+			return ai.ParseExamResponse{}, apierror.BadRequest("VALIDATION_ERROR", "无效的文件 Base64 编码。")
+		}
+		data = decoded
+	}
+
+	if len(data) == 0 && strings.TrimSpace(in.DocumentKey) != "" {
+		key := strings.TrimSpace(in.DocumentKey)
+		if user != nil && user.SchoolID != "" && !strings.HasPrefix(key, "schools/"+user.SchoolID+"/") {
+			return ai.ParseExamResponse{}, apierror.Forbidden("FORBIDDEN", "无权访问该学校之外的文档资源。")
+		}
+		if s.store == nil {
+			return ai.ParseExamResponse{}, apierror.ServiceUnavailable("STORAGE_UNAVAILABLE", "对象存储未就绪，请直接上传试卷文件。")
+		}
+		obj, getErr := s.store.Get(ctx, key)
+		if getErr != nil || obj == nil {
+			return ai.ParseExamResponse{}, apierror.NotFound("NOT_FOUND", "未找到指定的试卷文件。")
+		}
+		data = obj.Body
+		if mimeType == "" {
+			mimeType = obj.ContentType
+		}
+		if fileName == "" {
+			parts := strings.Split(key, "/")
+			fileName = parts[len(parts)-1]
+		}
+	}
+
+	if len(data) > MaxExamUploadBytes {
+		return ai.ParseExamResponse{}, apierror.BadRequest("PAYLOAD_TOO_LARGE", fmt.Sprintf("试卷文件超过 %dMB 上限，请压缩后重试。", MaxExamUploadBytes/(1024*1024)))
+	}
+
+	var (
+		extractedText string
+		imageDataURL  = strings.TrimSpace(in.ImageDataURL)
+		sourceType    = "text"
+		pageCount     = 1
+		scannedPages  = []int{}
+		warnings      []string
+	)
+
+	if imageDataURL != "" {
+		sourceType = "image"
+	} else if len(data) > 0 {
+		if imgMIME, isImg := detectSupportedImageMIME(data, fileName, mimeType); isImg {
+			if len(data) > maxSubmissionVisionImageBytes {
+				return ai.ParseExamResponse{}, apierror.BadRequest("IMAGE_TOO_LARGE", "试卷图片体积超过 4MB 上限，请压缩后重新上传。")
+			}
+			sourceType = "image"
+			imageDataURL = fmt.Sprintf("data:%s;base64,%s", imgMIME, base64.StdEncoding.EncodeToString(data))
+		} else {
+			parsedDoc, parseErr := ParseDocumentBytes(data, fileName, mimeType)
+			if parseErr != nil {
+				return ai.ParseExamResponse{}, apierror.BadRequest("DOCUMENT_PARSE_FAILED", parseErr.Error())
+			}
+			lowerName := strings.ToLower(fileName)
+			lowerMime := strings.ToLower(mimeType)
+			switch {
+			case lowerMime == "application/pdf" || strings.HasSuffix(lowerName, ".pdf"):
+				sourceType = "pdf"
+			case strings.Contains(lowerMime, "wordprocessingml") || strings.HasSuffix(lowerName, ".docx"):
+				sourceType = "docx"
+			default:
+				sourceType = "text"
+			}
+			pageCount = max(parsedDoc.PageCount, 1)
+			scannedPages = parsedDoc.ScannedPages
+
+			var sb strings.Builder
+			for _, ch := range parsedDoc.Chunks {
+				if strings.TrimSpace(ch.Content) == "" {
+					continue
+				}
+				if ch.PageNumber > 0 {
+					sb.WriteString(fmt.Sprintf("[第 %d 页]\n", ch.PageNumber))
+				}
+				sb.WriteString(strings.TrimSpace(ch.Content))
+				sb.WriteString("\n\n")
+			}
+			extractedText = strings.TrimSpace(sb.String())
+			if len(scannedPages) > 0 && extractedText != "" {
+				warnings = append(warnings, fmt.Sprintf("检测到 %d 页疑似扫描页（第 %v 页），已优先基于可提取文本层完成拆题。", len(scannedPages), scannedPages))
+			}
+			if extractedText == "" {
+				return ai.ParseExamResponse{}, apierror.BadRequest("SCANNED_PDF_NEEDS_IMAGE", "该 PDF 暂无可提取文字层（疑似纯扫描件）。请将试卷转为清晰图片（PNG/JPEG）上传，或先在资料库完成逐页 OCR 后再拆题。")
+			}
+		}
+	} else if strings.TrimSpace(in.RawText) != "" {
+		extractedText = strings.TrimSpace(in.RawText)
+		sourceType = "text"
+	} else {
+		return ai.ParseExamResponse{}, apierror.BadRequest("VALIDATION_ERROR", "请上传 PDF、DOCX 或试卷图片后再执行自动拆题。")
+	}
+
+	res, err := ai.ParseExamToAssignment(ctx, s.registry, ai.ParseExamInput{
+		RequestProviderConfig: in.RequestProviderConfig,
+		FileName:              fileName,
+		SourceType:            sourceType,
+		Subject:               strings.TrimSpace(in.Subject),
+		GradeLevel:            in.GradeLevel,
+		Stage:                 strings.TrimSpace(in.Stage),
+		MaxScore:              in.MaxScore,
+		PageCount:             pageCount,
+		ScannedPages:          scannedPages,
+		ExtractedText:         extractedText,
+		ImageDataURL:          imageDataURL,
+	})
+	if err != nil {
+		return ai.ParseExamResponse{}, mapVisionGradingError(err, in.APIKey)
+	}
+	if len(warnings) > 0 {
+		res.Warnings = append(warnings, res.Warnings...)
+	}
+	return res, nil
+}
+
 func (s *AIService) GenerateSubmissionAIGrade(ctx context.Context, user *auth.AuthUser, submissionID string, cfg ai.RequestProviderConfig) (ai.AIGradeSuggestion, error) {
 	ctx = withUserCallMeta(ctx, user, "teacher.ai_grade")
 	if _, err := validateOptionalProvider(cfg.Provider); err != nil {
@@ -689,23 +900,42 @@ func (s *AIService) GenerateSubmissionAIGrade(ctx context.Context, user *auth.Au
 
 	pii := NewPIISanitizer()
 	pii.RegisterStudentName(stuName, subCtx.StudentName, subCtx.StudentNameEn)
-	if DetectPromptInjection(subCtx.Content) {
-		logGuardrailAudit(ctx, user.ID, user.Role, SafetyCategoryInjection, "flagged_submission_injection", submissionID)
+	rawContent := strings.TrimSpace(subCtx.Content)
+	safeSubmission := ""
+	if rawContent != "" {
+		if DetectPromptInjection(rawContent) {
+			logGuardrailAudit(ctx, user.ID, user.Role, SafetyCategoryInjection, "flagged_submission_injection", submissionID)
+		}
+		safeSubmission = pii.Mask(WrapUntrustedStudentSubmission(rawContent, locale))
 	}
-	safeSubmission := pii.Mask(WrapUntrustedStudentSubmission(subCtx.Content, locale))
 	maskedStudentName := pii.Mask(stuName)
 
+	// Load homework photo attachment when present so photo-only submissions route to Vision AI grading.
+	var imageDataURL string
+	if attachKey := strings.TrimSpace(subCtx.AttachmentKey); attachKey != "" && s.store != nil {
+		obj, getErr := s.store.Get(ctx, attachKey)
+		if getErr == nil && obj != nil && len(obj.Body) > 0 {
+			if imgMIME, isImg := detectVisionAttachmentImageMIME(obj.Body, attachKey, obj.ContentType); isImg {
+				if len(obj.Body) > maxSubmissionVisionImageBytes {
+					return ai.AIGradeSuggestion{}, apierror.BadRequest("IMAGE_TOO_LARGE", "作业照片体积超过 4MB 上限，请让学生压缩图片后重新提交。")
+				}
+				imageDataURL = fmt.Sprintf("data:%s;base64,%s", imgMIME, base64.StdEncoding.EncodeToString(obj.Body))
+			}
+		}
+	}
+
 	suggestion, err := ai.GenerateSubmissionAIGrade(ctx, s.registry, ai.SubmissionGradeInput{
-		RequestProviderConfig: cfg,
-		AssignmentTitle:       title,
-		AssignmentDescription: desc,
-		MaxScore:              subCtx.MaxScore,
-		Rubric:                subCtx.Rubric,
-		StudentName:           maskedStudentName,
-		SubmissionContent:     safeSubmission,
+		RequestProviderConfig:  cfg,
+		AssignmentTitle:        title,
+		AssignmentDescription:  desc,
+		MaxScore:               subCtx.MaxScore,
+		Rubric:                 subCtx.Rubric,
+		StudentName:            maskedStudentName,
+		SubmissionContent:      safeSubmission,
+		SubmissionImageDataURL: imageDataURL,
 	})
 	if err != nil {
-		return ai.AIGradeSuggestion{}, aiBadGatewayError(err, cfg.APIKey)
+		return ai.AIGradeSuggestion{}, mapVisionGradingError(err, cfg.APIKey)
 	}
 	suggestion = pii.RestoreAIGradeSuggestion(suggestion)
 	if suggestion.SuggestedScore < 0 {

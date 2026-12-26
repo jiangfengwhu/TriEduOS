@@ -61,6 +61,7 @@ func (h *AuthHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.POST("/auth/register", rl.Register, h.Register)
 	api.POST("/auth/login", rl.Login, h.Login)
 	api.POST("/auth/demo", h.LoginDemo)
+	api.POST("/auth/sandbox-tour", rl.Login, h.StartSandboxTour)
 	api.POST("/auth/logout", h.Logout)
 	api.POST("/auth/logout-all", h.LogoutAll)
 	api.GET("/auth/accounts", h.authenticator.OptionalAuth(), h.ListSavedAccounts)
@@ -185,6 +186,40 @@ func (h *AuthHandler) LoginDemo(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"user": user, "token": token})
 }
 
+// StartSandboxTour issues a short-lived, strictly read-only guest sandbox token so visitors
+// can explore the teacher/student/parent workspaces in 30 seconds without registration or DB writes.
+func (h *AuthHandler) StartSandboxTour(c *gin.Context) {
+	var body struct {
+		Role string `json:"role"`
+	}
+	if !h.bindJSON(c, &body, true) {
+		return
+	}
+	role := strings.ToLower(strings.TrimSpace(body.Role))
+	if role == "" {
+		role = "teacher"
+	}
+	switch role {
+	case "teacher", "student", "parent":
+	default:
+		h.writeError(c, apierror.BadRequest("INVALID_ROLE", "Sandbox tour role must be teacher, student, or parent"))
+		return
+	}
+
+	user, token, expiresIn, err := h.authenticator.IssueSandboxSession(role)
+	if err != nil {
+		h.writeError(c, apierror.Internal("Failed to start read-only sandbox session"))
+		return
+	}
+	c.Writer.Header().Add("Set-Cookie", auth.BuildSessionCookie(h.authenticator.CookieName(), token, c.Request))
+	c.JSON(http.StatusOK, gin.H{
+		"user":             user,
+		"token":            token,
+		"readOnly":         true,
+		"expiresInSeconds": expiresIn,
+	})
+}
+
 func (h *AuthHandler) Logout(c *gin.Context) {
 	var body struct {
 		AutoSwitch bool `json:"autoSwitch"`
@@ -192,6 +227,15 @@ func (h *AuthHandler) Logout(c *gin.Context) {
 	_ = apierror.BindJSON(c, &body, true)
 
 	activeToken := h.authenticator.ExtractToken(c.Request)
+	if strings.HasPrefix(activeToken, auth.SandboxTokenPrefix) {
+		h.authenticator.RevokeSandboxSession(activeToken)
+		c.Writer.Header().Add("Set-Cookie", auth.BuildClearSessionCookie(h.authenticator.CookieName(), c.Request))
+		c.JSON(http.StatusOK, gin.H{
+			"ok":       true,
+			"accounts": []service.SavedAccountSummary{},
+		})
+		return
+	}
 	entries := auth.ReadAccountVault(c.Request)
 	var currentUserID string
 	if activeToken != "" {
@@ -421,8 +465,9 @@ func (h *AuthHandler) isEmailResetAvailable() bool {
 
 func (h *AuthHandler) RecoveryStatus(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
-		"emailResetEnabled": h.isEmailResetAvailable(),
-		"demoLoginEnabled":  h.enableDemoLogin,
+		"emailResetEnabled":  h.isEmailResetAvailable(),
+		"demoLoginEnabled":   h.enableDemoLogin,
+		"sandboxTourEnabled": true,
 	})
 }
 

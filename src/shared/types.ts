@@ -244,11 +244,14 @@ export interface AuthUser {
   role: UserRole;
   preferredLocale: Locale;
   isDemo?: boolean;
+  isSandbox?: boolean;
 }
 
 export interface AuthSessionResponse {
   user: AuthUser;
   token?: string;
+  readOnly?: boolean;
+  expiresInSeconds?: number;
 }
 
 export type SavedAccountStatus = "active" | "expired";
@@ -295,6 +298,7 @@ export interface LogoutAccountResponse {
 export interface AuthRecoveryStatusResponse {
   emailResetEnabled: boolean;
   demoLoginEnabled?: boolean;
+  sandboxTourEnabled?: boolean;
 }
 
 export interface StudentPasswordResetTokenResponse {
@@ -874,6 +878,14 @@ export interface GenerateAssignmentAIResponse {
   usedFallback: boolean;
   degraded?: boolean;
   degradeReason?: string;
+}
+
+export interface ParseExamResponse extends GenerateAssignmentAIResponse {
+  maxScore: number;
+  sourceType: "pdf" | "docx" | "text" | "image" | string;
+  pageCount: number;
+  scannedPages: number[];
+  warnings?: string[];
 }
 
 export interface AIRubricScoreSuggestion {

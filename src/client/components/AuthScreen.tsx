@@ -39,6 +39,7 @@ import {
   registerAccount,
   requestPasswordResetApi,
   resetPasswordApi,
+  startSandboxTour,
 } from "../lib/api";
 import { getLocalizedErrorMessage } from "../lib/errors";
 import {
@@ -127,11 +128,13 @@ export function AuthScreen({
   const [warningNotice, setWarningNotice] = useState<string | null>(null);
   const [emailResetEnabled, setEmailResetEnabled] = useState<boolean | null>(null);
   const [demoLoginEnabled, setDemoLoginEnabled] = useState<boolean>(true);
+  const [sandboxTourEnabled, setSandboxTourEnabled] = useState<boolean>(true);
   const [aiStatus, setAiStatus] = useState<AIStatusResponse | null>(null);
   const [aiStatusLoaded, setAiStatusLoaded] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
   const [demoLoading, setDemoLoading] = useState<WorkspaceRole | null>(null);
+  const [sandboxLoading, setSandboxLoading] = useState<WorkspaceRole | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const displayNameId = useId();
@@ -211,6 +214,9 @@ export function AuthScreen({
           setEmailResetEnabled(res.emailResetEnabled);
           if (typeof res.demoLoginEnabled === "boolean") {
             setDemoLoginEnabled(res.demoLoginEnabled);
+          }
+          if (typeof res.sandboxTourEnabled === "boolean") {
+            setSandboxTourEnabled(res.sandboxTourEnabled);
           }
         }
       })
@@ -349,6 +355,20 @@ export function AuthScreen({
       setError(getLocalizedErrorMessage(err, t, t.auth.authErrorDefault));
     } finally {
       setDemoLoading(null);
+    }
+  }
+
+  async function handleSandboxTour(targetRole: WorkspaceRole) {
+    setError(null);
+    setInfoNotice(null);
+    setSandboxLoading(targetRole);
+    try {
+      const res = await startSandboxTour(targetRole);
+      onAuthenticated(res.user);
+    } catch (err) {
+      setError(getLocalizedErrorMessage(err, t, t.auth.authErrorDefault));
+    } finally {
+      setSandboxLoading(null);
     }
   }
 
@@ -1229,13 +1249,29 @@ export function AuthScreen({
                     <div>
                       <div className="mb-1.5 flex items-center justify-between">
                         <Label htmlFor={passwordId}>{t.auth.passwordLabel}</Label>
-                        {mode === "login" && (
+                        {mode === "login" && emailResetEnabled !== false && (
                           <button
                             type="button"
+                            data-testid="auth-forgot-password-link"
                             onClick={() => switchMode("forgot")}
                             className="rounded text-xs font-medium text-[var(--role-soft-ink)] transition hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                           >
                             {t.auth.forgotPasswordLink}
+                          </button>
+                        )}
+                        {mode === "login" && emailResetEnabled === false && (
+                          <button
+                            type="button"
+                            data-testid="auth-admin-reset-link"
+                            title={t.auth.adminResetTokenHint}
+                            onClick={() => {
+                              switchMode("reset");
+                              setInfoNotice(t.auth.adminResetTokenHint);
+                            }}
+                            className="inline-flex items-center gap-1 rounded text-xs font-medium text-[var(--ink-secondary)] transition hover:text-[var(--ink-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                          >
+                            <KeyRound className="h-3 w-3" />
+                            <span>{t.auth.adminResetTokenLink}</span>
                           </button>
                         )}
                       </div>
@@ -1324,6 +1360,65 @@ export function AuthScreen({
                       </Button>
                     </div>
                   </form>
+
+                  {/* 30-Second Read-Only Sandbox Tour (available in production even when demoLoginEnabled is false) */}
+                  {sandboxTourEnabled && (
+                    <div
+                      data-testid="auth-sandbox-tour-section"
+                      className="mt-5 border-t border-[var(--surface-border)] pt-4"
+                    >
+                      <div className="mb-1.5 flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[var(--ink-primary)]">
+                          <Sparkles className="h-3.5 w-3.5 text-[var(--role-primary)]" />
+                          <span>{t.auth.sandboxTourTitle}</span>
+                        </span>
+                        <Badge variant="neutral" className="text-[10px]">
+                          {t.auth.sandboxTourBadge}
+                        </Badge>
+                      </div>
+                      <p className="mb-2.5 text-[11px] leading-relaxed text-[var(--ink-muted)]">
+                        {t.auth.sandboxTourHint}
+                      </p>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {(
+                          [
+                            {
+                              role: "teacher" as WorkspaceRole,
+                              label: t.auth.sandboxTourTeacherBtn,
+                              icon: School,
+                            },
+                            {
+                              role: "student" as WorkspaceRole,
+                              label: t.auth.sandboxTourStudentBtn,
+                              icon: GraduationCap,
+                            },
+                            {
+                              role: "parent" as WorkspaceRole,
+                              label: t.auth.sandboxTourParentBtn,
+                              icon: HeartHandshake,
+                            },
+                          ] as const
+                        ).map(({ role: targetRole, label, icon: Icon }) => {
+                          const isThisLoading = sandboxLoading === targetRole;
+                          return (
+                            <button
+                              key={targetRole}
+                              type="button"
+                              data-testid={`auth-sandbox-tour-${targetRole}`}
+                              disabled={sandboxLoading !== null}
+                              onClick={() => void handleSandboxTour(targetRole)}
+                              className="flex flex-col items-center justify-center gap-1 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-2 py-2 text-center transition duration-150 hover:border-[var(--role-primary)] hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:opacity-60"
+                            >
+                              <Icon className="h-3.5 w-3.5 text-[var(--role-soft-ink)]" />
+                              <span className="text-[11px] font-semibold leading-tight text-[var(--ink-primary)]">
+                                {isThisLoading ? t.auth.signingIn : label}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
 
                   {/* Quick Demo Mode Access (preserved when demoLoginEnabled is true) */}
                   {demoLoginEnabled && (

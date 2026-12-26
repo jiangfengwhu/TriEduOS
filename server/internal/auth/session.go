@@ -25,6 +25,7 @@ type AuthUser struct {
 	Role            string `json:"role"`
 	PreferredLocale string `json:"preferredLocale"`
 	IsDemo          bool   `json:"isDemo,omitempty"`
+	IsSandbox       bool   `json:"isSandbox,omitempty"`
 }
 
 // HashSessionToken computes the lowercase SHA-256 hex digest matching src/worker/auth/crypto.ts.

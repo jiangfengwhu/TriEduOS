@@ -13,10 +13,12 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
+	dslipakpdf "github.com/dslipak/pdf"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 )
 
 const (
+	MaxPDFParseBytes        = 25 * 1024 * 1024 // 25 MiB single-PDF safety cap to prevent OOM
 	maxBuiltinPDFParsePages = 300
 	maxPDFStreamDecompress  = 4 * 1024 * 1024 // 4 MiB per stream safety cap
 	minReadablePageRunes    = 8
@@ -62,16 +64,96 @@ var (
 	rePDFTextBlock   = regexp.MustCompile(`(?s)\bBT\b(.*?)\bET\b`)
 )
 
-// ExtractPDFTextPages performs lightweight pure-Go text extraction on a PDF payload.
-// It supports uncompressed and FlateDecode streams, literal strings, hex/UTF-16BE strings,
-// and ToUnicode CMap mappings, while guarding against garbled binary output on scanned pages.
+// extractPDFTextPagesWithLibrary extracts text page-by-page using the pure-Go dslipak/pdf parser.
+// Panic recovery is enabled so malformed or hostile PDFs can never crash the server.
+func extractPDFTextPagesWithLibrary(data []byte, maxPages int) (res PDFExtractionResult, ok bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			res = PDFExtractionResult{}
+			ok = false
+		}
+	}()
+
+	reader, err := dslipakpdf.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil || reader == nil {
+		return PDFExtractionResult{}, false
+	}
+
+	numPages := reader.NumPage()
+	if numPages <= 0 {
+		return PDFExtractionResult{}, false
+	}
+
+	parseLimit := min(numPages, maxPages)
+	pages := make([]PDFExtractedPage, 0, parseLimit)
+	scannedPages := make([]int, 0)
+	totalWords := 0
+
+	for pageNum := 1; pageNum <= parseLimit; pageNum++ {
+		page := reader.Page(pageNum)
+		if page.V.IsNull() {
+			scannedPages = append(scannedPages, pageNum)
+			pages = append(pages, PDFExtractedPage{
+				PageNumber: pageNum,
+				Text:       "",
+				IsScanned:  true,
+			})
+			continue
+		}
+		rawText, textErr := page.GetPlainText(nil)
+		cleanText, readable := sanitizeExtractedPDFText(rawText)
+		if textErr != nil || !readable {
+			scannedPages = append(scannedPages, pageNum)
+			pages = append(pages, PDFExtractedPage{
+				PageNumber: pageNum,
+				Text:       "",
+				IsScanned:  true,
+			})
+			continue
+		}
+		totalWords += CountDocumentWords(cleanText)
+		pages = append(pages, PDFExtractedPage{
+			PageNumber: pageNum,
+			Text:       cleanText,
+			IsScanned:  false,
+		})
+	}
+
+	isScanned := totalWords == 0 || (len(pages) > 0 && len(scannedPages)*2 >= len(pages))
+	return PDFExtractionResult{
+		PageCount:    numPages,
+		Pages:        pages,
+		ScannedPages: scannedPages,
+		IsScanned:    isScanned,
+		WordCount:    totalWords,
+	}, true
+}
+
+// ExtractPDFTextPages performs pure-Go text extraction on a PDF payload.
+// It uses github.com/dslipak/pdf as primary parser (supporting xref tables, object streams,
+// multi-stream pages, and CJK/CID fonts) and falls back to the lightweight stream parser
+// for minimal/synthetic PDFs without full xref tables, while enforcing size and page limits.
 func ExtractPDFTextPages(data []byte, maxPages int) PDFExtractionResult {
 	if maxPages <= 0 {
 		maxPages = maxBuiltinPDFParsePages
 	}
-	if len(data) < 5 || !bytes.Equal(data[:5], []byte("%PDF-")) {
+	if len(data) < 5 || len(data) > MaxPDFParseBytes || !bytes.Equal(data[:5], []byte("%PDF-")) {
 		return PDFExtractionResult{}
 	}
+
+	libRes, libOK := extractPDFTextPagesWithLibrary(data, maxPages)
+	if libOK && libRes.WordCount > 0 {
+		return libRes
+	}
+
+	fallbackRes := extractPDFTextPagesLightweight(data, maxPages)
+	if fallbackRes.WordCount > 0 || !libOK {
+		return fallbackRes
+	}
+	return libRes
+}
+
+func extractPDFTextPagesLightweight(data []byte, maxPages int) PDFExtractionResult {
 
 	objects := make(map[int][]byte)
 	var pageObjNums []int

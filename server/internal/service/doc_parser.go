@@ -16,6 +16,7 @@ import (
 
 const (
 	MaxPDFParsePages        = 50
+	MaxImageParseBytes      = 10 * 1024 * 1024
 	MaxZipUncompressedBytes = 30 * 1024 * 1024
 	MaxZipEntries           = 500
 )
@@ -392,7 +393,81 @@ func ParsePptxBytes(data []byte) (ParsedDocumentOutput, error) {
 	}, nil
 }
 
-// ParseDocumentBytes parses plain text, Markdown, DOCX, PPTX, or basic PDF metadata in Go.
+// detectSupportedImageMIME checks whether data/filename/mimeType represents a supported exam image (PNG/JPEG/WebP).
+func detectSupportedImageMIME(data []byte, filename, mimeType string) (string, bool) {
+	lowerName := strings.ToLower(strings.TrimSpace(filename))
+	lowerMime := strings.ToLower(strings.TrimSpace(mimeType))
+
+	// Sniff magic bytes first when data is available.
+	if len(data) >= 12 {
+		if bytes.HasPrefix(data, []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A}) {
+			return "image/png", true
+		}
+		if len(data) >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF {
+			return "image/jpeg", true
+		}
+		if bytes.Equal(data[:4], []byte("RIFF")) && bytes.Equal(data[8:12], []byte("WEBP")) {
+			return "image/webp", true
+		}
+	} else if len(data) >= 8 {
+		if bytes.HasPrefix(data, []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A}) {
+			return "image/png", true
+		}
+		if len(data) >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF {
+			return "image/jpeg", true
+		}
+	}
+
+	switch lowerMime {
+	case "image/png":
+		return "image/png", true
+	case "image/jpeg", "image/jpg":
+		return "image/jpeg", true
+	case "image/webp":
+		return "image/webp", true
+	}
+
+	switch {
+	case strings.HasSuffix(lowerName, ".png"):
+		return "image/png", true
+	case strings.HasSuffix(lowerName, ".jpg"), strings.HasSuffix(lowerName, ".jpeg"):
+		return "image/jpeg", true
+	case strings.HasSuffix(lowerName, ".webp"):
+		return "image/webp", true
+	}
+	return "", false
+}
+
+// ParseImageBytes validates an uploaded exam/document image (PNG/JPEG/WebP) and routes it
+// to vision preprocessing (PageCount: 1, IsScanned: true, ScannedPages: [1]).
+func ParseImageBytes(data []byte, filename, mimeType string) (ParsedDocumentOutput, error) {
+	if len(data) == 0 {
+		return ParsedDocumentOutput{}, fmt.Errorf("图片文件内容为空，请重新选择图片后上传。")
+	}
+	if len(data) > MaxImageParseBytes {
+		return ParsedDocumentOutput{}, fmt.Errorf("图片文件体积超过 %dMB 上限，请压缩后重新上传。", MaxImageParseBytes/(1024*1024))
+	}
+	if _, ok := detectSupportedImageMIME(data, filename, mimeType); !ok {
+		return ParsedDocumentOutput{}, fmt.Errorf("仅支持 PNG、JPEG、WebP 格式的图片试卷。")
+	}
+	title := strings.TrimSpace(filename)
+	if title == "" {
+		title = "图片文档"
+	}
+	return ParsedDocumentOutput{
+		PageCount:    1,
+		IsScanned:    true,
+		ScannedPages: []int{1},
+		Outline: []DocumentOutlineItem{
+			{Title: truncateRunes(title, 100), PageNumber: 1, Level: 0},
+		},
+		Chunks:      []PreparsedChunkInput{},
+		SummaryText: "",
+		WordCount:   0,
+	}, nil
+}
+
+// ParseDocumentBytes parses plain text, Markdown, DOCX, PPTX, PDF, or routes PNG/JPEG/WebP images to vision preprocessing.
 func ParseDocumentBytes(data []byte, filename, mimeType string) (ParsedDocumentOutput, error) {
 	lowerName := strings.ToLower(filename)
 	lowerMime := strings.ToLower(mimeType)
@@ -413,14 +488,22 @@ func ParseDocumentBytes(data []byte, filename, mimeType string) (ParsedDocumentO
 		return ParsePlainTextBytes(data, filename), nil
 	}
 	if lowerMime == "application/pdf" || strings.HasSuffix(lowerName, ".pdf") {
+		if len(data) > MaxPDFParseBytes {
+			return ParsedDocumentOutput{}, fmt.Errorf("PDF 文件体积超过 %dMB 上限，请压缩或拆分后重新上传。", MaxPDFParseBytes/(1024*1024))
+		}
 		extracted := ExtractPDFTextPages(data, MaxPDFParsePages)
 		chunks := make([]PreparsedChunkInput, 0, len(extracted.Pages))
-		outline := make([]DocumentOutlineItem, 0)
+		outline := make([]DocumentOutlineItem, 0, len(extracted.Pages))
 		for _, pg := range extracted.Pages {
 			if pg.IsScanned || strings.TrimSpace(pg.Text) == "" {
 				continue
 			}
 			heading := fmt.Sprintf("%s · 第 %d 页", filename, pg.PageNumber)
+			outline = append(outline, DocumentOutlineItem{
+				Title:      truncateRunes(heading, 100),
+				PageNumber: pg.PageNumber,
+				Level:      0,
+			})
 			chunks = append(chunks, PreparsedChunkInput{
 				PageNumber: pg.PageNumber,
 				Heading:    heading,
@@ -440,6 +523,9 @@ func ParseDocumentBytes(data []byte, filename, mimeType string) (ParsedDocumentO
 			SummaryText:  BuildSummaryFromChunks(chunks, 280),
 			WordCount:    extracted.WordCount,
 		}, nil
+	}
+	if _, ok := detectSupportedImageMIME(data, filename, mimeType); ok {
+		return ParseImageBytes(data, filename, mimeType)
 	}
 
 	display := mimeType
