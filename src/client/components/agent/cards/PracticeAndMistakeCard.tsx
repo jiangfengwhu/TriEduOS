@@ -17,6 +17,7 @@ import {
   useOptionalGlobalAgentActions,
   useOptionalGlobalAgentStream,
 } from "../../../agent/GlobalAgentProvider";
+import { useI18n } from "../../../i18n/context";
 import type { AgentActionTerminalEvent } from "../../../lib/agent-store";
 import { RichContentRenderer } from "../../ui/RichContentRenderer";
 import { AgentCardActionBar } from "../AgentCardActionBar";
@@ -70,6 +71,7 @@ export default function PracticeAndMistakeCard({
   onAction,
   onFollowUp,
 }: SpecializedCardProps) {
+  const { t } = useI18n();
   const payload = (card.uiPayload ?? {}) as Record<string, unknown>;
   const mode = typeof payload.mode === "string" ? payload.mode : "";
   const questions = Array.isArray(payload.questions)
@@ -123,10 +125,10 @@ export default function PracticeAndMistakeCard({
           } else {
             const msg =
               event.status === "rejected"
-                ? "已取消确认，可重新点击提交"
+                ? t.agent.cardPracticeActionRejected
                 : event.status === "expired"
-                  ? "待确认操作已过期，请重新提交"
-                  : event.errorMessage || "确认后执行失败，请重试";
+                  ? t.agent.cardPracticeActionExpired
+                  : event.errorMessage || t.agent.cardPracticeActionFailed;
             setErrorByKey((prev) => ({ ...prev, [key]: msg }));
           }
         }
@@ -142,7 +144,7 @@ export default function PracticeAndMistakeCard({
 
     if (!subscribeActionTerminal) return;
     return subscribeActionTerminal(applyTerminalEvent);
-  }, [subscribeActionTerminal, terminalActionsById]);
+  }, [subscribeActionTerminal, terminalActionsById, t.agent]);
 
   async function runInlineAction(key: string, action: AgentResultCardAction, doneLabel: string) {
     if (!onAction || busyIds[key] || awaitingIds[key]) return;
@@ -160,7 +162,7 @@ export default function PracticeAndMistakeCard({
       } else if (res.ok === false || res.status === "failed") {
         setErrorByKey((prev) => ({
           ...prev,
-          [key]: res.message || "操作执行失败，请重试",
+          [key]: res.message || t.agent.cardPracticeActionExecFailed,
         }));
       } else if (res.status === "awaiting_confirmation") {
         setAwaitingIds((prev) => ({
@@ -174,7 +176,7 @@ export default function PracticeAndMistakeCard({
       const msg =
         err instanceof Error && err.message.trim()
           ? err.message.trim()
-          : "网络或服务异常，请稍后重试";
+          : t.agent.cardPracticeActionNetworkError;
       setErrorByKey((prev) => ({ ...prev, [key]: msg }));
     } finally {
       setBusyIds((prev) => ({ ...prev, [key]: false }));
@@ -182,14 +184,14 @@ export default function PracticeAndMistakeCard({
   }
 
   const badgeText = isPracticeMode
-    ? `专项练习 · ${questions.length} 题`
+    ? t.agent.cardPracticeBadgePractice.replace("{count}", String(questions.length))
     : isMistakeMode
-      ? `间隔复习 · ${mistakes.length} 题`
+      ? t.agent.cardPracticeBadgeMistakeReview.replace("{count}", String(mistakes.length))
       : card.cardType === "mistake_created"
-        ? "已入错题本"
+        ? t.agent.cardPracticeBadgeMistakeCreated
         : card.cardType === "mistake_review"
-          ? "间隔复习"
-          : "变式练习";
+          ? t.agent.cardPracticeBadgeReview
+          : t.agent.cardPracticeBadgeVariant;
 
   const visibleQuestions = showAll ? questions : questions.slice(0, 5);
   const visibleMistakes = showAll ? mistakes : mistakes.slice(0, 5);
@@ -203,7 +205,7 @@ export default function PracticeAndMistakeCard({
         <div className="flex min-w-0 items-center gap-1.5">
           <BookOpenCheck className="h-3.5 w-3.5 shrink-0 text-[var(--role-primary)]" />
           <h4 className="truncate text-xs font-semibold text-[var(--ink-primary)]">
-            {card.title || "专项练题与错题巩固"}
+            {card.title || t.agent.cardPracticeTitle}
           </h4>
         </div>
         <span className="shrink-0 rounded-full border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-2 py-0.5 text-[10px] font-medium text-[var(--tone-success-ink)]">
@@ -249,7 +251,7 @@ export default function PracticeAndMistakeCard({
                   </div>
                   {typeof q.points === "number" && q.points > 0 && (
                     <span className="shrink-0 rounded-full border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-[var(--tone-info-ink)]">
-                      {q.points} 分
+                      {t.agent.cardPracticePoints.replace("{points}", String(q.points))}
                     </span>
                   )}
                 </div>
@@ -302,7 +304,9 @@ export default function PracticeAndMistakeCard({
                             : "text-[var(--tone-danger-ink)]"
                         }`}
                       >
-                        {isCorrect ? "回答正确！继续保持。" : "思路还差一步，可以展开提示或解析再看看。"}
+                        {isCorrect
+                          ? t.agent.cardPracticeCorrectFeedback
+                          : t.agent.cardPracticeIncorrectFeedback}
                       </p>
                     )}
                   </div>
@@ -318,7 +322,9 @@ export default function PracticeAndMistakeCard({
                       className="inline-flex items-center gap-1 rounded-md border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                     >
                       <HelpCircle className="h-3 w-3" aria-hidden="true" />
-                      <span>{hintOpen ? "收起提示" : "查看提示"}</span>
+                      <span>
+                        {hintOpen ? t.agent.cardPracticeHideHint : t.agent.cardPracticeShowHint}
+                      </span>
                     </button>
                   )}
                   {(refAns || q.explanation) && (
@@ -330,7 +336,11 @@ export default function PracticeAndMistakeCard({
                       className="inline-flex items-center gap-1 rounded-md border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                     >
                       <Sparkles className="h-3 w-3" aria-hidden="true" />
-                      <span>{answerOpen ? "收起解析" : "参考答案与解析"}</span>
+                      <span>
+                        {answerOpen
+                          ? t.agent.cardPracticeHideAnswer
+                          : t.agent.cardPracticeShowAnswer}
+                      </span>
                     </button>
                   )}
                   {q.addMistakeAction && onAction && (
@@ -339,7 +349,11 @@ export default function PracticeAndMistakeCard({
                       data-testid={`practice-add-mistake-${qKey}`}
                       disabled={addBusy || Boolean(addDone) || Boolean(addAwaiting)}
                       onClick={() =>
-                        void runInlineAction(addKey, q.addMistakeAction!, "已提交加入错题本")
+                        void runInlineAction(
+                          addKey,
+                          q.addMistakeAction!,
+                          t.agent.cardPracticeAddMistakeDone,
+                        )
                       }
                       className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-medium transition hover:opacity-90 disabled:opacity-75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                         addDone
@@ -363,7 +377,7 @@ export default function PracticeAndMistakeCard({
                         {addDone
                           ? addDone
                           : addAwaiting
-                            ? "待确认加入错题本"
+                            ? t.agent.cardPracticeAddMistakeAwaiting
                             : q.addMistakeAction.label}
                       </span>
                     </button>
@@ -383,7 +397,7 @@ export default function PracticeAndMistakeCard({
 
                 {hintOpen && q.hint && (
                   <div className="mt-2 rounded-md border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] p-2 text-[11px] text-[var(--tone-info-ink)]">
-                    <span className="font-semibold">思路提示：</span>
+                    <span className="font-semibold">{t.agent.cardPracticeHintLabel}</span>
                     <RichContentRenderer content={q.hint} compact />
                   </div>
                 )}
@@ -392,13 +406,13 @@ export default function PracticeAndMistakeCard({
                   <div className="mt-2 space-y-1 rounded-md border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] p-2 text-[11px] text-[var(--tone-success-ink)]">
                     {refAns && (
                       <div>
-                        <span className="font-semibold">参考答案：</span>
+                        <span className="font-semibold">{t.agent.cardPracticeRefAnswerLabel}</span>
                         <RichContentRenderer content={refAns} compact />
                       </div>
                     )}
                     {q.explanation && (
                       <div>
-                        <span className="font-semibold">解析：</span>
+                        <span className="font-semibold">{t.agent.cardPracticeExplanationLabel}</span>
                         <RichContentRenderer content={q.explanation} compact />
                       </div>
                     )}
@@ -417,12 +431,17 @@ export default function PracticeAndMistakeCard({
               {showAll ? (
                 <>
                   <ChevronUp className="h-3 w-3" />
-                  <span>收起多余题目</span>
+                  <span>{t.agent.cardPracticeCollapseQuestions}</span>
                 </>
               ) : (
                 <>
                   <ChevronDown className="h-3 w-3" />
-                  <span>展开全部 {questions.length} 道练习题</span>
+                  <span>
+                    {t.agent.cardPracticeExpandQuestions.replace(
+                      "{count}",
+                      String(questions.length),
+                    )}
+                  </span>
                 </>
               )}
             </button>
@@ -457,7 +476,7 @@ export default function PracticeAndMistakeCard({
                         </span>
                       )}
                       <span className="truncate font-semibold text-[var(--ink-primary)]">
-                        {m.knowledgePoint || "待复习错题"}
+                        {m.knowledgePoint || t.agent.cardPracticeMistakeDefaultTitle}
                       </span>
                     </div>
                     {m.questionText && (
@@ -477,7 +496,9 @@ export default function PracticeAndMistakeCard({
                     }
                     className="shrink-0 rounded-md border border-[var(--surface-border)] bg-[var(--surface-card)] px-1.5 py-0.5 text-[10px] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                   >
-                    {isExpanded ? "收起" : "详情"}
+                    {isExpanded
+                      ? t.agent.cardPracticeCollapseDetail
+                      : t.agent.cardPracticeShowDetail}
                   </button>
                 </div>
 
@@ -485,18 +506,24 @@ export default function PracticeAndMistakeCard({
                   <div className="mt-2 space-y-1 border-t border-[var(--surface-border)] pt-1.5 text-[10px] text-[var(--ink-secondary)]">
                     {m.errorReason && (
                       <p>
-                        <span className="font-semibold text-[var(--ink-primary)]">错因分析：</span>
+                        <span className="font-semibold text-[var(--ink-primary)]">
+                          {t.agent.cardPracticeErrorReasonLabel}
+                        </span>
                         {m.errorReason}
                       </p>
                     )}
                     {m.correctAnswer && (
                       <div>
-                        <span className="font-semibold text-[var(--ink-primary)]">正确思路：</span>
+                        <span className="font-semibold text-[var(--ink-primary)]">
+                          {t.agent.cardPracticeCorrectApproachLabel}
+                        </span>
                         <RichContentRenderer content={m.correctAnswer} compact />
                       </div>
                     )}
                     {typeof m.reps === "number" && (
-                      <p className="text-[var(--ink-muted)]">已复习 {m.reps} 次</p>
+                      <p className="text-[var(--ink-muted)]">
+                        {t.agent.cardPracticeReviewedReps.replace("{count}", String(m.reps))}
+                      </p>
                     )}
                   </div>
                 )}
@@ -504,14 +531,18 @@ export default function PracticeAndMistakeCard({
                 {ratings.length > 0 && onAction && (
                   <div className="mt-2 space-y-1.5 border-t border-[var(--surface-border)] pt-2">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-[10px] text-[var(--ink-muted)]">本次记忆评分：</span>
+                      <span className="text-[10px] text-[var(--ink-muted)]">
+                        {t.agent.cardPracticeMemoryRatingLabel}
+                      </span>
                       {ratedLabel ? (
                         <span
                           data-testid={`mistake-rating-completed-${mKey}`}
                           className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-2 py-0.5 text-[10px] font-medium text-[var(--tone-success-ink)]"
                         >
                           <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
-                          <span>已提交：{ratedLabel}</span>
+                          <span>
+                            {t.agent.cardPracticeRatingSubmitted.replace("{label}", ratedLabel)}
+                          </span>
                         </span>
                       ) : awaitingRating ? (
                         <span
@@ -519,7 +550,12 @@ export default function PracticeAndMistakeCard({
                           className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2 py-0.5 text-[10px] font-medium text-[var(--tone-warning-ink)]"
                         >
                           <Clock className="h-3 w-3" aria-hidden="true" />
-                          <span>待确认：{awaitingRating.doneLabel}</span>
+                          <span>
+                            {t.agent.cardPracticeRatingAwaiting.replace(
+                              "{label}",
+                              awaitingRating.doneLabel,
+                            )}
+                          </span>
                         </span>
                       ) : (
                         ratings.map((act) => (
@@ -566,12 +602,14 @@ export default function PracticeAndMistakeCard({
               {showAll ? (
                 <>
                   <ChevronUp className="h-3 w-3" />
-                  <span>收起部分错题</span>
+                  <span>{t.agent.cardPracticeCollapseMistakes}</span>
                 </>
               ) : (
                 <>
                   <ChevronDown className="h-3 w-3" />
-                  <span>展开全部 {mistakes.length} 道待复习错题</span>
+                  <span>
+                    {t.agent.cardPracticeExpandMistakes.replace("{count}", String(mistakes.length))}
+                  </span>
                 </>
               )}
             </button>
@@ -616,7 +654,7 @@ export default function PracticeAndMistakeCard({
 
       {truncated && (
         <p className="mt-2 text-[10px] text-[var(--ink-muted)]">
-          仅展示部分精选条目，可前往错题与练习中心查看完整列表。
+          {t.agent.cardPracticeTruncatedHint}
         </p>
       )}
 

@@ -1,6 +1,7 @@
 import { ArrowRight, ChevronDown, ChevronUp, GitBranch } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { AgentResultCardAction } from "../../../../shared/types";
+import { useI18n } from "../../../i18n/context";
 import { AgentCardActionBar } from "../AgentCardActionBar";
 import type { SpecializedCardProps } from "./TimetableConflictPreviewCard";
 
@@ -35,6 +36,7 @@ export default function KnowledgeGraphMiniCard({
   onAction,
   onFollowUp,
 }: SpecializedCardProps) {
+  const { t } = useI18n();
   const payload = (card.uiPayload ?? {}) as Record<string, unknown>;
   const nodes = useMemo(
     () => (Array.isArray(payload.nodes) ? (payload.nodes as KGNode[]) : []),
@@ -106,11 +108,13 @@ export default function KnowledgeGraphMiniCard({
         <div className="flex min-w-0 items-center gap-1.5">
           <GitBranch className="h-3.5 w-3.5 shrink-0 text-[var(--role-primary)]" />
           <h4 className="truncate text-xs font-semibold text-[var(--ink-primary)]">
-            {card.title || "知识图谱诊断微视图"}
+            {card.title || t.agent.cardKgTitle}
           </h4>
         </div>
         <span className="shrink-0 rounded-full bg-[var(--role-soft)] px-2 py-0.5 text-[10px] font-medium text-[var(--role-soft-ink)]">
-          {masteredCount}/{totalNodes} 已掌握
+          {t.agent.cardKgMasteredCount
+            .replace("{mastered}", String(masteredCount))
+            .replace("{total}", String(totalNodes))}
         </span>
       </div>
 
@@ -122,12 +126,14 @@ export default function KnowledgeGraphMiniCard({
         <div className="mt-2 space-y-1.5">
           <div className="flex items-center justify-between text-[10px] text-[var(--ink-muted)]">
             <span>
-              薄弱优先知识点
-              {selectedNode ? ` · 已聚焦「${selectedNode.nameZh}」` : ""}
+              {t.agent.cardKgWeakPriorityHeading}
+              {selectedNode
+                ? ` · ${t.agent.cardKgFocusedTopic.replace("{topic}", selectedNode.nameZh)}`
+                : ""}
             </span>
             {weakCount > 0 && (
               <span className="font-medium text-[var(--tone-danger-ink)]">
-                {weakCount} 项待突破
+                {t.agent.cardKgWeakCount.replace("{count}", String(weakCount))}
               </span>
             )}
           </div>
@@ -168,12 +174,14 @@ export default function KnowledgeGraphMiniCard({
               {showAllNodes ? (
                 <>
                   <ChevronUp className="h-3 w-3" />
-                  <span>收起部分知识点</span>
+                  <span>{t.agent.cardKgCollapseNodes}</span>
                 </>
               ) : (
                 <>
                   <ChevronDown className="h-3 w-3" />
-                  <span>展开全部 {nodes.length} 个知识点</span>
+                  <span>
+                    {t.agent.cardKgExpandNodes.replace("{count}", String(nodes.length))}
+                  </span>
                 </>
               )}
             </button>
@@ -186,7 +194,9 @@ export default function KnowledgeGraphMiniCard({
           data-testid="agent-card-kg-edges"
           className="mt-2 space-y-1 border-t border-[var(--surface-border)] pt-2"
         >
-          <p className="text-[10px] font-semibold text-[var(--ink-muted)]">前置依赖链路</p>
+          <p className="text-[10px] font-semibold text-[var(--ink-muted)]">
+            {t.agent.cardKgPrerequisiteHeading}
+          </p>
           <div className="flex flex-wrap gap-1.5">
             {edges.slice(0, 6).map((edge, idx) => (
               <span
@@ -206,7 +216,7 @@ export default function KnowledgeGraphMiniCard({
 
       {truncated && (
         <p className="mt-2 text-[10px] text-[var(--ink-muted)]">
-          仅展示部分薄弱节点与先修链路，可前往知识图谱页查看完整图谱。
+          {t.agent.cardKgTruncatedHint}
         </p>
       )}
 

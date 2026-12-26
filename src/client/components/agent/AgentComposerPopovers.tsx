@@ -14,7 +14,7 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { AgentFocusedEntity, Locale } from "../../../shared/types";
 import { getEntityKey } from "../../lib/agent-store";
 import {
@@ -25,6 +25,7 @@ import {
   MENTION_SEARCH_DEBOUNCE_MS,
   type SlashCommandItem,
 } from "../../lib/composer-commands";
+import { safeScrollIntoView } from "../../lib/motion";
 import {
   searchGlobalEntities,
   type GlobalSearchEntityType,
@@ -54,6 +55,17 @@ function renderEntityTypeIcon(entityType: GlobalSearchEntityType): ReactNode {
   }
 }
 
+export function getMentionOptionId(
+  prefix: string,
+  item: Pick<GlobalSearchItem, "entityType" | "id">,
+): string {
+  return `${prefix}-option-${item.entityType}-${item.id}`;
+}
+
+export function getSlashOptionId(prefix: string, cmd: Pick<SlashCommandItem, "id">): string {
+  return `${prefix}-option-${cmd.id}`;
+}
+
 export interface AgentMentionPopoverProps {
   query: string;
   groups: GlobalSearchGroup[];
@@ -63,6 +75,8 @@ export interface AgentMentionPopoverProps {
   error: string | null;
   attachedEntityKeys: ReadonlySet<string>;
   locale: Locale;
+  listboxId?: string;
+  optionIdPrefix?: string;
   onSelect: (item: GlobalSearchItem) => void;
   onHighlight: (index: number) => void;
   onClose: () => void;
@@ -80,11 +94,16 @@ export function AgentMentionPopover({
   error,
   attachedEntityKeys,
   locale,
+  listboxId,
+  optionIdPrefix,
   onSelect,
   onHighlight,
   onClose,
 }: AgentMentionPopoverProps) {
   const isEn = locale === "en";
+  const generatedId = useId();
+  const resolvedListboxId = listboxId ?? `agent-mention-listbox-${generatedId}`;
+  const resolvedOptionPrefix = optionIdPrefix ?? resolvedListboxId;
   const trimmed = query.trim();
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const optionRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
@@ -100,12 +119,10 @@ export function AgentMentionPopover({
     return map;
   }, [flatItems]);
 
-  // 键盘上下切换时，确保当前高亮项自动滚入可视区
+  // 键盘上下切换时，使用 safeScrollIntoView 确保当前高亮项滚入可视区并遵守 prefers-reduced-motion
   useEffect(() => {
     const activeEl = optionRefs.current.get(activeIndex);
-    if (activeEl && typeof activeEl.scrollIntoView === "function") {
-      activeEl.scrollIntoView({ block: "nearest" });
-    }
+    safeScrollIntoView(activeEl, { block: "nearest" });
   }, [activeIndex, flatItems.length]);
 
   // 点击浮层及所属输入区之外的区域时自动收起浮层
@@ -134,6 +151,7 @@ export function AgentMentionPopover({
   return (
     <div
       ref={popoverRef}
+      id={resolvedListboxId}
       role="listbox"
       aria-label={isEn ? "Mention context entity" : "引用跨页面实体"}
       data-testid="agent-mention-popover"
@@ -218,6 +236,7 @@ export function AgentMentionPopover({
                     return (
                       <button
                         key={`${item.entityType}:${item.id}`}
+                        id={getMentionOptionId(resolvedOptionPrefix, item)}
                         ref={(el) => {
                           if (el) {
                             optionRefs.current.set(flatIdx, el);
@@ -295,6 +314,8 @@ export interface AgentSlashCommandPopoverProps {
   commands: SlashCommandItem[];
   activeIndex: number;
   locale: Locale;
+  listboxId?: string;
+  optionIdPrefix?: string;
   onSelect: (cmd: SlashCommandItem) => void;
   onHighlight: (index: number) => void;
   onClose: () => void;
@@ -308,22 +329,25 @@ export function AgentSlashCommandPopover({
   commands,
   activeIndex,
   locale,
+  listboxId,
+  optionIdPrefix,
   onSelect,
   onHighlight,
   onClose,
 }: AgentSlashCommandPopoverProps) {
   const isEn = locale === "en";
+  const generatedId = useId();
+  const resolvedListboxId = listboxId ?? `agent-slash-listbox-${generatedId}`;
+  const resolvedOptionPrefix = optionIdPrefix ?? resolvedListboxId;
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const optionRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
-  // 键盘上下切换时，确保当前高亮指令自动滚入可视区
+  // 键盘上下切换时，使用 safeScrollIntoView 确保当前高亮指令滚入可视区并遵守 prefers-reduced-motion
   useEffect(() => {
     const activeEl = optionRefs.current.get(activeIndex);
-    if (activeEl && typeof activeEl.scrollIntoView === "function") {
-      activeEl.scrollIntoView({ block: "nearest" });
-    }
+    safeScrollIntoView(activeEl, { block: "nearest" });
   }, [activeIndex, commands.length]);
 
   // 点击浮层及所属输入区之外的区域时自动收起指令浮层
@@ -345,6 +369,7 @@ export function AgentSlashCommandPopover({
   return (
     <div
       ref={popoverRef}
+      id={resolvedListboxId}
       role="listbox"
       aria-label={isEn ? "Slash commands" : "斜杠快捷指令"}
       data-testid="agent-slash-popover"
@@ -385,6 +410,7 @@ export function AgentSlashCommandPopover({
               return (
                 <button
                   key={cmd.id}
+                  id={getSlashOptionId(resolvedOptionPrefix, cmd)}
                   ref={(el) => {
                     if (el) {
                       optionRefs.current.set(idx, el);
@@ -460,6 +486,8 @@ export function AgentManualEntityPicker({
   onClose,
 }: AgentManualEntityPickerProps) {
   const isEn = locale === "en";
+  const pickerId = useId();
+  const listboxId = `agent-manual-entity-listbox-${pickerId}`;
   const [query, setQuery] = useState("");
   const [groups, setGroups] = useState<GlobalSearchGroup[]>([]);
   const [flatItems, setFlatItems] = useState<GlobalSearchItem[]>([]);
@@ -563,6 +591,11 @@ export function AgentManualEntityPicker({
     }
   }
 
+  const activeOptionItem = flatItems[activeIndex];
+  const activeDescendantId = activeOptionItem
+    ? getMentionOptionId(listboxId, activeOptionItem)
+    : undefined;
+
   return (
     <div
       data-testid="agent-manual-entity-picker"
@@ -577,6 +610,11 @@ export function AgentManualEntityPicker({
         <input
           ref={inputRef}
           type="search"
+          role="combobox"
+          aria-autocomplete="list"
+          aria-expanded={open}
+          aria-controls={listboxId}
+          aria-activedescendant={activeDescendantId}
           data-testid="agent-manual-entity-search-input"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
@@ -613,6 +651,8 @@ export function AgentManualEntityPicker({
         error={error}
         attachedEntityKeys={attachedEntityKeys}
         locale={locale}
+        listboxId={listboxId}
+        optionIdPrefix={listboxId}
         onSelect={handleSelect}
         onHighlight={setActiveIndex}
         onClose={onClose}

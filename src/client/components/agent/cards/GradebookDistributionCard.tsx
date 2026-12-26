@@ -1,6 +1,7 @@
 import { BarChart3, ChevronDown, ChevronUp, UserRoundSearch } from "lucide-react";
 import { useState } from "react";
 import type { AgentResultCardAction } from "../../../../shared/types";
+import { useI18n } from "../../../i18n/context";
 import { AgentCardActionBar } from "../AgentCardActionBar";
 import type { SpecializedCardProps } from "./TimetableConflictPreviewCard";
 
@@ -55,6 +56,7 @@ export default function GradebookDistributionCard({
   onAction,
   onFollowUp,
 }: SpecializedCardProps) {
+  const { t } = useI18n();
   const payload = (card.uiPayload ?? {}) as Record<string, unknown>;
   const bands = Array.isArray(payload.bands) ? (payload.bands as ScoreBandItem[]) : [];
   const atRisk = Array.isArray(payload.atRiskStudents)
@@ -75,12 +77,15 @@ export default function GradebookDistributionCard({
         <div className="flex min-w-0 items-center gap-1.5">
           <BarChart3 className="h-3.5 w-3.5 shrink-0 text-[var(--role-primary)]" />
           <h4 className="truncate text-xs font-semibold text-[var(--ink-primary)]">
-            {card.title || "班级成绩分档分布"}
+            {card.title || t.agent.cardGradebookTitle}
           </h4>
         </div>
         {avg !== null && (
           <span className="shrink-0 rounded-full bg-[var(--role-soft)] px-2 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--role-soft-ink)]">
-            均分 {avg}%{passRate !== null ? ` · 及格 ${passRate}%` : ""}
+            {t.agent.cardGradebookAvgLabel.replace("{avg}", String(avg))}
+            {passRate !== null
+              ? t.agent.cardGradebookPassRateSuffix.replace("{rate}", String(passRate))
+              : ""}
           </span>
         )}
       </div>
@@ -99,7 +104,9 @@ export default function GradebookDistributionCard({
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-medium">{band.label}</span>
                   <span className="font-semibold tabular-nums">
-                    {band.count} 人 ({band.percent}%)
+                    {t.agent.cardGradebookBandCount
+                      .replace("{count}", String(band.count))
+                      .replace("{percent}", String(band.percent))}
                   </span>
                 </div>
                 <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-card)]/70">
@@ -118,7 +125,9 @@ export default function GradebookDistributionCard({
         <div className="mt-2 space-y-1.5 border-t border-[var(--surface-border)] pt-2">
           <p className="inline-flex items-center gap-1 text-[10px] font-semibold text-[var(--ink-muted)]">
             <UserRoundSearch className="h-3 w-3" aria-hidden="true" />
-            <span>预警学生下钻 ({atRisk.length})</span>
+            <span>
+              {t.agent.cardGradebookAtRiskHeading.replace("{count}", String(atRisk.length))}
+            </span>
           </p>
           <div className="space-y-1">
             {visibleAtRisk.map((stu) => (
@@ -157,12 +166,14 @@ export default function GradebookDistributionCard({
               {showAllAtRisk ? (
                 <>
                   <ChevronUp className="h-3 w-3" />
-                  <span>收起部分预警学生</span>
+                  <span>{t.agent.cardGradebookCollapseAtRisk}</span>
                 </>
               ) : (
                 <>
                   <ChevronDown className="h-3 w-3" />
-                  <span>展开全部 {atRisk.length} 名预警学生</span>
+                  <span>
+                    {t.agent.cardGradebookExpandAtRisk.replace("{count}", String(atRisk.length))}
+                  </span>
                 </>
               )}
             </button>
@@ -172,7 +183,7 @@ export default function GradebookDistributionCard({
 
       {truncated && (
         <p className="mt-2 text-[10px] text-[var(--ink-muted)]">
-          预警名单已按上限截断，可前往成绩册工作区查看完整班级名单。
+          {t.agent.cardGradebookTruncatedHint}
         </p>
       )}
 

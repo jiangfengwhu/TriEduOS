@@ -1,6 +1,7 @@
 import { AlertTriangle, Calendar, CheckCircle2, ChevronDown, ChevronUp } from "lucide-react";
 import { useState } from "react";
 import type { AgentResultCard } from "../../../../shared/types";
+import { useI18n } from "../../../i18n/context";
 import { AgentCardActionBar, type CardActionHandler } from "../AgentCardActionBar";
 
 interface TimetableSlotPreview {
@@ -35,27 +36,26 @@ export interface SpecializedCardProps {
   onFollowUp?: (prompt: string) => Promise<void> | void;
 }
 
-const DAY_LABELS: Record<string, string> = {
-  Mon: "周一",
-  Tue: "周二",
-  Wed: "周三",
-  Thu: "周四",
-  Fri: "周五",
-  Sat: "周六",
-  Sun: "周日",
-};
-
-const CONFLICT_TYPE_LABELS: Record<string, string> = {
-  class: "班级冲突",
-  teacher: "教师冲突",
-  room: "教室冲突",
-};
-
 export default function TimetableConflictPreviewCard({
   card,
   onAction,
   onFollowUp,
 }: SpecializedCardProps) {
+  const { t } = useI18n();
+  const dayLabels: Record<string, string> = {
+    Mon: t.agent.cardTimetableDayMon,
+    Tue: t.agent.cardTimetableDayTue,
+    Wed: t.agent.cardTimetableDayWed,
+    Thu: t.agent.cardTimetableDayThu,
+    Fri: t.agent.cardTimetableDayFri,
+    Sat: t.agent.cardTimetableDaySat,
+    Sun: t.agent.cardTimetableDaySun,
+  };
+  const conflictTypeLabels: Record<string, string> = {
+    class: t.agent.cardTimetableConflictClass,
+    teacher: t.agent.cardTimetableConflictTeacher,
+    room: t.agent.cardTimetableConflictRoom,
+  };
   const payload = (card.uiPayload ?? {}) as Record<string, unknown>;
   const conflictCount = typeof payload.conflictCount === "number" ? payload.conflictCount : 0;
   const days = Array.isArray(payload.days) ? (payload.days as TimetableDayGroup[]) : [];
@@ -82,7 +82,7 @@ export default function TimetableConflictPreviewCard({
         <div className="flex min-w-0 items-center gap-1.5">
           <Calendar className="h-3.5 w-3.5 shrink-0 text-[var(--role-primary)]" />
           <h4 className="truncate text-xs font-semibold text-[var(--ink-primary)]">
-            {card.title || "课表冲突预览"}
+            {card.title || t.agent.cardTimetableTitle}
           </h4>
         </div>
         <span
@@ -97,7 +97,11 @@ export default function TimetableConflictPreviewCard({
           ) : (
             <CheckCircle2 className="h-2.5 w-2.5" aria-hidden="true" />
           )}
-          <span>{conflictCount > 0 ? `${conflictCount} 处冲突` : "无冲突"}</span>
+          <span>
+            {conflictCount > 0
+              ? t.agent.cardTimetableConflictCount.replace("{count}", String(conflictCount))
+              : t.agent.cardTimetableNoConflict}
+          </span>
         </span>
       </div>
 
@@ -107,15 +111,17 @@ export default function TimetableConflictPreviewCard({
 
       {flatConflicts.length > 0 && (
         <div className="mt-2 space-y-1 rounded-lg border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] p-2">
-          <p className="text-[11px] font-semibold text-[var(--tone-danger-ink)]">冲突明细</p>
+          <p className="text-[11px] font-semibold text-[var(--tone-danger-ink)]">
+            {t.agent.cardTimetableConflictDetails}
+          </p>
           {visibleConflicts.map((c, idx) => (
             <div
               key={`${c.type}-${c.dayOfWeek}-${idx}`}
               className="flex items-start justify-between gap-2 text-[11px] text-[var(--tone-danger-ink)]"
             >
               <span className="min-w-0 flex-1 break-words">
-                [{CONFLICT_TYPE_LABELS[c.type ?? ""] || c.type}]{" "}
-                {DAY_LABELS[c.dayOfWeek ?? ""] || c.dayOfWeek} {c.startTime}-{c.endTime}{" "}
+                [{conflictTypeLabels[c.type ?? ""] || c.type}]{" "}
+                {dayLabels[c.dayOfWeek ?? ""] || c.dayOfWeek} {c.startTime}-{c.endTime}{" "}
                 {c.entityLabel || c.conflictingSubject || ""}
               </span>
             </div>
@@ -129,12 +135,17 @@ export default function TimetableConflictPreviewCard({
               {showAllConflicts ? (
                 <>
                   <ChevronUp className="h-3 w-3" />
-                  <span>收起冲突明细</span>
+                  <span>{t.agent.cardTimetableCollapseConflicts}</span>
                 </>
               ) : (
                 <>
                   <ChevronDown className="h-3 w-3" />
-                  <span>展开全部 {flatConflicts.length} 条冲突</span>
+                  <span>
+                    {t.agent.cardTimetableExpandConflicts.replace(
+                      "{count}",
+                      String(flatConflicts.length),
+                    )}
+                  </span>
                 </>
               )}
             </button>
@@ -147,7 +158,7 @@ export default function TimetableConflictPreviewCard({
           {visibleDays.map((group) => (
             <div key={group.dayOfWeek} className="space-y-1">
               <p className="text-[10px] font-semibold text-[var(--ink-muted)]">
-                {DAY_LABELS[group.dayOfWeek] || group.dayOfWeek}
+                {dayLabels[group.dayOfWeek] || group.dayOfWeek}
               </p>
               <div className="space-y-1">
                 {(group.slots ?? []).slice(0, showAllDays ? undefined : 4).map((slot, sIdx) => (
@@ -179,12 +190,12 @@ export default function TimetableConflictPreviewCard({
               {showAllDays ? (
                 <>
                   <ChevronUp className="h-3 w-3" />
-                  <span>收起完整课表</span>
+                  <span>{t.agent.cardTimetableCollapseSchedule}</span>
                 </>
               ) : (
                 <>
                   <ChevronDown className="h-3 w-3" />
-                  <span>展开全部节次</span>
+                  <span>{t.agent.cardTimetableExpandSchedule}</span>
                 </>
               )}
             </button>
@@ -194,7 +205,7 @@ export default function TimetableConflictPreviewCard({
 
       {truncated && (
         <p className="mt-2 text-[10px] text-[var(--ink-muted)]">
-          课表数据已按上限截断，可前往课表管理页查看完整周视图。
+          {t.agent.cardTimetableTruncatedHint}
         </p>
       )}
 
