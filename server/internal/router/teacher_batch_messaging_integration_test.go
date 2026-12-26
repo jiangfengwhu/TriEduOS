@@ -17,6 +17,7 @@ import (
 func TestTeacherBatchMessaging_IdempotencyIsolationAuditAndRateLimit(t *testing.T) {
 	env := setupPhase2AEnv(t)
 	// Replace engine with a tight per-teacher batch rate limiter (3 req / min) to verify 429 behavior deterministically.
+	var batchAIMetering *service.AIMeteringService
 	env.engine = New(Dependencies{
 		Config: config.Config{
 			AppEnv:            "test",
@@ -29,6 +30,16 @@ func TestTeacherBatchMessaging_IdempotencyIsolationAuditAndRateLimit(t *testing.
 		DB:                   env.pool,
 		Storage:              env.store,
 		BatchSendRateLimiter: middleware.NewBoundedRateLimiter(3, time.Minute, 100),
+		OnAIMeteringReady: func(m *service.AIMeteringService) {
+			batchAIMetering = m
+		},
+	})
+	t.Cleanup(func() {
+		if batchAIMetering != nil {
+			shutCtx, shutCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer shutCancel()
+			_ = batchAIMetering.Shutdown(shutCtx)
+		}
 	})
 
 	ctx := context.Background()

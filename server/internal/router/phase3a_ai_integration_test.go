@@ -128,6 +128,7 @@ func TestPhase3A_CoreAIEndpoints_ProvidersTestChatAndSSE(t *testing.T) {
 	if chatBody["provider"] != "custom" || !strings.Contains(chatBody["reply"].(string), "上游 OpenAI 兼容模型") {
 		t.Fatalf("unexpected chat JSON response: %+v", chatBody)
 	}
+	env.flushAIMetering(t)
 	var logCount int
 	if err := env.pool.QueryRow(context.Background(), `SELECT COUNT(*) FROM ai_usage_logs`).Scan(&logCount); err != nil {
 		t.Fatalf("query ai_usage_logs failed: %v", err)

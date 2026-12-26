@@ -19,6 +19,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/config"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/db"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/storage"
 )
 
@@ -118,6 +119,16 @@ func setupBadgeSummaryEnv(t *testing.T) *badgeSummaryTestEnv {
 		},
 		DB:      pool,
 		Storage: store,
+		OnAIMeteringReady: func(m *service.AIMeteringService) {
+			baseEnv.aiMetering = m
+		},
+	})
+	t.Cleanup(func() {
+		if baseEnv.aiMetering != nil {
+			shutCtx, shutCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer shutCancel()
+			_ = baseEnv.aiMetering.Shutdown(shutCtx)
+		}
 	})
 
 	return &badgeSummaryTestEnv{

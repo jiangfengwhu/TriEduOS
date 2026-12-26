@@ -615,8 +615,13 @@ sync_logrotate_config() {
   run_priv_cmd "${need_priv}" install -m 0644 "${src}" "${LOGROTATE_CONF_TARGET}"
 
   if command -v "${LOGROTATE_BIN}" >/dev/null 2>&1; then
-    if ! run_priv_cmd "${need_priv}" "${LOGROTATE_BIN}" -d "${LOGROTATE_CONF_TARGET}" >/dev/null 2>&1; then
+    local lr_output=""
+    if ! lr_output="$(run_priv_cmd "${need_priv}" "${LOGROTATE_BIN}" -d "${LOGROTATE_CONF_TARGET}" 2>&1)"; then
       log "错误：logrotate -d 校验失败！立即恢复原 logrotate 配置并中止同步。"
+      if [[ -n "${lr_output}" ]]; then
+        log "logrotate -d 校验失败详情："
+        printf '%s\n' "${lr_output}" >&2
+      fi
       if [[ "${had_lr}" == "1" ]]; then
         run_priv_cmd "${need_priv}" mv -f "${backup_lr}" "${LOGROTATE_CONF_TARGET}"
       else
