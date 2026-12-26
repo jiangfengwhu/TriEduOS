@@ -1,6 +1,7 @@
 package router
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -204,8 +205,20 @@ func New(deps Dependencies) *gin.Engine {
 	}
 	aiGovernor := middleware.NewAIGovernor(middleware.AIGovernanceConfig{
 		QuotaProvider: aiMeteringStore,
-		IsProd:        isProd,
+		SchoolBYOKChecker: func(ctx context.Context, schoolID string) (bool, error) {
+			cfg, err := schoolAISvc.ResolveSchoolAIConfig(ctx, schoolID)
+			if err != nil {
+				return false, err
+			}
+			return cfg != nil && strings.TrimSpace(cfg.APIKey) != "", nil
+		},
+		IsProd: isProd,
 	})
+	aiMeteringSvc.SetGovernanceCallbacks(
+		aiGovernor.InvalidateQuotaPolicy,
+		aiGovernor.AddDailyPlatformTokens,
+		aiGovernor.InvalidateDailyPlatformTokens,
+	)
 
 	mailer := deps.Mailer
 	if mailer == nil {
@@ -235,6 +248,7 @@ func New(deps Dependencies) *gin.Engine {
 	textbookHandler := handler.NewTextbookHandler(textbookSvc, deps.Authenticator, isProd)
 	asgHandler := handler.NewAssignmentHandler(asgSvc, deps.Authenticator, isProd)
 	mistakeHandler := handler.NewMistakeHandler(mistakeSvc, deps.Authenticator, isProd)
+	mistakeHandler.SetGovernor(aiGovernor)
 
 	// Wave 1 teacher workflows handler
 	twHandler := handler.NewTeacherWorkflowHandler(twSvc, deps.Authenticator, isProd)

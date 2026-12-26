@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -25,10 +26,13 @@ const (
 	DefaultAISchoolRPM         = 180
 	DefaultAIUserMaxConcurrent = 4
 	DefaultAISchoolMaxConcurr  = 24
-	defaultGovernancePeekBytes = 128 << 10 // 128 KiB peek to detect BYOK apiKey
+	defaultGovernancePeekBytes = apierror.LargePayloadMaxJSONBodyBytes // 10 MiB max body scan for multimodal BYOK
 	defaultQuotaPolicyCacheTTL = 30 * time.Second
 	defaultDailyUsageCacheTTL  = 10 * time.Second
+	defaultSchoolBYOKCacheTTL  = 15 * time.Second
 	defaultGovCacheMaxEntries  = 4096
+
+	govConcurrencySlotKey = "_ai_governor_concurrency_slot"
 )
 
 type rpmBucketTable struct {
@@ -59,15 +63,34 @@ type dailyUsageCacheEntry struct {
 	elem      *list.Element
 }
 
+type schoolBYOKCacheEntry struct {
+	schoolID  string
+	enabled   bool
+	expiresAt time.Time
+	elem      *list.Element
+}
+
+type govConcurrencySlot struct {
+	release   func()
+	handedOff atomic.Bool
+}
+
 // AIQuotaProvider supplies school/role quota policies and daily platform token usage.
 type AIQuotaProvider interface {
 	GetEffectiveQuotaPolicy(ctx context.Context, schoolID, role string) (*repository.AIQuotaPolicy, error)
 	GetDailyPlatformTokens(ctx context.Context, schoolID, role string, date time.Time) (int64, error)
 }
 
+// SchoolBYOKProvider is an optional interface that an AIQuotaProvider may implement to
+// report whether a school has an active school-level BYOK configuration.
+type SchoolBYOKProvider interface {
+	HasActiveSchoolBYOK(ctx context.Context, schoolID string) (bool, error)
+}
+
 // AIGovernanceConfig configures multi-dimensional AI & Agent rate limiting, concurrency, and daily token quota checks.
 type AIGovernanceConfig struct {
 	QuotaProvider       AIQuotaProvider
+	SchoolBYOKChecker   func(ctx context.Context, schoolID string) (bool, error)
 	DefaultUserRPM      int
 	DefaultSchoolRPM    int
 	DefaultUserConcurr  int
@@ -75,15 +98,17 @@ type AIGovernanceConfig struct {
 	RPMWindow           time.Duration
 	PolicyCacheTTL      time.Duration // <=0 uses default (30s)
 	DailyUsageCacheTTL  time.Duration // <=0 uses default (10s)
+	SchoolBYOKCacheTTL  time.Duration // <=0 uses default (15s)
 	IsProd              bool
 	Now                 func() time.Time
 }
 
 // AIGovernor enforces RPM, in-flight concurrency semaphores, and daily platform token quotas
-// across all AI and Agent write endpoints. BYOK requests (non-empty apiKey) are exempt from
-// daily platform token quota deduction/rejection, while still subject to RPM and concurrency limits.
+// across all AI and Agent write endpoints. Request-level and school-level BYOK requests are
+// exempt from daily platform token quota deduction/rejection, while still subject to RPM and concurrency limits.
 type AIGovernor struct {
 	quotaProvider       AIQuotaProvider
+	schoolBYOKChecker   func(ctx context.Context, schoolID string) (bool, error)
 	defaultUserRPM      int
 	defaultSchoolRPM    int
 	defaultUserConcurr  int
@@ -91,6 +116,7 @@ type AIGovernor struct {
 	rpmWindow           time.Duration
 	policyCacheTTL      time.Duration
 	dailyUsageCacheTTL  time.Duration
+	schoolBYOKCacheTTL  time.Duration
 	isProd              bool
 	now                 func() time.Time
 
@@ -106,6 +132,8 @@ type AIGovernor struct {
 	policyLRU       *list.List
 	dailyUsageCache map[string]*dailyUsageCacheEntry
 	dailyUsageLRU   *list.List
+	schoolBYOKCache map[string]*schoolBYOKCacheEntry
+	schoolBYOKLRU   *list.List
 	cacheMaxEntries int
 }
 
@@ -133,12 +161,23 @@ func NewAIGovernor(cfg AIGovernanceConfig) *AIGovernor {
 	if dailyTTL <= 0 {
 		dailyTTL = defaultDailyUsageCacheTTL
 	}
+	schoolBYOKTTL := cfg.SchoolBYOKCacheTTL
+	if schoolBYOKTTL <= 0 {
+		schoolBYOKTTL = defaultSchoolBYOKCacheTTL
+	}
 	nowFn := cfg.Now
 	if nowFn == nil {
 		nowFn = func() time.Time { return time.Now().UTC() }
 	}
+	byokChecker := cfg.SchoolBYOKChecker
+	if byokChecker == nil && cfg.QuotaProvider != nil {
+		if p, ok := cfg.QuotaProvider.(SchoolBYOKProvider); ok {
+			byokChecker = p.HasActiveSchoolBYOK
+		}
+	}
 	return &AIGovernor{
 		quotaProvider:       cfg.QuotaProvider,
+		schoolBYOKChecker:   byokChecker,
 		defaultUserRPM:      cfg.DefaultUserRPM,
 		defaultSchoolRPM:    cfg.DefaultSchoolRPM,
 		defaultUserConcurr:  cfg.DefaultUserConcurr,
@@ -146,6 +185,7 @@ func NewAIGovernor(cfg AIGovernanceConfig) *AIGovernor {
 		rpmWindow:           cfg.RPMWindow,
 		policyCacheTTL:      policyTTL,
 		dailyUsageCacheTTL:  dailyTTL,
+		schoolBYOKCacheTTL:  schoolBYOKTTL,
 		isProd:              cfg.IsProd,
 		now:                 nowFn,
 		userRPMBuckets:      newRPMBucketTable(),
@@ -157,6 +197,8 @@ func NewAIGovernor(cfg AIGovernanceConfig) *AIGovernor {
 		policyLRU:           list.New(),
 		dailyUsageCache:     make(map[string]*dailyUsageCacheEntry),
 		dailyUsageLRU:       list.New(),
+		schoolBYOKCache:     make(map[string]*schoolBYOKCacheEntry),
+		schoolBYOKLRU:       list.New(),
 		cacheMaxEntries:     defaultGovCacheMaxEntries,
 	}
 }
@@ -255,6 +297,109 @@ func (g *AIGovernor) InvalidateDailyPlatformTokens(schoolID string) {
 		}
 	}
 	g.cacheMu.Unlock()
+}
+
+// InvalidateSchoolBYOK 主动失效指定学校的校级 BYOK 状态缓存（保存/停用/删除校级 AI 配置时调用）。
+func (g *AIGovernor) InvalidateSchoolBYOK(schoolID string) {
+	if g == nil {
+		return
+	}
+	sid := strings.TrimSpace(schoolID)
+	if sid == "" {
+		return
+	}
+	g.cacheMu.Lock()
+	if entry, ok := g.schoolBYOKCache[sid]; ok {
+		if g.schoolBYOKLRU != nil && entry.elem != nil {
+			g.schoolBYOKLRU.Remove(entry.elem)
+		}
+		delete(g.schoolBYOKCache, sid)
+	}
+	g.cacheMu.Unlock()
+}
+
+// InvalidateAllSchoolBYOK 清空全部校级 BYOK 状态缓存。
+func (g *AIGovernor) InvalidateAllSchoolBYOK() {
+	if g == nil {
+		return
+	}
+	g.cacheMu.Lock()
+	g.schoolBYOKCache = make(map[string]*schoolBYOKCacheEntry)
+	g.schoolBYOKLRU = list.New()
+	g.cacheMu.Unlock()
+}
+
+func (g *AIGovernor) hasSchoolBYOK(ctx context.Context, schoolID string) bool {
+	if g == nil || g.schoolBYOKChecker == nil {
+		return false
+	}
+	sid := strings.TrimSpace(schoolID)
+	if sid == "" {
+		return false
+	}
+	now := g.now()
+
+	g.cacheMu.Lock()
+	if entry, ok := g.schoolBYOKCache[sid]; ok {
+		if now.Before(entry.expiresAt) {
+			if g.schoolBYOKLRU != nil && entry.elem != nil {
+				g.schoolBYOKLRU.MoveToFront(entry.elem)
+			}
+			enabled := entry.enabled
+			g.cacheMu.Unlock()
+			return enabled
+		}
+		if g.schoolBYOKLRU != nil && entry.elem != nil {
+			g.schoolBYOKLRU.Remove(entry.elem)
+		}
+		delete(g.schoolBYOKCache, sid)
+	}
+	g.cacheMu.Unlock()
+
+	qCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	enabled, err := g.schoolBYOKChecker(qCtx, sid)
+	cancel()
+	if err != nil {
+		slog.WarnContext(ctx, "ai_school_byok_lookup_failed",
+			slog.String("school_id", sid),
+			slog.String("error", err.Error()),
+		)
+		return false
+	}
+
+	g.cacheMu.Lock()
+	if g.schoolBYOKCache == nil {
+		g.schoolBYOKCache = make(map[string]*schoolBYOKCacheEntry)
+	}
+	if g.schoolBYOKLRU == nil {
+		g.schoolBYOKLRU = list.New()
+	}
+	if existing, ok := g.schoolBYOKCache[sid]; ok {
+		existing.enabled = enabled
+		existing.expiresAt = now.Add(g.schoolBYOKCacheTTL)
+		if existing.elem != nil {
+			g.schoolBYOKLRU.MoveToFront(existing.elem)
+		}
+	} else {
+		for len(g.schoolBYOKCache) >= g.cacheMaxEntries {
+			back := g.schoolBYOKLRU.Back()
+			if back == nil {
+				break
+			}
+			oldest := back.Value.(*schoolBYOKCacheEntry)
+			g.schoolBYOKLRU.Remove(back)
+			delete(g.schoolBYOKCache, oldest.schoolID)
+		}
+		entry := &schoolBYOKCacheEntry{
+			schoolID:  sid,
+			enabled:   enabled,
+			expiresAt: now.Add(g.schoolBYOKCacheTTL),
+		}
+		entry.elem = g.schoolBYOKLRU.PushFront(entry)
+		g.schoolBYOKCache[sid] = entry
+	}
+	g.cacheMu.Unlock()
+	return enabled
 }
 
 func (g *AIGovernor) getEffectiveQuotaPolicy(ctx context.Context, schoolID, role string) (*repository.AIQuotaPolicy, error) {
@@ -383,9 +528,42 @@ func (g *AIGovernor) getDailyPlatformTokens(ctx context.Context, schoolID, role 
 	return usedTokens, nil
 }
 
+// TakeAIGovernorRelease transfers ownership of the concurrency slot acquired by MiddlewareAsync
+// to an asynchronous background job. Calling it at most once prevents the HTTP middleware's
+// defer from releasing the slot prematurely; the caller MUST invoke the returned release function
+// when the background job finishes, cancels, or panics.
+func TakeAIGovernorRelease(c *gin.Context) func() {
+	if c == nil {
+		return func() {}
+	}
+	raw, ok := c.Get(govConcurrencySlotKey)
+	if !ok {
+		return func() {}
+	}
+	slot, ok := raw.(*govConcurrencySlot)
+	if !ok || slot == nil || slot.release == nil {
+		return func() {}
+	}
+	if slot.handedOff.CompareAndSwap(false, true) {
+		return slot.release
+	}
+	return func() {}
+}
+
 // Middleware returns a Gin middleware enforcing multi-dimensional AI governance and
 // injecting authenticated CallMeta (school_id, user_id, role, endpoint) into the request context.
 func (g *AIGovernor) Middleware(endpoint string) gin.HandlerFunc {
+	return g.middleware(endpoint, false)
+}
+
+// MiddlewareAsync behaves like Middleware, except the acquired concurrency slot can be handed off
+// to a background goroutine via TakeAIGovernorRelease(c) so it remains held until async completion.
+// If the handler returns without calling TakeAIGovernorRelease(c), the slot is released immediately.
+func (g *AIGovernor) MiddlewareAsync(endpoint string) gin.HandlerFunc {
+	return g.middleware(endpoint, true)
+}
+
+func (g *AIGovernor) middleware(endpoint string, asyncHandoff bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if g == nil {
 			c.Next()
@@ -456,8 +634,11 @@ func (g *AIGovernor) Middleware(endpoint string) gin.HandlerFunc {
 			}
 		}
 
-		// 2. Daily Platform Token Quota Check (BYOK requests are exempt from platform token quota).
+		// 2. Daily Platform Token Quota Check (request-level and school-level BYOK requests are exempt).
 		isBYOK := requestHasBYOKKey(c)
+		if !isBYOK && schoolID != "" && g.hasSchoolBYOK(c.Request.Context(), schoolID) {
+			isBYOK = true
+		}
 		if !isBYOK && policy != nil && policy.Enabled && policy.DailyTokenLimit > 0 && g.quotaProvider != nil && schoolID != "" {
 			usedTokens, err := g.getDailyPlatformTokens(c.Request.Context(), schoolID, policy.Role, g.now())
 			if err != nil {
@@ -484,7 +665,17 @@ func (g *AIGovernor) Middleware(endpoint string) gin.HandlerFunc {
 			g.abortTooManyRequests(c, code, 3*time.Second, msg)
 			return
 		}
-		defer release()
+		if asyncHandoff {
+			slot := &govConcurrencySlot{release: release}
+			c.Set(govConcurrencySlotKey, slot)
+			defer func() {
+				if !slot.handedOff.Load() {
+					slot.release()
+				}
+			}()
+		} else {
+			defer release()
+		}
 
 		c.Next()
 	}
@@ -612,9 +803,10 @@ func secondsUntilNextUTCDay(now time.Time) time.Duration {
 	return d
 }
 
-// requestHasBYOKKey peeks up to defaultGovernancePeekBytes of a JSON request body
-// (restoring c.Request.Body losslessly for downstream handlers) and returns true
-// when a non-empty caller-supplied "apiKey" field is present.
+// requestHasBYOKKey scans up to defaultGovernancePeekBytes (10 MiB, matching LargePayloadMaxJSONBodyBytes)
+// of a JSON request body (restoring c.Request.Body losslessly for downstream handlers) and returns true
+// when a non-empty top-level caller-supplied "apiKey" field is present.
+// Uses a zero-allocation byte scanner so multi-megabyte base64 imageDataUrl payloads are skipped in-place.
 func requestHasBYOKKey(c *gin.Context) bool {
 	if c == nil || c.Request == nil || c.Request.Body == nil {
 		return false
@@ -632,14 +824,171 @@ func requestHasBYOKKey(c *gin.Context) bool {
 		return false
 	}
 	c.Request.Body = io.NopCloser(bytes.NewReader(raw))
-	if len(bytes.TrimSpace(raw)) == 0 {
+	return scanTopLevelJSONAPIKey(raw)
+}
+
+func skipJSONWhitespace(b []byte, i int) int {
+	for i < len(b) {
+		switch b[i] {
+		case ' ', '\t', '\r', '\n':
+			i++
+		default:
+			return i
+		}
+	}
+	return i
+}
+
+// skipJSONString advances past a JSON string starting at opening quote b[i] == '"'.
+// Returns the index immediately after the closing quote, or -1 if malformed.
+func skipJSONString(b []byte, i int) int {
+	if i >= len(b) || b[i] != '"' {
+		return -1
+	}
+	i++
+	for i < len(b) {
+		c := b[i]
+		if c == '\\' {
+			i += 2
+			continue
+		}
+		if c == '"' {
+			return i + 1
+		}
+		i++
+	}
+	return -1
+}
+
+// skipJSONValue advances past any JSON value starting at b[i] without allocating.
+// Returns the index immediately after the value, or -1 if malformed.
+func skipJSONValue(b []byte, i int) int {
+	i = skipJSONWhitespace(b, i)
+	if i >= len(b) {
+		return -1
+	}
+	switch b[i] {
+	case '"':
+		return skipJSONString(b, i)
+	case '{', '[':
+		depth := 0
+		for i < len(b) {
+			switch b[i] {
+			case '"':
+				next := skipJSONString(b, i)
+				if next < 0 {
+					return -1
+				}
+				i = next
+				continue
+			case '{', '[':
+				depth++
+			case '}', ']':
+				depth--
+				if depth == 0 {
+					return i + 1
+				}
+			}
+			i++
+		}
+		return -1
+	default:
+		// number, true, false, null
+		start := i
+		for i < len(b) {
+			switch b[i] {
+			case ' ', '\t', '\r', '\n', ',', '}', ']':
+				if i == start {
+					return -1
+				}
+				return i
+			default:
+				i++
+			}
+		}
+		if i == start {
+			return -1
+		}
+		return i
+	}
+}
+
+// scanTopLevelJSONAPIKey inspects top-level fields of a JSON object without unmarshaling
+// large sibling fields (such as 6 MB base64 imageDataUrl strings) and returns true iff
+// a top-level string field "apiKey" (case-insensitive match matching Go encoding/json) is non-empty.
+func scanTopLevelJSONAPIKey(b []byte) bool {
+	i := skipJSONWhitespace(b, 0)
+	if i >= len(b) || b[i] != '{' {
 		return false
 	}
-	var probe struct {
-		APIKey string `json:"apiKey"`
-	}
-	if err := json.Unmarshal(raw, &probe); err != nil {
+	i++
+	for {
+		i = skipJSONWhitespace(b, i)
+		if i >= len(b) {
+			return false
+		}
+		if b[i] == '}' {
+			return false
+		}
+		keyStart := i
+		keyEnd := skipJSONString(b, i)
+		if keyEnd < 0 {
+			return false
+		}
+		rawKey := b[keyStart:keyEnd]
+		isAPIKey := false
+		if len(rawKey) == 8 && bytes.EqualFold(rawKey, []byte(`"apiKey"`)) {
+			isAPIKey = true
+		} else if bytes.IndexByte(rawKey, '\\') >= 0 {
+			var decodedKey string
+			if json.Unmarshal(rawKey, &decodedKey) == nil && strings.EqualFold(decodedKey, "apiKey") {
+				isAPIKey = true
+			}
+		}
+
+		i = skipJSONWhitespace(b, keyEnd)
+		if i >= len(b) || b[i] != ':' {
+			return false
+		}
+		i = skipJSONWhitespace(b, i+1)
+		if i >= len(b) {
+			return false
+		}
+
+		if isAPIKey {
+			if b[i] == '"' {
+				valEnd := skipJSONString(b, i)
+				if valEnd < 0 {
+					return false
+				}
+				var val string
+				if json.Unmarshal(b[i:valEnd], &val) == nil && strings.TrimSpace(val) != "" {
+					return true
+				}
+				i = valEnd
+			} else {
+				next := skipJSONValue(b, i)
+				if next < 0 {
+					return false
+				}
+				i = next
+			}
+		} else {
+			next := skipJSONValue(b, i)
+			if next < 0 {
+				return false
+			}
+			i = next
+		}
+
+		i = skipJSONWhitespace(b, i)
+		if i >= len(b) {
+			return false
+		}
+		if b[i] == ',' {
+			i++
+			continue
+		}
 		return false
 	}
-	return strings.TrimSpace(probe.APIKey) != ""
 }

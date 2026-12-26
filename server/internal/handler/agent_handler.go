@@ -100,6 +100,29 @@ func (h *AgentHandler) governMiddleware(endpoint string) gin.HandlerFunc {
 	}
 }
 
+func (h *AgentHandler) governMiddlewareAsync(endpoint string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if h.governor != nil {
+			h.governor.MiddlewareAsync(endpoint)(c)
+			return
+		}
+		c.Next()
+	}
+}
+
+func combineSlotReleases(fns ...func()) func() {
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			for _, fn := range fns {
+				if fn != nil {
+					fn()
+				}
+			}
+		})
+	}
+}
+
 func (h *AgentHandler) getStreamRuntime() agentStreamRuntime {
 	if h.streamRuntime != nil {
 		return h.streamRuntime
@@ -121,18 +144,18 @@ func (h *AgentHandler) RegisterRoutes(api *gin.RouterGroup) {
 
 		// Runs & Event Stream (JSON / SSE)
 		g.GET("/runs", h.listRuns)
-		g.POST("/runs", h.governMiddleware("agent.run"), h.createRun)
-		g.POST("/sessions/:sessionId/runs", h.governMiddleware("agent.run"), h.createSessionRun)
+		g.POST("/runs", h.governMiddlewareAsync("agent.run"), h.createRun)
+		g.POST("/sessions/:sessionId/runs", h.governMiddlewareAsync("agent.run"), h.createSessionRun)
 		g.GET("/runs/:runId", h.getRunDetail)
 		g.GET("/runs/:runId/events", h.streamRunEvents)
 		g.POST("/runs/:runId/cancel", h.cancelRun)
-		g.POST("/runs/:runId/retry", h.governMiddleware("agent.run"), h.retryRun)
+		g.POST("/runs/:runId/retry", h.governMiddlewareAsync("agent.run"), h.retryRun)
 
 		// HITL Pending Actions & Deterministic Card Tool Invocation
-		g.POST("/sessions/:sessionId/actions/invoke", h.invokeCardTool)
+		g.POST("/sessions/:sessionId/actions/invoke", h.governMiddleware("agent.action.invoke"), h.invokeCardTool)
 		g.GET("/actions", h.listActions)
 		g.GET("/actions/:actionId", h.getAction)
-		g.POST("/actions/:actionId/confirm", h.confirmAction)
+		g.POST("/actions/:actionId/confirm", h.governMiddlewareAsync("agent.action.confirm"), h.confirmAction)
 		g.POST("/actions/:actionId/cancel", h.cancelAction)
 
 		// Audit Logs
@@ -241,6 +264,8 @@ func (h *AgentHandler) handleCreateRun(c *gin.Context, sessionIDOverride string)
 	if in.AllowFallback != nil {
 		allowFallback = *in.AllowFallback
 	}
+	releaseGovSlot := middleware.TakeAIGovernorRelease(c)
+	combinedRelease := combineSlotReleases(releaseSlot, releaseGovSlot)
 	h.runtime.ScheduleRunWithSlot(res.Run.ID, user, agent.RunExecutionOptions{
 		Provider:      providerID,
 		Model:         strings.TrimSpace(in.Model),
@@ -250,7 +275,7 @@ func (h *AgentHandler) handleCreateRun(c *gin.Context, sessionIDOverride string)
 		MaxSteps:      in.MaxSteps,
 		AgentContext:  in.AgentContext,
 		RequestID:     observability.RequestIDFromGin(c),
-	}, releaseSlot)
+	}, combinedRelease)
 
 	c.JSON(http.StatusAccepted, res)
 }
@@ -494,6 +519,8 @@ func (h *AgentHandler) retryRun(c *gin.Context) {
 	if in.AllowFallback != nil {
 		allowFallback = *in.AllowFallback
 	}
+	releaseGovSlot := middleware.TakeAIGovernorRelease(c)
+	combinedRelease := combineSlotReleases(releaseSlot, releaseGovSlot)
 	h.runtime.ScheduleRunWithSlot(res.Run.ID, user, agent.RunExecutionOptions{
 		Provider:      providerID,
 		Model:         model,
@@ -503,7 +530,7 @@ func (h *AgentHandler) retryRun(c *gin.Context) {
 		MaxSteps:      in.MaxSteps,
 		AgentContext:  in.AgentContext,
 		RequestID:     observability.RequestIDFromGin(c),
-	}, releaseSlot)
+	}, combinedRelease)
 
 	c.JSON(http.StatusAccepted, res)
 }
@@ -555,9 +582,17 @@ func (h *AgentHandler) confirmAction(c *gin.Context) {
 		return
 	}
 	if outcome.ShouldResumeRun && outcome.Run.ID != "" {
-		h.runtime.ScheduleRun(outcome.Run.ID, user, agent.RunExecutionOptions{
+		releaseSlot, slotErr := h.runtime.TryReserveRunSlot(user.ID)
+		if slotErr != nil {
+			c.Header("Retry-After", "5")
+			h.writeError(c, slotErr)
+			return
+		}
+		releaseGovSlot := middleware.TakeAIGovernorRelease(c)
+		combinedRelease := combineSlotReleases(releaseSlot, releaseGovSlot)
+		h.runtime.ScheduleRunWithSlot(outcome.Run.ID, user, agent.RunExecutionOptions{
 			RequestID: observability.RequestIDFromGin(c),
-		})
+		}, combinedRelease)
 	}
 	c.JSON(http.StatusOK, outcome)
 }

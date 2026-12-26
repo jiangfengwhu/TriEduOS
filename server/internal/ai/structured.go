@@ -2183,12 +2183,15 @@ type RecognizeMistakePhotoInput struct {
 }
 
 type RecognizedMistakeDraft struct {
-	Subject        string `json:"subject"`
-	KnowledgePoint string `json:"knowledgePoint"`
-	QuestionText   string `json:"questionText"`
-	StudentAnswer  string `json:"studentAnswer"`
-	CorrectAnswer  string `json:"correctAnswer"`
-	ErrorReason    string `json:"errorReason"`
+	Subject              string `json:"subject"`
+	KnowledgePoint       string `json:"knowledgePoint"`
+	QuestionText         string `json:"questionText"`
+	StudentAnswer        string `json:"studentAnswer"`
+	CorrectAnswer        string `json:"correctAnswer"`
+	ErrorReason          string `json:"errorReason"`
+	IsBlankQuestion      bool   `json:"isBlankQuestion,omitempty"`
+	GuidanceMode         string `json:"guidanceMode,omitempty"`
+	AnswerGuardTriggered bool   `json:"answerGuardTriggered,omitempty"`
 }
 
 type RecognizeMistakePhotoResult struct {
@@ -2203,7 +2206,12 @@ const (
 
 var visionRequestTimeout = 20 * time.Second
 
-func resolveVisionProvider(registry *Registry, in RecognizeMistakePhotoInput) (ProviderID, bool) {
+func resolveVisionProvider(ctx context.Context, registry *Registry, in RecognizeMistakePhotoInput) (ProviderID, bool) {
+	if registry == nil {
+		return "", false
+	}
+
+	// 1. Explicit provider requested by caller
 	reqProv := strings.TrimSpace(in.Provider)
 	if reqProv != "" {
 		norm, ok := NormalizeProviderID(reqProv)
@@ -2211,33 +2219,97 @@ func resolveVisionProvider(registry *Registry, in RecognizeMistakePhotoInput) (P
 			return "", false
 		}
 		adapter := registry.providers[norm]
-		if adapter == nil || !adapter.IsConfiguredForRequest(in.APIKey, in.BaseURL) {
+		if adapter == nil || !adapter.Capabilities().Vision || !adapter.IsConfiguredForRequest(in.APIKey, in.BaseURL) {
 			return "", false
 		}
 		return norm, true
 	}
 
-	// No explicit provider: check active server-configured provider first
-	active := registry.GetActiveProviderID()
-	if active != ProviderMock {
-		if adapter := registry.providers[active]; adapter != nil && adapter.IsConfiguredForRequest(in.APIKey, in.BaseURL) {
-			return active, true
+	// 2. School-level encrypted vision configuration (when request does not override credentials)
+	hasInlineOverride := strings.TrimSpace(in.APIKey) != "" || strings.TrimSpace(in.BaseURL) != ""
+	if !hasInlineOverride {
+		if schoolProv, ok := registry.ResolveSchoolVisionProvider(ctx); ok {
+			return schoolProv, true
 		}
 	}
 
-	// Fallback if request supplied inline credentials without provider field
+	// 3. Inline credentials without explicit provider field
 	if strings.TrimSpace(in.BaseURL) != "" && strings.TrimSpace(in.APIKey) == "" {
-		if adapter := registry.providers[ProviderCustom]; adapter != nil && adapter.IsConfiguredForRequest(in.APIKey, in.BaseURL) {
+		if adapter := registry.providers[ProviderCustom]; adapter != nil && adapter.Capabilities().Vision && adapter.IsConfiguredForRequest(in.APIKey, in.BaseURL) {
 			return ProviderCustom, true
 		}
 	}
 	if strings.TrimSpace(in.APIKey) != "" {
-		if adapter := registry.providers[ProviderOpenAI]; adapter != nil && adapter.IsConfiguredForRequest(in.APIKey, in.BaseURL) {
+		if adapter := registry.providers[ProviderOpenAI]; adapter != nil && adapter.Capabilities().Vision && adapter.IsConfiguredForRequest(in.APIKey, in.BaseURL) {
 			return ProviderOpenAI, true
 		}
 	}
 
+	// 4. Global server-configured active vision provider
+	active := registry.GetActiveProviderID()
+	if active != ProviderMock {
+		if adapter := registry.providers[active]; adapter != nil && adapter.Capabilities().Vision && adapter.IsConfiguredForRequest(in.APIKey, in.BaseURL) {
+			return active, true
+		}
+	}
+
 	return "", false
+}
+
+func isBlankStudentAnswer(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return true
+	}
+	cleaned := strings.Trim(trimmed, " \t\r\n。.,，、-_—/（）()[]【】?？!！:：;；\"'")
+	if cleaned == "" {
+		return true
+	}
+	lower := strings.ToLower(cleaned)
+	switch lower {
+	case "无", "空", "空白", "未作答", "未填写", "未写", "未做", "略", "暂无", "没有",
+		"不会", "不知道", "待作答", "空白题", "无作答", "未答题",
+		"none", "n/a", "na", "null", "empty", "blank", "unanswered", "no answer", "not answered", "unknown":
+		return true
+	default:
+		return false
+	}
+}
+
+func defaultBlankQuestionHint(knowledgePoint, locale string) string {
+	kp := strings.TrimSpace(knowledgePoint)
+	if locale == "en" {
+		if kp != "" {
+			return fmt.Sprintf("No student attempt was detected in the photo, so Socratic guidance mode is active (final answer hidden). Start by reviewing \"%s\", listing the given conditions, and writing out your first reasoning step.", kp)
+		}
+		return "No student attempt was detected in the photo, so Socratic guidance mode is active (final answer hidden). Start by identifying the core concept, listing the given conditions, and writing out your first reasoning step."
+	}
+	if kp != "" {
+		return fmt.Sprintf("检测到图片中暂无你的作答过程，已开启苏格拉底启发模式（不直接展示标准答案）。建议先回顾「%s」的核心概念，尝试列出已知条件并写出第一步推导后再对照复盘。", kp)
+	}
+	return "检测到图片中暂无你的作答过程，已开启苏格拉底启发模式（不直接展示标准答案）。建议先圈出题目已知条件与所求目标，尝试写出第一步解题思路后再对照复盘。"
+}
+
+func sanitizeBlankQuestionHint(errReason, leakedCorrectAnswer, knowledgePoint, locale string) (string, bool) {
+	trimmed := strings.TrimSpace(errReason)
+	if trimmed == "" {
+		return defaultBlankQuestionHint(knowledgePoint, locale), true
+	}
+	lower := strings.ToLower(trimmed)
+	if ans := strings.TrimSpace(leakedCorrectAnswer); len([]rune(ans)) >= 2 && strings.Contains(lower, strings.ToLower(ans)) {
+		return defaultBlankQuestionHint(knowledgePoint, locale), true
+	}
+	leakMarkers := []string{
+		"正确答案", "参考答案", "标准答案", "最终答案", "答案是", "答案为", "答案：", "答案:",
+		"解得", "因此答案", "所以答案", "选a", "选b", "选c", "选d",
+		"correct answer", "final answer", "standard answer", "answer is", "the answer:",
+	}
+	for _, marker := range leakMarkers {
+		if strings.Contains(lower, marker) {
+			return defaultBlankQuestionHint(knowledgePoint, locale), true
+		}
+	}
+	return trimmed, false
 }
 
 func RecognizeMistakePhoto(ctx context.Context, registry *Registry, in RecognizeMistakePhotoInput) RecognizeMistakePhotoResult {
@@ -2248,17 +2320,17 @@ func RecognizeMistakePhoto(ctx context.Context, registry *Registry, in Recognize
 		return RecognizeMistakePhotoResult{Recognized: false, Reason: "IMAGE_TOO_LARGE", Draft: nil}
 	}
 
-	targetProvider, configured := resolveVisionProvider(registry, in)
+	targetProvider, configured := resolveVisionProvider(ctx, registry, in)
 	if !configured {
 		return RecognizeMistakePhotoResult{Recognized: false, Reason: "VISION_NOT_CONFIGURED", Draft: nil}
 	}
 
 	locale := normalizeLocale(in.Locale)
-	systemPrompt := "你是专业的 K12 学科拍照识题与公式转写助手。请严格只输出合法 JSON 对象，不要包含额外解释文字。"
-	prompt := `请识别这张 K12 错题照片，严格输出 JSON，包含字段：subject（学科）、knowledgePoint（知识点）、questionText（题干）、studentAnswer（学生作答，无则空串）、correctAnswer（参考正解）、errorReason（错因分析）。所有数学、物理、化学公式与符号（如分数、根号、方程、上下标、化学式与离子式）必须使用标准 LaTeX 格式（行内公式用 $...$，独立公式用 $$...$$）。仅返回合法 JSON。`
+	systemPrompt := "你是专业的 K12 学科拍照识题与公式转写助手。请严格遵循 K12 防泄题规范，只输出合法 JSON 对象，不要包含额外解释文字。"
+	prompt := `请识别这张 K12 题目照片并按作答状态分层输出严格 JSON，包含字段：subject（学科）、knowledgePoint（知识点）、questionText（题干）、studentAnswer（学生手写或填写的作答，若为空白题则输出空字符串 ""）、correctAnswer（仅在存在真实学生作答时用于错题复盘对照；若图片为空白题或无有效学生作答，严禁生成标准答案，必须输出空字符串 ""）、errorReason（若已有学生作答，给出针对该作答的错因分析；若为空白题，严禁透露最终答案，只给出引导思考的第一步苏格拉底启发提示）。所有数学、物理、化学公式与符号（如分数、根号、方程、上下标、化学式与离子式）必须使用标准 LaTeX 格式（行内公式用 $...$，独立公式用 $$...$$）。仅返回合法 JSON。`
 	if locale == "en" {
-		systemPrompt = "You are a K12 homework vision OCR and formula transcription specialist. Respond ONLY with a valid JSON object without extra commentary."
-		prompt = `Extract the K12 homework question from this image as strict JSON with keys: "subject", "knowledgePoint", "questionText", "studentAnswer", "correctAnswer", "errorReason". Format ALL mathematical, physics, and chemistry formulas using standard LaTeX ($...$ for inline, $$...$$ for display). Return ONLY valid JSON.`
+		systemPrompt = "You are a K12 homework vision OCR and formula transcription specialist. Strictly obey K12 anti-answer-leakage rules and respond ONLY with a valid JSON object without extra commentary."
+		prompt = `Extract the K12 homework question from this image as strict JSON with keys: "subject", "knowledgePoint", "questionText", "studentAnswer", "correctAnswer", "errorReason". Tiered K12 policy: (1) If the photo is a blank question with NO real student attempt, set "studentAnswer" to "", MUST set "correctAnswer" to "" (NEVER reveal the final standard answer), and put a first-step Socratic thinking hint in "errorReason" without revealing the final answer. (2) If the photo contains a real student written attempt for mistake review, transcribe "studentAnswer", analyze the misconception in "errorReason", and provide "correctAnswer". Format ALL mathematical, physics, and chemistry formulas using standard LaTeX ($...$ for inline, $$...$$ for display). Return ONLY valid JSON.`
 	}
 
 	visionCtx, cancel := context.WithTimeout(ctx, visionRequestTimeout)
@@ -2314,21 +2386,41 @@ func RecognizeMistakePhoto(ctx context.Context, registry *Registry, in Recognize
 		subj = "数学"
 	}
 
+	kp := strVal(parsed["knowledgePoint"])
 	qText, _ := ValidateAndRepairLaTeX(strVal(parsed["questionText"]))
 	sAns, _ := ValidateAndRepairLaTeX(strVal(parsed["studentAnswer"]))
 	cAns, _ := ValidateAndRepairLaTeX(strVal(parsed["correctAnswer"]))
 	errReason, _ := ValidateAndRepairLaTeX(strVal(parsed["errorReason"]))
 
+	draft := &RecognizedMistakeDraft{
+		Subject:        subj,
+		KnowledgePoint: kp,
+		QuestionText:   qText,
+		StudentAnswer:  sAns,
+		CorrectAnswer:  cAns,
+		ErrorReason:    errReason,
+		GuidanceMode:   "mistake_review",
+	}
+
+	// Deterministic post-validation anti-answer-leakage guardrail for blank questions.
+	if isBlankStudentAnswer(sAns) {
+		draft.IsBlankQuestion = true
+		draft.GuidanceMode = "socratic_hint"
+		draft.StudentAnswer = ""
+		if strings.TrimSpace(cAns) != "" {
+			draft.AnswerGuardTriggered = true
+		}
+		draft.CorrectAnswer = ""
+		sanitizedHint, hintGuarded := sanitizeBlankQuestionHint(errReason, cAns, kp, locale)
+		draft.ErrorReason = sanitizedHint
+		if hintGuarded {
+			draft.AnswerGuardTriggered = true
+		}
+	}
+
 	return RecognizeMistakePhotoResult{
 		Recognized: true,
-		Draft: &RecognizedMistakeDraft{
-			Subject:        subj,
-			KnowledgePoint: strVal(parsed["knowledgePoint"]),
-			QuestionText:   qText,
-			StudentAnswer:  sAns,
-			CorrectAnswer:  cAns,
-			ErrorReason:    errReason,
-		},
+		Draft:      draft,
 	}
 }
 

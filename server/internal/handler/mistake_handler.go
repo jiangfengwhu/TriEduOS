@@ -5,19 +5,39 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/middleware"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
 )
 
 type MistakeHandler struct {
 	baseHandler
-	svc *service.MistakeService
+	svc      *service.MistakeService
+	governor *middleware.AIGovernor
 }
 
 func NewMistakeHandler(svc *service.MistakeService, authenticator *auth.Authenticator, isProd bool) *MistakeHandler {
 	return &MistakeHandler{
 		baseHandler: newBaseHandler(authenticator, isProd),
 		svc:         svc,
+	}
+}
+
+// SetGovernor attaches the multi-dimensional AI quota & concurrency governance middleware.
+func (h *MistakeHandler) SetGovernor(gov *middleware.AIGovernor) {
+	if h == nil {
+		return
+	}
+	h.governor = gov
+}
+
+func (h *MistakeHandler) governMiddleware(endpoint string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if h.governor != nil {
+			h.governor.Middleware(endpoint)(c)
+			return
+		}
+		c.Next()
 	}
 }
 
@@ -35,7 +55,7 @@ func (h *MistakeHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.DELETE("/student/mistakes/:id", studentOnly, h.deleteMistake)
 
 	api.GET("/student/practice", studentOnly, h.listPractice)
-	api.POST("/student/practice/:sessionId/submit", studentOnly, h.submitPractice)
+	api.POST("/student/practice/:sessionId/submit", studentOnly, h.governMiddleware("student.practice.submit"), h.submitPractice)
 }
 
 func (h *MistakeHandler) listMistakes(c *gin.Context) {

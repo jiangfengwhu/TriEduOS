@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"slices"
@@ -24,29 +25,31 @@ const (
 // RegistryOptions configures optional resilience, circuit breaker, failover order, and vendor settings.
 // Any zero-valued field falls back to environment variables and built-in defaults.
 type RegistryOptions struct {
-	RetryPolicy        *RetryPolicy
-	CircuitBreaker     *CircuitBreakerConfig
-	FallbackOrder      []ProviderID
-	AnthropicMaxTokens int
-	UsageHook          UsageHook
+	RetryPolicy                     *RetryPolicy
+	CircuitBreaker                  *CircuitBreakerConfig
+	FallbackOrder                   []ProviderID
+	AnthropicMaxTokens              int
+	UsageHook                       UsageHook
+	AllowSchoolBYOKPlatformFallback *bool
 }
 
 // Registry manages configured AI provider adapters, fallback routing, circuit breakers, streaming, and tool execution loops.
 type Registry struct {
-	order                []ProviderID
-	fallbackOrder        []ProviderID
-	providers            map[ProviderID]ProviderAdapter
-	defaultProvider      ProviderID
-	mockProvider         *MockAIProvider
-	breakers             *CircuitBreakerManager
-	retryPolicy          RetryPolicy
-	cfg                  config.AIConfig
-	client               *http.Client
-	allowLoopbackForTest bool
-	usageHookMu          sync.RWMutex
-	usageHook            UsageHook
-	schoolResolverMu     sync.RWMutex
-	schoolResolver       SchoolAIConfigResolver
+	order                           []ProviderID
+	fallbackOrder                   []ProviderID
+	providers                       map[ProviderID]ProviderAdapter
+	defaultProvider                 ProviderID
+	mockProvider                    *MockAIProvider
+	breakers                        *CircuitBreakerManager
+	retryPolicy                     RetryPolicy
+	cfg                             config.AIConfig
+	client                          *http.Client
+	allowLoopbackForTest            bool
+	allowSchoolBYOKPlatformFallback bool
+	usageHookMu                     sync.RWMutex
+	usageHook                       UsageHook
+	schoolResolverMu                sync.RWMutex
+	schoolResolver                  SchoolAIConfigResolver
 }
 
 type customEndpointChecker interface {
@@ -137,19 +140,58 @@ func NewRegistryWithOptions(cfg config.AIConfig, client *http.Client, opts Regis
 		m[a.ID()] = a
 	}
 
-	return &Registry{
-		order:                order,
-		fallbackOrder:        resolveFallbackOrder(opts.FallbackOrder, order),
-		providers:            m,
-		defaultProvider:      defProvider,
-		mockProvider:         mock,
-		breakers:             NewCircuitBreakerManager(cbCfg),
-		retryPolicy:          retryPolicy,
-		cfg:                  cfg,
-		client:               client,
-		allowLoopbackForTest: customClientInjected && !isProductionEnv(),
-		usageHook:            opts.UsageHook,
+	allowSchoolBYOKFallback := parseBoolEnv("AI_ALLOW_SCHOOL_BYOK_PLATFORM_FALLBACK", false)
+	if opts.AllowSchoolBYOKPlatformFallback != nil {
+		allowSchoolBYOKFallback = *opts.AllowSchoolBYOKPlatformFallback
 	}
+
+	return &Registry{
+		order:                           order,
+		fallbackOrder:                   resolveFallbackOrder(opts.FallbackOrder, order),
+		providers:                       m,
+		defaultProvider:                 defProvider,
+		mockProvider:                    mock,
+		breakers:                        NewCircuitBreakerManager(cbCfg),
+		retryPolicy:                     retryPolicy,
+		cfg:                             cfg,
+		client:                          client,
+		allowLoopbackForTest:            customClientInjected && !isProductionEnv(),
+		allowSchoolBYOKPlatformFallback: allowSchoolBYOKFallback,
+		usageHook:                       opts.UsageHook,
+	}
+}
+
+func parseBoolEnv(key string, fallback bool) bool {
+	raw := strings.ToLower(strings.TrimSpace(os.Getenv(key)))
+	switch raw {
+	case "1", "true", "yes", "on":
+		return true
+	case "0", "false", "no", "off":
+		return false
+	default:
+		return fallback
+	}
+}
+
+// SetAllowSchoolBYOKPlatformFallback controls whether a failing school BYOK credential may fail over
+// to platform environment-variable providers (default false to prevent silent cost shifting).
+func (r *Registry) SetAllowSchoolBYOKPlatformFallback(allow bool) {
+	if r == nil {
+		return
+	}
+	r.schoolResolverMu.Lock()
+	r.allowSchoolBYOKPlatformFallback = allow
+	r.schoolResolverMu.Unlock()
+}
+
+func (r *Registry) schoolBYOKPlatformFallbackAllowed() bool {
+	if r == nil {
+		return false
+	}
+	r.schoolResolverMu.RLock()
+	allowed := r.allowSchoolBYOKPlatformFallback
+	r.schoolResolverMu.RUnlock()
+	return allowed
 }
 
 // SetUsageHook registers (or replaces) the unified metering callback invoked on every AI call.
@@ -216,6 +258,23 @@ func (r *Registry) resolveSchoolConfig(ctx context.Context) *SchoolAIConfig {
 	return cfg
 }
 
+// ResolveSchoolVisionProvider checks whether the current tenant (from ctx CallMeta.SchoolID)
+// has an active school-level encrypted AI configuration whose provider adapter supports vision.
+func (r *Registry) ResolveSchoolVisionProvider(ctx context.Context) (ProviderID, bool) {
+	if r == nil || ctx == nil {
+		return "", false
+	}
+	schoolCfg := r.resolveSchoolConfig(ctx)
+	if schoolCfg == nil || schoolCfg.Provider == "" || schoolCfg.Provider == ProviderMock {
+		return "", false
+	}
+	adapter := r.providers[schoolCfg.Provider]
+	if adapter == nil || !adapter.Capabilities().Vision {
+		return "", false
+	}
+	return schoolCfg.Provider, true
+}
+
 // HasConfiguredExternalEnvProvider 检查服务端环境变量中是否已配置可用的外部真实 AI 提供商。
 func (r *Registry) HasConfiguredExternalEnvProvider() (ProviderID, string, bool) {
 	if r == nil {
@@ -243,7 +302,7 @@ func (r *Registry) HasConfiguredExternalEnvProvider() (ProviderID, string, bool)
 	return "", "", false
 }
 
-func (r *Registry) emitUsage(ctx context.Context, ev UsageEvent, reqAPIKey string) {
+func (r *Registry) emitUsage(ctx context.Context, ev UsageEvent, extraSecrets ...string) {
 	if r == nil || shouldSkipUsageEmit(ctx) {
 		return
 	}
@@ -279,10 +338,10 @@ func (r *Registry) emitUsage(ctx context.Context, ev UsageEvent, reqAPIKey strin
 		ev.Locale = meta.Locale
 	}
 	if ev.ErrorMessage != "" {
-		ev.ErrorMessage = r.sanitizeErrorText(ev.ErrorMessage, reqAPIKey)
+		ev.ErrorMessage = r.sanitizeErrorText(ev.ErrorMessage, extraSecrets...)
 	}
 	if ev.ErrorCode != "" {
-		ev.ErrorCode = r.sanitizeErrorText(ev.ErrorCode, reqAPIKey)
+		ev.ErrorCode = r.sanitizeErrorText(ev.ErrorCode, extraSecrets...)
 	}
 	if ev.CreatedAt.IsZero() {
 		ev.CreatedAt = time.Now().UTC()
@@ -303,13 +362,18 @@ func (r *Registry) buildChatUsageEvent(
 	resp ChatResponse,
 	callErr error,
 	startedAt time.Time,
+	effectiveRequested ProviderID,
+	effectiveAPIKey string,
 ) UsageEvent {
 	meta := CallMetaFromContext(ctx)
 	endpoint := meta.Endpoint
 	if endpoint == "" {
 		endpoint = defaultEndpoint
 	}
-	requested := req.Provider
+	requested := effectiveRequested
+	if requested == "" {
+		requested = req.Provider
+	}
 	if requested == "" {
 		requested = r.defaultProvider
 	} else if norm, ok := NormalizeProviderID(string(requested)); ok {
@@ -368,8 +432,11 @@ func (r *Registry) buildChatUsageEvent(
 		llmCalls = 1
 	}
 
-	// Note: When failing over to a backup provider or mock, the caller's BYOK key was not used by the backup.
-	effectiveReqKey := req.APIKey
+	// Note: When failing over to a backup provider or mock, the caller's or school's BYOK key was not used by the backup.
+	effectiveReqKey := strings.TrimSpace(effectiveAPIKey)
+	if effectiveReqKey == "" {
+		effectiveReqKey = strings.TrimSpace(req.APIKey)
+	}
 	if resp.UsedFallback && provider != requested {
 		effectiveReqKey = ""
 	}
@@ -532,11 +599,15 @@ type preparedRequest struct {
 	normalized          ChatRequest
 	isConfigured        bool
 	appliedSchoolAPIKey string
+	effectiveAPIKey     string
+	keySource           string
+	schoolID            string
 }
 
 func (r *Registry) prepareChatRequest(ctx context.Context, req ChatRequest) (preparedRequest, error) {
 	startedAt := time.Now()
 	appliedSchoolAPIKey := ""
+	schoolID := strings.TrimSpace(CallMetaFromContext(ctx).SchoolID)
 
 	// 统一路由优先级：请求显式凭据覆盖 > 学校级已启用加密配置 > 服务端环境变量 > 显式 Mock 降级
 	if !hasRequestCredentialsOverride(req) && req.Provider != ProviderMock {
@@ -597,6 +668,7 @@ func (r *Registry) prepareChatRequest(ctx context.Context, req ChatRequest) (pre
 	normalized.Messages, _ = TrimMessagesToBudget(normalized.Messages, adapter.Capabilities().MaxContextTokens, normalized.MaxTokens, false)
 
 	isConfigured := adapter.IsConfiguredForRequest(req.APIKey, req.BaseURL)
+	effectiveAPIKey := strings.TrimSpace(normalized.APIKey)
 
 	return preparedRequest{
 		startedAt:           startedAt,
@@ -607,6 +679,9 @@ func (r *Registry) prepareChatRequest(ctx context.Context, req ChatRequest) (pre
 		normalized:          normalized,
 		isConfigured:        isConfigured,
 		appliedSchoolAPIKey: appliedSchoolAPIKey,
+		effectiveAPIKey:     effectiveAPIKey,
+		keySource:           ResolveKeySource(requested, effectiveAPIKey),
+		schoolID:            schoolID,
 	}, nil
 }
 
@@ -650,11 +725,13 @@ func buildChatResponse(
 }
 
 type failoverCandidate struct {
-	adapter      ProviderAdapter
-	req          ChatRequest
-	isPrimary    bool
-	hasOverride  bool
-	isConfigured bool
+	adapter            ProviderAdapter
+	req                ChatRequest
+	isPrimary          bool
+	hasOverride        bool
+	isConfigured       bool
+	breakerKey         string
+	isPlatformFallback bool
 }
 
 func hasRequestCredentialsOverride(req ChatRequest) bool {
@@ -676,15 +753,26 @@ func shouldRecordCircuitFailure(ctx context.Context, err error) bool {
 
 func (r *Registry) buildFailoverCandidates(prep preparedRequest, origReq ChatRequest) []failoverCandidate {
 	candidates := make([]failoverCandidate, 0, len(r.fallbackOrder)+1)
+	primaryBreakerKey := ""
+	if prep.appliedSchoolAPIKey != "" {
+		primaryBreakerKey = ScopedBreakerKey(prep.requestedProvider, prep.schoolID, prep.appliedSchoolAPIKey, prep.normalized.BaseURL)
+	}
 	candidates = append(candidates, failoverCandidate{
 		adapter:      prep.adapter,
 		req:          prep.normalized,
 		isPrimary:    true,
 		hasOverride:  hasRequestCredentialsOverride(origReq) || prep.appliedSchoolAPIKey != "",
 		isConfigured: prep.isConfigured,
+		breakerKey:   primaryBreakerKey,
 	})
 
 	if !prep.allowFallback || prep.requestedProvider == ProviderMock {
+		return candidates
+	}
+
+	// Default: forbid school BYOK from silently failing over to platform environment-variable keys
+	// unless explicitly authorized via AI_ALLOW_SCHOOL_BYOK_PLATFORM_FALLBACK / RegistryOptions.
+	if prep.appliedSchoolAPIKey != "" && !r.schoolBYOKPlatformFallbackAllowed() {
 		return candidates
 	}
 
@@ -704,11 +792,12 @@ func (r *Registry) buildFailoverCandidates(prep preparedRequest, origReq ChatReq
 		backupReq.BaseURL = ""
 		backupReq.Messages, _ = TrimMessagesToBudget(backupReq.Messages, backup.Capabilities().MaxContextTokens, backupReq.MaxTokens, false)
 		candidates = append(candidates, failoverCandidate{
-			adapter:      backup,
-			req:          backupReq,
-			isPrimary:    false,
-			hasOverride:  false,
-			isConfigured: true,
+			adapter:            backup,
+			req:                backupReq,
+			isPrimary:          false,
+			hasOverride:        false,
+			isConfigured:       true,
+			isPlatformFallback: prep.appliedSchoolAPIKey != "",
 		})
 	}
 	return candidates
@@ -716,10 +805,14 @@ func (r *Registry) buildFailoverCandidates(prep preparedRequest, origReq ChatReq
 
 func (r *Registry) Chat(ctx context.Context, req ChatRequest) (resp ChatResponse, err error) {
 	startedAt := time.Now()
-	var schoolSecret string
+	var (
+		schoolSecret       string
+		effectiveKey       = strings.TrimSpace(req.APIKey)
+		effectiveRequested = req.Provider
+	)
 	defer func() {
-		ev := r.buildChatUsageEvent(ctx, "ai.chat", req, resp, err, startedAt)
-		r.emitUsage(ctx, ev, req.APIKey)
+		ev := r.buildChatUsageEvent(ctx, "ai.chat", req, resp, err, startedAt, effectiveRequested, effectiveKey)
+		r.emitUsage(ctx, ev, req.APIKey, schoolSecret)
 		if schoolSecret != "" && err != nil {
 			err = fmt.Errorf("%s", r.sanitizeErrorText(err.Error(), req.APIKey, schoolSecret))
 		}
@@ -730,6 +823,8 @@ func (r *Registry) Chat(ctx context.Context, req ChatRequest) (resp ChatResponse
 		return ChatResponse{}, err
 	}
 	schoolSecret = prep.appliedSchoolAPIKey
+	effectiveKey = prep.effectiveAPIKey
+	effectiveRequested = prep.requestedProvider
 
 	candidates := r.buildFailoverCandidates(prep, req)
 	var failureReasons []string
@@ -747,11 +842,11 @@ func (r *Registry) Chat(ctx context.Context, req ChatRequest) (resp ChatResponse
 			anyConfiguredReal = true
 		}
 
-		useBreaker := !cand.hasOverride && cand.adapter.ID() != ProviderMock && r.breakers != nil
+		useBreaker := (!cand.hasOverride || cand.breakerKey != "") && cand.adapter.ID() != ProviderMock && r.breakers != nil
 		var isProbe bool
 		if useBreaker {
 			var allowed bool
-			allowed, isProbe = r.breakers.Allow(cand.adapter.ID())
+			allowed, isProbe = r.breakers.AllowScoped(cand.adapter.ID(), cand.breakerKey)
 			if !allowed {
 				reason := fmt.Sprintf(`Provider "%s" skipped (circuit breaker open)`, cand.adapter.ID())
 				if !prep.allowFallback {
@@ -770,7 +865,7 @@ func (r *Registry) Chat(ctx context.Context, req ChatRequest) (resp ChatResponse
 		}
 		if callErr == nil {
 			if useBreaker {
-				r.breakers.RecordSuccess(cand.adapter.ID())
+				r.breakers.RecordSuccessScoped(cand.adapter.ID(), cand.breakerKey)
 			}
 			usedFallback := !cand.isPrimary || (cand.adapter.ID() == ProviderMock && prep.requestedProvider != ProviderMock)
 			fallbackReason := ""
@@ -778,6 +873,15 @@ func (r *Registry) Chat(ctx context.Context, req ChatRequest) (resp ChatResponse
 				fallbackReason = r.sanitizeErrorText(
 					fmt.Sprintf("%s; failed over to %s.", strings.Join(failureReasons, "; "), cand.adapter.ID()),
 					req.APIKey,
+					schoolSecret,
+				)
+			}
+			if cand.isPlatformFallback {
+				slog.WarnContext(ctx, "school_byok_platform_fallback",
+					slog.String("school_id", prep.schoolID),
+					slog.String("from_provider", string(prep.requestedProvider)),
+					slog.String("to_provider", string(cand.adapter.ID())),
+					slog.String("reason", fallbackReason),
 				)
 			}
 			return buildChatResponse(
@@ -792,12 +896,12 @@ func (r *Registry) Chat(ctx context.Context, req ChatRequest) (resp ChatResponse
 			), nil
 		}
 
-		safeReason := r.sanitizeErrorText(callErr.Error(), req.APIKey)
+		safeReason := r.sanitizeErrorText(callErr.Error(), req.APIKey, schoolSecret)
 		if useBreaker {
 			if shouldRecordCircuitFailure(ctx, callErr) {
-				r.breakers.RecordFailure(cand.adapter.ID(), safeReason)
+				r.breakers.RecordFailureScoped(cand.adapter.ID(), cand.breakerKey, safeReason)
 			} else if isProbe {
-				r.breakers.CancelProbe(cand.adapter.ID())
+				r.breakers.CancelProbeScoped(cand.adapter.ID(), cand.breakerKey)
 			}
 		}
 		if !prep.allowFallback || cand.adapter.ID() == ProviderMock || ctx.Err() != nil {
@@ -808,7 +912,7 @@ func (r *Registry) Chat(ctx context.Context, req ChatRequest) (resp ChatResponse
 
 	// Never silently fall back to MockAIProvider when at least one real provider was configured and failed.
 	if anyConfiguredReal {
-		reason := r.sanitizeErrorText(strings.Join(failureReasons, "; "), req.APIKey)
+		reason := r.sanitizeErrorText(strings.Join(failureReasons, "; "), req.APIKey, schoolSecret)
 		if reason == "" {
 			reason = fmt.Sprintf(`AI provider "%s" request failed`, prep.requestedProvider)
 		}
@@ -826,6 +930,7 @@ func (r *Registry) Chat(ctx context.Context, req ChatRequest) (resp ChatResponse
 		mockReason = r.sanitizeErrorText(
 			fmt.Sprintf("%s; switched to safe local fallback.", strings.Join(failureReasons, "; ")),
 			req.APIKey,
+			schoolSecret,
 		)
 	}
 	return buildChatResponse(
@@ -848,10 +953,14 @@ func (r *Registry) ChatStream(
 	onDelta func(delta string, meta StreamDeltaMeta),
 ) (resp ChatResponse, err error) {
 	startedAt := time.Now()
-	var schoolSecret string
+	var (
+		schoolSecret       string
+		effectiveKey       = strings.TrimSpace(req.APIKey)
+		effectiveRequested = req.Provider
+	)
 	defer func() {
-		ev := r.buildChatUsageEvent(ctx, "ai.chat.stream", req, resp, err, startedAt)
-		r.emitUsage(ctx, ev, req.APIKey)
+		ev := r.buildChatUsageEvent(ctx, "ai.chat.stream", req, resp, err, startedAt, effectiveRequested, effectiveKey)
+		r.emitUsage(ctx, ev, req.APIKey, schoolSecret)
 		if schoolSecret != "" && err != nil {
 			err = fmt.Errorf("%s", r.sanitizeErrorText(err.Error(), req.APIKey, schoolSecret))
 		}
@@ -862,6 +971,8 @@ func (r *Registry) ChatStream(
 		return ChatResponse{}, err
 	}
 	schoolSecret = prep.appliedSchoolAPIKey
+	effectiveKey = prep.effectiveAPIKey
+	effectiveRequested = prep.requestedProvider
 
 	candidates := r.buildFailoverCandidates(prep, req)
 	var failureReasons []string
@@ -879,11 +990,11 @@ func (r *Registry) ChatStream(
 			anyConfiguredReal = true
 		}
 
-		useBreaker := !cand.hasOverride && cand.adapter.ID() != ProviderMock && r.breakers != nil
+		useBreaker := (!cand.hasOverride || cand.breakerKey != "") && cand.adapter.ID() != ProviderMock && r.breakers != nil
 		var isProbe bool
 		if useBreaker {
 			var allowed bool
-			allowed, isProbe = r.breakers.Allow(cand.adapter.ID())
+			allowed, isProbe = r.breakers.AllowScoped(cand.adapter.ID(), cand.breakerKey)
 			if !allowed {
 				reason := fmt.Sprintf(`Provider "%s" skipped (circuit breaker open)`, cand.adapter.ID())
 				if !prep.allowFallback {
@@ -911,7 +1022,7 @@ func (r *Registry) ChatStream(
 		}
 		if streamErr == nil {
 			if useBreaker {
-				r.breakers.RecordSuccess(cand.adapter.ID())
+				r.breakers.RecordSuccessScoped(cand.adapter.ID(), cand.breakerKey)
 			}
 			if !emitted && res.Reply != "" && onDelta != nil {
 				EmitTextInChunks(ctx, res.Reply, 24, func(chunk string) {
@@ -924,6 +1035,15 @@ func (r *Registry) ChatStream(
 				fallbackReason = r.sanitizeErrorText(
 					fmt.Sprintf("%s; failed over to %s.", strings.Join(failureReasons, "; "), cand.adapter.ID()),
 					req.APIKey,
+					schoolSecret,
+				)
+			}
+			if cand.isPlatformFallback {
+				slog.WarnContext(ctx, "school_byok_platform_fallback",
+					slog.String("school_id", prep.schoolID),
+					slog.String("from_provider", string(prep.requestedProvider)),
+					slog.String("to_provider", string(cand.adapter.ID())),
+					slog.String("reason", fallbackReason),
 				)
 			}
 			return buildChatResponse(
@@ -938,12 +1058,12 @@ func (r *Registry) ChatStream(
 			), nil
 		}
 
-		safeReason := r.sanitizeErrorText(streamErr.Error(), req.APIKey)
+		safeReason := r.sanitizeErrorText(streamErr.Error(), req.APIKey, schoolSecret)
 		if useBreaker {
 			if shouldRecordCircuitFailure(ctx, streamErr) {
-				r.breakers.RecordFailure(cand.adapter.ID(), safeReason)
+				r.breakers.RecordFailureScoped(cand.adapter.ID(), cand.breakerKey, safeReason)
 			} else if isProbe {
-				r.breakers.CancelProbe(cand.adapter.ID())
+				r.breakers.CancelProbeScoped(cand.adapter.ID(), cand.breakerKey)
 			}
 		}
 		// Once any non-empty delta has been emitted, forbid same-provider retry or cross-provider failover.
@@ -955,7 +1075,7 @@ func (r *Registry) ChatStream(
 
 	// Never silently fall back to MockAIProvider when at least one real provider was configured and failed.
 	if anyConfiguredReal {
-		reason := r.sanitizeErrorText(strings.Join(failureReasons, "; "), req.APIKey)
+		reason := r.sanitizeErrorText(strings.Join(failureReasons, "; "), req.APIKey, schoolSecret)
 		if reason == "" {
 			reason = fmt.Sprintf(`AI provider "%s" stream request failed`, prep.requestedProvider)
 		}
@@ -978,6 +1098,7 @@ func (r *Registry) ChatStream(
 		mockReason = r.sanitizeErrorText(
 			fmt.Sprintf("%s; switched to safe local fallback.", strings.Join(failureReasons, "; ")),
 			req.APIKey,
+			schoolSecret,
 		)
 	}
 	return buildChatResponse(
@@ -1139,6 +1260,7 @@ func (r *Registry) chatToolStep(
 	if err != nil {
 		return ChatResponse{}, false, false, err
 	}
+	schoolSecret := prep.appliedSchoolAPIKey
 
 	candidates := r.buildFailoverCandidates(prep, req)
 	var failureReasons []string
@@ -1172,11 +1294,11 @@ func (r *Registry) chatToolStep(
 		}
 		anyConfiguredReal = true
 
-		useBreaker := !cand.hasOverride && r.breakers != nil
+		useBreaker := (!cand.hasOverride || cand.breakerKey != "") && r.breakers != nil
 		var isProbe bool
 		if useBreaker {
 			var allowed bool
-			allowed, isProbe = r.breakers.Allow(cand.adapter.ID())
+			allowed, isProbe = r.breakers.AllowScoped(cand.adapter.ID(), cand.breakerKey)
 			if !allowed {
 				reason := fmt.Sprintf(`Provider "%s" skipped (circuit breaker open)`, cand.adapter.ID())
 				if !prep.allowFallback {
@@ -1195,7 +1317,7 @@ func (r *Registry) chatToolStep(
 			if reactNote != "" {
 				parts = append(parts, reactNote)
 			}
-			return r.sanitizeErrorText(strings.Join(parts, " "), req.APIKey)
+			return r.sanitizeErrorText(strings.Join(parts, " "), req.APIKey, schoolSecret)
 		}
 
 		invokeReact := func(reactNote string) (ChatResponse, bool, error, bool) {
@@ -1209,12 +1331,12 @@ func (r *Registry) chatToolStep(
 				res, reactErr = cand.adapter.Chat(ctx, reactReq)
 			}
 			if reactErr != nil {
-				safeReason := r.sanitizeErrorText(reactErr.Error(), req.APIKey)
+				safeReason := r.sanitizeErrorText(reactErr.Error(), req.APIKey, schoolSecret)
 				if useBreaker {
 					if shouldRecordCircuitFailure(ctx, reactErr) {
-						r.breakers.RecordFailure(cand.adapter.ID(), safeReason)
+						r.breakers.RecordFailureScoped(cand.adapter.ID(), cand.breakerKey, safeReason)
 					} else if isProbe {
-						r.breakers.CancelProbe(cand.adapter.ID())
+						r.breakers.CancelProbeScoped(cand.adapter.ID(), cand.breakerKey)
 					}
 				}
 				if !prep.allowFallback || ctx.Err() != nil {
@@ -1224,20 +1346,29 @@ func (r *Registry) chatToolStep(
 				return ChatResponse{}, false, nil, true
 			}
 			if useBreaker {
-				r.breakers.RecordSuccess(cand.adapter.ID())
+				r.breakers.RecordSuccessScoped(cand.adapter.ID(), cand.breakerKey)
 			}
 			parsed := ParseReactResponse(res.Reply)
 			res.Reply = parsed.Reply
 			res.ToolCalls = parsed.ToolCalls
 			res.FinishReason = parsed.FinishReason
 			res.UsedReactFallback = true
+			reason := buildReason(reactNote)
+			if cand.isPlatformFallback {
+				slog.WarnContext(ctx, "school_byok_platform_fallback",
+					slog.String("school_id", prep.schoolID),
+					slog.String("from_provider", string(prep.requestedProvider)),
+					slog.String("to_provider", string(cand.adapter.ID())),
+					slog.String("reason", reason),
+				)
+			}
 			return buildChatResponse(
 				prep.sessionID,
 				cand.adapter.ID(),
 				prep.requestedProvider,
 				res,
 				!cand.isPrimary,
-				buildReason(reactNote),
+				reason,
 				prep.startedAt,
 				nil,
 			), true, nil, false
@@ -1287,12 +1418,12 @@ func (r *Registry) chatToolStep(
 				}
 				return resp, usedReact, false, reactErr
 			}
-			safeReason := r.sanitizeErrorText(chatErr.Error(), req.APIKey)
+			safeReason := r.sanitizeErrorText(chatErr.Error(), req.APIKey, schoolSecret)
 			if useBreaker {
 				if shouldRecordCircuitFailure(ctx, chatErr) {
-					r.breakers.RecordFailure(cand.adapter.ID(), safeReason)
+					r.breakers.RecordFailureScoped(cand.adapter.ID(), cand.breakerKey, safeReason)
 				} else if isProbe {
-					r.breakers.CancelProbe(cand.adapter.ID())
+					r.breakers.CancelProbeScoped(cand.adapter.ID(), cand.breakerKey)
 				}
 			}
 			if emittedLive || !prep.allowFallback || ctx.Err() != nil {
@@ -1303,7 +1434,16 @@ func (r *Registry) chatToolStep(
 		}
 
 		if useBreaker {
-			r.breakers.RecordSuccess(cand.adapter.ID())
+			r.breakers.RecordSuccessScoped(cand.adapter.ID(), cand.breakerKey)
+		}
+		reason := buildReason("")
+		if cand.isPlatformFallback {
+			slog.WarnContext(ctx, "school_byok_platform_fallback",
+				slog.String("school_id", prep.schoolID),
+				slog.String("from_provider", string(prep.requestedProvider)),
+				slog.String("to_provider", string(cand.adapter.ID())),
+				slog.String("reason", reason),
+			)
 		}
 		return buildChatResponse(
 			prep.sessionID,
@@ -1311,7 +1451,7 @@ func (r *Registry) chatToolStep(
 			prep.requestedProvider,
 			res,
 			!cand.isPrimary,
-			buildReason(""),
+			reason,
 			prep.startedAt,
 			nil,
 		), res.UsedReactFallback, emittedLive, nil
@@ -1319,7 +1459,7 @@ func (r *Registry) chatToolStep(
 
 	// Never silently fall back to MockAIProvider when at least one real provider was configured and failed.
 	if anyConfiguredReal {
-		reason := r.sanitizeErrorText(strings.Join(failureReasons, "; "), req.APIKey)
+		reason := r.sanitizeErrorText(strings.Join(failureReasons, "; "), req.APIKey, schoolSecret)
 		if reason == "" {
 			reason = fmt.Sprintf(`AI provider "%s" tool request failed`, prep.requestedProvider)
 		}
@@ -1337,6 +1477,7 @@ func (r *Registry) chatToolStep(
 		mockReason = r.sanitizeErrorText(
 			fmt.Sprintf("%s; switched to safe local fallback.", strings.Join(failureReasons, "; ")),
 			req.APIKey,
+			schoolSecret,
 		)
 	}
 	return buildChatResponse(
@@ -1373,12 +1514,29 @@ func (r *Registry) ChatWithToolsStream(
 	}
 
 	startedAt := time.Now()
+	var (
+		schoolSecret       string
+		schoolProvider     ProviderID
+		effectiveKey       = strings.TrimSpace(req.APIKey)
+	)
 	// 在单次多步工具调用请求内复用已解析的学校 AI 配置（含未配置负结果），避免每步重复查库与解密。
 	if !hasRequestCredentialsOverride(req) && req.Provider != ProviderMock && ctx != nil {
-		if _, alreadyCached := ctx.Value(resolvedSchoolConfigContextKey{}).(*resolvedSchoolConfigCache); !alreadyCached {
+		if cached, alreadyCached := ctx.Value(resolvedSchoolConfigContextKey{}).(*resolvedSchoolConfigCache); alreadyCached && cached != nil {
+			if cached.cfg != nil {
+				schoolSecret = cached.cfg.APIKey
+				schoolProvider = cached.cfg.Provider
+			}
+		} else {
 			resolved := r.resolveSchoolConfig(ctx)
+			if resolved != nil {
+				schoolSecret = resolved.APIKey
+				schoolProvider = resolved.Provider
+			}
 			ctx = context.WithValue(ctx, resolvedSchoolConfigContextKey{}, &resolvedSchoolConfigCache{cfg: resolved})
 		}
+	}
+	if effectiveKey == "" && schoolSecret != "" {
+		effectiveKey = strings.TrimSpace(schoolSecret)
 	}
 	maxSteps := defaultMaxToolSteps
 	if req.ToolLoopConfig != nil && req.ToolLoopConfig.MaxSteps > 0 {
@@ -1399,6 +1557,9 @@ func (r *Registry) ChatWithToolsStream(
 		sessionID = "ais_" + RandomHex(6)
 	}
 	requested := req.Provider
+	if schoolProvider != "" {
+		requested = schoolProvider
+	}
 	if requested == "" {
 		requested = r.defaultProvider
 	} else if norm, ok := NormalizeProviderID(string(requested)); ok {
@@ -1434,6 +1595,9 @@ func (r *Registry) ChatWithToolsStream(
 	loopDetector := newToolLoopDetector(maxDup)
 
 	defer func() {
+		if schoolSecret != "" && finalErr != nil {
+			finalErr = fmt.Errorf("%s", r.sanitizeErrorText(finalErr.Error(), req.APIKey, schoolSecret))
+		}
 		outForEvent := finalOut
 		if finalErr != nil {
 			outForEvent = ChatResponse{
@@ -1453,8 +1617,8 @@ func (r *Registry) ChatWithToolsStream(
 				},
 			}
 		}
-		ev := r.buildChatUsageEvent(ctx, "agent.run", req, outForEvent, finalErr, startedAt)
-		r.emitUsage(ctx, ev, req.APIKey)
+		ev := r.buildChatUsageEvent(ctx, "agent.run", req, outForEvent, finalErr, startedAt, requested, effectiveKey)
+		r.emitUsage(ctx, ev, req.APIKey, schoolSecret)
 	}()
 
 	for step := 1; step <= maxSteps; step++ {
@@ -1487,16 +1651,16 @@ func (r *Registry) ChatWithToolsStream(
 		if stepResp.UsedFallback {
 			usedFallback = true
 			if stepResp.FallbackReason != "" {
-				fallbackReason = r.sanitizeErrorText(stepResp.FallbackReason, req.APIKey)
+				fallbackReason = r.sanitizeErrorText(stepResp.FallbackReason, req.APIKey, schoolSecret)
 			}
 		} else if stepResp.FallbackReason != "" && fallbackReason == "" {
-			fallbackReason = r.sanitizeErrorText(stepResp.FallbackReason, req.APIKey)
+			fallbackReason = r.sanitizeErrorText(stepResp.FallbackReason, req.APIKey, schoolSecret)
 		}
 
 		if len(stepResp.ToolCalls) == 0 {
 			stepResp.SessionID = sessionID
 			stepResp.RequestedProvider = requested
-			stepResp.Reply = r.sanitizeErrorText(stepResp.Reply, req.APIKey)
+			stepResp.Reply = r.sanitizeErrorText(stepResp.Reply, req.APIKey, schoolSecret)
 			if stepResp.FinishReason == "" {
 				stepResp.FinishReason = "stop"
 			}
@@ -1565,6 +1729,7 @@ func (r *Registry) ChatWithToolsStream(
 			stepUsedReact,
 			req.APIKey,
 			defaultMaxConcurrentToolCalls,
+			schoolSecret,
 		)
 		for _, res := range batchResults {
 			trace = append(trace, res.traceStep)
@@ -1601,7 +1766,7 @@ func (r *Registry) ChatWithToolsStream(
 		if finalResp, sumErr := r.ChatStream(withSkipUsageEmit(ctx), summaryReq, onDelta); sumErr == nil && strings.TrimSpace(finalResp.Reply) != "" {
 			finalResp.SessionID = sessionID
 			finalResp.RequestedProvider = requested
-			finalResp.Reply = r.sanitizeErrorText(finalResp.Reply, req.APIKey)
+			finalResp.Reply = r.sanitizeErrorText(finalResp.Reply, req.APIKey, schoolSecret)
 			if finalResp.FinishReason == "" {
 				finalResp.FinishReason = "stop"
 			}
@@ -1677,6 +1842,7 @@ func executeSingleToolCall(
 	sessionID string,
 	stepUsedReact bool,
 	apiKey string,
+	extraSecrets ...string,
 ) toolCallExecResult {
 	callStart := time.Now()
 	if _, ok := allowed[tc.Name]; !ok {
@@ -1710,8 +1876,9 @@ func executeSingleToolCall(
 		outcome, execErr = invokeToolSafely(ctx, executor, tc, step, sessionID)
 	}
 	dur := time.Since(callStart).Milliseconds()
+	allSecrets := append([]string{apiKey}, extraSecrets...)
 	if execErr != nil {
-		safeErr := SanitizeSecret(execErr.Error(), apiKey)
+		safeErr := SanitizeSecrets(execErr.Error(), allSecrets...)
 		return toolCallExecResult{
 			traceStep: ToolExecutionTraceStep{
 				Step:              step,
@@ -1731,7 +1898,7 @@ func executeSingleToolCall(
 		}
 	}
 
-	safeOut := SanitizeSecret(outcome.Output, apiKey)
+	safeOut := SanitizeSecrets(outcome.Output, allSecrets...)
 	boundedOut := TruncateToolOutput(safeOut, defaultMaxToolOutputRunes)
 	stepEntry := ToolExecutionTraceStep{
 		Step:              step,
@@ -1768,6 +1935,7 @@ func executeToolCallsBatch(
 	stepUsedReact bool,
 	apiKey string,
 	maxConcurrent int,
+	extraSecrets ...string,
 ) []toolCallExecResult {
 	results := make([]toolCallExecResult, len(toolCalls))
 	if len(toolCalls) == 0 {
@@ -1775,7 +1943,7 @@ func executeToolCallsBatch(
 	}
 	if len(toolCalls) == 1 || maxConcurrent <= 1 {
 		for i, tc := range toolCalls {
-			results[i] = executeSingleToolCall(ctx, tc, allowed, executor, step, sessionID, stepUsedReact, apiKey)
+			results[i] = executeSingleToolCall(ctx, tc, allowed, executor, step, sessionID, stepUsedReact, apiKey, extraSecrets...)
 		}
 		return results
 	}
@@ -1793,14 +1961,14 @@ func executeToolCallsBatch(
 				case sem <- struct{}{}:
 					defer func() { <-sem }()
 				case <-ctx.Done():
-					results[idx] = executeSingleToolCall(ctx, call, allowed, executor, step, sessionID, stepUsedReact, apiKey)
+					results[idx] = executeSingleToolCall(ctx, call, allowed, executor, step, sessionID, stepUsedReact, apiKey, extraSecrets...)
 					return
 				}
 			} else {
 				sem <- struct{}{}
 				defer func() { <-sem }()
 			}
-			results[idx] = executeSingleToolCall(ctx, call, allowed, executor, step, sessionID, stepUsedReact, apiKey)
+			results[idx] = executeSingleToolCall(ctx, call, allowed, executor, step, sessionID, stepUsedReact, apiKey, extraSecrets...)
 		}(i, tc)
 	}
 	wg.Wait()
