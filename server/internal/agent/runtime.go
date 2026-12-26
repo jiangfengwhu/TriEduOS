@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -54,6 +56,7 @@ type RuntimeService struct {
 	runCancels       map[string]activeRunCancel
 	cancelledRuns    map[string]struct{}
 	ephemeralOpts    map[string]RunExecutionOptions
+	runPIISanitizers map[string]*service.PIISanitizer
 	subscribers      map[string]map[chan struct{}]struct{}
 	deltaSubscribers map[string]map[chan RunDeltaEvent]struct{}
 	eventBus         *runEventBus
@@ -93,6 +96,7 @@ func NewRuntimeService(
 		runCancels:       make(map[string]activeRunCancel),
 		cancelledRuns:    make(map[string]struct{}),
 		ephemeralOpts:    make(map[string]RunExecutionOptions),
+		runPIISanitizers: make(map[string]*service.PIISanitizer),
 		subscribers:      make(map[string]map[chan struct{}]struct{}),
 		deltaSubscribers: make(map[string]map[chan RunDeltaEvent]struct{}),
 		eventBus:         newRunEventBus(),
@@ -1149,6 +1153,315 @@ func initRunPIISanitizer(user *auth.AuthUser, safeAgentCtx *ai.AgentContextPaylo
 	return pii
 }
 
+func nonEmptyStrings(vals ...string) []string {
+	var out []string
+	for _, v := range vals {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+func appendNonEmpty(dst []string, vals ...string) []string {
+	for _, v := range vals {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			dst = append(dst, trimmed)
+		}
+	}
+	return dst
+}
+
+// getOrInitRunPIISanitizer 获取或初始化指定 run 的请求级 PIISanitizer，并从已落库的结果卡片中重建历史词表。
+func (s *RuntimeService) getOrInitRunPIISanitizer(
+	runID string,
+	user *auth.AuthUser,
+	safeAgentCtx *ai.AgentContextPayload,
+	cards []map[string]any,
+) *service.PIISanitizer {
+	var pii *service.PIISanitizer
+	if s != nil && runID != "" {
+		s.mu.Lock()
+		if s.runPIISanitizers == nil {
+			s.runPIISanitizers = make(map[string]*service.PIISanitizer)
+		}
+		pii = s.runPIISanitizers[runID]
+		if pii == nil {
+			pii = initRunPIISanitizer(user, safeAgentCtx)
+			s.runPIISanitizers[runID] = pii
+		}
+		s.mu.Unlock()
+	} else {
+		pii = initRunPIISanitizer(user, safeAgentCtx)
+	}
+	registerPIIFromResultCards(pii, cards)
+	return pii
+}
+
+// maskToolExecutionSummary 先将工具返回的显式 PII 声明与兜底提取实体注册到 PIISanitizer，
+// 再对即将进入外部大模型上下文的 LLMSummary 执行确定性假名化。
+func maskToolExecutionSummary(pii *service.PIISanitizer, res ToolExecutionResult) string {
+	registerToolResultPII(pii, res)
+	if pii == nil {
+		return res.LLMSummary
+	}
+	return pii.Mask(res.LLMSummary)
+}
+
+// registerToolResultPII 将工具显式声明的 PIIEntities 与从 Data 中兜底提取的人名/班级名注册到 PIISanitizer。
+func registerToolResultPII(pii *service.PIISanitizer, res ToolExecutionResult) {
+	if pii == nil {
+		return
+	}
+	if res.PIIEntities != nil {
+		pii.RegisterBatch(service.PIIEntityBatch{
+			StudentNames: res.PIIEntities.StudentNames,
+			ParentNames:  res.PIIEntities.ParentNames,
+			ClassNames:   res.PIIEntities.ClassNames,
+		})
+	}
+	if res.Data != nil {
+		fallbackBatch := extractPIIFromToolData(res.Data)
+		pii.RegisterBatch(fallbackBatch)
+	}
+}
+
+const maxPIIExtractDepth = 8
+
+// extractPIIFromToolData 是运行时兜底提取器，递归扫描任意 map/slice/struct 中的常见人名与班级名键，
+// 防止未来新增工具遗漏显式 PIIEntities 声明导致真实姓名明文入模。
+func extractPIIFromToolData(data any) service.PIIEntityBatch {
+	var batch service.PIIEntityBatch
+	if data == nil {
+		return batch
+	}
+	walkToolDataForPII(reflect.ValueOf(data), "default", 0, &batch)
+	return batch
+}
+
+func normalizePIIFieldKey(key string) string {
+	k := strings.ToLower(strings.TrimSpace(key))
+	k = strings.ReplaceAll(k, "_", "")
+	k = strings.ReplaceAll(k, "-", "")
+	return k
+}
+
+func nextPIIScope(currentScope, normKey string) string {
+	switch normKey {
+	case "parent", "parents", "guardian", "guardians":
+		return "parent"
+	case "teacher", "teachers", "reviewer", "reviewers":
+		return "teacher"
+	case "student", "students", "atriskstudents", "submissions", "leaverequests", "records", "children":
+		return "default"
+	default:
+		return currentScope
+	}
+}
+
+func recordPIIKeyValue(normKey, val, scope string, batch *service.PIIEntityBatch) {
+	trimmed := strings.TrimSpace(val)
+	if trimmed == "" {
+		return
+	}
+	switch normKey {
+	case "studentname", "studentnameen", "childname", "childnameen":
+		batch.StudentNames = append(batch.StudentNames, trimmed)
+	case "parentname", "parentnameen", "guardianname", "guardiannameen":
+		batch.ParentNames = append(batch.ParentNames, trimmed)
+	case "classname", "classnameen":
+		batch.ClassNames = append(batch.ClassNames, trimmed)
+	case "displayname", "displaynameen":
+		switch scope {
+		case "parent":
+			batch.ParentNames = append(batch.ParentNames, trimmed)
+		case "teacher":
+			// 教师姓名不按学生/家长实体误归类
+		default:
+			batch.StudentNames = append(batch.StudentNames, trimmed)
+		}
+	}
+}
+
+func walkToolDataForPII(v reflect.Value, scope string, depth int, batch *service.PIIEntityBatch) {
+	if !v.IsValid() || depth > maxPIIExtractDepth {
+		return
+	}
+	for v.Kind() == reflect.Pointer || v.Kind() == reflect.Interface {
+		if v.IsNil() {
+			return
+		}
+		v = v.Elem()
+	}
+
+	switch v.Kind() {
+	case reflect.Map:
+		if v.Type().Key().Kind() != reflect.String {
+			return
+		}
+		keys := v.MapKeys()
+		strKeys := make([]string, 0, len(keys))
+		for _, k := range keys {
+			strKeys = append(strKeys, k.String())
+		}
+		slices.Sort(strKeys)
+		for _, k := range strKeys {
+			elem := v.MapIndex(reflect.ValueOf(k))
+			normKey := normalizePIIFieldKey(k)
+			if elem.IsValid() {
+				unwrapped := elem
+				for unwrapped.Kind() == reflect.Pointer || unwrapped.Kind() == reflect.Interface {
+					if unwrapped.IsNil() {
+						break
+					}
+					unwrapped = unwrapped.Elem()
+				}
+				if unwrapped.IsValid() && unwrapped.Kind() == reflect.String {
+					recordPIIKeyValue(normKey, unwrapped.String(), scope, batch)
+					continue
+				}
+				walkToolDataForPII(elem, nextPIIScope(scope, normKey), depth+1, batch)
+			}
+		}
+	case reflect.Slice, reflect.Array:
+		n := v.Len()
+		for i := 0; i < n; i++ {
+			walkToolDataForPII(v.Index(i), scope, depth+1, batch)
+		}
+	case reflect.Struct:
+		t := v.Type()
+		for i := 0; i < v.NumField(); i++ {
+			sf := t.Field(i)
+			if !sf.IsExported() {
+				continue
+			}
+			fieldName := sf.Name
+			if tag := sf.Tag.Get("json"); tag != "" {
+				tagName, _, _ := strings.Cut(tag, ",")
+				if tagName == "-" {
+					continue
+				}
+				if tagName != "" {
+					fieldName = tagName
+				}
+			}
+			normKey := normalizePIIFieldKey(fieldName)
+			fv := v.Field(i)
+			unwrapped := fv
+			for unwrapped.Kind() == reflect.Pointer || unwrapped.Kind() == reflect.Interface {
+				if unwrapped.IsNil() {
+					break
+				}
+				unwrapped = unwrapped.Elem()
+			}
+			if unwrapped.IsValid() && unwrapped.Kind() == reflect.String {
+				recordPIIKeyValue(normKey, unwrapped.String(), scope, batch)
+				continue
+			}
+			walkToolDataForPII(fv, nextPIIScope(scope, normKey), depth+1, batch)
+		}
+	}
+}
+
+// registerPIIFromResultCards 从已持久化的 result_cards_json 重建请求级 PIISanitizer 词表，
+// 确保 HITL 确认续跑或跨重启恢复时，历史卡片涉及的学生、家长与班级名称都能正确假名化与还原。
+func registerPIIFromResultCards(pii *service.PIISanitizer, cards []map[string]any) {
+	if pii == nil || len(cards) == 0 {
+		return
+	}
+	var batch service.PIIEntityBatch
+	for _, card := range cards {
+		if card == nil {
+			continue
+		}
+		if uiPayload, ok := card["uiPayload"]; ok && uiPayload != nil {
+			sub := extractPIIFromToolData(uiPayload)
+			batch.StudentNames = append(batch.StudentNames, sub.StudentNames...)
+			batch.ParentNames = append(batch.ParentNames, sub.ParentNames...)
+			batch.ClassNames = append(batch.ClassNames, sub.ClassNames...)
+		}
+
+		cardType := strings.TrimSpace(mapStr(card, "cardType"))
+		if cardType == "gradebook_analytics" {
+			title := strings.TrimSpace(mapStr(card, "title"))
+			if cls, ok := strings.CutSuffix(title, " 成绩分析"); ok && strings.TrimSpace(cls) != "" {
+				batch.ClassNames = append(batch.ClassNames, strings.TrimSpace(cls))
+			}
+		}
+
+		if metrics, ok := toAnySlice(card["metrics"]); ok {
+			for _, rawM := range metrics {
+				m, ok := rawM.(map[string]any)
+				if !ok {
+					continue
+				}
+				if strings.TrimSpace(mapStr(m, "label")) == "学生" {
+					if v := strings.TrimSpace(mapStr(m, "value")); v != "" && v != "未知学生" {
+						batch.StudentNames = append(batch.StudentNames, v)
+					}
+				}
+			}
+		}
+
+		if items, ok := toAnySlice(card["items"]); ok {
+			for _, rawIt := range items {
+				it, ok := rawIt.(map[string]any)
+				if !ok {
+					continue
+				}
+				if meta, ok := it["meta"]; ok && meta != nil {
+					sub := extractPIIFromToolData(meta)
+					batch.StudentNames = append(batch.StudentNames, sub.StudentNames...)
+					batch.ParentNames = append(batch.ParentNames, sub.ParentNames...)
+					batch.ClassNames = append(batch.ClassNames, sub.ClassNames...)
+				}
+				title := strings.TrimSpace(mapStr(it, "title"))
+				subtitle := strings.TrimSpace(mapStr(it, "subtitle"))
+				switch cardType {
+				case "roster":
+					if title != "" {
+						batch.StudentNames = append(batch.StudentNames, title)
+					}
+					if rest, ok := strings.CutPrefix(subtitle, "家长："); ok {
+						for _, part := range strings.Split(rest, "、") {
+							name := strings.TrimSpace(part)
+							if idx := strings.IndexAny(name, "(（"); idx > 0 {
+								name = strings.TrimSpace(name[:idx])
+							}
+							if name != "" {
+								batch.ParentNames = append(batch.ParentNames, name)
+							}
+						}
+					}
+				case "submission_list", "gradebook_analytics":
+					if title != "" {
+						batch.StudentNames = append(batch.StudentNames, title)
+					}
+				case "leaves_and_announcements":
+					if rest, ok := strings.CutPrefix(title, "[请假]"); ok {
+						name := strings.TrimSpace(rest)
+						if idx := strings.IndexAny(name, "(（"); idx > 0 {
+							name = strings.TrimSpace(name[:idx])
+						}
+						if name != "" {
+							batch.StudentNames = append(batch.StudentNames, name)
+						}
+					}
+				case "leave_request", "attendance":
+					name := title
+					if idx := strings.IndexAny(name, "(（·"); idx > 0 {
+						name = strings.TrimSpace(name[:idx])
+					}
+					if name != "" {
+						batch.StudentNames = append(batch.StudentNames, name)
+					}
+				}
+			}
+		}
+	}
+	pii.RegisterBatch(batch)
+}
+
 // maskAgentContextForLLM 返回脱敏后的 AgentContext 副本，确保发往外部大模型或 Mock 规划器的结构化上下文不含明文 PII。
 func maskAgentContextForLLM(pii *service.PIISanitizer, safeCtx *ai.AgentContextPayload) *ai.AgentContextPayload {
 	if safeCtx == nil || pii == nil {
@@ -1572,7 +1885,7 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 	})
 
 	_, safeAgentCtx := s.prepareSanitizedAgentContext(ctx, user, opts.AgentContext)
-	pii := initRunPIISanitizer(user, safeAgentCtx)
+	pii := s.getOrInitRunPIISanitizer(runID, user, safeAgentCtx, collectedCards)
 	outboundMessages := pii.MaskMessages(workingMessages)
 	outboundAgentCtx := maskAgentContextForLLM(pii, safeAgentCtx)
 
@@ -1879,10 +2192,14 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 			"auto_executed", outcomeStatus, tc.Arguments,
 		).withParamsAfter(tc.Arguments).withErrorPtrs(errCodePtr, errMsgPtr)
 
+		// 先将工具新返回的 PII 实体（显式声明 + Data 兜底提取）动态注册到 PIISanitizer，
+		// 再对入模摘要执行统一假名化；授权前端展示的 collectedCards 与 result_card 保持真实姓名。
+		maskedToolOutput := maskToolExecutionSummary(pii, toolRes)
+
 		collectedCards = append(collectedCards, cardToMap(toolRes.Card))
 		workingMessages = append(workingMessages,
 			ai.Message{Role: "assistant", Content: "", ToolCalls: []ai.ToolCall{tc}},
-			ai.Message{Role: "tool", ToolCallID: tc.ID, ToolName: tc.Name, Content: toolRes.LLMSummary},
+			ai.Message{Role: "tool", ToolCallID: tc.ID, ToolName: tc.Name, Content: maskedToolOutput},
 		)
 
 		// Batch audit log, tool_result step, result_card step, and heartbeat update into a single transaction.
@@ -1910,8 +2227,6 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 		})
 		s.notifyRun(runID)
 
-		// 回填给大模型的工具执行结果统一执行 PII 脱敏，防止工具查询返回的真实姓名/联系方式外泄。
-		maskedToolOutput := pii.Mask(toolRes.LLMSummary)
 		return ai.ToolExecutionOutcome{
 			Output:  maskedToolOutput,
 			IsError: !toolRes.OK,
@@ -2141,6 +2456,7 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 func (s *RuntimeService) cleanupEphemeralOpts(runID string) {
 	s.mu.Lock()
 	delete(s.ephemeralOpts, runID)
+	delete(s.runPIISanitizers, runID)
 	delete(s.cancelledRuns, runID)
 	bus := s.eventBus
 	s.mu.Unlock()
@@ -3125,6 +3441,16 @@ func (s *RuntimeService) ConfirmAction(ctx context.Context, user *auth.AuthUser,
 			}
 
 			msgs := safeJSONUnmarshal(messagesJSON, []ai.Message{})
+			cards := safeJSONUnmarshal(resultCardsJSON, []map[string]any{})
+			var savedAgentCtx *ai.AgentContextPayload
+			s.mu.Lock()
+			if savedOpts, ok := s.ephemeralOpts[actionRow.RunID]; ok {
+				savedAgentCtx = savedOpts.AgentContext
+			}
+			s.mu.Unlock()
+			pii := s.getOrInitRunPIISanitizer(actionRow.RunID, user, savedAgentCtx, cards)
+			maskedToolSummary := maskToolExecutionSummary(pii, execRes)
+
 			tcID := actionRow.ToolCallID
 			if tcID == "" {
 				tcID = actionID
@@ -3133,9 +3459,8 @@ func (s *RuntimeService) ConfirmAction(ctx context.Context, user *auth.AuthUser,
 				Role:       "tool",
 				ToolCallID: tcID,
 				ToolName:   toolDef.Name,
-				Content:    execRes.LLMSummary,
+				Content:    maskedToolSummary,
 			})
-			cards := safeJSONUnmarshal(resultCardsJSON, []map[string]any{})
 			cards = append(cards, cardToMap(execRes.Card))
 			cardsBytes, _ := json.Marshal(cards)
 

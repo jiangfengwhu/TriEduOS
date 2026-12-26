@@ -98,8 +98,13 @@ func recordClassAttendanceTool() *ToolDefinition {
 			}
 
 			mapped := make([]ResultCardItem, 0, len(resp.Records))
+			piiStudentNames := make([]string, 0, len(resp.Students)+len(resp.Records))
+			for _, stu := range resp.Students {
+				piiStudentNames = appendNonEmpty(piiStudentNames, stu.DisplayName, stu.DisplayNameEn)
+			}
 			anomalyCount := 0
 			for _, r := range resp.Records {
+				piiStudentNames = appendNonEmpty(piiStudentNames, r.StudentName)
 				if r.Status == "late" || r.Status == "absent" {
 					anomalyCount++
 				}
@@ -140,6 +145,9 @@ func recordClassAttendanceTool() *ToolDefinition {
 				TotalCount: &tCopy,
 				Truncated:  truncated,
 				Data:       resp,
+				PIIEntities: &ToolPIIEntities{
+					StudentNames: piiStudentNames,
+				},
 			}, nil
 		},
 	}
@@ -265,6 +273,11 @@ func reviewLeaveRequestTool() *ToolDefinition {
 					Badge:    lr.Status,
 				}},
 				Data: res,
+				PIIEntities: &ToolPIIEntities{
+					StudentNames: nonEmptyStrings(lr.StudentName, lr.StudentNameEn),
+					ParentNames:  nonEmptyStrings(lr.ParentName, lr.ParentNameEn),
+					ClassNames:   nonEmptyStrings(lr.ClassName, lr.ClassNameEn),
+				},
 			}, nil
 		},
 	}
@@ -329,6 +342,11 @@ func createParentLeaveRequestTool() *ToolDefinition {
 					Badge:    leave.Status,
 				}},
 				Data: leave,
+				PIIEntities: &ToolPIIEntities{
+					StudentNames: nonEmptyStrings(leave.StudentName, leave.StudentNameEn),
+					ParentNames:  nonEmptyStrings(leave.ParentName, leave.ParentNameEn),
+					ClassNames:   nonEmptyStrings(leave.ClassName, leave.ClassNameEn),
+				},
 			}, nil
 		},
 	}

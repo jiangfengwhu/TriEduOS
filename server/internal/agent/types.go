@@ -252,6 +252,15 @@ type ToolExecutionContext struct {
 	AgentContext      *ai.AgentContextPayload
 }
 
+// ToolPIIEntities declares real names and class names discovered during tool execution
+// so the runtime can dynamically register them into the request-scoped PIISanitizer
+// before sending tool summaries to external LLM providers.
+type ToolPIIEntities struct {
+	StudentNames []string `json:"studentNames,omitempty"`
+	ParentNames  []string `json:"parentNames,omitempty"`
+	ClassNames   []string `json:"classNames,omitempty"`
+}
+
 type ToolHandlerResult struct {
 	CardID        string
 	SchemaVersion string
@@ -268,6 +277,7 @@ type ToolHandlerResult struct {
 	Truncated     bool
 	Data          any
 	LLMSummary    string
+	PIIEntities   *ToolPIIEntities
 }
 
 type ConfirmationPreview struct {
@@ -307,13 +317,14 @@ type ToolAuditRecord struct {
 }
 
 type ToolExecutionResult struct {
-	OK         bool            `json:"ok"`
-	ToolName   string          `json:"toolName"`
-	Status     string          `json:"status"` // "ok" | "pending_confirmation" | "error"
-	Card       ResultCard      `json:"card"`
-	LLMSummary string          `json:"llmSummary"`
-	Data       any             `json:"data,omitempty"`
-	Audit      ToolAuditRecord `json:"audit"`
+	OK          bool             `json:"ok"`
+	ToolName    string           `json:"toolName"`
+	Status      string           `json:"status"` // "ok" | "pending_confirmation" | "error"
+	Card        ResultCard       `json:"card"`
+	LLMSummary  string           `json:"llmSummary"`
+	Data        any              `json:"data,omitempty"`
+	Audit       ToolAuditRecord  `json:"audit"`
+	PIIEntities *ToolPIIEntities `json:"-"`
 }
 
 type ToolExecuteOptions struct {

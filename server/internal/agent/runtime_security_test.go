@@ -231,3 +231,257 @@ func TestRuntimeSecurity_IsDeterministicCardActionRun(t *testing.T) {
 	}
 }
 
+func TestRuntimeSecurity_DynamicToolPIIMaskingAndStreamRestore(t *testing.T) {
+	reg := NewToolRegistry()
+	reg.Register(&ToolDefinition{
+		Name:         "mock_list_roster",
+		Description:  "返回模拟班级学生与家长名册",
+		Category:     CategoryHomeSchool,
+		AllowedRoles: []string{"teacher"},
+		RiskLevel:    RiskRead,
+		InputSchema: JSONSchema{
+			Type: "object",
+			Properties: map[string]*JSONSchema{
+				"classId": {Type: "string"},
+			},
+		},
+		Execute: func(_ context.Context, _ map[string]any, _ *ToolExecutionContext) (ToolHandlerResult, error) {
+			return ToolHandlerResult{
+				CardType: "roster",
+				Title:    "班级学生与家长名册",
+				Summary:  "八年级(2)班 共 2 名学生：陈思远（家长林梅）、赵子墨（家长赵强）。",
+				Items: []ResultCardItem{
+					{ID: "stu_1", Title: "陈思远", Subtitle: "家长：林梅(mother)"},
+					{ID: "stu_2", Title: "赵子墨", Subtitle: "家长：赵强(father)"},
+				},
+				Data: map[string]any{
+					"classId":   "cls_8_2",
+					"className": "八年级(2)班",
+				},
+				PIIEntities: &ToolPIIEntities{
+					StudentNames: []string{"陈思远", "Chen Siyuan", "赵子墨"},
+					ParentNames:  []string{"林梅", "赵强"},
+					ClassNames:   []string{"八年级(2)班"},
+				},
+			}, nil
+		},
+	})
+
+	teacher := &auth.AuthUser{
+		ID:          "tch_sec_1",
+		SchoolID:    "sch_1",
+		Role:        "teacher",
+		DisplayName: "王老师",
+	}
+	pii := initRunPIISanitizer(teacher, nil)
+
+	toolRes := reg.Execute(context.Background(), "mock_list_roster", map[string]any{"classId": "cls_8_2"}, ToolExecuteOptions{
+		User: teacher,
+	})
+	if !toolRes.OK {
+		t.Fatalf("expected tool execution ok, got status=%s summary=%s", toolRes.Status, toolRes.Card.Summary)
+	}
+	if toolRes.PIIEntities == nil || len(toolRes.PIIEntities.StudentNames) != 3 || len(toolRes.PIIEntities.ParentNames) != 2 {
+		t.Fatalf("expected registry to pass through ToolPIIEntities, got %+v", toolRes.PIIEntities)
+	}
+
+	// 常规工具循环：先动态注册实体，再统一对入模摘要假名化
+	maskedSummary := maskToolExecutionSummary(pii, toolRes)
+	for _, secret := range []string{"陈思远", "赵子墨", "林梅", "赵强", "八年级(2)班"} {
+		if strings.Contains(maskedSummary, secret) {
+			t.Fatalf("outbound tool summary leaked plaintext PII %q: %s", secret, maskedSummary)
+		}
+	}
+	if !strings.Contains(maskedSummary, "[STUDENT_1]") || !strings.Contains(maskedSummary, "[PARENT_1]") || !strings.Contains(maskedSummary, "[CLASS_1]") {
+		t.Fatalf("expected deterministic placeholders in masked tool summary, got: %s", maskedSummary)
+	}
+
+	// 授权前端展示的 ResultCard 必须保持真实姓名
+	if !strings.Contains(toolRes.Card.Summary, "陈思远") || toolRes.Card.Items[0].Title != "陈思远" {
+		t.Fatalf("expected ResultCard to preserve real names for authorized UI, got: %+v", toolRes.Card)
+	}
+
+	// 非学生角色通过 PIIStreamRestorer 流式还原分片占位符，确保无 [STUD 残片
+	restorer := service.NewPIIStreamRestorer(pii)
+	chunks := []string{
+		"已查询到 [CLASS_",
+		"1] 的名单，建议联系 [STU",
+		"DENT_1] 的家长 [PAR",
+		"ENT_1] 以及 [STUDENT_3] 的家长 [PARENT_2]。",
+	}
+	var streamed strings.Builder
+	for _, c := range chunks {
+		streamed.WriteString(restorer.Push(c))
+	}
+	streamed.WriteString(restorer.Flush())
+
+	got := streamed.String()
+	want := "已查询到 八年级(2)班 的名单，建议联系 陈思远 的家长 林梅 以及 赵子墨 的家长 赵强。"
+	if got != want {
+		t.Fatalf("stream restore mismatch.\nwant: %q\ngot:  %q", want, got)
+	}
+	if strings.Contains(got, "[STU") || strings.Contains(got, "[PAR") || strings.Contains(got, "[CLASS") {
+		t.Fatalf("streamed output leaked placeholder fragment: %q", got)
+	}
+}
+
+func TestRuntimeSecurity_FallbackToolDataPIIExtractor(t *testing.T) {
+	type nestedParent struct {
+		ParentID    string `json:"parentId"`
+		DisplayName string `json:"displayName"`
+	}
+	type nestedStudent struct {
+		StudentID     string         `json:"studentId"`
+		DisplayName   string         `json:"displayName"`
+		DisplayNameEn string         `json:"displayNameEn"`
+		Parents       []nestedParent `json:"parents"`
+	}
+
+	// 模拟未显式声明 PIIEntities 的未来新增工具，仅通过 Data 返回常见人名键与结构体
+	toolRes := ToolExecutionResult{
+		OK:       true,
+		ToolName: "future_unannotated_tool",
+		Status:   "ok",
+		LLMSummary: "[ok] 预警分析: 九年级(1)班 学生 周星辰 (Zhou Xingchen) 与 林小北 需关注，请联系家长 周建国 与 孙丽。",
+		Data: map[string]any{
+			"className": "九年级(1)班",
+			"students": []nestedStudent{
+				{
+					StudentID:     "stu_f1",
+					DisplayName:   "周星辰",
+					DisplayNameEn: "Zhou Xingchen",
+					Parents: []nestedParent{
+						{ParentID: "par_f1", DisplayName: "周建国"},
+					},
+				},
+			},
+			"extraSubmissions": []map[string]any{
+				{
+					"studentName": "林小北",
+					"parentName":  "孙丽",
+				},
+			},
+		},
+		PIIEntities: nil, // 故意不声明，验证兜底提取器生效
+	}
+
+	pii := initRunPIISanitizer(&auth.AuthUser{ID: "tch_1", Role: "teacher"}, nil)
+	masked := maskToolExecutionSummary(pii, toolRes)
+
+	for _, secret := range []string{"周星辰", "Zhou Xingchen", "林小北", "周建国", "孙丽", "九年级(1)班"} {
+		if strings.Contains(masked, secret) {
+			t.Fatalf("fallback extractor missed PII %q in masked summary: %s", secret, masked)
+		}
+	}
+	if !strings.Contains(masked, "[STUDENT_") || !strings.Contains(masked, "[PARENT_") || !strings.Contains(masked, "[CLASS_") {
+		t.Fatalf("expected student, parent, and class placeholders from fallback extractor, got: %s", masked)
+	}
+
+	restored := pii.Restore(masked)
+	if restored != toolRes.LLMSummary {
+		t.Fatalf("expected lossless restore after fallback extraction.\nwant: %q\ngot:  %q", toolRes.LLMSummary, restored)
+	}
+}
+
+func TestRuntimeSecurity_HITLResumeReconstructsPIIVocabularyAndMasksHistory(t *testing.T) {
+	teacher := &auth.AuthUser{
+		ID:          "tch_hitl_1",
+		SchoolID:    "sch_1",
+		Role:        "teacher",
+		DisplayName: "李老师",
+	}
+
+	// 1. 构造挂起前已落库的 result_cards_json（如 list_pending_leaves_and_announcements 与 roster 卡片）
+	persistedCards := []map[string]any{
+		{
+			"cardType": "leaves_and_announcements",
+			"title":    "班级请假审批与公告回执",
+			"items": []any{
+				map[string]any{
+					"id":       "lr_1",
+					"title":    "[请假] 沈佳宜 (sick)",
+					"subtitle": "2026-12-26 ~ 2026-12-27 · 发烧休息",
+				},
+			},
+			"uiPayload": map[string]any{
+				"leaves": []any{
+					map[string]any{
+						"requestId":   "lr_1",
+						"studentName": "沈佳宜",
+						"parentName":  "沈国华",
+					},
+				},
+			},
+		},
+		{
+			"cardType": "roster",
+			"title":    "班级学生与家长名册",
+			"items": []any{
+				map[string]any{
+					"id":       "stu_2",
+					"title":    "柯景腾",
+					"subtitle": "家长：柯爸(father)",
+				},
+			},
+		},
+	}
+
+	// 2. 模拟冷重启（新建 RuntimeService，内存无 runPIISanitizers 缓存）下的 ConfirmAction 续跑写入与 ExecuteRun 加载
+	rt := NewRuntimeService(nil, NewDefaultToolRegistry(), nil)
+	runID := "agrun_hitl_resume_1"
+
+	// ConfirmAction 阶段：重建词表并对新执行的 review_leave_request 摘要脱敏
+	confirmPII := rt.getOrInitRunPIISanitizer(runID, teacher, nil, persistedCards)
+	confirmExecRes := ToolExecutionResult{
+		OK:         true,
+		ToolName:   "review_leave_request",
+		Status:     "ok",
+		LLMSummary: "[ok] 请假审批完成：沈佳宜（已批准）: 沈佳宜（2026-12-26 ~ 2026-12-27）请假申请已批准，已通知家长沈国华。",
+		PIIEntities: &ToolPIIEntities{
+			StudentNames: []string{"沈佳宜"},
+			ParentNames:  []string{"沈国华"},
+			ClassNames:   []string{"高二(4)班"},
+		},
+	}
+	maskedConfirmToolMsg := maskToolExecutionSummary(confirmPII, confirmExecRes)
+	for _, secret := range []string{"沈佳宜", "沈国华"} {
+		if strings.Contains(maskedConfirmToolMsg, secret) {
+			t.Fatalf("HITL ConfirmAction tool message leaked plaintext PII %q: %s", secret, maskedConfirmToolMsg)
+		}
+	}
+
+	// 3. 模拟 ExecuteRun 冷重启续跑（清空内存缓存，仅依赖 persistedCards + workingMessages）
+	rt.cleanupEphemeralOpts(runID)
+	workingMessages := []ai.Message{
+		{Role: "user", Content: "请帮我批准沈佳宜的病假申请，并同步提醒柯景腾的家长柯爸。"},
+		{Role: "tool", ToolName: "list_pending_leaves_and_announcements", Content: "[ok] 待审批请假单：沈佳宜（家长沈国华）"},
+		{Role: "tool", ToolName: "review_leave_request", Content: maskedConfirmToolMsg},
+	}
+
+	resumePII := rt.getOrInitRunPIISanitizer(runID, teacher, nil, persistedCards)
+	outboundMessages := resumePII.MaskMessages(workingMessages)
+
+	for i, msg := range outboundMessages {
+		for _, secret := range []string{"沈佳宜", "沈国华", "柯景腾", "柯爸"} {
+			if strings.Contains(msg.Content, secret) {
+				t.Fatalf("HITL resumed outbound message[%d] leaked plaintext PII %q: %s", i, secret, msg.Content)
+			}
+		}
+	}
+
+	// 4. 验证模型基于脱敏上下文生成的回复可完整还原为真实姓名
+	restorer := service.NewPIIStreamRestorer(resumePII)
+	modelReply := "已批准 [STUDENT_1] 的请假申请并通知 [PARENT_1]，同时已记录需提醒 [STUDENT_2] 的家长 [PARENT_2]。"
+	var out strings.Builder
+	out.WriteString(restorer.Push(modelReply[:20]))
+	out.WriteString(restorer.Push(modelReply[20:]))
+	out.WriteString(restorer.Flush())
+
+	restored := out.String()
+	for _, expected := range []string{"沈佳宜", "沈国华", "柯景腾", "柯爸"} {
+		if !strings.Contains(restored, expected) {
+			t.Fatalf("expected restored HITL resume reply to contain %q, got: %q", expected, restored)
+		}
+	}
+}
+
