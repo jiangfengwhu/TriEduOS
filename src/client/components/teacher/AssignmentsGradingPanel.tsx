@@ -2721,7 +2721,7 @@ export function AssignmentsGradingPanel({
                     type="button"
                     disabled={releasingAnswers || Boolean(activeAssignment.answersReleasedAt)}
                     onClick={() => void handleReleaseAnswers()}
-                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] hover:text-[var(--role-soft-ink)] disabled:opacity-60"
+                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-1.5 text-xs font-semibold text-[var(--ink-primary)] transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] hover:text-[var(--role-soft-ink)] disabled:opacity-60"
                   >
                     <Eye className="h-3.5 w-3.5" />
                     <span>
@@ -2745,7 +2745,7 @@ export function AssignmentsGradingPanel({
                     type="button"
                     disabled={loadingRegradePreview || executingRegrade}
                     onClick={() => void handlePreviewRegrade()}
-                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] hover:text-[var(--role-soft-ink)] disabled:opacity-60"
+                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-3 py-1.5 text-xs font-semibold text-[var(--ink-primary)] transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] hover:text-[var(--role-soft-ink)] disabled:opacity-60"
                   >
                     <RotateCcw className="h-3.5 w-3.5" />
                     <span>
@@ -2761,8 +2761,8 @@ export function AssignmentsGradingPanel({
                 )}
 
                 {regradePreview && regradePreview.assignmentId === activeAssignment.id && (
-                  <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-xs">
-                    <div className="flex items-center justify-between font-semibold text-slate-800">
+                  <div className="space-y-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-2.5 text-xs">
+                    <div className="flex items-center justify-between font-semibold text-[var(--ink-primary)]">
                       <span>{locale === "en" ? "Regrade Preview" : "批量重算预览"}</span>
                       <span className="tabular-nums text-[11px] text-[var(--role-soft-ink)]">
                         {locale === "en"
@@ -2770,7 +2770,7 @@ export function AssignmentsGradingPanel({
                           : `影响 ${regradePreview.affectedCount}/${regradePreview.totalSubmissions} 人`}
                       </span>
                     </div>
-                    <p className="text-[11px] text-slate-600 tabular-nums">
+                    <p className="text-[11px] text-[var(--ink-secondary)] tabular-nums">
                       {locale === "en"
                         ? `Avg score delta: ${regradePreview.averageDelta >= 0 ? "+" : ""}${regradePreview.averageDelta}. Subjective scores & comments are preserved.`
                         : `平均分变化：${regradePreview.averageDelta >= 0 ? "+" : ""}${regradePreview.averageDelta} 分（严格保留主观题评分与评语）。`}
@@ -2794,7 +2794,7 @@ export function AssignmentsGradingPanel({
                         type="button"
                         disabled={executingRegrade}
                         onClick={() => setRegradePreview(null)}
-                        className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-600 hover:bg-slate-100"
+                        className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                       >
                         {locale === "en" ? "Cancel" : "取消"}
                       </button>
@@ -4142,15 +4142,15 @@ export function AssignmentsGradingPanel({
                 </div>
 
                 {/* Quiz Anti-Cheat & Scoring Policy */}
-                <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
-                  <div className="text-xs font-semibold text-slate-700">
+                <div className="space-y-3 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-3">
+                  <div className="text-xs font-semibold text-[var(--ink-primary)]">
                     {locale === "en"
                       ? "Quiz Anti-Cheat & Objective Scoring Policy"
                       : "测验防作弊与客观题计分策略"}
                   </div>
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                     <div>
-                      <label className="mb-1 block text-[11px] font-medium text-slate-600">
+                      <label className="mb-1 block text-[11px] font-medium text-[var(--ink-secondary)]">
                         {locale === "en" ? "Answer Release Policy" : "答案公布策略"}
                       </label>
                       <select
@@ -4158,7 +4158,7 @@ export function AssignmentsGradingPanel({
                         onChange={(e) =>
                           setAnswerReleasePolicy(e.target.value as AnswerReleasePolicy)
                         }
-                        className="w-full rounded-xl border border-slate-200 bg-[var(--surface-card)] px-2.5 py-1.5 text-xs font-medium"
+                        className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-primary)]"
                       >
                         <option value="immediate">
                           {locale === "en" ? "Immediately after grading" : "批改后立即公布"}
@@ -4172,7 +4172,7 @@ export function AssignmentsGradingPanel({
                       </select>
                     </div>
                     <div>
-                      <label className="mb-1 block text-[11px] font-medium text-slate-600">
+                      <label className="mb-1 block text-[11px] font-medium text-[var(--ink-secondary)]">
                         {locale === "en" ? "Multi-Select Scoring" : "多选题计分模式"}
                       </label>
                       <select
@@ -4180,7 +4180,7 @@ export function AssignmentsGradingPanel({
                         onChange={(e) =>
                           setMultiSelectScoring(e.target.value as MultiSelectScoringMode)
                         }
-                        className="w-full rounded-xl border border-slate-200 bg-[var(--surface-card)] px-2.5 py-1.5 text-xs font-medium"
+                        className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-primary)]"
                       >
                         <option value="all_or_nothing">
                           {locale === "en" ? "All or nothing" : "全对得分（漏选 0 分）"}
@@ -4194,7 +4194,7 @@ export function AssignmentsGradingPanel({
                       </select>
                     </div>
                     <div>
-                      <label className="mb-1 block text-[11px] font-medium text-slate-600">
+                      <label className="mb-1 block text-[11px] font-medium text-[var(--ink-secondary)]">
                         {locale === "en" ? "Time Limit Grace (sec)" : "限时提交宽限（秒）"}
                       </label>
                       <input
@@ -4207,17 +4207,17 @@ export function AssignmentsGradingPanel({
                             Math.max(0, Math.min(600, Number(e.target.value) || 0)),
                           )
                         }
-                        className="w-full rounded-xl border border-slate-200 bg-[var(--surface-card)] px-2.5 py-1.5 text-xs tabular-nums"
+                        className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] tabular-nums"
                       />
                     </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-4 pt-0.5 text-xs text-slate-700">
+                  <div className="flex flex-wrap items-center gap-4 pt-0.5 text-xs text-[var(--ink-primary)]">
                     <label className="inline-flex cursor-pointer items-center gap-2">
                       <input
                         type="checkbox"
                         checked={shuffleQuestions}
                         onChange={(e) => setShuffleQuestions(e.target.checked)}
-                        className="h-3.5 w-3.5 rounded border-slate-300"
+                        className="h-3.5 w-3.5 rounded border-[var(--surface-border)] accent-[var(--role-primary)]"
                       />
                       <span>
                         {locale === "en"
@@ -4230,7 +4230,7 @@ export function AssignmentsGradingPanel({
                         type="checkbox"
                         checked={shuffleOptions}
                         onChange={(e) => setShuffleOptions(e.target.checked)}
-                        className="h-3.5 w-3.5 rounded border-slate-300"
+                        className="h-3.5 w-3.5 rounded border-[var(--surface-border)] accent-[var(--role-primary)]"
                       />
                       <span>
                         {locale === "en"
