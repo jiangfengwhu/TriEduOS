@@ -23,7 +23,7 @@ import type {
 } from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
 import { acknowledgeAnnouncement } from "../../lib/api";
-import { formatLocalDate } from "../../lib/datetime";
+import { formatLocalDate, formatLocalDateTime } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import {
   buildTodayCompanionSummary,
@@ -281,7 +281,7 @@ export function ParentOverviewTimelinePanel({
             </p>
             <p className="mt-0.5 text-[var(--ink-secondary)] tabular-nums">
               {pick(asg.courseNameZh, asg.courseNameEn)} · {t.common.dueDate}:{" "}
-              {formatLocalDate(asg.dueAt, locale)}
+              {formatLocalDateTime(asg.dueAt, locale)}
             </p>
           </div>
           {typeof asg.score === "number" ? (

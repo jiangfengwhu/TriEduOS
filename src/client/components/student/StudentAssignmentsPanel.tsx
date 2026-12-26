@@ -10,6 +10,7 @@ import {
   Eye,
   Flag,
   Layers,
+  Lock,
   Paperclip,
   Pencil,
   Play,
@@ -32,6 +33,7 @@ import {
 } from "react";
 import type { QuizAnswerItem, StudentAssignmentDetail } from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
+import { formatLocalDateTime } from "../../lib/datetime";
 import { safeScrollIntoView } from "../../lib/motion";
 import {
   buildStorageDownloadUrl,
@@ -74,6 +76,48 @@ const LazyStemWorkbenchDrawer = lazy(() => import("../stem/StemWorkbenchDrawer")
 
 const MAX_STUDENT_UPLOAD_BYTES = 10 * 1024 * 1024;
 const IMAGE_EXT_REGEX = /\.(png|jpe?g|webp|gif)$/i;
+
+export interface StudentLateLockState {
+  isPastDue: boolean;
+  isLocked: boolean;
+  lockReason: "block" | "window_expired" | null;
+  graceDeadlineIso: string | null;
+}
+
+export function evaluateStudentLateLockState(
+  asg: Pick<
+    StudentAssignmentDetail,
+    "dueAt" | "latePolicy" | "lateWindowMinutes" | "submissionStatus" | "status"
+  >,
+  nowMs: number,
+): StudentLateLockState {
+  if (asg.status !== "published" || asg.submissionStatus === "graded") {
+    return { isPastDue: false, isLocked: false, lockReason: null, graceDeadlineIso: null };
+  }
+  const dueMs = Date.parse(asg.dueAt);
+  if (Number.isNaN(dueMs) || nowMs <= dueMs) {
+    return { isPastDue: false, isLocked: false, lockReason: null, graceDeadlineIso: null };
+  }
+  const policy = asg.latePolicy ?? "allow";
+  if (policy === "block") {
+    return { isPastDue: true, isLocked: true, lockReason: "block", graceDeadlineIso: null };
+  }
+  if (policy === "window") {
+    const windowMin = Math.max(0, asg.lateWindowMinutes ?? 0);
+    const graceMs = dueMs + windowMin * 60_000;
+    const graceDeadlineIso = new Date(graceMs).toISOString();
+    if (nowMs > graceMs) {
+      return {
+        isPastDue: true,
+        isLocked: true,
+        lockReason: "window_expired",
+        graceDeadlineIso,
+      };
+    }
+    return { isPastDue: true, isLocked: false, lockReason: null, graceDeadlineIso };
+  }
+  return { isPastDue: true, isLocked: false, lockReason: null, graceDeadlineIso: null };
+}
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -130,6 +174,7 @@ export function StudentAssignmentsPanel({
   const [startedAtMap, setStartedAtMap] = useState<Record<string, string>>({});
   const [deadlineAtMap, setDeadlineAtMap] = useState<Record<string, string>>({});
   const [clockOffsetMs, setClockOffsetMs] = useState<number>(0);
+  const [nowTickMs, setNowTickMs] = useState<number>(() => Date.now());
   const [remainingSec, setRemainingSec] = useState<number | null>(null);
   const [startingQuiz, setStartingQuiz] = useState(false);
   const [autoSubmitPhaseMap, setAutoSubmitPhaseMap] = useState<Record<string, AutoSubmitPhase>>(
@@ -185,6 +230,76 @@ export function StudentAssignmentsPanel({
     assignments.find((a) => a.id === selectedId) ??
     filtered[0] ??
     null;
+
+  const effectiveNowMs = nowTickMs + clockOffsetMs;
+  const lateLockState = useMemo<StudentLateLockState>(
+    () =>
+      effectiveSelected
+        ? evaluateStudentLateLockState(effectiveSelected, effectiveNowMs)
+        : { isPastDue: false, isLocked: false, lockReason: null, graceDeadlineIso: null },
+    [effectiveSelected, effectiveNowMs],
+  );
+
+  const selectedIdForLateTick = effectiveSelected?.id;
+  const selectedStatusForLateTick = effectiveSelected?.status;
+  const selectedSubStatusForLateTick = effectiveSelected?.submissionStatus;
+  const selectedLatePolicyForTick = effectiveSelected?.latePolicy;
+
+  useEffect(() => {
+    if (
+      !selectedIdForLateTick ||
+      selectedStatusForLateTick !== "published" ||
+      selectedSubStatusForLateTick === "graded"
+    ) {
+      return;
+    }
+    const policy = selectedLatePolicyForTick ?? "allow";
+    if (policy !== "block" && policy !== "window") return;
+    setNowTickMs(Date.now());
+    const timer = window.setInterval(() => {
+      setNowTickMs(Date.now());
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, [
+    selectedIdForLateTick,
+    selectedStatusForLateTick,
+    selectedSubStatusForLateTick,
+    selectedLatePolicyForTick,
+  ]);
+
+  const renderLatePolicyBadge = (
+    asg: Pick<StudentAssignmentDetail, "latePolicy" | "lateWindowMinutes" | "lateDeductPercent">,
+  ) => {
+    if (asg.latePolicy === "block") {
+      return (
+        <span className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700">
+          <Lock className="h-2.5 w-2.5" />
+          {locale === "en" ? "Locks at deadline" : "截止即锁定"}
+        </span>
+      );
+    }
+    if (asg.latePolicy === "window" && (asg.lateWindowMinutes ?? 0) > 0) {
+      return (
+        <span className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+          <Clock className="h-2.5 w-2.5" />
+          {locale === "en"
+            ? `${asg.lateWindowMinutes}m grace window`
+            : `宽限 ${asg.lateWindowMinutes} 分钟`}
+        </span>
+      );
+    }
+    if (asg.latePolicy === "deduct" && (asg.lateDeductPercent ?? 0) > 0) {
+      return (
+        <span className="inline-flex items-center gap-1 rounded-md border border-orange-200 bg-orange-50 px-1.5 py-0.5 text-[10px] font-semibold text-orange-800">
+          <AlertTriangle className="h-2.5 w-2.5" />
+          {locale === "en"
+            ? `-${asg.lateDeductPercent}% if late`
+            : `逾期扣 ${asg.lateDeductPercent}%`}
+        </span>
+      );
+    }
+    return null;
+  };
 
   const clearLocalDraft = useCallback(
     (assignmentId: string) => {
@@ -490,7 +605,15 @@ export function StudentAssignmentsPanel({
   }
 
   async function handleSubmit() {
-    if (!effectiveSelected || submitting || submittingRef.current || quizLockedBeforeStart) return;
+    if (
+      !effectiveSelected ||
+      submitting ||
+      submittingRef.current ||
+      quizLockedBeforeStart ||
+      lateLockState.isLocked
+    ) {
+      return;
+    }
     setNotice(null);
     setError(null);
 
@@ -944,10 +1067,13 @@ export function StudentAssignmentsPanel({
                       {badge.label}
                     </span>
                   </div>
-                  <div className="mt-3 flex items-center justify-between text-xs text-slate-500 tabular-nums">
-                    <span>
-                      {t.common.dueDate}: {asg.dueAt.slice(0, 10)}
-                    </span>
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-1.5 text-xs text-slate-500 tabular-nums">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span>
+                        {t.common.dueDate}: {formatLocalDateTime(asg.dueAt, locale)}
+                      </span>
+                      {renderLatePolicyBadge(asg)}
+                    </div>
                     {typeof asg.score === "number" ? (
                       <span className="font-bold text-emerald-700">
                         {t.common.score}: {asg.score}/{asg.maxScore}
@@ -1084,6 +1210,13 @@ export function StudentAssignmentsPanel({
                   <h3 className="mt-1 text-lg font-bold text-slate-900">
                     {pick(effectiveSelected.titleZh, effectiveSelected.titleEn)}
                   </h3>
+                  <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-slate-500 tabular-nums">
+                    <span className="inline-flex items-center gap-1">
+                      <Clock className="h-3.5 w-3.5 text-slate-400" />
+                      {t.common.dueDate}: {formatLocalDateTime(effectiveSelected.dueAt, locale)}
+                    </span>
+                    {renderLatePolicyBadge(effectiveSelected)}
+                  </div>
                   {(effectiveSelected.textbookTitle ||
                     effectiveSelected.chapterTitle ||
                     (effectiveSelected.knowledgePoints?.length ?? 0) > 0) && (
@@ -1175,20 +1308,35 @@ export function StudentAssignmentsPanel({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     {typeof effectiveSelected.score === "number" ||
                     effectiveSelected.submissionStatus === "graded" ? (
-                      <span
-                        className={`text-sm font-bold tabular-nums ${
-                          effectiveSelected.submissionStatus === "graded"
-                            ? "text-emerald-900"
-                            : "text-orange-900"
-                        }`}
-                      >
-                        {effectiveSelected.submissionStatus === "returned"
-                          ? locale === "en"
-                            ? "Previous Score"
-                            : "上次得分"
-                          : t.common.score}
-                        : {effectiveSelected.score ?? 0} / {effectiveSelected.maxScore}
-                      </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={`text-sm font-bold tabular-nums ${
+                            effectiveSelected.submissionStatus === "graded"
+                              ? "text-emerald-900"
+                              : "text-orange-900"
+                          }`}
+                        >
+                          {effectiveSelected.submissionStatus === "returned"
+                            ? locale === "en"
+                              ? "Previous Score"
+                              : "上次得分"
+                            : t.common.score}
+                          : {effectiveSelected.score ?? 0} / {effectiveSelected.maxScore}
+                        </span>
+                        {effectiveSelected.isLate && (
+                          <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[11px] font-semibold text-rose-700">
+                            {t.assignmentPolicy.lateBadge}
+                          </span>
+                        )}
+                        {(effectiveSelected.latePenaltyApplied ?? 0) > 0 && (
+                          <span className="rounded-full bg-orange-100 px-2 py-0.5 text-[11px] font-semibold text-orange-800 tabular-nums">
+                            {t.assignmentPolicy.latePenaltyBadge.replace(
+                              "{points}",
+                              String(effectiveSelected.latePenaltyApplied),
+                            )}
+                          </span>
+                        )}
+                      </div>
                     ) : (
                       <span className="text-sm font-bold text-orange-900">
                         {locale === "en" ? "Teacher & AI Review Context" : "上次批改反馈"}
@@ -2078,6 +2226,36 @@ export function StudentAssignmentsPanel({
 
               {effectiveSelected.submissionStatus !== "graded" &&
                 effectiveSelected.status === "published" && (
+                  <>
+                    {lateLockState.isLocked && (
+                      <div
+                        role="alert"
+                        className="mt-4 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800"
+                      >
+                        <Lock className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+                        <span>
+                          {lateLockState.lockReason === "window_expired"
+                            ? locale === "en"
+                              ? `The ${effectiveSelected.lateWindowMinutes ?? 0}-minute grace window after the deadline has expired. Submissions are now closed.`
+                              : `该作业已超过截止后 ${effectiveSelected.lateWindowMinutes ?? 0} 分钟宽限窗口，当前无法提交或重新提交。`
+                            : locale === "en"
+                              ? "This assignment is past its deadline and locked against late submissions."
+                              : "该作业已过截止时间且设置为「截止即锁定」，当前无法提交或重新提交。"}
+                        </span>
+                      </div>
+                    )}
+                    {!lateLockState.isLocked &&
+                      lateLockState.isPastDue &&
+                      lateLockState.graceDeadlineIso && (
+                        <div className="mt-4 flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-900">
+                          <Clock className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                          <span>
+                            {locale === "en"
+                              ? `Past due, but still within the grace window until ${formatLocalDateTime(lateLockState.graceDeadlineIso, locale)}.`
+                              : `已过截止时间，宽限窗口内仍可提交（宽限截止：${formatLocalDateTime(lateLockState.graceDeadlineIso, locale)}）。`}
+                          </span>
+                        </div>
+                      )}
                   <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
                     <div>
                       {draftSavedAt && (
@@ -2092,7 +2270,7 @@ export function StudentAssignmentsPanel({
                         effectiveSelected.submissionStatus === "late") && (
                         <button
                           type="button"
-                          disabled={unsubmitting}
+                          disabled={unsubmitting || lateLockState.isLocked}
                           onClick={() => void handleUnsubmit()}
                           className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2 text-xs font-semibold text-amber-800 transition hover:bg-amber-100 disabled:opacity-50"
                         >
@@ -2102,7 +2280,7 @@ export function StudentAssignmentsPanel({
                       )}
                       <button
                         type="button"
-                        disabled={submitting}
+                        disabled={submitting || lateLockState.isLocked}
                         onClick={() => void handleSubmit()}
                         className="btn-3d-emerald inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-xs font-semibold text-white disabled:opacity-50"
                       >
@@ -2119,6 +2297,7 @@ export function StudentAssignmentsPanel({
                       </button>
                     </div>
                   </div>
+                  </>
                 )}
                 </>
               )}

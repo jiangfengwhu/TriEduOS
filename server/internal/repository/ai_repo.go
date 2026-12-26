@@ -1413,6 +1413,7 @@ func (r *AIRepository) AggregateWeeklyPeriodData(ctx context.Context, studentID 
 			 LEFT JOIN subjects_courses c ON c.id = a.course_id
 			 LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_user_id = $1
 			 WHERE a.class_id = ANY($2) AND a.status != 'draft'
+			   AND (a.target_student_ids_json = '[]' OR a.target_student_ids_json::jsonb ? $1)
 			   AND ((a.due_at >= $3::timestamptz AND a.due_at <= $4::timestamptz)
 			        OR (s.submitted_at >= $3::timestamptz AND s.submitted_at <= $4::timestamptz)
 			        OR s.status = 'returned')`,

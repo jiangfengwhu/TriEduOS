@@ -168,16 +168,48 @@ func computeLatePenalty(rawScore float64, rec repository.AssignmentRecord, isLat
 	return finalScore, penalty
 }
 
+func validateTargetScope(rawScope string, groupCount, studentCount int) (string, error) {
+	scope := strings.ToLower(strings.TrimSpace(rawScope))
+	switch scope {
+	case "":
+		return "", nil
+	case "all":
+		return "all", nil
+	case "groups":
+		if groupCount == 0 {
+			return "", apierror.BadRequest("VALIDATION_ERROR", "At least one target study group must be selected when targetScope is 'groups'")
+		}
+		return "groups", nil
+	case "students":
+		if studentCount == 0 {
+			return "", apierror.BadRequest("VALIDATION_ERROR", "At least one target student must be selected when targetScope is 'students'")
+		}
+		return "students", nil
+	default:
+		return "", apierror.BadRequest("VALIDATION_ERROR", "Invalid targetScope; must be all, groups, or students")
+	}
+}
+
 // resolveAssignmentTargetsForClass resolves the union of targetGroupIds and targetStudentIds
-// for a given class. When both inputs are empty, it returns empty slices (whole-class assignment).
+// for a given class. When targetScope is explicitly "groups" or "students", empty targets
+// return 400 VALIDATION_ERROR. When targetScope is omitted (legacy callers), empty inputs
+// continue to resolve as a whole-class assignment.
 func (s *AssignmentService) resolveAssignmentTargetsForClass(
 	ctx context.Context,
 	classID string,
+	targetScope string,
 	targetGroupIDs []string,
 	targetStudentIDs []string,
 ) (resolvedStudentIDs []string, normalizedGroupIDs []string, err error) {
 	normGroups := dedupeTrimmedIDs(targetGroupIDs)
 	normStudents := dedupeTrimmedIDs(targetStudentIDs)
+	scope, err := validateTargetScope(targetScope, len(normGroups), len(normStudents))
+	if err != nil {
+		return nil, nil, err
+	}
+	if scope == "all" {
+		return []string{}, []string{}, nil
+	}
 	if len(normGroups) == 0 && len(normStudents) == 0 {
 		return []string{}, []string{}, nil
 	}

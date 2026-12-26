@@ -322,4 +322,45 @@ describe("Parent P1 Insight 3 — Today Companion Snapshot, homework grouping & 
     expect(enCtx.prompt).toContain("Common Denominator Drill");
     expect(enCtx.prompt).toContain("第3题通分步骤需要再检查");
   });
+
+  it("classifies same-day past-due pending assignments as overdue rather than dueToday", () => {
+    // Today 2026-06-10 10:00 local time
+    const now = new Date(2026, 5, 10, 10, 0, 0);
+    const summary = buildTodayCompanionSummary(
+      {
+        timetable: [],
+        attendanceRecords: [],
+        assignments: [
+          makeAssignment({
+            id: "same-day-past-due",
+            dueAt: new Date(2026, 5, 10, 9, 0, 0).toISOString(),
+            submissionStatus: "pending",
+          }),
+          makeAssignment({
+            id: "same-day-upcoming",
+            dueAt: new Date(2026, 5, 10, 20, 0, 0).toISOString(),
+            submissionStatus: "pending",
+          }),
+        ],
+      },
+      now,
+    );
+
+    expect(summary.overdueCount).toBe(1);
+    expect(summary.dueTodayCount).toBe(1);
+    expect(summary.pendingCount).toBe(2);
+  });
+
+  it("formats tutoring prompt deadline in exact local YYYY-MM-DD HH:mm without UTC day-shift", () => {
+    // 2026-06-10T16:30:00Z is 2026-06-11 00:30 in Asia/Shanghai (UTC+8)
+    const lateNightAsg = makeAssignment({
+      id: "asg-utc8-boundary",
+      titleZh: "二次函数巩固",
+      dueAt: "2026-06-10T16:30:00Z",
+      submissionStatus: "pending",
+    });
+    const zhCtx = buildHomeworkTutoringContext(lateNightAsg, "小明", "zh-CN", "Asia/Shanghai");
+    expect(zhCtx.prompt).toContain("2026-06-11 00:30");
+    expect(zhCtx.prompt).not.toContain("2026-06-10");
+  });
 });

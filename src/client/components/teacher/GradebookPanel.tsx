@@ -274,6 +274,9 @@ export function GradebookPanel({
       pick(st.displayName, st.displayNameEn),
       ...gradebook.assignments.map((a) => {
         const cell = st.scores[a.id];
+        if ((cell?.status as string | undefined) === "not_assigned") {
+          return isEn ? "Not assigned" : "未布置";
+        }
         if (cell?.score !== null && cell?.score !== undefined) return cell.score;
         if (cell?.status === "late") return t.common.submissionLate;
         if (cell?.status === "submitted") return t.common.submissionSubmitted;
@@ -924,10 +927,19 @@ export function GradebookPanel({
                         </td>
                         {gradebook.assignments.map((asg) => {
                           const cell = st.scores[asg.id];
-                          const clickable = Boolean(cell?.submissionId);
+                          const isNotAssigned =
+                            (cell?.status as string | undefined) === "not_assigned";
+                          const clickable = !isNotAssigned && Boolean(cell?.submissionId);
                           return (
                             <td key={asg.id} className="px-3 py-2.5 tabular-nums">
-                              {cell?.score !== null && cell?.score !== undefined ? (
+                              {isNotAssigned ? (
+                                <span
+                                  className="inline-block rounded bg-slate-100/80 px-1.5 py-0.5 text-[10px] font-medium text-slate-400"
+                                  title={isEn ? "Not assigned" : "未布置"}
+                                >
+                                  {isEn ? "Not assigned" : "未布置"}
+                                </span>
+                              ) : cell?.score !== null && cell?.score !== undefined ? (
                                 <button
                                   type="button"
                                   disabled={!clickable}

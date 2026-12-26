@@ -380,6 +380,8 @@ export const en: TranslationDictionary = {
     MAIL_DELIVERY_FAILED: "Failed to deliver the password reset email. Please try again later or ask your teacher/school administrator for a reset token.",
     INVALID_CURRENT_PASSWORD: "Your current password is incorrect.",
     RATE_LIMITED: "Too many requests. Please wait a few minutes before trying again.",
+    LATE_SUBMISSION_BLOCKED: "This assignment does not accept late submissions after the deadline.",
+    LATE_WINDOW_EXPIRED: "The late submission grace window for this assignment has expired.",
     REMIND_COOLDOWN: "Please wait 5 minutes between reminder blasts.",
     TIMETABLE_CONFLICT: "Timetable conflict detected (class, teacher, or room overlap). Please adjust and try again.",
     DAG_CYCLE_DETECTED: "Adding this prerequisite edge would create a cycle in the knowledge graph DAG.",

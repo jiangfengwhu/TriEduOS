@@ -619,6 +619,7 @@ type CreateAssignmentInput struct {
 	KnowledgePoints         []string             `json:"knowledgePoints"`
 	TimeLimitMinutes        *int                 `json:"timeLimitMinutes"`
 	TargetClassIDs          []string             `json:"targetClassIds"`
+	TargetScope             string               `json:"targetScope"`
 	TargetStudentIDs        []string             `json:"targetStudentIds"`
 	TargetGroupIDs          []string             `json:"targetGroupIds"`
 	LatePolicy              string               `json:"latePolicy"`
@@ -686,7 +687,7 @@ func (s *AssignmentService) CreateClassAssignment(ctx context.Context, user *aut
 	}
 
 	primaryTargetStudents, primaryTargetGroups, err := s.resolveAssignmentTargetsForClass(
-		ctx, classID, in.TargetGroupIDs, in.TargetStudentIDs,
+		ctx, classID, in.TargetScope, in.TargetGroupIDs, in.TargetStudentIDs,
 	)
 	if err != nil {
 		return nil, nil, err
@@ -871,9 +872,9 @@ func (s *AssignmentService) UpdateAssignment(ctx context.Context, user *auth.Aut
 	}
 	targetStudentsJSON := rec.TargetStudentIDsJSON
 	targetGroupsJSON := rec.TargetGroupIDsJSON
-	if in.TargetStudentIDs != nil || in.TargetGroupIDs != nil {
+	if in.TargetStudentIDs != nil || in.TargetGroupIDs != nil || strings.TrimSpace(in.TargetScope) != "" {
 		resolvedStudents, normGroups, err := s.resolveAssignmentTargetsForClass(
-			ctx, rec.ClassID, in.TargetGroupIDs, in.TargetStudentIDs,
+			ctx, rec.ClassID, in.TargetScope, in.TargetGroupIDs, in.TargetStudentIDs,
 		)
 		if err != nil {
 			return nil, err
@@ -2005,25 +2006,224 @@ func classifyMasteryLevel(avg *float64) string {
 	return "needs-support"
 }
 
+type gradebookAssignmentCol struct {
+	ID                 string           `json:"id"`
+	TitleZh            string           `json:"titleZh"`
+	TitleEn            string           `json:"titleEn"`
+	Type               string           `json:"assignmentType"`
+	MaxScore           int              `json:"maxScore"`
+	DueAt              string           `json:"dueAt"`
+	Status             string           `json:"status"`
+	AverageScore       *float64         `json:"averageScore"`
+	GradedCount        int              `json:"gradedCount"`
+	SubmittedCount     int              `json:"submittedCount"`
+	TargetStudentCount int              `json:"targetStudentCount"`
+	CompletionRate     float64          `json:"completionRate"`
+	KnowledgePts       []string         `json:"-"`
+	TargetSet          targetStudentSet `json:"-"`
+}
+
+type gradebookCellData struct {
+	SubmissionID    string   `json:"submissionId"`
+	Status          string   `json:"status"`
+	Score           *float64 `json:"score"`
+	Feedback        *string  `json:"feedback,omitempty"`
+	HasRubricScores bool     `json:"hasRubricScores,omitempty"`
+	KnowledgeGaps   []string `json:"-"`
+}
+
+type gradebookMatrixResult struct {
+	studentRows        []map[string]any
+	weakPoints         []map[string]any
+	evalScoresForStats []float64
+	effectiveScores    []*float64
+	totalExpectedCells int
+	totalSubmittedCell int
+}
+
+func computeGradebookTargetedMatrix(
+	students []repository.ClassStudentSummary,
+	asgList []gradebookAssignmentCol,
+	subMatrix map[string]map[string]gradebookCellData,
+	hasCustomWeights bool,
+	weightsMap map[string]float64,
+	missingPolicy string,
+) gradebookMatrixResult {
+	totalExpectedCells := 0
+	totalSubmittedCells := 0
+	weakPoints := make([]map[string]any, 0)
+
+	for i := range asgList {
+		a := &asgList[i]
+		scoreSum := 0.0
+		gradedCnt := 0
+		subCnt := 0
+		targetCnt := 0
+		below60Cnt := 0
+		gapSet := make(map[string]struct{})
+		for _, kp := range a.KnowledgePts {
+			if t := strings.TrimSpace(kp); t != "" {
+				gapSet[t] = struct{}{}
+			}
+		}
+		for _, st := range students {
+			if !a.TargetSet.Contains(st.StudentID) {
+				continue
+			}
+			targetCnt++
+			if c, ok := subMatrix[st.StudentID][a.ID]; ok {
+				if c.Status == "submitted" || c.Status == "graded" || c.Status == "late" {
+					subCnt++
+				}
+				if c.Score != nil {
+					gradedCnt++
+					scoreSum += *c.Score
+					if a.MaxScore > 0 && (*c.Score/float64(a.MaxScore))*100.0 < 60.0 {
+						below60Cnt++
+					}
+				}
+				for _, g := range c.KnowledgeGaps {
+					if t := strings.TrimSpace(g); t != "" {
+						gapSet[t] = struct{}{}
+					}
+				}
+			}
+		}
+		a.GradedCount = gradedCnt
+		a.SubmittedCount = subCnt
+		a.TargetStudentCount = targetCnt
+		totalExpectedCells += targetCnt
+		totalSubmittedCells += subCnt
+		if targetCnt > 0 {
+			a.CompletionRate = round2((float64(subCnt) / float64(targetCnt)) * 100.0)
+		}
+		if gradedCnt > 0 {
+			avgRaw := round2(scoreSum / float64(gradedCnt))
+			a.AverageScore = &avgRaw
+			if a.MaxScore > 0 {
+				avgPct := round2((avgRaw / float64(a.MaxScore)) * 100.0)
+				if avgPct < 75.0 || below60Cnt > 0 {
+					gaps := make([]string, 0, len(gapSet))
+					for g := range gapSet {
+						gaps = append(gaps, g)
+					}
+					weakPoints = append(weakPoints, map[string]any{
+						"assignmentId":        a.ID,
+						"titleZh":             a.TitleZh,
+						"titleEn":             a.TitleEn,
+						"averagePercent":      avgPct,
+						"belowThresholdCount": below60Cnt,
+						"knowledgeGaps":       gaps,
+					})
+				}
+			}
+		}
+	}
+
+	studentRows := make([]map[string]any, 0, len(students))
+	evalScoresForStats := make([]float64, 0, len(students))
+	effectiveScores := make([]*float64, len(students))
+
+	for idx, st := range students {
+		cells := make(map[string]any)
+		percents := make([]float64, 0)
+		catSum := make(map[string]float64)
+		catCnt := make(map[string]int)
+		assignedCount := 0
+		submittedCount := 0
+		gradedCount := 0
+		for _, a := range asgList {
+			if !a.TargetSet.Contains(st.StudentID) {
+				cells[a.ID] = map[string]any{"status": "not_assigned", "score": nil}
+				continue
+			}
+			assignedCount++
+			if c, ok := subMatrix[st.StudentID][a.ID]; ok {
+				cells[a.ID] = c
+				if c.Status == "submitted" || c.Status == "graded" || c.Status == "late" {
+					submittedCount++
+				}
+				if c.Score != nil && a.MaxScore > 0 {
+					gradedCount++
+					pct := (*c.Score / float64(a.MaxScore)) * 100.0
+					percents = append(percents, pct)
+					catSum[a.Type] += pct
+					catCnt[a.Type]++
+				}
+			} else {
+				cells[a.ID] = map[string]any{"status": "pending", "score": nil}
+			}
+		}
+		var equalAvg *float64
+		if len(percents) > 0 {
+			sum := 0.0
+			for _, p := range percents {
+				sum += p
+			}
+			v := round2(sum / float64(len(percents)))
+			equalAvg = &v
+		}
+		catAvgs := make(map[string]float64, len(catSum))
+		for cat, sum := range catSum {
+			if catCnt[cat] > 0 {
+				catAvgs[cat] = round2(sum / float64(catCnt[cat]))
+			}
+		}
+		var weightedAvg *float64
+		var effectiveWeights map[string]float64
+		if hasCustomWeights {
+			weightedAvg, effectiveWeights = ComputeWeightedGrade(catAvgs, weightsMap, missingPolicy)
+		} else {
+			weightedAvg = equalAvg
+		}
+		primaryAvg := equalAvg
+		if hasCustomWeights && weightedAvg != nil {
+			primaryAvg = weightedAvg
+		}
+		effectiveScores[idx] = primaryAvg
+		if primaryAvg != nil {
+			evalScoresForStats = append(evalScoresForStats, *primaryAvg)
+		}
+		compRate := 0.0
+		if assignedCount > 0 {
+			compRate = round2((float64(submittedCount) / float64(assignedCount)) * 100.0)
+		}
+		trend := ComputeScoreTrendRegression(percents)
+		studentRows = append(studentRows, map[string]any{
+			"studentId":            st.StudentID,
+			"displayName":          st.DisplayName,
+			"displayNameEn":        st.DisplayNameEn,
+			"email":                st.Email,
+			"scores":               cells,
+			"averageScore":         primaryAvg,
+			"equalAverageScore":    equalAvg,
+			"weightedAverageScore": weightedAvg,
+			"averagePercent":       primaryAvg,
+			"categoryAverages":     catAvgs,
+			"effectiveWeights":     effectiveWeights,
+			"completionRate":       compRate,
+			"gradedCount":          gradedCount,
+			"totalAssignments":     assignedCount,
+			"submittedCount":       submittedCount,
+			"masteryLevel":         classifyMasteryLevel(primaryAvg),
+			"trend":                trend,
+		})
+	}
+
+	return gradebookMatrixResult{
+		studentRows:        studentRows,
+		weakPoints:         weakPoints,
+		evalScoresForStats: evalScoresForStats,
+		effectiveScores:    effectiveScores,
+		totalExpectedCells: totalExpectedCells,
+		totalSubmittedCell: totalSubmittedCells,
+	}
+}
+
 func (s *AssignmentService) GetClassGradebook(ctx context.Context, user *auth.AuthUser, classID string) (map[string]any, error) {
 	owns, err := s.classRepo.IsTeacherOfClass(ctx, user, classID)
 	if err != nil || !owns {
 		return nil, apierror.Forbidden("FORBIDDEN", "You do not manage this class")
-	}
-
-	type asgCol struct {
-		ID             string   `json:"id"`
-		TitleZh        string   `json:"titleZh"`
-		TitleEn        string   `json:"titleEn"`
-		Type           string   `json:"assignmentType"`
-		MaxScore       int      `json:"maxScore"`
-		DueAt          string   `json:"dueAt"`
-		Status         string   `json:"status"`
-		AverageScore   *float64 `json:"averageScore"`
-		GradedCount    int      `json:"gradedCount"`
-		SubmittedCount int      `json:"submittedCount"`
-		CompletionRate float64  `json:"completionRate"`
-		KnowledgePts   []string `json:"-"`
 	}
 
 	var (
@@ -2034,7 +2234,7 @@ func (s *AssignmentService) GetClassGradebook(ctx context.Context, user *auth.Au
 		missingPolicy    = "normalize"
 		weightsUpdatedAt *time.Time
 		students         []repository.ClassStudentSummary
-		asgList          = make([]asgCol, 0)
+		asgList          = make([]gradebookAssignmentCol, 0)
 		asgIDs           = make([]string, 0)
 	)
 
@@ -2087,7 +2287,7 @@ func (s *AssignmentService) GetClassGradebook(ctx context.Context, user *auth.Au
 	g.Go(func() error {
 		aRows, err := s.repo.Pool().Query(
 			gctx,
-			`SELECT id, title_zh, title_en, assignment_type, max_score, due_at, status, knowledge_points_json
+			`SELECT id, title_zh, title_en, assignment_type, max_score, due_at, status, knowledge_points_json, target_student_ids_json
 			 FROM assignments
 			 WHERE class_id = $1 AND status != 'draft'
 			 ORDER BY due_at ASC`,
@@ -2097,15 +2297,16 @@ func (s *AssignmentService) GetClassGradebook(ctx context.Context, user *auth.Au
 			return apierror.Internal("Failed to load class assignments for gradebook")
 		}
 		defer aRows.Close()
-		localAsgs := make([]asgCol, 0)
+		localAsgs := make([]gradebookAssignmentCol, 0)
 		localIDs := make([]string, 0)
 		for aRows.Next() {
-			var c asgCol
+			var c gradebookAssignmentCol
 			var due time.Time
-			var kpJSON string
-			if aRows.Scan(&c.ID, &c.TitleZh, &c.TitleEn, &c.Type, &c.MaxScore, &due, &c.Status, &kpJSON) == nil {
+			var kpJSON, targetStudentsJSON string
+			if aRows.Scan(&c.ID, &c.TitleZh, &c.TitleEn, &c.Type, &c.MaxScore, &due, &c.Status, &kpJSON, &targetStudentsJSON) == nil {
 				c.DueAt = repository.FormatISO(due)
 				_ = json.Unmarshal([]byte(kpJSON), &c.KnowledgePts)
+				c.TargetSet = parseTargetStudentIDSet(targetStudentsJSON)
 				localAsgs = append(localAsgs, c)
 				localIDs = append(localIDs, c.ID)
 			}
@@ -2120,15 +2321,7 @@ func (s *AssignmentService) GetClassGradebook(ctx context.Context, user *auth.Au
 	}
 
 	// All submissions for these assignments
-	type cellData struct {
-		SubmissionID    string   `json:"submissionId"`
-		Status          string   `json:"status"`
-		Score           *float64 `json:"score"`
-		Feedback        *string  `json:"feedback,omitempty"`
-		HasRubricScores bool     `json:"hasRubricScores,omitempty"`
-		KnowledgeGaps   []string `json:"-"`
-	}
-	subMatrix := make(map[string]map[string]cellData) // studentId -> assignmentId -> cell
+	subMatrix := make(map[string]map[string]gradebookCellData) // studentId -> assignmentId -> cell
 	if len(asgIDs) > 0 {
 		sRows, err := s.repo.Pool().Query(
 			ctx,
@@ -2143,7 +2336,7 @@ func (s *AssignmentService) GetClassGradebook(ctx context.Context, user *auth.Au
 				var fb, rubJSON, aiFBJSON *string
 				if sRows.Scan(&sid, &aid, &uid, &st, &sc, &fb, &rubJSON, &aiFBJSON) == nil {
 					if subMatrix[uid] == nil {
-						subMatrix[uid] = make(map[string]cellData)
+						subMatrix[uid] = make(map[string]gradebookCellData)
 					}
 					hasRub := rubJSON != nil && strings.TrimSpace(*rubJSON) != "" && strings.TrimSpace(*rubJSON) != "[]"
 					var gaps []string
@@ -2155,7 +2348,7 @@ func (s *AssignmentService) GetClassGradebook(ctx context.Context, user *auth.Au
 							gaps = parsed.KnowledgeGaps
 						}
 					}
-					subMatrix[uid][aid] = cellData{
+					subMatrix[uid][aid] = gradebookCellData{
 						SubmissionID:    sid,
 						Status:          st,
 						Score:           sc,
@@ -2169,157 +2362,16 @@ func (s *AssignmentService) GetClassGradebook(ctx context.Context, user *auth.Au
 		}
 	}
 
-	// Compute per-assignment stats and weak points
+	// Compute per-assignment stats, weak points, and per-student rows (respecting targeted assignments)
 	totalStudents := len(students)
 	totalAssignments := len(asgList)
-	totalExpectedCells := totalStudents * totalAssignments
-	totalSubmittedCells := 0
-	weakPoints := make([]map[string]any, 0)
-
-	for i := range asgList {
-		a := &asgList[i]
-		scoreSum := 0.0
-		gradedCnt := 0
-		subCnt := 0
-		below60Cnt := 0
-		gapSet := make(map[string]struct{})
-		for _, kp := range a.KnowledgePts {
-			if t := strings.TrimSpace(kp); t != "" {
-				gapSet[t] = struct{}{}
-			}
-		}
-		for _, st := range students {
-			if c, ok := subMatrix[st.StudentID][a.ID]; ok {
-				if c.Status == "submitted" || c.Status == "graded" || c.Status == "late" {
-					subCnt++
-				}
-				if c.Score != nil {
-					gradedCnt++
-					scoreSum += *c.Score
-					if a.MaxScore > 0 && (*c.Score/float64(a.MaxScore))*100.0 < 60.0 {
-						below60Cnt++
-					}
-				}
-				for _, g := range c.KnowledgeGaps {
-					if t := strings.TrimSpace(g); t != "" {
-						gapSet[t] = struct{}{}
-					}
-				}
-			}
-		}
-		a.GradedCount = gradedCnt
-		a.SubmittedCount = subCnt
-		totalSubmittedCells += subCnt
-		if totalStudents > 0 {
-			a.CompletionRate = round2((float64(subCnt) / float64(totalStudents)) * 100.0)
-		}
-		if gradedCnt > 0 {
-			avgRaw := round2(scoreSum / float64(gradedCnt))
-			a.AverageScore = &avgRaw
-			if a.MaxScore > 0 {
-				avgPct := round2((avgRaw / float64(a.MaxScore)) * 100.0)
-				if avgPct < 75.0 || below60Cnt > 0 {
-					gaps := make([]string, 0, len(gapSet))
-					for g := range gapSet {
-						gaps = append(gaps, g)
-					}
-					weakPoints = append(weakPoints, map[string]any{
-						"assignmentId":        a.ID,
-						"titleZh":             a.TitleZh,
-						"titleEn":             a.TitleEn,
-						"averagePercent":      avgPct,
-						"belowThresholdCount": below60Cnt,
-						"knowledgeGaps":       gaps,
-					})
-				}
-			}
-		}
-	}
-
-	// Compute per-student rows (equal-weight + weighted + category averages)
-	studentRows := make([]map[string]any, 0, len(students))
-	evalScoresForStats := make([]float64, 0, len(students))
-	effectiveScores := make([]*float64, len(students))
-
-	for idx, st := range students {
-		cells := make(map[string]any)
-		percents := make([]float64, 0)
-		catSum := make(map[string]float64)
-		catCnt := make(map[string]int)
-		submittedCount := 0
-		gradedCount := 0
-		for _, a := range asgList {
-			if c, ok := subMatrix[st.StudentID][a.ID]; ok {
-				cells[a.ID] = c
-				if c.Status == "submitted" || c.Status == "graded" || c.Status == "late" {
-					submittedCount++
-				}
-				if c.Score != nil && a.MaxScore > 0 {
-					gradedCount++
-					pct := (*c.Score / float64(a.MaxScore)) * 100.0
-					percents = append(percents, pct)
-					catSum[a.Type] += pct
-					catCnt[a.Type]++
-				}
-			} else {
-				cells[a.ID] = map[string]any{"status": "pending", "score": nil}
-			}
-		}
-		var equalAvg *float64
-		if len(percents) > 0 {
-			sum := 0.0
-			for _, p := range percents {
-				sum += p
-			}
-			v := round2(sum / float64(len(percents)))
-			equalAvg = &v
-		}
-		catAvgs := make(map[string]float64, len(catSum))
-		for cat, sum := range catSum {
-			if catCnt[cat] > 0 {
-				catAvgs[cat] = round2(sum / float64(catCnt[cat]))
-			}
-		}
-		var weightedAvg *float64
-		var effectiveWeights map[string]float64
-		if hasCustomWeights {
-			weightedAvg, effectiveWeights = ComputeWeightedGrade(catAvgs, weightsMap, missingPolicy)
-		} else {
-			weightedAvg = equalAvg
-		}
-		primaryAvg := equalAvg
-		if hasCustomWeights && weightedAvg != nil {
-			primaryAvg = weightedAvg
-		}
-		effectiveScores[idx] = primaryAvg
-		if primaryAvg != nil {
-			evalScoresForStats = append(evalScoresForStats, *primaryAvg)
-		}
-		compRate := 0.0
-		if totalAssignments > 0 {
-			compRate = round2((float64(submittedCount) / float64(totalAssignments)) * 100.0)
-		}
-		trend := ComputeScoreTrendRegression(percents)
-		studentRows = append(studentRows, map[string]any{
-			"studentId":            st.StudentID,
-			"displayName":          st.DisplayName,
-			"displayNameEn":        st.DisplayNameEn,
-			"email":                st.Email,
-			"scores":               cells,
-			"averageScore":         primaryAvg,
-			"equalAverageScore":    equalAvg,
-			"weightedAverageScore": weightedAvg,
-			"averagePercent":       primaryAvg,
-			"categoryAverages":     catAvgs,
-			"effectiveWeights":     effectiveWeights,
-			"completionRate":       compRate,
-			"gradedCount":          gradedCount,
-			"totalAssignments":     totalAssignments,
-			"submittedCount":       submittedCount,
-			"masteryLevel":         classifyMasteryLevel(primaryAvg),
-			"trend":                trend,
-		})
-	}
+	matrix := computeGradebookTargetedMatrix(students, asgList, subMatrix, hasCustomWeights, weightsMap, missingPolicy)
+	totalExpectedCells := matrix.totalExpectedCells
+	totalSubmittedCells := matrix.totalSubmittedCell
+	weakPoints := matrix.weakPoints
+	studentRows := matrix.studentRows
+	evalScoresForStats := matrix.evalScoresForStats
+	effectiveScores := matrix.effectiveScores
 
 	dist := ComputeScoreDistribution(evalScoresForStats)
 	clusters := ClusterStudentScores(evalScoresForStats, 3)

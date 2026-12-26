@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { ClassStudyGroup } from "../src/shared/types";
+import { API_ERROR_CODES } from "../src/shared/error-codes";
+import { en } from "../src/client/i18n/dictionaries/en";
+import { zhCN } from "../src/client/i18n/dictionaries/zh-CN";
+import { ApiError } from "../src/client/lib/api";
+import { formatLocalDateTime } from "../src/client/lib/datetime";
+import { getLocalizedErrorMessage } from "../src/client/lib/errors";
+import { evaluateStudentLateLockState } from "../src/client/components/student/StudentAssignmentsPanel";
 import {
   defaultDueDateTimeInput,
   formatLocalDateTimeInput,
@@ -144,5 +151,103 @@ describe("assignment-deadline & targeting helpers (Wave 16)", () => {
         templates,
       ),
     ).toBe("Reminded 3 student(s) & 2 parent(s) (skipped 1)");
+  });
+});
+
+describe("Wave 21 Track D — Local datetime, late error codes, and student late lock state", () => {
+  it("formats UTC deadlines accurately in Asia/Shanghai (UTC+8) without losing time or shifting day", () => {
+    expect(formatLocalDateTime("2026-06-10T16:30:00Z", "zh-CN", "Asia/Shanghai")).toBe(
+      "2026-06-11 00:30",
+    );
+    expect(formatLocalDateTime("2026-06-11T00:30:00Z", "zh-CN", "Asia/Shanghai")).toBe(
+      "2026-06-11 08:30",
+    );
+  });
+
+  it("registers LATE_SUBMISSION_BLOCKED and LATE_WINDOW_EXPIRED with localized messages", () => {
+    expect(API_ERROR_CODES).toContain("LATE_SUBMISSION_BLOCKED");
+    expect(API_ERROR_CODES).toContain("LATE_WINDOW_EXPIRED");
+
+    const blockedErr = new ApiError(400, "blocked", "LATE_SUBMISSION_BLOCKED");
+    const expiredErr = new ApiError(400, "expired", "LATE_WINDOW_EXPIRED");
+
+    expect(getLocalizedErrorMessage(blockedErr, zhCN)).toBe(zhCN.errors.LATE_SUBMISSION_BLOCKED);
+    expect(getLocalizedErrorMessage(blockedErr, en)).toBe(en.errors.LATE_SUBMISSION_BLOCKED);
+    expect(getLocalizedErrorMessage(expiredErr, zhCN)).toBe(zhCN.errors.LATE_WINDOW_EXPIRED);
+    expect(getLocalizedErrorMessage(expiredErr, en)).toBe(en.errors.LATE_WINDOW_EXPIRED);
+    expect(getLocalizedErrorMessage(blockedErr, zhCN)).not.toBe(zhCN.errors.GENERIC);
+    expect(getLocalizedErrorMessage(expiredErr, en)).not.toBe(en.errors.GENERIC);
+  });
+
+  it("evaluates student late submission lock states for block, window, deduct, and graded assignments", () => {
+    const dueAt = "2026-06-10T12:00:00Z";
+    const beforeDue = Date.parse("2026-06-10T11:55:00Z");
+    const afterDue10m = Date.parse("2026-06-10T12:10:00Z");
+    const afterDue90m = Date.parse("2026-06-10T13:30:00Z");
+
+    // block policy
+    expect(
+      evaluateStudentLateLockState(
+        { dueAt, latePolicy: "block", submissionStatus: "pending", status: "published" },
+        beforeDue,
+      ),
+    ).toEqual({ isPastDue: false, isLocked: false, lockReason: null, graceDeadlineIso: null });
+    expect(
+      evaluateStudentLateLockState(
+        { dueAt, latePolicy: "block", submissionStatus: "pending", status: "published" },
+        afterDue10m,
+      ),
+    ).toEqual({ isPastDue: true, isLocked: true, lockReason: "block", graceDeadlineIso: null });
+
+    // window policy (60m grace window)
+    const withinWindow = evaluateStudentLateLockState(
+      {
+        dueAt,
+        latePolicy: "window",
+        lateWindowMinutes: 60,
+        submissionStatus: "pending",
+        status: "published",
+      },
+      afterDue10m,
+    );
+    expect(withinWindow.isPastDue).toBe(true);
+    expect(withinWindow.isLocked).toBe(false);
+    expect(withinWindow.lockReason).toBeNull();
+    expect(withinWindow.graceDeadlineIso).toBe("2026-06-10T13:00:00.000Z");
+
+    const pastWindow = evaluateStudentLateLockState(
+      {
+        dueAt,
+        latePolicy: "window",
+        lateWindowMinutes: 60,
+        submissionStatus: "pending",
+        status: "published",
+      },
+      afterDue90m,
+    );
+    expect(pastWindow.isPastDue).toBe(true);
+    expect(pastWindow.isLocked).toBe(true);
+    expect(pastWindow.lockReason).toBe("window_expired");
+
+    // deduct policy allows late submission
+    expect(
+      evaluateStudentLateLockState(
+        {
+          dueAt,
+          latePolicy: "deduct",
+          submissionStatus: "pending",
+          status: "published",
+        },
+        afterDue90m,
+      ),
+    ).toEqual({ isPastDue: true, isLocked: false, lockReason: null, graceDeadlineIso: null });
+
+    // graded assignment is never locked
+    expect(
+      evaluateStudentLateLockState(
+        { dueAt, latePolicy: "block", submissionStatus: "graded", status: "published" },
+        afterDue90m,
+      ),
+    ).toEqual({ isPastDue: false, isLocked: false, lockReason: null, graceDeadlineIso: null });
   });
 });
