@@ -474,6 +474,8 @@ type CreateRunRequest struct {
 	SessionID      string                  `json:"sessionId,omitempty"`
 	StudentID      *string                 `json:"studentId,omitempty"`
 	Message        string                  `json:"message"`
+	ImageDataURL   string                  `json:"imageDataUrl,omitempty"`
+	Attachments    []ai.ImageAttachment    `json:"attachments,omitempty"`
 	Provider       string                  `json:"provider,omitempty"`
 	Model          string                  `json:"model,omitempty"`
 	APIKey         string                  `json:"apiKey,omitempty"`

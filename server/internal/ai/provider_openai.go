@@ -629,6 +629,7 @@ func (p *OpenAIProvider) Capabilities() ProviderCapabilities {
 		MaxContextTokens: 128000,
 		ToolCalling:      true,
 		StructuredOutput: true,
+		Vision:           true,
 	}
 }
 func (p *OpenAIProvider) IsConfigured() bool { return p.apiKey != "" }
@@ -737,6 +738,7 @@ func (p *CustomOpenAIProvider) Capabilities() ProviderCapabilities {
 		MaxContextTokens: 128000,
 		ToolCalling:      true,
 		StructuredOutput: true,
+		Vision:           true,
 	}
 }
 func (p *CustomOpenAIProvider) IsConfigured() bool { return p.baseURL != "" }

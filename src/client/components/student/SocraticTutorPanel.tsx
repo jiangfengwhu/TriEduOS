@@ -34,11 +34,23 @@ import type {
 import {
   useOptionalGlobalAgentActions,
   useOptionalGlobalAgentBridge,
+  useOptionalGlobalAgentShell,
 } from "../../agent/GlobalAgentProvider";
 import { useI18n } from "../../i18n/context";
 import { getEntityKey } from "../../lib/agent-store";
 import { getActiveProviderRequestConfig } from "../../lib/ai-settings";
 import { type AIDegradationInfo, extractAIDegradation } from "../../lib/ai-settings-api";
+import {
+  getDefaultImagePrompt,
+  toAttachmentPayloads,
+  type ChatImageAttachment,
+} from "../../lib/chat-attachments";
+import {
+  buildTutorDraftStorageKey,
+  createDebouncedDraftWriter,
+  readChatDraft,
+  type DebouncedDraftWriter,
+} from "../../lib/chat-draft-storage";
 import { AIFallbackBanner } from "../AIFallbackBanner";
 import {
   createTutorMasteryCheck,
@@ -183,6 +195,8 @@ interface SocraticTutorPanelProps {
   agentContext?: AgentContextPayload;
   focusedEntityKey?: string | null;
   detachedContextKeys?: ReadonlySet<string>;
+  /** 可选外部草稿作用域键（默认从 GlobalAgentShell 自动读取 userId::role::scope） */
+  draftScopeKey?: string;
 }
 
 const SCAFFOLD_STAGES: TutorScaffoldStage[] = ["understand", "plan", "derive", "verify"];
@@ -200,14 +214,18 @@ export function SocraticTutorPanel({
   agentContext,
   focusedEntityKey,
   detachedContextKeys,
+  draftScopeKey,
 }: SocraticTutorPanelProps) {
   const { locale, t, pick } = useI18n();
   const confirm = useConfirm();
+  const agentShell = useOptionalGlobalAgentShell();
   const agentBridge = useOptionalGlobalAgentBridge();
   const agentActions = useOptionalGlobalAgentActions();
   const effectiveAgentContext = agentContext ?? agentBridge?.agentContext;
   const effectiveFocusedKey = focusedEntityKey ?? agentBridge?.focusedEntityKey ?? null;
   const effectiveDetachedKeys = detachedContextKeys ?? agentBridge?.detachedContextKeys;
+  const effectiveDraftScopeKey =
+    draftScopeKey ?? agentShell?.scopeKey ?? "anonymous::student::default";
   const tutorSyncVersion = agentBridge?.tutorSyncVersion ?? 0;
   const notifyTutorSessionsUpdated = agentActions?.notifyTutorSessionsUpdated;
 
@@ -243,8 +261,18 @@ export function SocraticTutorPanel({
   const [knowledgePoint, setKnowledgePoint] = useState("");
   const [creating, setCreating] = useState(false);
 
-  // Chat input
-  const [input, setInput] = useState("");
+  // Chat input & scoped draft persistence
+  const initialDraftKey = buildTutorDraftStorageKey(
+    effectiveDraftScopeKey,
+    initialSessionId ?? null,
+  );
+  const [input, setInput] = useState(() => readChatDraft(initialDraftKey));
+  const [imageAttachments, setImageAttachments] = useState<ChatImageAttachment[]>([]);
+  const draftWriterRef = useRef<DebouncedDraftWriter | null>(null);
+  if (!draftWriterRef.current) {
+    draftWriterRef.current = createDebouncedDraftWriter();
+  }
+  const loadedDraftKeyRef = useRef<string>(initialDraftKey);
   const [showFormulaBar, setShowFormulaBar] = useState(false);
   const [formulaLatex, setFormulaLatex] = useState("");
   const [sending, setSending] = useState(false);
@@ -342,6 +370,42 @@ export function SocraticTutorPanel({
   }, [loadSessions, initialSessionId, tutorSyncVersion]);
 
   const activeSessionIdVal = activeDetail?.session.id ?? null;
+  const tutorDraftKey = useMemo(
+    () => buildTutorDraftStorageKey(effectiveDraftScopeKey, activeSessionIdVal ?? initialSessionId),
+    [effectiveDraftScopeKey, activeSessionIdVal, initialSessionId],
+  );
+
+  // Restore scoped draft & clear ephemeral image attachments when user/scope/session changes
+  useEffect(() => {
+    if (loadedDraftKeyRef.current === tutorDraftKey) return;
+    draftWriterRef.current?.flush();
+    loadedDraftKeyRef.current = tutorDraftKey;
+    setInput(readChatDraft(tutorDraftKey));
+    setImageAttachments([]);
+  }, [tutorDraftKey]);
+
+  // Debounced write whenever user edits draft for the currently loaded key
+  useEffect(() => {
+    if (loadedDraftKeyRef.current !== tutorDraftKey) return;
+    draftWriterRef.current?.schedule(tutorDraftKey, input);
+  }, [tutorDraftKey, input]);
+
+  // Flush pending debounced draft write before reload or unmount
+  useEffect(() => {
+    const handleBeforeUnload = () => {
+      draftWriterRef.current?.flush();
+    };
+    if (typeof window !== "undefined") {
+      window.addEventListener("beforeunload", handleBeforeUnload);
+    }
+    return () => {
+      if (typeof window !== "undefined") {
+        window.removeEventListener("beforeunload", handleBeforeUnload);
+      }
+      draftWriterRef.current?.flush();
+    };
+  }, []);
+
   useEffect(() => {
     onSessionChange?.(activeSessionIdVal);
   }, [activeSessionIdVal, onSessionChange]);
@@ -497,9 +561,16 @@ export function SocraticTutorPanel({
   }) {
     if (sending) return;
     const requestHint = Boolean(opts?.requestHint);
+    const isUserComposed = !opts?.overrideText && !opts?.retryMessageId;
+    const attachmentsToSend = isUserComposed ? imageAttachments : [];
+    const hasImages = attachmentsToSend.length > 0;
+    const rawUserInput = opts?.overrideText ?? input;
     const text =
-      (opts?.overrideText ?? input).trim() || (requestHint ? t.student.tutorNeedHintBtn : "");
+      rawUserInput.trim() ||
+      (requestHint ? t.student.tutorNeedHintBtn : hasImages ? getDefaultImagePrompt("tutor", locale) : "");
     if (!text) return;
+
+    const draftKeyBeforeSend = tutorDraftKey;
 
     deltaBatcherRef.current?.cancel();
     streamAbortRef.current?.abort();
@@ -579,6 +650,9 @@ export function SocraticTutorPanel({
         );
         if (!opts?.overrideText) {
           setInput("");
+          if (hasImages) {
+            setImageAttachments([]);
+          }
         }
       }
 
@@ -605,6 +679,8 @@ export function SocraticTutorPanel({
           ...providerCfg,
           locale,
           content: text,
+          imageDataUrl: hasImages ? attachmentsToSend[0].dataUrl : undefined,
+          attachments: hasImages ? toAttachmentPayloads(attachmentsToSend) : undefined,
           requestHint,
           agentContext: effectiveAgentContext,
         },
@@ -617,6 +693,12 @@ export function SocraticTutorPanel({
       );
 
       batcher.flush();
+      if (isUserComposed) {
+        draftWriterRef.current?.clear(draftKeyBeforeSend);
+        draftWriterRef.current?.clear(
+          buildTutorDraftStorageKey(effectiveDraftScopeKey, targetSessionId),
+        );
+      }
       setAiDegradation(extractAIDegradation(res));
       setActiveDetail((prev) => {
         if (prev && prev.session.id !== targetSessionId) return prev;
@@ -658,6 +740,9 @@ export function SocraticTutorPanel({
         deltaBatcherRef.current?.cancel();
         setError(getLocalizedErrorMessage(err, t, t.ai.errorMessage));
         setErrorCode(isAIDailyQuotaExceededError(err) ? "AI_DAILY_QUOTA_EXCEEDED" : undefined);
+        if (isUserComposed && hasImages && loadedDraftKeyRef.current === draftKeyBeforeSend) {
+          setImageAttachments(attachmentsToSend);
+        }
         setActiveDetail((prev) =>
           prev && prev.session.id === targetSessionId
             ? {
@@ -1343,6 +1428,13 @@ export function SocraticTutorPanel({
           containerClassName={compact ? undefined : "pb-20 sm:pb-4"}
           scaffoldChips={scaffoldChips}
           onSelectScaffold={(prompt) => void handleSend({ overrideText: prompt })}
+          enableImageUpload
+          attachments={imageAttachments}
+          onAddAttachments={(items) => setImageAttachments((prev) => [...prev, ...items])}
+          onRemoveAttachment={(id) =>
+            setImageAttachments((prev) => prev.filter((item) => item.id !== id))
+          }
+          locale={locale}
           secondaryToolbar={
             <div className="flex flex-wrap items-center gap-1.5">
               <button

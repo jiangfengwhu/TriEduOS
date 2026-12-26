@@ -937,13 +937,56 @@ func (s *RuntimeService) ArchiveSession(ctx context.Context, user *auth.AuthUser
 // -------------------- Run Creation & Execution --------------------
 
 func (s *RuntimeService) CreateRun(ctx context.Context, user *auth.AuthUser, in CreateRunRequest) (CreateRunResponse, error) {
+	imageDataURL, imgErr := ai.ResolveEffectiveImageDataURL(in.ImageDataURL, in.Attachments)
+	if imgErr != nil {
+		return CreateRunResponse{}, imgErr
+	}
+
+	locale := in.Locale
+	if locale == "" && user != nil {
+		locale = user.PreferredLocale
+	}
+	if locale != "en" {
+		locale = "zh-CN"
+	}
+
+	message := strings.TrimSpace(in.Message)
+	if message == "" && imageDataURL != "" {
+		if locale == "en" {
+			message = "Please analyze this image and answer my question."
+		} else {
+			message = "请结合这张图片为我解答。"
+		}
+	}
+	if message == "" {
+		return CreateRunResponse{}, apierror.BadRequest("VALIDATION_ERROR", "message 不能为空。")
+	}
+
+	var provID ai.ProviderID
+	var provPtr *string
+	if strings.TrimSpace(in.Provider) != "" {
+		if norm, ok := ai.NormalizeProviderID(in.Provider); ok {
+			provID = norm
+			p := string(norm)
+			provPtr = &p
+		}
+	}
+
+	if imageDataURL != "" {
+		meta := ai.CallMeta{Endpoint: "agent.run", Locale: locale}
+		if user != nil {
+			meta.SchoolID = user.SchoolID
+			meta.UserID = user.ID
+			meta.Role = user.Role
+		}
+		if err := s.aiRegistry.CheckVisionSupport(ai.WithCallMeta(ctx, meta), provID, in.APIKey, in.BaseURL); err != nil {
+			return CreateRunResponse{}, err
+		}
+	}
+
 	repo, err := s.requireRepo()
 	if err != nil {
 		return CreateRunResponse{}, err
-	}
-	message := strings.TrimSpace(in.Message)
-	if message == "" {
-		return CreateRunResponse{}, apierror.BadRequest("VALIDATION_ERROR", "message 不能为空。")
 	}
 
 	var session SessionItem
@@ -984,14 +1027,6 @@ func (s *RuntimeService) CreateRun(ctx context.Context, user *auth.AuthUser, in 
 		timeoutSec = 600
 	}
 	timeoutAt := now.Add(time.Duration(timeoutSec) * time.Second)
-
-	locale := in.Locale
-	if locale == "" {
-		locale = user.PreferredLocale
-	}
-	if locale != "en" {
-		locale = "zh-CN"
-	}
 
 	historyMessages := make([]ai.Message, 0, 12)
 	if in.AgentContext != nil {
@@ -1052,16 +1087,13 @@ func (s *RuntimeService) CreateRun(ctx context.Context, user *auth.AuthUser, in 
 			}
 		}
 	}
-	historyMessages = append(historyMessages, ai.Message{Role: "user", Content: message})
+	historyMessages = append(historyMessages, ai.Message{
+		Role:         "user",
+		Content:      message,
+		ImageDataURL: imageDataURL,
+	})
 	msgBytes, _ := json.Marshal(historyMessages)
 
-	var provPtr *string
-	if strings.TrimSpace(in.Provider) != "" {
-		if norm, ok := ai.NormalizeProviderID(in.Provider); ok {
-			p := string(norm)
-			provPtr = &p
-		}
-	}
 	modelPtr := strPtr(in.Model)
 
 	if _, err := repo.pool.Exec(ctx, `

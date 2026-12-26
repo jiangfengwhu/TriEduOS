@@ -63,6 +63,7 @@ func (p *AnthropicProvider) Capabilities() ProviderCapabilities {
 		MaxContextTokens: 200000,
 		ToolCalling:      true,
 		StructuredOutput: true,
+		Vision:           true,
 	}
 }
 func (p *AnthropicProvider) IsConfigured() bool { return p.apiKey != "" }

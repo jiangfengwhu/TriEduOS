@@ -26,6 +26,7 @@ func (p *MockAIProvider) Capabilities() ProviderCapabilities {
 		MaxContextTokens: 8192,
 		ToolCalling:      false,
 		StructuredOutput: false,
+		Vision:           false,
 	}
 }
 func (p *MockAIProvider) IsConfigured() bool                       { return true }

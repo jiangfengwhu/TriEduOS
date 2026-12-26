@@ -18,6 +18,7 @@ import type {
   AgentRunStepItem,
   AgentSessionItem,
   AuthUser,
+  ChatImageAttachmentPayload,
   ClientAISettings,
   NotificationItem,
   UserRole,
@@ -42,6 +43,14 @@ import {
   type PendingWorkspaceDraft,
 } from "../lib/agent-store";
 import { getActiveProviderRequestConfig } from "../lib/ai-settings";
+import { getDefaultImagePrompt } from "../lib/chat-attachments";
+import {
+  buildAgentDraftStorageKey,
+  clearAllMemoryChatDrafts,
+  createDebouncedDraftWriter,
+  readChatDraft,
+  type DebouncedDraftWriter,
+} from "../lib/chat-draft-storage";
 import { mergeUniqueAgentEntities } from "../lib/composer-commands";
 import {
   ApiError,
@@ -216,13 +225,18 @@ export function mergeUpsertedRun(
   return incoming;
 }
 
+export interface SendAgentMessageOptions {
+  imageDataUrl?: string;
+  attachments?: ChatImageAttachmentPayload[];
+}
+
 export interface GlobalAgentActionsContextValue {
   setDraftInput: (value: string) => void;
   setDrawerMode: (mode: GlobalAgentDrawerMode) => void;
   openDrawer: (options?: OpenAgentDrawerOptions) => void;
   closeDrawer: () => void;
   toggleDrawer: () => void;
-  sendMessage: (messageText?: string) => Promise<void>;
+  sendMessage: (messageText?: string, options?: SendAgentMessageOptions) => Promise<boolean>;
   cancelRun: (runId: string) => Promise<void>;
   retryRun: (runId: string) => Promise<void>;
   refreshBackgroundRuns: () => Promise<void>;
@@ -424,7 +438,14 @@ export function GlobalAgentProvider({
   >({});
   const [lastSeqByRunId, setLastSeqByRunId] = useState<Record<string, number>>({});
   const [pendingActions, setPendingActions] = useState<AgentPendingActionItem[]>([]);
-  const [draftInput, setDraftInput] = useState("");
+  const [draftInput, setDraftInput] = useState(() =>
+    readChatDraft(buildAgentDraftStorageKey(scopeKey)),
+  );
+  const draftWriterRef = useRef<DebouncedDraftWriter | null>(null);
+  if (!draftWriterRef.current) {
+    draftWriterRef.current = createDebouncedDraftWriter();
+  }
+  const loadedDraftScopeRef = useRef(scopeKey);
   const [sending, setSending] = useState(false);
   const [loadingSession, setLoadingSession] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -918,10 +939,11 @@ export function GlobalAgentProvider({
     [mergeActions, shouldStreamBeActive, trackRun],
   );
 
-  // Persist current scope snapshot into cache whenever state changes (same identity)
+  // Persist current scope snapshot into cache & debounced localStorage whenever state changes (same identity)
   useEffect(() => {
     const currentIdentity = `${authUser.id}::${role}`;
     if (userIdentityRef.current !== currentIdentity) return;
+    if (loadedDraftScopeRef.current !== scopeKey) return;
     scopeCacheRef.current.set(scopeKey, {
       sessions,
       activeSessionId,
@@ -933,6 +955,7 @@ export function GlobalAgentProvider({
       pendingActions,
       draftInput,
     });
+    draftWriterRef.current?.schedule(buildAgentDraftStorageKey(scopeKey), draftInput);
   }, [
     authUser.id,
     role,
@@ -947,6 +970,22 @@ export function GlobalAgentProvider({
     pendingActions,
     draftInput,
   ]);
+
+  // Flush pending debounced draft write before page reload or unmount
+  useEffect(() => {
+    const handleBeforeUnload = () => {
+      draftWriterRef.current?.flush();
+    };
+    if (typeof window !== "undefined") {
+      window.addEventListener("beforeunload", handleBeforeUnload);
+    }
+    return () => {
+      if (typeof window !== "undefined") {
+        window.removeEventListener("beforeunload", handleBeforeUnload);
+      }
+      draftWriterRef.current?.flush();
+    };
+  }, []);
 
   // Strict isolation on userId / role / scopeId (selectedChildId) change
   useEffect(() => {
@@ -967,7 +1006,10 @@ export function GlobalAgentProvider({
     setWorkspaceActionNotice(null);
 
     if (identityChanged) {
-      // Clear all cached scopes & student tutor handles on user/role switch
+      // Flush previous identity's draft to its own scoped key, then clear memory fallback
+      // and all cached scopes so cross-account / cross-role draft leakage is impossible.
+      draftWriterRef.current?.flush();
+      clearAllMemoryChatDrafts();
       userIdentityRef.current = nextIdentity;
       scopeCacheRef.current.clear();
       bootstrappedScopesRef.current.clear();
@@ -983,6 +1025,7 @@ export function GlobalAgentProvider({
       setFocusedEntityKey(null);
     } else {
       // Same user+role, different scopeId (e.g., parent switched child)
+      draftWriterRef.current?.flush();
       // Always clear transient focused-card context so sibling cards never leak across scopes
       workspaceActionBusRef.current?.rebindScope(scopeKey);
       setContextLayers((prev) => {
@@ -996,7 +1039,12 @@ export function GlobalAgentProvider({
       setFocusedEntityKey(null);
     }
 
-    const cached = scopeCacheRef.current.get(scopeKey) ?? createEmptyScopeSnapshot();
+    const cachedSnapshot = scopeCacheRef.current.get(scopeKey);
+    const cached = cachedSnapshot ?? createEmptyScopeSnapshot();
+    const restoredDraft = cachedSnapshot
+      ? cachedSnapshot.draftInput
+      : readChatDraft(buildAgentDraftStorageKey(scopeKey));
+    loadedDraftScopeRef.current = scopeKey;
     setSessions(cached.sessions);
     activeSessionIdRef.current = cached.activeSessionId;
     setActiveSessionId(cached.activeSessionId);
@@ -1014,8 +1062,8 @@ export function GlobalAgentProvider({
     setLastSeqByRunId(cached.lastSeqByRunId);
     pendingActionsRef.current = cached.pendingActions;
     setPendingActions(cached.pendingActions);
-    draftInputRef.current = cached.draftInput;
-    setDraftInput(cached.draftInput);
+    draftInputRef.current = restoredDraft;
+    setDraftInput(restoredDraft);
     setError(null);
     setRestoredNotice(null);
     setFocusedRunId(null);
@@ -1370,11 +1418,16 @@ export function GlobalAgentProvider({
   );
 
   const sendMessage = useCallback(
-    async (overrideText?: string) => {
-      const message = (overrideText ?? draftInputRef.current).trim();
-      if (!message || sendingRef.current) return;
+    async (overrideText?: string, options?: SendAgentMessageOptions): Promise<boolean> => {
+      const rawText = overrideText ?? draftInputRef.current;
+      const trimmedText = rawText.trim();
+      const effectiveImageDataUrl =
+        options?.imageDataUrl?.trim() || options?.attachments?.[0]?.dataUrl?.trim() || undefined;
+      if ((!trimmedText && !effectiveImageDataUrl) || sendingRef.current) return false;
 
+      const message = trimmedText || getDefaultImagePrompt("agent", localeRef.current);
       const capturedScope = scopeKeyRef.current;
+      const draftStorageKey = buildAgentDraftStorageKey(capturedScope);
       sendingRef.current = true;
       setSending(true);
       setError(null);
@@ -1389,6 +1442,8 @@ export function GlobalAgentProvider({
           sessionId: activeSessionIdRef.current ?? undefined,
           studentId: roleRef.current === "parent" ? (selectedChildIdRef.current ?? null) : null,
           message,
+          imageDataUrl: effectiveImageDataUrl,
+          attachments: options?.attachments?.length ? options.attachments : undefined,
           locale: localeRef.current,
           provider: providerCfg.provider,
           model: providerCfg.model,
@@ -1398,7 +1453,11 @@ export function GlobalAgentProvider({
           agentContext: agentContextRef.current,
         });
 
-        if (scopeKeyRef.current !== capturedScope) return;
+        if (overrideText === undefined) {
+          draftWriterRef.current?.clear(draftStorageKey);
+        }
+
+        if (scopeKeyRef.current !== capturedScope) return true;
 
         activeSessionIdRef.current = created.session.id;
         setActiveSessionId(created.session.id);
@@ -1409,13 +1468,16 @@ export function GlobalAgentProvider({
         upsertRun(created.run);
         updateLastSeq(created.run.id, created.lastSeq);
         trackRun(created.run.id, 0);
+        return true;
       } catch (err) {
-        if (scopeKeyRef.current !== capturedScope) return;
+        if (scopeKeyRef.current !== capturedScope) return false;
         setError(getLocalizedErrorMessage(err, tRef.current, tRef.current.ai.errorMessage));
         if (overrideText === undefined) {
-          draftInputRef.current = message;
-          setDraftInput(message);
+          draftInputRef.current = rawText;
+          setDraftInput(rawText);
+          draftWriterRef.current?.schedule(draftStorageKey, rawText);
         }
+        return false;
       } finally {
         if (scopeKeyRef.current === capturedScope) {
           sendingRef.current = false;
