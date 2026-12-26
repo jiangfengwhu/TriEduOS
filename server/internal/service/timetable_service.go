@@ -4,28 +4,62 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 )
 
+type timetableOverrideParentLookup interface {
+	ListLinkedParentIDsByStudents(ctx context.Context, studentIDs []string) (map[string][]string, error)
+}
+
+type timetableOverrideClassStudentLookup interface {
+	ListClassStudents(ctx context.Context, classID string) ([]repository.ClassStudentSummary, error)
+}
+
+type timetableOverrideNotificationDispatcher func(ctx context.Context, pool *pgxpool.Pool, items []repository.NotificationInput) error
+
 // TimetableService manages class and school weekly timetables with 3D conflict detection.
 type TimetableService struct {
-	ttRepo    *repository.TimetableRepository
-	classRepo *repository.ClassRepository
-	now       func() time.Time
+	ttRepo            *repository.TimetableRepository
+	classRepo         *repository.ClassRepository
+	attRepo           timetableOverrideParentLookup
+	studentLookup     timetableOverrideClassStudentLookup
+	notifyDispatcher  timetableOverrideNotificationDispatcher
+	asyncNotify       bool
+	now               func() time.Time
 }
 
 func NewTimetableService(ttRepo *repository.TimetableRepository, classRepo *repository.ClassRepository) *TimetableService {
-	return &TimetableService{
-		ttRepo:    ttRepo,
-		classRepo: classRepo,
-		now:       func() time.Time { return time.Now().UTC() },
+	var stuLookup timetableOverrideClassStudentLookup
+	if classRepo != nil {
+		stuLookup = classRepo
 	}
+	return &TimetableService{
+		ttRepo:        ttRepo,
+		classRepo:     classRepo,
+		studentLookup: stuLookup,
+		notifyDispatcher: func(ctx context.Context, pool *pgxpool.Pool, items []repository.NotificationInput) error {
+			repository.DispatchNotifications(ctx, pool, items)
+			return nil
+		},
+		asyncNotify: true,
+		now:         func() time.Time { return time.Now().UTC() },
+	}
+}
+
+func (s *TimetableService) SetAttendanceRepository(attRepo *repository.AttendanceRepository) {
+	if attRepo == nil {
+		s.attRepo = nil
+		return
+	}
+	s.attRepo = attRepo
 }
 
 type SchoolTimetableFilters struct {
@@ -782,7 +816,11 @@ func (s *TimetableService) CreateTimetableDateOverride(
 	if err != nil {
 		return nil, err
 	}
-	s.dispatchTimetableOverrideNotifications(ctx, user.SchoolID, created, false)
+	baseTeacherID := ""
+	if baseSlot != nil {
+		baseTeacherID = strings.TrimSpace(baseSlot.TeacherUserID)
+	}
+	s.dispatchTimetableOverrideNotifications(ctx, user.SchoolID, user.ID, baseTeacherID, created, false)
 	return created, nil
 }
 
@@ -797,14 +835,32 @@ func (s *TimetableService) DeleteTimetableDateOverride(ctx context.Context, user
 	if err := s.ensureTeacherOwnsClass(ctx, user, existing.ClassID); err != nil {
 		return err
 	}
+	baseTeacherID := ""
+	if existing.BaseSlotID != nil && strings.TrimSpace(*existing.BaseSlotID) != "" {
+		if baseSlot, slotErr := s.ttRepo.FindSlotByID(ctx, strings.TrimSpace(*existing.BaseSlotID)); slotErr == nil && baseSlot != nil {
+			baseTeacherID = strings.TrimSpace(baseSlot.TeacherUserID)
+		}
+	}
 	if err := s.ttRepo.DeleteDateOverride(ctx, overrideID); err != nil {
 		return err
 	}
-	s.dispatchTimetableOverrideNotifications(ctx, user.SchoolID, existing, true)
+	s.dispatchTimetableOverrideNotifications(ctx, user.SchoolID, user.ID, baseTeacherID, existing, true)
 	return nil
 }
 
-// BuildTimetableOverrideNotifications 构建单日调代课创建或撤销时的学生与家长双语站内通知。
+// TimetableOverrideNotificationInput encapsulates all context needed to construct
+// deduplicated bilingual in-app notifications for teachers, students, and parents.
+type TimetableOverrideNotificationInput struct {
+	SchoolID          string
+	Override          *repository.TimetableDateOverride
+	BaseSlotTeacherID string
+	ActorUserID       string
+	Students          []repository.ClassStudentSummary
+	ParentsByStudent  map[string][]string
+	IsReverted        bool
+}
+
+// BuildTimetableOverrideNotifications 构建单日调代课创建或撤销时的学生与家长双语站内通知（保留向后兼容签名）。
 func BuildTimetableOverrideNotifications(
 	schoolID string,
 	ov *repository.TimetableDateOverride,
@@ -815,9 +871,32 @@ func BuildTimetableOverrideNotifications(
 	if ov == nil || len(students) == 0 {
 		return nil
 	}
+	return BuildTimetableOverrideNotificationsWithActors(TimetableOverrideNotificationInput{
+		SchoolID:         schoolID,
+		Override:         ov,
+		Students:         students,
+		ParentsByStudent: parentsByStudent,
+		IsReverted:       isReverted,
+	})
+}
+
+// BuildTimetableOverrideNotificationsWithActors 构建覆盖代课教师、原任课教师、本班学生与已绑定家长的
+// 中英双语站内通知，自动按接收人 UserID 去重并跳过操作人本人。
+func BuildTimetableOverrideNotificationsWithActors(
+	in TimetableOverrideNotificationInput,
+) []repository.NotificationInput {
+	ov := in.Override
+	if ov == nil {
+		return nil
+	}
 
 	periodPart := strings.TrimSpace(ov.PeriodLabel)
 	subject := strings.TrimSpace(ov.Subject)
+	classNameZh := strings.TrimSpace(ov.ClassName)
+	classNameEn := strings.TrimSpace(ov.ClassNameEn)
+	if classNameEn == "" {
+		classNameEn = classNameZh
+	}
 	timeRange := ""
 	if strings.TrimSpace(ov.StartTime) != "" && strings.TrimSpace(ov.EndTime) != "" {
 		timeRange = fmt.Sprintf("%s-%s", strings.TrimSpace(ov.StartTime), strings.TrimSpace(ov.EndTime))
@@ -850,7 +929,7 @@ func BuildTimetableOverrideNotifications(
 	reason := strings.TrimSpace(ov.Reason)
 
 	buildDetail := func(prefixZh, prefixEn string) (string, string) {
-		if isReverted {
+		if in.IsReverted {
 			zh := fmt.Sprintf("%s%s「%s」的临时课表变更已取消，恢复原定课表安排。", prefixZh, datePeriodZh, subject)
 			en := fmt.Sprintf("%sThe temporary schedule change for %s on %s has been cancelled; the regular timetable is restored.", prefixEn, subject, datePeriodEn)
 			return zh, en
@@ -894,50 +973,135 @@ func BuildTimetableOverrideNotifications(
 		return zh, en
 	}
 
+	actorID := strings.TrimSpace(in.ActorUserID)
+	seenUsers := make(map[string]struct{}, len(in.Students)*2+2)
+	markRecipient := func(userID string) bool {
+		uid := strings.TrimSpace(userID)
+		if uid == "" || (actorID != "" && uid == actorID) {
+			return false
+		}
+		if _, exists := seenUsers[uid]; exists {
+			return false
+		}
+		seenUsers[uid] = struct{}{}
+		return true
+	}
+
 	cid := ov.ClassID
-	notifs := make([]repository.NotificationInput, 0, len(students)*2)
-	for _, stu := range students {
+	notifs := make([]repository.NotificationInput, 0, len(in.Students)*2+2)
+
+	// 1. Affected teachers: substitute/assigned teacher & original base slot teacher (deduplicated, skip actor)
+	teacherCandidates := make([]struct {
+		userID       string
+		isSubstitute bool
+	}, 0, 2)
+	ovTeacherID := strings.TrimSpace(ov.TeacherUserID)
+	baseTeacherID := strings.TrimSpace(in.BaseSlotTeacherID)
+	if ovTeacherID != "" {
+		teacherCandidates = append(teacherCandidates, struct {
+			userID       string
+			isSubstitute bool
+		}{
+			userID:       ovTeacherID,
+			isSubstitute: ov.OverrideType == "substitute" && baseTeacherID != "" && ovTeacherID != baseTeacherID,
+		})
+	}
+	if baseTeacherID != "" && baseTeacherID != ovTeacherID {
+		teacherCandidates = append(teacherCandidates, struct {
+			userID       string
+			isSubstitute bool
+		}{
+			userID:       baseTeacherID,
+			isSubstitute: false,
+		})
+	}
+
+	classPrefixZh := ""
+	classPrefixEn := ""
+	if classNameZh != "" {
+		classPrefixZh = classNameZh + " "
+	}
+	if classNameEn != "" {
+		classPrefixEn = classNameEn + " "
+	}
+
+	for _, tc := range teacherCandidates {
+		if !markRecipient(tc.userID) {
+			continue
+		}
+		tTitleZh := fmt.Sprintf("调代课通知（%s）：%s", datePeriodZh, typeZh)
+		tTitleEn := fmt.Sprintf("Timetable Change (%s): %s", datePeriodEn, typeEn)
+		if in.IsReverted {
+			tTitleZh = fmt.Sprintf("调代课已取消，恢复原课表（%s）", datePeriodZh)
+			tTitleEn = fmt.Sprintf("Timetable Change Cancelled — Restored (%s)", datePeriodEn)
+		} else if tc.isSubstitute {
+			tTitleZh = fmt.Sprintf("代课安排提醒（%s）：%s", datePeriodZh, subject)
+			tTitleEn = fmt.Sprintf("Substitute Assignment (%s): %s", datePeriodEn, subject)
+		}
+		tBodyZh, tBodyEn := buildDetail(classPrefixZh, classPrefixEn)
+		notifs = append(notifs, repository.NotificationInput{
+			SchoolID:       in.SchoolID,
+			UserID:         tc.userID,
+			Role:           "teacher",
+			Category:       "attendance",
+			Severity:       severity,
+			Title:          tTitleZh,
+			TitleEn:        tTitleEn,
+			Body:           tBodyZh,
+			BodyEn:         tBodyEn,
+			TargetView:     "classes:timetable",
+			TargetEntityID: &cid,
+		})
+	}
+
+	// 2. Enrolled students & linked parents (deduplicated, skip actor)
+	for _, stu := range in.Students {
 		stuNameEn := strings.TrimSpace(stu.DisplayNameEn)
 		if stuNameEn == "" {
 			stuNameEn = stu.DisplayName
 		}
 
-		stuTitleZh := fmt.Sprintf("课表变更提醒（%s）：%s", datePeriodZh, typeZh)
-		stuTitleEn := fmt.Sprintf("Timetable Update (%s): %s", datePeriodEn, typeEn)
-		if isReverted {
-			stuTitleZh = fmt.Sprintf("课表恢复原安排（%s）", datePeriodZh)
-			stuTitleEn = fmt.Sprintf("Timetable Restored (%s)", datePeriodEn)
+		if markRecipient(stu.StudentID) {
+			stuTitleZh := fmt.Sprintf("课表变更提醒（%s）：%s", datePeriodZh, typeZh)
+			stuTitleEn := fmt.Sprintf("Timetable Update (%s): %s", datePeriodEn, typeEn)
+			if in.IsReverted {
+				stuTitleZh = fmt.Sprintf("课表恢复原安排（%s）", datePeriodZh)
+				stuTitleEn = fmt.Sprintf("Timetable Restored (%s)", datePeriodEn)
+			}
+			stuBodyZh, stuBodyEn := buildDetail("", "")
+			notifs = append(notifs, repository.NotificationInput{
+				SchoolID:       in.SchoolID,
+				UserID:         stu.StudentID,
+				Role:           "student",
+				Category:       "attendance",
+				Severity:       severity,
+				Title:          stuTitleZh,
+				TitleEn:        stuTitleEn,
+				Body:           stuBodyZh,
+				BodyEn:         stuBodyEn,
+				TargetView:     "overview",
+				TargetEntityID: &cid,
+			})
 		}
-		stuBodyZh, stuBodyEn := buildDetail("", "")
-		notifs = append(notifs, repository.NotificationInput{
-			SchoolID:       schoolID,
-			UserID:         stu.StudentID,
-			Role:           "student",
-			Category:       "attendance",
-			Severity:       severity,
-			Title:          stuTitleZh,
-			TitleEn:        stuTitleEn,
-			Body:           stuBodyZh,
-			BodyEn:         stuBodyEn,
-			TargetView:     "overview",
-			TargetEntityID: &cid,
-		})
 
-		parentIDs := parentsByStudent[stu.StudentID]
+		parentIDs := in.ParentsByStudent[stu.StudentID]
 		if len(parentIDs) == 0 {
 			continue
 		}
 		pTitleZh := fmt.Sprintf("孩子课表变更：%s（%s · %s）", stu.DisplayName, datePeriodZh, typeZh)
 		pTitleEn := fmt.Sprintf("Schedule Update for %s (%s · %s)", stuNameEn, datePeriodEn, typeEn)
-		if isReverted {
+		if in.IsReverted {
 			pTitleZh = fmt.Sprintf("孩子课表恢复原安排：%s（%s）", stu.DisplayName, datePeriodZh)
 			pTitleEn = fmt.Sprintf("Schedule Restored for %s (%s)", stuNameEn, datePeriodEn)
 		}
 		pBodyZh, pBodyEn := buildDetail(stu.DisplayName+" ", stuNameEn+": ")
 		sid := stu.StudentID
 		for _, pid := range parentIDs {
+			if !markRecipient(pid) {
+				continue
+			}
 			notifs = append(notifs, repository.NotificationInput{
-				SchoolID:       schoolID,
+				SchoolID:       in.SchoolID,
 				UserID:         pid,
 				Role:           "parent",
 				Category:       "attendance",
@@ -958,40 +1122,119 @@ func BuildTimetableOverrideNotifications(
 func (s *TimetableService) dispatchTimetableOverrideNotifications(
 	ctx context.Context,
 	schoolID string,
+	actorUserID string,
+	baseSlotTeacherID string,
 	ov *repository.TimetableDateOverride,
 	isReverted bool,
 ) {
-	if s == nil || ov == nil || s.ttRepo == nil || s.classRepo == nil {
+	if s == nil || ov == nil {
 		return
 	}
-	pool := s.ttRepo.Pool()
-	if pool == nil {
-		return
+	ovCopy := *ov
+	if ov.BaseSlotID != nil {
+		idCopy := *ov.BaseSlotID
+		ovCopy.BaseSlotID = &idCopy
 	}
-	students, err := s.classRepo.ListClassStudents(ctx, ov.ClassID)
-	if err != nil || len(students) == 0 {
-		return
-	}
-	studentIDs := make([]string, 0, len(students))
-	for _, stu := range students {
-		studentIDs = append(studentIDs, stu.StudentID)
-	}
-	parentsByStudent := make(map[string][]string, len(studentIDs))
-	if rows, qErr := pool.Query(
-		ctx,
-		`SELECT student_user_id, parent_user_id FROM parent_student_links WHERE student_user_id = ANY($1)`,
-		studentIDs,
-	); qErr == nil {
-		for rows.Next() {
-			var sid, pid string
-			if rows.Scan(&sid, &pid) == nil {
-				parentsByStudent[sid] = append(parentsByStudent[sid], pid)
+
+	run := func(runCtx context.Context) {
+		defer func() {
+			if r := recover(); r != nil {
+				slog.Default().LogAttrs(runCtx, slog.LevelWarn, "timetable_override_notifications_panic_recovered",
+					slog.String("override_id", ovCopy.ID),
+					slog.Any("panic", r),
+				)
+			}
+		}()
+
+		var pool *pgxpool.Pool
+		if s.ttRepo != nil {
+			pool = s.ttRepo.Pool()
+		}
+
+		var students []repository.ClassStudentSummary
+		if s.studentLookup != nil {
+			listed, err := s.studentLookup.ListClassStudents(runCtx, ovCopy.ClassID)
+			if err != nil {
+				slog.Default().LogAttrs(runCtx, slog.LevelWarn, "timetable_override_students_lookup_failed",
+					slog.String("class_id", ovCopy.ClassID),
+					slog.String("override_id", ovCopy.ID),
+					slog.String("error", err.Error()),
+				)
+			} else {
+				students = listed
 			}
 		}
-		rows.Close()
+
+		parentsByStudent := make(map[string][]string, len(students))
+		if len(students) > 0 {
+			studentIDs := make([]string, 0, len(students))
+			for _, stu := range students {
+				studentIDs = append(studentIDs, stu.StudentID)
+			}
+			if s.attRepo != nil {
+				linked, pErr := s.attRepo.ListLinkedParentIDsByStudents(runCtx, studentIDs)
+				if pErr != nil {
+					slog.Default().LogAttrs(runCtx, slog.LevelWarn, "timetable_override_parents_lookup_failed",
+						slog.String("class_id", ovCopy.ClassID),
+						slog.String("override_id", ovCopy.ID),
+						slog.String("error", pErr.Error()),
+					)
+				} else if linked != nil {
+					parentsByStudent = linked
+				}
+			} else if pool != nil {
+				rows, qErr := pool.Query(
+					runCtx,
+					`SELECT student_user_id, parent_user_id FROM parent_student_links WHERE student_user_id = ANY($1)`,
+					studentIDs,
+				)
+				if qErr != nil {
+					slog.Default().LogAttrs(runCtx, slog.LevelWarn, "timetable_override_parents_fallback_query_failed",
+						slog.String("class_id", ovCopy.ClassID),
+						slog.String("override_id", ovCopy.ID),
+						slog.String("error", qErr.Error()),
+					)
+				} else {
+					for rows.Next() {
+						var sid, pid string
+						if rows.Scan(&sid, &pid) == nil {
+							parentsByStudent[sid] = append(parentsByStudent[sid], pid)
+						}
+					}
+					rows.Close()
+				}
+			}
+		}
+
+		notifs := BuildTimetableOverrideNotificationsWithActors(TimetableOverrideNotificationInput{
+			SchoolID:          schoolID,
+			Override:          &ovCopy,
+			BaseSlotTeacherID: baseSlotTeacherID,
+			ActorUserID:       actorUserID,
+			Students:          students,
+			ParentsByStudent:  parentsByStudent,
+			IsReverted:        isReverted,
+		})
+		if len(notifs) == 0 || s.notifyDispatcher == nil {
+			return
+		}
+		if err := s.notifyDispatcher(runCtx, pool, notifs); err != nil {
+			slog.Default().LogAttrs(runCtx, slog.LevelWarn, "timetable_override_notifications_dispatch_failed",
+				slog.String("override_id", ovCopy.ID),
+				slog.Int("count", len(notifs)),
+				slog.String("error", err.Error()),
+			)
+		}
 	}
-	notifs := BuildTimetableOverrideNotifications(schoolID, ov, students, parentsByStudent, isReverted)
-	if len(notifs) > 0 {
-		repository.DispatchNotifications(ctx, pool, notifs)
+
+	if !s.asyncNotify {
+		run(ctx)
+		return
 	}
+
+	bgCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	go func() {
+		defer cancel()
+		run(bgCtx)
+	}()
 }

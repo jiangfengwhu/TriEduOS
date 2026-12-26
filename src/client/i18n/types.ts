@@ -1994,6 +1994,16 @@ export interface TranslationDictionary {
     groupsMoveStudentAria: string;
     groupsEmptyTitle: string;
     groupsEmptyDesc: string;
+    groupsSaveAsStudyGroupsBtn: string;
+    groupsSavingStudyGroupsBtn: string;
+    groupsLoadStudyGroupsBtn: string;
+    groupsLoadStudyGroupsCount: string;
+    groupsNameInputAria: string;
+    groupsSaveSuccess: string;
+    groupsLoadSuccess: string;
+    groupsNoSavedStudyGroups: string;
+    behaviorStudyGroupQuickSelectLabel: string;
+    behaviorStudyGroupQuickSelectHint: string;
     timerStart: string;
     timerPause: string;
     timerReset: string;

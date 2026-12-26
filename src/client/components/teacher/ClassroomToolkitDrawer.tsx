@@ -3,12 +3,14 @@ import {
   Check,
   Clock,
   Dices,
+  FolderDown,
   Maximize2,
   Minimize2,
   Pause,
   Play,
   Plus,
   RotateCcw,
+  Save,
   Shuffle,
   Sparkles,
   Trash2,
@@ -20,14 +22,18 @@ import type {
   BehaviorLog,
   BehaviorRule,
   ClassStudentSummary,
+  ClassStudyGroup,
   StudentBehaviorTotal,
 } from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
 import {
   awardClassroomBehavior,
   createBehaviorRule,
+  createClassStudyGroup,
   deleteBehaviorRule,
   fetchClassBehaviorSummary,
+  listClassStudyGroups,
+  updateClassStudyGroup,
 } from "../../lib/api";
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import { Sheet } from "../ui/Sheet";
@@ -43,6 +49,7 @@ interface ClassroomToolkitDrawerProps {
   attendanceStatuses?: Record<string, "present" | "late" | "absent" | "excused">;
   timetableSlotId?: string;
   initialTab?: "random" | "groups" | "timer" | "behavior";
+  initialStudyGroups?: ClassStudyGroup[];
 }
 
 function playGentleChime() {
@@ -75,6 +82,69 @@ export function computeRemainingTimerSeconds(endAtMs: number, nowMs: number): nu
   return Math.ceil(remainingMs / 1000);
 }
 
+/**
+ * Toggle selection of all enrolled members of a study group in the Behavior tab.
+ * If every valid member is already selected, deselect them; otherwise add all missing valid members.
+ */
+export function toggleStudyGroupSelection(
+  currentSelected: string[],
+  groupStudentIds: string[],
+  validStudentIds: ReadonlySet<string>,
+): string[] {
+  const validMembers = Array.from(
+    new Set(groupStudentIds.filter((id) => validStudentIds.has(id))),
+  );
+  if (validMembers.length === 0) return currentSelected;
+  const selectedSet = new Set(currentSelected);
+  const allSelected = validMembers.every((id) => selectedSet.has(id));
+  if (allSelected) {
+    const removeSet = new Set(validMembers);
+    return currentSelected.filter((id) => !removeSet.has(id));
+  }
+  const next = [...currentSelected];
+  for (const id of validMembers) {
+    if (!selectedSet.has(id)) {
+      next.push(id);
+    }
+  }
+  return next;
+}
+
+/**
+ * Map persisted class_study_groups onto the current class roster for editing in the Group Maker tab.
+ */
+export function buildGroupsFromStudyGroups(
+  studyGroups: ClassStudyGroup[],
+  students: ClassStudentSummary[],
+): {
+  groups: ClassStudentSummary[][];
+  names: string[];
+  sourceIds: Array<string | null>;
+} {
+  const studentById = new Map(students.map((s) => [s.studentId, s]));
+  const groups: ClassStudentSummary[][] = [];
+  const names: string[] = [];
+  const sourceIds: Array<string | null> = [];
+  for (const sg of studyGroups) {
+    const members: ClassStudentSummary[] = [];
+    const seen = new Set<string>();
+    for (const sid of sg.studentIds) {
+      if (seen.has(sid)) continue;
+      const found = studentById.get(sid);
+      if (found) {
+        seen.add(sid);
+        members.push(found);
+      }
+    }
+    if (members.length > 0) {
+      groups.push(members);
+      names.push(sg.name);
+      sourceIds.push(sg.id);
+    }
+  }
+  return { groups, names, sourceIds };
+}
+
 export function ClassroomToolkitDrawer({
   open,
   onClose,
@@ -84,6 +154,7 @@ export function ClassroomToolkitDrawer({
   attendanceStatuses,
   timetableSlotId = "",
   initialTab = "random",
+  initialStudyGroups,
 }: ClassroomToolkitDrawerProps) {
   const { t, pick } = useI18n();
   const confirm = useConfirm();
@@ -157,14 +228,21 @@ export function ClassroomToolkitDrawer({
     }, 55);
   }
 
-  // ---------------- Group Maker State ----------------
+  // ---------------- Group Maker & Study Groups State ----------------
   const [groupMode, setGroupMode] = useState<"count" | "size">("count");
   const [groupParam, setGroupParam] = useState<number>(4);
   const [groups, setGroups] = useState<ClassStudentSummary[][]>([]);
+  const [groupNames, setGroupNames] = useState<string[]>([]);
+  const [groupSourceIds, setGroupSourceIds] = useState<Array<string | null>>([]);
+  const [studyGroups, setStudyGroups] = useState<ClassStudyGroup[]>(initialStudyGroups ?? []);
+  const [loadingStudyGroups, setLoadingStudyGroups] = useState(false);
+  const [savingStudyGroups, setSavingStudyGroups] = useState(false);
 
   const generateGroups = useCallback(() => {
     if (eligibleStudents.length === 0) {
       setGroups([]);
+      setGroupNames([]);
+      setGroupSourceIds([]);
       return;
     }
     const shuffled = [...eligibleStudents];
@@ -183,7 +261,13 @@ export function ClassroomToolkitDrawer({
       next[idx % numGroups].push(stu);
     });
     setGroups(next);
-  }, [eligibleStudents, groupMode, groupParam]);
+    setGroupNames(
+      next.map((_, idx) =>
+        t.classroomOps.groupsGroupTitle.replace("{index}", String(idx + 1)),
+      ),
+    );
+    setGroupSourceIds(next.map(() => null));
+  }, [eligibleStudents, groupMode, groupParam, t.classroomOps.groupsGroupTitle]);
 
   function moveStudentToGroup(studentId: string, fromIdx: number, toIdx: number) {
     if (fromIdx === toIdx) return;
@@ -344,14 +428,21 @@ export function ClassroomToolkitDrawer({
   const latestClassIdRef = useRef(classId);
   latestClassIdRef.current = classId;
   const behaviorRequestSeqRef = useRef(0);
+  const studyGroupsRequestSeqRef = useRef(0);
 
   // Reset all class-scoped interactive state immediately when switching classes
   useEffect(() => {
     clearRandomRollTimer();
     behaviorRequestSeqRef.current += 1;
+    studyGroupsRequestSeqRef.current += 1;
     setPickedIds([]);
     setCurrentPickedId(null);
     setGroups([]);
+    setGroupNames([]);
+    setGroupSourceIds([]);
+    setStudyGroups(initialStudyGroups ?? []);
+    setLoadingStudyGroups(false);
+    setSavingStudyGroups(false);
     setSelectedStudentIds([]);
     setBehaviorNotice(null);
     setBehaviorError(null);
@@ -363,7 +454,33 @@ export function ClassroomToolkitDrawer({
     setStudentTotals([]);
     setRecentLogs([]);
     setLoadingBehavior(false);
-  }, [classId, clearRandomRollTimer]);
+  }, [classId, clearRandomRollTimer, initialStudyGroups]);
+
+  const loadStudyGroups = useCallback(async () => {
+    const targetClassId = classId;
+    if (!targetClassId) return;
+    const requestSeq = ++studyGroupsRequestSeqRef.current;
+    setLoadingStudyGroups(true);
+    try {
+      const res = await listClassStudyGroups(targetClassId);
+      if (
+        requestSeq !== studyGroupsRequestSeqRef.current ||
+        latestClassIdRef.current !== targetClassId
+      ) {
+        return;
+      }
+      setStudyGroups(res.studyGroups ?? []);
+    } catch {
+      // Non-blocking: study groups are an enhancement; keep existing list silently on error
+    } finally {
+      if (
+        requestSeq === studyGroupsRequestSeqRef.current &&
+        latestClassIdRef.current === targetClassId
+      ) {
+        setLoadingStudyGroups(false);
+      }
+    }
+  }, [classId]);
 
   const loadBehaviorSummary = useCallback(async () => {
     const targetClassId = classId;
@@ -403,8 +520,105 @@ export function ClassroomToolkitDrawer({
   useEffect(() => {
     if (open && classId) {
       void loadBehaviorSummary();
+      if (initialStudyGroups === undefined) {
+        void loadStudyGroups();
+      }
     }
-  }, [open, classId, loadBehaviorSummary]);
+  }, [open, classId, loadBehaviorSummary, loadStudyGroups, initialStudyGroups]);
+
+  const validStudentIdSet = useMemo(
+    () => new Set(students.map((s) => s.studentId)),
+    [students],
+  );
+
+  function handleLoadSavedStudyGroups() {
+    if (studyGroups.length === 0) {
+      setBehaviorNotice(t.classroomOps.groupsNoSavedStudyGroups);
+      return;
+    }
+    const mapped = buildGroupsFromStudyGroups(studyGroups, students);
+    if (mapped.groups.length === 0) {
+      setBehaviorNotice(t.classroomOps.groupsNoSavedStudyGroups);
+      return;
+    }
+    setGroups(mapped.groups);
+    setGroupNames(mapped.names);
+    setGroupSourceIds(mapped.sourceIds);
+    setBehaviorError(null);
+    setBehaviorNotice(
+      t.classroomOps.groupsLoadSuccess.replace("{count}", String(mapped.groups.length)),
+    );
+  }
+
+  async function handleSaveAsStudyGroups() {
+    const targetClassId = classId;
+    if (!targetClassId || groups.length === 0) return;
+    const nonEmptyEntries = groups
+      .map((members, idx) => ({
+        members,
+        name:
+          (groupNames[idx] ?? "").trim() ||
+          t.classroomOps.groupsGroupTitle.replace("{index}", String(idx + 1)),
+        sourceId: groupSourceIds[idx] ?? null,
+      }))
+      .filter((entry) => entry.members.length > 0);
+    if (nonEmptyEntries.length === 0) return;
+
+    setSavingStudyGroups(true);
+    setBehaviorError(null);
+    setBehaviorNotice(null);
+    try {
+      const existingById = new Map(studyGroups.map((sg) => [sg.id, sg]));
+      const existingByName = new Map(
+        studyGroups.map((sg) => [sg.name.trim().toLowerCase(), sg]),
+      );
+      const nextSourceIds = [...groupSourceIds];
+      let savedCount = 0;
+
+      for (let i = 0; i < nonEmptyEntries.length; i++) {
+        const entry = nonEmptyEntries[i];
+        const studentIds = entry.members.map((m) => m.studentId);
+        const matchedExisting =
+          (entry.sourceId ? existingById.get(entry.sourceId) : undefined) ??
+          existingByName.get(entry.name.trim().toLowerCase());
+
+        if (matchedExisting) {
+          const res = await updateClassStudyGroup(targetClassId, matchedExisting.id, {
+            name: entry.name,
+            tier: matchedExisting.tier,
+            description: matchedExisting.description,
+            studentIds,
+          });
+          if (latestClassIdRef.current !== targetClassId) return;
+          nextSourceIds[i] = res.studyGroup.id;
+        } else {
+          const res = await createClassStudyGroup(targetClassId, {
+            name: entry.name,
+            tier: "custom",
+            description: "",
+            studentIds,
+          });
+          if (latestClassIdRef.current !== targetClassId) return;
+          nextSourceIds[i] = res.studyGroup.id;
+        }
+        savedCount += 1;
+      }
+
+      if (latestClassIdRef.current !== targetClassId) return;
+      setGroupSourceIds(nextSourceIds);
+      await loadStudyGroups();
+      setBehaviorNotice(
+        t.classroomOps.groupsSaveSuccess.replace("{count}", String(savedCount)),
+      );
+    } catch (err) {
+      if (latestClassIdRef.current !== targetClassId) return;
+      setBehaviorError(getLocalizedErrorMessage(err, t));
+    } finally {
+      if (latestClassIdRef.current === targetClassId) {
+        setSavingStudyGroups(false);
+      }
+    }
+  }
 
   const totalsByStudentId = useMemo(() => {
     const map = new Map<string, StudentBehaviorTotal>();
@@ -738,6 +952,39 @@ export function ClassroomToolkitDrawer({
                       : t.classroomOps.groupsGenerateBtn}
                   </span>
                 </button>
+                {studyGroups.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={loadingStudyGroups}
+                    onClick={handleLoadSavedStudyGroups}
+                    data-testid="toolkit-load-study-groups-btn"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-3 py-1.5 text-xs font-semibold text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] disabled:opacity-50"
+                  >
+                    <FolderDown className="h-3.5 w-3.5" />
+                    <span>
+                      {t.classroomOps.groupsLoadStudyGroupsCount.replace(
+                        "{count}",
+                        String(studyGroups.length),
+                      )}
+                    </span>
+                  </button>
+                )}
+                {groups.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={savingStudyGroups}
+                    onClick={() => void handleSaveAsStudyGroups()}
+                    data-testid="toolkit-save-study-groups-btn"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--role-soft-ink)] hover:opacity-90 disabled:opacity-50"
+                  >
+                    <Save className="h-3.5 w-3.5" />
+                    <span>
+                      {savingStudyGroups
+                        ? t.classroomOps.groupsSavingStudyGroupsBtn
+                        : t.classroomOps.groupsSaveAsStudyGroupsBtn}
+                    </span>
+                  </button>
+                )}
               </div>
 
               {groups.length === 0 ? (
@@ -747,15 +994,32 @@ export function ClassroomToolkitDrawer({
                   description={t.classroomOps.groupsEmptyDesc}
                   compact
                   action={
-                    <button
-                      type="button"
-                      disabled={eligibleStudents.length === 0}
-                      onClick={generateGroups}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-3.5 py-1.5 text-xs font-semibold text-white shadow-2xs transition hover:bg-[var(--role-primary-hover)] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
-                    >
-                      <Shuffle className="h-3.5 w-3.5" />
-                      <span>{t.classroomOps.groupsGenerateBtn}</span>
-                    </button>
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      <button
+                        type="button"
+                        disabled={eligibleStudents.length === 0}
+                        onClick={generateGroups}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-3.5 py-1.5 text-xs font-semibold text-white shadow-2xs transition hover:bg-[var(--role-primary-hover)] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                      >
+                        <Shuffle className="h-3.5 w-3.5" />
+                        <span>{t.classroomOps.groupsGenerateBtn}</span>
+                      </button>
+                      {studyGroups.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={handleLoadSavedStudyGroups}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-3.5 py-1.5 text-xs font-semibold text-[var(--ink-secondary)] shadow-2xs transition hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                        >
+                          <FolderDown className="h-3.5 w-3.5" />
+                          <span>
+                            {t.classroomOps.groupsLoadStudyGroupsCount.replace(
+                              "{count}",
+                              String(studyGroups.length),
+                            )}
+                          </span>
+                        </button>
+                      )}
+                    </div>
                   }
                 />
               ) : (
@@ -765,11 +1029,25 @@ export function ClassroomToolkitDrawer({
                       key={gIdx}
                       className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-3 shadow-2xs"
                     >
-                      <div className="mb-2 flex items-center justify-between border-b border-[var(--surface-border-subtle)] pb-1.5">
-                        <span className="text-xs font-bold text-[var(--ink-primary)]">
-                          {t.classroomOps.groupsGroupTitle.replace("{index}", String(gIdx + 1))}
-                        </span>
-                        <span className="rounded-full bg-[var(--surface-muted)] px-2 py-0.5 text-[10px] font-semibold text-[var(--ink-secondary)] tabular-nums">
+                      <div className="mb-2 flex items-center justify-between gap-2 border-b border-[var(--surface-border-subtle)] pb-1.5">
+                        <input
+                          type="text"
+                          aria-label={t.classroomOps.groupsNameInputAria}
+                          value={
+                            groupNames[gIdx] ??
+                            t.classroomOps.groupsGroupTitle.replace("{index}", String(gIdx + 1))
+                          }
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setGroupNames((prev) => {
+                              const copy = [...prev];
+                              copy[gIdx] = val;
+                              return copy;
+                            });
+                          }}
+                          className="min-w-0 flex-1 rounded border border-transparent bg-transparent px-1 py-0.5 text-xs font-bold text-[var(--ink-primary)] hover:border-[var(--surface-border)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input)] focus-visible:outline-none"
+                        />
+                        <span className="shrink-0 rounded-full bg-[var(--surface-muted)] px-2 py-0.5 text-[10px] font-semibold text-[var(--ink-secondary)] tabular-nums">
                           {grp.length}
                         </span>
                       </div>
@@ -917,6 +1195,54 @@ export function ClassroomToolkitDrawer({
                     </button>
                   </div>
                 </div>
+                {studyGroups.length > 0 && (
+                  <div
+                    data-testid="behavior-study-group-pills"
+                    className="mb-2.5 rounded-lg border border-[var(--surface-border-subtle)] bg-[var(--surface-card)] p-2"
+                  >
+                    <div className="mb-1.5 flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--ink-secondary)]">
+                        <Users className="h-3 w-3 text-[var(--role-soft-ink)]" />
+                        <span>{t.classroomOps.behaviorStudyGroupQuickSelectLabel}</span>
+                      </span>
+                      <span className="text-[10px] text-[var(--ink-muted)]">
+                        {t.classroomOps.behaviorStudyGroupQuickSelectHint}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {studyGroups.map((sg) => {
+                        const validMembers = sg.studentIds.filter((id) =>
+                          validStudentIdSet.has(id),
+                        );
+                        if (validMembers.length === 0) return null;
+                        const allSelected = validMembers.every((id) =>
+                          selectedStudentIds.includes(id),
+                        );
+                        return (
+                          <button
+                            key={sg.id}
+                            type="button"
+                            aria-pressed={allSelected}
+                            onClick={() =>
+                              setSelectedStudentIds((prev) =>
+                                toggleStudyGroupSelection(prev, sg.studentIds, validStudentIdSet),
+                              )
+                            }
+                            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition ${
+                              allSelected
+                                ? "border-[var(--role-primary)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
+                                : "border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:border-[var(--surface-border-focus)]"
+                            }`}
+                          >
+                            {allSelected && <Check className="h-3 w-3" />}
+                            <span>{sg.name}</span>
+                            <span className="tabular-nums opacity-75">({validMembers.length})</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
                 <div className="grid max-h-48 grid-cols-2 gap-1.5 overflow-y-auto sm:grid-cols-3">
                   {students.map((stu) => {
                     const selected = selectedStudentIds.includes(stu.studentId);

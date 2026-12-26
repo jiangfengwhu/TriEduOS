@@ -177,6 +177,7 @@ func New(deps Dependencies) *gin.Engine {
 	attSvc := service.NewAttendanceService(attRepo, classRepo, authRepo)
 	attSvc.SetTimetableRepository(ttRepo)
 	ttSvc := service.NewTimetableService(ttRepo, classRepo)
+	ttSvc.SetAttendanceRepository(attRepo)
 	behaviorSvc := service.NewBehaviorService(behaviorRepo, classRepo, attRepo, authRepo)
 	storageSvc := service.NewStorageService(deps.Storage, storageAuthRepo, classRepo)
 
@@ -196,6 +197,7 @@ func New(deps Dependencies) *gin.Engine {
 
 	// Wave 1 teacher workflows service
 	twSvc := service.NewTeacherWorkflowService(twRepo, asgRepo, classRepo, textbookSvc)
+	twSvc.SetBehaviorRepository(behaviorRepo)
 
 	// Soft-delete recycle bin service
 	recycleBinSvc := service.NewRecycleBinService(recycleBinRepo, classRepo)

@@ -410,3 +410,62 @@ func (r *BehaviorRepository) ListStudentBehaviorLogs(ctx context.Context, studen
 	}
 	return list, rows.Err()
 }
+
+type StudentClassBehaviorProfile struct {
+	TotalPoints    int           `json:"totalPoints"`
+	PositiveCount  int           `json:"positiveCount"`
+	NeedsWorkCount int           `json:"needsWorkCount"`
+	RecentLogs     []BehaviorLog `json:"recentLogs"`
+}
+
+func (r *BehaviorRepository) GetStudentClassBehaviorProfile(
+	ctx context.Context,
+	classID, studentUserID string,
+	limit int,
+) (*StudentClassBehaviorProfile, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	if limit <= 0 || limit > 50 {
+		limit = 10
+	}
+
+	profile := &StudentClassBehaviorProfile{
+		RecentLogs: make([]BehaviorLog, 0),
+	}
+
+	if err := r.pool.QueryRow(
+		ctx,
+		`SELECT COALESCE(SUM(delta), 0)::int AS total_points,
+		        COALESCE(COUNT(*) FILTER (WHERE category = 'positive'), 0)::int AS positive_count,
+		        COALESCE(COUNT(*) FILTER (WHERE category = 'needs_work'), 0)::int AS needs_work_count
+		 FROM classroom_behavior_logs
+		 WHERE class_id = $1 AND student_user_id = $2`,
+		classID, studentUserID,
+	).Scan(&profile.TotalPoints, &profile.PositiveCount, &profile.NeedsWorkCount); err != nil {
+		return nil, err
+	}
+
+	rows, err := r.pool.Query(
+		ctx,
+		behaviorLogJoinSelect+` WHERE l.class_id = $1 AND l.student_user_id = $2 ORDER BY l.created_at DESC LIMIT $3`,
+		classID, studentUserID, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		item, err := scanBehaviorLog(rows)
+		if err != nil {
+			return nil, err
+		}
+		profile.RecentLogs = append(profile.RecentLogs, *item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	return profile, nil
+}
