@@ -10,7 +10,6 @@ export const buttonVariants = cva(
     variants: {
       variant: {
         default: "k12-btn-primary text-white",
-        indigo: "auth-indigo-btn text-white",
         secondary:
           "border border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]",
         outline:

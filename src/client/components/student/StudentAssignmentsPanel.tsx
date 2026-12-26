@@ -1179,7 +1179,7 @@ export function StudentAssignmentsPanel({
               onClick={() => void handleFilterChange(key)}
               className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
                 filter === key
-                  ? "bg-emerald-600 text-white"
+                  ? "bg-[var(--role-primary)] text-[var(--role-primary-ink)]"
                   : "bg-slate-100 text-slate-600 hover:bg-slate-200"
               }`}
             >

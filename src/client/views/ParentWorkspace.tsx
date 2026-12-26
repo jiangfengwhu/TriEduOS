@@ -640,7 +640,7 @@ export function ParentWorkspace({
               <span className="block truncate text-[11px] text-[var(--ink-muted)]">
                 {locale === "en" ? "Avg Score" : "测验均分"}
               </span>
-              <span className="mt-0.5 block text-[15px] font-semibold text-[var(--role-primary)] tabular-nums sm:text-base">
+              <span className="mt-0.5 block text-[15px] font-semibold text-[var(--role-accent-fg)] tabular-nums sm:text-base">
                 {avgScoreDisplay}
               </span>
             </button>

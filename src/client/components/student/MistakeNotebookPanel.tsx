@@ -2602,8 +2602,8 @@ export function MistakeNotebookPanel({
               ? `Reviewed today: ${reviewStats.reviewedToday}`
               : `今日已复习 ${reviewStats.reviewedToday} 题`}
           </span>
-          <span className="text-slate-300">·</span>
-          <span className="inline-flex items-center gap-1 font-semibold text-amber-700 tabular-nums">
+          <span aria-hidden="true" className="text-[var(--ink-muted)]">·</span>
+          <span className="inline-flex items-center gap-1 font-semibold text-[var(--tone-warning-ink)] tabular-nums">
             <Flame className="h-3.5 w-3.5" />
             {locale === "en"
               ? `Streak: ${reviewStats.streakDays}d`
@@ -2611,7 +2611,7 @@ export function MistakeNotebookPanel({
           </span>
           {reviewStats.avgElapsedMsToday > 0 && (
             <>
-              <span className="text-slate-300">·</span>
+              <span aria-hidden="true" className="text-[var(--ink-muted)]">·</span>
               <span className="inline-flex items-center gap-1 text-slate-600 tabular-nums">
                 <Clock className="h-3.5 w-3.5 text-slate-400" />
                 {locale === "en"
