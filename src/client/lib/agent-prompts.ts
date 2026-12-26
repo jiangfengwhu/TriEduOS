@@ -381,7 +381,7 @@ function buildChipsFromLatestCards(
           priority: 94,
           action: {
             type: "navigate",
-            targetTab: "homework",
+            targetTab: "overview",
             label: isEn ? "Check Homework View" : "前往作业视图",
           },
         });

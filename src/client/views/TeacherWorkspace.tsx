@@ -492,6 +492,7 @@ export function TeacherWorkspace({
     (action: import("../lib/agent-store").AgentWorkspaceAction): boolean | void => {
       const formKey = action.targetFormKey?.trim();
       const targetTab = action.targetTab?.trim();
+      const targetSubtab = action.targetSubtab?.trim();
       const draftClassId =
         typeof action.draftValues?.classId === "string" ? action.draftValues.classId.trim() : "";
       if (draftClassId && dashboard.classes.some((c) => c.id === draftClassId)) {
@@ -521,6 +522,10 @@ export function TeacherWorkspace({
 
       if (action.type === "focusEntity") {
         if (action.entity?.type === "student" && action.entity.id) {
+          if (targetTab === "gradebook") {
+            onChangeTab?.("grading");
+            setGradingSubtab("gradebook");
+          }
           const cid = draftClassId || effectiveClassId || "";
           if (cid) {
             setRosterProfile360Target({ classId: cid, studentId: action.entity.id });
@@ -547,22 +552,39 @@ export function TeacherWorkspace({
           setGradingSubtab("gradebook");
           return true;
         }
-        if (
-          targetTab === "classes" &&
-          (formKey === "attendance" || formKey === "leave_review")
-        ) {
+        if (targetTab === "classes") {
           onChangeTab?.("classes");
-          setClassesSubtab("attendance");
+          if (
+            targetSubtab === "timetable" ||
+            targetSubtab === "attendance" ||
+            targetSubtab === "roster"
+          ) {
+            setClassesSubtab(targetSubtab);
+          } else if (formKey === "attendance" || formKey === "leave_review") {
+            setClassesSubtab("attendance");
+          }
           return true;
         }
         if (targetTab === "grading") {
           onChangeTab?.("grading");
-          setGradingSubtab("assignments");
+          if (targetSubtab === "gradebook") {
+            setGradingSubtab("gradebook");
+          } else {
+            setGradingSubtab("assignments");
+          }
           return true;
         }
         if (targetTab === "admin") {
           onChangeTab?.("admin");
-          setAdminSubtab("announcements");
+          if (
+            targetSubtab === "announcements" ||
+            targetSubtab === "diagnostics" ||
+            targetSubtab === "ai-governance"
+          ) {
+            setAdminSubtab(targetSubtab);
+          } else {
+            setAdminSubtab("announcements");
+          }
           return true;
         }
         if (targetTab) {

@@ -535,3 +535,82 @@ func TestSanitizeUIPayload_TypedStructSliceRedactsAndTruncatesSmoothly(t *testin
 	}
 }
 
+func TestUIPayloadBuilders_NavigateActionTabAndEntityContracts(t *testing.T) {
+	findAction := func(actions []ResultCardAction, id string) (ResultCardAction, bool) {
+		for _, a := range actions {
+			if a.ID == id {
+				return a, true
+			}
+		}
+		return ResultCardAction{}, false
+	}
+
+	// 1. 课表冲突卡片 -> classes/timetable
+	ttArt := BuildTimetableConflictPayload(nil, "teacher")
+	ttAct, ok := findAction(ttArt.Actions, "open-timetable-admin")
+	if !ok || ttAct.Kind != "navigate" {
+		t.Fatalf("expected open-timetable-admin navigate action, got %+v", ttArt.Actions)
+	}
+	if ttAct.Payload["tab"] != "classes" || ttAct.Payload["subtab"] != "timetable" {
+		t.Fatalf("expected open-timetable-admin tab=classes subtab=timetable, got %+v", ttAct.Payload)
+	}
+
+	// 2. 请假与公告卡片 -> classes/attendance 且保留 classId
+	appArt := BuildApprovalAndReminderPayload("cls_8a", "pending", nil, nil)
+	appAct, ok := findAction(appArt.Actions, "open-class-admin")
+	if !ok || appAct.Kind != "navigate" {
+		t.Fatalf("expected open-class-admin navigate action, got %+v", appArt.Actions)
+	}
+	if appAct.Payload["tab"] != "classes" || appAct.Payload["subtab"] != "attendance" || appAct.Payload["classId"] != "cls_8a" {
+		t.Fatalf("expected open-class-admin tab=classes subtab=attendance classId=cls_8a, got %+v", appAct.Payload)
+	}
+
+	// 3. 成绩分布卡片 -> gradebook 且保留 classId
+	gbArt := BuildGradebookDistributionPayload("cls_8b", "初二2班", 35, 35, 81, 82, 88, 96, 60, 10, 12, 9, 4, nil, nil)
+	gbAct, ok := findAction(gbArt.Actions, "open-grading-tab")
+	if !ok || gbAct.Kind != "navigate" {
+		t.Fatalf("expected open-grading-tab navigate action, got %+v", gbArt.Actions)
+	}
+	if gbAct.Payload["tab"] != "gradebook" || gbAct.Payload["classId"] != "cls_8b" {
+		t.Fatalf("expected open-grading-tab tab=gradebook classId=cls_8b, got %+v", gbAct.Payload)
+	}
+
+	// 4. 错题专项练习卡片 -> mistakes 且保留 practiceId
+	pracArt := BuildPracticeAndMistakePayload("practice", "math", "二次函数", "prac_99", []map[string]any{
+		{"id": "q1", "prompt": "求顶点坐标"},
+	}, nil)
+	pracAct, ok := findAction(pracArt.Actions, "open-mistakes-practice")
+	if !ok || pracAct.Kind != "navigate" {
+		t.Fatalf("expected open-mistakes-practice navigate action, got %+v", pracArt.Actions)
+	}
+	if pracAct.Payload["tab"] != "mistakes" || pracAct.Payload["practiceId"] != "prac_99" {
+		t.Fatalf("expected open-mistakes-practice tab=mistakes practiceId=prac_99, got %+v", pracAct.Payload)
+	}
+
+	// 5. 错题复习卡片 -> mistakes
+	revArt := BuildPracticeAndMistakePayload("mistake_review", "math", "", "", nil, []map[string]any{
+		{"id": "mk_99", "subject": "math", "knowledgePoint": "勾股定理", "questionText": "求斜边长"},
+	})
+	revAct, ok := findAction(revArt.Actions, "open-mistakes-notebook")
+	if !ok || revAct.Kind != "navigate" {
+		t.Fatalf("expected open-mistakes-notebook navigate action, got %+v", revArt.Actions)
+	}
+	if revAct.Payload["tab"] != "mistakes" {
+		t.Fatalf("expected open-mistakes-notebook tab=mistakes, got %+v", revAct.Payload)
+	}
+
+	// 6. 作业批改卡片 -> grading 且保留 assignmentId，同时验证非百分制 assignment.maxScore
+	asgArt := BuildAssignmentGradingPayload("asg_150", "期中数学综合卷", 150, 2, 1, 0, 0, nil)
+	asgAct, ok := findAction(asgArt.Actions, "open-grading-workspace")
+	if !ok || asgAct.Kind != "navigate" {
+		t.Fatalf("expected open-grading-workspace navigate action, got %+v", asgArt.Actions)
+	}
+	if asgAct.Payload["tab"] != "grading" || asgAct.Payload["assignmentId"] != "asg_150" {
+		t.Fatalf("expected open-grading-workspace tab=grading assignmentId=asg_150, got %+v", asgAct.Payload)
+	}
+	asgMeta, _ := asgArt.UIPayload["assignment"].(map[string]any)
+	if asgMeta["maxScore"] != float64(150) {
+		t.Fatalf("expected assignment.maxScore=150, got %+v (%T)", asgMeta, asgMeta["maxScore"])
+	}
+}
+

@@ -103,6 +103,7 @@ export type AgentEntityType =
   | "textbook"
   | "chapter"
   | "mistake"
+  | "practice"
   | "weekly_report"
   | "attendance"
   | "announcement"
