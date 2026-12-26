@@ -361,7 +361,7 @@ export function StudentOverviewPanel({
                 <button
                   type="button"
                   onClick={() => onOpenTab("progress")}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-emerald-700"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-4 py-2 text-xs font-semibold text-[var(--role-primary-ink)] transition hover:bg-[var(--role-primary-hover)]"
                 >
                   {locale === "en" ? "Open Knowledge Graph" : "查看知识图谱"}
                   <ArrowRight className="h-3.5 w-3.5" />
@@ -514,7 +514,7 @@ export function StudentOverviewPanel({
                       style={{ width: `${Math.max(6, node.pKnowPercent)}%` }}
                     />
                   </div>
-                  <div className="mt-1.5 flex items-center justify-between text-[11px] text-slate-500 tabular-nums">
+                  <div className="mt-1.5 flex items-center justify-between text-[11px] text-[var(--ink-muted)] tabular-nums">
                     <span>
                       {locale === "en"
                         ? `Mastery ${node.pKnowPercent}%`
@@ -1063,7 +1063,7 @@ export function StudentOverviewPanel({
                       {dayLabel[day]}
                     </p>
                     {isTodayColumn && (
-                      <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-semibold text-white">
+                      <span className="rounded-full bg-[var(--role-primary)] px-2 py-0.5 text-[10px] font-semibold text-[var(--role-primary-ink)]">
                         {locale === "en" ? "Today" : "今天"}
                       </span>
                     )}
@@ -1108,13 +1108,13 @@ export function StudentOverviewPanel({
                             <p
                               className={`mt-0.5 text-xs font-semibold ${
                                 isTodayColumn && slot.isCancelled
-                                  ? "line-through text-slate-400"
+                                  ? "line-through text-[var(--ink-muted)]"
                                   : "text-slate-900"
                               }`}
                             >
                               {slot.subject}
                             </p>
-                            <p className="mt-0.5 text-[11px] text-slate-500">
+                            <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
                               {slot.room ? `${t.common.roomLabel} ${slot.room}` : ""}
                               {slot.room && (subTeacher || slot.overrideReason || slot.note)
                                 ? " · "
@@ -1181,7 +1181,7 @@ export function StudentOverviewPanel({
                       {lp.subject}
                     </span>
                     <h3 className="mt-1.5 text-sm font-bold text-slate-900">{lp.topic}</h3>
-                    <p className="mt-0.5 text-xs text-slate-500">
+                    <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
                       {pick(lp.className, lp.classNameEn)} · {t.common.teacherLabel}:{" "}
                       {pick(lp.teacherName, lp.teacherNameEn)}
                     </p>
@@ -1268,7 +1268,7 @@ export function StudentOverviewPanel({
             </div>
             <div>
               <h2 className="text-sm font-bold text-slate-900">{t.student.adminToolsTitle}</h2>
-              <p className="text-xs text-slate-500">{t.student.adminToolsExpandHint}</p>
+              <p className="text-xs text-[var(--ink-muted)]">{t.student.adminToolsExpandHint}</p>
             </div>
           </div>
           <ChevronDown
@@ -1300,7 +1300,7 @@ export function StudentOverviewPanel({
                     <button
                       type="submit"
                       disabled={joining || !inviteCode.trim()}
-                      className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-3.5 py-2 text-xs font-semibold text-[var(--role-primary-ink)] transition hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
                     >
                       <KeyRound className="h-3.5 w-3.5" />
                       <span>{joining ? t.student.joiningClass : t.student.joinClassButton}</span>
@@ -1318,7 +1318,7 @@ export function StudentOverviewPanel({
               )}
 
               {enrolledClasses.length === 0 ? (
-                <p className="text-xs text-slate-500">{t.student.noEnrolledClasses}</p>
+                <p className="text-xs text-[var(--ink-muted)]">{t.student.noEnrolledClasses}</p>
               ) : (
                 <div className="space-y-2">
                   {enrolledClasses.map((cls) => (
@@ -1330,7 +1330,7 @@ export function StudentOverviewPanel({
                         <p className="text-xs font-semibold text-slate-900">
                           {pick(cls.className, cls.classNameEn)}
                         </p>
-                        <p className="text-[11px] text-slate-500">
+                        <p className="text-[11px] text-[var(--ink-muted)]">
                           {t.stages[cls.stage]} · {formatGradeLevel(cls.gradeLevel, locale)} ·{" "}
                           {cls.academicYear}
                         </p>
@@ -1352,7 +1352,7 @@ export function StudentOverviewPanel({
                   {t.student.parentLinkTitle}
                 </h3>
               </div>
-              <p className="text-xs leading-relaxed text-slate-500">
+              <p className="text-xs leading-relaxed text-[var(--ink-muted)]">
                 {t.student.parentLinkSubtitle}
               </p>
 
