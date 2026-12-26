@@ -945,7 +945,6 @@ export default function PdfAnnotatorViewer({
 
     agent.openDrawer({
       mode: "socratic",
-      prompt,
       autoSend: false,
       socraticContext: {
         title: displayTitle,

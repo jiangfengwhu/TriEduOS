@@ -1631,6 +1631,7 @@ export interface TutorMessageItem {
   sessionId: string;
   role: "user" | "assistant";
   content: string;
+  attachments?: ChatImageAttachmentPayload[];
   hintLevel: number;
   aiProvider: string | null;
   aiModel: string | null;
@@ -2734,6 +2735,7 @@ export interface AgentRunItem {
   fallbackReason?: string;
   locale: Locale;
   inputMessage: string;
+  attachments?: ChatImageAttachmentPayload[];
   finalOutput: string;
   resultCards: AgentResultCard[];
   errorCode: string | null;

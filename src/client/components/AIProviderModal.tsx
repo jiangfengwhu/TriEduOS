@@ -24,7 +24,9 @@ import type {
   AIProvidersResponse,
   AITestConnectionResponse,
   ClientAISettings,
+  UserRole,
 } from "../../shared/types";
+import { useOptionalGlobalAgentShell } from "../agent/GlobalAgentProvider";
 import { useI18n } from "../i18n/context";
 import {
   createDefaultAISettings,
@@ -54,6 +56,7 @@ interface AIProviderModalProps {
   aiSettings: ClientAISettings;
   onSaveSettings: (next: ClientAISettings) => void;
   initialTab?: ModalScopeTab;
+  userRole?: UserRole;
 }
 
 const EXTERNAL_PROVIDERS: ReadonlyArray<ExternalAIProviderId> = [
@@ -87,9 +90,17 @@ export function AIProviderModal({
   aiSettings,
   onSaveSettings,
   initialTab = "school",
+  userRole,
 }: AIProviderModalProps) {
   const { locale, t } = useI18n();
   const confirm = useConfirm();
+  const globalAgentShell = useOptionalGlobalAgentShell();
+  const resolvedRole = userRole ?? globalAgentShell?.userRole ?? globalAgentShell?.role;
+  const canManageSchoolSettings =
+    resolvedRole === undefined
+      ? true
+      : resolvedRole === "teacher" || resolvedRole === "admin";
+  const effectiveInitialTab: ModalScopeTab = canManageSchoolSettings ? initialTab : "personal";
   const titleId = useId();
   const modelPresetId = useId();
   const modelInputId = useId();
@@ -97,7 +108,7 @@ export function AIProviderModal({
   const baseUrlInputId = useId();
   const enabledSwitchId = useId();
 
-  const [scopeTab, setScopeTab] = useState<ModalScopeTab>(initialTab);
+  const [scopeTab, setScopeTab] = useState<ModalScopeTab>(effectiveInitialTab);
 
   // 当日平台配额状态（GET /api/ai/quota/me，失败时优雅降级不阻断弹窗）
   const [quotaLoading, setQuotaLoading] = useState(false);
@@ -133,7 +144,7 @@ export function AIProviderModal({
 
   useEffect(() => {
     if (!open) return;
-    setScopeTab(initialTab);
+    setScopeTab(effectiveInitialTab);
     setDraft(aiSettings);
     setShowKey(false);
     setTestResult(null);
@@ -147,33 +158,40 @@ export function AIProviderModal({
     setSchoolBaseUrlError(null);
 
     const controller = new AbortController();
-    setSchoolLoading(true);
-    setSchoolForbidden(false);
-    void fetchSchoolAISettings(controller.signal)
-      .then((view) => {
-        setSchoolView(view);
-        const prov = normalizeExternalProvider(view.provider);
-        setSchoolDraft({
-          provider: prov,
-          model: view.model || DEFAULT_PROVIDER_MODELS[prov],
-          baseUrl: view.baseUrl || "",
-          apiKey: "",
-          isEnabled: view.configured ? view.isEnabled : true,
+    if (!canManageSchoolSettings) {
+      setSchoolLoading(false);
+      setSchoolForbidden(true);
+      setSchoolView(null);
+    } else {
+      setSchoolLoading(true);
+      setSchoolForbidden(false);
+      void fetchSchoolAISettings(controller.signal)
+        .then((view) => {
+          setSchoolView(view);
+          const prov = normalizeExternalProvider(view.provider);
+          setSchoolDraft({
+            provider: prov,
+            model: view.model || DEFAULT_PROVIDER_MODELS[prov],
+            baseUrl: view.baseUrl || "",
+            apiKey: "",
+            isEnabled: view.configured ? view.isEnabled : true,
+          });
+        })
+        .catch((err) => {
+          if (controller.signal.aborted) return;
+          if (err instanceof SchoolAISettingsApiError && (err.status === 401 || err.status === 403)) {
+            setSchoolForbidden(true);
+            setScopeTab("personal");
+            return;
+          }
+          setSchoolError(err instanceof Error ? err.message : t.ai.errorMessage);
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) {
+            setSchoolLoading(false);
+          }
         });
-      })
-      .catch((err) => {
-        if (controller.signal.aborted) return;
-        if (err instanceof SchoolAISettingsApiError && (err.status === 401 || err.status === 403)) {
-          setSchoolForbidden(true);
-          return;
-        }
-        setSchoolError(err instanceof Error ? err.message : t.ai.errorMessage);
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) {
-          setSchoolLoading(false);
-        }
-      });
+    }
 
     setQuotaLoading(true);
     setQuotaUnavailable(false);
@@ -195,7 +213,7 @@ export function AIProviderModal({
       });
 
     return () => controller.abort();
-  }, [open, initialTab, aiSettings, t.ai.errorMessage]);
+  }, [open, effectiveInitialTab, canManageSchoolSettings, aiSettings, t.ai.errorMessage]);
 
   if (!open) return null;
 

@@ -63,7 +63,11 @@ import {
   submitTutorMasteryCheck,
 } from "../../lib/api";
 import { formatLocalDateTime } from "../../lib/datetime";
-import { getLocalizedErrorMessage, isAIDailyQuotaExceededError } from "../../lib/errors";
+import {
+  getLocalizedErrorInfo,
+  getLocalizedErrorMessage,
+  isAIDailyQuotaExceededError,
+} from "../../lib/errors";
 import { createDeltaBatcher, type DeltaBatcher } from "../../lib/rafBatcher";
 import { localizeSubjectName } from "../../lib/subject";
 import { isAbortError } from "../../lib/useAsyncResource";
@@ -73,6 +77,7 @@ import { useChatScroll } from "../chat/useChatScroll";
 import { LazyMathFormulaInput } from "../stem/LazyMathFormulaInput";
 import { TextbookChapterSelector } from "../textbooks/TextbookChapterSelector";
 import { useConfirm } from "../ui/ConfirmDialog";
+import { MessageImageAttachments } from "../ui/MessageImageAttachments";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
 import { RichContentRenderer } from "../ui/RichContentRenderer";
 import { CardListSkeleton, ContentFadeIn } from "../ui/Skeleton";
@@ -94,11 +99,13 @@ interface DisplayTutorMessage extends TutorMessageItem {
   requestHint?: boolean;
   streaming?: boolean;
   stopped?: boolean;
+  pendingAttachments?: ChatImageAttachment[];
 }
 
 interface TutorMessageRowProps {
   msg: DisplayTutorMessage;
   sending: boolean;
+  isEn: boolean;
   hintLevelBadge: string;
   stoppedNotice: string;
   sendFailedTag: string;
@@ -111,6 +118,7 @@ interface TutorMessageRowProps {
 const TutorMessageRow = memo(function TutorMessageRow({
   msg,
   sending,
+  isEn,
   hintLevelBadge,
   stoppedNotice,
   sendFailedTag,
@@ -120,6 +128,12 @@ const TutorMessageRow = memo(function TutorMessageRow({
   onRestoreDraft,
 }: TutorMessageRowProps) {
   const isUser = msg.role === "user";
+  const displayAttachments =
+    msg.attachments && msg.attachments.length > 0
+      ? msg.attachments
+      : msg.pendingAttachments && msg.pendingAttachments.length > 0
+        ? toAttachmentPayloads(msg.pendingAttachments)
+        : undefined;
   return (
     <div className={`flex gap-3 ${isUser ? "flex-row-reverse" : "flex-row"}`}>
       <div
@@ -147,6 +161,7 @@ const TutorMessageRow = memo(function TutorMessageRow({
               {hintLevelBadge} #{msg.hintLevel}
             </span>
           )}
+          <MessageImageAttachments attachments={displayAttachments} inverted={isUser} isEn={isEn} />
           <RichContentRenderer content={msg.content} inverted={isUser} />
           {msg.stopped && (
             <p
@@ -293,7 +308,12 @@ export function SocraticTutorPanel({
   const streamAbortRef = useRef<AbortController | null>(null);
   const deltaBatcherRef = useRef<DeltaBatcher | null>(null);
   const handleSendRef = useRef<
-    (opts?: { overrideText?: string; requestHint?: boolean; retryMessageId?: string }) => Promise<void>
+    (opts?: {
+      overrideText?: string;
+      requestHint?: boolean;
+      retryMessageId?: string;
+      retryAttachments?: ChatImageAttachment[];
+    }) => Promise<void>
   >(async () => {});
 
   const lastMessageLen =
@@ -467,6 +487,14 @@ export function SocraticTutorPanel({
         }
 
         if (detail) {
+          if (ctx.initialPrompt) {
+            const nextDraftKey = buildTutorDraftStorageKey(
+              effectiveDraftScopeKey,
+              detail.session.id,
+            );
+            draftWriterRef.current?.flush();
+            loadedDraftKeyRef.current = nextDraftKey;
+          }
           setActiveDetail(detail);
         }
         if (ctx.initialPrompt) {
@@ -566,11 +594,17 @@ export function SocraticTutorPanel({
     overrideText?: string;
     requestHint?: boolean;
     retryMessageId?: string;
+    retryAttachments?: ChatImageAttachment[];
   }) {
     if (sending) return;
     const requestHint = Boolean(opts?.requestHint);
     const isUserComposed = !opts?.overrideText && !opts?.retryMessageId;
-    const attachmentsToSend = isUserComposed ? imageAttachments : [];
+    const attachmentsToSend =
+      opts?.retryAttachments !== undefined
+        ? opts.retryAttachments
+        : isUserComposed
+          ? imageAttachments
+          : [];
     const hasImages = attachmentsToSend.length > 0;
     const rawUserInput = opts?.overrideText ?? input;
     const text =
@@ -637,6 +671,8 @@ export function SocraticTutorPanel({
           sessionId: targetSessionId,
           role: "user",
           content: text,
+          attachments: hasImages ? toAttachmentPayloads(attachmentsToSend) : undefined,
+          pendingAttachments: hasImages ? attachmentsToSend : undefined,
           hintLevel: 0,
           aiProvider: null,
           aiModel: null,
@@ -687,7 +723,6 @@ export function SocraticTutorPanel({
           ...providerCfg,
           locale,
           content: text,
-          imageDataUrl: hasImages ? attachmentsToSend[0].dataUrl : undefined,
           attachments: hasImages ? toAttachmentPayloads(attachmentsToSend) : undefined,
           requestHint,
           agentContext: effectiveAgentContext,
@@ -746,10 +781,19 @@ export function SocraticTutorPanel({
         );
       } else {
         deltaBatcherRef.current?.cancel();
-        setError(getLocalizedErrorMessage(err, t, t.ai.errorMessage));
-        setErrorCode(isAIDailyQuotaExceededError(err) ? "AI_DAILY_QUOTA_EXCEEDED" : undefined);
-        if (isUserComposed && hasImages && loadedDraftKeyRef.current === draftKeyBeforeSend) {
-          setImageAttachments(attachmentsToSend);
+        const errInfo = getLocalizedErrorInfo(err, t, t.ai.errorMessage);
+        setError(errInfo.message);
+        setErrorCode(
+          errInfo.code ?? (isAIDailyQuotaExceededError(err) ? "AI_DAILY_QUOTA_EXCEEDED" : undefined),
+        );
+        if (isUserComposed && loadedDraftKeyRef.current === draftKeyBeforeSend) {
+          if (rawUserInput) {
+            setInput(rawUserInput);
+            draftWriterRef.current?.schedule(draftKeyBeforeSend, rawUserInput);
+          }
+          if (hasImages) {
+            setImageAttachments(attachmentsToSend);
+          }
         }
         setActiveDetail((prev) =>
           prev && prev.session.id === targetSessionId
@@ -757,7 +801,15 @@ export function SocraticTutorPanel({
                 ...prev,
                 messages: prev.messages
                   .filter((m) => m.id !== streamingAssistantId)
-                  .map((m) => (m.id === optimisticId ? { ...m, failed: true } : m)),
+                  .map((m) =>
+                    m.id === optimisticId
+                      ? {
+                          ...m,
+                          failed: true,
+                          pendingAttachments: hasImages ? attachmentsToSend : m.pendingAttachments,
+                        }
+                      : m,
+                  ),
               }
             : prev,
         );
@@ -774,19 +826,48 @@ export function SocraticTutorPanel({
   handleSendRef.current = handleSend;
 
   const handleRetryMessage = useCallback((msg: DisplayTutorMessage) => {
+    const retryAttachments: ChatImageAttachment[] | undefined =
+      msg.pendingAttachments && msg.pendingAttachments.length > 0
+        ? msg.pendingAttachments
+        : msg.attachments && msg.attachments.length > 0
+          ? msg.attachments.map((att, idx) => ({
+              id: `${msg.id}_att_${idx}`,
+              name: att.name?.trim() || `image-${idx + 1}`,
+              mimeType: att.mimeType?.trim() || "image/jpeg",
+              sizeBytes: att.dataUrl.length,
+              dataUrl: att.dataUrl,
+            }))
+          : undefined;
     void handleSendRef.current({
       overrideText: msg.content,
       requestHint: msg.requestHint,
       retryMessageId: msg.id,
+      retryAttachments,
     });
   }, []);
 
   const handleRestoreDraft = useCallback((msg: DisplayTutorMessage) => {
     setInput(msg.content);
+    const restoredAttachments: ChatImageAttachment[] =
+      msg.pendingAttachments && msg.pendingAttachments.length > 0
+        ? msg.pendingAttachments
+        : msg.attachments && msg.attachments.length > 0
+          ? msg.attachments.map((att, idx) => ({
+              id: `${msg.id}_att_${idx}`,
+              name: att.name?.trim() || `image-${idx + 1}`,
+              mimeType: att.mimeType?.trim() || "image/jpeg",
+              sizeBytes: att.dataUrl.length,
+              dataUrl: att.dataUrl,
+            }))
+          : [];
+    if (restoredAttachments.length > 0) {
+      setImageAttachments(restoredAttachments);
+    }
     setActiveDetail((prev) =>
       prev ? { ...prev, messages: prev.messages.filter((m) => m.id !== msg.id) } : prev,
     );
     setError(null);
+    setErrorCode(undefined);
   }, []);
 
   const linkedAssignment = activeDetail?.session.assignmentId
@@ -1253,6 +1334,7 @@ export function SocraticTutorPanel({
                     key={msg.id}
                     msg={msg}
                     sending={sending}
+                    isEn={locale === "en"}
                     hintLevelBadge={t.student.tutorHintLevelBadge}
                     stoppedNotice={t.ai.stoppedNotice}
                     sendFailedTag={t.ai.sendFailedTag}

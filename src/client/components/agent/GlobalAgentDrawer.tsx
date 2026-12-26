@@ -88,6 +88,8 @@ import { ChatComposer } from "../chat/ChatComposer";
 import { ThinkingBubble } from "../chat/ThinkingBubble";
 import { getPreferredScrollBehavior, useChatScroll } from "../chat/useChatScroll";
 import { EmptyState } from "../ui/EmptyState";
+import { InlineErrorAlert } from "../ui/InlineErrorAlert";
+import { MessageImageAttachments } from "../ui/MessageImageAttachments";
 import { RichContentRenderer } from "../ui/RichContentRenderer";
 import { CardListSkeleton, ContentFadeIn } from "../ui/Skeleton";
 import {
@@ -209,7 +211,8 @@ export const AgentRunRow = memo(function AgentRunRow({
   onCancelRun,
   onRetryRun,
 }: AgentRunRowProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const isEn = locale === "en";
   const [copied, setCopied] = useState(false);
   const isActive = isRunActiveStatus(run.status);
   const canRetry = isRetryableRunStatus(run.status);
@@ -241,6 +244,7 @@ export const AgentRunRow = memo(function AgentRunRow({
       {/* User Prompt Bubble */}
       <div className="flex justify-end gap-2.5">
         <div className="max-w-[85%] rounded-2xl border border-[var(--role-primary-hover)] bg-[var(--role-primary)] px-3.5 py-2.5 text-xs leading-relaxed text-[var(--role-primary-ink)] sm:text-sm">
+          <MessageImageAttachments attachments={run.attachments} inverted isEn={isEn} />
           <RichContentRenderer content={run.inputMessage} inverted />
         </div>
         <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)]">
@@ -478,21 +482,16 @@ const AgentDrawerComposer = memo(function AgentDrawerComposer({
 }: AgentDrawerComposerProps) {
   const { locale, t } = useI18n();
   const isEn = locale === "en";
-  const { scopeKey } = useGlobalAgentShell();
   const draftInput = useGlobalAgentDraft();
-  const { setDraftInput, sendMessage, cancelRun, attachContextEntity } = useGlobalAgentActions();
+  const { draftAttachments: imageAttachments } = useGlobalAgentStream();
+  const { setDraftInput, setDraftAttachments, sendMessage, cancelRun, attachContextEntity } =
+    useGlobalAgentActions();
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [caretPos, setCaretPos] = useState(0);
   const [isComposing, setIsComposing] = useState(false);
   const [dismissedSig, setDismissedSig] = useState<string | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
-  const [imageAttachments, setImageAttachments] = useState<ChatImageAttachment[]>([]);
-
-  // Clear attached images when switching user/role/child scope
-  useEffect(() => {
-    setImageAttachments([]);
-  }, [scopeKey]);
 
   // `@` 跨实体检索状态
   const [mentionGroups, setMentionGroups] = useState<GlobalSearchGroup[]>([]);
@@ -688,26 +687,30 @@ const AgentDrawerComposer = memo(function AgentDrawerComposer({
     [],
   );
 
-  const handleAddAttachments = useCallback((items: ChatImageAttachment[]) => {
-    setImageAttachments((prev) => [...prev, ...items]);
-  }, []);
+  const handleAddAttachments = useCallback(
+    (items: ChatImageAttachment[]) => {
+      setDraftAttachments((prev) => [...prev, ...items]);
+    },
+    [setDraftAttachments],
+  );
 
-  const handleRemoveAttachment = useCallback((id: string) => {
-    setImageAttachments((prev) => prev.filter((item) => item.id !== id));
-  }, []);
+  const handleRemoveAttachment = useCallback(
+    (id: string) => {
+      setDraftAttachments((prev) => prev.filter((item) => item.id !== id));
+    },
+    [setDraftAttachments],
+  );
 
   const handleSubmit = useCallback(() => {
     const currentAttachments = imageAttachments;
     const payload =
       currentAttachments.length > 0
         ? {
-            imageDataUrl: currentAttachments[0].dataUrl,
             attachments: toAttachmentPayloads(currentAttachments),
           }
         : undefined;
     void sendMessage(undefined, payload).then((ok) => {
       if (ok) {
-        setImageAttachments([]);
         onSubmitted();
       }
     });
@@ -846,6 +849,8 @@ function GlobalAgentDrawerContent({
     sending,
     loadingSession,
     error,
+    errorCode,
+    errorRequestId,
     restoredNotice,
     workspaceActionNotice,
     focusedRunId,
@@ -2233,20 +2238,14 @@ function GlobalAgentDrawerContent({
             </div>
 
             {error && (
-              <div
-                role="alert"
-                className="mx-4 mb-2 flex items-center justify-between gap-2 rounded-xl border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-3 py-2 text-xs text-[var(--tone-danger-ink)]"
-              >
-                <span>{error}</span>
-                <button
-                  type="button"
-                  onClick={clearError}
-                  className="rounded p-0.5 hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
-                  aria-label={t.common.dismiss}
-                >
-                  <X className="h-3.5 w-3.5" aria-hidden="true" />
-                </button>
-              </div>
+              <InlineErrorAlert
+                message={error}
+                errorCode={errorCode ?? undefined}
+                requestId={errorRequestId ?? undefined}
+                dismissLabel={t.common.dismiss}
+                onDismiss={clearError}
+                className="mx-4 mb-2"
+              />
             )}
 
             <div className="border-t border-[var(--surface-border)] bg-[var(--surface-card)]">

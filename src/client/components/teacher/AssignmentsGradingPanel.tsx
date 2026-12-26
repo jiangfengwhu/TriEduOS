@@ -87,7 +87,7 @@ import { CommentBankModal } from "./CommentBankModal";
 import { QuestionBankPickerModal } from "./QuestionBankPickerModal";
 import { StudyGroupsDrawer } from "./StudyGroupsDrawer";
 import { formatLocalDate } from "../../lib/datetime";
-import { getLocalizedErrorMessage } from "../../lib/errors";
+import { getLocalizedErrorInfo, getLocalizedErrorMessage, type LocalizedErrorInfo } from "../../lib/errors";
 import { evaluateSymbolicEquivalence } from "../../lib/symbolic-grader";
 import { isAbortError } from "../../lib/useAsyncResource";
 import { LazyMathFormulaInput } from "../stem/LazyMathFormulaInput";
@@ -240,7 +240,9 @@ export function AssignmentsGradingPanel({
   const [assignments, setAssignments] = useState<AssignmentItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadErrorInfo, setLoadErrorInfo] = useState<LocalizedErrorInfo | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [actionErrorInfo, setActionErrorInfo] = useState<LocalizedErrorInfo | null>(null);
   const [busyAssignmentId, setBusyAssignmentId] = useState<string | null>(null);
 
   // Slide-over Drawer for Create / Edit Assignment
@@ -293,6 +295,7 @@ export function AssignmentsGradingPanel({
   const [savingAsg, setSavingAsg] = useState(false);
   const [asgNotice, setAsgNotice] = useState<string | null>(null);
   const [asgError, setAsgError] = useState<string | null>(null);
+  const [asgErrorInfo, setAsgErrorInfo] = useState<LocalizedErrorInfo | null>(null);
   const [activeFormulaTarget, setActiveFormulaTarget] = useState<{
     idx: number;
     field: "prompt" | "answerKey";
@@ -754,10 +757,12 @@ export function AssignmentsGradingPanel({
       if (!clsId) {
         setAssignments([]);
         setLoadError(null);
+        setLoadErrorInfo(null);
         return;
       }
       setLoading(true);
       setLoadError(null);
+      setLoadErrorInfo(null);
       try {
         const res = await listClassAssignments(clsId, signal);
         if (signal?.aborted) return;
@@ -785,7 +790,9 @@ export function AssignmentsGradingPanel({
         }
       } catch (err) {
         if (isAbortError(err) || signal?.aborted) return;
-        setLoadError(getLocalizedErrorMessage(err, t, t.common.loadFailed));
+        const info = getLocalizedErrorInfo(err, t, t.common.loadFailed);
+        setLoadError(info.message);
+        setLoadErrorInfo(info);
       } finally {
         if (!signal?.aborted) {
           setLoading(false);
@@ -938,7 +945,9 @@ export function AssignmentsGradingPanel({
       setRubric(res.rubric);
       setAiGenDegradation(extractAIDegradation(res));
     } catch (err) {
-      setAsgError(getLocalizedErrorMessage(err, t, t.ai.errorMessage));
+      const info = getLocalizedErrorInfo(err, t, t.ai.errorMessage);
+      setAsgError(info.message);
+      setAsgErrorInfo(info);
     } finally {
       setGeneratingAI(false);
     }
@@ -1199,7 +1208,9 @@ export function AssignmentsGradingPanel({
             : "AI suggestion ready — review and adopt selectively below",
       );
     } catch (err) {
-      setActionError(getLocalizedErrorMessage(err, t, t.ai.errorMessage));
+      const info = getLocalizedErrorInfo(err, t, t.ai.errorMessage);
+      setActionError(info.message);
+      setActionErrorInfo(info);
     } finally {
       setAiGradingSubId(null);
     }
@@ -1603,7 +1614,9 @@ export function AssignmentsGradingPanel({
             fallbackCount += 1;
           }
         } catch (err) {
-          setActionError(getLocalizedErrorMessage(err, t, t.ai.errorMessage));
+          const info = getLocalizedErrorInfo(err, t, t.ai.errorMessage);
+          setActionError(info.message);
+          setActionErrorInfo(info);
         } finally {
           completed += 1;
           setBatchAiProgress({ done: completed, total: candidates.length });
@@ -1904,6 +1917,8 @@ export function AssignmentsGradingPanel({
       {loadError && (
         <InlineErrorAlert
           message={loadError}
+          errorCode={loadErrorInfo?.code}
+          requestId={loadErrorInfo?.requestId}
           retryLabel={t.common.retry}
           onRetry={() => void loadAssignments(selectedClassId)}
         />
@@ -1911,8 +1926,13 @@ export function AssignmentsGradingPanel({
       {actionError && (
         <InlineErrorAlert
           message={actionError}
+          errorCode={actionErrorInfo?.code}
+          requestId={actionErrorInfo?.requestId}
           dismissLabel={t.common.dismiss}
-          onDismiss={() => setActionError(null)}
+          onDismiss={() => {
+            setActionError(null);
+            setActionErrorInfo(null);
+          }}
         />
       )}
 
@@ -4301,7 +4321,18 @@ export function AssignmentsGradingPanel({
                     {asgNotice}
                   </p>
                 )}
-                {asgError && <p className="text-xs font-medium text-rose-600">{asgError}</p>}
+                {asgError && (
+                  <InlineErrorAlert
+                    message={asgError}
+                    errorCode={asgErrorInfo?.code}
+                    requestId={asgErrorInfo?.requestId}
+                    dismissLabel={t.common.dismiss}
+                    onDismiss={() => {
+                      setAsgError(null);
+                      setAsgErrorInfo(null);
+                    }}
+                  />
+                )}
               </form>
             </div>
 

@@ -57,7 +57,7 @@ import {
 } from "../../lib/api";
 import { maybePreparseFileInBrowser } from "../../lib/client-doc-parser";
 import { formatGradeLevel } from "../../lib/datetime";
-import { getLocalizedErrorMessage } from "../../lib/errors";
+import { getLocalizedErrorInfo, getLocalizedErrorMessage, type LocalizedErrorInfo } from "../../lib/errors";
 import { isAbortError } from "../../lib/useAsyncResource";
 import { TextbookChapterSelector } from "../textbooks/TextbookChapterSelector";
 import type { TextbookPrepLaunchPayload } from "../textbooks/TextbookLibraryPanel";
@@ -109,6 +109,7 @@ export function LessonPrepStudio({
   const [plans, setPlans] = useState<LessonPlanItem[]>([]);
   const [loadingPlans, setLoadingPlans] = useState(false);
   const [plansError, setPlansError] = useState<string | null>(null);
+  const [plansErrorInfo, setPlansErrorInfo] = useState<LocalizedErrorInfo | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
 
   // Lesson Plan Form State
@@ -251,6 +252,7 @@ export function LessonPrepStudio({
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [errorInfo, setErrorInfo] = useState<LocalizedErrorInfo | null>(null);
   const [parsedDocsByKey, setParsedDocsByKey] = useState<Record<string, TextbookDocumentItem>>({});
   const [reparsingKey, setReparsingKey] = useState<string | null>(null);
   const [previewDocId, setPreviewDocId] = useState<string | null>(null);
@@ -348,13 +350,16 @@ export function LessonPrepStudio({
     async (signal?: AbortSignal) => {
       setLoadingPlans(true);
       setPlansError(null);
+      setPlansErrorInfo(null);
       try {
         const res = await listLessonPlans(undefined, signal);
         if (signal?.aborted) return;
         setPlans(res.lessonPlans);
       } catch (err) {
         if (isAbortError(err) || signal?.aborted) return;
-        setPlansError(getLocalizedErrorMessage(err, t, t.common.loadFailed));
+        const info = getLocalizedErrorInfo(err, t, t.common.loadFailed);
+        setPlansError(info.message);
+        setPlansErrorInfo(info);
       } finally {
         if (!signal?.aborted) {
           setLoadingPlans(false);
@@ -529,6 +534,7 @@ export function LessonPrepStudio({
     if (!subject.trim() || !topic.trim()) return;
     setGenerating(true);
     setError(null);
+    setErrorInfo(null);
     setNotice(null);
     try {
       const providerCfg = getActiveProviderRequestConfig(aiSettings);
@@ -555,7 +561,9 @@ export function LessonPrepStudio({
       setAiMeta({ provider: res.provider, model: res.model });
       setAiDegradation(extractAIDegradation(res));
     } catch (err) {
-      setError(getLocalizedErrorMessage(err, t, t.ai.errorMessage));
+      const info = getLocalizedErrorInfo(err, t, t.ai.errorMessage);
+      setError(info.message);
+      setErrorInfo(info);
     } finally {
       setGenerating(false);
     }
@@ -566,6 +574,7 @@ export function LessonPrepStudio({
     if (!subject.trim() || !topic.trim()) return;
     setSaving(true);
     setError(null);
+    setErrorInfo(null);
     setNotice(null);
     try {
       const payload = {
@@ -608,7 +617,9 @@ export function LessonPrepStudio({
       baselineSnapshotRef.current = serializeEditorState();
       await loadPlans();
     } catch (err) {
-      setError(getLocalizedErrorMessage(err, t));
+      const info = getLocalizedErrorInfo(err, t);
+      setError(info.message);
+      setErrorInfo(info);
     } finally {
       setSaving(false);
     }
@@ -629,7 +640,9 @@ export function LessonPrepStudio({
       setNotice(t.teacher.lpDeletedSuccess);
       await loadPlans();
     } catch (err) {
-      setError(getLocalizedErrorMessage(err, t));
+      const info = getLocalizedErrorInfo(err, t);
+      setError(info.message);
+      setErrorInfo(info);
     }
   }
 
@@ -1656,7 +1669,18 @@ export function LessonPrepStudio({
                     {notice}
                   </p>
                 )}
-                {error && <p className="text-xs font-medium text-rose-600">{error}</p>}
+                {error && (
+                  <InlineErrorAlert
+                    message={error}
+                    errorCode={errorInfo?.code}
+                    requestId={errorInfo?.requestId}
+                    dismissLabel={t.common.dismiss}
+                    onDismiss={() => {
+                      setError(null);
+                      setErrorInfo(null);
+                    }}
+                  />
+                )}
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <button
@@ -1752,6 +1776,8 @@ export function LessonPrepStudio({
             {plansError && (
               <InlineErrorAlert
                 message={plansError}
+                errorCode={plansErrorInfo?.code}
+                requestId={plansErrorInfo?.requestId}
                 retryLabel={t.common.retry}
                 onRetry={() => void loadPlans()}
                 className="mb-3"

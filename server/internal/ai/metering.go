@@ -10,10 +10,15 @@ import (
 )
 
 const (
-	KeySourcePlatform = "platform"
-	KeySourceBYOK     = "byok"
-	KeySourceMock     = "mock"
+	KeySourcePlatform   = "platform"
+	KeySourceBYOK       = "byok"
+	KeySourceMock       = "mock"
+	ErrCodeBYOKRequired = "AI_DAILY_QUOTA_EXCEEDED"
 )
+
+// ErrBYOKRequired is returned by ai.Registry when a request bypassed daily quota via the
+// X-AI-BYOK declaration header but failed to supply a non-empty caller apiKey.
+var ErrBYOKRequired = errors.New("AI_DAILY_QUOTA_EXCEEDED: caller apiKey is required when bypassing daily quota with BYOK header")
 
 // CallMeta carries business-level observability metadata through context.Context
 // so ai.Registry can emit uniform metering events across all AI and Agent entry points.
@@ -30,6 +35,26 @@ type CallMeta struct {
 
 type callMetaContextKey struct{}
 type skipUsageEmitContextKey struct{}
+type requireBYOKContextKey struct{}
+
+// WithRequireBYOK marks ctx as having bypassed daily quota via a BYOK header declaration.
+// Downstream ai.Registry calls MUST reject empty caller apiKey instead of falling back
+// to platform or school-managed keys.
+func WithRequireBYOK(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, requireBYOKContextKey{}, true)
+}
+
+// IsRequireBYOK reports whether ctx requires an explicit caller-supplied apiKey.
+func IsRequireBYOK(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	req, _ := ctx.Value(requireBYOKContextKey{}).(bool)
+	return req
+}
 
 // WithCallMeta attaches (or merges non-empty fields into) CallMeta on ctx.
 func WithCallMeta(ctx context.Context, meta CallMeta) context.Context {

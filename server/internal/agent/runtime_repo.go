@@ -52,6 +52,7 @@ type runRow struct {
 	Model            *string
 	Locale           string
 	InputMessage     string
+	AttachmentsJSON  string
 	MessagesJSON     string
 	FinalOutput      string
 	ResultCardsJSON  string
@@ -179,6 +180,10 @@ func mapRunRow(r runRow) RunItem {
 	if cards == nil {
 		cards = []map[string]any{}
 	}
+	attachments := safeJSONUnmarshal(r.AttachmentsJSON, []ai.ImageAttachment{})
+	if len(attachments) == 0 {
+		attachments = nil
+	}
 	return RunItem{
 		ID:               r.ID,
 		SessionID:        r.SessionID,
@@ -191,6 +196,7 @@ func mapRunRow(r runRow) RunItem {
 		Model:            r.Model,
 		Locale:           locale,
 		InputMessage:     r.InputMessage,
+		Attachments:      attachments,
 		FinalOutput:      r.FinalOutput,
 		ResultCards:      cards,
 		ErrorCode:        r.ErrorCode,
@@ -318,7 +324,7 @@ func scanRun(row pgx.Row) (runRow, error) {
 	var r runRow
 	err := row.Scan(
 		&r.ID, &r.SessionID, &r.SchoolID, &r.UserID, &r.Role, &r.StudentID,
-		&r.Status, &r.Provider, &r.Model, &r.Locale, &r.InputMessage, &r.MessagesJSON,
+		&r.Status, &r.Provider, &r.Model, &r.Locale, &r.InputMessage, &r.AttachmentsJSON, &r.MessagesJSON,
 		&r.FinalOutput, &r.ResultCardsJSON, &r.ErrorCode, &r.ErrorMessage,
 		&r.LastSeq, &r.PromptTokens, &r.CompletionTokens, &r.TotalTokens,
 		&r.TTFTMs, &r.LatencyMs, &r.LLMCallsCount,
@@ -360,7 +366,7 @@ func scanAuditLog(row pgx.Row) (auditLogRow, error) {
 
 const (
 	sessionSelectCols = `id, school_id, user_id, role, student_id, title, status, last_run_id, created_at, updated_at`
-	runSelectCols     = `id, session_id, school_id, user_id, role, student_id, status, provider, model, locale, input_message, messages_json, final_output, result_cards_json, error_code, error_message, last_seq, prompt_tokens, completion_tokens, total_tokens, ttft_ms, latency_ms, llm_calls_count, heartbeat_at, timeout_at, started_at, completed_at, created_at, updated_at`
+	runSelectCols     = `id, session_id, school_id, user_id, role, student_id, status, provider, model, locale, input_message, attachments_json, messages_json, final_output, result_cards_json, error_code, error_message, last_seq, prompt_tokens, completion_tokens, total_tokens, ttft_ms, latency_ms, llm_calls_count, heartbeat_at, timeout_at, started_at, completed_at, created_at, updated_at`
 	stepSelectCols    = `id, run_id, seq, step_type, title, payload_json, created_at`
 	actionSelectCols  = `id, run_id, session_id, step_seq, school_id, actor_user_id, actor_role, tool_name, tool_call_id, risk_level, title, summary, impact_summary, params_snapshot_json, editable_fields_json, edited_params_json, idempotency_key, status, expires_at, decided_by, decided_at, confirmed_at, executed_at, result_json, error_message, created_at, updated_at`
 	auditSelectCols   = `id, school_id, actor_user_id, actor_role, session_id, run_id, pending_action_id, tool_name, risk_level, decision, params_before_json, params_after_json, outcome_status, error_code, error_message, idempotency_key, created_at`
