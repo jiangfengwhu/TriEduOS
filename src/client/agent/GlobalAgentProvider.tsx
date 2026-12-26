@@ -28,15 +28,19 @@ import type { TutorLaunchContext } from "../components/student/SocraticTutorPane
 import { useI18n } from "../i18n/context";
 import {
   AgentWorkspaceActionBus,
+  applyDetachContextKey,
   buildAgentContextPayload,
   buildAgentScopeKey,
   computeAgentBadges,
   filterParentPendingActions,
   getEntityKey,
+  hasEntityKeyInLayers,
   isRunActiveStatus,
   mergePendingActions,
   mergeRunStepsBySeq,
+  removeTransientContextLayer,
   resolveAgentNotificationTarget,
+  shouldClearTransientOnTabChange,
   type AgentContextLayer,
   type AgentWorkspaceAction,
   type AgentWorkspaceActionHandler,
@@ -516,6 +520,12 @@ export function GlobalAgentProvider({
   const [contextLayers, setContextLayers] = useState<Record<string, AgentContextLayer>>({});
   const [detachedContextKeys, setDetachedContextKeys] = useState<Set<string>>(() => new Set());
   const [focusedEntityKey, setFocusedEntityKey] = useState<string | null>(null);
+  const contextLayersRef = useRef(contextLayers);
+  contextLayersRef.current = contextLayers;
+  const detachedContextKeysRef = useRef(detachedContextKeys);
+  detachedContextKeysRef.current = detachedContextKeys;
+  const prevActiveTabRef = useRef(activeTab);
+  const pendingFocusEntityTabRef = useRef<string | null>(null);
 
   // Refs for keeping GlobalAgentActionsContext callbacks reference-stable across renders
   const roleRef = useRef(role);
@@ -1068,22 +1078,30 @@ export function GlobalAgentProvider({
       setDrawerMode("agent");
       setSharedTutorSessionId(null);
       setSocraticLaunchContext(null);
+      pendingFocusEntityTabRef.current = null;
+      contextLayersRef.current = {};
       setContextLayers({});
-      setDetachedContextKeys(new Set());
+      const emptyDetached = new Set<string>();
+      detachedContextKeysRef.current = emptyDetached;
+      setDetachedContextKeys(emptyDetached);
       setFocusedEntityKey(null);
     } else {
       // Same user+role, different scopeId (e.g., parent switched child)
       draftWriterRef.current?.flush();
       // Always clear transient focused-card context so sibling cards never leak across scopes
       workspaceActionBusRef.current?.rebindScope(scopeKey);
+      pendingFocusEntityTabRef.current = null;
       setContextLayers((prev) => {
         if (!("__transient__" in prev) && !("__manual__" in prev)) return prev;
         const next = { ...prev };
         delete next["__transient__"];
         delete next["__manual__"];
+        contextLayersRef.current = next;
         return next;
       });
-      setDetachedContextKeys(new Set());
+      const emptyDetached = new Set<string>();
+      detachedContextKeysRef.current = emptyDetached;
+      setDetachedContextKeys(emptyDetached);
       setFocusedEntityKey(null);
     }
 
@@ -1203,7 +1221,9 @@ export function GlobalAgentProvider({
       if (prevLayer && JSON.stringify(prevLayer) === JSON.stringify(layer)) {
         return prev;
       }
-      return { ...prev, [sourceId]: layer };
+      const next = { ...prev, [sourceId]: layer };
+      contextLayersRef.current = next;
+      return next;
     });
   }, []);
 
@@ -1212,49 +1232,104 @@ export function GlobalAgentProvider({
       if (!(sourceId in prev)) return prev;
       const next = { ...prev };
       delete next[sourceId];
+      contextLayersRef.current = next;
       return next;
     });
   }, []);
 
-  const attachContextEntity = useCallback((entity: AgentFocusedEntity) => {
-    if (!entity.id || !entity.label) return;
-    const normalized: AgentFocusedEntity = {
-      ...entity,
-      metadata: {
-        ...(entity.metadata ?? {}),
-        manualAttached: true,
-      },
-    };
-    const key = getEntityKey(normalized);
-    setContextLayers((prev) => {
-      const existingManual = prev.__manual__?.entities ?? [];
-      const merged = mergeUniqueAgentEntities(existingManual, normalized);
-      return {
-        ...prev,
-        __manual__: {
-          ...(prev.__manual__ ?? {}),
-          entities: merged,
-        },
-      };
-    });
+  const clearDetachedEntityKey = useCallback((key: string) => {
     setDetachedContextKeys((prev) => {
       if (!prev.has(key)) return prev;
       const next = new Set(prev);
       next.delete(key);
+      detachedContextKeysRef.current = next;
       return next;
     });
   }, []);
 
-  const detachContextKey = useCallback((key: string) => {
-    setDetachedContextKeys((prev) => {
-      const next = new Set(prev);
-      next.add(key);
-      return next;
+  const clearTransientContextLayer = useCallback(() => {
+    const { layers: nextLayers, removed } = removeTransientContextLayer(
+      contextLayersRef.current,
+      null,
+    );
+    unregisterContextLayer("__transient__");
+    if (removed) {
+      contextLayersRef.current = nextLayers;
+      setFocusedEntityKey((currentFocused) => {
+        if (!currentFocused) return null;
+        return hasEntityKeyInLayers(nextLayers, currentFocused) ? currentFocused : null;
+      });
+    }
+  }, [unregisterContextLayer]);
+
+  useEffect(() => {
+    const { shouldClear, nextPendingFocusTab } = shouldClearTransientOnTabChange({
+      prevTab: prevActiveTabRef.current,
+      nextTab: activeTab,
+      pendingFocusTab: pendingFocusEntityTabRef.current,
     });
+    prevActiveTabRef.current = activeTab;
+    pendingFocusEntityTabRef.current = nextPendingFocusTab;
+    if (shouldClear) {
+      clearTransientContextLayer();
+    }
+  }, [activeTab, clearTransientContextLayer]);
+
+  const attachContextEntity = useCallback(
+    (entity: AgentFocusedEntity) => {
+      if (!entity.id || !entity.label) return;
+      const normalized: AgentFocusedEntity = {
+        ...entity,
+        metadata: {
+          ...(entity.metadata ?? {}),
+          manualAttached: true,
+        },
+      };
+      const key = getEntityKey(normalized);
+      setContextLayers((prev) => {
+        const existingManual = prev.__manual__?.entities ?? [];
+        const merged = mergeUniqueAgentEntities(existingManual, normalized);
+        const next: Record<string, AgentContextLayer> = {
+          ...prev,
+          __manual__: {
+            ...(prev.__manual__ ?? {}),
+            entities: merged,
+          },
+        };
+        contextLayersRef.current = next;
+        return next;
+      });
+      clearDetachedEntityKey(key);
+    },
+    [clearDetachedEntityKey],
+  );
+
+  const detachContextKey = useCallback((key: string) => {
+    const result = applyDetachContextKey({
+      key,
+      layers: contextLayersRef.current,
+      detachedKeys: detachedContextKeysRef.current,
+      role: roleRef.current,
+      selectedChildId: selectedChildIdRef.current,
+    });
+    if (result.layersChanged) {
+      contextLayersRef.current = result.layers;
+      setContextLayers(result.layers);
+      setFocusedEntityKey((currentFocused) => {
+        if (!currentFocused) return null;
+        return hasEntityKeyInLayers(result.layers, currentFocused) ? currentFocused : null;
+      });
+    }
+    if (result.detachedChanged) {
+      detachedContextKeysRef.current = result.detachedKeys;
+      setDetachedContextKeys(result.detachedKeys);
+    }
   }, []);
 
   const restoreAllContext = useCallback(() => {
-    setDetachedContextKeys(new Set());
+    const empty = new Set<string>();
+    detachedContextKeysRef.current = empty;
+    setDetachedContextKeys(empty);
   }, []);
 
   const selectSession = useCallback(
@@ -1319,7 +1394,8 @@ export function GlobalAgentProvider({
     setFocusedActionId(null);
     setRestoredNotice(null);
     setError(null);
-  }, []);
+    clearTransientContextLayer();
+  }, [clearTransientContextLayer]);
 
   const archiveSession = useCallback(
     async (sessionId: string) => {
@@ -1825,11 +1901,16 @@ export function GlobalAgentProvider({
         }
         case "focusEntity": {
           if (action.targetTab) {
+            if (action.entity && action.targetTab !== activeTabRef.current) {
+              pendingFocusEntityTabRef.current = action.targetTab;
+            }
             onChangeTabRef.current(action.targetTab);
           }
           if (action.entity) {
+            const transientKey = getEntityKey(action.entity);
             registerContextLayer("__transient__", { entities: [action.entity] });
-            setFocusedEntityKey(action.entityKey || getEntityKey(action.entity));
+            clearDetachedEntityKey(transientKey);
+            setFocusedEntityKey(action.entityKey || transientKey);
           } else if (action.entityKey) {
             setFocusedEntityKey(action.entityKey);
           }
@@ -1955,7 +2036,7 @@ export function GlobalAgentProvider({
           return { ok: false, message: tRef.current.common.actionFailed };
       }
     },
-    [mergeActions, mergeSteps, registerContextLayer, sendMessage, upsertRun],
+    [clearDetachedEntityKey, mergeActions, mergeSteps, registerContextLayer, sendMessage, upsertRun],
   );
 
   const executeCardAction = useCallback(
@@ -2125,24 +2206,30 @@ export function GlobalAgentProvider({
       }
       drawerOpenRef.current = true;
       setDrawerOpen(true);
+
       let targetMode: GlobalAgentDrawerMode | undefined = options?.mode;
       if (options?.mode) {
         if (options.mode !== "socratic" || roleRef.current === "student") {
           setDrawerMode(options.mode);
         } else {
           targetMode = "agent";
+          setDrawerMode("agent");
         }
       }
       if (options?.transientEntity) {
         registerContextLayer("__transient__", {
           entities: [options.transientEntity],
         });
+        clearDetachedEntityKey(getEntityKey(options.transientEntity));
       }
       if (options?.socraticContext) {
-        setSocraticLaunchContext(options.socraticContext);
         if (roleRef.current === "student") {
+          setSocraticLaunchContext(options.socraticContext);
           setDrawerMode("socratic");
           targetMode = "socratic";
+        } else {
+          targetMode = "agent";
+          setDrawerMode("agent");
         }
       }
       if (options?.sessionId) {
@@ -2154,35 +2241,41 @@ export function GlobalAgentProvider({
       if (options?.focusActionId) {
         setFocusedActionId(options.focusActionId);
       }
-      if (options?.prompt && targetMode !== "socratic") {
-        if (options.autoSend) {
-          void sendMessage(options.prompt);
+      const resolvedPrompt =
+        options?.prompt ??
+        (targetMode !== "socratic" ? options?.socraticContext?.initialPrompt : undefined);
+      if (resolvedPrompt && targetMode !== "socratic") {
+        if (options?.autoSend) {
+          void sendMessage(resolvedPrompt);
         } else {
-          draftInputRef.current = options.prompt;
-          setDraftInput(options.prompt);
+          draftInputRef.current = resolvedPrompt;
+          setDraftInput(resolvedPrompt);
         }
       }
     },
-    [registerContextLayer, selectSession, sendMessage],
+    [clearDetachedEntityKey, registerContextLayer, selectSession, sendMessage],
   );
 
   const closeDrawer = useCallback(() => {
     drawerOpenRef.current = false;
     setDrawerOpen(false);
-  }, []);
+    clearTransientContextLayer();
+  }, [clearTransientContextLayer]);
 
   const toggleDrawer = useCallback(() => {
     if (examLockStateRef.current.locked) {
       drawerOpenRef.current = false;
       setDrawerOpen(false);
+      clearTransientContextLayer();
       return;
     }
-    setDrawerOpen((prev) => {
-      const next = !prev;
-      drawerOpenRef.current = next;
-      return next;
-    });
-  }, []);
+    const nextOpen = !drawerOpenRef.current;
+    drawerOpenRef.current = nextOpen;
+    setDrawerOpen(nextOpen);
+    if (!nextOpen) {
+      clearTransientContextLayer();
+    }
+  }, [clearTransientContextLayer]);
 
   const openFromNotification = useCallback(
     async (item: NotificationItem) => {

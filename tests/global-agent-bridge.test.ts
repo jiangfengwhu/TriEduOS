@@ -279,4 +279,107 @@ describe("Wave 3: Global Agent Store, Context Bridge & Isolation Logic", () => {
     expect(payload.entities?.some((e) => e.id === "tb_math_8")).toBe(false);
     expect(payload.summary).toContain("二次函数讲义.pdf");
   });
+
+  it("merges layers in deterministic 3-stage order (__transient__ < live bridge layers < __manual__)", () => {
+    // pdf-annotator is inserted BEFORE __transient__ in JS object key order,
+    // simulating a PDF reader mounted before a stale transient snapshot is written.
+    const { payload } = buildAgentContextPayload({
+      role: "teacher",
+      activeTab: "textbooks",
+      tabLabel: "电子教材",
+      layers: {
+        "pdf-annotator": {
+          entities: [
+            {
+              type: "document",
+              id: "doc_1",
+              label: "二次函数讲义.pdf",
+              sublabel: "第 8/12 页",
+              metadata: { pageNumber: 8, selectedText: "第 8 页最新划词" },
+            },
+          ],
+          summary: "PDF 课件阅读：《二次函数讲义.pdf》第 8/12 页",
+        },
+        __transient__: {
+          entities: [
+            {
+              type: "document",
+              id: "doc_1",
+              label: "二次函数讲义.pdf",
+              sublabel: "第 3/12 页",
+              metadata: { pageNumber: 3, selectedText: "第 3 页过期快照" },
+            },
+          ],
+          summary: "过期瞬态摘要",
+        },
+      },
+    });
+
+    expect(payload.entities).toHaveLength(1);
+    expect(payload.entities?.[0]?.sublabel).toBe("第 8/12 页");
+    expect(payload.entities?.[0]?.metadata?.pageNumber).toBe(8);
+    expect(payload.entities?.[0]?.metadata?.selectedText).toBe("第 8 页最新划词");
+    expect(payload.summary).toBe("PDF 课件阅读：《二次函数讲义.pdf》第 8/12 页");
+
+    // When only __transient__ exists (no live bridge layer), it acts as fallback
+    const transientOnly = buildAgentContextPayload({
+      role: "parent",
+      activeTab: "overview",
+      layers: {
+        __transient__: {
+          entities: [
+            {
+              type: "document",
+              id: "doc_2",
+              label: "期中复习提纲.pdf",
+              sublabel: "第 2 页",
+            },
+          ],
+        },
+      },
+    });
+    expect(transientOnly.payload.entities).toHaveLength(1);
+    expect(transientOnly.payload.entities?.[0]?.id).toBe("doc_2");
+
+    // When __manual__ is also present (even if inserted first in JS key order), it takes highest precedence
+    const withManual = buildAgentContextPayload({
+      role: "teacher",
+      activeTab: "textbooks",
+      layers: {
+        __manual__: {
+          entities: [
+            {
+              type: "document",
+              id: "doc_1",
+              label: "二次函数讲义.pdf（手动引用）",
+              metadata: { manualAttached: true, pageNumber: 8 },
+            },
+          ],
+        },
+        "pdf-annotator": {
+          entities: [
+            {
+              type: "document",
+              id: "doc_1",
+              label: "二次函数讲义.pdf",
+              metadata: { pageNumber: 8 },
+            },
+          ],
+        },
+        __transient__: {
+          entities: [
+            {
+              type: "document",
+              id: "doc_1",
+              label: "二次函数讲义.pdf",
+              metadata: { pageNumber: 3 },
+            },
+          ],
+        },
+      },
+    });
+    expect(withManual.payload.entities).toHaveLength(1);
+    expect(withManual.payload.entities?.[0]?.label).toBe("二次函数讲义.pdf（手动引用）");
+    expect(withManual.payload.entities?.[0]?.metadata?.manualAttached).toBe(true);
+  });
 });
