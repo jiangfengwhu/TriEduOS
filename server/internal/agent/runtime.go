@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -25,6 +26,9 @@ import (
 const (
 	DefaultMaxConcurrentRuns     = 8
 	DefaultMaxUserConcurrentRuns = 2
+	runContextTimeoutBuffer      = 30 * time.Second
+	runTimeoutLookupTimeout      = 3 * time.Second
+	minScheduledRunTimeout       = 2 * time.Second
 )
 
 type activeRunCancel struct {
@@ -61,6 +65,9 @@ type RuntimeService struct {
 
 	// 仅用于无 PostgreSQL 依赖的单测覆盖考中锁定校验。
 	examLockChecker func(ctx context.Context, user *auth.AuthUser) error
+	// 仅用于无 PostgreSQL 依赖的单测覆盖后台调度超时读取与执行钩子。
+	runTimeoutLoader func(ctx context.Context, runID string) (time.Time, error)
+	executeRunHook   func(ctx context.Context, runID string, user *auth.AuthUser, opts RunExecutionOptions) (RunItem, error)
 }
 
 func NewRuntimeService(
@@ -398,7 +405,8 @@ func (s *RuntimeService) ScheduleRunWithSlot(runID string, user *auth.AuthUser, 
 			}()
 		}
 
-		runCtx, cancel := context.WithTimeout(baseCtx, time.Duration(DefaultRunTimeoutSeconds+30)*time.Second)
+		runTimeout := s.resolveScheduledRunTimeout(baseCtx, runID)
+		runCtx, cancel := context.WithTimeout(baseCtx, runTimeout)
 		if opts.RequestID != "" {
 			runCtx = observability.WithRequestID(runCtx, opts.RequestID)
 		}
@@ -456,7 +464,11 @@ func (s *RuntimeService) ScheduleRunWithSlot(runID string, user *auth.AuthUser, 
 			}
 		}()
 
-		if _, err := s.ExecuteRun(runCtx, runID, &userCopy, opts); err != nil {
+		execRun := s.ExecuteRun
+		if s.executeRunHook != nil {
+			execRun = s.executeRunHook
+		}
+		if _, err := execRun(runCtx, runID, &userCopy, opts); err != nil {
 			redactedErr := observability.RedactString(err.Error(), observability.DefaultMaxMsgBytes)
 			slog.Default().LogAttrs(runCtx, slog.LevelError, "agent_background_run_failed",
 				slog.String("request_id", opts.RequestID),
@@ -556,9 +568,103 @@ func collectResultCardsFromStepsTx(ctx context.Context, tx pgx.Tx, runID string,
 	return string(b)
 }
 
+func computeScheduledRunTimeout(timeoutAt time.Time, now time.Time) time.Duration {
+	fallback := time.Duration(DefaultRunTimeoutSeconds)*time.Second + runContextTimeoutBuffer
+	if timeoutAt.IsZero() {
+		return fallback
+	}
+	remaining := timeoutAt.Sub(now)
+	if remaining <= 0 {
+		return minScheduledRunTimeout
+	}
+	return remaining + runContextTimeoutBuffer
+}
+
+func (s *RuntimeService) resolveScheduledRunTimeout(baseCtx context.Context, runID string) time.Duration {
+	fallback := time.Duration(DefaultRunTimeoutSeconds)*time.Second + runContextTimeoutBuffer
+	lookupCtx, lookupCancel := context.WithTimeout(baseCtx, runTimeoutLookupTimeout)
+	defer lookupCancel()
+
+	if s.runTimeoutLoader != nil {
+		timeoutAt, err := s.runTimeoutLoader(lookupCtx, runID)
+		if err != nil || timeoutAt.IsZero() {
+			return fallback
+		}
+		return computeScheduledRunTimeout(timeoutAt, time.Now().UTC())
+	}
+
+	if s.repo == nil || s.repo.pool == nil {
+		return fallback
+	}
+	row, err := s.repo.getRunByID(lookupCtx, runID)
+	if err != nil || row == nil || row.TimeoutAt.IsZero() {
+		return fallback
+	}
+	return computeScheduledRunTimeout(row.TimeoutAt, time.Now().UTC())
+}
+
+func classifyRunExecutionError(ctxErr error, chatErr error, timeoutAt time.Time, now time.Time) (status string, errCode string) {
+	if errors.Is(ctxErr, context.DeadlineExceeded) ||
+		errors.Is(chatErr, context.DeadlineExceeded) ||
+		(!timeoutAt.IsZero() && now.After(timeoutAt)) {
+		return "timed_out", "RUN_TIMEOUT"
+	}
+	return "failed", "RUN_EXECUTION_FAILED"
+}
+
+func extractAssistantDeltaText(payloads []string) string {
+	var buf strings.Builder
+	for _, payloadJSON := range payloads {
+		payload := safeJSONUnmarshal(payloadJSON, map[string]any{})
+		if delta, ok := payload["delta"].(string); ok && delta != "" {
+			buf.WriteString(delta)
+		}
+	}
+	return strings.TrimSpace(buf.String())
+}
+
+func resolvePartialFinalOutput(existingFinalOutput string, collectedDelta string) (finalOutput string, partialSaved bool) {
+	if strings.TrimSpace(existingFinalOutput) != "" {
+		return existingFinalOutput, false
+	}
+	trimmedDelta := strings.TrimSpace(collectedDelta)
+	if trimmedDelta == "" {
+		return existingFinalOutput, false
+	}
+	return trimmedDelta, true
+}
+
+func collectAssistantDeltaFromStepsTx(ctx context.Context, tx pgx.Tx, runID string) string {
+	rows, err := tx.Query(ctx, `
+		SELECT payload_json FROM agent_run_steps
+		WHERE run_id = $1 AND step_type = 'assistant_delta'
+		ORDER BY seq ASC`, runID)
+	if err != nil {
+		return ""
+	}
+	defer rows.Close()
+
+	var payloads []string
+	for rows.Next() {
+		var payloadJSON string
+		if scanErr := rows.Scan(&payloadJSON); scanErr != nil {
+			continue
+		}
+		payloads = append(payloads, payloadJSON)
+	}
+	return extractAssistantDeltaText(payloads)
+}
+
 func (s *RuntimeService) markRunFailed(ctx context.Context, runID string, user *auth.AuthUser, studentID *string, errCode, errMsg string) bool {
-	if s.repo == nil {
+	return s.markRunTerminalError(ctx, runID, user, studentID, "failed", errCode, errMsg)
+}
+
+func (s *RuntimeService) markRunTerminalError(ctx context.Context, runID string, user *auth.AuthUser, studentID *string, targetStatus, errCode, errMsg string) bool {
+	if s.repo == nil || s.repo.pool == nil {
 		return false
+	}
+	if targetStatus != "timed_out" {
+		targetStatus = "failed"
 	}
 	tx, err := s.repo.pool.Begin(ctx)
 	if err != nil {
@@ -568,8 +674,9 @@ func (s *RuntimeService) markRunFailed(ctx context.Context, runID string, user *
 
 	var curStatus string
 	var curSeq int
+	var curFinalOutput string
 	var curCardsJSON string
-	if err := tx.QueryRow(ctx, `SELECT status, last_seq, result_cards_json FROM agent_runs WHERE id = $1 FOR UPDATE`, runID).Scan(&curStatus, &curSeq, &curCardsJSON); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT status, last_seq, final_output, result_cards_json FROM agent_runs WHERE id = $1 FOR UPDATE`, runID).Scan(&curStatus, &curSeq, &curFinalOutput, &curCardsJSON); err != nil {
 		return false
 	}
 	switch curStatus {
@@ -577,26 +684,46 @@ func (s *RuntimeService) markRunFailed(ctx context.Context, runID string, user *
 		return false
 	}
 
+	collectedDelta := ""
+	if strings.TrimSpace(curFinalOutput) == "" {
+		collectedDelta = collectAssistantDeltaFromStepsTx(ctx, tx, runID)
+	}
+	nextFinalOutput, partialSaved := resolvePartialFinalOutput(curFinalOutput, collectedDelta)
+
 	now := time.Now().UTC()
-	if _, err := s.repo.appendStepTx(ctx, tx, runID, &curSeq, "error", "执行失败", map[string]any{
-		"code":    errCode,
-		"message": errMsg,
+	stepTitle := "执行失败"
+	notifTitle := "AI 助手任务执行失败"
+	if targetStatus == "timed_out" {
+		stepTitle = "任务执行超时"
+		notifTitle = "AI 助手任务已超时"
+	}
+	if _, err := s.repo.appendStepTx(ctx, tx, runID, &curSeq, "error", stepTitle, map[string]any{
+		"code":         errCode,
+		"message":      errMsg,
+		"partialSaved": partialSaved,
 	}, now); err != nil {
 		return false
 	}
+	if targetStatus == "timed_out" {
+		if _, err := s.repo.appendStepTx(ctx, tx, runID, &curSeq, "status_change", "任务已超时", map[string]any{
+			"status": "timed_out",
+		}, now); err != nil {
+			return false
+		}
+	}
 	if err := s.repo.dispatchAgentNotificationWith(
 		ctx, tx, user.SchoolID, user.ID, user.Role, studentID,
-		"warning", "AI 助手任务执行失败", truncateRunes(errMsg, 140), runID,
+		"warning", notifTitle, truncateRunes(errMsg, 140), runID,
 	); err != nil {
 		return false
 	}
 	mergedCardsJSON := collectResultCardsFromStepsTx(ctx, tx, runID, curCardsJSON)
 	if _, err := tx.Exec(ctx, `
 		UPDATE agent_runs
-		SET status = 'failed', error_code = $1, error_message = $2,
-		    result_cards_json = $3, last_seq = $4, completed_at = $5, heartbeat_at = $5, updated_at = $5
-		WHERE id = $6`,
-		errCode, errMsg, mergedCardsJSON, curSeq, now, runID,
+		SET status = $1, error_code = $2, error_message = $3, final_output = $4,
+		    result_cards_json = $5, last_seq = $6, completed_at = $7, heartbeat_at = $7, updated_at = $7
+		WHERE id = $8`,
+		targetStatus, errCode, errMsg, nextFinalOutput, mergedCardsJSON, curSeq, now, runID,
 	); err != nil {
 		return false
 	}
@@ -1226,6 +1353,12 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 	case "cancelled", "completed", "failed", "timed_out":
 		return mapRunRow(*initialRow), nil
 	}
+	if !initialRow.TimeoutAt.IsZero() && time.Now().UTC().After(initialRow.TimeoutAt) {
+		bgCtx, bgCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer bgCancel()
+		reconciled := s.reconcileRunTimeout(bgCtx, *initialRow)
+		return mapRunRow(reconciled), nil
+	}
 
 	locale := "zh-CN"
 	if initialRow.Locale == "en" {
@@ -1804,8 +1937,8 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 			}
 		}
 		safeMsg := ai.SanitizeSecret(chatErr.Error(), opts.APIKey)
-		errCode := "RUN_EXECUTION_FAILED"
-		s.markRunFailed(bgCtx, runID, user, initialRow.StudentID, errCode, safeMsg)
+		targetStatus, errCode := classifyRunExecutionError(ctx.Err(), chatErr, initialRow.TimeoutAt, time.Now().UTC())
+		s.markRunTerminalError(bgCtx, runID, user, initialRow.StudentID, targetStatus, errCode, safeMsg)
 
 		latest, _ := repo.getRunByID(bgCtx, runID)
 		if latest != nil {
@@ -1987,6 +2120,9 @@ func (s *RuntimeService) cleanupEphemeralOpts(runID string) {
 // -------------------- Timeout & Expiry Reconciliation --------------------
 
 func (s *RuntimeService) reconcileRunTimeout(ctx context.Context, row runRow) runRow {
+	if s.repo == nil || s.repo.pool == nil {
+		return row
+	}
 	if row.Status != "queued" && row.Status != "running" {
 		return row
 	}
@@ -2011,14 +2147,24 @@ func (s *RuntimeService) reconcileRunTimeout(ctx context.Context, row runRow) ru
 			}()
 			var curStatus string
 			var curSeq int
+			var curFinalOutput string
 			var curCardsJSON string
-			if err := tx.QueryRow(ctx, `SELECT status, last_seq, result_cards_json FROM agent_runs WHERE id = $1 FOR UPDATE`, row.ID).Scan(&curStatus, &curSeq, &curCardsJSON); err != nil {
+			if err := tx.QueryRow(ctx, `SELECT status, last_seq, final_output, result_cards_json FROM agent_runs WHERE id = $1 FOR UPDATE`, row.ID).Scan(&curStatus, &curSeq, &curFinalOutput, &curCardsJSON); err != nil {
 				return
 			}
 			if curStatus != "queued" && curStatus != "running" {
 				return
 			}
-			if _, err := s.repo.appendStepTx(ctx, tx, row.ID, &curSeq, "error", "任务执行超时", map[string]any{"code": "RUN_TIMEOUT", "message": reason}, now); err != nil {
+			collectedDelta := ""
+			if strings.TrimSpace(curFinalOutput) == "" {
+				collectedDelta = collectAssistantDeltaFromStepsTx(ctx, tx, row.ID)
+			}
+			nextFinalOutput, partialSaved := resolvePartialFinalOutput(curFinalOutput, collectedDelta)
+			if _, err := s.repo.appendStepTx(ctx, tx, row.ID, &curSeq, "error", "任务执行超时", map[string]any{
+				"code":         "RUN_TIMEOUT",
+				"message":      reason,
+				"partialSaved": partialSaved,
+			}, now); err != nil {
 				return
 			}
 			if _, err := s.repo.appendStepTx(ctx, tx, row.ID, &curSeq, "status_change", "任务已超时", map[string]any{"status": "timed_out"}, now); err != nil {
@@ -2030,10 +2176,10 @@ func (s *RuntimeService) reconcileRunTimeout(ctx context.Context, row runRow) ru
 			mergedCardsJSON := collectResultCardsFromStepsTx(ctx, tx, row.ID, curCardsJSON)
 			if _, err := tx.Exec(ctx, `
 				UPDATE agent_runs
-				SET status = 'timed_out', error_code = 'RUN_TIMEOUT', error_message = $1,
-				    result_cards_json = $2, last_seq = $3, completed_at = $4, updated_at = $4
-				WHERE id = $5`,
-				reason, mergedCardsJSON, curSeq, now, row.ID,
+				SET status = 'timed_out', error_code = 'RUN_TIMEOUT', error_message = $1, final_output = $2,
+				    result_cards_json = $3, last_seq = $4, completed_at = $5, updated_at = $5
+				WHERE id = $6`,
+				reason, nextFinalOutput, mergedCardsJSON, curSeq, now, row.ID,
 			); err != nil {
 				return
 			}
