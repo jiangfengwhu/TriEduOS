@@ -328,7 +328,8 @@ func TestPhase2B_Domain3_TextbooksDocumentsKGCycleAndOER(t *testing.T) {
 		}
 	}
 
-	// 2. Knowledge Graph DAG & Cycle Detection (400 DAG_CYCLE_DETECTED)
+	// 2. Knowledge Graph DAG & Cycle Detection (403 for teacher, 400 DAG_CYCLE_DETECTED for admin)
+	_, adminTok, _ := env.registerUser("admin-phase2b-kg@triedu.cn", "TriEdu2026!", "系统管理员", "admin")
 	kgRec := env.doJSON(http.MethodGet, "/api/student/knowledge-graph", nil, studentTok)
 	if kgRec.Code != http.StatusOK {
 		t.Fatalf("get knowledge graph failed (%d): %s", kgRec.Code, kgRec.Body.String())
@@ -336,13 +337,23 @@ func TestPhase2B_Domain3_TextbooksDocumentsKGCycleAndOER(t *testing.T) {
 	kgBody := decodeBody(t, kgRec.Body.Bytes())
 	edges := kgBody["edges"].([]any)
 	if len(edges) > 0 {
-		// Reversing an existing prerequisite edge MUST trigger 400 DAG_CYCLE_DETECTED
+		// Regular teacher MUST be rejected with 403 on global knowledge graph writes
 		e0 := edges[0].(map[string]any)
-		cycRec := env.doJSON(http.MethodPost, "/api/knowledge-graph/edges", map[string]any{
+		teacherKGRec := env.doJSON(http.MethodPost, "/api/knowledge-graph/edges", map[string]any{
 			"sourceNodeId": e0["targetNodeId"],
 			"targetNodeId": e0["sourceNodeId"],
 			"relationType": "prerequisite",
 		}, teacherTok)
+		if teacherKGRec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 FORBIDDEN for teacher POST /api/knowledge-graph/edges, got %d: %s", teacherKGRec.Code, teacherKGRec.Body.String())
+		}
+
+		// Reversing an existing prerequisite edge as admin MUST trigger 400 DAG_CYCLE_DETECTED
+		cycRec := env.doJSON(http.MethodPost, "/api/knowledge-graph/edges", map[string]any{
+			"sourceNodeId": e0["targetNodeId"],
+			"targetNodeId": e0["sourceNodeId"],
+			"relationType": "prerequisite",
+		}, adminTok)
 		if cycRec.Code != http.StatusBadRequest {
 			t.Fatalf("expected 400 DAG_CYCLE_DETECTED, got %d: %s", cycRec.Code, cycRec.Body.String())
 		}
@@ -352,12 +363,22 @@ func TestPhase2B_Domain3_TextbooksDocumentsKGCycleAndOER(t *testing.T) {
 		}
 	}
 
-	// 3. OER License Gate: CC-BY-NC rejected, CC-BY-4.0 approved
+	// 3. OER License Gate: teacher rejected with 403; admin CC-BY-NC rejected (400), CC-BY-4.0 approved (201)
+	teacherOER := env.doJSON(http.MethodPost, "/api/oer/import", map[string]any{
+		"name":           "Teacher Unauthorized Bank",
+		"codeLicense":    "MIT",
+		"contentLicense": "CC-BY-4.0",
+		"records":        []any{},
+	}, teacherTok)
+	if teacherOER.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 FORBIDDEN for teacher POST /api/oer/import, got %d: %s", teacherOER.Code, teacherOER.Body.String())
+	}
+
 	badOER := env.doJSON(http.MethodPost, "/api/oer/import", map[string]any{
 		"name":           "Restricted Bank",
 		"contentLicense": "CC-BY-NC-4.0",
 		"records":        []any{},
-	}, teacherTok)
+	}, adminTok)
 	if badOER.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 LICENSE_REJECTED for CC-BY-NC, got %d", badOER.Code)
 	}
@@ -369,7 +390,7 @@ func TestPhase2B_Domain3_TextbooksDocumentsKGCycleAndOER(t *testing.T) {
 		"records": []map[string]any{
 			{"problem": "3 + 5 = ?", "answer_option_list": []string{"6", "7", "8", "9"}, "answer_value": "C"},
 		},
-	}, teacherTok)
+	}, adminTok)
 	if goodOER.Code != http.StatusCreated {
 		t.Fatalf("expected 201 for CC-BY-4.0 OER import, got %d: %s", goodOER.Code, goodOER.Body.String())
 	}

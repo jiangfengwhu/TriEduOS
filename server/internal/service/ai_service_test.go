@@ -114,7 +114,7 @@ func TestSubmitDocumentOCRPage_ForwardsImageDataURLAndRepairsLaTeX(t *testing.T)
 	var savedOCR string
 	svc := NewAIService(reg, nil, nil, nil, nil)
 	svc.getDocDetailFn = func(_ context.Context, _ *auth.AuthUser, docID string) (map[string]any, error) {
-		return map[string]any{"document": repository.TextbookDocumentItem{ID: docID}}, nil
+		return map[string]any{"document": repository.TextbookDocumentItem{ID: docID, SchoolID: "school-1", UploaderID: "teacher-1"}}, nil
 	}
 	svc.saveOCRPageFn = func(_ context.Context, _ string, _ *string, _ int, ocrText string) error {
 		savedOCR = ocrText
@@ -146,7 +146,7 @@ func TestSubmitDocumentOCRPage_RejectsMockFallbackAndInvalidImage(t *testing.T) 
 	reg := ai.NewRegistry(config.AIConfig{}, nil)
 	svc := NewAIService(reg, nil, nil, nil, nil)
 	svc.getDocDetailFn = func(_ context.Context, _ *auth.AuthUser, docID string) (map[string]any, error) {
-		return map[string]any{"document": repository.TextbookDocumentItem{ID: docID}}, nil
+		return map[string]any{"document": repository.TextbookDocumentItem{ID: docID, SchoolID: "school-1", UploaderID: "teacher-1"}}, nil
 	}
 	user := &auth.AuthUser{ID: "teacher-1", Role: "teacher", SchoolID: "school-1"}
 
@@ -166,6 +166,110 @@ func TestSubmitDocumentOCRPage_RejectsMockFallbackAndInvalidImage(t *testing.T) 
 	})
 	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusServiceUnavailable || apiErr.Code != "VISION_NOT_CONFIGURED" {
 		t.Fatalf("expected 503 VISION_NOT_CONFIGURED, got %v", err)
+	}
+}
+
+func TestSubmitDocumentOCRPage_RejectsUnauthorizedBeforeVisionCall(t *testing.T) {
+	visionCalls := 0
+	saveCalls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		visionCalls++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"recognized"},"finish_reason":"stop"}]}`))
+	}))
+	defer srv.Close()
+
+	reg := ai.NewRegistry(config.AIConfig{
+		DefaultProvider: "openai",
+		OpenAIAPIKey:    "sk-test",
+		OpenAIBaseURL:   srv.URL,
+		OpenAIModel:     "gpt-4o-mini",
+	}, srv.Client())
+
+	validPNG := "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+	svc := NewAIService(reg, nil, nil, nil, nil)
+	svc.saveOCRPageFn = func(_ context.Context, _ string, _ *string, _ int, _ string) error {
+		saveCalls++
+		return nil
+	}
+
+	// 1. Same-school non-uploader teacher must be rejected with 403 before invoking vision model
+	svc.getDocDetailFn = func(_ context.Context, _ *auth.AuthUser, docID string) (map[string]any, error) {
+		return map[string]any{"document": &repository.TextbookDocumentItem{
+			ID:         docID,
+			SchoolID:   "school-1",
+			UploaderID: "teacher-owner",
+			R2Key:      "schools/school-1/textbook-docs/teacher-owner/doc.pdf",
+		}}, nil
+	}
+	otherTeacher := &auth.AuthUser{ID: "teacher-other", Role: "teacher", SchoolID: "school-1"}
+	_, err := svc.SubmitDocumentOCRPage(context.Background(), otherTeacher, "doc-1", SubmitOCRPageInput{
+		RequestProviderConfig: ai.RequestProviderConfig{Provider: "openai"},
+		PageNumber:            1,
+		ImageDataURL:          validPNG,
+	})
+	var apiErr *apierror.AppError
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusForbidden || apiErr.Code != "FORBIDDEN" {
+		t.Fatalf("expected 403 FORBIDDEN for non-uploader teacher, got %v", err)
+	}
+	if visionCalls != 0 || saveCalls != 0 {
+		t.Fatalf("expected 0 visionCalls and 0 saveCalls on 403, got vision=%d save=%d", visionCalls, saveCalls)
+	}
+
+	// 2. Cross-school admin must be rejected with 403 before invoking vision model
+	crossAdmin := &auth.AuthUser{ID: "admin-2", Role: "admin", SchoolID: "school-2"}
+	_, err = svc.SubmitDocumentOCRPage(context.Background(), crossAdmin, "doc-1", SubmitOCRPageInput{
+		RequestProviderConfig: ai.RequestProviderConfig{Provider: "openai"},
+		PageNumber:            1,
+		ImageDataURL:          validPNG,
+	})
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusForbidden || apiErr.Code != "FORBIDDEN" {
+		t.Fatalf("expected 403 FORBIDDEN for cross-school admin, got %v", err)
+	}
+	if visionCalls != 0 || saveCalls != 0 {
+		t.Fatalf("expected 0 visionCalls and 0 saveCalls for cross-school admin, got vision=%d save=%d", visionCalls, saveCalls)
+	}
+
+	// 3. Built-in textbook key must be rejected even for same-school admin
+	svc.getDocDetailFn = func(_ context.Context, _ *auth.AuthUser, docID string) (map[string]any, error) {
+		return map[string]any{"document": &repository.TextbookDocumentItem{
+			ID:         docID,
+			SchoolID:   "school-1",
+			UploaderID: "admin-1",
+			R2Key:      "builtin-textbooks/tb_math_8a.pdf",
+		}}, nil
+	}
+	sameAdmin := &auth.AuthUser{ID: "admin-1", Role: "admin", SchoolID: "school-1"}
+	_, err = svc.SubmitDocumentOCRPage(context.Background(), sameAdmin, "doc-builtin", SubmitOCRPageInput{
+		RequestProviderConfig: ai.RequestProviderConfig{Provider: "openai"},
+		PageNumber:            1,
+		ImageDataURL:          validPNG,
+	})
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusForbidden || apiErr.Code != "FORBIDDEN" {
+		t.Fatalf("expected 403 FORBIDDEN for builtin textbook document, got %v", err)
+	}
+	if visionCalls != 0 || saveCalls != 0 {
+		t.Fatalf("expected 0 visionCalls and 0 saveCalls for builtin textbook, got vision=%d save=%d", visionCalls, saveCalls)
+	}
+
+	// 4. Same-school admin with pointer *TextbookDocumentItem succeeds
+	svc.getDocDetailFn = func(_ context.Context, _ *auth.AuthUser, docID string) (map[string]any, error) {
+		return map[string]any{"document": &repository.TextbookDocumentItem{
+			ID:         docID,
+			SchoolID:   "school-1",
+			UploaderID: "teacher-owner",
+			R2Key:      "schools/school-1/textbook-docs/teacher-owner/doc.pdf",
+		}}, nil
+	}
+	if _, err := svc.SubmitDocumentOCRPage(context.Background(), sameAdmin, "doc-1", SubmitOCRPageInput{
+		RequestProviderConfig: ai.RequestProviderConfig{Provider: "openai"},
+		PageNumber:            1,
+		ImageDataURL:          validPNG,
+	}); err != nil {
+		t.Fatalf("expected same-school admin to succeed on pointer document, got %v", err)
+	}
+	if visionCalls != 1 || saveCalls != 1 {
+		t.Fatalf("expected 1 visionCall and 1 saveCall for authorized admin, got vision=%d save=%d", visionCalls, saveCalls)
 	}
 }
 

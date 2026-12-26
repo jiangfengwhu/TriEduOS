@@ -706,4 +706,201 @@ func TestMultiTenantAndRoleAuthzGuards(t *testing.T) {
 			t.Fatalf("expected ErrParentLinkCrossSchool even when dirty link exists, got %v", repoErr)
 		}
 	})
+
+	// -------------------------------------------------------------------------
+	// 5. Wave 28 write-endpoint authorization guards (timetable teacherUserId,
+	//    UpdateLessonPlan target classId, SubmitDocumentOCRPage writer, KG/OER adminOnly)
+	// -------------------------------------------------------------------------
+	t.Run("Wave28WriteEndpointAuthz", func(t *testing.T) {
+		// 5.1 Timetable teacherUserId validation: reject cross-school user & same-school non-teacher
+		_, err := ttSvc.CreateTimetableSlot(ctx, teacherA1, classA1, CreateTimetableSlotInput{
+			TeacherUserID: teacherB1.ID,
+			DayOfWeek:     "Wed",
+			StartTime:     "08:00",
+			EndTime:       "08:45",
+			Subject:       "数学",
+		})
+		assertAppError(t, err, http.StatusForbidden, "FORBIDDEN")
+
+		_, err = ttSvc.CreateTimetableSlot(ctx, teacherA1, classA1, CreateTimetableSlotInput{
+			TeacherUserID: studentA1.ID,
+			DayOfWeek:     "Wed",
+			StartTime:     "08:00",
+			EndTime:       "08:45",
+			Subject:       "数学",
+		})
+		assertAppError(t, err, http.StatusForbidden, "FORBIDDEN")
+
+		// Valid same-school teacher succeeds
+		createdSlot, err := ttSvc.CreateTimetableSlot(ctx, teacherA1, classA1, CreateTimetableSlotInput{
+			TeacherUserID: teacherA2.ID,
+			DayOfWeek:     "Wed",
+			StartTime:     "08:00",
+			EndTime:       "08:45",
+			Subject:       "数学",
+		})
+		if err != nil || createdSlot == nil {
+			t.Fatalf("CreateTimetableSlot with same-school teacherA2 failed: %v", err)
+		}
+
+		// UpdateTimetableSlot rejects cross-school teacher and student
+		crossTeacherID := teacherB1.ID
+		_, err = ttSvc.UpdateTimetableSlot(ctx, teacherA1, createdSlot.ID, UpdateTimetableSlotInput{
+			TeacherUserID: &crossTeacherID,
+		})
+		assertAppError(t, err, http.StatusForbidden, "FORBIDDEN")
+
+		studentID := studentA1.ID
+		_, err = ttSvc.UpdateTimetableSlot(ctx, teacherA1, createdSlot.ID, UpdateTimetableSlotInput{
+			TeacherUserID: &studentID,
+		})
+		assertAppError(t, err, http.StatusForbidden, "FORBIDDEN")
+
+		// BulkSaveTimetableSlots rejects batch containing cross-school teacher
+		_, err = ttSvc.BulkSaveTimetableSlots(ctx, teacherA1, TimetableBulkSaveInput{
+			ReplaceClassIDs: []string{classA1},
+			Slots: []BulkTimetableSlotItem{
+				{
+					ClassID:       classA1,
+					TeacherUserID: teacherA1.ID,
+					DayOfWeek:     "Thu",
+					StartTime:     "08:00",
+					EndTime:       "08:45",
+					Subject:       "数学",
+				},
+				{
+					ClassID:       classA1,
+					TeacherUserID: teacherB1.ID,
+					DayOfWeek:     "Thu",
+					StartTime:     "09:00",
+					EndTime:       "09:45",
+					Subject:       "物理",
+				},
+			},
+		})
+		assertAppError(t, err, http.StatusForbidden, "FORBIDDEN")
+
+		// CreateTimetableDateOverride rejects cross-school teacher for both substitute and cancelled
+		_, err = ttSvc.CreateTimetableDateOverride(ctx, teacherA1, classA1, CreateTimetableDateOverrideInput{
+			OverrideDate:  "2026-09-02",
+			OverrideType:  "substitute",
+			TeacherUserID: teacherB1.ID,
+			StartTime:     "10:00",
+			EndTime:       "10:45",
+			Subject:       "数学",
+		})
+		assertAppError(t, err, http.StatusForbidden, "FORBIDDEN")
+
+		_, err = ttSvc.CreateTimetableDateOverride(ctx, teacherA1, classA1, CreateTimetableDateOverrideInput{
+			OverrideDate:  "2026-09-02",
+			OverrideType:  "cancelled",
+			TeacherUserID: teacherB1.ID,
+		})
+		assertAppError(t, err, http.StatusForbidden, "FORBIDDEN")
+
+		// Cancelled override with empty teacherUserId succeeds
+		if ov, err := ttSvc.CreateTimetableDateOverride(ctx, teacherA1, classA1, CreateTimetableDateOverrideInput{
+			OverrideDate: "2026-09-03",
+			OverrideType: "cancelled",
+			Reason:       "运动会停课",
+		}); err != nil || ov == nil {
+			t.Fatalf("cancelled override with empty teacherUserId expected success, got ov=%+v err=%v", ov, err)
+		}
+
+		// 5.2 UpdateLessonPlan target classId authorization & unbind normalization
+		lpClassA1 := classA1
+		lp, err := asgSvc.CreateLessonPlan(ctx, teacherA1, LessonPlanInput{
+			ClassID: &lpClassA1,
+			Subject: "数学",
+			Topic:   "一次函数",
+		})
+		if err != nil || lp == nil {
+			t.Fatalf("CreateLessonPlan(teacherA1, classA1) failed: %v", err)
+		}
+
+		// Reassign to same-school unmanaged classA2 -> 403
+		lpClassA2 := classA2
+		_, err = asgSvc.UpdateLessonPlan(ctx, teacherA1, lp.ID, LessonPlanInput{ClassID: &lpClassA2})
+		assertAppError(t, err, http.StatusForbidden, "FORBIDDEN")
+
+		// Reassign to cross-school classB1 -> 403
+		lpClassB1 := classB1
+		_, err = asgSvc.UpdateLessonPlan(ctx, teacherA1, lp.ID, LessonPlanInput{ClassID: &lpClassB1})
+		assertAppError(t, err, http.StatusForbidden, "FORBIDDEN")
+
+		// Empty string normalizes to nil (unbind class)
+		emptyClass := "   "
+		unboundLP, err := asgSvc.UpdateLessonPlan(ctx, teacherA1, lp.ID, LessonPlanInput{ClassID: &emptyClass})
+		if err != nil || unboundLP == nil || unboundLP.ClassID != nil {
+			t.Fatalf("UpdateLessonPlan empty classId expected nil binding, got lp=%+v err=%v", unboundLP, err)
+		}
+
+		// Reassign back to managed classA1 succeeds
+		reboundLP, err := asgSvc.UpdateLessonPlan(ctx, teacherA1, lp.ID, LessonPlanInput{ClassID: &lpClassA1})
+		if err != nil || reboundLP == nil || reboundLP.ClassID == nil || *reboundLP.ClassID != classA1 {
+			t.Fatalf("UpdateLessonPlan managed classA1 expected success, got lp=%+v err=%v", reboundLP, err)
+		}
+
+		// 5.3 SubmitDocumentOCRPage write authorization (uploader or same-school admin only; no builtin)
+		docA1ID := "doc_w28_" + sfx
+		mustExec(`INSERT INTO textbook_documents (id, school_id, uploader_user_id, textbook_id, filename, r2_key, mime_type, file_size, source_type, parse_status)
+			VALUES ($1, $2, $3, $4, 'a1.pdf', $5, 'application/pdf', 1024, 'textbook', 'ready')`,
+			docA1ID, schoolA, teacherA1.ID, textbookID, "schools/"+schoolA+"/textbook-docs/"+teacherA1.ID+"/a1.pdf")
+
+		// Same-school non-uploader teacherA2 -> 403
+		_, err = aiSvc.SubmitDocumentOCRPage(ctx, teacherA2, docA1ID, SubmitOCRPageInput{
+			PageNumber:    1,
+			ExtractedText: "unauthorized overwrite",
+		})
+		assertAppError(t, err, http.StatusForbidden, "FORBIDDEN")
+
+		// Cross-school teacherB1 -> 403
+		_, err = aiSvc.SubmitDocumentOCRPage(ctx, teacherB1, docA1ID, SubmitOCRPageInput{
+			PageNumber:    1,
+			ExtractedText: "cross-school overwrite",
+		})
+		assertAppError(t, err, http.StatusForbidden, "FORBIDDEN")
+
+		// Uploader teacherA1 -> succeeds
+		if _, err := aiSvc.SubmitDocumentOCRPage(ctx, teacherA1, docA1ID, SubmitOCRPageInput{
+			PageNumber:    1,
+			ExtractedText: "owner ocr text",
+		}); err != nil {
+			t.Fatalf("SubmitDocumentOCRPage(uploader teacherA1) expected success, got %v", err)
+		}
+
+		// Same-school adminA -> succeeds
+		if _, err := aiSvc.SubmitDocumentOCRPage(ctx, adminA, docA1ID, SubmitOCRPageInput{
+			PageNumber:    2,
+			ExtractedText: "admin ocr text",
+		}); err != nil {
+			t.Fatalf("SubmitDocumentOCRPage(same-school adminA) expected success, got %v", err)
+		}
+
+		// Built-in textbook document -> 403 even for admin
+		docBuiltinID := "doc_bi_" + sfx
+		mustExec(`INSERT INTO textbook_documents (id, school_id, uploader_user_id, textbook_id, filename, r2_key, mime_type, file_size, source_type, parse_status)
+			VALUES ($1, $2, $3, $4, 'builtin.pdf', $5, 'application/pdf', 2048, 'textbook', 'ready')`,
+			docBuiltinID, schoolA, adminA.ID, textbookID, storage.BuiltinTextbookPrefix+textbookID+".pdf")
+		_, err = aiSvc.SubmitDocumentOCRPage(ctx, adminA, docBuiltinID, SubmitOCRPageInput{
+			PageNumber:    1,
+			ExtractedText: "overwrite builtin",
+		})
+		assertAppError(t, err, http.StatusForbidden, "FORBIDDEN")
+
+		// 5.4 Knowledge graph edge & OER import service-level admin-only defense-in-depth
+		_, err = tbSvc.CreateKnowledgeEdge(ctx, teacherA1, CreateKnowledgeEdgeInput{
+			SourceNodeID: "node_a",
+			TargetNodeID: "node_b",
+			RelationType: "prerequisite",
+		})
+		assertAppError(t, err, http.StatusForbidden, "FORBIDDEN")
+
+		_, err = tbSvc.ImportOERSource(ctx, teacherA1, ImportOERSourceInput{
+			Name:           "Teacher OER",
+			CodeLicense:    "MIT",
+			ContentLicense: "CC-BY-4.0",
+		})
+		assertAppError(t, err, http.StatusForbidden, "FORBIDDEN")
+	})
 }

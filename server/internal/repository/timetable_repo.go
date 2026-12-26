@@ -533,6 +533,36 @@ func (r *TimetableRepository) ListSchoolTeachers(ctx context.Context, schoolID s
 	return list, rows.Err()
 }
 
+func (r *TimetableRepository) ListValidSchoolTeacherIDs(ctx context.Context, schoolID string, userIDs []string) ([]string, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(schoolID) == "" || len(userIDs) == 0 {
+		return make([]string, 0), nil
+	}
+	rows, err := r.pool.Query(
+		ctx,
+		`SELECT id
+		 FROM users
+		 WHERE school_id = $1 AND role IN ('teacher', 'admin') AND id = ANY($2::text[])`,
+		schoolID, userIDs,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	validIDs := make([]string, 0, len(userIDs))
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		validIDs = append(validIDs, id)
+	}
+	return validIDs, rows.Err()
+}
+
 // TimetableDateOverride represents a single-date temporary substitute, reschedule, or cancellation.
 type TimetableDateOverride struct {
 	ID            string  `json:"id"`

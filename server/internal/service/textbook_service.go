@@ -507,7 +507,10 @@ type CreateKnowledgeEdgeInput struct {
 	Weight       *float64 `json:"weight"`
 }
 
-func (s *TextbookService) CreateKnowledgeEdge(ctx context.Context, in CreateKnowledgeEdgeInput) (repository.KnowledgeEdgeRow, error) {
+func (s *TextbookService) CreateKnowledgeEdge(ctx context.Context, user *auth.AuthUser, in CreateKnowledgeEdgeInput) (repository.KnowledgeEdgeRow, error) {
+	if user == nil || user.Role != "admin" {
+		return repository.KnowledgeEdgeRow{}, apierror.Forbidden("FORBIDDEN", "Only administrators can modify knowledge graph edges")
+	}
 	src := strings.TrimSpace(in.SourceNodeID)
 	dst := strings.TrimSpace(in.TargetNodeID)
 	if src == "" || dst == "" {
@@ -633,6 +636,9 @@ type ImportOERSourceInput struct {
 }
 
 func (s *TextbookService) ImportOERSource(ctx context.Context, user *auth.AuthUser, in ImportOERSourceInput) (map[string]any, error) {
+	if user == nil || user.Role != "admin" {
+		return nil, apierror.Forbidden("FORBIDDEN", "Only administrators can import OER sources")
+	}
 	name := strings.TrimSpace(in.Name)
 	if name == "" {
 		return nil, apierror.BadRequest("VALIDATION_ERROR", "name is required")
