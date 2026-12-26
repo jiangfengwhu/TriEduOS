@@ -178,14 +178,22 @@ export function AgentHitlActionCard({
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [hasHydratedClock, setHasHydratedClock] = useState(false);
   const expiredNotifiedRef = useRef<string | null>(null);
+  const latestTypedActionRef = useRef<HitlPendingActionWithMeta>(typedAction);
+  latestTypedActionRef.current = typedAction;
+  const lastDraftVersionKeyRef = useRef<string>(`${action.id}::${action.updatedAt}`);
 
   useEffect(() => {
-    setDraftValues(buildInitialHitlDraftValues(typedAction));
+    const nextVersionKey = `${action.id}::${action.updatedAt}`;
+    if (lastDraftVersionKeyRef.current === nextVersionKey) {
+      return;
+    }
+    lastDraftVersionKeyRef.current = nextVersionKey;
+    setDraftValues(buildInitialHitlDraftValues(latestTypedActionRef.current));
     setNewTagInputs({});
     setValidationError(null);
     setPrefillNotice(null);
     expiredNotifiedRef.current = null;
-  }, [action.id, action.updatedAt, typedAction]);
+  }, [action.id, action.updatedAt]);
 
   useEffect(() => {
     if (action.status !== "pending" || expiresAtMs === null) return;
