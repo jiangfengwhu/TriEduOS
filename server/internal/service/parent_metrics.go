@@ -1,9 +1,11 @@
 package service
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"strings"
+	"time"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 )
@@ -83,6 +85,144 @@ func ComputeParentAttendanceMetrics(present, late, absent, excused int) ParentAt
 		UnexcusedCount: absent + late,
 		EffectiveTotal: effectiveTotal,
 	}
+}
+
+// ParentWorkspaceMetrics unifies parent overview, dashboard, and weekly report KPIs
+// so normalized average score and excused-non-deducting attendance rate always match.
+type ParentWorkspaceMetrics struct {
+	AverageScore     *int
+	AverageScoreInt  int
+	Attendance       ParentAttendanceMetrics
+	AttendanceRate   int
+	AttendanceRateEn string
+}
+
+// ComputeParentWorkspaceMetrics computes the canonical parent KPIs using the shared
+// percentage-normalized score average and excused-excluded attendance rate.
+func ComputeParentWorkspaceMetrics(
+	scoreItems []NormalizedScoreItem,
+	present, late, absent, excused int,
+) ParentWorkspaceMetrics {
+	avg := ComputeNormalizedAverageScore(scoreItems)
+	avgInt := 0
+	if avg != nil {
+		avgInt = *avg
+	}
+	att := ComputeParentAttendanceMetrics(present, late, absent, excused)
+	return ParentWorkspaceMetrics{
+		AverageScore:     avg,
+		AverageScoreInt:  avgInt,
+		Attendance:       att,
+		AttendanceRate:   att.Rate,
+		AttendanceRateEn: fmt.Sprintf("%d%%", att.Rate),
+	}
+}
+
+// ParentAttendanceWindowCutoffDate returns the inclusive YYYY-MM-DD start date
+// for the parent 30-calendar-day attendance window (today and the preceding 29 days).
+func ParentAttendanceWindowCutoffDate(now time.Time) string {
+	return now.UTC().AddDate(0, 0, -29).Format("2006-01-02")
+}
+
+// AssignmentLatePolicyMeta captures parent-visible late submission policy and targeting metadata.
+type AssignmentLatePolicyMeta struct {
+	LatePolicy        string
+	LateWindowMinutes int
+	LateDeductPercent int
+	LateCutoffAt      *string
+	IsTargeted        bool
+}
+
+// ComputeAssignmentLatePolicyMeta derives lateCutoffAt (only when latePolicy=="window" and
+// lateWindowMinutes > 0) and isTargeted (true when target_student_ids_json specifies a non-empty list).
+func ComputeAssignmentLatePolicyMeta(
+	dueAt time.Time,
+	latePolicy string,
+	lateWindowMinutes int,
+	lateDeductPercent int,
+	targetStudentIDsJSON string,
+) AssignmentLatePolicyMeta {
+	policy := strings.TrimSpace(latePolicy)
+	if policy == "" {
+		policy = "allow"
+	}
+	var cutoff *string
+	if policy == "window" && lateWindowMinutes > 0 && !dueAt.IsZero() {
+		formatted := repository.FormatISO(dueAt.Add(time.Duration(lateWindowMinutes) * time.Minute))
+		cutoff = &formatted
+	}
+	isTargeted := false
+	trimmed := strings.TrimSpace(targetStudentIDsJSON)
+	if trimmed != "" && trimmed != "[]" {
+		var ids []string
+		if json.Unmarshal([]byte(trimmed), &ids) == nil && len(ids) > 0 {
+			isTargeted = true
+		}
+	}
+	return AssignmentLatePolicyMeta{
+		LatePolicy:        policy,
+		LateWindowMinutes: lateWindowMinutes,
+		LateDeductPercent: lateDeductPercent,
+		LateCutoffAt:      cutoff,
+		IsTargeted:        isTargeted,
+	}
+}
+
+// ResolveParentAttendanceTimelineTimestamp computes a deterministic ISO-8601 timestamp for a
+// parent attendance timeline event without hardcoding T08:00:00.000Z.
+// Priority:
+//  1. Real created_at when it falls on the same UTC calendar date as recordDate
+//  2. Matched timetable slot start_time (HH:MM) combined with recordDate
+//  3. Real created_at when non-zero
+//  4. Fallback recordDate + "T00:00:00.000Z"
+func ResolveParentAttendanceTimelineTimestamp(recordDate, slotStartTime string, createdAt time.Time) string {
+	rd := strings.TrimSpace(recordDate)
+	if !createdAt.IsZero() && createdAt.UTC().Format("2006-01-02") == rd {
+		return repository.FormatISO(createdAt)
+	}
+	st := strings.TrimSpace(slotStartTime)
+	if len(st) == 5 && st[2] == ':' && rd != "" {
+		return rd + "T" + st + ":00.000Z"
+	}
+	if !createdAt.IsZero() {
+		return repository.FormatISO(createdAt)
+	}
+	if rd != "" {
+		return rd + "T00:00:00.000Z"
+	}
+	return repository.FormatISO(time.Now().UTC())
+}
+
+// BuildParentAttendanceTimelineText formats bilingual title and detail text for an attendance
+// timeline event, appending periodLabel when present and smoothly falling back for full-day rows.
+func BuildParentAttendanceTimelineText(
+	recordDate, periodLabel, badgeZh, badgeEn, noteZh, noteEn string,
+) (titleZh, titleEn, detailZh, detailEn string) {
+	pl := strings.TrimSpace(periodLabel)
+	if pl != "" {
+		titleZh = fmt.Sprintf("考勤记录（%s）：%s", pl, badgeZh)
+		titleEn = fmt.Sprintf("Attendance (%s): %s", pl, badgeEn)
+	} else {
+		titleZh = "考勤记录：" + badgeZh
+		titleEn = "Attendance: " + badgeEn
+	}
+	detailZh = strings.TrimSpace(noteZh)
+	if detailZh == "" {
+		if pl != "" {
+			detailZh = fmt.Sprintf("%s %s 考勤状态：%s", recordDate, pl, badgeZh)
+		} else {
+			detailZh = fmt.Sprintf("%s 考勤状态：%s", recordDate, badgeZh)
+		}
+	}
+	detailEn = strings.TrimSpace(noteEn)
+	if detailEn == "" {
+		if pl != "" {
+			detailEn = fmt.Sprintf("Attendance on %s (%s): %s", recordDate, pl, badgeEn)
+		} else {
+			detailEn = fmt.Sprintf("Attendance on %s: %s", recordDate, badgeEn)
+		}
+	}
+	return titleZh, titleEn, detailZh, detailEn
 }
 
 // ParentStudentPair maps a parent user to a linked child enrolled in a target class.

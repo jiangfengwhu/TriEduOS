@@ -20,11 +20,19 @@ import {
   testSchoolAISettings,
 } from "../src/client/lib/ai-settings-api";
 import { createDefaultAISettings } from "../src/client/lib/ai-settings";
+import { DEFAULT_REQUEST_TIMEOUT_MS, setUnauthorizedHandler } from "../src/client/lib/api";
+import {
+  __resetErrorReporterForTests,
+  flushErrorReports,
+} from "../src/client/lib/errorReporter";
 
 const originalFetch = globalThis.fetch;
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
+  setUnauthorizedHandler(null);
+  __resetErrorReporterForTests();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -173,6 +181,111 @@ describe("ai-settings-api helpers & HTTP client", () => {
       code: "FORBIDDEN",
       message: "仅教师或管理员可配置",
     });
+  });
+
+  it("reuses api.ts requestJson without duplicate API_BASE or requestSchoolAIJson", () => {
+    const src = readFileSync(
+      resolve(process.cwd(), "src/client/lib/ai-settings-api.ts"),
+      "utf8",
+    );
+    expect(src).not.toMatch(/\bconst\s+API_BASE\b/);
+    expect(src).not.toContain("requestSchoolAIJson");
+    expect(src).toContain('from "./api"');
+  });
+
+  it("retries GET endpoints on 502/503/504 and preserves SchoolAISettingsApiError on 401/5xx/timeout", async () => {
+    vi.useFakeTimers();
+    let statusCalls = 0;
+    globalThis.fetch = vi.fn(async () => {
+      statusCalls += 1;
+      if (statusCalls === 1) {
+        return new Response(JSON.stringify({ error: "Service unavailable" }), { status: 503 });
+      }
+      return new Response(
+        JSON.stringify({
+          ready: true,
+          mode: "live",
+          source: "school",
+          degraded: false,
+          provider: "openai",
+          model: "gpt-4o-mini",
+          schoolConfigured: true,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }) as typeof fetch;
+
+    const statusPromise = fetchAIStatus();
+    await vi.runAllTimersAsync();
+    const status = await statusPromise;
+    expect(statusCalls).toBe(2);
+    expect(status.ready).toBe(true);
+
+    vi.useRealTimers();
+
+    const onUnauthorized = vi.fn();
+    setUnauthorizedHandler(onUnauthorized);
+    globalThis.fetch = vi.fn(async () => {
+      return new Response(
+        JSON.stringify({ error: { code: "UNAUTHORIZED", message: "未登录" } }),
+        { status: 401, headers: { "Content-Type": "application/json" } },
+      );
+    }) as typeof fetch;
+
+    await expect(fetchSchoolAISettings()).rejects.toSatisfy((err: unknown) => {
+      return (
+        err instanceof SchoolAISettingsApiError &&
+        err.name === "SchoolAISettingsApiError" &&
+        err.status === 401 &&
+        err.code === "UNAUTHORIZED" &&
+        err.message === "未登录"
+      );
+    });
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+
+    const telemetryUrls: string[] = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/telemetry/client-errors")) {
+        telemetryUrls.push(url);
+        return new Response(JSON.stringify({ accepted: 1 }), { status: 202 });
+      }
+      return new Response(
+        JSON.stringify({ error: { code: "INTERNAL_ERROR", message: "内部错误" } }),
+        { status: 500, headers: { "Content-Type": "application/json" } },
+      );
+    }) as typeof fetch;
+
+    await expect(deleteSchoolAISettings()).rejects.toSatisfy((err: unknown) => {
+      return (
+        err instanceof SchoolAISettingsApiError &&
+        err.status === 500 &&
+        err.code === "INTERNAL_ERROR" &&
+        err.message === "内部错误"
+      );
+    });
+    flushErrorReports(false);
+    expect(telemetryUrls).toContain("/api/v1/telemetry/client-errors");
+
+    vi.useFakeTimers();
+    globalThis.fetch = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          reject(new DOMException("The operation was aborted.", "AbortError"));
+        });
+      });
+    }) as typeof fetch;
+
+    const timeoutPromise = fetchSchoolAISettings();
+    const assertion = expect(timeoutPromise).rejects.toSatisfy((err: unknown) => {
+      return (
+        err instanceof SchoolAISettingsApiError &&
+        err.status === 408 &&
+        err.code === "REQUEST_TIMEOUT"
+      );
+    });
+    await vi.advanceTimersByTimeAsync(DEFAULT_REQUEST_TIMEOUT_MS + 10);
+    await assertion;
   });
 });
 

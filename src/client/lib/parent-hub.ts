@@ -5,6 +5,8 @@ import type {
   ParentChildAssignmentItem,
   ParentChildHubResponse,
   StudentTimetableSlot,
+  TimetableDateOverride,
+  TimetableOverrideType,
 } from "../../shared/types";
 import { formatLocalDateTime } from "./datetime";
 
@@ -43,10 +45,110 @@ export function getDayOfWeekKey(date: Date): DayOfWeek {
   return jsDay === 0 ? "Sun" : ORDERED_DAYS[jsDay - 1];
 }
 
+/**
+ * Returns local YYYY-MM-DD date keys for Mon..Sun of the week containing `now`.
+ */
+export function getWeekDateKeys(now: Date = new Date()): Record<DayOfWeek, string> {
+  const jsDay = now.getDay(); // 0=Sun, 1=Mon...
+  const diffToMonday = jsDay === 0 ? -6 : 1 - jsDay;
+  const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() + diffToMonday);
+  const result = {} as Record<DayOfWeek, string>;
+  for (let i = 0; i < ORDERED_DAYS.length; i++) {
+    const d = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + i);
+    result[ORDERED_DAYS[i]] = getLocalDateKey(d);
+  }
+  return result;
+}
+
+export interface EffectiveTimetableSlot extends StudentTimetableSlot {
+  overrideId?: string;
+  overrideType?: TimetableOverrideType;
+  overrideReason?: string;
+  overrideTeacherName?: string;
+  overrideTeacherNameEn?: string;
+  overrideDate?: string;
+  isCancelled?: boolean;
+}
+
+/**
+ * Overlays single-date timetable overrides (substitute / reschedule / cancelled) for a specific
+ * YYYY-MM-DD date onto that day's static base slots. Matches overrides by baseSlotId first;
+ * unmatched overrides are appended as extra slots for that date.
+ */
+export function mergeTimetableSlotsWithOverrides(
+  baseSlots: readonly StudentTimetableSlot[],
+  overrides: readonly TimetableDateOverride[] | undefined,
+  dateKey: string,
+): EffectiveTimetableSlot[] {
+  const dayOverrides = (overrides ?? []).filter((ov) => ov.overrideDate === dateKey);
+  if (dayOverrides.length === 0) {
+    return baseSlots.slice().sort((a, b) => a.startTime.localeCompare(b.startTime));
+  }
+
+  const mergedById = new Map<string, EffectiveTimetableSlot>();
+  for (const slot of baseSlots) {
+    mergedById.set(slot.id, { ...slot });
+  }
+
+  const extras: EffectiveTimetableSlot[] = [];
+  for (const ov of dayOverrides) {
+    const baseId = ov.baseSlotId?.trim() || "";
+    const existing = baseId ? mergedById.get(baseId) : undefined;
+    if (existing) {
+      mergedById.set(baseId, {
+        ...existing,
+        teacherUserId: ov.teacherUserId || existing.teacherUserId,
+        teacherName: ov.teacherName || existing.teacherName,
+        periodLabel: ov.periodLabel || existing.periodLabel,
+        startTime: ov.startTime || existing.startTime,
+        endTime: ov.endTime || existing.endTime,
+        subject: ov.subject || existing.subject,
+        room: ov.room || existing.room,
+        overrideId: ov.id,
+        overrideType: ov.overrideType,
+        overrideReason: ov.reason || undefined,
+        overrideTeacherName: ov.teacherName || undefined,
+        overrideTeacherNameEn: ov.teacherNameEn || undefined,
+        overrideDate: ov.overrideDate,
+        isCancelled: ov.overrideType === "cancelled",
+      });
+    } else {
+      extras.push({
+        id: `override-${ov.id}`,
+        classId: ov.classId,
+        className: ov.className || "",
+        classNameEn: ov.classNameEn || "",
+        teacherUserId: ov.teacherUserId,
+        teacherName: ov.teacherName || "",
+        dayOfWeek: baseSlots[0]?.dayOfWeek ?? getDayOfWeekKey(new Date(`${dateKey}T12:00:00`)),
+        periodLabel: ov.periodLabel,
+        startTime: ov.startTime,
+        endTime: ov.endTime,
+        subject: ov.subject,
+        room: ov.room,
+        note: "",
+        createdAt: ov.createdAt,
+        updatedAt: ov.updatedAt,
+        overrideId: ov.id,
+        overrideType: ov.overrideType,
+        overrideReason: ov.reason || undefined,
+        overrideTeacherName: ov.teacherName || undefined,
+        overrideTeacherNameEn: ov.teacherNameEn || undefined,
+        overrideDate: ov.overrideDate,
+        isCancelled: ov.overrideType === "cancelled",
+      });
+    }
+  }
+
+  return [...mergedById.values(), ...extras].sort((a, b) =>
+    a.startTime.localeCompare(b.startTime),
+  );
+}
+
 export interface TodayCompanionSummary {
   todayDay: DayOfWeek;
   todayDateKey: string;
-  todaySlots: StudentTimetableSlot[];
+  todaySlots: EffectiveTimetableSlot[];
   schoolEndTime: string | null;
   todayAttendance: AttendanceItem | null;
   dueTodayCount: number;
@@ -56,24 +158,34 @@ export interface TodayCompanionSummary {
 }
 
 /**
- * Aggregates today's timetable preview, school end time, today's attendance status,
- * and urgent homework counts from the existing ParentChildHubResponse payload.
+ * Aggregates today's timetable preview (with single-date overrides applied), school end time
+ * (excluding cancelled periods), today's attendance status, and urgent homework counts.
  */
 export function buildTodayCompanionSummary(
-  hub: Pick<ParentChildHubResponse, "timetable" | "attendanceRecords" | "assignments">,
+  hub: Pick<
+    ParentChildHubResponse,
+    "timetable" | "timetableOverrides" | "attendanceRecords" | "assignments"
+  >,
   now: Date = new Date(),
 ): TodayCompanionSummary {
   const todayDay = getDayOfWeekKey(now);
   const todayDateKey = getLocalDateKey(now);
   const nowMs = now.getTime();
 
-  const todaySlots = (hub.timetable ?? [])
-    .filter((s) => s.dayOfWeek === todayDay)
-    .slice()
-    .sort((a, b) => a.startTime.localeCompare(b.startTime));
+  const baseTodaySlots = (hub.timetable ?? []).filter((s) => s.dayOfWeek === todayDay);
+  const todaySlots = mergeTimetableSlotsWithOverrides(
+    baseTodaySlots,
+    hub.timetableOverrides,
+    todayDateKey,
+  );
 
+  const activeSlots = todaySlots.filter((s) => !s.isCancelled && Boolean(s.endTime));
   const schoolEndTime =
-    todaySlots.length > 0 ? todaySlots[todaySlots.length - 1].endTime || null : null;
+    activeSlots.length > 0
+      ? activeSlots.reduce((latest, slot) =>
+          slot.endTime.localeCompare(latest) > 0 ? slot.endTime : latest,
+        activeSlots[0].endTime)
+      : null;
 
   const todayAttendance =
     (hub.attendanceRecords ?? []).find((r) => r.recordDate === todayDateKey) ?? null;

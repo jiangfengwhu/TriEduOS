@@ -3,10 +3,7 @@ import type {
   K12Stage,
   SchoolClassSummary,
 } from "../../shared/types";
-import { ApiError, requestJson } from "./api";
-
-const API_BASE =
-  (import.meta as { env?: { VITE_API_BASE_URL?: string } }).env?.VITE_API_BASE_URL || "/api";
+import { API_BASE, ApiError, parseErrorPayload, requestJson } from "./api";
 
 export type ClassTeacherRole = "homeroom" | "subject_teacher" | "assistant";
 export type ClassStatusFilter = "active" | "archived" | "all";
@@ -245,24 +242,11 @@ export async function exportClassStudentsCsv(
   );
   if (!response.ok) {
     const text = await response.text().catch(() => "");
-    let message = text || `Export failed (${response.status})`;
-    let code: string | undefined;
-    try {
-      const parsed = JSON.parse(text) as {
-        error?: string | { code?: string; message?: string };
-        message?: string;
-      };
-      if (typeof parsed.error === "string") message = parsed.error;
-      else if (parsed.error && typeof parsed.error === "object" && parsed.error.message) {
-        message = parsed.error.message;
-        code = parsed.error.code;
-      } else if (typeof parsed.message === "string") {
-        message = parsed.message;
-      }
-    } catch {
-      // keep raw text
-    }
-    throw new ApiError(response.status, message, code);
+    const { message, code, details } = parseErrorPayload(
+      text,
+      `Export failed (${response.status})`,
+    );
+    throw new ApiError(response.status, message, code, details);
   }
   const blob = await response.blob();
   const filename = parseFilenameFromContentDisposition(

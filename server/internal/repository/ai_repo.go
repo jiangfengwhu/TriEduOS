@@ -1169,8 +1169,16 @@ func (r *AIRepository) GetChildAIContextSummary(ctx context.Context, user *auth.
 		rows.Close()
 	}
 
-	// Attendance
-	attRows, err := r.pool.Query(ctx, `SELECT status FROM attendance_records WHERE student_user_id = $1 ORDER BY record_date DESC LIMIT 30`, studentID)
+	// Attendance (last 30 calendar days, matching parent hub window)
+	cutoffDate := time.Now().UTC().AddDate(0, 0, -29).Format("2006-01-02")
+	attRows, err := r.pool.Query(
+		ctx,
+		`SELECT status FROM attendance_records
+		 WHERE student_user_id = $1 AND record_date >= $2
+		 ORDER BY record_date DESC, created_at DESC, id DESC
+		 LIMIT 500`,
+		studentID, cutoffDate,
+	)
 	if err == nil {
 		total, present := 0, 0
 		for attRows.Next() {
@@ -1216,7 +1224,8 @@ func (r *AIRepository) GetChildAIContextSummary(ctx context.Context, user *auth.
 			`SELECT COALESCE(s.status, 'pending'), s.score, a.max_score
 			 FROM assignments a
 			 LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_user_id = $1
-			 WHERE a.class_id = ANY($2) AND a.status != 'draft'`,
+			 WHERE a.class_id = ANY($2) AND a.status != 'draft'
+			   `+parentVisibleAssignmentFilterSQL,
 			studentID, classIDs,
 		)
 		if err == nil {
@@ -1250,6 +1259,13 @@ func (r *AIRepository) GetChildAIContextSummary(ctx context.Context, user *auth.
 	}
 	return out, nil
 }
+
+// parentVisibleAssignmentFilterSQL ensures parent-facing AI context and weekly report
+// queries never leak unpublished scheduled assignments or tiered/targeted assignments
+// addressed exclusively to other students.
+const parentVisibleAssignmentFilterSQL = `AND (a.publish_at IS NULL OR a.publish_at <= NOW())
+			   AND (COALESCE(NULLIF(BTRIM(a.target_student_ids_json), ''), '[]') = '[]'
+			        OR COALESCE(NULLIF(BTRIM(a.target_student_ids_json), ''), '[]')::jsonb ? $1)`
 
 type PeriodAggregation struct {
 	AttendanceRate         float64
@@ -1413,7 +1429,7 @@ func (r *AIRepository) AggregateWeeklyPeriodData(ctx context.Context, studentID 
 			 LEFT JOIN subjects_courses c ON c.id = a.course_id
 			 LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_user_id = $1
 			 WHERE a.class_id = ANY($2) AND a.status != 'draft'
-			   AND (a.target_student_ids_json = '[]' OR a.target_student_ids_json::jsonb ? $1)
+			   `+parentVisibleAssignmentFilterSQL+`
 			   AND ((a.due_at >= $3::timestamptz AND a.due_at <= $4::timestamptz)
 			        OR (s.submitted_at >= $3::timestamptz AND s.submitted_at <= $4::timestamptz)
 			        OR s.status = 'returned')`,

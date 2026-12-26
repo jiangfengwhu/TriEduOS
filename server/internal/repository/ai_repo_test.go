@@ -1,8 +1,17 @@
 package repository
 
 import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/db"
 )
 
 func TestAssembleTutorContextWithBudget_PriorityAndStrictTruncation(t *testing.T) {
@@ -81,5 +90,163 @@ func TestFinalizeSubjectBreakdown_ComputesAverageAndFallbacks(t *testing.T) {
 	}
 	if got[1].SubjectEn != "英语" || got[1].AverageScore != nil {
 		t.Fatalf("expected English fallback to subjectZh and nil avg score when ungraded, got %+v", got[1])
+	}
+}
+
+func TestParentVisibleAssignmentFilterSQL_HasPublishAndSafeTargetPredicates(t *testing.T) {
+	if !strings.Contains(parentVisibleAssignmentFilterSQL, "a.publish_at IS NULL OR a.publish_at <= NOW()") {
+		t.Fatalf("expected publish_at filter in parentVisibleAssignmentFilterSQL: %q", parentVisibleAssignmentFilterSQL)
+	}
+	if !strings.Contains(parentVisibleAssignmentFilterSQL, "COALESCE(NULLIF(BTRIM(a.target_student_ids_json), ''), '[]')::jsonb ? $1") {
+		t.Fatalf("expected safe COALESCE jsonb target filter in parentVisibleAssignmentFilterSQL: %q", parentVisibleAssignmentFilterSQL)
+	}
+}
+
+func TestAIRepository_ParentAssignmentVisibilityIsolation_PG(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL not set; skipping PostgreSQL integration test")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatalf("pgxpool.New: %v", err)
+	}
+	defer pool.Close()
+
+	migDir := filepath.Join("..", "..", "migrations")
+	if _, err := db.RunMigrations(ctx, pool, migDir); err != nil {
+		t.Fatalf("RunMigrations: %v", err)
+	}
+
+	suffix := fmt.Sprintf("airepo_vis_%d", time.Now().UnixNano())
+	schoolID := "sch_" + suffix
+	teacherID := "usr_t_" + suffix
+	parentID := "usr_p_" + suffix
+	stuA := "usr_sa_" + suffix
+	stuB := "usr_sb_" + suffix
+	classID := "cls_" + suffix
+	courseID := "crs_" + suffix
+	asgAll := "asg_all_" + suffix
+	asgTargetA := "asg_ta_" + suffix
+	asgTargetB := "asg_tb_" + suffix
+	asgFuture := "asg_fut_" + suffix
+	subAll := "sub_all_" + suffix
+
+	t.Cleanup(func() {
+		cCtx, cCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cCancel()
+		_, _ = pool.Exec(cCtx, `DELETE FROM submissions WHERE id = $1`, subAll)
+		_, _ = pool.Exec(cCtx, `DELETE FROM assignments WHERE id = ANY($1)`, []string{asgAll, asgTargetA, asgTargetB, asgFuture})
+		_, _ = pool.Exec(cCtx, `DELETE FROM subjects_courses WHERE id = $1`, courseID)
+		_, _ = pool.Exec(cCtx, `DELETE FROM parent_student_links WHERE parent_user_id = $1`, parentID)
+		_, _ = pool.Exec(cCtx, `DELETE FROM class_enrollments WHERE class_id = $1`, classID)
+		_, _ = pool.Exec(cCtx, `DELETE FROM grades_classes WHERE id = $1`, classID)
+		_, _ = pool.Exec(cCtx, `DELETE FROM users WHERE id = ANY($1)`, []string{teacherID, parentID, stuA, stuB})
+		_, _ = pool.Exec(cCtx, `DELETE FROM schools WHERE id = $1`, schoolID)
+	})
+
+	if _, err := pool.Exec(ctx, `INSERT INTO schools (id, code, name, name_en) VALUES ($1, $2, '测试学校', 'Test School')`, schoolID, "code_"+suffix); err != nil {
+		t.Fatalf("insert school: %v", err)
+	}
+	for _, u := range []struct{ id, role, name string }{
+		{teacherID, "teacher", "林老师"},
+		{parentID, "parent", "张妈妈"},
+		{stuA, "student", "张宇涵"},
+		{stuB, "student", "李明"},
+	} {
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO users (id, school_id, email, display_name, display_name_en, role) VALUES ($1, $2, $3, $4, $4, $5)`,
+			u.id, schoolID, u.id+"@test.edu", u.name, u.role,
+		); err != nil {
+			t.Fatalf("insert user %s: %v", u.id, err)
+		}
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO parent_student_links (id, parent_user_id, student_user_id, relationship) VALUES ($1, $2, $3, 'mother')`,
+		"psl_"+suffix, parentID, stuA,
+	); err != nil {
+		t.Fatalf("insert parent link: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO grades_classes (id, school_id, stage, grade_level, class_name, class_name_en, subject, academic_year, homeroom_teacher_id)
+		 VALUES ($1, $2, 'middle', 8, '八年级测试班', 'Grade 8 Test', '数学', '2025-2026', $3)`,
+		classID, schoolID, teacherID,
+	); err != nil {
+		t.Fatalf("insert class: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO class_enrollments (id, class_id, student_user_id) VALUES ($1, $2, $3), ($4, $2, $5)`,
+		"ce_a_"+suffix, classID, stuA, "ce_b_"+suffix, stuB,
+	); err != nil {
+		t.Fatalf("insert enrollments: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO subjects_courses (id, school_id, class_id, teacher_user_id, code, name_zh, name_en, stage)
+		 VALUES ($1, $2, $3, $4, $5, '数学', 'Math', 'middle')`,
+		courseID, schoolID, classID, teacherID, "MATH_"+suffix,
+	); err != nil {
+		t.Fatalf("insert course: %v", err)
+	}
+
+	now := time.Now().UTC()
+	dueNow := now.Add(2 * time.Hour)
+	pastPub := now.Add(-1 * time.Hour)
+	futurePub := now.Add(24 * time.Hour)
+
+	insertAsg := func(id, title string, pubAt *time.Time, targetJSON string) {
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO assignments (id, course_id, class_id, teacher_user_id, title_zh, title_en, assignment_type, due_at, max_score, status, publish_at, target_student_ids_json)
+			 VALUES ($1, $2, $3, $4, $5, $5, 'homework', $6, 100, 'published', $7, $8)`,
+			id, courseID, classID, teacherID, title, dueNow, pubAt, targetJSON,
+		); err != nil {
+			t.Fatalf("insert assignment %s: %v", id, err)
+		}
+	}
+
+	// 1) Class-wide assignment (visible to stuA)
+	insertAsg(asgAll, "全班基础练习", &pastPub, "[]")
+	// 2) Targeted specifically to stuA (visible to stuA)
+	insertAsg(asgTargetA, "宇涵专属提升", &pastPub, fmt.Sprintf(`[%q]`, stuA))
+	// 3) Targeted exclusively to stuB (MUST NOT leak to stuA)
+	insertAsg(asgTargetB, "李明专属拓展", &pastPub, fmt.Sprintf(`[%q]`, stuB))
+	// 4) Scheduled future publish_at (MUST NOT leak to stuA)
+	insertAsg(asgFuture, "明日定时发布作业", &futurePub, "[]")
+
+	// stuA completed asgAll with 90/100
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO submissions (id, assignment_id, student_user_id, content, status, score, submitted_at, graded_at)
+		 VALUES ($1, $2, $3, 'done', 'graded', 90, $4, $4)`,
+		subAll, asgAll, stuA, now,
+	); err != nil {
+		t.Fatalf("insert submission: %v", err)
+	}
+
+	repo := NewAIRepository(pool)
+	parentUser := &auth.AuthUser{ID: parentID, SchoolID: schoolID, Role: "parent"}
+
+	ctxSummary, err := repo.GetChildAIContextSummary(ctx, parentUser, stuA)
+	if err != nil {
+		t.Fatalf("GetChildAIContextSummary: %v", err)
+	}
+	if ctxSummary.TotalAssignments != 2 || ctxSummary.CompletedAssignments != 1 {
+		t.Fatalf("GetChildAIContextSummary leaked invisible assignments: expected total=2 completed=1, got total=%d completed=%d",
+			ctxSummary.TotalAssignments, ctxSummary.CompletedAssignments)
+	}
+
+	startDate := now.AddDate(0, 0, -2).Format("2006-01-02")
+	endDate := now.AddDate(0, 0, 2).Format("2006-01-02")
+	weekly, err := repo.AggregateWeeklyPeriodData(ctx, stuA, []string{classID}, startDate, endDate, "zh-CN")
+	if err != nil {
+		t.Fatalf("AggregateWeeklyPeriodData: %v", err)
+	}
+	if weekly.TotalAssignments != 2 || weekly.CompletedAssignments != 1 {
+		t.Fatalf("AggregateWeeklyPeriodData leaked invisible assignments: expected total=2 completed=1, got total=%d completed=%d",
+			weekly.TotalAssignments, weekly.CompletedAssignments)
+	}
+	if len(weekly.SubjectBreakdown) != 1 || weekly.SubjectBreakdown[0].TotalAssignments != 2 {
+		t.Fatalf("unexpected SubjectBreakdown (leaked targeted/future assignment): %+v", weekly.SubjectBreakdown)
 	}
 }

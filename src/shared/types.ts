@@ -1833,6 +1833,11 @@ export interface ParentChildAssignmentItem {
   dueAt: string;
   maxScore: number;
   status: "draft" | "published" | "closed";
+  latePolicy?: AssignmentLatePolicy;
+  lateWindowMinutes?: number;
+  lateDeductPercent?: number;
+  lateCutoffAt?: string | null;
+  isTargeted?: boolean;
   submissionStatus: SubmissionStatus;
   score: number | null;
   feedback: string | null;
@@ -1925,6 +1930,7 @@ export interface ParentChildHubResponse {
     bySubject: ParentMistakeSubjectBreakdown[];
   };
   timetable: StudentTimetableSlot[];
+  timetableOverrides?: TimetableDateOverride[];
   announcements: AnnouncementItem[];
   timeline: ParentTimelineEvent[];
 }

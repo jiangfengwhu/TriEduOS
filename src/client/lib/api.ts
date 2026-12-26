@@ -165,7 +165,7 @@ import type {
 import type { StorageCategory } from "../../shared/upload-rules";
 import { reportApiError } from "./errorReporter";
 
-const API_BASE =
+export const API_BASE =
   (import.meta as { env?: { VITE_API_BASE_URL?: string } }).env?.VITE_API_BASE_URL || "/api";
 
 export const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
@@ -216,7 +216,7 @@ function sleepWithAbort(ms: number, signal?: AbortSignal | null): Promise<void> 
   });
 }
 
-function parseErrorPayload(
+export function parseErrorPayload(
   text: string,
   fallbackMessage: string,
 ): {

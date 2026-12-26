@@ -114,11 +114,13 @@ describe("Unified Three-Role AppShell & Lightweight Workspace Headers", () => {
     expect(shellSrc).toContain("<span>{t.auth.signOut}</span>");
   });
 
-  it("converges ParentWorkspace non-overview subpages into a single-row neutral context bar with preserved testids", () => {
+  it("converges ParentWorkspace overview into low-anxiety growth journal header and subpages into a single-row neutral context bar with preserved testids", () => {
     const parentSrc = readSource("src/client/views/ParentWorkspace.tsx");
 
-    // Overview retains warm hero
-    expect(parentSrc).toContain("parent-warm-hero");
+    // Overview replaces legacy dark brown hero with matte growth journal header
+    expect(parentSrc).not.toContain("parent-warm-hero");
+    expect(parentSrc).toContain('data-testid="parent-growth-journal-header"');
+    expect(parentSrc).toContain('data-testid="parent-textbooks-quick-entry"');
     // Non-overview uses single-row neutral context bar
     expect(parentSrc).toContain('data-testid="parent-subpage-header"');
     expect(parentSrc).toContain("bg-[var(--surface-card)]");
@@ -127,9 +129,9 @@ describe("Unified Three-Role AppShell & Lightweight Workspace Headers", () => {
     expect(parentSrc).toContain('data-testid="parent-hero-child-badge"');
     expect(parentSrc).toContain('data-testid={isActive ? "parent-hero-child-badge" : undefined}');
     expect(parentSrc).toContain('data-testid="manage-children-button"');
-    // High-contrast child unread badge (no bg-rose-500)
+    // High-contrast semantic unread badge (no bg-rose-500)
     expect(parentSrc).not.toContain("bg-rose-500");
-    expect(parentSrc).toContain("bg-rose-700");
+    expect(parentSrc).toContain("bg-[var(--badge-unread-bg)]");
   });
 
   it("aligns StudentWorkspace overview and subpage headers to dual-theme semantic tokens without hardcoded white/slate classes", () => {
