@@ -530,7 +530,9 @@ async function inspectSingleEntry({
   let screenshotPath = null;
 
   try {
-    const navScope = page.locator("aside nav").first();
+    const navScope = page
+      .locator("aside nav, header nav[data-testid='parent-desktop-nav']")
+      .first();
     const navBtn = navScope
       .locator("button")
       .filter({ hasText: new RegExp(`${item.labelZh}|${item.labelEn}`, "i") })

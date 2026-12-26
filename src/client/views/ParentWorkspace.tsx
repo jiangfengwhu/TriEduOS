@@ -1,7 +1,5 @@
 import {
-  ArrowUpRight,
-  ChevronDown,
-  ChevronUp,
+  BookOpen,
   Plus,
   Settings2,
   Trash2,
@@ -72,6 +70,8 @@ interface ParentWorkspaceProps {
   onRefreshUnread?: () => void;
   notificationFocus?: (NotificationNavigationTarget & { seq: number }) | null;
   onConsumeNotificationFocus?: () => void;
+  externalDrawerAction?: { type: "bind" | "manage"; seq: number } | null;
+  onConsumeExternalDrawerAction?: () => void;
 }
 
 export function ParentWorkspace({
@@ -88,6 +88,8 @@ export function ParentWorkspace({
   onRefreshUnread,
   notificationFocus,
   onConsumeNotificationFocus,
+  externalDrawerAction,
+  onConsumeExternalDrawerAction,
 }: ParentWorkspaceProps) {
   const { locale, t, pick } = useI18n();
   const confirm = useConfirm();
@@ -97,7 +99,6 @@ export function ParentWorkspace({
   const [hubError, setHubError] = useState<string | null>(null);
   const [showBindDrawer, setShowBindDrawer] = useState(false);
   const [showManageDrawer, setShowManageDrawer] = useState(false);
-  const [mobileKpiExpanded, setMobileKpiExpanded] = useState(false);
   const [relDrafts, setRelDrafts] = useState<Record<string, "mother" | "father" | "guardian">>({});
   const [manageBusyId, setManageBusyId] = useState<string | null>(null);
   const [manageNotice, setManageNotice] = useState<string | null>(null);
@@ -148,6 +149,20 @@ export function ParentWorkspace({
     void loadChildHub(activeChildId, controller.signal);
     return () => controller.abort();
   }, [activeChildId, loadChildHub]);
+
+  useEffect(() => {
+    if (!externalDrawerAction) return;
+    if (externalDrawerAction.type === "bind") {
+      setShowBindDrawer(true);
+      setShowManageDrawer(false);
+    } else if (externalDrawerAction.type === "manage") {
+      setShowManageDrawer(true);
+      setShowBindDrawer(false);
+      setManageError(null);
+      setManageNotice(null);
+    }
+    onConsumeExternalDrawerAction?.();
+  }, [externalDrawerAction, onConsumeExternalDrawerAction]);
 
   async function handleChildLinked(studentId: string) {
     setShowBindDrawer(false);
@@ -362,10 +377,6 @@ export function ParentWorkspace({
   const attendanceDisplay = hub
     ? `${hub.attendanceSummary.rate}%`
     : dashboard.stats.tertiaryValue;
-  const masteryDisplay = hub
-    ? `${hub.mistakesSummary.masteryRate}%`
-    : String(dashboard.stats.quaternaryCount);
-
   const activeChildName = hub
     ? pick(hub.child.displayName, hub.child.displayNameEn)
     : activeChildObj
@@ -377,44 +388,20 @@ export function ParentWorkspace({
       ? pick(activeChildObj.className, activeChildObj.classNameEn)
       : null;
 
-  const attendanceMicroCopy = useMemo(() => {
-    if (!hub) return t.parent.statDrillDownHint;
-    const absences = hub.attendanceSummary.absenceCount ?? hub.attendanceSummary.absent;
-    const excusedDays = hub.attendanceSummary.excusedDays ?? hub.attendanceSummary.excused;
-    if (absences > 0) {
-      return t.parent.statAttendanceAbsenceHint.replace("{count}", String(absences));
+  const positiveSummaryCopy = useMemo(() => {
+    if (!hub) return t.parent.welcomeSubtitle;
+    if (hub.assignmentSummary.pending === 0 && hub.assignmentSummary.total > 0) {
+      return locale === "en"
+        ? "All recent tasks are on track. Keep up the steady rhythm together."
+        : "本周作业节奏稳健，已完成全部近期任务，继续保持温和陪伴。";
     }
-    if (excusedDays > 0) {
-      return t.parent.statAttendanceExcusedHint.replace("{count}", String(excusedDays));
+    if (hub.attendanceSummary.absent === 0 && hub.attendanceSummary.late === 0) {
+      return locale === "en"
+        ? "Steady attendance this week. Review key notes at a comfortable pace."
+        : "近期出勤平稳，可按孩子节奏轻松跟进本周学习进展。";
     }
-    return t.parent.statAttendanceZeroAbsenceHint;
-  }, [hub, t.parent]);
-
-  const tasksMicroCopy = useMemo(() => {
-    if (!hub) return t.parent.statDrillDownHint;
-    const returnedCnt =
-      hub.assignmentSummary.returned ??
-      hub.assignments.filter((a) => a.submissionStatus === "returned").length;
-    if (returnedCnt > 0) {
-      return t.parent.statTasksReturnedHint.replace("{count}", String(returnedCnt));
-    }
-    if (hub.assignmentSummary.pending > 0) {
-      return t.parent.statTasksPendingHint.replace("{count}", String(hub.assignmentSummary.pending));
-    }
-    return t.parent.statTasksAllDoneHint;
-  }, [hub, t.parent]);
-
-  const mistakesMicroCopy = useMemo(() => {
-    if (!hub) return t.parent.statDrillDownHint;
-    if (hub.mistakesSummary.total === 0) {
-      return t.parent.statMistakesEmptyHint;
-    }
-    const inProgress = hub.mistakesSummary.reviewing + hub.mistakesSummary.unmastered;
-    if (inProgress === 0) {
-      return t.parent.statMistakesAllMasteredHint;
-    }
-    return t.parent.statMistakesReviewingHint.replace("{count}", String(inProgress));
-  }, [hub, t.parent]);
+    return t.parent.welcomeSubtitle;
+  }, [hub, locale, t.parent.welcomeSubtitle]);
 
   const scrollToOverviewSection = useCallback(
     (sectionId: string) => {
@@ -539,7 +526,7 @@ export function ParentWorkspace({
                       type="button"
                       disabled={busy}
                       onClick={() => void handleSaveRelationship(child.studentId)}
-                      className="rounded-lg bg-[var(--role-primary)] px-2.5 py-1 text-xs font-semibold text-white transition hover:opacity-90 disabled:opacity-50"
+                      className="rounded-lg bg-[var(--role-primary)] px-2.5 py-1 text-xs font-semibold text-[var(--role-primary-ink)] transition hover:opacity-90 disabled:opacity-50"
                     >
                       {t.loop9.saveRelationshipBtn}
                     </button>
@@ -564,219 +551,104 @@ export function ParentWorkspace({
 
   return (
     <div className="space-y-3.5 sm:space-y-5">
-      {/* Warm High-Contrast Editorial Hero Banner (Overview only) vs Single-Row Neutral Context Bar (Sub-pages) */}
+      {/* Low-Anxiety Matte Growth Journal Header (Overview) vs Single-Row Neutral Context Bar (Sub-pages) */}
       {isOverview ? (
-        <>
-          <section className="parent-warm-hero print-hidden rounded-2xl border border-[var(--parent-accent-bg)] p-4 text-white shadow-sm sm:p-5 md:p-6">
-            <div className="flex items-start justify-between gap-2">
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h1 className="text-lg font-bold tracking-tight text-white sm:text-xl md:text-2xl">
-                    {t.parent.welcomeTitle}
-                  </h1>
-                  {activeChildName && (
-                    <span
-                      data-testid="parent-hero-child-badge"
-                      className="inline-flex max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-full border border-white/25 bg-slate-950/25 px-2.5 py-0.5 text-xs font-semibold text-white backdrop-blur-xs"
-                    >
-                      <UserCheck className="h-3.5 w-3.5 shrink-0 text-amber-200" />
-                      <span className="whitespace-nowrap">{t.parent.heroChildBadgePrefix}</span>
-                      <span className="whitespace-nowrap">{activeChildName}</span>
-                      {activeChildClass && (
-                        <span className="whitespace-nowrap text-[11px] font-normal text-[var(--parent-accent-ink)]">
-                          · {activeChildClass}
-                        </span>
-                      )}
-                    </span>
-                  )}
-                </div>
-                <p className="mt-1 hidden max-w-2xl text-xs text-[var(--parent-accent-ink)] sm:block sm:text-sm">
-                  {t.parent.welcomeSubtitle}
-                </p>
-              </div>
-              <button
-                type="button"
-                data-testid="parent-mobile-kpi-toggle"
-                aria-expanded={mobileKpiExpanded}
-                onClick={() => setMobileKpiExpanded((prev) => !prev)}
-                className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-white/20 bg-white/10 px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap text-white transition hover:bg-white/20 md:hidden"
-              >
-                <span>
-                  {mobileKpiExpanded
+        <section
+          data-testid="parent-growth-journal-header"
+          className="parent-journal-card print-hidden rounded-2xl p-4 sm:p-5 lg:p-6"
+        >
+          {/* Top Row: Calm Eyebrow, Personalized Title & Textbooks Quick-Entry Pill */}
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-[11px] font-medium tracking-wider text-[var(--ink-muted)]">
+                {locale === "en" ? "Companion Journal · Weekly Overview" : "伴学手账 · 本周概览"}
+              </p>
+              <div className="mt-1 flex flex-wrap items-center gap-2">
+                <h1 className="text-lg font-semibold tracking-tight text-[var(--ink-primary)] sm:text-xl">
+                  {activeChildName
                     ? locale === "en"
-                      ? "Collapse"
-                      : "收起指标"
-                    : locale === "en"
-                      ? "Details"
-                      : "展开全部"}
-                </span>
-                {mobileKpiExpanded ? (
-                  <ChevronUp className="h-3.5 w-3.5" />
-                ) : (
-                  <ChevronDown className="h-3.5 w-3.5" />
+                      ? `${activeChildName}'s Weekly Growth Journal`
+                      : `${activeChildName}的本周成长手账`
+                    : t.parent.welcomeTitle}
+                </h1>
+                {activeChildName && activeChildClass && (
+                  <span
+                    data-testid="parent-hero-child-badge"
+                    className="hidden items-center gap-1 rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-0.5 text-xs font-medium text-[var(--role-soft-ink)] sm:inline-flex"
+                  >
+                    <UserCheck className="h-3 w-3 shrink-0" />
+                    <span>{activeChildClass}</span>
+                  </span>
                 )}
-              </button>
+              </div>
+              <p className="mt-1 hidden max-w-2xl text-xs leading-relaxed text-[var(--ink-secondary)] sm:block">
+                {positiveSummaryCopy}
+              </p>
             </div>
 
-            {/* Compact KPI Summary Bar on Mobile (< md) when collapsed — wraps cleanly without right-edge clipping */}
-            {!mobileKpiExpanded && (
-              <div className="mt-3 flex flex-wrap items-center gap-1.5 text-[11px] font-medium tabular-nums md:hidden">
-                <span className="shrink-0 whitespace-nowrap rounded-full border border-white/15 bg-slate-950/25 px-2.5 py-1 text-[var(--parent-accent-ink)]">
-                  {t.parent.statAttendanceRate}:{" "}
-                  <strong className="text-white">{attendanceDisplay}</strong>
-                </span>
-                <span className="shrink-0 whitespace-nowrap rounded-full border border-white/15 bg-slate-950/25 px-2.5 py-1 text-[var(--parent-accent-ink)]">
-                  {t.parent.statCompletedTasks}:{" "}
-                  <strong className="text-white">{completedDisplay}</strong>
-                </span>
-                <span className="shrink-0 whitespace-nowrap rounded-full border border-white/15 bg-slate-950/25 px-2.5 py-1 text-[var(--parent-accent-ink)]">
-                  {t.parent.statAvgScore}: <strong className="text-white">{avgScoreDisplay}</strong>
-                </span>
-              </div>
-            )}
-
-            {/* Full 4-Card KPI Grid (Always visible on md+, toggleable on mobile) */}
-            <div
-              className={`mt-3 grid-cols-2 gap-2 sm:mt-4 sm:grid-cols-4 sm:gap-3 md:mt-5 md:grid ${
-                mobileKpiExpanded ? "grid" : "hidden"
-              }`}
+            {/* Subtle Quick-Entry Pill for Textbooks & Standards */}
+            <button
+              type="button"
+              data-testid="parent-textbooks-quick-entry"
+              onClick={() => onChangeTab?.("textbooks")}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-3 py-1.5 text-xs font-medium text-[var(--ink-secondary)] transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] hover:text-[var(--role-soft-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
             >
-              <ParentStat
-                label={t.parent.statAttendanceRate}
-                value={attendanceDisplay}
-                hint={attendanceMicroCopy}
-                onClick={() => onChangeTab?.("attendance")}
-                testId="parent-stat-attendance"
-              />
-              <ParentStat
-                label={t.parent.statCompletedTasks}
-                value={completedDisplay}
-                hint={tasksMicroCopy}
-                onClick={() => scrollToOverviewSection("parent-assignments-section")}
-                testId="parent-stat-tasks"
-              />
-              <ParentStat
-                label={t.parent.statMistakeMastery}
-                value={masteryDisplay}
-                hint={mistakesMicroCopy}
-                onClick={() => scrollToOverviewSection("parent-mistakes-section")}
-                testId="parent-stat-mistakes"
-              />
-              <ParentStat
-                label={t.parent.statAvgScore}
-                value={avgScoreDisplay}
-                hint={t.parent.statNormalizedScoreHint}
-                onClick={() => scrollToOverviewSection("parent-assignments-section")}
-                testId="parent-stat-score"
-              />
-            </div>
-          </section>
+              <BookOpen className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
+              <span>{locale === "en" ? "Textbooks" : "教材标准"}</span>
+            </button>
+          </div>
 
-          {/* Merged Single-Row Multi-Child Switcher + Bind Drawer Trigger + Attendance Pills (Overview) */}
-          {linkedChildren.length > 0 && (
-            <section className="parent-editorial-card print-hidden rounded-2xl p-3 sm:px-4 sm:py-3">
-              <div className="flex flex-col gap-2.5 md:flex-row md:items-center md:justify-between">
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs font-semibold text-[var(--ink-secondary)]">
-                      <Users className="h-3.5 w-3.5 text-[var(--role-primary)]" />
-                      <span className="hidden sm:inline">{t.parent.linkedChildrenTitle}</span>
-                    </span>
-                    {linkedChildren.map((child) => {
-                      const isActive = child.studentId === activeChildId;
-                      const childUnread = unreadByChild?.[child.studentId] ?? 0;
-                      return (
-                        <button
-                          key={child.studentId}
-                          type="button"
-                          onClick={() => onSelectChild(child.studentId)}
-                          className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
-                            isActive
-                              ? "border-[var(--parent-accent-bg)] bg-[var(--parent-accent-bg)] text-white shadow-2xs"
-                              : "border-[var(--surface-border)] bg-[var(--parent-soft-pill)] text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
-                          }`}
-                        >
-                          <UserCheck className="h-3.5 w-3.5 shrink-0" />
-                          <span>{pick(child.displayName, child.displayNameEn)}</span>
-                          <span
-                            className={`text-[11px] font-normal ${
-                              isActive
-                                ? "text-[var(--parent-accent-ink)]"
-                                : "text-[var(--ink-secondary)]"
-                            }`}
-                          >
-                            ({pick(child.className, child.classNameEn)})
-                          </span>
-                          {childUnread > 0 && (
-                            <span className="inline-flex min-w-[18px] items-center justify-center rounded-full bg-rose-700 px-1.5 py-0.5 text-[10px] font-bold text-white tabular-nums">
-                              {childUnread}
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowBindDrawer((prev) => !prev);
-                        setShowManageDrawer(false);
-                      }}
-                      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-dashed border-[var(--role-primary)] bg-[var(--parent-card-sub)] px-2.5 py-1.5 text-xs font-semibold text-[var(--parent-soft-pill-ink)] transition hover:border-[var(--role-primary)] hover:bg-[var(--role-soft)]"
-                    >
-                      {showBindDrawer ? (
-                        <>
-                          <X className="h-3.5 w-3.5 shrink-0" />
-                          <span>{t.parent.closeBindDrawerBtn}</span>
-                        </>
-                      ) : (
-                        <>
-                          <Plus className="h-3.5 w-3.5 shrink-0" />
-                          <span>{t.parent.bindAnotherChildBtn}</span>
-                        </>
-                      )}
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="manage-children-button"
-                      onClick={() => {
-                        setShowManageDrawer((prev) => !prev);
-                        setShowBindDrawer(false);
-                        setManageError(null);
-                        setManageNotice(null);
-                      }}
-                      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-xs font-semibold text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)]"
-                    >
-                      <Settings2 className="h-3.5 w-3.5 shrink-0" />
-                      <span>
-                        {showManageDrawer ? t.ai.close : t.loop9.manageChildrenBtn}
-                      </span>
-                    </button>
-                  </div>
-                </div>
+          {/* Soft Warm-Mineral Single-Row Progress Summary Strip */}
+          <div
+            data-testid="parent-progress-summary-strip"
+            className="mt-3.5 grid grid-cols-3 divide-x divide-[var(--surface-border)] rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-2 py-2.5 sm:mt-4 sm:px-3 sm:py-3"
+          >
+            <button
+              type="button"
+              data-testid="parent-summary-attendance"
+              onClick={() => onChangeTab?.("attendance")}
+              className="rounded-lg px-2 py-0.5 text-left transition hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] sm:px-3"
+            >
+              <span className="block truncate text-[11px] text-[var(--ink-muted)]">
+                {locale === "en" ? "Attendance" : "近一周出勤"}
+              </span>
+              <span className="mt-0.5 block text-[15px] font-semibold text-[var(--ink-primary)] tabular-nums sm:text-base">
+                {attendanceDisplay}
+              </span>
+            </button>
 
-                {/* Compact Attendance Summary Pills */}
-                {hub && (
-                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] tabular-nums">
-                    <span className="rounded-lg border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-2 py-1 font-semibold text-[var(--tone-success-ink)]">
-                      {t.parent.attendanceCountsPresent} {hub.attendanceSummary.present}
-                    </span>
-                    <span className="rounded-lg border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2 py-1 font-semibold text-[var(--tone-warning-ink)]">
-                      {t.parent.attendanceCountsLate} {hub.attendanceSummary.late}
-                    </span>
-                    <span className="rounded-lg border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-2 py-1 font-semibold text-[var(--tone-danger-ink)]">
-                      {t.parent.attendanceCountsAbsent} {hub.attendanceSummary.absent}
-                    </span>
-                    <span className="rounded-lg border border-[var(--surface-border)] bg-[var(--parent-soft-pill)] px-2 py-1 font-semibold text-[var(--ink-secondary)]">
-                      {t.parent.attendanceCountsExcused} {hub.attendanceSummary.excused}
-                    </span>
-                  </div>
-                )}
-              </div>
+            <button
+              type="button"
+              data-testid="parent-summary-tasks"
+              onClick={() => scrollToOverviewSection("parent-assignments-section")}
+              className="rounded-lg px-2 py-0.5 text-left transition hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] sm:px-3"
+            >
+              <span className="block truncate text-[11px] text-[var(--ink-muted)]">
+                {locale === "en" ? "Homework" : "作业完成"}
+              </span>
+              <span className="mt-0.5 block text-[15px] font-semibold text-[var(--ink-primary)] tabular-nums sm:text-base">
+                {completedDisplay}
+              </span>
+            </button>
 
-              {childDrawers}
-            </section>
-          )}
-        </>
+            <button
+              type="button"
+              data-testid="parent-summary-score"
+              onClick={() => scrollToOverviewSection("parent-assignments-section")}
+              className="rounded-lg px-2 py-0.5 text-left transition hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] sm:px-3"
+            >
+              <span className="block truncate text-[11px] text-[var(--ink-muted)]">
+                {locale === "en" ? "Avg Score" : "测验均分"}
+              </span>
+              <span className="mt-0.5 block text-[15px] font-semibold text-[var(--role-primary)] tabular-nums sm:text-base">
+                {avgScoreDisplay}
+              </span>
+            </button>
+          </div>
+
+          {/* Expandable Child Bind / Manage Drawers (Opened on demand from Topbar or Subpage Controls) */}
+          {(showBindDrawer || showManageDrawer) && childDrawers}
+        </section>
       ) : (
         <section
           data-testid="parent-subpage-header"
@@ -813,7 +685,7 @@ export function ParentWorkspace({
                           <UserCheck className="h-3 w-3 shrink-0" />
                           <span>{pick(child.displayName, child.displayNameEn)}</span>
                           {childUnread > 0 && (
-                            <span className="inline-flex min-w-[16px] items-center justify-center rounded-full bg-rose-700 px-1 py-0.2 text-[10px] font-bold text-white tabular-nums">
+                            <span className="inline-flex min-w-[16px] items-center justify-center rounded-full bg-[var(--badge-unread-bg)] px-1 py-0.2 text-[10px] font-bold text-[var(--badge-unread-ink)] tabular-nums">
                               {childUnread}
                             </span>
                           )}
@@ -1036,39 +908,5 @@ export function ParentWorkspace({
       </div>
       </ErrorBoundary>
     </div>
-  );
-}
-
-function ParentStat({
-  label,
-  value,
-  hint,
-  onClick,
-  testId,
-}: {
-  label: string;
-  value: string;
-  hint?: string;
-  onClick?: () => void;
-  testId?: string;
-}) {
-  return (
-    <button
-      type="button"
-      data-testid={testId}
-      onClick={onClick}
-      className="group flex flex-col justify-between rounded-xl border border-white/15 bg-white/10 px-3 py-2.5 text-left backdrop-blur-xs transition hover:border-white/30 hover:bg-white/15 focus-visible:ring-2 focus-visible:ring-white/80 focus-visible:outline-none sm:px-4 sm:py-3"
-    >
-      <div className="flex items-center justify-between gap-1">
-        <p className="text-[11px] font-medium text-[var(--parent-accent-ink)] sm:text-xs">{label}</p>
-        <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-white/60 transition group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-white" />
-      </div>
-      <p className="mt-1 text-xl font-bold text-white tabular-nums sm:text-2xl">{value}</p>
-      {hint && (
-        <p className="mt-1 line-clamp-1 text-[10px] leading-tight text-[var(--parent-accent-ink)]/90 sm:text-[11px]">
-          {hint}
-        </p>
-      )}
-    </button>
   );
 }
