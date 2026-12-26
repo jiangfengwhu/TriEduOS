@@ -318,9 +318,9 @@ func TestBKTIntegrityAndStudentHubOverrides_PG16(t *testing.T) {
 	subID := auth.NewID("sub", 10)
 	kpsJSON, _ := json.Marshal([]string{nodeName})
 	_, err = pool.Exec(ctx,
-		`INSERT INTO assignments (id, school_id, class_id, course_id, teacher_user_id, title_zh, title_en, due_at, max_score, status, knowledge_points_json, created_at, updated_at)
-		 VALUES ($1, $2, $3, NULLIF($4, ''), $5, '幂等批改测试', 'Idempotent Grade Test', NOW() + INTERVAL '1 day', 100, 'published', $6, NOW(), NOW())`,
-		asgID, schoolID, classID, courseID, teacherID, string(kpsJSON),
+		`INSERT INTO assignments (id, class_id, course_id, teacher_user_id, title_zh, title_en, due_at, max_score, status, knowledge_points_json, created_at)
+		 VALUES ($1, $2, $3, $4, '幂等批改测试', 'Idempotent Grade Test', NOW() + INTERVAL '1 day', 100, 'published', $5, NOW())`,
+		asgID, classID, courseID, teacherID, string(kpsJSON),
 	)
 	if err != nil {
 		t.Fatalf("insert assignment: %v", err)

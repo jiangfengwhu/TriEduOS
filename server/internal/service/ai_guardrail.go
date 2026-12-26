@@ -266,8 +266,16 @@ func PrepareSanitizedAgentContext(
 		return nil
 	}
 	if authRole == "student" && authUser != nil {
-		if safe.ClassID != "" && classRepo != nil {
-			if ok, err := classRepo.CanReadClass(ctx, authUser, safe.ClassID); err != nil || !ok {
+		if strings.TrimSpace(safe.ClassID) != "" {
+			effectiveClassRepo := classRepo
+			if effectiveClassRepo == nil && pool != nil {
+				effectiveClassRepo = repository.NewClassRepository(pool)
+			}
+			if effectiveClassRepo == nil {
+				logGuardrailAudit(ctx, authUser.ID, authRole, SafetyCategoryRoleSpoof, "strip_unauthorized_class_context", "class_verification_unavailable")
+				safe.ClassID = ""
+				safe.ClassName = ""
+			} else if ok, err := effectiveClassRepo.CanReadClass(ctx, authUser, safe.ClassID); err != nil || !ok {
 				logGuardrailAudit(ctx, authUser.ID, authRole, SafetyCategoryRoleSpoof, "strip_unauthorized_class_context", "class_not_enrolled")
 				safe.ClassID = ""
 				safe.ClassName = ""
