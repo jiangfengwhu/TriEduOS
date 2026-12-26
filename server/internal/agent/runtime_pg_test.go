@@ -289,6 +289,31 @@ func TestRuntimePG_SecurityHardening_CardPathAContextSanitizePathBFailAndExamLoc
 	if capturedCtx.ClassID != "" {
 		t.Fatalf("expected unauthorized ClassID stripped for student, got %q", capturedCtx.ClassID)
 	}
+	var enrolledClassID string
+	if err := pool.QueryRow(ctx, `
+		SELECT ce.class_id
+		FROM class_enrollments ce
+		JOIN grades_classes gc ON gc.id = ce.class_id
+		WHERE ce.student_user_id = $1 AND gc.school_id = $2
+		LIMIT 1`,
+		student.ID, student.SchoolID,
+	).Scan(&enrolledClassID); err == nil && enrolledClassID != "" {
+		capturedCtx = nil
+		_, err = rt.InvokeCardTool(ctx, &student, studentSess.ID, InvokeCardToolRequest{
+			ToolName: "test_card_read_sanitize_tool",
+			AgentContext: &ai.AgentContextPayload{
+				Role:      "student",
+				ClassID:   enrolledClassID,
+				ClassName: "已加入班级",
+			},
+		}, "req_card_san_ok")
+		if err != nil {
+			t.Fatalf("InvokeCardTool enrolled class test failed: %v", err)
+		}
+		if capturedCtx == nil || capturedCtx.ClassID != enrolledClassID {
+			t.Fatalf("expected enrolled ClassID %q preserved for student, got %+v", enrolledClassID, capturedCtx)
+		}
+	}
 
 	// 3. InvokeCardTool Path B failure persists status='failed', error_code, error_message consistent with HTTP response.
 	failRes, err := rt.InvokeCardTool(ctx, &teacher, teacherSess.ID, InvokeCardToolRequest{

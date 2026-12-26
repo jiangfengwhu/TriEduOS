@@ -45,6 +45,9 @@ func TestRuntimeSecurity_PrepareSanitizedAgentContextOverridesRoleAndWrapsUntrus
 	if safeCtx.Role != "student" {
 		t.Fatalf("expected sanitized context role forced to student, got %q", safeCtx.Role)
 	}
+	if safeCtx.ClassID != "" || safeCtx.ClassName != "" {
+		t.Fatalf("expected unverified class context stripped for student, got classID=%q className=%q", safeCtx.ClassID, safeCtx.ClassName)
+	}
 	// 无 pool 时学生作业访问校验默认拒绝，跨班/未验证作业实体必须被剔除
 	for _, ent := range safeCtx.Entities {
 		if ent.Type == "assignment" && ent.ID == "asg_cross_class" {

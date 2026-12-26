@@ -1121,6 +1121,9 @@ func (s *RuntimeService) prepareSanitizedAgentContext(
 		if s.services != nil {
 			classRepo = s.services.ClassRepo
 		}
+		if classRepo == nil && pool != nil {
+			classRepo = repository.NewClassRepository(pool)
+		}
 	}
 	safeCtx := service.PrepareSanitizedAgentContext(ctx, pool, classRepo, user, authRole, raw)
 	return authRole, safeCtx
