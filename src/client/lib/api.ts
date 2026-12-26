@@ -92,6 +92,12 @@ import type {
   GradebookResponse,
   GradebookWeightConfig,
   GradebookWeightMissingPolicy,
+  GradeReleaseStatus,
+  ReleaseAssignmentGradesResponse,
+  RubricTemplateInput,
+  RubricTemplateItem,
+  RubricTemplateScope,
+  SubmissionVersionItem,
   UpsertGradebookCellPayload,
   UpsertGradebookCellResponse,
   HomeSchoolThreadMessage,
@@ -1512,6 +1518,38 @@ export function releaseAssignmentAnswers(
   return requestJson<{ assignment: AssignmentItem }>(
     `/assignments/${encodeURIComponent(assignmentId)}/release-answers`,
     { method: "POST" },
+  );
+}
+
+export function releaseAssignmentGrades(
+  assignmentId: string,
+): Promise<ReleaseAssignmentGradesResponse> {
+  return requestJson<ReleaseAssignmentGradesResponse>(
+    `/assignments/${encodeURIComponent(assignmentId)}/release-grades`,
+    { method: "POST" },
+  );
+}
+
+export function setSubmissionGradeRelease(
+  submissionId: string,
+  status: GradeReleaseStatus,
+): Promise<{ submission: SubmissionItem }> {
+  return requestJson<{ submission: SubmissionItem }>(
+    `/submissions/${encodeURIComponent(submissionId)}/release`,
+    {
+      method: "PUT",
+      body: JSON.stringify({ release: status === "released" }),
+    },
+  );
+}
+
+export function listSubmissionVersions(
+  submissionId: string,
+  signal?: AbortSignal,
+): Promise<{ submissionId: string; versions: SubmissionVersionItem[] }> {
+  return requestJson<{ submissionId: string; versions: SubmissionVersionItem[] }>(
+    `/submissions/${encodeURIComponent(submissionId)}/versions`,
+    { signal },
   );
 }
 
@@ -3435,6 +3473,72 @@ export function deleteCommentTemplateApi(id: string): Promise<{ deleted: boolean
   );
 }
 
+export function listRubricTemplatesApi(
+  params?: {
+    scope?: RubricTemplateScope | "all";
+    subjectCode?: string;
+    q?: string;
+  },
+  signal?: AbortSignal,
+): Promise<{ templates: RubricTemplateItem[] }> {
+  const query = new URLSearchParams();
+  if (params?.scope && params.scope !== "all") query.set("scope", params.scope);
+  if (params?.subjectCode) query.set("subjectCode", params.subjectCode);
+  if (params?.q) query.set("q", params.q);
+  const qs = query.toString();
+  return requestJson<{ templates: RubricTemplateItem[] }>(
+    `/teacher/rubric-templates${qs ? `?${qs}` : ""}`,
+    { signal },
+  );
+}
+
+export function createRubricTemplateApi(
+  payload: RubricTemplateInput,
+): Promise<{ template: RubricTemplateItem }> {
+  return requestJson<{ template: RubricTemplateItem }>("/teacher/rubric-templates", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateRubricTemplateApi(
+  id: string,
+  payload: Partial<RubricTemplateInput>,
+): Promise<{ template: RubricTemplateItem }> {
+  return requestJson<{ template: RubricTemplateItem }>(
+    `/teacher/rubric-templates/${encodeURIComponent(id)}`,
+    {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function deleteRubricTemplateApi(id: string): Promise<{ deleted: boolean }> {
+  return requestJson<{ deleted: boolean }>(
+    `/teacher/rubric-templates/${encodeURIComponent(id)}`,
+    {
+      method: "DELETE",
+    },
+  );
+}
+
+export function collectRubricFromAssignmentApi(payload: {
+  assignmentId: string;
+  title?: string;
+  description?: string;
+  scope?: RubricTemplateScope;
+  subjectCode?: string;
+  gradeLevel?: number | null;
+}): Promise<{ template: RubricTemplateItem }> {
+  return requestJson<{ template: RubricTemplateItem }>(
+    "/teacher/rubric-templates/from-assignment",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
 export function updateGradebookWeightsApi(
   classId: string,
   payload: {

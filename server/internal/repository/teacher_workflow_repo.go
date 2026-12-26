@@ -357,3 +357,155 @@ func (r *TeacherWorkflowRepository) IsStudentEnrolledInClass(ctx context.Context
 	}
 	return true, nil
 }
+
+// ==================== 多档位量规模板库（个人 & 校本共享） ====================
+
+type RubricLevel struct {
+	Label       string  `json:"label"`
+	Points      float64 `json:"points"`
+	Description string  `json:"description"`
+}
+
+type RubricItem struct {
+	Criterion   string        `json:"criterion"`
+	MaxPoints   float64       `json:"maxPoints"`
+	Description string        `json:"description"`
+	Levels      []RubricLevel `json:"levels,omitempty"`
+}
+
+type RubricTemplateItem struct {
+	ID                 string       `json:"id"`
+	SchoolID           string       `json:"schoolId"`
+	CreatorUserID      string       `json:"creatorUserId"`
+	CreatorName        string       `json:"creatorName,omitempty"`
+	Scope              string       `json:"scope"` // "personal" | "school"
+	SubjectCode        string       `json:"subjectCode"`
+	GradeLevel         *int         `json:"gradeLevel"`
+	Title              string       `json:"title"`
+	Description        string       `json:"description"`
+	Items              []RubricItem `json:"items"`
+	TotalPoints        int          `json:"totalPoints"`
+	SourceAssignmentID *string      `json:"sourceAssignmentId,omitempty"`
+	UsageCount         int          `json:"usageCount"`
+	CreatedAt          string       `json:"createdAt"`
+	UpdatedAt          string       `json:"updatedAt"`
+}
+
+type RubricTemplateFilter struct {
+	Scope       string // "all" | "personal" | "school"
+	SubjectCode string
+	Q           string
+}
+
+func scanRubricTemplate(row pgx.Row) (*RubricTemplateItem, error) {
+	var (
+		item        RubricTemplateItem
+		itemsJSON   string
+		ca, ua      time.Time
+		creatorName *string
+	)
+	if err := row.Scan(
+		&item.ID, &item.SchoolID, &item.CreatorUserID, &creatorName,
+		&item.Scope, &item.SubjectCode, &item.GradeLevel,
+		&item.Title, &item.Description, &itemsJSON, &item.TotalPoints,
+		&item.SourceAssignmentID, &item.UsageCount, &ca, &ua,
+	); err != nil {
+		return nil, err
+	}
+	if creatorName != nil {
+		item.CreatorName = *creatorName
+	}
+	item.Items = make([]RubricItem, 0)
+	_ = json.Unmarshal([]byte(itemsJSON), &item.Items)
+	if item.Items == nil {
+		item.Items = make([]RubricItem, 0)
+	}
+	item.CreatedAt = FormatISO(ca)
+	item.UpdatedAt = FormatISO(ua)
+	return &item, nil
+}
+
+func (r *TeacherWorkflowRepository) ListRubricTemplates(ctx context.Context, schoolID, userID string, f RubricTemplateFilter) ([]RubricTemplateItem, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	conds := []string{"rt.school_id = $1"}
+	args := []any{schoolID}
+	argIdx := 2
+
+	scope := strings.ToLower(strings.TrimSpace(f.Scope))
+	switch scope {
+	case "personal":
+		conds = append(conds, fmt.Sprintf("(rt.scope = 'personal' AND rt.creator_user_id = $%d)", argIdx))
+		args = append(args, userID)
+		argIdx++
+	case "school":
+		conds = append(conds, "rt.scope = 'school'")
+	default:
+		conds = append(conds, fmt.Sprintf("(rt.scope = 'school' OR (rt.scope = 'personal' AND rt.creator_user_id = $%d))", argIdx))
+		args = append(args, userID)
+		argIdx++
+	}
+
+	if s := strings.TrimSpace(f.SubjectCode); s != "" && s != "all" {
+		conds = append(conds, fmt.Sprintf("rt.subject_code = $%d", argIdx))
+		args = append(args, s)
+		argIdx++
+	}
+	if q := strings.TrimSpace(f.Q); q != "" {
+		conds = append(conds, fmt.Sprintf("(rt.title ILIKE $%d OR rt.description ILIKE $%d OR rt.items_json ILIKE $%d)", argIdx, argIdx, argIdx))
+		args = append(args, "%"+q+"%")
+		argIdx++
+	}
+
+	query := fmt.Sprintf(`
+		SELECT rt.id, rt.school_id, rt.creator_user_id, u.display_name,
+		       rt.scope, rt.subject_code, rt.grade_level,
+		       rt.title, rt.description, rt.items_json, rt.total_points,
+		       rt.source_assignment_id, rt.usage_count, rt.created_at, rt.updated_at
+		FROM rubric_templates rt
+		LEFT JOIN users u ON u.id = rt.creator_user_id
+		WHERE %s
+		ORDER BY rt.usage_count DESC, rt.updated_at DESC
+		LIMIT 200`, strings.Join(conds, " AND "))
+
+	rows, err := r.pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, apierror.Internal("获取量规模板列表失败")
+	}
+	defer rows.Close()
+
+	out := make([]RubricTemplateItem, 0)
+	for rows.Next() {
+		item, err := scanRubricTemplate(rows)
+		if err == nil {
+			out = append(out, *item)
+		}
+	}
+	return out, nil
+}
+
+func (r *TeacherWorkflowRepository) GetRubricTemplateByID(ctx context.Context, id string) (*RubricTemplateItem, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	item, err := scanRubricTemplate(r.pool.QueryRow(
+		ctx,
+		`SELECT rt.id, rt.school_id, rt.creator_user_id, u.display_name,
+		        rt.scope, rt.subject_code, rt.grade_level,
+		        rt.title, rt.description, rt.items_json, rt.total_points,
+		        rt.source_assignment_id, rt.usage_count, rt.created_at, rt.updated_at
+		 FROM rubric_templates rt
+		 LEFT JOIN users u ON u.id = rt.creator_user_id
+		 WHERE rt.id = $1 LIMIT 1`,
+		id,
+	))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, apierror.NotFound("NOT_FOUND", "量规模板不存在")
+		}
+		return nil, apierror.Internal("获取量规模板失败")
+	}
+	return item, nil
+}
+

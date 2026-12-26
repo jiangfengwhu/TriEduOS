@@ -481,16 +481,28 @@ export interface AssignmentQuestion {
   answerKey?: string;
 }
 
+export type GradeReleasePolicy = "immediate" | "manual";
+
+export type GradeReleaseStatus = "draft" | "released";
+
+export interface AssignmentRubricLevel {
+  label: string;
+  points: number;
+  description: string;
+}
+
 export interface AssignmentRubricItem {
   criterion: string;
   maxPoints: number;
   description: string;
+  levels?: AssignmentRubricLevel[];
 }
 
 export interface RubricScoreItem {
   criterion: string;
   score: number;
   maxPoints: number;
+  selectedLevelLabel?: string;
 }
 
 export interface AssignmentItem {
@@ -535,6 +547,12 @@ export interface AssignmentItem {
   answerReleasePolicy?: AnswerReleasePolicy;
   answersReleasedAt?: string | null;
   answersReleased?: boolean;
+  gradeReleasePolicy?: GradeReleasePolicy;
+  gradesReleasedAt?: string | null;
+  draftGradedCount?: number;
+  releasedGradedCount?: number;
+  gradeReleaseStatus?: GradeReleaseStatus;
+  gradePendingRelease?: boolean;
   shuffleQuestions?: boolean;
   shuffleOptions?: boolean;
   timeLimitGraceSeconds?: number;
@@ -849,6 +867,7 @@ export interface CreateAssignmentRequest {
   lateDeductPercent?: number;
   autoRemindBeforeMinutes?: number | null;
   answerReleasePolicy?: AnswerReleasePolicy;
+  gradeReleasePolicy?: GradeReleasePolicy;
   shuffleQuestions?: boolean;
   shuffleOptions?: boolean;
   timeLimitGraceSeconds?: number;
@@ -996,8 +1015,56 @@ export interface SubmissionItem {
   returnedAt?: string | null;
   returnReason?: string | null;
   revisionCount?: number;
+  gradeReleaseStatus?: GradeReleaseStatus;
+  gradeReleasedAt?: string | null;
+  versionCount?: number;
   aiSuggestedScore?: number | null;
   aiFeedback?: AIGradeSuggestion | null;
+}
+
+export interface SubmissionVersionItem {
+  id: string;
+  submissionId: string;
+  assignmentId: string;
+  studentUserId: string;
+  versionNumber: number;
+  triggerEvent:
+    | "current"
+    | "submit"
+    | "resubmit"
+    | "return"
+    | "regrade_snapshot"
+    | "manual_snapshot"
+    | string;
+  submissionStatus?: string;
+  content: string;
+  attachmentKey?: string | null;
+  answers?: QuizAnswerItem[];
+  score: number | null;
+  feedback: string | null;
+  rubricScores?: RubricScoreItem[];
+  questionScores?: QuestionScoreItem[];
+  gradeReleaseStatus: GradeReleaseStatus;
+  returnReason?: string | null;
+  revisionCount?: number;
+  submittedAt: string | null;
+  gradedAt: string | null;
+  returnedAt?: string | null;
+  createdBy?: string | null;
+  createdAt: string;
+  isCurrent?: boolean;
+}
+
+export interface ReleaseAssignmentGradesResponse {
+  assignmentId: string;
+  releasedCount: number;
+  alreadyReleasedCount: number;
+  totalGradedCount: number;
+  releasedSubmissionIds?: string[];
+  notifiedStudents?: number;
+  notifiedParents?: number;
+  gradesReleasedAt: string | null;
+  idempotentNoop?: boolean;
 }
 
 export interface ClassStudentSummary {
@@ -1559,6 +1626,11 @@ export interface StudentAssignmentDetail extends AssignmentItem {
   returnedAt?: string | null;
   returnReason?: string | null;
   revisionCount?: number;
+  gradeReleasePolicy?: GradeReleasePolicy;
+  gradeReleaseStatus?: GradeReleaseStatus;
+  gradeReleasedAt?: string | null;
+  gradePendingRelease?: boolean;
+  versionCount?: number;
   aiSuggestedScore: number | null;
   aiFeedback: AIGradeSuggestion | null;
   submittedAt: string | null;
@@ -2141,6 +2213,8 @@ export interface ParentChildAssignmentItem {
   aiFeedback: AIGradeSuggestion | null;
   submittedAt: string | null;
   gradedAt: string | null;
+  gradeReleaseStatus?: GradeReleaseStatus;
+  gradePendingRelease?: boolean;
 }
 
 export interface ParentMistakeWeakItem {
@@ -3361,6 +3435,36 @@ export interface TeacherCommentTemplate {
   sortOrder: number;
   createdAt: string;
   updatedAt: string;
+}
+
+export type RubricTemplateScope = "personal" | "school";
+
+export interface RubricTemplateItem {
+  id: string;
+  schoolId: string;
+  creatorUserId: string;
+  creatorName?: string;
+  scope: RubricTemplateScope;
+  subjectCode: string;
+  gradeLevel?: number | null;
+  title: string;
+  description: string;
+  items: AssignmentRubricItem[];
+  totalPoints: number;
+  sourceAssignmentId?: string | null;
+  usageCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RubricTemplateInput {
+  scope?: RubricTemplateScope;
+  subjectCode?: string;
+  gradeLevel?: number | null;
+  title: string;
+  description?: string;
+  items: AssignmentRubricItem[];
+  sourceAssignmentId?: string | null;
 }
 
 export interface QuestionAnalyticsOptionItem {

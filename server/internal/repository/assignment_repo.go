@@ -202,6 +202,8 @@ type AssignmentRecord struct {
 	ShuffleOptions          bool
 	TimeLimitGraceSeconds   int
 	MultiSelectScoring      string
+	GradeReleasePolicy      string
+	GradesReleasedAt        *time.Time
 	CreatedAt               time.Time
 }
 
@@ -220,6 +222,7 @@ func (r *AssignmentRepository) GetAssignmentByID(ctx context.Context, id string)
 		        late_window_minutes, late_deduct_percent, auto_remind_before_minutes, auto_reminded_at,
 		        answer_release_policy, answers_released_at, shuffle_questions, shuffle_options,
 		        time_limit_grace_seconds, multi_select_scoring,
+		        COALESCE(grade_release_policy, 'immediate'), grades_released_at,
 		        created_at
 		 FROM assignments WHERE id = $1 AND deleted_at IS NULL LIMIT 1`,
 		id,
@@ -232,6 +235,7 @@ func (r *AssignmentRepository) GetAssignmentByID(ctx context.Context, id string)
 		&a.LateWindowMinutes, &a.LateDeductPercent, &a.AutoRemindBeforeMinutes, &a.AutoRemindedAt,
 		&a.AnswerReleasePolicy, &a.AnswersReleasedAt, &a.ShuffleQuestions, &a.ShuffleOptions,
 		&a.TimeLimitGraceSeconds, &a.MultiSelectScoring,
+		&a.GradeReleasePolicy, &a.GradesReleasedAt,
 		&a.CreatedAt,
 	)
 	if err != nil {
