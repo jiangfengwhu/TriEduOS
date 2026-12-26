@@ -94,6 +94,10 @@ export const loadGlobalAgentProviderChunk = () =>
   import("./agent/GlobalAgentProvider").then((m) => ({ default: m.GlobalAgentProvider }));
 export const loadAppShellChunk = () =>
   import("./components/AppShell").then((m) => ({ default: m.AppShell }));
+export const loadParentWorkbenchShellChunk = () =>
+  import("./components/parent/ParentWorkbenchShell").then((m) => ({
+    default: m.ParentWorkbenchShell,
+  }));
 
 export function preloadAuthenticatedShellChunks(): Promise<unknown> {
   return Promise.all([loadGlobalAgentProviderChunk(), loadAppShellChunk()]);
@@ -101,6 +105,7 @@ export function preloadAuthenticatedShellChunks(): Promise<unknown> {
 
 const LazyGlobalAgentProvider = lazy(loadGlobalAgentProviderChunk);
 const LazyAppShell = lazy(loadAppShellChunk);
+const LazyParentWorkbenchShell = lazy(loadParentWorkbenchShellChunk);
 
 export const loadTeacherWorkspaceChunk = () =>
   import("./views/TeacherWorkspace").then((m) => ({ default: m.TeacherWorkspace }));
@@ -166,6 +171,10 @@ function TriEduOSAppInner() {
   const [selectedChildId, setSelectedChildId] = useState<string | undefined>(
     () => initialUrlStateRef.current.childId,
   );
+  const [parentDrawerAction, setParentDrawerAction] = useState<{
+    type: "bind" | "manage";
+    seq: number;
+  } | null>(null);
   const [activeEntityContext, setActiveEntityContext] = useState<{
     entityType?: string;
     entityId?: string;
@@ -1132,61 +1141,40 @@ function TriEduOSAppInner() {
     );
   }
 
-  return (
-    <Suspense
-      fallback={
-        <div className="min-h-screen bg-[var(--surface-canvas)]">
-          {networkBanner}
-          <div className="p-6">
-            <div className="mx-auto max-w-6xl">
-              <WorkspaceSkeleton />
-            </div>
-          </div>
-        </div>
-      }
-    >
-      <LazyGlobalAgentProvider
-        authUser={authUser}
-        role={role}
-        activeTab={activeTab}
-        selectedChildId={selectedChildId}
-        aiSettings={aiSettings}
-        onChangeTab={handleChangeTab}
-        onSelectChild={(studentId) => setSelectedChildId(studentId)}
-        onOpenAISettings={() => handleOpenAIModal("school")}
-      >
-        {networkBanner}
-        <LazyAppShell
-          authUser={authUser}
-        role={role}
-        onSwitchDemoRole={(nextRole) => void handleSwitchDemoRole(nextRole)}
-        onSignOut={() => void handleSignOut()}
-        onSignOutAll={() => void handleSignOutAll()}
-        savedAccounts={savedAccounts}
-        switchingUserId={switchingUserId}
-        onSwitchAccount={(acc) => void handleSwitchSavedAccount(acc)}
-        onAddAccount={handleOpenAddAccount}
-        onRemoveAccount={(acc) => void handleRemoveSavedAccount(acc)}
-        activeTab={activeTab}
-        onChangeTab={handleChangeTab}
-        dashboard={dashboard}
-        providersData={providersData}
-        aiSettings={aiSettings}
-        onOpenAIModal={() => handleOpenAIModal("school")}
-        onOpenChangePassword={() => setChangePasswordOpen(true)}
-        unreadMessageCount={unreadMessageCount}
-        unreadAttendanceCount={unreadAttendanceCount}
-        unreadNotificationCount={unreadNotificationCount}
-        onUnreadNotificationCountChange={setUnreadNotificationCount}
-        onNavigateNotification={handleNavigateNotification}
-        selectedChildId={selectedChildId}
-        activeEntityLabel={activeEntityContext?.label ?? null}
-        onClearEntityFocus={() => {
-          setActiveEntityContext(null);
-          setNotificationFocus(null);
-        }}
-        onSelectSearchResult={handleSelectSearchResult}
-      >
+  const shellSharedProps = {
+    authUser,
+    role,
+    onSwitchDemoRole: (nextRole: WorkspaceRole) => void handleSwitchDemoRole(nextRole),
+    onSignOut: () => void handleSignOut(),
+    onSignOutAll: () => void handleSignOutAll(),
+    savedAccounts,
+    switchingUserId,
+    onSwitchAccount: (acc: SavedAccountItem) => void handleSwitchSavedAccount(acc),
+    onAddAccount: handleOpenAddAccount,
+    onRemoveAccount: (acc: SavedAccountItem) => void handleRemoveSavedAccount(acc),
+    activeTab,
+    onChangeTab: handleChangeTab,
+    dashboard,
+    providersData,
+    aiSettings,
+    onOpenAIModal: () => handleOpenAIModal("school"),
+    onOpenChangePassword: () => setChangePasswordOpen(true),
+    unreadMessageCount,
+    unreadAttendanceCount,
+    unreadNotificationCount,
+    onUnreadNotificationCountChange: setUnreadNotificationCount,
+    onNavigateNotification: handleNavigateNotification,
+    selectedChildId,
+    activeEntityLabel: activeEntityContext?.label ?? null,
+    onClearEntityFocus: () => {
+      setActiveEntityContext(null);
+      setNotificationFocus(null);
+    },
+    onSelectSearchResult: handleSelectSearchResult,
+  };
+
+  const workspaceBody = (
+    <>
       {((pendingJoinCode && role !== "student") || (pendingLinkCode && role !== "parent")) && (
         <div
           role="alert"
@@ -1348,6 +1336,8 @@ function TriEduOSAppInner() {
                   onRefreshUnread={() => void refreshUnreadCount("parent")}
                   notificationFocus={notificationFocus}
                   onConsumeNotificationFocus={() => setNotificationFocus(null)}
+                  externalDrawerAction={parentDrawerAction}
+                  onConsumeExternalDrawerAction={() => setParentDrawerAction(null)}
                 />
               </div>
             )}
@@ -1460,7 +1450,48 @@ function TriEduOSAppInner() {
           </Suspense>
         </ErrorBoundary>
       )}
-        </LazyAppShell>
+    </>
+  );
+
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen bg-[var(--surface-canvas)]">
+          {networkBanner}
+          <div className="p-6">
+            <div className="mx-auto max-w-6xl">
+              <WorkspaceSkeleton />
+            </div>
+          </div>
+        </div>
+      }
+    >
+      <LazyGlobalAgentProvider
+        authUser={authUser}
+        role={role}
+        activeTab={activeTab}
+        selectedChildId={selectedChildId}
+        aiSettings={aiSettings}
+        onChangeTab={handleChangeTab}
+        onSelectChild={(studentId) => setSelectedChildId(studentId)}
+        onOpenAISettings={() => handleOpenAIModal("school")}
+      >
+        {networkBanner}
+        {role === "parent" ? (
+          <LazyParentWorkbenchShell
+            {...shellSharedProps}
+            onSelectChild={(studentId) => setSelectedChildId(studentId)}
+            unreadByChild={unreadByChild}
+            onRequestBindChild={() => setParentDrawerAction({ type: "bind", seq: Date.now() })}
+            onRequestManageChildren={() =>
+              setParentDrawerAction({ type: "manage", seq: Date.now() })
+            }
+          >
+            {workspaceBody}
+          </LazyParentWorkbenchShell>
+        ) : (
+          <LazyAppShell {...shellSharedProps}>{workspaceBody}</LazyAppShell>
+        )}
       </LazyGlobalAgentProvider>
     </Suspense>
   );

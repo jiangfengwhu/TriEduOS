@@ -325,7 +325,7 @@
 
 :root:not([data-theme="dark"]) [data-role="parent"],
 [data-theme="light"] [data-role="parent"] {
-  --surface-canvas: #f8f6f2;
+  --surface-canvas: #f8f7f4;
   --surface-card: #ffffff;
   --surface-elevated: #ffffff;
   --surface-muted: #f2eee7;
@@ -340,19 +340,30 @@
   --focus-ring: rgba(158, 79, 27, 0.2);
 }
 
-.parent-warm-hero {
-  background: linear-gradient(135deg, #3f2717 0%, #5c3822 55%, #73462a 100%);
-}
-
-[data-theme="dark"] .parent-warm-hero {
-  background: linear-gradient(135deg, #5b371e 0%, #684024 55%, #734729 100%);
-  border: 1px solid rgba(245, 158, 11, 0.25);
-}
-
-.parent-editorial-card {
+.parent-editorial-card,
+.parent-journal-card {
   background-color: var(--surface-card);
   border: 1px solid var(--surface-border);
   box-shadow: var(--shadow-card);
+}
+
+.parent-bottom-nav {
+  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 0.5rem);
+  box-shadow: 0 -4px 20px -4px rgba(17, 24, 39, 0.06);
+}
+
+[data-theme="dark"] .parent-bottom-nav {
+  box-shadow: 0 -4px 24px -4px rgba(0, 0, 0, 0.45);
+}
+
+.parent-main-safe-bottom {
+  padding-bottom: calc(5.5rem + env(safe-area-inset-bottom, 0px));
+}
+
+@media (min-width: 1024px) {
+  .parent-main-safe-bottom {
+    padding-bottom: 3rem;
+  }
 }
 
 .parent-report-card {

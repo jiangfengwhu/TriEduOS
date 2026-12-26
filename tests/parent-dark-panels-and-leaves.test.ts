@@ -6,13 +6,14 @@ import type { LeaveRequest } from "../src/shared/types";
 
 const PARENT_COMPONENTS_DIR = path.resolve(process.cwd(), "src/client/components/parent");
 
-const EXPECTED_SIX_PARENT_PANELS = [
+const EXPECTED_PARENT_COMPONENTS = [
   "ParentLinkChildCard.tsx",
   "ParentMessagingPanel.tsx",
   "ParentOverviewTimelinePanel.tsx",
   "ParentTimetableNoticesPanel.tsx",
   "ParentUnlinkedGuard.tsx",
   "ParentWeeklyReportPanel.tsx",
+  "ParentWorkbenchShell.tsx",
 ];
 
 function createLeaveRequest(overrides: Partial<LeaveRequest> & { id: string }): LeaveRequest {
@@ -50,7 +51,7 @@ describe("家长端 6 个核心面板暗黑模式语义样式守卫", () => {
       .readdirSync(PARENT_COMPONENTS_DIR)
       .filter((name) => name.endsWith(".tsx"))
       .sort();
-    expect(actualFiles).toEqual(EXPECTED_SIX_PARENT_PANELS);
+    expect(actualFiles).toEqual(EXPECTED_PARENT_COMPONENTS);
 
     const hardcodedPaletteRegex =
       /\b(?:(?:hover|focus|focus-visible|active|before|after|sm|md|lg|xl|disabled):)*(?:bg|text|border|ring|decoration|from|to|via)-(?:white|black|slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)(?:-\d{2,3})?(?:\/\d+)?\b/g;
