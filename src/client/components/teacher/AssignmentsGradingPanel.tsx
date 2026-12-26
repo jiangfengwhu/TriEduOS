@@ -34,6 +34,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type SubmitEv
 import type {
   AgentFocusedEntity,
   AIGradeSuggestion,
+  AnswerReleasePolicy,
   AssignmentCategory,
   AssignmentItem,
   AssignmentLatePolicy,
@@ -43,7 +44,9 @@ import type {
   ClassStudyGroup,
   ClientAISettings,
   LessonPlanToAssignmentDraft,
+  MultiSelectScoringMode,
   QuestionScoreItem,
+  RegradeSummaryResponse,
   RubricScoreItem,
   SchoolClassSummary,
   StorageObjectSummary,
@@ -72,6 +75,9 @@ import {
   listClassStudents,
   listClassStudyGroups,
   listCommentTemplatesApi,
+  executeRegradeAssignment,
+  previewRegradeAssignment,
+  releaseAssignmentAnswers,
   remindMissingSubmissions,
   requestAIGradeSuggestion,
   returnSubmissionForRevision,
@@ -287,6 +293,15 @@ export function AssignmentsGradingPanel({
   const [lateWindowMinutes, setLateWindowMinutes] = useState<number>(60);
   const [lateDeductPercent, setLateDeductPercent] = useState<number>(10);
   const [autoRemindBeforeMinutes, setAutoRemindBeforeMinutes] = useState<string>("");
+  const [answerReleasePolicy, setAnswerReleasePolicy] = useState<AnswerReleasePolicy>("immediate");
+  const [multiSelectScoring, setMultiSelectScoring] = useState<MultiSelectScoringMode>("all_or_nothing");
+  const [timeLimitGraceSeconds, setTimeLimitGraceSeconds] = useState<number>(30);
+  const [shuffleQuestions, setShuffleQuestions] = useState<boolean>(false);
+  const [shuffleOptions, setShuffleOptions] = useState<boolean>(false);
+  const [releasingAnswers, setReleasingAnswers] = useState(false);
+  const [regradePreview, setRegradePreview] = useState<RegradeSummaryResponse | null>(null);
+  const [loadingRegradePreview, setLoadingRegradePreview] = useState(false);
+  const [executingRegrade, setExecutingRegrade] = useState(false);
   const [maxScore, setMaxScore] = useState(100);
   const [attachmentKey, setAttachmentKey] = useState<string>("");
   const [questions, setQuestions] = useState<AssignmentQuestion[]>([]);
@@ -541,6 +556,11 @@ export function AssignmentsGradingPanel({
     setLateWindowMinutes(60);
     setLateDeductPercent(10);
     setAutoRemindBeforeMinutes("");
+    setAnswerReleasePolicy("immediate");
+    setMultiSelectScoring("all_or_nothing");
+    setTimeLimitGraceSeconds(30);
+    setShuffleQuestions(false);
+    setShuffleOptions(false);
     setMaxScore(100);
     setAttachmentKey("");
     setQuestions([]);
@@ -903,6 +923,13 @@ export function AssignmentsGradingPanel({
         ? String(asg.autoRemindBeforeMinutes)
         : "",
     );
+    setAnswerReleasePolicy(asg.answerReleasePolicy ?? "immediate");
+    setMultiSelectScoring(asg.multiSelectScoring ?? "all_or_nothing");
+    setTimeLimitGraceSeconds(
+      typeof asg.timeLimitGraceSeconds === "number" ? asg.timeLimitGraceSeconds : 30,
+    );
+    setShuffleQuestions(Boolean(asg.shuffleQuestions));
+    setShuffleOptions(Boolean(asg.shuffleOptions));
     setMaxScore(asg.maxScore);
     setAttachmentKey(asg.attachmentKey ?? "");
     setQuestions(asg.questions ?? []);
@@ -1032,6 +1059,11 @@ export function AssignmentsGradingPanel({
         lateDeductPercent:
           latePolicy === "deduct" ? Math.max(1, Math.min(100, Math.round(lateDeductPercent))) : 0,
         autoRemindBeforeMinutes: parsedAutoRemind,
+        answerReleasePolicy,
+        multiSelectScoring,
+        timeLimitGraceSeconds: Math.max(0, Math.min(600, Math.round(timeLimitGraceSeconds))),
+        shuffleQuestions,
+        shuffleOptions,
       };
       if (editingId) {
         const updatePayload = {
@@ -1139,6 +1171,65 @@ export function AssignmentsGradingPanel({
       setActionError(getLocalizedErrorMessage(err, t));
     } finally {
       setRemindingMissing(false);
+    }
+  }
+
+  async function handleReleaseAnswers() {
+    if (!activeAssignment || releasingAnswers) return;
+    setReleasingAnswers(true);
+    setActionError(null);
+    setGradeNotice(null);
+    try {
+      const res = await releaseAssignmentAnswers(activeAssignment.id);
+      setAssignments((prev) =>
+        prev.map((a) => (a.id === activeAssignment.id ? { ...a, ...res.assignment } : a)),
+      );
+      setGradeNotice(
+        locale === "en"
+          ? "Standard answers have been released to students."
+          : "已向全班学生公布标准答案与逐题解析。",
+      );
+    } catch (err) {
+      setActionError(getLocalizedErrorMessage(err, t));
+    } finally {
+      setReleasingAnswers(false);
+    }
+  }
+
+  async function handlePreviewRegrade() {
+    if (!activeAssignment || loadingRegradePreview) return;
+    setLoadingRegradePreview(true);
+    setActionError(null);
+    setGradeNotice(null);
+    try {
+      const res = await previewRegradeAssignment(activeAssignment.id);
+      setRegradePreview(res);
+    } catch (err) {
+      setActionError(getLocalizedErrorMessage(err, t));
+    } finally {
+      setLoadingRegradePreview(false);
+    }
+  }
+
+  async function handleExecuteRegrade() {
+    if (!activeAssignment || executingRegrade) return;
+    setExecutingRegrade(true);
+    setActionError(null);
+    setGradeNotice(null);
+    try {
+      const res = await executeRegradeAssignment(activeAssignment.id);
+      setRegradePreview(null);
+      await handleInspectSubmissions(activeAssignment);
+      setGradeNotice(
+        locale === "en"
+          ? `Bulk regrade completed: ${res.affectedCount}/${res.totalSubmissions} submissions updated (avg delta ${res.averageDelta >= 0 ? "+" : ""}${res.averageDelta}).`
+          : `批量重算完成：共更新 ${res.affectedCount}/${res.totalSubmissions} 份提交（平均分变化 ${res.averageDelta >= 0 ? "+" : ""}${res.averageDelta} 分），主观题评分已保留。`,
+      );
+      await onRefreshDashboard();
+    } catch (err) {
+      setActionError(getLocalizedErrorMessage(err, t));
+    } finally {
+      setExecutingRegrade(false);
     }
   }
 
@@ -2622,6 +2713,97 @@ export function AssignmentsGradingPanel({
               </button>
             )}
 
+            {/* Quiz Answer Release & Bulk Objective Regrade Actions */}
+            {activeAssignment && (
+              <div className="mb-2.5 space-y-2">
+                {activeAssignment.answerReleasePolicy === "manual" && (
+                  <button
+                    type="button"
+                    disabled={releasingAnswers || Boolean(activeAssignment.answersReleasedAt)}
+                    onClick={() => void handleReleaseAnswers()}
+                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] hover:text-[var(--role-soft-ink)] disabled:opacity-60"
+                  >
+                    <Eye className="h-3.5 w-3.5" />
+                    <span>
+                      {activeAssignment.answersReleasedAt
+                        ? locale === "en"
+                          ? "Answers Released"
+                          : "标准答案已公布"
+                        : releasingAnswers
+                          ? locale === "en"
+                            ? "Releasing..."
+                            : "正在公布答案..."
+                          : locale === "en"
+                            ? "Release Answers Now"
+                            : "手动公布标准答案"}
+                    </span>
+                  </button>
+                )}
+
+                {Boolean(activeAssignment.questions?.some((q) => Boolean(q.answerKey?.trim()))) && (
+                  <button
+                    type="button"
+                    disabled={loadingRegradePreview || executingRegrade}
+                    onClick={() => void handlePreviewRegrade()}
+                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] hover:text-[var(--role-soft-ink)] disabled:opacity-60"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span>
+                      {loadingRegradePreview
+                        ? locale === "en"
+                          ? "Calculating..."
+                          : "正在计算重算影响..."
+                        : locale === "en"
+                          ? "Preview Objective Regrade"
+                          : "客观题一键重算预览"}
+                    </span>
+                  </button>
+                )}
+
+                {regradePreview && regradePreview.assignmentId === activeAssignment.id && (
+                  <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-xs">
+                    <div className="flex items-center justify-between font-semibold text-slate-800">
+                      <span>{locale === "en" ? "Regrade Preview" : "批量重算预览"}</span>
+                      <span className="tabular-nums text-[11px] text-[var(--role-soft-ink)]">
+                        {locale === "en"
+                          ? `${regradePreview.affectedCount}/${regradePreview.totalSubmissions} affected`
+                          : `影响 ${regradePreview.affectedCount}/${regradePreview.totalSubmissions} 人`}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-600 tabular-nums">
+                      {locale === "en"
+                        ? `Avg score delta: ${regradePreview.averageDelta >= 0 ? "+" : ""}${regradePreview.averageDelta}. Subjective scores & comments are preserved.`
+                        : `平均分变化：${regradePreview.averageDelta >= 0 ? "+" : ""}${regradePreview.averageDelta} 分（严格保留主观题评分与评语）。`}
+                    </p>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={executingRegrade || regradePreview.totalSubmissions === 0}
+                        onClick={() => void handleExecuteRegrade()}
+                        className="flex-1 rounded-lg bg-[var(--role-primary)] px-2.5 py-1.5 text-[11px] font-semibold text-white transition hover:opacity-90 disabled:opacity-50"
+                      >
+                        {executingRegrade
+                          ? locale === "en"
+                            ? "Regrading..."
+                            : "正在重算..."
+                          : locale === "en"
+                            ? "Confirm Regrade"
+                            : "确认批量重算"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={executingRegrade}
+                        onClick={() => setRegradePreview(null)}
+                        className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-600 hover:bg-slate-100"
+                      >
+                        {locale === "en" ? "Cancel" : "取消"}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Search */}
             <div className="relative mb-2.5">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ink-muted)]" />
@@ -2661,6 +2843,14 @@ export function AssignmentsGradingPanel({
                           {pick(sub.studentName, sub.studentNameEn)}
                         </span>
                         <div className="flex shrink-0 items-center gap-1">
+                          {sub.timedOut && (
+                            <span
+                              title={sub.timeoutReason || undefined}
+                              className="rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800"
+                            >
+                              {locale === "en" ? "Timed Out" : "超时"}
+                            </span>
+                          )}
                           {(sub.isLate || sub.status === "late") && sub.status === "graded" && (
                             <span className="rounded-md bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700">
                               {t.assignmentPolicy.lateBadge}
@@ -3948,6 +4138,106 @@ export function AssignmentsGradingPanel({
                       <option value="360">{t.assignmentPolicy.autoRemind6h}</option>
                       <option value="1440">{t.assignmentPolicy.autoRemind24h}</option>
                     </select>
+                  </div>
+                </div>
+
+                {/* Quiz Anti-Cheat & Scoring Policy */}
+                <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                  <div className="text-xs font-semibold text-slate-700">
+                    {locale === "en"
+                      ? "Quiz Anti-Cheat & Objective Scoring Policy"
+                      : "测验防作弊与客观题计分策略"}
+                  </div>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-slate-600">
+                        {locale === "en" ? "Answer Release Policy" : "答案公布策略"}
+                      </label>
+                      <select
+                        value={answerReleasePolicy}
+                        onChange={(e) =>
+                          setAnswerReleasePolicy(e.target.value as AnswerReleasePolicy)
+                        }
+                        className="w-full rounded-xl border border-slate-200 bg-[var(--surface-card)] px-2.5 py-1.5 text-xs font-medium"
+                      >
+                        <option value="immediate">
+                          {locale === "en" ? "Immediately after grading" : "批改后立即公布"}
+                        </option>
+                        <option value="after_due">
+                          {locale === "en" ? "After due date" : "截止时间后统一公布"}
+                        </option>
+                        <option value="manual">
+                          {locale === "en" ? "Manual teacher release" : "教师手动公布"}
+                        </option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-slate-600">
+                        {locale === "en" ? "Multi-Select Scoring" : "多选题计分模式"}
+                      </label>
+                      <select
+                        value={multiSelectScoring}
+                        onChange={(e) =>
+                          setMultiSelectScoring(e.target.value as MultiSelectScoringMode)
+                        }
+                        className="w-full rounded-xl border border-slate-200 bg-[var(--surface-card)] px-2.5 py-1.5 text-xs font-medium"
+                      >
+                        <option value="all_or_nothing">
+                          {locale === "en" ? "All or nothing" : "全对得分（漏选 0 分）"}
+                        </option>
+                        <option value="half_for_partial">
+                          {locale === "en" ? "Half credit for partial" : "漏选得一半（错选 0 分）"}
+                        </option>
+                        <option value="proportional">
+                          {locale === "en" ? "Proportional to correct" : "按命中比例计分"}
+                        </option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-slate-600">
+                        {locale === "en" ? "Time Limit Grace (sec)" : "限时提交宽限（秒）"}
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={600}
+                        value={timeLimitGraceSeconds}
+                        onChange={(e) =>
+                          setTimeLimitGraceSeconds(
+                            Math.max(0, Math.min(600, Number(e.target.value) || 0)),
+                          )
+                        }
+                        className="w-full rounded-xl border border-slate-200 bg-[var(--surface-card)] px-2.5 py-1.5 text-xs tabular-nums"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-4 pt-0.5 text-xs text-slate-700">
+                    <label className="inline-flex cursor-pointer items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={shuffleQuestions}
+                        onChange={(e) => setShuffleQuestions(e.target.checked)}
+                        className="h-3.5 w-3.5 rounded border-slate-300"
+                      />
+                      <span>
+                        {locale === "en"
+                          ? "Shuffle question order per student"
+                          : "按学生确定性乱序展示题目"}
+                      </span>
+                    </label>
+                    <label className="inline-flex cursor-pointer items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={shuffleOptions}
+                        onChange={(e) => setShuffleOptions(e.target.checked)}
+                        className="h-3.5 w-3.5 rounded border-slate-300"
+                      />
+                      <span>
+                        {locale === "en"
+                          ? "Shuffle choice options per student"
+                          : "按学生确定性乱序展示选项"}
+                      </span>
+                    </label>
                   </div>
                 </div>
 

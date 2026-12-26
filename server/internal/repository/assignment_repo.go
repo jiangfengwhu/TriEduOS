@@ -196,6 +196,12 @@ type AssignmentRecord struct {
 	LateDeductPercent       int
 	AutoRemindBeforeMinutes *int
 	AutoRemindedAt          *time.Time
+	AnswerReleasePolicy     string
+	AnswersReleasedAt       *time.Time
+	ShuffleQuestions        bool
+	ShuffleOptions          bool
+	TimeLimitGraceSeconds   int
+	MultiSelectScoring      string
 	CreatedAt               time.Time
 }
 
@@ -212,6 +218,8 @@ func (r *AssignmentRepository) GetAssignmentByID(ctx context.Context, id string)
 		        time_limit_minutes,
 		        target_student_ids_json, target_group_ids_json, late_policy,
 		        late_window_minutes, late_deduct_percent, auto_remind_before_minutes, auto_reminded_at,
+		        answer_release_policy, answers_released_at, shuffle_questions, shuffle_options,
+		        time_limit_grace_seconds, multi_select_scoring,
 		        created_at
 		 FROM assignments WHERE id = $1 LIMIT 1`,
 		id,
@@ -222,6 +230,8 @@ func (r *AssignmentRepository) GetAssignmentByID(ctx context.Context, id string)
 		&a.TextbookID, &a.ChapterID, &a.KnowledgePtsJSON, &a.TimeLimitMinutes,
 		&a.TargetStudentIDsJSON, &a.TargetGroupIDsJSON, &a.LatePolicy,
 		&a.LateWindowMinutes, &a.LateDeductPercent, &a.AutoRemindBeforeMinutes, &a.AutoRemindedAt,
+		&a.AnswerReleasePolicy, &a.AnswersReleasedAt, &a.ShuffleQuestions, &a.ShuffleOptions,
+		&a.TimeLimitGraceSeconds, &a.MultiSelectScoring,
 		&a.CreatedAt,
 	)
 	if err != nil {
