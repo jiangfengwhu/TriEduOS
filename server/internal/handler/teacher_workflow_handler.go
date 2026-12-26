@@ -45,6 +45,13 @@ func (h *TeacherWorkflowHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.PUT("/teacher/comment-templates/:id", teacherOrAdmin, h.updateCommentTemplate)
 	api.DELETE("/teacher/comment-templates/:id", teacherOrAdmin, h.deleteCommentTemplate)
 
+	// 多档位量规模板库（个人 & 校本共享）
+	api.GET("/teacher/rubric-templates", teacherOrAdmin, h.listRubricTemplates)
+	api.POST("/teacher/rubric-templates", teacherOrAdmin, h.createRubricTemplate)
+	api.PUT("/teacher/rubric-templates/:id", teacherOrAdmin, h.updateRubricTemplate)
+	api.DELETE("/teacher/rubric-templates/:id", teacherOrAdmin, h.deleteRubricTemplate)
+	api.POST("/teacher/rubric-templates/from-assignment", teacherOrAdmin, h.collectRubricFromAssignment)
+
 	// Class Gradebook Weights
 	api.GET("/classes/:classId/gradebook/weights", teacherOrAdmin, h.getClassGradebookWeights)
 	api.PUT("/classes/:classId/gradebook/weights", teacherOrAdmin, h.updateClassGradebookWeights)
@@ -185,6 +192,71 @@ func (h *TeacherWorkflowHandler) deleteCommentTemplate(c *gin.Context) {
 		}
 	}
 	c.JSON(http.StatusOK, gin.H{"deleted": true})
+}
+
+func (h *TeacherWorkflowHandler) listRubricTemplates(c *gin.Context) {
+	user := h.currentUser(c)
+	items, err := h.svc.ListRubricTemplates(c.Request.Context(), user, repository.RubricTemplateFilter{
+		Scope:       c.Query("scope"),
+		SubjectCode: c.Query("subjectCode"),
+		Q:           c.Query("q"),
+	})
+	h.writeJSON(c, http.StatusOK, gin.H{"templates": items}, err)
+}
+
+func (h *TeacherWorkflowHandler) createRubricTemplate(c *gin.Context) {
+	user := h.currentUser(c)
+	var in service.RubricTemplateInput
+	if !h.bindJSON(c, &in, false) {
+		return
+	}
+	item, err := h.svc.CreateRubricTemplate(c.Request.Context(), user, in)
+	h.writeJSON(c, http.StatusCreated, gin.H{"template": item}, err)
+}
+
+func (h *TeacherWorkflowHandler) updateRubricTemplate(c *gin.Context) {
+	user := h.currentUser(c)
+	var in service.RubricTemplateInput
+	if !h.bindJSON(c, &in, false) {
+		return
+	}
+	item, err := h.svc.UpdateRubricTemplate(c.Request.Context(), user, c.Param("id"), in)
+	h.writeJSON(c, http.StatusOK, gin.H{"template": item}, err)
+}
+
+func (h *TeacherWorkflowHandler) deleteRubricTemplate(c *gin.Context) {
+	user := h.currentUser(c)
+	ctx := c.Request.Context()
+	templateID := c.Param("id")
+	if err := h.svc.DeleteRubricTemplate(ctx, user, templateID); err != nil {
+		h.writeError(c, err)
+		return
+	}
+	if h.auditSvc != nil && user != nil {
+		if err := h.auditSvc.Record(ctx, service.AuditRecordInput{
+			SchoolID:      user.SchoolID,
+			ActorID:       user.ID,
+			ActorRole:     user.Role,
+			Action:        "rubric_template.delete",
+			ResourceType:  "rubric_template",
+			ResourceID:    templateID,
+			AfterSnapshot: map[string]any{"deleted": true},
+		}); err != nil {
+			h.writeError(c, err)
+			return
+		}
+	}
+	c.JSON(http.StatusOK, gin.H{"deleted": true})
+}
+
+func (h *TeacherWorkflowHandler) collectRubricFromAssignment(c *gin.Context) {
+	user := h.currentUser(c)
+	var in service.CollectRubricFromAssignmentInput
+	if !h.bindJSON(c, &in, false) {
+		return
+	}
+	item, err := h.svc.CollectRubricFromAssignment(c.Request.Context(), user, in)
+	h.writeJSON(c, http.StatusCreated, gin.H{"template": item}, err)
 }
 
 func (h *TeacherWorkflowHandler) getClassGradebookWeights(c *gin.Context) {

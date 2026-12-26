@@ -1123,7 +1123,7 @@ func (r *AuthRepository) ListLinkedChildren(ctx context.Context, parentUserID st
 		),
 		sub_stats AS (
 			SELECT s.student_user_id,
-			       AVG(s.score) FILTER (WHERE s.score IS NOT NULL) AS avg_score,
+			       AVG(s.score) FILTER (WHERE s.score IS NOT NULL AND COALESCE(s.grade_release_status, 'released') = 'released') AS avg_score,
 			       COUNT(*) FILTER (WHERE s.status IN ('submitted', 'graded')) AS completed_cnt
 			FROM submissions s
 			WHERE s.student_user_id IN (SELECT student_id FROM linked)

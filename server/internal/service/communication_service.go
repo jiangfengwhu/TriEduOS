@@ -1905,7 +1905,7 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 				        gc.class_name, gc.class_name_en,
 				        sc.name_zh, sc.name_en,
 				        s.status, s.score, s.feedback, s.ai_suggested_score, s.ai_feedback_json,
-				        s.submitted_at, s.graded_at
+				        s.submitted_at, s.graded_at, COALESCE(s.grade_release_status, 'released'), COALESCE(s.is_late, FALSE)
 				 FROM assignments a
 				 JOIN grades_classes gc ON gc.id = a.class_id
 				 LEFT JOIN subjects_courses sc ON sc.id = a.course_id
@@ -1926,16 +1926,27 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 						cnzh, cnen, subStatus, feedback, aiFBJSON                                             *string
 						score, aiSuggested                                                                    *float64
 						subAt, gradAt                                                                         *time.Time
+						gradeReleaseStatus                                                                    *string
+						isLateFlag                                                                            bool
 					)
 					if asgRows.Scan(
 						&id, &cid, &courseID, &tzh, &ten, &atype, &dueAt, &maxScore, &status,
 						&latePolicy, &lateWindowMinutes, &lateDeductPercent, &targetIDsJSON,
 						&cname, &cnameEn, &cnzh, &cnen,
 						&subStatus, &score, &feedback, &aiSuggested, &aiFBJSON, &subAt, &gradAt,
+						&gradeReleaseStatus, &isLateFlag,
 					) == nil {
-						st := "pending"
+						rawSt := "pending"
 						if subStatus != nil && *subStatus != "" {
-							st = *subStatus
+							rawSt = *subStatus
+						}
+						st, gradePendingRelease := EffectiveStatusForStudentOrParent(rawSt, derefStr(gradeReleaseStatus), isLateFlag)
+						if gradePendingRelease {
+							score = nil
+							feedback = nil
+							aiSuggested = nil
+							aiFBJSON = nil
+							gradAt = nil
 						}
 						switch st {
 						case "submitted", "graded", "late":
@@ -1975,6 +1986,8 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 							"lateDeductPercent": policyMeta.LateDeductPercent, "lateCutoffAt": policyMeta.LateCutoffAt,
 							"isTargeted": policyMeta.IsTargeted,
 							"submissionStatus": st, "score": score, "feedback": feedback,
+							"gradeReleaseStatus": NormalizeGradeReleaseStatus(derefStr(gradeReleaseStatus)),
+							"gradePendingRelease": gradePendingRelease,
 							"aiSuggestedScore": aiSuggested, "aiFeedback": aiFB,
 							"submittedAt": repository.FormatISOPtr(subAt), "gradedAt": repository.FormatISOPtr(gradAt),
 						})
@@ -2617,7 +2630,8 @@ func (s *CommunicationService) GetUnifiedParentFeed(ctx context.Context, parent 
 				        COALESCE(NULLIF(BTRIM(a.target_student_ids_json), ''), '[]'),
 				        gc.class_name, gc.class_name_en,
 				        sc.name_zh, sc.name_en,
-				        s.status, s.score, s.feedback, s.submitted_at, s.graded_at
+				        s.status, s.score, s.feedback, s.submitted_at, s.graded_at,
+				        COALESCE(s.grade_release_status, 'released'), COALESCE(s.is_late, FALSE)
 				 FROM class_enrollments ce
 				 JOIN assignments a ON a.class_id = ce.class_id
 				 JOIN grades_classes gc ON gc.id = a.class_id
@@ -2644,12 +2658,15 @@ func (s *CommunicationService) GetUnifiedParentFeed(ctx context.Context, parent 
 						cnzh, cnen, subStatus, feedback                                                            *string
 						score                                                                                      *float64
 						subAt, gradAt                                                                              *time.Time
+						gradeReleaseStatus                                                                         *string
+						isLateFlag                                                                                 bool
 					)
 					if asgRows.Scan(
 						&sid, &id, &cid, &courseID, &tzh, &ten, &atype, &dueAt, &maxScore, &status,
 						&latePolicy, &lateWindowMinutes, &lateDeductPercent, &targetIDsJSON,
 						&cname, &cnameEn, &cnzh, &cnen,
 						&subStatus, &score, &feedback, &subAt, &gradAt,
+						&gradeReleaseStatus, &isLateFlag,
 					) != nil {
 						continue
 					}
@@ -2670,9 +2687,15 @@ func (s *CommunicationService) GetUnifiedParentFeed(ctx context.Context, parent 
 					}
 					stRow.total++
 
-					st := "pending"
+					rawSt := "pending"
 					if subStatus != nil && *subStatus != "" {
-						st = *subStatus
+						rawSt = *subStatus
+					}
+					st, gradePendingRelease := EffectiveStatusForStudentOrParent(rawSt, derefStr(gradeReleaseStatus), isLateFlag)
+					if gradePendingRelease {
+						score = nil
+						feedback = nil
+						gradAt = nil
 					}
 					switch st {
 					case "submitted", "graded", "late":

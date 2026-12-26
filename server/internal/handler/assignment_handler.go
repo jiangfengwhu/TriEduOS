@@ -43,6 +43,7 @@ func (h *AssignmentHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.POST("/assignments/:assignmentId/clone", teacherOrAdmin, h.cloneAssignment)
 	api.POST("/assignments/:assignmentId/remind-missing", teacherOrAdmin, h.remindMissing)
 	api.POST("/assignments/:assignmentId/release-answers", teacherOrAdmin, h.releaseAnswers)
+	api.POST("/assignments/:assignmentId/release-grades", teacherOrAdmin, h.releaseGrades)
 	api.POST("/assignments/:assignmentId/regrade/preview", teacherOrAdmin, h.previewRegrade)
 	api.POST("/assignments/:assignmentId/regrade", teacherOrAdmin, h.executeRegrade)
 	api.PUT("/assignments/:assignmentId", teacherOrAdmin, h.updateAssignment)
@@ -55,6 +56,8 @@ func (h *AssignmentHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.POST("/assignments/:assignmentId/submit", studentOnly, h.submitAssignment)
 	api.POST("/student/assignments/:assignmentId/unsubmit", studentOnly, h.unsubmitAssignment)
 	api.PUT("/submissions/:submissionId/grade", teacherOrAdmin, h.gradeSubmission)
+	api.PUT("/submissions/:submissionId/release", teacherOrAdmin, h.setSubmissionGradeRelease)
+	api.GET("/submissions/:submissionId/versions", anyAuth, h.listSubmissionVersions)
 	api.POST("/submissions/:submissionId/return", teacherOrAdmin, h.returnSubmission)
 	api.GET("/classes/:classId/gradebook", teacherOrAdmin, h.getClassGradebook)
 	api.PUT("/classes/:classId/assignments/:assignmentId/students/:studentId/grade", teacherOrAdmin, h.upsertGradebookCell)
@@ -170,6 +173,12 @@ func (h *AssignmentHandler) releaseAnswers(c *gin.Context) {
 	h.writeJSON(c, http.StatusOK, gin.H{"assignment": updated}, err)
 }
 
+func (h *AssignmentHandler) releaseGrades(c *gin.Context) {
+	user := h.currentUser(c)
+	res, err := h.svc.ReleaseAssignmentGrades(c.Request.Context(), user, c.Param("assignmentId"))
+	h.writeJSON(c, http.StatusOK, res, err)
+}
+
 func (h *AssignmentHandler) previewRegrade(c *gin.Context) {
 	user := h.currentUser(c)
 	res, err := h.svc.PreviewRegradeAssignment(c.Request.Context(), user, c.Param("assignmentId"))
@@ -244,6 +253,24 @@ func (h *AssignmentHandler) gradeSubmission(c *gin.Context) {
 	}
 	sub, err := h.svc.GradeSubmission(c.Request.Context(), user, c.Param("submissionId"), in)
 	h.writeJSON(c, http.StatusOK, gin.H{"submission": sub}, err)
+}
+
+func (h *AssignmentHandler) setSubmissionGradeRelease(c *gin.Context) {
+	user := h.currentUser(c)
+	var in struct {
+		Release bool `json:"release"`
+	}
+	if !h.bindJSON(c, &in, false) {
+		return
+	}
+	sub, err := h.svc.SetSubmissionGradeRelease(c.Request.Context(), user, c.Param("submissionId"), in.Release)
+	h.writeJSON(c, http.StatusOK, gin.H{"submission": sub}, err)
+}
+
+func (h *AssignmentHandler) listSubmissionVersions(c *gin.Context) {
+	user := h.currentUser(c)
+	res, err := h.svc.ListSubmissionVersions(c.Request.Context(), user, c.Param("submissionId"))
+	h.writeJSON(c, http.StatusOK, res, err)
 }
 
 func (h *AssignmentHandler) returnSubmission(c *gin.Context) {

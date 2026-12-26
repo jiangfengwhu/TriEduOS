@@ -39,6 +39,7 @@ import {
   isAssignmentOverdue,
 } from "../../lib/parent-hub";
 import { localizeSubjectName } from "../../lib/subject";
+import { isGradePendingReleaseForViewer } from "../../lib/rubricUtils";
 import { EmptyState } from "../ui/EmptyState";
 import { InlineContextualAgentBar } from "../agent/InlineContextualAgentBar";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
@@ -477,6 +478,7 @@ export function ParentOverviewTimelinePanel({
   const renderAssignmentCard = (asg: ParentChildAssignmentItem) => {
     const isOverduePending = isAssignmentOverdue(asg, nowMs);
     const isReturned = asg.submissionStatus === "returned";
+    const isPendingRelease = isGradePendingReleaseForViewer(asg);
     const isHighlighted = highlightedEntityId === asg.id;
     const lateHint = renderLatePolicyHint(asg);
     return (
@@ -515,7 +517,15 @@ export function ParentOverviewTimelinePanel({
               </p>
             )}
           </div>
-          {typeof asg.score === "number" ? (
+          {isPendingRelease ? (
+            <span
+              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--tone-warning-bg)] px-2.5 py-0.5 font-semibold text-[var(--tone-warning-ink)]"
+              data-testid="parent-grade-pending-release-badge"
+            >
+              <Clock className="h-3 w-3" />
+              成绩待发布
+            </span>
+          ) : typeof asg.score === "number" ? (
             <span className="shrink-0 rounded-full bg-[var(--tone-success-bg)] px-2.5 py-0.5 font-bold text-[var(--tone-success-ink)] tabular-nums">
               {asg.score}/{asg.maxScore}
             </span>
@@ -535,7 +545,13 @@ export function ParentOverviewTimelinePanel({
           )}
         </div>
 
-        {asg.feedback && (
+        {isPendingRelease && (
+          <div className="mt-2 rounded-lg border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2.5 py-1.5 text-[11px] text-[var(--tone-warning-ink)]">
+            老师已完成批改，成绩与评语将在全班统一放分后为您展示。
+          </div>
+        )}
+
+        {!isPendingRelease && asg.feedback && (
           <div className="mt-2 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] p-2.5 text-[var(--ink-primary)]">
             <span className="font-semibold text-[var(--ink-primary)]">
               {t.parent.gradesTeacherFeedback}:{" "}
@@ -544,7 +560,7 @@ export function ParentOverviewTimelinePanel({
           </div>
         )}
 
-        {asg.aiFeedback?.feedback && (
+        {!isPendingRelease && asg.aiFeedback?.feedback && (
           <div className="mt-2 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] p-2.5 text-[var(--role-soft-ink)]">
             <span className="inline-flex items-center gap-1 font-semibold text-[var(--role-soft-ink)]">
               <Sparkles className="h-3 w-3 text-[var(--role-primary)]" />

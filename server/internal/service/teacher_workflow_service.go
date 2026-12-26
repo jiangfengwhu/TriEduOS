@@ -864,7 +864,7 @@ func (s *TeacherWorkflowService) GetStudentProfile360(ctx context.Context, user 
 		ctx,
 		`SELECT a.id, a.title_zh, a.title_en, a.assignment_type, a.max_score, a.due_at,
 		        s.score, s.status,
-		        (SELECT AVG(s2.score) FROM submissions s2 WHERE s2.assignment_id = a.id AND s2.score IS NOT NULL) AS class_avg
+		        (SELECT AVG(s2.score) FROM submissions s2 WHERE s2.assignment_id = a.id AND s2.score IS NOT NULL AND COALESCE(s2.grade_release_status, 'released') = 'released') AS class_avg
 		 FROM assignments a
 		 LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_user_id = $2
 		 WHERE a.class_id = $1 AND a.deleted_at IS NULL AND a.status != 'draft'
@@ -1067,3 +1067,223 @@ func (s *TeacherWorkflowService) GetStudentProfile360(ctx context.Context, user 
 
 // Helper for unused fmt import safety
 var _ = fmt.Sprintf
+
+// ==================== 多档位量规模板库（个人 & 校本共享） ====================
+
+// CanReadRubricTemplate 校验量规模板读取权限：
+// - 仅同校教师或管理员可访问；
+// - 个人模板（personal）仅创建者本人可读；
+// - 校本共享模板（school）同校教师与管理员均可读。
+func CanReadRubricTemplate(user *auth.AuthUser, templateSchoolID, creatorUserID, scope string) bool {
+	if user == nil || (user.Role != "teacher" && user.Role != "admin") {
+		return false
+	}
+	if user.SchoolID == "" || user.SchoolID != templateSchoolID {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(scope), "school") {
+		return true
+	}
+	return user.ID != "" && user.ID == creatorUserID
+}
+
+// CanModifyRubricTemplate 校验量规模板修改与删除权限：
+// - 个人模板仅本人可编辑删除；
+// - 校本共享模板仅创建者或同校管理员可修改删除。
+func CanModifyRubricTemplate(user *auth.AuthUser, templateSchoolID, creatorUserID, scope string) bool {
+	if !CanReadRubricTemplate(user, templateSchoolID, creatorUserID, scope) {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(scope), "school") {
+		return user.Role == "admin" || user.ID == creatorUserID
+	}
+	return user.ID == creatorUserID
+}
+
+func normalizeRubricTemplateScope(raw string) string {
+	if strings.EqualFold(strings.TrimSpace(raw), "school") {
+		return "school"
+	}
+	return "personal"
+}
+
+type RubricTemplateInput struct {
+	Scope              string                  `json:"scope"` // "personal" | "school"
+	SubjectCode        string                  `json:"subjectCode"`
+	GradeLevel         *int                    `json:"gradeLevel"`
+	Title              string                  `json:"title"`
+	Description        string                  `json:"description"`
+	Items              []repository.RubricItem `json:"items"`
+	SourceAssignmentID *string                 `json:"sourceAssignmentId"`
+}
+
+type CollectRubricFromAssignmentInput struct {
+	AssignmentID string `json:"assignmentId"`
+	Title        string `json:"title"`
+	Description  string `json:"description"`
+	Scope        string `json:"scope"`
+	SubjectCode  string `json:"subjectCode"`
+	GradeLevel   *int   `json:"gradeLevel"`
+}
+
+func (s *TeacherWorkflowService) ListRubricTemplates(ctx context.Context, user *auth.AuthUser, f repository.RubricTemplateFilter) ([]repository.RubricTemplateItem, error) {
+	if user == nil || (user.Role != "teacher" && user.Role != "admin") || user.SchoolID == "" {
+		return nil, apierror.Forbidden("FORBIDDEN", "仅教师或学校管理员可访问量规模板库")
+	}
+	return s.repo.ListRubricTemplates(ctx, user.SchoolID, user.ID, f)
+}
+
+func (s *TeacherWorkflowService) CreateRubricTemplate(ctx context.Context, user *auth.AuthUser, in RubricTemplateInput) (*repository.RubricTemplateItem, error) {
+	if user == nil || (user.Role != "teacher" && user.Role != "admin") || user.SchoolID == "" {
+		return nil, apierror.Forbidden("FORBIDDEN", "仅教师或学校管理员可创建量规模板")
+	}
+	title := strings.TrimSpace(in.Title)
+	if title == "" {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "量规模板标题不能为空")
+	}
+	if len(in.Items) == 0 {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "量规模板至少需要包含 1 个评分维度")
+	}
+	normItems, totalPoints, err := NormalizeRubricItems(in.Items)
+	if err != nil {
+		return nil, err
+	}
+	if in.GradeLevel != nil && (*in.GradeLevel < 1 || *in.GradeLevel > 12) {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "年级必须在 1-12 之间")
+	}
+	scope := normalizeRubricTemplateScope(in.Scope)
+	subjectCode := strings.TrimSpace(in.SubjectCode)
+	if subjectCode == "" {
+		subjectCode = "general"
+	}
+	itemsJSON, _ := json.Marshal(normItems)
+	id := auth.NewID("rub", 10)
+	now := time.Now().UTC()
+	_, err = s.repo.Pool().Exec(
+		ctx,
+		`INSERT INTO rubric_templates (
+		   id, school_id, creator_user_id, scope, subject_code, grade_level,
+		   title, description, items_json, total_points, source_assignment_id,
+		   usage_count, created_at, updated_at
+		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 0, $12, $12)`,
+		id, user.SchoolID, user.ID, scope, subjectCode, in.GradeLevel,
+		title, strings.TrimSpace(in.Description), string(itemsJSON), totalPoints, in.SourceAssignmentID,
+		now,
+	)
+	if err != nil {
+		return nil, apierror.Internal("创建量规模板失败")
+	}
+	return s.repo.GetRubricTemplateByID(ctx, id)
+}
+
+func (s *TeacherWorkflowService) UpdateRubricTemplate(ctx context.Context, user *auth.AuthUser, id string, in RubricTemplateInput) (*repository.RubricTemplateItem, error) {
+	existing, err := s.repo.GetRubricTemplateByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if !CanModifyRubricTemplate(user, existing.SchoolID, existing.CreatorUserID, existing.Scope) {
+		return nil, apierror.Forbidden("FORBIDDEN", "您无权修改该量规模板")
+	}
+	title := strings.TrimSpace(in.Title)
+	if title == "" {
+		title = existing.Title
+	}
+	desc := strings.TrimSpace(in.Description)
+	if in.Description == "" {
+		desc = existing.Description
+	}
+	scope := existing.Scope
+	if strings.TrimSpace(in.Scope) != "" {
+		scope = normalizeRubricTemplateScope(in.Scope)
+	}
+	subjectCode := existing.SubjectCode
+	if strings.TrimSpace(in.SubjectCode) != "" {
+		subjectCode = strings.TrimSpace(in.SubjectCode)
+	}
+	gradeLevel := existing.GradeLevel
+	if in.GradeLevel != nil {
+		if *in.GradeLevel < 1 || *in.GradeLevel > 12 {
+			return nil, apierror.BadRequest("VALIDATION_ERROR", "年级必须在 1-12 之间")
+		}
+		gradeLevel = in.GradeLevel
+	}
+	items := existing.Items
+	totalPoints := existing.TotalPoints
+	if in.Items != nil {
+		if len(in.Items) == 0 {
+			return nil, apierror.BadRequest("VALIDATION_ERROR", "量规模板至少需要包含 1 个评分维度")
+		}
+		normItems, calcTotal, normErr := NormalizeRubricItems(in.Items)
+		if normErr != nil {
+			return nil, normErr
+		}
+		items = normItems
+		totalPoints = calcTotal
+	}
+	itemsJSON, _ := json.Marshal(items)
+	now := time.Now().UTC()
+	_, err = s.repo.Pool().Exec(
+		ctx,
+		`UPDATE rubric_templates
+		 SET scope = $1, subject_code = $2, grade_level = $3,
+		     title = $4, description = $5, items_json = $6, total_points = $7,
+		     updated_at = $8
+		 WHERE id = $9`,
+		scope, subjectCode, gradeLevel, title, desc, string(itemsJSON), totalPoints, now, id,
+	)
+	if err != nil {
+		return nil, apierror.Internal("更新量规模板失败")
+	}
+	return s.repo.GetRubricTemplateByID(ctx, id)
+}
+
+func (s *TeacherWorkflowService) DeleteRubricTemplate(ctx context.Context, user *auth.AuthUser, id string) error {
+	existing, err := s.repo.GetRubricTemplateByID(ctx, id)
+	if err != nil {
+		return err
+	}
+	if !CanModifyRubricTemplate(user, existing.SchoolID, existing.CreatorUserID, existing.Scope) {
+		return apierror.Forbidden("FORBIDDEN", "您无权删除该量规模板")
+	}
+	_, err = s.repo.Pool().Exec(ctx, `DELETE FROM rubric_templates WHERE id = $1`, id)
+	if err != nil {
+		return apierror.Internal("删除量规模板失败")
+	}
+	return nil
+}
+
+func (s *TeacherWorkflowService) CollectRubricFromAssignment(ctx context.Context, user *auth.AuthUser, in CollectRubricFromAssignmentInput) (*repository.RubricTemplateItem, error) {
+	if user == nil || (user.Role != "teacher" && user.Role != "admin") || user.SchoolID == "" {
+		return nil, apierror.Forbidden("FORBIDDEN", "仅教师或学校管理员可收藏量规模板")
+	}
+	asgID := strings.TrimSpace(in.AssignmentID)
+	if asgID == "" {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "assignmentId 不能为空")
+	}
+	rec, err := s.asgRepo.GetAssignmentByID(ctx, asgID)
+	if err != nil {
+		return nil, err
+	}
+	owns, err := s.classRepo.IsTeacherOfClass(ctx, user, rec.ClassID)
+	if err != nil || !owns {
+		return nil, apierror.Forbidden("FORBIDDEN", "您无权收藏非本班作业的量规")
+	}
+	var rawItems []repository.RubricItem
+	if err := json.Unmarshal([]byte(rec.RubricJSON), &rawItems); err != nil || len(rawItems) == 0 {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "该作业尚未配置评分量规，无法收藏为模板")
+	}
+	title := strings.TrimSpace(in.Title)
+	if title == "" {
+		title = strings.TrimSpace(rec.TitleZh) + " 量规模板"
+	}
+	return s.CreateRubricTemplate(ctx, user, RubricTemplateInput{
+		Scope:              in.Scope,
+		SubjectCode:        in.SubjectCode,
+		GradeLevel:         in.GradeLevel,
+		Title:              title,
+		Description:        in.Description,
+		Items:              rawItems,
+		SourceAssignmentID: &asgID,
+	})
+}
+

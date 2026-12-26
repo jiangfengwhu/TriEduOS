@@ -11,6 +11,7 @@ import {
   Download,
   ExternalLink,
   Eye,
+  EyeOff,
   FileText,
   Image as ImageIcon,
   Layers,
@@ -44,6 +45,8 @@ import type {
   ClassStudentSummary,
   ClassStudyGroup,
   ClientAISettings,
+  GradeReleasePolicy,
+  GradeReleaseStatus,
   LessonPlanToAssignmentDraft,
   MultiSelectScoringMode,
   ParseExamResponse,
@@ -72,6 +75,7 @@ import {
   buildStorageDownloadUrl,
   cloneAssignment,
   collectQuestionsFromAssignmentApi,
+  collectRubricFromAssignmentApi,
   createClassAssignment,
   deleteAssignment,
   generateAssignmentAI,
@@ -85,9 +89,11 @@ import {
   executeRegradeAssignment,
   previewRegradeAssignment,
   releaseAssignmentAnswers,
+  releaseAssignmentGrades,
   remindMissingSubmissions,
   requestAIGradeSuggestion,
   returnSubmissionForRevision,
+  setSubmissionGradeRelease,
   updateAssignment,
 } from "../../lib/api";
 import {
@@ -100,7 +106,14 @@ import {
 } from "../../lib/assignment-deadline";
 import { CommentBankModal } from "./CommentBankModal";
 import { QuestionBankPickerModal } from "./QuestionBankPickerModal";
+import { RubricLibraryModal } from "./RubricLibraryModal";
 import { StudyGroupsDrawer } from "./StudyGroupsDrawer";
+import { SubmissionVersionComparePanel } from "./SubmissionVersionComparePanel";
+import {
+  buildDefaultRubricLevels,
+  calculateRubricTotalPoints,
+  normalizeRubricItems,
+} from "../../lib/rubricUtils";
 import { formatLocalDate, formatLocalDateTime } from "../../lib/datetime";
 import { getLocalizedErrorInfo, getLocalizedErrorMessage, type LocalizedErrorInfo } from "../../lib/errors";
 import { restoreRecycleBinItem } from "../../lib/recycle-bin-api";
@@ -307,6 +320,11 @@ export function AssignmentsGradingPanel({
   const [lateDeductPercent, setLateDeductPercent] = useState<number>(10);
   const [autoRemindBeforeMinutes, setAutoRemindBeforeMinutes] = useState<string>("");
   const [answerReleasePolicy, setAnswerReleasePolicy] = useState<AnswerReleasePolicy>("immediate");
+  const [gradeReleasePolicy, setGradeReleasePolicy] = useState<GradeReleasePolicy>("immediate");
+  const [releasingGrades, setReleasingGrades] = useState(false);
+  const [togglingSubReleaseId, setTogglingSubReleaseId] = useState<string | null>(null);
+  const [rubricLibraryOpen, setRubricLibraryOpen] = useState(false);
+  const [collectingRubric, setCollectingRubric] = useState(false);
   const [multiSelectScoring, setMultiSelectScoring] = useState<MultiSelectScoringMode>("all_or_nothing");
   const [timeLimitGraceSeconds, setTimeLimitGraceSeconds] = useState<number>(30);
   const [shuffleQuestions, setShuffleQuestions] = useState<boolean>(false);
@@ -1084,6 +1102,7 @@ export function AssignmentsGradingPanel({
         : "",
     );
     setAnswerReleasePolicy(asg.answerReleasePolicy ?? "immediate");
+    setGradeReleasePolicy(asg.gradeReleasePolicy ?? "immediate");
     setMultiSelectScoring(asg.multiSelectScoring ?? "all_or_nothing");
     setTimeLimitGraceSeconds(
       typeof asg.timeLimitGraceSeconds === "number" ? asg.timeLimitGraceSeconds : 30,
@@ -1269,6 +1288,7 @@ export function AssignmentsGradingPanel({
           latePolicy === "deduct" ? Math.max(1, Math.min(100, Math.round(lateDeductPercent))) : 0,
         autoRemindBeforeMinutes: parsedAutoRemind,
         answerReleasePolicy,
+        gradeReleasePolicy,
         multiSelectScoring,
         timeLimitGraceSeconds: Math.max(0, Math.min(600, Math.round(timeLimitGraceSeconds))),
         shuffleQuestions,
@@ -1403,6 +1423,108 @@ export function AssignmentsGradingPanel({
       setActionError(getLocalizedErrorMessage(err, t));
     } finally {
       setReleasingAnswers(false);
+    }
+  }
+
+  async function handleReleaseGrades() {
+    if (!activeAssignment || releasingGrades) return;
+    const draftCount = submissions.filter(
+      (s) => s.status === "graded" && s.gradeReleaseStatus === "draft",
+    ).length;
+    const ok = await confirm({
+      title: "确认统一发布成绩",
+      description:
+        draftCount > 0
+          ? `即将向全班公开 ${draftCount} 份已批改草稿成绩，并触发学生/家长通知、知识掌握度写回与错题自动入库。发布后学生和家长将立即可见，是否继续？`
+          : "当前没有待发布的草稿成绩，是否仍确认标记本作业成绩已统一发布？",
+      confirmLabel: "确认统一放分",
+      variant: "primary",
+    });
+    if (!ok) return;
+
+    setReleasingGrades(true);
+    setActionError(null);
+    setGradeNotice(null);
+    try {
+      const res = await releaseAssignmentGrades(activeAssignment.id);
+      setAssignments((prev) =>
+        prev.map((a) =>
+          a.id === activeAssignment.id
+            ? {
+                ...a,
+                gradesReleasedAt: res.gradesReleasedAt ?? new Date().toISOString(),
+                draftGradedCount: 0,
+                releasedGradedCount: res.totalGradedCount,
+              }
+            : a,
+        ),
+      );
+      setSubmissions((prev) =>
+        prev.map((s) =>
+          s.status === "graded" && s.gradeReleaseStatus === "draft"
+            ? {
+                ...s,
+                gradeReleaseStatus: "released",
+                gradeReleasedAt: res.gradesReleasedAt ?? new Date().toISOString(),
+              }
+            : s,
+        ),
+      );
+      const msg =
+        res.releasedCount > 0
+          ? `已统一发布 ${res.releasedCount} 份成绩，并同步推送通知与学情更新。`
+          : "全部已批改成绩此前均已发布（幂等完成，无重复通知）。";
+      setGradeNotice(msg);
+      toast.success(msg);
+    } catch (err) {
+      setActionError(getLocalizedErrorMessage(err, t));
+    } finally {
+      setReleasingGrades(false);
+    }
+  }
+
+  async function handleToggleSubmissionRelease(sub: SubmissionItem) {
+    if (togglingSubReleaseId) return;
+    const nextStatus: GradeReleaseStatus =
+      sub.gradeReleaseStatus === "draft" ? "released" : "draft";
+    setTogglingSubReleaseId(sub.id);
+    setActionError(null);
+    setGradeNotice(null);
+    try {
+      const res = await setSubmissionGradeRelease(sub.id, nextStatus);
+      setSubmissions((prev) =>
+        prev.map((item) => (item.id === sub.id ? { ...item, ...res.submission } : item)),
+      );
+      const msg =
+        nextStatus === "released"
+          ? "已单独发布该生成绩，学生和家长现已可见。"
+          : "已将该生成绩重新设为草稿隐藏状态。";
+      setGradeNotice(msg);
+      toast.success(msg);
+    } catch (err) {
+      setActionError(getLocalizedErrorMessage(err, t));
+    } finally {
+      setTogglingSubReleaseId(null);
+    }
+  }
+
+  async function handleCollectRubricTemplate() {
+    if (!editingId || rubric.length === 0 || collectingRubric) return;
+    setCollectingRubric(true);
+    setAsgError(null);
+    try {
+      const res = await collectRubricFromAssignmentApi({
+        assignmentId: editingId,
+        title: titleZh.trim() ? `${titleZh.trim()}·量规` : undefined,
+        scope: "personal",
+        subject: selectedClass?.subject || "",
+      });
+      toast.success(`已将量规收藏到模板库：「${res.template.title}」`);
+      setAsgNotice(`已收藏到个人量规库：「${res.template.title}」`);
+    } catch (err) {
+      setAsgError(getLocalizedErrorMessage(err, t));
+    } finally {
+      setCollectingRubric(false);
     }
   }
 
@@ -2943,6 +3065,47 @@ export function AssignmentsGradingPanel({
             {/* Quiz Answer Release & Bulk Objective Regrade Actions */}
             {activeAssignment && (
               <div className="mb-2.5 space-y-2">
+                {/* 作业统一放分策略与批量发布 */}
+                {activeAssignment.gradeReleasePolicy === "manual" && (() => {
+                  const draftGradedCount = submissions.filter(
+                    (s) => s.status === "graded" && s.gradeReleaseStatus === "draft",
+                  ).length;
+                  const releasedGradedCount = submissions.filter(
+                    (s) => s.status === "graded" && s.gradeReleaseStatus !== "draft",
+                  ).length;
+                  return (
+                    <div
+                      className="space-y-1.5 rounded-xl border border-amber-300/60 bg-amber-50/70 p-2.5 text-xs dark:border-amber-500/30 dark:bg-amber-500/10"
+                      data-testid="manual-grade-release-bar"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-amber-900 dark:text-amber-200">
+                          手动统一放分模式
+                        </span>
+                        <span className="tabular-nums text-[11px] text-amber-800 dark:text-amber-300">
+                          草稿待发布 {draftGradedCount} / 已发布 {releasedGradedCount}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={releasingGrades}
+                        onClick={() => void handleReleaseGrades()}
+                        data-testid="batch-release-grades-btn"
+                        className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-amber-700 disabled:opacity-60"
+                      >
+                        <Send className="h-3.5 w-3.5" />
+                        <span>
+                          {releasingGrades
+                            ? "正在统一放分..."
+                            : draftGradedCount > 0
+                              ? `统一发布成绩（${draftGradedCount} 份待发布）`
+                              : "确认已统一放分"}
+                        </span>
+                      </button>
+                    </div>
+                  );
+                })()}
+
                 {activeAssignment.answerReleasePolicy === "manual" && (
                   <button
                     type="button"
@@ -3166,6 +3329,19 @@ export function AssignmentsGradingPanel({
                               {t.common.submissionGraded}
                             </span>
                           )}
+                          {sub.status === "graded" && sub.gradeReleaseStatus === "draft" && (
+                            <span
+                              className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800"
+                              data-testid="submission-draft-release-badge"
+                            >
+                              草稿待发布
+                            </span>
+                          )}
+                          {sub.status === "graded" && sub.gradeReleaseStatus === "released" && activeAssignment.gradeReleasePolicy === "manual" && (
+                            <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-semibold text-sky-700">
+                              已放分
+                            </span>
+                          )}
                         </div>
                         <p className="mt-0.5 text-xs text-[var(--ink-muted)] tabular-nums">
                           {sub.submittedAt
@@ -3180,6 +3356,31 @@ export function AssignmentsGradingPanel({
                             <CheckCircle2 className="h-3.5 w-3.5" />
                             {gradeNotice}
                           </span>
+                        )}
+                        {!isVirtualPending && sub.status === "graded" && (
+                          <button
+                            type="button"
+                            disabled={togglingSubReleaseId === sub.id}
+                            onClick={() => void handleToggleSubmissionRelease(sub)}
+                            data-testid="toggle-single-release-btn"
+                            className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition disabled:opacity-50 ${
+                              sub.gradeReleaseStatus === "draft"
+                                ? "border-amber-400 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                                : "border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
+                            }`}
+                          >
+                            {sub.gradeReleaseStatus === "draft" ? (
+                              <>
+                                <Eye className="h-3.5 w-3.5" />
+                                <span>立即放分</span>
+                              </>
+                            ) : (
+                              <>
+                                <EyeOff className="h-3.5 w-3.5" />
+                                <span>重新隐藏</span>
+                              </>
+                            )}
+                          </button>
                         )}
                         {!isVirtualPending && (
                           <button
@@ -3232,6 +3433,27 @@ export function AssignmentsGradingPanel({
                         </p>
                       )}
                     </div>
+
+                    {/* 不可变历史提交版本与前后对比 */}
+                    {!isVirtualPending &&
+                      ((sub.versionCount ?? 0) > 0 || (sub.revisionCount ?? 0) > 0) && (
+                        <SubmissionVersionComparePanel
+                          submissionId={sub.id}
+                          versionCount={sub.versionCount ?? sub.revisionCount ?? 0}
+                          maxScore={activeAssignment.maxScore}
+                          mode="teacher"
+                          current={{
+                            content: sub.content,
+                            attachmentKey: sub.attachmentKey,
+                            score: sub.score,
+                            feedback: sub.feedback,
+                            submittedAt: sub.submittedAt,
+                            rubricScores: sub.rubricScores,
+                            revisionCount: sub.revisionCount,
+                            gradeReleaseStatus: sub.gradeReleaseStatus,
+                          }}
+                        />
+                      )}
 
                     {/* Structured Quiz Question-by-Question Inspection */}
                     {(activeAssignment.questions?.length ?? 0) > 0 && (
@@ -3642,49 +3864,100 @@ export function AssignmentsGradingPanel({
                           {(activeAssignment.rubric ?? []).map((r, idx) => (
                             <div
                               key={`${r.criterion}-${idx}`}
-                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--surface-card)] px-3 py-2 text-xs shadow-2xs"
+                              className="space-y-2 rounded-lg bg-[var(--surface-card)] px-3 py-2 text-xs shadow-2xs"
                             >
-                              <div className="min-w-0 flex-1">
-                                <p className="font-semibold text-[var(--ink-primary)]">{r.criterion}</p>
-                                {r.description && (
-                                  <p className="text-[11px] text-[var(--ink-muted)]">{r.description}</p>
-                                )}
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="min-w-0 flex-1">
+                                  <p className="font-semibold text-[var(--ink-primary)]">{r.criterion}</p>
+                                  {r.description && (
+                                    <p className="text-[11px] text-[var(--ink-muted)]">{r.description}</p>
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={r.maxPoints}
+                                    step="0.5"
+                                    value={rubricMap[r.criterion] ?? ""}
+                                    onChange={(e) => {
+                                      const nextMap = {
+                                        ...rubricMap,
+                                        [r.criterion]: e.target.value,
+                                      };
+                                      setDraftRubricScores((prev) => ({
+                                        ...prev,
+                                        [sub.id]: nextMap,
+                                      }));
+                                      // Auto-sum into draftScores
+                                      const sum = (activeAssignment.rubric ?? []).reduce(
+                                        (acc, item) => {
+                                          const v = Number(nextMap[item.criterion]);
+                                          return acc + (Number.isFinite(v) ? v : 0);
+                                        },
+                                        0,
+                                      );
+                                      setDraftScores((prev) => ({
+                                        ...prev,
+                                        [sub.id]: String(sum),
+                                      }));
+                                    }}
+                                    className="w-16 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-1 text-right text-xs font-semibold tabular-nums focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                                  />
+                                  <span className="text-[11px] text-[var(--ink-muted)] tabular-nums">
+                                    / {r.maxPoints}
+                                  </span>
+                                </div>
                               </div>
-                              <div className="flex items-center gap-1.5">
-                                <input
-                                  type="number"
-                                  min={0}
-                                  max={r.maxPoints}
-                                  step="0.5"
-                                  value={rubricMap[r.criterion] ?? ""}
-                                  onChange={(e) => {
-                                    const nextMap = {
-                                      ...rubricMap,
-                                      [r.criterion]: e.target.value,
-                                    };
-                                    setDraftRubricScores((prev) => ({
-                                      ...prev,
-                                      [sub.id]: nextMap,
-                                    }));
-                                    // Auto-sum into draftScores
-                                    const sum = (activeAssignment.rubric ?? []).reduce(
-                                      (acc, item) => {
-                                        const v = Number(nextMap[item.criterion]);
-                                        return acc + (Number.isFinite(v) ? v : 0);
-                                      },
-                                      0,
+                              {Array.isArray(r.levels) && r.levels.length > 0 && (
+                                <div className="flex flex-wrap gap-1.5 pt-1">
+                                  {r.levels.map((lvl, lIdx) => {
+                                    const currentVal = Number(rubricMap[r.criterion]);
+                                    const isSelected =
+                                      rubricMap[r.criterion] !== undefined &&
+                                      rubricMap[r.criterion] !== "" &&
+                                      currentVal === lvl.points;
+                                    return (
+                                      <button
+                                        key={lIdx}
+                                        type="button"
+                                        title={lvl.description || `${lvl.label} (${lvl.points}分)`}
+                                        onClick={() => {
+                                          const nextMap = {
+                                            ...rubricMap,
+                                            [r.criterion]: String(lvl.points),
+                                          };
+                                          setDraftRubricScores((prev) => ({
+                                            ...prev,
+                                            [sub.id]: nextMap,
+                                          }));
+                                          const sum = (activeAssignment.rubric ?? []).reduce(
+                                            (acc, item) => {
+                                              const v = Number(nextMap[item.criterion]);
+                                              return acc + (Number.isFinite(v) ? v : 0);
+                                            },
+                                            0,
+                                          );
+                                          setDraftScores((prev) => ({
+                                            ...prev,
+                                            [sub.id]: String(sum),
+                                          }));
+                                        }}
+                                        className={`rounded-lg border px-2 py-1 text-left text-[11px] transition ${
+                                          isSelected
+                                            ? "border-[var(--role-primary)] bg-[var(--role-soft)] font-semibold text-[var(--role-soft-ink)]"
+                                            : "border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:border-[var(--role-border)] hover:text-[var(--ink-primary)]"
+                                        }`}
+                                      >
+                                        <span>{lvl.label}</span>
+                                        <span className="ml-1 tabular-nums opacity-80">
+                                          {lvl.points}分
+                                        </span>
+                                      </button>
                                     );
-                                    setDraftScores((prev) => ({
-                                      ...prev,
-                                      [sub.id]: String(sum),
-                                    }));
-                                  }}
-                                  className="w-16 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-1 text-right text-xs font-semibold tabular-nums focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
-                                />
-                                <span className="text-[11px] text-[var(--ink-muted)] tabular-nums">
-                                  / {r.maxPoints}
-                                </span>
-                              </div>
+                                  })}
+                                </div>
+                              )}
                             </div>
                           ))}
                         </div>
@@ -4548,7 +4821,23 @@ export function AssignmentsGradingPanel({
                       ? "Quiz Anti-Cheat & Objective Scoring Policy"
                       : "测验防作弊与客观题计分策略"}
                   </div>
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-[var(--ink-secondary)]">
+                        成绩放分策略
+                      </label>
+                      <select
+                        value={gradeReleasePolicy}
+                        onChange={(e) =>
+                          setGradeReleasePolicy(e.target.value as GradeReleasePolicy)
+                        }
+                        data-testid="grade-release-policy-select"
+                        className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-primary)]"
+                      >
+                        <option value="immediate">批改后立即放分（默认）</option>
+                        <option value="manual">手动统一放分（先存草稿）</option>
+                      </select>
+                    </div>
                     <div>
                       <label className="mb-1 block text-[11px] font-medium text-[var(--ink-secondary)]">
                         {locale === "en" ? "Answer Release Policy" : "答案公布策略"}
@@ -5079,19 +5368,40 @@ export function AssignmentsGradingPanel({
                         </span>
                       )}
                     </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setRubric((prev) => [
-                          ...prev,
-                          { criterion: "", maxPoints: 20, description: "" },
-                        ])
-                      }
-                      className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--surface-card)] px-2 py-1 text-[11px] font-semibold text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)]"
-                    >
-                      <Plus className="h-3 w-3" />
-                      <span>{t.teacher.asgAddRubricBtn}</span>
-                    </button>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setRubricLibraryOpen(true)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-[11px] font-semibold text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
+                      >
+                        <Layers className="h-3 w-3" />
+                        <span>从量规库导入</span>
+                      </button>
+                      {editingId && rubric.length > 0 && (
+                        <button
+                          type="button"
+                          disabled={collectingRubric}
+                          onClick={() => void handleCollectRubricTemplate()}
+                          className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-[11px] font-semibold text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] disabled:opacity-50"
+                        >
+                          <BookOpen className="h-3 w-3" />
+                          <span>{collectingRubric ? "收藏中..." : "收藏为模板"}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setRubric((prev) => [
+                            ...prev,
+                            { criterion: "", maxPoints: 20, description: "" },
+                          ])
+                        }
+                        className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--surface-card)] px-2 py-1 text-[11px] font-semibold text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)]"
+                      >
+                        <Plus className="h-3 w-3" />
+                        <span>{t.teacher.asgAddRubricBtn}</span>
+                      </button>
+                    </div>
                   </div>
                   {rubric.length > 0 && rubricSum !== maxScore && (
                     <p className="mb-2 inline-flex items-center gap-1 text-[11px] font-medium text-amber-700">
@@ -5160,6 +5470,138 @@ export function AssignmentsGradingPanel({
                           placeholder={t.teacher.asgRubricDescPlaceholder}
                           className="w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-1 text-[11px] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                         />
+                        {/* 多档位细则配置 */}
+                        <div className="space-y-1 pt-1">
+                          <div className="flex items-center justify-between text-[10px] text-[var(--ink-muted)]">
+                            <span>多档位评分细则（可选，批改时一键点选）</span>
+                            <div className="flex items-center gap-2">
+                              {(!r.levels || r.levels.length === 0) && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setRubric((prev) =>
+                                      prev.map((item, i) =>
+                                        i === idx
+                                          ? {
+                                              ...item,
+                                              levels: buildDefaultRubricLevels(item.maxPoints || 10),
+                                            }
+                                          : item,
+                                      ),
+                                    )
+                                  }
+                                  className="text-[var(--role-soft-ink)] hover:underline"
+                                >
+                                  生成默认四档
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setRubric((prev) =>
+                                    prev.map((item, i) =>
+                                      i === idx
+                                        ? {
+                                            ...item,
+                                            levels: [
+                                              ...(item.levels ?? []),
+                                              { label: "新档位", points: item.maxPoints, description: "" },
+                                            ],
+                                          }
+                                        : item,
+                                    ),
+                                  )
+                                }
+                                className="text-[var(--role-soft-ink)] hover:underline"
+                              >
+                                + 添加档位
+                              </button>
+                            </div>
+                          </div>
+                          {(r.levels ?? []).map((lvl, lIdx) => (
+                            <div key={lIdx} className="flex flex-wrap items-center gap-1.5">
+                              <input
+                                type="text"
+                                value={lvl.label}
+                                onChange={(e) =>
+                                  setRubric((prev) =>
+                                    prev.map((item, i) =>
+                                      i === idx
+                                        ? {
+                                            ...item,
+                                            levels: (item.levels ?? []).map((lv, li) =>
+                                              li === lIdx ? { ...lv, label: e.target.value } : lv,
+                                            ),
+                                          }
+                                        : item,
+                                    ),
+                                  )
+                                }
+                                placeholder="档位名"
+                                className="w-20 rounded border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-0.5 text-[11px]"
+                              />
+                              <input
+                                type="number"
+                                min={0}
+                                value={lvl.points}
+                                onChange={(e) => {
+                                  const pts = Math.max(0, Number(e.target.value) || 0);
+                                  setRubric((prev) =>
+                                    prev.map((item, i) =>
+                                      i === idx
+                                        ? {
+                                            ...item,
+                                            levels: (item.levels ?? []).map((lv, li) =>
+                                              li === lIdx ? { ...lv, points: pts } : lv,
+                                            ),
+                                          }
+                                        : item,
+                                    ),
+                                  );
+                                }}
+                                className="w-14 rounded border border-[var(--surface-border)] bg-[var(--surface-muted)] px-1.5 py-0.5 text-[11px] tabular-nums"
+                              />
+                              <input
+                                type="text"
+                                value={lvl.description}
+                                onChange={(e) =>
+                                  setRubric((prev) =>
+                                    prev.map((item, i) =>
+                                      i === idx
+                                        ? {
+                                            ...item,
+                                            levels: (item.levels ?? []).map((lv, li) =>
+                                              li === lIdx ? { ...lv, description: e.target.value } : lv,
+                                            ),
+                                          }
+                                        : item,
+                                    ),
+                                  )
+                                }
+                                placeholder="档位描述"
+                                className="min-w-[120px] flex-1 rounded border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-0.5 text-[11px]"
+                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setRubric((prev) =>
+                                    prev.map((item, i) =>
+                                      i === idx
+                                        ? {
+                                            ...item,
+                                            levels: (item.levels ?? []).filter((_, li) => li !== lIdx),
+                                          }
+                                        : item,
+                                    ),
+                                  )
+                                }
+                                className="rounded p-0.5 text-[var(--ink-muted)] hover:text-rose-600"
+                              >
+                                <X className="h-3 w-3" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -5426,6 +5868,24 @@ export function AssignmentsGradingPanel({
         templates={commentTemplates}
         onClose={() => setCommentBankOpen(false)}
         onTemplatesChange={setCommentTemplates}
+      />
+
+      <RubricLibraryModal
+        open={rubricLibraryOpen}
+        onClose={() => setRubricLibraryOpen(false)}
+        defaultSubject={selectedClass?.subject}
+        currentUserId={currentUserId}
+        isSchoolAdmin={currentUserRole === "school_admin" || currentUserRole === "platform_admin"}
+        onImport={(importedItems, tplTitle) => {
+          const normalized = normalizeRubricItems(importedItems);
+          setRubric(normalized);
+          const total = calculateRubricTotalPoints(normalized);
+          if (total > 0) {
+            setMaxScore(total);
+          }
+          setAsgNotice(`已从量规库导入「${tplTitle}」（共 ${normalized.length} 个维度，总分 ${total} 分）`);
+          toast.success(`已导入量规模板「${tplTitle}」`);
+        }}
       />
 
       <StudyGroupsDrawer

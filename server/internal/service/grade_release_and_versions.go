@@ -1,0 +1,933 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
+)
+
+const (
+	GradeReleasePolicyImmediate = "immediate"
+	GradeReleasePolicyManual    = "manual"
+
+	GradeReleaseStatusDraft    = "draft"
+	GradeReleaseStatusReleased = "released"
+)
+
+// NormalizeGradeReleasePolicy 规范化作业成绩发布策略，空值或未知值向后兼容默认为 immediate。
+func NormalizeGradeReleasePolicy(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case GradeReleasePolicyManual:
+		return GradeReleasePolicyManual
+	default:
+		return GradeReleasePolicyImmediate
+	}
+}
+
+// ValidateAndNormalizeGradeReleasePolicy 校验并规范化成绩发布策略。
+func ValidateAndNormalizeGradeReleasePolicy(raw string) (string, error) {
+	trimmed := strings.ToLower(strings.TrimSpace(raw))
+	if trimmed == "" {
+		return GradeReleasePolicyImmediate, nil
+	}
+	switch trimmed {
+	case GradeReleasePolicyImmediate, GradeReleasePolicyManual:
+		return trimmed, nil
+	default:
+		return "", apierror.BadRequest("VALIDATION_ERROR", "成绩发布策略仅支持 immediate（立即发布）或 manual（手动统一发布）")
+	}
+}
+
+// NormalizeGradeReleaseStatus 规范化提交级放分状态，默认 released 以保持历史记录兼容。
+func NormalizeGradeReleaseStatus(raw string) string {
+	if strings.EqualFold(strings.TrimSpace(raw), GradeReleaseStatusDraft) {
+		return GradeReleaseStatusDraft
+	}
+	return GradeReleaseStatusReleased
+}
+
+// IsSubmissionGradeReleased 判断提交成绩是否对学生、家长及汇总统计正式可见。
+func IsSubmissionGradeReleased(gradeReleaseStatus string) bool {
+	return NormalizeGradeReleaseStatus(gradeReleaseStatus) == GradeReleaseStatusReleased
+}
+
+// EffectiveStatusForStudentOrParent 当批改处于未放分草稿态时，向学生和家长屏蔽 graded 状态，返回 submitted/late 并附带 gradePendingRelease 标志。
+func EffectiveStatusForStudentOrParent(submissionStatus, gradeReleaseStatus string, isLate bool) (effectiveStatus string, pendingRelease bool) {
+	if submissionStatus == "graded" && !IsSubmissionGradeReleased(gradeReleaseStatus) {
+		if isLate {
+			return "late", true
+		}
+		return "submitted", true
+	}
+	return submissionStatus, false
+}
+
+// NormalizeRubricItems 规范化多档位与旧版扁平量规条目，返回规范化列表与总分。
+// 完全向后兼容仅含 criterion、maxPoints、description 的旧扁平量规。
+func NormalizeRubricItems(raw []repository.RubricItem) ([]repository.RubricItem, int, error) {
+	if len(raw) == 0 {
+		return make([]repository.RubricItem, 0), 0, nil
+	}
+	out := make([]repository.RubricItem, 0, len(raw))
+	total := 0.0
+	for idx, item := range raw {
+		crit := strings.TrimSpace(item.Criterion)
+		if crit == "" {
+			return nil, 0, apierror.BadRequest("VALIDATION_ERROR", fmt.Sprintf("第 %d 条量规维度名称不能为空", idx+1))
+		}
+		maxPts := item.MaxPoints
+		if math.IsNaN(maxPts) || math.IsInf(maxPts, 0) || maxPts < 0 {
+			return nil, 0, apierror.BadRequest("VALIDATION_ERROR", fmt.Sprintf("量规「%s」满分值不合法", crit))
+		}
+
+		var normLevels []repository.RubricLevel
+		if len(item.Levels) > 0 {
+			normLevels = make([]repository.RubricLevel, 0, len(item.Levels))
+			highestLevelPts := 0.0
+			for lIdx, lvl := range item.Levels {
+				label := strings.TrimSpace(lvl.Label)
+				if label == "" {
+					return nil, 0, apierror.BadRequest("VALIDATION_ERROR", fmt.Sprintf("量规「%s」第 %d 档位名称不能为空", crit, lIdx+1))
+				}
+				pts := lvl.Points
+				if math.IsNaN(pts) || math.IsInf(pts, 0) || pts < 0 {
+					return nil, 0, apierror.BadRequest("VALIDATION_ERROR", fmt.Sprintf("量规「%s」档位「%s」分值不合法", crit, label))
+				}
+				if pts > highestLevelPts {
+					highestLevelPts = pts
+				}
+				normLevels = append(normLevels, repository.RubricLevel{
+					Label:       label,
+					Points:      round2(pts),
+					Description: strings.TrimSpace(lvl.Description),
+				})
+			}
+			if maxPts <= 0 && highestLevelPts > 0 {
+				maxPts = highestLevelPts
+			} else if highestLevelPts > maxPts {
+				maxPts = highestLevelPts
+			}
+		}
+
+		if maxPts <= 0 {
+			return nil, 0, apierror.BadRequest("VALIDATION_ERROR", fmt.Sprintf("量规「%s」满分值必须大于 0", crit))
+		}
+		maxPts = round2(maxPts)
+		total += maxPts
+		out = append(out, repository.RubricItem{
+			Criterion:   crit,
+			MaxPoints:   maxPts,
+			Description: strings.TrimSpace(item.Description),
+			Levels:      normLevels,
+		})
+	}
+	return out, int(math.Round(total)), nil
+}
+
+// SubmissionVersionItem 表示不可变提交版本历史记录或当前版本视图。
+type SubmissionVersionItem struct {
+	ID                 string   `json:"id"`
+	SubmissionID       string   `json:"submissionId"`
+	AssignmentID       string   `json:"assignmentId"`
+	StudentUserID      string   `json:"studentUserId"`
+	VersionNumber      int      `json:"versionNumber"`
+	TriggerEvent       string   `json:"triggerEvent"`
+	SubmissionStatus   string   `json:"submissionStatus"`
+	Content            string   `json:"content"`
+	AttachmentKey      *string  `json:"attachmentKey"`
+	Answers            any      `json:"answers"`
+	Score              *float64 `json:"score"`
+	Feedback           *string  `json:"feedback"`
+	RubricScores       any      `json:"rubricScores,omitempty"`
+	QuestionScores     any      `json:"questionScores,omitempty"`
+	GradeReleaseStatus string   `json:"gradeReleaseStatus"`
+	ReturnReason       *string  `json:"returnReason,omitempty"`
+	RevisionCount      int      `json:"revisionCount"`
+	SubmittedAt        *string  `json:"submittedAt"`
+	GradedAt           *string  `json:"gradedAt"`
+	ReturnedAt         *string  `json:"returnedAt"`
+	CreatedBy          *string  `json:"createdBy,omitempty"`
+	CreatedAt          string   `json:"createdAt"`
+	IsCurrent          bool     `json:"isCurrent"`
+}
+
+// MaskSubmissionVersionForStudent 对学生隐藏未放分版本的草稿分、草稿评语与量规明细。
+func MaskSubmissionVersionForStudent(v SubmissionVersionItem) SubmissionVersionItem {
+	if !IsSubmissionGradeReleased(v.GradeReleaseStatus) {
+		v.Score = nil
+		v.Feedback = nil
+		v.RubricScores = nil
+		v.QuestionScores = nil
+		v.GradedAt = nil
+		if v.SubmissionStatus == "graded" {
+			v.SubmissionStatus = "submitted"
+		}
+	}
+	return v
+}
+
+// archiveSubmissionVersionTx 在覆写或退回当前提交前，在事务内将当前提交完整状态写入 submission_versions 不可变快照表。
+func archiveSubmissionVersionTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	submissionID string,
+	triggerEvent string,
+	actorID string,
+	overrideReturnReason *string,
+	overrideReturnedAt *time.Time,
+) (int, error) {
+	var (
+		assignmentID, studentID, status, content, answersJSON, gradeReleaseStatus string
+		attachmentKey, feedback, rubricJSON, qScoresJSON, returnReason            *string
+		score                                                                     *float64
+		revisionCount                                                             int
+		submittedAt, gradedAt, returnedAt                                         *time.Time
+	)
+	err := tx.QueryRow(
+		ctx,
+		`SELECT assignment_id, student_user_id, status, COALESCE(content, ''),
+		        attachment_key, COALESCE(answers_json, '[]'),
+		        score, feedback, rubric_scores_json, question_scores_json,
+		        COALESCE(grade_release_status, 'released'),
+		        return_reason, COALESCE(revision_count, 0),
+		        submitted_at, graded_at, returned_at
+		 FROM submissions
+		 WHERE id = $1
+		 FOR UPDATE`,
+		submissionID,
+	).Scan(
+		&assignmentID, &studentID, &status, &content,
+		&attachmentKey, &answersJSON,
+		&score, &feedback, &rubricJSON, &qScoresJSON,
+		&gradeReleaseStatus,
+		&returnReason, &revisionCount,
+		&submittedAt, &gradedAt, &returnedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return 0, nil
+		}
+		return 0, err
+	}
+
+	if overrideReturnReason != nil {
+		returnReason = overrideReturnReason
+	}
+	if overrideReturnedAt != nil {
+		returnedAt = overrideReturnedAt
+	}
+
+	var nextVer int
+	if err := tx.QueryRow(
+		ctx,
+		`SELECT COALESCE(MAX(version_number), 0) + 1 FROM submission_versions WHERE submission_id = $1`,
+		submissionID,
+	).Scan(&nextVer); err != nil {
+		return 0, err
+	}
+
+	var createdByPtr *string
+	if strings.TrimSpace(actorID) != "" {
+		uid := strings.TrimSpace(actorID)
+		createdByPtr = &uid
+	}
+
+	_, err = tx.Exec(
+		ctx,
+		`INSERT INTO submission_versions (
+		   id, submission_id, assignment_id, student_user_id, version_number,
+		   trigger_event, submission_status, content, attachment_key, answers_json,
+		   score, feedback, rubric_scores_json, question_scores_json,
+		   grade_release_status, return_reason, revision_count,
+		   submitted_at, graded_at, returned_at, created_by
+		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)`,
+		auth.NewID("sver", 10), submissionID, assignmentID, studentID, nextVer,
+		triggerEvent, status, content, attachmentKey, answersJSON,
+		score, feedback, rubricJSON, qScoresJSON,
+		NormalizeGradeReleaseStatus(gradeReleaseStatus), returnReason, revisionCount,
+		submittedAt, gradedAt, returnedAt, createdByPtr,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return nextVer, nil
+}
+
+type releasedSubmissionSideEffect struct {
+	SubmissionID       string
+	AssignmentID       string
+	StudentID          string
+	StudentSchoolID    string
+	ClassID            string
+	CourseID           string
+	TitleZh            string
+	CourseSubject      string
+	QuestionsJSON      string
+	KnowledgePtsJSON   string
+	TextbookID         *string
+	ChapterID          *string
+	MaxScore           int
+	RevisionCount      int
+	SubContent         string
+	SubAnswersJSON     string
+	Score              float64
+	Feedback           string
+	AIFeedbackJSON     *string
+	QuestionScoresJSON *string
+}
+
+// dispatchReleasedGradeSideEffects 在成绩正式放分后，触发通知、幂等 BKT 写回与错题自动入库。
+func (s *AssignmentService) dispatchReleasedGradeSideEffects(
+	ctx context.Context,
+	teacher *auth.AuthUser,
+	items []releasedSubmissionSideEffect,
+) (int, int) {
+	if len(items) == 0 {
+		return 0, 0
+	}
+	studentNotifCount := 0
+	parentNotifCount := 0
+	allNotifs := make([]repository.NotificationInput, 0, len(items)*2)
+
+	for _, it := range items {
+		// 1. 幂等 BKT 知识点掌握度写回（仅在正式放分时触发）
+		if it.MaxScore > 0 && it.StudentID != "" {
+			targetSchoolID := it.StudentSchoolID
+			if targetSchoolID == "" && teacher != nil {
+				targetSchoolID = teacher.SchoolID
+			}
+			passed := (it.Score / float64(it.MaxScore)) >= 0.7
+			kps := ExtractKnowledgePointsFromJSON(it.KnowledgePtsJSON)
+			if len(kps) == 0 && strings.TrimSpace(it.TitleZh) != "" {
+				kps = []string{strings.TrimSpace(it.TitleZh)}
+			}
+			idempBase := fmt.Sprintf("teacher_grade:%s:rev%d", it.SubmissionID, it.RevisionCount)
+			obs := make([]KnowledgeObservationInput, 0, max(len(kps), 1))
+			for _, kp := range kps {
+				obs = append(obs, KnowledgeObservationInput{
+					StudentID:          it.StudentID,
+					SchoolID:           targetSchoolID,
+					KnowledgePointName: kp,
+					Subject:            it.CourseSubject,
+					TextbookID:         derefStr(it.TextbookID),
+					ChapterID:          derefStr(it.ChapterID),
+					IdempotencyKey:     idempBase,
+					Source:             "teacher_grade",
+					IsCorrect:          passed,
+				})
+			}
+			if len(obs) == 0 && it.ChapterID != nil && strings.TrimSpace(*it.ChapterID) != "" {
+				obs = append(obs, KnowledgeObservationInput{
+					StudentID:      it.StudentID,
+					SchoolID:       targetSchoolID,
+					Subject:        it.CourseSubject,
+					TextbookID:     derefStr(it.TextbookID),
+					ChapterID:      derefStr(it.ChapterID),
+					IdempotencyKey: idempBase,
+					Source:         "teacher_grade",
+					IsCorrect:      passed,
+				})
+			}
+			RecordKnowledgeObservationsBestEffort(ctx, s.repo.Pool(), obs, "teacher_grade")
+		}
+
+		// 2. 幂等错题自动入库（正式放分后写入）
+		if s.mistakeIngestor != nil && it.StudentID != "" {
+			var questions []AssignmentQuestion
+			_ = json.Unmarshal([]byte(it.QuestionsJSON), &questions)
+			var effectiveQScores []QuestionScoreItem
+			if it.QuestionScoresJSON != nil && strings.TrimSpace(*it.QuestionScoresJSON) != "" {
+				_ = json.Unmarshal([]byte(*it.QuestionScoresJSON), &effectiveQScores)
+			}
+			skipFullScoreNoBreakdown := it.MaxScore > 0 && it.Score >= float64(it.MaxScore) && len(effectiveQScores) == 0
+			if !skipFullScoreNoBreakdown {
+				var answers []map[string]any
+				_ = json.Unmarshal([]byte(it.SubAnswersJSON), &answers)
+				ansByQ := make(map[string]string, len(answers))
+				for _, a := range answers {
+					if qid, ok := a["questionId"].(string); ok {
+						ans, _ := a["answer"].(string)
+						ansByQ[qid] = ans
+					}
+				}
+				commentByQID := make(map[string]string, len(effectiveQScores))
+				for _, item := range effectiveQScores {
+					if qid := strings.TrimSpace(item.QuestionID); qid != "" && strings.TrimSpace(item.Comment) != "" {
+						commentByQID[qid] = strings.TrimSpace(item.Comment)
+					}
+				}
+				cands, _ := SelectMistakeImportCandidates(questions, ansByQ, "", it.TitleZh, it.SubContent, effectiveQScores)
+				if len(cands) > 0 {
+					targetSchoolID := it.StudentSchoolID
+					if targetSchoolID == "" && teacher != nil {
+						targetSchoolID = teacher.SchoolID
+					}
+					kp := resolveSubmissionKnowledgePoint("", it.KnowledgePtsJSON, it.TitleZh)
+					cid := it.ClassID
+					crsID := it.CourseID
+					asgID := it.AssignmentID
+					subIDCopy := it.SubmissionID
+					mItems := make([]AutoIngestMistakeItem, 0, len(cands))
+					for _, c := range cands {
+						errReason := resolveSubmissionMistakeErrorReason("", commentByQID[c.QuestionID], it.Feedback, it.AIFeedbackJSON)
+						mItems = append(mItems, AutoIngestMistakeItem{
+							ClassID:        &cid,
+							CourseID:       &crsID,
+							AssignmentID:   &asgID,
+							SubmissionID:   &subIDCopy,
+							TextbookID:     it.TextbookID,
+							ChapterID:      it.ChapterID,
+							SourceType:     "submission",
+							Subject:        it.CourseSubject,
+							KnowledgePoint: kp,
+							QuestionText:   c.QuestionText,
+							StudentAnswer:  c.StudentAnswer,
+							CorrectAnswer:  c.CorrectAnswer,
+							ErrorReason:    errReason,
+							Difficulty:     "medium",
+						})
+					}
+					AutoIngestMistakesBestEffort(ctx, s.mistakeIngestor, AutoIngestMistakesInput{
+						StudentUserID: it.StudentID,
+						SchoolID:      targetSchoolID,
+						Items:         mItems,
+					}, "release_grade")
+				}
+			}
+		}
+
+		// 3. 收集学生与关联家长通知
+		schoolID := it.StudentSchoolID
+		if teacher != nil && teacher.SchoolID != "" {
+			schoolID = teacher.SchoolID
+		}
+		normalizedScore := repository.ComputeNormalizedScorePercent(it.Score, it.MaxScore)
+		subID := it.SubmissionID
+		sid := it.StudentID
+		allNotifs = append(allNotifs, repository.NotificationInput{
+			SchoolID: schoolID, UserID: it.StudentID, Role: "student",
+			Category: "grade", Severity: "info",
+			Title:           fmt.Sprintf("作业成绩已发布：%s（%.0f/%d 分）", it.TitleZh, it.Score, it.MaxScore),
+			TitleEn:         fmt.Sprintf("Grade Released: %s (%.0f/%d)", it.TitleZh, it.Score, it.MaxScore),
+			Body:            it.Feedback,
+			BodyEn:          it.Feedback,
+			TargetView:      "assignments",
+			TargetEntityID:  &subID,
+			NormalizedScore: normalizedScore,
+		})
+		studentNotifCount++
+
+		pRows, err := s.repo.Pool().Query(ctx, `SELECT parent_user_id FROM parent_student_links WHERE student_user_id = $1`, it.StudentID)
+		if err == nil {
+			for pRows.Next() {
+				var pid string
+				if pRows.Scan(&pid) == nil {
+					allNotifs = append(allNotifs, repository.NotificationInput{
+						SchoolID: schoolID, UserID: pid, Role: "parent",
+						Category: "grade", Severity: "info",
+						Title:           fmt.Sprintf("孩子成绩已发布：%s（%.0f/%d 分）", it.TitleZh, it.Score, it.MaxScore),
+						TitleEn:         fmt.Sprintf("Grade Released: %s (%.0f/%d)", it.TitleZh, it.Score, it.MaxScore),
+						Body:            it.Feedback,
+						BodyEn:          it.Feedback,
+						TargetView:      "overview",
+						TargetEntityID:  &subID,
+						ChildStudentID:  &sid,
+						NormalizedScore: normalizedScore,
+					})
+					parentNotifCount++
+				}
+			}
+			pRows.Close()
+		}
+	}
+
+	if len(allNotifs) > 0 {
+		repository.DispatchNotifications(ctx, s.repo.Pool(), allNotifs)
+	}
+	return studentNotifCount, parentNotifCount
+}
+
+// ReleaseAssignmentGrades 按作业批量统一放分（事务内幂等更新状态、记录审计日志，仅对本次由 draft 转为 released 的记录发送通知与写回 BKT）。
+func (s *AssignmentService) ReleaseAssignmentGrades(ctx context.Context, teacher *auth.AuthUser, assignmentID string) (map[string]any, error) {
+	rec, err := s.repo.GetAssignmentByID(ctx, assignmentID)
+	if err != nil {
+		return nil, err
+	}
+	owns, err := s.classRepo.IsTeacherOfClass(ctx, teacher, rec.ClassID)
+	if err != nil || !owns {
+		return nil, apierror.Forbidden("FORBIDDEN", "您无权管理该班级作业的成绩发布")
+	}
+
+	var courseSubject string
+	if strings.TrimSpace(rec.CourseID) != "" {
+		_ = s.repo.Pool().QueryRow(
+			ctx,
+			`SELECT COALESCE(NULLIF(name_zh, ''), name_en, '') FROM subjects_courses WHERE id = $1 LIMIT 1`,
+			rec.CourseID,
+		).Scan(&courseSubject)
+	}
+
+	now := time.Now().UTC()
+	newlyReleased := make([]releasedSubmissionSideEffect, 0)
+	releasedIDs := make([]string, 0)
+
+	if err := repository.WithTxInternal(
+		ctx,
+		s.repo.Pool(),
+		"开启批量放分事务失败",
+		"提交批量放分事务失败",
+		func(tx pgx.Tx) error {
+			rows, err := tx.Query(
+				ctx,
+				`SELECT s.id, s.student_user_id, u.school_id,
+				        COALESCE(s.content, ''), COALESCE(s.answers_json, '[]'),
+				        s.score, COALESCE(s.feedback, ''), s.ai_feedback_json, s.question_scores_json,
+				        COALESCE(s.revision_count, 0)
+				 FROM submissions s
+				 JOIN users u ON u.id = s.student_user_id
+				 WHERE s.assignment_id = $1
+				   AND s.status = 'graded'
+				   AND s.score IS NOT NULL
+				   AND COALESCE(s.grade_release_status, 'released') = 'draft'
+				 FOR UPDATE OF s`,
+				assignmentID,
+			)
+			if err != nil {
+				return apierror.Internal("查询待发布草稿成绩失败")
+			}
+			for rows.Next() {
+				var (
+					subID, stuID, stuSchoolID, subContent, subAnsJSON, fb string
+					score                                                 float64
+					aiFBJSON, qScoresJSON                                 *string
+					revCount                                              int
+				)
+				if rows.Scan(&subID, &stuID, &stuSchoolID, &subContent, &subAnsJSON, &score, &fb, &aiFBJSON, &qScoresJSON, &revCount) == nil {
+					releasedIDs = append(releasedIDs, subID)
+					newlyReleased = append(newlyReleased, releasedSubmissionSideEffect{
+						SubmissionID:       subID,
+						AssignmentID:       assignmentID,
+						StudentID:          stuID,
+						StudentSchoolID:    stuSchoolID,
+						ClassID:            rec.ClassID,
+						CourseID:           rec.CourseID,
+						TitleZh:            rec.TitleZh,
+						CourseSubject:      courseSubject,
+						QuestionsJSON:      rec.QuestionsJSON,
+						KnowledgePtsJSON:   rec.KnowledgePtsJSON,
+						TextbookID:         rec.TextbookID,
+						ChapterID:          rec.ChapterID,
+						MaxScore:           rec.MaxScore,
+						RevisionCount:      revCount,
+						SubContent:         subContent,
+						SubAnswersJSON:     subAnsJSON,
+						Score:              score,
+						Feedback:           strings.TrimSpace(fb),
+						AIFeedbackJSON:     aiFBJSON,
+						QuestionScoresJSON: qScoresJSON,
+					})
+				}
+			}
+			rows.Close()
+
+			if len(releasedIDs) == 0 {
+				return nil
+			}
+
+			if _, err := tx.Exec(
+				ctx,
+				`UPDATE submissions
+				 SET grade_release_status = 'released',
+				     grade_released_at = $1,
+				     grade_released_by = $2
+				 WHERE id = ANY($3)
+				   AND COALESCE(grade_release_status, 'released') = 'draft'`,
+				now, teacher.ID, releasedIDs,
+			); err != nil {
+				return apierror.Internal("批量更新成绩发布状态失败")
+			}
+
+			if _, err := tx.Exec(
+				ctx,
+				`UPDATE assignments SET grades_released_at = $1 WHERE id = $2`,
+				now, assignmentID,
+			); err != nil {
+				return apierror.Internal("更新作业批量放分时间失败")
+			}
+
+			if s.auditSvc != nil {
+				if err := s.auditSvc.RecordTx(ctx, tx, AuditRecordInput{
+					SchoolID:     teacher.SchoolID,
+					ActorID:      teacher.ID,
+					ActorRole:    teacher.Role,
+					Action:       "assignment.release_grades_batch",
+					ResourceType: "assignment",
+					ResourceID:   assignmentID,
+					BeforeSnapshot: map[string]any{
+						"assignmentId":    assignmentID,
+						"classId":         rec.ClassID,
+						"draftCount":      len(releasedIDs),
+						"gradesReleasedAt": repository.FormatISOPtr(rec.GradesReleasedAt),
+					},
+					AfterSnapshot: map[string]any{
+						"assignmentId":         assignmentID,
+						"classId":              rec.ClassID,
+						"releasedCount":        len(releasedIDs),
+						"releasedSubmissionIds": releasedIDs,
+						"gradesReleasedAt":     repository.FormatISO(now),
+					},
+				}); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	); err != nil {
+		return nil, err
+	}
+
+	studentNotifs, parentNotifs := s.dispatchReleasedGradeSideEffects(ctx, teacher, newlyReleased)
+	return map[string]any{
+		"assignmentId":          assignmentID,
+		"releasedCount":         len(releasedIDs),
+		"releasedSubmissionIds": releasedIDs,
+		"notifiedStudents":      studentNotifs,
+		"notifiedParents":       parentNotifs,
+		"gradesReleasedAt":      repository.FormatISO(now),
+		"idempotentNoop":        len(releasedIDs) == 0,
+	}, nil
+}
+
+// SetSubmissionGradeRelease 对单份已批改作业执行单独提前放分（release=true）或重新隐藏（release=false）。
+func (s *AssignmentService) SetSubmissionGradeRelease(ctx context.Context, teacher *auth.AuthUser, submissionID string, release bool) (map[string]any, error) {
+	var (
+		assignmentID, studentID, studentSchoolID, classID, courseID, titleZh, questionsJSON, knowledgePtsJSON string
+		courseSubject, subContent, subAnswersJSON, status, prevReleaseStatus                                  string
+		maxScore, revisionCount                                                                               int
+		textbookID, chapterID                                                                                 *string
+		score                                                                                                 *float64
+		feedback, aiFeedbackJSON, qScoresJSON                                                                 *string
+	)
+	err := s.repo.Pool().QueryRow(
+		ctx,
+		`SELECT s.assignment_id, s.student_user_id, u.school_id, a.class_id, a.course_id, a.title_zh, a.max_score,
+		        a.questions_json, COALESCE(a.knowledge_points_json, '[]'), a.textbook_id, a.chapter_id,
+		        COALESCE(NULLIF(sc.name_zh, ''), sc.name_en, ''),
+		        COALESCE(s.content, ''), COALESCE(s.answers_json, '[]'),
+		        s.status, COALESCE(s.grade_release_status, 'released'),
+		        COALESCE(s.revision_count, 0), s.score, s.feedback, s.ai_feedback_json, s.question_scores_json
+		 FROM submissions s
+		 JOIN assignments a ON a.id = s.assignment_id
+		 JOIN users u ON u.id = s.student_user_id
+		 LEFT JOIN subjects_courses sc ON sc.id = a.course_id
+		 WHERE s.id = $1 AND a.deleted_at IS NULL LIMIT 1`,
+		submissionID,
+	).Scan(
+		&assignmentID, &studentID, &studentSchoolID, &classID, &courseID, &titleZh, &maxScore,
+		&questionsJSON, &knowledgePtsJSON, &textbookID, &chapterID,
+		&courseSubject, &subContent, &subAnswersJSON, &status, &prevReleaseStatus,
+		&revisionCount, &score, &feedback, &aiFeedbackJSON, &qScoresJSON,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, apierror.NotFound("NOT_FOUND", "提交记录不存在")
+		}
+		return nil, apierror.Internal("加载提交记录失败")
+	}
+	owns, err := s.classRepo.IsTeacherOfClass(ctx, teacher, classID)
+	if err != nil || !owns {
+		return nil, apierror.Forbidden("FORBIDDEN", "您无权操作该班级的成绩可见性")
+	}
+	if status != "graded" || score == nil {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "仅已批改的作业支持放分或隐藏操作")
+	}
+
+	targetStatus := GradeReleaseStatusDraft
+	if release {
+		targetStatus = GradeReleaseStatusReleased
+	}
+	prevNorm := NormalizeGradeReleaseStatus(prevReleaseStatus)
+	now := time.Now().UTC()
+	transitionedToReleased := prevNorm == GradeReleaseStatusDraft && targetStatus == GradeReleaseStatusReleased
+
+	if prevNorm != targetStatus {
+		if err := repository.WithTxInternal(
+			ctx,
+			s.repo.Pool(),
+			"开启单份放分状态更新事务失败",
+			"提交单份放分状态更新事务失败",
+			func(tx pgx.Tx) error {
+				if release {
+					_, err = tx.Exec(
+						ctx,
+						`UPDATE submissions
+						 SET grade_release_status = 'released', grade_released_at = $1, grade_released_by = $2
+						 WHERE id = $3`,
+						now, teacher.ID, submissionID,
+					)
+				} else {
+					_, err = tx.Exec(
+						ctx,
+						`UPDATE submissions
+						 SET grade_release_status = 'draft', grade_released_at = NULL, grade_released_by = NULL
+						 WHERE id = $1`,
+						submissionID,
+					)
+				}
+				if err != nil {
+					return apierror.Internal("更新单份成绩放分状态失败")
+				}
+				if s.auditSvc != nil {
+					action := "submission.hide_grade"
+					if release {
+						action = "submission.release_grade"
+					}
+					return s.auditSvc.RecordTx(ctx, tx, AuditRecordInput{
+						SchoolID:     teacher.SchoolID,
+						ActorID:      teacher.ID,
+						ActorRole:    teacher.Role,
+						Action:       action,
+						ResourceType: "submission",
+						ResourceID:   submissionID,
+						BeforeSnapshot: map[string]any{
+							"assignmentId":       assignmentID,
+							"studentUserId":      studentID,
+							"gradeReleaseStatus": prevNorm,
+						},
+						AfterSnapshot: map[string]any{
+							"assignmentId":       assignmentID,
+							"studentUserId":      studentID,
+							"gradeReleaseStatus": targetStatus,
+						},
+					})
+				}
+				return nil
+			},
+		); err != nil {
+			return nil, err
+		}
+	}
+
+	if transitionedToReleased {
+		fbText := ""
+		if feedback != nil {
+			fbText = strings.TrimSpace(*feedback)
+		}
+		s.dispatchReleasedGradeSideEffects(ctx, teacher, []releasedSubmissionSideEffect{{
+			SubmissionID:       submissionID,
+			AssignmentID:       assignmentID,
+			StudentID:          studentID,
+			StudentSchoolID:    studentSchoolID,
+			ClassID:            classID,
+			CourseID:           courseID,
+			TitleZh:            titleZh,
+			CourseSubject:      courseSubject,
+			QuestionsJSON:      questionsJSON,
+			KnowledgePtsJSON:   knowledgePtsJSON,
+			TextbookID:         textbookID,
+			ChapterID:          chapterID,
+			MaxScore:           maxScore,
+			RevisionCount:      revisionCount,
+			SubContent:         subContent,
+			SubAnswersJSON:     subAnswersJSON,
+			Score:              *score,
+			Feedback:           fbText,
+			AIFeedbackJSON:     aiFeedbackJSON,
+			QuestionScoresJSON: qScoresJSON,
+		}})
+	}
+
+	var releasedAtOut *string
+	if release {
+		ts := repository.FormatISO(now)
+		releasedAtOut = &ts
+	}
+	return map[string]any{
+		"id":                 submissionID,
+		"assignmentId":       assignmentID,
+		"studentId":          studentID,
+		"gradeReleaseStatus": targetStatus,
+		"gradeReleasedAt":    releasedAtOut,
+		"notified":           transitionedToReleased,
+	}, nil
+}
+
+// ListSubmissionVersions 返回某份提交的不可变历史版本列表及当前最新版本。
+// 严格权限校验：
+// - 教师/管理员必须管理该作业所属班级（非本班教师返回 403）
+// - 学生仅可查看本人提交，且对未放分版本的草稿分与评语做严格脱敏
+func (s *AssignmentService) ListSubmissionVersions(ctx context.Context, user *auth.AuthUser, submissionID string) (map[string]any, error) {
+	var (
+		assignmentID, studentID, classID, status, content, answersJSON, gradeReleaseStatus string
+		attachmentKey, feedback, rubricJSON, qScoresJSON, returnReason                     *string
+		score                                                                              *float64
+		revisionCount                                                                      int
+		submittedAt, gradedAt, returnedAt                                                  *time.Time
+		createdAt                                                                          time.Time
+	)
+	err := s.repo.Pool().QueryRow(
+		ctx,
+		`SELECT s.assignment_id, s.student_user_id, a.class_id, s.status,
+		        COALESCE(s.content, ''), s.attachment_key, COALESCE(s.answers_json, '[]'),
+		        s.score, s.feedback, s.rubric_scores_json, s.question_scores_json,
+		        COALESCE(s.grade_release_status, 'released'),
+		        s.return_reason, COALESCE(s.revision_count, 0),
+		        s.submitted_at, s.graded_at, s.returned_at, COALESCE(s.submitted_at, s.graded_at, NOW())
+		 FROM submissions s
+		 JOIN assignments a ON a.id = s.assignment_id
+		 WHERE s.id = $1 AND a.deleted_at IS NULL LIMIT 1`,
+		submissionID,
+	).Scan(
+		&assignmentID, &studentID, &classID, &status,
+		&content, &attachmentKey, &answersJSON,
+		&score, &feedback, &rubricJSON, &qScoresJSON,
+		&gradeReleaseStatus,
+		&returnReason, &revisionCount,
+		&submittedAt, &gradedAt, &returnedAt, &createdAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, apierror.NotFound("NOT_FOUND", "提交记录不存在")
+		}
+		return nil, apierror.Internal("加载提交记录失败")
+	}
+
+	isStudentView := false
+	switch user.Role {
+	case "teacher", "admin":
+		owns, err := s.classRepo.IsTeacherOfClass(ctx, user, classID)
+		if err != nil || !owns {
+			return nil, apierror.Forbidden("FORBIDDEN", "您无权查看非本班学生的提交版本历史")
+		}
+	case "student":
+		if user.ID != studentID {
+			return nil, apierror.Forbidden("FORBIDDEN", "您只能查看本人的提交版本历史")
+		}
+		isStudentView = true
+	default:
+		return nil, apierror.Forbidden("FORBIDDEN", "当前角色无权查看提交版本历史")
+	}
+
+	rows, err := s.repo.Pool().Query(
+		ctx,
+		`SELECT id, submission_id, assignment_id, student_user_id, version_number,
+		        trigger_event, submission_status, content, attachment_key, answers_json,
+		        score, feedback, rubric_scores_json, question_scores_json,
+		        COALESCE(grade_release_status, 'released'), return_reason, revision_count,
+		        submitted_at, graded_at, returned_at, created_by, created_at
+		 FROM submission_versions
+		 WHERE submission_id = $1
+		 ORDER BY version_number ASC`,
+		submissionID,
+	)
+	if err != nil {
+		return nil, apierror.Internal("查询提交版本历史失败")
+	}
+	defer rows.Close()
+
+	versions := make([]SubmissionVersionItem, 0)
+	maxVer := 0
+	for rows.Next() {
+		var (
+			v                                         SubmissionVersionItem
+			ansJSON                                   string
+			rubJSON, qsJSON                           *string
+			subAt, gradAt, retAt                      *time.Time
+			ca                                        time.Time
+		)
+		if rows.Scan(
+			&v.ID, &v.SubmissionID, &v.AssignmentID, &v.StudentUserID, &v.VersionNumber,
+			&v.TriggerEvent, &v.SubmissionStatus, &v.Content, &v.AttachmentKey, &ansJSON,
+			&v.Score, &v.Feedback, &rubJSON, &qsJSON,
+			&v.GradeReleaseStatus, &v.ReturnReason, &v.RevisionCount,
+			&subAt, &gradAt, &retAt, &v.CreatedBy, &ca,
+		) != nil {
+			continue
+		}
+		if v.VersionNumber > maxVer {
+			maxVer = v.VersionNumber
+		}
+		v.Answers = parseJSONArrayOrEmpty(ansJSON)
+		v.RubricScores = parseJSONAnyPtr(rubJSON)
+		v.QuestionScores = parseJSONAnyPtr(qsJSON)
+		v.SubmittedAt = repository.FormatISOPtr(subAt)
+		v.GradedAt = repository.FormatISOPtr(gradAt)
+		v.ReturnedAt = repository.FormatISOPtr(retAt)
+		v.CreatedAt = repository.FormatISO(ca)
+		v.IsCurrent = false
+		if isStudentView {
+			v = MaskSubmissionVersionForStudent(v)
+		}
+		versions = append(versions, v)
+	}
+
+	// 追加当前最新提交状态作为最新一版（供前端直接与任意历史版本对照）
+	currentItem := SubmissionVersionItem{
+		ID:                 "current_" + submissionID,
+		SubmissionID:       submissionID,
+		AssignmentID:       assignmentID,
+		StudentUserID:      studentID,
+		VersionNumber:      maxVer + 1,
+		TriggerEvent:       "current",
+		SubmissionStatus:   status,
+		Content:            content,
+		AttachmentKey:      attachmentKey,
+		Answers:            parseJSONArrayOrEmpty(answersJSON),
+		Score:              score,
+		Feedback:           feedback,
+		RubricScores:       parseJSONAnyPtr(rubricJSON),
+		QuestionScores:     parseJSONAnyPtr(qScoresJSON),
+		GradeReleaseStatus: NormalizeGradeReleaseStatus(gradeReleaseStatus),
+		ReturnReason:       returnReason,
+		RevisionCount:      revisionCount,
+		SubmittedAt:        repository.FormatISOPtr(submittedAt),
+		GradedAt:           repository.FormatISOPtr(gradedAt),
+		ReturnedAt:         repository.FormatISOPtr(returnedAt),
+		CreatedAt:          repository.FormatISO(createdAt),
+		IsCurrent:          true,
+	}
+	if isStudentView {
+		currentItem = MaskSubmissionVersionForStudent(currentItem)
+	}
+	versions = append(versions, currentItem)
+
+	return map[string]any{
+		"submissionId":  submissionID,
+		"assignmentId":  assignmentID,
+		"studentUserId": studentID,
+		"versionCount":  len(versions),
+		"versions":      versions,
+	}, nil
+}
+
+func parseJSONArrayOrEmpty(raw string) []map[string]any {
+	out := make([]map[string]any, 0)
+	if strings.TrimSpace(raw) == "" || strings.TrimSpace(raw) == "[]" {
+		return out
+	}
+	_ = json.Unmarshal([]byte(raw), &out)
+	if out == nil {
+		return make([]map[string]any, 0)
+	}
+	return out
+}
+
+func parseJSONAnyPtr(raw *string) any {
+	if raw == nil || strings.TrimSpace(*raw) == "" {
+		return nil
+	}
+	var out any
+	if err := json.Unmarshal([]byte(*raw), &out); err != nil {
+		return nil
+	}
+	return out
+}

@@ -54,6 +54,8 @@ import {
   formatLateSubmissionStatusLabels,
   formatStudentDueDateTime,
 } from "../../lib/assignment-deadline";
+import { isGradePendingReleaseForViewer } from "../../lib/rubricUtils";
+import { SubmissionVersionComparePanel } from "../teacher/SubmissionVersionComparePanel";
 import {
   buildAutoSubmitPayload,
   buildCloudDraftPayload,
@@ -1191,7 +1193,13 @@ export function StudentAssignmentsPanel({
     }
   }
 
-  const badgeFor = (status: StudentAssignmentDetail["submissionStatus"]) => {
+  const badgeFor = (
+    status: StudentAssignmentDetail["submissionStatus"],
+    pendingRelease?: boolean,
+  ) => {
+    if (pendingRelease) {
+      return { label: "成绩待发布", cls: "bg-amber-100 text-amber-800" };
+    }
     if (status === "graded") {
       return { label: t.common.submissionGraded, cls: "bg-emerald-100 text-emerald-700" };
     }
@@ -1364,7 +1372,10 @@ export function StudentAssignmentsPanel({
           {!isImmersiveView && (
           <div className="space-y-3 lg:col-span-5">
             {filtered.map((asg) => {
-              const badge = badgeFor(asg.submissionStatus);
+              const badge = badgeFor(
+                asg.submissionStatus,
+                isGradePendingReleaseForViewer(asg),
+              );
               const isSelected = effectiveSelected?.id === asg.id;
               return (
                 <button
@@ -1791,12 +1802,29 @@ export function StudentAssignmentsPanel({
                 </div>
               )}
 
+              {/* 手动统一放分模式下：成绩待发布提示 */}
+              {isGradePendingReleaseForViewer(effectiveSelected) && (
+                <div
+                  className="mt-4 flex items-center gap-2.5 rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs text-amber-900"
+                  data-testid="student-grade-pending-release-banner"
+                >
+                  <Clock className="h-4 w-4 shrink-0 text-amber-600" />
+                  <div>
+                    <p className="font-semibold">作业已批改 · 成绩待统一发布</p>
+                    <p className="mt-0.5 text-[11px] text-amber-800/90">
+                      老师已完成批改，待全班统一放分后将为您展示最终成绩、逐项量规得分与老师评语。
+                    </p>
+                  </div>
+                </div>
+              )}
+
               {/* Graded & Returned Score, Teacher Feedback & AI Feedback */}
-              {(effectiveSelected.submissionStatus === "graded" ||
-                (effectiveSelected.submissionStatus === "returned" &&
-                  (typeof effectiveSelected.score === "number" ||
-                    Boolean(effectiveSelected.feedback) ||
-                    Boolean(effectiveSelected.aiFeedback)))) && (
+              {!isGradePendingReleaseForViewer(effectiveSelected) &&
+                (effectiveSelected.submissionStatus === "graded" ||
+                  (effectiveSelected.submissionStatus === "returned" &&
+                    (typeof effectiveSelected.score === "number" ||
+                      Boolean(effectiveSelected.feedback) ||
+                      Boolean(effectiveSelected.aiFeedback)))) && (
                 <div
                   className={`mt-4 space-y-3 rounded-xl border p-4 ${
                     effectiveSelected.submissionStatus === "graded"
@@ -1929,33 +1957,75 @@ export function StudentAssignmentsPanel({
                   </h4>
                   <div className="space-y-1.5">
                     {effectiveSelected.rubric.map((item, idx) => {
-                      const earned = effectiveSelected.rubricScores?.find(
-                        (rs) => rs.criterion === item.criterion,
-                      );
+                      const pendingRelease = isGradePendingReleaseForViewer(effectiveSelected);
+                      const earned = pendingRelease
+                        ? undefined
+                        : effectiveSelected.rubricScores?.find(
+                            (rs) => rs.criterion === item.criterion,
+                          );
                       return (
                         <div
                           key={`${item.criterion}-${idx}`}
-                          className="flex items-start justify-between gap-3 rounded-lg bg-[var(--surface-card)] px-3 py-2 text-xs shadow-2xs"
+                          className="space-y-1.5 rounded-lg bg-[var(--surface-card)] px-3 py-2 text-xs shadow-2xs"
                         >
-                          <div className="min-w-0">
-                            <p className="font-semibold text-[var(--ink-primary)]">{item.criterion}</p>
-                            {item.description && (
-                              <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
-                                {item.description}
-                              </p>
-                            )}
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="min-w-0">
+                              <p className="font-semibold text-[var(--ink-primary)]">{item.criterion}</p>
+                              {item.description && (
+                                <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+                                  {item.description}
+                                </p>
+                              )}
+                            </div>
+                            <span className="shrink-0 rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-700 tabular-nums">
+                              {earned
+                                ? `${t.student.rubricEarnedLabel} ${earned.score}/${item.maxPoints}`
+                                : `${item.maxPoints} ${t.teacher.asgPointsUnit}`}
+                            </span>
                           </div>
-                          <span className="shrink-0 rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-700 tabular-nums">
-                            {earned
-                              ? `${t.student.rubricEarnedLabel} ${earned.score}/${item.maxPoints}`
-                              : `${item.maxPoints} ${t.teacher.asgPointsUnit}`}
-                          </span>
+                          {Array.isArray(item.levels) && item.levels.length > 0 && (
+                            <div className="flex flex-wrap gap-1.5 pt-0.5">
+                              {item.levels.map((lvl, lIdx) => {
+                                const matched = earned !== undefined && earned.score === lvl.points;
+                                return (
+                                  <span
+                                    key={lIdx}
+                                    title={lvl.description || undefined}
+                                    className={`rounded-md border px-2 py-0.5 text-[10px] ${
+                                      matched
+                                        ? "border-emerald-400 bg-emerald-50 font-semibold text-emerald-800"
+                                        : "border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-muted)]"
+                                    }`}
+                                  >
+                                    {lvl.label} ({lvl.points}分)
+                                    {lvl.description ? ` · ${lvl.description}` : ""}
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          )}
                         </div>
                       );
                     })}
                   </div>
                 </div>
               )}
+
+              {/* 学生历史提交版本记录 */}
+              {effectiveSelected.submissionId &&
+                ((effectiveSelected.versionCount ?? 0) > 0 ||
+                  (effectiveSelected.revisionCount ?? 0) > 0) && (
+                  <div className="mt-4">
+                    <SubmissionVersionComparePanel
+                      submissionId={effectiveSelected.submissionId}
+                      versionCount={
+                        effectiveSelected.versionCount ?? effectiveSelected.revisionCount ?? 0
+                      }
+                      maxScore={effectiveSelected.maxScore}
+                      mode="student"
+                    />
+                  </div>
+                )}
 
               {/* Loop 8 + Wave 25-1: Timed Quiz Server-Synced Timer Banner & Start Gate */}
               {effectiveSelected.timeLimitMinutes && effectiveSelected.timeLimitMinutes > 0 && (() => {
