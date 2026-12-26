@@ -50,6 +50,10 @@ import { useAgentContextBridge } from "../../agent/useAgentContextBridge";
 import { InlineReadingCompanionOverlay } from "./InlineReadingCompanionOverlay";
 import { useI18n } from "../../i18n/context";
 import {
+  formatBilingualText,
+  formatTextbookKeyPointLabel,
+} from "../../lib/bilingual-display";
+import {
   addWorkbenchTextbooks,
   deleteDocumentApi,
   deleteTextbookBinding,
@@ -2281,7 +2285,7 @@ export function TextbookLibraryPanel({
                                   <div className="text-sm font-semibold text-[var(--ink-primary)]">
                                     {unit.code ? `${unit.code} ` : ""}
                                     <HighlightText
-                                      text={pick(unit.titleZh, unit.titleEn)}
+                                      text={formatBilingualText(locale, unit.titleZh, unit.titleEn)}
                                       query={searchQuery}
                                     />
                                   </div>
@@ -2316,11 +2320,17 @@ export function TextbookLibraryPanel({
                                         {unitKeyPoints.map((kp) => {
                                           const weak =
                                             role === "parent" && isWeakKnowledgePoint(kp);
+                                          const formattedKp = formatTextbookKeyPointLabel(kp, locale);
                                           if (role === "student") {
                                             return (
                                               <button
                                                 key={kp}
                                                 type="button"
+                                                lang={
+                                                  formattedKp.isOriginalLanguageFallback
+                                                    ? "zh-CN"
+                                                    : undefined
+                                                }
                                                 onClick={() =>
                                                   void handleStartChapterPractice(
                                                     detail.textbook,
@@ -2330,12 +2340,17 @@ export function TextbookLibraryPanel({
                                                 }
                                                 title={
                                                   isEn
-                                                    ? "Click to practice this knowledge point"
+                                                    ? formattedKp.isOriginalLanguageFallback
+                                                      ? `Click to practice this curriculum topic (source Chinese term: ${kp})`
+                                                      : "Click to practice this knowledge point"
                                                     : "点击直接生成该知识点同步练习"
                                                 }
                                                 className="inline-flex items-center gap-1 rounded-full bg-[var(--role-soft)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--role-soft-ink)] transition hover:ring-1 hover:ring-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                                               >
-                                                <HighlightText text={kp} query={searchQuery} />
+                                                <HighlightText
+                                                  text={formattedKp.label}
+                                                  query={searchQuery}
+                                                />
                                                 <PenLine className="h-2.5 w-2.5 opacity-70" />
                                               </button>
                                             );
@@ -2343,13 +2358,26 @@ export function TextbookLibraryPanel({
                                           return (
                                             <span
                                               key={kp}
+                                              lang={
+                                                formattedKp.isOriginalLanguageFallback
+                                                  ? "zh-CN"
+                                                  : undefined
+                                              }
+                                              title={
+                                                isEn && formattedKp.isOriginalLanguageFallback
+                                                  ? `Source Chinese curriculum topic: ${kp}`
+                                                  : undefined
+                                              }
                                               className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
                                                 weak
                                                   ? "border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]"
                                                   : "bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
                                               }`}
                                             >
-                                              <HighlightText text={kp} query={searchQuery} />
+                                              <HighlightText
+                                                text={formattedKp.label}
+                                                query={searchQuery}
+                                              />
                                               {weak && (
                                                 <span className="rounded bg-[var(--tone-warning-ink)] px-1 text-[9px] font-bold text-[var(--ink-inverse)]">
                                                   {t.parent.textbookWeakPointBadge}
@@ -2379,7 +2407,11 @@ export function TextbookLibraryPanel({
                                           <p className="text-sm font-medium text-[var(--ink-primary)]">
                                             {section.code ? `${section.code} ` : ""}
                                             <HighlightText
-                                              text={pick(section.titleZh, section.titleEn)}
+                                              text={formatBilingualText(
+                                                locale,
+                                                section.titleZh,
+                                                section.titleEn,
+                                              )}
                                               query={searchQuery}
                                             />
                                           </p>
@@ -2412,11 +2444,17 @@ export function TextbookLibraryPanel({
                                           {sectionKeyPoints.map((kp) => {
                                             const weak =
                                               role === "parent" && isWeakKnowledgePoint(kp);
+                                            const formattedKp = formatTextbookKeyPointLabel(kp, locale);
                                             if (role === "student") {
                                               return (
                                                 <button
                                                   key={kp}
                                                   type="button"
+                                                  lang={
+                                                    formattedKp.isOriginalLanguageFallback
+                                                      ? "zh-CN"
+                                                      : undefined
+                                                  }
                                                   onClick={() =>
                                                     void handleStartChapterPractice(
                                                       detail.textbook,
@@ -2426,12 +2464,17 @@ export function TextbookLibraryPanel({
                                                   }
                                                   title={
                                                     isEn
-                                                      ? "Click to practice this knowledge point"
+                                                      ? formattedKp.isOriginalLanguageFallback
+                                                        ? `Click to practice this curriculum topic (source Chinese term: ${kp})`
+                                                        : "Click to practice this knowledge point"
                                                       : "点击直接生成该知识点同步练习"
                                                   }
                                                   className="inline-flex items-center gap-1 rounded-full bg-[var(--tone-info-bg)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--tone-info-ink)] transition hover:ring-1 hover:ring-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                                                 >
-                                                  <HighlightText text={kp} query={searchQuery} />
+                                                  <HighlightText
+                                                    text={formattedKp.label}
+                                                    query={searchQuery}
+                                                  />
                                                   <PenLine className="h-2.5 w-2.5 opacity-70" />
                                                 </button>
                                               );
@@ -2439,13 +2482,26 @@ export function TextbookLibraryPanel({
                                             return (
                                               <span
                                                 key={kp}
+                                                lang={
+                                                  formattedKp.isOriginalLanguageFallback
+                                                    ? "zh-CN"
+                                                    : undefined
+                                                }
+                                                title={
+                                                  isEn && formattedKp.isOriginalLanguageFallback
+                                                    ? `Source Chinese curriculum topic: ${kp}`
+                                                    : undefined
+                                                }
                                                 className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
                                                   weak
                                                     ? "border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]"
                                                     : "bg-[var(--tone-info-bg)] text-[var(--tone-info-ink)]"
                                                 }`}
                                               >
-                                                <HighlightText text={kp} query={searchQuery} />
+                                                <HighlightText
+                                                  text={formattedKp.label}
+                                                  query={searchQuery}
+                                                />
                                                 {weak && (
                                                   <span className="rounded bg-[var(--tone-warning-ink)] px-1 text-[9px] font-bold text-[var(--ink-inverse)]">
                                                     {t.parent.textbookWeakPointBadge}

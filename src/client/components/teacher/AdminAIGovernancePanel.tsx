@@ -1211,11 +1211,20 @@ export function AdminAIGovernancePanel({ isAdmin }: AdminAIGovernancePanelProps)
                   {policy && (
                     <button
                       type="button"
+                      data-testid={`governance-quota-toggle-${role === "*" ? "all" : role}`}
                       disabled={isBusy}
+                      aria-label={(policy.enabled
+                        ? g.quotaToggleDisableAria
+                        : g.quotaToggleEnableAria
+                      ).replace("{role}", roleLabel(role))}
+                      title={(policy.enabled
+                        ? g.quotaToggleDisableAria
+                        : g.quotaToggleEnableAria
+                      ).replace("{role}", roleLabel(role))}
                       onClick={() => void handleTogglePolicyEnabled(policy)}
-                      className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] disabled:opacity-60"
+                      className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:opacity-60"
                     >
-                      {policy.enabled ? g.quotaDisabledBadge : g.quotaEnabledBadge}
+                      {policy.enabled ? g.quotaDisableAction : g.quotaEnableAction}
                     </button>
                   )}
                   <button

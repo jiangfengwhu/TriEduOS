@@ -29,6 +29,7 @@ import {
   createParentLinkCode,
   joinClassByCode,
 } from "../../lib/api";
+import { formatBilingualText } from "../../lib/bilingual-display";
 import { formatGradeLevel, formatLocalDate } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import {
@@ -318,7 +319,7 @@ export function StudentOverviewPanel({
             </div>
             <h2 className="text-base font-bold text-[var(--ink-primary)]">
               {heroAssignment
-                ? pick(heroAssignment.titleZh, heroAssignment.titleEn)
+                ? formatBilingualText(locale, heroAssignment.titleZh, heroAssignment.titleEn)
                 : dueMistakeCount > 0
                   ? locale === "en"
                     ? `Complete ${dueMistakeCount} due mistake review(s)`
@@ -329,7 +330,7 @@ export function StudentOverviewPanel({
             </h2>
             <p className="text-xs text-[var(--ink-secondary)]">
               {heroAssignment
-                ? `${pick(heroAssignment.courseNameZh, heroAssignment.courseNameEn)} · ${t.common.dueDate}: ${formatLocalDate(heroAssignment.dueAt, locale)}`
+                ? `${formatBilingualText(locale, heroAssignment.courseNameZh, heroAssignment.courseNameEn)} · ${t.common.dueDate}: ${formatLocalDate(heroAssignment.dueAt, locale)}`
                 : dueMistakeCount > 0
                   ? locale === "en"
                     ? "Each mastered mistake awards +25 XP and updates your BKT knowledge graph."
@@ -839,7 +840,7 @@ export function StudentOverviewPanel({
                   >
                     <div className="flex items-start justify-between gap-2">
                       <h3 className="text-xs font-bold leading-snug text-[var(--ink-primary)]">
-                        {pick(ann.titleZh, ann.titleEn)}
+                        {formatBilingualText(locale, ann.titleZh, ann.titleEn)}
                       </h3>
                       <div className="flex shrink-0 items-center gap-1">
                         {ann.isPinned && (
@@ -904,7 +905,7 @@ export function StudentOverviewPanel({
                       {locale === "en" ? "Next class: " : "下一次有课："}
                     </span>
                     {dayLabel[nextUpcomingSlot.dayOfWeek]} {nextUpcomingSlot.slot.startTime}{" "}
-                    {nextUpcomingSlot.slot.subject}
+                    {formatBilingualText(locale, nextUpcomingSlot.slot.subject)}
                   </p>
                 )}
               </div>
@@ -978,7 +979,7 @@ export function StudentOverviewPanel({
                               isCancelledSlot || status === "ended" ? "line-through text-[var(--ink-muted)]" : ""
                             }`}
                           >
-                            {slot.subject}
+                            {formatBilingualText(locale, slot.subject)}
                           </p>
                           {(subTeacher || slot.overrideReason) && (
                             <p className="text-[11px] text-[var(--ink-secondary)]">
@@ -1140,7 +1141,9 @@ export function StudentOverviewPanel({
                                 }`}
                               >
                                 {slot.startTime}–{slot.endTime}
-                                {slot.periodLabel ? ` · ${slot.periodLabel}` : ""}
+                                {slot.periodLabel
+                                  ? ` · ${formatBilingualText(locale, slot.periodLabel)}`
+                                  : ""}
                               </p>
                               {ovMeta && (
                                 <span
@@ -1157,7 +1160,7 @@ export function StudentOverviewPanel({
                                   : "text-[var(--ink-primary)]"
                               }`}
                             >
-                              {slot.subject}
+                              {formatBilingualText(locale, slot.subject)}
                             </p>
                             <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
                               {slot.room ? `${t.common.roomLabel} ${slot.room}` : ""}
@@ -1224,9 +1227,11 @@ export function StudentOverviewPanel({
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
                     <span className="rounded-md bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
-                      {lp.subject}
+                      {formatBilingualText(locale, lp.subject)}
                     </span>
-                    <h3 className="mt-1.5 text-sm font-bold text-[var(--ink-primary)]">{lp.topic}</h3>
+                    <h3 className="mt-1.5 text-sm font-bold text-[var(--ink-primary)]">
+                      {formatBilingualText(locale, lp.topic)}
+                    </h3>
                     <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
                       {pick(lp.className, lp.classNameEn)} · {t.common.teacherLabel}:{" "}
                       {pick(lp.teacherName, lp.teacherNameEn)}

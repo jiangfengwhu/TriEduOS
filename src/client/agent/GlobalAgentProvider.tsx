@@ -34,9 +34,11 @@ import {
   buildAgentContextPayload,
   buildAgentScopeKey,
   computeAgentBadges,
+  filterContextLayersForRole,
   filterParentPendingActions,
   getEntityKey,
   hasEntityKeyInLayers,
+  isContextLayerAllowedForRole,
   isRunActiveStatus,
   isTerminalPendingActionStatus,
   mergePendingActions,
@@ -1448,11 +1450,14 @@ export function GlobalAgentProvider({
       }
       // Rebind existing handlers to the new scopeKey and flush any queued actions for `scopeKey`
       workspaceActionBusRef.current?.rebindScope(scopeKey);
-      // Always clear transient focused-card context so sibling cards never leak across scopes
+      // Always clear transient focused-card context and enforce role-scoped layers
       pendingFocusEntityTabRef.current = null;
       setContextLayers((prev) => {
-        if (!("__transient__" in prev) && !("__manual__" in prev)) return prev;
-        const next = { ...prev };
+        const filtered = filterContextLayersForRole(prev, role);
+        const hadTransientOrManual = "__transient__" in filtered || "__manual__" in filtered;
+        const removedCrossRole = Object.keys(filtered).length !== Object.keys(prev).length;
+        if (!hadTransientOrManual && !removedCrossRole) return prev;
+        const next = { ...filtered };
         delete next["__transient__"];
         delete next["__manual__"];
         contextLayersRef.current = next;
@@ -1590,6 +1595,9 @@ export function GlobalAgentProvider({
   agentContextRef.current = agentContext;
 
   const registerContextLayer = useCallback((sourceId: string, layer: AgentContextLayer) => {
+    if (!isContextLayerAllowedForRole(sourceId, roleRef.current)) {
+      return;
+    }
     setContextLayers((prev) => {
       const prevLayer = prev[sourceId];
       if (prevLayer && JSON.stringify(prevLayer) === JSON.stringify(layer)) {

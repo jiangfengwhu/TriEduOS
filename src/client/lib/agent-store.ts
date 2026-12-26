@@ -556,10 +556,51 @@ export function applyDetachContextKey(params: {
 }
 
 /**
+ * Determines whether a registered context layer sourceId is permitted for the active workspace role.
+ * Prevents unmounting child components from leaking role-prefixed layers (e.g., `parent-workspace`)
+ * into another role during fast role switches.
+ */
+export function isContextLayerAllowedForRole(
+  sourceId: string,
+  role: WorkspaceRole,
+): boolean {
+  if (sourceId === "__transient__" || sourceId === "__manual__") {
+    return true;
+  }
+  const normalized = sourceId.trim().toLowerCase();
+  if (normalized.startsWith("parent-") || normalized.startsWith("parent:") || normalized === "parent") {
+    return role === "parent";
+  }
+  if (normalized.startsWith("teacher-") || normalized.startsWith("teacher:") || normalized === "teacher") {
+    return role === "teacher";
+  }
+  if (normalized.startsWith("student-") || normalized.startsWith("student:") || normalized === "student") {
+    return role === "student";
+  }
+  return true;
+}
+
+/**
+ * Returns a copy of `layers` containing only entries allowed for `role`.
+ */
+export function filterContextLayersForRole(
+  layers: Record<string, AgentContextLayer>,
+  role: WorkspaceRole,
+): Record<string, AgentContextLayer> {
+  const next: Record<string, AgentContextLayer> = {};
+  for (const [sourceId, layer] of Object.entries(layers)) {
+    if (isContextLayerAllowedForRole(sourceId, role)) {
+      next[sourceId] = layer;
+    }
+  }
+  return next;
+}
+
+/**
  * Merges base workspace context (role, activeTab, selectedChildId) with
  * declarative context layers registered via useAgentContextBridge, applying
  * deterministic 3-stage precedence (__transient__ < live bridge layers < __manual__),
- * user detachments, and focused-entity selection.
+ * role-scoped isolation, user detachments, and focused-entity selection.
  */
 export function buildAgentContextPayload(params: {
   role: WorkspaceRole;
@@ -587,29 +628,41 @@ export function buildAgentContextPayload(params: {
 
   const entityMap = new Map<string, AgentFocusedEntity>();
 
+  const roleFilteredLayers = filterContextLayersForRole(layers, role);
+
   const orderedLayers: AgentContextLayer[] = [];
-  if (layers.__transient__) {
-    orderedLayers.push(layers.__transient__);
+  if (roleFilteredLayers.__transient__) {
+    orderedLayers.push(roleFilteredLayers.__transient__);
   }
-  for (const [sourceId, layer] of Object.entries(layers)) {
+  for (const [sourceId, layer] of Object.entries(roleFilteredLayers)) {
     if (sourceId === "__transient__" || sourceId === "__manual__") continue;
     orderedLayers.push(layer);
   }
-  if (layers.__manual__) {
-    orderedLayers.push(layers.__manual__);
+  if (roleFilteredLayers.__manual__) {
+    orderedLayers.push(roleFilteredLayers.__manual__);
   }
 
   for (const layer of orderedLayers) {
+    const isParentOriginatedLayer = Boolean(layer.parentContext);
     if (layer.tabLabel) resolvedTabLabel = layer.tabLabel;
     if (layer.classId) classId = layer.classId;
     if (layer.className) className = layer.className;
-    if (layer.studentId) studentId = layer.studentId;
-    if (layer.studentName) studentName = layer.studentName;
+    // Strictly isolate parent-originated studentId/studentName and parentContext from non-parent roles
+    if (role === "parent") {
+      if (layer.studentId) studentId = layer.studentId;
+      if (layer.studentName) studentName = layer.studentName;
+      if (layer.parentContext) parentContext = layer.parentContext;
+    } else if (role === "teacher" && !isParentOriginatedLayer) {
+      if (layer.studentId) studentId = layer.studentId;
+      if (layer.studentName) studentName = layer.studentName;
+    }
     if (layer.summary) summary = layer.summary;
-    if (layer.parentContext) parentContext = layer.parentContext;
     if (layer.entities) {
       for (const ent of layer.entities) {
         if (!ent.id || !ent.label) continue;
+        if (role !== "parent" && isParentOriginatedLayer && ent.type === "student") {
+          continue;
+        }
         entityMap.set(getEntityKey(ent), ent);
       }
     }
