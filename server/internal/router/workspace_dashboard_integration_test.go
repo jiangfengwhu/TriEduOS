@@ -86,21 +86,9 @@ func TestWorkspaceDashboard_AllRolesAndParentChildSwitching(t *testing.T) {
 	studentTok, _ := env.loginDemo(t, "student@triedu.cn", "TriEdu2026!")
 	parentTok, _ := env.loginDemo(t, "parent@triedu.cn", "TriEdu2026!")
 
-	// Register a user and promote to admin so we can test admin cross-role access
+	// Seed an admin user directly in DB so we can test admin cross-role access
 	ctx := context.Background()
-	regAdmin := env.doJSON(http.MethodPost, "/api/auth/register", map[string]any{
-		"email":         "ws-admin@trieduos.edu",
-		"password":      "AdminPass123!",
-		"displayName":   "测试教务管理员",
-		"displayNameEn": "Test Admin",
-		"role":          "teacher",
-	}, "")
-	if regAdmin.Code != http.StatusCreated && regAdmin.Code != http.StatusOK {
-		t.Fatalf("register admin user failed (%d): %s", regAdmin.Code, regAdmin.Body.String())
-	}
-	if _, err := env.pool.Exec(ctx, `UPDATE users SET role = 'admin' WHERE email = 'ws-admin@trieduos.edu'`); err != nil {
-		t.Fatalf("promote admin user: %v", err)
-	}
+	env.seedUserWithCredentials("", "ws-admin@trieduos.edu", "AdminPass123!", "测试教务管理员", "Test Admin", "admin", "zh-CN")
 	loginAdmin := env.doJSON(http.MethodPost, "/api/auth/login", map[string]any{
 		"email":    "ws-admin@trieduos.edu",
 		"password": "AdminPass123!",

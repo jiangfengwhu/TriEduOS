@@ -130,24 +130,7 @@ func (e *badgeSummaryTestEnv) registerAndPromoteAdmin(t *testing.T, schoolID str
 	t.Helper()
 	email := fmt.Sprintf("badge_admin_%d@trieduos.edu", time.Now().UTC().UnixNano())
 	password := "AdminPass2026!"
-	regRec := e.doJSON(http.MethodPost, "/api/auth/register", map[string]any{
-		"email":       email,
-		"password":    password,
-		"displayName": "角标测试管理员",
-		"role":        "teacher",
-		"schoolId":    schoolID,
-	}, "")
-	if regRec.Code != http.StatusCreated && regRec.Code != http.StatusOK {
-		t.Fatalf("register admin candidate failed (%d): %s", regRec.Code, regRec.Body.String())
-	}
-	regBody := decodeBody(t, regRec.Body.Bytes())
-	userObj := regBody["user"].(map[string]any)
-	adminID := userObj["id"].(string)
-
-	ctx := context.Background()
-	if _, err := e.pool.Exec(ctx, `UPDATE users SET role = 'admin', school_id = $1 WHERE id = $2`, schoolID, adminID); err != nil {
-		t.Fatalf("promote admin failed: %v", err)
-	}
+	adminID := e.seedUserWithCredentials(schoolID, email, password, "角标测试管理员", "Badge Test Admin", "admin", "zh-CN")
 
 	loginRec := e.doJSON(http.MethodPost, "/api/auth/login", map[string]any{
 		"email":    email,

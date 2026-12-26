@@ -19,8 +19,10 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/config"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/db"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/storage"
 )
 
@@ -161,16 +163,66 @@ func decodeJSONMap(t *testing.T, rec *httptest.ResponseRecorder) map[string]any 
 	return out
 }
 
+func (e *phase2AEnv) seedUserWithCredentials(schoolID, email, password, displayName, displayNameEn, role, preferredLocale string) string {
+	e.t.Helper()
+	ctx := context.Background()
+	authRepo := repository.NewAuthRepository(e.pool)
+	if strings.TrimSpace(schoolID) == "" {
+		defaultSchoolID, err := authRepo.EnsureDefaultSchool(ctx)
+		if err != nil {
+			e.t.Fatalf("EnsureDefaultSchool failed: %v", err)
+		}
+		schoolID = defaultSchoolID
+	}
+	if strings.TrimSpace(displayNameEn) == "" {
+		displayNameEn = displayName
+	}
+	if strings.TrimSpace(preferredLocale) == "" {
+		preferredLocale = "zh-CN"
+	}
+	cred, err := auth.HashPassword(password)
+	if err != nil {
+		e.t.Fatalf("hash password for %s failed: %v", email, err)
+	}
+	userID := auth.NewID("usr_"+role, 8)
+	err = authRepo.CreateUserWithCredentials(ctx, auth.AuthUser{
+		ID:              userID,
+		SchoolID:        schoolID,
+		Email:           strings.ToLower(strings.TrimSpace(email)),
+		DisplayName:     displayName,
+		DisplayNameEn:   displayNameEn,
+		Role:            role,
+		PreferredLocale: preferredLocale,
+	}, auth.NewID("prf", 10), cred)
+	if err != nil {
+		e.t.Fatalf("seed user %s (%s) failed: %v", email, role, err)
+	}
+	return userID
+}
+
 func (e *phase2AEnv) registerUser(email, password, displayName, role string) (string, string, *http.Cookie) {
 	e.t.Helper()
-	rec := e.doJSON(http.MethodPost, "/api/auth/register", map[string]any{
-		"email":       email,
-		"password":    password,
-		"displayName": displayName,
-		"role":        role,
-	}, "")
-	if rec.Code != http.StatusCreated {
-		e.t.Fatalf("register %s failed: status=%d body=%s", email, rec.Code, rec.Body.String())
+	var rec *httptest.ResponseRecorder
+	if role == "teacher" || role == "admin" {
+		// Public self-registration for teacher/admin accounts is disabled; seed directly in DB and log in.
+		e.seedUserWithCredentials("", email, password, displayName, displayName, role, "zh-CN")
+		rec = e.doJSON(http.MethodPost, "/api/auth/login", map[string]any{
+			"email":    email,
+			"password": password,
+		}, "")
+		if rec.Code != http.StatusOK {
+			e.t.Fatalf("login seeded %s %s failed: status=%d body=%s", role, email, rec.Code, rec.Body.String())
+		}
+	} else {
+		rec = e.doJSON(http.MethodPost, "/api/auth/register", map[string]any{
+			"email":       email,
+			"password":    password,
+			"displayName": displayName,
+			"role":        role,
+		}, "")
+		if rec.Code != http.StatusCreated {
+			e.t.Fatalf("register %s failed: status=%d body=%s", email, rec.Code, rec.Body.String())
+		}
 	}
 	data := decodeJSONMap(e.t, rec)
 	token, _ := data["token"].(string)
@@ -183,7 +235,7 @@ func (e *phase2AEnv) registerUser(email, password, displayName, role string) (st
 		}
 	}
 	if token == "" || userID == "" || sessionCookie == nil {
-		e.t.Fatalf("register response missing token/user/cookie: %+v", data)
+		e.t.Fatalf("auth response missing token/user/cookie: %+v", data)
 	}
 	return userID, token, sessionCookie
 }
@@ -191,17 +243,27 @@ func (e *phase2AEnv) registerUser(email, password, displayName, role string) (st
 func TestPhase2A_AuthAndParentChildFlow(t *testing.T) {
 	env := setupPhase2AEnv(t)
 
-	// 1. Register teacher, student, parent
+	// 1. Seed teacher (public teacher self-registration is disabled -> 403), register student & parent
+	teacherRegDisabled := env.doJSON(http.MethodPost, "/api/auth/register", map[string]any{
+		"email":       "blocked-teacher@school.edu",
+		"password":    "Pass1234!",
+		"displayName": "禁止自注册教师",
+		"role":        "teacher",
+	}, "")
+	if teacherRegDisabled.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for public teacher registration, got %d: %s", teacherRegDisabled.Code, teacherRegDisabled.Body.String())
+	}
+
 	teacherID, teacherToken, teacherCookie := env.registerUser("t1@school.edu", "Pass1234!", "张老师", "teacher")
 	studentID, studentToken, _ := env.registerUser("s1@school.edu", "Pass1234!", "李小明", "student")
 	_, parentToken, _ := env.registerUser("p1@school.edu", "Pass1234!", "李爸爸", "parent")
 
-	// Duplicate email -> 409
+	// Duplicate email (allowed self-registration role) -> 409
 	dupRec := env.doJSON(http.MethodPost, "/api/auth/register", map[string]any{
-		"email":       "t1@school.edu",
+		"email":       "s1@school.edu",
 		"password":    "Pass1234!",
-		"displayName": "张老师2",
-		"role":        "teacher",
+		"displayName": "李小明2",
+		"role":        "student",
 	}, "")
 	if dupRec.Code != http.StatusConflict {
 		t.Fatalf("expected 409 for duplicate email, got %d: %s", dupRec.Code, dupRec.Body.String())

@@ -51,17 +51,14 @@ func TestMultiAccount_PostgresIntegration_TenantRoleIsolationAndRevocation(t *te
 		return rec
 	}
 
-	// 1. Register Teacher in default school (sch_triedu_01)
-	rec := doJSON(http.MethodPost, "/api/auth/register", map[string]string{
-		"email":           "multi.teacher@trieduos.edu",
-		"password":        "TeacherPass123!",
-		"displayName":     "陈老师",
-		"displayNameEn":   "Ms. Chen",
-		"role":            "teacher",
-		"preferredLocale": "zh-CN",
+	// 1. Seed Teacher in default school (sch_triedu_01) and log in (public teacher registration is disabled)
+	env.seedUserWithCredentials("", "multi.teacher@trieduos.edu", "TeacherPass123!", "陈老师", "Ms. Chen", "teacher", "zh-CN")
+	rec := doJSON(http.MethodPost, "/api/auth/login", map[string]string{
+		"email":    "multi.teacher@trieduos.edu",
+		"password": "TeacherPass123!",
 	})
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("register teacher failed: %d %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("login teacher failed: %d %s", rec.Code, rec.Body.String())
 	}
 	var teacherReg struct {
 		User auth.AuthUser `json:"user"`
