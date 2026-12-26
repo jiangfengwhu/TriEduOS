@@ -1,8 +1,11 @@
 import {
   AlertTriangle,
   Check,
+  KeyRound,
   Loader2,
+  Lock,
   Plus,
+  RefreshCw,
   RotateCcw,
   Sparkles,
   Square,
@@ -17,7 +20,8 @@ import {
 import type { ClientAISettings, WorkspaceRole } from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
 import { getActiveProviderRequestConfig, loadClientAISettings } from "../../lib/ai-settings";
-import { streamAIChat } from "../../lib/api";
+import { ApiError, streamAIChat } from "../../lib/api";
+import { isAIDailyQuotaExceededError, openAISettingsModal } from "../../lib/errors";
 import {
   applyInlinePolishResult,
   buildInlinePolishMessages,
@@ -44,6 +48,45 @@ export interface InlineAIPolishTextareaProps
   contextHint?: string;
   /** 可选自定义 data-testid 前缀 */
   testId?: string;
+}
+
+/**
+ * 校验当前正文与发起润色时的目标快照是否仍然一致，防止并发编辑引发过期下标错位覆盖。
+ */
+export function isInlinePolishSnapshotValid(
+  currentValue: string,
+  targetRange: TextSelectionRange | null,
+  sourceSnapshot: string,
+): boolean {
+  if (!targetRange) {
+    return currentValue === sourceSnapshot;
+  }
+  return currentValue.slice(targetRange.start, targetRange.end) === sourceSnapshot;
+}
+
+/**
+ * 判断内联 AI 润色错误是否属于每日配额超限或鉴权失败，需要展示“配置个人 AI Key”快捷入口。
+ */
+export function shouldOfferPersonalAIKeyAction(err: unknown): boolean {
+  if (isAIDailyQuotaExceededError(err)) return true;
+  if (!err || typeof err !== "object") return false;
+  if (err instanceof ApiError) {
+    return (
+      err.status === 401 ||
+      err.status === 403 ||
+      err.code === "UNAUTHORIZED" ||
+      err.code === "FORBIDDEN" ||
+      err.code === "AI_DAILY_QUOTA_EXCEEDED"
+    );
+  }
+  const candidate = err as { status?: unknown; code?: unknown };
+  return (
+    candidate.status === 401 ||
+    candidate.status === 403 ||
+    candidate.code === "UNAUTHORIZED" ||
+    candidate.code === "FORBIDDEN" ||
+    candidate.code === "AI_DAILY_QUOTA_EXCEEDED"
+  );
 }
 
 /**
@@ -84,9 +127,17 @@ export function InlineAIPolishTextarea({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
+  const [showPersonalKeyAction, setShowPersonalKeyAction] = useState(false);
+  const [lastRequest, setLastRequest] = useState<{
+    actionId: InlinePolishActionId;
+    forceFullText: boolean;
+    selection: TextSelectionRange | null;
+  } | null>(null);
 
   // 组件级一步撤销快照
   const [undoSnapshot, setUndoSnapshot] = useState<string | null>(null);
+
+  const isLockedForPreview = loading || previewOpen;
 
   useEffect(() => {
     return () => {
@@ -96,8 +147,8 @@ export function InlineAIPolishTextarea({
 
   function syncSelectionFromTextarea() {
     const el = textareaRef.current;
-    if (!el || disabled) {
-      setSelectionRange(null);
+    if (!el || disabled || isLockedForPreview) {
+      if (disabled) setSelectionRange(null);
       return;
     }
     const start = el.selectionStart ?? 0;
@@ -124,14 +175,26 @@ export function InlineAIPolishTextarea({
     setStreamingText("");
     setError(null);
     setFallbackNotice(null);
+    setShowPersonalKeyAction(false);
     setActiveActionId(null);
   }
 
-  async function runPolishAction(actionId: InlinePolishActionId, forceFullText = false) {
+  async function runPolishAction(
+    actionId: InlinePolishActionId,
+    forceFullText = false,
+    overrideSelection?: TextSelectionRange | null,
+  ) {
     if (disabled) return;
-    const effectiveSelection = forceFullText ? null : selectionRange;
+    const effectiveSelection = forceFullText
+      ? null
+      : overrideSelection !== undefined
+        ? overrideSelection
+        : selectionRange;
+    setLastRequest({ actionId, forceFullText, selection: effectiveSelection });
+
     const extracted = extractPolishTargetText(value, effectiveSelection);
     if (!extracted.targetText.trim()) {
+      setShowPersonalKeyAction(false);
       setError(
         isEn
           ? "Please enter some text before using AI polish."
@@ -153,6 +216,7 @@ export function InlineAIPolishTextarea({
     setStreamingText("");
     setError(null);
     setFallbackNotice(null);
+    setShowPersonalKeyAction(false);
     setPreviewOpen(true);
     setLoading(true);
 
@@ -220,12 +284,22 @@ export function InlineAIPolishTextarea({
       }
     } catch (err) {
       if (isAbortError(err) || controller.signal.aborted) return;
+      const offerPersonalKey = shouldOfferPersonalAIKeyAction(err);
+      setShowPersonalKeyAction(offerPersonalKey);
       const rawMsg = err instanceof Error ? err.message : "";
-      setError(
-        isEn
-          ? `AI polish failed${rawMsg ? ` (${rawMsg})` : ""}. Your original text was not modified.`
-          : `AI 润色请求失败${rawMsg ? `（${rawMsg}）` : ""}，已保留您原有的正文内容。`,
-      );
+      if (isAIDailyQuotaExceededError(err)) {
+        setError(
+          isEn
+            ? "Daily school AI quota reached. Configure your personal AI Key to continue."
+            : "今日学校 AI 公共额度已用尽，可配置个人 AI Key 继续使用。",
+        );
+      } else {
+        setError(
+          isEn
+            ? `AI polish failed${rawMsg ? ` (${rawMsg})` : ""}. Your original text was not modified.`
+            : `AI 润色请求失败${rawMsg ? `（${rawMsg}）` : ""}，已保留您原有的正文内容。`,
+        );
+      }
     } finally {
       if (abortRef.current === controller) {
         abortRef.current = null;
@@ -236,6 +310,14 @@ export function InlineAIPolishTextarea({
 
   function handleApply(mode: "replace" | "append") {
     if (!streamingText.trim()) return;
+    if (!isInlinePolishSnapshotValid(value, targetRange, sourceSnapshot)) {
+      setError(
+        isEn
+          ? "Original text changed since polish started. Replacement was aborted to prevent misplacement."
+          : "原文已发生变化，为避免错位覆盖已中止替换，请重试或重新选区。",
+      );
+      return;
+    }
     const { nextValue, previousValue } = applyInlinePolishResult({
       fullText: value,
       selection: isFullParagraph ? null : targetRange,
@@ -262,15 +344,17 @@ export function InlineAIPolishTextarea({
   const hasContent = value.trim().length > 0;
   const activeSpec = activeActionId ? getInlinePolishAction(activeActionId) : null;
 
+  const isReadOnly = Boolean(textareaProps.readOnly) || isLockedForPreview;
+
   return (
     <div className="relative" data-testid={`${testId}-wrapper`}>
-      {/* 选区浮动操作条 */}
+      {/* 选区浮动操作条（绝对悬浮定位，避免划词时挤压下方表单产生 0px 以外的纵向抖动） */}
       {hasSelection && !disabled && !previewOpen && (
         <div
           role="toolbar"
           aria-label={isEn ? "Inline AI selection actions" : "选中文本 AI 润色操作条"}
           data-testid={`${testId}-selection-toolbar`}
-          className="mb-1.5 flex flex-wrap items-center gap-1 rounded-xl border border-[var(--role-border)] bg-[var(--surface-elevated)] px-2 py-1.5 shadow-sm"
+          className="absolute bottom-full left-0 z-20 mb-1.5 flex max-w-full flex-wrap items-center gap-1 rounded-xl border border-[var(--role-border)] bg-[var(--surface-elevated)] px-2 py-1.5 shadow-md"
         >
           <span className="inline-flex items-center gap-1 pr-1 text-[11px] font-semibold text-[var(--role-primary)]">
             <Sparkles className="h-3 w-3 shrink-0" aria-hidden="true" />
@@ -298,19 +382,24 @@ export function InlineAIPolishTextarea({
           ref={textareaRef}
           value={value}
           disabled={disabled}
+          readOnly={isReadOnly}
+          aria-readonly={isReadOnly || undefined}
           onChange={(e) => {
+            if (isLockedForPreview) return;
+            setUndoSnapshot(null);
+            setSelectionRange(null);
             onValueChange(e.target.value);
           }}
           onSelect={syncSelectionFromTextarea}
           onMouseUp={syncSelectionFromTextarea}
           onKeyUp={syncSelectionFromTextarea}
-          className={`${className} pr-10`}
+          className={`${className} pr-10 ${isLockedForPreview ? "cursor-not-allowed opacity-85" : ""}`}
         />
 
         {/* 右上角快捷 AI 润色入口（无选区时提供整段润色）+ 一步撤销 */}
         {!disabled && (
           <div className="absolute top-1.5 right-1.5 flex items-center gap-1">
-            {undoSnapshot !== null && (
+            {undoSnapshot !== null && !isLockedForPreview && (
               <button
                 type="button"
                 data-testid={`${testId}-undo-btn`}
@@ -326,7 +415,7 @@ export function InlineAIPolishTextarea({
             <button
               type="button"
               data-testid={`${testId}-corner-btn`}
-              disabled={!hasContent}
+              disabled={!hasContent || isLockedForPreview}
               onClick={() => setCornerMenuOpen((prev) => !prev)}
               aria-expanded={cornerMenuOpen}
               aria-label={isEn ? "AI polish full text" : "AI 润色整段文本"}
@@ -346,6 +435,26 @@ export function InlineAIPolishTextarea({
           </div>
         )}
       </div>
+
+      {/* 流式生成/预览期间只读锁定轻提示 */}
+      {isLockedForPreview && (
+        <p
+          role="status"
+          data-testid={`${testId}-readonly-notice`}
+          className="mt-1 inline-flex items-center gap-1.5 text-[11px] text-[var(--ink-muted)]"
+        >
+          <Lock className="h-3 w-3 shrink-0 text-[var(--role-primary)]" aria-hidden="true" />
+          <span>
+            {loading
+              ? isEn
+                ? "AI is generating — original text is temporarily locked to protect selection."
+                : "AI 正在流式生成，已临时锁定原文以防止选区错位。"
+              : isEn
+                ? "Preview open — apply or discard to resume editing."
+                : "正在预览 AI 改写建议，应用或放弃后可继续编辑原文。"}
+          </span>
+        </p>
+      )}
 
       {/* 角落整段润色下拉菜单 */}
       {cornerMenuOpen && !disabled && (
@@ -497,7 +606,39 @@ export function InlineAIPolishTextarea({
                 {isEn ? "Discard" : "放弃"}
               </button>
 
-              {!error && (
+              {error ? (
+                <>
+                  {showPersonalKeyAction && (
+                    <button
+                      type="button"
+                      data-testid={`${testId}-open-ai-settings-btn`}
+                      onClick={() => openAISettingsModal("personal")}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                    >
+                      <KeyRound className="h-3 w-3" aria-hidden="true" />
+                      <span>{isEn ? "Configure Personal AI Key" : "配置个人 AI Key"}</span>
+                    </button>
+                  )}
+                  {lastRequest && (
+                    <button
+                      type="button"
+                      data-testid={`${testId}-retry-btn`}
+                      disabled={loading}
+                      onClick={() =>
+                        void runPolishAction(
+                          lastRequest.actionId,
+                          lastRequest.forceFullText,
+                          lastRequest.selection,
+                        )
+                      }
+                      className="k12-btn-primary inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold text-white transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                      <span>{isEn ? "Retry" : "重试"}</span>
+                    </button>
+                  )}
+                </>
+              ) : (
                 <>
                   <button
                     type="button"

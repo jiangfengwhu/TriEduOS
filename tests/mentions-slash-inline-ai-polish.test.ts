@@ -9,8 +9,14 @@ import {
   AgentSlashCommandPopover,
 } from "../src/client/components/agent/AgentComposerPopovers";
 import { AgentContextCapsule } from "../src/client/components/agent/AgentContextCapsule";
-import { InlineAIPolishTextarea } from "../src/client/components/common/InlineAIPolishTextarea";
+import { ChatComposer } from "../src/client/components/chat/ChatComposer";
+import {
+  InlineAIPolishTextarea,
+  isInlinePolishSnapshotValid,
+  shouldOfferPersonalAIKeyAction,
+} from "../src/client/components/common/InlineAIPolishTextarea";
 import { I18nProvider } from "../src/client/i18n/context";
+import { ApiError } from "../src/client/lib/api";
 import { buildAgentContextPayload, getEntityKey } from "../src/client/lib/agent-store";
 import {
   applyMentionSelection,
@@ -290,6 +296,44 @@ describe("Wave 19-B: @ 跨实体引用、/ 斜杠指令与 IME 防误触", () =>
     expect(slashHtml).toContain("agent-slash-popover");
     expect(slashHtml).toContain("/分析学情");
     expect(slashHtml).toContain("/生成教案");
+    expect(mentionHtml).toContain("点击外部收起");
+    expect(slashHtml).toContain("点击外部收起");
+  });
+
+  it("ChatComposer 将 popupSlot 绝对悬浮于输入框上方，且浮层具备键盘 scrollIntoView 与外部 pointerdown 关闭", () => {
+    const composerHtml = renderToStaticMarkup(
+      createElement(ChatComposer, {
+        value: "@八年级",
+        onChange: () => {},
+        onSubmit: () => {},
+        placeholder: "输入消息",
+        sendLabel: "发送",
+        sendingLabel: "发送中",
+        popupSlot: createElement("div", { "data-testid": "mock-popup-child" }, "浮层内容"),
+      }),
+    );
+
+    expect(composerHtml).toContain('data-agent-popover-scope="true"');
+    expect(composerHtml).toContain('data-testid="chat-composer-popup-slot"');
+    const popupSlotTag = composerHtml.match(
+      /<div[^>]*data-testid="chat-composer-popup-slot"[^>]*>/,
+    )?.[0];
+    expect(popupSlotTag).toBeTruthy();
+    expect(popupSlotTag).toContain("absolute");
+    expect(popupSlotTag).toContain("bottom-full");
+    expect(popupSlotTag).toContain("z-30");
+
+    const popoversSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/client/components/agent/AgentComposerPopovers.tsx"),
+      "utf8",
+    );
+    // AgentMentionPopover 与 AgentSlashCommandPopover 均实现 activeIndex 滚入可视区与外部 pointerdown 关闭
+    expect((popoversSrc.match(/scrollIntoView\(\{\s*block:\s*"nearest"\s*\}\)/g) ?? []).length).toBeGreaterThanOrEqual(2);
+    expect((popoversSrc.match(/document\.addEventListener\("pointerdown",\s*handlePointerDown\)/g) ?? []).length).toBeGreaterThanOrEqual(2);
+    expect(popoversSrc).toContain('popoverEl.closest("[data-agent-popover-scope]")');
+    expect(popoversSrc).toContain('data-agent-popover-scope="true"');
+    // IME 组合输入态守卫仍在 AgentManualEntityPicker 中保持有效
+    expect(popoversSrc).toContain("if (composingRef.current || e.nativeEvent.isComposing) return;");
   });
 });
 
@@ -420,5 +464,55 @@ describe("Wave 19-B: 可复用内联 AI 润色文本域（InlineAIPolishTextarea
       const src = fs.readFileSync(path.resolve(process.cwd(), rel), "utf8");
       expect(src).not.toMatch(/\bindigo-\d{2,3}\b/);
     }
+  });
+
+  it("加固 InlineAIPolishTextarea：快照一致性校验、流式/预览 readOnly 锁定、编辑清空撤销、重试与配额个人 Key 入口、零抖动绝对选区条", () => {
+    // 1. 快照一致性校验：防止并发编辑引发过期下标错位覆盖
+    const original = "各位家长好：明天下午三点召开家长会，请准时参加。";
+    expect(isInlinePolishSnapshotValid(original, { start: 6, end: 17 }, "明天下午三点召开家长会")).toBe(
+      true,
+    );
+    const mutated = "【重要】" + original;
+    expect(isInlinePolishSnapshotValid(mutated, { start: 6, end: 17 }, "明天下午三点召开家长会")).toBe(
+      false,
+    );
+    expect(isInlinePolishSnapshotValid(original, null, original)).toBe(true);
+    expect(isInlinePolishSnapshotValid(mutated, null, original)).toBe(false);
+
+    // 2. 配额超限 / 鉴权失败判断：触发“配置个人 AI Key”快捷入口
+    expect(
+      shouldOfferPersonalAIKeyAction(
+        new ApiError(429, "Daily quota exceeded", "AI_DAILY_QUOTA_EXCEEDED"),
+      ),
+    ).toBe(true);
+    expect(shouldOfferPersonalAIKeyAction(new ApiError(401, "Invalid key", "UNAUTHORIZED"))).toBe(
+      true,
+    );
+    expect(shouldOfferPersonalAIKeyAction(new ApiError(403, "Forbidden", "FORBIDDEN"))).toBe(true);
+    expect(shouldOfferPersonalAIKeyAction({ code: "AI_DAILY_QUOTA_EXCEEDED" })).toBe(true);
+    expect(shouldOfferPersonalAIKeyAction(new ApiError(500, "Server down", "INTERNAL_ERROR"))).toBe(
+      false,
+    );
+    expect(shouldOfferPersonalAIKeyAction(new Error("Network error"))).toBe(false);
+
+    // 3. 验证组件源码具备全部状态锁、安全撤销、重试、个人 Key 入口与绝对定位选区条
+    const src = fs.readFileSync(
+      path.resolve(process.cwd(), "src/client/components/common/InlineAIPolishTextarea.tsx"),
+      "utf8",
+    );
+    expect(src).toContain("const isLockedForPreview = loading || previewOpen;");
+    expect(src).toContain("readOnly={isReadOnly}");
+    expect(src).toContain('data-testid={`${testId}-readonly-notice`}');
+    expect(src).toContain("isInlinePolishSnapshotValid(value, targetRange, sourceSnapshot)");
+    expect(src).toContain("setUndoSnapshot(null);");
+    expect(src).toContain("setSelectionRange(null);");
+    expect(src).toContain('data-testid={`${testId}-retry-btn`}');
+    expect(src).toContain('data-testid={`${testId}-open-ai-settings-btn`}');
+    expect(src).toContain('openAISettingsModal("personal")');
+    expect(src).toContain("isAIDailyQuotaExceededError");
+    // 选区操作条改为基于外层 relative 容器的绝对悬浮定位，消除纵向位移抖动
+    expect(src).toMatch(
+      /data-testid=\{`\$\{testId\}-selection-toolbar`\}[\s\S]{0,160}className="absolute bottom-full left-0 z-20/,
+    );
   });
 });
