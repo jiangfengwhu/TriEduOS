@@ -48,6 +48,7 @@ import {
   buildAgentDraftStorageKey,
   clearAllMemoryChatDrafts,
   createDebouncedDraftWriter,
+  isChatDraftCancelledForUser,
   readChatDraft,
   type DebouncedDraftWriter,
 } from "../lib/chat-draft-storage";
@@ -1013,7 +1014,7 @@ export function GlobalAgentProvider({
     draftInput,
   ]);
 
-  // Flush pending debounced draft write before page reload or unmount
+  // Flush pending debounced draft write before page reload; cancel on unmount so sign-out cleanup is never reverted
   useEffect(() => {
     const handleBeforeUnload = () => {
       draftWriterRef.current?.flush();
@@ -1025,7 +1026,7 @@ export function GlobalAgentProvider({
       if (typeof window !== "undefined") {
         window.removeEventListener("beforeunload", handleBeforeUnload);
       }
-      draftWriterRef.current?.flush();
+      draftWriterRef.current?.cancel();
     };
   }, []);
 
@@ -1048,9 +1049,14 @@ export function GlobalAgentProvider({
     setWorkspaceActionNotice(null);
 
     if (identityChanged) {
-      // Flush previous identity's draft to its own scoped key, then clear memory fallback
-      // and all cached scopes so cross-account / cross-role draft leakage is impossible.
-      draftWriterRef.current?.flush();
+      // Cancel pending draft write if the previous user is departing/removed; otherwise flush
+      // to its own scoped key during normal multi-account switches before clearing memory fallback.
+      const prevUserId = userIdentityRef.current.split("::")[0];
+      if (isChatDraftCancelledForUser(prevUserId)) {
+        draftWriterRef.current?.cancel();
+      } else {
+        draftWriterRef.current?.flush();
+      }
       clearAllMemoryChatDrafts();
       userIdentityRef.current = nextIdentity;
       scopeCacheRef.current.clear();

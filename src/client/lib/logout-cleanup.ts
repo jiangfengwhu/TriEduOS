@@ -1,8 +1,14 @@
 /**
- * Shared-device privacy cleanup executed during user sign-out.
- * Clears BYOK AI API keys, student assignment drafts, and session storage entries
+ * Shared-device privacy cleanup executed during user sign-out and account removal.
+ * Clears BYOK AI API keys, student assignment drafts, chat drafts, and session storage entries
  * while preserving non-sensitive UI preferences (theme, locale).
  */
+
+import { ACCOUNT_SYNC_STORAGE_KEY } from "./account-sync";
+import { clearMemoryAISettings } from "./ai-settings";
+import { cancelPendingChatDraftWrites } from "./chat-draft-storage";
+
+export { ACCOUNT_SYNC_STORAGE_KEY };
 
 export const AI_SETTINGS_STORAGE_KEY = "trieduos_ai_settings_v1";
 export const STUDENT_DRAFT_KEY_PREFIX = "triedu:draft:";
@@ -21,6 +27,7 @@ const SENSITIVE_LOCAL_STORAGE_PREFIXES = [
 
 const SENSITIVE_LOCAL_STORAGE_EXACT_KEYS = new Set<string>([
   AI_SETTINGS_STORAGE_KEY,
+  ACCOUNT_SYNC_STORAGE_KEY,
   "trieduos_auth_token",
   PENDING_JOIN_CODE_SESSION_KEY,
 ]);
@@ -28,6 +35,11 @@ const SENSITIVE_LOCAL_STORAGE_EXACT_KEYS = new Set<string>([
 export interface StorageCleanupOptions {
   localStorage?: Storage | null;
   sessionStorage?: Storage | null;
+}
+
+export interface UserStorageCleanupOptions extends StorageCleanupOptions {
+  /** Optional linked student IDs (e.g. for a departing parent) whose weekly checklist keys should also be cleared. */
+  studentIds?: ReadonlyArray<string>;
 }
 
 export interface StorageCleanupResult {
@@ -42,6 +54,37 @@ export function isSensitiveLocalStorageKey(key: string): boolean {
   return SENSITIVE_LOCAL_STORAGE_PREFIXES.some((prefix) => key.startsWith(prefix));
 }
 
+export function isSensitiveKeyForUser(
+  key: string,
+  userId: string,
+  options?: { studentIds?: ReadonlyArray<string> },
+): boolean {
+  const normalizedUserId = userId.trim();
+  if (!normalizedUserId) return false;
+
+  if (key === `${AI_SETTINGS_STORAGE_KEY}:${normalizedUserId}`) {
+    return true;
+  }
+  if (key.startsWith(`${STUDENT_DRAFT_KEY_PREFIX}${normalizedUserId}:`)) {
+    return true;
+  }
+  if (
+    key.startsWith(`${CHAT_DRAFT_KEY_PREFIX}agent:${normalizedUserId}::`) ||
+    key.startsWith(`${CHAT_DRAFT_KEY_PREFIX}tutor:${normalizedUserId}::`)
+  ) {
+    return true;
+  }
+  if (options?.studentIds && options.studentIds.length > 0) {
+    for (const rawStudentId of options.studentIds) {
+      const sid = rawStudentId.trim();
+      if (sid && key.startsWith(`${PARENT_WEEKLY_CHECKLIST_KEY_PREFIX}v1:${sid}:`)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function collectStorageKeys(storage: Storage): string[] {
   const keys: string[] = [];
   for (let i = 0; i < storage.length; i += 1) {
@@ -51,6 +94,105 @@ function collectStorageKeys(storage: Storage): string[] {
     }
   }
   return keys;
+}
+
+function resolveLocalStore(options?: StorageCleanupOptions): Storage | null {
+  if (options && "localStorage" in options) {
+    return options.localStorage ?? null;
+  }
+  if (typeof window === "undefined") return null;
+  try {
+    return window.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function resolveSessionStore(options?: StorageCleanupOptions): Storage | null {
+  if (options && "sessionStorage" in options) {
+    return options.sessionStorage ?? null;
+  }
+  if (typeof window === "undefined") return null;
+  try {
+    return window.sessionStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Removes sensitive user credentials (BYOK AI API keys), drafts, and sync metadata
+ * for a single departing/removed `userId` from both localStorage and sessionStorage,
+ * while preserving other saved accounts and non-sensitive UI preferences (theme, locale).
+ */
+export function clearSensitiveClientStorageForUser(
+  userId: string,
+  options?: UserStorageCleanupOptions,
+): StorageCleanupResult {
+  const removedLocalKeys: string[] = [];
+  const removedSessionKeys: string[] = [];
+  const normalizedUserId = userId.trim();
+  if (!normalizedUserId) {
+    return { removedLocalKeys, removedSessionKeys };
+  }
+
+  cancelPendingChatDraftWrites(normalizedUserId);
+  clearMemoryAISettings(normalizedUserId);
+
+  const localStore = resolveLocalStore(options);
+  const sessionStore = resolveSessionStore(options);
+  const matchOptions = { studentIds: options?.studentIds };
+  const scopedAISettingsKey = `${AI_SETTINGS_STORAGE_KEY}:${normalizedUserId}`;
+
+  if (localStore) {
+    try {
+      const keys = collectStorageKeys(localStore);
+      for (const key of keys) {
+        if (isSensitiveKeyForUser(key, normalizedUserId, matchOptions)) {
+          localStore.removeItem(key);
+          removedLocalKeys.push(key);
+        }
+      }
+      if (!removedLocalKeys.includes(scopedAISettingsKey)) {
+        try {
+          if (localStore.getItem(scopedAISettingsKey) !== null) {
+            localStore.removeItem(scopedAISettingsKey);
+            removedLocalKeys.push(scopedAISettingsKey);
+          }
+        } catch {
+          // Ignore individual key errors
+        }
+      }
+    } catch {
+      // Ignore storage access errors (e.g. restricted private browsing)
+    }
+  }
+
+  if (sessionStore) {
+    try {
+      const keys = collectStorageKeys(sessionStore);
+      for (const key of keys) {
+        if (isSensitiveKeyForUser(key, normalizedUserId, matchOptions)) {
+          sessionStore.removeItem(key);
+          removedSessionKeys.push(key);
+        }
+      }
+      if (!removedSessionKeys.includes(scopedAISettingsKey)) {
+        try {
+          if (sessionStore.getItem(scopedAISettingsKey) !== null) {
+            sessionStore.removeItem(scopedAISettingsKey);
+            removedSessionKeys.push(scopedAISettingsKey);
+          }
+        } catch {
+          // Ignore individual key errors
+        }
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+  }
+
+  return { removedLocalKeys, removedSessionKeys };
 }
 
 /**
@@ -64,19 +206,11 @@ export function clearSensitiveClientStorage(
   const removedLocalKeys: string[] = [];
   const removedSessionKeys: string[] = [];
 
-  const localStore =
-    options && "localStorage" in options
-      ? options.localStorage
-      : typeof window !== "undefined"
-        ? window.localStorage
-        : null;
+  cancelPendingChatDraftWrites();
+  clearMemoryAISettings();
 
-  const sessionStore =
-    options && "sessionStorage" in options
-      ? options.sessionStorage
-      : typeof window !== "undefined"
-        ? window.sessionStorage
-        : null;
+  const localStore = resolveLocalStore(options);
+  const sessionStore = resolveSessionStore(options);
 
   if (localStore) {
     try {
@@ -88,14 +222,16 @@ export function clearSensitiveClientStorage(
         }
       }
       // Explicitly attempt removing known sensitive keys even if a custom Storage mock omits length/key().
-      if (!removedLocalKeys.includes(AI_SETTINGS_STORAGE_KEY)) {
-        try {
-          if (localStore.getItem(AI_SETTINGS_STORAGE_KEY) !== null) {
-            localStore.removeItem(AI_SETTINGS_STORAGE_KEY);
-            removedLocalKeys.push(AI_SETTINGS_STORAGE_KEY);
+      for (const exactKey of SENSITIVE_LOCAL_STORAGE_EXACT_KEYS) {
+        if (!removedLocalKeys.includes(exactKey)) {
+          try {
+            if (localStore.getItem(exactKey) !== null) {
+              localStore.removeItem(exactKey);
+              removedLocalKeys.push(exactKey);
+            }
+          } catch {
+            // Ignore individual key errors
           }
-        } catch {
-          // Ignore individual key errors
         }
       }
     } catch {

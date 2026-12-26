@@ -36,6 +36,8 @@ export interface InlineAIPolishTextareaProps
   onValueChange: (nextValue: string) => void;
   /** 可选 AI 配置；未传时自动读取客户端本地配置 */
   aiSettings?: ClientAISettings;
+  /** 可选当前用户 ID，用于在未传入 aiSettings 时按用户作用域读取配置 */
+  userId?: string;
   /** 业务角色上下文（默认 teacher） */
   role?: WorkspaceRole;
   /** 当前写作场景提示（如“家校公告正文”、“教案教学目标”） */
@@ -55,6 +57,7 @@ export function InlineAIPolishTextarea({
   value,
   onValueChange,
   aiSettings,
+  userId,
   role = "teacher",
   contextHint,
   testId = "inline-ai-polish",
@@ -154,7 +157,7 @@ export function InlineAIPolishTextarea({
     setLoading(true);
 
     try {
-      const resolvedSettings = aiSettings ?? loadClientAISettings();
+      const resolvedSettings = aiSettings ?? loadClientAISettings(userId);
       const providerCfg = getActiveProviderRequestConfig(resolvedSettings);
       const messages = buildInlinePolishMessages({
         actionId,

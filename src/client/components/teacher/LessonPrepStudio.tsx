@@ -87,6 +87,8 @@ interface LessonPrepStudioProps {
   classes: SchoolClassSummary[];
   materials: StorageObjectSummary[];
   aiSettings: ClientAISettings;
+  onSaveAISettings?: (next: ClientAISettings) => void;
+  currentUserId?: string;
   onRefreshDashboard: () => Promise<void>;
   selectedClassId?: string;
   onSelectClassId?: (classId: string) => void;
@@ -107,6 +109,8 @@ export function LessonPrepStudio({
   classes,
   materials,
   aiSettings,
+  onSaveAISettings,
+  currentUserId,
   onRefreshDashboard,
   selectedClassId: controlledClassId,
   onSelectClassId,
@@ -1264,7 +1268,13 @@ export function LessonPrepStudio({
                 onClose={() => setAiConfigModalOpen(false)}
                 providersData={null}
                 aiSettings={aiSettings}
-                onSaveSettings={(next) => saveClientAISettings(next)}
+                onSaveSettings={(next) => {
+                  if (onSaveAISettings) {
+                    onSaveAISettings(next);
+                  } else {
+                    saveClientAISettings(next, currentUserId);
+                  }
+                }}
               />
             )}
 

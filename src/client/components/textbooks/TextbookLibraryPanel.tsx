@@ -825,7 +825,9 @@ export function TextbookLibraryPanel({
     const chLabel = pick(chapter.titleZh, chapter.titleEn);
     setPracticeContextLabel(knowledgePoint ? `${chLabel} · ${knowledgePoint}` : chLabel);
     try {
-      const providerCfg = getActiveProviderRequestConfig(aiSettings ?? loadClientAISettings());
+      const providerCfg = getActiveProviderRequestConfig(
+        aiSettings ?? loadClientAISettings(currentUserId),
+      );
       const res = await generateChapterPractice(textbook.id, chapter.id, {
         ...providerCfg,
         knowledgePoint,
