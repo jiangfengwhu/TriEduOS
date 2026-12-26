@@ -1,7 +1,4 @@
-import { ApiError } from "./api";
-
-const API_BASE =
-  (import.meta as { env?: { VITE_API_BASE_URL?: string } }).env?.VITE_API_BASE_URL || "/api";
+import { requestJson } from "./api";
 
 export const AI_QUOTA_ROLES = ["*", "teacher", "student", "parent", "admin"] as const;
 export type AIQuotaRole = (typeof AI_QUOTA_ROLES)[number];
@@ -164,53 +161,9 @@ export function validateQuotaPolicyInput(input: {
   return null;
 }
 
-async function requestGovernanceJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const headers = new Headers(init?.headers ?? {});
-  if (init?.body !== undefined && !headers.has("Content-Type")) {
-    headers.set("Content-Type", "application/json");
-  }
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    credentials: "include",
-    headers,
-  });
-  const requestId = res.headers.get("X-Request-Id") ?? undefined;
-  const text = await res.text();
-  let parsed: unknown = null;
-  if (text) {
-    try {
-      parsed = JSON.parse(text);
-    } catch {
-      parsed = null;
-    }
-  }
-  if (!res.ok) {
-    const obj = parsed as {
-      error?: string | { code?: string; message?: string };
-      message?: string;
-      code?: string;
-      requestId?: string;
-    } | null;
-    let message = `Request failed (${res.status})`;
-    let code: string | undefined;
-    if (obj?.error && typeof obj.error === "object") {
-      message = obj.error.message || message;
-      code = obj.error.code;
-    } else if (typeof obj?.error === "string" && obj.error.trim()) {
-      message = obj.error;
-      code = obj.code;
-    } else if (typeof obj?.message === "string" && obj.message.trim()) {
-      message = obj.message;
-      code = obj.code;
-    }
-    throw new ApiError(res.status, message, code, undefined, obj?.requestId ?? requestId);
-  }
-  return parsed as T;
-}
-
 /** 查询当前登录用户所属学校与自身角色生效的聚合平台配额状态。 */
 export function fetchMyAIQuota(signal?: AbortSignal): Promise<MyAIQuotaResponse> {
-  return requestGovernanceJson<MyAIQuotaResponse>("/ai/quota/me", {
+  return requestJson<MyAIQuotaResponse>("/ai/quota/me", {
     method: "GET",
     signal,
   });
@@ -230,7 +183,7 @@ export function fetchAdminAIUsageSummary(
   if (filter.endpoint?.trim()) params.set("endpoint", filter.endpoint.trim());
   if (filter.provider?.trim()) params.set("provider", filter.provider.trim());
   const qs = params.toString();
-  return requestGovernanceJson<AIUsageReport>(
+  return requestJson<AIUsageReport>(
     `/admin/ai/usage/summary${qs ? `?${qs}` : ""}`,
     { method: "GET", signal },
   );
@@ -238,7 +191,7 @@ export function fetchAdminAIUsageSummary(
 
 /** 管理员获取本校角色配额策略列表与今日全校平台 Token 消耗。 */
 export function fetchAdminAIQuotas(signal?: AbortSignal): Promise<QuotaPoliciesResponse> {
-  return requestGovernanceJson<QuotaPoliciesResponse>("/admin/ai/quotas", {
+  return requestJson<QuotaPoliciesResponse>("/admin/ai/quotas", {
     method: "GET",
     signal,
   });
@@ -248,7 +201,7 @@ export function fetchAdminAIQuotas(signal?: AbortSignal): Promise<QuotaPoliciesR
 export function upsertAdminAIQuota(
   input: UpsertQuotaPolicyInput,
 ): Promise<{ policy: AIQuotaPolicy }> {
-  return requestGovernanceJson<{ policy: AIQuotaPolicy }>("/admin/ai/quotas", {
+  return requestJson<{ policy: AIQuotaPolicy }>("/admin/ai/quotas", {
     method: "PUT",
     body: JSON.stringify({
       role: input.role,
@@ -264,7 +217,7 @@ export function upsertAdminAIQuota(
 export function deleteAdminAIQuota(
   role: AIQuotaRole,
 ): Promise<{ deleted: boolean; role: string }> {
-  return requestGovernanceJson<{ deleted: boolean; role: string }>(
+  return requestJson<{ deleted: boolean; role: string }>(
     `/admin/ai/quotas/${encodeURIComponent(role)}`,
     { method: "DELETE" },
   );

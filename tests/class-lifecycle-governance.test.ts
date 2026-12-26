@@ -1,5 +1,8 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { roleBadgeLabel } from "../src/client/components/teacher/ClassLifecycleModals";
+import { ApiError } from "../src/client/lib/api";
 import {
   addClassTeacher,
   archiveClass,
@@ -125,5 +128,62 @@ describe("Wave 20-B Class Collaborators & Lifecycle Governance", () => {
     const result = await exportClassStudentsCsv("cls_1");
     expect(result.filename).toBe("七年级(1)班-roster.csv");
     expect(result.blob.size).toBeGreaterThan(0);
+  });
+
+  it("exportClassStudentsCsv reuses API_BASE and parseErrorPayload to throw ApiError", async () => {
+    const src = readFileSync(
+      resolve(process.cwd(), "src/client/lib/class-lifecycle-api.ts"),
+      "utf8",
+    );
+    expect(src).not.toMatch(/\bconst\s+API_BASE\b/);
+    expect(src).toContain("API_BASE");
+    expect(src).toContain("parseErrorPayload");
+
+    let requestedUrl = "";
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      requestedUrl = String(input);
+      return new Response(
+        JSON.stringify({ error: { code: "CLASS_FORBIDDEN", message: "无权导出该班级花名册" } }),
+        { status: 403, headers: { "Content-Type": "application/json" } },
+      );
+    }) as typeof fetch;
+
+    await expect(exportClassStudentsCsv("cls_1")).rejects.toSatisfy((err: unknown) => {
+      return (
+        err instanceof ApiError &&
+        err.status === 403 &&
+        err.code === "CLASS_FORBIDDEN" &&
+        err.message === "无权导出该班级花名册"
+      );
+    });
+    expect(requestedUrl).toBe("/api/classes/cls_1/students/export");
+
+    globalThis.fetch = vi.fn(async () => {
+      return new Response(
+        JSON.stringify({ error: "班级不存在", code: "CLASS_NOT_FOUND" }),
+        { status: 404, headers: { "Content-Type": "application/json" } },
+      );
+    }) as typeof fetch;
+
+    await expect(exportClassStudentsCsv("cls_missing")).rejects.toSatisfy((err: unknown) => {
+      return (
+        err instanceof ApiError &&
+        err.status === 404 &&
+        err.code === "CLASS_NOT_FOUND" &&
+        err.message === "班级不存在"
+      );
+    });
+
+    globalThis.fetch = vi.fn(async () => {
+      return new Response("", { status: 500 });
+    }) as typeof fetch;
+
+    await expect(exportClassStudentsCsv("cls_err")).rejects.toSatisfy((err: unknown) => {
+      return (
+        err instanceof ApiError &&
+        err.status === 500 &&
+        err.message === "Export failed (500)"
+      );
+    });
   });
 });

@@ -11,7 +11,9 @@ import { I18nProvider } from "../src/client/i18n/context";
 import { en } from "../src/client/i18n/dictionaries/en";
 import { zhCN } from "../src/client/i18n/dictionaries/zh-CN";
 import {
+  API_BASE,
   ApiError,
+  parseErrorPayload,
   requestJson,
   setUnauthorizedHandler,
   uploadStorageFile,
@@ -254,6 +256,55 @@ describe("client/lib/api requestJson timeout & idempotent GET retry", () => {
       }),
     ).rejects.toSatisfy((err: unknown) => {
       return err instanceof ApiError && err.status === 408 && err.code === "REQUEST_TIMEOUT";
+    });
+  });
+
+  it("exports unified API_BASE and parseErrorPayload for domain API modules", () => {
+    expect(API_BASE).toBe("/api");
+
+    expect(
+      parseErrorPayload(
+        JSON.stringify({ error: { code: "FORBIDDEN", message: "无权限", requestId: "req_1" } }),
+        "fallback",
+      ),
+    ).toEqual({
+      message: "无权限",
+      code: "FORBIDDEN",
+      details: { code: "FORBIDDEN", message: "无权限", requestId: "req_1" },
+    });
+
+    expect(
+      parseErrorPayload(
+        JSON.stringify({ error: "Bad request", code: "INVALID_INPUT" }),
+        "fallback",
+      ),
+    ).toEqual({
+      message: "Bad request",
+      code: "INVALID_INPUT",
+      details: undefined,
+    });
+
+    expect(
+      parseErrorPayload(
+        JSON.stringify({ message: "Export failed", code: "EXPORT_ERROR" }),
+        "fallback",
+      ),
+    ).toEqual({
+      message: "Export failed",
+      code: "EXPORT_ERROR",
+      details: undefined,
+    });
+
+    expect(parseErrorPayload("plain text error", "fallback")).toEqual({
+      message: "plain text error",
+      code: undefined,
+      details: undefined,
+    });
+
+    expect(parseErrorPayload("", "Export failed (500)")).toEqual({
+      message: "Export failed (500)",
+      code: undefined,
+      details: undefined,
     });
   });
 });
