@@ -28,7 +28,16 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type SubmitEvent } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type SubmitEvent,
+} from "react";
 import { Document, Page, pdfjs } from "react-pdf";
 import { toast } from "sonner";
 import type {
@@ -256,6 +265,9 @@ export function computePdfSelectionToolbarPosition(params: {
 }
 
 export const PDF_FULL_RENDER_THRESHOLD = 12;
+export const PDF_WINDOW_MOUNT_RADIUS = 3;
+export const PDF_WINDOW_KEEP_RADIUS = 6;
+const EMPTY_ANNOTATIONS: TextbookAnnotationItem[] = [];
 
 export function computeVisiblePageWindow(
   currentPage: number,
@@ -278,6 +290,469 @@ export function computeVisiblePageWindow(
   }
   return pages;
 }
+
+export function areNumberSetsEqual(a: ReadonlySet<number>, b: ReadonlySet<number>): boolean {
+  if (a.size !== b.size) return false;
+  for (const val of a) {
+    if (!b.has(val)) return false;
+  }
+  return true;
+}
+
+/**
+ * 带滞回缓冲区的滑动窗口协调算法：
+ * - 总页数 <= PDF_FULL_RENDER_THRESHOLD (12) 时保持全量挂载；
+ * - 总页数 > 12 时：挂载 [currentPage ± mountRadius] 与当前相交页，
+ *   并保留已挂载且位于 [currentPage ± keepRadius] 或相交邻域内的页面，
+ *   形成滞回死区以彻底避免边界抖动引发的反复卸载/重挂载，同时限制长文档最大显存占用。
+ */
+export function reconcileMountedPages(params: {
+  previousMounted: ReadonlySet<number>;
+  currentPage: number;
+  intersectingPages: ReadonlySet<number>;
+  totalPages: number;
+  mountRadius?: number;
+  keepRadius?: number;
+}): Set<number> {
+  const safeTotal = Math.max(1, Math.floor(params.totalPages || 1));
+  if (safeTotal <= PDF_FULL_RENDER_THRESHOLD) {
+    return computeVisiblePageWindow(params.currentPage, safeTotal);
+  }
+
+  const mountRadius = Math.max(1, Math.floor(params.mountRadius ?? PDF_WINDOW_MOUNT_RADIUS));
+  const keepRadius = Math.max(
+    mountRadius + 1,
+    Math.floor(params.keepRadius ?? PDF_WINDOW_KEEP_RADIUS),
+  );
+  const safeCurrent = Math.max(1, Math.min(safeTotal, Math.floor(params.currentPage || 1)));
+
+  const next = computeVisiblePageWindow(safeCurrent, safeTotal, mountRadius);
+  for (const p of params.intersectingPages) {
+    if (p >= 1 && p <= safeTotal) {
+      next.add(p);
+    }
+  }
+
+  const keepStart = Math.max(1, safeCurrent - keepRadius);
+  const keepEnd = Math.min(safeTotal, safeCurrent + keepRadius);
+
+  for (const p of params.previousMounted) {
+    if (p < 1 || p > safeTotal) continue;
+    if (p >= keepStart && p <= keepEnd) {
+      next.add(p);
+      continue;
+    }
+    if (
+      params.intersectingPages.has(p - 1) ||
+      params.intersectingPages.has(p + 1)
+    ) {
+      next.add(p);
+    }
+  }
+
+  return next;
+}
+
+export interface PdfCanvasRenderKeyParams {
+  pageNumber: number;
+  scale: number;
+  dpr: number;
+  rotate: number;
+  canvasBackground?: string;
+  pageColors?: { background: string; foreground: string };
+  renderForms?: boolean;
+}
+
+export function buildPdfCanvasRenderKey(params: PdfCanvasRenderKeyParams): string {
+  const scaleKey = Number.isFinite(params.scale) ? params.scale.toFixed(4) : "1.0000";
+  const dprKey = Number.isFinite(params.dpr) ? params.dpr.toFixed(2) : "1.00";
+  const bg = params.canvasBackground ?? "";
+  const fgColor = params.pageColors?.foreground ?? "";
+  const bgColor = params.pageColors?.background ?? "";
+  return `${params.pageNumber}|${scaleKey}|${dprKey}|${params.rotate}|${bg}|${bgColor}|${fgColor}|${params.renderForms ? 1 : 0}`;
+}
+
+export function shouldSkipCanvasRedraw(params: {
+  lastRenderedKey: string | null;
+  nextRenderKey: string;
+  canvasWidth: number;
+  canvasHeight: number;
+}): boolean {
+  return (
+    params.lastRenderedKey === params.nextRenderKey &&
+    params.canvasWidth > 0 &&
+    params.canvasHeight > 0
+  );
+}
+
+export function isPdfRenderCancelError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const name = "name" in err ? String((err as { name?: unknown }).name ?? "") : "";
+  return name === "RenderingCancelledException" || name === "AbortException";
+}
+
+export interface PdfRenderTaskLike {
+  promise: Promise<unknown>;
+  cancel: () => void;
+}
+
+export interface PdfRenderablePageLike {
+  getViewport: (params: { scale: number; rotation?: number }) => {
+    width: number;
+    height: number;
+  };
+  render: (params: Record<string, unknown>) => PdfRenderTaskLike;
+}
+
+export interface DoubleBufferedPdfCanvasProps {
+  page: PdfRenderablePageLike;
+  pageNumber: number;
+  scale: number;
+  rotate: number;
+  canvasBackground?: string;
+  pageColors?: { background: string; foreground: string };
+  renderForms?: boolean;
+}
+
+/**
+ * 双缓冲离屏渲染 PDF 画布：
+ * 1. 若当前画布已以相同参数完成绘制且像素有效，直接跳过清空与重绘；
+ * 2. 需要重绘或缩放时，先调整可见画布 CSS 尺寸保持上一帧画面可见，再在离屏 canvas 异步渲染；
+ * 3. `page.render(...)` 完成后同步一次性 `drawImage` blit 到可见画布并释放离屏显存，
+ *    全程不设置 `visibility: hidden`，彻底消除滚动与缩放期间的白屏闪烁。
+ */
+export const DoubleBufferedPdfCanvas = memo(function DoubleBufferedPdfCanvas({
+  page,
+  pageNumber,
+  scale,
+  rotate,
+  canvasBackground,
+  pageColors,
+  renderForms = false,
+}: DoubleBufferedPdfCanvasProps) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const lastRenderedKeyRef = useRef<string | null>(null);
+  const lastPageRef = useRef<PdfRenderablePageLike | null>(null);
+
+  const dpr =
+    typeof window !== "undefined" && Number.isFinite(window.devicePixelRatio)
+      ? Math.min(Math.max(window.devicePixelRatio, 1), 2)
+      : 1;
+
+  const viewport = useMemo(
+    () => page.getViewport({ scale, rotation: rotate }),
+    [page, rotate, scale],
+  );
+  const renderViewport = useMemo(
+    () => page.getViewport({ scale: scale * dpr, rotation: rotate }),
+    [dpr, page, rotate, scale],
+  );
+
+  const cssWidth = Math.max(1, Math.floor(viewport.width));
+  const cssHeight = Math.max(1, Math.floor(viewport.height));
+
+  useEffect(() => {
+    const visibleCanvas = canvasRef.current;
+    if (!visibleCanvas || typeof document === "undefined") return;
+
+    visibleCanvas.style.width = `${cssWidth}px`;
+    visibleCanvas.style.height = `${cssHeight}px`;
+
+    const renderKey = buildPdfCanvasRenderKey({
+      pageNumber,
+      scale,
+      dpr,
+      rotate,
+      canvasBackground,
+      pageColors,
+      renderForms,
+    });
+
+    if (
+      lastPageRef.current === page &&
+      shouldSkipCanvasRedraw({
+        lastRenderedKey: lastRenderedKeyRef.current,
+        nextRenderKey: renderKey,
+        canvasWidth: visibleCanvas.width,
+        canvasHeight: visibleCanvas.height,
+      })
+    ) {
+      return;
+    }
+
+    const pixelWidth = Math.max(1, Math.floor(renderViewport.width));
+    const pixelHeight = Math.max(1, Math.floor(renderViewport.height));
+
+    const offscreen = document.createElement("canvas");
+    offscreen.width = pixelWidth;
+    offscreen.height = pixelHeight;
+    const offscreenCtx = offscreen.getContext("2d", { alpha: false });
+    if (!offscreenCtx) {
+      offscreen.width = 0;
+      offscreen.height = 0;
+      return;
+    }
+
+    const annotationMode = pdfjs.AnnotationMode
+      ? renderForms
+        ? pdfjs.AnnotationMode.ENABLE_FORMS
+        : pdfjs.AnnotationMode.ENABLE
+      : 1;
+
+    const renderContext: Record<string, unknown> = {
+      annotationMode,
+      canvas: offscreen,
+      canvasContext: offscreenCtx,
+      pageColors,
+      viewport: renderViewport,
+    };
+    if (canvasBackground) {
+      renderContext.background = canvasBackground;
+    }
+
+    let cancelled = false;
+    const renderTask = page.render(renderContext);
+
+    renderTask.promise
+      .then(() => {
+        if (cancelled) return;
+        const target = canvasRef.current;
+        if (!target) return;
+        const targetCtx = target.getContext("2d", { alpha: false });
+        if (!targetCtx) return;
+
+        // 同步在单帧内完成目标尺寸同步与离屏画面 blit，避免出现空白过渡帧
+        if (target.width !== pixelWidth || target.height !== pixelHeight) {
+          target.width = pixelWidth;
+          target.height = pixelHeight;
+        }
+        targetCtx.drawImage(offscreen, 0, 0);
+        lastRenderedKeyRef.current = renderKey;
+        lastPageRef.current = page;
+      })
+      .catch((err) => {
+        if (cancelled || isPdfRenderCancelError(err)) return;
+      })
+      .finally(() => {
+        // 立即释放离屏画布显存，避免双倍内存驻留
+        offscreen.width = 0;
+        offscreen.height = 0;
+      });
+
+    return () => {
+      cancelled = true;
+      try {
+        renderTask.cancel();
+      } catch {
+        // Ignore cancellation races when task already finished
+      }
+    };
+  }, [
+    canvasBackground,
+    cssHeight,
+    cssWidth,
+    dpr,
+    page,
+    pageColors,
+    pageNumber,
+    renderForms,
+    renderViewport,
+    rotate,
+    scale,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      const target = canvasRef.current;
+      if (target) {
+        target.width = 0;
+        target.height = 0;
+      }
+      lastRenderedKeyRef.current = null;
+      lastPageRef.current = null;
+    };
+  }, []);
+
+  return (
+    <canvas
+      ref={canvasRef}
+      data-testid={`pdf-canvas-${pageNumber}`}
+      className="react-pdf__Page__canvas"
+      dir="ltr"
+      style={{
+        display: "block",
+        userSelect: "none",
+        width: `${cssWidth}px`,
+        height: `${cssHeight}px`,
+      }}
+    />
+  );
+});
+
+interface PdfPageSlotProps {
+  p: number;
+  numPages: number;
+  shouldRender: boolean;
+  scale: number;
+  estimatedWidth: number;
+  estimatedHeight: number;
+  pdfCanvasFilterClass: string;
+  annotations: TextbookAnnotationItem[];
+  activeAnnotationId: string | null;
+  isEn: boolean;
+  onSlotRef: (page: number, el: HTMLDivElement | null) => void;
+  onPageMeasured: (page: number, width: number, height: number) => void;
+  onFocusAnnotation: (ann: TextbookAnnotationItem) => void;
+  selectionToolbarNode: ReactNode;
+}
+
+const PdfPageSlot = memo(function PdfPageSlot({
+  p,
+  numPages,
+  shouldRender,
+  scale,
+  estimatedWidth,
+  estimatedHeight,
+  pdfCanvasFilterClass,
+  annotations,
+  activeAnnotationId,
+  isEn,
+  onSlotRef,
+  onPageMeasured,
+  onFocusAnnotation,
+  selectionToolbarNode,
+}: PdfPageSlotProps) {
+  const handleSlotRef = useCallback(
+    (el: HTMLDivElement | null) => {
+      onSlotRef(p, el);
+    },
+    [onSlotRef, p],
+  );
+
+  const handleLoadSuccess = useCallback(
+    (page: unknown) => {
+      const pInfo = page as {
+        originalWidth?: number;
+        originalHeight?: number;
+      };
+      if (
+        pInfo?.originalWidth &&
+        pInfo.originalWidth > 100 &&
+        pInfo?.originalHeight &&
+        pInfo.originalHeight > 100
+      ) {
+        onPageMeasured(p, pInfo.originalWidth, pInfo.originalHeight);
+      }
+    },
+    [onPageMeasured, p],
+  );
+
+  return (
+    <div
+      ref={handleSlotRef}
+      data-page-number={p}
+      data-testid={`pdf-page-${p}`}
+      className="pdf-page-slot flex flex-col items-center gap-1.5"
+    >
+      <div
+        data-page-surface={p}
+        style={
+          shouldRender
+            ? {
+                minWidth: `${estimatedWidth}px`,
+                minHeight: `${estimatedHeight}px`,
+              }
+            : {
+                width: `${estimatedWidth}px`,
+                height: `${estimatedHeight}px`,
+              }
+        }
+        className="pdf-page-surface relative inline-block max-w-full rounded-lg bg-white"
+      >
+        {shouldRender ? (
+          <>
+            <Page
+              pageNumber={p}
+              scale={scale}
+              suspense={false}
+              renderMode="none"
+              loading={null}
+              onLoadSuccess={handleLoadSuccess}
+              className={`overflow-hidden rounded-lg border border-[var(--surface-border)] bg-white shadow-sm ${pdfCanvasFilterClass}`}
+            >
+              {(pageCtx) => (
+                <DoubleBufferedPdfCanvas
+                  page={pageCtx.page as unknown as PdfRenderablePageLike}
+                  pageNumber={p}
+                  scale={pageCtx.scale}
+                  rotate={pageCtx.rotate}
+                  canvasBackground={pageCtx.canvasBackground}
+                  pageColors={pageCtx.pageColors}
+                  renderForms={pageCtx.renderForms}
+                />
+              )}
+            </Page>
+
+            {/* Coordinate Highlight Overlay Layer (viewport-independent normalized rects) */}
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 z-10 overflow-hidden rounded-lg"
+            >
+              {annotations.map((ann) => {
+                const boxes = extractAnnotationBoxes(ann.rect);
+                if (boxes.length === 0) return null;
+                const style = COLOR_STYLES[ann.color] ?? COLOR_STYLES.yellow;
+                const isActive = activeAnnotationId === ann.id;
+                return boxes.map((box, idx) => (
+                  <button
+                    key={`${ann.id}-${idx}`}
+                    type="button"
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      onFocusAnnotation(ann);
+                    }}
+                    title={
+                      ann.noteContent ||
+                      ann.highlightText ||
+                      (isEn ? "Highlight" : "高亮批注")
+                    }
+                    className={`pointer-events-auto absolute cursor-pointer rounded-xs transition ${
+                      isActive
+                        ? "ring-2 ring-[var(--role-primary)]"
+                        : "hover:brightness-95"
+                    }`}
+                    style={{
+                      left: `${box.x * 100}%`,
+                      top: `${box.y * 100}%`,
+                      width: `${box.width * 100}%`,
+                      height: `${box.height * 100}%`,
+                      backgroundColor: style.overlay,
+                    }}
+                  />
+                ));
+              })}
+            </div>
+
+            {selectionToolbarNode}
+          </>
+        ) : (
+          <div className="flex h-full w-full items-center justify-center rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] text-xs text-[var(--ink-muted)] shadow-xs">
+            <span>
+              {isEn
+                ? `Page ${p} / ${numPages}`
+                : `第 ${p} 页 / 共 ${numPages} 页`}
+            </span>
+          </div>
+        )}
+      </div>
+      {numPages > 1 && (
+        <span className="rounded-full bg-[var(--surface-card)]/90 px-2.5 py-0.5 font-mono text-[10px] font-medium text-[var(--ink-muted)] shadow-2xs tabular-nums">
+          {p} / {numPages}
+        </span>
+      )}
+    </div>
+  );
+});
 
 interface PdfOutlineRawNode {
   title?: string;
@@ -622,8 +1097,13 @@ export default function PdfAnnotatorViewer({
     width: 595,
     ratio: 842 / 595,
   });
-  const [observedPages, setObservedPages] = useState<Set<number>>(() => new Set([1, 2, 3]));
+  const [pageDimensions, setPageDimensions] = useState<
+    Record<number, { width: number; height: number }>
+  >({});
+  const [mountedPages, setMountedPages] = useState<Set<number>>(() => new Set([1, 2, 3, 4]));
   const lastDocumentIdRef = useRef<string>(documentId);
+  const pageNumberRef = useRef<number>(1);
+  const intersectingPagesRef = useRef<Set<number>>(new Set([1, 2, 3]));
   const pageSlotRefs = useRef<Record<number, HTMLDivElement | null>>({});
   const programmaticScrollLockUntilRef = useRef<number>(0);
 
@@ -735,8 +1215,9 @@ export default function PdfAnnotatorViewer({
     return () => observer.disconnect();
   }, []);
 
-  // Sync direct page input when pageNumber changes
+  // Sync direct page input and ref when pageNumber changes
   useEffect(() => {
+    pageNumberRef.current = pageNumber;
     setPageInput(String(pageNumber));
   }, [pageNumber]);
 
@@ -761,9 +1242,12 @@ export default function PdfAnnotatorViewer({
       setPdfNumPages(null);
       setPdfBookmarks([]);
       setPageNumber(1);
+      pageNumberRef.current = 1;
       setPageInput("1");
       setPdfLoadError(null);
-      setObservedPages(new Set([1, 2, 3]));
+      setPageDimensions({});
+      intersectingPagesRef.current = new Set([1, 2, 3]);
+      setMountedPages(new Set([1, 2, 3, 4]));
       pageSlotRefs.current = {};
     }
 
@@ -857,29 +1341,75 @@ export default function PdfAnnotatorViewer({
   }, [detail]);
 
   const renderedPagesSet = useMemo(() => {
-    const win = computeVisiblePageWindow(pageNumber, numPages, 2);
-    if (numPages > PDF_FULL_RENDER_THRESHOLD) {
-      for (const p of observedPages) {
-        if (p >= 1 && p <= numPages) {
-          win.add(p);
-        }
-      }
+    if (numPages <= PDF_FULL_RENDER_THRESHOLD) {
+      return computeVisiblePageWindow(pageNumber, numPages, PDF_WINDOW_MOUNT_RADIUS);
     }
-    return win;
-  }, [numPages, observedPages, pageNumber]);
+    return reconcileMountedPages({
+      previousMounted: mountedPages,
+      currentPage: pageNumber,
+      intersectingPages: intersectingPagesRef.current,
+      totalPages: numPages,
+    });
+  }, [mountedPages, numPages, pageNumber]);
+
+  // Keep mountedPages state synchronized when pageNumber or numPages changes (e.g. jump/TOC)
+  useEffect(() => {
+    if (numPages <= PDF_FULL_RENDER_THRESHOLD) return;
+    setMountedPages((prev) => {
+      const next = reconcileMountedPages({
+        previousMounted: prev,
+        currentPage: pageNumber,
+        intersectingPages: intersectingPagesRef.current,
+        totalPages: numPages,
+      });
+      return areNumberSetsEqual(prev, next) ? prev : next;
+    });
+  }, [numPages, pageNumber]);
 
   const pageNumbers = useMemo(
     () => Array.from({ length: numPages }, (_, idx) => idx + 1),
     [numPages],
   );
 
+  const handleSlotRef = useCallback((p: number, el: HTMLDivElement | null) => {
+    pageSlotRefs.current[p] = el;
+  }, []);
+
+  const handlePageMeasured = useCallback((p: number, width: number, height: number) => {
+    basePageWidthRef.current = width;
+    if (p === 1) {
+      const ratio = height / width;
+      setPageMetrics((prev) =>
+        Math.abs(prev.width - width) < 2 && Math.abs(prev.ratio - ratio) < 0.02
+          ? prev
+          : { width, ratio },
+      );
+    }
+    setPageDimensions((prev) => {
+      const existing = prev[p];
+      if (
+        existing &&
+        Math.abs(existing.width - width) < 2 &&
+        Math.abs(existing.height - height) < 2
+      ) {
+        return prev;
+      }
+      return { ...prev, [p]: { width, height } };
+    });
+  }, []);
+
   const scrollToPage = useCallback(
     (targetPage: number, behavior?: ScrollBehavior) => {
       const clamped = Math.max(1, Math.min(numPages, targetPage));
+      const distance = Math.abs(clamped - pageNumberRef.current);
       const effectiveBehavior: ScrollBehavior =
-        behavior ?? (Math.abs(clamped - pageNumber) > 1 ? "auto" : "smooth");
+        behavior ?? (distance > 1 ? "auto" : "smooth");
       programmaticScrollLockUntilRef.current =
         Date.now() + (effectiveBehavior === "smooth" ? 900 : 250);
+      if (distance > PDF_WINDOW_KEEP_RADIUS) {
+        intersectingPagesRef.current.clear();
+      }
+      pageNumberRef.current = clamped;
       setPageNumber(clamped);
       setPageInput(String(clamped));
       const container = mainScrollRef.current;
@@ -893,7 +1423,7 @@ export default function PdfAnnotatorViewer({
         safeScrollIntoView(slot, { behavior: effectiveBehavior, block: "start" });
       }
     },
-    [numPages, pageNumber],
+    [numPages],
   );
 
   // Sync current page indicator while user continuously scrolls vertically across pages
@@ -905,16 +1435,20 @@ export default function PdfAnnotatorViewer({
     const syncVisiblePage = () => {
       rafId = 0;
       if (Date.now() < programmaticScrollLockUntilRef.current) return;
+      const current = pageNumberRef.current;
       if (
         container.scrollHeight > container.clientHeight &&
         container.scrollTop + container.clientHeight >= container.scrollHeight - 24
       ) {
-        if (pageNumber !== numPages) setPageNumber(numPages);
+        if (current !== numPages) {
+          pageNumberRef.current = numPages;
+          setPageNumber(numPages);
+        }
         return;
       }
       const containerRect = container.getBoundingClientRect();
       const anchorY = containerRect.top + containerRect.height * 0.35;
-      let bestPage = pageNumber;
+      let bestPage = current;
       let bestOverlap = -1;
       let bestDist = Number.POSITIVE_INFINITY;
       for (let p = 1; p <= numPages; p += 1) {
@@ -933,7 +1467,8 @@ export default function PdfAnnotatorViewer({
           bestPage = p;
         }
       }
-      if (bestPage !== pageNumber) {
+      if (bestPage !== current) {
+        pageNumberRef.current = bestPage;
         setPageNumber(bestPage);
       }
     };
@@ -948,9 +1483,9 @@ export default function PdfAnnotatorViewer({
       container.removeEventListener("scroll", onScroll);
       if (rafId) window.cancelAnimationFrame(rafId);
     };
-  }, [isPdf, numPages, pageNumber, pdfLoadError]);
+  }, [isPdf, numPages, pdfLoadError]);
 
-  // Windowed lazy mount via IntersectionObserver for large PDFs (> 12 pages)
+  // Windowed lazy mount with hysteresis via IntersectionObserver for large PDFs (> 12 pages)
   useEffect(() => {
     const container = mainScrollRef.current;
     if (
@@ -965,26 +1500,35 @@ export default function PdfAnnotatorViewer({
 
     const observer = new IntersectionObserver(
       (entries) => {
-        setObservedPages((prev) => {
-          let changed = false;
-          const next = new Set(prev);
-          for (const entry of entries) {
-            const raw = (entry.target as HTMLElement).dataset.pageNumber;
-            const p = raw ? Number.parseInt(raw, 10) : 0;
-            if (!p) continue;
-            if (entry.isIntersecting) {
-              if (!next.has(p)) {
-                next.add(p);
-                changed = true;
-              }
+        let intersectingChanged = false;
+        const intersecting = intersectingPagesRef.current;
+        for (const entry of entries) {
+          const raw = (entry.target as HTMLElement).dataset.pageNumber;
+          const p = raw ? Number.parseInt(raw, 10) : 0;
+          if (!p) continue;
+          if (entry.isIntersecting) {
+            if (!intersecting.has(p)) {
+              intersecting.add(p);
+              intersectingChanged = true;
             }
+          } else if (intersecting.delete(p)) {
+            intersectingChanged = true;
           }
-          return changed ? next : prev;
+        }
+        if (!intersectingChanged) return;
+        setMountedPages((prev) => {
+          const next = reconcileMountedPages({
+            previousMounted: prev,
+            currentPage: pageNumberRef.current,
+            intersectingPages: intersecting,
+            totalPages: numPages,
+          });
+          return areNumberSetsEqual(prev, next) ? prev : next;
         });
       },
       {
         root: container,
-        rootMargin: "900px 0px",
+        rootMargin: "1200px 0px",
         threshold: 0.01,
       },
     );
@@ -1381,18 +1925,55 @@ export default function PdfAnnotatorViewer({
     }
   }
 
-  function handleFocusAnnotationCard(ann: TextbookAnnotationItem) {
-    setActiveAnnotationId(ann.id);
-    if (ann.pageNumber !== pageNumber) {
-      scrollToPage(ann.pageNumber);
-    }
-    if (!rightSidebarOpen) {
+  const handleFocusAnnotationCard = useCallback(
+    (ann: TextbookAnnotationItem) => {
+      setActiveAnnotationId(ann.id);
+      if (ann.pageNumber !== pageNumberRef.current) {
+        scrollToPage(ann.pageNumber);
+      }
       setRightSidebarOpen(true);
-    }
-    requestAnimationFrame(() => {
-      safeScrollIntoView(cardRefs.current[ann.id], { behavior: "smooth", block: "nearest" });
-    });
-  }
+      requestAnimationFrame(() => {
+        safeScrollIntoView(cardRefs.current[ann.id], { behavior: "smooth", block: "nearest" });
+      });
+    },
+    [scrollToPage],
+  );
+
+  const handleDocumentLoadSuccess = useCallback(
+    async (pdf: { numPages?: number }) => {
+      const loadedPages = Math.max(1, pdf.numPages || 1);
+      setPdfNumPages(loadedPages);
+      setPdfLoadError(null);
+      try {
+        const proxy = pdf as unknown as PdfDocumentProxyLike;
+        if (proxy.getOutline) {
+          const rawOutline = await proxy.getOutline();
+          if (Array.isArray(rawOutline) && rawOutline.length > 0) {
+            const parsed = await resolvePdfOutlineNodes(proxy, rawOutline);
+            setPdfBookmarks(parsed);
+            setOutlineSource("pdf");
+          }
+        }
+      } catch {
+        // Gracefully ignore malformed embedded bookmarks
+      }
+    },
+    [],
+  );
+
+  const handleDocumentLoadError = useCallback((err: Error) => {
+    setPdfLoadError(err?.message || "PDF render failed");
+  }, []);
+
+  const documentLoadingNode = useMemo(
+    () => (
+      <div className="flex items-center gap-2 py-16 text-xs text-[var(--ink-muted)]">
+        <Loader2 className="h-4 w-4 animate-spin text-[var(--role-primary)]" />
+        <span>{isEn ? "Streaming PDF page..." : "正在分片流式加载 PDF 页面…"}</span>
+      </div>
+    ),
+    [isEn],
+  );
 
   async function handleAddAnnotation(e: SubmitEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -1931,7 +2512,7 @@ export default function PdfAnnotatorViewer({
           <main
             ref={mainScrollRef}
             data-testid="pdf-main-scroll"
-            className={`flex h-full min-h-0 flex-col items-center overflow-y-auto overflow-x-auto bg-[var(--surface-canvas)] p-3 sm:p-5 ${centerColSpanClass}`}
+            className={`pdf-scroll-viewport flex h-full min-h-0 flex-col items-center overflow-y-auto overflow-x-auto bg-[var(--surface-canvas)] p-3 sm:p-5 ${centerColSpanClass}`}
           >
             {isPdf && !pdfLoadError ? (
               <div
@@ -1945,257 +2526,156 @@ export default function PdfAnnotatorViewer({
                   key={`${pdfFileUrl}#${reloadKey}`}
                   file={pdfFileUrl}
                   options={PDF_OPTIONS}
-                  onLoadSuccess={async (pdf) => {
-                    const loadedPages = Math.max(1, pdf.numPages || 1);
-                    setPdfNumPages(loadedPages);
-                    setPdfLoadError(null);
-                    try {
-                      const proxy = pdf as unknown as PdfDocumentProxyLike;
-                      if (proxy.getOutline) {
-                        const rawOutline = await proxy.getOutline();
-                        if (Array.isArray(rawOutline) && rawOutline.length > 0) {
-                          const parsed = await resolvePdfOutlineNodes(proxy, rawOutline);
-                          setPdfBookmarks(parsed);
-                          setOutlineSource("pdf");
-                        }
-                      }
-                    } catch {
-                      // Gracefully ignore malformed embedded bookmarks
-                    }
-                  }}
-                  onLoadError={(err) => {
-                    setPdfLoadError(err?.message || "PDF render failed");
-                  }}
-                  loading={
-                    <div className="flex items-center gap-2 py-16 text-xs text-[var(--ink-muted)]">
-                      <Loader2 className="h-4 w-4 animate-spin text-[var(--role-primary)]" />
-                      <span>{isEn ? "Streaming PDF page..." : "正在分片流式加载 PDF 页面…"}</span>
-                    </div>
-                  }
+                  suspense={false}
+                  onLoadSuccess={handleDocumentLoadSuccess}
+                  onLoadError={handleDocumentLoadError}
+                  loading={documentLoadingNode}
                 >
                   <div className="flex flex-col items-center gap-5">
                     {pageNumbers.map((p) => {
                       const shouldRender = renderedPagesSet.has(p);
-                      const thisPageAnnotations = annotationsByPage.get(p) ?? [];
-                      const estimatedWidth = Math.round(pageMetrics.width * scale);
+                      const thisPageAnnotations = annotationsByPage.get(p) ?? EMPTY_ANNOTATIONS;
+                      const measured = pageDimensions[p];
+                      const estimatedWidth = Math.round((measured?.width ?? pageMetrics.width) * scale);
                       const estimatedHeight = Math.round(
-                        pageMetrics.width * scale * pageMetrics.ratio,
+                        measured
+                          ? measured.height * scale
+                          : pageMetrics.width * scale * pageMetrics.ratio,
                       );
+                      const pageActiveAnnotationId =
+                        activeAnnotationId &&
+                        thisPageAnnotations.some((ann) => ann.id === activeAnnotationId)
+                          ? activeAnnotationId
+                          : null;
+
+                      let selectionToolbarNode: ReactNode = null;
+                      if (shouldRender && pendingSelection && pendingSelection.pageNumber === p) {
+                        void toolbarScrollTick;
+                        const scrollEl = mainScrollRef.current;
+                        const surfaceEl = pageSlotRefs.current[p]?.querySelector<HTMLElement>(
+                          "[data-page-surface]",
+                        );
+                        let pageWidth = 0;
+                        let pageHeight = 0;
+                        let scrollViewport: PdfSelectionScrollViewport | null = null;
+                        if (scrollEl && surfaceEl) {
+                          const scrollRect = scrollEl.getBoundingClientRect();
+                          const pageRect = surfaceEl.getBoundingClientRect();
+                          pageWidth = pageRect.width;
+                          pageHeight = pageRect.height;
+                          scrollViewport = {
+                            scrollLeft: scrollEl.scrollLeft,
+                            scrollTop: scrollEl.scrollTop,
+                            clientWidth: scrollEl.clientWidth,
+                            clientHeight: scrollEl.clientHeight,
+                            pageOffsetLeft: pageRect.left - scrollRect.left + scrollEl.scrollLeft,
+                            pageOffsetTop: pageRect.top - scrollRect.top + scrollEl.scrollTop,
+                          };
+                        }
+                        const toolbarPos = computePdfSelectionToolbarPosition({
+                          toolbarTopPct: pendingSelection.toolbarTopPct,
+                          toolbarLeftPct: pendingSelection.toolbarLeftPct,
+                          placeBelow: pendingSelection.placeBelow,
+                          pageWidth,
+                          pageHeight,
+                          scrollViewport,
+                          toolbarWidth:
+                            selectionToolbarRef.current?.offsetWidth ||
+                            DEFAULT_PDF_TOOLBAR_WIDTH_PX,
+                          toolbarHeight:
+                            selectionToolbarRef.current?.offsetHeight ||
+                            DEFAULT_PDF_TOOLBAR_HEIGHT_PX,
+                        });
+                        selectionToolbarNode = (
+                          <div
+                            ref={selectionToolbarRef}
+                            data-testid="pdf-selection-toolbar"
+                            data-place-below={pendingSelection.placeBelow ? "true" : "false"}
+                            onMouseDown={(ev) => ev.preventDefault()}
+                            style={{
+                              top: toolbarPos.topCss,
+                              left: toolbarPos.leftCss,
+                            }}
+                            className="absolute z-20 flex max-w-[92vw] -translate-x-1/2 flex-wrap items-center gap-1 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1.5 shadow-lg"
+                          >
+                            {(Object.keys(COLOR_STYLES) as AnnotationColor[]).map((c) => (
+                              <button
+                                key={c}
+                                type="button"
+                                disabled={savingNote}
+                                onClick={() => void handleQuickHighlight(c)}
+                                title={
+                                  isEn
+                                    ? `Highlight (${COLOR_STYLES[c].labelEn})`
+                                    : `快速高亮：${COLOR_STYLES[c].labelZh}`
+                                }
+                                className={`h-5 w-5 rounded-full border border-[var(--surface-border)] transition hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${COLOR_STYLES[c].dot}`}
+                              />
+                            ))}
+                            <span className="mx-0.5 h-4 w-px bg-[var(--surface-border)]" />
+                            <button
+                              type="button"
+                              onClick={handleFillNoteFromSelection}
+                              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                            >
+                              <MessageSquarePlus className="h-3.5 w-3.5 text-[var(--role-primary)]" />
+                              <span>{isEn ? "Note" : "写批注"}</span>
+                            </button>
+                            {agent && (
+                              <button
+                                type="button"
+                                onClick={handleAskAIFromSelection}
+                                className="inline-flex items-center gap-1 rounded-lg bg-[var(--role-primary)] px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                              >
+                                <Sparkles className="h-3.5 w-3.5" />
+                                <span>{isEn ? "Socratic AI" : "AI 苏格拉底导学"}</span>
+                              </button>
+                            )}
+                            {role === "student" && (
+                              <button
+                                type="button"
+                                disabled={savingMistake}
+                                onClick={() => void handleSaveToMistakeNotebook()}
+                                className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-1 text-[11px] font-semibold text-[var(--role-soft-ink)] hover:opacity-90 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                              >
+                                {savingMistake ? (
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                ) : (
+                                  <BookmarkPlus className="h-3.5 w-3.5" />
+                                )}
+                                <span>{isEn ? "Mistake Book" : "收录错题本"}</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={clearBrowserSelection}
+                              className="rounded p-0.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                              aria-label={isEn ? "Dismiss selection" : "关闭划词菜单"}
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        );
+                      }
 
                       return (
-                        <div
+                        <PdfPageSlot
                           key={p}
-                          ref={(el) => {
-                            pageSlotRefs.current[p] = el;
-                          }}
-                          data-page-number={p}
-                          data-testid={`pdf-page-${p}`}
-                          className="flex flex-col items-center gap-1.5"
-                        >
-                          <div
-                            data-page-surface={p}
-                            style={
-                              shouldRender
-                                ? undefined
-                                : {
-                                    width: `${estimatedWidth}px`,
-                                    height: `${estimatedHeight}px`,
-                                  }
-                            }
-                            className="relative inline-block max-w-full"
-                          >
-                            {shouldRender ? (
-                              <>
-                                <Page
-                                  pageNumber={p}
-                                  scale={scale}
-                                  onLoadSuccess={(page) => {
-                                    const pInfo = page as unknown as {
-                                      originalWidth?: number;
-                                      originalHeight?: number;
-                                    };
-                                    if (pInfo?.originalWidth && pInfo.originalWidth > 100) {
-                                      basePageWidthRef.current = pInfo.originalWidth;
-                                      if (p === 1 && pInfo.originalHeight && pInfo.originalHeight > 100) {
-                                        const ratio = pInfo.originalHeight / pInfo.originalWidth;
-                                        setPageMetrics((prev) =>
-                                          Math.abs(prev.width - pInfo.originalWidth!) < 2 &&
-                                          Math.abs(prev.ratio - ratio) < 0.02
-                                            ? prev
-                                            : { width: pInfo.originalWidth!, ratio },
-                                        );
-                                      }
-                                    }
-                                  }}
-                                  className={`overflow-hidden rounded-lg border border-[var(--surface-border)] bg-white shadow-sm transition ${pdfCanvasFilterClass}`}
-                                />
-
-                                {/* Coordinate Highlight Overlay Layer (viewport-independent normalized rects) */}
-                                <div
-                                  aria-hidden="true"
-                                  className="pointer-events-none absolute inset-0 z-10 overflow-hidden rounded-lg"
-                                >
-                                  {thisPageAnnotations.map((ann) => {
-                                    const boxes = extractAnnotationBoxes(ann.rect);
-                                    if (boxes.length === 0) return null;
-                                    const style = COLOR_STYLES[ann.color] ?? COLOR_STYLES.yellow;
-                                    const isActive = activeAnnotationId === ann.id;
-                                    return boxes.map((box, idx) => (
-                                      <button
-                                        key={`${ann.id}-${idx}`}
-                                        type="button"
-                                        onClick={(ev) => {
-                                          ev.stopPropagation();
-                                          handleFocusAnnotationCard(ann);
-                                        }}
-                                        title={
-                                          ann.noteContent ||
-                                          ann.highlightText ||
-                                          (isEn ? "Highlight" : "高亮批注")
-                                        }
-                                        className={`pointer-events-auto absolute cursor-pointer rounded-xs transition ${
-                                          isActive
-                                            ? "ring-2 ring-[var(--role-primary)]"
-                                            : "hover:brightness-95"
-                                        }`}
-                                        style={{
-                                          left: `${box.x * 100}%`,
-                                          top: `${box.y * 100}%`,
-                                          width: `${box.width * 100}%`,
-                                          height: `${box.height * 100}%`,
-                                          backgroundColor: style.overlay,
-                                        }}
-                                      />
-                                    ));
-                                  })}
-                                </div>
-
-                                {/* MarginNote / LiquidText Matte Floating Selection Toolbar */}
-                                {pendingSelection && pendingSelection.pageNumber === p && (() => {
-                                  void toolbarScrollTick;
-                                  const scrollEl = mainScrollRef.current;
-                                  const surfaceEl = pageSlotRefs.current[p]?.querySelector<HTMLElement>(
-                                    "[data-page-surface]",
-                                  );
-                                  let pageWidth = 0;
-                                  let pageHeight = 0;
-                                  let scrollViewport: PdfSelectionScrollViewport | null = null;
-                                  if (scrollEl && surfaceEl) {
-                                    const scrollRect = scrollEl.getBoundingClientRect();
-                                    const pageRect = surfaceEl.getBoundingClientRect();
-                                    pageWidth = pageRect.width;
-                                    pageHeight = pageRect.height;
-                                    scrollViewport = {
-                                      scrollLeft: scrollEl.scrollLeft,
-                                      scrollTop: scrollEl.scrollTop,
-                                      clientWidth: scrollEl.clientWidth,
-                                      clientHeight: scrollEl.clientHeight,
-                                      pageOffsetLeft: pageRect.left - scrollRect.left + scrollEl.scrollLeft,
-                                      pageOffsetTop: pageRect.top - scrollRect.top + scrollEl.scrollTop,
-                                    };
-                                  }
-                                  const toolbarPos = computePdfSelectionToolbarPosition({
-                                    toolbarTopPct: pendingSelection.toolbarTopPct,
-                                    toolbarLeftPct: pendingSelection.toolbarLeftPct,
-                                    placeBelow: pendingSelection.placeBelow,
-                                    pageWidth,
-                                    pageHeight,
-                                    scrollViewport,
-                                    toolbarWidth:
-                                      selectionToolbarRef.current?.offsetWidth ||
-                                      DEFAULT_PDF_TOOLBAR_WIDTH_PX,
-                                    toolbarHeight:
-                                      selectionToolbarRef.current?.offsetHeight ||
-                                      DEFAULT_PDF_TOOLBAR_HEIGHT_PX,
-                                  });
-                                  return (
-                                    <div
-                                      ref={selectionToolbarRef}
-                                      data-testid="pdf-selection-toolbar"
-                                      data-place-below={pendingSelection.placeBelow ? "true" : "false"}
-                                      onMouseDown={(ev) => ev.preventDefault()}
-                                      style={{
-                                        top: toolbarPos.topCss,
-                                        left: toolbarPos.leftCss,
-                                      }}
-                                      className="absolute z-20 flex max-w-[92vw] -translate-x-1/2 flex-wrap items-center gap-1 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1.5 shadow-lg"
-                                    >
-                                      {(Object.keys(COLOR_STYLES) as AnnotationColor[]).map((c) => (
-                                        <button
-                                          key={c}
-                                          type="button"
-                                          disabled={savingNote}
-                                          onClick={() => void handleQuickHighlight(c)}
-                                          title={
-                                            isEn
-                                              ? `Highlight (${COLOR_STYLES[c].labelEn})`
-                                              : `快速高亮：${COLOR_STYLES[c].labelZh}`
-                                          }
-                                          className={`h-5 w-5 rounded-full border border-[var(--surface-border)] transition hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${COLOR_STYLES[c].dot}`}
-                                        />
-                                      ))}
-                                      <span className="mx-0.5 h-4 w-px bg-[var(--surface-border)]" />
-                                      <button
-                                        type="button"
-                                        onClick={handleFillNoteFromSelection}
-                                        className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
-                                      >
-                                        <MessageSquarePlus className="h-3.5 w-3.5 text-[var(--role-primary)]" />
-                                        <span>{isEn ? "Note" : "写批注"}</span>
-                                      </button>
-                                      {agent && (
-                                        <button
-                                          type="button"
-                                          onClick={handleAskAIFromSelection}
-                                          className="inline-flex items-center gap-1 rounded-lg bg-[var(--role-primary)] px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
-                                        >
-                                          <Sparkles className="h-3.5 w-3.5" />
-                                          <span>{isEn ? "Socratic AI" : "AI 苏格拉底导学"}</span>
-                                        </button>
-                                      )}
-                                      {role === "student" && (
-                                        <button
-                                          type="button"
-                                          disabled={savingMistake}
-                                          onClick={() => void handleSaveToMistakeNotebook()}
-                                          className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-1 text-[11px] font-semibold text-[var(--role-soft-ink)] hover:opacity-90 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
-                                        >
-                                          {savingMistake ? (
-                                            <Loader2 className="h-3 w-3 animate-spin" />
-                                          ) : (
-                                            <BookmarkPlus className="h-3.5 w-3.5" />
-                                          )}
-                                          <span>{isEn ? "Mistake Book" : "收录错题本"}</span>
-                                        </button>
-                                      )}
-                                      <button
-                                        type="button"
-                                        onClick={clearBrowserSelection}
-                                        className="rounded p-0.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
-                                        aria-label={isEn ? "Dismiss selection" : "关闭划词菜单"}
-                                      >
-                                        <X className="h-3.5 w-3.5" />
-                                      </button>
-                                    </div>
-                                  );
-                                })()}
-                              </>
-                            ) : (
-                              <div className="flex h-full w-full items-center justify-center rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] text-xs text-[var(--ink-muted)] shadow-xs">
-                                <span>
-                                  {isEn
-                                    ? `Page ${p} / ${numPages}`
-                                    : `第 ${p} 页 / 共 ${numPages} 页`}
-                                </span>
-                              </div>
-                            )}
-                          </div>
-                          {numPages > 1 && (
-                            <span className="rounded-full bg-[var(--surface-card)]/90 px-2.5 py-0.5 font-mono text-[10px] font-medium text-[var(--ink-muted)] shadow-2xs tabular-nums">
-                              {p} / {numPages}
-                            </span>
-                          )}
-                        </div>
+                          p={p}
+                          numPages={numPages}
+                          shouldRender={shouldRender}
+                          scale={scale}
+                          estimatedWidth={estimatedWidth}
+                          estimatedHeight={estimatedHeight}
+                          pdfCanvasFilterClass={pdfCanvasFilterClass}
+                          annotations={thisPageAnnotations}
+                          activeAnnotationId={pageActiveAnnotationId}
+                          isEn={isEn}
+                          onSlotRef={handleSlotRef}
+                          onPageMeasured={handlePageMeasured}
+                          onFocusAnnotation={handleFocusAnnotationCard}
+                          selectionToolbarNode={selectionToolbarNode}
+                        />
                       );
                     })}
                   </div>

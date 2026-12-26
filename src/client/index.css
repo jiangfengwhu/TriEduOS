@@ -1585,4 +1585,30 @@ html[data-student-focus-mode="true"] #main-content {
   color: var(--ink-primary);
 }
 
+/* PDF Multi-Page Continuous Scroll Stability & Compositing Isolation */
+.pdf-scroll-viewport {
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+}
+
+.pdf-page-slot {
+  contain: layout style;
+}
+
+.pdf-page-surface {
+  contain: layout paint style;
+}
+
+.pdf-page-surface .react-pdf__Page__canvas {
+  display: block;
+  user-select: none;
+  transform: translateZ(0);
+  backface-visibility: hidden;
+}
+
+.pdf-page-surface .textLayer {
+  z-index: 2;
+}
+
+
 
