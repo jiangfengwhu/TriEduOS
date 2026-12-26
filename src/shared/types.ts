@@ -309,7 +309,7 @@ export interface StudentPasswordResetTokenResponse {
   expiresInMinutes: number;
 }
 
-export type SubmissionStatus = "pending" | "submitted" | "graded" | "late" | "returned";
+export type SubmissionStatus = "pending" | "submitted" | "graded" | "late" | "returned" | "excused";
 
 export interface ClassInviteCodeInfo {
   id: string;
@@ -978,6 +978,8 @@ export interface GradebookAssignmentSummary {
   averageScore: number | null;
   gradedCount: number;
   submittedCount: number;
+  excusedCount?: number;
+  targetStudentCount?: number;
   completionRate: number;
 }
 
@@ -985,13 +987,16 @@ export interface GradebookStudentRow {
   studentId: string;
   displayName: string;
   displayNameEn: string;
+  email?: string;
   scores: Record<
     string,
     {
       submissionId?: string;
       score: number | null;
-      status: SubmissionStatus;
+      status: SubmissionStatus | "not_assigned";
       feedback?: string | null;
+      gradeNote?: string | null;
+      isOfflineEntry?: boolean;
       hasRubricScores?: boolean;
     }
   >;
@@ -1002,6 +1007,7 @@ export interface GradebookStudentRow {
   effectiveWeights?: Record<string, number>;
   completionRate: number;
   gradedCount: number;
+  excusedCount?: number;
   totalAssignments: number;
   masteryLevel: "excellent" | "proficient" | "developing" | "needs-support" | "no-data";
   zScore?: number | null;
@@ -1041,9 +1047,115 @@ export type GradebookWeightMissingPolicy = "normalize" | "zero";
 
 export interface GradebookWeightConfig {
   classId?: string;
+  configured?: boolean;
   weights: Record<AssignmentCategory, number>;
   missingCategoryPolicy: GradebookWeightMissingPolicy;
+  dropLowestRules?: Partial<Record<AssignmentCategory, number>>;
   updatedAt?: string;
+}
+
+export type GradebookBatchColumnMode =
+  | "fill_default"
+  | "zero_missing_overdue"
+  | "excuse_missing";
+
+export interface UpsertGradebookCellPayload {
+  score?: number | null;
+  status?: "graded" | "excused" | "pending";
+  excused?: boolean;
+  clearExcused?: boolean;
+  feedback?: string;
+  gradeNote?: string;
+  notify?: boolean;
+}
+
+export interface UpsertGradebookCellResponse {
+  cell: {
+    submissionId: string;
+    assignmentId: string;
+    studentId: string;
+    status: SubmissionStatus;
+    score: number | null;
+    feedback?: string | null;
+    gradeNote?: string | null;
+    isOfflineEntry?: boolean;
+  };
+}
+
+export interface BatchGradeColumnPayload {
+  mode: GradebookBatchColumnMode;
+  score?: number;
+  gradeNote?: string;
+  overwriteGraded?: boolean;
+  overwriteExcused?: boolean;
+  notify?: boolean;
+}
+
+export interface BatchGradeColumnResponse {
+  assignmentId: string;
+  classId: string;
+  mode: GradebookBatchColumnMode;
+  updatedCount: number;
+  skippedExcusedCount: number;
+  skippedGradedCount: number;
+  skippedSubmittedCount: number;
+}
+
+export interface GradebookCsvImportPayload {
+  csvContent: string;
+  overwriteGraded?: boolean;
+  overwriteExcused?: boolean;
+  notify?: boolean;
+}
+
+export interface GradebookCsvImportPreview {
+  totalRows: number;
+  matchedStudents: number;
+  unmatchedStudents: Array<{
+    rowNumber: number;
+    identifier: string;
+    reason: string;
+  }>;
+  matchedColumns: Array<{
+    columnIndex: number;
+    header: string;
+    assignmentId: string;
+    titleZh: string;
+    titleEn: string;
+    maxScore: number;
+  }>;
+  unmatchedColumns: string[];
+  validCellCount: number;
+  excusedCellCount: number;
+  outOfRangeWarnings: Array<{
+    rowNumber: number;
+    studentId: string;
+    studentName: string;
+    assignmentId: string;
+    assignmentTitle: string;
+    rawValue: string;
+    maxScore: number;
+    reason: string;
+  }>;
+  previewItems: Array<{
+    rowNumber: number;
+    studentId: string;
+    studentName: string;
+    assignmentId: string;
+    assignmentTitle: string;
+    status: "graded" | "excused";
+    score: number | null;
+  }>;
+}
+
+export interface GradebookCsvImportCommitResponse {
+  classId: string;
+  appliedCount: number;
+  gradedCount: number;
+  excusedCount: number;
+  skippedCount: number;
+  outOfRangeSkippedCount: number;
+  unmatchedStudentCount: number;
 }
 
 export interface GradebookResponse {

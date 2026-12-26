@@ -208,6 +208,7 @@ func (h *TeacherWorkflowHandler) updateClassGradebookWeights(c *gin.Context) {
 				"configured":            beforeRec.Configured,
 				"weights":               beforeRec.Weights,
 				"missingCategoryPolicy": beforeRec.MissingCategoryPolicy,
+				"dropLowestRules":       beforeRec.DropLowestRules,
 			}
 		}
 	}
@@ -220,11 +221,13 @@ func (h *TeacherWorkflowHandler) updateClassGradebookWeights(c *gin.Context) {
 		afterSnap := map[string]any{
 			"weights":               in.Weights,
 			"missingCategoryPolicy": in.MissingCategoryPolicy,
+			"dropLowestRules":       in.DropLowestRules,
 		}
 		if res != nil {
 			afterSnap["configured"] = res.Configured
 			afterSnap["weights"] = res.Weights
 			afterSnap["missingCategoryPolicy"] = res.MissingCategoryPolicy
+			afterSnap["dropLowestRules"] = res.DropLowestRules
 		}
 		if err := h.auditSvc.Record(ctx, service.AuditRecordInput{
 			SchoolID:       user.SchoolID,

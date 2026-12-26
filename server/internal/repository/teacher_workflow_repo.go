@@ -251,6 +251,7 @@ type ClassGradebookWeightRecord struct {
 	Configured            bool               `json:"configured"`
 	Weights               map[string]float64 `json:"weights"`
 	MissingCategoryPolicy string             `json:"missingCategoryPolicy"`
+	DropLowestRules       map[string]int     `json:"dropLowestRules"`
 	UpdatedAt             *string            `json:"updatedAt,omitempty"`
 }
 
@@ -258,13 +259,13 @@ func (r *TeacherWorkflowRepository) GetClassGradebookWeights(ctx context.Context
 	if err := RequirePool(r.pool); err != nil {
 		return nil, err
 	}
-	var weightsJSON, policy string
+	var weightsJSON, policy, dropLowestJSON string
 	var updatedAt time.Time
 	err := r.pool.QueryRow(
 		ctx,
-		`SELECT weights_json, missing_category_policy, updated_at FROM class_gradebook_weights WHERE class_id = $1 LIMIT 1`,
+		`SELECT weights_json, missing_category_policy, COALESCE(drop_lowest_rules_json, '{}'), updated_at FROM class_gradebook_weights WHERE class_id = $1 LIMIT 1`,
 		classID,
-	).Scan(&weightsJSON, &policy, &updatedAt)
+	).Scan(&weightsJSON, &policy, &dropLowestJSON, &updatedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return &ClassGradebookWeightRecord{
@@ -272,18 +273,24 @@ func (r *TeacherWorkflowRepository) GetClassGradebookWeights(ctx context.Context
 				Configured:            false,
 				Weights:               map[string]float64{"homework": 40, "quiz": 20, "midterm": 20, "final": 20, "participation": 0},
 				MissingCategoryPolicy: "normalize",
+				DropLowestRules:       map[string]int{},
 			}, nil
 		}
 		return nil, apierror.Internal("Failed to load class gradebook weights")
 	}
 	parsed := make(map[string]float64)
 	_ = json.Unmarshal([]byte(weightsJSON), &parsed)
+	parsedDrop := make(map[string]int)
+	if strings.TrimSpace(dropLowestJSON) != "" {
+		_ = json.Unmarshal([]byte(dropLowestJSON), &parsedDrop)
+	}
 	ts := FormatISO(updatedAt)
 	return &ClassGradebookWeightRecord{
 		ClassID:               classID,
 		Configured:            true,
 		Weights:               parsed,
 		MissingCategoryPolicy: policy,
+		DropLowestRules:       parsedDrop,
 		UpdatedAt:             &ts,
 	}, nil
 }
@@ -293,22 +300,28 @@ func (r *TeacherWorkflowRepository) UpsertClassGradebookWeights(
 	classID, schoolID, updatedBy string,
 	weights map[string]float64,
 	policy string,
+	dropLowestRules map[string]int,
 ) (*ClassGradebookWeightRecord, error) {
 	if err := RequirePool(r.pool); err != nil {
 		return nil, err
 	}
+	if dropLowestRules == nil {
+		dropLowestRules = map[string]int{}
+	}
 	b, _ := json.Marshal(weights)
+	dropBytes, _ := json.Marshal(dropLowestRules)
 	now := time.Now().UTC()
 	_, err := r.pool.Exec(
 		ctx,
-		`INSERT INTO class_gradebook_weights (class_id, school_id, weights_json, missing_category_policy, updated_by, created_at, updated_at)
-		 VALUES ($1, $2, $3, $4, $5, $6, $6)
+		`INSERT INTO class_gradebook_weights (class_id, school_id, weights_json, missing_category_policy, drop_lowest_rules_json, updated_by, created_at, updated_at)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $7)
 		 ON CONFLICT (class_id) DO UPDATE SET
 		   weights_json = EXCLUDED.weights_json,
 		   missing_category_policy = EXCLUDED.missing_category_policy,
+		   drop_lowest_rules_json = EXCLUDED.drop_lowest_rules_json,
 		   updated_by = EXCLUDED.updated_by,
 		   updated_at = EXCLUDED.updated_at`,
-		classID, schoolID, string(b), policy, updatedBy, now,
+		classID, schoolID, string(b), policy, string(dropBytes), updatedBy, now,
 	)
 	if err != nil {
 		return nil, apierror.Internal("Failed to save class gradebook weights")
@@ -319,6 +332,7 @@ func (r *TeacherWorkflowRepository) UpsertClassGradebookWeights(
 		Configured:            true,
 		Weights:               weights,
 		MissingCategoryPolicy: policy,
+		DropLowestRules:       dropLowestRules,
 		UpdatedAt:             &ts,
 	}, nil
 }

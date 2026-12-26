@@ -7,16 +7,27 @@ import {
   ChevronDown,
   ChevronUp,
   Download,
+  MoreHorizontal,
   Search,
   SlidersHorizontal,
+  Upload,
   User,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useId, useMemo, useState, type SubmitEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useState,
+  type KeyboardEvent,
+  type SubmitEvent,
+} from "react";
 import type {
   AgentFocusedEntity,
   AssignmentCategory,
   GradebookAssignmentSummary,
+  GradebookBatchColumnMode,
   GradebookResponse,
   GradebookStudentRow,
   GradebookWeightMissingPolicy,
@@ -28,8 +39,8 @@ import { useAgentContextBridge } from "../../agent/useAgentContextBridge";
 import { useI18n } from "../../i18n/context";
 import {
   fetchClassGradebook,
-  gradeSubmission,
   updateGradebookWeightsApi,
+  upsertGradebookCellApi,
 } from "../../lib/api";
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import { shouldShowDispersionStats, shouldShowGradebookCharts } from "../../lib/ui-semantics";
@@ -43,6 +54,8 @@ import { ContentFadeIn, TableSkeleton } from "../ui/Skeleton";
 import { QuestionAnalyticsModal } from "./QuestionAnalyticsModal";
 import { StudentProfile360Drawer } from "./StudentProfile360Drawer";
 import { ClassMistakesAnalyticsPanel } from "./ClassMistakesAnalyticsPanel";
+import { GradebookBatchColumnModal } from "./GradebookBatchColumnModal";
+import { GradebookCsvImportModal } from "./GradebookCsvImportModal";
 import { useSelectedClassId } from "./useSelectedClassId";
 
 const ASSESSMENT_CATEGORIES: Array<{
@@ -64,6 +77,19 @@ const DEFAULT_WEIGHTS: Record<AssignmentCategory, number> = {
   final: 25,
   participation: 5,
 };
+
+const DEFAULT_DROP_LOWEST: Record<AssignmentCategory, number> = {
+  homework: 0,
+  quiz: 0,
+  midterm: 0,
+  final: 0,
+  participation: 0,
+};
+
+function isExcusedToken(raw: string): boolean {
+  const norm = raw.trim().toLowerCase();
+  return norm === "ex" || norm === "excused" || norm === "免评";
+}
 
 interface GradebookPanelProps {
   classes: SchoolClassSummary[];
@@ -114,6 +140,9 @@ export function GradebookPanel({
   const [weightDraft, setWeightDraft] = useState<Record<AssignmentCategory, number>>({
     ...DEFAULT_WEIGHTS,
   });
+  const [dropLowestDraft, setDropLowestDraft] = useState<Record<AssignmentCategory, number>>({
+    ...DEFAULT_DROP_LOWEST,
+  });
   const [missingPolicyDraft, setMissingPolicyDraft] =
     useState<GradebookWeightMissingPolicy>("normalize");
   const [savingWeights, setSavingWeights] = useState(false);
@@ -121,6 +150,24 @@ export function GradebookPanel({
   const [analyticsAssignmentId, setAnalyticsAssignmentId] = useState<string | null>(null);
   const [profile360StudentId, setProfile360StudentId] = useState<string | null>(null);
   const [chartsExpanded, setChartsExpanded] = useState(false);
+
+  // Full-featured ledger states: CSV import wizard, column batch dropdown & modal, inline spreadsheet grid editing
+  const [csvImportOpen, setCsvImportOpen] = useState(false);
+  const [openColumnMenuId, setOpenColumnMenuId] = useState<string | null>(null);
+  const [batchColumnTarget, setBatchColumnTarget] = useState<{
+    assignment: GradebookAssignmentSummary;
+    mode: GradebookBatchColumnMode;
+  } | null>(null);
+  const [activeGridCell, setActiveGridCell] = useState<{
+    rowIdx: number;
+    colIdx: number;
+    studentId: string;
+    assignmentId: string;
+    value: string;
+    initialValue: string;
+  } | null>(null);
+  const [savingGridKey, setSavingGridKey] = useState<string | null>(null);
+  const [gridError, setGridError] = useState<string | null>(null);
 
   const gradebookAgentContext = useMemo(() => {
     const activeClass = classes.find((c) => c.id === selectedClassId);
@@ -190,14 +237,18 @@ export function GradebookPanel({
   const [sortBy, setSortBy] = useState<SortKey>("name");
   const [masteryFilter, setMasteryFilter] = useState<string>("all");
 
-  // Inline grading popover state
+  // Inline grading popover state (works for both existing submissions and blank offline cells)
   const [inlineCell, setInlineCell] = useState<{
     student: GradebookStudentRow;
     assignment: GradebookAssignmentSummary;
-    submissionId: string;
+    submissionId?: string;
+    status: string;
     score: string;
+    excused: boolean;
     feedback: string;
     initialFeedback: string;
+    gradeNote: string;
+    initialGradeNote: string;
     hasRubricScores: boolean;
   } | null>(null);
   const [savingInline, setSavingInline] = useState(false);
@@ -227,6 +278,9 @@ export function GradebookPanel({
   useEffect(() => {
     if (!selectedClassId) return;
     setInlineCell(null);
+    setActiveGridCell(null);
+    setOpenColumnMenuId(null);
+    setGridError(null);
     const controller = new AbortController();
     void loadGradebook(selectedClassId, controller.signal);
     return () => controller.abort();
@@ -282,6 +336,7 @@ export function GradebookPanel({
         if ((cell?.status as string | undefined) === "not_assigned") {
           return isEn ? "Not assigned" : "未布置";
         }
+        if (cell?.status === "excused") return "EX";
         if (cell?.score !== null && cell?.score !== undefined) return cell.score;
         if (cell?.status === "late") return t.common.submissionLate;
         if (cell?.status === "submitted") return t.common.submissionSubmitted;
@@ -329,6 +384,13 @@ export function GradebookPanel({
       final: cfg?.weights?.final ?? DEFAULT_WEIGHTS.final,
       participation: cfg?.weights?.participation ?? DEFAULT_WEIGHTS.participation,
     });
+    setDropLowestDraft({
+      homework: cfg?.dropLowestRules?.homework ?? 0,
+      quiz: cfg?.dropLowestRules?.quiz ?? 0,
+      midterm: cfg?.dropLowestRules?.midterm ?? 0,
+      final: cfg?.dropLowestRules?.final ?? 0,
+      participation: cfg?.dropLowestRules?.participation ?? 0,
+    });
     setMissingPolicyDraft(cfg?.missingCategoryPolicy ?? "normalize");
     setWeightsError(null);
     setWeightsModalOpen(true);
@@ -354,12 +416,28 @@ export function GradebookPanel({
       );
       return;
     }
+    const dropLowestRules: Record<string, number> = {};
+    for (const cat of ASSESSMENT_CATEGORIES) {
+      const n = Math.floor(Number(dropLowestDraft[cat.key]) || 0);
+      if (n < 0) {
+        setWeightsError(
+          isEn
+            ? "Drop-lowest count must be a non-negative integer."
+            : "去掉最低分次数必须为非负整数。",
+        );
+        return;
+      }
+      if (n > 0) {
+        dropLowestRules[cat.key] = n;
+      }
+    }
     setSavingWeights(true);
     setWeightsError(null);
     try {
       await updateGradebookWeightsApi(selectedClassId, {
         weights: weightDraft,
         missingCategoryPolicy: missingPolicyDraft,
+        dropLowestRules,
       });
       setWeightsModalOpen(false);
       await loadGradebook(selectedClassId);
@@ -370,23 +448,273 @@ export function GradebookPanel({
     }
   }
 
-  async function handleSaveInlineGrade(e: SubmitEvent<HTMLFormElement>) {
-    e.preventDefault();
-    if (!inlineCell) return;
-    const numeric = Number(inlineCell.score);
-    if (Number.isNaN(numeric) || numeric < 0 || numeric > inlineCell.assignment.maxScore) {
-      setInlineError(t.errors.INVALID_SCORE);
+  function openCellDetailModal(st: GradebookStudentRow, asg: GradebookAssignmentSummary) {
+    const cell = st.scores[asg.id];
+    setInlineError(null);
+    setInlineCell({
+      student: st,
+      assignment: asg,
+      submissionId: cell?.submissionId,
+      status: cell?.status ?? "pending",
+      score: cell?.score !== null && cell?.score !== undefined ? String(cell.score) : "",
+      excused: cell?.status === "excused",
+      feedback: cell?.feedback ?? "",
+      initialFeedback: cell?.feedback ?? "",
+      gradeNote: cell?.gradeNote ?? "",
+      initialGradeNote: cell?.gradeNote ?? "",
+      hasRubricScores: Boolean(cell?.hasRubricScores),
+    });
+  }
+
+  function activateGridCell(rowIdx: number, colIdx: number) {
+    if (!gradebook) return;
+    const st = filteredStudents[rowIdx];
+    const asg = gradebook.assignments[colIdx];
+    if (!st || !asg) return;
+    const cell = st.scores[asg.id];
+    if (cell?.status === "not_assigned") return;
+    const initialValue =
+      cell?.status === "excused"
+        ? "EX"
+        : cell?.score !== null && cell?.score !== undefined
+          ? String(cell.score)
+          : "";
+    setGridError(null);
+    setActiveGridCell({
+      rowIdx,
+      colIdx,
+      studentId: st.studentId,
+      assignmentId: asg.id,
+      value: initialValue,
+      initialValue,
+    });
+  }
+
+  function findNextEditableCell(
+    rowIdx: number,
+    colIdx: number,
+    dRow: number,
+    dCol: number,
+  ): { rowIdx: number; colIdx: number } | null {
+    if (!gradebook) return null;
+    const rowCount = filteredStudents.length;
+    const colCount = gradebook.assignments.length;
+    let r = rowIdx + dRow;
+    let c = colIdx + dCol;
+    while (r >= 0 && r < rowCount && c >= 0 && c < colCount) {
+      const st = filteredStudents[r];
+      const asg = gradebook.assignments[c];
+      if (st && asg && st.scores[asg.id]?.status !== "not_assigned") {
+        return { rowIdx: r, colIdx: c };
+      }
+      r += dRow;
+      c += dCol;
+    }
+    return null;
+  }
+
+  async function commitActiveGridCell(moveDelta?: { dRow: number; dCol: number }) {
+    if (!activeGridCell || !gradebook || !selectedClassId) return;
+    const current = activeGridCell;
+    const asg = gradebook.assignments[current.colIdx];
+    if (!asg) return;
+
+    const trimmed = current.value.trim();
+    const unchanged = trimmed === current.initialValue.trim();
+
+    if (!unchanged) {
+      const cellKey = `${current.studentId}:${current.assignmentId}`;
+      if (trimmed === "") {
+        // Clear excused/grade if previously set
+        if (current.initialValue.trim() !== "") {
+          setSavingGridKey(cellKey);
+          setGridError(null);
+          try {
+            await upsertGradebookCellApi(selectedClassId, current.assignmentId, current.studentId, {
+              clearExcused: true,
+              status: "pending",
+              notify: false,
+            });
+            await loadGradebook(selectedClassId);
+          } catch (err) {
+            setGridError(getLocalizedErrorMessage(err, t));
+            setSavingGridKey(null);
+            return;
+          } finally {
+            setSavingGridKey(null);
+          }
+        }
+      } else if (isExcusedToken(trimmed)) {
+        setSavingGridKey(cellKey);
+        setGridError(null);
+        try {
+          await upsertGradebookCellApi(selectedClassId, current.assignmentId, current.studentId, {
+            excused: true,
+            status: "excused",
+            notify: false,
+          });
+          await loadGradebook(selectedClassId);
+        } catch (err) {
+          setGridError(getLocalizedErrorMessage(err, t));
+          setSavingGridKey(null);
+          return;
+        } finally {
+          setSavingGridKey(null);
+        }
+      } else {
+        const numeric = Number(trimmed);
+        if (Number.isNaN(numeric) || numeric < 0 || numeric > asg.maxScore) {
+          setGridError(
+            isEn
+              ? `Invalid score "${trimmed}" (must be 0–${asg.maxScore} or EX)`
+              : `分值“${trimmed}”无效（需为 0–${asg.maxScore} 或输入 EX 设为免评）`,
+          );
+          return;
+        }
+        setSavingGridKey(cellKey);
+        setGridError(null);
+        try {
+          await upsertGradebookCellApi(selectedClassId, current.assignmentId, current.studentId, {
+            score: numeric,
+            status: "graded",
+            notify: false,
+          });
+          await loadGradebook(selectedClassId);
+        } catch (err) {
+          setGridError(getLocalizedErrorMessage(err, t));
+          setSavingGridKey(null);
+          return;
+        } finally {
+          setSavingGridKey(null);
+        }
+      }
+    }
+
+    if (moveDelta) {
+      const next = findNextEditableCell(
+        current.rowIdx,
+        current.colIdx,
+        moveDelta.dRow,
+        moveDelta.dCol,
+      );
+      if (next) {
+        activateGridCell(next.rowIdx, next.colIdx);
+        return;
+      }
+    }
+    setActiveGridCell(null);
+  }
+
+  function handleGridInputKeyDown(e: KeyboardEvent<HTMLInputElement>) {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      setGridError(null);
+      setActiveGridCell(null);
       return;
     }
+    if (e.key === "Enter") {
+      e.preventDefault();
+      void commitActiveGridCell({ dRow: e.shiftKey ? -1 : 1, dCol: 0 });
+      return;
+    }
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      void commitActiveGridCell({ dRow: 1, dCol: 0 });
+      return;
+    }
+    if (e.key === "ArrowUp") {
+      e.preventDefault();
+      void commitActiveGridCell({ dRow: -1, dCol: 0 });
+      return;
+    }
+    if (e.key === "ArrowRight" || (e.key === "Tab" && !e.shiftKey)) {
+      if (e.key === "Tab" || e.currentTarget.selectionStart === e.currentTarget.value.length) {
+        e.preventDefault();
+        void commitActiveGridCell({ dRow: 0, dCol: 1 });
+      }
+      return;
+    }
+    if (e.key === "ArrowLeft" || (e.key === "Tab" && e.shiftKey)) {
+      if (e.key === "Tab" || e.currentTarget.selectionStart === 0) {
+        e.preventDefault();
+        void commitActiveGridCell({ dRow: 0, dCol: -1 });
+      }
+    }
+  }
+
+  async function handleSaveInlineGrade(e: SubmitEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (!inlineCell || !selectedClassId) return;
     setSavingInline(true);
     setInlineError(null);
     try {
       const trimmedFeedback = inlineCell.feedback.trim();
       const feedbackChanged = trimmedFeedback !== inlineCell.initialFeedback.trim();
-      await gradeSubmission(inlineCell.submissionId, {
-        score: numeric,
-        ...(feedbackChanged ? { feedback: trimmedFeedback } : {}),
-      });
+      const trimmedNote = inlineCell.gradeNote.trim();
+      const noteChanged = trimmedNote !== inlineCell.initialGradeNote.trim();
+
+      if (inlineCell.excused || isExcusedToken(inlineCell.score)) {
+        await upsertGradebookCellApi(
+          selectedClassId,
+          inlineCell.assignment.id,
+          inlineCell.student.studentId,
+          {
+            excused: true,
+            status: "excused",
+            ...(feedbackChanged ? { feedback: trimmedFeedback } : {}),
+            ...(noteChanged ? { gradeNote: trimmedNote } : {}),
+            notify: false,
+          },
+        );
+      } else {
+        const numeric = Number(inlineCell.score);
+        if (
+          inlineCell.score.trim() === "" ||
+          Number.isNaN(numeric) ||
+          numeric < 0 ||
+          numeric > inlineCell.assignment.maxScore
+        ) {
+          setInlineError(t.errors.INVALID_SCORE);
+          setSavingInline(false);
+          return;
+        }
+        await upsertGradebookCellApi(
+          selectedClassId,
+          inlineCell.assignment.id,
+          inlineCell.student.studentId,
+          {
+            score: numeric,
+            status: "graded",
+            ...(feedbackChanged ? { feedback: trimmedFeedback } : {}),
+            ...(noteChanged ? { gradeNote: trimmedNote } : {}),
+            notify: false,
+          },
+        );
+      }
+      setInlineCell(null);
+      await loadGradebook(selectedClassId);
+    } catch (err) {
+      setInlineError(getLocalizedErrorMessage(err, t));
+    } finally {
+      setSavingInline(false);
+    }
+  }
+
+  async function handleClearExcusedCell() {
+    if (!inlineCell || !selectedClassId) return;
+    setSavingInline(true);
+    setInlineError(null);
+    try {
+      await upsertGradebookCellApi(
+        selectedClassId,
+        inlineCell.assignment.id,
+        inlineCell.student.studentId,
+        {
+          clearExcused: true,
+          status: "pending",
+          notify: false,
+        },
+      );
       setInlineCell(null);
       await loadGradebook(selectedClassId);
     } catch (err) {
@@ -620,7 +948,7 @@ export function GradebookPanel({
               <option value="completionDesc">{t.teacher.gbSortCompletionDesc}</option>
             </select>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               disabled={!gradebook}
@@ -629,6 +957,16 @@ export function GradebookPanel({
             >
               <SlidersHorizontal className="h-3.5 w-3.5" />
               <span>{isEn ? "Weights" : "权重配置"}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="gradebook-import-csv-btn"
+              disabled={!gradebook}
+              onClick={() => setCsvImportOpen(true)}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
+            >
+              <Upload className="h-3.5 w-3.5" />
+              <span>{isEn ? "Import CSV" : "导入 CSV"}</span>
             </button>
             <button
               type="button"
@@ -846,27 +1184,96 @@ export function GradebookPanel({
           ) : (
             /* Heatmap Score Matrix with Sticky Header & Sticky Student Column */
             <section className="overflow-hidden rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] shadow-2xs">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--surface-border)] bg-[var(--surface-muted)]/40 px-4 py-1.5 text-[11px] text-[var(--ink-muted)]">
+                <span>
+                  {isEn
+                    ? "Tip: Click any cell to enter a score or EX (excused). Press Enter to move down, Arrow keys to navigate, double-click for notes."
+                    : "提示：点击任意空白格或成绩格可直接录分或输入 EX 设为免评；按 Enter 向下连续录分、方向键切换格子，双击打开评语与备注。"}
+                </span>
+                {gridError && (
+                  <span className="font-semibold text-[var(--tone-danger-ink)]">{gridError}</span>
+                )}
+              </div>
               <div className="max-h-[540px] overflow-auto">
                 <table className="w-full min-w-[680px] border-collapse text-left text-xs">
                   <thead className="sticky top-0 z-20 border-b border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)] shadow-2xs">
                     <tr>
-                      <th className="sticky left-0 z-30 min-w-[110px] whitespace-nowrap bg-[var(--surface-muted)] px-4 py-3 font-semibold shadow-[1px_0_0_0_rgb(226,232,240)]">
+                      <th className="sticky left-0 z-30 min-w-[110px] whitespace-nowrap bg-[var(--surface-muted)] px-4 py-3 font-semibold shadow-[1px_0_0_0_var(--surface-border)]">
                         {t.teacher.gbStudentCol}
                       </th>
                       {gradebook.assignments.map((asg) => {
                         const catMeta = ASSESSMENT_CATEGORIES.find(
                           (c) => c.key === (asg.assignmentType || "homework"),
                         );
+                        const menuOpen = openColumnMenuId === asg.id;
                         return (
-                          <th key={asg.id} className="px-3 py-3 font-semibold">
-                            <button
-                              type="button"
-                              onClick={() => onOpenAssignmentGrading?.(asg.id)}
-                              className="group max-w-[140px] truncate text-left hover:text-[var(--role-soft-ink)]"
-                              title={pick(asg.titleZh, asg.titleEn)}
-                            >
-                              {pick(asg.titleZh, asg.titleEn)}
-                            </button>
+                          <th key={asg.id} className="relative px-3 py-3 font-semibold">
+                            <div className="flex items-start justify-between gap-1">
+                              <button
+                                type="button"
+                                onClick={() => onOpenAssignmentGrading?.(asg.id)}
+                                className="group max-w-[130px] truncate text-left hover:text-[var(--role-soft-ink)]"
+                                title={pick(asg.titleZh, asg.titleEn)}
+                              >
+                                {pick(asg.titleZh, asg.titleEn)}
+                              </button>
+                              <button
+                                type="button"
+                                data-testid={`gradebook-col-menu-btn-${asg.id}`}
+                                aria-label={isEn ? "Column batch actions" : "作业列批量操作"}
+                                aria-expanded={menuOpen}
+                                onClick={() =>
+                                  setOpenColumnMenuId((prev) => (prev === asg.id ? null : asg.id))
+                                }
+                                className="rounded p-0.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                                title={isEn ? "Column batch actions" : "列级批量操作"}
+                              >
+                                <MoreHorizontal className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                            {menuOpen && (
+                              <div
+                                data-testid={`gradebook-col-menu-${asg.id}`}
+                                className="absolute right-2 top-9 z-40 w-44 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-1 shadow-lg"
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenColumnMenuId(null);
+                                    setBatchColumnTarget({ assignment: asg, mode: "fill_default" });
+                                  }}
+                                  className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-[11px] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
+                                >
+                                  {isEn ? "Fill blanks with default" : "空白格设默认分"}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenColumnMenuId(null);
+                                    setBatchColumnTarget({
+                                      assignment: asg,
+                                      mode: "zero_missing_overdue",
+                                    });
+                                  }}
+                                  className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-[11px] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
+                                >
+                                  {isEn ? "Zero out missing" : "逾期未交统一记 0 分"}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenColumnMenuId(null);
+                                    setBatchColumnTarget({
+                                      assignment: asg,
+                                      mode: "excuse_missing",
+                                    });
+                                  }}
+                                  className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-[11px] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
+                                >
+                                  {isEn ? "Batch mark EX (excused)" : "批量设为免评 (EX)"}
+                                </button>
+                              </div>
+                            )}
                             <div className="mt-0.5 flex items-center gap-1 text-[10px] font-normal text-[var(--ink-muted)] tabular-nums">
                               <span>
                                 /{asg.maxScore} ·{" "}
@@ -905,9 +1312,9 @@ export function GradebookPanel({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--surface-border)]">
-                    {filteredStudents.map((st) => (
+                    {filteredStudents.map((st, rowIdx) => (
                       <tr key={st.studentId} className="group hover:bg-[var(--surface-hover)]">
-                        <td className="sticky left-0 z-10 bg-[var(--surface-card)] px-4 py-3 font-medium text-[var(--ink-primary)] shadow-[1px_0_0_0_rgb(241,245,249)] group-hover:bg-[var(--surface-hover)]">
+                        <td className="sticky left-0 z-10 bg-[var(--surface-card)] px-4 py-3 font-medium text-[var(--ink-primary)] shadow-[1px_0_0_0_var(--surface-border)] group-hover:bg-[var(--surface-hover)]">
                           <div className="flex items-center gap-1.5">
                             <button
                               type="button"
@@ -930,11 +1337,15 @@ export function GradebookPanel({
                             )}
                           </div>
                         </td>
-                        {gradebook.assignments.map((asg) => {
+                        {gradebook.assignments.map((asg, colIdx) => {
                           const cell = st.scores[asg.id];
-                          const isNotAssigned =
-                            (cell?.status as string | undefined) === "not_assigned";
-                          const clickable = !isNotAssigned && Boolean(cell?.submissionId);
+                          const isNotAssigned = cell?.status === "not_assigned";
+                          const isExcused = cell?.status === "excused";
+                          const cellKey = `${st.studentId}:${asg.id}`;
+                          const isEditingInline =
+                            activeGridCell?.studentId === st.studentId &&
+                            activeGridCell?.assignmentId === asg.id;
+                          const isSavingThis = savingGridKey === cellKey;
                           return (
                             <td key={asg.id} className="px-3 py-2.5 tabular-nums">
                               {isNotAssigned ? (
@@ -944,73 +1355,89 @@ export function GradebookPanel({
                                 >
                                   {isEn ? "Not assigned" : "未布置"}
                                 </span>
+                              ) : isEditingInline ? (
+                                <input
+                                  type="text"
+                                  autoFocus
+                                  data-testid={`gradebook-inline-input-${st.studentId}-${asg.id}`}
+                                  value={activeGridCell.value}
+                                  disabled={isSavingThis}
+                                  onChange={(e) =>
+                                    setActiveGridCell((prev) =>
+                                      prev ? { ...prev, value: e.target.value } : null,
+                                    )
+                                  }
+                                  onKeyDown={handleGridInputKeyDown}
+                                  onBlur={() => void commitActiveGridCell()}
+                                  placeholder={`0-${asg.maxScore}/EX`}
+                                  className="w-16 rounded-lg border border-[var(--surface-border-focus)] bg-[var(--surface-input-focus)] px-2 py-0.5 text-center text-xs font-bold text-[var(--ink-primary)] tabular-nums focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                                />
+                              ) : isExcused ? (
+                                <button
+                                  type="button"
+                                  data-testid={`gradebook-cell-ex-${st.studentId}-${asg.id}`}
+                                  onClick={() => activateGridCell(rowIdx, colIdx)}
+                                  onDoubleClick={() => openCellDetailModal(st, asg)}
+                                  title={
+                                    cell?.gradeNote
+                                      ? `${isEn ? "Excused" : "免评"}: ${cell.gradeNote}`
+                                      : isEn
+                                        ? "Excused (excluded from average & completion). Click to edit, double-click for details."
+                                        : "免评（不计入均分与完成率分母）。单击编辑，双击查看详情。"
+                                  }
+                                  className="inline-flex min-w-[42px] cursor-pointer items-center justify-center rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-0.5 text-xs font-bold text-[var(--role-soft-ink)] transition hover:ring-2 hover:ring-[var(--role-border)]"
+                                >
+                                  EX
+                                </button>
                               ) : cell?.score !== null && cell?.score !== undefined ? (
                                 <button
                                   type="button"
-                                  disabled={!clickable}
-                                  onClick={() => {
-                                    if (!cell.submissionId) return;
-                                    setInlineError(null);
-                                      setInlineCell({
-                                        student: st,
-                                        assignment: asg,
-                                        submissionId: cell.submissionId,
-                                        score: String(cell.score),
-                                        feedback: cell.feedback ?? "",
-                                        initialFeedback: cell.feedback ?? "",
-                                        hasRubricScores: Boolean(cell.hasRubricScores),
-                                      });
-                                    }}
-                                    className={`inline-flex min-w-[42px] items-center justify-center rounded-lg border px-2 py-0.5 text-xs font-bold transition ${heatmapPillClass(cell.score, asg.maxScore)} ${
-                                      clickable ? "cursor-pointer hover:ring-2 hover:ring-[var(--role-border)]" : ""
-                                    }`}
-                                  >
-                                    {cell.score}
-                                  </button>
-                                ) : cell?.status === "late" ? (
-                                  <button
-                                    type="button"
-                                    disabled={!clickable}
-                                    onClick={() => {
-                                      if (!cell.submissionId) return;
-                                      setInlineError(null);
-                                      setInlineCell({
-                                        student: st,
-                                        assignment: asg,
-                                        submissionId: cell.submissionId,
-                                        score: "",
-                                        feedback: cell.feedback ?? "",
-                                        initialFeedback: cell.feedback ?? "",
-                                        hasRubricScores: Boolean(cell.hasRubricScores),
-                                      });
-                                    }}
-                                    className="rounded-md border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 hover:bg-rose-100"
-                                  >
-                                    {t.common.submissionLate}
-                                  </button>
-                                ) : cell?.status === "submitted" ? (
-                                  <button
-                                    type="button"
-                                    disabled={!clickable}
-                                    onClick={() => {
-                                      if (!cell.submissionId) return;
-                                      setInlineError(null);
-                                      setInlineCell({
-                                        student: st,
-                                        assignment: asg,
-                                        submissionId: cell.submissionId,
-                                        score: "",
-                                        feedback: cell.feedback ?? "",
-                                        initialFeedback: cell.feedback ?? "",
-                                        hasRubricScores: Boolean(cell.hasRubricScores),
-                                      });
-                                  }}
-                                  className="rounded-md border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 hover:bg-amber-100"
+                                  onClick={() => activateGridCell(rowIdx, colIdx)}
+                                  onDoubleClick={() => openCellDetailModal(st, asg)}
+                                  title={
+                                    cell.gradeNote
+                                      ? `${cell.score}/${asg.maxScore} · ${cell.gradeNote}`
+                                      : isEn
+                                        ? "Click for quick edit, double-click for feedback & EX"
+                                        : "单击快捷录分，双击编辑评语或免评"
+                                  }
+                                  className={`inline-flex min-w-[42px] cursor-pointer items-center justify-center rounded-lg border px-2 py-0.5 text-xs font-bold transition hover:ring-2 hover:ring-[var(--role-border)] ${heatmapPillClass(cell.score, asg.maxScore)}`}
+                                >
+                                  {cell.score}
+                                </button>
+                              ) : cell?.status === "late" ? (
+                                <button
+                                  type="button"
+                                  onClick={() => activateGridCell(rowIdx, colIdx)}
+                                  onDoubleClick={() => openCellDetailModal(st, asg)}
+                                  className="cursor-pointer rounded-md border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 hover:bg-rose-100"
+                                >
+                                  {t.common.submissionLate}
+                                </button>
+                              ) : cell?.status === "submitted" ? (
+                                <button
+                                  type="button"
+                                  onClick={() => activateGridCell(rowIdx, colIdx)}
+                                  onDoubleClick={() => openCellDetailModal(st, asg)}
+                                  className="cursor-pointer rounded-md border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 hover:bg-amber-100"
                                 >
                                   {t.common.submissionSubmitted}
                                 </button>
                               ) : (
-                                <span className="text-[var(--ink-muted)]">—</span>
+                                <button
+                                  type="button"
+                                  data-testid={`gradebook-blank-cell-${st.studentId}-${asg.id}`}
+                                  onClick={() => activateGridCell(rowIdx, colIdx)}
+                                  onDoubleClick={() => openCellDetailModal(st, asg)}
+                                  title={
+                                    isEn
+                                      ? "Click to enter score or EX, double-click for details"
+                                      : "点击直接录分或输入 EX 设为免评，双击填写评语备注"
+                                  }
+                                  className="inline-flex min-w-[42px] cursor-pointer items-center justify-center rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)]/40 px-2 py-0.5 text-xs font-medium text-[var(--ink-muted)] transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)]/50 hover:text-[var(--role-soft-ink)]"
+                                >
+                                  —
+                                </button>
                               )}
                             </td>
                           );
@@ -1214,19 +1641,82 @@ export function GradebookPanel({
                   </div>
                 </div>
               )}
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/60 px-3 py-2">
+                <div>
+                  <div className="text-xs font-semibold text-[var(--ink-primary)]">
+                    {isEn ? "Excused (EX)" : "免评状态 (EX)"}
+                  </div>
+                  <div className="text-[11px] text-[var(--ink-muted)]">
+                    {isEn
+                      ? "Excludes this cell from average & completion denominators"
+                      : "启用后不计入均分与完成率分母"}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="gradebook-modal-toggle-ex"
+                    onClick={() =>
+                      setInlineCell({
+                        ...inlineCell,
+                        excused: !inlineCell.excused,
+                      })
+                    }
+                    className={`rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
+                      inlineCell.excused
+                        ? "border-[var(--role-primary)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
+                        : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
+                    }`}
+                  >
+                    {inlineCell.excused
+                      ? isEn
+                        ? "Excused ✓"
+                        : "已免评 ✓"
+                      : isEn
+                        ? "Mark EX"
+                        : "设为免评"}
+                  </button>
+                  {inlineCell.status === "excused" && (
+                    <button
+                      type="button"
+                      disabled={savingInline}
+                      onClick={() => void handleClearExcusedCell()}
+                      className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] disabled:opacity-50"
+                    >
+                      {isEn ? "Clear EX" : "清除免评"}
+                    </button>
+                  )}
+                </div>
+              </div>
+              {!inlineCell.excused && (
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">
+                    {t.teacher.subScoreLabel} (0 - {inlineCell.assignment.maxScore})
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={inlineCell.assignment.maxScore}
+                    step="0.5"
+                    required
+                    value={inlineCell.score}
+                    onChange={(e) => setInlineCell({ ...inlineCell, score: e.target.value })}
+                    className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 text-sm font-semibold tabular-nums focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                  />
+                </div>
+              )}
               <div>
                 <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">
-                  {t.teacher.subScoreLabel} (0 - {inlineCell.assignment.maxScore})
+                  {isEn ? "Ledger / Excuse Note (Optional)" : "录分/免评备注（选填）"}
                 </label>
                 <input
-                  type="number"
-                  min={0}
-                  max={inlineCell.assignment.maxScore}
-                  step="0.5"
-                  required
-                  value={inlineCell.score}
-                  onChange={(e) => setInlineCell({ ...inlineCell, score: e.target.value })}
-                  className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 text-sm font-semibold tabular-nums focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                  type="text"
+                  value={inlineCell.gradeNote}
+                  onChange={(e) => setInlineCell({ ...inlineCell, gradeNote: e.target.value })}
+                  placeholder={
+                    isEn ? "e.g., Sick leave, Paper quiz score" : "例如：病假免评、纸质测验线下录分"
+                  }
+                  className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                 />
               </div>
               <div>
@@ -1234,14 +1724,16 @@ export function GradebookPanel({
                   {t.teacher.subFeedbackLabel}
                 </label>
                 <textarea
-                  rows={3}
+                  rows={2}
                   value={inlineCell.feedback}
                   onChange={(e) => setInlineCell({ ...inlineCell, feedback: e.target.value })}
                   placeholder={t.teacher.subFeedbackPlaceholder}
                   className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 text-xs focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                 />
               </div>
-              {inlineError && <p className="text-xs font-medium text-rose-600">{inlineError}</p>}
+              {inlineError && (
+                <p className="text-xs font-medium text-[var(--tone-danger-ink)]">{inlineError}</p>
+              )}
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                 {onOpenAssignmentGrading ? (
                   <button
@@ -1270,7 +1762,7 @@ export function GradebookPanel({
                   </button>
                   <button
                     type="submit"
-                    disabled={savingInline || !inlineCell.score.trim()}
+                    disabled={savingInline || (!inlineCell.excused && !inlineCell.score.trim())}
                     className="rounded-xl bg-[var(--role-primary)] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
                   >
                     {savingInline ? t.common.saving : t.teacher.subConfirmGradeBtn}
@@ -1311,12 +1803,20 @@ export function GradebookPanel({
           </div>
           <form onSubmit={handleSaveWeights} className="mt-4 space-y-3">
             <div className="space-y-2">
+              <div className="grid grid-cols-[1fr_auto_auto] items-center gap-3 px-1 text-[11px] font-semibold text-[var(--ink-muted)]">
+                <span>{isEn ? "Category" : "评估类别"}</span>
+                <span className="w-24 text-right">{isEn ? "Weight (%)" : "权重 (%)"}</span>
+                <span className="w-24 text-right">{isEn ? "Drop Lowest" : "去掉最低 N 次"}</span>
+              </div>
               {ASSESSMENT_CATEGORIES.map((cat) => (
-                <div key={cat.key} className="flex items-center justify-between gap-3">
+                <div
+                  key={cat.key}
+                  className="grid grid-cols-[1fr_auto_auto] items-center gap-3"
+                >
                   <label className="text-xs font-medium text-[var(--ink-secondary)]">
                     {isEn ? cat.en : cat.zh}
                   </label>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex w-24 items-center justify-end gap-1">
                     <input
                       type="number"
                       min={0}
@@ -1329,9 +1829,34 @@ export function GradebookPanel({
                           [cat.key]: Number(e.target.value) || 0,
                         }))
                       }
-                      className="w-20 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-1.5 text-right text-xs font-semibold tabular-nums focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                      className="w-16 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-1.5 text-right text-xs font-semibold tabular-nums focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                     />
                     <span className="text-xs text-[var(--ink-muted)]">%</span>
+                  </div>
+                  <div className="flex w-24 items-center justify-end gap-1">
+                    <input
+                      type="number"
+                      min={0}
+                      max={20}
+                      step={1}
+                      data-testid={`gradebook-drop-lowest-${cat.key}`}
+                      aria-label={
+                        isEn
+                          ? `Drop lowest for ${cat.en}`
+                          : `${cat.zh}去掉最低成绩次数`
+                      }
+                      value={dropLowestDraft[cat.key]}
+                      onChange={(e) =>
+                        setDropLowestDraft((prev) => ({
+                          ...prev,
+                          [cat.key]: Math.max(0, Math.floor(Number(e.target.value) || 0)),
+                        }))
+                      }
+                      className="w-14 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-1.5 text-right text-xs font-semibold tabular-nums focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                    />
+                    <span className="text-[11px] text-[var(--ink-muted)]">
+                      {isEn ? "x" : "次"}
+                    </span>
                   </div>
                 </div>
               ))}
@@ -1409,6 +1934,25 @@ export function GradebookPanel({
           </form>
         </div>
       </Dialog>
+
+      {/* Column Batch Operation Confirmation Modal */}
+      <GradebookBatchColumnModal
+        open={Boolean(batchColumnTarget)}
+        classId={selectedClassId}
+        assignment={batchColumnTarget?.assignment ?? null}
+        mode={batchColumnTarget?.mode ?? null}
+        students={gradebook?.students ?? []}
+        onClose={() => setBatchColumnTarget(null)}
+        onCompleted={() => loadGradebook(selectedClassId)}
+      />
+
+      {/* CSV Import Wizard Modal */}
+      <GradebookCsvImportModal
+        open={csvImportOpen}
+        classId={selectedClassId}
+        onClose={() => setCsvImportOpen(false)}
+        onImported={() => loadGradebook(selectedClassId)}
+      />
 
       {/* Per-Question Analytics Modal */}
       <QuestionAnalyticsModal
