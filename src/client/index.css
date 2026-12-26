@@ -493,8 +493,8 @@
     background-color: var(--surface-canvas);
     color: var(--ink-primary);
     transition:
-      background-color 180ms ease,
-      color 180ms ease;
+      background-color 90ms ease,
+      color 90ms ease;
   }
 
   html[lang="zh-CN"] body {

@@ -751,7 +751,7 @@ export async function applyPageTheme(page, theme) {
       // ignore storage restrictions
     }
   }, theme);
-  await page.waitForTimeout(160);
+  await page.waitForTimeout(260);
 }
 
 export function isTransparentCssColor(raw) {

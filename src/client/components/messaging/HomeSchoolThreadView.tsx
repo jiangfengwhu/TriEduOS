@@ -58,7 +58,7 @@ const THREAD_THEME_STYLES: Record<MessagingThemeVariant, ThreadThemeStyles> = {
       "max-w-[85%] rounded-2xl border border-dashed border-[var(--surface-border)] bg-[var(--surface-muted)] px-4 py-2 text-xs italic text-[var(--ink-muted)]",
     mineBubble: "bg-[var(--role-primary)] text-white",
     otherBubble: "border border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-primary)]",
-    mineSubject: "text-white/90",
+    mineSubject: "text-white/95",
     otherSubject: "text-[var(--ink-primary)]",
     otherAttachmentLink: "border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]",
     mineTranslationCard: "border-white/25 bg-black/15 text-white/95",
@@ -168,7 +168,7 @@ export function HomeSchoolThreadView({
                             rel="noreferrer"
                             className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium ${
                               isMine
-                                ? "border-white/30 bg-white/15 text-white hover:bg-white/25"
+                                ? "border-white/25 bg-black/20 text-white hover:bg-black/30"
                                 : styles.otherAttachmentLink
                             }`}
                           >

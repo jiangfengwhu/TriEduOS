@@ -1089,7 +1089,7 @@ export function TeacherWorkspace({
               <h1 className="text-lg font-bold tracking-tight sm:text-xl">
                 {t.teacher.welcomeTitle}
               </h1>
-              <p className="mt-1 max-w-2xl text-xs text-white/90 sm:text-sm">
+              <p className="mt-1 max-w-2xl text-xs text-white/95 sm:text-sm">
                 {t.teacher.welcomeSubtitle}
               </p>
             </div>
