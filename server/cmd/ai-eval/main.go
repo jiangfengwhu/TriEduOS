@@ -20,8 +20,11 @@ func main() {
 		modelFlag     = flag.String("model", "", "Optional model override for online mode")
 		baseURLFlag   = flag.String("base-url", "", "Optional base URL override for online mode")
 		apiKeyFlag    = flag.String("api-key", "", "Optional API key override for online mode")
-		scenariosFlag = flag.String("scenarios", "", "Comma-separated scenario IDs (default: all 4 scenarios)")
+		scenariosFlag = flag.String("scenarios", "", "Comma-separated scenario IDs (default: all 8 scenarios)")
 		maxSamples    = flag.Int("max-samples", 0, "Max samples to evaluate (0 = all in offline, defaults to 12 in online)")
+		maxTokens     = flag.Int("max-tokens", 0, "Hard ceiling for cumulative prompt+completion tokens (0 = unlimited; trips circuit breaker when exceeded)")
+		maxCostUSD    = flag.Float64("max-cost-usd", 0, "Hard ceiling for cumulative estimated USD cost (0 = unlimited; trips circuit breaker when exceeded)")
+		concurrency   = flag.Int("concurrency", 1, "Max concurrent sample evaluations (1-8; automatically serialized when budget ceilings are set)")
 		timeoutFlag   = flag.Duration("timeout", 0, "Per-sample timeout (default: 15s offline, 45s online)")
 		minPassRate   = flag.Float64("min-pass-rate", -1, "Override minimum pass rate threshold for all scenarios (0.0-1.0)")
 		maxRubricMAE  = flag.Float64("max-rubric-mae", -1, "Override max mean absolute error for rubric grading")
@@ -93,6 +96,9 @@ func main() {
 		BaseURL:       strings.TrimSpace(*baseURLFlag),
 		APIKey:        strings.TrimSpace(*apiKeyFlag),
 		MaxSamples:    *maxSamples,
+		MaxTokens:     *maxTokens,
+		MaxCostUSD:    *maxCostUSD,
+		Concurrency:   *concurrency,
 		SampleTimeout: *timeoutFlag,
 		Scenarios:     scenarios,
 		Thresholds:    &gate,

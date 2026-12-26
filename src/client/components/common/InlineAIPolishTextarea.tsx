@@ -21,6 +21,7 @@ import { streamAIChat } from "../../lib/api";
 import {
   applyInlinePolishResult,
   buildInlinePolishMessages,
+  buildInlinePolishOptions,
   extractPolishTargetText,
   getInlinePolishAction,
   INLINE_POLISH_ACTIONS,
@@ -161,6 +162,10 @@ export function InlineAIPolishTextarea({
         locale,
         contextHint,
       });
+      const inlinePolish = buildInlinePolishOptions({
+        actionId,
+        contextHint,
+      });
 
       let accumulated = "";
       const response = await streamAIChat(
@@ -172,6 +177,7 @@ export function InlineAIPolishTextarea({
           role,
           locale,
           allowFallback: true,
+          inlinePolish,
           messages,
         },
         {

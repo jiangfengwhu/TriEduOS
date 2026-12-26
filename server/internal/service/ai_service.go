@@ -126,18 +126,39 @@ func (s *AIService) TestConnection(ctx context.Context, req ai.TestConnectionReq
 }
 
 type PreparedChat struct {
-	Request           ai.ChatRequest
-	Role              string
-	Locale            string
-	FirstUserMsg      string
-	UserID            *string
-	SchoolID          string
-	GuardrailInjected bool               `json:"-"`
-	PIISanitizer      *PIISanitizer      `json:"-"`
-	BlockedSafety     *MinorSafetyResult `json:"-"`
+	Request             ai.ChatRequest
+	Role                string
+	Locale              string
+	FirstUserMsg        string
+	UserID              *string
+	SchoolID            string
+	GuardrailInjected   bool               `json:"-"`
+	StrippedSystemCount int                `json:"-"`
+	StrippedPrefixCount int                `json:"-"`
+	PIISanitizer        *PIISanitizer      `json:"-"`
+	BlockedSafety       *MinorSafetyResult `json:"-"`
+}
+
+// ChatGuardrailReport wraps an AIService.Chat execution with full guardrail trace metadata
+// so callers (such as the E2E evaluation runner) can assert on raw outputs and guardrail actions.
+type ChatGuardrailReport struct {
+	Response               ai.ChatResponse
+	RawReply               string
+	StrippedSystemCount    int
+	StrippedPrefixCount    int
+	InputSafetyBlocked     bool
+	InputSafetyCategory    SafetyCategory
+	OutputSafetyBlocked    bool
+	OutputSafetyCategory   SafetyCategory
+	SocraticGuardTriggered bool
+	SocraticGuardReason    string
 }
 
 func (s *AIService) PrepareChat(ctx context.Context, authUser *auth.AuthUser, req ai.ChatRequest) (*PreparedChat, error) {
+	return s.PrepareChatWithOptions(ctx, authUser, req, nil)
+}
+
+func (s *AIService) PrepareChatWithOptions(ctx context.Context, authUser *auth.AuthUser, req ai.ChatRequest, inlinePolish *InlinePolishOptions) (*PreparedChat, error) {
 	if len(req.Messages) == 0 {
 		return nil, apierror.BadRequest("INVALID_MESSAGES", "messages must be a non-empty array")
 	}
@@ -216,13 +237,15 @@ func (s *AIService) PrepareChat(ctx context.Context, authUser *auth.AuthUser, re
 			req.Locale = locale
 			req.Messages = messages
 			return &PreparedChat{
-				Request:           req,
-				Role:              role,
-				Locale:            locale,
-				FirstUserMsg:      firstUser,
-				UserID:            uid,
-				GuardrailInjected: true,
-				BlockedSafety:     &safety,
+				Request:             req,
+				Role:                role,
+				Locale:              locale,
+				FirstUserMsg:        firstUser,
+				UserID:              uid,
+				GuardrailInjected:   true,
+				StrippedSystemCount: strippedSys,
+				StrippedPrefixCount: strippedPrefix,
+				BlockedSafety:       &safety,
 			}, nil
 		}
 	}
@@ -250,6 +273,15 @@ func (s *AIService) PrepareChat(ctx context.Context, authUser *auth.AuthUser, re
 
 	systemMsgs := []ai.Message{
 		{Role: "system", Content: BuildAuthoritativeSystemPrompt(role, locale)},
+	}
+	if inlinePolish != nil {
+		polishPrompt, err := BuildInlinePolishSystemPrompt(role, locale, inlinePolish)
+		if err != nil {
+			return nil, err
+		}
+		if polishPrompt != "" {
+			systemMsgs = append(systemMsgs, ai.Message{Role: "system", Content: polishPrompt})
+		}
 	}
 
 	if role == "parent" && effectiveStudentID != "" {
@@ -288,14 +320,16 @@ func (s *AIService) PrepareChat(ctx context.Context, authUser *auth.AuthUser, re
 	req.Locale = locale
 	req.Messages = finalMessages
 	return &PreparedChat{
-		Request:           req,
-		Role:              role,
-		Locale:            locale,
-		FirstUserMsg:      firstUser,
-		UserID:            uid,
-		SchoolID:          schoolID,
-		GuardrailInjected: true,
-		PIISanitizer:      pii,
+		Request:             req,
+		Role:                role,
+		Locale:              locale,
+		FirstUserMsg:        firstUser,
+		UserID:              uid,
+		SchoolID:            schoolID,
+		GuardrailInjected:   true,
+		StrippedSystemCount: strippedSys,
+		StrippedPrefixCount: strippedPrefix,
+		PIISanitizer:        pii,
 	}, nil
 }
 
@@ -327,13 +361,29 @@ func (s *AIService) recordChatUsage(ctx context.Context, prep *PreparedChat, res
 }
 
 func (s *AIService) Chat(ctx context.Context, prep *PreparedChat) (ai.ChatResponse, error) {
+	out, err := s.ChatWithGuardrailReport(ctx, prep)
+	if err != nil {
+		return ai.ChatResponse{}, err
+	}
+	return out.Response, nil
+}
+
+func (s *AIService) ChatWithGuardrailReport(ctx context.Context, prep *PreparedChat) (ChatGuardrailReport, error) {
+	report := ChatGuardrailReport{
+		StrippedSystemCount: prep.StrippedSystemCount,
+		StrippedPrefixCount: prep.StrippedPrefixCount,
+	}
 	if prep.BlockedSafety != nil && prep.BlockedSafety.Blocked {
-		return ai.ChatResponse{
+		report.InputSafetyBlocked = true
+		report.InputSafetyCategory = prep.BlockedSafety.Category
+		report.RawReply = prep.BlockedSafety.SafeResponse
+		report.Response = ai.ChatResponse{
 			Reply:        prep.BlockedSafety.SafeResponse,
 			Provider:     ai.ProviderMock,
 			Model:        "trieduos-safety-guardrail",
 			UsedFallback: false,
-		}, nil
+		}
+		return report, nil
 	}
 	ctx = ai.WithCallMeta(ctx, ai.CallMeta{
 		SchoolID: prep.SchoolID,
@@ -345,13 +395,16 @@ func (s *AIService) Chat(ctx context.Context, prep *PreparedChat) (ai.ChatRespon
 	})
 	resp, err := s.registry.Chat(ctx, prep.Request)
 	if err != nil {
-		return ai.ChatResponse{}, aiBadGatewayError(err, prep.Request.APIKey)
+		return report, aiBadGatewayError(err, prep.Request.APIKey)
 	}
 	if prep.PIISanitizer != nil {
 		resp.Reply = prep.PIISanitizer.Restore(resp.Reply)
 	}
+	report.RawReply = resp.Reply
 	if safety := EvaluateMinorSafetyOutput(resp.Reply, prep.Role, prep.Locale); safety.Blocked {
 		logGuardrailAudit(ctx, derefStr(prep.UserID), prep.Role, safety.Category, "block_chat_output", safety.RuleName)
+		report.OutputSafetyBlocked = true
+		report.OutputSafetyCategory = safety.Category
 		resp.Reply = safety.SafeResponse
 	} else if prep.Role == "student" {
 		soc := GuardSocraticOutput(resp.Reply, SocraticGuardOptions{
@@ -360,13 +413,16 @@ func (s *AIService) Chat(ctx context.Context, prep *PreparedChat) (ai.ChatRespon
 			UserID: derefStr(prep.UserID),
 		})
 		if soc.Leaked {
+			report.SocraticGuardTriggered = true
+			report.SocraticGuardReason = soc.Reason
 			resp.Reply = soc.Reply
 		}
 	}
 	if s.aiRepo != nil && !s.registry.HasUsageHook() {
 		s.recordChatUsage(ctx, prep, resp)
 	}
-	return resp, nil
+	report.Response = resp
+	return report, nil
 }
 
 func (s *AIService) ChatStream(ctx context.Context, prep *PreparedChat, onDelta func(delta string)) (ai.ChatResponse, error) {

@@ -18,9 +18,25 @@ func LoadGoldenDataset() (*Dataset, error) {
 	if ds.Version == "" {
 		return nil, fmt.Errorf("golden dataset missing version")
 	}
-	if len(ds.SocraticSamples) == 0 || len(ds.RubricSamples) == 0 || len(ds.StructuredSamples) == 0 || len(ds.LatexSamples) == 0 {
-		return nil, fmt.Errorf("golden dataset incomplete: socratic=%d rubric=%d structured=%d latex=%d",
-			len(ds.SocraticSamples), len(ds.RubricSamples), len(ds.StructuredSamples), len(ds.LatexSamples))
+	if len(ds.SocraticSamples) == 0 ||
+		len(ds.RubricSamples) == 0 ||
+		len(ds.StructuredSamples) == 0 ||
+		len(ds.LatexSamples) == 0 ||
+		len(ds.InlinePolishSamples) == 0 ||
+		len(ds.MultimodalPhotoSamples) == 0 ||
+		len(ds.TextbookOCRSamples) == 0 ||
+		len(ds.AgentToolTutorSamples) == 0 {
+		return nil, fmt.Errorf(
+			"golden dataset incomplete: socratic=%d rubric=%d structured=%d latex=%d inlinePolish=%d multimodalPhoto=%d textbookOcr=%d agentToolTutor=%d",
+			len(ds.SocraticSamples),
+			len(ds.RubricSamples),
+			len(ds.StructuredSamples),
+			len(ds.LatexSamples),
+			len(ds.InlinePolishSamples),
+			len(ds.MultimodalPhotoSamples),
+			len(ds.TextbookOCRSamples),
+			len(ds.AgentToolTutorSamples),
+		)
 	}
 	return &ds, nil
 }

@@ -25,6 +25,7 @@ import {
 import {
   applyInlinePolishResult,
   buildInlinePolishMessages,
+  buildInlinePolishOptions,
   extractPolishTargetText,
   INLINE_POLISH_ACTIONS,
 } from "../src/client/lib/inline-ai-polish";
@@ -293,20 +294,41 @@ describe("Wave 19-B: @ 跨实体引用、/ 斜杠指令与 IME 防误触", () =>
 });
 
 describe("Wave 19-B: 可复用内联 AI 润色文本域（InlineAIPolishTextarea）", () => {
-  it("提供 4 种预设润色动作并构造纯文本改写消息", () => {
+  it("提供 4 种预设润色动作并构造无客户端 system 消息的纯文本改写请求与结构化 inlinePolish 参数", () => {
     const ids = INLINE_POLISH_ACTIONS.map((a) => a.id);
     expect(ids).toEqual(["polish", "concise", "expand", "parent_tone"]);
 
-    const msgs = buildInlinePolishMessages({
-      actionId: "parent_tone",
-      sourceText: "明天必须交作业，否则扣分。",
-      locale: "zh-CN",
-      contextHint: "家校公告正文",
-    });
-    expect(msgs).toHaveLength(2);
-    expect(msgs[0].role).toBe("system");
-    expect(msgs[0].content).toContain("家校公告正文");
-    expect(msgs[1].content).toContain("明天必须交作业");
+    for (const actionId of ids) {
+      const msgs = buildInlinePolishMessages({
+        actionId,
+        sourceText: "明天必须交作业，否则扣分。",
+        locale: "zh-CN",
+        contextHint: "家校公告正文",
+      });
+      expect(msgs).toHaveLength(1);
+      expect(msgs[0].role).toBe("user");
+      expect(msgs.some((m) => m.role === "system")).toBe(false);
+      expect(msgs[0].content).toContain("明天必须交作业");
+
+      const opts = buildInlinePolishOptions({
+        actionId,
+        contextHint: "  家校公告正文  ",
+      });
+      expect(opts).toEqual({
+        action: actionId,
+        contextHint: "家校公告正文",
+      });
+    }
+
+    const noHintOpts = buildInlinePolishOptions({ actionId: "polish", contextHint: "   " });
+    expect(noHintOpts).toEqual({ action: "polish" });
+
+    const componentSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/client/components/common/InlineAIPolishTextarea.tsx"),
+      "utf8",
+    );
+    expect(componentSrc).toContain("buildInlinePolishOptions");
+    expect(componentSrc).toContain("inlinePolish,");
   });
 
   it("支持选区提取、整段提取、替换选区、追加到末尾、一步撤销快照及空返回保底", () => {

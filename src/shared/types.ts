@@ -132,6 +132,13 @@ export interface AgentContextPayload {
   parentContext?: ParentAIChatContext;
 }
 
+export type InlinePolishActionId = "polish" | "concise" | "expand" | "parent_tone";
+
+export interface InlinePolishOptions {
+  action: InlinePolishActionId;
+  contextHint?: string;
+}
+
 export interface AIChatRequest {
   provider?: AIProviderId;
   model?: string;
@@ -145,6 +152,7 @@ export interface AIChatRequest {
   studentId?: string;
   parentContext?: ParentAIChatContext;
   agentContext?: AgentContextPayload;
+  inlinePolish?: InlinePolishOptions;
   messages: AIMessage[];
   tools?: AIToolDefinition[];
   toolChoice?: AIToolChoice;

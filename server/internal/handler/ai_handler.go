@@ -593,7 +593,7 @@ func (h *AIHandler) testConnection(c *gin.Context) {
 }
 
 func (h *AIHandler) chat(c *gin.Context) {
-	var in ai.ChatRequest
+	var in service.ChatWithOptionsRequest
 	if !h.bindJSON(c, &in, false) {
 		return
 	}
@@ -603,7 +603,7 @@ func (h *AIHandler) chat(c *gin.Context) {
 	}
 
 	user := h.currentUser(c)
-	prep, err := h.svc.PrepareChat(c.Request.Context(), user, in)
+	prep, err := h.svc.PrepareChatWithOptions(c.Request.Context(), user, in.ChatRequest, in.InlinePolish)
 	if err != nil {
 		h.writeError(c, mapAISecurityError(err))
 		return

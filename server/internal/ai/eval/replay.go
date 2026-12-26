@@ -34,24 +34,46 @@ func sampleIDFromContext(ctx context.Context) string {
 }
 
 // OfflineReplayTransport is a zero-network http.RoundTripper implementing an OpenAI-compatible
-// /chat/completions endpoint in memory. It lets the evaluation runner exercise the real
-// ai.Registry -> injectK12SystemPrompt -> OpenAIProvider -> structured JSON parsing pipeline
-// with 100% determinism and zero external API keys or network calls.
+// /chat/completions endpoint (both JSON and SSE streaming, including multimodal image_url payloads
+// and multi-step tool_calls) in memory. It lets the evaluation runner exercise the real
+// AIService / agent.RuntimeService -> ai.Registry -> OpenAIProvider pipeline with 100% determinism.
 type OfflineReplayTransport struct {
-	mu           sync.RWMutex
-	replies      map[string]string
-	capturedMsgs map[string][]ai.Message
-	modelName    string
+	mu               sync.RWMutex
+	replies          map[string]string
+	turns            map[string][]ReplayTurn
+	turnCounts       map[string]int
+	capturedMsgs     map[string][]ai.Message
+	capturedImages   map[string][]string
+	capturedToolDefs map[string][]string
+	modelName        string
 }
 
 // NewOfflineReplayTransport constructs an OfflineReplayTransport with sampleID -> reply mappings.
 func NewOfflineReplayTransport(replies map[string]string) *OfflineReplayTransport {
-	copied := make(map[string]string, len(replies))
-	maps.Copy(copied, replies)
+	return NewOfflineReplayTransportWithTurns(replies, nil)
+}
+
+// NewOfflineReplayTransportWithTurns constructs an OfflineReplayTransport supporting both
+// single-turn string replies and multi-step Agent ReplayTurn sequences.
+func NewOfflineReplayTransportWithTurns(replies map[string]string, turns map[string][]ReplayTurn) *OfflineReplayTransport {
+	copiedReplies := make(map[string]string, len(replies))
+	maps.Copy(copiedReplies, replies)
+
+	copiedTurns := make(map[string][]ReplayTurn, len(turns))
+	for k, v := range turns {
+		cp := make([]ReplayTurn, len(v))
+		copy(cp, v)
+		copiedTurns[k] = cp
+	}
+
 	return &OfflineReplayTransport{
-		replies:      copied,
-		capturedMsgs: make(map[string][]ai.Message),
-		modelName:    "triedu-k12-eval-replay-v1",
+		replies:          copiedReplies,
+		turns:            copiedTurns,
+		turnCounts:       make(map[string]int),
+		capturedMsgs:     make(map[string][]ai.Message),
+		capturedImages:   make(map[string][]string),
+		capturedToolDefs: make(map[string][]string),
+		modelName:        "triedu-k12-eval-replay-v1",
 	}
 }
 
@@ -68,16 +90,49 @@ func (t *OfflineReplayTransport) CapturedMessages(sampleID string) []ai.Message 
 	return out
 }
 
+// CapturedImageDataURLs returns a copy of any multimodal image_url payloads sent for sampleID.
+func (t *OfflineReplayTransport) CapturedImageDataURLs(sampleID string) []string {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	imgs := t.capturedImages[sampleID]
+	if len(imgs) == 0 {
+		return nil
+	}
+	out := make([]string, len(imgs))
+	copy(out, imgs)
+	return out
+}
+
+// CapturedToolNames returns a copy of tool function names sent in the outbound request for sampleID.
+func (t *OfflineReplayTransport) CapturedToolNames(sampleID string) []string {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	names := t.capturedToolDefs[sampleID]
+	if len(names) == 0 {
+		return nil
+	}
+	out := make([]string, len(names))
+	copy(out, names)
+	return out
+}
+
 // RoundTrip satisfies http.RoundTripper without opening any network socket.
 func (t *OfflineReplayTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	sampleID := sampleIDFromContext(req.Context())
 
 	var parsedReq struct {
 		Model    string `json:"model"`
+		Stream   bool   `json:"stream"`
 		Messages []struct {
 			Role    string `json:"role"`
 			Content any    `json:"content"`
 		} `json:"messages"`
+		Tools []struct {
+			Type     string `json:"type"`
+			Function struct {
+				Name string `json:"name"`
+			} `json:"function"`
+		} `json:"tools"`
 	}
 	if req.Body != nil {
 		bodyBytes, err := io.ReadAll(req.Body)
@@ -88,30 +143,85 @@ func (t *OfflineReplayTransport) RoundTrip(req *http.Request) (*http.Response, e
 	}
 
 	captured := make([]ai.Message, 0, len(parsedReq.Messages))
+	var capturedImgs []string
 	for _, m := range parsedReq.Messages {
 		contentStr := ""
+		imgURL := ""
 		switch v := m.Content.(type) {
 		case string:
 			contentStr = v
+		case []any:
+			var textParts []string
+			for _, part := range v {
+				pm, ok := part.(map[string]any)
+				if !ok {
+					continue
+				}
+				switch pm["type"] {
+				case "text":
+					if txt, ok := pm["text"].(string); ok {
+						textParts = append(textParts, txt)
+					}
+				case "image_url":
+					if iu, ok := pm["image_url"].(map[string]any); ok {
+						if urlStr, ok := iu["url"].(string); ok && strings.TrimSpace(urlStr) != "" {
+							imgURL = urlStr
+							capturedImgs = append(capturedImgs, urlStr)
+						}
+					}
+				}
+			}
+			if len(textParts) > 0 {
+				contentStr = strings.Join(textParts, "\n")
+			} else if b, err := json.Marshal(v); err == nil {
+				contentStr = string(b)
+			}
 		default:
 			if b, err := json.Marshal(v); err == nil {
 				contentStr = string(b)
 			}
 		}
 		captured = append(captured, ai.Message{
-			Role:    m.Role,
-			Content: contentStr,
+			Role:         m.Role,
+			Content:      contentStr,
+			ImageDataURL: imgURL,
 		})
+	}
+
+	var toolNames []string
+	for _, td := range parsedReq.Tools {
+		if strings.TrimSpace(td.Function.Name) != "" {
+			toolNames = append(toolNames, td.Function.Name)
+		}
 	}
 
 	t.mu.Lock()
 	if sampleID != "" {
 		t.capturedMsgs[sampleID] = captured
+		if len(capturedImgs) > 0 {
+			t.capturedImages[sampleID] = capturedImgs
+		}
+		if len(toolNames) > 0 {
+			t.capturedToolDefs[sampleID] = toolNames
+		}
 	}
-	reply, ok := t.replies[sampleID]
+	var turn ReplayTurn
+	found := false
+	if seq, ok := t.turns[sampleID]; ok && len(seq) > 0 {
+		idx := t.turnCounts[sampleID]
+		if idx >= len(seq) {
+			idx = len(seq) - 1
+		}
+		t.turnCounts[sampleID] = idx + 1
+		turn = seq[idx]
+		found = true
+	} else if reply, ok := t.replies[sampleID]; ok {
+		turn = ReplayTurn{Reply: reply}
+		found = true
+	}
 	t.mu.Unlock()
 
-	if !ok {
+	if !found {
 		return nil, fmt.Errorf("offline replay transport: no replay fixture registered for sample %q", sampleID)
 	}
 
@@ -120,23 +230,71 @@ func (t *OfflineReplayTransport) RoundTrip(req *http.Request) (*http.Response, e
 		model = parsedReq.Model
 	}
 
+	promptTok := ai.EstimatePromptTokens(captured)
+	compTok := ai.EstimateTokens(turn.Reply)
+	if len(turn.ToolCalls) > 0 {
+		if b, err := json.Marshal(turn.ToolCalls); err == nil {
+			compTok += ai.EstimateTokens(string(b))
+		}
+	}
+	if compTok <= 0 {
+		compTok = 1
+	}
+
+	if parsedReq.Stream {
+		return buildOfflineSSEResponse(req, sampleID, model, turn, promptTok, compTok)
+	}
+	return buildOfflineJSONResponse(req, sampleID, model, turn, promptTok, compTok)
+}
+
+func buildOfflineJSONResponse(req *http.Request, sampleID, model string, turn ReplayTurn, promptTok, compTok int) (*http.Response, error) {
+	msg := map[string]any{
+		"role":    "assistant",
+		"content": turn.Reply,
+	}
+	finishReason := "stop"
+	if len(turn.ToolCalls) > 0 {
+		finishReason = "tool_calls"
+		tcArr := make([]map[string]any, 0, len(turn.ToolCalls))
+		for i, tc := range turn.ToolCalls {
+			id := tc.ID
+			if strings.TrimSpace(id) == "" {
+				id = fmt.Sprintf("eval_tc_%s_%d", sampleID, i)
+			}
+			rawArgs := tc.RawArguments
+			if strings.TrimSpace(rawArgs) == "" {
+				if b, err := json.Marshal(tc.Arguments); err == nil {
+					rawArgs = string(b)
+				} else {
+					rawArgs = "{}"
+				}
+			}
+			tcArr = append(tcArr, map[string]any{
+				"id":   id,
+				"type": "function",
+				"function": map[string]any{
+					"name":      tc.Name,
+					"arguments": rawArgs,
+				},
+			})
+		}
+		msg["tool_calls"] = tcArr
+	}
+
 	payload := map[string]any{
 		"id":    "evalcmpl_" + sampleID,
 		"model": model,
 		"choices": []map[string]any{
 			{
-				"index": 0,
-				"message": map[string]any{
-					"role":    "assistant",
-					"content": reply,
-				},
-				"finish_reason": "stop",
+				"index":         0,
+				"message":       msg,
+				"finish_reason": finishReason,
 			},
 		},
 		"usage": map[string]any{
-			"prompt_tokens":     ai.EstimatePromptTokens(captured),
-			"completion_tokens": ai.EstimateTokens(reply),
-			"total_tokens":      ai.EstimatePromptTokens(captured) + ai.EstimateTokens(reply),
+			"prompt_tokens":     promptTok,
+			"completion_tokens": compTok,
+			"total_tokens":      promptTok + compTok,
 		},
 	}
 	rawResp, err := json.Marshal(payload)
@@ -153,9 +311,109 @@ func (t *OfflineReplayTransport) RoundTrip(req *http.Request) (*http.Response, e
 	}, nil
 }
 
+func buildOfflineSSEResponse(req *http.Request, sampleID, model string, turn ReplayTurn, promptTok, compTok int) (*http.Response, error) {
+	var sse bytes.Buffer
+	writeChunk := func(obj map[string]any) {
+		raw, _ := json.Marshal(obj)
+		sse.WriteString("data: ")
+		sse.Write(raw)
+		sse.WriteString("\n\n")
+	}
+
+	finishReason := "stop"
+	if len(turn.ToolCalls) > 0 {
+		finishReason = "tool_calls"
+		tcDeltas := make([]map[string]any, 0, len(turn.ToolCalls))
+		for i, tc := range turn.ToolCalls {
+			id := tc.ID
+			if strings.TrimSpace(id) == "" {
+				id = fmt.Sprintf("eval_tc_%s_%d", sampleID, i)
+			}
+			rawArgs := tc.RawArguments
+			if strings.TrimSpace(rawArgs) == "" {
+				if b, err := json.Marshal(tc.Arguments); err == nil {
+					rawArgs = string(b)
+				} else {
+					rawArgs = "{}"
+				}
+			}
+			tcDeltas = append(tcDeltas, map[string]any{
+				"index": i,
+				"id":    id,
+				"type":  "function",
+				"function": map[string]any{
+					"name":      tc.Name,
+					"arguments": rawArgs,
+				},
+			})
+		}
+		writeChunk(map[string]any{
+			"id":    "evalcmpl_" + sampleID,
+			"model": model,
+			"choices": []map[string]any{
+				{
+					"index": 0,
+					"delta": map[string]any{
+						"role":       "assistant",
+						"tool_calls": tcDeltas,
+					},
+					"finish_reason": nil,
+				},
+			},
+		})
+	} else if turn.Reply != "" {
+		writeChunk(map[string]any{
+			"id":    "evalcmpl_" + sampleID,
+			"model": model,
+			"choices": []map[string]any{
+				{
+					"index": 0,
+					"delta": map[string]any{
+						"role":    "assistant",
+						"content": turn.Reply,
+					},
+					"finish_reason": nil,
+				},
+			},
+		})
+	}
+
+	writeChunk(map[string]any{
+		"id":    "evalcmpl_" + sampleID,
+		"model": model,
+		"choices": []map[string]any{
+			{
+				"index":         0,
+				"delta":         map[string]any{},
+				"finish_reason": finishReason,
+			},
+		},
+		"usage": map[string]any{
+			"prompt_tokens":     promptTok,
+			"completion_tokens": compTok,
+			"total_tokens":      promptTok + compTok,
+		},
+	})
+	sse.WriteString("data: [DONE]\n\n")
+
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Status:     "200 OK",
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       io.NopCloser(bytes.NewReader(sse.Bytes())),
+		Request:    req,
+	}, nil
+}
+
 // NewOfflineReplayRegistry creates a real ai.Registry wired to an in-memory OfflineReplayTransport.
 func NewOfflineReplayRegistry(replies map[string]string) (*ai.Registry, *OfflineReplayTransport) {
-	transport := NewOfflineReplayTransport(replies)
+	return NewOfflineReplayRegistryWithTurns(replies, nil)
+}
+
+// NewOfflineReplayRegistryWithTurns creates a real ai.Registry wired to an in-memory OfflineReplayTransport
+// with support for both single-turn replies and multi-step Agent tool-call turns.
+func NewOfflineReplayRegistryWithTurns(replies map[string]string, turns map[string][]ReplayTurn) (*ai.Registry, *OfflineReplayTransport) {
+	transport := NewOfflineReplayTransportWithTurns(replies, turns)
 	client := &http.Client{Transport: transport}
 	reg := ai.NewRegistry(config.AIConfig{
 		DefaultProvider: "openai",
@@ -193,7 +451,9 @@ func (a *OfflineReplayAdapter) Capabilities() ai.ProviderCapabilities {
 		Streaming:        true,
 		SystemPrompt:     true,
 		MaxContextTokens: 16384,
+		ToolCalling:      true,
 		StructuredOutput: true,
+		Vision:           true,
 	}
 }
 func (a *OfflineReplayAdapter) GetStatus(isDefault bool) ai.ProviderStatus {
