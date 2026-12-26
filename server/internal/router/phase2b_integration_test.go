@@ -292,7 +292,7 @@ func TestPhase2B_Domain2_MistakesFSRSAndPractice(t *testing.T) {
 
 func TestPhase2B_Domain3_TextbooksDocumentsKGCycleAndOER(t *testing.T) {
 	env := setupPhase2AEnv(t)
-	teacherTok, _ := env.loginDemo(t, "teacher@triedu.cn", "TriEdu2026!")
+	teacherTok, teacherID := env.loginDemo(t, "teacher@triedu.cn", "TriEdu2026!")
 	studentTok, _ := env.loginDemo(t, "student@triedu.cn", "TriEdu2026!")
 
 	// 1. Regions & Textbooks catalog
@@ -376,7 +376,7 @@ func TestPhase2B_Domain3_TextbooksDocumentsKGCycleAndOER(t *testing.T) {
 
 	// 4. BYOD Document Parse + PDF Annotations RBAC
 	docRec := env.doJSON(http.MethodPost, "/api/documents/parse", map[string]any{
-		"r2Key":      "schools/sch_triedu_01/textbook-docs/unit1.pdf",
+		"r2Key":      "schools/sch_triedu_01/textbook-docs/" + teacherID + "/unit1.pdf",
 		"filename":   "unit1.pdf",
 		"mimeType":   "application/pdf",
 		"sourceType": "textbook",

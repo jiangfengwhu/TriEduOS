@@ -17,6 +17,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/storage"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -56,10 +57,21 @@ type teacherBatchStore interface {
 }
 
 type CommunicationService struct {
-	repo       *repository.CommunicationRepository
-	classRepo  *repository.ClassRepository
-	authRepo   *repository.AuthRepository
-	batchStore teacherBatchStore
+	repo             *repository.CommunicationRepository
+	classRepo        *repository.ClassRepository
+	authRepo         *repository.AuthRepository
+	batchStore       teacherBatchStore
+	attachmentFinder attachmentBindingFinder
+}
+
+func (s *CommunicationService) attachmentBindingFinder() attachmentBindingFinder {
+	if s != nil && s.attachmentFinder != nil {
+		return s.attachmentFinder
+	}
+	if s != nil && s.repo != nil && s.repo.Pool() != nil {
+		return repository.NewStorageAuthRepository(s.repo.Pool())
+	}
+	return nil
 }
 
 func NewCommunicationService(
@@ -248,9 +260,23 @@ func (s *CommunicationService) CreateAnnouncement(ctx context.Context, user *aut
 		return repository.AnnouncementItem{}, apierror.Forbidden("FORBIDDEN", "Only school admins can publish school-wide announcements")
 	}
 
+	var attachKey *string
+	if in.AttachmentKey != nil && strings.TrimSpace(*in.AttachmentKey) != "" {
+		validated, err := validateAttachmentKeyForWrite(ctx, *in.AttachmentKey, attachmentWritePolicy{
+			User:              user,
+			AllowedCategories: []storage.Category{storage.CategoryAnnouncements},
+			EntityType:        repository.AttachmentEntityAnnouncement,
+			Finder:            s.attachmentBindingFinder(),
+		})
+		if err != nil {
+			return repository.AnnouncementItem{}, err
+		}
+		attachKey = &validated
+	}
+
 	created, err := s.repo.CreateAnnouncement(
 		ctx, user, classID, titleZh, titleEn, bodyZh, bodyEn, audience, priority,
-		in.AttachmentKey, in.AttachmentName, in.AttachmentMime,
+		attachKey, in.AttachmentName, in.AttachmentMime,
 	)
 	if err != nil {
 		return repository.AnnouncementItem{}, err
@@ -447,7 +473,23 @@ func (s *CommunicationService) UpdateAnnouncement(ctx context.Context, user *aut
 	}
 	attachKey := rec.AttachmentKey
 	if in.AttachmentKey != nil {
-		attachKey = in.AttachmentKey
+		trimmed := strings.TrimSpace(*in.AttachmentKey)
+		if trimmed == "" {
+			attachKey = nil
+		} else {
+			validated, err := validateAttachmentKeyForWrite(ctx, trimmed, attachmentWritePolicy{
+				User:              user,
+				AllowedCategories: []storage.Category{storage.CategoryAnnouncements},
+				EntityType:        repository.AttachmentEntityAnnouncement,
+				EntityID:          annID,
+				ExistingKeys:      nonEmptyStringSlice(rec.AttachmentKey),
+				Finder:            s.attachmentBindingFinder(),
+			})
+			if err != nil {
+				return nil, err
+			}
+			attachKey = &validated
+		}
 	}
 	attachName := rec.AttachmentName
 	if in.AttachmentName != nil {
@@ -705,15 +747,26 @@ type SendThreadMessageInput struct {
 	AttachmentSize *int64  `json:"attachmentSize"`
 }
 
-func validateMessageAttachment(key *string) (*string, error) {
+func (s *CommunicationService) validateMessageAttachment(
+	ctx context.Context,
+	user *auth.AuthUser,
+	key *string,
+	allowSameOwnerReuse bool,
+) (*string, error) {
 	if key == nil || strings.TrimSpace(*key) == "" {
 		return nil, nil
 	}
-	k := strings.TrimSpace(*key)
-	if !strings.HasPrefix(k, "messages/") || strings.Contains(k, "..") {
-		return nil, apierror.BadRequest("VALIDATION_ERROR", "Invalid message attachment key")
+	validated, err := validateAttachmentKeyForWrite(ctx, *key, attachmentWritePolicy{
+		User:                user,
+		AllowedCategories:   []storage.Category{storage.CategoryMessages},
+		EntityType:          repository.AttachmentEntityMessage,
+		AllowSameOwnerReuse: allowSameOwnerReuse,
+		Finder:              s.attachmentBindingFinder(),
+	})
+	if err != nil {
+		return nil, err
 	}
-	return &k, nil
+	return &validated, nil
 }
 
 func (s *CommunicationService) SendParentThreadMessage(
@@ -740,7 +793,7 @@ func (s *CommunicationService) SendParentThreadMessage(
 		return repository.HomeSchoolThreadMessage{}, apierror.Forbidden("FORBIDDEN", "You can only message teachers of classes your bound child is enrolled in")
 	}
 
-	attachKey, err := validateMessageAttachment(in.AttachmentKey)
+	attachKey, err := s.validateMessageAttachment(ctx, parent, in.AttachmentKey, false)
 	if err != nil {
 		return repository.HomeSchoolThreadMessage{}, err
 	}
@@ -825,7 +878,7 @@ func (s *CommunicationService) SendTeacherThreadMessage(
 	if err != nil {
 		return repository.HomeSchoolThreadMessage{}, err
 	}
-	attachKey, err := validateMessageAttachment(in.AttachmentKey)
+	attachKey, err := s.validateMessageAttachment(ctx, teacher, in.AttachmentKey, false)
 	if err != nil {
 		return repository.HomeSchoolThreadMessage{}, err
 	}
@@ -1002,7 +1055,7 @@ func (s *CommunicationService) SendTeacherBatchMessages(
 		)
 	}
 
-	attachKey, err := validateMessageAttachment(in.AttachmentKey)
+	attachKey, err := s.validateMessageAttachment(ctx, teacher, in.AttachmentKey, true)
 	if err != nil {
 		return BatchTeacherMessageResponse{}, err
 	}

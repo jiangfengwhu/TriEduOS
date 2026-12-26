@@ -42,9 +42,61 @@ type AssignmentService struct {
 	commRepo           *repository.CommunicationRepository
 	store              storage.Store
 	auditSvc           *AuditService
+	attachmentFinder   attachmentBindingFinder
 	hubHooks           *studentHubHooks
 	autoRemindTxRunner func(ctx context.Context, fn func(tx repository.AutoRemindTx) error) error
 	bgWg               sync.WaitGroup
+}
+
+func (s *AssignmentService) attachmentBindingFinder() attachmentBindingFinder {
+	if s != nil && s.attachmentFinder != nil {
+		return s.attachmentFinder
+	}
+	if s != nil && s.repo != nil && s.repo.Pool() != nil {
+		return repository.NewStorageAuthRepository(s.repo.Pool())
+	}
+	return nil
+}
+
+func (s *AssignmentService) validateLessonPlanAttachmentKeys(
+	ctx context.Context,
+	user *auth.AuthUser,
+	rawKeys []string,
+	entityID string,
+	existingKeys []string,
+) ([]string, error) {
+	if len(rawKeys) == 0 {
+		return []string{}, nil
+	}
+	finder := s.attachmentBindingFinder()
+	var classAuth classAuthChecker
+	if s.classRepo != nil {
+		classAuth = s.classRepo
+	}
+	validated := make([]string, 0, len(rawKeys))
+	for _, raw := range rawKeys {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		key, err := validateAttachmentKeyForWrite(ctx, trimmed, attachmentWritePolicy{
+			User:                      user,
+			AllowedCategories:         []storage.Category{storage.CategoryLessonMaterials},
+			EntityType:                repository.AttachmentEntityLessonPlan,
+			EntityID:                  entityID,
+			ExistingKeys:              existingKeys,
+			AllowSameOwnerReuse:       true,
+			AllowCrossEntitySameOwner: []repository.AttachmentEntityType{repository.AttachmentEntityTextbookDocument},
+			AllowClassScopeMatch:      true,
+			Finder:                    finder,
+			ClassAuth:                 classAuth,
+		})
+		if err != nil {
+			return nil, err
+		}
+		validated = append(validated, key)
+	}
+	return validated, nil
 }
 
 func (s *AssignmentService) SetAuditService(auditSvc *AuditService) {
@@ -176,6 +228,11 @@ func (s *AssignmentService) CreateLessonPlan(ctx context.Context, user *auth.Aut
 		}
 	}
 
+	validatedAttachmentKeys, err := s.validateLessonPlanAttachmentKeys(ctx, user, in.AttachmentKeys, "", nil)
+	if err != nil {
+		return nil, err
+	}
+
 	mustJSON := func(v any, def string) string {
 		if v == nil {
 			return def
@@ -195,7 +252,7 @@ func (s *AssignmentService) CreateLessonPlan(ctx context.Context, user *auth.Aut
 	}
 	id := auth.NewID("lp", 10)
 	now := time.Now().UTC()
-	_, err := s.repo.Pool().Exec(
+	_, err = s.repo.Pool().Exec(
 		ctx,
 		`INSERT INTO lesson_plans (
 		   id, school_id, class_id, teacher_user_id, stage, grade_level, subject, topic,
@@ -205,7 +262,7 @@ func (s *AssignmentService) CreateLessonPlan(ctx context.Context, user *auth.Aut
 		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $22)`,
 		id, user.SchoolID, in.ClassID, user.ID, stage, grade, subj, topic, dur,
 		mustJSON(in.Objectives, "[]"), mustJSON(in.KeyPoints, "[]"), mustJSON(in.DifficultPoints, "[]"),
-		mustJSON(in.TeachingFlow, "[]"), mustJSON(in.DifferentiatedExercises, "[]"), layeredJSON, mustJSON(in.AttachmentKeys, "[]"),
+		mustJSON(in.TeachingFlow, "[]"), mustJSON(in.DifferentiatedExercises, "[]"), layeredJSON, mustJSON(validatedAttachmentKeys, "[]"),
 		in.Notes, in.TextbookID, in.ChapterID, in.AIProvider, in.AIModel, now,
 	)
 	if err != nil {
@@ -283,6 +340,15 @@ func (s *AssignmentService) UpdateLessonPlan(ctx context.Context, user *auth.Aut
 		}
 	}
 
+	var nextAttachmentKeys []string
+	if in.AttachmentKeys != nil {
+		validatedKeys, err := s.validateLessonPlanAttachmentKeys(ctx, user, in.AttachmentKeys, id, existing.AttachmentKeys)
+		if err != nil {
+			return nil, err
+		}
+		nextAttachmentKeys = validatedKeys
+	}
+
 	_, err = s.repo.Pool().Exec(
 		ctx,
 		`UPDATE lesson_plans SET
@@ -298,7 +364,7 @@ func (s *AssignmentService) UpdateLessonPlan(ctx context.Context, user *auth.Aut
 		pickJSON(in.TeachingFlow, existing.TeachingFlow),
 		pickJSON(in.DifferentiatedExercises, existing.DifferentiatedExercises),
 		layeredJSON,
-		pickJSON(in.AttachmentKeys, existing.AttachmentKeys),
+		pickJSON(nextAttachmentKeys, existing.AttachmentKeys),
 		notes, tbID, chID, id,
 	)
 	if err != nil {
@@ -706,6 +772,21 @@ func (s *AssignmentService) CreateClassAssignment(ctx context.Context, user *aut
 		kpJSON = []byte("[]")
 	}
 
+	var validatedAttachmentKey *string
+	if in.AttachmentKey != nil && strings.TrimSpace(*in.AttachmentKey) != "" {
+		key, err := validateAttachmentKeyForWrite(ctx, *in.AttachmentKey, attachmentWritePolicy{
+			User:                user,
+			AllowedCategories:   []storage.Category{storage.CategoryHomework},
+			EntityType:          repository.AttachmentEntityAssignment,
+			AllowSameOwnerReuse: true,
+			Finder:              s.attachmentBindingFinder(),
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		validatedAttachmentKey = &key
+	}
+
 	createdList := make([]map[string]any, 0, len(targetIDs))
 	for i, cid := range targetIDs {
 		courseID := strings.TrimSpace(in.CourseID)
@@ -747,7 +828,7 @@ func (s *AssignmentService) CreateClassAssignment(ctx context.Context, user *aut
 			   created_at
 			 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27)`,
 			id, courseID, cid, user.ID, titleZh, titleEn, descZh, descEn,
-			in.AttachmentKey, dueAt, publishAt, maxScore, status, asgType,
+			validatedAttachmentKey, dueAt, publishAt, maxScore, status, asgType,
 			string(qsJSON), string(rubJSON), in.TextbookID, in.ChapterID, string(kpJSON),
 			in.TimeLimitMinutes,
 			string(tStuJSON), string(tGrpJSON), latePolicy,
@@ -864,7 +945,24 @@ func (s *AssignmentService) UpdateAssignment(ctx context.Context, user *auth.Aut
 	}
 	attachKey := rec.AttachmentKey
 	if in.AttachmentKey != nil {
-		attachKey = in.AttachmentKey
+		trimmed := strings.TrimSpace(*in.AttachmentKey)
+		if trimmed == "" {
+			attachKey = nil
+		} else {
+			validated, err := validateAttachmentKeyForWrite(ctx, trimmed, attachmentWritePolicy{
+				User:                user,
+				AllowedCategories:   []storage.Category{storage.CategoryHomework},
+				EntityType:          repository.AttachmentEntityAssignment,
+				EntityID:            assignmentID,
+				ExistingKeys:        nonEmptyStringSlice(rec.AttachmentKey),
+				AllowSameOwnerReuse: true,
+				Finder:              s.attachmentBindingFinder(),
+			})
+			if err != nil {
+				return nil, err
+			}
+			attachKey = &validated
+		}
 	}
 	timeLimit := rec.TimeLimitMinutes
 	if in.TimeLimitMinutes != nil {
@@ -1534,16 +1632,32 @@ func (s *AssignmentService) SubmitAssignment(ctx context.Context, student *auth.
 		return nil, lateErr
 	}
 
+	var existingSubID string
 	var existingStatus string
 	var existingRev int
 	var existingAutoSummaryJSON *string
 	_ = s.repo.Pool().QueryRow(
 		ctx,
-		`SELECT status, revision_count, auto_objective_summary_json FROM submissions WHERE assignment_id = $1 AND student_user_id = $2 LIMIT 1`,
+		`SELECT id, status, revision_count, auto_objective_summary_json FROM submissions WHERE assignment_id = $1 AND student_user_id = $2 LIMIT 1`,
 		assignmentID, student.ID,
-	).Scan(&existingStatus, &existingRev, &existingAutoSummaryJSON)
+	).Scan(&existingSubID, &existingStatus, &existingRev, &existingAutoSummaryJSON)
 	if existingStatus == "graded" {
 		return nil, apierror.Conflict("ALREADY_GRADED", "Graded submissions cannot be modified unless returned by the teacher")
+	}
+
+	var validatedAttachmentKey *string
+	if in.AttachmentKey != nil && strings.TrimSpace(*in.AttachmentKey) != "" {
+		validated, err := validateAttachmentKeyForWrite(ctx, *in.AttachmentKey, attachmentWritePolicy{
+			User:              student,
+			AllowedCategories: []storage.Category{storage.CategoryHomework},
+			EntityType:        repository.AttachmentEntitySubmission,
+			EntityID:          existingSubID,
+			Finder:            s.attachmentBindingFinder(),
+		})
+		if err != nil {
+			return nil, err
+		}
+		validatedAttachmentKey = &validated
 	}
 
 	// Parse assignment questions for objective auto-grading
@@ -1562,7 +1676,7 @@ func (s *AssignmentService) SubmitAssignment(ctx context.Context, student *auth.
 		}
 	}
 	trimmedContent := strings.TrimSpace(in.Content)
-	hasAttachment := in.AttachmentKey != nil && strings.TrimSpace(*in.AttachmentKey) != ""
+	hasAttachment := validatedAttachmentKey != nil && *validatedAttachmentKey != ""
 	if objectiveQuestionCount > 0 && trimmedContent == "" && !hasAttachment && len(ansByQID) == 0 {
 		slog.WarnContext(
 			ctx,
@@ -1652,7 +1766,7 @@ func (s *AssignmentService) SubmitAssignment(ctx context.Context, student *auth.
 		   graded_at = EXCLUDED.graded_at
 		 RETURNING id`,
 		auth.NewID("sub", 10), assignmentID, student.ID, strings.TrimSpace(in.Content),
-		in.AttachmentKey, string(ansJSON), string(flagJSON), score, feedback,
+		validatedAttachmentKey, string(ansJSON), string(flagJSON), score, feedback,
 		evalRes.AutoObjectiveScore, autoSummaryJSON, qScoresJSON,
 		nextStatus, isLate, latePenaltyApplied, now, gradedAt,
 	).Scan(&subID)

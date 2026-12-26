@@ -125,7 +125,12 @@ type storageAuthReader interface {
 	FindLessonPlanByAttachmentKey(ctx context.Context, key string) (*repository.LessonPlanAttachmentAuthRecord, error)
 	FindAnnouncementByAttachmentKey(ctx context.Context, key string) (*repository.AnnouncementAttachmentAuthRecord, error)
 	IsParentOfStudent(ctx context.Context, parentUserID, studentUserID string) (bool, error)
+	ListParentLinkedStudentsInClass(ctx context.Context, parentUserID, classID string) ([]string, error)
 	IsClassInSchool(ctx context.Context, classID, schoolID string) (bool, error)
+}
+
+type multiAssignmentStorageAuthReader interface {
+	FindAssignmentsByAttachmentKey(ctx context.Context, key string) ([]repository.AssignmentAttachmentAuthRecord, error)
 }
 
 type classAuthChecker interface {
@@ -399,6 +404,7 @@ func mapStorageUploadError(err error) error {
 // validateUploadPolicy enforces unified category RBAC and server-side scopeID owner binding
 // across UploadMultipart, UploadMultipartStream, and UploadJSON.
 func (s *StorageService) validateUploadPolicy(
+	ctx context.Context,
 	user *auth.AuthUser,
 	rawCategory, rawScopeID string,
 ) (storage.Category, string, error) {
@@ -423,16 +429,21 @@ func (s *StorageService) validateUploadPolicy(
 		return "", "", apierror.Forbidden("FORBIDDEN", fmt.Sprintf("Not authorized to upload to %s", category))
 	}
 
-	scopeID := strings.TrimSpace(rawScopeID)
-	switch {
-	case category == storage.CategoryMistakePhotos,
-		category == storage.CategoryLeaveAttachments,
-		category == storage.CategoryMessages,
-		category == storage.CategoryAvatars,
-		category == storage.CategoryHomework && user.Role == "student":
-		scopeID = user.ID
-	case scopeID == "":
-		scopeID = "crs_math_8a"
+	// Default all categories to the authenticated uploader's own directory prefix.
+	// Only controlled class-scoped lesson-materials uploads are permitted when the caller
+	// explicitly specifies a classID belonging to their school that they are authorized to teach.
+	scopeID := user.ID
+	requestedScope := strings.TrimSpace(rawScopeID)
+	if category == storage.CategoryLessonMaterials &&
+		requestedScope != "" &&
+		requestedScope != user.ID &&
+		s.storageAuthRepo != nil &&
+		s.classRepo != nil {
+		if inSchool, err := s.storageAuthRepo.IsClassInSchool(ctx, requestedScope, user.SchoolID); err == nil && inSchool {
+			if isTeacher, err := s.classRepo.IsTeacherOfClass(ctx, user, requestedScope); err == nil && isTeacher {
+				scopeID = requestedScope
+			}
+		}
 	}
 
 	return category, scopeID, nil
@@ -445,7 +456,7 @@ func (s *StorageService) UploadMultipart(
 	rawCategory, rawScopeID, filename, contentType string,
 	body []byte,
 ) (*storage.ObjectSummary, error) {
-	category, scopeID, err := s.validateUploadPolicy(user, rawCategory, rawScopeID)
+	category, scopeID, err := s.validateUploadPolicy(ctx, user, rawCategory, rawScopeID)
 	if err != nil {
 		return nil, err
 	}
@@ -477,7 +488,7 @@ func (s *StorageService) UploadMultipartStream(
 	rawCategory, rawScopeID, filename, contentType string,
 	body io.Reader,
 ) (*storage.ObjectSummary, error) {
-	category, scopeID, err := s.validateUploadPolicy(user, rawCategory, rawScopeID)
+	category, scopeID, err := s.validateUploadPolicy(ctx, user, rawCategory, rawScopeID)
 	if err != nil {
 		return nil, err
 	}
@@ -523,7 +534,7 @@ func (s *StorageService) UploadJSON(
 	user *auth.AuthUser,
 	rawCategory, rawScopeID, filename, contentType, content string,
 ) (*storage.ObjectSummary, error) {
-	category, scopeID, err := s.validateUploadPolicy(user, rawCategory, rawScopeID)
+	category, scopeID, err := s.validateUploadPolicy(ctx, user, rawCategory, rawScopeID)
 	if err != nil {
 		return nil, err
 	}
@@ -784,8 +795,82 @@ func (s *StorageService) canUserAccessTextbookDoc(ctx context.Context, user *aut
 	return s.classRepo.CanReadClass(ctx, user, *doc.ClassID)
 }
 
+func (s *StorageService) findAssignmentsByAttachmentKey(ctx context.Context, key string) ([]repository.AssignmentAttachmentAuthRecord, error) {
+	if s.storageAuthRepo == nil {
+		return nil, nil
+	}
+	if multi, ok := s.storageAuthRepo.(multiAssignmentStorageAuthReader); ok {
+		return multi.FindAssignmentsByAttachmentKey(ctx, key)
+	}
+	asg, err := s.storageAuthRepo.FindAssignmentByAttachmentKey(ctx, key)
+	if err != nil || asg == nil {
+		return nil, err
+	}
+	return []repository.AssignmentAttachmentAuthRecord{*asg}, nil
+}
+
+func (s *StorageService) canUserAccessAssignmentAttachment(ctx context.Context, user *auth.AuthUser, asg *repository.AssignmentAttachmentAuthRecord) (bool, error) {
+	if asg == nil || asg.SchoolID != user.SchoolID {
+		return false, nil
+	}
+	switch user.Role {
+	case "teacher":
+		if asg.TeacherUserID == user.ID {
+			return true, nil
+		}
+		if s.classRepo == nil {
+			return false, nil
+		}
+		return s.classRepo.IsTeacherOfClass(ctx, user, asg.ClassID)
+	case "student":
+		if asg.Status == "draft" || s.classRepo == nil {
+			return false, nil
+		}
+		canRead, err := s.classRepo.CanReadClass(ctx, user, asg.ClassID)
+		if err != nil || !canRead {
+			return false, err
+		}
+		return isAssignmentVisibleToStudent(asg.TargetStudentIDsJSON, user.ID), nil
+	case "parent":
+		if asg.Status == "draft" || s.classRepo == nil {
+			return false, nil
+		}
+		canRead, err := s.classRepo.CanReadClass(ctx, user, asg.ClassID)
+		if err != nil || !canRead {
+			return false, err
+		}
+		childIDs, err := s.storageAuthRepo.ListParentLinkedStudentsInClass(ctx, user.ID, asg.ClassID)
+		if err != nil {
+			return false, err
+		}
+		return isAssignmentVisibleToAnyStudent(asg.TargetStudentIDsJSON, childIDs), nil
+	default:
+		return false, nil
+	}
+}
+
 func (s *StorageService) canUserAccessHomework(ctx context.Context, user *auth.AuthUser, key string, parsed *parsedStorageKey) (bool, error) {
 	if s.storageAuthRepo != nil {
+		// Prioritize assignment records over submission records so that a student submission
+		// referencing an assignment's attachment_key can never bypass draft status or
+		// differentiated targeting visibility rules.
+		assignments, err := s.findAssignmentsByAttachmentKey(ctx, key)
+		if err != nil {
+			return false, err
+		}
+		if len(assignments) > 0 {
+			for i := range assignments {
+				allowed, err := s.canUserAccessAssignmentAttachment(ctx, user, &assignments[i])
+				if err != nil {
+					return false, err
+				}
+				if allowed {
+					return true, nil
+				}
+			}
+			return false, nil
+		}
+
 		sub, err := s.storageAuthRepo.FindHomeworkSubmissionByAttachmentKey(ctx, key)
 		if err != nil {
 			return false, err
@@ -811,33 +896,6 @@ func (s *StorageService) canUserAccessHomework(ctx context.Context, user *auth.A
 					return inClass, err
 				}
 				return s.classRepo.IsTeacherOfStudent(ctx, user, sub.StudentUserID)
-			default:
-				return false, nil
-			}
-		}
-
-		asg, err := s.storageAuthRepo.FindAssignmentByAttachmentKey(ctx, key)
-		if err != nil {
-			return false, err
-		}
-		if asg != nil {
-			if asg.SchoolID != user.SchoolID {
-				return false, nil
-			}
-			switch user.Role {
-			case "teacher":
-				if asg.TeacherUserID == user.ID {
-					return true, nil
-				}
-				if s.classRepo == nil {
-					return false, nil
-				}
-				return s.classRepo.IsTeacherOfClass(ctx, user, asg.ClassID)
-			case "student", "parent":
-				if asg.Status == "draft" || s.classRepo == nil {
-					return false, nil
-				}
-				return s.classRepo.CanReadClass(ctx, user, asg.ClassID)
 			default:
 				return false, nil
 			}

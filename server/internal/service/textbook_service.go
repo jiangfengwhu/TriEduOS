@@ -17,13 +17,24 @@ import (
 )
 
 type TextbookService struct {
-	repo           *repository.TextbookRepository
-	classRepo      *repository.ClassRepository
-	store          storage.Store
-	pdfHTTPClient  *http.Client
-	gdriveBaseURL  string
-	warmupMu       sync.Mutex
-	warmupInFlight map[string]struct{}
+	repo             *repository.TextbookRepository
+	classRepo        *repository.ClassRepository
+	store            storage.Store
+	attachmentFinder attachmentBindingFinder
+	pdfHTTPClient    *http.Client
+	gdriveBaseURL    string
+	warmupMu         sync.Mutex
+	warmupInFlight   map[string]struct{}
+}
+
+func (s *TextbookService) attachmentBindingFinder() attachmentBindingFinder {
+	if s != nil && s.attachmentFinder != nil {
+		return s.attachmentFinder
+	}
+	if s != nil && s.repo != nil && s.repo.Pool() != nil {
+		return repository.NewStorageAuthRepository(s.repo.Pool())
+	}
+	return nil
 }
 
 func NewTextbookService(repo *repository.TextbookRepository, classRepo *repository.ClassRepository, store storage.Store) *TextbookService {
@@ -523,26 +534,24 @@ func (s *TextbookService) ImportOERSource(ctx context.Context, user *auth.AuthUs
 
 // ==================== BYOD Documents & PDF Annotations ====================
 
-// validateDocumentR2Key validates that a BYOD document key strictly belongs to
-// schools/<schoolID>/(textbook-docs|lesson-materials)/... without path traversal.
-func validateDocumentR2Key(schoolID, rawKey string) bool {
-	if schoolID == "" || rawKey == "" || strings.TrimSpace(rawKey) != rawKey {
+// validateDocumentR2Key validates that a BYOD document key strictly matches canonical format
+// schools/<schoolID>/(textbook-docs|lesson-materials)/<scopeID>/<filename> without path traversal,
+// belonging to user.SchoolID and (for non-admin users) user.ID's directory prefix.
+func validateDocumentR2Key(user *auth.AuthUser, rawKey string) bool {
+	if user == nil || user.SchoolID == "" {
 		return false
 	}
-	if strings.ContainsRune(rawKey, 0) || strings.Contains(rawKey, "\\") || strings.HasPrefix(rawKey, "/") {
+	parsed, ok := parseCanonicalStorageKey(rawKey)
+	if !ok || parsed.SchoolID != user.SchoolID {
 		return false
 	}
-	parts := strings.Split(rawKey, "/")
-	if len(parts) < 4 || parts[0] != "schools" || parts[1] != schoolID {
+	if parsed.Category != storage.CategoryTextbookDocs && parsed.Category != storage.CategoryLessonMaterials {
 		return false
 	}
-	for _, seg := range parts {
-		if seg == "" || seg == "." || seg == ".." || strings.Contains(seg, ":") {
-			return false
-		}
+	if user.Role != "admin" && parsed.ScopeID != user.ID {
+		return false
 	}
-	cat := storage.Category(parts[2])
-	return cat == storage.CategoryTextbookDocs || cat == storage.CategoryLessonMaterials
+	return true
 }
 
 func (s *TextbookService) canUserAccessDocument(ctx context.Context, user *auth.AuthUser, doc *repository.TextbookDocumentItem, classReadCache map[string]bool) (bool, error) {
@@ -621,9 +630,29 @@ func (s *TextbookService) RegisterAndParseDocument(ctx context.Context, user *au
 	if r2Key == "" {
 		return nil, apierror.BadRequest("VALIDATION_ERROR", "r2Key is required")
 	}
-	if !validateDocumentR2Key(user.SchoolID, r2Key) {
-		return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to register this document key")
+	var classAuth classAuthChecker
+	if s.classRepo != nil {
+		classAuth = s.classRepo
 	}
+	validatedR2Key, err := validateAttachmentKeyForWrite(ctx, r2Key, attachmentWritePolicy{
+		User:                      user,
+		AllowedCategories:         []storage.Category{storage.CategoryTextbookDocs, storage.CategoryLessonMaterials},
+		EntityType:                repository.AttachmentEntityTextbookDocument,
+		AllowSameOwnerReuse:       true,
+		AllowAdminSameEntityReuse: true,
+		AllowCrossEntitySameOwner: []repository.AttachmentEntityType{repository.AttachmentEntityLessonPlan},
+		AllowClassScopeMatch:      true,
+		Finder:                    s.attachmentBindingFinder(),
+		ClassAuth:                 classAuth,
+	})
+	if err != nil {
+		var appErr *apierror.AppError
+		if errors.As(err, &appErr) && appErr.Status == http.StatusBadRequest {
+			return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to register this document key")
+		}
+		return nil, err
+	}
+	r2Key = validatedR2Key
 	var classIDPtr *string
 	if in.ClassID != nil && strings.TrimSpace(*in.ClassID) != "" {
 		cid := strings.TrimSpace(*in.ClassID)
