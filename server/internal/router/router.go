@@ -244,6 +244,7 @@ func New(deps Dependencies) *gin.Engine {
 	aiHandler := handler.NewAIHandler(aiSvc, deps.Authenticator, isProd)
 	aiHandler.SetGovernor(aiGovernor)
 	aiHandler.SetSchoolSettingsService(schoolAISvc)
+	aiHandler.SetMeteringStore(aiMeteringStore)
 	aiAdminHandler := handler.NewAIAdminHandler(aiMeteringSvc, deps.Authenticator, isProd)
 
 	// Phase 3B Agent runtime & handler

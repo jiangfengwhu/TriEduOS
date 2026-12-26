@@ -51,7 +51,7 @@ import {
   submitTutorMasteryCheck,
 } from "../../lib/api";
 import { formatLocalDateTime } from "../../lib/datetime";
-import { getLocalizedErrorMessage } from "../../lib/errors";
+import { getLocalizedErrorMessage, isAIDailyQuotaExceededError } from "../../lib/errors";
 import { createDeltaBatcher, type DeltaBatcher } from "../../lib/rafBatcher";
 import { localizeSubjectName } from "../../lib/subject";
 import { isAbortError } from "../../lib/useAsyncResource";
@@ -61,6 +61,7 @@ import { useChatScroll } from "../chat/useChatScroll";
 import { LazyMathFormulaInput } from "../stem/LazyMathFormulaInput";
 import { TextbookChapterSelector } from "../textbooks/TextbookChapterSelector";
 import { useConfirm } from "../ui/ConfirmDialog";
+import { InlineErrorAlert } from "../ui/InlineErrorAlert";
 import { RichContentRenderer } from "../ui/RichContentRenderer";
 import { CardListSkeleton, ContentFadeIn } from "../ui/Skeleton";
 
@@ -248,6 +249,7 @@ export function SocraticTutorPanel({
   const [formulaLatex, setFormulaLatex] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [errorCode, setErrorCode] = useState<string | undefined>(undefined);
 
   const handlingLaunchRef = useRef(false);
   const detailAbortRef = useRef<AbortController | null>(null);
@@ -655,6 +657,7 @@ export function SocraticTutorPanel({
       } else {
         deltaBatcherRef.current?.cancel();
         setError(getLocalizedErrorMessage(err, t, t.ai.errorMessage));
+        setErrorCode(isAIDailyQuotaExceededError(err) ? "AI_DAILY_QUOTA_EXCEEDED" : undefined);
         setActiveDetail((prev) =>
           prev && prev.session.id === targetSessionId
             ? {
@@ -733,6 +736,7 @@ export function SocraticTutorPanel({
     setMasteryResult(null);
     setMasteryAnswer("");
     setError(null);
+    setErrorCode(undefined);
     try {
       const providerCfg = getActiveProviderRequestConfig(aiSettings);
       const res = await createTutorMasteryCheck(activeDetail.session.id, {
@@ -742,6 +746,7 @@ export function SocraticTutorPanel({
       setMasteryCheck(res);
     } catch (err) {
       setError(getLocalizedErrorMessage(err, t, t.ai.errorMessage));
+      setErrorCode(isAIDailyQuotaExceededError(err) ? "AI_DAILY_QUOTA_EXCEEDED" : undefined);
     } finally {
       setMasteryLoading(false);
     }
@@ -753,6 +758,7 @@ export function SocraticTutorPanel({
     }
     setMasterySubmitting(true);
     setError(null);
+    setErrorCode(undefined);
     try {
       const providerCfg = getActiveProviderRequestConfig(aiSettings);
       const res = await submitTutorMasteryCheck(
@@ -767,6 +773,7 @@ export function SocraticTutorPanel({
       setMasteryResult(res);
     } catch (err) {
       setError(getLocalizedErrorMessage(err, t, t.ai.errorMessage));
+      setErrorCode(isAIDailyQuotaExceededError(err) ? "AI_DAILY_QUOTA_EXCEEDED" : undefined);
     } finally {
       setMasterySubmitting(false);
     }
@@ -1171,9 +1178,16 @@ export function SocraticTutorPanel({
         </div>
 
         {error && (
-          <p className="mx-4 mb-2 rounded-lg bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
-            {error}
-          </p>
+          <InlineErrorAlert
+            message={error}
+            errorCode={errorCode}
+            onDismiss={() => {
+              setError(null);
+              setErrorCode(undefined);
+            }}
+            dismissLabel={t.common.dismiss}
+            className="mx-4 mb-2"
+          />
         )}
 
         {/* Inline 1-Question Variant Mastery Self-Check Card */}

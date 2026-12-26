@@ -1,5 +1,6 @@
-import { AlertTriangle, Check, Copy, RefreshCw } from "lucide-react";
+import { AlertTriangle, Check, Copy, KeyRound, RefreshCw } from "lucide-react";
 import { useState } from "react";
+import { openAISettingsModal } from "../../lib/errors";
 import { buildSanitizedDiagnosticSummary } from "./ErrorBoundary";
 
 export interface InlineErrorAlertProps {
@@ -63,6 +64,8 @@ export function InlineErrorAlert({
     typeof document !== "undefined" ? document.documentElement.lang !== "en" : true;
   const trimmedRequestId = requestId?.trim() || undefined;
   const showDiagnostics = Boolean(trimmedRequestId || diagnosticSummary);
+  const isDailyQuotaExceeded = errorCode === "AI_DAILY_QUOTA_EXCEEDED";
+  const byokRecoveryLabel = isZh ? "配置自有 API Key（BYOK）" : "Configure Own API Key (BYOK)";
   const traceLabel = isZh ? "追踪号" : "Request ID";
   const copyLabel = copied
     ? isZh
@@ -118,6 +121,17 @@ export function InlineErrorAlert({
         </div>
       </div>
       <div className="flex shrink-0 flex-wrap items-center gap-2">
+        {isDailyQuotaExceeded && (
+          <button
+            type="button"
+            data-testid="inline-error-open-byok"
+            onClick={() => openAISettingsModal("personal")}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-3 py-1.5 text-xs font-semibold text-white shadow-2xs transition hover:bg-[var(--role-primary-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+          >
+            <KeyRound className="h-3.5 w-3.5" />
+            <span>{byokRecoveryLabel}</span>
+          </button>
+        )}
         {showDiagnostics && (
           <button
             type="button"

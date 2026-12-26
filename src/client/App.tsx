@@ -34,7 +34,12 @@ import {
   logoutAccount,
   setUnauthorizedHandler,
 } from "./lib/api";
-import { getLocalizedErrorInfo, type LocalizedErrorInfo } from "./lib/errors";
+import {
+  getLocalizedErrorInfo,
+  OPEN_AI_SETTINGS_EVENT,
+  type AISettingsModalTab,
+  type LocalizedErrorInfo,
+} from "./lib/errors";
 import { setErrorReporterContext } from "./lib/errorReporter";
 import {
   clearInFlightRequests,
@@ -164,7 +169,24 @@ function TriEduOSAppInner() {
   const [providersData, setProvidersData] = useState<AIProvidersResponse | null>(null);
   const [aiSettings, setAISettings] = useState<ClientAISettings>(() => loadClientAISettings());
   const [aiModalOpen, setAIModalOpen] = useState(false);
+  const [aiModalInitialTab, setAIModalInitialTab] = useState<AISettingsModalTab>("school");
   const [changePasswordOpen, setChangePasswordOpen] = useState(false);
+
+  const handleOpenAIModal = useCallback((tab: AISettingsModalTab = "school") => {
+    setAIModalInitialTab(tab);
+    setAIModalOpen(true);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onOpenAISettings = (event: Event) => {
+      const customEvent = event as CustomEvent<{ tab?: AISettingsModalTab }>;
+      const requestedTab = customEvent.detail?.tab === "personal" ? "personal" : "school";
+      handleOpenAIModal(requestedTab);
+    };
+    window.addEventListener(OPEN_AI_SETTINGS_EVENT, onOpenAISettings);
+    return () => window.removeEventListener(OPEN_AI_SETTINGS_EVENT, onOpenAISettings);
+  }, [handleOpenAIModal]);
   const [unreadMessageCount, setUnreadMessageCount] = useState<number>(0);
   const [unreadAttendanceCount, setUnreadAttendanceCount] = useState<number>(0);
   const [unreadNotificationCount, setUnreadNotificationCount] = useState<number>(0);
@@ -873,7 +895,7 @@ function TriEduOSAppInner() {
         aiSettings={aiSettings}
         onChangeTab={handleChangeTab}
         onSelectChild={(studentId) => setSelectedChildId(studentId)}
-        onOpenAISettings={() => setAIModalOpen(true)}
+        onOpenAISettings={() => handleOpenAIModal("school")}
       >
         {networkBanner}
         <LazyAppShell
@@ -886,7 +908,7 @@ function TriEduOSAppInner() {
         dashboard={dashboard}
         providersData={providersData}
         aiSettings={aiSettings}
-        onOpenAIModal={() => setAIModalOpen(true)}
+        onOpenAIModal={() => handleOpenAIModal("school")}
         onOpenChangePassword={() => setChangePasswordOpen(true)}
         unreadMessageCount={unreadMessageCount}
         unreadAttendanceCount={unreadAttendanceCount}
@@ -1089,6 +1111,7 @@ function TriEduOSAppInner() {
               providersData={providersData}
               aiSettings={aiSettings}
               onSaveSettings={handleSaveAISettings}
+              initialTab={aiModalInitialTab}
             />
           </Suspense>
         </ErrorBoundary>
