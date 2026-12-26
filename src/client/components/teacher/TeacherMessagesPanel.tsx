@@ -1,5 +1,6 @@
 import {
   AlertCircle,
+  ArrowLeft,
   CheckCircle2,
   Eye,
   Loader2,
@@ -105,6 +106,7 @@ export function TeacherMessagesPanel({
   const onUnreadChangeRef = useRef(onUnreadChange);
   onUnreadChangeRef.current = onUnreadChange;
   const [allClassesOverride, setAllClassesOverride] = useState(false);
+  const [mobileDetailVisible, setMobileDetailVisible] = useState(false);
   const prevControlledClassIdRef = useRef<string | undefined>(controlledClassId);
 
   useEffect(() => {
@@ -646,18 +648,23 @@ export function TeacherMessagesPanel({
         testId="teacher-messages-inline-ai"
       />
 
-      <div className="grid gap-6 lg:grid-cols-12">
+      <div className="grid gap-5 lg:grid-cols-12">
         {/* Left: Bound Parents of Enrolled Students */}
-        <aside className="min-w-0 rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs lg:col-span-4">
+        <aside
+          data-testid="teacher-messages-roster-pane"
+          className={`k12-card-surface min-w-0 rounded-2xl p-4 lg:col-span-4 ${
+            mobileDetailVisible ? "hidden lg:block" : "block"
+          }`}
+        >
           <div className="mb-3 space-y-2">
             <div className="relative">
-              <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+              <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ink-muted)]" />
               <input
                 type="text"
                 value={contactSearch}
                 onChange={(e) => setContactSearch(e.target.value)}
                 placeholder={t.teacher.messagesSearchPlaceholder}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 py-1.5 pr-3 pl-8 text-xs focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] py-1.5 pr-3 pl-8 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
               />
             </div>
             <div className="flex items-center justify-between gap-2">
@@ -676,7 +683,9 @@ export function TeacherMessagesPanel({
                 {unreadThreadCount > 0 && (
                   <span
                     className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
-                      unreadOnly ? "bg-white/20 text-white" : "bg-rose-500 text-white"
+                      unreadOnly
+                        ? "bg-white/20 text-white"
+                        : "bg-[var(--badge-unread-bg)] text-[var(--badge-unread-ink)]"
                     }`}
                   >
                     {unreadThreadCount}
@@ -707,11 +716,14 @@ export function TeacherMessagesPanel({
                   <button
                     key={key}
                     type="button"
-                    onClick={() => setSelectedKey(key)}
+                    onClick={() => {
+                      setSelectedKey(key);
+                      setMobileDetailVisible(true);
+                    }}
                     className={`w-full rounded-xl border p-3 text-left transition ${
                       active
                         ? "border-[var(--role-primary)] bg-[var(--role-soft)]/80 ring-1 ring-[var(--role-border)]"
-                        : "border-slate-100 bg-slate-50/70 hover:bg-slate-100"
+                        : "border-[var(--surface-border-subtle)] bg-[var(--surface-muted)]/60 hover:bg-[var(--surface-hover)]"
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
@@ -720,10 +732,10 @@ export function TeacherMessagesPanel({
                           <UserRound className="h-4 w-4" />
                         </div>
                         <div className="min-w-0">
-                          <p className="truncate text-sm font-semibold text-slate-900">
+                          <p className="truncate text-sm font-semibold text-[var(--ink-primary)]">
                             {pick(contact.parentName, contact.parentNameEn)}
                           </p>
-                          <p className="truncate text-[11px] text-slate-500">
+                          <p className="truncate text-[11px] text-[var(--ink-secondary)]">
                             {t.teacher.messagesStudentLabel}:{" "}
                             {pick(contact.studentName, contact.studentNameEn)} (
                             {relationshipLabel(contact.relationship)})
@@ -731,7 +743,7 @@ export function TeacherMessagesPanel({
                         </div>
                       </div>
                       {contact.unreadCount > 0 && (
-                        <span className="shrink-0 rounded-full bg-rose-500 px-2 py-0.5 text-[10px] font-bold text-white">
+                        <span className="shrink-0 rounded-full bg-[var(--badge-unread-bg)] px-2 py-0.5 text-[10px] font-bold text-[var(--badge-unread-ink)] tabular-nums">
                           {contact.unreadCount} {t.teacher.messagesUnreadBadge}
                         </span>
                       )}
@@ -740,7 +752,7 @@ export function TeacherMessagesPanel({
                       {pick(contact.className, contact.classNameEn)}
                     </p>
                     {contact.lastMessagePreview && (
-                      <p className="mt-1 line-clamp-1 text-xs text-slate-500">
+                      <p className="mt-1 line-clamp-1 text-xs text-[var(--ink-secondary)]">
                         {contact.lastMessagePreview}
                       </p>
                     )}
@@ -752,26 +764,42 @@ export function TeacherMessagesPanel({
         </aside>
 
         {/* Right: Conversation Thread */}
-        <section className="flex min-h-[480px] max-h-[680px] min-w-0 flex-col rounded-2xl border border-slate-200 bg-white shadow-2xs lg:col-span-8">
+        <section
+          data-testid="teacher-messages-thread-pane"
+          className={`k12-card-surface flex min-h-[480px] max-h-[680px] min-w-0 flex-col rounded-2xl lg:col-span-8 ${
+            mobileDetailVisible ? "flex" : "hidden lg:flex"
+          }`}
+        >
           {!activeContact ? (
-            <div className="flex flex-1 items-center justify-center p-8 text-center text-sm text-slate-500">
+            <div className="flex flex-1 items-center justify-center p-8 text-center text-sm text-[var(--ink-secondary)]">
               {t.teacher.messagesSelectPrompt}
             </div>
           ) : (
             <>
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-5 py-3.5">
-                <div className="min-w-0">
-                  <h3 className="text-sm font-bold text-slate-900">
-                    {pick(activeContact.parentName, activeContact.parentNameEn)}
-                  </h3>
-                  <p className="text-xs text-slate-500">
-                    {t.teacher.messagesStudentLabel}:{" "}
-                    {pick(activeContact.studentName, activeContact.studentNameEn)} ·{" "}
-                    {pick(activeContact.className, activeContact.classNameEn)}
-                  </p>
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--surface-border)] px-4 py-3.5 sm:px-5">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <button
+                    type="button"
+                    data-testid="teacher-messages-back-btn"
+                    onClick={() => setMobileDetailVisible(false)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-1 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] lg:hidden"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" />
+                    <span>{t.common.backToList}</span>
+                  </button>
+                  <div className="min-w-0">
+                    <h3 className="truncate text-sm font-bold text-[var(--ink-primary)]">
+                      {pick(activeContact.parentName, activeContact.parentNameEn)}
+                    </h3>
+                    <p className="truncate text-xs text-[var(--ink-secondary)]">
+                      {t.teacher.messagesStudentLabel}:{" "}
+                      {pick(activeContact.studentName, activeContact.studentNameEn)} ·{" "}
+                      {pick(activeContact.className, activeContact.classNameEn)}
+                    </p>
+                  </div>
                 </div>
                 <div className="flex items-center gap-2">
-                  <span className="hidden text-[11px] text-slate-400 sm:inline">
+                  <span className="hidden text-[11px] text-[var(--ink-muted)] sm:inline">
                     {activeContact.parentEmail}
                   </span>
                 </div>

@@ -41,6 +41,15 @@ export interface TranslationDictionary {
     high: string;
   };
   nav: {
+    sections: {
+      teacherCore: string;
+      teacherResources: string;
+      teacherSystem: string;
+      studentCore: string;
+      studentGrowth: string;
+      parentCore: string;
+      parentReference: string;
+    };
     teacher: {
       overview: string;
       textbooks: string;

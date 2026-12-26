@@ -945,36 +945,70 @@ export function ParentWorkbenchShell({
           <nav
             data-testid="parent-desktop-nav"
             aria-label={t.roles.parent}
-            className="mx-auto flex max-w-6xl items-center gap-1.5 overflow-x-auto px-8 py-1.5"
+            className="mx-auto flex max-w-6xl items-center justify-between gap-2 overflow-x-auto px-8 py-1.5 xl:max-w-7xl"
           >
-            {desktopNavItems.map((item) => {
-              const active = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  data-testid={`parent-desktop-nav-${item.id}`}
-                  aria-current={active ? "page" : undefined}
-                  onClick={() => onChangeTab(item.id)}
-                  className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 py-1.5 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
-                    active
-                      ? "border-[var(--role-border)] bg-[var(--role-soft)] font-semibold text-[var(--role-soft-ink)]"
-                      : "border-transparent text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                  }`}
-                >
-                  {item.icon}
-                  <span>{item.label}</span>
-                  {typeof item.badgeCount === "number" && item.badgeCount > 0 && (
-                    <span
-                      data-testid={`nav-badge-${item.id}`}
-                      className="inline-flex min-w-[18px] shrink-0 items-center justify-center rounded-full bg-[var(--role-primary)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--role-primary-ink)] tabular-nums"
+            <div className="flex items-center gap-1.5" data-testid="parent-desktop-nav-core">
+              {desktopNavItems
+                .filter((item) => item.id !== "textbooks")
+                .map((item) => {
+                  const active = activeTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      data-testid={`parent-desktop-nav-${item.id}`}
+                      aria-current={active ? "page" : undefined}
+                      onClick={() => onChangeTab(item.id)}
+                      className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 py-1.5 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                        active
+                          ? "border-[var(--role-border)] bg-[var(--role-soft)] font-semibold text-[var(--role-soft-ink)]"
+                          : "border-transparent text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                      }`}
                     >
-                      {item.badgeCount > 99 ? "99+" : item.badgeCount}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
+                      {item.icon}
+                      <span>{item.label}</span>
+                      {typeof item.badgeCount === "number" && item.badgeCount > 0 && (
+                        <span
+                          data-testid={`nav-badge-${item.id}`}
+                          className="inline-flex min-w-[18px] shrink-0 items-center justify-center rounded-full bg-[var(--role-primary)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--role-primary-ink)] tabular-nums"
+                        >
+                          {item.badgeCount > 99 ? "99+" : item.badgeCount}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+            </div>
+            <div
+              className="flex shrink-0 items-center gap-2 border-l border-[var(--surface-border-subtle)] pl-3"
+              data-testid="parent-desktop-nav-reference"
+            >
+              <span className="hidden text-[10px] font-semibold tracking-wider text-[var(--ink-muted)] uppercase xl:inline">
+                {t.nav.sections.parentReference}
+              </span>
+              {desktopNavItems
+                .filter((item) => item.id === "textbooks")
+                .map((item) => {
+                  const active = activeTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      data-testid={`parent-desktop-nav-${item.id}`}
+                      aria-current={active ? "page" : undefined}
+                      onClick={() => onChangeTab(item.id)}
+                      className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                        active
+                          ? "border-[var(--role-border)] bg-[var(--role-soft)] font-semibold text-[var(--role-soft-ink)]"
+                          : "border-[var(--surface-border-subtle)] bg-[var(--surface-muted)]/60 text-[var(--ink-secondary)] hover:border-[var(--surface-border)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                      }`}
+                    >
+                      {item.icon}
+                      <span>{item.label}</span>
+                    </button>
+                  );
+                })}
+            </div>
           </nav>
         </div>
       </header>
@@ -983,7 +1017,7 @@ export function ParentWorkbenchShell({
       <main
         id="main-content"
         tabIndex={-1}
-        className="parent-main-safe-bottom mx-auto w-full max-w-5xl px-4 pt-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface-canvas)] sm:px-6 sm:pt-6 lg:max-w-6xl lg:px-8 lg:pb-24"
+        className="parent-main-safe-bottom mx-auto w-full max-w-5xl px-4 pt-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface-canvas)] sm:px-6 sm:pt-5 lg:max-w-6xl lg:px-8 lg:pb-24 xl:max-w-7xl"
       >
         {(activeEntityLabel || activeTab !== "overview") && (
           <div className="hidden lg:block">

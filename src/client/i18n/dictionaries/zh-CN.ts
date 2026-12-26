@@ -39,6 +39,15 @@ export const zhCN: TranslationDictionary = {
     high: "高中部",
   },
   nav: {
+    sections: {
+      teacherCore: "核心教学",
+      teacherResources: "班级与资源",
+      teacherSystem: "校务与系统",
+      studentCore: "今日学习",
+      studentGrowth: "知识与伴学",
+      parentCore: "日常伴学",
+      parentReference: "资料参考",
+    },
     teacher: {
       overview: "教学总览",
       textbooks: "教材与课标库",

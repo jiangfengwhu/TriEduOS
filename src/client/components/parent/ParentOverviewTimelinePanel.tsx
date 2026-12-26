@@ -690,9 +690,9 @@ export function ParentOverviewTimelinePanel({
 
           {inlineAiBar}
 
-          <div className="grid gap-5 xl:grid-cols-12">
+          <div className="grid gap-6 xl:grid-cols-12">
           {/* Left Column (7/12): Grouped Growth Timeline with Vertical Rail */}
-          <section className="parent-editorial-card min-w-0 rounded-2xl p-5 xl:col-span-7">
+          <section className="parent-editorial-card min-w-0 rounded-2xl p-5 sm:p-6 xl:col-span-7">
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2">
                 <Clock className="h-4 w-4 text-[var(--role-primary)]" />

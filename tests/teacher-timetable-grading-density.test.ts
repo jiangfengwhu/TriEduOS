@@ -146,12 +146,10 @@ describe("Wave 22 Track D — 教师端全宽五日课表抽屉排课、批改�
 
   it("为教师端网格与弹性子容器补齐 min-w-0 以防止 390px 移动端横向溢出", () => {
     const msgSrc = readClientFile("src/client/components/teacher/TeacherMessagesPanel.tsx");
-    expect(msgSrc).toContain(
-      '<aside className="min-w-0 rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs lg:col-span-4">',
-    );
-    expect(msgSrc).toContain(
-      '<section className="flex min-h-[480px] max-h-[680px] min-w-0 flex-col rounded-2xl border border-slate-200 bg-white shadow-2xs lg:col-span-8">',
-    );
+    expect(msgSrc).toContain('data-testid="teacher-messages-roster-pane"');
+    expect(msgSrc).toContain("k12-card-surface min-w-0 rounded-2xl p-4 lg:col-span-4");
+    expect(msgSrc).toContain('data-testid="teacher-messages-thread-pane"');
+    expect(msgSrc).toContain("k12-card-surface flex min-h-[480px] max-h-[680px] min-w-0 flex-col rounded-2xl lg:col-span-8");
     expect(msgSrc).toContain('<div className="flex min-w-0 items-center gap-2">');
 
     const annSrc = readClientFile("src/client/components/teacher/AnnouncementsPanel.tsx");

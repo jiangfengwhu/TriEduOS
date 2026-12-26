@@ -528,10 +528,10 @@ export function StudentOverviewPanel({
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <span className="text-[11px] font-medium text-emerald-700">
+                      <span className="text-[11px] font-medium text-[var(--role-soft-ink)]">
                         {node.subjectLabel}
                       </span>
-                      <p className="truncate text-xs font-bold text-slate-900">{node.label}</p>
+                      <p className="truncate text-xs font-bold text-[var(--ink-primary)]">{node.label}</p>
                     </div>
                     <span
                       className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${badge.cls}`}
@@ -539,7 +539,7 @@ export function StudentOverviewPanel({
                       {badge.label}
                     </span>
                   </div>
-                  <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80">
+                  <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-border)]">
                     <div
                       className={`h-full rounded-full transition-all ${badge.barCls}`}
                       style={{ width: `${Math.max(6, node.pKnowPercent)}%` }}
@@ -583,10 +583,10 @@ export function StudentOverviewPanel({
         )}
       </section>
 
-      {/* Row 1: Balanced 7:3 Two-Column Layout (Left 70%: Priority Assignments; Right 30%: Notices + Today Schedule & AI Prompts) */}
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-10">
-        {/* Left Column (70%) */}
-        <section className="rounded-2xl border border-[var(--student-soft-border)] bg-[var(--surface-card)] p-5 shadow-2xs lg:col-span-7">
+      {/* Row 1: Balanced 12-Column Layout (7:5 on lg, 8:4 on xl) for Priority Assignments + Notices & Today Schedule */}
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+        {/* Left Column: Priority Assignments */}
+        <section className="k12-card-surface rounded-2xl p-5 lg:col-span-7 xl:col-span-8">
           <div className="mb-4 flex items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <ClipboardCheck className="h-5 w-5 text-[var(--role-primary)]" />
@@ -753,7 +753,7 @@ export function StudentOverviewPanel({
                                 assignmentId: asg.id,
                               });
                             }}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-white px-3.5 py-2 text-xs font-medium text-emerald-700 transition hover:bg-emerald-50"
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--role-border)] bg-[var(--surface-card)] px-3.5 py-2 text-xs font-medium text-[var(--role-soft-ink)] transition hover:bg-[var(--role-soft)]"
                           >
                             <Sparkles className="h-3.5 w-3.5" />
                             {t.student.askTutorBtn}
@@ -768,7 +768,7 @@ export function StudentOverviewPanel({
                         </span>
                         <div className="flex items-center gap-2.5">
                           {typeof asg.score === "number" && (
-                            <span className="text-xs font-bold text-emerald-700 tabular-nums">
+                            <span className="text-xs font-bold text-[var(--tone-success-ink)] tabular-nums">
                               {asg.score}/{asg.maxScore}
                             </span>
                           )}
@@ -781,7 +781,7 @@ export function StudentOverviewPanel({
                                 assignmentId: asg.id,
                               });
                             }}
-                            className="inline-flex items-center gap-1 rounded-lg bg-emerald-50/80 px-2.5 py-1.5 text-xs font-medium text-emerald-700 transition hover:bg-emerald-100"
+                            className="inline-flex items-center gap-1 rounded-lg bg-[var(--role-soft)] px-2.5 py-1.5 text-xs font-medium text-[var(--role-soft-ink)] transition hover:opacity-90"
                           >
                             <Sparkles className="h-3 w-3" />
                             {t.student.askTutorBtn}
@@ -793,7 +793,7 @@ export function StudentOverviewPanel({
                 );
               })}
               {assignments.length > todayTasks.length && (
-                <div className="flex items-center justify-between rounded-xl border border-[var(--student-soft-border)] bg-[var(--student-soft-card)] px-3.5 py-2 text-xs text-slate-600">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3.5 py-2 text-xs text-[var(--ink-secondary)]">
                   <span className="tabular-nums">
                     {locale === "en"
                       ? `Showing top ${todayTasks.length} of ${assignments.length} assignments (sorted by due date)`
@@ -802,7 +802,7 @@ export function StudentOverviewPanel({
                   <button
                     type="button"
                     onClick={() => onOpenTab("homework")}
-                    className="font-semibold text-emerald-700 hover:underline"
+                    className="font-semibold text-[var(--role-soft-ink)] hover:underline"
                   >
                     {t.student.viewAllTasks} →
                   </button>
@@ -812,13 +812,13 @@ export function StudentOverviewPanel({
           )}
         </section>
 
-        {/* Right Column (30%): Compact Class Notices + Today's Schedule & Socratic Prompts */}
-        <div className="space-y-4 lg:col-span-3">
+        {/* Right Column: Compact Class Notices + Today's Schedule */}
+        <div className="space-y-4 lg:col-span-5 xl:col-span-4">
           {/* Class Latest Notices */}
-          <section className="rounded-2xl border border-[var(--student-soft-border)] bg-white p-4 shadow-2xs">
+          <section className="k12-card-surface rounded-2xl p-4">
             <div className="mb-3 flex items-center gap-2">
-              <Megaphone className="h-4 w-4 text-amber-600" />
-              <h2 className="text-sm font-bold text-slate-900">{t.student.recentNoticesTitle}</h2>
+              <Megaphone className="h-4 w-4 text-[var(--tone-warning-ink)]" />
+              <h2 className="text-sm font-bold text-[var(--ink-primary)]">{t.student.recentNoticesTitle}</h2>
             </div>
             {announcements.length === 0 ? (
               <EmptyState illustration="notifications" title={t.common.noData} compact />
@@ -830,16 +830,16 @@ export function StudentOverviewPanel({
                     className={`rounded-xl border p-3.5 ${
                       ann.isPinned
                         ? "border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)]"
-                        : "border-[var(--student-soft-border)] bg-[var(--student-soft-card)]"
+                        : "border-[var(--surface-border-subtle)] bg-[var(--surface-muted)]/60"
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
-                      <h3 className="text-xs font-bold leading-snug text-slate-900">
+                      <h3 className="text-xs font-bold leading-snug text-[var(--ink-primary)]">
                         {pick(ann.titleZh, ann.titleEn)}
                       </h3>
                       <div className="flex shrink-0 items-center gap-1">
                         {ann.isPinned && (
-                          <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                          <span className="inline-flex items-center gap-0.5 rounded-full bg-[var(--tone-warning-bg)] px-2 py-0.5 text-[10px] font-semibold text-[var(--tone-warning-ink)]">
                             <Pin className="h-2.5 w-2.5" />
                             {t.teacher.annPinnedBadge}
                           </span>
@@ -848,8 +848,8 @@ export function StudentOverviewPanel({
                           <span
                             className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
                               ann.priority === "urgent"
-                                ? "bg-rose-100 text-rose-700"
-                                : "border border-amber-200 bg-amber-100 text-amber-800"
+                                ? "bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)]"
+                                : "border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]"
                             }`}
                           >
                             {ann.priority === "urgent"
@@ -859,7 +859,7 @@ export function StudentOverviewPanel({
                         )}
                       </div>
                     </div>
-                    <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
+                    <p className="mt-1.5 text-xs leading-relaxed text-[var(--ink-secondary)]">
                       {pick(ann.bodyZh, ann.bodyEn)}
                     </p>
                     <p className="mt-2 text-[11px] text-[var(--ink-muted)] tabular-nums">
