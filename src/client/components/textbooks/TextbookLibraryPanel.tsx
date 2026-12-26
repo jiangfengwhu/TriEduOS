@@ -1498,10 +1498,10 @@ export function TextbookLibraryPanel({
       </div>
 
       {/* Main Split: Converged Role Workbench Bookshelf + Detail & Chapter Workflow Panel */}
-      <div className="grid gap-6 lg:grid-cols-12">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         {/* Left: Converged Workbench Bookshelf Grid or Compact List */}
-        <div className={`${surfaceClass} p-4 lg:col-span-6`}>
-          <div className="mb-3 flex items-center justify-between gap-2">
+        <div className={`${surfaceClass} min-w-0 p-4 lg:col-span-6`}>
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-sm font-semibold text-[var(--ink-primary)]">
               {t.textbooks.workbenchListTitle}
             </h3>
@@ -1838,7 +1838,7 @@ export function TextbookLibraryPanel({
         </div>
 
         {/* Right: Detail & Hierarchical Chapter Tree */}
-        <div ref={detailRef} className={`${surfaceClass} p-5 lg:col-span-6`}>
+        <div ref={detailRef} className={`${surfaceClass} min-w-0 p-5 lg:col-span-6`}>
           {detailError && (
             <div className="mb-4">
               <InlineErrorAlert
@@ -1912,7 +1912,7 @@ export function TextbookLibraryPanel({
                   {pick(detail.textbook.titleZh, detail.textbook.titleEn)}
                 </h3>
 
-                <div className="mt-2 grid gap-2 text-xs text-[var(--ink-secondary)] sm:grid-cols-2">
+                <div className="mt-2 grid grid-cols-1 gap-2 text-xs text-[var(--ink-secondary)] sm:grid-cols-2">
                   <div>
                     <span className="font-semibold text-[var(--ink-primary)]">
                       {t.textbooks.editionLabel}:{" "}
@@ -1955,7 +1955,7 @@ export function TextbookLibraryPanel({
                         aria-label={t.textbooks.selectClassToBind}
                         value={targetClassId}
                         onChange={(e) => setTargetClassId(e.target.value)}
-                        className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                        className="max-w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                       >
                         {classes.map((cls) => (
                           <option key={cls.id} value={cls.id}>
@@ -2217,14 +2217,14 @@ export function TextbookLibraryPanel({
                                     [unit.id]: !isExpanded,
                                   }))
                                 }
-                                className="flex min-w-[200px] flex-1 items-center gap-2 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                                className="flex min-w-0 flex-1 items-center gap-2 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] sm:min-w-[200px]"
                               >
                                 {isExpanded ? (
                                   <ChevronDown className="h-4 w-4 shrink-0 text-[var(--ink-muted)]" />
                                 ) : (
                                   <ChevronRight className="h-4 w-4 shrink-0 text-[var(--ink-muted)]" />
                                 )}
-                                <div>
+                                <div className="min-w-0">
                                   <div className="text-sm font-semibold text-[var(--ink-primary)]">
                                     {unit.code ? `${unit.code} ` : ""}
                                     <HighlightText
@@ -2322,7 +2322,7 @@ export function TextbookLibraryPanel({
                                     return (
                                     <div key={section.id} className="space-y-2 px-4 py-3">
                                       <div className="flex flex-wrap items-start justify-between gap-2">
-                                        <div className="min-w-[200px] flex-1">
+                                        <div className="min-w-0 flex-1 sm:min-w-[200px]">
                                           <p className="text-sm font-medium text-[var(--ink-primary)]">
                                             {section.code ? `${section.code} ` : ""}
                                             <HighlightText

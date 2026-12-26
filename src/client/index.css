@@ -171,6 +171,47 @@
   --student-soft-card: #f6f5f1;
   --student-soft-border: rgba(17, 24, 39, 0.08);
 
+  /* Subject SVG Illustration Semantic Tokens (Day) */
+  --edu-illus-surface: #ffffff;
+  --edu-illus-center-dot: #ffffff;
+  --edu-illus-math-bg: #ecfdf5;
+  --edu-illus-math-border: #a7f3d0;
+  --edu-illus-math-grid: #6ee7b7;
+  --edu-illus-math-stroke: #059669;
+  --edu-illus-math-accent: #10b981;
+  --edu-illus-math-ink: #047857;
+  --edu-illus-physics-bg: #eff6ff;
+  --edu-illus-physics-border: #bfdbfe;
+  --edu-illus-physics-grid: #93c5fd;
+  --edu-illus-physics-stroke: #2563eb;
+  --edu-illus-physics-ink: #1d4ed8;
+  --edu-illus-chemistry-bg: #f0fdf4;
+  --edu-illus-chemistry-border: #bbf7d0;
+  --edu-illus-chemistry-fill: #ccfbf1;
+  --edu-illus-chemistry-stroke: #0d9488;
+  --edu-illus-chemistry-accent: #14b8a6;
+  --edu-illus-chemistry-ink: #0f766e;
+  --edu-illus-biology-bg: #ecfdf5;
+  --edu-illus-biology-border: #a7f3d0;
+  --edu-illus-biology-fill: #d1fae5;
+  --edu-illus-biology-stroke: #059669;
+  --edu-illus-biology-vein: #047857;
+  --edu-illus-biology-accent: #10b981;
+  --edu-illus-language-bg: #fffbeb;
+  --edu-illus-language-border: #fde68a;
+  --edu-illus-language-stroke: #d97706;
+  --edu-illus-language-spine: #f59e0b;
+  --edu-illus-language-line: #fcd34d;
+  --edu-illus-humanities-bg: #fff7ed;
+  --edu-illus-humanities-border: #fed7aa;
+  --edu-illus-humanities-stroke: #ea580c;
+  --edu-illus-humanities-meridian: #fb923c;
+  --edu-illus-humanities-lat: #fdba74;
+  --edu-illus-general-bg: #f0fdf4;
+  --edu-illus-general-border: #bbf7d0;
+  --edu-illus-general-stroke: #10b981;
+  --edu-illus-general-accent: #10b981;
+
   --auth-bg:
     linear-gradient(to right, var(--auth-grid-line) 1px, transparent 1px),
     linear-gradient(to bottom, var(--auth-grid-line) 1px, transparent 1px),
@@ -253,6 +294,47 @@
   /* Student Warm Card Surface (Dark) */
   --student-soft-card: #141418;
   --student-soft-border: rgba(255, 255, 255, 0.08);
+
+  /* Subject SVG Illustration Semantic Tokens (Dark — Low-Glare Matte Surfaces) */
+  --edu-illus-surface: #18181d;
+  --edu-illus-center-dot: #111114;
+  --edu-illus-math-bg: #0f1f1a;
+  --edu-illus-math-border: #1b4332;
+  --edu-illus-math-grid: #235342;
+  --edu-illus-math-stroke: #34d399;
+  --edu-illus-math-accent: #6ee7b7;
+  --edu-illus-math-ink: #6ee7b7;
+  --edu-illus-physics-bg: #0f1729;
+  --edu-illus-physics-border: #1e3a5f;
+  --edu-illus-physics-grid: #2a4a78;
+  --edu-illus-physics-stroke: #60a5fa;
+  --edu-illus-physics-ink: #93c5fd;
+  --edu-illus-chemistry-bg: #0d1f1e;
+  --edu-illus-chemistry-border: #194441;
+  --edu-illus-chemistry-fill: #134e4a;
+  --edu-illus-chemistry-stroke: #2dd4bf;
+  --edu-illus-chemistry-accent: #5eead4;
+  --edu-illus-chemistry-ink: #5eead4;
+  --edu-illus-biology-bg: #0f1f1a;
+  --edu-illus-biology-border: #1b4332;
+  --edu-illus-biology-fill: #143528;
+  --edu-illus-biology-stroke: #34d399;
+  --edu-illus-biology-vein: #6ee7b7;
+  --edu-illus-biology-accent: #34d399;
+  --edu-illus-language-bg: #1f190e;
+  --edu-illus-language-border: #4a3717;
+  --edu-illus-language-stroke: #f59e0b;
+  --edu-illus-language-spine: #fbbf24;
+  --edu-illus-language-line: #78581f;
+  --edu-illus-humanities-bg: #20150e;
+  --edu-illus-humanities-border: #4d2d18;
+  --edu-illus-humanities-stroke: #fb923c;
+  --edu-illus-humanities-meridian: #f97316;
+  --edu-illus-humanities-lat: #9a4b1f;
+  --edu-illus-general-bg: #0f1f1a;
+  --edu-illus-general-border: #1b4332;
+  --edu-illus-general-stroke: #34d399;
+  --edu-illus-general-accent: #34d399;
 
   --auth-bg:
     linear-gradient(to right, var(--auth-grid-line) 1px, transparent 1px),
