@@ -8,11 +8,13 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 )
 
-func TestNewDefaultToolRegistry_HasAll35Tools(t *testing.T) {
+func TestNewDefaultToolRegistry_HasAll38Tools(t *testing.T) {
 	reg := NewDefaultToolRegistry()
 	all := reg.ListAll()
 	expected := []string{
 		"get_timetable",
+		"get_child_timetable_overrides",
+		"acknowledge_parent_announcement",
 		"list_pending_leaves_and_announcements",
 		"publish_announcement",
 		"remind_unread_parents",
@@ -32,6 +34,7 @@ func TestNewDefaultToolRegistry_HasAll35Tools(t *testing.T) {
 		"generate_weak_point_practice",
 		"add_student_mistake",
 		"get_child_companion_overview",
+		"get_child_behavior_praise",
 		"list_class_students_and_parents",
 		"send_home_school_message",
 		"list_and_ack_notifications",
@@ -49,8 +52,8 @@ func TestNewDefaultToolRegistry_HasAll35Tools(t *testing.T) {
 		"update_class_gradebook_weights",
 	}
 
-	if len(all) != 35 {
-		t.Fatalf("expected 35 registered tools, got %d", len(all))
+	if len(all) != 38 {
+		t.Fatalf("expected 38 registered tools, got %d", len(all))
 	}
 	for _, name := range expected {
 		if reg.Get(name) == nil {
@@ -62,6 +65,55 @@ func TestNewDefaultToolRegistry_HasAll35Tools(t *testing.T) {
 	teacher := &auth.AuthUser{ID: "t-1", Role: "teacher", SchoolID: "sch-1"}
 	parent := &auth.AuthUser{ID: "p-1", Role: "parent", SchoolID: "sch-1"}
 	student := &auth.AuthUser{ID: "s-1", Role: "student", SchoolID: "sch-1"}
+	admin := &auth.AuthUser{ID: "a-1", Role: "admin", SchoolID: "sch-1"}
+
+	// Verify parent role now has exactly 11 tools (8 baseline + 3 Wave #122 tools)
+	parentTools := reg.ListToolsForUser(parent)
+	if len(parentTools) != 11 {
+		names := make([]string, 0, len(parentTools))
+		for _, pt := range parentTools {
+			names = append(names, pt.Name)
+		}
+		t.Fatalf("expected parent role to have 11 tools, got %d: %v", len(parentTools), names)
+	}
+	wave122ParentOnly := map[string]bool{
+		"get_child_behavior_praise":       true,
+		"get_child_timetable_overrides":   true,
+		"acknowledge_parent_announcement": true,
+	}
+	parentVisible := map[string]bool{}
+	for _, pt := range parentTools {
+		parentVisible[pt.Name] = true
+	}
+	for name := range wave122ParentOnly {
+		if !parentVisible[name] {
+			t.Fatalf("expected parent to see Wave #122 tool %q", name)
+		}
+	}
+	for _, u := range []*auth.AuthUser{teacher, student, admin} {
+		for _, vt := range reg.ListToolsForUser(u) {
+			if wave122ParentOnly[vt.Name] {
+				t.Fatalf("role %s must not see parent-only Wave #122 tool %q", u.Role, vt.Name)
+			}
+		}
+	}
+
+	// Verify HITL policy for Wave #122 parent tools
+	if p := EvaluateHitlPolicy(reg.Get("get_child_behavior_praise"), map[string]any{}); p.RequiresConfirmation || p.EffectiveRiskLevel != RiskRead {
+		t.Fatalf("expected get_child_behavior_praise to be read-only without confirmation, got %+v", p)
+	}
+	if p := EvaluateHitlPolicy(reg.Get("get_child_timetable_overrides"), map[string]any{}); p.RequiresConfirmation || p.EffectiveRiskLevel != RiskRead {
+		t.Fatalf("expected get_child_timetable_overrides to be read-only without confirmation, got %+v", p)
+	}
+	ackPolicy := EvaluateHitlPolicy(reg.Get("acknowledge_parent_announcement"), map[string]any{
+		"announcementId": "ann_01",
+	})
+	if !ackPolicy.RequiresConfirmation || ackPolicy.EffectiveRiskLevel != RiskWrite {
+		t.Fatalf("expected acknowledge_parent_announcement to require write confirmation, got %+v", ackPolicy)
+	}
+	if len(ackPolicy.EditableFields) == 0 {
+		t.Fatalf("expected acknowledge_parent_announcement to expose editable fields")
+	}
 	studentOnly := map[string]bool{
 		"start_or_resume_socratic_tutor": true,
 		"generate_weak_point_practice":   true,

@@ -76,6 +76,7 @@ func (h *CommunicationHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.GET("/parent/children/:studentId/hub", parentOnly, h.getChildHub)
 	api.GET("/parent/children/:studentId/reports", parentOnly, h.listWeeklyReports)
 	api.GET("/parent/children/:studentId/reports/:reportId", parentOnly, h.getWeeklyReport)
+	api.PATCH("/parent/children/:studentId/reports/:reportId/checklist", parentOnly, h.updateWeeklyReportChecklist)
 }
 
 func (h *CommunicationHandler) listNotifications(c *gin.Context) {
@@ -386,4 +387,26 @@ func (h *CommunicationHandler) getWeeklyReport(c *gin.Context) {
 	user := h.currentUser(c)
 	rep, err := h.svc.GetWeeklyReport(c.Request.Context(), user, c.Param("studentId"), c.Param("reportId"))
 	h.writeJSON(c, http.StatusOK, gin.H{"report": rep}, err)
+}
+
+func (h *CommunicationHandler) updateWeeklyReportChecklist(c *gin.Context) {
+	user := h.currentUser(c)
+	var in struct {
+		ActionIDs []string `json:"actionIds"`
+	}
+	if !h.bindJSON(c, &in, false) {
+		return
+	}
+	reportID := c.Param("reportId")
+	checklistState, err := h.svc.UpdateWeeklyReportChecklist(
+		c.Request.Context(),
+		user,
+		c.Param("studentId"),
+		reportID,
+		in.ActionIDs,
+	)
+	h.writeJSON(c, http.StatusOK, gin.H{
+		"reportId":       reportID,
+		"checklistState": checklistState,
+	}, err)
 }

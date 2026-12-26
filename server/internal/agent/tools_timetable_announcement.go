@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
@@ -16,6 +17,8 @@ import (
 func TimetableAnnouncementTools() []*ToolDefinition {
 	return []*ToolDefinition{
 		getTimetableTool(),
+		getChildTimetableOverridesTool(),
+		acknowledgeParentAnnouncementTool(),
 		listPendingLeavesAndAnnouncementsTool(),
 		publishAnnouncementTool(),
 		remindUnreadParentsTool(),
@@ -497,6 +500,308 @@ func listPendingLeavesAndAnnouncementsTool() *ToolDefinition {
 					"leaveRequests": leaveData,
 					"announcements": annData,
 				},
+			}, nil
+		},
+	}
+}
+
+func formatOverrideTypeLabel(overrideType string) string {
+	switch strings.ToLower(strings.TrimSpace(overrideType)) {
+	case "substitute":
+		return "代课"
+	case "cancel", "cancelled":
+		return "停课"
+	case "reschedule", "swap", "move":
+		return "调课"
+	default:
+		if strings.TrimSpace(overrideType) != "" {
+			return overrideType
+		}
+		return "临时调整"
+	}
+}
+
+func getChildTimetableOverridesTool() *ToolDefinition {
+	return &ToolDefinition{
+		Name:         "get_child_timetable_overrides",
+		Description:  "家长查询已绑定子女所在班级在指定日期区间内的单日临时调课、代课或停课覆盖记录。",
+		Category:     CategoryTimetableAnnouncement,
+		AllowedRoles: []string{"parent"},
+		RiskLevel:    RiskRead,
+		InputSchema: JSONSchema{
+			Type:                 "object",
+			AdditionalProperties: new(false),
+			Properties: map[string]*JSONSchema{
+				"studentId": {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "已绑定子女的学生 ID（省略时自动选取第一位已绑定子女）"},
+				"fromDate":  {Type: "string", Pattern: `^\d{4}-\d{2}-\d{2}$`, Description: "起始日期（YYYY-MM-DD，省略时默认今天）"},
+				"toDate":    {Type: "string", Pattern: `^\d{4}-\d{2}-\d{2}$`, Description: "结束日期（YYYY-MM-DD，省略时默认未来 7 天）"},
+			},
+		},
+		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {
+			if sid := strArg(args, "studentId"); sid != "" {
+				return AssertParentLinkedToChild(ctx, execCtx, sid)
+			}
+			return nil
+		},
+		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
+			if execCtx.Services == nil || execCtx.Services.TimetableSvc == nil || execCtx.Services.AuthSvc == nil || execCtx.Services.ClassRepo == nil {
+				return ToolHandlerResult{}, NewGuardError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "临时调代课查询服务暂不可用")
+			}
+
+			children, err := execCtx.Services.AuthSvc.ListLinkedChildren(ctx, execCtx.User)
+			if err != nil {
+				return ToolHandlerResult{}, err
+			}
+			if len(children) == 0 {
+				return ToolHandlerResult{
+					CardType: "timetable_overrides",
+					Title:    "临时调代课安排",
+					Summary:  "当前家长账号尚未绑定任何子女，暂无可查询的班级调代课记录。",
+					Metrics:  []ResultCardMetric{{Label: "已绑定子女", Value: 0}},
+					Items:    []ResultCardItem{},
+					Data:     map[string]any{"overrides": []any{}},
+				}, nil
+			}
+
+			targetStudentID := strArg(args, "studentId")
+			if targetStudentID == "" {
+				targetStudentID = children[0].StudentID
+			}
+			if err := AssertParentLinkedToChild(ctx, execCtx, targetStudentID); err != nil {
+				return ToolHandlerResult{}, err
+			}
+
+			fromDate := strArg(args, "fromDate")
+			toDate := strArg(args, "toDate")
+			if fromDate == "" && toDate == "" {
+				now := time.Now()
+				fromDate = now.Format("2006-01-02")
+				toDate = now.AddDate(0, 0, 7).Format("2006-01-02")
+			}
+
+			studentUser := &auth.AuthUser{
+				ID:       targetStudentID,
+				Role:     "student",
+				SchoolID: execCtx.User.SchoolID,
+			}
+			classes, err := execCtx.Services.ClassRepo.ListClassesForUser(ctx, studentUser)
+			if err != nil {
+				return ToolHandlerResult{}, err
+			}
+
+			allOverrides := make([]repository.TimetableDateOverride, 0)
+			for _, cls := range classes {
+				overrides, oErr := execCtx.Services.TimetableSvc.ListClassTimetableOverrides(ctx, execCtx.User, cls.ID, fromDate, toDate)
+				if oErr != nil {
+					return ToolHandlerResult{}, oErr
+				}
+				allOverrides = append(allOverrides, overrides...)
+			}
+
+			cancelCount := 0
+			adjustCount := 0
+			mapped := make([]ResultCardItem, 0, len(allOverrides))
+			for _, ov := range allOverrides {
+				typeLabel := formatOverrideTypeLabel(ov.OverrideType)
+				if strings.EqualFold(ov.OverrideType, "cancel") || strings.EqualFold(ov.OverrideType, "cancelled") {
+					cancelCount++
+				} else {
+					adjustCount++
+				}
+				timeSpan := strings.TrimSpace(ov.StartTime)
+				if strings.TrimSpace(ov.EndTime) != "" {
+					timeSpan = fmt.Sprintf("%s-%s", strings.TrimSpace(ov.StartTime), strings.TrimSpace(ov.EndTime))
+				}
+				titleParts := []string{ov.OverrideDate}
+				if strings.TrimSpace(ov.PeriodLabel) != "" {
+					titleParts = append(titleParts, strings.TrimSpace(ov.PeriodLabel))
+				}
+				if timeSpan != "" {
+					titleParts = append(titleParts, timeSpan)
+				}
+				if strings.TrimSpace(ov.Subject) != "" {
+					titleParts = append(titleParts, strings.TrimSpace(ov.Subject))
+				}
+				subParts := make([]string, 0, 4)
+				if strings.TrimSpace(ov.ClassName) != "" {
+					subParts = append(subParts, strings.TrimSpace(ov.ClassName))
+				}
+				if strings.TrimSpace(ov.TeacherName) != "" {
+					subParts = append(subParts, "任课："+strings.TrimSpace(ov.TeacherName))
+				}
+				if strings.TrimSpace(ov.Room) != "" {
+					subParts = append(subParts, "教室："+strings.TrimSpace(ov.Room))
+				}
+				if strings.TrimSpace(ov.Reason) != "" {
+					subParts = append(subParts, "说明："+truncateRunes(strings.TrimSpace(ov.Reason), 80))
+				}
+				mapped = append(mapped, ResultCardItem{
+					ID:       ov.ID,
+					Title:    strings.Join(titleParts, " · "),
+					Subtitle: strings.Join(subParts, " · "),
+					Badge:    typeLabel,
+					Meta: map[string]any{
+						"classId":      ov.ClassID,
+						"overrideDate": ov.OverrideDate,
+						"overrideType": ov.OverrideType,
+						"subject":      ov.Subject,
+					},
+				})
+			}
+
+			items, total, truncated := TruncateItems(mapped, execCtx.MaxListItems)
+			tCopy := total
+			rangeText := "近期"
+			if fromDate != "" && toDate != "" {
+				rangeText = fmt.Sprintf("%s 至 %s", fromDate, toDate)
+			} else if fromDate != "" {
+				rangeText = fromDate + " 起"
+			} else if toDate != "" {
+				rangeText = "截至 " + toDate
+			}
+
+			summary := fmt.Sprintf("%s 共有 %d 条临时调代课记录（调课/代课 %d 条，停课 %d 条）。", rangeText, total, adjustCount, cancelCount)
+			if total == 0 {
+				summary = fmt.Sprintf("%s 暂无临时调课、代课或停课记录，按原周课表正常上课。", rangeText)
+			}
+
+			return ToolHandlerResult{
+				CardType: "timetable_overrides",
+				Title:    "单日临时调代课记录",
+				Summary:  summary,
+				Metrics: []ResultCardMetric{
+					{Label: "调代课总数", Value: total, Unit: "条"},
+					{Label: "调课/代课", Value: adjustCount, Unit: "条"},
+					{Label: "停课取消", Value: cancelCount, Unit: "条"},
+				},
+				Items:      items,
+				TotalCount: &tCopy,
+				Truncated:  truncated,
+				FollowUpChips: []ResultCardFollowUpChip{
+					{
+						ID:     "view-regular-timetable",
+						Label:  "查看常规周课表",
+						Prompt: "查看孩子本周常规课表安排",
+					},
+					{
+						ID:     "view-child-praise",
+						Label:  "查看近期课堂表扬",
+						Prompt: "查看孩子近期获得的课堂表扬和成长记录",
+					},
+					{
+						ID:     "ack-unread-announcements",
+						Label:  "确认未读学校公告回执",
+						Prompt: "帮我查看并确认未读的学校公告回执",
+					},
+				},
+				Data: map[string]any{
+					"studentId": targetStudentID,
+					"fromDate":  fromDate,
+					"toDate":    toDate,
+					"overrides": allOverrides,
+				},
+			}, nil
+		},
+	}
+}
+
+func acknowledgeParentAnnouncementTool() *ToolDefinition {
+	return &ToolDefinition{
+		Name:                 "acknowledge_parent_announcement",
+		Description:          "经家长确认后提交指定学校或班级公告的正式已读回执，并返回回执确认时间。",
+		Category:             CategoryTimetableAnnouncement,
+		AllowedRoles:         []string{"parent"},
+		RiskLevel:            RiskWrite,
+		RequiresConfirmation: true,
+		InputSchema: JSONSchema{
+			Type:                 "object",
+			AdditionalProperties: new(false),
+			Required:             []string{"announcementId"},
+			Properties: map[string]*JSONSchema{
+				"announcementId": {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "待确认已读回执的学校公告 ID"},
+				"studentId":      {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "可选，关联的已绑定子女学生 ID"},
+			},
+		},
+		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {
+			if sid := strArg(args, "studentId"); sid != "" {
+				if err := AssertParentLinkedToChild(ctx, execCtx, sid); err != nil {
+					return err
+				}
+			}
+			annID := strArg(args, "announcementId")
+			if annID == "" {
+				return NewGuardError(http.StatusBadRequest, "INVALID_ARGUMENT", "announcementId 不能为空")
+			}
+			if execCtx.Services != nil && execCtx.Services.CommRepo != nil && execCtx.Services.CommRepo.Pool() != nil {
+				rec, err := execCtx.Services.CommRepo.GetAnnouncementByID(ctx, annID)
+				if err != nil {
+					return err
+				}
+				if rec.SchoolID != execCtx.User.SchoolID {
+					return NewGuardError(http.StatusForbidden, "FORBIDDEN", "无权访问其他学校的公告")
+				}
+				if rec.ClassID != nil && strings.TrimSpace(*rec.ClassID) != "" {
+					if err := AssertCanReadClass(ctx, execCtx, strings.TrimSpace(*rec.ClassID)); err != nil {
+						return err
+					}
+				} else if rec.Audience != "all" && rec.Audience != "parents" {
+					return NewGuardError(http.StatusForbidden, "FORBIDDEN", "该公告不对家长开放回执确认")
+				}
+			}
+			return nil
+		},
+		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
+			if execCtx.Services == nil || execCtx.Services.CommSvc == nil {
+				return ToolHandlerResult{}, NewGuardError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "公告回执服务暂不可用")
+			}
+			if sid := strArg(args, "studentId"); sid != "" {
+				if err := AssertParentLinkedToChild(ctx, execCtx, sid); err != nil {
+					return ToolHandlerResult{}, err
+				}
+			}
+			annID := strArg(args, "announcementId")
+			res, err := execCtx.Services.CommSvc.AcknowledgeAnnouncement(ctx, execCtx.User, annID)
+			if err != nil {
+				return ToolHandlerResult{}, err
+			}
+			ackAt, _ := res["acknowledgedAt"].(string)
+			summary := fmt.Sprintf("已完成学校公告 %s 的家长已读回执确认。", annID)
+			if strings.TrimSpace(ackAt) != "" {
+				summary = fmt.Sprintf("已完成学校公告 %s 的家长已读回执确认（确认时间：%s）。", annID, ackAt)
+			}
+			return ToolHandlerResult{
+				CardType: "announcement_receipt",
+				Title:    "学校公告回执已确认",
+				Summary:  summary,
+				Metrics: []ResultCardMetric{
+					{Label: "回执状态", Value: "已确认", Tone: "success"},
+				},
+				Items: []ResultCardItem{
+					{
+						ID:       annID,
+						Title:    fmt.Sprintf("公告 %s 已读回执", annID),
+						Subtitle: fmt.Sprintf("确认时间：%s", ackAt),
+						Badge:    "已确认",
+						Meta: map[string]any{
+							"announcementId": annID,
+							"acknowledged":   true,
+							"acknowledgedAt": ackAt,
+						},
+					},
+				},
+				FollowUpChips: []ResultCardFollowUpChip{
+					{
+						ID:     "view-child-praise-after-ack",
+						Label:  "查看近期课堂表扬",
+						Prompt: "查看孩子近期获得的课堂表扬和成长记录",
+					},
+					{
+						ID:     "check-overrides-after-ack",
+						Label:  "核对本周临时调代课",
+						Prompt: "帮我核对孩子本周是否有临时调课、代课或停课安排",
+					},
+				},
+				Data: res,
 			}, nil
 		},
 	}

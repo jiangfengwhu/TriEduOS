@@ -2047,11 +2047,20 @@ export function fetchParentChildHub(
   );
 }
 
+export type ParentWeeklyReportWithChecklist = ParentWeeklyReportItem & {
+  checklistState?: string[];
+};
+
+export interface UpdateParentWeeklyReportChecklistResponse {
+  reportId: string;
+  checklistState: string[];
+}
+
 export function listParentWeeklyReports(
   studentId: string,
   signal?: AbortSignal,
-): Promise<{ reports: ParentWeeklyReportItem[] }> {
-  return requestJson<{ reports: ParentWeeklyReportItem[] }>(
+): Promise<{ reports: ParentWeeklyReportWithChecklist[] }> {
+  return requestJson<{ reports: ParentWeeklyReportWithChecklist[] }>(
     `/parent/children/${encodeURIComponent(studentId)}/reports`,
     { signal },
   );
@@ -2060,12 +2069,26 @@ export function listParentWeeklyReports(
 export function generateParentWeeklyReportApi(
   studentId: string,
   payload: GenerateParentWeeklyReportRequest,
-): Promise<{ report: ParentWeeklyReportItem }> {
-  return requestJson<{ report: ParentWeeklyReportItem }>(
+): Promise<{ report: ParentWeeklyReportWithChecklist }> {
+  return requestJson<{ report: ParentWeeklyReportWithChecklist }>(
     `/parent/children/${encodeURIComponent(studentId)}/reports/generate`,
     {
       method: "POST",
       body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function updateParentWeeklyReportChecklist(
+  studentId: string,
+  reportId: string,
+  actionIds: string[],
+): Promise<UpdateParentWeeklyReportChecklistResponse> {
+  return requestJson<UpdateParentWeeklyReportChecklistResponse>(
+    `/parent/children/${encodeURIComponent(studentId)}/reports/${encodeURIComponent(reportId)}/checklist`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({ actionIds }),
     },
   );
 }

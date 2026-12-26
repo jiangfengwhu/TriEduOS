@@ -31,7 +31,12 @@ import { useAgentContextBridge } from "../../agent/useAgentContextBridge";
 import { useI18n } from "../../i18n/context";
 import { getActiveProviderRequestConfig } from "../../lib/ai-settings";
 import { AIFallbackBanner } from "../AIFallbackBanner";
-import { generateParentWeeklyReportApi, listParentWeeklyReports } from "../../lib/api";
+import {
+  generateParentWeeklyReportApi,
+  listParentWeeklyReports,
+  type ParentWeeklyReportWithChecklist,
+  updateParentWeeklyReportChecklist,
+} from "../../lib/api";
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import { formatIsoDateOnly, getWeeklyPresetMatch } from "../../lib/ui-semantics";
 import { isAbortError } from "../../lib/useAsyncResource";
@@ -92,6 +97,40 @@ export function loadChecklistState(
   }
 }
 
+const MAX_CHECKLIST_ITEMS = 50;
+const MAX_CHECKLIST_ACTION_ID_LEN = 64;
+
+export function normalizeChecklistActionIds(ids: readonly unknown[] | null | undefined): string[] {
+  if (!Array.isArray(ids)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of ids) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim();
+    if (!trimmed || trimmed.length > MAX_CHECKLIST_ACTION_ID_LEN) continue;
+    if (seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+    if (out.length >= MAX_CHECKLIST_ITEMS) break;
+  }
+  return out;
+}
+
+export function resolveInitialChecklistState(
+  cloudState: readonly string[] | null | undefined,
+  localState: readonly string[] | null | undefined,
+): { initialChecked: string[]; shouldMigrateToCloud: boolean } {
+  const normalizedCloud = normalizeChecklistActionIds(cloudState);
+  if (normalizedCloud.length > 0) {
+    return { initialChecked: normalizedCloud, shouldMigrateToCloud: false };
+  }
+  const normalizedLocal = normalizeChecklistActionIds(localState);
+  if (normalizedLocal.length > 0) {
+    return { initialChecked: normalizedLocal, shouldMigrateToCloud: true };
+  }
+  return { initialChecked: [], shouldMigrateToCloud: false };
+}
+
 export function saveChecklistState(
   storage: Pick<Storage, "setItem"> | null | undefined,
   studentId: string,
@@ -120,10 +159,10 @@ export function computeMistakeMasteryDelta(
   return curPct - prevPct;
 }
 
-export function upsertWeeklyReportInList(
-  reports: ParentWeeklyReportItem[],
-  nextReport: ParentWeeklyReportItem,
-): { reports: ParentWeeklyReportItem[]; replaced: boolean } {
+export function upsertWeeklyReportInList<T extends ParentWeeklyReportItem>(
+  reports: T[],
+  nextReport: T,
+): { reports: T[]; replaced: boolean } {
   let replaced = false;
   const remaining = reports.filter((item) => {
     const sameId = item.id === nextReport.id;
@@ -317,7 +356,7 @@ export function ParentWeeklyReportPanel({
   const defaults = useMemo(() => getThisWeekRange(), []);
   const isEn = locale === "en";
 
-  const [reports, setReports] = useState<ParentWeeklyReportItem[]>([]);
+  const [reports, setReports] = useState<ParentWeeklyReportWithChecklist[]>([]);
   const [selectedReportId, setSelectedReportId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [generating, setGenerating] = useState(false);
@@ -329,10 +368,19 @@ export function ParentWeeklyReportPanel({
   const [copyFailed, setCopyFailed] = useState(false);
   const [trendFocus, setTrendFocus] = useState<TrendFocusMetric>("all");
   const [checkedActionIds, setCheckedActionIds] = useState<string[]>([]);
+  const [syncingChecklist, setSyncingChecklist] = useState(false);
+  const [checklistSyncError, setChecklistSyncError] = useState<{
+    message: string;
+    failedActionId: string;
+  } | null>(null);
   const [sessionInitialPrompt, setSessionInitialPrompt] = useState<string | null>(null);
 
   const activeStudentIdRef = useRef<string | undefined>(studentId);
   activeStudentIdRef.current = studentId;
+  const checkedActionIdsRef = useRef<string[]>(checkedActionIds);
+  checkedActionIdsRef.current = checkedActionIds;
+  const migratedReportKeysRef = useRef<Set<string>>(new Set());
+  const checklistRequestSeqRef = useRef(0);
   const consumeInitialPromptRef = useRef(onConsumeInitialPrompt);
   consumeInitialPromptRef.current = onConsumeInitialPrompt;
 
@@ -424,29 +472,127 @@ export function ParentWeeklyReportPanel({
   }
 
   const activeReport = reports.find((r) => r.id === selectedReportId) ?? reports[0] ?? null;
+  const activeReportId = activeReport?.id ?? null;
+  const activeReportCloudChecklist = activeReport?.checklistState;
 
-  // Load persisted checklist state whenever studentId or activeReport changes
+  // Load persisted checklist state whenever studentId or activeReport changes.
+  // Prefer cloud state; if cloud is empty and legacy localStorage has entries, silently migrate once.
   useEffect(() => {
-    if (!studentId || !activeReport) {
+    setChecklistSyncError(null);
+    if (!studentId || !activeReportId) {
       setCheckedActionIds([]);
       return;
     }
     const storage = typeof window !== "undefined" ? window.localStorage : null;
-    setCheckedActionIds(loadChecklistState(storage, studentId, activeReport.id));
-  }, [studentId, activeReport]);
+    const localState = loadChecklistState(storage, studentId, activeReportId);
+    const { initialChecked, shouldMigrateToCloud } = resolveInitialChecklistState(
+      activeReportCloudChecklist,
+      localState,
+    );
+    setCheckedActionIds(initialChecked);
+    checkedActionIdsRef.current = initialChecked;
+
+    if (!shouldMigrateToCloud && initialChecked.length > 0) {
+      saveChecklistState(storage, studentId, activeReportId, initialChecked);
+    }
+
+    const migrationKey = `${studentId}:${activeReportId}`;
+    if (shouldMigrateToCloud && !migratedReportKeysRef.current.has(migrationKey)) {
+      migratedReportKeysRef.current.add(migrationKey);
+      let cancelled = false;
+      void updateParentWeeklyReportChecklist(studentId, activeReportId, initialChecked)
+        .then((res) => {
+          if (cancelled || activeStudentIdRef.current !== studentId) return;
+          const synced = normalizeChecklistActionIds(res.checklistState);
+          saveChecklistState(storage, studentId, activeReportId, synced);
+          setReports((prev) =>
+            prev.map((item) =>
+              item.id === activeReportId ? { ...item, checklistState: synced } : item,
+            ),
+          );
+        })
+        .catch(() => {
+          // Silent best-effort migration; keep local fallback until next manual toggle
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+  }, [studentId, activeReportId, activeReportCloudChecklist]);
 
   const handleToggleAction = useCallback(
     (actionId: string) => {
-      if (!studentId || !activeReport) return;
-      setCheckedActionIds((prev) => {
-        const exists = prev.includes(actionId);
-        const next = exists ? prev.filter((id) => id !== actionId) : [...prev, actionId];
-        const storage = typeof window !== "undefined" ? window.localStorage : null;
-        saveChecklistState(storage, studentId, activeReport.id, next);
-        return next;
-      });
+      if (!studentId || !activeReportId) return;
+      const targetStudentId = studentId;
+      const targetReportId = activeReportId;
+      const storage = typeof window !== "undefined" ? window.localStorage : null;
+      const prev = checkedActionIdsRef.current;
+      const exists = prev.includes(actionId);
+      const next = normalizeChecklistActionIds(
+        exists ? prev.filter((id) => id !== actionId) : [...prev, actionId],
+      );
+
+      // Optimistic UI & local cache update
+      const requestSeq = ++checklistRequestSeqRef.current;
+      checkedActionIdsRef.current = next;
+      setCheckedActionIds(next);
+      setChecklistSyncError(null);
+      setSyncingChecklist(true);
+      saveChecklistState(storage, targetStudentId, targetReportId, next);
+      setReports((prevReports) =>
+        prevReports.map((item) =>
+          item.id === targetReportId ? { ...item, checklistState: next } : item,
+        ),
+      );
+
+      void updateParentWeeklyReportChecklist(targetStudentId, targetReportId, next)
+        .then((res) => {
+          if (
+            checklistRequestSeqRef.current !== requestSeq ||
+            activeStudentIdRef.current !== targetStudentId
+          ) {
+            return;
+          }
+          const synced = normalizeChecklistActionIds(res.checklistState);
+          checkedActionIdsRef.current = synced;
+          setCheckedActionIds(synced);
+          saveChecklistState(storage, targetStudentId, targetReportId, synced);
+          setReports((prevReports) =>
+            prevReports.map((item) =>
+              item.id === targetReportId ? { ...item, checklistState: synced } : item,
+            ),
+          );
+        })
+        .catch(() => {
+          if (
+            checklistRequestSeqRef.current !== requestSeq ||
+            activeStudentIdRef.current !== targetStudentId
+          ) {
+            return;
+          }
+          // Roll back optimistic state on sync failure and invite gentle retry
+          checkedActionIdsRef.current = prev;
+          setCheckedActionIds(prev);
+          saveChecklistState(storage, targetStudentId, targetReportId, prev);
+          setReports((prevReports) =>
+            prevReports.map((item) =>
+              item.id === targetReportId ? { ...item, checklistState: prev } : item,
+            ),
+          );
+          setChecklistSyncError({
+            message: isEn
+              ? "Could not sync this check-in just now. Your previous state was restored — please try again."
+              : "刚才的打卡同步未完成，已恢复原状态，请稍后重试。",
+            failedActionId: actionId,
+          });
+        })
+        .finally(() => {
+          if (checklistRequestSeqRef.current === requestSeq) {
+            setSyncingChecklist(false);
+          }
+        });
     },
-    [studentId, activeReport],
+    [studentId, activeReportId, isEn],
   );
 
   const actionItems = useMemo(() => {
@@ -1189,13 +1335,34 @@ export function ParentWeeklyReportPanel({
                   </div>
                   {actionItems.length > 0 && (
                     <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--role-border)] bg-[var(--surface-card)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--parent-soft-pill-ink)] tabular-nums">
-                      <CheckCircle2 className="h-3.5 w-3.5 text-[var(--tone-success-ink)]" />
+                      {syncingChecklist ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--role-primary)]" />
+                      ) : (
+                        <CheckCircle2 className="h-3.5 w-3.5 text-[var(--tone-success-ink)]" />
+                      )}
                       {isEn
                         ? `${completedActionsCount}/${actionItems.length} Checked`
                         : `本周伴学打卡 ${completedActionsCount}/${actionItems.length}`}
                     </span>
                   )}
                 </div>
+
+                {checklistSyncError && (
+                  <div
+                    role="status"
+                    data-testid="parent-weekly-checklist-sync-error"
+                    className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-3 py-2 text-xs text-[var(--tone-warning-ink)]"
+                  >
+                    <span>{checklistSyncError.message}</span>
+                    <button
+                      type="button"
+                      onClick={() => handleToggleAction(checklistSyncError.failedActionId)}
+                      className="rounded-lg border border-[var(--tone-warning-border)] bg-[var(--surface-card)] px-2.5 py-1 text-[11px] font-semibold text-[var(--tone-warning-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                    >
+                      {isEn ? "Retry" : "重试"}
+                    </button>
+                  </div>
+                )}
 
                 {actionItems.length > 0 && (
                   <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-[var(--surface-border)]">

@@ -1777,6 +1777,7 @@ type ParentWeeklyReportItem struct {
 	WeakPoints      []string       `json:"weakPoints"`
 	StudyHabits     []string       `json:"studyHabits"`
 	ParentTips      []string       `json:"parentTips"`
+	ChecklistState  []string       `json:"checklistState"`
 	MetricsSnapshot map[string]any `json:"metricsSnapshot"`
 	AIProvider      *string        `json:"aiProvider"`
 	AIModel         *string        `json:"aiModel"`
@@ -1786,14 +1787,14 @@ type ParentWeeklyReportItem struct {
 
 func scanWeeklyReport(row pgx.Row) (*ParentWeeklyReportItem, error) {
 	var (
-		rep                                    ParentWeeklyReportItem
-		hiJSON, wpJSON, shJSON, ptJSON, msJSON string
-		usedFallback                           int
-		createdAt                              time.Time
+		rep                                               ParentWeeklyReportItem
+		hiJSON, wpJSON, shJSON, ptJSON, csJSON, msJSON    string
+		usedFallback                                      int
+		createdAt                                         time.Time
 	)
 	if err := row.Scan(
 		&rep.ID, &rep.StudentUserID, &rep.ParentUserID, &rep.Locale, &rep.WeekStart, &rep.WeekEnd,
-		&rep.Title, &rep.Summary, &hiJSON, &wpJSON, &shJSON, &ptJSON, &msJSON,
+		&rep.Title, &rep.Summary, &hiJSON, &wpJSON, &shJSON, &ptJSON, &csJSON, &msJSON,
 		&rep.AIProvider, &rep.AIModel, &usedFallback, &createdAt,
 	); err != nil {
 		return nil, err
@@ -1806,6 +1807,11 @@ func scanWeeklyReport(row pgx.Row) (*ParentWeeklyReportItem, error) {
 	_ = json.Unmarshal([]byte(shJSON), &rep.StudyHabits)
 	rep.ParentTips = make([]string, 0)
 	_ = json.Unmarshal([]byte(ptJSON), &rep.ParentTips)
+	rep.ChecklistState = make([]string, 0)
+	_ = json.Unmarshal([]byte(csJSON), &rep.ChecklistState)
+	if rep.ChecklistState == nil {
+		rep.ChecklistState = make([]string, 0)
+	}
 	rep.MetricsSnapshot = map[string]any{}
 	_ = json.Unmarshal([]byte(msJSON), &rep.MetricsSnapshot)
 	rep.UsedFallback = usedFallback == 1
@@ -1821,7 +1827,8 @@ func (r *CommunicationRepository) ListWeeklyReports(ctx context.Context, parentI
 		ctx,
 		`SELECT id, student_user_id, parent_user_id, locale, week_start, week_end,
 		        title, summary, highlights_json, weak_points_json, study_habits_json,
-		        parent_tips_json, metrics_snapshot_json, ai_provider, ai_model, used_fallback, created_at
+		        parent_tips_json, COALESCE(checklist_state_json, '[]'), metrics_snapshot_json,
+		        ai_provider, ai_model, used_fallback, created_at
 		 FROM parent_weekly_reports
 		 WHERE student_user_id = $1 AND parent_user_id = $2
 		 ORDER BY created_at DESC
@@ -1851,7 +1858,8 @@ func (r *CommunicationRepository) GetWeeklyReport(ctx context.Context, parentID,
 		ctx,
 		`SELECT id, student_user_id, parent_user_id, locale, week_start, week_end,
 		        title, summary, highlights_json, weak_points_json, study_habits_json,
-		        parent_tips_json, metrics_snapshot_json, ai_provider, ai_model, used_fallback, created_at
+		        parent_tips_json, COALESCE(checklist_state_json, '[]'), metrics_snapshot_json,
+		        ai_provider, ai_model, used_fallback, created_at
 		 FROM parent_weekly_reports
 		 WHERE id = $1 AND student_user_id = $2 AND parent_user_id = $3
 		 LIMIT 1`,
@@ -1864,6 +1872,43 @@ func (r *CommunicationRepository) GetWeeklyReport(ctx context.Context, parentID,
 		return nil, apierror.Internal("Failed to load weekly report")
 	}
 	return rep, nil
+}
+
+func (r *CommunicationRepository) UpdateWeeklyReportChecklist(
+	ctx context.Context,
+	schoolID, parentID, studentID, reportID string,
+	actionIDs []string,
+) ([]string, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	if actionIDs == nil {
+		actionIDs = make([]string, 0)
+	}
+	encoded, err := json.Marshal(actionIDs)
+	if err != nil {
+		return nil, apierror.Internal("Failed to encode checklist state")
+	}
+
+	var updatedID string
+	err = r.pool.QueryRow(
+		ctx,
+		`UPDATE parent_weekly_reports
+		 SET checklist_state_json = $1
+		 WHERE id = $2
+		   AND student_user_id = $3
+		   AND parent_user_id = $4
+		   AND school_id = $5
+		 RETURNING id`,
+		string(encoded), reportID, studentID, parentID, schoolID,
+	).Scan(&updatedID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, apierror.NotFound("NOT_FOUND", "Weekly report not found")
+		}
+		return nil, apierror.Internal("Failed to update weekly report checklist")
+	}
+	return actionIDs, nil
 }
 
 // ==================== Teacher Batch Messaging ====================
