@@ -178,15 +178,17 @@ func New(deps Dependencies) *gin.Engine {
 
 	// Phase 2B services
 	commSvc := service.NewCommunicationService(commRepo, classRepo, authRepo)
+	mistakeSvc := service.NewMistakeService(mistakeRepo, aiRegistry)
 	textbookSvc := service.NewTextbookService(textbookRepo, classRepo, deps.Storage)
 	textbookSvc.SetErrorRecorder(obsSvc)
+	textbookSvc.SetMistakeIngestor(mistakeSvc)
 	asgSvc := service.NewAssignmentService(asgRepo, classRepo, commRepo, deps.Storage)
 	asgSvc.SetAuditService(auditSvc)
 	asgSvc.SetErrorRecorder(obsSvc)
+	asgSvc.SetMistakeIngestor(mistakeSvc)
 	if deps.OnAssignmentReady != nil {
 		deps.OnAssignmentReady(asgSvc)
 	}
-	mistakeSvc := service.NewMistakeService(mistakeRepo, aiRegistry)
 
 	// Wave 1 teacher workflows service
 	twSvc := service.NewTeacherWorkflowService(twRepo, asgRepo, classRepo, textbookSvc)

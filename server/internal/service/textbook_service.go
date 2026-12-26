@@ -22,6 +22,7 @@ type TextbookService struct {
 	repo             *repository.TextbookRepository
 	classRepo        *repository.ClassRepository
 	store            storage.Store
+	mistakeIngestor  MistakeIngestor
 	attachmentFinder attachmentBindingFinder
 	pdfHTTPClient    *http.Client
 	gdriveBaseURL    string
@@ -40,6 +41,14 @@ func (s *TextbookService) SetErrorRecorder(recorder observability.ErrorRecorder)
 	s.recorderMu.Lock()
 	s.errorRecorder = recorder
 	s.recorderMu.Unlock()
+}
+
+// SetMistakeIngestor attaches the unified mistake auto-ingest service.
+func (s *TextbookService) SetMistakeIngestor(ingestor MistakeIngestor) {
+	if s == nil {
+		return
+	}
+	s.mistakeIngestor = ingestor
 }
 
 func (s *TextbookService) getErrorRecorder() observability.ErrorRecorder {
@@ -632,6 +641,34 @@ func (s *TextbookService) AttemptOERQuestion(ctx context.Context, user *auth.Aut
 		}); obsErr == nil {
 			mastery = updated
 		}
+	}
+
+	if !isCorrect && user != nil && s.mistakeIngestor != nil {
+		kp := fallbackName
+		if kp == "" && mastery != nil && strings.TrimSpace(mastery.NodeName) != "" {
+			kp = strings.TrimSpace(mastery.NodeName)
+		}
+		if kp == "" {
+			kp = strings.TrimSpace(q.SubjectCode)
+		}
+		errReason := strings.TrimSpace(q.Explanation)
+		if errReason == "" {
+			errReason = "OER 题库练习答错"
+		}
+		AutoIngestMistakesBestEffort(ctx, s.mistakeIngestor, AutoIngestMistakesInput{
+			StudentUserID: user.ID,
+			SchoolID:      user.SchoolID,
+			Items: []AutoIngestMistakeItem{{
+				SourceType:     "oer",
+				Subject:        q.SubjectCode,
+				KnowledgePoint: kp,
+				QuestionText:   q.QuestionText,
+				StudentAnswer:  answer,
+				CorrectAnswer:  q.AnswerKey,
+				ErrorReason:    errReason,
+				Difficulty:     q.Difficulty,
+			}},
+		}, "oer_attempt")
 	}
 
 	res := map[string]any{
