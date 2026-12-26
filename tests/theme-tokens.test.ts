@@ -471,7 +471,7 @@ describe("Theme Design Tokens, Anti-FOUC & Focus-Visible Guards", () => {
   it("uses text-[var(--role-primary-ink)] instead of text-[var(--ink-inverse)] on bg-[var(--role-primary)] across all 6 global Agent components", () => {
     const agentFiles = [
       "src/client/components/agent/GlobalAgentFloatingTrigger.tsx",
-      "src/client/components/agent/AgentQuickLaunchCard.tsx",
+      "src/client/components/agent/InlineContextualAgentBar.tsx",
       "src/client/components/agent/GlobalAgentDrawer.tsx",
       "src/client/components/agent/AgentHitlActionCard.tsx",
       "src/client/components/agent/AgentCardActionBar.tsx",

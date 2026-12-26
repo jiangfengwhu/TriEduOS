@@ -406,8 +406,9 @@ export default function KnowledgeGraphPanel({
         return;
       }
       if (agent) {
-        agent.openDrawer({
+        agent.triggerInlinePrompt({
           prompt,
+          autoSend: true,
           transientEntity: selectedNode
             ? {
                 type: "knowledge_node",

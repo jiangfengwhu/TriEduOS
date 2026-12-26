@@ -117,6 +117,14 @@ export interface OpenAgentDrawerOptions {
   transientEntity?: AgentFocusedEntity;
 }
 
+export interface InlineAgentPromptRequest {
+  id: number;
+  prompt: string;
+  autoSend?: boolean;
+  transientEntity?: AgentFocusedEntity;
+  targetSlot?: string;
+}
+
 interface ScopeSnapshot {
   sessions: AgentSessionItem[];
   activeSessionId: string | null;
@@ -314,6 +322,14 @@ export interface GlobalAgentActionsContextValue {
   consumeSocraticLaunchContext: () => void;
   expandToFocusMode: () => void;
   setExamLockState: (state: ExamLockState) => void;
+  setInlineHostActive: (hostId: string, active: boolean) => void;
+  triggerInlinePrompt: (options: {
+    prompt: string;
+    autoSend?: boolean;
+    transientEntity?: AgentFocusedEntity;
+    targetSlot?: string;
+  }) => void;
+  consumeInlinePromptRequest: (requestId: number) => void;
 }
 
 export interface GlobalAgentShellContextValue {
@@ -329,6 +345,7 @@ export interface GlobalAgentShellContextValue {
   sharedTutorSessionId: string | null;
   socraticLaunchContext: TutorLaunchContext | null;
   tutorSyncVersion: number;
+  inlinePromptRequest: InlineAgentPromptRequest | null;
 }
 
 export interface GlobalAgentStreamContextValue {
@@ -437,6 +454,11 @@ export function GlobalAgentProvider({
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerMode, setDrawerMode] = useState<GlobalAgentDrawerMode>("agent");
+  const activeInlineHostsRef = useRef<Set<string>>(new Set());
+  const [inlineHostActiveCount, setInlineHostActiveCount] = useState(0);
+  const inlinePromptSeqRef = useRef(0);
+  const [inlinePromptRequest, setInlinePromptRequest] =
+    useState<InlineAgentPromptRequest | null>(null);
   const [examLockState, setExamLockStateInternal] = useState<ExamLockState>(INITIAL_EXAM_LOCK_STATE);
   const examLockStateRef = useRef<ExamLockState>(examLockState);
   examLockStateRef.current = examLockState;
@@ -562,7 +584,7 @@ export function GlobalAgentProvider({
   lastSeqRef.current = lastSeqByRunId;
 
   const shouldStreamBeActive = useCallback(() => {
-    return drawerOpenRef.current && !isDocumentHidden();
+    return (drawerOpenRef.current || activeInlineHostsRef.current.size > 0) && !isDocumentHidden();
   }, []);
 
   const pauseAllRunStreams = useCallback(() => {
@@ -1182,8 +1204,8 @@ export function GlobalAgentProvider({
     sendingRef.current = false;
     setSending(false);
 
-    // On-demand bootstrap: only fetch Agent sessions & pending actions when drawer is open
-    if (drawerOpenRef.current) {
+    // On-demand bootstrap: fetch Agent sessions & pending actions when drawer or inline host is active
+    if (drawerOpenRef.current || activeInlineHostsRef.current.size > 0) {
       void ensureBootstrapped(scopeKey);
     }
   }, [
@@ -1195,9 +1217,11 @@ export function GlobalAgentProvider({
     ensureBootstrapped,
   ]);
 
-  // On-demand bootstrap when drawer opens + visibility-aware SSE pause & resume
+  const hasActiveAgentSurface = drawerOpen || inlineHostActiveCount > 0;
+
+  // On-demand bootstrap when drawer or inline contextual AI opens + visibility-aware SSE pause & resume
   useEffect(() => {
-    if (drawerOpen) {
+    if (hasActiveAgentSurface) {
       void ensureBootstrapped(scopeKey);
       if (!isDocumentHidden()) {
         resumeActiveRunStreams();
@@ -1208,7 +1232,7 @@ export function GlobalAgentProvider({
 
     if (typeof document === "undefined") return;
     const handleVisibilityChange = () => {
-      if (isDocumentHidden() || !drawerOpenRef.current) {
+      if (isDocumentHidden() || (!drawerOpenRef.current && activeInlineHostsRef.current.size === 0)) {
         pauseAllRunStreams();
       } else {
         resumeActiveRunStreams();
@@ -1218,7 +1242,7 @@ export function GlobalAgentProvider({
     return () => {
       document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
-  }, [drawerOpen, scopeKey, ensureBootstrapped, pauseAllRunStreams, resumeActiveRunStreams]);
+  }, [hasActiveAgentSurface, scopeKey, ensureBootstrapped, pauseAllRunStreams, resumeActiveRunStreams]);
 
   // Compute live merged AgentContextPayload
   const tabLabel = useMemo(() => {
@@ -2237,10 +2261,55 @@ export function GlobalAgentProvider({
     examLockStateRef.current = normalized;
     setExamLockStateInternal(normalized);
     if (normalized.locked) {
-      // 考中锁定激活时立即自动关闭全局 Agent 抽屉
+      // 考中锁定激活时立即自动关闭全局 Agent 抽屉并清除内联触发请求
       drawerOpenRef.current = false;
       setDrawerOpen(false);
+      setInlinePromptRequest(null);
     }
+  }, []);
+
+  const setInlineHostActive = useCallback((hostId: string, active: boolean) => {
+    const hosts = activeInlineHostsRef.current;
+    const changed = active ? !hosts.has(hostId) : hosts.has(hostId);
+    if (!changed) return;
+    if (active) {
+      hosts.add(hostId);
+    } else {
+      hosts.delete(hostId);
+    }
+    setInlineHostActiveCount(hosts.size);
+  }, []);
+
+  const triggerInlinePrompt = useCallback(
+    (options: {
+      prompt: string;
+      autoSend?: boolean;
+      transientEntity?: AgentFocusedEntity;
+      targetSlot?: string;
+    }) => {
+      if (examLockStateRef.current.locked) return;
+      const trimmed = options.prompt.trim();
+      if (!trimmed) return;
+      if (options.transientEntity) {
+        registerContextLayer("__transient__", {
+          entities: [options.transientEntity],
+        });
+        clearDetachedEntityKey(getEntityKey(options.transientEntity));
+      }
+      const nextId = ++inlinePromptSeqRef.current;
+      setInlinePromptRequest({
+        id: nextId,
+        prompt: trimmed,
+        autoSend: options.autoSend ?? true,
+        transientEntity: options.transientEntity,
+        targetSlot: options.targetSlot,
+      });
+    },
+    [clearDetachedEntityKey, registerContextLayer],
+  );
+
+  const consumeInlinePromptRequest = useCallback((requestId: number) => {
+    setInlinePromptRequest((prev) => (prev && prev.id === requestId ? null : prev));
   }, []);
 
   const openDrawer = useCallback(
@@ -2471,6 +2540,9 @@ export function GlobalAgentProvider({
       consumeSocraticLaunchContext,
       expandToFocusMode,
       setExamLockState,
+      setInlineHostActive,
+      triggerInlinePrompt,
+      consumeInlinePromptRequest,
     }),
     [
       setDraftInputStable,
@@ -2512,6 +2584,9 @@ export function GlobalAgentProvider({
       consumeSocraticLaunchContext,
       expandToFocusMode,
       setExamLockState,
+      setInlineHostActive,
+      triggerInlinePrompt,
+      consumeInlinePromptRequest,
     ],
   );
 
@@ -2529,6 +2604,7 @@ export function GlobalAgentProvider({
       sharedTutorSessionId,
       socraticLaunchContext,
       tutorSyncVersion,
+      inlinePromptRequest,
     }),
     [
       scopeKey,
@@ -2543,6 +2619,7 @@ export function GlobalAgentProvider({
       sharedTutorSessionId,
       socraticLaunchContext,
       tutorSyncVersion,
+      inlinePromptRequest,
     ],
   );
 

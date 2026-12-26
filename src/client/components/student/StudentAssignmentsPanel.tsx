@@ -33,6 +33,7 @@ import {
 } from "react";
 import type { QuizAnswerItem, StudentAssignmentDetail } from "../../../shared/types";
 import { useOptionalGlobalAgentActions } from "../../agent/GlobalAgentProvider";
+import { InlineContextualAgentBar } from "../agent/InlineContextualAgentBar";
 import { useI18n } from "../../i18n/context";
 import { safeScrollIntoView } from "../../lib/motion";
 import {
@@ -1555,6 +1556,61 @@ export function StudentAssignmentsPanel({
                     <Download className="h-3.5 w-3.5 text-emerald-600" />
                     <span>{t.student.downloadMaterial}</span>
                   </a>
+                </div>
+              )}
+
+              {/* In-Place Socratic Guided Hints Bar (hidden during timed quiz exam lock) */}
+              {!isTimedQuizInProgress && (
+                <div className="mt-4">
+                  <InlineContextualAgentBar
+                    slotId="student-assignment-ai"
+                    role="student"
+                    compact
+                    socraticGuardrail
+                    title={
+                      locale === "en"
+                        ? "In-Place Socratic Thinking Hints"
+                        : "原位苏格拉底引导 · 分步解题思路提示"
+                    }
+                    subtitle={
+                      locale === "en"
+                        ? "Stuck on a step? Get guided hints right beside your problem — answers are never spoiled."
+                        : "卡壳时直接在这里获取分步思路提示与引导提问，不遮挡题目、绝不直接给答案"
+                    }
+                    transientEntity={{
+                      type: "assignment",
+                      id: effectiveSelected.id,
+                      label: pick(effectiveSelected.titleZh, effectiveSelected.titleEn),
+                      sublabel: pick(effectiveSelected.courseNameZh, effectiveSelected.courseNameEn),
+                    }}
+                    actions={[
+                      {
+                        id: "step-hints",
+                        label: locale === "en" ? "Step-by-Step Hints" : "分步解题思路提示",
+                        prompt:
+                          locale === "en"
+                            ? `I am working on "${pick(effectiveSelected.titleZh, effectiveSelected.titleEn)}" (${pick(effectiveSelected.courseNameZh, effectiveSelected.courseNameEn)}). Give me a step-by-step thinking scaffold and 1 guiding question without giving away the answer.`
+                            : `我正在做作业《${pick(effectiveSelected.titleZh, effectiveSelected.titleEn)}》（${pick(effectiveSelected.courseNameZh, effectiveSelected.courseNameEn)}），请给我分步解题思路提示，并用 1 个启发式问题引导我迈出第一步（不要直接给答案）。`,
+                      },
+                      {
+                        id: "decompose-knowns",
+                        label: locale === "en" ? "Break Down Knowns" : "拆解已知条件与考点",
+                        prompt:
+                          locale === "en"
+                            ? `Help me identify the key concepts and known conditions in "${pick(effectiveSelected.titleZh, effectiveSelected.titleEn)}" using Socratic questions.`
+                            : `请帮我梳理《${pick(effectiveSelected.titleZh, effectiveSelected.titleEn)}》涉及的核心知识点与审题关键点，并用提问引导我自己串联条件。`,
+                      },
+                      {
+                        id: "check-blindspot",
+                        label: locale === "en" ? "Check My Blind Spots" : "排查常见易错点",
+                        prompt:
+                          locale === "en"
+                            ? `What common pitfalls should I watch out for in "${pick(effectiveSelected.titleZh, effectiveSelected.titleEn)}"? Ask me a quick check question.`
+                            : `做《${pick(effectiveSelected.titleZh, effectiveSelected.titleEn)}》这类题时最容易踩哪些坑？请用 1 个反问帮我自查。`,
+                      },
+                    ]}
+                    testId="student-assignment-inline-ai"
+                  />
                 </div>
               )}
 

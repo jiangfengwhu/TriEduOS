@@ -41,7 +41,7 @@ import { getLocalizedErrorMessage } from "../../lib/errors";
 import { formatIsoDateOnly, getWeeklyPresetMatch } from "../../lib/ui-semantics";
 import { isAbortError } from "../../lib/useAsyncResource";
 import { useTheme } from "../../theme/context";
-import { AgentQuickLaunchCard } from "../agent/AgentQuickLaunchCard";
+import { InlineContextualAgentBar } from "../agent/InlineContextualAgentBar";
 import { EChartsBox } from "../charts/EChartsBox";
 import { RichContentRenderer } from "../ui/RichContentRenderer";
 import { EmptyState } from "../ui/EmptyState";
@@ -772,10 +772,11 @@ export function ParentWeeklyReportPanel({
     const prompt = isEn
       ? `Based on this weekly report (${activeReport.weekStart} ~ ${activeReport.weekEnd}), please break down this family micro-action into gentle, concrete step-by-step guidance (~${action.durationMinutes} min): "${action.title}". Include what to say if my child feels stuck.`
       : `结合这份学情周报（${activeReport.weekStart} ~ ${activeReport.weekEnd}），请把这条家庭伴学微行动拆解成轻松、可落地的分步陪伴指南（约 ${action.durationMinutes} 分钟）：“${action.title}”。也请给我 1-2 句孩子卡壳时的温和安抚话术。`;
-    agent?.openDrawer({
+    agent?.triggerInlinePrompt({
       prompt,
-      autoSend: false,
+      autoSend: true,
       transientEntity: reportTransientEntity,
+      targetSlot: "parent-weekly-report-ai",
     });
   }
 
@@ -1506,25 +1507,32 @@ export function ParentWeeklyReportPanel({
                   </div>
                 )}
               </div>
+
+              {/* In-place AI Family Companion Bar inside Weekly Report */}
+              <div className="print-hidden mt-4 border-t border-[var(--surface-border)] pt-4">
+                <InlineContextualAgentBar
+                  role="parent"
+                  slotId="parent-weekly-report-ai"
+                  testId="parent-weekly-report-inline-ai"
+                  title={t.parent.aiAdvisorTitle}
+                  subtitle={t.parent.aiAdvisorSubtitle}
+                  placeholder={
+                    isEn
+                      ? "Ask AI to expand any weekly action step or suggest gentle wording..."
+                      : "点击上方「问 AI 展开步骤」或直接输入想细化的周报伴学问题…"
+                  }
+                  quickPrompts={[
+                    ...(sessionInitialPrompt ? [sessionInitialPrompt] : []),
+                    t.ai.quickPromptParent1,
+                    t.ai.quickPromptParent2,
+                  ]}
+                  transientEntity={reportTransientEntity}
+                  compact
+                />
+              </div>
             </section>
           )}
         </div>
-      </div>
-
-      {/* Warm AI Family Education Advisor Quick-Launch Card */}
-      <div className="print-hidden">
-        <AgentQuickLaunchCard
-          role="parent"
-          title={t.parent.aiAdvisorTitle}
-          subtitle={t.parent.aiAdvisorSubtitle}
-          quickPrompts={[
-            ...(sessionInitialPrompt ? [sessionInitialPrompt] : []),
-            t.ai.quickPromptParent1,
-            t.ai.quickPromptParent2,
-          ]}
-          transientEntity={reportTransientEntity}
-          testId="parent-weekly-report-agent-quick-launch"
-        />
       </div>
     </div>
   );

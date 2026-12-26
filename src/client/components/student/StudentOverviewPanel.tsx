@@ -40,6 +40,7 @@ import {
   WEEK_DAYS,
 } from "../../lib/student-daily-flow";
 import { StudentHeroMathVisual } from "../common/EduIllustrations";
+import { InlineContextualAgentBar } from "../agent/InlineContextualAgentBar";
 import { EmptyState } from "../ui/EmptyState";
 import { CardListSkeleton, ContentFadeIn } from "../ui/Skeleton";
 import type { TutorLaunchContext } from "./SocraticTutorPanel";
@@ -380,6 +381,52 @@ export function StudentOverviewPanel({
             <StudentHeroMathVisual subject={heroSubject} className="h-24 w-32" />
           </div>
         </section>
+      )}
+
+      {/* In-Place Contextual AI Today's Study Plan & Weak-Point Action Card */}
+      {!showColdStartJoinCard && (
+        <InlineContextualAgentBar
+          slotId="student-overview-ai"
+          role="student"
+          socraticGuardrail
+          title={
+            locale === "en"
+              ? "AI Today's Study Plan & Weak-Point Actions"
+              : "原位 AI 今日学习规划与薄弱点行动卡片"
+          }
+          subtitle={
+            locale === "en"
+              ? "Generate a realistic study schedule or focus tips right here based on your pending tasks"
+              : "结合你今天的待交作业、到期错题与知识掌握度，就地生成行动建议"
+          }
+          actions={[
+            {
+              id: "today-plan",
+              label: locale === "en" ? "Today's 30-Min Plan" : "生成今日 30 分钟学习规划",
+              prompt:
+                locale === "en"
+                  ? `Create a focused 30-minute study plan for me today. Pending assignments: ${taskCounts.pendingCount}, returned for revision: ${taskCounts.returnedCount}, due mistakes: ${dueMistakeCount}.`
+                  : `请结合我当前的学习状态（待完成作业 ${taskCounts.pendingCount} 项、待订正 ${taskCounts.returnedCount} 项、到期错题 ${dueMistakeCount} 道），帮我制定一份轻松可执行的今日 30 分钟学习规划。`,
+            },
+            {
+              id: "weak-points",
+              label: locale === "en" ? "Focus Weak Points" : "梳理当前薄弱点行动",
+              prompt:
+                locale === "en"
+                  ? "Identify my top 2 weak knowledge points and suggest gentle step-by-step review actions without giving away direct answers."
+                  : "请帮我梳理当前最需要巩固的 2 个薄弱知识点，并给出循序渐进的复习步骤建议。",
+            },
+            {
+              id: "mistake-checklist",
+              label: locale === "en" ? "Mistake Review Order" : "错题复盘顺序建议",
+              prompt:
+                locale === "en"
+                  ? "Suggest the best order to review my mistakes today and 1 self-check question to verify mastery."
+                  : "请给我一个今天的错题复盘顺序建议，并附 1 个帮我自查是否真正掌握的苏格拉底小问题。",
+            },
+          ]}
+          testId="student-overview-inline-ai"
+        />
       )}
 
       {/* Real BKT Knowledge Mastery Path */}

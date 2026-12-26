@@ -281,12 +281,27 @@ export function StudentWorkspace({
                 sublabel: ctx.subject,
               }
             : undefined;
-      agent.openDrawer({
-        mode: "socratic",
-        socraticContext: ctx,
-        transientEntity,
-      });
-      return;
+      const inlineTargetSlot =
+        activeTab === "homework"
+          ? "student-assignment-ai"
+          : activeTab === "mistakes"
+            ? "student-mistakes-ai"
+            : activeTab === "overview"
+              ? "student-overview-ai"
+              : undefined;
+      if (inlineTargetSlot) {
+        const fallbackPrompt =
+          locale === "en"
+            ? `Guide me step-by-step on "${ctx.title ?? ctx.knowledgePoint ?? "this topic"}" without giving the final answer directly.`
+            : `请用苏格拉底式启发一步步引导我思考「${ctx.title ?? ctx.knowledgePoint ?? "这道题"}」，不要直接给出最终答案。`;
+        agent.triggerInlinePrompt({
+          prompt: ctx.initialPrompt?.trim() || fallbackPrompt,
+          autoSend: false,
+          transientEntity,
+          targetSlot: inlineTargetSlot,
+        });
+        return;
+      }
     }
     setTutorLaunchContext(ctx);
     onChangeTab?.("ai-tutor");

@@ -433,10 +433,11 @@ export function ParentWorkspace({
       const childName = activeChildName ?? "";
       const { prompt, entity } = buildHomeworkTutoringContext(asg, childName, locale);
       if (agent) {
-        agent.openDrawer({
+        agent.triggerInlinePrompt({
           prompt,
           autoSend: false,
           transientEntity: entity,
+          targetSlot: "parent-timeline-ai",
         });
         return;
       }
@@ -806,12 +807,15 @@ export function ParentWorkspace({
             studentId={activeChildId}
             weakKnowledgePoints={weakKnowledgePoints.map((wp) => wp.knowledgePoint)}
             onParentAskAI={({ textbook, chapter, prompt }) => {
+              setAiAdvisorInitialPrompt(prompt);
+              onChangeTab?.("weekly-reports");
               if (agent) {
                 const tbTitle = pick(textbook.titleZh, textbook.titleEn);
                 const chTitle = pick(chapter.titleZh, chapter.titleEn);
-                agent.openDrawer({
+                agent.triggerInlinePrompt({
                   prompt,
                   autoSend: false,
+                  targetSlot: "parent-weekly-report-ai",
                   transientEntity: {
                     type: "chapter",
                     id: chapter.id,
@@ -819,10 +823,7 @@ export function ParentWorkspace({
                     sublabel: pick(textbook.subjectZh, textbook.subjectEn),
                   },
                 });
-                return;
               }
-              setAiAdvisorInitialPrompt(prompt);
-              onChangeTab?.("weekly-reports");
             }}
             onParentContactTeacher={({ textbook, chapter, subjectHint, subjectHintEn }) => {
               const tbTitle = pick(textbook.titleZh, textbook.titleEn);

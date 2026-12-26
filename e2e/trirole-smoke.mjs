@@ -48,6 +48,18 @@ export const MOBILE_CONTRAST_TABS_BY_ROLE = {
   parent: new Set(["overview", "weekly-reports"]),
 };
 
+export const DETACHED_GLOBAL_AGENT_SELECTORS = [
+  "[data-testid='global-agent-trigger']",
+  "[data-testid='global-agent-dock']",
+  "#global-agent-drawer",
+];
+
+export const INLINE_AI_EXPECTED_TABS_BY_ROLE = {
+  teacher: new Set(["overview", "classes", "grading", "messages"]),
+  student: new Set(["overview", "homework", "mistakes"]),
+  parent: new Set(["overview", "weekly-reports"]),
+};
+
 export const ERROR_BOUNDARY_SIGNATURES = [
   "页面渲染遇到一点小问题",
   "已自动隔离本次异常",
@@ -515,6 +527,34 @@ async function detectErrorBoundaryUI(page) {
   };
 }
 
+async function auditInlineContextualAI(page, role, tabId) {
+  const expectedInline = Boolean(INLINE_AI_EXPECTED_TABS_BY_ROLE[role]?.has(tabId));
+  return page
+    .evaluate(
+      ({ detachedSelectors, expectInline }) => {
+        const foundDetached = detachedSelectors.filter((sel) => Boolean(document.querySelector(sel)));
+        const inlineCount = document.querySelectorAll("[data-inline-contextual-ai='true']").length;
+        const examLocked = Boolean(
+          document.querySelector("[data-testid='timed-quiz-ai-locked-banner']") ||
+            document.querySelector("[data-testid='exam-ai-locked-badge']"),
+        );
+        return {
+          detachedSelectorsFound: foundDetached,
+          inlineAiCount: inlineCount,
+          expectedInline: expectInline,
+          passed: foundDetached.length === 0 && (!expectInline || examLocked || inlineCount > 0),
+        };
+      },
+      { detachedSelectors: DETACHED_GLOBAL_AGENT_SELECTORS, expectInline: expectedInline },
+    )
+    .catch(() => ({
+      detachedSelectorsFound: [],
+      inlineAiCount: 0,
+      expectedInline,
+      passed: true,
+    }));
+}
+
 async function waitForSettle(page, settleMs) {
   await page.waitForLoadState("networkidle", { timeout: 6000 }).catch(() => {});
   await page.waitForTimeout(settleMs);
@@ -877,6 +917,14 @@ async function inspectSingleEntry({
     }
 
     errorBoundary = await detectErrorBoundaryUI(page);
+    const inlineAiAudit = await auditInlineContextualAI(page, roleSpec.role, item.id);
+    if (!inlineAiAudit.passed) {
+      if (inlineAiAudit.detachedSelectorsFound.length > 0) {
+        navigationError = `Detached global AI elements still mounted: ${inlineAiAudit.detachedSelectorsFound.join(", ")}`;
+      } else {
+        navigationError = `Expected inline contextual AI bar on ${roleSpec.role}/${item.id} but found 0`;
+      }
+    }
 
     if (checkContrast && !errorBoundary.triggered) {
       const mobileTabs = MOBILE_CONTRAST_TABS_BY_ROLE[roleSpec.role];

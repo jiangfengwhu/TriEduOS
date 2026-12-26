@@ -58,6 +58,7 @@ import { useI18n } from "../../i18n/context";
 import { getActiveProviderRequestConfig } from "../../lib/ai-settings";
 import { type AIDegradationInfo, extractAIDegradation } from "../../lib/ai-settings-api";
 import { AIFallbackBanner } from "../AIFallbackBanner";
+import { InlineContextualAgentBar } from "../agent/InlineContextualAgentBar";
 import {
   buildStorageDownloadUrl,
   createStudentMistake,
@@ -3034,6 +3035,51 @@ export function MistakeNotebookPanel({
         )}
       </section>
       )}
+
+      {/* In-Place Contextual AI: Mistake Root-Cause Diagnosis & Variation Generation */}
+      <InlineContextualAgentBar
+        slotId="student-mistakes-ai"
+        role="student"
+        compact
+        socraticGuardrail
+        title={
+          locale === "en"
+            ? "AI Mistake Diagnosis & Variation Practice"
+            : "错题本 · 原位 AI 错因诊断与变式题生成"
+        }
+        subtitle={
+          locale === "en"
+            ? "Analyze why mistakes happen and generate targeted variation questions right here"
+            : "结合当前错题记录，就地诊断深层错因、生成举一反三变式题并引导独立订正"
+        }
+        actions={[
+          {
+            id: "diagnose-root-cause",
+            label: locale === "en" ? "AI Root-Cause Diagnosis" : "AI 深度错因诊断",
+            prompt:
+              locale === "en"
+                ? "Analyze the recurring root causes across my recent mistakes (concept gap vs calculation vs reading) and ask me 1 diagnostic question."
+                : "请帮我诊断近期错题背后的深层根因（概念漏洞/审题偏差/计算失误），并用 1 个苏格拉底问题引导我定位薄弱环节。",
+          },
+          {
+            id: "generate-variation",
+            label: locale === "en" ? "Generate Variation Problem" : "生成举一反三变式题",
+            prompt:
+              locale === "en"
+                ? "Generate 1 targeted variation practice question based on my current mistake notebook focus, and give only a starting hint (no direct answer)."
+                : "请根据我当前错题本的薄弱知识点，生成 1 道高质量举一反三变式题，只提供起步思路提示，不要直接给答案。",
+          },
+          {
+            id: "review-strategy",
+            label: locale === "en" ? "Spaced Review Tips" : "错题巩固复盘策略",
+            prompt:
+              locale === "en"
+                ? "Give me a concise 3-step self-explanation checklist to make sure I truly mastered a mistake."
+                : "请给我一份 3 步费曼自查清单，帮我在复习错题时确认自己真正掌握而不仅是记住答案。",
+          },
+        ]}
+        testId="student-mistakes-inline-ai"
+      />
 
       {/* Active AI "举一反三" Practice Session Runner */}
       {activePractice && (

@@ -21,6 +21,7 @@ import type {
 } from "../../../shared/types";
 import { useWorkspaceDraftConsumer } from "../../agent/useWorkspaceDraftConsumer";
 import { AiPrefillBanner } from "../agent/AiPrefillBanner";
+import { InlineContextualAgentBar } from "../agent/InlineContextualAgentBar";
 import {
   applyHomeSchoolDraftFields,
   useHomeSchoolMessaging,
@@ -588,6 +589,66 @@ export function TeacherMessagesPanel({
         canUndo={msgDraftConsumer.canUndo}
         onUndo={msgDraftConsumer.undoDraft}
         onDismiss={msgDraftConsumer.dismissBanner}
+      />
+
+      <InlineContextualAgentBar
+        slotId="teacher-messages-ai"
+        role="teacher"
+        compact
+        title={
+          locale === "en"
+            ? "Home-School Communication AI"
+            : "家校沟通 · 原位 AI 起草与润色"
+        }
+        subtitle={
+          activeContact
+            ? locale === "en"
+              ? `Drafting for ${pick(activeContact.studentName, activeContact.studentNameEn)}'s parent — apply directly to composer`
+              : `当前对象：${pick(activeContact.studentName, activeContact.studentNameEn)}家长，结果可一键填入消息输入框`
+            : locale === "en"
+              ? "Draft notices, polish replies, or generate concise learning briefs in place"
+              : "就地起草家校通知、润色回复话术或生成学情简报"
+        }
+        actions={[
+          {
+            id: "draft-notice",
+            label: locale === "en" ? "AI Draft Notice" : "AI 起草家校通知",
+            prompt: activeContact
+              ? locale === "en"
+                ? `Draft a warm, constructive message to ${pick(activeContact.studentName, activeContact.studentNameEn)}'s parent sharing recent progress and gentle home support tips.`
+                : `请帮我给${pick(activeContact.studentName, activeContact.studentNameEn)}家长起草一条温和、真诚的家校沟通消息，说明近期学习状态与家庭配合建议。`
+              : locale === "en"
+                ? "Draft a warm, clear home-school class notice regarding recent learning progress and upcoming reminders."
+                : "请帮我起草一条温和清晰的家校通知，说明近期班级学习进展与配合事项。",
+          },
+          {
+            id: "polish-reply",
+            label: locale === "en" ? "Polish Reply" : "润色当前回复",
+            prompt: messaging.body.trim()
+              ? locale === "en"
+                ? `Please polish this teacher message to be warmer, clearer, and more supportive while preserving the original meaning:\n\n${messaging.body.trim()}`
+                : `请将下面这条家校回复润色得更温和、清晰、有鼓励感，保留原意：\n\n${messaging.body.trim()}`
+              : locale === "en"
+                ? "Provide 2 concise, warm teacher reply templates for acknowledging parent feedback."
+                : "请提供 2 条简洁温和的教师回复话术，用于回应家长反馈并表达家校协同支持。",
+          },
+          {
+            id: "student-brief",
+            label: locale === "en" ? "Learning Brief" : "生成学情简报",
+            prompt: activeContact
+              ? locale === "en"
+                ? `Generate a brief, parent-friendly learning summary for ${pick(activeContact.studentName, activeContact.studentNameEn)} highlighting strengths and 1 actionable home tip.`
+                : `请为${pick(activeContact.studentName, activeContact.studentNameEn)}生成一份家长易懂的学情简报，突出亮点并给出 1 条具体可落地的家庭支持建议。`
+              : locale === "en"
+                ? "Generate a concise class learning brief suitable for home-school messaging."
+                : "请生成一份适合家校沟通发送的班级近期学情简报。",
+          },
+        ]}
+        onApplyResult={(text) => {
+          setBody(text);
+        }}
+        applyLabel={locale === "en" ? "Insert into Reply" : "一键填入回复框"}
+        testId="teacher-messages-inline-ai"
       />
 
       <div className="grid gap-6 lg:grid-cols-12">
