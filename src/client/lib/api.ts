@@ -22,6 +22,7 @@ import type {
   AnnouncementReceiptsResponse,
   AssignmentItem,
   AssignmentQuestionAnalyticsResponse,
+  ClassMistakesAnalyticsResponse,
   AttemptOerQuestionRequest,
   AttemptOerQuestionResponse,
   AuthRecoveryStatusResponse,
@@ -3385,6 +3386,34 @@ export function fetchStudentProfile360Api(
 ): Promise<StudentProfile360Response> {
   return requestJson<StudentProfile360Response>(
     `/classes/${encodeURIComponent(classId)}/students/${encodeURIComponent(studentId)}/profile360`,
+    { signal },
+  );
+}
+
+export interface FetchClassMistakesAnalyticsParams {
+  textbookId?: string;
+  chapterId?: string;
+  subject?: string;
+  days?: number;
+  since?: string;
+  limit?: number;
+}
+
+export function fetchClassMistakesAnalyticsApi(
+  classId: string,
+  params?: FetchClassMistakesAnalyticsParams,
+  signal?: AbortSignal,
+): Promise<ClassMistakesAnalyticsResponse> {
+  const qs = new URLSearchParams();
+  if (params?.textbookId) qs.set("textbookId", params.textbookId);
+  if (params?.chapterId) qs.set("chapterId", params.chapterId);
+  if (params?.subject) qs.set("subject", params.subject);
+  if (params?.days && params.days > 0) qs.set("days", String(params.days));
+  if (params?.since) qs.set("since", params.since);
+  if (params?.limit && params.limit > 0) qs.set("limit", String(params.limit));
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJson<ClassMistakesAnalyticsResponse>(
+    `/classes/${encodeURIComponent(classId)}/mistakes/analytics${suffix}`,
     { signal },
   );
 }

@@ -204,6 +204,7 @@ func New(deps Dependencies) *gin.Engine {
 	aiRegistry.SetSchoolConfigResolver(schoolAISvc.ResolveSchoolAIConfig)
 
 	aiSvc := service.NewAIService(aiRegistry, aiRepo, classRepo, mistakeRepo, textbookSvc)
+	aiSvc.SetClassMistakesAnalyticsProvider(twSvc)
 	var aiMeteringStore repository.AIMeteringStore = deps.AIMeteringStore
 	if aiMeteringStore == nil {
 		aiMeteringStore = aiRepo

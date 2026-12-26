@@ -38,6 +38,8 @@ import type {
   LessonPlanItem,
   LessonPlanLayeredData,
   LessonPlanToAssignmentDraft,
+  LessonPlanClassContextSummary,
+  RemediationLessonContext,
   SchoolClassSummary,
   StorageObjectSummary,
   TextbookDocumentItem,
@@ -81,6 +83,10 @@ import {
   stripRichDocMarker,
   withRichDocMarker,
 } from "../../lib/lesson-plan-document";
+import {
+  formatRemediationAdditionalContext,
+  normalizeRemediationContext,
+} from "../../lib/remediation-context";
 import { resolvePreferredClassId } from "./useSelectedClassId";
 
 export function resolveInitialLessonPrepClass(
@@ -169,7 +175,7 @@ interface LessonPrepStudioProps {
   onSelectClassId?: (classId: string) => void;
   launchContext?: TextbookPrepLaunchPayload | null;
   onConsumeLaunchContext?: () => void;
-  remediationContext?: { topic: string; classId?: string } | null;
+  remediationContext?: RemediationLessonContext | { topic: string; classId?: string } | null;
   onConsumeRemediationContext?: () => void;
   onConvertToAssignment?: (draft: LessonPlanToAssignmentDraft) => void;
 }
@@ -221,6 +227,9 @@ export function LessonPrepStudio({
   );
   const lastSyncedClassIdRef = useRef<string>(initialClassResolution.classId);
   const [topic, setTopic] = useState<string>("");
+  const [appliedRemediation, setAppliedRemediation] = useState<RemediationLessonContext | null>(null);
+  const [aiClassContextSummary, setAiClassContextSummary] =
+    useState<LessonPlanClassContextSummary | null>(null);
   const lessonPrepAgentContext = useMemo(() => {
     const activeClass = classes.find((c) => c.id === classId);
     const entities: AgentFocusedEntity[] = [];
@@ -487,14 +496,44 @@ export function LessonPrepStudio({
 
   useEffect(() => {
     if (!remediationContext) return;
+    const normalized = normalizeRemediationContext(remediationContext);
     setEditingId(null);
-    if (remediationContext.classId) {
-      setClassId(remediationContext.classId);
-      onSelectClassId?.(remediationContext.classId);
+    if (normalized.classId) {
+      setClassId(normalized.classId);
+      onSelectClassId?.(normalized.classId);
+      const matchedClass = classes.find((c) => c.id === normalized.classId);
+      if (matchedClass) {
+        setGradeLevel(matchedClass.gradeLevel);
+        if (matchedClass.subject) {
+          setSubject(matchedClass.subject);
+        }
+      }
     }
-    setTopic(remediationContext.topic);
+    if (normalized.subject) {
+      setSubject(normalized.subject);
+    }
+    if (normalized.textbookId !== undefined) {
+      setTextbookId(normalized.textbookId ?? null);
+    }
+    if (normalized.chapterId !== undefined) {
+      setChapterId(normalized.chapterId ?? null);
+    }
+    if (normalized.textbookId || normalized.chapterId) {
+      setMetaExpanded(true);
+    }
+    setTopic(normalized.topic);
+    if (normalized.knowledgePoints && normalized.knowledgePoints.length > 0) {
+      setKeyPointsText((prev) =>
+        prev.trim() ? prev : normalized.knowledgePoints!.join("\n"),
+      );
+    }
+    const formattedContext = formatRemediationAdditionalContext(normalized, locale);
+    if (formattedContext) {
+      setNotes(formattedContext);
+    }
+    setAppliedRemediation(normalized);
     onConsumeRemediationContext?.();
-  }, [remediationContext, onConsumeRemediationContext, onSelectClassId]);
+  }, [remediationContext, onConsumeRemediationContext, onSelectClassId, classes, locale]);
 
   const loadPlans = useCallback(
     async (signal?: AbortSignal) => {
@@ -773,6 +812,7 @@ export function LessonPrepStudio({
       setRichDocTouched(true);
       setAiMeta({ provider: res.provider, model: res.model });
       setAiDegradation(extractAIDegradation(res));
+      setAiClassContextSummary(res.classContextSummary ?? null);
     } catch (err) {
       const info = getLocalizedErrorInfo(err, t, t.ai.errorMessage);
       setError(info.message);
@@ -1320,6 +1360,83 @@ export function LessonPrepStudio({
           </div>
 
           <form onSubmit={handleSavePlan} className="space-y-3">
+            {/* 班级学情与补救错题依据摘要条 */}
+            {(appliedRemediation || aiClassContextSummary) && (
+              <div
+                data-testid="lesson-prep-class-context-summary"
+                className="rounded-xl border border-[var(--role-border)] bg-[var(--role-soft)]/50 px-3.5 py-2.5 text-xs text-[var(--ink-primary)]"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 font-semibold text-[var(--role-soft-ink)]">
+                    <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                    <span>
+                      {locale === "zh-CN"
+                        ? "已关联班级学情与高频错题依据"
+                        : "Linked Class Mistake & Learning Context"}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAppliedRemediation(null);
+                      setAiClassContextSummary(null);
+                    }}
+                    className="rounded-md px-1.5 py-0.5 text-[11px] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                  >
+                    {locale === "zh-CN" ? "收起" : "Dismiss"}
+                  </button>
+                </div>
+
+                {aiClassContextSummary && (
+                  <p className="mt-1 text-[11px] text-[var(--ink-secondary)]">
+                    {locale === "zh-CN"
+                      ? `本次 AI 备课已自动引用本班近 30 天学情：未掌握错题 ${aiClassContextSummary.totalUnmasteredMistakes} 条（涉及 ${aiClassContextSummary.affectedStudents}/${aiClassContextSummary.totalStudents} 人），重点覆盖 ${aiClassContextSummary.weakPointNames.length} 个薄弱知识点与 ${aiClassContextSummary.frequentMistakeCount} 道高频错题。`
+                      : `AI lesson generation automatically referenced ${aiClassContextSummary.totalUnmasteredMistakes} unmastered mistakes (${aiClassContextSummary.affectedStudents}/${aiClassContextSummary.totalStudents} students), ${aiClassContextSummary.weakPointNames.length} weak points, and ${aiClassContextSummary.frequentMistakeCount} frequent mistakes.`}
+                  </p>
+                )}
+
+                {appliedRemediation && (
+                  <div className="mt-1.5 space-y-1 text-[11px] text-[var(--ink-secondary)]">
+                    {appliedRemediation.sourceLabel && (
+                      <p>
+                        <span className="font-medium text-[var(--ink-primary)]">
+                          {locale === "zh-CN" ? "补救来源：" : "Source: "}
+                        </span>
+                        {appliedRemediation.sourceLabel}
+                        {appliedRemediation.frequentMistakes &&
+                        appliedRemediation.frequentMistakes.length > 0
+                          ? locale === "zh-CN"
+                            ? `（已带入 ${appliedRemediation.frequentMistakes.length} 道完整错题题干与干扰项）`
+                            : ` (${appliedRemediation.frequentMistakes.length} full mistake items attached)`
+                          : ""}
+                      </p>
+                    )}
+                    {((appliedRemediation.knowledgePoints &&
+                      appliedRemediation.knowledgePoints.length > 0) ||
+                      (aiClassContextSummary && aiClassContextSummary.weakPointNames.length > 0)) && (
+                      <div className="flex flex-wrap gap-1.5 pt-0.5">
+                        {Array.from(
+                          new Set([
+                            ...(appliedRemediation.knowledgePoints ?? []),
+                            ...(aiClassContextSummary?.weakPointNames ?? []),
+                          ]),
+                        )
+                          .slice(0, 6)
+                          .map((kp) => (
+                            <span
+                              key={kp}
+                              className="rounded-md border border-[var(--role-border)] bg-[var(--surface-card)] px-2 py-0.5 text-[11px] font-medium text-[var(--role-soft-ink)]"
+                            >
+                              {kp}
+                            </span>
+                          ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Collapsible Metadata & Textbook Binding Drawer-in-Place */}
             {metaExpanded && (
               <div

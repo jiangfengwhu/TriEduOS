@@ -2,6 +2,9 @@ package handler
 
 import (
 	"net/http"
+	"strconv"
+	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
@@ -51,6 +54,9 @@ func (h *TeacherWorkflowHandler) RegisterRoutes(api *gin.RouterGroup) {
 
 	// Student 360 Learning Profile (Teacher/Admin with strict class ownership + enrollment check)
 	api.GET("/classes/:classId/students/:studentId/profile360", teacherOrAdmin, h.getStudentProfile360)
+
+	// 全班错题与 BKT 薄弱点聚合分析（严格校验授课教师与校级隔离）
+	api.GET("/classes/:classId/mistakes/analytics", teacherOrAdmin, h.getClassMistakesAnalytics)
 }
 
 func (h *TeacherWorkflowHandler) listSchoolQuestions(c *gin.Context) {
@@ -246,5 +252,33 @@ func (h *TeacherWorkflowHandler) getAssignmentQuestionAnalytics(c *gin.Context) 
 func (h *TeacherWorkflowHandler) getStudentProfile360(c *gin.Context) {
 	user := h.currentUser(c)
 	res, err := h.svc.GetStudentProfile360(c.Request.Context(), user, c.Param("classId"), c.Param("studentId"))
+	h.writeJSON(c, http.StatusOK, res, err)
+}
+
+func (h *TeacherWorkflowHandler) getClassMistakesAnalytics(c *gin.Context) {
+	user := h.currentUser(c)
+	filter := service.ClassMistakesAnalyticsFilter{
+		TextbookID: strings.TrimSpace(c.Query("textbookId")),
+		ChapterID:  strings.TrimSpace(c.Query("chapterId")),
+		Subject:    strings.TrimSpace(c.Query("subject")),
+	}
+	if rawDays := strings.TrimSpace(c.Query("days")); rawDays != "" {
+		if d, err := strconv.Atoi(rawDays); err == nil && d > 0 {
+			filter.Days = d
+		}
+	}
+	if rawLimit := strings.TrimSpace(c.Query("limit")); rawLimit != "" {
+		if l, err := strconv.Atoi(rawLimit); err == nil && l > 0 {
+			filter.Limit = l
+		}
+	}
+	if rawSince := strings.TrimSpace(c.Query("since")); rawSince != "" {
+		if ts, err := time.Parse(time.RFC3339, rawSince); err == nil {
+			filter.Since = &ts
+		} else if tsDate, err2 := time.Parse("2006-01-02", rawSince); err2 == nil {
+			filter.Since = &tsDate
+		}
+	}
+	res, err := h.svc.GetClassMistakesAnalytics(c.Request.Context(), user, c.Param("classId"), filter)
 	h.writeJSON(c, http.StatusOK, res, err)
 }

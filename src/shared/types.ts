@@ -695,6 +695,15 @@ export interface GenerateLessonPlanRequest extends AIRequestProviderConfig {
   attachmentKeys?: string[];
 }
 
+export interface LessonPlanClassContextSummary {
+  totalStudents: number;
+  totalUnmasteredMistakes: number;
+  affectedStudents: number;
+  weakPointNames: string[];
+  frequentMistakeCount: number;
+  injectedRuneCount: number;
+}
+
 export interface GenerateLessonPlanResponse {
   draft: Omit<LessonPlanItem, "id" | "teacherUserId" | "createdAt" | "updatedAt">;
   provider: AIProviderId;
@@ -702,6 +711,7 @@ export interface GenerateLessonPlanResponse {
   usedFallback: boolean;
   degraded?: boolean;
   degradeReason?: string;
+  classContextSummary?: LessonPlanClassContextSummary | null;
 }
 
 export interface CreateLessonPlanRequest {
@@ -963,6 +973,8 @@ export interface GradebookAssignmentSummary {
   maxScore: number;
   dueAt: string;
   status: "draft" | "published" | "closed";
+  textbookId?: string | null;
+  chapterId?: string | null;
   averageScore: number | null;
   gradedCount: number;
   submittedCount: number;
@@ -1021,6 +1033,8 @@ export interface GradebookWeakPoint {
   averagePercent: number;
   belowThresholdCount: number;
   knowledgeGaps: string[];
+  textbookId?: string | null;
+  chapterId?: string | null;
 }
 
 export type GradebookWeightMissingPolicy = "normalize" | "zero";
@@ -3126,11 +3140,106 @@ export interface QuestionAnalyticsItem {
 
 export interface AssignmentQuestionAnalyticsResponse {
   assignmentId: string;
+  classId?: string;
   titleZh: string;
   titleEn: string;
   maxScore: number;
   totalSubmissions: number;
+  knowledgePoints?: string[];
+  textbookId?: string | null;
+  chapterId?: string | null;
   questions: QuestionAnalyticsItem[];
+}
+
+// ==================== 全班错题聚合分析与结构化补救上下文 ====================
+
+export interface RemediationMistakeItem {
+  id?: string;
+  questionIndex?: number;
+  knowledgePoint?: string;
+  prompt: string;
+  scoreRate?: number | null;
+  mostConfusingDistractor?: string | null;
+  errorReasons?: string[];
+  studentCount?: number;
+  mistakeCount?: number;
+}
+
+export interface RemediationLessonContext {
+  topic: string;
+  classId?: string;
+  textbookId?: string | null;
+  chapterId?: string | null;
+  subject?: string;
+  sourceAssignmentId?: string;
+  sourceLabel?: string;
+  knowledgePoints?: string[];
+  frequentMistakes?: RemediationMistakeItem[];
+}
+
+export interface ClassMistakeKnowledgeGroup {
+  knowledgePoint: string;
+  subject: string;
+  mistakeCount: number;
+  studentCount: number;
+  studentRatio: number;
+  textbookId?: string | null;
+  textbookTitleZh?: string | null;
+  textbookTitleEn?: string | null;
+  chapterId?: string | null;
+  chapterTitleZh?: string | null;
+  chapterTitleEn?: string | null;
+  topErrorReasons: string[];
+  sampleQuestion: string;
+  studentIds: string[];
+}
+
+export interface ClassFrequentMistakeItem {
+  id: string;
+  knowledgePoint: string;
+  subject: string;
+  questionText: string;
+  correctAnswer?: string;
+  errorReasons: string[];
+  mistakeCount: number;
+  studentCount: number;
+  studentRatio: number;
+  difficulty: "easy" | "medium" | "hard" | string;
+  textbookId?: string | null;
+  textbookTitleZh?: string | null;
+  textbookTitleEn?: string | null;
+  chapterId?: string | null;
+  chapterTitleZh?: string | null;
+  chapterTitleEn?: string | null;
+  latestAt: string;
+  studentIds: string[];
+}
+
+export interface ClassWeakKnowledgeNode {
+  nodeId: string;
+  nameZh: string;
+  nameEn: string;
+  subjectCode: string;
+  avgPKnow: number;
+  studentCount: number;
+  weakStudentCount: number;
+  masteryBand: "weak" | "developing" | "proficient" | string;
+  textbookId?: string | null;
+  chapterId?: string | null;
+}
+
+export interface ClassMistakesAnalyticsResponse {
+  classId: string;
+  className: string;
+  classNameEn: string;
+  classSubject: string;
+  totalStudents: number;
+  totalUnmasteredMistakes: number;
+  affectedStudents: number;
+  knowledgeGroups: ClassMistakeKnowledgeGroup[];
+  frequentMistakes: ClassFrequentMistakeItem[];
+  weakNodes: ClassWeakKnowledgeNode[];
+  generatedAt: string;
 }
 
 export interface StudentProfile360ScoreItem {

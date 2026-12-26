@@ -2517,6 +2517,8 @@ type gradebookAssignmentCol struct {
 	MaxScore           int              `json:"maxScore"`
 	DueAt              string           `json:"dueAt"`
 	Status             string           `json:"status"`
+	TextbookID         *string          `json:"textbookId,omitempty"`
+	ChapterID          *string          `json:"chapterId,omitempty"`
 	AverageScore       *float64         `json:"averageScore"`
 	GradedCount        int              `json:"gradedCount"`
 	SubmittedCount     int              `json:"submittedCount"`
@@ -2617,6 +2619,8 @@ func computeGradebookTargetedMatrix(
 						"averagePercent":      avgPct,
 						"belowThresholdCount": below60Cnt,
 						"knowledgeGaps":       gaps,
+						"textbookId":          a.TextbookID,
+						"chapterId":           a.ChapterID,
 					})
 				}
 			}
@@ -2790,7 +2794,7 @@ func (s *AssignmentService) GetClassGradebook(ctx context.Context, user *auth.Au
 	g.Go(func() error {
 		aRows, err := s.repo.Pool().Query(
 			gctx,
-			`SELECT id, title_zh, title_en, assignment_type, max_score, due_at, status, knowledge_points_json, target_student_ids_json
+			`SELECT id, title_zh, title_en, assignment_type, max_score, due_at, status, knowledge_points_json, target_student_ids_json, textbook_id, chapter_id
 			 FROM assignments
 			 WHERE class_id = $1 AND status != 'draft'
 			 ORDER BY due_at ASC`,
@@ -2806,7 +2810,7 @@ func (s *AssignmentService) GetClassGradebook(ctx context.Context, user *auth.Au
 			var c gradebookAssignmentCol
 			var due time.Time
 			var kpJSON, targetStudentsJSON string
-			if aRows.Scan(&c.ID, &c.TitleZh, &c.TitleEn, &c.Type, &c.MaxScore, &due, &c.Status, &kpJSON, &targetStudentsJSON) == nil {
+			if aRows.Scan(&c.ID, &c.TitleZh, &c.TitleEn, &c.Type, &c.MaxScore, &due, &c.Status, &kpJSON, &targetStudentsJSON, &c.TextbookID, &c.ChapterID) == nil {
 				c.DueAt = repository.FormatISO(due)
 				_ = json.Unmarshal([]byte(kpJSON), &c.KnowledgePts)
 				c.TargetSet = parseTargetStudentIDSet(targetStudentsJSON)
