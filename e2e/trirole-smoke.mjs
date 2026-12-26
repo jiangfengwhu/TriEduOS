@@ -33,6 +33,7 @@ import { chromium } from "@playwright/test";
 
 export const DEFAULT_LOCAL_BASE_URL = "http://127.0.0.1:8787";
 export const DEFAULT_LIVE_BASE_URL = "https://eduos.297782.xyz";
+export const DESKTOP_NAV_SELECTOR = "aside nav, header nav[data-testid='parent-desktop-nav']";
 
 export const ERROR_BOUNDARY_SIGNATURES = [
   "页面渲染遇到一点小问题",
@@ -427,9 +428,9 @@ async function loginDemoRole(page, baseUrl, roleSpec, timeoutMs, settleMs) {
   await demoBtn.waitFor({ state: "visible", timeout: timeoutMs });
   await demoBtn.click();
 
-  // Wait for desktop sidebar navigation to render
-  const sidebarNav = page.locator("aside nav").first();
-  await sidebarNav.waitFor({ state: "visible", timeout: timeoutMs });
+  // Wait for desktop navigation (sidebar or parent topbar) to render
+  const desktopNav = page.locator(DESKTOP_NAV_SELECTOR).first();
+  await desktopNav.waitFor({ state: "visible", timeout: timeoutMs });
   await waitForSettle(page, settleMs);
 }
 
@@ -450,10 +451,10 @@ async function loginWithCredentials(page, baseUrl, roleSpec, credentials, timeou
   await passwordInput.fill(credentials.password);
   await submitBtn.click();
 
-  const sidebarNav = page.locator("aside nav").first();
+  const desktopNav = page.locator(DESKTOP_NAV_SELECTOR).first();
   const formAlert = page.locator('form [role="alert"]').first();
 
-  const sidebarPromise = sidebarNav
+  const navPromise = desktopNav
     .waitFor({ state: "visible", timeout: timeoutMs })
     .then(() => ({ ok: true }));
   const alertPromise = formAlert
@@ -465,9 +466,9 @@ async function loginWithCredentials(page, baseUrl, roleSpec, credentials, timeou
     .catch(() => new Promise(() => {}));
 
   // Avoid unhandled rejection if formAlert wins first and the browser context is closed immediately
-  sidebarPromise.catch(() => {});
+  navPromise.catch(() => {});
 
-  const outcome = await Promise.race([sidebarPromise, alertPromise]);
+  const outcome = await Promise.race([navPromise, alertPromise]);
 
   if (!outcome.ok) {
     const authErr = new Error(
@@ -530,9 +531,7 @@ async function inspectSingleEntry({
   let screenshotPath = null;
 
   try {
-    const navScope = page
-      .locator("aside nav, header nav[data-testid='parent-desktop-nav']")
-      .first();
+    const navScope = page.locator(DESKTOP_NAV_SELECTOR).first();
     const navBtn = navScope
       .locator("button")
       .filter({ hasText: new RegExp(`${item.labelZh}|${item.labelEn}`, "i") })
