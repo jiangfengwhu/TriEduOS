@@ -386,8 +386,9 @@ func (s *CommunicationService) ensureCanManageAnnouncement(ctx context.Context, 
 		return rec, nil
 	}
 	if rec.ClassID != nil && *rec.ClassID != "" {
-		owns, err := s.classRepo.IsTeacherOfClass(ctx, user, *rec.ClassID)
-		if err == nil && owns {
+		// 按统一班级角色矩阵校验公告协作管理权限（班主任与任课教师可协作管理，助教仅限查看与本人发布）。
+		roles, err := s.classRepo.ListTeacherClassRoles(ctx, user, []string{*rec.ClassID})
+		if err == nil && repository.CanClassRolePerform(roles[*rec.ClassID], repository.ClassActionAnnouncementManage) {
 			return rec, nil
 		}
 	}
@@ -1363,78 +1364,27 @@ func (s *CommunicationService) SendDirectMessage(ctx context.Context, sender *au
 }
 
 func (s *CommunicationService) isTeacherOfStudentInSchool(ctx context.Context, schoolID, teacherID, studentID string) (bool, error) {
-	pool := s.repo.Pool()
-	if err := repository.RequirePool(pool); err != nil {
-		return false, err
-	}
-	var found int
-	err := pool.QueryRow(
-		ctx,
-		`SELECT 1
-		 FROM class_enrollments ce
-		 JOIN grades_classes gc ON gc.id = ce.class_id
-		 LEFT JOIN subjects_courses sc ON sc.class_id = gc.id AND sc.teacher_user_id = $2
-		 WHERE ce.student_user_id = $1
-		   AND gc.school_id = $3
-		   AND (gc.homeroom_teacher_id = $2 OR sc.teacher_user_id = $2)
-		 LIMIT 1`,
-		studentID, teacherID, schoolID,
-	).Scan(&found)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
+	allowed, err := repository.NewClassAccessScope(s.repo.Pool()).IsTeacherOfStudentInSchool(ctx, schoolID, teacherID, studentID)
 	if err != nil {
+		var appErr *apierror.AppError
+		if errors.As(err, &appErr) {
+			return false, err
+		}
 		return false, apierror.Internal("Failed to verify teaching relationship")
 	}
-	return true, nil
+	return allowed, nil
 }
 
 func (s *CommunicationService) isTeacherOfParentInSchool(ctx context.Context, schoolID, teacherID, parentID string, studentID *string) (bool, error) {
-	pool := s.repo.Pool()
-	if err := repository.RequirePool(pool); err != nil {
-		return false, err
-	}
-	var (
-		found int
-		err   error
-	)
-	if studentID != nil && *studentID != "" {
-		err = pool.QueryRow(
-			ctx,
-			`SELECT 1
-			 FROM parent_student_links psl
-			 JOIN class_enrollments ce ON ce.student_user_id = psl.student_user_id
-			 JOIN grades_classes gc ON gc.id = ce.class_id
-			 LEFT JOIN subjects_courses sc ON sc.class_id = gc.id AND sc.teacher_user_id = $2
-			 WHERE psl.parent_user_id = $1
-			   AND psl.student_user_id = $4
-			   AND gc.school_id = $3
-			   AND (gc.homeroom_teacher_id = $2 OR sc.teacher_user_id = $2)
-			 LIMIT 1`,
-			parentID, teacherID, schoolID, *studentID,
-		).Scan(&found)
-	} else {
-		err = pool.QueryRow(
-			ctx,
-			`SELECT 1
-			 FROM parent_student_links psl
-			 JOIN class_enrollments ce ON ce.student_user_id = psl.student_user_id
-			 JOIN grades_classes gc ON gc.id = ce.class_id
-			 LEFT JOIN subjects_courses sc ON sc.class_id = gc.id AND sc.teacher_user_id = $2
-			 WHERE psl.parent_user_id = $1
-			   AND gc.school_id = $3
-			   AND (gc.homeroom_teacher_id = $2 OR sc.teacher_user_id = $2)
-			 LIMIT 1`,
-			parentID, teacherID, schoolID,
-		).Scan(&found)
-	}
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
+	allowed, err := repository.NewClassAccessScope(s.repo.Pool()).IsTeacherOfParentInSchool(ctx, schoolID, teacherID, parentID, studentID)
 	if err != nil {
+		var appErr *apierror.AppError
+		if errors.As(err, &appErr) {
+			return false, err
+		}
 		return false, apierror.Internal("Failed to verify home-school relationship")
 	}
-	return true, nil
+	return allowed, nil
 }
 
 func (s *CommunicationService) canSendDirectMessage(

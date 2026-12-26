@@ -697,8 +697,8 @@ func (s *AttendanceService) CreateParentLeaveRequest(
 		return nil, err
 	}
 
-	// Non-blocking notification to class homeroom / subject teachers
-	teacherIDs, tErr := s.attRepo.ListClassTeacherIDs(ctx, lr.ClassID)
+	// 非阻塞派发待审批通知给班级全部协作者（班主任、任课教师、助教与存量课程教师）
+	teacherIDs, tErr := s.attRepo.ListClassTeacherIDsInSchool(ctx, student.SchoolID, lr.ClassID)
 	if tErr != nil {
 		slog.Default().LogAttrs(ctx, slog.LevelWarn, "attendance_list_class_teachers_failed",
 			slog.String("leave_id", lr.ID),

@@ -173,12 +173,14 @@ func (r *TimetableRepository) ListSchoolTimetable(
 	return slots, rows.Err()
 }
 
+// ListOwnedClassIDs 查询教师具备排课写权限的目标班级 ID 列表
+// （包含班主任、class_teachers 中的 homeroom / subject_teacher 及存量 subjects_courses 授课教师）。
 func (r *TimetableRepository) ListOwnedClassIDs(
 	ctx context.Context,
 	teacherUserID string,
 	classIDs []string,
 ) ([]string, error) {
-	if len(classIDs) == 0 {
+	if len(classIDs) == 0 || teacherUserID == "" {
 		return make([]string, 0), nil
 	}
 	if err := RequirePool(r.pool); err != nil {
@@ -186,7 +188,24 @@ func (r *TimetableRepository) ListOwnedClassIDs(
 	}
 	rows, err := r.pool.Query(
 		ctx,
-		`SELECT id FROM grades_classes WHERE homeroom_teacher_id = $1 AND id = ANY($2)`,
+		`SELECT gc.id
+		 FROM grades_classes gc
+		 WHERE gc.id = ANY($2)
+		   AND (
+		     gc.homeroom_teacher_id = $1
+		     OR EXISTS (
+		       SELECT 1 FROM class_teachers ct
+		       WHERE ct.class_id = gc.id
+		         AND ct.teacher_user_id = $1
+		         AND ct.role IN ('homeroom', 'subject_teacher')
+		     )
+		     OR EXISTS (
+		       SELECT 1 FROM subjects_courses sc
+		       WHERE sc.class_id = gc.id
+		         AND sc.school_id = gc.school_id
+		         AND sc.teacher_user_id = $1
+		     )
+		   )`,
 		teacherUserID, classIDs,
 	)
 	if err != nil {

@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 )
 
 // GuardError represents an RBAC, multi-tenant, or validation guard failure inside an Agent tool.
@@ -134,25 +135,20 @@ func AssertTeacherOwnsClass(ctx context.Context, execCtx *ToolExecutionContext, 
 }
 
 func AssertCanReadClass(ctx context.Context, execCtx *ToolExecutionContext, classID string) error {
-	rec, err := AssertClassInSchool(ctx, execCtx, classID)
-	if err != nil {
+	if _, err := AssertClassInSchool(ctx, execCtx, classID); err != nil {
 		return err
 	}
 	switch execCtx.User.Role {
 	case "admin":
 		return nil
 	case "teacher":
-		if rec.HomeroomTeacherID != nil && *rec.HomeroomTeacherID == execCtx.User.ID {
-			return nil
+		// 统一通过 ClassAccessScope 联合判定班主任、class_teachers、subjects_courses 与 class_timetable_slots，
+		// 数据库查询异常显式上报，不再静默吞错。
+		allowed, err := repository.NewClassAccessScope(execCtx.Services.Pool).CanTeacherReadClass(ctx, execCtx.User, classID, true)
+		if err != nil {
+			return err
 		}
-		var exists bool
-		_ = execCtx.Services.Pool.QueryRow(ctx, `
-			SELECT EXISTS(
-				SELECT 1 FROM courses WHERE class_id = $1 AND teacher_user_id = $2
-				UNION
-				SELECT 1 FROM timetable_slots WHERE class_id = $1 AND teacher_user_id = $2
-			)`, classID, execCtx.User.ID).Scan(&exists)
-		if exists {
+		if allowed {
 			return nil
 		}
 		return NewGuardError(http.StatusForbidden, "FORBIDDEN", "You are not authorized to access this class", map[string]any{"classId": classID})
@@ -267,15 +263,17 @@ func AssertStudentTargetAccess(ctx context.Context, execCtx *ToolExecutionContex
 			return nil, err
 		}
 	} else if execCtx.User.Role == "teacher" {
-		var enrolled bool
-		err := execCtx.Services.Pool.QueryRow(ctx, `
-			SELECT EXISTS(
-				SELECT 1
-				FROM class_enrollments ce
-				JOIN grades_classes gc ON gc.id = ce.class_id
-				WHERE ce.student_user_id = $1 AND gc.homeroom_teacher_id = $2 AND gc.school_id = $3
-			)`, trimmed, execCtx.User.ID, execCtx.User.SchoolID).Scan(&enrolled)
-		if err != nil || !enrolled {
+		// 统一复用 ClassAccessScope 教师-学生关系校验，放行本班协作者并显式上报数据库错误。
+		allowed, err := repository.NewClassAccessScope(execCtx.Services.Pool).IsTeacherOfStudentInSchool(
+			ctx,
+			execCtx.User.SchoolID,
+			execCtx.User.ID,
+			trimmed,
+		)
+		if err != nil {
+			return nil, err
+		}
+		if !allowed {
 			return nil, NewGuardError(http.StatusForbidden, "FORBIDDEN", "You can only view knowledge graphs of students enrolled in your classes")
 		}
 	}

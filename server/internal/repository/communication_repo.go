@@ -448,11 +448,7 @@ func (r *CommunicationRepository) ListAnnouncements(ctx context.Context, user *a
 				WHERE a.school_id = $2 AND (
 				  a.class_id IS NULL
 				  OR a.author_user_id = $1
-				  OR a.class_id IN (
-				    SELECT id FROM grades_classes WHERE homeroom_teacher_id = $1
-				    UNION
-				    SELECT class_id FROM subjects_courses WHERE teacher_user_id = $1
-				  )
+				  OR ` + TeacherClassIDExistsPredicate("a.class_id", "$1", "$2", false) + `
 				)
 				ORDER BY a.is_pinned DESC, a.published_at DESC
 				LIMIT 80`
@@ -1149,6 +1145,7 @@ func (r *CommunicationRepository) GetEligibleTeachersForStudent(ctx context.Cont
 		classID    string
 		className  string
 		classNameE string
+		role       string
 		subjSet    map[string]struct{}
 		subjEnSet  map[string]struct{}
 	}
@@ -1172,11 +1169,41 @@ func (r *CommunicationRepository) GetEligibleTeachersForStudent(ctx context.Cont
 	for _, c := range classes {
 		if c.homeroomID != nil && *c.homeroomID != "" {
 			e := ensure(*c.homeroomID, c)
+			if e.role == "" {
+				e.role = ClassRoleHomeroom
+			}
 			if c.subject != "" {
 				e.subjSet[c.subject] = struct{}{}
 				e.subjEnSet[c.subject] = struct{}{}
 			}
 		}
+	}
+
+	// 将 class_teachers 协作者（含 subject_label 与 role）纳入家长可见教师集合，确保家校双向可见。
+	ctRows, err := r.pool.Query(
+		ctx,
+		`SELECT class_id, teacher_user_id, role, COALESCE(subject_label, '')
+		 FROM class_teachers
+		 WHERE class_id = ANY($1)`,
+		classIDs,
+	)
+	if err == nil {
+		for ctRows.Next() {
+			var cid, tid, role, subjectLabel string
+			if ctRows.Scan(&cid, &tid, &role, &subjectLabel) == nil {
+				if c, ok := classMap[cid]; ok && tid != "" {
+					e := ensure(tid, c)
+					if e.role == "" || role == ClassRoleHomeroom {
+						e.role = role
+					}
+					if label := strings.TrimSpace(subjectLabel); label != "" {
+						e.subjSet[label] = struct{}{}
+						e.subjEnSet[label] = struct{}{}
+					}
+				}
+			}
+		}
+		ctRows.Close()
 	}
 
 	cRows, err := r.pool.Query(
@@ -1190,6 +1217,9 @@ func (r *CommunicationRepository) GetEligibleTeachersForStudent(ctx context.Cont
 			if cRows.Scan(&cid, &tid, &nzh, &nen) == nil {
 				if c, ok := classMap[cid]; ok {
 					e := ensure(tid, c)
+					if e.role == "" {
+						e.role = ClassRoleSubjectTeacher
+					}
 					if nzh != "" {
 						e.subjSet[nzh] = struct{}{}
 					}
@@ -1236,6 +1266,19 @@ func (r *CommunicationRepository) GetEligibleTeachersForStudent(ctx context.Cont
 		subjsEn := make([]string, 0, len(e.subjEnSet))
 		for s := range e.subjEnSet {
 			subjsEn = append(subjsEn, s)
+		}
+		if len(subjs) == 0 && e.role != "" {
+			switch e.role {
+			case ClassRoleHomeroom:
+				subjs = append(subjs, "班主任")
+				subjsEn = append(subjsEn, "Homeroom Teacher")
+			case ClassRoleAssistant:
+				subjs = append(subjs, "助教")
+				subjsEn = append(subjsEn, "Teaching Assistant")
+			case ClassRoleSubjectTeacher:
+				subjs = append(subjs, "任课教师")
+				subjsEn = append(subjsEn, "Subject Teacher")
+			}
 		}
 		res = append(res, HomeSchoolContactTeacher{
 			TeacherID:     uid,
@@ -1370,34 +1413,16 @@ func (r *CommunicationRepository) ListTeacherThreads(ctx context.Context, teache
 		return TeacherThreadsResponse{}, err
 	}
 
-	var (
-		cRows pgx.Rows
-		err   error
-	)
-	if teacher.Role == "admin" {
-		cRows, err = r.pool.Query(ctx, `SELECT id FROM grades_classes WHERE school_id = $1`, teacher.SchoolID)
-	} else {
-		cRows, err = r.pool.Query(
-			ctx,
-			`SELECT id FROM grades_classes WHERE homeroom_teacher_id = $1
-			 UNION
-			 SELECT class_id FROM subjects_courses WHERE teacher_user_id = $1`,
-			teacher.ID,
-		)
-	}
+	accessibleIDs, err := NewClassAccessScope(r.pool).ListAccessibleClassIDs(ctx, teacher, false)
 	if err != nil {
 		return TeacherThreadsResponse{}, apierror.Internal("Failed to load teacher classes")
 	}
-	classIDs := make([]string, 0)
-	for cRows.Next() {
-		var cid string
-		if cRows.Scan(&cid) == nil {
-			if classFilter == "" || cid == classFilter {
-				classIDs = append(classIDs, cid)
-			}
+	classIDs := make([]string, 0, len(accessibleIDs))
+	for _, cid := range accessibleIDs {
+		if classFilter == "" || cid == classFilter {
+			classIDs = append(classIDs, cid)
 		}
 	}
-	cRows.Close()
 	if len(classIDs) == 0 {
 		return TeacherThreadsResponse{Contacts: make([]HomeSchoolContactParent, 0), TotalUnread: 0}, nil
 	}
@@ -2299,10 +2324,8 @@ func (r *CommunicationRepository) LoadTeacherBatchRecipientContext(
 				`SELECT DISTINCT ce.student_user_id, gc.id, gc.class_name, gc.class_name_en
 				 FROM class_enrollments ce
 				 JOIN grades_classes gc ON gc.id = ce.class_id
-				 LEFT JOIN subjects_courses sc ON sc.class_id = gc.id AND sc.teacher_user_id = $2
 				 WHERE ce.student_user_id = ANY($1)
-				   AND gc.school_id = $3
-				   AND (gc.homeroom_teacher_id = $2 OR sc.teacher_user_id = $2)
+				   AND `+TeacherClassAccessPredicate("gc", "$2", "$3", false)+`
 				 ORDER BY ce.student_user_id ASC, gc.id ASC`,
 				studentIDs, teacher.ID, teacher.SchoolID,
 			)

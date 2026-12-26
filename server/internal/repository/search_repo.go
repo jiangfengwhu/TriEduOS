@@ -338,14 +338,7 @@ func (r *SearchRepository) searchClasses(
 		sqlQuery = `
 			SELECT DISTINCT gc.id, gc.class_name, gc.class_name_en, COALESCE(gc.subject, ''), gc.academic_year
 			FROM grades_classes gc
-			WHERE gc.school_id = $1
-			  AND (
-			    gc.homeroom_teacher_id = $2
-			    OR EXISTS (
-			      SELECT 1 FROM subjects_courses sc
-			      WHERE sc.class_id = gc.id AND sc.school_id = $1 AND sc.teacher_user_id = $2
-			    )
-			  )
+			WHERE ` + TeacherClassAccessPredicate("gc", "$2", "$1", false) + `
 			  AND (
 			    gc.class_name ILIKE $3 ESCAPE '\'
 			    OR gc.class_name_en ILIKE $3 ESCAPE '\'
@@ -444,7 +437,7 @@ func (r *SearchRepository) searchAssignments(
 			WHERE gc.school_id = $1
 			  AND (
 			    a.teacher_user_id = $2
-			    OR gc.homeroom_teacher_id = $2
+			    OR ` + TeacherClassAccessPredicate("gc", "$2", "$1", false) + `
 			  )
 			  AND (
 			    a.title_zh ILIKE $3 ESCAPE '\'
@@ -568,14 +561,7 @@ func (r *SearchRepository) searchAnnouncements(
 			  AND (
 			    an.author_user_id = $2
 			    OR an.class_id IS NULL
-			    OR EXISTS (
-			      SELECT 1 FROM grades_classes gc
-			      WHERE gc.id = an.class_id AND gc.school_id = $1 AND gc.homeroom_teacher_id = $2
-			    )
-			    OR EXISTS (
-			      SELECT 1 FROM subjects_courses sc
-			      WHERE sc.class_id = an.class_id AND sc.school_id = $1 AND sc.teacher_user_id = $2
-			    )
+			    OR ` + TeacherClassIDExistsPredicate("an.class_id", "$2", "$1", false) + `
 			  )
 			  AND (
 			    an.title_zh ILIKE $3 ESCAPE '\'
@@ -706,17 +692,11 @@ func (r *SearchRepository) searchStudents(
 			       gc.id, gc.class_name, gc.class_name_en
 			FROM users u
 			JOIN class_enrollments ce ON ce.student_user_id = u.id
-			JOIN grades_classes gc ON gc.id = ce.class_id AND gc.school_id = $1
+			JOIN grades_classes gc ON gc.id = ce.class_id
 			WHERE u.school_id = $1
 			  AND u.role = 'student'
 			  AND u.status = 'active'
-			  AND (
-			    gc.homeroom_teacher_id = $2
-			    OR EXISTS (
-			      SELECT 1 FROM subjects_courses sc
-			      WHERE sc.class_id = gc.id AND sc.school_id = $1 AND sc.teacher_user_id = $2
-			    )
-			  )
+			  AND ` + TeacherClassAccessPredicate("gc", "$2", "$1", false) + `
 			  AND (
 			    u.display_name ILIKE $3 ESCAPE '\'
 			    OR u.display_name_en ILIKE $3 ESCAPE '\'
