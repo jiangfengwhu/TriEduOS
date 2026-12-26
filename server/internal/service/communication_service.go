@@ -1572,20 +1572,39 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 		return nil
 	})
 
-	// Attendance records (degrade to empty on error)
+	// Attendance records within the last 30 calendar days, with period metadata (degrade to empty on error)
+	type attRecordMeta struct {
+		record        map[string]any
+		createdAt     time.Time
+		slotStartTime string
+		periodLabel   string
+	}
+	var attRecordMetas []attRecordMeta
 	wave1.Go(func() error {
 		localRecords := make([]map[string]any, 0)
+		localMetas := make([]attRecordMeta, 0)
 		lp, ll, la, le := 0, 0, 0, 0
+		cutoffDate := ParentAttendanceWindowCutoffDate(time.Now().UTC())
 		aRows, err := pool.Query(
 			wave1Ctx,
-			`SELECT id, class_id, record_date, status, note_zh, note_en
-			 FROM attendance_records WHERE student_user_id = $1 ORDER BY record_date DESC LIMIT 30`,
-			studentID,
+			`SELECT ar.id, ar.class_id, ar.record_date,
+			        COALESCE(ar.timetable_slot_id, ''), COALESCE(ar.period_label, ''),
+			        ar.status, ar.note_zh, ar.note_en, ar.created_at,
+			        COALESCE(ts.start_time, '')
+			 FROM attendance_records ar
+			 LEFT JOIN class_timetable_slots ts ON ts.id = NULLIF(ar.timetable_slot_id, '')
+			 WHERE ar.student_user_id = $1 AND ar.record_date >= $2
+			 ORDER BY ar.record_date DESC, ar.created_at DESC, ar.id DESC
+			 LIMIT 500`,
+			studentID, cutoffDate,
 		)
 		if err == nil {
 			for aRows.Next() {
-				var id, cid, rdate, status, nzh, nen string
-				if aRows.Scan(&id, &cid, &rdate, &status, &nzh, &nen) == nil {
+				var (
+					id, cid, rdate, slotID, periodLabel, status, nzh, nen, slotStartTime string
+					createdAt                                                            time.Time
+				)
+				if aRows.Scan(&id, &cid, &rdate, &slotID, &periodLabel, &status, &nzh, &nen, &createdAt, &slotStartTime) == nil {
 					switch status {
 					case "present":
 						lp++
@@ -1596,16 +1615,25 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 					case "excused":
 						le++
 					}
-					localRecords = append(localRecords, map[string]any{
+					rec := map[string]any{
 						"id": id, "classId": cid, "studentId": studentID,
 						"studentName": displayName, "studentNameEn": displayNameEn,
-						"recordDate": rdate, "status": status, "noteZh": nzh, "noteEn": nen,
+						"recordDate": rdate, "timetableSlotId": slotID, "periodLabel": periodLabel,
+						"status": status, "noteZh": nzh, "noteEn": nen,
+					}
+					localRecords = append(localRecords, rec)
+					localMetas = append(localMetas, attRecordMeta{
+						record:        rec,
+						createdAt:     createdAt,
+						slotStartTime: slotStartTime,
+						periodLabel:   periodLabel,
 					})
 				}
 			}
 			aRows.Close()
 		}
 		attRecords = localRecords
+		attRecordMetas = localMetas
 		present, late, absent, excused = lp, ll, la, le
 		return nil
 	})
@@ -1718,7 +1746,7 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 		masteryRate = (mastered * 100) / mistakesTotal
 	}
 
-	// Hop 3 (Wave 2): Class-dependent queries (assignments, announcements, timetable)
+	// Hop 3 (Wave 2): Class-dependent queries (assignments, announcements, timetable, timetableOverrides)
 	var (
 		assignments    = make([]map[string]any, 0)
 		completedCount = 0
@@ -1727,8 +1755,9 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 		returnedCount  = 0
 		scoreItems     = make([]NormalizedScoreItem, 0)
 
-		announcements = make([]repository.AnnouncementItem, 0)
-		timetable     = make([]map[string]any, 0)
+		announcements      = make([]repository.AnnouncementItem, 0)
+		timetable          = make([]map[string]any, 0)
+		timetableOverrides = make([]repository.TimetableDateOverride, 0)
 	)
 
 	wave2, wave2Ctx := errgroup.WithContext(ctx)
@@ -1742,7 +1771,11 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 			asgRows, err := pool.Query(
 				wave2Ctx,
 				`SELECT a.id, a.class_id, a.course_id, a.title_zh, a.title_en, a.assignment_type,
-				        a.due_at, a.max_score, a.status, gc.class_name, gc.class_name_en,
+				        a.due_at, a.max_score, a.status,
+				        COALESCE(a.late_policy, 'allow'), COALESCE(a.late_window_minutes, 0),
+				        COALESCE(a.late_deduct_percent, 0),
+				        COALESCE(NULLIF(BTRIM(a.target_student_ids_json), ''), '[]'),
+				        gc.class_name, gc.class_name_en,
 				        sc.name_zh, sc.name_en,
 				        s.status, s.score, s.feedback, s.ai_suggested_score, s.ai_feedback_json,
 				        s.submitted_at, s.graded_at
@@ -1752,22 +1785,24 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 				 LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_user_id = $1
 				 WHERE a.class_id = ANY($2) AND a.status != 'draft'
 				   AND (a.publish_at IS NULL OR a.publish_at <= NOW())
-				   AND (a.target_student_ids_json = '[]' OR a.target_student_ids_json::jsonb ? $1)
+				   AND (COALESCE(NULLIF(BTRIM(a.target_student_ids_json), ''), '[]') = '[]'
+				        OR COALESCE(NULLIF(BTRIM(a.target_student_ids_json), ''), '[]')::jsonb ? $1)
 				 ORDER BY a.due_at DESC LIMIT 40`,
 				studentID, classIDs,
 			)
 			if err == nil {
 				for asgRows.Next() {
 					var (
-						id, cid, courseID, tzh, ten, atype, status, cname, cnameEn string
-						dueAt                                                      time.Time
-						maxScore                                                   int
-						cnzh, cnen, subStatus, feedback, aiFBJSON                  *string
-						score, aiSuggested                                         *float64
-						subAt, gradAt                                              *time.Time
+						id, cid, courseID, tzh, ten, atype, status, latePolicy, targetIDsJSON, cname, cnameEn string
+						dueAt                                                                                 time.Time
+						maxScore, lateWindowMinutes, lateDeductPercent                                        int
+						cnzh, cnen, subStatus, feedback, aiFBJSON                                             *string
+						score, aiSuggested                                                                    *float64
+						subAt, gradAt                                                                         *time.Time
 					)
 					if asgRows.Scan(
 						&id, &cid, &courseID, &tzh, &ten, &atype, &dueAt, &maxScore, &status,
+						&latePolicy, &lateWindowMinutes, &lateDeductPercent, &targetIDsJSON,
 						&cname, &cnameEn, &cnzh, &cnen,
 						&subStatus, &score, &feedback, &aiSuggested, &aiFBJSON, &subAt, &gradAt,
 					) == nil {
@@ -1803,11 +1838,15 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 						if cnen != nil && *cnen != "" {
 							courseNameEn = *cnen
 						}
+						policyMeta := ComputeAssignmentLatePolicyMeta(dueAt, latePolicy, lateWindowMinutes, lateDeductPercent, targetIDsJSON)
 						localAsgs = append(localAsgs, map[string]any{
 							"id": id, "classId": cid, "className": cname, "classNameEn": cnameEn,
 							"courseId": courseID, "courseNameZh": courseNameZh, "courseNameEn": courseNameEn,
 							"titleZh": tzh, "titleEn": ten, "assignmentType": atype,
 							"dueAt": repository.FormatISO(dueAt), "maxScore": maxScore, "status": status,
+							"latePolicy": policyMeta.LatePolicy, "lateWindowMinutes": policyMeta.LateWindowMinutes,
+							"lateDeductPercent": policyMeta.LateDeductPercent, "lateCutoffAt": policyMeta.LateCutoffAt,
+							"isTargeted": policyMeta.IsTargeted,
 							"submissionStatus": st, "score": score, "feedback": feedback,
 							"aiSuggestedScore": aiSuggested, "aiFeedback": aiFB,
 							"submittedAt": repository.FormatISOPtr(subAt), "gradedAt": repository.FormatISOPtr(gradAt),
@@ -1864,6 +1903,53 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 			timetable = localTT
 			return nil
 		})
+
+		// Single-date timetable overrides for current week + next 14 days (degrade to empty on error)
+		wave2.Go(func() error {
+			localOverrides := make([]repository.TimetableDateOverride, 0)
+			nowUTC := time.Now().UTC()
+			fromDate := nowUTC.AddDate(0, 0, -7).Format("2006-01-02")
+			toDate := nowUTC.AddDate(0, 0, 14).Format("2006-01-02")
+			ovRows, err := pool.Query(
+				wave2Ctx,
+				`SELECT o.id, o.school_id, o.class_id,
+				        COALESCE(gc.class_name, ''), COALESCE(gc.class_name_en, ''),
+				        o.base_slot_id, o.override_date, o.override_type,
+				        COALESCE(o.teacher_user_id, ''), COALESCE(u.display_name, ''), COALESCE(u.display_name_en, ''),
+				        o.period_label, o.start_time, o.end_time, o.subject, o.room, o.reason,
+				        o.created_by, o.created_at, o.updated_at
+				 FROM timetable_date_overrides o
+				 LEFT JOIN grades_classes gc ON gc.id = o.class_id
+				 LEFT JOIN users u ON u.id = o.teacher_user_id
+				 WHERE o.class_id = ANY($1) AND o.override_date >= $2 AND o.override_date <= $3
+				 ORDER BY o.override_date ASC, o.start_time ASC`,
+				classIDs, fromDate, toDate,
+			)
+			if err == nil {
+				for ovRows.Next() {
+					var (
+						ov        repository.TimetableDateOverride
+						createdAt time.Time
+						updatedAt time.Time
+					)
+					if ovRows.Scan(
+						&ov.ID, &ov.SchoolID, &ov.ClassID,
+						&ov.ClassName, &ov.ClassNameEn,
+						&ov.BaseSlotID, &ov.OverrideDate, &ov.OverrideType,
+						&ov.TeacherUserID, &ov.TeacherName, &ov.TeacherNameEn,
+						&ov.PeriodLabel, &ov.StartTime, &ov.EndTime, &ov.Subject, &ov.Room, &ov.Reason,
+						&ov.CreatedBy, &createdAt, &updatedAt,
+					) == nil {
+						ov.CreatedAt = repository.FormatISO(createdAt)
+						ov.UpdatedAt = repository.FormatISO(updatedAt)
+						localOverrides = append(localOverrides, ov)
+					}
+				}
+				ovRows.Close()
+			}
+			timetableOverrides = localOverrides
+			return nil
+		})
 	}
 
 	_ = wave2.Wait()
@@ -1871,8 +1957,9 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 
 	// Unified chronological timeline (attendance, graded/returned assignments, announcements)
 	timeline := make([]map[string]any, 0)
-	for i := 0; i < len(attRecords) && i < 10; i++ {
-		att := attRecords[i]
+	for i := 0; i < len(attRecordMetas) && i < 10; i++ {
+		meta := attRecordMetas[i]
+		att := meta.record
 		attStatus := att["status"].(string)
 		badgeZh, badgeEn, tone := "正常到校", "Present", "emerald"
 		var actionHint any
@@ -1886,20 +1973,21 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 		case "excused":
 			badgeZh, badgeEn, tone = "已请假", "Excused", "slate"
 		}
-		detailZh := att["noteZh"].(string)
-		if detailZh == "" {
-			detailZh = fmt.Sprintf("%s 考勤状态：%s", att["recordDate"].(string), badgeZh)
-		}
-		detailEn := att["noteEn"].(string)
-		if detailEn == "" {
-			detailEn = fmt.Sprintf("Attendance on %s: %s", att["recordDate"].(string), badgeEn)
-		}
+		recordDate := att["recordDate"].(string)
+		titleZh, titleEn, detailZh, detailEn := BuildParentAttendanceTimelineText(
+			recordDate,
+			meta.periodLabel,
+			badgeZh,
+			badgeEn,
+			att["noteZh"].(string),
+			att["noteEn"].(string),
+		)
 		ev := map[string]any{
 			"id":        "tl_att_" + att["id"].(string),
 			"type":      "attendance",
-			"timestamp": att["recordDate"].(string) + "T08:00:00.000Z",
-			"titleZh":   "考勤记录：" + badgeZh,
-			"titleEn":   "Attendance: " + badgeEn,
+			"timestamp": ResolveParentAttendanceTimelineTimestamp(recordDate, meta.slotStartTime, meta.createdAt),
+			"titleZh":   titleZh,
+			"titleEn":   titleEn,
 			"detailZh":  detailZh,
 			"detailEn":  detailEn,
 			"badgeZh":   badgeZh,
@@ -2049,9 +2137,10 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 			"total": mistakesTotal, "mastered": mastered, "reviewing": reviewing,
 			"unmastered": unmastered, "masteryRate": masteryRate, "bySubject": bySubject,
 		},
-		"timetable":     timetable,
-		"announcements": announcements,
-		"timeline":      timeline,
+		"timetable":          timetable,
+		"timetableOverrides": timetableOverrides,
+		"announcements":      announcements,
+		"timeline":           timeline,
 	}, nil
 }
 
