@@ -137,7 +137,7 @@ func TestSearchHandlerAuthValidationAndRoleTenantIsolation(t *testing.T) {
 			"tok-parent-a":  {ID: "usr_parent_1", Role: "parent", SchoolID: "sch_alpha"},
 		},
 	}
-	authenticator := auth.NewAuthenticator("test-secret", "trieduos_session", resolver)
+	authenticator := auth.NewAuthenticator("trieduos_session", resolver)
 	h := NewSearchHandler(store, authenticator, false)
 
 	engine := gin.New()

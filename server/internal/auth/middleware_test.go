@@ -32,7 +32,6 @@ func (s *stubSessionStore) ResolveSession(_ context.Context, rawToken string) (*
 }
 
 func TestAuthMiddlewareRejectsStatelessJWTAndEnforcesSessionStore(t *testing.T) {
-	const secret = "unit-test-jwt-secret-must-not-bypass-sessions"
 	store := &stubSessionStore{
 		tokens: map[string]*AuthUser{
 			"active-session-token": {
@@ -44,7 +43,7 @@ func TestAuthMiddlewareRejectsStatelessJWTAndEnforcesSessionStore(t *testing.T) 
 			},
 		},
 	}
-	authenticator := NewAuthenticator(secret, DefaultSessionCookieName, store)
+	authenticator := NewAuthenticator(DefaultSessionCookieName, store)
 
 	r := gin.New()
 	r.GET("/protected", authenticator.RequireAuth(), func(c *gin.Context) {
@@ -67,19 +66,8 @@ func TestAuthMiddlewareRejectsStatelessJWTAndEnforcesSessionStore(t *testing.T) 
 		t.Fatalf("missing token: expected 401, got %d", w.Code)
 	}
 
-	// 2. Offline-signed HS256 JWT (even with matching secret) -> MUST return 401 UNAUTHORIZED
-	forgedJWT, err := SignJWT(JWTClaims{
-		Subject:     "usr_student_01",
-		SchoolID:    "sch_triedu_01",
-		Email:       "zhang.yuhan@trieduos.edu",
-		DisplayName: "张宇涵",
-		Role:        "student",
-		IssuedAt:    time.Now().UTC().Unix(),
-		ExpiresAt:   time.Now().UTC().Add(time.Hour).Unix(),
-	}, secret)
-	if err != nil {
-		t.Fatalf("SignJWT: %v", err)
-	}
+	// 2. Stateless three-segment JWT-like string -> MUST return 401 UNAUTHORIZED
+	const forgedJWT = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c3Jfc3R1ZGVudF8wMSIsInJvbGUiOiJzdHVkZW50In0.fake-hs256-signature"
 
 	w = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodGet, "/protected", nil)
@@ -145,7 +133,7 @@ func TestAuthMiddlewareSessionResolverUnit(t *testing.T) {
 		},
 	}
 
-	authenticator := NewAuthenticator("jwt-secret", DefaultSessionCookieName, store)
+	authenticator := NewAuthenticator(DefaultSessionCookieName, store)
 	r := gin.New()
 	r.GET("/me", authenticator.RequireAuth("teacher"), func(c *gin.Context) {
 		user, _ := CurrentUser(c)
@@ -251,7 +239,7 @@ INSERT INTO user_sessions (id, user_id, token_hash, expires_at, revoked_at) VALU
 		t.Fatalf("insert test sessions: %v", err)
 	}
 
-	authenticator := NewAuthenticator("jwt-secret", DefaultSessionCookieName, sessionStore)
+	authenticator := NewAuthenticator(DefaultSessionCookieName, sessionStore)
 	r := gin.New()
 	r.GET("/me", authenticator.RequireAuth("teacher"), func(c *gin.Context) {
 		user, _ := CurrentUser(c)

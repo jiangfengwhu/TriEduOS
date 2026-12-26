@@ -29,7 +29,7 @@ func TestStorageHandlerUploadSizeLimitsAndSpoofingRejection(t *testing.T) {
 			auth.HashSessionToken("teacher-tok"): teacher,
 		},
 	}
-	authenticator := auth.NewAuthenticator("secret", auth.DefaultSessionCookieName, sessions)
+	authenticator := auth.NewAuthenticator(auth.DefaultSessionCookieName, sessions)
 	h := NewStorageHandler(svc, authenticator, false)
 
 	engine := gin.New()

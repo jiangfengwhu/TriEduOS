@@ -10,6 +10,23 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+// ErrTokenInvalid is returned when a session token cannot be resolved to an active user.
+var ErrTokenInvalid = errors.New("invalid token signature or claims")
+
+// AuthUser mirrors src/shared/types.ts AuthUser for seamless API compatibility.
+type AuthUser struct {
+	ID              string `json:"id"`
+	SchoolID        string `json:"schoolId"`
+	Email           string `json:"email"`
+	Phone           string `json:"phone,omitempty"`
+	AvatarKey       string `json:"avatarKey,omitempty"`
+	DisplayName     string `json:"displayName"`
+	DisplayNameEn   string `json:"displayNameEn"`
+	Role            string `json:"role"`
+	PreferredLocale string `json:"preferredLocale"`
+	IsDemo          bool   `json:"isDemo,omitempty"`
+}
+
 // HashSessionToken computes the lowercase SHA-256 hex digest matching src/worker/auth/crypto.ts.
 func HashSessionToken(token string) string {
 	sum := sha256.Sum256([]byte(token))

@@ -136,7 +136,7 @@ func TestAIMeteringService_RealTimeGovernanceCacheSync(t *testing.T) {
 		gov.InvalidateDailyPlatformTokens,
 	)
 
-	authenticator := auth.NewAuthenticator("unit-test-metering-sync-secret", "trieduos_session", &meteringTestSessionStore{
+	authenticator := auth.NewAuthenticator("trieduos_session", &meteringTestSessionStore{
 		user: &auth.AuthUser{ID: "stu-1", SchoolID: "sch-sync", Role: "student"},
 	})
 

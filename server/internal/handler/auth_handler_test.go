@@ -112,7 +112,7 @@ func (s *handlerTestSessionStore) ResolveSession(_ context.Context, rawToken str
 func newHandlerTestEngine(mailer mail.Mailer, store *handlerTestAuthStore, classStore *handlerTestClassStore, sessionUsers map[string]*auth.AuthUser) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	authSvc := service.NewAuthServiceWithStores(store, classStore)
-	authenticator := auth.NewAuthenticator("test-secret", "trieduos_session", &handlerTestSessionStore{users: sessionUsers})
+	authenticator := auth.NewAuthenticator("trieduos_session", &handlerTestSessionStore{users: sessionUsers})
 	h := NewAuthHandler(authSvc, authenticator, false, mailer, "https://eduos.example.com", nil)
 	engine := gin.New()
 	api := engine.Group("/api")
@@ -281,7 +281,7 @@ func TestDemoLoginDisabledByDefaultInProductionAndExposedInRecoveryStatus(t *tes
 	gin.SetMode(gin.TestMode)
 	store := &handlerTestAuthStore{}
 	authSvc := service.NewAuthServiceWithStores(store, &handlerTestClassStore{})
-	authenticator := auth.NewAuthenticator("test-secret", "trieduos_session", &handlerTestSessionStore{})
+	authenticator := auth.NewAuthenticator("trieduos_session", &handlerTestSessionStore{})
 
 	// Production handler: demo login disabled by default
 	prodHandler := NewAuthHandler(authSvc, authenticator, true, &stubMailer{configured: false}, "https://eduos.example.com", nil)

@@ -52,7 +52,7 @@ func (s *govTestSessionStore) ResolveSession(_ context.Context, rawToken string)
 }
 
 func newGovTestAuth() *auth.Authenticator {
-	return auth.NewAuthenticator("gov-test-secret", auth.DefaultSessionCookieName, &govTestSessionStore{})
+	return auth.NewAuthenticator(auth.DefaultSessionCookieName, &govTestSessionStore{})
 }
 
 func TestAIGovernorUserAndSchoolRPMLimit(t *testing.T) {

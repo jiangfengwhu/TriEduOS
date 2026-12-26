@@ -7,7 +7,6 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -19,24 +18,20 @@ const (
 	DefaultSessionCookieName = "trieduos_session"
 )
 
-// Authenticator validates both signed HS256 JWTs and opaque PostgreSQL session tokens.
+// Authenticator validates opaque PostgreSQL stateful session tokens.
 type Authenticator struct {
-	jwtSecret  string
 	cookieName string
 	sessions   SessionResolver
-	now        func() time.Time
 }
 
-// NewAuthenticator constructs an Authenticator supporting JWT and DB-backed sessions.
-func NewAuthenticator(jwtSecret, cookieName string, sessions SessionResolver) *Authenticator {
+// NewAuthenticator constructs an Authenticator backed by the PostgreSQL stateful session store.
+func NewAuthenticator(cookieName string, sessions SessionResolver) *Authenticator {
 	if strings.TrimSpace(cookieName) == "" {
 		cookieName = DefaultSessionCookieName
 	}
 	return &Authenticator{
-		jwtSecret:  jwtSecret,
 		cookieName: cookieName,
 		sessions:   sessions,
-		now:        func() time.Time { return time.Now().UTC() },
 	}
 }
 
@@ -134,11 +129,7 @@ func (a *Authenticator) RequireAuth(allowedRoles ...string) gin.HandlerFunc {
 
 		user, err := a.AuthenticateToken(c.Request.Context(), token)
 		if err != nil || user == nil {
-			msg := "Invalid or expired authentication credentials"
-			if err == ErrTokenExpired {
-				msg = "Authentication token has expired"
-			}
-			c.AbortWithStatusJSON(http.StatusUnauthorized, buildErrBody("UNAUTHORIZED", msg))
+			c.AbortWithStatusJSON(http.StatusUnauthorized, buildErrBody("UNAUTHORIZED", "Invalid or expired authentication credentials"))
 			return
 		}
 

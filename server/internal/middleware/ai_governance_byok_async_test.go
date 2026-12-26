@@ -25,7 +25,7 @@ func (s *byokTestSessionStore) ResolveSession(_ context.Context, rawToken string
 }
 
 func newTestAuthMiddleware(token string, user *auth.AuthUser) gin.HandlerFunc {
-	authenticator := auth.NewAuthenticator("unit-test-secret-for-byok-async", "trieduos_session", &byokTestSessionStore{
+	authenticator := auth.NewAuthenticator("trieduos_session", &byokTestSessionStore{
 		users: map[string]*auth.AuthUser{token: user},
 	})
 	return authenticator.RequireAuth()

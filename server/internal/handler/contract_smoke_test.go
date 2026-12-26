@@ -359,7 +359,7 @@ func setupContractSmokeEnv(t *testing.T) *contractSmokeEnv {
 	}
 
 	sessionStore := auth.NewPostgresSessionStore(pool)
-	authenticator := auth.NewAuthenticator("contract-smoke-secret", "trieduos_session", sessionStore)
+	authenticator := auth.NewAuthenticator("trieduos_session", sessionStore)
 
 	authRepo := repository.NewAuthRepository(pool)
 	classRepo := repository.NewClassRepository(pool)

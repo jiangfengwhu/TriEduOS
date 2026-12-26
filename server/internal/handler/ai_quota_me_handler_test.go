@@ -55,7 +55,7 @@ func setupAIQuotaMeRouter(t *testing.T, store repository.AIMeteringStore, fixedN
 
 	reg := ai.NewRegistry(config.AIConfig{DefaultProvider: "mock"}, nil)
 	aiSvc := service.NewAIService(reg, nil, nil, nil, nil)
-	authenticator := auth.NewAuthenticator("unit-test-secret-key-32bytes-ok!!", auth.DefaultSessionCookieName, &multiSchoolStubSessionStore{})
+	authenticator := auth.NewAuthenticator(auth.DefaultSessionCookieName, &multiSchoolStubSessionStore{})
 	h := NewAIHandler(aiSvc, authenticator, false)
 	h.SetMeteringStore(store)
 	h.now = func() time.Time { return fixedNow }
