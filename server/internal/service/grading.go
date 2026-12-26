@@ -16,8 +16,27 @@ type AssignmentQuestion struct {
 	Points        int      `json:"points"`
 	Type          string   `json:"type"`
 	Options       []string `json:"options,omitempty"`
+	OptionKeys    []string `json:"optionKeys,omitempty"`
 	AllowMultiple bool     `json:"allowMultiple,omitempty"`
 	AnswerKey     string   `json:"answerKey,omitempty"`
+}
+
+const (
+	MultiSelectScoringAllOrNothing   = "all_or_nothing"
+	MultiSelectScoringHalfForPartial = "half_for_partial"
+	MultiSelectScoringProportional   = "proportional"
+)
+
+// NormalizeMultiSelectScoring normalizes a multi-select scoring mode with backward-compatible default.
+func NormalizeMultiSelectScoring(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case MultiSelectScoringHalfForPartial:
+		return MultiSelectScoringHalfForPartial
+	case MultiSelectScoringProportional:
+		return MultiSelectScoringProportional
+	default:
+		return MultiSelectScoringAllOrNothing
+	}
 }
 
 // QuestionGradeSummary represents dynamically computed per-question grading feedback for graded submissions.
@@ -50,6 +69,17 @@ func IsObjectiveAssignmentQuestion(q AssignmentQuestion) bool {
 func BuildQuestionGradeSummaries(
 	questions []AssignmentQuestion,
 	answers []map[string]any,
+	questionScores ...[]QuestionScoreItem,
+) []QuestionGradeSummary {
+	return BuildQuestionGradeSummariesWithPolicy(questions, answers, MultiSelectScoringAllOrNothing, questionScores...)
+}
+
+// BuildQuestionGradeSummariesWithPolicy computes per-question grading summaries using the configured
+// multi-select scoring policy for objective questions.
+func BuildQuestionGradeSummariesWithPolicy(
+	questions []AssignmentQuestion,
+	answers []map[string]any,
+	multiSelectScoring string,
 	questionScores ...[]QuestionScoreItem,
 ) []QuestionGradeSummary {
 	if len(questions) == 0 {
@@ -87,11 +117,9 @@ func BuildQuestionGradeSummaries(
 			AnswerKey:     strings.TrimSpace(q.AnswerKey),
 		}
 		if summary.IsObjective {
-			correct := GradeObjectiveAssignmentQuestion(studentAns, q)
-			earned := 0.0
-			if correct {
-				earned = float64(pts)
-			}
+			ratio := GradeObjectiveAssignmentQuestionRatio(studentAns, q, multiSelectScoring)
+			earned := math.Round(float64(pts)*ratio*100) / 100
+			correct := ratio >= 0.999999
 			summary.IsCorrect = &correct
 			summary.EarnedPoints = &earned
 		}
@@ -260,12 +288,19 @@ func GradeMultipleChoiceAnswer(studentAnswer, referenceAnswer string, options []
 	return refBodyNorm != "" && studentBodyNorm != "" && refBodyNorm == studentBodyNorm
 }
 
-// GradeObjectiveAssignmentQuestion grades single- or multi-select multiple-choice assignment questions.
-func GradeObjectiveAssignmentQuestion(studentAnswer string, question AssignmentQuestion) bool {
+// GradeObjectiveAssignmentQuestionRatio grades an objective question and returns a score ratio in [0, 1].
+// For multi-select questions:
+//   - Any wrong option selected => 0.0
+//   - Exact match => 1.0
+//   - Proper non-empty subset (missing some correct options, no wrong options):
+//   - all_or_nothing => 0.0
+//   - half_for_partial => 0.5
+//   - proportional => len(ansTokens) / len(refTokens)
+func GradeObjectiveAssignmentQuestionRatio(studentAnswer string, question AssignmentQuestion, multiSelectScoring string) float64 {
 	ref := strings.TrimSpace(question.AnswerKey)
 	ans := strings.TrimSpace(studentAnswer)
 	if ref == "" || ans == "" {
-		return false
+		return 0
 	}
 
 	if question.AllowMultiple {
@@ -293,18 +328,35 @@ func GradeObjectiveAssignmentQuestion(studentAnswer string, question AssignmentQ
 		}
 		refTokens := parseSet(ref)
 		ansTokens := parseSet(ans)
-		if len(refTokens) == 0 || len(refTokens) != len(ansTokens) {
-			return false
+		if len(refTokens) == 0 || len(ansTokens) == 0 {
+			return 0
 		}
-		for i := range refTokens {
-			if refTokens[i] != ansTokens[i] {
-				return false
+		refSet := make(map[string]struct{}, len(refTokens))
+		for _, tok := range refTokens {
+			refSet[tok] = struct{}{}
+		}
+		matched := 0
+		for _, tok := range ansTokens {
+			if _, ok := refSet[tok]; !ok {
+				// Any wrong option immediately yields 0 credit.
+				return 0
 			}
+			matched++
 		}
-		return true
+		if matched == len(refTokens) {
+			return 1
+		}
+		switch NormalizeMultiSelectScoring(multiSelectScoring) {
+		case MultiSelectScoringHalfForPartial:
+			return 0.5
+		case MultiSelectScoringProportional:
+			return float64(matched) / float64(len(refTokens))
+		default:
+			return 0
+		}
 	}
 
-	if question.Type == "true_false" {
+	if question.Type == "true_false" || question.Type == "true-false" {
 		normTF := func(raw string) string {
 			v := strings.ToLower(strings.TrimSpace(raw))
 			switch v {
@@ -317,11 +369,23 @@ func GradeObjectiveAssignmentQuestion(studentAnswer string, question AssignmentQ
 			}
 		}
 		if a, r := normTF(ans), normTF(ref); a != "" && r != "" {
-			return a == r
+			if a == r {
+				return 1
+			}
+			return 0
 		}
 	}
 
-	return GradeMultipleChoiceAnswer(ans, ref, question.Options)
+	if GradeMultipleChoiceAnswer(ans, ref, question.Options) {
+		return 1
+	}
+	return 0
+}
+
+// GradeObjectiveAssignmentQuestion grades single- or multi-select multiple-choice assignment questions
+// using strict full-credit matching (all_or_nothing).
+func GradeObjectiveAssignmentQuestion(studentAnswer string, question AssignmentQuestion) bool {
+	return GradeObjectiveAssignmentQuestionRatio(studentAnswer, question, MultiSelectScoringAllOrNothing) >= 0.999999
 }
 
 func extractKeyPoints(referenceAnswer string) []string {
@@ -437,11 +501,18 @@ func IsObjectiveQuestionType(qType string) bool {
 	}
 }
 
-// EvaluateObjectiveQuestions evaluates all objective questions with answer keys in a submission.
+// EvaluateObjectiveQuestions evaluates all objective questions with answer keys in a submission
+// using the default all_or_nothing multi-select policy.
+func EvaluateObjectiveQuestions(questions []AssignmentQuestion, answersByQID map[string]string, maxScore int) ObjectiveEvalResult {
+	return EvaluateObjectiveQuestionsWithPolicy(questions, answersByQID, maxScore, MultiSelectScoringAllOrNothing)
+}
+
+// EvaluateObjectiveQuestionsWithPolicy evaluates all objective questions with answer keys in a submission
+// using the configured multi-select partial-credit policy.
 // - For mixed assignments (objective + subjective), it retains AutoObjectiveScore, AutoSummary, and
 //   initial QuestionScores for objective items while setting ShouldAutoFinalize=false.
 // - For all-objective assignments, it sets ShouldAutoFinalize=true and computes the scaled FinalAutoScore.
-func EvaluateObjectiveQuestions(questions []AssignmentQuestion, answersByQID map[string]string, maxScore int) ObjectiveEvalResult {
+func EvaluateObjectiveQuestionsWithPolicy(questions []AssignmentQuestion, answersByQID map[string]string, maxScore int, multiSelectScoring string) ObjectiveEvalResult {
 	res := ObjectiveEvalResult{
 		QuestionScores: make([]QuestionScoreItem, 0),
 	}
@@ -449,6 +520,7 @@ func EvaluateObjectiveQuestions(questions []AssignmentQuestion, answersByQID map
 		return res
 	}
 
+	policy := NormalizeMultiSelectScoring(multiSelectScoring)
 	allObjective := true
 	autoEarned := 0.0
 	autoPossible := 0.0
@@ -469,11 +541,11 @@ func EvaluateObjectiveQuestions(questions []AssignmentQuestion, answersByQID map
 		}
 		autoPossible += pts
 		stuAns := strings.TrimSpace(answersByQID[q.ID])
-		isCorrect := GradeObjectiveAssignmentQuestion(stuAns, q)
-		earned := 0.0
+		ratio := GradeObjectiveAssignmentQuestionRatio(stuAns, q, policy)
+		isCorrect := ratio >= 0.999999
+		earned := math.Round(pts*ratio*100) / 100
+		autoEarned += earned
 		if isCorrect {
-			earned = pts
-			autoEarned += pts
 			correctCount++
 		}
 		correctFlag := isCorrect
@@ -518,7 +590,7 @@ func EvaluateObjectiveQuestions(questions []AssignmentQuestion, answersByQID map
 		}
 		scaled := math.Round((autoEarned/autoPossible)*float64(effectiveMax)*100) / 100
 		res.FinalAutoScore = &scaled
-		fb := fmt.Sprintf("客观题自动批改完成：答对 %d/%d 题（%g/%g 分）", correctCount, totalObjective, autoEarned, autoPossible)
+		fb := fmt.Sprintf("客观题自动批改完成：答对 %d/%d 题（%g/%g 分）", correctCount, totalObjective, math.Round(autoEarned*100)/100, autoPossible)
 		res.FinalAutoFeedback = &fb
 		res.ShouldAutoFinalize = true
 	}

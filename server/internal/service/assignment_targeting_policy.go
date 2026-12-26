@@ -313,14 +313,34 @@ func (s *AssignmentService) GetAssignmentDetail(ctx context.Context, user *auth.
 	}
 
 	subStatus := ""
+	var (
+		draftAnswersJSON *string
+		draftUpdatedAt   *time.Time
+		timedOut         *bool
+		exceededSec      *int
+		timeoutReason    *string
+	)
 	if user.Role == "student" {
 		_ = s.repo.Pool().QueryRow(
 			ctx,
-			`SELECT status FROM submissions WHERE assignment_id = $1 AND student_user_id = $2 LIMIT 1`,
+			`SELECT status, draft_answers_json, draft_updated_at, timed_out, time_limit_exceeded_seconds, timeout_reason
+			 FROM submissions WHERE assignment_id = $1 AND student_user_id = $2 LIMIT 1`,
 			assignmentID, user.ID,
-		).Scan(&subStatus)
+		).Scan(&subStatus, &draftAnswersJSON, &draftUpdatedAt, &timedOut, &exceededSec, &timeoutReason)
 	}
-	return s.formatAssignmentForUser(*rec, user, subStatus), nil
+	res := s.formatAssignmentForUser(*rec, user, subStatus)
+	if user.Role == "student" {
+		res["cloudDraft"] = parseCloudDraftJSON(draftAnswersJSON, draftUpdatedAt)
+		res["draftUpdatedAt"] = repository.FormatISOPtr(draftUpdatedAt)
+		res["timedOut"] = timedOut != nil && *timedOut
+		if exceededSec != nil {
+			res["timeLimitExceededSeconds"] = *exceededSec
+		} else {
+			res["timeLimitExceededSeconds"] = 0
+		}
+		res["timeoutReason"] = timeoutReason
+	}
+	return res, nil
 }
 
 // buildAssignmentReminderNotifications builds dual-channel in-app notification payloads

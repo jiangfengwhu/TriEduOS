@@ -440,6 +440,7 @@ export interface AssignmentQuestion {
     | "short_answer"
     | "essay";
   options?: string[];
+  optionKeys?: string[];
   allowMultiple?: boolean;
   answerKey?: string;
 }
@@ -495,6 +496,13 @@ export interface AssignmentItem {
   lateDeductPercent?: number;
   autoRemindBeforeMinutes?: number | null;
   autoRemindedAt?: string | null;
+  answerReleasePolicy?: AnswerReleasePolicy;
+  answersReleasedAt?: string | null;
+  answersReleased?: boolean;
+  shuffleQuestions?: boolean;
+  shuffleOptions?: boolean;
+  timeLimitGraceSeconds?: number;
+  multiSelectScoring?: MultiSelectScoringMode;
   isLate?: boolean;
   latePenaltyApplied?: number;
 }
@@ -722,6 +730,41 @@ export type StudyGroupTier = "foundation" | "standard" | "challenge" | "custom";
 
 export type AssignmentLatePolicy = "allow" | "block" | "window" | "deduct";
 
+export type AnswerReleasePolicy = "immediate" | "after_due" | "manual";
+
+export type MultiSelectScoringMode = "all_or_nothing" | "half_for_partial" | "proportional";
+
+export interface CloudSubmissionDraft {
+  answerText: string;
+  quizAnswers: Record<string, string>;
+  attachmentKey: string | null;
+  flaggedQuestionIds: string[];
+  savedAt: string;
+}
+
+export interface RegradePreviewItem {
+  submissionId: string;
+  studentId: string;
+  studentName: string;
+  studentNameEn: string;
+  status: string;
+  oldScore: number | null;
+  newScore: number | null;
+  delta: number;
+  oldObjectiveScore: number | null;
+  newObjectiveScore: number | null;
+  changed: boolean;
+}
+
+export interface RegradeSummaryResponse {
+  assignmentId: string;
+  totalSubmissions: number;
+  affectedCount: number;
+  averageDelta: number;
+  executed: boolean;
+  items: RegradePreviewItem[];
+}
+
 export interface ClassStudyGroup {
   id: string;
   schoolId: string;
@@ -759,6 +802,11 @@ export interface CreateAssignmentRequest {
   lateWindowMinutes?: number;
   lateDeductPercent?: number;
   autoRemindBeforeMinutes?: number | null;
+  answerReleasePolicy?: AnswerReleasePolicy;
+  shuffleQuestions?: boolean;
+  shuffleOptions?: boolean;
+  timeLimitGraceSeconds?: number;
+  multiSelectScoring?: MultiSelectScoringMode;
   maxScore?: number;
   status?: "draft" | "published" | "closed";
   attachmentKey?: string | null;
@@ -886,6 +934,9 @@ export interface SubmissionItem {
   status: SubmissionStatus;
   isLate?: boolean;
   latePenaltyApplied?: number;
+  timedOut?: boolean;
+  timeLimitExceededSeconds?: number;
+  timeoutReason?: string | null;
   submittedAt: string | null;
   gradedAt: string | null;
   returnedAt?: string | null;
@@ -1345,6 +1396,11 @@ export interface StudentAssignmentDetail extends AssignmentItem {
   importedMistakeCount?: number;
   serverNow?: string;
   questionGrades?: QuestionGradeSummary[];
+  cloudDraft?: CloudSubmissionDraft | null;
+  draftUpdatedAt?: string | null;
+  timedOut?: boolean;
+  timeLimitExceededSeconds?: number;
+  timeoutReason?: string | null;
 }
 
 export interface StudentSubmitAssignmentRequest {

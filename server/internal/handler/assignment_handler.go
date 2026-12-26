@@ -42,12 +42,16 @@ func (h *AssignmentHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.GET("/assignments/:assignmentId", anyAuth, h.getAssignmentDetail)
 	api.POST("/assignments/:assignmentId/clone", teacherOrAdmin, h.cloneAssignment)
 	api.POST("/assignments/:assignmentId/remind-missing", teacherOrAdmin, h.remindMissing)
+	api.POST("/assignments/:assignmentId/release-answers", teacherOrAdmin, h.releaseAnswers)
+	api.POST("/assignments/:assignmentId/regrade/preview", teacherOrAdmin, h.previewRegrade)
+	api.POST("/assignments/:assignmentId/regrade", teacherOrAdmin, h.executeRegrade)
 	api.PUT("/assignments/:assignmentId", teacherOrAdmin, h.updateAssignment)
 	api.DELETE("/assignments/:assignmentId", teacherOrAdmin, h.deleteAssignment)
 
-	// Submissions, Timed Attempts, Grading, Return & Gradebook
+	// Submissions, Timed Attempts, Drafts, Grading, Return & Gradebook
 	api.GET("/assignments/:assignmentId/submissions", teacherOrAdmin, h.listSubmissions)
 	api.POST("/assignments/:assignmentId/start", studentOnly, h.startAttempt)
+	api.PUT("/assignments/:assignmentId/draft", studentOnly, h.saveDraft)
 	api.POST("/assignments/:assignmentId/submit", studentOnly, h.submitAssignment)
 	api.POST("/student/assignments/:assignmentId/unsubmit", studentOnly, h.unsubmitAssignment)
 	api.PUT("/submissions/:submissionId/grade", teacherOrAdmin, h.gradeSubmission)
@@ -153,6 +157,34 @@ func (h *AssignmentHandler) remindMissing(c *gin.Context) {
 		return
 	}
 	res, err := h.svc.RemindMissingStudents(c.Request.Context(), user, c.Param("assignmentId"), in.StudentIDs)
+	h.writeJSON(c, http.StatusOK, res, err)
+}
+
+func (h *AssignmentHandler) releaseAnswers(c *gin.Context) {
+	user := h.currentUser(c)
+	updated, err := h.svc.ReleaseAssignmentAnswers(c.Request.Context(), user, c.Param("assignmentId"))
+	h.writeJSON(c, http.StatusOK, gin.H{"assignment": updated}, err)
+}
+
+func (h *AssignmentHandler) previewRegrade(c *gin.Context) {
+	user := h.currentUser(c)
+	res, err := h.svc.PreviewRegradeAssignment(c.Request.Context(), user, c.Param("assignmentId"))
+	h.writeJSON(c, http.StatusOK, res, err)
+}
+
+func (h *AssignmentHandler) executeRegrade(c *gin.Context) {
+	user := h.currentUser(c)
+	res, err := h.svc.ExecuteRegradeAssignment(c.Request.Context(), user, c.Param("assignmentId"))
+	h.writeJSON(c, http.StatusOK, res, err)
+}
+
+func (h *AssignmentHandler) saveDraft(c *gin.Context) {
+	user := h.currentUser(c)
+	var in service.CloudDraftInput
+	if !h.bindJSON(c, &in, false) {
+		return
+	}
+	res, err := h.svc.SaveSubmissionDraft(c.Request.Context(), user, c.Param("assignmentId"), in)
 	h.writeJSON(c, http.StatusOK, res, err)
 }
 

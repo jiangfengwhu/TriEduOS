@@ -49,8 +49,10 @@ import type {
   ClassStudentSummary,
   ClassStudyGroup,
   ClassTextbookBindingItem,
+  CloudSubmissionDraft,
   WorkbenchTextbookItem,
   CloneAssignmentRequest,
+  RegradeSummaryResponse,
   CreateTimetableOverrideRequest,
   ParentChildBehaviorResponse,
   SchoolTeacherOption,
@@ -1392,6 +1394,56 @@ export function remindMissingSubmissions(
   return requestJson<RemindMissingSubmissionsResponse>(
     `/assignments/${encodeURIComponent(assignmentId)}/remind-missing`,
     { method: "POST" },
+  );
+}
+
+export function releaseAssignmentAnswers(
+  assignmentId: string,
+): Promise<{ assignment: AssignmentItem }> {
+  return requestJson<{ assignment: AssignmentItem }>(
+    `/assignments/${encodeURIComponent(assignmentId)}/release-answers`,
+    { method: "POST" },
+  );
+}
+
+export function previewRegradeAssignment(
+  assignmentId: string,
+): Promise<RegradeSummaryResponse> {
+  return requestJson<RegradeSummaryResponse>(
+    `/assignments/${encodeURIComponent(assignmentId)}/regrade/preview`,
+    { method: "POST" },
+  );
+}
+
+export function executeRegradeAssignment(
+  assignmentId: string,
+): Promise<RegradeSummaryResponse> {
+  return requestJson<RegradeSummaryResponse>(
+    `/assignments/${encodeURIComponent(assignmentId)}/regrade`,
+    { method: "POST" },
+  );
+}
+
+export function saveAssignmentDraft(
+  assignmentId: string,
+  payload: {
+    answerText: string;
+    quizAnswers: Record<string, string>;
+    attachmentKey: string | null;
+    flaggedQuestionIds: string[];
+  },
+): Promise<{
+  submissionId: string;
+  assignmentId: string;
+  cloudDraft: CloudSubmissionDraft;
+  draftUpdatedAt: string;
+}> {
+  return requestJson(
+    `/assignments/${encodeURIComponent(assignmentId)}/draft`,
+    {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    },
   );
 }
 
