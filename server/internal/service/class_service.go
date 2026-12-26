@@ -861,11 +861,6 @@ func (s *ClassService) UpdateClass(ctx context.Context, user *auth.AuthUser, cla
 		return nil, apierror.NotFound("CLASS_NOT_FOUND", "Class not found")
 	}
 
-	s.classRepo.InsertRosterAuditLog(ctx, user.SchoolID, classID, user.ID, nil, "class_updated", map[string]any{
-		"className":    updated.ClassName,
-		"gradeLevel":   updated.GradeLevel,
-		"academicYear": updated.AcademicYear,
-	})
 	if s.auditSvc != nil {
 		if err := s.auditSvc.Record(ctx, AuditRecordInput{
 			SchoolID:     user.SchoolID,
@@ -917,9 +912,6 @@ func (s *ClassService) ArchiveClass(ctx context.Context, user *auth.AuthUser, cl
 		return nil, apierror.NotFound("CLASS_NOT_FOUND", "Class not found")
 	}
 
-	s.classRepo.InsertRosterAuditLog(ctx, user.SchoolID, classID, user.ID, nil, "class_archived", map[string]any{
-		"archivedAt": archived.ArchivedAt,
-	})
 	if s.auditSvc != nil {
 		if err := s.auditSvc.Record(ctx, AuditRecordInput{
 			SchoolID:     user.SchoolID,
@@ -966,9 +958,6 @@ func (s *ClassService) RestoreClass(ctx context.Context, user *auth.AuthUser, cl
 		return nil, apierror.NotFound("CLASS_NOT_FOUND", "Class not found")
 	}
 
-	s.classRepo.InsertRosterAuditLog(ctx, user.SchoolID, classID, user.ID, nil, "class_restored", map[string]any{
-		"restored": true,
-	})
 	if s.auditSvc != nil {
 		if err := s.auditSvc.Record(ctx, AuditRecordInput{
 			SchoolID:     user.SchoolID,
@@ -1075,12 +1064,6 @@ func (s *ClassService) PromoteClass(ctx context.Context, user *auth.AuthUser, cl
 		return nil, apierror.NotFound("CLASS_NOT_FOUND", "Class not found")
 	}
 
-	s.classRepo.InsertRosterAuditLog(ctx, user.SchoolID, classID, user.ID, nil, "class_promoted", map[string]any{
-		"newClassId":        repoRes.NewClass.ID,
-		"copiedStudents":    repoRes.CopiedStudents,
-		"copiedStudyGroups": repoRes.CopiedStudyGroups,
-		"sourceArchived":    repoRes.SourceArchived,
-	})
 	if s.auditSvc != nil {
 		if err := s.auditSvc.Record(ctx, AuditRecordInput{
 			SchoolID:     user.SchoolID,
@@ -1183,11 +1166,6 @@ func (s *ClassService) AddClassTeacher(ctx context.Context, user *auth.AuthUser,
 		return nil, err
 	}
 
-	s.classRepo.InsertRosterAuditLog(ctx, user.SchoolID, classID, user.ID, nil, "teacher_added", map[string]any{
-		"teacherUserId": added.TeacherUserID,
-		"role":          added.Role,
-		"subjectLabel":  added.SubjectLabel,
-	})
 	if s.auditSvc != nil {
 		if err := s.auditSvc.Record(ctx, AuditRecordInput{
 			SchoolID:     user.SchoolID,
@@ -1236,9 +1214,6 @@ func (s *ClassService) RemoveClassTeacher(ctx context.Context, user *auth.AuthUs
 		return apierror.NotFound("TEACHER_NOT_IN_CLASS", "Collaborator teacher not found in this class")
 	}
 
-	s.classRepo.InsertRosterAuditLog(ctx, user.SchoolID, classID, user.ID, nil, "teacher_removed", map[string]any{
-		"teacherUserId": teacherID,
-	})
 	if s.auditSvc != nil {
 		if err := s.auditSvc.Record(ctx, AuditRecordInput{
 			SchoolID:     user.SchoolID,
@@ -1337,10 +1312,6 @@ func (s *ClassService) ExportClassStudentsCSV(ctx context.Context, user *auth.Au
 		return "", nil, err
 	}
 
-	s.classRepo.InsertRosterAuditLog(ctx, user.SchoolID, classID, user.ID, nil, "roster_exported", map[string]any{
-		"studentCount": len(rows),
-		"format":       "csv",
-	})
 	if s.auditSvc != nil {
 		if err := s.auditSvc.Record(ctx, AuditRecordInput{
 			SchoolID:     user.SchoolID,
