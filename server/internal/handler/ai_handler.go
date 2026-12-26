@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -28,97 +30,26 @@ const (
 	defaultAIRateWindow    = time.Minute
 )
 
-type aiUserRateLimiter struct {
-	mu      sync.Mutex
-	limit   int
-	window  time.Duration
-	now     func() time.Time
-	buckets map[string][]time.Time
-}
-
-func newAIUserRateLimiter(limit int, window time.Duration) *aiUserRateLimiter {
-	if limit <= 0 {
-		limit = 10
-	}
-	if window <= 0 {
-		window = time.Minute
-	}
-	return &aiUserRateLimiter{
-		limit:   limit,
-		window:  window,
-		now:     time.Now,
-		buckets: make(map[string][]time.Time),
-	}
-}
-
-func (l *aiUserRateLimiter) Configure(limit int, window time.Duration) {
-	if l == nil {
-		return
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if limit > 0 {
-		l.limit = limit
-	}
-	if window > 0 {
-		l.window = window
-	}
-	l.buckets = make(map[string][]time.Time)
-}
-
-func (l *aiUserRateLimiter) Allow(key string) bool {
-	if l == nil {
-		return true
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	now := l.now()
-	cutoff := now.Add(-l.window)
-
-	// Opportunistic cleanup to avoid unbounded memory growth under many distinct keys.
-	if len(l.buckets) > 1024 {
-		for k, ts := range l.buckets {
-			if len(ts) == 0 || !ts[len(ts)-1].After(cutoff) {
-				delete(l.buckets, k)
-			}
-		}
-	}
-
-	existing := l.buckets[key]
-	pruned := existing[:0]
-	for _, t := range existing {
-		if t.After(cutoff) {
-			pruned = append(pruned, t)
-		}
-	}
-	if len(pruned) >= l.limit {
-		l.buckets[key] = pruned
-		return false
-	}
-	l.buckets[key] = append(pruned, now)
-	return true
-}
-
 type AIHandler struct {
 	baseHandler
 	svc               *service.AIService
 	schoolSettingsSvc *service.SchoolAISettingsService
 	meteringStore     repository.AIMeteringStore
 	now               func() time.Time
-	testLimiter       *aiUserRateLimiter
-	chatLimiter       *aiUserRateLimiter
+	testLimiter       atomic.Pointer[middleware.BoundedRateLimiter]
+	chatLimiter       atomic.Pointer[middleware.BoundedRateLimiter]
 	governor          *middleware.AIGovernor
 }
 
 func NewAIHandler(svc *service.AIService, authenticator *auth.Authenticator, isProd bool) *AIHandler {
-	return &AIHandler{
+	h := &AIHandler{
 		baseHandler: newBaseHandler(authenticator, isProd),
 		svc:         svc,
 		now:         func() time.Time { return time.Now().UTC() },
-		testLimiter: newAIUserRateLimiter(defaultAITestRateLimit, defaultAIRateWindow),
-		chatLimiter: newAIUserRateLimiter(defaultAIChatRateLimit, defaultAIRateWindow),
 	}
+	h.testLimiter.Store(middleware.NewBoundedRateLimiter(defaultAITestRateLimit, defaultAIRateWindow, middleware.DefaultMaxRateLimitEntries))
+	h.chatLimiter.Store(middleware.NewBoundedRateLimiter(defaultAIChatRateLimit, defaultAIRateWindow, middleware.DefaultMaxRateLimitEntries))
+	return h
 }
 
 // SetMeteringStore 注入只读配额与当日用量查询存储（用于 GET /api/ai/quota/me）。
@@ -184,22 +115,32 @@ func (h *AIHandler) governMiddleware(endpoint string) gin.HandlerFunc {
 
 // SetRateLimits overrides the per-user rate limits for /api/ai/test and /api/ai/chat (primarily for testing).
 func (h *AIHandler) SetRateLimits(testLimit, chatLimit int, window time.Duration) {
+	if h == nil {
+		return
+	}
+	if window <= 0 {
+		window = defaultAIRateWindow
+	}
 	if testLimit > 0 {
-		h.testLimiter.Configure(testLimit, window)
+		h.testLimiter.Store(middleware.NewBoundedRateLimiter(testLimit, window, middleware.DefaultMaxRateLimitEntries))
 	}
 	if chatLimit > 0 {
-		h.chatLimiter.Configure(chatLimit, window)
+		h.chatLimiter.Store(middleware.NewBoundedRateLimiter(chatLimit, window, middleware.DefaultMaxRateLimitEntries))
 	}
 }
 
-func (h *AIHandler) rateLimitMiddleware(limiter *aiUserRateLimiter) gin.HandlerFunc {
+func (h *AIHandler) rateLimitMiddleware(limiterPtr *atomic.Pointer[middleware.BoundedRateLimiter]) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		var limiter *middleware.BoundedRateLimiter
+		if limiterPtr != nil {
+			limiter = limiterPtr.Load()
+		}
 		key := c.ClientIP()
 		if user := h.currentUser(c); user != nil && strings.TrimSpace(user.ID) != "" {
 			key = "user:" + strings.TrimSpace(user.ID)
 		}
-		if !limiter.Allow(key) {
-			secs := max(int(limiter.window.Seconds()), 1)
+		if allowed, retryAfter := limiter.Allow(key); !allowed {
+			secs := max(int(math.Ceil(retryAfter.Seconds())), 1)
 			c.Header("Retry-After", strconv.Itoa(secs))
 			h.writeError(c, apierror.TooManyRequests("RATE_LIMITED", "AI 请求过于频繁，请稍后再试。"))
 			return
@@ -250,9 +191,9 @@ func (h *AIHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.GET("/school/ai-settings", teacherOrAdmin, h.getSchoolAISettings)
 	api.PUT("/school/ai-settings", teacherOrAdmin, h.upsertSchoolAISettings)
 	api.DELETE("/school/ai-settings", teacherOrAdmin, h.deleteSchoolAISettings)
-	api.POST("/school/ai-settings/test", teacherOrAdmin, h.rateLimitMiddleware(h.testLimiter), h.testSchoolAISettings)
-	api.POST("/ai/test", quotaRoles, h.rateLimitMiddleware(h.testLimiter), h.governMiddleware("ai.test"), h.testConnection)
-	api.POST("/ai/chat", requireAuth, h.rateLimitMiddleware(h.chatLimiter), h.governMiddleware("ai.chat"), h.chat)
+	api.POST("/school/ai-settings/test", teacherOrAdmin, h.rateLimitMiddleware(&h.testLimiter), h.testSchoolAISettings)
+	api.POST("/ai/test", quotaRoles, h.rateLimitMiddleware(&h.testLimiter), h.governMiddleware("ai.test"), h.testConnection)
+	api.POST("/ai/chat", requireAuth, h.rateLimitMiddleware(&h.chatLimiter), h.governMiddleware("ai.chat"), h.chat)
 
 	// Teacher AI endpoints
 	api.POST("/teacher/lesson-plans/generate", teacherOrAdmin, h.governMiddleware("teacher.lesson_plan"), h.generateLessonPlan)
