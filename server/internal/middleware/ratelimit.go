@@ -247,19 +247,57 @@ func AuthenticatedUserKey(c *gin.Context) string {
 }
 
 // JSONEmailKey peeks a small JSON request body (restoring c.Request.Body for downstream handlers)
-// and returns the normalized lowercase "email" field if present.
+// and returns the normalized lowercase "email" field if present, falling back to "phone" or "identifier".
 func JSONEmailKey(c *gin.Context) string {
 	raw, ok := peekJSONBody(c)
 	if !ok {
 		return ""
 	}
 	var payload struct {
-		Email string `json:"email"`
+		Email      string `json:"email"`
+		Phone      string `json:"phone"`
+		Identifier string `json:"identifier"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return ""
 	}
-	return strings.ToLower(strings.TrimSpace(payload.Email))
+	if v := strings.ToLower(strings.TrimSpace(payload.Email)); v != "" {
+		return v
+	}
+	if v := strings.TrimSpace(payload.Phone); v != "" {
+		return "phone:" + v
+	}
+	return strings.ToLower(strings.TrimSpace(payload.Identifier))
+}
+
+// JSONClaimKey peeks a small JSON request body for student account claim requests
+// and returns a normalized key combining class/school code and student number to throttle brute-force enumeration.
+func JSONClaimKey(c *gin.Context) string {
+	raw, ok := peekJSONBody(c)
+	if !ok {
+		return ""
+	}
+	var payload struct {
+		JoinCode    string `json:"joinCode"`
+		SchoolCode  string `json:"schoolCode"`
+		StudentNo   string `json:"studentNo"`
+		DisplayName string `json:"displayName"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return ""
+	}
+	scope := strings.ToUpper(strings.TrimSpace(payload.JoinCode))
+	if scope == "" {
+		scope = strings.ToUpper(strings.TrimSpace(payload.SchoolCode))
+	}
+	stu := strings.ToLower(strings.TrimSpace(payload.StudentNo))
+	if stu == "" {
+		stu = strings.ToLower(strings.TrimSpace(payload.DisplayName))
+	}
+	if scope == "" && stu == "" {
+		return ""
+	}
+	return scope + ":" + stu
 }
 
 // JSONTokenDigestKey peeks a small JSON request body (restoring c.Request.Body)
@@ -308,6 +346,7 @@ func peekJSONBody(c *gin.Context) ([]byte, bool) {
 type AuthRateLimiters struct {
 	Login          gin.HandlerFunc
 	Register       gin.HandlerFunc
+	ClaimAccount   gin.HandlerFunc
 	ForgotPassword gin.HandlerFunc
 	ResetPassword  gin.HandlerFunc
 	ChangePassword gin.HandlerFunc
@@ -333,6 +372,13 @@ func NewDefaultAuthRateLimiters() *AuthRateLimiters {
 			TargetLimiter: NewBoundedRateLimiter(5, 15*time.Minute, DefaultMaxRateLimitEntries),
 			TargetKey:     JSONEmailKey,
 			Message:       "Too many registration attempts. Please try again later.",
+		}),
+		ClaimAccount: RateLimitMiddleware(RateLimitConfig{
+			Scope:         "auth-claim-student",
+			IPLimiter:     NewBoundedRateLimiter(20, 15*time.Minute, DefaultMaxRateLimitEntries),
+			TargetLimiter: NewBoundedRateLimiter(5, 15*time.Minute, DefaultMaxRateLimitEntries),
+			TargetKey:     JSONClaimKey,
+			Message:       "Too many account claim attempts. Please try again later.",
 		}),
 		ForgotPassword: RateLimitMiddleware(RateLimitConfig{
 			Scope:         "auth-forgot-password",

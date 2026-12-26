@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -119,6 +120,21 @@ func (r *AuthRepository) EmailExists(ctx context.Context, lowerEmail string) (bo
 	return true, nil
 }
 
+func (r *AuthRepository) PhoneExists(ctx context.Context, normalizedPhone string) (bool, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return false, err
+	}
+	var id string
+	err := r.pool.QueryRow(ctx, `SELECT id FROM users WHERE phone = $1 LIMIT 1`, normalizedPhone).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 func (r *AuthRepository) CreateUserWithCredentials(
 	ctx context.Context,
 	user auth.AuthUser,
@@ -126,19 +142,23 @@ func (r *AuthRepository) CreateUserWithCredentials(
 	cred auth.PasswordHashResult,
 ) error {
 	return WithTx(ctx, r.pool, func(tx pgx.Tx) error {
+		var phonePtr *string
+		if p := strings.TrimSpace(user.Phone); p != "" {
+			phonePtr = &p
+		}
 		if _, err := tx.Exec(
 			ctx,
-			`INSERT INTO users (id, school_id, email, display_name, display_name_en, role, preferred_locale)
-			 VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-			user.ID, user.SchoolID, user.Email, user.DisplayName, user.DisplayNameEn, user.Role, user.PreferredLocale,
+			`INSERT INTO users (id, school_id, email, phone, display_name, display_name_en, role, preferred_locale)
+			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+			user.ID, user.SchoolID, user.Email, phonePtr, user.DisplayName, user.DisplayNameEn, user.Role, user.PreferredLocale,
 		); err != nil {
 			return err
 		}
 
 		if _, err := tx.Exec(
 			ctx,
-			`INSERT INTO role_profiles (id, user_id, role) VALUES ($1, $2, $3)`,
-			profileID, user.ID, user.Role,
+			`INSERT INTO role_profiles (id, school_id, user_id, role) VALUES ($1, $2, $3, $4)`,
+			profileID, user.SchoolID, user.ID, user.Role,
 		); err != nil {
 			return err
 		}
@@ -151,6 +171,130 @@ func (r *AuthRepository) CreateUserWithCredentials(
 		)
 		return err
 	})
+}
+
+func (r *AuthRepository) FindUserWithCredentialsByPhone(ctx context.Context, normalizedPhone string) (*UserWithCredentials, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	var res UserWithCredentials
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT u.id, u.school_id, u.email, COALESCE(u.phone, ''), COALESCE(u.avatar_key, ''),
+		        u.display_name, u.display_name_en, u.role, u.preferred_locale, u.status,
+		        c.password_hash, c.password_salt, c.iterations
+		 FROM users u
+		 JOIN user_credentials c ON c.user_id = u.id
+		 WHERE u.phone = $1
+		 LIMIT 1`,
+		normalizedPhone,
+	).Scan(
+		&res.User.ID,
+		&res.User.SchoolID,
+		&res.User.Email,
+		&res.User.Phone,
+		&res.User.AvatarKey,
+		&res.User.DisplayName,
+		&res.User.DisplayNameEn,
+		&res.User.Role,
+		&res.User.PreferredLocale,
+		&res.Status,
+		&res.PasswordHash,
+		&res.PasswordSalt,
+		&res.Iterations,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	res.User.IsDemo = auth.IsDemoUserID(res.User.ID)
+	return &res, nil
+}
+
+var ErrStudentAlreadyClaimed = errors.New("student account already claimed")
+
+func (r *AuthRepository) ClaimUnclaimedStudentAccount(
+	ctx context.Context,
+	userID, optionalEmail, preferredLocale string,
+	cred auth.PasswordHashResult,
+	now time.Time,
+) (*auth.AuthUser, error) {
+	var claimed auth.AuthUser
+	err := WithTx(ctx, r.pool, func(tx pgx.Tx) error {
+		var status string
+		err := tx.QueryRow(
+			ctx,
+			`SELECT status FROM users WHERE id = $1 FOR UPDATE`,
+			userID,
+		).Scan(&status)
+		if err != nil {
+			return err
+		}
+		if status != "unclaimed" {
+			return ErrStudentAlreadyClaimed
+		}
+
+		nowUTC := now.UTC()
+		if strings.TrimSpace(optionalEmail) != "" {
+			_, err = tx.Exec(
+				ctx,
+				`UPDATE users
+				 SET status = 'active',
+				     email = $2,
+				     preferred_locale = $3,
+				     claimed_at = $4,
+				     updated_at = $4
+				 WHERE id = $1`,
+				userID, strings.ToLower(strings.TrimSpace(optionalEmail)), preferredLocale, nowUTC,
+			)
+		} else {
+			_, err = tx.Exec(
+				ctx,
+				`UPDATE users
+				 SET status = 'active',
+				     preferred_locale = $2,
+				     claimed_at = $3,
+				     updated_at = $3
+				 WHERE id = $1`,
+				userID, preferredLocale, nowUTC,
+			)
+		}
+		if err != nil {
+			return err
+		}
+
+		if _, err := tx.Exec(
+			ctx,
+			`INSERT INTO user_credentials (user_id, password_hash, password_salt, iterations)
+			 VALUES ($1, $2, $3, $4)
+			 ON CONFLICT (user_id) DO UPDATE
+			   SET password_hash = EXCLUDED.password_hash,
+			       password_salt = EXCLUDED.password_salt,
+			       iterations = EXCLUDED.iterations,
+			       updated_at = NOW()`,
+			userID, cred.Hash, cred.Salt, cred.Iterations,
+		); err != nil {
+			return err
+		}
+
+		return tx.QueryRow(
+			ctx,
+			`SELECT id, school_id, email, COALESCE(phone, ''), COALESCE(avatar_key, ''),
+			        display_name, display_name_en, role, preferred_locale
+			 FROM users WHERE id = $1`,
+			userID,
+		).Scan(
+			&claimed.ID, &claimed.SchoolID, &claimed.Email, &claimed.Phone, &claimed.AvatarKey,
+			&claimed.DisplayName, &claimed.DisplayNameEn, &claimed.Role, &claimed.PreferredLocale,
+		)
+	})
+	if err != nil {
+		return nil, err
+	}
+	claimed.IsDemo = auth.IsDemoUserID(claimed.ID)
+	return &claimed, nil
 }
 
 func (r *AuthRepository) FindUserWithCredentialsByEmail(ctx context.Context, lowerEmail string) (*UserWithCredentials, error) {

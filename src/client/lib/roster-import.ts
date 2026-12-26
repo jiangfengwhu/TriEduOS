@@ -14,21 +14,105 @@ export {
 } from "./invite-codes";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const PHONE_RE = /^[+\d][\d\s\-()]{5,24}$/;
+
+export interface MergeRange {
+  startRow: number;
+  endRow: number;
+  startCol: number;
+  endCol: number;
+}
+
+export interface ParsedWorkbookSheet {
+  name: string;
+  path: string;
+  rows: string[][];
+  mergeRanges: MergeRange[];
+}
+
+export interface ParsedWorkbook {
+  sheets: ParsedWorkbookSheet[];
+  encoding?: "utf-8" | "gb18030";
+}
+
+export interface RosterColumnMapping {
+  nameCol: number;
+  studentNoCol: number;
+  parentPhoneCol: number;
+  emailCol: number;
+}
+
+export type DuplicateNameStrategy = "warn" | "skip" | "create";
+
+export interface DuplicateNameWarning {
+  displayName: string;
+  rows: number[];
+}
 
 export interface ParsedRosterRowError {
   row: number;
   email: string;
   displayName?: string;
-  reason: "INVALID_EMAIL" | "DUPLICATE_EMAIL";
+  reason:
+    | "INVALID_EMAIL"
+    | "DUPLICATE_EMAIL"
+    | "MISSING_NAME"
+    | "INVALID_PHONE"
+    | "DUPLICATE_STUDENT_NO"
+    | "DUPLICATE_NAME_CONFIRM_REQUIRED";
 }
 
 export interface ParsedRosterResult {
   items: BatchImportStudentRowInput[];
   invalidRows: ParsedRosterRowError[];
+  duplicateNameWarnings: DuplicateNameWarning[];
   totalRows: number;
+  headerRowIndex: number;
+  mapping: RosterColumnMapping;
+  headers: string[];
+  encoding?: "utf-8" | "gb18030";
 }
 
-function splitCsvLine(line: string): string[] {
+export interface ParseRosterSheetOptions {
+  headerRowIndex?: number | null;
+  mapping?: Partial<RosterColumnMapping>;
+  mergeRanges?: MergeRange[];
+  duplicateNameStrategy?: DuplicateNameStrategy;
+  encoding?: "utf-8" | "gb18030";
+}
+
+export function isLegacyXlsFile(fileName: string): boolean {
+  const lower = fileName.trim().toLowerCase();
+  return lower.endsWith(".xls") && !lower.endsWith(".xlsx");
+}
+
+/**
+ * Decodes raw CSV/TSV bytes by checking UTF-8 BOM and strict UTF-8 validity first,
+ * falling back to GB18030 (superset of GBK) for Windows Excel Chinese exports.
+ */
+export function decodeTextBufferAuto(buffer: Uint8Array): {
+  text: string;
+  encoding: "utf-8" | "gb18030";
+} {
+  if (
+    buffer.length >= 3 &&
+    buffer[0] === 0xef &&
+    buffer[1] === 0xbb &&
+    buffer[2] === 0xbf
+  ) {
+    const text = new TextDecoder("utf-8").decode(buffer).replace(/^\uFEFF/, "");
+    return { text, encoding: "utf-8" };
+  }
+  try {
+    const strictUtf8 = new TextDecoder("utf-8", { fatal: true });
+    return { text: strictUtf8.decode(buffer).replace(/^\uFEFF/, ""), encoding: "utf-8" };
+  } catch {
+    const gbDecoder = new TextDecoder("gb18030");
+    return { text: gbDecoder.decode(buffer).replace(/^\uFEFF/, ""), encoding: "gb18030" };
+  }
+}
+
+export function splitCsvLine(line: string): string[] {
   const cells: string[] = [];
   let current = "";
   let inQuotes = false;
@@ -54,114 +138,376 @@ function splitCsvLine(line: string): string[] {
   return cells;
 }
 
-function isHeaderCell(cell: string): boolean {
-  const lower = cell.trim().toLowerCase();
-  return (
-    lower === "email" ||
-    lower === "e-mail" ||
-    lower === "邮箱" ||
-    lower === "学生邮箱" ||
-    lower === "电子邮件" ||
+export function parseCsvMatrix(rawText: string): string[][] {
+  const cleaned = rawText.replace(/^\uFEFF/, "");
+  const lines = cleaned.split(/\r?\n/);
+  const matrix: string[][] = [];
+  for (const line of lines) {
+    const cols = splitCsvLine(line);
+    if (cols.some((c) => c.length > 0)) {
+      matrix.push(cols);
+    }
+  }
+  return matrix;
+}
+
+function classifyHeaderCell(cell: string): keyof RosterColumnMapping | null {
+  const lower = cell.trim().toLowerCase().replace(/\s+/g, "");
+  if (!lower) return null;
+  if (
+    lower.includes("email") ||
+    lower.includes("e-mail") ||
+    lower.includes("邮箱") ||
+    lower.includes("邮件")
+  ) {
+    return "emailCol";
+  }
+  if (
+    lower.includes("学号") ||
+    lower.includes("考号") ||
+    lower.includes("studentno") ||
+    lower.includes("student_no") ||
+    lower.includes("studentid") ||
+    lower.includes("student_id") ||
+    lower === "no" ||
+    lower === "id"
+  ) {
+    return "studentNoCol";
+  }
+  if (
+    lower.includes("手机") ||
+    lower.includes("电话") ||
+    lower.includes("家长联系") ||
+    lower.includes("联系方式") ||
+    lower.includes("phone") ||
+    lower.includes("mobile") ||
+    lower.includes("tel")
+  ) {
+    return "parentPhoneCol";
+  }
+  if (
     lower === "name" ||
     lower === "student" ||
-    lower === "姓名" ||
-    lower === "学生姓名"
+    lower === "studentname" ||
+    lower === "displayname" ||
+    lower.includes("姓名") ||
+    lower.includes("学生名称") ||
+    lower === "学生"
+  ) {
+    return "nameCol";
+  }
+  return null;
+}
+
+function isMergedBannerRow(rowIdx: number, row: string[], mergeRanges: MergeRange[]): boolean {
+  const nonEmptyCount = row.filter((c) => c.trim().length > 0).length;
+  if (nonEmptyCount > 1) return false;
+  return mergeRanges.some(
+    (m) => rowIdx >= m.startRow && rowIdx <= m.endRow && m.endCol - m.startCol >= 1,
   );
 }
 
-function buildParsedResultFromMatrix(rows: string[][]): ParsedRosterResult {
-  const items: BatchImportStudentRowInput[] = [];
-  const invalidRows: ParsedRosterRowError[] = [];
-  const seen = new Set<string>();
-  let totalRows = 0;
+/**
+ * Scans the first 10 rows to infer the best header row and column mapping
+ * for Name, Student ID, Parent Phone, and Email.
+ */
+export function inferRosterHeaderAndMapping(
+  rows: string[][],
+  mergeRanges: MergeRange[] = [],
+): { headerRowIndex: number; mapping: RosterColumnMapping; headers: string[] } {
+  const scanLimit = Math.min(rows.length, 10);
+  let bestRowIdx = -1;
+  let bestScore = 0;
+  let bestMapping: RosterColumnMapping = {
+    nameCol: -1,
+    studentNoCol: -1,
+    parentPhoneCol: -1,
+    emailCol: -1,
+  };
 
-  let emailCol = -1;
-  let nameCol = -1;
-  let startIdx = 0;
+  for (let r = 0; r < scanLimit; r++) {
+    const row = rows[r];
+    if (!row || row.every((c) => !c.trim())) continue;
+    if (isMergedBannerRow(r, row, mergeRanges)) continue;
 
-  if (rows.length > 0) {
-    const first = rows[0];
-    const hasHeader = first.some((cell) => isHeaderCell(cell));
-    if (hasHeader) {
-      startIdx = 1;
-      first.forEach((cell, idx) => {
-        const lower = cell.trim().toLowerCase();
-        if (
-          emailCol === -1 &&
-          (lower.includes("email") || lower.includes("邮箱") || lower.includes("邮件"))
-        ) {
-          emailCol = idx;
-        } else if (
-          nameCol === -1 &&
-          (lower.includes("name") || lower.includes("姓名") || lower.includes("学生"))
-        ) {
-          nameCol = idx;
-        }
-      });
+    const mapping: RosterColumnMapping = {
+      nameCol: -1,
+      studentNoCol: -1,
+      parentPhoneCol: -1,
+      emailCol: -1,
+    };
+    let score = 0;
+    row.forEach((cell, idx) => {
+      const kind = classifyHeaderCell(cell);
+      if (kind && mapping[kind] === -1) {
+        mapping[kind] = idx;
+        score += kind === "nameCol" ? 3 : 2;
+      }
+    });
+    if (score > bestScore) {
+      bestScore = score;
+      bestRowIdx = r;
+      bestMapping = mapping;
     }
   }
+
+  if (bestRowIdx >= 0) {
+    return {
+      headerRowIndex: bestRowIdx,
+      mapping: bestMapping,
+      headers: rows[bestRowIdx] ?? [],
+    };
+  }
+
+  return {
+    headerRowIndex: -1,
+    mapping: bestMapping,
+    headers: rows[0] ?? [],
+  };
+}
+
+export function parseRosterSheet(
+  rows: string[][],
+  options: ParseRosterSheetOptions = {},
+): ParsedRosterResult {
+  const mergeRanges = options.mergeRanges ?? [];
+  const inferred = inferRosterHeaderAndMapping(rows, mergeRanges);
+
+  const headerRowIndex =
+    options.headerRowIndex !== undefined && options.headerRowIndex !== null
+      ? options.headerRowIndex
+      : inferred.headerRowIndex;
+
+  const baseMapping: RosterColumnMapping =
+    headerRowIndex === inferred.headerRowIndex
+      ? inferred.mapping
+      : headerRowIndex >= 0 && headerRowIndex < rows.length
+        ? inferRosterHeaderAndMapping([rows[headerRowIndex]], []).mapping
+        : inferred.mapping;
+
+  const mapping: RosterColumnMapping = {
+    nameCol: options.mapping?.nameCol !== undefined ? options.mapping.nameCol : baseMapping.nameCol,
+    studentNoCol:
+      options.mapping?.studentNoCol !== undefined
+        ? options.mapping.studentNoCol
+        : baseMapping.studentNoCol,
+    parentPhoneCol:
+      options.mapping?.parentPhoneCol !== undefined
+        ? options.mapping.parentPhoneCol
+        : baseMapping.parentPhoneCol,
+    emailCol:
+      options.mapping?.emailCol !== undefined ? options.mapping.emailCol : baseMapping.emailCol,
+  };
+
+  const headers = headerRowIndex >= 0 ? (rows[headerRowIndex] ?? []) : (rows[0] ?? []);
+  const startIdx = headerRowIndex >= 0 ? headerRowIndex + 1 : 0;
+  const strategy: DuplicateNameStrategy = options.duplicateNameStrategy ?? "warn";
+
+  const rawParsed: Array<{
+    rowNum: number;
+    displayName: string;
+    studentNo: string;
+    parentPhone: string;
+    rawEmail: string;
+  }> = [];
 
   for (let i = startIdx; i < rows.length; i++) {
     const cols = rows[i].map((c) => c.trim());
     if (cols.every((c) => !c)) continue;
     const rowNum = i + 1;
-    totalRows += 1;
 
-    let rawEmail = "";
     let displayName = "";
+    let studentNo = "";
+    let parentPhone = "";
+    let rawEmail = "";
 
-    if (emailCol >= 0) {
-      rawEmail = cols[emailCol] ?? "";
-      displayName = nameCol >= 0 ? (cols[nameCol] ?? "") : "";
+    const hasAnyMapped =
+      mapping.nameCol >= 0 ||
+      mapping.emailCol >= 0 ||
+      mapping.studentNoCol >= 0 ||
+      mapping.parentPhoneCol >= 0;
+
+    if (hasAnyMapped) {
+      displayName = mapping.nameCol >= 0 ? (cols[mapping.nameCol] ?? "") : "";
+      studentNo = mapping.studentNoCol >= 0 ? (cols[mapping.studentNoCol] ?? "") : "";
+      parentPhone = mapping.parentPhoneCol >= 0 ? (cols[mapping.parentPhoneCol] ?? "") : "";
+      rawEmail = mapping.emailCol >= 0 ? (cols[mapping.emailCol] ?? "") : "";
     } else {
-      const detectedIdx = cols.findIndex((c) => c.includes("@"));
-      if (detectedIdx >= 0) {
-        rawEmail = cols[detectedIdx];
-        const other = cols.find((c, idx) => idx !== detectedIdx && c.length > 0);
+      // Fallback heuristic for headerless pasted lists
+      const detectedEmailIdx = cols.findIndex((c) => c.includes("@"));
+      if (detectedEmailIdx >= 0) {
+        rawEmail = cols[detectedEmailIdx];
+        const other = cols.find((c, idx) => idx !== detectedEmailIdx && c.length > 0);
         if (other) displayName = other;
+      } else if (cols.length >= 2) {
+        displayName = cols[0] ?? "";
+        const second = cols[1] ?? "";
+        if (second.includes("@")) {
+          rawEmail = second;
+        } else if (PHONE_RE.test(second) && second.replace(/\D/g, "").length >= 11) {
+          parentPhone = second;
+        } else {
+          studentNo = second;
+        }
+        if (cols[2]) {
+          if (cols[2].includes("@")) rawEmail = cols[2];
+          else if (PHONE_RE.test(cols[2])) parentPhone = cols[2];
+        }
       } else {
-        rawEmail = cols[0] ?? "";
-        displayName = cols[1] ?? "";
+        // Single column: if it looks like an email treat as email, otherwise name
+        const first = cols[0] ?? "";
+        if (first.includes("@")) {
+          rawEmail = first;
+        } else {
+          displayName = first;
+        }
       }
     }
 
-    const normalizedEmail = rawEmail.trim().toLowerCase();
-    if (!EMAIL_RE.test(normalizedEmail)) {
-      invalidRows.push({
-        row: rowNum,
-        email: rawEmail.trim(),
-        displayName: displayName || undefined,
-        reason: "INVALID_EMAIL",
-      });
-      continue;
+    rawParsed.push({ rowNum, displayName, studentNo, parentPhone, rawEmail });
+  }
+
+  // Detect bare-name duplicates (rows with only displayName, no email/studentNo/parentPhone)
+  const bareNameRows = new Map<string, number[]>();
+  for (const r of rawParsed) {
+    if (r.displayName && !r.rawEmail && !r.studentNo && !r.parentPhone) {
+      const list = bareNameRows.get(r.displayName) ?? [];
+      list.push(r.rowNum);
+      bareNameRows.set(r.displayName, list);
     }
-    if (seen.has(normalizedEmail)) {
-      invalidRows.push({
-        row: rowNum,
+  }
+  const duplicateNameWarnings: DuplicateNameWarning[] = [];
+  const dupBareNameSet = new Set<string>();
+  for (const [name, rowNums] of bareNameRows.entries()) {
+    if (rowNums.length > 1) {
+      duplicateNameWarnings.push({ displayName: name, rows: rowNums });
+      dupBareNameSet.add(name);
+    }
+  }
+
+  const items: BatchImportStudentRowInput[] = [];
+  const invalidRows: ParsedRosterRowError[] = [];
+  const seenEmails = new Set<string>();
+  const seenStudentNos = new Set<string>();
+  const seenBareNames = new Set<string>();
+
+  for (const r of rawParsed) {
+    const normalizedEmail = r.rawEmail.trim().toLowerCase();
+
+    // If email is provided, validate email strictly (preserves backward compatibility)
+    if (normalizedEmail !== "") {
+      if (!EMAIL_RE.test(normalizedEmail)) {
+        invalidRows.push({
+          row: r.rowNum,
+          email: r.rawEmail.trim(),
+          displayName: r.displayName || undefined,
+          reason: "INVALID_EMAIL",
+        });
+        continue;
+      }
+      if (seenEmails.has(normalizedEmail)) {
+        invalidRows.push({
+          row: r.rowNum,
+          email: normalizedEmail,
+          displayName: r.displayName || undefined,
+          reason: "DUPLICATE_EMAIL",
+        });
+        continue;
+      }
+      seenEmails.add(normalizedEmail);
+      items.push({
+        row: r.rowNum,
         email: normalizedEmail,
-        displayName: displayName || undefined,
-        reason: "DUPLICATE_EMAIL",
+        displayName: r.displayName || undefined,
+        studentNo: r.studentNo || undefined,
+        parentPhone: r.parentPhone || undefined,
       });
       continue;
     }
-    seen.add(normalizedEmail);
+
+    // Email-less K12 row: displayName is required
+    if (!r.displayName) {
+      invalidRows.push({
+        row: r.rowNum,
+        email: "",
+        reason: "MISSING_NAME",
+      });
+      continue;
+    }
+
+    if (r.parentPhone && !PHONE_RE.test(r.parentPhone)) {
+      invalidRows.push({
+        row: r.rowNum,
+        email: r.displayName,
+        displayName: r.displayName,
+        reason: "INVALID_PHONE",
+      });
+      continue;
+    }
+
+    if (r.studentNo) {
+      if (seenStudentNos.has(r.studentNo)) {
+        invalidRows.push({
+          row: r.rowNum,
+          email: r.studentNo,
+          displayName: r.displayName,
+          reason: "DUPLICATE_STUDENT_NO",
+        });
+        continue;
+      }
+      seenStudentNos.add(r.studentNo);
+    }
+
+    const isBareDup = !r.studentNo && !r.parentPhone && dupBareNameSet.has(r.displayName);
+    if (isBareDup) {
+      if (strategy === "skip") {
+        if (seenBareNames.has(r.displayName)) {
+          continue;
+        }
+        seenBareNames.add(r.displayName);
+      } else if (strategy === "warn") {
+        // Still keep in items with allowDuplicateName=false; caller/UI sees duplicateNameWarnings and blocks until confirmed.
+      }
+    }
+
     items.push({
-      row: rowNum,
-      email: normalizedEmail,
-      displayName: displayName || undefined,
+      row: r.rowNum,
+      email: "",
+      displayName: r.displayName,
+      studentNo: r.studentNo || undefined,
+      parentPhone: r.parentPhone || undefined,
+      allowDuplicateName: isBareDup && strategy === "create" ? true : undefined,
     });
   }
 
-  return { items, invalidRows, totalRows };
+  return {
+    items,
+    invalidRows,
+    duplicateNameWarnings,
+    totalRows: rawParsed.length,
+    headerRowIndex,
+    mapping,
+    headers,
+    encoding: options.encoding,
+  };
 }
 
-export function parseCsvRosterText(rawText: string): ParsedRosterResult {
-  const cleaned = rawText.replace(/^\uFEFF/, "");
-  const lines = cleaned.split(/\r?\n/);
-  const matrix = lines
-    .map((line) => splitCsvLine(line))
-    .filter((cols) => cols.some((c) => c.length > 0));
-  return buildParsedResultFromMatrix(matrix);
+export function parseCsvRosterText(
+  rawText: string,
+  options?: ParseRosterSheetOptions,
+): ParsedRosterResult {
+  const matrix = parseCsvMatrix(rawText);
+  return parseRosterSheet(matrix, options);
+}
+
+export function parseCsvRosterBuffer(
+  buffer: Uint8Array,
+  options?: ParseRosterSheetOptions,
+): ParsedRosterResult & { matrix: string[][] } {
+  const { text, encoding } = decodeTextBufferAuto(buffer);
+  const matrix = parseCsvMatrix(text);
+  const parsed = parseRosterSheet(matrix, { ...options, encoding });
+  return { ...parsed, matrix };
 }
 
 function columnRefToIndex(ref: string): number {
@@ -171,6 +517,29 @@ function columnRefToIndex(ref: string): number {
     col = col * 26 + (letters.charCodeAt(i) - 64);
   }
   return Math.max(0, col - 1);
+}
+
+function parseCellRef(ref: string): { row: number; col: number } | null {
+  const m = /^([A-Za-z]+)(\d+)$/.exec(ref.trim());
+  if (!m) return null;
+  return {
+    col: columnRefToIndex(m[1]),
+    row: Math.max(0, Number(m[2]) - 1),
+  };
+}
+
+function parseMergeRef(ref: string): MergeRange | null {
+  const parts = ref.split(":");
+  if (parts.length !== 2) return null;
+  const start = parseCellRef(parts[0]);
+  const end = parseCellRef(parts[1]);
+  if (!start || !end) return null;
+  return {
+    startRow: Math.min(start.row, end.row),
+    endRow: Math.max(start.row, end.row),
+    startCol: Math.min(start.col, end.col),
+    endCol: Math.max(start.col, end.col),
+  };
 }
 
 function extractSharedStringText(si: unknown): string {
@@ -190,11 +559,96 @@ function extractSharedStringText(si: unknown): string {
   return "";
 }
 
+function normalizeZipTargetPath(target: string): string {
+  const cleaned = target.replace(/^\/+/, "");
+  if (cleaned.startsWith("xl/")) return cleaned;
+  if (cleaned.startsWith("../")) return cleaned.replace(/^\.\.\//, "");
+  return `xl/${cleaned}`;
+}
+
+function parseWorksheetXml(
+  sheetXml: string,
+  sharedStrings: string[],
+  parser: XMLParser,
+): { rows: string[][]; mergeRanges: MergeRange[] } {
+  const sheetDoc = parser.parse(sheetXml) as {
+    worksheet?: {
+      sheetData?: { row?: unknown };
+      mergeCells?: { mergeCell?: unknown };
+    };
+  };
+
+  const mergeRanges: MergeRange[] = [];
+  const rawMerges = sheetDoc?.worksheet?.mergeCells?.mergeCell;
+  const mergeArray = Array.isArray(rawMerges) ? rawMerges : rawMerges ? [rawMerges] : [];
+  for (const m of mergeArray) {
+    if (m && typeof m === "object") {
+      const ref = (m as Record<string, unknown>)["@_ref"];
+      if (typeof ref === "string") {
+        const parsed = parseMergeRef(ref);
+        if (parsed) mergeRanges.push(parsed);
+      }
+    }
+  }
+
+  const rawRows = sheetDoc?.worksheet?.sheetData?.row;
+  const rowArray = Array.isArray(rawRows) ? rawRows : rawRows ? [rawRows] : [];
+
+  const rowsByIndex = new Map<number, string[]>();
+  let maxRowIdx = -1;
+  let seqRow = 0;
+
+  for (const r of rowArray) {
+    if (!r || typeof r !== "object") continue;
+    const rowObj = r as Record<string, unknown>;
+    const rowAttr = Number(rowObj["@_r"]);
+    const rowIdx = Number.isInteger(rowAttr) && rowAttr > 0 ? rowAttr - 1 : seqRow;
+    seqRow = rowIdx + 1;
+    if (rowIdx > maxRowIdx) maxRowIdx = rowIdx;
+
+    const rawCells = rowObj.c;
+    const cellArray = Array.isArray(rawCells) ? rawCells : rawCells ? [rawCells] : [];
+    const rowValues: string[] = rowsByIndex.get(rowIdx) ?? [];
+    for (const c of cellArray) {
+      if (!c || typeof c !== "object") continue;
+      const cell = c as Record<string, unknown>;
+      const ref = typeof cell["@_r"] === "string" ? cell["@_r"] : "";
+      const colIdx = ref ? columnRefToIndex(ref) : rowValues.length;
+      const cellType = typeof cell["@_t"] === "string" ? cell["@_t"] : "";
+      let value = "";
+      if (cellType === "s") {
+        const idx = Number(cell.v);
+        if (Number.isInteger(idx) && idx >= 0 && idx < sharedStrings.length) {
+          value = sharedStrings[idx];
+        }
+      } else if (cellType === "inlineStr") {
+        value = extractSharedStringText(cell.is);
+      } else if (cell.v !== undefined && cell.v !== null) {
+        value = String(cell.v);
+      }
+      while (rowValues.length <= colIdx) rowValues.push("");
+      rowValues[colIdx] = value.trim();
+    }
+    rowsByIndex.set(rowIdx, rowValues);
+  }
+
+  const matrix: string[][] = [];
+  for (let i = 0; i <= maxRowIdx; i++) {
+    matrix.push(rowsByIndex.get(i) ?? []);
+  }
+  // Trim trailing completely empty rows while preserving top row indices for accurate mergeRanges & row numbers
+  while (matrix.length > 0 && matrix[matrix.length - 1].every((c) => !c)) {
+    matrix.pop();
+  }
+
+  return { rows: matrix, mergeRanges };
+}
+
 /**
- * Zero-new-dependency .xlsx parser powered by existing fflate + fast-xml-parser dependencies.
- * Reads sharedStrings.xml and the first worksheet XML into a row matrix.
+ * Zero-new-dependency multi-sheet .xlsx parser powered by existing fflate + fast-xml-parser.
+ * Reads xl/workbook.xml + xl/_rels/workbook.xml.rels + xl/sharedStrings.xml + mergeCells.
  */
-export function parseXlsxRosterBuffer(buffer: Uint8Array): ParsedRosterResult {
+export function parseWorkbookFromXlsxBuffer(buffer: Uint8Array): ParsedWorkbook {
   const files = unzipSync(buffer);
   const decoder = new TextDecoder("utf-8");
   const parser = new XMLParser({
@@ -218,53 +672,99 @@ export function parseXlsxRosterBuffer(buffer: Uint8Array): ParsedRosterResult {
     }
   }
 
-  // 2. Find first worksheet XML
-  const sheetKey =
-    Object.keys(files)
-      .filter((k) => /^xl\/worksheets\/sheet\d+\.xml$/i.test(k))
-      .sort()[0] ?? null;
-
-  if (!sheetKey) {
-    return { items: [], invalidRows: [], totalRows: 0 };
-  }
-
-  const sheetXml = decoder.decode(files[sheetKey]);
-  const sheetDoc = parser.parse(sheetXml) as {
-    worksheet?: { sheetData?: { row?: unknown } };
-  };
-  const rawRows = sheetDoc?.worksheet?.sheetData?.row;
-  const rowArray = Array.isArray(rawRows) ? rawRows : rawRows ? [rawRows] : [];
-
-  const matrix: string[][] = [];
-  for (const r of rowArray) {
-    if (!r || typeof r !== "object") continue;
-    const rawCells = (r as { c?: unknown }).c;
-    const cellArray = Array.isArray(rawCells) ? rawCells : rawCells ? [rawCells] : [];
-    const rowValues: string[] = [];
-    for (const c of cellArray) {
-      if (!c || typeof c !== "object") continue;
-      const cell = c as Record<string, unknown>;
-      const ref = typeof cell["@_r"] === "string" ? cell["@_r"] : "";
-      const colIdx = ref ? columnRefToIndex(ref) : rowValues.length;
-      const cellType = typeof cell["@_t"] === "string" ? cell["@_t"] : "";
-      let value = "";
-      if (cellType === "s") {
-        const idx = Number(cell.v);
-        if (Number.isInteger(idx) && idx >= 0 && idx < sharedStrings.length) {
-          value = sharedStrings[idx];
-        }
-      } else if (cellType === "inlineStr") {
-        value = extractSharedStringText(cell.is);
-      } else if (cell.v !== undefined && cell.v !== null) {
-        value = String(cell.v);
+  // 2. Parse workbook relationships (rId -> target path)
+  const relMap = new Map<string, string>();
+  const relsFile = files["xl/_rels/workbook.xml.rels"];
+  if (relsFile) {
+    const relsDoc = parser.parse(decoder.decode(relsFile)) as {
+      Relationships?: { Relationship?: unknown };
+    };
+    const rawRels = relsDoc?.Relationships?.Relationship;
+    const relList = Array.isArray(rawRels) ? rawRels : rawRels ? [rawRels] : [];
+    for (const rel of relList) {
+      if (!rel || typeof rel !== "object") continue;
+      const rObj = rel as Record<string, unknown>;
+      const id = typeof rObj["@_Id"] === "string" ? rObj["@_Id"] : "";
+      const target = typeof rObj["@_Target"] === "string" ? rObj["@_Target"] : "";
+      if (id && target) {
+        relMap.set(id, normalizeZipTargetPath(target));
       }
-      while (rowValues.length <= colIdx) rowValues.push("");
-      rowValues[colIdx] = value.trim();
-    }
-    if (rowValues.some((v) => v.length > 0)) {
-      matrix.push(rowValues);
     }
   }
 
-  return buildParsedResultFromMatrix(matrix);
+  // 3. Parse workbook.xml sheet metadata
+  const sheetDefs: Array<{ name: string; path: string }> = [];
+  const wbFile = files["xl/workbook.xml"];
+  if (wbFile) {
+    const wbDoc = parser.parse(decoder.decode(wbFile)) as {
+      workbook?: { sheets?: { sheet?: unknown } };
+    };
+    const rawSheets = wbDoc?.workbook?.sheets?.sheet;
+    const sheetList = Array.isArray(rawSheets) ? rawSheets : rawSheets ? [rawSheets] : [];
+    sheetList.forEach((s, idx) => {
+      if (!s || typeof s !== "object") return;
+      const sObj = s as Record<string, unknown>;
+      const name = typeof sObj["@_name"] === "string" ? sObj["@_name"] : `Sheet${idx + 1}`;
+      const rId =
+        typeof sObj["@_r:id"] === "string"
+          ? sObj["@_r:id"]
+          : typeof sObj["@_id"] === "string"
+            ? sObj["@_id"]
+            : "";
+      const path = (rId && relMap.get(rId)) || `xl/worksheets/sheet${idx + 1}.xml`;
+      if (files[path]) {
+        sheetDefs.push({ name, path });
+      }
+    });
+  }
+
+  // Fallback when workbook.xml is missing (e.g. minimal synthetic .xlsx zips)
+  if (sheetDefs.length === 0) {
+    const worksheetKeys = Object.keys(files)
+      .filter((k) => /^xl\/worksheets\/sheet\d+\.xml$/i.test(k))
+      .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    worksheetKeys.forEach((path, idx) => {
+      sheetDefs.push({ name: `Sheet${idx + 1}`, path });
+    });
+  }
+
+  const sheets: ParsedWorkbookSheet[] = sheetDefs.map((def) => {
+    const { rows, mergeRanges } = parseWorksheetXml(decoder.decode(files[def.path]), sharedStrings, parser);
+    return {
+      name: def.name,
+      path: def.path,
+      rows,
+      mergeRanges,
+    };
+  });
+
+  return { sheets, encoding: "utf-8" };
+}
+
+/**
+ * Backward-compatible single-call .xlsx roster parser (defaults to first sheet).
+ */
+export function parseXlsxRosterBuffer(
+  buffer: Uint8Array,
+  sheetIndex = 0,
+  options?: ParseRosterSheetOptions,
+): ParsedRosterResult {
+  const wb = parseWorkbookFromXlsxBuffer(buffer);
+  const sheet = wb.sheets[sheetIndex] ?? wb.sheets[0];
+  if (!sheet) {
+    return {
+      items: [],
+      invalidRows: [],
+      duplicateNameWarnings: [],
+      totalRows: 0,
+      headerRowIndex: -1,
+      mapping: { nameCol: -1, studentNoCol: -1, parentPhoneCol: -1, emailCol: -1 },
+      headers: [],
+    };
+  }
+  return parseRosterSheet(sheet.rows, {
+    ...options,
+    mergeRanges: sheet.mergeRanges,
+    encoding: "utf-8",
+  });
 }

@@ -26,6 +26,8 @@ const (
 	loginRateMaxRequests        = 10
 	registerRateWindow          = 15 * time.Minute
 	registerRateMaxRequests     = 5
+	claimRateWindow             = 15 * time.Minute
+	claimRateMaxRequests        = 5
 	resetConfirmRateWindow      = 15 * time.Minute
 	resetConfirmRateMaxRequests = 5
 )
@@ -83,10 +85,23 @@ type classRosterLookupStore interface {
 	GetClassSummaryByID(ctx context.Context, classID string) (*repository.SchoolClassSummary, error)
 }
 
+type phoneAndClaimAuthStore interface {
+	PhoneExists(ctx context.Context, normalizedPhone string) (bool, error)
+	FindUserWithCredentialsByPhone(ctx context.Context, normalizedPhone string) (*repository.UserWithCredentials, error)
+	ClaimUnclaimedStudentAccount(ctx context.Context, userID, optionalEmail, preferredLocale string, cred auth.PasswordHashResult, now time.Time) (*auth.AuthUser, error)
+}
+
+type studentClaimClassStore interface {
+	FindActiveInviteByCode(ctx context.Context, upperCode string) (*repository.ActiveInviteRecord, error)
+	FindSchoolIDByCode(ctx context.Context, schoolCode string) (string, error)
+	FindUnclaimedStudentForClaim(ctx context.Context, schoolID, classID, displayName, studentNo string) (*repository.UnclaimedStudentRecord, error)
+}
+
 type BatchParentLinkItem struct {
 	StudentID     string `json:"studentId"`
 	DisplayName   string `json:"displayName"`
 	DisplayNameEn string `json:"displayNameEn"`
+	AccountStatus string `json:"accountStatus,omitempty"`
 	Code          string `json:"code"`
 	MaxUses       int    `json:"maxUses"`
 	UseCount      int    `json:"useCount"`
@@ -124,6 +139,7 @@ type AuthService struct {
 	resetRateLimiter        *middleware.BoundedRateLimiter
 	loginRateLimiter        *middleware.BoundedRateLimiter
 	registerRateLimiter     *middleware.BoundedRateLimiter
+	claimRateLimiter        *middleware.BoundedRateLimiter
 	resetConfirmRateLimiter *middleware.BoundedRateLimiter
 	now                     func() time.Time
 	onResetAudit            func(entry StudentPasswordResetAuditEntry)
@@ -142,6 +158,7 @@ func (s *AuthService) SetClock(fn func() time.Time) {
 	s.resetRateLimiter.SetClock(fn)
 	s.loginRateLimiter.SetClock(fn)
 	s.registerRateLimiter.SetClock(fn)
+	s.claimRateLimiter.SetClock(fn)
 	s.resetConfirmRateLimiter.SetClock(fn)
 }
 
@@ -157,6 +174,8 @@ func NewAuthServiceWithStores(authRepo AuthStore, classRepo ClassAuthzStore) *Au
 	loginRL.SetClock(nowFn)
 	registerRL := middleware.NewBoundedRateLimiter(registerRateMaxRequests, registerRateWindow, middleware.DefaultMaxRateLimitEntries)
 	registerRL.SetClock(nowFn)
+	claimRL := middleware.NewBoundedRateLimiter(claimRateMaxRequests, claimRateWindow, middleware.DefaultMaxRateLimitEntries)
+	claimRL.SetClock(nowFn)
 	resetConfirmRL := middleware.NewBoundedRateLimiter(resetConfirmRateMaxRequests, resetConfirmRateWindow, middleware.DefaultMaxRateLimitEntries)
 	resetConfirmRL.SetClock(nowFn)
 	return &AuthService{
@@ -165,6 +184,7 @@ func NewAuthServiceWithStores(authRepo AuthStore, classRepo ClassAuthzStore) *Au
 		resetRateLimiter:        resetRL,
 		loginRateLimiter:        loginRL,
 		registerRateLimiter:     registerRL,
+		claimRateLimiter:        claimRL,
 		resetConfirmRateLimiter: resetConfirmRL,
 		now:                     nowFn,
 	}
@@ -180,8 +200,30 @@ type RegisterInput struct {
 }
 
 type LoginInput struct {
-	Email    string `json:"email"`
-	Password string `json:"password"`
+	Email      string `json:"email"`
+	Phone      string `json:"phone,omitempty"`
+	Identifier string `json:"identifier,omitempty"`
+	Password   string `json:"password"`
+}
+
+type ClaimStudentAccountInput struct {
+	JoinCode        string `json:"joinCode,omitempty"`
+	SchoolCode      string `json:"schoolCode,omitempty"`
+	DisplayName     string `json:"displayName"`
+	StudentNo       string `json:"studentNo"`
+	Password        string `json:"password"`
+	Email           string `json:"email,omitempty"`
+	PreferredLocale string `json:"preferredLocale,omitempty"`
+}
+
+type RegisterParentPhoneInput struct {
+	Phone           string `json:"phone"`
+	Password        string `json:"password"`
+	DisplayName     string `json:"displayName"`
+	DisplayNameEn   string `json:"displayNameEn,omitempty"`
+	LinkCode        string `json:"linkCode"`
+	Relationship    string `json:"relationship,omitempty"`
+	PreferredLocale string `json:"preferredLocale,omitempty"`
 }
 
 type UpdateProfileInput struct {
@@ -345,17 +387,39 @@ func (s *AuthService) Register(ctx context.Context, input RegisterInput) (*auth.
 }
 
 func (s *AuthService) Login(ctx context.Context, input LoginInput) (*auth.AuthUser, string, error) {
-	email := strings.ToLower(strings.TrimSpace(input.Email))
-	if email == "" || input.Password == "" {
-		return nil, "", apierror.BadRequest("MISSING_CREDENTIALS", "Email and password are required")
+	rawIdentifier := strings.TrimSpace(input.Email)
+	if rawIdentifier == "" {
+		rawIdentifier = strings.TrimSpace(input.Phone)
+	}
+	if rawIdentifier == "" {
+		rawIdentifier = strings.TrimSpace(input.Identifier)
+	}
+	if rawIdentifier == "" || input.Password == "" {
+		return nil, "", apierror.BadRequest("MISSING_CREDENTIALS", "Email/phone and password are required")
+	}
+
+	isPhoneLogin := !strings.Contains(rawIdentifier, "@") && phoneRegex.MatchString(rawIdentifier)
+	rateKey := "login:email:" + strings.ToLower(rawIdentifier)
+	if isPhoneLogin {
+		rateKey = "login:phone:" + rawIdentifier
 	}
 	if s.loginRateLimiter != nil {
-		if allowed, _ := s.loginRateLimiter.Allow("login:email:" + email); !allowed {
+		if allowed, _ := s.loginRateLimiter.Allow(rateKey); !allowed {
 			return nil, "", apierror.TooManyRequests("RATE_LIMITED", "Too many login attempts. Please try again later.")
 		}
 	}
 
-	rec, err := s.authRepo.FindUserWithCredentialsByEmail(ctx, email)
+	var (
+		rec *repository.UserWithCredentials
+		err error
+	)
+	if isPhoneLogin {
+		if store, ok := s.authRepo.(phoneAndClaimAuthStore); ok {
+			rec, err = store.FindUserWithCredentialsByPhone(ctx, rawIdentifier)
+		}
+	} else {
+		rec, err = s.authRepo.FindUserWithCredentialsByEmail(ctx, strings.ToLower(rawIdentifier))
+	}
 	if err != nil {
 		return nil, "", err
 	}
@@ -372,6 +436,232 @@ func (s *AuthService) Login(ctx context.Context, input LoginInput) (*auth.AuthUs
 		return nil, "", err
 	}
 	return &rec.User, token, nil
+}
+
+// ClaimStudentAccount lets a student claim an unclaimed placeholder account using
+// (joinCode OR schoolCode) + displayName + studentNo and set a login password.
+// Existing class enrollments and parent_student_links are preserved because users.id does not change.
+func (s *AuthService) ClaimStudentAccount(ctx context.Context, input ClaimStudentAccountInput) (*auth.AuthUser, string, error) {
+	joinCode := strings.ToUpper(strings.TrimSpace(input.JoinCode))
+	schoolCode := strings.ToUpper(strings.TrimSpace(input.SchoolCode))
+	displayName := strings.TrimSpace(input.DisplayName)
+	studentNo := strings.TrimSpace(input.StudentNo)
+	optionalEmail := strings.ToLower(strings.TrimSpace(input.Email))
+	locale := "zh-CN"
+	if input.PreferredLocale == "en" {
+		locale = "en"
+	}
+
+	if joinCode == "" && schoolCode == "" {
+		return nil, "", apierror.BadRequest("INVALID_CODE", "Class join code or school code is required")
+	}
+	if displayName == "" {
+		return nil, "", apierror.BadRequest("INVALID_NAME", "Display name is required")
+	}
+	if studentNo == "" {
+		return nil, "", apierror.BadRequest("VALIDATION_ERROR", "Student number is required")
+	}
+	if len(input.Password) < 8 {
+		return nil, "", apierror.BadRequest("WEAK_PASSWORD", "Password must be at least 8 characters long")
+	}
+	if optionalEmail != "" && !emailRegex.MatchString(optionalEmail) {
+		return nil, "", apierror.BadRequest("INVALID_EMAIL", "Please provide a valid email address")
+	}
+
+	scopeKey := joinCode
+	if scopeKey == "" {
+		scopeKey = schoolCode
+	}
+	if s.claimRateLimiter != nil {
+		if allowed, _ := s.claimRateLimiter.Allow("claim:" + scopeKey + ":" + strings.ToLower(studentNo)); !allowed {
+			return nil, "", apierror.TooManyRequests("RATE_LIMITED", "Too many account claim attempts. Please try again later.")
+		}
+	}
+
+	claimClassStore, ok := s.classRepo.(studentClaimClassStore)
+	if !ok {
+		return nil, "", apierror.Internal("Student claim class lookup unavailable")
+	}
+	claimAuthStore, ok := s.authRepo.(phoneAndClaimAuthStore)
+	if !ok {
+		return nil, "", apierror.Internal("Student claim auth store unavailable")
+	}
+
+	var (
+		schoolID string
+		classID  string
+	)
+	if joinCode != "" {
+		inv, err := claimClassStore.FindActiveInviteByCode(ctx, joinCode)
+		if err != nil {
+			return nil, "", err
+		}
+		if inv == nil || inv.ClassArchived {
+			return nil, "", apierror.NotFound("INVALID_INVITE_CODE", "Class invite code is invalid or inactive")
+		}
+		schoolID = inv.SchoolID
+		classID = inv.ClassID
+	} else {
+		var err error
+		schoolID, err = claimClassStore.FindSchoolIDByCode(ctx, schoolCode)
+		if err != nil {
+			return nil, "", err
+		}
+		if schoolID == "" {
+			return nil, "", apierror.NotFound("SCHOOL_NOT_FOUND", "School code not found")
+		}
+	}
+
+	target, err := claimClassStore.FindUnclaimedStudentForClaim(ctx, schoolID, classID, displayName, studentNo)
+	if err != nil {
+		return nil, "", err
+	}
+	if target == nil {
+		return nil, "", apierror.NotFound("UNCLAIMED_STUDENT_NOT_FOUND", "No matching unclaimed student account was found")
+	}
+	if target.Status != "unclaimed" {
+		return nil, "", apierror.Conflict("STUDENT_ALREADY_CLAIMED", "This student account has already been claimed")
+	}
+
+	if optionalEmail != "" {
+		exists, err := s.authRepo.EmailExists(ctx, optionalEmail)
+		if err != nil {
+			return nil, "", err
+		}
+		if exists {
+			return nil, "", apierror.Conflict("EMAIL_EXISTS", "An account with this email already exists")
+		}
+	}
+
+	cred, err := auth.HashPassword(input.Password)
+	if err != nil {
+		return nil, "", err
+	}
+
+	claimedUser, err := claimAuthStore.ClaimUnclaimedStudentAccount(ctx, target.UserID, optionalEmail, locale, cred, s.now())
+	if err != nil {
+		if errors.Is(err, repository.ErrStudentAlreadyClaimed) {
+			return nil, "", apierror.Conflict("STUDENT_ALREADY_CLAIMED", "This student account has already been claimed")
+		}
+		return nil, "", err
+	}
+
+	token, err := s.createSession(ctx, claimedUser.ID)
+	if err != nil {
+		return nil, "", err
+	}
+	if s.auditSvc != nil {
+		_ = s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:     claimedUser.SchoolID,
+			ActorID:      claimedUser.ID,
+			ActorRole:    claimedUser.Role,
+			Action:       "auth.student_account_claimed",
+			ResourceType: "user_account",
+			ResourceID:   claimedUser.ID,
+			AfterSnapshot: map[string]any{
+				"studentNo": studentNo,
+				"classId":   classID,
+			},
+		})
+	}
+	return claimedUser, token, nil
+}
+
+// RegisterParentWithPhone lets a parent register using phone + password + displayName + linkCode
+// without requiring an email address, and immediately binds the parent to the linked student
+// (including unclaimed placeholder students).
+func (s *AuthService) RegisterParentWithPhone(ctx context.Context, input RegisterParentPhoneInput) (*auth.AuthUser, string, *repository.LinkedChildSummary, error) {
+	phone := strings.TrimSpace(input.Phone)
+	displayName := strings.TrimSpace(input.DisplayName)
+	displayNameEn := strings.TrimSpace(input.DisplayNameEn)
+	if displayNameEn == "" {
+		displayNameEn = displayName
+	}
+	code := strings.ToUpper(strings.TrimSpace(input.LinkCode))
+	locale := "zh-CN"
+	if input.PreferredLocale == "en" {
+		locale = "en"
+	}
+
+	if phone == "" || !phoneRegex.MatchString(phone) {
+		return nil, "", nil, apierror.BadRequest("INVALID_PHONE", "Please provide a valid phone number")
+	}
+	if s.registerRateLimiter != nil {
+		if allowed, _ := s.registerRateLimiter.Allow("register:phone:" + phone); !allowed {
+			return nil, "", nil, apierror.TooManyRequests("RATE_LIMITED", "Too many registration attempts. Please try again later.")
+		}
+	}
+	if len(input.Password) < 8 {
+		return nil, "", nil, apierror.BadRequest("WEAK_PASSWORD", "Password must be at least 8 characters long")
+	}
+	if displayName == "" {
+		return nil, "", nil, apierror.BadRequest("INVALID_NAME", "Display name is required")
+	}
+	if code == "" {
+		return nil, "", nil, apierror.BadRequest("INVALID_CODE", "Parent link code is required")
+	}
+
+	phoneStore, ok := s.authRepo.(phoneAndClaimAuthStore)
+	if !ok {
+		return nil, "", nil, apierror.Internal("Phone registration store unavailable")
+	}
+
+	phoneExists, err := phoneStore.PhoneExists(ctx, phone)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	if phoneExists {
+		return nil, "", nil, apierror.Conflict("PHONE_EXISTS", "An account with this phone number already exists")
+	}
+
+	rec, err := s.authRepo.FindParentLinkCodeByCode(ctx, code)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	now := s.now()
+	if rec == nil || strings.TrimSpace(rec.StudentSchoolID) == "" || !rec.ExpiresAt.After(now) {
+		return nil, "", nil, apierror.New(http.StatusNotFound, "INVALID_LINK_CODE", "Link code is invalid, used, or expired")
+	}
+	if rec.IsUsed || rec.UseCount >= rec.MaxUses {
+		if rec.MaxUses > 1 {
+			return nil, "", nil, apierror.BadRequest("LINK_CODE_LIMIT_REACHED", "Parent link code usage limit has been reached")
+		}
+		return nil, "", nil, apierror.New(http.StatusNotFound, "INVALID_LINK_CODE", "Link code is invalid, used, or expired")
+	}
+
+	cred, err := auth.HashPassword(input.Password)
+	if err != nil {
+		return nil, "", nil, err
+	}
+
+	userID := auth.NewID("usr_parent", 8)
+	placeholderEmail := "phone+" + userID + "@placeholder.trieduos.local"
+	user := auth.AuthUser{
+		ID:              userID,
+		SchoolID:        rec.StudentSchoolID,
+		Email:           placeholderEmail,
+		Phone:           phone,
+		DisplayName:     displayName,
+		DisplayNameEn:   displayNameEn,
+		Role:            "parent",
+		PreferredLocale: locale,
+		IsDemo:          false,
+	}
+	profileID := auth.NewID("prf", 10)
+	if err := s.authRepo.CreateUserWithCredentials(ctx, user, profileID, cred); err != nil {
+		return nil, "", nil, err
+	}
+
+	linkedChild, err := s.RedeemParentLinkCode(ctx, &user, code, input.Relationship)
+	if err != nil {
+		return nil, "", nil, err
+	}
+
+	token, err := s.createSession(ctx, user.ID)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	return &user, token, linkedChild, nil
 }
 
 func (s *AuthService) LoginDemo(ctx context.Context, role string) (*auth.AuthUser, string, error) {
@@ -1236,6 +1526,7 @@ func (s *AuthService) BatchGenerateClassParentLinks(
 				StudentID:     stu.StudentID,
 				DisplayName:   stu.DisplayName,
 				DisplayNameEn: stu.DisplayNameEn,
+				AccountStatus: stu.Status,
 				Code:          existing.Code,
 				MaxUses:       existing.MaxUses,
 				UseCount:      existing.UseCount,
@@ -1259,6 +1550,7 @@ func (s *AuthService) BatchGenerateClassParentLinks(
 			StudentID:     stu.StudentID,
 			DisplayName:   stu.DisplayName,
 			DisplayNameEn: stu.DisplayNameEn,
+			AccountStatus: stu.Status,
 			Code:          created.Code,
 			MaxUses:       created.MaxUses,
 			UseCount:      created.UseCount,

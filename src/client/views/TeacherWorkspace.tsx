@@ -159,7 +159,12 @@ import {
   localDatetimeInputToUtcIso,
   utcIsoToLocalDatetimeInput,
 } from "../lib/invite-codes";
-import type { ParsedRosterResult } from "../lib/roster-import";
+import type {
+  DuplicateNameStrategy,
+  ParsedRosterResult,
+  ParsedWorkbook,
+  RosterColumnMapping,
+} from "../lib/roster-import";
 import { getSubmissionProgressClasses } from "../lib/ui-semantics";
 
 interface TeacherWorkspaceProps {
@@ -643,6 +648,16 @@ export function TeacherWorkspace({
   const [csvModalClassId, setCsvModalClassId] = useState<string | null>(null);
   const [csvText, setCsvText] = useState<string>("");
   const [csvFileName, setCsvFileName] = useState<string | null>(null);
+  const [csvWorkbook, setCsvWorkbook] = useState<ParsedWorkbook | null>(null);
+  const [csvSheetIndex, setCsvSheetIndex] = useState<number>(0);
+  const [csvHeaderRowIndex, setCsvHeaderRowIndex] = useState<number | null>(null);
+  const [csvColumnMapping, setCsvColumnMapping] = useState<RosterColumnMapping>({
+    nameCol: -1,
+    studentNoCol: -1,
+    parentPhoneCol: -1,
+    emailCol: -1,
+  });
+  const [csvDuplicateStrategy, setCsvDuplicateStrategy] = useState<DuplicateNameStrategy>("warn");
   const [csvParsedPreview, setCsvParsedPreview] = useState<ParsedRosterResult | null>(null);
   const [csvDragActive, setCsvDragActive] = useState(false);
   const [csvErrorExpanded, setCsvErrorExpanded] = useState(false);
@@ -752,7 +767,8 @@ export function TeacherWorkspace({
   }
 
   function handleDownloadCsvTemplate() {
-    const sample = "name,email\n张小明,student@trieduos.demo\n李小红,student2@trieduos.demo\n";
+    const sample =
+      "\uFEFF姓名,学号,家长手机号,邮箱\n张小明,20260101,13800138001,\n李小红,20260102,13800138002,xiaohong@school.edu\n";
     const blob = new Blob([sample], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -762,23 +778,73 @@ export function TeacherWorkspace({
     URL.revokeObjectURL(url);
   }
 
+  async function recomputeRosterPreview(
+    wb: ParsedWorkbook,
+    sheetIdx: number,
+    headerRowOverride: number | null,
+    mappingOverride: Partial<RosterColumnMapping> | null,
+    strategy: DuplicateNameStrategy,
+  ) {
+    const sheet = wb.sheets[sheetIdx] ?? wb.sheets[0];
+    if (!sheet) {
+      setCsvParsedPreview(null);
+      return;
+    }
+    const { parseRosterSheet } = await import("../lib/roster-import");
+    const parsed = parseRosterSheet(sheet.rows, {
+      headerRowIndex: headerRowOverride,
+      mapping: mappingOverride ?? undefined,
+      mergeRanges: sheet.mergeRanges,
+      duplicateNameStrategy: strategy,
+      encoding: wb.encoding,
+    });
+    setCsvHeaderRowIndex(parsed.headerRowIndex);
+    setCsvColumnMapping(parsed.mapping);
+    setCsvParsedPreview(parsed);
+  }
+
   async function handleRosterFileSelected(file: File) {
     setCsvError(null);
     setCsvResult(null);
     setCsvErrorExpanded(false);
+    setCsvDuplicateStrategy("warn");
     const lowerName = file.name.toLowerCase();
     try {
-      let parsed: ParsedRosterResult;
-      const { parseCsvRosterText, parseXlsxRosterBuffer } = await import("../lib/roster-import");
+      const {
+        decodeTextBufferAuto,
+        isLegacyXlsFile,
+        parseCsvMatrix,
+        parseWorkbookFromXlsxBuffer,
+      } = await import("../lib/roster-import");
+      if (isLegacyXlsFile(lowerName)) {
+        setCsvError(t.loop7.rosterXlsUnsupported);
+        setCsvFileName(null);
+        setCsvWorkbook(null);
+        setCsvParsedPreview(null);
+        return;
+      }
+      const buffer = new Uint8Array(await file.arrayBuffer());
+      let wb: ParsedWorkbook;
       if (lowerName.endsWith(".xlsx")) {
-        const buffer = await file.arrayBuffer();
-        parsed = parseXlsxRosterBuffer(new Uint8Array(buffer));
+        wb = parseWorkbookFromXlsxBuffer(buffer);
       } else {
-        const text = await file.text();
-        parsed = parseCsvRosterText(text);
+        const { text, encoding } = decodeTextBufferAuto(buffer);
+        wb = {
+          sheets: [
+            {
+              name: file.name,
+              path: file.name,
+              rows: parseCsvMatrix(text),
+              mergeRanges: [],
+            },
+          ],
+          encoding,
+        };
       }
       setCsvFileName(file.name);
-      setCsvParsedPreview(parsed);
+      setCsvWorkbook(wb);
+      setCsvSheetIndex(0);
+      await recomputeRosterPreview(wb, 0, null, null, "warn");
     } catch {
       setCsvError(t.loop7.csvEmptyError);
     }
@@ -787,14 +853,27 @@ export function TeacherWorkspace({
   async function handleRunCsvImport() {
     if (!csvModalClassId) return;
     const parsed =
-      csvParsedPreview ?? (await import("../lib/roster-import")).parseCsvRosterText(csvText);
+      csvParsedPreview ??
+      (await import("../lib/roster-import")).parseCsvRosterText(csvText, {
+        duplicateNameStrategy: csvDuplicateStrategy,
+      });
+
+    if (parsed.duplicateNameWarnings.length > 0 && csvDuplicateStrategy === "warn") {
+      setCsvError(t.errors.DUPLICATE_NAME_CONFIRM_REQUIRED);
+      return;
+    }
+
     const clientErrors: BatchImportRowError[] = parsed.invalidRows.map((inv) => ({
       row: inv.row,
-      email: inv.email,
+      email: inv.email || inv.displayName || "",
       reason:
         inv.reason === "DUPLICATE_EMAIL"
           ? t.loop7.csvErrorDuplicateEmail
-          : t.loop7.csvErrorInvalidEmail,
+          : inv.reason === "INVALID_PHONE"
+            ? t.errors.INVALID_PHONE
+            : inv.reason === "DUPLICATE_STUDENT_NO"
+              ? t.errors.DUPLICATE_STUDENT_NO
+              : t.loop7.csvErrorInvalidEmail,
     }));
 
     if (parsed.items.length === 0) {
@@ -2892,14 +2971,18 @@ export function TeacherWorkspace({
               {csvParsedPreview && (
                 <p className="text-[11px] text-[var(--ink-secondary)]">
                   {t.loop7.csvUploadParsedSummary
+                    .replace("{total}", String(csvParsedPreview.totalRows))
                     .replace("{valid}", String(csvParsedPreview.items.length))
                     .replace("{invalid}", String(csvParsedPreview.invalidRows.length))}
+                  {csvParsedPreview.encoding
+                    ? ` · ${t.loop7.rosterEncodingDetected.replace("{encoding}", csvParsedPreview.encoding.toUpperCase())}`
+                    : ""}
                 </p>
               )}
               <input
                 ref={csvFileInputRef}
                 type="file"
-                accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
                 className="hidden"
                 onChange={(e) => {
                   const file = e.target.files?.[0];
@@ -2915,12 +2998,227 @@ export function TeacherWorkspace({
                   type="button"
                   onClick={() => {
                     setCsvFileName(null);
+                    setCsvWorkbook(null);
                     setCsvParsedPreview(null);
+                    setCsvDuplicateStrategy("warn");
                   }}
                   className="text-[11px] font-medium text-[var(--role-primary)] hover:underline"
                 >
                   {t.common.dismiss}
                 </button>
+              </div>
+            )}
+
+            {/* Interactive Worksheet, Header Row & Column Mapping Preview */}
+            {csvWorkbook && csvParsedPreview && (
+              <div
+                data-testid="roster-mapping-panel"
+                className="mt-3 space-y-2.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-3 text-xs"
+              >
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {csvWorkbook.sheets.length > 1 && (
+                    <label className="space-y-1">
+                      <span className="block text-[11px] font-medium text-[var(--ink-secondary)]">
+                        {t.loop7.rosterSheetLabel}
+                      </span>
+                      <select
+                        data-testid="roster-sheet-select"
+                        value={csvSheetIndex}
+                        onChange={(e) => {
+                          const nextIdx = Number(e.target.value);
+                          setCsvSheetIndex(nextIdx);
+                          setCsvDuplicateStrategy("warn");
+                          void recomputeRosterPreview(csvWorkbook, nextIdx, null, null, "warn");
+                        }}
+                        className="w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)]"
+                      >
+                        {csvWorkbook.sheets.map((s, idx) => (
+                          <option key={`${s.name}-${idx}`} value={idx}>
+                            {s.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+
+                  <label className="space-y-1">
+                    <span className="block text-[11px] font-medium text-[var(--ink-secondary)]">
+                      {t.loop7.rosterHeaderRowLabel}
+                    </span>
+                    <select
+                      data-testid="roster-header-row-select"
+                      value={csvHeaderRowIndex ?? -1}
+                      onChange={(e) => {
+                        const nextHeader = Number(e.target.value);
+                        setCsvHeaderRowIndex(nextHeader);
+                        void recomputeRosterPreview(
+                          csvWorkbook,
+                          csvSheetIndex,
+                          nextHeader,
+                          null,
+                          csvDuplicateStrategy,
+                        );
+                      }}
+                      className="w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)]"
+                    >
+                      <option value={-1}>{t.loop7.rosterColUnmapped}</option>
+                      {(csvWorkbook.sheets[csvSheetIndex]?.rows ?? []).slice(0, 10).map((row, idx) => (
+                        <option key={idx} value={idx}>
+                          #{idx + 1}: {row.filter(Boolean).slice(0, 4).join(" / ") || "(空行)"}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+
+                <div>
+                  <p className="mb-1.5 text-[11px] font-semibold text-[var(--ink-primary)]">
+                    {t.loop7.rosterColumnMappingTitle}
+                  </p>
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                    {(
+                      [
+                        { key: "nameCol" as const, label: t.loop7.rosterColName },
+                        { key: "studentNoCol" as const, label: t.loop7.rosterColStudentNo },
+                        { key: "parentPhoneCol" as const, label: t.loop7.rosterColParentPhone },
+                        { key: "emailCol" as const, label: t.loop7.rosterColEmail },
+                      ] as const
+                    ).map((field) => {
+                      const colCount = Math.max(
+                        csvParsedPreview.headers.length,
+                        ...(csvWorkbook.sheets[csvSheetIndex]?.rows ?? [])
+                          .slice(0, 10)
+                          .map((r) => r.length),
+                      );
+                      return (
+                        <label key={field.key} className="space-y-1">
+                          <span className="block text-[10px] font-medium text-[var(--ink-secondary)]">
+                            {field.label}
+                          </span>
+                          <select
+                            data-testid={`roster-map-${field.key}`}
+                            value={csvColumnMapping[field.key]}
+                            onChange={(e) => {
+                              const nextMapping: RosterColumnMapping = {
+                                ...csvColumnMapping,
+                                [field.key]: Number(e.target.value),
+                              };
+                              setCsvColumnMapping(nextMapping);
+                              void recomputeRosterPreview(
+                                csvWorkbook,
+                                csvSheetIndex,
+                                csvHeaderRowIndex,
+                                nextMapping,
+                                csvDuplicateStrategy,
+                              );
+                            }}
+                            className="w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-[11px] text-[var(--ink-primary)]"
+                          >
+                            <option value={-1}>{t.loop7.rosterColUnmapped}</option>
+                            {Array.from({ length: colCount }, (_, colIdx) => (
+                              <option key={colIdx} value={colIdx}>
+                                Col {colIdx + 1}
+                                {csvParsedPreview.headers[colIdx]
+                                  ? ` (${csvParsedPreview.headers[colIdx]})`
+                                  : ""}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {csvParsedPreview.items.length > 0 && (
+                  <div className="overflow-x-auto rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)]">
+                    <table className="w-full text-left text-[11px]">
+                      <thead className="border-b border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)]">
+                        <tr>
+                          <th className="px-2 py-1 font-medium">{t.loop7.rosterColName}</th>
+                          <th className="px-2 py-1 font-medium">{t.loop7.rosterColStudentNo}</th>
+                          <th className="px-2 py-1 font-medium">{t.loop7.rosterColParentPhone}</th>
+                          <th className="px-2 py-1 font-medium">{t.loop7.rosterColEmail}</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--surface-border)] text-[var(--ink-primary)]">
+                        {csvParsedPreview.items.slice(0, 5).map((item, idx) => (
+                          <tr key={`${item.row ?? idx}-${idx}`}>
+                            <td className="px-2 py-1 font-medium">{item.displayName || "—"}</td>
+                            <td className="px-2 py-1 font-mono">{item.studentNo || "—"}</td>
+                            <td className="px-2 py-1 font-mono">{item.parentPhone || "—"}</td>
+                            <td className="px-2 py-1 font-mono">{item.email || "—"}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {csvParsedPreview.duplicateNameWarnings.length > 0 && (
+                  <div
+                    role="alert"
+                    data-testid="roster-duplicate-name-warning"
+                    className="rounded-lg border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] p-2.5 text-[11px] text-[var(--tone-warning-ink)]"
+                  >
+                    <p className="font-semibold">
+                      {t.loop7.rosterDuplicateNameWarningTitle.replace(
+                        "{count}",
+                        String(csvParsedPreview.duplicateNameWarnings.length),
+                      )}
+                    </p>
+                    <p className="mt-0.5 opacity-90">{t.loop7.rosterDuplicateNameWarningDesc}</p>
+                    <p className="mt-1 font-mono text-[10px]">
+                      {csvParsedPreview.duplicateNameWarnings
+                        .map((w) => `${w.displayName} (#${w.rows.join(", #")})`)
+                        .join(" · ")}
+                    </p>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCsvDuplicateStrategy("skip");
+                          setCsvError(null);
+                          void recomputeRosterPreview(
+                            csvWorkbook,
+                            csvSheetIndex,
+                            csvHeaderRowIndex,
+                            csvColumnMapping,
+                            "skip",
+                          );
+                        }}
+                        className={`rounded-md border px-2.5 py-1 text-[11px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                          csvDuplicateStrategy === "skip"
+                            ? "border-[var(--role-primary)] bg-[var(--role-primary)] text-white"
+                            : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-primary)]"
+                        }`}
+                      >
+                        {t.loop7.rosterDuplicateStrategySkip}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCsvDuplicateStrategy("create");
+                          setCsvError(null);
+                          void recomputeRosterPreview(
+                            csvWorkbook,
+                            csvSheetIndex,
+                            csvHeaderRowIndex,
+                            csvColumnMapping,
+                            "create",
+                          );
+                        }}
+                        className={`rounded-md border px-2.5 py-1 text-[11px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                          csvDuplicateStrategy === "create"
+                            ? "border-[var(--role-primary)] bg-[var(--role-primary)] text-white"
+                            : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-primary)]"
+                        }`}
+                      >
+                        {t.loop7.rosterDuplicateStrategyCreate}
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
@@ -3025,7 +3323,15 @@ export function TeacherWorkspace({
               </button>
               <button
                 type="button"
-                disabled={csvImporting || (!csvText.trim() && !csvParsedPreview)}
+                disabled={
+                  csvImporting ||
+                  (!csvText.trim() && !csvParsedPreview) ||
+                  Boolean(
+                    csvParsedPreview &&
+                      csvParsedPreview.duplicateNameWarnings.length > 0 &&
+                      csvDuplicateStrategy === "warn",
+                  )
+                }
                 onClick={() => void handleRunCsvImport()}
                 className="rounded-xl bg-[var(--role-primary)] px-4 py-2 text-xs font-semibold text-white hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
               >
@@ -3167,9 +3473,16 @@ export function TeacherWorkspace({
                             <p className="text-[11px] font-medium text-[var(--ink-muted)]">
                               {batchParentData.className}
                             </p>
-                            <p className="truncate text-sm font-bold text-[var(--ink-primary)]">
-                              {studentDisplay}
-                            </p>
+                            <div className="flex items-center gap-1.5">
+                              <p className="truncate text-sm font-bold text-[var(--ink-primary)]">
+                                {studentDisplay}
+                              </p>
+                              {item.accountStatus === "unclaimed" && (
+                                <span className="shrink-0 rounded-full border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--tone-warning-ink)] print:hidden">
+                                  {t.loop7.rosterUnclaimedBadge}
+                                </span>
+                              )}
+                            </div>
                             <code className="inline-block rounded-md bg-[var(--role-soft)] px-2 py-0.5 font-mono text-sm font-extrabold tracking-wider text-[var(--role-soft-ink)]">
                               {item.code}
                             </code>

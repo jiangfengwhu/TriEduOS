@@ -648,8 +648,40 @@ export function registerAccount(payload: {
   });
 }
 
+export function registerParentWithPhone(payload: {
+  phone: string;
+  password: string;
+  displayName: string;
+  displayNameEn?: string;
+  linkCode: string;
+  relationship?: "mother" | "father" | "guardian";
+  preferredLocale?: Locale;
+}): Promise<AuthSessionResponse & { child?: LinkedChildSummary }> {
+  return requestJson<AuthSessionResponse & { child?: LinkedChildSummary }>("/auth/register-parent-phone", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function claimStudentAccount(payload: {
+  joinCode?: string;
+  schoolCode?: string;
+  displayName: string;
+  studentNo: string;
+  password: string;
+  email?: string;
+  preferredLocale?: Locale;
+}): Promise<AuthSessionResponse> {
+  return requestJson<AuthSessionResponse>("/auth/claim-student", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
 export function loginAccount(payload: {
   email: string;
+  phone?: string;
+  identifier?: string;
   password: string;
 }): Promise<AuthSessionResponse> {
   return requestJson<AuthSessionResponse>("/auth/login", {
