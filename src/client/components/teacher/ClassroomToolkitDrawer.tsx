@@ -521,23 +521,23 @@ export function ClassroomToolkitDrawer({
       }`}
     >
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
+        <div className="flex items-center justify-between border-b border-[var(--surface-border)] px-5 py-3.5">
           <div className="flex items-center gap-2.5">
             <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--role-soft)] text-[var(--role-soft-ink)]">
               <Sparkles className="h-4 w-4" />
             </div>
             <div>
-              <h2 id={titleId} className="text-sm font-semibold text-slate-900">
+              <h2 id={titleId} className="text-sm font-semibold text-[var(--ink-primary)]">
                 {t.classroomOps.toolkitTitle}
               </h2>
-              <p className="text-xs text-slate-500">{classNameLabel}</p>
+              <p className="text-xs text-[var(--ink-muted)]">{classNameLabel}</p>
             </div>
           </div>
           <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={() => setFullscreen((v) => !v)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--surface-border)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
             >
               {fullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
               <span>
@@ -550,7 +550,7 @@ export function ClassroomToolkitDrawer({
               type="button"
               onClick={onClose}
               aria-label={t.common.closeDialog}
-              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              className="rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
             >
               <X className="h-4 w-4" />
             </button>
@@ -558,7 +558,7 @@ export function ClassroomToolkitDrawer({
         </div>
 
         {/* Tool Tabs */}
-        <div className="flex flex-wrap gap-1.5 border-b border-slate-200 bg-slate-50/80 px-5 py-2.5">
+        <div className="flex flex-wrap gap-1.5 border-b border-[var(--surface-border)] bg-[var(--surface-muted)]/80 px-5 py-2.5">
           {(
             [
               { key: "random", label: t.classroomOps.toolkitTabRandom, icon: Dices },
@@ -577,7 +577,7 @@ export function ClassroomToolkitDrawer({
                 className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                   active
                     ? "bg-[var(--role-primary)] text-white shadow-2xs"
-                    : "bg-white text-slate-600 hover:bg-slate-100"
+                    : "bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
                 }`}
               >
                 <Icon className="h-3.5 w-3.5" />
@@ -603,8 +603,8 @@ export function ClassroomToolkitDrawer({
           {/* TAB 1: RANDOM PICKER */}
           {activeTab === "random" && (
             <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5">
-                <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-700">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/70 px-3.5 py-2.5">
+                <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-[var(--ink-secondary)]">
                   <input
                     type="checkbox"
                     checked={excludeAbsent}
@@ -612,11 +612,11 @@ export function ClassroomToolkitDrawer({
                       setExcludeAbsent(e.target.checked);
                       setPickedIds([]);
                     }}
-                    className="rounded border-slate-300 text-[var(--role-primary)] focus:ring-[var(--role-primary)]"
+                    className="rounded border-[var(--surface-border)] text-[var(--role-primary)] focus:ring-[var(--role-primary)]"
                   />
                   <span>{t.classroomOps.randomExcludeAbsent}</span>
                 </label>
-                <span className="text-xs font-medium text-slate-500 tabular-nums">
+                <span className="text-xs font-medium text-[var(--ink-muted)] tabular-nums">
                   {t.classroomOps.randomRemainingCount.replace(
                     "{count}",
                     String(remainingStudents.length),
@@ -625,16 +625,16 @@ export function ClassroomToolkitDrawer({
               </div>
 
               <div
-                className={`flex flex-col items-center justify-center rounded-2xl border border-slate-200 bg-slate-50/50 text-center ${
+                className={`flex flex-col items-center justify-center rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/50 text-center ${
                   fullscreen ? "min-h-[320px] p-10" : "min-h-[210px] p-6"
                 }`}
               >
                 {eligibleStudents.length === 0 ? (
-                  <p className="text-sm text-slate-500">{t.classroomOps.randomNoEligible}</p>
+                  <p className="text-sm text-[var(--ink-muted)]">{t.classroomOps.randomNoEligible}</p>
                 ) : currentPickedStudent ? (
                   <div className="space-y-3">
                     <p
-                      className={`font-bold tracking-tight text-slate-900 ${
+                      className={`font-bold tracking-tight text-[var(--ink-primary)] ${
                         fullscreen ? "text-5xl" : "text-3xl"
                       }`}
                     >
@@ -643,13 +643,13 @@ export function ClassroomToolkitDrawer({
                         currentPickedStudent.displayNameEn || currentPickedStudent.displayName,
                       )}
                     </p>
-                    <p className="text-xs font-medium text-slate-500">
+                    <p className="text-xs font-medium text-[var(--ink-muted)]">
                       {totalsByStudentId.get(currentPickedStudent.studentId)?.totalPoints ?? 0}{" "}
                       {t.classroomOps.behaviorPointsUnit}
                     </p>
                     {!isRolling && rules.length > 0 && (
                       <div className="pt-2">
-                        <p className="mb-2 text-[11px] font-medium text-slate-500">
+                        <p className="mb-2 text-[11px] font-medium text-[var(--ink-muted)]">
                           {t.classroomOps.randomQuickAward}
                         </p>
                         <div className="flex flex-wrap justify-center gap-1.5">
@@ -676,7 +676,7 @@ export function ClassroomToolkitDrawer({
                     )}
                   </div>
                 ) : (
-                  <p className="text-sm text-slate-500">{t.classroomOps.randomPickBtn}</p>
+                  <p className="text-sm text-[var(--ink-muted)]">{t.classroomOps.randomPickBtn}</p>
                 )}
               </div>
 
@@ -697,7 +697,7 @@ export function ClassroomToolkitDrawer({
                     setPickedIds([]);
                     setCurrentPickedId(null);
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3.5 py-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--surface-border)] px-3.5 py-2.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
                   <span>{t.classroomOps.randomResetBtn}</span>
@@ -709,11 +709,11 @@ export function ClassroomToolkitDrawer({
           {/* TAB 2: GROUP MAKER */}
           {activeTab === "groups" && (
             <div className="space-y-4">
-              <div className="flex flex-wrap items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+              <div className="flex flex-wrap items-center gap-2.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/70 p-3">
                 <select
                   value={groupMode}
                   onChange={(e) => setGroupMode(e.target.value as "count" | "size")}
-                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800"
+                  className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-primary)]"
                 >
                   <option value="count">{t.classroomOps.groupsModeByCount}</option>
                   <option value="size">{t.classroomOps.groupsModeBySize}</option>
@@ -724,7 +724,7 @@ export function ClassroomToolkitDrawer({
                   max={20}
                   value={groupParam}
                   onChange={(e) => setGroupParam(Math.max(1, Number(e.target.value) || 2))}
-                  className="w-20 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 tabular-nums"
+                  className="w-20 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-primary)] tabular-nums"
                 />
                 <button
                   type="button"
@@ -763,13 +763,13 @@ export function ClassroomToolkitDrawer({
                   {groups.map((grp, gIdx) => (
                     <div
                       key={gIdx}
-                      className="rounded-xl border border-slate-200 bg-white p-3 shadow-2xs"
+                      className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-3 shadow-2xs"
                     >
-                      <div className="mb-2 flex items-center justify-between border-b border-slate-100 pb-1.5">
-                        <span className="text-xs font-bold text-slate-800">
+                      <div className="mb-2 flex items-center justify-between border-b border-[var(--surface-border-subtle)] pb-1.5">
+                        <span className="text-xs font-bold text-[var(--ink-primary)]">
                           {t.classroomOps.groupsGroupTitle.replace("{index}", String(gIdx + 1))}
                         </span>
-                        <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600 tabular-nums">
+                        <span className="rounded-full bg-[var(--surface-muted)] px-2 py-0.5 text-[10px] font-semibold text-[var(--ink-secondary)] tabular-nums">
                           {grp.length}
                         </span>
                       </div>
@@ -777,7 +777,7 @@ export function ClassroomToolkitDrawer({
                         {grp.map((stu) => (
                           <li
                             key={stu.studentId}
-                            className="flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-2.5 py-1.5 text-xs text-slate-800"
+                            className="flex items-center justify-between gap-2 rounded-lg bg-[var(--surface-muted)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)]"
                           >
                             <span className="truncate font-medium">
                               {pick(stu.displayName, stu.displayNameEn || stu.displayName)}
@@ -789,7 +789,7 @@ export function ClassroomToolkitDrawer({
                                 onChange={(e) =>
                                   moveStudentToGroup(stu.studentId, gIdx, Number(e.target.value))
                                 }
-                                className="rounded border border-slate-200 bg-white px-1 py-0.5 text-[10px] text-slate-600"
+                                className="rounded border border-[var(--surface-border)] bg-[var(--surface-input)] px-1 py-0.5 text-[10px] text-[var(--ink-secondary)]"
                               >
                                 {groups.map((_, targetIdx) => (
                                   <option key={targetIdx} value={targetIdx}>
@@ -812,13 +812,13 @@ export function ClassroomToolkitDrawer({
           {activeTab === "timer" && (
             <div className="space-y-5">
               <div
-                className={`flex flex-col items-center justify-center rounded-2xl border border-slate-200 bg-slate-50/50 text-center ${
+                className={`flex flex-col items-center justify-center rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/50 text-center ${
                   fullscreen ? "min-h-[300px] p-10" : "min-h-[200px] p-6"
                 }`}
               >
                 <p
                   className={`font-bold tabular-nums tracking-tight ${
-                    timerRemainSec === 0 ? "text-amber-600" : "text-slate-900"
+                    timerRemainSec === 0 ? "text-amber-600" : "text-[var(--ink-primary)]"
                   } ${fullscreen ? "text-7xl" : "text-5xl"}`}
                 >
                   {formattedTimer}
@@ -828,7 +828,7 @@ export function ClassroomToolkitDrawer({
                     {t.classroomOps.timerFinished}
                   </p>
                 )}
-                <div className="mt-5 h-2.5 w-full max-w-md overflow-hidden rounded-full bg-slate-200">
+                <div className="mt-5 h-2.5 w-full max-w-md overflow-hidden rounded-full bg-[var(--surface-hover)]">
                   <div
                     className="h-full rounded-full bg-[var(--role-primary)] transition-[width] duration-500"
                     style={{ width: `${timerProgressPct}%` }}
@@ -842,7 +842,7 @@ export function ClassroomToolkitDrawer({
                     key={m}
                     type="button"
                     onClick={() => applyTimerMinutes(m)}
-                    className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 tabular-nums"
+                    className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-3 py-1.5 text-xs font-semibold text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] tabular-nums"
                   >
                     {t.classroomOps.timerMinutesShort.replace("{minutes}", String(m))}
                   </button>
@@ -855,12 +855,12 @@ export function ClassroomToolkitDrawer({
                     value={customMinInput}
                     onChange={(e) => setCustomMinInput(e.target.value)}
                     aria-label={t.classroomOps.timerCustomMinutes}
-                    className="w-16 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5 text-xs text-slate-800 focus:bg-[var(--surface-input-focus)]"
+                    className="w-16 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-1.5 text-xs text-[var(--ink-primary)] focus:bg-[var(--surface-input-focus)]"
                   />
                   <button
                     type="button"
                     onClick={() => applyTimerMinutes(Number(customMinInput) || 5)}
-                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
                   >
                     <Check className="h-3.5 w-3.5" />
                   </button>
@@ -879,7 +879,7 @@ export function ClassroomToolkitDrawer({
                 <button
                   type="button"
                   onClick={handleResetTimer}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-4 py-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--surface-border)] px-4 py-2.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
                   <span>{t.classroomOps.timerReset}</span>
@@ -892,9 +892,9 @@ export function ClassroomToolkitDrawer({
           {activeTab === "behavior" && (
             <div className="space-y-4">
               {/* Student multi-select roster with points */}
-              <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-3">
+              <div className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/50 p-3">
                 <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-slate-800">
+                  <span className="text-xs font-semibold text-[var(--ink-primary)]">
                     {t.classroomOps.behaviorSelectedCount.replace(
                       "{count}",
                       String(selectedStudentIds.length),
@@ -911,7 +911,7 @@ export function ClassroomToolkitDrawer({
                     <button
                       type="button"
                       onClick={() => setSelectedStudentIds([])}
-                      className="text-xs font-medium text-slate-500 hover:underline"
+                      className="text-xs font-medium text-[var(--ink-muted)] hover:underline"
                     >
                       {t.classroomOps.behaviorClearSelection}
                     </button>
@@ -935,7 +935,7 @@ export function ClassroomToolkitDrawer({
                         className={`flex items-center justify-between rounded-lg border px-2.5 py-1.5 text-left text-xs transition ${
                           selected
                             ? "border-[var(--role-primary)] bg-[var(--role-soft)] font-semibold text-[var(--role-soft-ink)]"
-                            : "border-slate-200 bg-white text-slate-700 hover:border-slate-300"
+                            : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:border-[var(--surface-border-focus)]"
                         }`}
                       >
                         <span className="truncate">
@@ -957,7 +957,7 @@ export function ClassroomToolkitDrawer({
               </div>
 
               {/* Rule Category Switch & Quick Award Buttons */}
-              <div className="space-y-2.5 rounded-xl border border-slate-200 bg-white p-3.5">
+              <div className="space-y-2.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-3.5">
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
@@ -965,7 +965,7 @@ export function ClassroomToolkitDrawer({
                     className={`rounded-lg px-3 py-1 text-xs font-semibold ${
                       behaviorCategoryTab === "positive"
                         ? "bg-emerald-600 text-white"
-                        : "bg-slate-100 text-slate-600"
+                        : "bg-[var(--surface-muted)] text-[var(--ink-secondary)]"
                     }`}
                   >
                     {t.classroomOps.behaviorPositiveTab}
@@ -976,7 +976,7 @@ export function ClassroomToolkitDrawer({
                     className={`rounded-lg px-3 py-1 text-xs font-semibold ${
                       behaviorCategoryTab === "needs_work"
                         ? "bg-amber-600 text-white"
-                        : "bg-slate-100 text-slate-600"
+                        : "bg-[var(--surface-muted)] text-[var(--ink-secondary)]"
                     }`}
                   >
                     {t.classroomOps.behaviorNeedsWorkTab}
@@ -988,7 +988,7 @@ export function ClassroomToolkitDrawer({
                   value={behaviorComment}
                   onChange={(e) => setBehaviorComment(e.target.value)}
                   placeholder={t.classroomOps.behaviorCommentPlaceholder}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                  className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-1.5 text-xs focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                 />
 
                 <div className="flex flex-wrap gap-2">
@@ -1014,7 +1014,7 @@ export function ClassroomToolkitDrawer({
                           type="button"
                           onClick={() => void handleDeleteRule(rule)}
                           aria-label={t.classroomOps.behaviorRuleDeleteBtn}
-                          className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-rose-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                          className="rounded p-1 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-rose-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                         >
                           <Trash2 className="h-3 w-3" />
                         </button>
@@ -1024,8 +1024,8 @@ export function ClassroomToolkitDrawer({
                 </div>
 
                 {/* Add custom rule */}
-                <div className="mt-2 border-t border-slate-100 pt-2.5">
-                  <p className="mb-1.5 text-[11px] font-semibold text-slate-600">
+                <div className="mt-2 border-t border-[var(--surface-border-subtle)] pt-2.5">
+                  <p className="mb-1.5 text-[11px] font-semibold text-[var(--ink-secondary)]">
                     {t.classroomOps.behaviorAddRuleTitle}
                   </p>
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -1034,14 +1034,14 @@ export function ClassroomToolkitDrawer({
                       value={newRuleZh}
                       onChange={(e) => setNewRuleZh(e.target.value)}
                       placeholder={t.classroomOps.behaviorRuleLabelZh}
-                      className="min-w-[120px] flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs focus:bg-[var(--surface-input-focus)]"
+                      className="min-w-[120px] flex-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-1 text-xs focus:bg-[var(--surface-input-focus)]"
                     />
                     <input
                       type="text"
                       value={newRuleEn}
                       onChange={(e) => setNewRuleEn(e.target.value)}
                       placeholder={t.classroomOps.behaviorRuleLabelEn}
-                      className="min-w-[120px] flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs focus:bg-[var(--surface-input-focus)]"
+                      className="min-w-[120px] flex-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-1 text-xs focus:bg-[var(--surface-input-focus)]"
                     />
                     <input
                       type="number"
@@ -1050,7 +1050,7 @@ export function ClassroomToolkitDrawer({
                       value={newRuleDelta}
                       onChange={(e) => setNewRuleDelta(Math.max(1, Number(e.target.value) || 1))}
                       aria-label={t.classroomOps.behaviorRuleDelta}
-                      className="w-16 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs tabular-nums"
+                      className="w-16 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-1 text-xs tabular-nums"
                     />
                     <button
                       type="button"
@@ -1066,31 +1066,31 @@ export function ClassroomToolkitDrawer({
               </div>
 
               {/* Recent Behavior Feed */}
-              <div className="rounded-xl border border-slate-200 bg-white p-3.5">
-                <h3 className="mb-2 text-xs font-semibold text-slate-800">
+              <div className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-3.5">
+                <h3 className="mb-2 text-xs font-semibold text-[var(--ink-primary)]">
                   {t.classroomOps.behaviorRecentLogs}
                 </h3>
                 {loadingBehavior ? (
-                  <p className="text-xs text-slate-400">{t.common.loading}</p>
+                  <p className="text-xs text-[var(--ink-muted)]">{t.common.loading}</p>
                 ) : recentLogs.length === 0 ? (
-                  <p className="text-xs text-slate-500">{t.classroomOps.behaviorEmptyLogs}</p>
+                  <p className="text-xs text-[var(--ink-muted)]">{t.classroomOps.behaviorEmptyLogs}</p>
                 ) : (
                   <ul className="max-h-48 space-y-1.5 overflow-y-auto">
                     {recentLogs.map((log) => (
                       <li
                         key={log.id}
-                        className="flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-2.5 py-1.5 text-xs"
+                        className="flex items-center justify-between gap-2 rounded-lg bg-[var(--surface-muted)] px-2.5 py-1.5 text-xs"
                       >
                         <div className="min-w-0">
-                          <span className="font-semibold text-slate-900">
+                          <span className="font-semibold text-[var(--ink-primary)]">
                             {pick(log.studentName, log.studentNameEn || log.studentName)}
                           </span>
-                          <span className="mx-1.5 text-slate-400">·</span>
-                          <span className="text-slate-700">
+                          <span className="mx-1.5 text-[var(--ink-muted)]">·</span>
+                          <span className="text-[var(--ink-secondary)]">
                             {pick(log.labelZh, log.labelEn || log.labelZh)}
                           </span>
                           {log.comment && (
-                            <span className="ml-1.5 text-slate-500">({log.comment})</span>
+                            <span className="ml-1.5 text-[var(--ink-muted)]">({log.comment})</span>
                           )}
                         </div>
                         <span

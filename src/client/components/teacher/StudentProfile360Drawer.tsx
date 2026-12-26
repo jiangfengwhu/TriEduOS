@@ -165,20 +165,20 @@ export function StudentProfile360Drawer({
       panelClassName="flex h-full w-full max-w-2xl flex-col bg-[var(--surface-elevated)] shadow-[var(--shadow-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-inset"
     >
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-5 py-4">
+        <div className="flex items-center justify-between border-b border-[var(--surface-border)] bg-[var(--surface-muted)] px-5 py-4">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--role-soft)] text-[var(--role-soft-ink)]">
               <User className="h-5 w-5" />
             </div>
             <div>
-              <h3 className="text-base font-semibold text-slate-900">
+              <h3 className="text-base font-semibold text-[var(--ink-primary)]">
                 {profile
                   ? `${profile.student.displayName} · ${zh ? "学生 360° 学情画像" : "Student 360° Profile"}`
                   : zh
                     ? "学生 360° 学情画像"
                     : "Student 360° Profile"}
               </h3>
-              <p className="text-xs text-slate-500">
+              <p className="text-xs text-[var(--ink-muted)]">
                 {profile ? `${profile.className} · ${profile.student.email || ""}` : zh ? "加载中..." : "Loading..."}
               </p>
             </div>
@@ -186,7 +186,7 @@ export function StudentProfile360Drawer({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700"
+            className="rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
           >
             <X className="h-5 w-5" />
           </button>
@@ -195,7 +195,7 @@ export function StudentProfile360Drawer({
         {/* Body */}
         <div className="flex-1 space-y-5 overflow-y-auto p-5">
           {loading ? (
-            <div className="py-20 text-center text-sm text-slate-500">
+            <div className="py-20 text-center text-sm text-[var(--ink-muted)]">
               {zh ? "正在聚合近期成绩、考勤、错题与知识掌握度..." : "Loading 360° student profile..."}
             </div>
           ) : errorMsg ? (
@@ -211,9 +211,9 @@ export function StudentProfile360Drawer({
               )}
 
               {/* 1. Attendance Summary */}
-              <section className="rounded-xl border border-slate-200 bg-white p-4">
+              <section className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-4">
                 <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+                  <div className="flex items-center gap-2 text-sm font-semibold text-[var(--ink-primary)]">
                     <CalendarCheck className="h-4 w-4 text-emerald-600" />
                     {zh ? "考勤出勤概览" : "Attendance Summary"}
                   </div>
@@ -224,33 +224,33 @@ export function StudentProfile360Drawer({
                   </span>
                 </div>
                 <div className="mt-3 grid grid-cols-4 gap-2 text-center tabular-nums">
-                  <div className="rounded-lg bg-slate-50 p-2">
+                  <div className="rounded-lg bg-[var(--surface-muted)] p-2">
                     <div className="text-lg font-bold text-emerald-700">{profile.attendance.present}</div>
-                    <div className="text-[11px] text-slate-500">{zh ? "正常" : "Present"}</div>
+                    <div className="text-[11px] text-[var(--ink-muted)]">{zh ? "正常" : "Present"}</div>
                   </div>
-                  <div className="rounded-lg bg-slate-50 p-2">
+                  <div className="rounded-lg bg-[var(--surface-muted)] p-2">
                     <div className="text-lg font-bold text-amber-600">{profile.attendance.late}</div>
-                    <div className="text-[11px] text-slate-500">{zh ? "迟到" : "Late"}</div>
+                    <div className="text-[11px] text-[var(--ink-muted)]">{zh ? "迟到" : "Late"}</div>
                   </div>
-                  <div className="rounded-lg bg-slate-50 p-2">
+                  <div className="rounded-lg bg-[var(--surface-muted)] p-2">
                     <div className="text-lg font-bold text-rose-600">{profile.attendance.absent}</div>
-                    <div className="text-[11px] text-slate-500">{zh ? "缺勤" : "Absent"}</div>
+                    <div className="text-[11px] text-[var(--ink-muted)]">{zh ? "缺勤" : "Absent"}</div>
                   </div>
-                  <div className="rounded-lg bg-slate-50 p-2">
+                  <div className="rounded-lg bg-[var(--surface-muted)] p-2">
                     <div className="text-lg font-bold text-[var(--role-soft-ink)]">{profile.attendance.excused}</div>
-                    <div className="text-[11px] text-slate-500">{zh ? "请假" : "Excused"}</div>
+                    <div className="text-[11px] text-[var(--ink-muted)]">{zh ? "请假" : "Excused"}</div>
                   </div>
                 </div>
               </section>
 
               {/* 2. Recent Scores vs Class Avg */}
-              <section className="rounded-xl border border-slate-200 bg-white p-4">
-                <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+              <section className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-4">
+                <div className="flex items-center gap-2 text-sm font-semibold text-[var(--ink-primary)]">
                   <TrendingUp className="h-4 w-4 text-[var(--role-soft-ink)]" />
                   {zh ? "近期作业成绩走势（对比班级均分）" : "Recent Scores vs Class Average"}
                 </div>
                 {profile.scoreTrend.length === 0 ? (
-                  <p className="mt-2 text-xs text-slate-500">
+                  <p className="mt-2 text-xs text-[var(--ink-muted)]">
                     {zh ? "暂无近期作业记录" : "No recent assignments"}
                   </p>
                 ) : (
@@ -258,25 +258,25 @@ export function StudentProfile360Drawer({
                     {profile.scoreTrend.map((item) => (
                       <div key={item.assignmentId} className="space-y-1">
                         <div className="flex items-center justify-between text-xs">
-                          <span className="truncate font-medium text-slate-800">
+                          <span className="truncate font-medium text-[var(--ink-primary)]">
                             {zh ? item.titleZh : item.titleEn || item.titleZh}
                           </span>
-                          <span className="shrink-0 text-slate-600 tabular-nums">
+                          <span className="shrink-0 text-[var(--ink-secondary)] tabular-nums">
                             {item.scorePercent !== null ? (
                               <>
                                 <strong className="text-[var(--role-soft-ink)]">{item.scorePercent.toFixed(1)}%</strong>
                                 {item.classAveragePercent !== null && (
-                                  <span className="ml-1.5 text-slate-400">
+                                  <span className="ml-1.5 text-[var(--ink-muted)]">
                                     ({zh ? "班均" : "Avg"} {item.classAveragePercent.toFixed(1)}%)
                                   </span>
                                 )}
                               </>
                             ) : (
-                              <span className="text-slate-400">{zh ? "未评分" : item.status}</span>
+                              <span className="text-[var(--ink-muted)]">{zh ? "未评分" : item.status}</span>
                             )}
                           </span>
                         </div>
-                        <div className="relative h-2 overflow-hidden rounded-full bg-slate-100">
+                        <div className="relative h-2 overflow-hidden rounded-full bg-[var(--surface-muted)]">
                           {item.scorePercent !== null && (
                             <div
                               className="h-full rounded-full bg-[var(--role-primary)]"
@@ -298,14 +298,14 @@ export function StudentProfile360Drawer({
               </section>
 
               {/* 3. BKT Weak Knowledge Nodes */}
-              <section className="rounded-xl border border-slate-200 bg-white p-4">
+              <section className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-4">
                 <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+                  <div className="flex items-center gap-2 text-sm font-semibold text-[var(--ink-primary)]">
                     <BookOpen className="h-4 w-4 text-amber-600" />
                     {zh ? "薄弱知识点（BKT 知识图谱）" : "Weak Knowledge Nodes (BKT)"}
                   </div>
                   {profile.knowledgeGraphSummary && (
-                    <span className="text-[11px] text-slate-500 tabular-nums">
+                    <span className="text-[11px] text-[var(--ink-muted)] tabular-nums">
                       {zh
                         ? `薄弱 ${profile.knowledgeGraphSummary.weak} / 巩固中 ${profile.knowledgeGraphSummary.developing}`
                         : `Weak ${profile.knowledgeGraphSummary.weak} / Dev ${profile.knowledgeGraphSummary.developing}`}
@@ -313,7 +313,7 @@ export function StudentProfile360Drawer({
                   )}
                 </div>
                 {profile.weakKnowledgeNodes.length === 0 ? (
-                  <p className="mt-2 text-xs text-slate-500">
+                  <p className="mt-2 text-xs text-[var(--ink-muted)]">
                     {zh ? "暂无明显薄弱知识点记录" : "No weak knowledge nodes recorded"}
                   </p>
                 ) : (
@@ -336,26 +336,26 @@ export function StudentProfile360Drawer({
               </section>
 
               {/* 4. Unmastered / Reviewing Mistakes */}
-              <section className="rounded-xl border border-slate-200 bg-white p-4">
-                <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+              <section className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-4">
+                <div className="flex items-center gap-2 text-sm font-semibold text-[var(--ink-primary)]">
                   <AlertCircle className="h-4 w-4 text-rose-600" />
                   {zh
                     ? `未掌握 / 复习中错题 (${profile.mistakes.length})`
                     : `Unmastered / Reviewing Mistakes (${profile.mistakes.length})`}
                 </div>
                 {profile.mistakes.length === 0 ? (
-                  <p className="mt-2 text-xs text-slate-500">
+                  <p className="mt-2 text-xs text-[var(--ink-muted)]">
                     {zh ? "当前无未掌握错题" : "No unmastered mistakes"}
                   </p>
                 ) : (
                   <div className="mt-3 space-y-2">
                     {profile.mistakes.slice(0, 6).map((m) => (
-                      <div key={m.id} className="rounded-lg border border-slate-100 bg-slate-50 p-2.5 text-xs">
+                      <div key={m.id} className="rounded-lg border border-[var(--surface-border-subtle)] bg-[var(--surface-muted)] p-2.5 text-xs">
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-medium text-rose-700">
                             {m.subject} · {m.knowledgePoint || (zh ? "综合" : "General")}
                           </span>
-                          <span className="rounded bg-white px-1.5 py-0.5 text-[10px] text-slate-500">
+                          <span className="rounded bg-[var(--surface-card)] px-1.5 py-0.5 text-[10px] text-[var(--ink-muted)]">
                             {m.masteryStatus === "reviewing"
                               ? zh
                                 ? "复习中"
@@ -365,9 +365,9 @@ export function StudentProfile360Drawer({
                                 : "Unmastered"}
                           </span>
                         </div>
-                        <p className="mt-1 line-clamp-2 text-slate-700">{m.questionText}</p>
+                        <p className="mt-1 line-clamp-2 text-[var(--ink-secondary)]">{m.questionText}</p>
                         {m.errorReason && (
-                          <p className="mt-1 text-[11px] text-slate-500">
+                          <p className="mt-1 text-[11px] text-[var(--ink-muted)]">
                             {zh ? "错因：" : "Reason: "}
                             {m.errorReason}
                           </p>
@@ -396,7 +396,7 @@ export function StudentProfile360Drawer({
                     <select
                       value={selectedParentId}
                       onChange={(e) => setSelectedParentId(e.target.value)}
-                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs"
+                      className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 py-1 text-xs"
                     >
                       {profile.linkedParents.map((p) => (
                         <option key={p.parentUserId} value={p.parentUserId}>
@@ -409,13 +409,13 @@ export function StudentProfile360Drawer({
                     rows={3}
                     value={messageBody}
                     onChange={(e) => setMessageBody(e.target.value)}
-                    className="w-full rounded-lg border border-slate-200 bg-white p-2.5 text-xs focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                    className="w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] p-2.5 text-xs focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                   />
                   <div className="flex justify-end gap-2">
                     <button
                       type="button"
                       onClick={() => setShowContactBox(false)}
-                      className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-600"
+                      className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-3 py-1.5 text-xs text-[var(--ink-secondary)]"
                     >
                       {zh ? "取消" : "Cancel"}
                     </button>
@@ -437,12 +437,12 @@ export function StudentProfile360Drawer({
 
         {/* Footer Actions */}
         {profile && (
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-5 py-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--surface-border)] bg-[var(--surface-muted)] px-5 py-3.5">
             {profile.linkedParents.length > 0 ? (
               <button
                 type="button"
                 onClick={() => setShowContactBox((v) => !v)}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--role-border)] bg-white px-3.5 py-2 text-xs font-medium text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)]"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--role-border)] bg-[var(--surface-card)] px-3.5 py-2 text-xs font-medium text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)]"
               >
                 <MessageSquare className="h-4 w-4" />
                 {zh ? "一键联系家长" : "Contact Parent"}

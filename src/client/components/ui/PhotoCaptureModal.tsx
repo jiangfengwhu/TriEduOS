@@ -165,17 +165,17 @@ export function PhotoCaptureModal({
       maxWidthClassName="max-w-2xl"
       panelClassName="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-elevated)] shadow-[var(--shadow-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2"
     >
-        <div className="flex items-center justify-between border-b border-slate-100 px-5 py-3.5">
+        <div className="flex items-center justify-between border-b border-[var(--surface-border-subtle)] px-5 py-3.5">
           <div className="flex items-center gap-2">
             <Camera className="h-5 w-5 text-[var(--role-soft-ink)]" />
-            <h3 className="text-base font-semibold text-slate-900">
+            <h3 className="text-base font-semibold text-[var(--ink-primary)]">
               {title || (isZh ? "拍照裁剪与去阴影增强" : "Crop, Enhance & Compress Photo")}
             </h3>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+            className="rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-secondary)]"
             aria-label={isZh ? "关闭" : "Close"}
           >
             <X className="h-5 w-5" />
@@ -184,15 +184,15 @@ export function PhotoCaptureModal({
 
         <div className="flex-1 overflow-y-auto p-5">
           {!imageSrc ? (
-            <label className="flex cursor-pointer flex-col items-center justify-center gap-3 rounded-2xl border-2 border-dashed border-slate-300 bg-slate-50 px-6 py-14 text-center transition hover:border-[var(--role-primary)] hover:bg-[var(--role-soft)]/60">
+            <label className="flex cursor-pointer flex-col items-center justify-center gap-3 rounded-2xl border-2 border-dashed border-[var(--surface-border)] bg-[var(--surface-muted)] px-6 py-14 text-center transition hover:border-[var(--role-primary)] hover:bg-[var(--role-soft)]/60">
               <div className="flex h-12 w-12 items-center justify-center rounded-full bg-[var(--role-soft)] text-[var(--role-soft-ink)]">
                 <Upload className="h-6 w-6" />
               </div>
               <div>
-                <p className="text-sm font-semibold text-slate-800">
+                <p className="text-sm font-semibold text-[var(--ink-primary)]">
                   {isZh ? "点击拍照或从相册选择题目照片" : "Take a photo or choose an image"}
                 </p>
-                <p className="mt-1 text-xs text-slate-500">
+                <p className="mt-1 text-xs text-[var(--ink-muted)]">
                   {isZh
                     ? "支持自动裁剪、90° 旋转、去阴影提亮并压缩至 ≤400KB（不卡顿）"
                     : "Supports crop, 90° rotation, shadow removal & Web Worker compression (≤400KB)"}
@@ -232,9 +232,9 @@ export function PhotoCaptureModal({
               </div>
 
               {/* Aspect Ratio Presets + Free Ratio Slider */}
-              <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5">
+              <div className="space-y-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 text-xs font-medium text-slate-600">
+                  <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--ink-secondary)]">
                     <Crop className="h-3.5 w-3.5 text-[var(--role-soft-ink)]" />
                     <span>{isZh ? "裁剪比例" : "Crop Ratio"}</span>
                   </div>
@@ -258,7 +258,7 @@ export function PhotoCaptureModal({
                           className={`rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
                             active
                               ? "border-[var(--role-primary)] bg-[var(--role-primary)] text-white"
-                              : "border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
+                              : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
                           }`}
                         >
                           {isZh ? preset.labelZh : preset.labelEn}
@@ -269,7 +269,7 @@ export function PhotoCaptureModal({
                 </div>
                 {aspectPreset === "free" && (
                   <div className="flex items-center gap-2 pt-1">
-                    <span className="shrink-0 text-[11px] text-slate-500">
+                    <span className="shrink-0 text-[11px] text-[var(--ink-muted)]">
                       {isZh ? "竖版" : "Tall"}
                     </span>
                     <input
@@ -282,10 +282,10 @@ export function PhotoCaptureModal({
                       aria-label={isZh ? "自由调整裁剪宽高比" : "Adjust free crop aspect ratio"}
                       className="flex-1 accent-[var(--role-primary)]"
                     />
-                    <span className="shrink-0 text-[11px] text-slate-500">
+                    <span className="shrink-0 text-[11px] text-[var(--ink-muted)]">
                       {isZh ? "横版" : "Wide"}
                     </span>
-                    <span className="w-11 text-right text-[11px] font-medium text-slate-600 tabular-nums">
+                    <span className="w-11 text-right text-[11px] font-medium text-[var(--ink-secondary)] tabular-nums">
                       {freeAspect.toFixed(2)}
                     </span>
                   </div>
@@ -293,9 +293,9 @@ export function PhotoCaptureModal({
               </div>
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
-                  <ZoomIn className="h-4 w-4 shrink-0 text-slate-500" />
-                  <span className="text-xs font-medium text-slate-600">
+                <div className="flex items-center gap-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2">
+                  <ZoomIn className="h-4 w-4 shrink-0 text-[var(--ink-muted)]" />
+                  <span className="text-xs font-medium text-[var(--ink-secondary)]">
                     {isZh ? "缩放" : "Zoom"}
                   </span>
                   <input
@@ -307,7 +307,7 @@ export function PhotoCaptureModal({
                     onChange={(e) => setZoom(Number(e.target.value))}
                     className="flex-1 accent-[var(--role-primary)]"
                   />
-                  <span className="w-9 text-right text-xs text-slate-500">
+                  <span className="w-9 text-right text-xs text-[var(--ink-muted)]">
                     {zoom.toFixed(1)}x
                   </span>
                 </div>
@@ -316,7 +316,7 @@ export function PhotoCaptureModal({
                   <button
                     type="button"
                     onClick={handleRotate}
-                    className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-3 py-2 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
                   >
                     <RotateCw className="h-4 w-4" />
                     {isZh ? "旋转 90°" : "Rotate 90°"}
@@ -328,7 +328,7 @@ export function PhotoCaptureModal({
                     className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition ${
                       enhanceShadowRemoval
                         ? "border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
-                        : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                        : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
                     }`}
                   >
                     <Sparkles className="h-4 w-4" />
@@ -343,7 +343,7 @@ export function PhotoCaptureModal({
                 </div>
               </div>
 
-              <div className="flex items-center justify-between text-xs text-slate-500">
+              <div className="flex items-center justify-between text-xs text-[var(--ink-muted)]">
                 <label className="cursor-pointer font-medium text-[var(--role-soft-ink)] hover:underline">
                   {isZh ? "重新选择图片" : "Choose another image"}
                   <input
@@ -370,12 +370,12 @@ export function PhotoCaptureModal({
           )}
         </div>
 
-        <div className="flex items-center justify-end gap-2 border-t border-slate-100 bg-slate-50/70 px-5 py-3">
+        <div className="flex items-center justify-end gap-2 border-t border-[var(--surface-border-subtle)] bg-[var(--surface-muted)]/70 px-5 py-3">
           <button
             type="button"
             onClick={onClose}
             disabled={processing}
-            className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+            className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-4 py-2 text-sm font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] disabled:opacity-50"
           >
             {isZh ? "取消" : "Cancel"}
           </button>

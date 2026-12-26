@@ -196,10 +196,10 @@ export function StudyGroupsDrawer({
               <Users className="h-5 w-5" />
             </div>
             <div>
-              <h3 className="text-base font-semibold text-slate-900">
+              <h3 className="text-base font-semibold text-[var(--ink-primary)]">
                 {t.assignmentPolicy.studyGroupsTitle}
               </h3>
-              <p className="text-xs text-slate-500">
+              <p className="text-xs text-[var(--ink-muted)]">
                 {className} · {t.assignmentPolicy.studyGroupsSubtitle}
               </p>
             </div>
@@ -207,7 +207,7 @@ export function StudyGroupsDrawer({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+            className="rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
           >
             <X className="h-5 w-5" />
           </button>
@@ -229,7 +229,7 @@ export function StudyGroupsDrawer({
           {/* Action Bar */}
           {!formOpen && (
             <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-slate-500 tabular-nums">
+              <span className="text-xs font-medium text-[var(--ink-muted)] tabular-nums">
                 {groups.length}
               </span>
               <button
@@ -247,7 +247,7 @@ export function StudyGroupsDrawer({
           {formOpen && (
             <div className="space-y-3 rounded-2xl border border-[var(--role-border)] bg-[var(--role-soft)]/30 p-4">
               <div className="flex items-center justify-between">
-                <h4 className="text-sm font-semibold text-slate-900">
+                <h4 className="text-sm font-semibold text-[var(--ink-primary)]">
                   {editingGroupId
                     ? t.assignmentPolicy.editGroupTitle
                     : t.assignmentPolicy.createGroupTitle}
@@ -258,7 +258,7 @@ export function StudyGroupsDrawer({
                     setFormOpen(false);
                     setEditingGroupId(null);
                   }}
-                  className="rounded-lg p-1 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                  className="rounded-lg p-1 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                 >
                   <X className="h-4 w-4" />
                 </button>
@@ -266,7 +266,7 @@ export function StudyGroupsDrawer({
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-600">
+                  <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">
                     {t.assignmentPolicy.groupNameLabel}
                   </label>
                   <input
@@ -274,17 +274,17 @@ export function StudyGroupsDrawer({
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     placeholder={t.assignmentPolicy.groupNamePlaceholder}
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                    className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 text-sm focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-600">
+                  <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">
                     {t.assignmentPolicy.groupTierLabel}
                   </label>
                   <select
                     value={tier}
                     onChange={(e) => setTier(e.target.value as StudyGroupTier)}
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                    className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 text-sm focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                   >
                     {TIER_OPTIONS.map((opt) => (
                       <option key={opt} value={opt}>
@@ -296,7 +296,7 @@ export function StudyGroupsDrawer({
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">
+                <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">
                   {t.assignmentPolicy.groupDescLabel}
                 </label>
                 <input
@@ -304,22 +304,22 @@ export function StudyGroupsDrawer({
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
                   placeholder={t.assignmentPolicy.groupDescPlaceholder}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                  className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 text-sm focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                 />
               </div>
 
               <div>
                 <div className="mb-1.5 flex items-center justify-between">
-                  <label className="text-xs font-medium text-slate-600">
+                  <label className="text-xs font-medium text-[var(--ink-secondary)]">
                     {t.assignmentPolicy.groupMembersLabel} ({selectedStudentIds.length}/{students.length})
                   </label>
                 </div>
                 {students.length === 0 ? (
-                  <p className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-4 text-center text-xs text-slate-500">
+                  <p className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-4 text-center text-xs text-[var(--ink-muted)]">
                     {t.assignmentPolicy.groupEmptyMembers}
                   </p>
                 ) : (
-                  <div className="max-h-48 overflow-y-auto rounded-xl border border-slate-200 bg-[var(--surface-card)] p-2">
+                  <div className="max-h-48 overflow-y-auto rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-2">
                     <div className="flex flex-wrap gap-1.5">
                       {students.map((stu) => {
                         const checked = selectedStudentIds.includes(stu.studentId);
@@ -331,7 +331,7 @@ export function StudyGroupsDrawer({
                             className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                               checked
                                 ? "border-[var(--role-primary)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
-                                : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+                                : "border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
                             }`}
                           >
                             {checked && <Check className="h-3 w-3" />}
@@ -351,7 +351,7 @@ export function StudyGroupsDrawer({
                     setFormOpen(false);
                     setEditingGroupId(null);
                   }}
-                  className="rounded-xl border border-slate-200 bg-[var(--surface-card)] px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                  className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-3 py-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                 >
                   {t.confirm.cancel}
                 </button>
@@ -384,7 +384,7 @@ export function StudyGroupsDrawer({
                   <div className="flex items-start justify-between gap-2">
                     <div>
                       <div className="flex items-center gap-2">
-                        <h4 className="text-sm font-semibold text-slate-900">{group.name}</h4>
+                        <h4 className="text-sm font-semibold text-[var(--ink-primary)]">{group.name}</h4>
                         <span
                           className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${getTierBadgeClasses(group.tier)}`}
                         >
@@ -392,14 +392,14 @@ export function StudyGroupsDrawer({
                         </span>
                       </div>
                       {group.description && (
-                        <p className="mt-1 text-xs text-slate-500">{group.description}</p>
+                        <p className="mt-1 text-xs text-[var(--ink-muted)]">{group.description}</p>
                       )}
                     </div>
                     <div className="flex items-center gap-1">
                       <button
                         type="button"
                         onClick={() => openEditForm(group)}
-                        className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-[var(--role-soft-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                        className="rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--role-soft-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                         title={t.assignmentPolicy.editGroupTitle}
                       >
                         <Pencil className="h-3.5 w-3.5" />
@@ -408,7 +408,7 @@ export function StudyGroupsDrawer({
                         type="button"
                         disabled={deletingId === group.id}
                         onClick={() => void handleDelete(group)}
-                        className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                        className="rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                         title={t.teacher.lpDeleteBtn}
                       >
                         <Trash2 className="h-3.5 w-3.5" />
@@ -418,14 +418,14 @@ export function StudyGroupsDrawer({
 
                   <div className="mt-2.5 flex flex-wrap gap-1.5">
                     {group.studentIds.length === 0 ? (
-                      <span className="text-[11px] text-slate-400">
+                      <span className="text-[11px] text-[var(--ink-muted)]">
                         {t.assignmentPolicy.groupEmptyMembers}
                       </span>
                     ) : (
                       group.studentIds.map((sid) => (
                         <span
                           key={sid}
-                          className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700"
+                          className="rounded-md bg-[var(--surface-muted)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
                         >
                           {studentNameMap.get(sid) ?? sid}
                         </span>

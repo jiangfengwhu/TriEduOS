@@ -170,9 +170,9 @@ const PracticeQuestionCard = memo(function PracticeQuestionCard({
   onReflowToMistakes,
 }: PracticeQuestionCardProps) {
   return (
-    <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-4">
+    <div className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/60 p-4">
       <div className="flex items-start justify-between gap-2">
-        <div className="flex min-w-0 items-start gap-1.5 text-sm font-semibold text-slate-900">
+        <div className="flex min-w-0 items-start gap-1.5 text-sm font-semibold text-[var(--ink-primary)]">
           <span className="shrink-0">{idx + 1}.</span>
           <RichContentRenderer content={q.prompt} compact />
         </div>
@@ -191,7 +191,7 @@ const PracticeQuestionCard = memo(function PracticeQuestionCard({
                 className={`flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-xs transition ${
                   checked
                     ? "border-emerald-300 bg-emerald-50/70 text-emerald-950"
-                    : "border-transparent bg-white text-slate-700 hover:bg-emerald-50/40"
+                    : "border-transparent bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:bg-emerald-50/40"
                 }`}
               >
                 <input
@@ -218,7 +218,7 @@ const PracticeQuestionCard = memo(function PracticeQuestionCard({
           value={currentAnswer}
           onChange={(e) => onChangeAnswer(q.id, e.target.value)}
           placeholder={quizAnswerPlaceholder}
-          className="mt-2 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)] disabled:bg-slate-100"
+          className="mt-2 w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-2 text-xs focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)] disabled:bg-[var(--surface-muted)]"
         />
       )}
 
@@ -273,7 +273,7 @@ const PracticeQuestionCard = memo(function PracticeQuestionCard({
                   type="button"
                   disabled={isReflowing}
                   onClick={() => onReflowToMistakes(q, result)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-800 shadow-2xs transition hover:bg-amber-100 disabled:opacity-50"
+                  className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-[var(--surface-card)] px-2.5 py-1 text-[11px] font-semibold text-amber-800 shadow-2xs transition hover:bg-amber-100 disabled:opacity-50"
                 >
                   {isReflowing ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -350,7 +350,7 @@ function ErrorReasonChipPicker({
             className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition ${
               active
                 ? "border-amber-400 bg-amber-100 text-amber-900"
-                : "border-slate-200 bg-white text-slate-600 hover:border-amber-300 hover:bg-amber-50/50"
+                : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:border-amber-300 hover:bg-amber-50/50"
             }`}
           >
             {locale === "en" ? chip.labelEn : chip.labelZh}
@@ -493,8 +493,8 @@ const MistakeFlipCard = memo(function MistakeFlipCard({
     <article
       className={`flex flex-col justify-between rounded-2xl border p-5 shadow-2xs transition ${
         isRevealed
-          ? "border-emerald-200 bg-white"
-          : "border-slate-200 bg-white hover:border-emerald-200"
+          ? "border-emerald-200 bg-[var(--surface-card)]"
+          : "border-[var(--surface-border)] bg-[var(--surface-card)] hover:border-emerald-200"
       }`}
     >
       <div>
@@ -503,7 +503,7 @@ const MistakeFlipCard = memo(function MistakeFlipCard({
             <span className="rounded-md bg-emerald-50 px-2 py-0.5 text-xs font-semibold text-emerald-800">
               {localizeSubjectName(mst.subject, locale)}
             </span>
-            <span className="rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
+            <span className="rounded-md bg-[var(--surface-muted)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)]">
               {mst.knowledgePoint}
             </span>
             {textbookLabel && (
@@ -524,7 +524,7 @@ const MistakeFlipCard = memo(function MistakeFlipCard({
         </div>
 
         {/* Question Prompt (Front of Flashcard) */}
-        <div className="mt-3 text-sm font-semibold text-slate-900">
+        <div className="mt-3 text-sm font-semibold text-[var(--ink-primary)]">
           <RichContentRenderer content={mst.questionText} compact />
         </div>
 
@@ -533,7 +533,7 @@ const MistakeFlipCard = memo(function MistakeFlipCard({
             <img
               src={buildStorageDownloadUrl(mst.imageKey, "inline")}
               alt={mst.knowledgePoint}
-              className="max-h-48 rounded-xl border border-slate-200 bg-slate-50 object-contain"
+              className="max-h-48 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] object-contain"
             />
           </div>
         )}
@@ -545,7 +545,7 @@ const MistakeFlipCard = memo(function MistakeFlipCard({
             <div className="mt-2.5 flex flex-wrap items-center gap-2 text-[11px]">
               <span
                 className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-semibold ${
-                  isDueNow ? "bg-[var(--role-soft)] text-[var(--role-soft-ink)]" : "bg-slate-100 text-slate-600"
+                  isDueNow ? "bg-[var(--role-soft)] text-[var(--role-soft-ink)]" : "bg-[var(--surface-muted)] text-[var(--ink-secondary)]"
                 }`}
               >
                 <Clock className="h-3 w-3" />
@@ -601,7 +601,7 @@ const MistakeFlipCard = memo(function MistakeFlipCard({
               </button>
             </div>
           ) : (
-            <div className="space-y-2 rounded-xl border border-emerald-100 bg-emerald-50/30 p-3.5 text-xs text-slate-700">
+            <div className="space-y-2 rounded-xl border border-emerald-100 bg-emerald-50/30 p-3.5 text-xs text-[var(--ink-secondary)]">
               {hasRecallContent ? (
                 <>
                   {mst.studentAnswer && (
@@ -629,7 +629,7 @@ const MistakeFlipCard = memo(function MistakeFlipCard({
                   )}
                   {mst.notes && (
                     <div>
-                      <span className="font-semibold text-slate-700">
+                      <span className="font-semibold text-[var(--ink-secondary)]">
                         {labels.mistakeNotesLabel}:{" "}
                       </span>
                       <RichContentRenderer content={mst.notes} compact />
@@ -646,7 +646,7 @@ const MistakeFlipCard = memo(function MistakeFlipCard({
                   <button
                     type="button"
                     onClick={() => onEdit(mst)}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--role-border)] bg-white px-2.5 py-1 text-[11px] font-semibold text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)]"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--surface-card)] px-2.5 py-1 text-[11px] font-semibold text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)]"
                   >
                     <Pencil className="h-3 w-3" />
                     {locale === "en" ? "Add Solution" : "补充解析"}
@@ -655,7 +655,7 @@ const MistakeFlipCard = memo(function MistakeFlipCard({
               )}
               {/* FSRS 4-Rating Spaced Repetition Buttons */}
               <div className="border-t border-emerald-100 pt-2.5">
-                <p className="mb-1.5 text-[11px] font-semibold text-slate-600">
+                <p className="mb-1.5 text-[11px] font-semibold text-[var(--ink-secondary)]">
                   {locale === "en"
                     ? "Memory Self-Rating (Auto-Schedules Next Review)"
                     : "记忆自评（智能规划下次复习间隔）"}
@@ -683,7 +683,7 @@ const MistakeFlipCard = memo(function MistakeFlipCard({
                 <button
                   type="button"
                   onClick={() => onSetRevealed(mst.id, false)}
-                  className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold text-[var(--ink-muted)] hover:bg-white hover:text-slate-800"
+                  className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold text-[var(--ink-muted)] hover:bg-[var(--surface-card)] hover:text-[var(--ink-primary)]"
                 >
                   <RotateCcw className="h-3 w-3" />
                   {labels.flipHideBtn}
@@ -694,7 +694,7 @@ const MistakeFlipCard = memo(function MistakeFlipCard({
         </div>
       </div>
 
-      <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--surface-border-subtle)] pt-3">
         <span className="text-[11px] text-[var(--ink-muted)] tabular-nums">
           {labels.practiceCountLabel}: {mst.practiceCount}
         </span>
@@ -969,7 +969,7 @@ const ImmersiveReviewCard = memo(function ImmersiveReviewCard({
                     )}
                     {mst.notes && (
                       <div>
-                        <span className="font-semibold text-slate-700">
+                        <span className="font-semibold text-[var(--ink-secondary)]">
                           {labels.mistakeNotesLabel}:{" "}
                         </span>
                         <RichContentRenderer content={mst.notes} compact />
@@ -986,7 +986,7 @@ const ImmersiveReviewCard = memo(function ImmersiveReviewCard({
                     <button
                       type="button"
                       onClick={() => onEdit(mst)}
-                      className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-white px-2.5 py-1 text-xs font-semibold text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)]"
+                      className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--surface-card)] px-2.5 py-1 text-xs font-semibold text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)]"
                     >
                       <Pencil className="h-3.5 w-3.5" />
                       {locale === "en" ? "Add Solution" : "补充解析"}
@@ -996,7 +996,7 @@ const ImmersiveReviewCard = memo(function ImmersiveReviewCard({
               </div>
 
               <div>
-                <p className="mb-2 text-center text-xs font-semibold text-slate-600">
+                <p className="mb-2 text-center text-xs font-semibold text-[var(--ink-secondary)]">
                   {locale === "en"
                     ? "How well did you recall this? (Press 1–4)"
                     : "回忆效果如何？（点击或按数字键 1–4 评分）"}
@@ -1011,7 +1011,7 @@ const ImmersiveReviewCard = memo(function ImmersiveReviewCard({
                       className={`flex min-h-14 flex-col items-center justify-center rounded-xl border px-3 py-2.5 text-xs font-bold transition disabled:opacity-50 ${btn.cls}`}
                     >
                       <span className="flex items-center gap-1">
-                        <kbd className="rounded bg-white/70 px-1.5 py-0.5 text-[10px] font-bold opacity-80">
+                        <kbd className="rounded bg-[var(--surface-card)]/70 px-1.5 py-0.5 text-[10px] font-bold opacity-80">
                           {btn.keyHint}
                         </kbd>
                         <span>{btn.label}</span>
@@ -1111,7 +1111,7 @@ function ReviewClearedCelebration({
 
       {/* 7-Day Activity Mini Bar */}
       {stats.last7Days.length > 0 && (
-        <div className="mt-4 rounded-xl border border-slate-100 bg-white/90 px-4 py-3">
+        <div className="mt-4 rounded-xl border border-[var(--surface-border-subtle)] bg-[var(--surface-card)]/90 px-4 py-3">
           <p className="mb-2 text-[11px] font-semibold text-[var(--ink-muted)]">
             {locale === "en" ? "Last 7 Days Review Activity" : "近 7 日复习频次"}
           </p>
@@ -1124,7 +1124,7 @@ function ReviewClearedCelebration({
                     <div
                       title={`${day.date}: ${day.count}`}
                       className={`w-full max-w-7 rounded-t-md transition-[height,background-color] ${
-                        day.count > 0 ? "bg-emerald-500" : "bg-slate-200"
+                        day.count > 0 ? "bg-emerald-500" : "bg-[var(--surface-hover)]"
                       }`}
                       style={{ height: `${heightPct}%` }}
                     />
@@ -1143,7 +1143,7 @@ function ReviewClearedCelebration({
         <button
           type="button"
           onClick={onBackToAll}
-          className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-4 py-2 text-xs font-semibold text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
         >
           {locale === "en" ? "Back to All Mistakes" : "返回全部错题"}
         </button>
@@ -2621,7 +2621,7 @@ export function MistakeNotebookPanel({
                 <button
                   type="button"
                   onClick={() => window.print()}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-3 py-2 text-xs font-semibold text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)]"
                 >
                   <Printer className="h-3.5 w-3.5" />
                   {locale === "en" ? "Print Blank Worksheet" : "打印无答案重做卷"}
@@ -2677,7 +2677,7 @@ export function MistakeNotebookPanel({
           {reviewStats.avgElapsedMsToday > 0 && (
             <>
               <span aria-hidden="true" className="text-[var(--ink-muted)]">·</span>
-              <span className="inline-flex items-center gap-1 text-slate-600 tabular-nums">
+              <span className="inline-flex items-center gap-1 text-[var(--ink-secondary)] tabular-nums">
                 <Clock className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
                 {locale === "en"
                   ? `Avg: ${formatElapsedDuration(reviewStats.avgElapsedMsToday, locale)}`
@@ -2751,13 +2751,13 @@ export function MistakeNotebookPanel({
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder={locale === "en" ? "Search keyword..." : "搜索知识点/题干..."}
-                className="w-40 rounded-lg border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-2.5 text-xs focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                className="w-40 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] py-1.5 pl-8 pr-2.5 text-xs focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
               />
             </div>
             <select
               value={subjectFilter}
               onChange={(e) => setSubjectFilter(e.target.value)}
-              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700"
+              className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 py-1.5 text-xs text-[var(--ink-secondary)]"
             >
               <option value="all">{locale === "en" ? "All Subjects" : "全部学科"}</option>
               {subjectOptions.map((s) => (
@@ -2769,7 +2769,7 @@ export function MistakeNotebookPanel({
             <select
               value={difficultyFilter}
               onChange={(e) => setDifficultyFilter(e.target.value)}
-              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700"
+              className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 py-1.5 text-xs text-[var(--ink-secondary)]"
             >
               <option value="all">{locale === "en" ? "All Difficulty" : "全部难度"}</option>
               <option value="easy">{t.student.diffEasy}</option>
@@ -2798,7 +2798,7 @@ export function MistakeNotebookPanel({
               className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
                 masteryFilter === key
                   ? "bg-[var(--role-primary)] text-white"
-                  : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                  : "bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
               }`}
             >
               {label}
@@ -2809,8 +2809,8 @@ export function MistakeNotebookPanel({
 
         {/* One-Click Import from Graded Submissions */}
         {showFiltersAndImport && gradedAssignments.length > 0 && (
-          <div className="mt-4 rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5">
-            <p className="text-xs font-semibold text-slate-700">
+          <div className="mt-4 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/70 p-3.5">
+            <p className="text-xs font-semibold text-[var(--ink-secondary)]">
               {t.student.importFromGradedTitle}
             </p>
             <div className="mt-2 flex flex-wrap gap-2">
@@ -2825,7 +2825,7 @@ export function MistakeNotebookPanel({
                     className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition disabled:opacity-50 ${
                       alreadyImported
                         ? "border-emerald-200 bg-emerald-50/70 text-emerald-800 hover:bg-emerald-100/70"
-                        : "border-amber-200 bg-white text-amber-800 hover:bg-amber-50"
+                        : "border-amber-200 bg-[var(--surface-card)] text-amber-800 hover:bg-amber-50"
                     }`}
                   >
                     <span>
@@ -2897,14 +2897,14 @@ export function MistakeNotebookPanel({
                 </div>
               )}
               {(imagePreviewUrl || imageKey) && (
-                <div className="mb-2 flex flex-wrap items-center gap-3 rounded-xl border border-[var(--role-border)] bg-white p-2.5">
+                <div className="mb-2 flex flex-wrap items-center gap-3 rounded-xl border border-[var(--role-border)] bg-[var(--surface-card)] p-2.5">
                   <img
                     src={imagePreviewUrl || buildStorageDownloadUrl(imageKey!, "inline")}
                     alt="mistake preview"
-                    className="h-16 w-24 rounded-lg border border-slate-200 object-cover"
+                    className="h-16 w-24 rounded-lg border border-[var(--surface-border)] object-cover"
                   />
                   <div className="min-w-0 flex-1 text-xs">
-                    <p className="font-semibold text-slate-800">
+                    <p className="font-semibold text-[var(--ink-primary)]">
                       {recognizingPhoto
                         ? locale === "en"
                           ? "Recognizing question via Vision AI..."
@@ -2977,7 +2977,7 @@ export function MistakeNotebookPanel({
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700">
+              <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
                 {t.student.mistakeSubjectLabel}
               </label>
               <input
@@ -2986,11 +2986,11 @@ export function MistakeNotebookPanel({
                 value={subject}
                 onChange={(e) => setSubject(e.target.value)}
                 placeholder={t.student.mistakeSubjectPlaceholder}
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                className="mt-1 w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-2 text-xs focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700">
+              <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
                 {t.student.mistakeKnowledgePointLabel}
               </label>
               <input
@@ -2999,11 +2999,11 @@ export function MistakeNotebookPanel({
                 value={knowledgePoint}
                 onChange={(e) => setKnowledgePoint(e.target.value)}
                 placeholder={t.student.mistakeKnowledgePointPlaceholder}
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                className="mt-1 w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-2 text-xs focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
               />
             </div>
             <div className="sm:col-span-2">
-              <label className="block text-xs font-semibold text-slate-700">
+              <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
                 {t.student.mistakeQuestionLabel}
               </label>
               <textarea
@@ -3012,33 +3012,33 @@ export function MistakeNotebookPanel({
                 value={questionText}
                 onChange={(e) => setQuestionText(e.target.value)}
                 placeholder={t.student.mistakeQuestionPlaceholder}
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                className="mt-1 w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-2 text-xs focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700">
+              <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
                 {t.student.mistakeStudentAnswerLabel}
               </label>
               <input
                 type="text"
                 value={studentAnswer}
                 onChange={(e) => setStudentAnswer(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                className="mt-1 w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-2 text-xs focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700">
+              <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
                 {t.student.mistakeCorrectAnswerLabel}
               </label>
               <input
                 type="text"
                 value={correctAnswer}
                 onChange={(e) => setCorrectAnswer(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                className="mt-1 w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-2 text-xs focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
               />
             </div>
             <div className="sm:col-span-2">
-              <label className="block text-xs font-semibold text-slate-700">
+              <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
                 {t.student.mistakeErrorReasonLabel}
               </label>
               <ErrorReasonChipPicker
@@ -3058,17 +3058,17 @@ export function MistakeNotebookPanel({
                     ? "Select preset tags above or enter custom error reason..."
                     : "可点选上方高频错因标签，或直接补充具体错因..."
                 }
-                className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                className="mt-1.5 w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-2 text-xs focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700">
+              <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
                 {t.student.mistakeDifficultyLabel}
               </label>
               <select
                 value={difficulty}
                 onChange={(e) => setDifficulty(e.target.value as MistakeDifficulty)}
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                className="mt-1 w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-2 text-xs focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
               >
                 <option value="easy">{t.student.diffEasy}</option>
                 <option value="medium">{t.student.diffMedium}</option>
@@ -3076,14 +3076,14 @@ export function MistakeNotebookPanel({
               </select>
             </div>
             <div className="sm:col-span-2">
-              <label className="block text-xs font-semibold text-slate-700">
+              <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
                 {t.student.mistakeNotesLabel}
               </label>
               <input
                 type="text"
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                className="mt-1 w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-2 text-xs focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
               />
             </div>
             <div className="flex justify-end gap-2 sm:col-span-2">
@@ -3147,14 +3147,14 @@ export function MistakeNotebookPanel({
 
       {/* Active AI "举一反三" Practice Session Runner */}
       {activePractice && (
-        <section className="rounded-2xl border-2 border-emerald-200 bg-white p-5 shadow-xs">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+        <section className="rounded-2xl border-2 border-emerald-200 bg-[var(--surface-card)] p-5 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--surface-border-subtle)] pb-3">
             <div>
               <span className="inline-flex items-center gap-1 rounded-full bg-teal-100 px-2.5 py-0.5 text-[11px] font-semibold text-teal-800">
                 <Sparkles className="h-3 w-3" />
                 {t.student.practicePanelTitle}
               </span>
-              <h3 className="mt-1 text-base font-bold text-slate-900">{activePractice.title}</h3>
+              <h3 className="mt-1 text-base font-bold text-[var(--ink-primary)]">{activePractice.title}</h3>
             </div>
             {activePractice.status === "completed" && typeof activePractice.score === "number" && (
               <span className="rounded-xl bg-emerald-100 px-3 py-1.5 text-sm font-bold text-emerald-800 tabular-nums">
@@ -3313,7 +3313,7 @@ export function MistakeNotebookPanel({
           }
         />
       ) : mistakes.length === 0 ? (
-        <div className="rounded-2xl border border-slate-200 bg-white p-6 text-sm text-[var(--ink-muted)]">
+        <div className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-6 text-sm text-[var(--ink-muted)]">
           {t.student.mistakesEmpty}
         </div>
       ) : (
@@ -3351,8 +3351,8 @@ export function MistakeNotebookPanel({
 
       {/* Recent Practice History */}
       {!immersiveMode && practiceSessions.length > 0 && (
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
-          <h3 className="mb-3 text-sm font-semibold text-slate-800">
+        <section className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-5 shadow-2xs">
+          <h3 className="mb-3 text-sm font-semibold text-[var(--ink-primary)]">
             {t.student.practiceHistoryTitle}
           </h3>
           <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
@@ -3361,9 +3361,9 @@ export function MistakeNotebookPanel({
                 key={ps.id}
                 type="button"
                 onClick={() => restorePracticeSession(ps)}
-                className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-left transition hover:border-emerald-300 hover:bg-emerald-50/30"
+                className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/70 p-3 text-left transition hover:border-emerald-300 hover:bg-emerald-50/30"
               >
-                <p className="truncate text-xs font-semibold text-slate-900">{ps.title}</p>
+                <p className="truncate text-xs font-semibold text-[var(--ink-primary)]">{ps.title}</p>
                 <div className="mt-1.5 flex items-center justify-between text-[11px] text-[var(--ink-muted)] tabular-nums">
                   <span>{formatLocalDate(ps.createdAt, locale)}</span>
                   <span className="font-semibold text-emerald-700">
@@ -3380,12 +3380,12 @@ export function MistakeNotebookPanel({
       {/* Answer-Free Printable Worksheet (Visible ONLY in @media print) */}
       <section className="mistake-print-only">
         <div className="mb-4 border-b-2 border-slate-800 pb-2">
-          <h1 className="text-lg font-bold text-slate-900">
+          <h1 className="text-lg font-bold text-[var(--ink-primary)]">
             {locale === "en"
               ? "TriEduOS Mistake Notebook — Answer-Free Practice Sheet"
               : "TriEduOS 智能错题本 · 无答案重做练习卷"}
           </h1>
-          <p className="mt-1 text-xs text-slate-600">
+          <p className="mt-1 text-xs text-[var(--ink-secondary)]">
             {locale === "en"
               ? `Total Questions: ${mistakes.length} · Printed on ${new Date().toLocaleDateString()}`
               : `共 ${mistakes.length} 题 · 打印日期：${new Date().toLocaleDateString("zh-CN")}`}
@@ -3393,13 +3393,13 @@ export function MistakeNotebookPanel({
         </div>
         {mistakes.map((mst, index) => (
           <div key={`print-${mst.id}`} className="mistake-print-card">
-            <div className="mb-1.5 flex items-center justify-between text-xs font-semibold text-slate-700">
+            <div className="mb-1.5 flex items-center justify-between text-xs font-semibold text-[var(--ink-secondary)]">
               <span>
                 {index + 1}. [{localizeSubjectName(mst.subject, locale)}] {mst.knowledgePoint}
               </span>
               <span>{mst.difficulty.toUpperCase()}</span>
             </div>
-            <div className="text-sm text-slate-900">
+            <div className="text-sm text-[var(--ink-primary)]">
               <RichContentRenderer content={mst.questionText} compact />
             </div>
             {mst.imageKey && (
@@ -3409,7 +3409,7 @@ export function MistakeNotebookPanel({
                 className="mt-2 max-h-40 object-contain"
               />
             )}
-            <div className="mt-4 h-20 rounded border border-dashed border-slate-300 p-2 text-[10px] text-[var(--ink-muted)]">
+            <div className="mt-4 h-20 rounded border border-dashed border-[var(--surface-border)] p-2 text-[10px] text-[var(--ink-muted)]">
               {locale === "en" ? "Workspace / Redo Area:" : "重做作答区："}
             </div>
           </div>
@@ -3427,14 +3427,14 @@ export function MistakeNotebookPanel({
       >
         {editingMistake && (
           <form onSubmit={handleSaveEdit}>
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <h3 className="text-base font-bold text-slate-900">
+            <div className="flex items-center justify-between border-b border-[var(--surface-border-subtle)] pb-3">
+              <h3 className="text-base font-bold text-[var(--ink-primary)]">
                 {locale === "en" ? "Edit Mistake" : "编辑错题"}
               </h3>
               <button
                 type="button"
                 onClick={() => setEditingMistake(null)}
-                className="rounded-lg p-1 text-[var(--ink-muted)] hover:bg-slate-100"
+                className="rounded-lg p-1 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)]"
               >
                 <X className="h-5 w-5" />
               </button>
@@ -3447,10 +3447,10 @@ export function MistakeNotebookPanel({
                       editImagePreviewUrl || buildStorageDownloadUrl(editForm.imageKey!, "inline")
                     }
                     alt="edit mistake preview"
-                    className="h-14 w-20 rounded-lg border border-slate-200 bg-white object-cover"
+                    className="h-14 w-20 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] object-cover"
                   />
                   <div className="min-w-0 flex-1 text-xs">
-                    <p className="font-semibold text-slate-800">
+                    <p className="font-semibold text-[var(--ink-primary)]">
                       {recognizingEditPhoto
                         ? locale === "en"
                           ? "Recognizing replaced photo..."
@@ -3479,7 +3479,7 @@ export function MistakeNotebookPanel({
                         onClick={() =>
                           void runPhotoRecognition("edit", editImagePreviewUrl, editForm.imageKey)
                         }
-                        className="mt-1 inline-flex items-center gap-1 rounded-md border border-[var(--role-border)] bg-white px-2 py-0.5 text-[11px] font-semibold text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)] disabled:opacity-50"
+                        className="mt-1 inline-flex items-center gap-1 rounded-md border border-[var(--role-border)] bg-[var(--surface-card)] px-2 py-0.5 text-[11px] font-semibold text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)] disabled:opacity-50"
                       >
                         {recognizingEditPhoto ? (
                           <Loader2 className="h-3 w-3 animate-spin" />
@@ -3493,7 +3493,7 @@ export function MistakeNotebookPanel({
                 </div>
               )}
               <div>
-                <label className="block text-xs font-semibold text-slate-700">
+                <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
                   {t.student.mistakeSubjectLabel}
                 </label>
                 <input
@@ -3501,11 +3501,11 @@ export function MistakeNotebookPanel({
                   required
                   value={editForm.subject}
                   onChange={(e) => setEditForm((p) => ({ ...p, subject: e.target.value }))}
-                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"
+                  className="mt-1 w-full rounded-lg border border-[var(--surface-border)] px-3 py-2 text-xs"
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-700">
+                <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
                   {t.student.mistakeKnowledgePointLabel}
                 </label>
                 <input
@@ -3513,11 +3513,11 @@ export function MistakeNotebookPanel({
                   required
                   value={editForm.knowledgePoint}
                   onChange={(e) => setEditForm((p) => ({ ...p, knowledgePoint: e.target.value }))}
-                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"
+                  className="mt-1 w-full rounded-lg border border-[var(--surface-border)] px-3 py-2 text-xs"
                 />
               </div>
               <div className="sm:col-span-2">
-                <label className="block text-xs font-semibold text-slate-700">
+                <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
                   {t.student.mistakeQuestionLabel}
                 </label>
                 <textarea
@@ -3525,33 +3525,33 @@ export function MistakeNotebookPanel({
                   required
                   value={editForm.questionText}
                   onChange={(e) => setEditForm((p) => ({ ...p, questionText: e.target.value }))}
-                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"
+                  className="mt-1 w-full rounded-lg border border-[var(--surface-border)] px-3 py-2 text-xs"
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-700">
+                <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
                   {t.student.mistakeStudentAnswerLabel}
                 </label>
                 <input
                   type="text"
                   value={editForm.studentAnswer}
                   onChange={(e) => setEditForm((p) => ({ ...p, studentAnswer: e.target.value }))}
-                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"
+                  className="mt-1 w-full rounded-lg border border-[var(--surface-border)] px-3 py-2 text-xs"
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-700">
+                <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
                   {t.student.mistakeCorrectAnswerLabel}
                 </label>
                 <input
                   type="text"
                   value={editForm.correctAnswer}
                   onChange={(e) => setEditForm((p) => ({ ...p, correctAnswer: e.target.value }))}
-                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"
+                  className="mt-1 w-full rounded-lg border border-[var(--surface-border)] px-3 py-2 text-xs"
                 />
               </div>
               <div className="sm:col-span-2">
-                <label className="block text-xs font-semibold text-slate-700">
+                <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
                   {t.student.mistakeErrorReasonLabel}
                 </label>
                 <ErrorReasonChipPicker
@@ -3566,11 +3566,11 @@ export function MistakeNotebookPanel({
                   type="text"
                   value={editForm.errorReason}
                   onChange={(e) => setEditForm((p) => ({ ...p, errorReason: e.target.value }))}
-                  className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"
+                  className="mt-1.5 w-full rounded-lg border border-[var(--surface-border)] px-3 py-2 text-xs"
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-700">
+                <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
                   {t.student.mistakeDifficultyLabel}
                 </label>
                 <select
@@ -3578,7 +3578,7 @@ export function MistakeNotebookPanel({
                   onChange={(e) =>
                     setEditForm((p) => ({ ...p, difficulty: e.target.value as MistakeDifficulty }))
                   }
-                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"
+                  className="mt-1 w-full rounded-lg border border-[var(--surface-border)] px-3 py-2 text-xs"
                 >
                   <option value="easy">{t.student.diffEasy}</option>
                   <option value="medium">{t.student.diffMedium}</option>
@@ -3600,14 +3600,14 @@ export function MistakeNotebookPanel({
                 />
               </div>
               <div className="sm:col-span-2">
-                <label className="block text-xs font-semibold text-slate-700">
+                <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
                   {t.student.mistakeNotesLabel}
                 </label>
                 <input
                   type="text"
                   value={editForm.notes}
                   onChange={(e) => setEditForm((p) => ({ ...p, notes: e.target.value }))}
-                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"
+                  className="mt-1 w-full rounded-lg border border-[var(--surface-border)] px-3 py-2 text-xs"
                 />
               </div>
               <div className="sm:col-span-2">
@@ -3661,7 +3661,7 @@ export function MistakeNotebookPanel({
                   <button
                     type="button"
                     onClick={() => setEditingMistake(null)}
-                    className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-medium text-slate-600"
+                    className="rounded-xl border border-[var(--surface-border)] px-4 py-2 text-xs font-medium text-[var(--ink-secondary)]"
                   >
                     {locale === "en" ? "Cancel" : "取消"}
                   </button>

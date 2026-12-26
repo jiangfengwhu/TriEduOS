@@ -96,7 +96,7 @@ export function StudentPasswordResetModal({
           type="button"
           onClick={onClose}
           aria-label={t.ai.close}
-          className="rounded-lg p-1.5 text-[var(--ink-muted)] transition hover:bg-slate-100 hover:text-[var(--ink-primary)]"
+          className="rounded-lg p-1.5 text-[var(--ink-muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
         >
           <X className="h-4 w-4" />
         </button>
@@ -104,9 +104,9 @@ export function StudentPasswordResetModal({
 
       <div className="space-y-4 overflow-y-auto px-5 py-4">
         {/* Target student summary */}
-        <div className="rounded-xl border border-[var(--surface-border)] bg-slate-50/70 px-3.5 py-2.5">
-          <div className="text-sm font-semibold text-slate-900">{studentName}</div>
-          <div className="text-xs text-slate-500">{student.email}</div>
+        <div className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/70 px-3.5 py-2.5">
+          <div className="text-sm font-semibold text-[var(--ink-primary)]">{studentName}</div>
+          <div className="text-xs text-[var(--ink-muted)]">{student.email}</div>
         </div>
 
         {/* One-time security warning */}
@@ -137,7 +137,7 @@ export function StudentPasswordResetModal({
             {/* One-time token */}
             <div>
               <div className="mb-1.5 flex items-center justify-between">
-                <span className="text-xs font-semibold text-slate-700">
+                <span className="text-xs font-semibold text-[var(--ink-secondary)]">
                   {t.teacher.rosterResetTokenLabel}
                 </span>
                 <button
@@ -155,7 +155,7 @@ export function StudentPasswordResetModal({
                   </span>
                 </button>
               </div>
-              <div className="rounded-xl border border-slate-200 bg-slate-900 px-3.5 py-2.5 font-mono text-xs break-all text-amber-200 select-all">
+              <div className="rounded-xl border border-[var(--surface-border)] bg-slate-900 px-3.5 py-2.5 font-mono text-xs break-all text-amber-200 select-all">
                 {issued.token}
               </div>
             </div>
@@ -163,14 +163,14 @@ export function StudentPasswordResetModal({
             {/* Direct reset link */}
             <div>
               <div className="mb-1.5 flex items-center justify-between">
-                <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-700">
-                  <Link2 className="h-3.5 w-3.5 text-slate-500" />
+                <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--ink-secondary)]">
+                  <Link2 className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
                   <span>{t.teacher.rosterResetLinkLabel}</span>
                 </span>
                 <button
                   type="button"
                   onClick={() => handleCopy(issued.resetUrl, "link")}
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 transition hover:bg-slate-50"
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)]"
                 >
                   {copiedField === "link" ? (
                     <Check className="h-3 w-3 text-emerald-600" />
@@ -182,7 +182,7 @@ export function StudentPasswordResetModal({
                   </span>
                 </button>
               </div>
-              <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 font-mono text-[11px] break-all text-slate-700 select-all">
+              <div className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3.5 py-2.5 font-mono text-[11px] break-all text-[var(--ink-secondary)] select-all">
                 {issued.resetUrl}
               </div>
             </div>
@@ -212,7 +212,7 @@ export function StudentPasswordResetModal({
         <button
           type="button"
           onClick={onClose}
-          className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
+          className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-4 py-2 text-xs font-semibold text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)]"
         >
           {issued ? t.teacher.rosterResetDoneBtn : t.confirm.cancel}
         </button>

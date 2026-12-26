@@ -92,7 +92,7 @@ function getCategoryIcon(category: NotificationCategory) {
     case "agent":
       return <Sparkles className="h-4 w-4 text-violet-500" />;
     default:
-      return <Sparkles className="h-4 w-4 text-slate-500" />;
+      return <Sparkles className="h-4 w-4 text-[var(--ink-muted)]" />;
   }
 }
 

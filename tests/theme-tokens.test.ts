@@ -127,10 +127,12 @@ describe("Theme Design Tokens, Anti-FOUC & Focus-Visible Guards", () => {
     }
   });
 
-  it("maps translucent bg-white surface overlays for dark theme", () => {
+  it("removes obsolete global [data-theme='dark'] .bg-white fallback overrides after semantic token migration", () => {
     const css = fs.readFileSync(path.resolve(process.cwd(), "src/client/index.css"), "utf8");
+    expect(css).not.toContain('[data-theme="dark"] .bg-white,');
+    expect(css).not.toContain('[data-theme="dark"] .hover\\:bg-white:hover');
     for (const alpha of ["60", "70", "80", "85", "90", "95"]) {
-      expect(css).toContain(`[data-theme="dark"] .bg-white\\/${alpha}`);
+      expect(css).not.toContain(`[data-theme="dark"] .bg-white\\/${alpha}`);
     }
   });
 

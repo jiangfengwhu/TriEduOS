@@ -394,14 +394,14 @@ export function QuestionBankPickerModal({
       panelClassName="flex max-h-[88vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-elevated)] shadow-[var(--shadow-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2"
     >
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-5 py-3.5">
+        <div className="flex items-center justify-between border-b border-[var(--surface-border)] bg-[var(--surface-muted)] px-5 py-3.5">
           <div className="flex items-center gap-2.5">
             <Database className="h-5 w-5 text-[var(--role-soft-ink)]" />
             <div>
-              <h3 className="text-base font-semibold text-slate-900">
+              <h3 className="text-base font-semibold text-[var(--ink-primary)]">
                 {zh ? "统一题库选题（校本题库 + OER 开源题库）" : "Question Bank Picker (School + OER)"}
               </h3>
-              <p className="text-xs text-slate-500">
+              <p className="text-xs text-[var(--ink-muted)]">
                 {zh
                   ? "按学科、难度与知识点筛选题目，批量勾选并自定义分值后一键插入当前作业"
                   : "Filter by subject, difficulty, or knowledge point and batch import with custom points"}
@@ -411,7 +411,7 @@ export function QuestionBankPickerModal({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700"
+            className="rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
             aria-label={zh ? "关闭" : "Close"}
           >
             <X className="h-5 w-5" />
@@ -419,21 +419,21 @@ export function QuestionBankPickerModal({
         </div>
 
         {/* Tabs & Filter bar */}
-        <div className="space-y-3 border-b border-slate-200 bg-white px-5 py-3">
+        <div className="space-y-3 border-b border-[var(--surface-border)] bg-[var(--surface-card)] px-5 py-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="inline-flex rounded-xl bg-slate-100 p-1">
+            <div className="inline-flex rounded-xl bg-[var(--surface-muted)] p-1">
               <button
                 type="button"
                 onClick={() => setSourceTab("school")}
                 className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium transition ${
                   sourceTab === "school"
-                    ? "bg-white text-[var(--role-soft-ink)] shadow-xs"
-                    : "text-slate-600 hover:text-slate-900"
+                    ? "bg-[var(--surface-card)] text-[var(--role-soft-ink)] shadow-xs"
+                    : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                 }`}
               >
                 <BookOpen className="h-3.5 w-3.5" />
                 {zh ? "校本题库" : "School Bank"}
-                <span className="rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-600">
+                <span className="rounded-full bg-[var(--surface-muted)] px-1.5 py-0.5 text-[10px] text-[var(--ink-secondary)]">
                   {schoolQuestions.length}
                 </span>
               </button>
@@ -442,13 +442,13 @@ export function QuestionBankPickerModal({
                 onClick={() => setSourceTab("oer")}
                 className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium transition ${
                   sourceTab === "oer"
-                    ? "bg-white text-[var(--role-soft-ink)] shadow-xs"
-                    : "text-slate-600 hover:text-slate-900"
+                    ? "bg-[var(--surface-card)] text-[var(--role-soft-ink)] shadow-xs"
+                    : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                 }`}
               >
                 <Globe className="h-3.5 w-3.5" />
                 {zh ? "OER 开源题库" : "OER Open Bank"}
-                <span className="rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-600">
+                <span className="rounded-full bg-[var(--surface-muted)] px-1.5 py-0.5 text-[10px] text-[var(--ink-secondary)]">
                   {oerQuestions.length}
                 </span>
               </button>
@@ -482,12 +482,12 @@ export function QuestionBankPickerModal({
               value={subjectFilter}
               onChange={(e) => setSubjectFilter(e.target.value)}
               placeholder={zh ? "学科（如 数学 / math）" : "Subject"}
-              className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+              className="rounded-lg border border-[var(--surface-border)] px-3 py-1.5 text-xs focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
             />
             <select
               value={difficultyFilter}
               onChange={(e) => setDifficultyFilter(e.target.value)}
-              className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+              className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-1.5 text-xs focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
             >
               <option value="">{zh ? "全部难度" : "All Difficulties"}</option>
               <option value="easy">{zh ? "基础 (easy)" : "Easy"}</option>
@@ -499,11 +499,11 @@ export function QuestionBankPickerModal({
               value={kpFilter}
               onChange={(e) => setKpFilter(e.target.value)}
               placeholder={zh ? "知识点筛选" : "Knowledge point"}
-              className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+              className="rounded-lg border border-[var(--surface-border)] px-3 py-1.5 text-xs focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
             />
             <div className="flex gap-1.5">
               <div className="relative flex-1">
-                <Search className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-slate-400" />
+                <Search className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-[var(--ink-muted)]" />
                 <input
                   type="text"
                   value={keyword}
@@ -515,7 +515,7 @@ export function QuestionBankPickerModal({
                     }
                   }}
                   placeholder={zh ? "搜索题干关键词..." : "Search stem..."}
-                  className="w-full rounded-lg border border-slate-200 py-1.5 pr-2.5 pl-8 text-xs focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                  className="w-full rounded-lg border border-[var(--surface-border)] py-1.5 pr-2.5 pl-8 text-xs focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                 />
               </div>
               <button
@@ -557,12 +557,12 @@ export function QuestionBankPickerModal({
                   value={newSubject}
                   onChange={(e) => setNewSubject(e.target.value)}
                   placeholder={zh ? "学科" : "Subject"}
-                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                  className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 py-1.5 text-xs"
                 />
                 <select
                   value={newType}
                   onChange={(e) => setNewType(e.target.value as SchoolQuestionItem["questionType"])}
-                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                  className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 py-1.5 text-xs"
                 >
                   <option value="single_choice">{zh ? "单选题" : "Single Choice"}</option>
                   <option value="multiple_choice">{zh ? "多选题" : "Multiple Choice"}</option>
@@ -573,7 +573,7 @@ export function QuestionBankPickerModal({
                 <select
                   value={newDifficulty}
                   onChange={(e) => setNewDifficulty(e.target.value as SchoolQuestionItem["difficulty"])}
-                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                  className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 py-1.5 text-xs"
                 >
                   <option value="easy">{zh ? "基础" : "Easy"}</option>
                   <option value="medium">{zh ? "标准" : "Medium"}</option>
@@ -586,7 +586,7 @@ export function QuestionBankPickerModal({
                   value={newPoints}
                   onChange={(e) => setNewPoints(Number(e.target.value) || 10)}
                   placeholder={zh ? "默认分值" : "Default pts"}
-                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                  className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 py-1.5 text-xs"
                 />
               </div>
               <textarea
@@ -594,7 +594,7 @@ export function QuestionBankPickerModal({
                 value={newStem}
                 onChange={(e) => setNewStem(e.target.value)}
                 placeholder={zh ? "输入完整题干..." : "Question stem..."}
-                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs"
+                className="w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-2 text-xs"
               />
               {(newType === "single_choice" || newType === "multiple_choice") && (
                 <textarea
@@ -602,7 +602,7 @@ export function QuestionBankPickerModal({
                   value={newOptionsText}
                   onChange={(e) => setNewOptionsText(e.target.value)}
                   placeholder={zh ? "每行一个选项，如：\nA. 选项一\nB. 选项二" : "One option per line"}
-                  className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-mono"
+                  className="w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-2 text-xs font-mono"
                 />
               )}
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -611,21 +611,21 @@ export function QuestionBankPickerModal({
                   value={newAnswerKey}
                   onChange={(e) => setNewAnswerKey(e.target.value)}
                   placeholder={zh ? "参考答案（如 B 或 正确 或 要点）" : "Answer key"}
-                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                  className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 py-1.5 text-xs"
                 />
                 <input
                   type="text"
                   value={newKnowledgePoints}
                   onChange={(e) => setNewKnowledgePoints(e.target.value)}
                   placeholder={zh ? "知识点标签（逗号分隔）" : "Knowledge points (comma-separated)"}
-                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                  className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 py-1.5 text-xs"
                 />
               </div>
               <div className="flex justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setShowCreateSchoolForm(false)}
-                  className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-600 hover:bg-slate-50"
+                  className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-3 py-1.5 text-xs text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
                 >
                   {zh ? "取消" : "Cancel"}
                 </button>
@@ -653,28 +653,28 @@ export function QuestionBankPickerModal({
                   value={oerName}
                   onChange={(e) => setOerName(e.target.value)}
                   placeholder={zh ? "题源名称（如 OpenStax Algebra）" : "Source name"}
-                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                  className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 py-1.5 text-xs"
                 />
                 <input
                   type="text"
                   value={oerRepoUrl}
                   onChange={(e) => setOerRepoUrl(e.target.value)}
                   placeholder={zh ? "仓库 / 来源 URL" : "Repo URL"}
-                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                  className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 py-1.5 text-xs"
                 />
                 <input
                   type="text"
                   value={oerSubjectCode}
                   onChange={(e) => setOerSubjectCode(e.target.value)}
                   placeholder={zh ? "学科代码（如 math / physics）" : "Subject code"}
-                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                  className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 py-1.5 text-xs"
                 />
               </div>
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                 <select
                   value={oerCodeLicense}
                   onChange={(e) => setOerCodeLicense(e.target.value)}
-                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                  className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 py-1.5 text-xs"
                 >
                   <option value="MIT">Code License: MIT</option>
                   <option value="Apache-2.0">Code License: Apache-2.0</option>
@@ -683,7 +683,7 @@ export function QuestionBankPickerModal({
                 <select
                   value={oerContentLicense}
                   onChange={(e) => setOerContentLicense(e.target.value)}
-                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                  className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 py-1.5 text-xs"
                 >
                   <option value="CC-BY-4.0">Content License: CC-BY-4.0</option>
                   <option value="CC-BY-SA-4.0">Content License: CC-BY-SA-4.0</option>
@@ -694,13 +694,13 @@ export function QuestionBankPickerModal({
                 rows={3}
                 value={oerRecordsJson}
                 onChange={(e) => setOerRecordsJson(e.target.value)}
-                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-xs"
+                className="w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-2 font-mono text-xs"
               />
               <div className="flex justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setShowOerImportForm(false)}
-                  className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-600"
+                  className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-3 py-1.5 text-xs text-[var(--ink-secondary)]"
                 >
                   {zh ? "取消" : "Cancel"}
                 </button>
@@ -719,7 +719,7 @@ export function QuestionBankPickerModal({
           {/* Question List */}
           {sourceTab === "school" ? (
             schoolLoading ? (
-              <div className="py-12 text-center text-sm text-slate-500">
+              <div className="py-12 text-center text-sm text-[var(--ink-muted)]">
                 {zh ? "正在加载校本题库..." : "Loading school question bank..."}
               </div>
             ) : schoolQuestions.length === 0 ? (
@@ -746,7 +746,7 @@ export function QuestionBankPickerModal({
                       className={`rounded-xl border p-3.5 transition ${
                         sel
                           ? "border-[var(--role-primary)] bg-[var(--role-soft)]/50"
-                          : "border-slate-200 bg-white hover:border-slate-300"
+                          : "border-[var(--surface-border)] bg-[var(--surface-card)] hover:border-[var(--surface-border-focus)]"
                       }`}
                     >
                       <div className="flex items-start gap-3">
@@ -756,14 +756,14 @@ export function QuestionBankPickerModal({
                           className="mt-0.5 text-[var(--role-soft-ink)]"
                           aria-label={zh ? "选择此题" : "Select question"}
                         >
-                          {sel ? <CheckSquare className="h-4 w-4" /> : <Square className="h-4 w-4 text-slate-400" />}
+                          {sel ? <CheckSquare className="h-4 w-4" /> : <Square className="h-4 w-4 text-[var(--ink-muted)]" />}
                         </button>
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                             <span className="rounded bg-[var(--role-soft)] px-1.5 py-0.5 font-medium text-[var(--role-soft-ink)]">
                               {item.subject}
                             </span>
-                            <span className="rounded bg-slate-100 px-1.5 py-0.5 text-slate-600">
+                            <span className="rounded bg-[var(--surface-muted)] px-1.5 py-0.5 text-[var(--ink-secondary)]">
                               {zh
                                 ? QUESTION_TYPE_LABELS[item.questionType]?.zh || item.questionType
                                 : QUESTION_TYPE_LABELS[item.questionType]?.en || item.questionType}
@@ -781,15 +781,15 @@ export function QuestionBankPickerModal({
                                 #{kp}
                               </span>
                             ))}
-                            <span className="ml-auto text-slate-400">
+                            <span className="ml-auto text-[var(--ink-muted)]">
                               {zh ? `使用 ${item.usageCount} 次` : `Used ${item.usageCount}x`}
                             </span>
                           </div>
-                          <p className="mt-1.5 text-sm font-medium text-slate-800 whitespace-pre-wrap">
+                          <p className="mt-1.5 text-sm font-medium text-[var(--ink-primary)] whitespace-pre-wrap">
                             {item.stem}
                           </p>
                           {item.options?.length > 0 && (
-                            <div className="mt-1.5 grid grid-cols-1 gap-1 text-xs text-slate-600 sm:grid-cols-2">
+                            <div className="mt-1.5 grid grid-cols-1 gap-1 text-xs text-[var(--ink-secondary)] sm:grid-cols-2">
                               {item.options.map((opt, idx) => (
                                 <div key={idx} className="truncate">
                                   {opt}
@@ -806,7 +806,7 @@ export function QuestionBankPickerModal({
                         </div>
                         <div className="flex items-center gap-2">
                           {sel && (
-                            <label className="flex items-center gap-1 text-xs text-slate-600">
+                            <label className="flex items-center gap-1 text-xs text-[var(--ink-secondary)]">
                               <span>{zh ? "分值" : "Pts"}</span>
                               <input
                                 type="number"
@@ -814,7 +814,7 @@ export function QuestionBankPickerModal({
                                 max={100}
                                 value={sel.points}
                                 onChange={(e) => updateSelectedPoints(key, Number(e.target.value))}
-                                className="w-14 rounded border border-[var(--role-border)] bg-white px-1.5 py-1 text-center text-xs font-semibold text-[var(--role-soft-ink)]"
+                                className="w-14 rounded border border-[var(--role-border)] bg-[var(--surface-input)] px-1.5 py-1 text-center text-xs font-semibold text-[var(--role-soft-ink)]"
                               />
                             </label>
                           )}
@@ -822,7 +822,7 @@ export function QuestionBankPickerModal({
                             <button
                               type="button"
                               onClick={() => void handleDeleteSchoolQuestion(item.id)}
-                              className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                              className="rounded p-1 text-[var(--ink-muted)] hover:bg-rose-50 hover:text-rose-600"
                               title={zh ? "删除此校本题目" : "Delete question"}
                             >
                               <Trash2 className="h-3.5 w-3.5" />
@@ -836,20 +836,20 @@ export function QuestionBankPickerModal({
               </div>
             )
           ) : oerLoading ? (
-            <div className="py-12 text-center text-sm text-slate-500">
+            <div className="py-12 text-center text-sm text-[var(--ink-muted)]">
               {zh ? "正在加载 OER 开源题库..." : "Loading OER questions..."}
             </div>
           ) : (
             <div className="space-y-3">
               {oerSources.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5 rounded-lg bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
-                  <span className="font-medium text-slate-700">
+                <div className="flex flex-wrap items-center gap-1.5 rounded-lg bg-[var(--surface-muted)] px-3 py-2 text-[11px] text-[var(--ink-secondary)]">
+                  <span className="font-medium text-[var(--ink-secondary)]">
                     {zh ? "已接入 OER 题源：" : "OER Sources:"}
                   </span>
                   {oerSources.slice(0, 6).map((src) => (
                     <span
                       key={src.id}
-                      className="rounded-full border border-slate-200 bg-white px-2 py-0.5 text-slate-700"
+                      className="rounded-full border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-0.5 text-[var(--ink-secondary)]"
                     >
                       {src.name} ({src.contentLicense})
                     </span>
@@ -877,7 +877,7 @@ export function QuestionBankPickerModal({
                       className={`rounded-xl border p-3.5 transition ${
                         sel
                           ? "border-[var(--role-primary)] bg-[var(--role-soft)]/50"
-                          : "border-slate-200 bg-white hover:border-slate-300"
+                          : "border-[var(--surface-border)] bg-[var(--surface-card)] hover:border-[var(--surface-border-focus)]"
                       }`}
                     >
                       <div className="flex items-start gap-3">
@@ -887,14 +887,14 @@ export function QuestionBankPickerModal({
                           className="mt-0.5 text-[var(--role-soft-ink)]"
                           aria-label={zh ? "选择此题" : "Select OER question"}
                         >
-                          {sel ? <CheckSquare className="h-4 w-4" /> : <Square className="h-4 w-4 text-slate-400" />}
+                          {sel ? <CheckSquare className="h-4 w-4" /> : <Square className="h-4 w-4 text-[var(--ink-muted)]" />}
                         </button>
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                             <span className="rounded bg-emerald-100 px-1.5 py-0.5 font-medium text-emerald-800">
                               OER · {item.subjectCode}
                             </span>
-                            <span className="rounded bg-slate-100 px-1.5 py-0.5 text-slate-600">
+                            <span className="rounded bg-[var(--surface-muted)] px-1.5 py-0.5 text-[var(--ink-secondary)]">
                               {item.options?.length
                                 ? zh
                                   ? "选择题"
@@ -907,14 +907,14 @@ export function QuestionBankPickerModal({
                               {item.difficulty}
                             </span>
                             {item.sourceName && (
-                              <span className="text-slate-400">{item.sourceName}</span>
+                              <span className="text-[var(--ink-muted)]">{item.sourceName}</span>
                             )}
                           </div>
-                          <p className="mt-1.5 text-sm font-medium text-slate-800 whitespace-pre-wrap">
+                          <p className="mt-1.5 text-sm font-medium text-[var(--ink-primary)] whitespace-pre-wrap">
                             {item.questionText}
                           </p>
                           {item.options?.length > 0 && (
-                            <div className="mt-1.5 grid grid-cols-1 gap-1 text-xs text-slate-600 sm:grid-cols-2">
+                            <div className="mt-1.5 grid grid-cols-1 gap-1 text-xs text-[var(--ink-secondary)] sm:grid-cols-2">
                               {item.options.map((opt, idx) => (
                                 <div key={idx} className="truncate">
                                   {opt}
@@ -924,7 +924,7 @@ export function QuestionBankPickerModal({
                           )}
                         </div>
                         {sel && (
-                          <label className="flex items-center gap-1 text-xs text-slate-600">
+                          <label className="flex items-center gap-1 text-xs text-[var(--ink-secondary)]">
                             <span>{zh ? "分值" : "Pts"}</span>
                             <input
                               type="number"
@@ -932,7 +932,7 @@ export function QuestionBankPickerModal({
                               max={100}
                               value={sel.points}
                               onChange={(e) => updateSelectedPoints(key, Number(e.target.value))}
-                              className="w-14 rounded border border-[var(--role-border)] bg-white px-1.5 py-1 text-center text-xs font-semibold text-[var(--role-soft-ink)]"
+                              className="w-14 rounded border border-[var(--role-border)] bg-[var(--surface-input)] px-1.5 py-1 text-center text-xs font-semibold text-[var(--role-soft-ink)]"
                             />
                           </label>
                         )}
@@ -946,8 +946,8 @@ export function QuestionBankPickerModal({
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between border-t border-slate-200 bg-slate-50 px-5 py-3">
-          <div className="text-xs text-slate-600">
+        <div className="flex items-center justify-between border-t border-[var(--surface-border)] bg-[var(--surface-muted)] px-5 py-3">
+          <div className="text-xs text-[var(--ink-secondary)]">
             {zh
               ? `已选 ${selectedEntries.length} 道题，合计 ${totalSelectedPoints} 分`
               : `${selectedEntries.length} selected (${totalSelectedPoints} pts total)`}
@@ -956,7 +956,7 @@ export function QuestionBankPickerModal({
             <button
               type="button"
               onClick={onClose}
-              className="rounded-lg border border-slate-200 bg-white px-4 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-4 py-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
             >
               {zh ? "取消" : "Cancel"}
             </button>

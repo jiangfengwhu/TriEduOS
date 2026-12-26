@@ -223,17 +223,17 @@ export function EditClassModal({
       <div className="p-5">
         <div className="flex items-start justify-between gap-3">
           <div>
-            <h3 id={titleId} className="inline-flex items-center gap-2 text-base font-semibold text-slate-900">
+            <h3 id={titleId} className="inline-flex items-center gap-2 text-base font-semibold text-[var(--ink-primary)]">
               <Pencil className="h-4 w-4 text-[var(--role-primary)]" />
               <span>{c.editTitle}</span>
             </h3>
-            <p className="mt-1 text-xs text-slate-500">{c.editSubtitle}</p>
+            <p className="mt-1 text-xs text-[var(--ink-muted)]">{c.editSubtitle}</p>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label={c.close}
-            className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+            className="rounded-lg p-1 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-secondary)]"
           >
             <X className="h-4 w-4" />
           </button>
@@ -242,29 +242,29 @@ export function EditClassModal({
         <form onSubmit={(e) => void handleSubmit(e)} className="mt-4 space-y-3.5">
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
-              <label className="mb-1 block text-xs font-medium text-slate-700">{c.classNameZh}</label>
+              <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">{c.classNameZh}</label>
               <input
                 type="text"
                 required
                 value={className}
                 onChange={(e) => setClassName(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 text-sm text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-medium text-slate-700">{c.classNameEn}</label>
+              <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">{c.classNameEn}</label>
               <input
                 type="text"
                 value={classNameEn}
                 onChange={(e) => setClassNameEn(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 text-sm text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
               />
             </div>
           </div>
 
           <div className="grid gap-3 sm:grid-cols-3">
             <div>
-              <label className="mb-1 block text-xs font-medium text-slate-700">{c.gradeLevel}</label>
+              <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">{c.gradeLevel}</label>
               <select
                 value={gradeLevel}
                 onChange={(e) => {
@@ -272,7 +272,7 @@ export function EditClassModal({
                   setGradeLevel(next);
                   setStage(inferStageFromGrade(next));
                 }}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 text-sm text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
               >
                 {Array.from({ length: 12 }, (_, idx) => idx + 1).map((g) => (
                   <option key={g} value={g}>
@@ -282,11 +282,11 @@ export function EditClassModal({
               </select>
             </div>
             <div>
-              <label className="mb-1 block text-xs font-medium text-slate-700">{c.stage}</label>
+              <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">{c.stage}</label>
               <select
                 value={stage}
                 onChange={(e) => setStage(e.target.value as K12Stage)}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 text-sm text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
               >
                 <option value="elementary">{c.stageElementary}</option>
                 <option value="middle">{c.stageMiddle}</option>
@@ -294,24 +294,24 @@ export function EditClassModal({
               </select>
             </div>
             <div>
-              <label className="mb-1 block text-xs font-medium text-slate-700">{c.academicYear}</label>
+              <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">{c.academicYear}</label>
               <input
                 type="text"
                 required
                 value={academicYear}
                 onChange={(e) => setAcademicYear(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 text-sm text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
               />
             </div>
           </div>
 
           <div>
-            <label className="mb-1 block text-xs font-medium text-slate-700">{c.subject}</label>
+            <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">{c.subject}</label>
             <input
               type="text"
               value={subject}
               onChange={(e) => setSubject(e.target.value)}
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+              className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 text-sm text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
             />
           </div>
 
@@ -321,7 +321,7 @@ export function EditClassModal({
             <button
               type="button"
               onClick={onClose}
-              className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              className="rounded-xl border border-[var(--surface-border)] px-4 py-2 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
             >
               {c.cancel}
             </button>
@@ -477,7 +477,7 @@ export function ClassCollaboratorsDrawer({
         ? "bg-[var(--role-soft)] text-[var(--role-soft-ink)] border-[var(--role-border)]"
         : r === "subject_teacher"
           ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-          : "bg-slate-100 text-slate-700 border-slate-200";
+          : "bg-[var(--surface-muted)] text-[var(--ink-secondary)] border-[var(--surface-border)]";
     return (
       <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium ${tone}`}>
         {roleBadgeLabel(r, locale)}
@@ -494,24 +494,24 @@ export function ClassCollaboratorsDrawer({
       maxWidthClassName="max-w-md"
     >
       <div className="flex h-full flex-col">
-        <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-5 py-4">
+        <div className="flex items-start justify-between gap-3 border-b border-[var(--surface-border)] px-5 py-4">
           <div>
-            <h3 id={titleId} className="inline-flex items-center gap-2 text-base font-semibold text-slate-900">
+            <h3 id={titleId} className="inline-flex items-center gap-2 text-base font-semibold text-[var(--ink-primary)]">
               <Users className="h-4 w-4 text-[var(--role-primary)]" />
               <span>{c.collabTitle}</span>
             </h3>
             {target && (
-              <p className="mt-0.5 text-xs font-medium text-slate-600">
+              <p className="mt-0.5 text-xs font-medium text-[var(--ink-secondary)]">
                 {locale === "en" ? target.classNameEn || target.className : target.className} · {target.academicYear}
               </p>
             )}
-            <p className="mt-1 text-xs text-slate-500">{c.collabSubtitle}</p>
+            <p className="mt-1 text-xs text-[var(--ink-muted)]">{c.collabSubtitle}</p>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label={c.close}
-            className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+            className="rounded-lg p-1 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-secondary)]"
           >
             <X className="h-4 w-4" />
           </button>
@@ -519,8 +519,8 @@ export function ClassCollaboratorsDrawer({
 
         <div className="flex-1 space-y-5 overflow-y-auto px-5 py-4">
           {!canManage && (
-            <div className="flex items-start gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">
-              <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-slate-500" />
+            <div className="flex items-start gap-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-3 text-xs text-[var(--ink-secondary)]">
+              <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[var(--ink-muted)]" />
               <span>{c.collabReadOnlyTip}</span>
             </div>
           )}
@@ -537,43 +537,43 @@ export function ClassCollaboratorsDrawer({
           )}
 
           <div>
-            <h4 className="mb-2.5 text-xs font-semibold uppercase tracking-wide text-slate-500">
+            <h4 className="mb-2.5 text-xs font-semibold uppercase tracking-wide text-[var(--ink-muted)]">
               {c.currentTeam} ({teachers.length})
             </h4>
             {loading ? (
-              <div className="flex items-center gap-2 py-4 text-xs text-slate-500">
+              <div className="flex items-center gap-2 py-4 text-xs text-[var(--ink-muted)]">
                 <Loader2 className="h-4 w-4 animate-spin text-[var(--role-primary)]" />
                 <span>{c.loadingTeam}</span>
               </div>
             ) : teachers.length === 0 ? (
-              <p className="text-xs text-slate-500">{c.emptyTeam}</p>
+              <p className="text-xs text-[var(--ink-muted)]">{c.emptyTeam}</p>
             ) : (
               <div className="space-y-2">
                 {teachers.map((item) => (
                   <div
                     key={item.teacherUserId}
-                    className="flex items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50/70 px-3 py-2.5"
+                    className="flex items-center justify-between gap-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/70 px-3 py-2.5"
                   >
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="truncate text-sm font-medium text-slate-900">
+                        <span className="truncate text-sm font-medium text-[var(--ink-primary)]">
                           {locale === "en" ? item.displayNameEn || item.displayName : item.displayName}
                         </span>
                         {renderRoleBadge(item.role)}
                         {item.subjectLabel && (
-                          <span className="rounded-full bg-white px-2 py-0.5 text-[11px] text-slate-600 ring-1 ring-slate-200">
+                          <span className="rounded-full bg-[var(--surface-card)] px-2 py-0.5 text-[11px] text-[var(--ink-secondary)] ring-1 ring-[var(--surface-border)]">
                             {item.subjectLabel}
                           </span>
                         )}
                       </div>
-                      <p className="mt-0.5 truncate text-xs text-slate-500">{item.email}</p>
+                      <p className="mt-0.5 truncate text-xs text-[var(--ink-muted)]">{item.email}</p>
                     </div>
                     {canManage && item.role !== "homeroom" && (
                       <button
                         type="button"
                         disabled={removingId === item.teacherUserId}
                         onClick={() => void handleRemove(item.teacherUserId)}
-                        className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-rose-200 bg-white px-2.5 py-1 text-xs font-medium text-rose-600 hover:bg-rose-50 disabled:opacity-50"
+                        className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-rose-200 bg-[var(--surface-card)] px-2.5 py-1 text-xs font-medium text-rose-600 hover:bg-rose-50 disabled:opacity-50"
                       >
                         <Trash2 className="h-3 w-3" />
                         <span>{removingId === item.teacherUserId ? c.removing : c.removeCollaborator}</span>
@@ -586,22 +586,22 @@ export function ClassCollaboratorsDrawer({
           </div>
 
           {canManage && (
-            <form onSubmit={(e) => void handleAdd(e)} className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
-              <h4 className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-900">
+            <form onSubmit={(e) => void handleAdd(e)} className="space-y-3 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-4">
+              <h4 className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--ink-primary)]">
                 <UserPlus className="h-3.5 w-3.5 text-[var(--role-primary)]" />
                 <span>{c.addCollaboratorTitle}</span>
               </h4>
 
               {availableDirectoryTeachers.length > 0 && (
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-700">{c.selectTeacherLabel}</label>
+                  <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">{c.selectTeacherLabel}</label>
                   <select
                     value={selectedTeacherId}
                     onChange={(e) => {
                       setSelectedTeacherId(e.target.value);
                       if (e.target.value) setEmailInput("");
                     }}
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                    className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                   >
                     <option value="">{c.selectTeacherPlaceholder}</option>
                     {availableDirectoryTeachers.map((st) => (
@@ -614,38 +614,38 @@ export function ClassCollaboratorsDrawer({
               )}
 
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">{c.emailFallbackLabel}</label>
+                <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">{c.emailFallbackLabel}</label>
                 <input
                   type="email"
                   value={emailInput}
                   disabled={Boolean(selectedTeacherId)}
                   onChange={(e) => setEmailInput(e.target.value)}
                   placeholder={c.emailPlaceholder}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)] disabled:opacity-50"
+                  className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)] disabled:opacity-50"
                 />
               </div>
 
               <div className="grid gap-2.5 sm:grid-cols-2">
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-700">{c.roleLabel}</label>
+                  <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">{c.roleLabel}</label>
                   <select
                     value={role}
                     onChange={(e) => setRole(e.target.value as "subject_teacher" | "assistant")}
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                    className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                   >
                     <option value="subject_teacher">{c.roleSubject}</option>
                     <option value="assistant">{c.roleAssistant}</option>
                   </select>
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-700">{c.subjectLabel}</label>
+                  <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">{c.subjectLabel}</label>
                   <input
                     type="text"
                     maxLength={40}
                     value={subjectLabel}
                     onChange={(e) => setSubjectLabel(e.target.value)}
                     placeholder={c.subjectPlaceholder}
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                    className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                   />
                 </div>
               </div>
@@ -738,17 +738,17 @@ export function PromoteClassModal({
       <div className="p-5">
         <div className="flex items-start justify-between gap-3">
           <div>
-            <h3 id={titleId} className="inline-flex items-center gap-2 text-base font-semibold text-slate-900">
+            <h3 id={titleId} className="inline-flex items-center gap-2 text-base font-semibold text-[var(--ink-primary)]">
               <ArrowUpRight className="h-4 w-4 text-[var(--role-primary)]" />
               <span>{c.promoteTitle}</span>
             </h3>
-            <p className="mt-1 text-xs text-slate-500">{c.promoteSubtitle}</p>
+            <p className="mt-1 text-xs text-[var(--ink-muted)]">{c.promoteSubtitle}</p>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label={c.close}
-            className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+            className="rounded-lg p-1 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-secondary)]"
           >
             <X className="h-4 w-4" />
           </button>
@@ -756,7 +756,7 @@ export function PromoteClassModal({
 
         {target && (
           <div className="mt-3 rounded-xl border border-[var(--role-border)] bg-[var(--role-soft)]/60 px-3.5 py-2.5 text-xs">
-            <p className="font-medium text-slate-800">
+            <p className="font-medium text-[var(--ink-primary)]">
               {c.promoteSourceLabel}：{locale === "en" ? target.classNameEn || target.className : target.className} ({target.academicYear})
             </p>
             <p className="mt-0.5 text-[var(--role-soft-ink)]">
@@ -768,33 +768,33 @@ export function PromoteClassModal({
         <form onSubmit={(e) => void handleSubmit(e)} className="mt-4 space-y-3.5">
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
-              <label className="mb-1 block text-xs font-medium text-slate-700">{c.promoteNewNameZh}</label>
+              <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">{c.promoteNewNameZh}</label>
               <input
                 type="text"
                 required
                 value={className}
                 onChange={(e) => setClassName(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 text-sm text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-medium text-slate-700">{c.promoteNewNameEn}</label>
+              <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">{c.promoteNewNameEn}</label>
               <input
                 type="text"
                 value={classNameEn}
                 onChange={(e) => setClassNameEn(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 text-sm text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
               />
             </div>
           </div>
 
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
-              <label className="mb-1 block text-xs font-medium text-slate-700">{c.promoteNewGrade}</label>
+              <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">{c.promoteNewGrade}</label>
               <select
                 value={gradeLevel}
                 onChange={(e) => setGradeLevel(Number(e.target.value))}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 text-sm text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
               >
                 {Array.from({ length: 12 }, (_, idx) => idx + 1).map((g) => (
                   <option key={g} value={g}>
@@ -804,24 +804,24 @@ export function PromoteClassModal({
               </select>
             </div>
             <div>
-              <label className="mb-1 block text-xs font-medium text-slate-700">{c.promoteNewYear}</label>
+              <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">{c.promoteNewYear}</label>
               <input
                 type="text"
                 required
                 value={academicYear}
                 onChange={(e) => setAcademicYear(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 text-sm text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
               />
             </div>
           </div>
 
-          <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-xs text-slate-700">
+          <div className="space-y-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/70 p-3 text-xs text-[var(--ink-secondary)]">
             <label className="flex items-start gap-2">
               <input
                 type="checkbox"
                 checked={copyStudyGroups}
                 onChange={(e) => setCopyStudyGroups(e.target.checked)}
-                className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 text-[var(--role-primary)]"
+                className="mt-0.5 h-3.5 w-3.5 rounded border-[var(--surface-border)] text-[var(--role-primary)]"
               />
               <span>{c.copyStudyGroupsLabel}</span>
             </label>
@@ -830,7 +830,7 @@ export function PromoteClassModal({
                 type="checkbox"
                 checked={archiveSourceClass}
                 onChange={(e) => setArchiveSourceClass(e.target.checked)}
-                className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 text-[var(--role-primary)]"
+                className="mt-0.5 h-3.5 w-3.5 rounded border-[var(--surface-border)] text-[var(--role-primary)]"
               />
               <span>{c.archiveSourceLabel}</span>
             </label>
@@ -842,7 +842,7 @@ export function PromoteClassModal({
             <button
               type="button"
               onClick={onClose}
-              className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              className="rounded-xl border border-[var(--surface-border)] px-4 py-2 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
             >
               {c.cancel}
             </button>

@@ -132,7 +132,7 @@ function HighlightText({ text, query }: { text: string; query: string }) {
         part.toLowerCase() === trimmed.toLowerCase() ? (
           <mark
             key={idx}
-            className="rounded bg-amber-200/80 px-0.5 font-semibold text-slate-900"
+            className="rounded bg-amber-200/80 px-0.5 font-semibold text-[var(--ink-primary)]"
           >
             {part}
           </mark>
