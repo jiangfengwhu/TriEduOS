@@ -850,6 +850,7 @@ export interface TranslationDictionary {
     progressPracticeCompleted: string;
     progressAttendanceTitle: string;
     progressAttendanceEmpty: string;
+    progressAttendanceFullDay: string;
     // Batch 2: Student Rubric & File Upload
     rubricTitle: string;
     rubricEarnedLabel: string;
@@ -1033,6 +1034,16 @@ export interface TranslationDictionary {
     todaySchoolEndLabel: string;
     todayAttendanceLabel: string;
     todayAttendanceNotRecorded: string;
+    todayAttendanceAnomalyPeriods: string;
+    behaviorPointsTitle: string;
+    behaviorPointsPrivacyHint: string;
+    behaviorTotalPointsLabel: string;
+    behaviorPositiveCountLabel: string;
+    behaviorNeedsWorkCountLabel: string;
+    behaviorEmptyHint: string;
+    behaviorLoadError: string;
+    behaviorPositiveTag: string;
+    behaviorNeedsWorkTag: string;
     todayHomeworkDueLabel: string;
     todayHomeworkOverdueLabel: string;
     todayHomeworkReturnedLabel: string;

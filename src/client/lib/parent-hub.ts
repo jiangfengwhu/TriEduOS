@@ -112,7 +112,7 @@ export function mergeTimetableSlotsWithOverrides(
         overrideDate: ov.overrideDate,
         isCancelled: ov.overrideType === "cancelled",
       });
-    } else {
+    } else if (!mergedById.has(`override-${ov.id}`)) {
       extras.push({
         id: `override-${ov.id}`,
         classId: ov.classId,
@@ -151,15 +151,25 @@ export interface TodayCompanionSummary {
   todaySlots: EffectiveTimetableSlot[];
   schoolEndTime: string | null;
   todayAttendance: AttendanceItem | null;
+  todayAttendanceRecords: AttendanceItem[];
+  todayAttendanceAnomalies: AttendanceItem[];
   dueTodayCount: number;
   overdueCount: number;
   returnedCount: number;
   pendingCount: number;
 }
 
+const ATTENDANCE_SEVERITY_RANK: Record<AttendanceItem["status"], number> = {
+  absent: 4,
+  late: 3,
+  excused: 2,
+  present: 1,
+};
+
 /**
  * Aggregates today's timetable preview (with single-date overrides applied), school end time
- * (excluding cancelled periods), today's attendance status, and urgent homework counts.
+ * (excluding cancelled periods), today's attendance status (prioritizing absent > late > excused > present),
+ * and urgent homework counts.
  */
 export function buildTodayCompanionSummary(
   hub: Pick<
@@ -187,8 +197,21 @@ export function buildTodayCompanionSummary(
         activeSlots[0].endTime)
       : null;
 
-  const todayAttendance =
-    (hub.attendanceRecords ?? []).find((r) => r.recordDate === todayDateKey) ?? null;
+  const todayAttendanceRecords = (hub.attendanceRecords ?? []).filter(
+    (r) => r.recordDate === todayDateKey,
+  );
+  let todayAttendance: AttendanceItem | null = null;
+  for (const rec of todayAttendanceRecords) {
+    if (
+      !todayAttendance ||
+      ATTENDANCE_SEVERITY_RANK[rec.status] > ATTENDANCE_SEVERITY_RANK[todayAttendance.status]
+    ) {
+      todayAttendance = rec;
+    }
+  }
+  const todayAttendanceAnomalies = todayAttendanceRecords
+    .filter((r) => r.status === "absent" || r.status === "late")
+    .sort((a, b) => ATTENDANCE_SEVERITY_RANK[b.status] - ATTENDANCE_SEVERITY_RANK[a.status]);
 
   let dueTodayCount = 0;
   let overdueCount = 0;
@@ -222,6 +245,8 @@ export function buildTodayCompanionSummary(
     todaySlots,
     schoolEndTime,
     todayAttendance,
+    todayAttendanceRecords,
+    todayAttendanceAnomalies,
     dueTodayCount,
     overdueCount,
     returnedCount,

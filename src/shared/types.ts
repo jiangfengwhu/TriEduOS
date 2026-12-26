@@ -1861,6 +1861,7 @@ export interface StudentHubResponse {
   materials: StudentLessonMaterial[];
   r2Materials: StorageObjectSummary[];
   timetable: StudentTimetableSlot[];
+  timetableOverrides?: TimetableDateOverride[];
   announcements: AnnouncementItem[];
   mistakesSummary: {
     total: number;

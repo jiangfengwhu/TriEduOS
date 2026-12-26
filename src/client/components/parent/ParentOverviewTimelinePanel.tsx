@@ -18,12 +18,13 @@ import {
 import { useEffect, useMemo, useState } from "react";
 import type {
   ParentChildAssignmentItem,
+  ParentChildBehaviorResponse,
   ParentChildHubResponse,
   ParentTimelineEvent,
   TimetableOverrideType,
 } from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
-import { acknowledgeAnnouncement } from "../../lib/api";
+import { acknowledgeAnnouncement, fetchParentChildBehavior } from "../../lib/api";
 import { formatLocalDate, formatLocalDateTime } from "../../lib/datetime";
 import {
   getLocalizedErrorInfo,
@@ -61,6 +62,7 @@ interface ParentOverviewTimelinePanelProps {
   onAnnouncementAcknowledged?: (announcementId: string, acknowledgedAt: string) => void;
   focusEntityId?: string | null;
   onConsumeFocusEntity?: () => void;
+  initialBehaviorData?: ParentChildBehaviorResponse | null;
 }
 
 export function ParentOverviewTimelinePanel({
@@ -79,6 +81,7 @@ export function ParentOverviewTimelinePanel({
   onAnnouncementAcknowledged,
   focusEntityId,
   onConsumeFocusEntity,
+  initialBehaviorData,
 }: ParentOverviewTimelinePanelProps) {
   const { locale, t, pick } = useI18n();
   const [timelineFilter, setTimelineFilter] = useState<
@@ -96,6 +99,11 @@ export function ParentOverviewTimelinePanel({
   const [ackError, setAckError] = useState<string | null>(null);
   const [ackErrorInfo, setAckErrorInfo] = useState<LocalizedErrorInfo | null>(null);
   const [highlightedEntityId, setHighlightedEntityId] = useState<string | null>(null);
+  const [behaviorData, setBehaviorData] = useState<ParentChildBehaviorResponse | null>(
+    initialBehaviorData ?? null,
+  );
+  const [behaviorLoading, setBehaviorLoading] = useState(false);
+  const [behaviorError, setBehaviorError] = useState<string | null>(null);
 
   const studentId = hub?.child.studentId;
   useEffect(() => {
@@ -106,6 +114,44 @@ export function ParentOverviewTimelinePanel({
     setAckErrorInfo(null);
     setHighlightedEntityId(null);
   }, [studentId]);
+
+  useEffect(() => {
+    if (!studentId) {
+      setBehaviorData(null);
+      setBehaviorError(null);
+      setBehaviorLoading(false);
+      return;
+    }
+    if (initialBehaviorData && initialBehaviorData.studentId === studentId) {
+      setBehaviorData(initialBehaviorData);
+      setBehaviorError(null);
+      setBehaviorLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setBehaviorData(null);
+    setBehaviorError(null);
+    setBehaviorLoading(true);
+    fetchParentChildBehavior(studentId, 20)
+      .then((res) => {
+        if (!cancelled) {
+          setBehaviorData(res);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setBehaviorError(t.parent.behaviorLoadError);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setBehaviorLoading(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [studentId, initialBehaviorData, t.parent.behaviorLoadError]);
 
   useEffect(() => {
     if (!focusEntityId || !hub || loading) return;
@@ -137,6 +183,18 @@ export function ParentOverviewTimelinePanel({
       setHighlightedEntityId(matchedTimeline.id);
       window.setTimeout(() => {
         safeScrollIntoView(document.getElementById(`parent-timeline-${matchedTimeline.id}`), {
+          behavior: "smooth",
+          block: "center",
+        });
+      }, 80);
+      onConsumeFocusEntity?.();
+      return;
+    }
+    const matchedClass = hub.enrolledClasses.some((c) => c.id === focusEntityId);
+    if (matchedClass) {
+      setHighlightedEntityId("parent-behavior-section");
+      window.setTimeout(() => {
+        safeScrollIntoView(document.getElementById("parent-behavior-section"), {
           behavior: "smooth",
           block: "center",
         });
@@ -574,10 +632,24 @@ export function ParentOverviewTimelinePanel({
                     {t.parent.todayCompanionTitle}
                   </h2>
                   <span
+                    data-testid="parent-today-attendance-badge"
                     className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${todayAttendanceMeta.cls}`}
                   >
                     {t.parent.todayAttendanceLabel}: {todayAttendanceMeta.label}
                   </span>
+                  {todaySummary.todayAttendanceAnomalies.length > 0 && (
+                    <span
+                      data-testid="parent-today-attendance-anomalies"
+                      className="rounded-full border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--tone-warning-ink)]"
+                    >
+                      {t.parent.todayAttendanceAnomalyPeriods.replace(
+                        "{periods}",
+                        todaySummary.todayAttendanceAnomalies
+                          .map((rec) => rec.periodLabel?.trim() || t.parent.attendanceFullDayLabel)
+                          .join(locale === "en" ? ", " : "、"),
+                      )}
+                    </span>
+                  )}
                 </div>
                 {onQuickLeave && (
                   <button
@@ -1173,6 +1245,120 @@ export function ParentOverviewTimelinePanel({
                       </div>
                     );
                   })}
+                </div>
+              )}
+            </section>
+
+            {/* Personal Classroom Behavior Points & Feedback (Privacy-Scoped to Bound Child Only) */}
+            <section
+              id="parent-behavior-section"
+              data-testid="parent-behavior-section"
+              className={`parent-editorial-card rounded-2xl p-5 transition ${
+                highlightedEntityId === "parent-behavior-section"
+                  ? "ring-2 ring-[var(--role-primary)]/40"
+                  : ""
+              }`}
+            >
+              <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <Award className="h-5 w-5 text-[var(--role-primary)]" />
+                    <h2 className="text-base font-bold text-[var(--ink-primary)]">
+                      {t.parent.behaviorPointsTitle}
+                    </h2>
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+                    {t.parent.behaviorPointsPrivacyHint}
+                  </p>
+                </div>
+                {behaviorData && (
+                  <span className="shrink-0 rounded-full bg-[var(--parent-soft-pill)] px-2.5 py-0.5 text-xs font-bold text-[var(--parent-soft-pill-ink)] tabular-nums">
+                    {behaviorData.totalPoints >= 0
+                      ? `+${behaviorData.totalPoints}`
+                      : behaviorData.totalPoints}
+                  </span>
+                )}
+              </div>
+
+              {behaviorLoading ? (
+                <p className="text-xs text-[var(--ink-muted)]">{t.common.loading}</p>
+              ) : behaviorError ? (
+                <p className="rounded-xl border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-3 py-2 text-xs text-[var(--tone-warning-ink)]">
+                  {behaviorError}
+                </p>
+              ) : !behaviorData || behaviorData.logs.length === 0 ? (
+                <p className="rounded-xl bg-[var(--parent-card-sub)] px-3.5 py-3 text-xs text-[var(--ink-muted)]">
+                  {t.parent.behaviorEmptyHint}
+                </p>
+              ) : (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-3 gap-2 text-center">
+                    <div className="rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] p-2.5">
+                      <p className="text-[11px] text-[var(--ink-secondary)]">
+                        {t.parent.behaviorTotalPointsLabel}
+                      </p>
+                      <p className="mt-0.5 text-lg font-bold text-[var(--ink-primary)] tabular-nums">
+                        {behaviorData.totalPoints >= 0
+                          ? `+${behaviorData.totalPoints}`
+                          : behaviorData.totalPoints}
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] p-2.5">
+                      <p className="text-[11px] text-[var(--tone-success-ink)]">
+                        {t.parent.behaviorPositiveCountLabel}
+                      </p>
+                      <p className="mt-0.5 text-lg font-bold text-[var(--tone-success-ink)] tabular-nums">
+                        {behaviorData.positiveCount}
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] p-2.5">
+                      <p className="text-[11px] text-[var(--tone-warning-ink)]">
+                        {t.parent.behaviorNeedsWorkCountLabel}
+                      </p>
+                      <p className="mt-0.5 text-lg font-bold text-[var(--tone-warning-ink)] tabular-nums">
+                        {behaviorData.needsWorkCount}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    {behaviorData.logs.slice(0, 8).map((log) => {
+                      const isPositive = log.category === "positive";
+                      const deltaLabel = log.delta >= 0 ? `+${log.delta}` : String(log.delta);
+                      return (
+                        <div
+                          key={log.id}
+                          className="rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-3 py-2.5 text-xs"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="font-semibold text-[var(--ink-primary)]">
+                                {pick(log.labelZh, log.labelEn || log.labelZh)}
+                              </p>
+                              {log.comment && (
+                                <p className="mt-0.5 text-[11px] text-[var(--ink-secondary)]">
+                                  {log.comment}
+                                </p>
+                              )}
+                              <p className="mt-1 text-[10px] text-[var(--ink-muted)] tabular-nums">
+                                {log.teacherName ? `${log.teacherName} · ` : ""}
+                                {formatLocalDateTime(log.createdAt, locale)}
+                              </p>
+                            </div>
+                            <span
+                              className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums ${
+                                isPositive
+                                  ? "bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
+                                  : "bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]"
+                              }`}
+                            >
+                              {isPositive ? deltaLabel : t.parent.behaviorNeedsWorkTag}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
             </section>
