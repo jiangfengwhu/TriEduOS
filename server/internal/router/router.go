@@ -204,6 +204,7 @@ func New(deps Dependencies) *gin.Engine {
 	aiRegistry.SetSchoolConfigResolver(schoolAISvc.ResolveSchoolAIConfig)
 
 	aiSvc := service.NewAIService(aiRegistry, aiRepo, classRepo, mistakeRepo, textbookSvc)
+	aiSvc.SetStorage(deps.Storage)
 	aiSvc.SetClassMistakesAnalyticsProvider(twSvc)
 	var aiMeteringStore repository.AIMeteringStore = deps.AIMeteringStore
 	if aiMeteringStore == nil {
@@ -326,6 +327,7 @@ func New(deps Dependencies) *gin.Engine {
 	searchHandler := handler.NewSearchHandler(searchStore, deps.Authenticator, isProd)
 
 	api := engine.Group("/api")
+	api.Use(middleware.SandboxReadOnlyMiddleware(deps.Authenticator))
 	api.Use(documentDeleteAuditMiddleware(auditSvc))
 	{
 		api.GET("/health", healthHandler(deps.Config, dbHealth, deps.Storage))

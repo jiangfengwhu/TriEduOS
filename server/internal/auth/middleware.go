@@ -18,10 +18,11 @@ const (
 	DefaultSessionCookieName = "trieduos_session"
 )
 
-// Authenticator validates opaque PostgreSQL stateful session tokens.
+// Authenticator validates opaque PostgreSQL stateful session tokens and short-lived read-only sandbox tokens.
 type Authenticator struct {
 	cookieName string
 	sessions   SessionResolver
+	sandbox    *SandboxSessionStore
 }
 
 // NewAuthenticator constructs an Authenticator backed by the PostgreSQL stateful session store.
@@ -32,7 +33,28 @@ func NewAuthenticator(cookieName string, sessions SessionResolver) *Authenticato
 	return &Authenticator{
 		cookieName: cookieName,
 		sessions:   sessions,
+		sandbox:    NewSandboxSessionStore(DefaultSandboxSessionTTL),
 	}
+}
+
+// IssueSandboxSession creates a short-lived read-only sandbox token for the requested role.
+func (a *Authenticator) IssueSandboxSession(role string) (*AuthUser, string, int, error) {
+	if a == nil || a.sandbox == nil {
+		return nil, "", 0, ErrTokenInvalid
+	}
+	user, token, ttl, err := a.sandbox.Issue(role)
+	if err != nil {
+		return nil, "", 0, err
+	}
+	return user, token, int(ttl.Seconds()), nil
+}
+
+// RevokeSandboxSession revokes a read-only sandbox token.
+func (a *Authenticator) RevokeSandboxSession(token string) {
+	if a == nil || a.sandbox == nil {
+		return
+	}
+	a.sandbox.Revoke(strings.TrimSpace(token))
 }
 
 // CookieName returns the configured session cookie name.
@@ -74,6 +96,13 @@ func (a *Authenticator) AuthenticateToken(ctx context.Context, token string) (*A
 	trimmed := strings.TrimSpace(token)
 	if trimmed == "" {
 		return nil, nil
+	}
+
+	if strings.HasPrefix(trimmed, SandboxTokenPrefix) && a.sandbox != nil {
+		if user := a.sandbox.Resolve(trimmed); user != nil {
+			return user, nil
+		}
+		return nil, ErrTokenInvalid
 	}
 
 	if a.sessions != nil {

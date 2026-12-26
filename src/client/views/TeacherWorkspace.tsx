@@ -603,6 +603,7 @@ export function TeacherWorkspace({
   const [createClassExpanded, setCreateClassExpanded] = useState(
     () => dashboard.classes.length === 0,
   );
+  const [showEmptySamplePreview, setShowEmptySamplePreview] = useState(false);
   const [newClassName, setNewClassName] = useState("");
   const [newGradeLevel, setNewGradeLevel] = useState<number>(8);
   const [newSubject, setNewSubject] = useState("");
@@ -1298,29 +1299,95 @@ export function TeacherWorkspace({
           />
 
           {dashboard.classes.length === 0 && (
-            <section className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[var(--role-border)] bg-[var(--role-soft)]/70 p-5 shadow-2xs">
-              <div className="flex items-start gap-3">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--role-primary)] text-white">
-                  <Sparkles className="h-5 w-5" />
+            <section className="space-y-4 rounded-2xl border border-[var(--role-border)] bg-[var(--role-soft)]/70 p-5 shadow-2xs">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div className="flex items-start gap-3">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--role-primary)] text-white">
+                    <Sparkles className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <h2 className="text-base font-semibold text-[var(--ink-primary)]">
+                      {t.teacher.onboardingTitle}
+                    </h2>
+                    <p className="mt-1 text-sm text-[var(--ink-secondary)]">
+                      {t.teacher.onboardingSubtitle}
+                    </p>
+                  </div>
                 </div>
-                <div>
-                  <h2 className="text-base font-semibold text-[var(--ink-primary)]">
-                    {t.teacher.onboardingTitle}
-                  </h2>
-                  <p className="mt-1 text-sm text-[var(--ink-secondary)]">{t.teacher.onboardingSubtitle}</p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="teacher-empty-try-exam-btn"
+                    onClick={handleQuickNewAssignment}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--role-border)] bg-[var(--surface-card)] px-3.5 py-2 text-xs font-semibold text-[var(--ink-primary)] transition hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                  >
+                    <ClipboardCheck className="h-3.5 w-3.5 text-[var(--role-primary)]" />
+                    <span>{t.teacher.onboardingTryExamBtn}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="teacher-empty-sample-data-btn"
+                    onClick={() => setShowEmptySamplePreview((prev) => !prev)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-3.5 py-2 text-xs font-semibold text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    <span>
+                      {showEmptySamplePreview
+                        ? t.teacher.onboardingHideSampleBtn
+                        : t.teacher.onboardingSampleDataBtn}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setClassesSubtab("roster");
+                      onChangeTab?.("classes");
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-4 py-2 text-sm font-semibold text-white transition hover:bg-[var(--role-primary-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                  >
+                    <span>{t.teacher.onboardingCreateClassCta}</span>
+                    <ArrowRight className="h-4 w-4" />
+                  </button>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setClassesSubtab("roster");
-                  onChangeTab?.("classes");
-                }}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-4 py-2 text-sm font-semibold text-white transition hover:bg-[var(--role-primary-hover)]"
-              >
-                <span>{t.teacher.onboardingCreateClassCta}</span>
-                <ArrowRight className="h-4 w-4" />
-              </button>
+
+              {showEmptySamplePreview && (
+                <div
+                  data-testid="teacher-empty-sample-preview"
+                  className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-4"
+                >
+                  <p className="text-xs font-semibold text-[var(--ink-primary)]">
+                    {t.teacher.onboardingSamplePreviewTitle}
+                  </p>
+                  <p className="mt-1 text-xs leading-relaxed text-[var(--ink-secondary)]">
+                    {t.teacher.onboardingSamplePreviewSubtitle}
+                  </p>
+                  <div className="mt-3 grid gap-2.5 sm:grid-cols-2">
+                    <div className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)]/70 p-3">
+                      <p className="text-xs font-semibold text-[var(--ink-primary)]">
+                        {locale === "en" ? "Grade 9 Class 3 · Mathematics" : "九年级（3）班 · 数学"}
+                      </p>
+                      <p className="mt-1 text-[11px] text-[var(--ink-secondary)]">
+                        {locale === "en"
+                          ? "36 students · Unit 21 Quadratic Equations Quiz (100 pts, 5 auto-split questions)"
+                          : "36 名学生 · 第 21 章一元二次方程单元测试（100 分，已自动拆分为 5 道结构化题目）"}
+                      </p>
+                    </div>
+                    <div className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)]/70 p-3">
+                      <p className="text-xs font-semibold text-[var(--ink-primary)]">
+                        {locale === "en"
+                          ? "Photo Homework AI Grading Sample"
+                          : "拍照作业视觉 AI 批改样例"}
+                      </p>
+                      <p className="mt-1 text-[11px] text-[var(--ink-secondary)]">
+                        {locale === "en"
+                          ? "Handwritten derivation recognized · Rubric-aligned score 88/100 · Feedback ready"
+                          : "已识别手写演算步骤 · 分项量规对齐 88/100 分 · 已生成错因诊断与鼓励评语"}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )}
             </section>
           )}
 

@@ -368,6 +368,7 @@ type SubmissionGradeContext struct {
 	StudentName             string
 	StudentNameEn           string
 	Content                 string
+	AttachmentKey           string
 }
 
 func (r *AIRepository) GetSubmissionGradeContext(ctx context.Context, submissionID string) (*SubmissionGradeContext, error) {
@@ -376,7 +377,7 @@ func (r *AIRepository) GetSubmissionGradeContext(ctx context.Context, submission
 	err := r.pool.QueryRow(ctx,
 		`SELECT s.id, s.assignment_id, a.class_id, gc.school_id, a.title_zh, a.title_en,
 		        a.description_zh, a.description_en, a.max_score, a.rubric_json,
-		        u.display_name, u.display_name_en, s.content
+		        u.display_name, u.display_name_en, s.content, COALESCE(s.attachment_key, '')
 		 FROM submissions s
 		 JOIN assignments a ON a.id = s.assignment_id
 		 JOIN grades_classes gc ON gc.id = a.class_id
@@ -388,7 +389,7 @@ func (r *AIRepository) GetSubmissionGradeContext(ctx context.Context, submission
 		&out.AssignmentTitleZh, &out.AssignmentTitleEn,
 		&out.AssignmentDescriptionZh, &out.AssignmentDescriptionEn,
 		&out.MaxScore, &rubricJSON,
-		&out.StudentName, &out.StudentNameEn, &out.Content,
+		&out.StudentName, &out.StudentNameEn, &out.Content, &out.AttachmentKey,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, apierror.NotFound("NOT_FOUND", "Submission not found")

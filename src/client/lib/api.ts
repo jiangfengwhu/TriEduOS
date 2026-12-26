@@ -78,6 +78,7 @@ import type {
   FsrsRating,
   GenerateAssignmentAIRequest,
   GenerateAssignmentAIResponse,
+  ParseExamResponse,
   GenerateLessonPlanRequest,
   GenerateLessonPlanResponse,
   GenerateParentWeeklyReportRequest,
@@ -652,6 +653,13 @@ export function loginAccount(payload: {
 
 export function loginDemoAccount(role: WorkspaceRole): Promise<AuthSessionResponse> {
   return requestJson<AuthSessionResponse>("/auth/demo", {
+    method: "POST",
+    body: JSON.stringify({ role }),
+  });
+}
+
+export function startSandboxTour(role: WorkspaceRole): Promise<AuthSessionResponse> {
+  return requestJson<AuthSessionResponse>("/auth/sandbox-tour", {
     method: "POST",
     body: JSON.stringify({ role }),
   });
@@ -1305,6 +1313,58 @@ export function generateAssignmentAI(
     method: "POST",
     body: JSON.stringify(payload),
   });
+}
+
+export interface ParseExamUploadPayload {
+  file: File;
+  subject?: string;
+  gradeLevel?: number;
+  stage?: string;
+  locale?: string;
+  maxScore?: number;
+  provider?: string;
+  model?: string;
+  apiKey?: string;
+  baseUrl?: string;
+}
+
+export async function parseExamToAssignmentApi(
+  payload: ParseExamUploadPayload,
+): Promise<ParseExamResponse> {
+  const formData = new FormData();
+  formData.append("file", payload.file);
+  if (payload.subject) formData.append("subject", payload.subject);
+  if (payload.gradeLevel) formData.append("gradeLevel", String(payload.gradeLevel));
+  if (payload.stage) formData.append("stage", payload.stage);
+  if (payload.locale) formData.append("locale", payload.locale);
+  if (payload.maxScore) formData.append("maxScore", String(payload.maxScore));
+  if (payload.provider) formData.append("provider", payload.provider);
+  if (payload.model) formData.append("model", payload.model);
+  if (payload.apiKey) formData.append("apiKey", payload.apiKey);
+  if (payload.baseUrl) formData.append("baseUrl", payload.baseUrl);
+
+  const response = await fetch("/api/ai/assignments/parse-exam", {
+    method: "POST",
+    body: formData,
+    credentials: "include",
+  });
+  const text = await response.text();
+  let parsed: unknown = null;
+  try {
+    parsed = text ? JSON.parse(text) : null;
+  } catch {
+    parsed = null;
+  }
+  if (!response.ok) {
+    const errObj = (parsed as { error?: { code?: string; message?: string; requestId?: string } } | null)?.error;
+    const message = errObj?.message || `HTTP ${response.status}`;
+    const err = new Error(message) as Error & { code?: string; status?: number; requestId?: string };
+    err.code = errObj?.code;
+    err.status = response.status;
+    err.requestId = errObj?.requestId;
+    throw err;
+  }
+  return parsed as ParseExamResponse;
 }
 
 export function listClassAssignments(

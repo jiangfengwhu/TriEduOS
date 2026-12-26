@@ -217,6 +217,8 @@ export interface TranslationDictionary {
     forgotPasswordDegradedTitle: string;
     forgotPasswordDegradedHint: string;
     forgotPasswordUseTokenCta: string;
+    adminResetTokenLink: string;
+    adminResetTokenHint: string;
     hasResetTokenLink: string;
     backToSignIn: string;
     resetPasswordTitle: string;
@@ -284,6 +286,12 @@ export interface TranslationDictionary {
     roleMismatchDismissBtn: string;
     rolePerspectiveLabel: string;
     quickDemoCompactTitle: string;
+    sandboxTourTitle: string;
+    sandboxTourBadge: string;
+    sandboxTourHint: string;
+    sandboxTourTeacherBtn: string;
+    sandboxTourStudentBtn: string;
+    sandboxTourParentBtn: string;
     previewTeacherTitle: string;
     previewTeacherTag: string;
     previewTeacherMetric: string;
@@ -434,6 +442,11 @@ export interface TranslationDictionary {
     onboardingTitle: string;
     onboardingSubtitle: string;
     onboardingCreateClassCta: string;
+    onboardingTryExamBtn: string;
+    onboardingSampleDataBtn: string;
+    onboardingHideSampleBtn: string;
+    onboardingSamplePreviewTitle: string;
+    onboardingSamplePreviewSubtitle: string;
     noAssignmentsYet: string;
     onboardingCreateAssignmentCta: string;
     // Phase 2: Teacher Super Workbench
@@ -493,6 +506,13 @@ export interface TranslationDictionary {
     asgNoAttachment: string;
     asgAiTopicLabel: string;
     asgAiGenerateBtn: string;
+    asgExamImportTitle: string;
+    asgExamImportSubtitle: string;
+    asgExamImportBtn: string;
+    asgExamImportingBtn: string;
+    asgExamPreviewTitle: string;
+    asgExamApplyBtn: string;
+    asgExamDiscardBtn: string;
     asgAiGeneratingBtn: string;
     asgSaveDraftBtn: string;
     asgPublishBtn: string;
@@ -1020,6 +1040,14 @@ export interface TranslationDictionary {
     chatRefreshingBtn: string;
     chatAutoSyncHint: string;
     noLinkedChildrenCompact: string;
+    sampleWeeklyReportToggleBtn: string;
+    sampleWeeklyReportHideBtn: string;
+    sampleWeeklyReportBadge: string;
+    sampleWeeklyReportTitle: string;
+    sampleWeeklyReportSummary: string;
+    sampleWeeklyReportHighlight1: string;
+    sampleWeeklyReportHighlight2: string;
+    sampleWeeklyReportNextStep: string;
     chatFallbackTeacherNotice: string;
     textbookWeakPointBadge: string;
     textbookAskAiBtn: string;

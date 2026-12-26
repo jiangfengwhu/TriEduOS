@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math"
 	"net/http"
@@ -297,6 +298,7 @@ func (h *AIHandler) RegisterRoutes(api *gin.RouterGroup) {
 	// Teacher AI endpoints
 	api.POST("/teacher/lesson-plans/generate", teacherOrAdmin, h.governMiddleware("teacher.lesson_plan"), h.generateLessonPlan)
 	api.POST("/teacher/assignments/generate", teacherOrAdmin, h.governMiddleware("teacher.assignment"), h.generateAssignment)
+	api.POST("/ai/assignments/parse-exam", teacherOrAdmin, h.governMiddleware("teacher.parse_exam"), h.parseExamToAssignment)
 	api.POST("/submissions/:submissionId/ai-grade", teacherOrAdmin, h.governMiddleware("teacher.ai_grade"), h.aiGradeSubmission)
 
 	// Student Mistake Photo Vision & Targeted Practice
@@ -790,6 +792,70 @@ func (h *AIHandler) generateAssignment(c *gin.Context) {
 		return
 	}
 	res, err := h.svc.GenerateAssignment(c.Request.Context(), user, in)
+	if err == nil {
+		setAIObservabilityHeaders(c, string(res.Provider), res.Model, res.UsedFallback)
+	}
+	h.writeJSON(c, http.StatusOK, res, mapAISecurityError(err))
+}
+
+func (h *AIHandler) parseExamToAssignment(c *gin.Context) {
+	user := h.currentUser(c)
+	var in service.ParseExamRequest
+
+	contentType := strings.ToLower(strings.TrimSpace(c.ContentType()))
+	if strings.HasPrefix(contentType, "multipart/form-data") {
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, service.MaxExamUploadBytes+2*1024*1024)
+		fileHeader, err := c.FormFile("file")
+		if err != nil {
+			h.writeError(c, apierror.BadRequest("VALIDATION_ERROR", "请通过 file 字段上传 PDF、DOCX 或试卷图片。"))
+			return
+		}
+		if fileHeader.Size > service.MaxExamUploadBytes {
+			h.writeError(c, apierror.BadRequest("PAYLOAD_TOO_LARGE", fmt.Sprintf("试卷文件超过 %dMB 上限，请压缩后重试。", service.MaxExamUploadBytes/(1024*1024))))
+			return
+		}
+		f, err := fileHeader.Open()
+		if err != nil {
+			h.writeError(c, apierror.BadRequest("VALIDATION_ERROR", "无法读取上传的试卷文件。"))
+			return
+		}
+		defer func() { _ = f.Close() }()
+		data, err := io.ReadAll(io.LimitReader(f, service.MaxExamUploadBytes+1))
+		if err != nil {
+			h.writeError(c, apierror.BadRequest("VALIDATION_ERROR", "读取试卷文件内容失败。"))
+			return
+		}
+		if len(data) > service.MaxExamUploadBytes {
+			h.writeError(c, apierror.BadRequest("PAYLOAD_TOO_LARGE", fmt.Sprintf("试卷文件超过 %dMB 上限，请压缩后重试。", service.MaxExamUploadBytes/(1024*1024))))
+			return
+		}
+		in.FileBytes = data
+		in.FileName = fileHeader.Filename
+		in.MimeType = fileHeader.Header.Get("Content-Type")
+		in.Subject = strings.TrimSpace(c.PostForm("subject"))
+		in.Stage = strings.TrimSpace(c.PostForm("stage"))
+		in.Locale = strings.TrimSpace(c.PostForm("locale"))
+		in.Provider = strings.TrimSpace(c.PostForm("provider"))
+		in.Model = strings.TrimSpace(c.PostForm("model"))
+		in.APIKey = strings.TrimSpace(c.PostForm("apiKey"))
+		in.BaseURL = strings.TrimSpace(c.PostForm("baseUrl"))
+		if g, err := strconv.Atoi(strings.TrimSpace(c.PostForm("gradeLevel"))); err == nil && g > 0 {
+			in.GradeLevel = g
+		}
+		if ms, err := strconv.Atoi(strings.TrimSpace(c.PostForm("maxScore"))); err == nil && ms > 0 {
+			in.MaxScore = ms
+		}
+	} else {
+		if !h.bindJSONWithLimit(c, &in, false, apierror.LargePayloadMaxJSONBodyBytes) {
+			return
+		}
+	}
+
+	if err := h.validateOptionalBaseURL(in.BaseURL); err != nil {
+		h.writeError(c, err)
+		return
+	}
+	res, err := h.svc.ParseExamToAssignment(c.Request.Context(), user, in)
 	if err == nil {
 		setAIObservabilityHeaders(c, string(res.Provider), res.Model, res.UsedFallback)
 	}
