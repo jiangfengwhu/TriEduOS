@@ -210,7 +210,7 @@ func AssertParentLinkedToChild(ctx context.Context, execCtx *ToolExecutionContex
 }
 
 func AssertCanAccessDocument(ctx context.Context, execCtx *ToolExecutionContext, documentID string) error {
-	if execCtx.Services == nil || execCtx.Services.TextbookRepo == nil {
+	if execCtx == nil || execCtx.Services == nil || execCtx.Services.TextbookRepo == nil {
 		return NewGuardError(http.StatusServiceUnavailable, "DB_UNAVAILABLE", "Database pool is not available")
 	}
 	doc, err := execCtx.Services.TextbookRepo.GetDocumentByID(ctx, documentID)
@@ -220,15 +220,48 @@ func AssertCanAccessDocument(ctx context.Context, execCtx *ToolExecutionContext,
 	if doc == nil {
 		return NewGuardError(http.StatusNotFound, "NOT_FOUND", fmt.Sprintf(`Document %q was not found`, documentID))
 	}
+	return assertCanAccessDocumentRecord(ctx, execCtx, doc, documentID, AssertCanReadClass)
+}
+
+func assertCanAccessDocumentRecord(
+	ctx context.Context,
+	execCtx *ToolExecutionContext,
+	doc *repository.TextbookDocumentItem,
+	documentID string,
+	checkClassRead func(context.Context, *ToolExecutionContext, string) error,
+) error {
 	if err := AssertSameSchool(execCtx.User, doc.SchoolID, fmt.Sprintf(`document %q`, documentID)); err != nil {
 		return err
 	}
-	if doc.ClassID != nil && *doc.ClassID != "" && execCtx.User.Role != "admin" {
-		if err := AssertCanReadClass(ctx, execCtx, *doc.ClassID); err != nil {
-			if doc.UploaderID != execCtx.User.ID {
-				return NewGuardError(http.StatusForbidden, "FORBIDDEN", "You do not have permission to access this document", map[string]any{"documentId": documentID})
-			}
+	if execCtx.User.Role == "admin" || doc.UploaderID == execCtx.User.ID {
+		return nil
+	}
+	classID := ""
+	if doc.ClassID != nil {
+		classID = strings.TrimSpace(*doc.ClassID)
+	}
+	if classID == "" {
+		if doc.SourceType == "courseware" && execCtx.User.Role != "teacher" {
+			return NewGuardError(
+				http.StatusForbidden,
+				"FORBIDDEN",
+				"You do not have permission to access this document",
+				map[string]any{"documentId": documentID},
+			)
 		}
+		return nil
+	}
+	if err := checkClassRead(ctx, execCtx, classID); err != nil {
+		var ge *GuardError
+		if errors.As(err, &ge) && (ge.Status == http.StatusForbidden || ge.Status == http.StatusNotFound) {
+			return NewGuardError(
+				http.StatusForbidden,
+				"FORBIDDEN",
+				"You do not have permission to access this document",
+				map[string]any{"documentId": documentID},
+			)
+		}
+		return err
 	}
 	return nil
 }

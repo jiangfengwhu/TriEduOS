@@ -233,9 +233,109 @@ func TestSearchResponseJSONContract(t *testing.T) {
 }
 
 func TestSearchTextbooksSQL_ExcludesBuiltinTextbookDocuments(t *testing.T) {
-	if !strings.Contains(searchTextbooksSQL, "COALESCE(td.r2_key, '') NOT LIKE 'builtin-textbooks/%'") {
-		t.Fatalf("expected searchTextbooksSQL to exclude builtin-textbooks/%% documents, got:\n%s", searchTextbooksSQL)
+	roleCases := []struct {
+		role         string
+		mustContain  []string
+		mustNotMatch []string
+	}{
+		{
+			role: "admin",
+			mustContain: []string{
+				"FROM textbooks tb",
+				"COALESCE(td.r2_key, '') NOT LIKE 'builtin-textbooks/%'",
+				"td.school_id = $1",
+				"LIMIT $3",
+			},
+			mustNotMatch: []string{
+				"source_type <> 'courseware'",
+				"class_enrollments",
+				"parent_student_links",
+			},
+		},
+		{
+			role: "teacher",
+			mustContain: []string{
+				"FROM textbooks tb",
+				"COALESCE(td.r2_key, '') NOT LIKE 'builtin-textbooks/%'",
+				"td.school_id = $1",
+				"td.uploader_user_id = $2",
+				"NULLIF(BTRIM(td.class_id), '') IS NULL",
+				TeacherClassIDExistsPredicate("td.class_id", "$2", "$1", false),
+				"LIMIT $4",
+			},
+			mustNotMatch: []string{
+				"source_type <> 'courseware'",
+			},
+		},
+		{
+			role: "student",
+			mustContain: []string{
+				"FROM textbooks tb",
+				"COALESCE(td.r2_key, '') NOT LIKE 'builtin-textbooks/%'",
+				"td.school_id = $1",
+				"td.uploader_user_id = $2",
+				"NULLIF(BTRIM(td.class_id), '') IS NULL AND td.source_type <> 'courseware'",
+				"FROM class_enrollments ce",
+				"JOIN grades_classes gc ON gc.id = ce.class_id",
+				"ce.class_id = td.class_id AND ce.student_user_id = $2 AND gc.school_id = $1",
+				"LIMIT $4",
+			},
+		},
+		{
+			role: "parent",
+			mustContain: []string{
+				"FROM textbooks tb",
+				"COALESCE(td.r2_key, '') NOT LIKE 'builtin-textbooks/%'",
+				"td.school_id = $1",
+				"td.uploader_user_id = $2",
+				"NULLIF(BTRIM(td.class_id), '') IS NULL AND td.source_type <> 'courseware'",
+				"FROM parent_student_links psl",
+				"JOIN class_enrollments ce ON ce.student_user_id = psl.student_user_id",
+				"JOIN grades_classes gc ON gc.id = ce.class_id",
+				"psl.parent_user_id = $2 AND ce.class_id = td.class_id AND gc.school_id = $1",
+				"LIMIT $4",
+			},
+		},
 	}
+
+	for _, tc := range roleCases {
+		t.Run("role_"+tc.role, func(t *testing.T) {
+			sqlQuery := buildSearchTextbooksSQL(tc.role)
+			if sqlQuery == "" {
+				t.Fatalf("expected non-empty SQL for role %q", tc.role)
+			}
+			for _, sub := range tc.mustContain {
+				if !strings.Contains(sqlQuery, sub) {
+					t.Errorf("role %q SQL missing expected clause %q:\n%s", tc.role, sub, sqlQuery)
+				}
+			}
+			for _, forbid := range tc.mustNotMatch {
+				if strings.Contains(sqlQuery, forbid) {
+					t.Errorf("role %q SQL should not contain %q:\n%s", tc.role, forbid, sqlQuery)
+				}
+			}
+		})
+	}
+
+	t.Run("unknown_role_fail_closed", func(t *testing.T) {
+		for _, role := range []string{"", "guest", "superadmin"} {
+			if got := buildSearchTextbooksSQL(role); got != "" {
+				t.Errorf("buildSearchTextbooksSQL(%q) must return empty string (fail-closed), got:\n%s", role, got)
+			}
+			repo := NewSearchRepository(nil)
+			items, err := repo.searchTextbooks(context.Background(), &auth.AuthUser{
+				ID:       "usr_unknown",
+				Role:     role,
+				SchoolID: "sch_alpha",
+			}, "%数学%", 10)
+			if err != nil {
+				t.Errorf("searchTextbooks(%q) unexpected error: %v", role, err)
+			}
+			if items == nil || len(items) != 0 {
+				t.Errorf("searchTextbooks(%q) expected non-nil empty slice, got %#v", role, items)
+			}
+		}
+	})
 }
 
 func setupSearchPostgresTestPool(t *testing.T) (*pgxpool.Pool, string) {
@@ -620,6 +720,152 @@ func TestSearchRepository_Postgres_ExplainUsesTrgmAndJsonbIndexes(t *testing.T) 
 			plan := strings.Join(lines, "\n")
 			if !strings.Contains(plan, tc.expectedIndex) {
 				t.Errorf("expected query plan to use index %q, got:\n%s", tc.expectedIndex, plan)
+			}
+		})
+	}
+}
+
+func TestSearchRepository_Postgres_TextbookAccessMatrix(t *testing.T) {
+	pool, _ := setupSearchPostgresTestPool(t)
+	ctx := context.Background()
+	repo := NewSearchRepository(pool)
+
+	const keyword = "量子矩阵"
+	setupSQL := []string{
+		`INSERT INTO schools (id, name, name_en, code) VALUES
+		  ('sch_tb_other', '外校矩阵学校', 'Other Matrix School', 'SCH-TB-OTHER')`,
+		`INSERT INTO users (id, school_id, email, role, display_name, display_name_en) VALUES
+		  ('usr_tb_admin', 'sch_triedu_01', 'tb_admin@triedu.cn', 'admin', '教材管理员', 'TB Admin'),
+		  ('usr_tb_teacher_assigned', 'sch_triedu_01', 'tb_ta@triedu.cn', 'teacher', '任课教师', 'Assigned Teacher'),
+		  ('usr_tb_teacher_unassigned', 'sch_triedu_01', 'tb_tu@triedu.cn', 'teacher', '非任课教师', 'Unassigned Teacher'),
+		  ('usr_tb_student', 'sch_triedu_01', 'tb_stu@triedu.cn', 'student', '矩阵学生', 'Matrix Student'),
+		  ('usr_tb_parent', 'sch_triedu_01', 'tb_par@triedu.cn', 'parent', '矩阵家长', 'Matrix Parent'),
+		  ('usr_tb_other_teacher', 'sch_tb_other', 'tb_other@other.cn', 'teacher', '外校教师', 'Other Teacher')`,
+		`INSERT INTO grades_classes (id, school_id, stage, grade_level, class_name, class_name_en, subject, academic_year, homeroom_teacher_id) VALUES
+		  ('cls_tb_a', 'sch_triedu_01', 'middle', 8, '矩阵A班', 'Matrix Class A', '数学', '2025-2026', 'usr_tb_teacher_assigned'),
+		  ('cls_tb_b', 'sch_triedu_01', 'middle', 8, '矩阵B班', 'Matrix Class B', '数学', '2025-2026', 'usr_tb_admin'),
+		  ('cls_tb_other', 'sch_tb_other', 'middle', 8, '外校矩阵班', 'Other Matrix Class', '数学', '2025-2026', 'usr_tb_other_teacher')`,
+		`INSERT INTO class_enrollments (id, class_id, student_user_id) VALUES
+		  ('enr_tb_stu_a', 'cls_tb_a', 'usr_tb_student')`,
+		`INSERT INTO parent_student_links (id, parent_user_id, student_user_id, relationship, is_primary) VALUES
+		  ('psl_tb_par_stu', 'usr_tb_parent', 'usr_tb_student', 'mother', 1)`,
+		`INSERT INTO textbook_documents (id, school_id, uploader_user_id, class_id, r2_key, filename, mime_type, source_type, summary_text) VALUES
+		  ('td_mtx_school_cw', 'sch_triedu_01', 'usr_tb_teacher_assigned', NULL, 'r2/mtx_school_cw.pdf', '量子矩阵校级课件.pdf', 'application/pdf', 'courseware', '校级教师课件'),
+		  ('td_mtx_blank_cw', 'sch_triedu_01', 'usr_tb_teacher_assigned', '   ', 'r2/mtx_blank_cw.pdf', '量子矩阵空白班课件.pdf', 'application/pdf', 'courseware', '空白class_id校级课件'),
+		  ('td_mtx_school_tb', 'sch_triedu_01', 'usr_tb_teacher_assigned', NULL, 'r2/mtx_school_tb.pdf', '量子矩阵校级教材.pdf', 'application/pdf', 'textbook', '校级公共教材'),
+		  ('td_mtx_blank_tb', 'sch_triedu_01', 'usr_tb_teacher_assigned', '  ', 'r2/mtx_blank_tb.pdf', '量子矩阵空白班教材.pdf', 'application/pdf', 'textbook', '空白class_id校级教材'),
+		  ('td_mtx_class_a', 'sch_triedu_01', 'usr_tb_teacher_assigned', 'cls_tb_a', 'r2/mtx_class_a.pdf', '量子矩阵A班讲义.pdf', 'application/pdf', 'courseware', 'A班专属讲义'),
+		  ('td_mtx_class_b', 'sch_triedu_01', 'usr_tb_admin', 'cls_tb_b', 'r2/mtx_class_b.pdf', '量子矩阵B班讲义.pdf', 'application/pdf', 'courseware', 'B班专属讲义'),
+		  ('td_mtx_unassigned_own', 'sch_triedu_01', 'usr_tb_teacher_unassigned', 'cls_tb_b', 'r2/mtx_unassigned_own.pdf', '量子矩阵自传讲义.pdf', 'application/pdf', 'courseware', '非任课教师本人上传'),
+		  ('td_mtx_builtin', 'sch_triedu_01', 'usr_tb_admin', NULL, 'builtin-textbooks/mtx_builtin.pdf', '量子矩阵内置教材.pdf', 'application/pdf', 'textbook', '内置教材排除'),
+		  ('td_mtx_other_school', 'sch_tb_other', 'usr_tb_other_teacher', 'cls_tb_other', 'r2/mtx_other.pdf', '量子矩阵外校讲义.pdf', 'application/pdf', 'courseware', '外校讲义')`,
+	}
+	for _, stmt := range setupSQL {
+		if _, err := pool.Exec(ctx, stmt); err != nil {
+			t.Fatalf("seed SQL failed: %v\nSQL: %s", err, stmt)
+		}
+	}
+
+	cases := []struct {
+		name   string
+		user   *auth.AuthUser
+		want   []string
+		forbid []string
+	}{
+		{
+			name: "admin_sees_all_non_builtin_school_docs",
+			user: &auth.AuthUser{ID: "usr_tb_admin", Role: "admin", SchoolID: "sch_triedu_01"},
+			want: []string{
+				"td_mtx_school_cw", "td_mtx_blank_cw",
+				"td_mtx_school_tb", "td_mtx_blank_tb",
+				"td_mtx_class_a", "td_mtx_class_b", "td_mtx_unassigned_own",
+			},
+			forbid: []string{"td_mtx_builtin", "td_mtx_other_school"},
+		},
+		{
+			name: "assigned_teacher_sees_school_docs_and_own_class",
+			user: &auth.AuthUser{ID: "usr_tb_teacher_assigned", Role: "teacher", SchoolID: "sch_triedu_01"},
+			want: []string{
+				"td_mtx_school_cw", "td_mtx_blank_cw",
+				"td_mtx_school_tb", "td_mtx_blank_tb",
+				"td_mtx_class_a",
+			},
+			forbid: []string{"td_mtx_class_b", "td_mtx_unassigned_own", "td_mtx_builtin", "td_mtx_other_school"},
+		},
+		{
+			name: "unassigned_teacher_sees_school_docs_and_own_uploads_only",
+			user: &auth.AuthUser{ID: "usr_tb_teacher_unassigned", Role: "teacher", SchoolID: "sch_triedu_01"},
+			want: []string{
+				"td_mtx_school_cw", "td_mtx_blank_cw",
+				"td_mtx_school_tb", "td_mtx_blank_tb",
+				"td_mtx_unassigned_own",
+			},
+			forbid: []string{"td_mtx_class_a", "td_mtx_class_b", "td_mtx_builtin", "td_mtx_other_school"},
+		},
+		{
+			name: "student_sees_school_textbook_and_enrolled_class_only",
+			user: &auth.AuthUser{ID: "usr_tb_student", Role: "student", SchoolID: "sch_triedu_01"},
+			want: []string{
+				"td_mtx_school_tb", "td_mtx_blank_tb",
+				"td_mtx_class_a",
+			},
+			forbid: []string{
+				"td_mtx_school_cw", "td_mtx_blank_cw",
+				"td_mtx_class_b", "td_mtx_unassigned_own",
+				"td_mtx_builtin", "td_mtx_other_school",
+			},
+		},
+		{
+			name: "parent_sees_school_textbook_and_child_class_only",
+			user: &auth.AuthUser{ID: "usr_tb_parent", Role: "parent", SchoolID: "sch_triedu_01"},
+			want: []string{
+				"td_mtx_school_tb", "td_mtx_blank_tb",
+				"td_mtx_class_a",
+			},
+			forbid: []string{
+				"td_mtx_school_cw", "td_mtx_blank_cw",
+				"td_mtx_class_b", "td_mtx_unassigned_own",
+				"td_mtx_builtin", "td_mtx_other_school",
+			},
+		},
+		{
+			name: "cross_school_teacher_isolated_to_other_school",
+			user: &auth.AuthUser{ID: "usr_tb_other_teacher", Role: "teacher", SchoolID: "sch_tb_other"},
+			want: []string{"td_mtx_other_school"},
+			forbid: []string{
+				"td_mtx_school_cw", "td_mtx_blank_cw",
+				"td_mtx_school_tb", "td_mtx_blank_tb",
+				"td_mtx_class_a", "td_mtx_class_b", "td_mtx_unassigned_own",
+				"td_mtx_builtin",
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp, err := repo.Search(ctx, tc.user, SearchParams{
+				Query: keyword,
+				Limit: 20,
+				Types: []SearchEntityType{SearchEntityTextbook},
+			})
+			if err != nil {
+				t.Fatalf("Search failed: %v", err)
+			}
+			gotIDs := make([]string, 0, len(resp.Items))
+			for _, item := range resp.Items {
+				if item.EntityType == SearchEntityTextbook {
+					gotIDs = append(gotIDs, item.ID)
+				}
+			}
+			for _, wantID := range tc.want {
+				if !slices.Contains(gotIDs, wantID) {
+					t.Errorf("expected textbook doc %q, got %v", wantID, gotIDs)
+				}
+			}
+			for _, forbidID := range tc.forbid {
+				if slices.Contains(gotIDs, forbidID) {
+					t.Errorf("must NOT return textbook doc %q, got %v", forbidID, gotIDs)
+				}
 			}
 		})
 	}

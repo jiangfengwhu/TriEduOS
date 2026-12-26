@@ -769,7 +769,57 @@ func (r *SearchRepository) searchStudents(
 	return items, rows.Err()
 }
 
-const searchTextbooksSQL = `SELECT id, title_zh, title_en, subtitle_zh, subtitle_en, snippet
+func buildSearchTextbooksSQL(role string) string {
+	var (
+		accessClause string
+		patternParam string
+		limitParam   string
+	)
+	switch role {
+	case "admin":
+		patternParam = "$2"
+		limitParam = "$3"
+	case "teacher":
+		accessClause = `
+		     AND (
+		       td.uploader_user_id = $2
+		       OR NULLIF(BTRIM(td.class_id), '') IS NULL
+		       OR ` + TeacherClassIDExistsPredicate("td.class_id", "$2", "$1", false) + `
+		     )`
+		patternParam = "$3"
+		limitParam = "$4"
+	case "student":
+		accessClause = `
+		     AND (
+		       td.uploader_user_id = $2
+		       OR (NULLIF(BTRIM(td.class_id), '') IS NULL AND td.source_type <> 'courseware')
+		       OR EXISTS (
+		         SELECT 1 FROM class_enrollments ce
+		         JOIN grades_classes gc ON gc.id = ce.class_id
+		         WHERE ce.class_id = td.class_id AND ce.student_user_id = $2 AND gc.school_id = $1
+		       )
+		     )`
+		patternParam = "$3"
+		limitParam = "$4"
+	case "parent":
+		accessClause = `
+		     AND (
+		       td.uploader_user_id = $2
+		       OR (NULLIF(BTRIM(td.class_id), '') IS NULL AND td.source_type <> 'courseware')
+		       OR EXISTS (
+		         SELECT 1 FROM parent_student_links psl
+		         JOIN class_enrollments ce ON ce.student_user_id = psl.student_user_id
+		         JOIN grades_classes gc ON gc.id = ce.class_id
+		         WHERE psl.parent_user_id = $2 AND ce.class_id = td.class_id AND gc.school_id = $1
+		       )
+		     )`
+		patternParam = "$3"
+		limitParam = "$4"
+	default:
+		return ""
+	}
+
+	return fmt.Sprintf(`SELECT id, title_zh, title_en, subtitle_zh, subtitle_en, snippet
 		 FROM (
 		   SELECT tb.id,
 		          tb.title_zh,
@@ -779,12 +829,12 @@ const searchTextbooksSQL = `SELECT id, title_zh, title_en, subtitle_zh, subtitle
 		          tb.curriculum_standard_zh AS snippet,
 		          0 AS sort_bucket
 		   FROM textbooks tb
-		   WHERE tb.title_zh ILIKE $2 ESCAPE '\'
-		      OR tb.title_en ILIKE $2 ESCAPE '\'
-		      OR tb.subject_zh ILIKE $2 ESCAPE '\'
-		      OR tb.subject_en ILIKE $2 ESCAPE '\'
-		      OR tb.edition_name ILIKE $2 ESCAPE '\'
-		      OR tb.curriculum_standard_zh ILIKE $2 ESCAPE '\'
+		   WHERE tb.title_zh ILIKE %[1]s ESCAPE '\'
+		      OR tb.title_en ILIKE %[1]s ESCAPE '\'
+		      OR tb.subject_zh ILIKE %[1]s ESCAPE '\'
+		      OR tb.subject_en ILIKE %[1]s ESCAPE '\'
+		      OR tb.edition_name ILIKE %[1]s ESCAPE '\'
+		      OR tb.curriculum_standard_zh ILIKE %[1]s ESCAPE '\'
 		   UNION ALL
 		   SELECT td.id,
 		          td.filename AS title_zh,
@@ -795,14 +845,15 @@ const searchTextbooksSQL = `SELECT id, title_zh, title_en, subtitle_zh, subtitle
 		          1 AS sort_bucket
 		   FROM textbook_documents td
 		   WHERE td.school_id = $1
-		     AND COALESCE(td.r2_key, '') NOT LIKE 'builtin-textbooks/%'
+		     AND COALESCE(td.r2_key, '') NOT LIKE 'builtin-textbooks/%%'%[3]s
 		     AND (
-		       td.filename ILIKE $2 ESCAPE '\'
-		       OR td.summary_text ILIKE $2 ESCAPE '\'
+		       td.filename ILIKE %[1]s ESCAPE '\'
+		       OR td.summary_text ILIKE %[1]s ESCAPE '\'
 		     )
 		 ) combined
 		 ORDER BY sort_bucket ASC, title_zh ASC
-		 LIMIT $3`
+		 LIMIT %[2]s`, patternParam, limitParam, accessClause)
+}
 
 func (r *SearchRepository) searchTextbooks(
 	ctx context.Context,
@@ -810,12 +861,20 @@ func (r *SearchRepository) searchTextbooks(
 	pattern string,
 	limit int,
 ) ([]SearchResultItem, error) {
-	// 同时支持内置教材目录（公共课标目录）与本校上传的讲义文档（按 school_id 严格隔离，排除内置教材自动建档记录）。
-	rows, err := r.pool.Query(
-		ctx,
-		searchTextbooksSQL,
-		user.SchoolID, pattern, limit,
-	)
+	if user == nil {
+		return []SearchResultItem{}, nil
+	}
+	sqlQuery := buildSearchTextbooksSQL(user.Role)
+	if sqlQuery == "" {
+		return []SearchResultItem{}, nil
+	}
+	args := []any{user.SchoolID, user.ID, pattern, limit}
+	if user.Role == "admin" {
+		args = []any{user.SchoolID, pattern, limit}
+	}
+
+	// 同时支持内置教材目录（公共课标目录）与本校上传的讲义文档（按角色、课件类型与班级归属严格隔离，排除内置教材自动建档记录）。
+	rows, err := r.pool.Query(ctx, sqlQuery, args...)
 	if err != nil {
 		return nil, fmt.Errorf("search textbooks: %w", err)
 	}
