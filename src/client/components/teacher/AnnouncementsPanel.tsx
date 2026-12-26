@@ -39,6 +39,7 @@ import { useConfirm } from "../ui/ConfirmDialog";
 import { Dialog } from "../ui/Dialog";
 import { FileUploadDropzone } from "../ui/FileUploadDropzone";
 import { CardListSkeleton, ContentFadeIn } from "../ui/Skeleton";
+import { InlineAIPolishTextarea } from "../common/InlineAIPolishTextarea";
 
 interface AnnouncementsPanelProps {
   classes: SchoolClassSummary[];
@@ -414,12 +415,14 @@ export function AnnouncementsPanel({
             <label className="mb-1 block text-xs font-medium text-slate-600">
               {t.teacher.announcementBodyLabel}
             </label>
-            <textarea
+            <InlineAIPolishTextarea
               rows={4}
               required
               value={annBody}
-              onChange={(e) => setAnnBody(e.target.value)}
+              onValueChange={setAnnBody}
               placeholder={t.teacher.announcementBodyPlaceholder}
+              contextHint={locale === "en" ? "School/Class Announcement Body" : "家校公告正文"}
+              testId="announcement-create-body-polish"
               className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
             />
           </div>
@@ -901,12 +904,14 @@ export function AnnouncementsPanel({
                 <label className="mb-1 block text-xs font-medium text-slate-600">
                   {t.teacher.announcementBodyLabel}
                 </label>
-                <textarea
+                <InlineAIPolishTextarea
                   rows={4}
                   required
                   value={editBody}
-                  onChange={(e) => setEditBody(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm"
+                  onValueChange={setEditBody}
+                  contextHint={locale === "en" ? "Edit School/Class Announcement Body" : "编辑家校公告正文"}
+                  testId="announcement-edit-body-polish"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                 />
               </div>
               <div className="grid grid-cols-2 gap-3">

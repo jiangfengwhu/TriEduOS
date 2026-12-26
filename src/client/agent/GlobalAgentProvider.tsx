@@ -20,6 +20,7 @@ import type {
   AuthUser,
   ClientAISettings,
   NotificationItem,
+  UserRole,
   WorkspaceRole,
 } from "../../shared/types";
 import type { TutorLaunchContext } from "../components/student/SocraticTutorPanel";
@@ -41,6 +42,7 @@ import {
   type PendingWorkspaceDraft,
 } from "../lib/agent-store";
 import { getActiveProviderRequestConfig } from "../lib/ai-settings";
+import { mergeUniqueAgentEntities } from "../lib/composer-commands";
 import {
   ApiError,
   archiveAgentSessionApi,
@@ -252,6 +254,7 @@ export interface GlobalAgentActionsContextValue {
 
   registerContextLayer: (sourceId: string, layer: AgentContextLayer) => void;
   unregisterContextLayer: (sourceId: string) => void;
+  attachContextEntity: (entity: AgentFocusedEntity) => void;
   detachContextKey: (key: string) => void;
   restoreAllContext: () => void;
   setFocusedEntityKey: (key: string | null) => void;
@@ -275,6 +278,7 @@ export interface GlobalAgentActionsContextValue {
 export interface GlobalAgentShellContextValue {
   scopeKey: string;
   role: WorkspaceRole;
+  userRole: UserRole;
   activeTab: string;
   drawerOpen: boolean;
   drawerMode: GlobalAgentDrawerMode;
@@ -982,9 +986,10 @@ export function GlobalAgentProvider({
       // Always clear transient focused-card context so sibling cards never leak across scopes
       workspaceActionBusRef.current?.rebindScope(scopeKey);
       setContextLayers((prev) => {
-        if (!("__transient__" in prev)) return prev;
+        if (!("__transient__" in prev) && !("__manual__" in prev)) return prev;
         const next = { ...prev };
         delete next["__transient__"];
+        delete next["__manual__"];
         return next;
       });
       setDetachedContextKeys(new Set());
@@ -1110,6 +1115,35 @@ export function GlobalAgentProvider({
       if (!(sourceId in prev)) return prev;
       const next = { ...prev };
       delete next[sourceId];
+      return next;
+    });
+  }, []);
+
+  const attachContextEntity = useCallback((entity: AgentFocusedEntity) => {
+    if (!entity.id || !entity.label) return;
+    const normalized: AgentFocusedEntity = {
+      ...entity,
+      metadata: {
+        ...(entity.metadata ?? {}),
+        manualAttached: true,
+      },
+    };
+    const key = getEntityKey(normalized);
+    setContextLayers((prev) => {
+      const existingManual = prev.__manual__?.entities ?? [];
+      const merged = mergeUniqueAgentEntities(existingManual, normalized);
+      return {
+        ...prev,
+        __manual__: {
+          ...(prev.__manual__ ?? {}),
+          entities: merged,
+        },
+      };
+    });
+    setDetachedContextKeys((prev) => {
+      if (!prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.delete(key);
       return next;
     });
   }, []);
@@ -2105,6 +2139,7 @@ export function GlobalAgentProvider({
       clearError,
       registerContextLayer,
       unregisterContextLayer,
+      attachContextEntity,
       detachContextKey,
       restoreAllContext,
       setFocusedEntityKey,
@@ -2146,6 +2181,7 @@ export function GlobalAgentProvider({
       clearError,
       registerContextLayer,
       unregisterContextLayer,
+      attachContextEntity,
       detachContextKey,
       restoreAllContext,
       dispatchWorkspaceAction,
@@ -2163,6 +2199,7 @@ export function GlobalAgentProvider({
     () => ({
       scopeKey,
       role,
+      userRole: authUser.role,
       activeTab,
       drawerOpen,
       drawerMode,
@@ -2175,6 +2212,7 @@ export function GlobalAgentProvider({
     [
       scopeKey,
       role,
+      authUser.role,
       activeTab,
       drawerOpen,
       drawerMode,

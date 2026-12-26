@@ -1,5 +1,12 @@
 import { Send, Square } from "lucide-react";
-import { useEffect, useRef, type KeyboardEvent, type ReactNode, type SubmitEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  type KeyboardEvent,
+  type ReactNode,
+  type RefObject,
+  type SubmitEvent,
+} from "react";
 
 export interface ChatScaffoldChip {
   label: string;
@@ -24,6 +31,23 @@ interface ChatComposerProps {
   secondaryToolbar?: ReactNode;
   extraActions?: ReactNode;
   containerClassName?: string;
+  /** 可选浮层插槽（用于渲染 `@` 跨实体联想或 `/` 斜杠指令面板） */
+  popupSlot?: ReactNode;
+  /** 可选外部 textarea ref，便于父组件在选中指令/实体后恢复聚焦与光标 */
+  textareaRef?: RefObject<HTMLTextAreaElement | null>;
+  /** 非 IME 组合态下的按键拦截钩子，返回 true 表示已消费该按键 */
+  onKeyDownIntercept?: (
+    e: KeyboardEvent<HTMLTextAreaElement>,
+    meta: { isComposing: boolean },
+  ) => boolean;
+  /** 文本或光标变更回调（附带当前 IME 组合状态） */
+  onSelectionOrValueChange?: (
+    value: string,
+    selectionStart: number,
+    meta: { isComposing: boolean },
+  ) => void;
+  /** IME 组合态切换回调 */
+  onCompositionStateChange?: (isComposing: boolean) => void;
 }
 
 export function ChatComposer({
@@ -44,8 +68,14 @@ export function ChatComposer({
   secondaryToolbar,
   extraActions,
   containerClassName,
+  popupSlot,
+  textareaRef: externalTextareaRef,
+  onKeyDownIntercept,
+  onSelectionOrValueChange,
+  onCompositionStateChange,
 }: ChatComposerProps) {
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const internalTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const textareaRef = externalTextareaRef ?? internalTextareaRef;
   const composingRef = useRef(false);
 
   // Auto-resize textarea height based on content
@@ -55,7 +85,7 @@ export function ChatComposer({
     el.style.height = "auto";
     const nextHeight = Math.min(144, Math.max(42, el.scrollHeight));
     el.style.height = `${nextHeight}px`;
-  }, [value]);
+  }, [value, textareaRef]);
 
   function handleFormSubmit(e: SubmitEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -64,11 +94,15 @@ export function ChatComposer({
   }
 
   function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
+    const isComposing = composingRef.current || e.nativeEvent.isComposing;
+    if (isComposing) {
+      return; // Never intercept or submit during Chinese/Japanese/Korean IME composition
+    }
+    if (onKeyDownIntercept?.(e, { isComposing })) {
+      return;
+    }
     if (e.key !== "Enter") return;
     if (e.shiftKey) return; // Shift+Enter inserts newline
-    if (composingRef.current || e.nativeEvent.isComposing) {
-      return; // Never submit during Chinese/Japanese/Korean IME composition
-    }
     e.preventDefault();
     if (disabled || sending || !value.trim()) return;
     onSubmit();
@@ -84,8 +118,12 @@ export function ChatComposer({
   return (
     <form
       onSubmit={handleFormSubmit}
-      className={`border-t border-[var(--surface-border)] bg-[var(--surface-card)] p-3 sm:p-4 ${containerClassName ?? ""}`}
+      className={`relative border-t border-[var(--surface-border)] bg-[var(--surface-card)] p-3 sm:p-4 ${containerClassName ?? ""}`}
     >
+      {popupSlot && (
+        <div className="mb-2">{popupSlot}</div>
+      )}
+
       {scaffoldChips && scaffoldChips.length > 0 && onSelectScaffold && (
         <div className="mb-2 flex flex-wrap gap-1.5">
           {scaffoldChips.map((chip) => (
@@ -113,13 +151,40 @@ export function ChatComposer({
           ref={textareaRef}
           rows={1}
           value={value}
-          onChange={(e) => onChange(e.target.value)}
+          onChange={(e) => {
+            const nextVal = e.target.value;
+            const caret = e.target.selectionStart ?? nextVal.length;
+            const isComposing =
+              composingRef.current ||
+              Boolean((e.nativeEvent as InputEvent | undefined)?.isComposing);
+            onChange(nextVal);
+            onSelectionOrValueChange?.(nextVal, caret, { isComposing });
+          }}
+          onSelect={(e) => {
+            const el = e.currentTarget;
+            onSelectionOrValueChange?.(el.value, el.selectionStart ?? el.value.length, {
+              isComposing: composingRef.current,
+            });
+          }}
+          onKeyUp={(e) => {
+            if (composingRef.current || e.nativeEvent.isComposing) return;
+            const el = e.currentTarget;
+            onSelectionOrValueChange?.(el.value, el.selectionStart ?? el.value.length, {
+              isComposing: false,
+            });
+          }}
           onKeyDown={handleKeyDown}
           onCompositionStart={() => {
             composingRef.current = true;
+            onCompositionStateChange?.(true);
           }}
-          onCompositionEnd={() => {
+          onCompositionEnd={(e) => {
             composingRef.current = false;
+            onCompositionStateChange?.(false);
+            const el = e.currentTarget;
+            onSelectionOrValueChange?.(el.value, el.selectionStart ?? el.value.length, {
+              isComposing: false,
+            });
           }}
           placeholder={placeholder}
           disabled={disabled || sending}
