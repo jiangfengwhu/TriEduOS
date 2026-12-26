@@ -1089,7 +1089,7 @@ export function TeacherWorkspace({
               <h1 className="text-lg font-bold tracking-tight sm:text-xl">
                 {t.teacher.welcomeTitle}
               </h1>
-              <p className="mt-1 max-w-2xl text-xs text-white/90 sm:text-sm">
+              <p className="mt-1 max-w-2xl text-xs text-white/95 sm:text-sm">
                 {t.teacher.welcomeSubtitle}
               </p>
             </div>
@@ -1133,17 +1133,17 @@ export function TeacherWorkspace({
               />
             </div>
           ) : (
-            <div className="mt-3 flex flex-wrap items-center gap-2 text-xs font-medium text-white/90 tabular-nums">
-              <span className="rounded-full bg-white/15 px-2.5 py-0.5">
+            <div className="mt-3 flex flex-wrap items-center gap-2 text-xs font-medium text-white tabular-nums">
+              <span className="rounded-full border border-white/15 bg-slate-950/25 px-2.5 py-0.5">
                 {t.teacher.statClasses} {dashboard.stats.primaryCount}
               </span>
-              <span className="rounded-full bg-white/15 px-2.5 py-0.5">
+              <span className="rounded-full border border-white/15 bg-slate-950/25 px-2.5 py-0.5">
                 {t.teacher.statAssignments} {dashboard.stats.secondaryCount}
               </span>
-              <span className="rounded-full bg-white/15 px-2.5 py-0.5">
+              <span className="rounded-full border border-white/15 bg-slate-950/25 px-2.5 py-0.5">
                 {t.teacher.statAttendance} {dashboard.stats.tertiaryValue}
               </span>
-              <span className="rounded-full bg-white/15 px-2.5 py-0.5">
+              <span className="rounded-full border border-white/15 bg-slate-950/25 px-2.5 py-0.5">
                 {t.teacher.statAnnouncements} {dashboard.stats.quaternaryCount}
               </span>
             </div>
