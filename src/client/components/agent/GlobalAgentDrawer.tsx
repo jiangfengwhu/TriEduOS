@@ -122,6 +122,10 @@ const FOCUSABLE_SELECTOR = [
   "[tabindex]:not([tabindex='-1'])",
 ].join(", ");
 
+// 全局 AI 伴读抽屉层级需严格高于全屏 PDF 研读弹窗（z-[50]），避免在 PDF 研读工作台中唤起 AI 时被遮挡
+export const GLOBAL_AGENT_BACKDROP_Z_INDEX_CLASS = "z-[60]";
+export const GLOBAL_AGENT_DRAWER_Z_INDEX_CLASS = "z-[65]";
+
 const EMPTY_STEPS: AgentRunStepItem[] = [];
 const EMPTY_ACTIONS: AgentPendingActionItem[] = [];
 
@@ -901,6 +905,8 @@ function GlobalAgentDrawerContent({
   );
   const drawerRef = useRef<HTMLElement | null>(null);
   const chipToolbarRef = useRef<HTMLDivElement | null>(null);
+  const closeDrawerRef = useRef(closeDrawer);
+  closeDrawerRef.current = closeDrawer;
   const lastMilestoneSigRef = useRef("");
   const lastAnnouncedAtRef = useRef(0);
 
@@ -1022,7 +1028,7 @@ function GlobalAgentDrawerContent({
     return () => mql.removeListener(onChange);
   }, []);
 
-  // Focus management, mobile scroll lock & Tab trap (active only while drawer content is mounted)
+  // 焦点管理、移动端滚动锁、Tab 焦点隔离与顶层 Escape 优先关闭（仅在抽屉挂载打开时生效）
   useEffect(() => {
     const isMobile = typeof window !== "undefined" && window.innerWidth < 1024;
     const prevOverflow = document.body.style.overflow;
@@ -1041,39 +1047,63 @@ function GlobalAgentDrawerContent({
       }
     }, 30);
 
-    function handleKeyDown(e: KeyboardEvent) {
-      if (e.key === "Tab" && isMobile && drawerRef.current) {
-        const focusables = Array.from(
-          drawerRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
-        ).filter((node) => node.offsetParent !== null);
-        if (focusables.length === 0) return;
-        const first = focusables[0];
-        const last = focusables[focusables.length - 1];
-        if (e.shiftKey) {
-          if (
-            document.activeElement === first ||
-            !drawerRef.current.contains(document.activeElement)
-          ) {
-            e.preventDefault();
-            last.focus();
-          }
-        } else if (
-          document.activeElement === last ||
-          !drawerRef.current.contains(document.activeElement)
-        ) {
+    function trapMobileTab(e: KeyboardEvent, container: HTMLElement) {
+      const focusables = Array.from(
+        container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
+      ).filter((node) => node.offsetParent !== null);
+      if (focusables.length === 0) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (e.shiftKey) {
+        if (document.activeElement === first || !container.contains(document.activeElement)) {
           e.preventDefault();
-          first.focus();
+          last.focus();
         }
+      } else if (document.activeElement === last || !container.contains(document.activeElement)) {
+        e.preventDefault();
+        first.focus();
       }
     }
 
-    document.addEventListener("keydown", handleKeyDown);
+    // 在抽屉容器内部拦截 Tab 冒泡，防止底层全屏弹窗（如 PDF 研读工作台）的 document 级焦点陷阱抢夺焦点
+    function handleDrawerKeyDown(e: KeyboardEvent) {
+      const container = drawerRef.current;
+      if (!container || e.key !== "Tab") return;
+      if (isMobile) {
+        trapMobileTab(e, container);
+      }
+      e.stopPropagation();
+    }
+
+    function handleDocumentKeyDown(e: KeyboardEvent) {
+      // 按下 Esc 时优先关闭顶层 AI 伴读抽屉，并阻断同级监听误关底层 PDF 研读弹窗
+      if (e.key === "Escape") {
+        if (e.defaultPrevented) return;
+        // 若存在更高层级的确认警示框（alertdialog），优先交由确认框响应
+        if (document.querySelector("[role='alertdialog'][aria-modal='true']")) {
+          return;
+        }
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        closeDrawerRef.current();
+        return;
+      }
+
+      if (e.key === "Tab" && isMobile && drawerRef.current) {
+        trapMobileTab(e, drawerRef.current);
+      }
+    }
+
+    const drawerEl = drawerRef.current;
+    drawerEl?.addEventListener("keydown", handleDrawerKeyDown);
+    document.addEventListener("keydown", handleDocumentKeyDown);
     return () => {
       window.clearTimeout(focusTimer);
       if (isMobile) {
         document.body.style.overflow = prevOverflow;
       }
-      document.removeEventListener("keydown", handleKeyDown);
+      drawerEl?.removeEventListener("keydown", handleDrawerKeyDown);
+      document.removeEventListener("keydown", handleDocumentKeyDown);
     };
   }, []);
 
@@ -1372,9 +1402,10 @@ function GlobalAgentDrawerContent({
 
   return (
     <AssistantRuntimeProvider runtime={assistantRuntime}>
-      {/* Mobile-only backdrop so desktop users can still interact with workspace alongside drawer */}
+      {/* 移动端/平板端半透明遮罩层（z-[60] 高于 PDF 全屏研读弹窗） */}
       <div
-        className="print-hidden fixed inset-0 z-40 bg-black/45 backdrop-blur-xs lg:hidden"
+        data-testid="global-agent-drawer-backdrop"
+        className={`print-hidden fixed inset-0 ${GLOBAL_AGENT_BACKDROP_Z_INDEX_CLASS} bg-black/45 backdrop-blur-xs lg:hidden`}
         aria-hidden="true"
         onClick={closeDrawer}
       />
@@ -1388,7 +1419,7 @@ function GlobalAgentDrawerContent({
         aria-modal={isMobileViewport}
         aria-label={t.agent.drawerTitle}
         tabIndex={-1}
-        className="print-hidden fixed inset-0 z-50 flex flex-col bg-[var(--surface-card)] shadow-[var(--shadow-elevated)] outline-none lg:inset-y-0 lg:right-0 lg:left-auto lg:w-[460px] lg:max-w-[92vw] lg:border-l lg:border-[var(--surface-border)]"
+        className={`print-hidden fixed inset-0 ${GLOBAL_AGENT_DRAWER_Z_INDEX_CLASS} flex flex-col bg-[var(--surface-card)] shadow-[var(--shadow-elevated)] outline-none lg:inset-y-0 lg:right-0 lg:left-auto lg:w-[460px] lg:max-w-[92vw] lg:border-l lg:border-[var(--surface-border)]`}
       >
         {/* Drawer Header */}
         <div className="flex items-start justify-between gap-2 border-b border-[var(--surface-border)] px-4 py-3.5">
@@ -1694,6 +1725,7 @@ function GlobalAgentDrawerContent({
                                 e.preventDefault();
                                 void handleSaveRename(s.id);
                               } else if (e.key === "Escape") {
+                                e.preventDefault();
                                 setEditingSessionId(null);
                               }
                             }}
