@@ -696,6 +696,215 @@ func TestSecurityIDORAndAuditRegressionSuite(t *testing.T) {
 			t.Fatalf("delete assignment failed: %d %s", delAsgRec.Code, delAsgRec.Body.String())
 		}
 
+		// (f) School AI settings upsert (create + update) & delete.
+		schoolAISecret := "sk-audit-school-a-secret-987654321"
+		aiSetRec1 := doJSONWithHeaders(env, http.MethodPut, "/api/school/ai-settings", map[string]any{
+			"provider":  "openai",
+			"baseUrl":   "",
+			"model":     "gpt-4o-mini",
+			"apiKey":    schoolAISecret,
+			"isEnabled": true,
+		}, f.adminA.Token, auditHeaders("req-school-ai-upsert-1"))
+		if aiSetRec1.Code != http.StatusOK {
+			t.Fatalf("school AI settings upsert #1 failed: %d %s", aiSetRec1.Code, aiSetRec1.Body.String())
+		}
+		aiSetRec2 := doJSONWithHeaders(env, http.MethodPut, "/api/school/ai-settings", map[string]any{
+			"provider":  "openai",
+			"baseUrl":   "",
+			"model":     "gpt-4.1-mini",
+			"isEnabled": true,
+		}, f.adminA.Token, auditHeaders("req-school-ai-upsert-2"))
+		if aiSetRec2.Code != http.StatusOK {
+			t.Fatalf("school AI settings upsert #2 failed: %d %s", aiSetRec2.Code, aiSetRec2.Body.String())
+		}
+		aiDelRec := doJSONWithHeaders(env, http.MethodDelete, "/api/school/ai-settings", nil, f.adminA.Token, auditHeaders("req-school-ai-delete"))
+		if aiDelRec.Code != http.StatusOK {
+			t.Fatalf("school AI settings delete failed: %d %s", aiDelRec.Code, aiDelRec.Body.String())
+		}
+
+		// (g) AI role quota policy upsert (create + update) & delete.
+		quotaRec1 := doJSONWithHeaders(env, http.MethodPut, "/api/admin/ai/quotas", map[string]any{
+			"role":            "student",
+			"dailyTokenLimit": 50000,
+			"rpmLimit":        20,
+			"maxConcurrent":   3,
+			"enabled":         true,
+		}, f.adminA.Token, auditHeaders("req-ai-quota-upsert-1"))
+		if quotaRec1.Code != http.StatusOK {
+			t.Fatalf("AI quota upsert #1 failed: %d %s", quotaRec1.Code, quotaRec1.Body.String())
+		}
+		quotaRec2 := doJSONWithHeaders(env, http.MethodPut, "/api/admin/ai/quotas", map[string]any{
+			"role":            "student",
+			"dailyTokenLimit": 80000,
+			"rpmLimit":        35,
+			"maxConcurrent":   5,
+			"enabled":         true,
+		}, f.adminA.Token, auditHeaders("req-ai-quota-upsert-2"))
+		if quotaRec2.Code != http.StatusOK {
+			t.Fatalf("AI quota upsert #2 failed: %d %s", quotaRec2.Code, quotaRec2.Body.String())
+		}
+		quotaDelRec := doJSONWithHeaders(env, http.MethodDelete, "/api/admin/ai/quotas/student", nil, f.adminA.Token, auditHeaders("req-ai-quota-delete"))
+		if quotaDelRec.Code != http.StatusOK {
+			t.Fatalf("AI quota delete failed: %d %s", quotaDelRec.Code, quotaDelRec.Body.String())
+		}
+
+		// (h) Single-student parent link code & class batch parent link codes.
+		singleLinkRec := doJSONWithHeaders(env, http.MethodPost, "/api/parent-links/codes", map[string]any{
+			"studentId": f.studentA1.ID,
+			"maxUses":   2,
+		}, f.teacherA1.Token, auditHeaders("req-parent-link-code"))
+		if singleLinkRec.Code != http.StatusCreated {
+			t.Fatalf("create parent link code failed: %d %s", singleLinkRec.Code, singleLinkRec.Body.String())
+		}
+		var singleLinkOut struct {
+			LinkCode struct {
+				ID   string `json:"id"`
+				Code string `json:"code"`
+			} `json:"linkCode"`
+		}
+		secDecodeJSON(t, singleLinkRec, &singleLinkOut)
+		if singleLinkOut.LinkCode.Code == "" {
+			t.Fatalf("expected non-empty single parent link code")
+		}
+
+		batchLinkRec := doJSONWithHeaders(env, http.MethodPost, "/api/classes/"+f.classA1+"/parent-links/batch", map[string]any{
+			"maxUses": 2,
+		}, f.teacherA1.Token, auditHeaders("req-parent-link-batch"))
+		if batchLinkRec.Code != http.StatusOK && batchLinkRec.Code != http.StatusCreated {
+			t.Fatalf("batch generate class parent links failed: %d %s", batchLinkRec.Code, batchLinkRec.Body.String())
+		}
+		var batchLinkOut struct {
+			Items []struct {
+				Code string `json:"code"`
+			} `json:"items"`
+		}
+		secDecodeJSON(t, batchLinkRec, &batchLinkOut)
+
+		// (i) Multi-account switch (active session + fallback without active session) & revoke-all sessions.
+		jar := map[string]*http.Cookie{}
+		doWithJar := func(method, path string, body any, headers map[string]string, cookies []*http.Cookie) *httptest.ResponseRecorder {
+			var reader io.Reader
+			if body != nil {
+				raw, err := json.Marshal(body)
+				if err != nil {
+					t.Fatalf("marshal body: %v", err)
+				}
+				reader = bytes.NewReader(raw)
+			}
+			req := httptest.NewRequest(method, path, reader)
+			req.RemoteAddr = "198.51.100.25:43210"
+			if body != nil {
+				req.Header.Set("Content-Type", "application/json")
+			}
+			for k, v := range headers {
+				req.Header.Set(k, v)
+			}
+			for _, ck := range cookies {
+				req.AddCookie(ck)
+			}
+			rec := httptest.NewRecorder()
+			env.engine.ServeHTTP(rec, req)
+			return rec
+		}
+		jarCookies := func() []*http.Cookie {
+			out := make([]*http.Cookie, 0, len(jar))
+			for _, ck := range jar {
+				out = append(out, ck)
+			}
+			return out
+		}
+		updateJar := func(rec *httptest.ResponseRecorder) {
+			for _, ck := range rec.Result().Cookies() {
+				if ck.MaxAge < 0 || (ck.MaxAge == 0 && ck.Value == "") {
+					delete(jar, ck.Name)
+				} else {
+					jar[ck.Name] = ck
+				}
+			}
+		}
+
+		loginJar1 := doWithJar(http.MethodPost, "/api/auth/login", map[string]any{
+			"email":    f.teacherA1.Email,
+			"password": f.teacherA1.Password,
+		}, nil, jarCookies())
+		if loginJar1.Code != http.StatusOK {
+			t.Fatalf("jar login teacherA1 failed: %d %s", loginJar1.Code, loginJar1.Body.String())
+		}
+		updateJar(loginJar1)
+		var loginTok1 struct {
+			Token string `json:"token"`
+		}
+		secDecodeJSON(t, loginJar1, &loginTok1)
+
+		loginJar2 := doWithJar(http.MethodPost, "/api/auth/login", map[string]any{
+			"email":    f.teacherA2.Email,
+			"password": f.teacherA2.Password,
+		}, nil, jarCookies())
+		if loginJar2.Code != http.StatusOK {
+			t.Fatalf("jar login teacherA2 failed: %d %s", loginJar2.Code, loginJar2.Body.String())
+		}
+		updateJar(loginJar2)
+		var loginTok2 struct {
+			Token string `json:"token"`
+		}
+		secDecodeJSON(t, loginJar2, &loginTok2)
+
+		var vaultCookieVal string
+		if vc := jar[auth.DefaultAccountVaultCookieName]; vc != nil {
+			vaultCookieVal = vc.Value
+		}
+
+		switchRec1 := doWithJar(http.MethodPost, "/api/auth/accounts/switch", map[string]any{
+			"userId": f.teacherA1.ID,
+		}, auditHeaders("req-switch-acct-1"), jarCookies())
+		if switchRec1.Code != http.StatusOK {
+			t.Fatalf("switch account #1 failed: %d %s", switchRec1.Code, switchRec1.Body.String())
+		}
+		updateJar(switchRec1)
+
+		// Fallback switch: send only account vault cookie (simulating missing/expired active session).
+		var vaultOnly []*http.Cookie
+		if vc := jar[auth.DefaultAccountVaultCookieName]; vc != nil {
+			vaultOnly = append(vaultOnly, vc)
+		}
+		switchRecFallback := doWithJar(http.MethodPost, "/api/auth/accounts/switch", map[string]any{
+			"userId": f.teacherA2.ID,
+		}, auditHeaders("req-switch-acct-fallback"), vaultOnly)
+		if switchRecFallback.Code != http.StatusOK {
+			t.Fatalf("switch account fallback failed: %d %s", switchRecFallback.Code, switchRecFallback.Body.String())
+		}
+
+		revokeAllRec := doJSONWithHeaders(env, http.MethodPost, "/api/auth/sessions/revoke-all", map[string]any{
+			"keepCurrent": true,
+		}, f.teacherA2.Token, auditHeaders("req-revoke-all"))
+		if revokeAllRec.Code != http.StatusOK {
+			t.Fatalf("revoke all sessions failed: %d %s", revokeAllRec.Code, revokeAllRec.Body.String())
+		}
+
+		// (j) Class gradebook weights update twice to verify before/after snapshots.
+		gbWeightsRec1 := doJSONWithHeaders(env, http.MethodPut, "/api/classes/"+f.classA1+"/gradebook/weights", map[string]any{
+			"weights": map[string]float64{
+				"homework": 40,
+				"quiz":     30,
+				"final":    30,
+			},
+			"missingCategoryPolicy": "normalize",
+		}, f.teacherA1.Token, auditHeaders("req-gb-weights-1"))
+		if gbWeightsRec1.Code != http.StatusOK {
+			t.Fatalf("gradebook weights update #1 failed: %d %s", gbWeightsRec1.Code, gbWeightsRec1.Body.String())
+		}
+		gbWeightsRec2 := doJSONWithHeaders(env, http.MethodPut, "/api/classes/"+f.classA1+"/gradebook/weights", map[string]any{
+			"weights": map[string]float64{
+				"homework": 30,
+				"quiz":     20,
+				"final":    50,
+			},
+			"missingCategoryPolicy": "zero",
+		}, f.teacherA1.Token, auditHeaders("req-gb-weights-2"))
+		if gbWeightsRec2.Code != http.StatusOK {
+			t.Fatalf("gradebook weights update #2 failed: %d %s", gbWeightsRec2.Code, gbWeightsRec2.Body.String())
+		}
+
 		// 4.4 Query GET /api/admin/audit-logs as adminA and verify every expected action & sanitized snapshot.
 		type auditLogItem struct {
 			ID             string         `json:"id"`
@@ -735,7 +944,23 @@ func TestSecurityIDORAndAuditRegressionSuite(t *testing.T) {
 		}
 
 		actionsSeen := make(map[string][]auditLogItem)
-		rawSecrets := []string{issuedOut.Token, newPass1, newPass2, f.studentA1.Password}
+		rawSecrets := []string{
+			issuedOut.Token,
+			newPass1,
+			newPass2,
+			f.studentA1.Password,
+			schoolAISecret,
+			singleLinkOut.LinkCode.Code,
+			loginTok1.Token,
+			loginTok2.Token,
+			vaultCookieVal,
+			f.teacherA2.Token,
+		}
+		for _, item := range batchLinkOut.Items {
+			if item.Code != "" {
+				rawSecrets = append(rawSecrets, item.Code)
+			}
+		}
 		for _, item := range allA.Logs {
 			if item.SchoolID != f.schoolA {
 				t.Fatalf("tenant leak: adminA received log for school %q (id=%s)", item.SchoolID, item.ID)
@@ -761,6 +986,10 @@ func TestSecurityIDORAndAuditRegressionSuite(t *testing.T) {
 			"auth.password_reset",
 			"auth.password_change",
 			"auth.forgot_password",
+			"auth.revoke_all_sessions",
+			"auth.switch_account",
+			"parent_link.create_code",
+			"parent_link.batch_generate",
 			"parent_link.bind",
 			"parent_link.update_relationship",
 			"parent_link.unlink",
@@ -772,11 +1001,85 @@ func TestSecurityIDORAndAuditRegressionSuite(t *testing.T) {
 			"question_bank.delete",
 			"document.delete",
 			"assignment.delete",
+			"school.ai_settings.update",
+			"school.ai_settings.delete",
+			"ai_quota.upsert",
+			"ai_quota.delete",
+			"gradebook_weights.update",
 		}
 		for _, act := range requiredActions {
 			if len(actionsSeen[act]) == 0 {
 				t.Fatalf("missing expected security audit log action %q", act)
 			}
+		}
+
+		findByRequestID := func(action, reqID string) auditLogItem {
+			for _, item := range actionsSeen[action] {
+				if item.RequestID == reqID {
+					if item.IPAddress == "" || item.UserAgent != "SecAuditVerify/2.0" {
+						t.Fatalf("expected IP & UserAgent for %s (%s), got ip=%q ua=%q", action, reqID, item.IPAddress, item.UserAgent)
+					}
+					return item
+				}
+			}
+			t.Fatalf("did not find audit record action=%q request_id=%q", action, reqID)
+			return auditLogItem{}
+		}
+
+		// Verify school AI settings update & delete snapshots + metadata.
+		aiUpd2 := findByRequestID("school.ai_settings.update", "req-school-ai-upsert-2")
+		if aiUpd2.BeforeSnapshot["model"] != "gpt-4o-mini" || aiUpd2.AfterSnapshot["model"] != "gpt-4.1-mini" || aiUpd2.AfterSnapshot["key_configured"] != true {
+			t.Fatalf("unexpected school.ai_settings.update snapshot: before=%v after=%v", aiUpd2.BeforeSnapshot, aiUpd2.AfterSnapshot)
+		}
+		aiDel := findByRequestID("school.ai_settings.delete", "req-school-ai-delete")
+		if aiDel.BeforeSnapshot["model"] != "gpt-4.1-mini" || aiDel.AfterSnapshot["deleted"] != true {
+			t.Fatalf("unexpected school.ai_settings.delete snapshot: before=%v after=%v", aiDel.BeforeSnapshot, aiDel.AfterSnapshot)
+		}
+
+		// Verify AI quota upsert & delete snapshots (dailyLimit survives SanitizeAuditSnapshot).
+		quotaUpd2 := findByRequestID("ai_quota.upsert", "req-ai-quota-upsert-2")
+		if quotaUpd2.ResourceType != "ai_quota_policy" || quotaUpd2.ResourceID != f.schoolA+":student" {
+			t.Fatalf("unexpected ai_quota.upsert resource: type=%q id=%q", quotaUpd2.ResourceType, quotaUpd2.ResourceID)
+		}
+		if fmt.Sprint(quotaUpd2.BeforeSnapshot["dailyLimit"]) != "50000" || fmt.Sprint(quotaUpd2.AfterSnapshot["dailyLimit"]) != "80000" {
+			t.Fatalf("expected ai_quota dailyLimit before=50000 after=80000, got before=%v after=%v", quotaUpd2.BeforeSnapshot, quotaUpd2.AfterSnapshot)
+		}
+		quotaDel := findByRequestID("ai_quota.delete", "req-ai-quota-delete")
+		if fmt.Sprint(quotaDel.BeforeSnapshot["dailyLimit"]) != "80000" || quotaDel.AfterSnapshot["deleted"] != true {
+			t.Fatalf("unexpected ai_quota.delete snapshot: before=%v after=%v", quotaDel.BeforeSnapshot, quotaDel.AfterSnapshot)
+		}
+
+		// Verify single & batch parent link generation snapshots.
+		singleLinkLog := findByRequestID("parent_link.create_code", "req-parent-link-code")
+		if singleLinkLog.ResourceID != singleLinkOut.LinkCode.ID || singleLinkLog.AfterSnapshot["studentUserId"] != f.studentA1.ID || fmt.Sprint(singleLinkLog.AfterSnapshot["maxUses"]) != "2" {
+			t.Fatalf("unexpected parent_link.create_code log: %+v", singleLinkLog)
+		}
+		batchLinkLog := findByRequestID("parent_link.batch_generate", "req-parent-link-batch")
+		if batchLinkLog.ResourceID != f.classA1 || fmt.Sprint(batchLinkLog.AfterSnapshot["totalCount"]) != "1" || fmt.Sprint(batchLinkLog.AfterSnapshot["reusedCount"]) != "1" {
+			t.Fatalf("unexpected parent_link.batch_generate log: %+v", batchLinkLog)
+		}
+
+		// Verify multi-account switch (active + fallback) and revoke-all sessions.
+		switchLog1 := findByRequestID("auth.switch_account", "req-switch-acct-1")
+		if switchLog1.ActorID != f.teacherA2.ID || switchLog1.ResourceID != f.teacherA1.ID || switchLog1.AfterSnapshot["fromUserId"] != f.teacherA2.ID || switchLog1.AfterSnapshot["toUserId"] != f.teacherA1.ID {
+			t.Fatalf("unexpected auth.switch_account log #1: %+v", switchLog1)
+		}
+		switchLogFallback := findByRequestID("auth.switch_account", "req-switch-acct-fallback")
+		if switchLogFallback.ActorID != f.teacherA2.ID || switchLogFallback.ResourceID != f.teacherA2.ID || switchLogFallback.AfterSnapshot["fromUserId"] != "" || switchLogFallback.AfterSnapshot["toUserId"] != f.teacherA2.ID {
+			t.Fatalf("unexpected auth.switch_account fallback log: %+v", switchLogFallback)
+		}
+		revokeAllLog := findByRequestID("auth.revoke_all_sessions", "req-revoke-all")
+		if revokeAllLog.ActorID != f.teacherA2.ID || revokeAllLog.AfterSnapshot["keepCurrent"] != true || fmt.Sprint(revokeAllLog.AfterSnapshot["revokedAt"]) == "" {
+			t.Fatalf("unexpected auth.revoke_all_sessions log: %+v", revokeAllLog)
+		}
+
+		// Verify class gradebook weights before/after snapshots.
+		gbLog2 := findByRequestID("gradebook_weights.update", "req-gb-weights-2")
+		if gbLog2.ResourceType != "class_gradebook_weights" || gbLog2.ResourceID != f.classA1 {
+			t.Fatalf("unexpected gradebook_weights.update resource: type=%q id=%q", gbLog2.ResourceType, gbLog2.ResourceID)
+		}
+		if gbLog2.BeforeSnapshot["missingCategoryPolicy"] != "normalize" || gbLog2.AfterSnapshot["missingCategoryPolicy"] != "zero" {
+			t.Fatalf("unexpected gradebook_weights.update snapshot: before=%v after=%v", gbLog2.BeforeSnapshot, gbLog2.AfterSnapshot)
 		}
 
 		// Verify grade_submission re-grade captured exact before=82 -> after=95 + IP/UA/RequestID.

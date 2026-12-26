@@ -263,6 +263,7 @@ func schoolAISettingsAuditSnapshot(rec *repository.SchoolAISettingsRecord) map[s
 		"model":          rec.Model,
 		"is_enabled":     rec.IsEnabled,
 		"key_configured": strings.TrimSpace(rec.EncryptedAPIKey) != "",
+		"key_hint":       rec.KeyHint,
 	}
 }
 

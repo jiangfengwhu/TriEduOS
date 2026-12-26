@@ -728,7 +728,73 @@ func (s *AuthService) RevokeAllUserSessions(ctx context.Context, user *auth.Auth
 	if keepCurrent && currentToken != "" {
 		exceptHash = auth.HashSessionToken(currentToken)
 	}
-	return s.authRepo.RevokeUserSessions(ctx, user.ID, exceptHash, s.now())
+	now := s.now()
+	if err := s.authRepo.RevokeUserSessions(ctx, user.ID, exceptHash, now); err != nil {
+		return err
+	}
+	if s.auditSvc != nil {
+		if err := s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:     user.SchoolID,
+			ActorID:      user.ID,
+			ActorRole:    user.Role,
+			Action:       "auth.revoke_all_sessions",
+			ResourceType: "user_account",
+			ResourceID:   user.ID,
+			BeforeSnapshot: map[string]any{
+				"userId": user.ID,
+				"role":   user.Role,
+			},
+			AfterSnapshot: map[string]any{
+				"keepCurrent": keepCurrent,
+				"revokedAt":   repository.FormatISO(now),
+			},
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// RecordAccountSwitch persists a sanitized security audit entry when switching between saved accounts.
+// When fromUser is nil (e.g. expired active cookie while vault holds a valid target account),
+// targetUser is used as the fallback actor.
+func (s *AuthService) RecordAccountSwitch(ctx context.Context, fromUser, targetUser *auth.AuthUser) error {
+	if s == nil || s.auditSvc == nil || targetUser == nil {
+		return nil
+	}
+	actor := fromUser
+	if actor == nil || strings.TrimSpace(actor.ID) == "" {
+		actor = targetUser
+	}
+	schoolID := strings.TrimSpace(actor.SchoolID)
+	if schoolID == "" {
+		schoolID = strings.TrimSpace(targetUser.SchoolID)
+	}
+	fromUserID := ""
+	fromRole := ""
+	if fromUser != nil {
+		fromUserID = fromUser.ID
+		fromRole = fromUser.Role
+	}
+	return s.auditSvc.Record(ctx, AuditRecordInput{
+		SchoolID:     schoolID,
+		ActorID:      actor.ID,
+		ActorRole:    actor.Role,
+		Action:       "auth.switch_account",
+		ResourceType: "user_account",
+		ResourceID:   targetUser.ID,
+		BeforeSnapshot: map[string]any{
+			"fromUserId": fromUserID,
+			"fromRole":   fromRole,
+		},
+		AfterSnapshot: map[string]any{
+			"fromUserId": fromUserID,
+			"fromRole":   fromRole,
+			"toUserId":   targetUser.ID,
+			"toRole":     targetUser.Role,
+			"switchedAt": repository.FormatISO(s.now()),
+		},
+	})
 }
 
 func (s *AuthService) checkAndRecordResetRateLimit(key string) bool {
@@ -1092,7 +1158,28 @@ func (s *AuthService) CreateParentLinkCode(ctx context.Context, actor *auth.Auth
 	if err != nil {
 		return nil, err
 	}
-	return s.authRepo.CreateParentLinkCode(ctx, auth.NewID("plc", 10), targetStudentID, code, actor.ID, limit, s.now().Add(parentLinkTTL))
+	created, err := s.authRepo.CreateParentLinkCode(ctx, auth.NewID("plc", 10), targetStudentID, code, actor.ID, limit, s.now().Add(parentLinkTTL))
+	if err != nil {
+		return nil, err
+	}
+	if s.auditSvc != nil && actor != nil && created != nil {
+		if err := s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:     actor.SchoolID,
+			ActorID:      actor.ID,
+			ActorRole:    actor.Role,
+			Action:       "parent_link.create_code",
+			ResourceType: "parent_link_code",
+			ResourceID:   created.ID,
+			AfterSnapshot: map[string]any{
+				"studentUserId": targetStudentID,
+				"maxUses":       created.MaxUses,
+				"expiresAt":     created.ExpiresAt,
+			},
+		}); err != nil {
+			return nil, err
+		}
+	}
+	return created, nil
 }
 
 func (s *AuthService) BatchGenerateClassParentLinks(
@@ -1138,6 +1225,8 @@ func (s *AuthService) BatchGenerateClassParentLinks(
 	now := s.now()
 	expiresAt := now.Add(parentLinkTTL)
 	items := make([]BatchParentLinkItem, 0, len(students))
+	createdCount := 0
+	reusedCount := 0
 
 	for _, stu := range students {
 		existing, err := s.authRepo.FindReusableParentLinkCode(ctx, stu.StudentID, maxUses, now)
@@ -1145,6 +1234,7 @@ func (s *AuthService) BatchGenerateClassParentLinks(
 			return nil, err
 		}
 		if existing != nil {
+			reusedCount++
 			items = append(items, BatchParentLinkItem{
 				StudentID:     stu.StudentID,
 				DisplayName:   stu.DisplayName,
@@ -1167,6 +1257,7 @@ func (s *AuthService) BatchGenerateClassParentLinks(
 		if err != nil {
 			return nil, err
 		}
+		createdCount++
 		items = append(items, BatchParentLinkItem{
 			StudentID:     stu.StudentID,
 			DisplayName:   stu.DisplayName,
@@ -1178,6 +1269,27 @@ func (s *AuthService) BatchGenerateClassParentLinks(
 			ExpiresAt:     created.ExpiresAt,
 			Reused:        false,
 		})
+	}
+
+	if s.auditSvc != nil && actor != nil {
+		if err := s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:     actor.SchoolID,
+			ActorID:      actor.ID,
+			ActorRole:    actor.Role,
+			Action:       "parent_link.batch_generate",
+			ResourceType: "class_parent_links",
+			ResourceID:   cls.ID,
+			AfterSnapshot: map[string]any{
+				"classId":      cls.ID,
+				"className":    cls.ClassName,
+				"maxUses":      maxUses,
+				"totalCount":   len(items),
+				"createdCount": createdCount,
+				"reusedCount":  reusedCount,
+			},
+		}); err != nil {
+			return nil, err
+		}
 	}
 
 	return &BatchParentLinksResult{
