@@ -1167,6 +1167,7 @@ interface UndoableReviewRecord {
   previousSnapshot: MistakePreviousFsrsSnapshot;
   fromImmersive: boolean;
   reQueued: boolean;
+  wasInDueQueue: boolean;
   elapsedMs: number;
 }
 
@@ -1177,6 +1178,169 @@ const EMPTY_REVIEW_STATS: MistakeReviewStats = {
   streakDays: 0,
   last7Days: [],
 };
+
+function getLocalIsoDate(now: Date = new Date()): string {
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+/** 判断错题当前是否属于待复习队列（未掌握且已到期或尚未排期） */
+export function isMistakeCurrentlyDue(card: MistakeNotebookItem, nowMs: number = Date.now()): boolean {
+  if (card.masteryStatus === "mastered") return false;
+  const rawDueAt = card.fsrs?.dueAt ?? card.dueAt;
+  if (!rawDueAt) return true;
+  const parsed = new Date(rawDueAt).getTime();
+  if (Number.isNaN(parsed)) return true;
+  return parsed <= nowMs;
+}
+
+/** 单卡评分后的待复习汇总增量更新，避免用单页剩余条数覆盖真实总数 */
+export function applyDueSummaryAfterReview(
+  prev: DueMistakesResponse | null,
+  params: {
+    mistakeId: string;
+    optimisticCard: MistakeNotebookItem;
+    reQueued: boolean;
+    wasInDueQueue: boolean;
+  },
+): DueMistakesResponse | null {
+  if (!prev) return prev;
+  const { mistakeId, optimisticCard, reQueued, wasInDueQueue } = params;
+  const curItems = prev.items ?? prev.dueMistakes ?? [];
+  const baseTotal = prev.totalDue ?? prev.dueCount ?? curItems.length;
+  const nextItems = reQueued
+    ? curItems.map((m) => (m.id === mistakeId ? optimisticCard : m))
+    : curItems.filter((m) => m.id !== mistakeId);
+  const nextTotalDue =
+    reQueued || !wasInDueQueue
+      ? Math.max(baseTotal, nextItems.length)
+      : Math.max(nextItems.length, baseTotal - 1);
+  return {
+    ...prev,
+    items: nextItems,
+    dueMistakes: nextItems,
+    dueCount: nextTotalDue,
+    totalDue: nextTotalDue,
+    reviewedToday: (prev.reviewedToday ?? 0) + 1,
+  };
+}
+
+/** 撤回单卡评分后的待复习汇总增量恢复 */
+export function applyDueSummaryAfterUndo(
+  prev: DueMistakesResponse | null,
+  params: {
+    restored: MistakeNotebookItem;
+    reQueued: boolean;
+    wasInDueQueue: boolean;
+  },
+): DueMistakesResponse | null {
+  if (!prev) return prev;
+  const { restored, reQueued, wasInDueQueue } = params;
+  const curItems = prev.items ?? prev.dueMistakes ?? [];
+  const baseTotal = prev.totalDue ?? prev.dueCount ?? curItems.length;
+  if (!wasInDueQueue) {
+    const keptTotal = Math.max(baseTotal, curItems.length);
+    return {
+      ...prev,
+      items: curItems,
+      dueMistakes: curItems,
+      dueCount: keptTotal,
+      totalDue: keptTotal,
+      reviewedToday: Math.max(0, (prev.reviewedToday ?? 1) - 1),
+    };
+  }
+  const filtered = curItems.filter((m) => m.id !== restored.id);
+  const nextItems = [restored, ...filtered];
+  const nextTotalDue = reQueued
+    ? Math.max(baseTotal, nextItems.length)
+    : Math.max(nextItems.length, baseTotal + 1);
+  return {
+    ...prev,
+    items: nextItems,
+    dueMistakes: nextItems,
+    dueCount: nextTotalDue,
+    totalDue: nextTotalDue,
+    reviewedToday: Math.max(0, (prev.reviewedToday ?? 1) - 1),
+  };
+}
+
+/** 同步增减今日复习统计与近 7 天今日柱状条计数 */
+export function applyReviewStatsDelta(
+  prev: MistakeReviewStats,
+  rating: FsrsRating,
+  delta: 1 | -1,
+  elapsedMs: number,
+  todayDate?: string,
+): MistakeReviewStats {
+  const nextReviewed = Math.max(0, prev.reviewedToday + delta);
+  const nextDist = { ...prev.ratingDistributionToday };
+  if (rating === 1) nextDist.again = Math.max(0, nextDist.again + delta);
+  if (rating === 2) nextDist.hard = Math.max(0, nextDist.hard + delta);
+  if (rating === 3) nextDist.good = Math.max(0, nextDist.good + delta);
+  if (rating === 4) nextDist.easy = Math.max(0, nextDist.easy + delta);
+  const nextAvg =
+    delta === 1
+      ? nextReviewed === 1
+        ? elapsedMs
+        : Math.round((prev.avgElapsedMsToday * prev.reviewedToday + elapsedMs) / nextReviewed)
+      : nextReviewed === 0
+        ? 0
+        : prev.avgElapsedMsToday;
+  const nextStreak = delta === 1 ? Math.max(1, prev.streakDays) : prev.streakDays;
+
+  let nextLast7Days = prev.last7Days;
+  if (prev.last7Days.length > 0) {
+    const lastIdx = prev.last7Days.length - 1;
+    const lastDay = prev.last7Days[lastIdx];
+    if (!todayDate || lastDay.date === todayDate) {
+      nextLast7Days = prev.last7Days.map((day, idx) =>
+        idx === lastIdx ? { ...day, count: Math.max(0, day.count + delta) } : day,
+      );
+    }
+  }
+
+  return {
+    ...prev,
+    reviewedToday: nextReviewed,
+    ratingDistributionToday: nextDist,
+    avgElapsedMsToday: nextAvg,
+    streakDays: nextStreak,
+    last7Days: nextLast7Days,
+  };
+}
+
+/** 沉浸复习队列编辑同步：即时替换匹配错题 */
+export function syncMistakeItemInList(
+  items: MistakeNotebookItem[],
+  updated: MistakeNotebookItem,
+): MistakeNotebookItem[] {
+  return items.map((m) => (m.id === updated.id ? updated : m));
+}
+
+/** 解析作业导入错题反馈文案（含 createdCount === 0 零错题提示分支） */
+export function resolveImportSubmissionNotice(
+  res: { alreadyImported?: boolean; createdCount: number },
+  locale: Locale,
+  messages: {
+    importDuplicateNotice: string;
+    importSplitNotice: string;
+    mistakeImportedSuccess: string;
+  },
+): string {
+  if (res.alreadyImported) {
+    return messages.importDuplicateNotice;
+  }
+  if (res.createdCount === 0) {
+    const isZh = locale !== "en";
+    return isZh ? "该作业无错题需收录" : "No mistakes to import from this assignment";
+  }
+  if (res.createdCount > 1) {
+    return messages.importSplitNotice.replace("{count}", String(res.createdCount));
+  }
+  return messages.mistakeImportedSuccess;
+}
 
 function isEditableFocusTarget(el: Element | null): boolean {
   if (!el || !(el instanceof HTMLElement)) return false;
@@ -1688,28 +1852,7 @@ export function MistakeNotebookPanel({
   }
 
   function applyStatsDelta(prev: MistakeReviewStats, rating: FsrsRating, delta: 1 | -1, elapsedMs: number): MistakeReviewStats {
-    const nextReviewed = Math.max(0, prev.reviewedToday + delta);
-    const nextDist = { ...prev.ratingDistributionToday };
-    if (rating === 1) nextDist.again = Math.max(0, nextDist.again + delta);
-    if (rating === 2) nextDist.hard = Math.max(0, nextDist.hard + delta);
-    if (rating === 3) nextDist.good = Math.max(0, nextDist.good + delta);
-    if (rating === 4) nextDist.easy = Math.max(0, nextDist.easy + delta);
-    const nextAvg =
-      delta === 1
-        ? nextReviewed === 1
-          ? elapsedMs
-          : Math.round((prev.avgElapsedMsToday * prev.reviewedToday + elapsedMs) / nextReviewed)
-        : nextReviewed === 0
-          ? 0
-          : prev.avgElapsedMsToday;
-    const nextStreak = delta === 1 ? Math.max(1, prev.streakDays) : prev.streakDays;
-    return {
-      ...prev,
-      reviewedToday: nextReviewed,
-      ratingDistributionToday: nextDist,
-      avgElapsedMsToday: nextAvg,
-      streakDays: nextStreak,
-    };
+    return applyReviewStatsDelta(prev, rating, delta, elapsedMs, getLocalIsoDate());
   }
 
   async function handleFsrsReview(
@@ -1762,6 +1905,8 @@ export function MistakeNotebookPanel({
     };
 
     const reQueued = fromImmersive && rating === 1;
+    const wasInDueQueue =
+      dueItems.some((m) => m.id === mistakeId) || isMistakeCurrentlyDue(targetCard);
     setLastReviewedMistake(optimisticCard);
 
     setReviewingId(mistakeId);
@@ -1774,21 +1919,14 @@ export function MistakeNotebookPanel({
         ? prev.filter((m) => m.id !== mistakeId)
         : prev.map((m) => (m.id === mistakeId ? optimisticCard : m)),
     );
-    setDueSummary((prev) => {
-      if (!prev) return prev;
-      const curItems = prev.items ?? prev.dueMistakes ?? [];
-      const nextItems = reQueued
-        ? curItems.map((m) => (m.id === mistakeId ? optimisticCard : m))
-        : curItems.filter((m) => m.id !== mistakeId);
-      return {
-        ...prev,
-        items: nextItems,
-        dueMistakes: nextItems,
-        dueCount: reQueued ? (prev.dueCount ?? nextItems.length) : nextItems.length,
-        totalDue: reQueued ? (prev.totalDue ?? nextItems.length) : nextItems.length,
-        reviewedToday: (prev.reviewedToday ?? 0) + 1,
-      };
-    });
+    setDueSummary((prev) =>
+      applyDueSummaryAfterReview(prev, {
+        mistakeId,
+        optimisticCard,
+        reQueued,
+        wasInDueQueue,
+      }),
+    );
     setReviewStats((prev) => applyStatsDelta(prev, rating, 1, elapsedMs));
 
     if (fromImmersive) {
@@ -1835,6 +1973,7 @@ export function MistakeNotebookPanel({
           previousSnapshot: res.previousSnapshot,
           fromImmersive,
           reQueued,
+          wasInDueQueue,
           elapsedMs,
         });
       }
@@ -1873,19 +2012,13 @@ export function MistakeNotebookPanel({
         }
         return [restored, ...prev];
       });
-      setDueSummary((prev) => {
-        if (!prev) return prev;
-        const curItems = (prev.items ?? prev.dueMistakes ?? []).filter((m) => m.id !== restored.id);
-        const nextItems = [restored, ...curItems];
-        return {
-          ...prev,
-          items: nextItems,
-          dueMistakes: nextItems,
-          dueCount: nextItems.length,
-          totalDue: nextItems.length,
-          reviewedToday: Math.max(0, (prev.reviewedToday ?? 1) - 1),
-        };
-      });
+      setDueSummary((prev) =>
+        applyDueSummaryAfterUndo(prev, {
+          restored,
+          reQueued: rec.reQueued,
+          wasInDueQueue: rec.wasInDueQueue,
+        }),
+      );
       setReviewStats((prev) => applyStatsDelta(prev, rec.rating, -1, rec.elapsedMs));
       if (immersiveMode || rec.fromImmersive) {
         setImmersiveQueue((prev) => [restored, ...prev.filter((m) => m.id !== restored.id)]);
@@ -1980,7 +2113,7 @@ export function MistakeNotebookPanel({
     setSavingEdit(true);
     setError(null);
     try {
-      await updateStudentMistake(editingMistake.id, {
+      const res = await updateStudentMistake(editingMistake.id, {
         subject: editForm.subject.trim(),
         knowledgePoint: editForm.knowledgePoint.trim(),
         questionText: editForm.questionText.trim(),
@@ -1993,6 +2126,9 @@ export function MistakeNotebookPanel({
         chapterId: editForm.chapterId ?? "",
         imageKey: editForm.imageKey,
       });
+      if (res.mistake) {
+        setImmersiveQueue((prev) => syncMistakeItemInList(prev, res.mistake));
+      }
       setEditingMistake(null);
       setNotice(locale === "en" ? "Mistake updated." : "错题已更新保存。");
       await loadData();
@@ -2086,13 +2222,13 @@ export function MistakeNotebookPanel({
     setNotice(null);
     try {
       const res = await importMistakeFromSubmission({ submissionId });
-      if (res.alreadyImported) {
-        setNotice(t.student.importDuplicateNotice);
-      } else if (res.createdCount > 1) {
-        setNotice(t.student.importSplitNotice.replace("{count}", String(res.createdCount)));
-      } else {
-        setNotice(t.student.mistakeImportedSuccess);
-      }
+      setNotice(
+        resolveImportSubmissionNotice(res, locale, {
+          importDuplicateNotice: t.student.importDuplicateNotice,
+          importSplitNotice: t.student.importSplitNotice,
+          mistakeImportedSuccess: t.student.mistakeImportedSuccess,
+        }),
+      );
       await loadData();
       void onRefresh?.();
     } catch (err) {
@@ -2187,6 +2323,19 @@ export function MistakeNotebookPanel({
             ? `Practice graded! Linked mistake review schedule updated (next review in ${intervalLabel}).`
             : `变式练习已批改！关联错题复习计划已更新（下次复习间隔 ${intervalLabel}）。`,
         );
+      }
+      const [dRes, statsRes] = await Promise.all([
+        listDueStudentMistakes().catch(() => null),
+        getStudentMistakeReviewStats().catch(() => null),
+      ]);
+      if (dRes) {
+        setDueSummary(dRes);
+        if (dRes.stats) {
+          setReviewStats(dRes.stats);
+        }
+      }
+      if (statsRes) {
+        setReviewStats(statsRes);
       }
       void onRefresh?.();
     } catch (err) {

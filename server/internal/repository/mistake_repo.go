@@ -105,10 +105,7 @@ type MistakeFilter struct {
 	DueOnly       bool
 }
 
-func (r *MistakeRepository) ListStudentMistakes(ctx context.Context, studentID string, f MistakeFilter) ([]MistakeRow, error) {
-	if err := RequirePool(r.pool); err != nil {
-		return nil, err
-	}
+func buildStudentMistakeQuery(studentID string, f MistakeFilter) (string, []any, string) {
 	conds := []string{"m.student_user_id = $1"}
 	args := []any{studentID}
 	idx := 2
@@ -133,11 +130,24 @@ func (r *MistakeRepository) ListStudentMistakes(ctx context.Context, studentID s
 		args = append(args, like)
 		idx++
 	}
+	orderBy := "ORDER BY m.updated_at DESC"
 	if f.DueOnly {
 		conds = append(conds, "(m.due_at IS NULL OR m.due_at <= NOW())")
+		if f.MasteryStatus == "" {
+			conds = append(conds, "m.mastery_status != 'mastered'")
+		}
+		// 待复习队列按逾期最早与首次待复习优先调度
+		orderBy = "ORDER BY m.due_at ASC NULLS FIRST, m.created_at ASC"
 	}
+	return strings.Join(conds, " AND "), args, orderBy
+}
 
-	query := `SELECT ` + mistakeSelectCols + mistakeFromJoin + ` WHERE ` + strings.Join(conds, " AND ") + ` ORDER BY m.updated_at DESC LIMIT 200`
+func (r *MistakeRepository) ListStudentMistakes(ctx context.Context, studentID string, f MistakeFilter) ([]MistakeRow, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	whereClause, args, orderBy := buildStudentMistakeQuery(studentID, f)
+	query := `SELECT ` + mistakeSelectCols + mistakeFromJoin + ` WHERE ` + whereClause + ` ` + orderBy + ` LIMIT 200`
 	rows, err := r.pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, apierror.Internal("Failed to list student mistakes")
@@ -207,6 +217,19 @@ func (r *MistakeRepository) CountStudentMistakes(ctx context.Context, studentID 
 	var count int
 	if err := r.pool.QueryRow(ctx, `SELECT COUNT(*) FROM student_mistakes WHERE student_user_id = $1`, studentID).Scan(&count); err != nil {
 		return 0, apierror.Internal("Failed to count student mistakes")
+	}
+	return count, nil
+}
+
+// CountDueMistakes 精确统计学生当前待复习错题总数（与 DueOnly 查询条件保持一致）
+func (r *MistakeRepository) CountDueMistakes(ctx context.Context, studentID string) (int, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return 0, err
+	}
+	whereClause, args, _ := buildStudentMistakeQuery(studentID, MistakeFilter{DueOnly: true})
+	var count int
+	if err := r.pool.QueryRow(ctx, `SELECT COUNT(*) FROM student_mistakes m WHERE `+whereClause, args...).Scan(&count); err != nil {
+		return 0, apierror.Internal("Failed to count due mistakes")
 	}
 	return count, nil
 }

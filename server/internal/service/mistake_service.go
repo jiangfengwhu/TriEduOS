@@ -101,6 +101,20 @@ func (s *MistakeService) ListMistakes(ctx context.Context, student *auth.AuthUse
 	return out, nil
 }
 
+func selectDueMistakeQueue(rows []repository.MistakeRow, limit int, now time.Time) []map[string]any {
+	queue := make([]map[string]any, 0, min(len(rows), limit))
+	for _, m := range rows {
+		if m.MasteryStatus == "mastered" {
+			continue
+		}
+		if len(queue) >= limit {
+			break
+		}
+		queue = append(queue, formatMistakeItem(m, now))
+	}
+	return queue
+}
+
 func (s *MistakeService) GetDueMistakes(ctx context.Context, student *auth.AuthUser, limit int, tz ...string) (map[string]any, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 20
@@ -109,19 +123,12 @@ func (s *MistakeService) GetDueMistakes(ctx context.Context, student *auth.AuthU
 	if err != nil {
 		return nil, err
 	}
-	now := time.Now().UTC()
-	queue := make([]map[string]any, 0)
-	totalDue := 0
-	for _, m := range rows {
-		if m.MasteryStatus == "mastered" && m.DueAt != nil && m.DueAt.After(now) {
-			continue
-		}
-		totalDue++
-		if len(queue) >= limit {
-			continue
-		}
-		queue = append(queue, formatMistakeItem(m, now))
+	totalDue, err := s.repo.CountDueMistakes(ctx, student.ID)
+	if err != nil {
+		return nil, err
 	}
+	now := time.Now().UTC()
+	queue := selectDueMistakeQueue(rows, limit, now)
 
 	totalCount, _ := s.repo.CountStudentMistakes(ctx, student.ID)
 	stats, _ := s.repo.GetReviewStats(ctx, student.ID, now, tz...)
