@@ -415,3 +415,95 @@ func TestAIGovernorAllowRPMFullCapacityO1EvictionAndConcurrency(t *testing.T) {
 		t.Fatalf("expected map size (%d) == lru size (%d)", mapLen, lruLen)
 	}
 }
+
+func TestScanTopLevelJSONAPIKey_DuplicateKeysAndVariants(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want bool
+	}{
+		{name: "single_valid", raw: `{"apiKey":"sk-valid-123","message":"hi"}`, want: true},
+		{name: "single_case_insensitive", raw: `{"APIKEY":"sk-valid-123"}`, want: true},
+		{name: "single_escaped_key", raw: `{"api\u004bey":"sk-valid-123"}`, want: true},
+		{name: "single_with_nested_sibling", raw: `{"nested":{"apiKey":"sk-nested"},"apiKey":"sk-top"}`, want: true},
+		{name: "nested_only", raw: `{"nested":{"apiKey":"sk-nested"}}`, want: false},
+		{name: "empty_value", raw: `{"apiKey":""}`, want: false},
+		{name: "whitespace_value", raw: `{"apiKey":"   \t\n"}`, want: false},
+		{name: "null_value", raw: `{"apiKey":null}`, want: false},
+		{name: "duplicate_nonempty_then_empty", raw: `{"apiKey":"sk-valid","apiKey":""}`, want: false},
+		{name: "duplicate_empty_then_nonempty", raw: `{"apiKey":"","apiKey":"sk-valid"}`, want: false},
+		{name: "duplicate_both_nonempty", raw: `{"apiKey":"sk-first","apiKey":"sk-second"}`, want: false},
+		{name: "duplicate_case_variant_overwrite", raw: `{"apiKey":"sk-valid","APIKEY":""}`, want: false},
+		{name: "duplicate_escape_variant_overwrite", raw: `{"apiKey":"sk-valid","api\u004bey":""}`, want: false},
+		{name: "duplicate_escaped_then_plain", raw: `{"api\u004bey":"sk-valid","apiKey":"sk-second"}`, want: false},
+		{name: "duplicate_nonempty_then_null", raw: `{"apiKey":"sk-valid","apiKey":null}`, want: false},
+		{name: "trailing_comma_malformed", raw: `{"apiKey":"sk-valid",}`, want: false},
+		{name: "truncated_malformed", raw: `{"apiKey":"sk-valid","extra":`, want: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := scanTopLevelJSONAPIKey([]byte(tc.raw)); got != tc.want {
+				t.Fatalf("scanTopLevelJSONAPIKey(%s) = %v, want %v", tc.raw, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAIGovernorDuplicateAPIKeyRejectedFromQuotaExemption(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	authenticator := newGovTestAuth()
+	gov := NewAIGovernor(AIGovernanceConfig{
+		QuotaProvider: &stubQuotaProvider{
+			policy: &repository.AIQuotaPolicy{
+				SchoolID:        "sch_dup",
+				Role:            "student",
+				DailyTokenLimit: 1000,
+				RPMLimit:        50,
+				MaxConcurrent:   4,
+				Enabled:         true,
+			},
+			dailyUsed: 2000, // exhausted
+		},
+	})
+
+	var seenRequireBYOK bool
+	r := gin.New()
+	r.POST("/ai/chat", authenticator.RequireAuth(), gov.Middleware("ai.chat"), func(c *gin.Context) {
+		seenRequireBYOK = ai.IsRequireBYOK(c.Request.Context())
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	})
+
+	duplicatePayloads := []string{
+		`{"apiKey":"sk-fake","apiKey":"","message":"bypass"}`,
+		`{"apiKey":"","apiKey":"sk-fake","message":"bypass"}`,
+		`{"apiKey":"sk-fake","APIKEY":"","message":"bypass"}`,
+		`{"apiKey":"sk-fake","api\u004bey":"","message":"bypass"}`,
+	}
+
+	for i, payload := range duplicatePayloads {
+		req := httptest.NewRequest(http.MethodPost, "/ai/chat", bytes.NewBufferString(payload))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", fmt.Sprintf("Bearer tok:stu_dup_%d:sch_dup:student", i))
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusTooManyRequests || !strings.Contains(w.Body.String(), "AI_DAILY_QUOTA_EXCEEDED") {
+			t.Fatalf("case %d (%s): expected 429 AI_DAILY_QUOTA_EXCEEDED, got %d body=%s", i, payload, w.Code, w.Body.String())
+		}
+	}
+
+	// Single valid apiKey still passes and sets RequireBYOK.
+	seenRequireBYOK = false
+	reqOK := httptest.NewRequest(http.MethodPost, "/ai/chat", bytes.NewBufferString(`{"apiKey":"sk-real","message":"ok"}`))
+	reqOK.Header.Set("Content-Type", "application/json")
+	reqOK.Header.Set("Authorization", "Bearer tok:stu_dup_ok:sch_dup:student")
+	wOK := httptest.NewRecorder()
+	r.ServeHTTP(wOK, reqOK)
+	if wOK.Code != http.StatusOK {
+		t.Fatalf("expected 200 for single valid apiKey, got %d body=%s", wOK.Code, wOK.Body.String())
+	}
+	if !seenRequireBYOK {
+		t.Fatalf("expected ai.IsRequireBYOK(ctx) == true for single valid body apiKey")
+	}
+}
