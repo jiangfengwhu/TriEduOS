@@ -50,6 +50,7 @@ import {
 import {
   buildTutorDraftStorageKey,
   createDebouncedDraftWriter,
+  isChatDraftCancelledForKey,
   readChatDraft,
   type DebouncedDraftWriter,
 } from "../../lib/chat-draft-storage";
@@ -409,7 +410,11 @@ export function SocraticTutorPanel({
   // Restore scoped draft & clear ephemeral image attachments when user/scope/session changes
   useEffect(() => {
     if (loadedDraftKeyRef.current === tutorDraftKey) return;
-    draftWriterRef.current?.flush();
+    if (isChatDraftCancelledForKey(loadedDraftKeyRef.current)) {
+      draftWriterRef.current?.cancel();
+    } else {
+      draftWriterRef.current?.flush();
+    }
     loadedDraftKeyRef.current = tutorDraftKey;
     setInput(readChatDraft(tutorDraftKey));
     setImageAttachments([]);
@@ -421,7 +426,7 @@ export function SocraticTutorPanel({
     draftWriterRef.current?.schedule(tutorDraftKey, input);
   }, [tutorDraftKey, input]);
 
-  // Flush pending debounced draft write before reload or unmount
+  // Flush pending debounced draft write before reload; cancel on unmount so sign-out cleanup is never reverted
   useEffect(() => {
     const handleBeforeUnload = () => {
       draftWriterRef.current?.flush();
@@ -433,7 +438,7 @@ export function SocraticTutorPanel({
       if (typeof window !== "undefined") {
         window.removeEventListener("beforeunload", handleBeforeUnload);
       }
-      draftWriterRef.current?.flush();
+      draftWriterRef.current?.cancel();
     };
   }, []);
 

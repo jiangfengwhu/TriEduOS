@@ -163,6 +163,7 @@ interface TeacherWorkspaceProps {
   dashboard: WorkspaceDashboardResponse;
   authUserRole?: AuthUser["role"];
   aiSettings: ClientAISettings;
+  onSaveAISettings?: (next: ClientAISettings) => void;
   onRefresh: () => Promise<void>;
   onChangeTab?: (tab: string) => void;
   onUnreadChange?: (count: number) => void;
@@ -175,6 +176,7 @@ export function TeacherWorkspace({
   dashboard,
   authUserRole,
   aiSettings,
+  onSaveAISettings,
   onRefresh,
   onChangeTab,
   onUnreadChange,
@@ -1348,6 +1350,8 @@ export function TeacherWorkspace({
               classes={dashboard.classes}
               materials={dashboard.materials}
               aiSettings={aiSettings}
+              onSaveAISettings={onSaveAISettings}
+              currentUserId={dashboard.currentUser.id}
               onRefreshDashboard={onRefresh}
               launchContext={lessonPrepLaunchContext}
               onConsumeLaunchContext={() => setLessonPrepLaunchContext(null)}
@@ -2393,6 +2397,7 @@ export function TeacherWorkspace({
                 classes={dashboard.classes}
                 materials={dashboard.materials}
                 aiSettings={aiSettings}
+                onSaveAISettings={onSaveAISettings}
                 onRefreshDashboard={onRefresh}
                 selectedClassId={selectedClassId}
                 onSelectClassId={setSelectedClassId}
@@ -2487,6 +2492,8 @@ export function TeacherWorkspace({
                 classes={dashboard.classes}
                 initialAnnouncements={dashboard.announcements}
                 onRefreshDashboard={onRefresh}
+                aiSettings={aiSettings}
+                currentUserId={dashboard.currentUser.id}
               />
             </Suspense>
           )}

@@ -1,10 +1,54 @@
 import type { AIProviderId, ClientAIProviderConfig, ClientAISettings } from "../../shared/types";
 
 const STORAGE_KEY = "trieduos_ai_settings_v1";
+const memoryAISettingsStore = new Map<string, string>();
 
 export function buildAISettingsStorageKey(userId?: string | null): string {
   const normalized = userId?.trim();
   return normalized ? `${STORAGE_KEY}:${normalized}` : STORAGE_KEY;
+}
+
+function resolveSessionStorage(): Storage | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.sessionStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function resolveLocalStorage(): Storage | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function cleanupLegacyLocalStorageAISettings(scopedKey: string): void {
+  const localStore = resolveLocalStorage();
+  if (!localStore) return;
+  try {
+    localStore.removeItem(STORAGE_KEY);
+    if (scopedKey !== STORAGE_KEY) {
+      localStore.removeItem(scopedKey);
+    }
+  } catch {
+    // Ignore storage access errors in restricted/incognito environments
+  }
+}
+
+/**
+ * Clears in-memory fallback AI settings (for a specific userId or all users).
+ */
+export function clearMemoryAISettings(userId?: string | null): void {
+  const normalized = userId?.trim();
+  if (normalized) {
+    memoryAISettingsStore.delete(buildAISettingsStorageKey(normalized));
+    return;
+  }
+  memoryAISettingsStore.clear();
 }
 
 const VALID_PROVIDERS: ReadonlySet<AIProviderId> = new Set([
@@ -37,10 +81,26 @@ export function createDefaultAISettings(): ClientAISettings {
 export function loadClientAISettings(userId?: string | null): ClientAISettings {
   const defaults = createDefaultAISettings();
   if (typeof window === "undefined") return defaults;
+
+  const scopedKey = buildAISettingsStorageKey(userId);
+  // Always purge legacy plaintext BYOK API keys from localStorage so secrets never linger on disk.
+  cleanupLegacyLocalStorageAISettings(scopedKey);
+
+  let raw: string | null = null;
+  const sessionStore = resolveSessionStorage();
+  if (sessionStore) {
+    try {
+      raw = sessionStore.getItem(scopedKey);
+    } catch {
+      raw = null;
+    }
+  }
+  if (!raw) {
+    raw = memoryAISettingsStore.get(scopedKey) ?? null;
+  }
+  if (!raw) return defaults;
+
   try {
-    const scopedKey = buildAISettingsStorageKey(userId);
-    const raw = window.localStorage.getItem(scopedKey);
-    if (!raw) return defaults;
     const parsed = JSON.parse(raw) as Partial<ClientAISettings>;
     const providers = { ...defaults.providers };
     if (parsed.providers && typeof parsed.providers === "object") {
@@ -70,11 +130,21 @@ export function loadClientAISettings(userId?: string | null): ClientAISettings {
 
 export function saveClientAISettings(settings: ClientAISettings, userId?: string | null): void {
   if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(buildAISettingsStorageKey(userId), JSON.stringify(settings));
-  } catch {
-    // Ignore storage quota errors
+  const scopedKey = buildAISettingsStorageKey(userId);
+  cleanupLegacyLocalStorageAISettings(scopedKey);
+
+  const serialized = JSON.stringify(settings);
+  const sessionStore = resolveSessionStorage();
+  if (sessionStore) {
+    try {
+      sessionStore.setItem(scopedKey, serialized);
+      memoryAISettingsStore.delete(scopedKey);
+      return;
+    } catch {
+      // Restricted / incognito / quota error -> fall back to in-memory map
+    }
   }
+  memoryAISettingsStore.set(scopedKey, serialized);
 }
 
 export function isBrowserConfigured(

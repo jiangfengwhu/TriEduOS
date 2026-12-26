@@ -17,6 +17,7 @@ import type {
   AgentFocusedEntity,
   AnnouncementItem,
   AnnouncementReceiptsResponse,
+  ClientAISettings,
   SchoolClassSummary,
 } from "../../../shared/types";
 import { useWorkspaceDraftConsumer } from "../../agent/useWorkspaceDraftConsumer";
@@ -45,12 +46,16 @@ interface AnnouncementsPanelProps {
   classes: SchoolClassSummary[];
   initialAnnouncements: AnnouncementItem[];
   onRefreshDashboard: () => Promise<void>;
+  aiSettings?: ClientAISettings;
+  currentUserId?: string;
 }
 
 export function AnnouncementsPanel({
   classes,
   initialAnnouncements,
   onRefreshDashboard,
+  aiSettings,
+  currentUserId,
 }: AnnouncementsPanelProps) {
   const { locale, t, pick } = useI18n();
   const confirm = useConfirm();
@@ -420,6 +425,8 @@ export function AnnouncementsPanel({
               required
               value={annBody}
               onValueChange={setAnnBody}
+              aiSettings={aiSettings}
+              userId={currentUserId}
               placeholder={t.teacher.announcementBodyPlaceholder}
               contextHint={locale === "en" ? "School/Class Announcement Body" : "家校公告正文"}
               testId="announcement-create-body-polish"
@@ -909,6 +916,8 @@ export function AnnouncementsPanel({
                   required
                   value={editBody}
                   onValueChange={setEditBody}
+                  aiSettings={aiSettings}
+                  userId={currentUserId}
                   contextHint={locale === "en" ? "Edit School/Class Announcement Body" : "编辑家校公告正文"}
                   testId="announcement-edit-body-polish"
                   className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"

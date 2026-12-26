@@ -27,7 +27,11 @@ import {
   broadcastAccountSyncEvent,
   subscribeAccountSync,
 } from "./lib/account-sync";
-import { clearSensitiveClientStorage } from "./lib/logout-cleanup";
+import {
+  clearSensitiveClientStorage,
+  clearSensitiveClientStorageForUser,
+} from "./lib/logout-cleanup";
+import { cancelPendingChatDraftWrites } from "./lib/chat-draft-storage";
 import { clearAllStoredTeacherClassIds } from "./components/teacher/useSelectedClassId";
 import {
   ApiError,
@@ -283,7 +287,7 @@ function TriEduOSAppInner() {
   const [error, setError] = useState<LocalizedErrorInfo | null>(null);
 
   const [providersData, setProvidersData] = useState<AIProvidersResponse | null>(null);
-  const [aiSettings, setAISettings] = useState<ClientAISettings>(() => loadClientAISettings());
+  const [aiSettings, setAISettings] = useState<ClientAISettings>(() => createDefaultAISettings());
   const [aiModalOpen, setAIModalOpen] = useState(false);
   const [aiModalInitialTab, setAIModalInitialTab] = useState<AISettingsModalTab>("school");
   const [changePasswordOpen, setChangePasswordOpen] = useState(false);
@@ -843,6 +847,12 @@ function TriEduOSAppInner() {
   // Cross-tab account synchronization: keep all same-origin tabs aligned on switch/add/remove/logout
   useEffect(() => {
     return subscribeAccountSync((msg) => {
+      if (msg.type === "ACCOUNT_REMOVED" && msg.removedUserId) {
+        clearSensitiveClientStorageForUser(msg.removedUserId);
+      } else if (msg.type === "SIGNED_OUT") {
+        cancelPendingChatDraftWrites();
+        clearSensitiveClientStorage({ localStorage: null });
+      }
       void fetchOptionalSession()
         .then((sessionRes) => {
           if (!sessionRes.authenticated || !sessionRes.user) {
@@ -955,21 +965,33 @@ function TriEduOSAppInner() {
   async function handleRemoveSavedAccount(account: SavedAccountItem) {
     if (switchingUserId) return;
     setSwitchingUserId(account.userId);
+    const departingStudentIds = account.isCurrent
+      ? dashboard?.linkedChildren?.map((c) => c.studentId)
+      : undefined;
     try {
       const res = await removeSavedAccount(account.userId);
       const removedName = pick(account.displayName, account.displayNameEn) || account.email;
       if (account.isCurrent) {
         if (res.switchedToUser) {
+          clearSensitiveClientStorageForUser(account.userId, {
+            studentIds: departingStudentIds,
+          });
           handleAuthenticated(res.switchedToUser, {
             resetUrl: true,
+            fromSync: true,
             accounts: res.accounts,
-            broadcastType: "ACCOUNT_SWITCHED",
+          });
+          broadcastAccountSyncEvent({
+            type: "ACCOUNT_REMOVED",
+            activeUserId: res.switchedToUser.id,
+            removedUserId: account.userId,
           });
         } else {
           resetLocalSignOutState();
           broadcastAccountSyncEvent({ type: "SIGNED_OUT", activeUserId: null });
         }
       } else {
+        clearSensitiveClientStorageForUser(account.userId);
         if (res.accounts) {
           setSavedAccounts(res.accounts);
         } else {
@@ -1005,6 +1027,8 @@ function TriEduOSAppInner() {
     const savedJoinCode = preserveInviteCodes ? pendingJoinCode : null;
     const savedLinkCode = preserveInviteCodes ? pendingLinkCode : null;
     const shouldAutoSwitch = !preserveInviteCodes && savedAccounts.length > 1;
+    const departingUserId = authUserRef.current?.id;
+    const departingStudentIds = dashboard?.linkedChildren?.map((c) => c.studentId);
 
     workspaceAbortRef.current?.abort();
     unreadAbortRef.current?.abort();
@@ -1014,6 +1038,11 @@ function TriEduOSAppInner() {
     try {
       const res = await logoutAccount({ autoSwitch: shouldAutoSwitch });
       if (shouldAutoSwitch && res.nextUser) {
+        if (departingUserId) {
+          clearSensitiveClientStorageForUser(departingUserId, {
+            studentIds: departingStudentIds,
+          });
+        }
         handleAuthenticated(res.nextUser, {
           resetUrl: true,
           accounts: res.accounts,
@@ -1317,6 +1346,7 @@ function TriEduOSAppInner() {
                 dashboard={dashboard}
                 authUserRole={authUser.role}
                 aiSettings={aiSettings}
+                onSaveAISettings={handleSaveAISettings}
                 onRefresh={() => loadWorkspace("teacher")}
                 onChangeTab={handleChangeTab}
                 onUnreadChange={setUnreadMessageCount}

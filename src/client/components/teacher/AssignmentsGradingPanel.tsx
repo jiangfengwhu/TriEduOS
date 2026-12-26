@@ -131,6 +131,7 @@ interface AssignmentsGradingPanelProps {
   classes: SchoolClassSummary[];
   materials: StorageObjectSummary[];
   aiSettings: ClientAISettings;
+  onSaveAISettings?: (next: ClientAISettings) => void;
   onRefreshDashboard: () => Promise<void>;
   selectedClassId?: string;
   onSelectClassId?: (classId: string) => void;
@@ -199,6 +200,7 @@ export function AssignmentsGradingPanel({
   classes,
   materials,
   aiSettings,
+  onSaveAISettings,
   onRefreshDashboard,
   selectedClassId: controlledClassId,
   onSelectClassId,
@@ -2919,7 +2921,13 @@ export function AssignmentsGradingPanel({
                             onClose={() => setAiConfigModalOpen(false)}
                             providersData={null}
                             aiSettings={aiSettings}
-                            onSaveSettings={(next) => saveClientAISettings(next)}
+                            onSaveSettings={(next) => {
+                              if (onSaveAISettings) {
+                                onSaveAISettings(next);
+                              } else {
+                                saveClientAISettings(next, currentUserId);
+                              }
+                            }}
                           />
                         )}
                         <div className="flex flex-wrap items-center justify-between gap-2">

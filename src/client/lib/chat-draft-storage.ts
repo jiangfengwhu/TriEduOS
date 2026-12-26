@@ -12,6 +12,83 @@ export const DEFAULT_CHAT_DRAFT_DEBOUNCE_MS = 250;
 
 const memoryFallbackStore = new Map<string, string>();
 
+interface ActiveDraftWriterEntry {
+  getPendingKey: () => string | null;
+  cancel: () => void;
+}
+
+const activeDraftWriters = new Set<ActiveDraftWriterEntry>();
+const cancelledDraftUsers = new Set<string>();
+
+export function extractUserIdFromChatDraftKey(key: string): string | null {
+  const agentPrefix = `${CHAT_DRAFT_KEY_PREFIX}agent:`;
+  if (key.startsWith(agentPrefix)) {
+    const rest = key.slice(agentPrefix.length);
+    const sepIndex = rest.indexOf("::");
+    return sepIndex > 0 ? rest.slice(0, sepIndex) : null;
+  }
+  const tutorPrefix = `${CHAT_DRAFT_KEY_PREFIX}tutor:`;
+  if (key.startsWith(tutorPrefix)) {
+    const rest = key.slice(tutorPrefix.length);
+    const sepIndex = rest.indexOf("::");
+    return sepIndex > 0 ? rest.slice(0, sepIndex) : null;
+  }
+  return null;
+}
+
+export function isChatDraftKeyForUser(key: string, userId: string): boolean {
+  const normalized = userId.trim();
+  if (!normalized) return false;
+  return (
+    key.startsWith(`${CHAT_DRAFT_KEY_PREFIX}agent:${normalized}::`) ||
+    key.startsWith(`${CHAT_DRAFT_KEY_PREFIX}tutor:${normalized}::`)
+  );
+}
+
+export function isChatDraftCancelledForUser(userId?: string | null): boolean {
+  const normalized = userId?.trim();
+  if (!normalized) return false;
+  return cancelledDraftUsers.has(normalized);
+}
+
+export function isChatDraftCancelledForKey(key: string): boolean {
+  const uid = extractUserIdFromChatDraftKey(key);
+  return uid ? cancelledDraftUsers.has(uid) : false;
+}
+
+/**
+ * Cancels pending debounced chat draft timers and clears the in-memory fallback store,
+ * either scoped to a specific `userId` or globally when `userId` is omitted.
+ */
+export function cancelPendingChatDraftWrites(userId?: string | null): void {
+  const normalized = userId?.trim() || "";
+  if (normalized) {
+    cancelledDraftUsers.add(normalized);
+    for (const entry of Array.from(activeDraftWriters)) {
+      const pendingKey = entry.getPendingKey();
+      if (pendingKey && isChatDraftKeyForUser(pendingKey, normalized)) {
+        entry.cancel();
+      }
+    }
+    for (const key of Array.from(memoryFallbackStore.keys())) {
+      if (isChatDraftKeyForUser(key, normalized)) {
+        memoryFallbackStore.delete(key);
+      }
+    }
+    return;
+  }
+
+  for (const entry of Array.from(activeDraftWriters)) {
+    const pendingKey = entry.getPendingKey();
+    if (pendingKey) {
+      const uid = extractUserIdFromChatDraftKey(pendingKey);
+      if (uid) cancelledDraftUsers.add(uid);
+    }
+    entry.cancel();
+  }
+  memoryFallbackStore.clear();
+}
+
 function resolveStorage(override?: Storage | null): Storage | null {
   if (override !== undefined) {
     return override;
@@ -145,12 +222,20 @@ export function createDebouncedDraftWriter(
   let timer: ReturnType<typeof setTimeout> | null = null;
   let pending: { key: string; value: string } | null = null;
 
+  const entry: ActiveDraftWriterEntry = {
+    getPendingKey: () => pending?.key ?? null,
+    cancel: () => {
+      cancel();
+    },
+  };
+
   const cancel = () => {
     if (timer !== null) {
       clearTimeout(timer);
       timer = null;
     }
     pending = null;
+    activeDraftWriters.delete(entry);
   };
 
   const flush = () => {
@@ -158,6 +243,7 @@ export function createDebouncedDraftWriter(
       clearTimeout(timer);
       timer = null;
     }
+    activeDraftWriters.delete(entry);
     if (pending) {
       const { key, value } = pending;
       pending = null;
@@ -166,15 +252,21 @@ export function createDebouncedDraftWriter(
   };
 
   const schedule = (key: string, value: string) => {
+    const uid = extractUserIdFromChatDraftKey(key);
+    if (uid) {
+      cancelledDraftUsers.delete(uid);
+    }
     if (pending && pending.key !== key) {
       flush();
     }
     pending = { key, value };
+    activeDraftWriters.add(entry);
     if (timer !== null) {
       clearTimeout(timer);
     }
     timer = setTimeout(() => {
       timer = null;
+      activeDraftWriters.delete(entry);
       if (pending) {
         const { key: k, value: v } = pending;
         pending = null;
