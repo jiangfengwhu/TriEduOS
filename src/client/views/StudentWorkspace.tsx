@@ -1,5 +1,17 @@
-import { CheckCircle2, Flame, Focus, Link2, Minimize2, Sparkles, X } from "lucide-react";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import {
+  AlertTriangle,
+  ArrowRight,
+  CheckCircle2,
+  Clock,
+  Flame,
+  Focus,
+  Link2,
+  Minimize2,
+  RotateCcw,
+  Sparkles,
+  X,
+} from "lucide-react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   AgentFocusedEntity,
   ClientAISettings,
@@ -43,12 +55,24 @@ const TextbookLibraryPanel = lazy(() =>
   })),
 );
 import { useI18n } from "../i18n/context";
-import { joinClassByCode } from "../lib/api";
+import { joinClassByCode, submitStudentAssignment } from "../lib/api";
+import { computeClockOffsetMs, isNonRetryableAutoSubmitError } from "../lib/assignment-draft-timer";
 import { getLocalizedErrorMessage } from "../lib/errors";
 import {
   computeStudentTaskCounts,
   deriveStudentMotivationalStats,
 } from "../lib/student-daily-flow";
+import {
+  buildCrossTabAutoSubmitPayload,
+  collectActiveTimedQuizzes,
+  deriveClockOffsetFromAssignments,
+  formatCountdownClock,
+  timedQuizDraftStorageKey,
+  TimedQuizSubmissionLock,
+  type LiveDraftSnapshot,
+  type TimedQuizAutoSubmitPhase,
+  type WorkspaceTimedQuizGuardController,
+} from "../lib/timed-quiz-guard";
 import { isAbortError } from "../lib/useAsyncResource";
 import { consumeOrFetchStudentHub } from "../lib/workspace-prefetch";
 
@@ -281,6 +305,249 @@ export function StudentWorkspace({
   const assignments = useMemo(() => hub?.assignments ?? [], [hub]);
   const taskCounts = useMemo(() => computeStudentTaskCounts(assignments), [assignments]);
 
+  // Workspace-level cross-tab timed quiz guard (persists across tab switches & assignment switches)
+  const [quizStartedAtMap, setQuizStartedAtMap] = useState<Record<string, string>>({});
+  const [quizDeadlineAtMap, setQuizDeadlineAtMap] = useState<Record<string, string>>({});
+  const [quizClockOffsetMs, setQuizClockOffsetMs] = useState<number>(0);
+  const [quizNowTickMs, setQuizNowTickMs] = useState<number>(() => Date.now());
+  const [quizAutoSubmitPhaseMap, setQuizAutoSubmitPhaseMap] = useState<
+    Record<string, TimedQuizAutoSubmitPhase>
+  >({});
+  const [quizAutoSubmitErrorMap, setQuizAutoSubmitErrorMap] = useState<
+    Record<string, string | null>
+  >({});
+  const [quizAutoSubmitNotice, setQuizAutoSubmitNotice] = useState<string | null>(null);
+  const quizAutoSubmitPhaseRef = useRef<Record<string, TimedQuizAutoSubmitPhase>>({});
+  const quizSubmissionLockRef = useRef<TimedQuizSubmissionLock>(new TimedQuizSubmissionLock());
+  const liveDraftProviderRef = useRef<((assignmentId: string) => LiveDraftSnapshot | null) | null>(
+    null,
+  );
+  const assignmentsRef = useRef(assignments);
+  assignmentsRef.current = assignments;
+
+  const setQuizAutoSubmitPhase = useCallback(
+    (assignmentId: string, phase: TimedQuizAutoSubmitPhase) => {
+      quizAutoSubmitPhaseRef.current[assignmentId] = phase;
+      setQuizAutoSubmitPhaseMap((prev) =>
+        prev[assignmentId] === phase ? prev : { ...prev, [assignmentId]: phase },
+      );
+    },
+    [],
+  );
+
+  const clearQuizAutoSubmitError = useCallback((assignmentId: string) => {
+    setQuizAutoSubmitErrorMap((prev) =>
+      prev[assignmentId] == null ? prev : { ...prev, [assignmentId]: null },
+    );
+  }, []);
+
+  const registerStartedAttempt = useCallback(
+    (params: {
+      assignmentId: string;
+      startedAt: string;
+      deadlineAt?: string | null;
+      serverNow?: string | null;
+    }) => {
+      setQuizStartedAtMap((prev) => ({ ...prev, [params.assignmentId]: params.startedAt }));
+      if (params.deadlineAt) {
+        setQuizDeadlineAtMap((prev) => ({ ...prev, [params.assignmentId]: params.deadlineAt! }));
+      }
+      const nextOffset = computeClockOffsetMs(params.serverNow);
+      if (nextOffset !== null) {
+        setQuizClockOffsetMs(nextOffset);
+      }
+      setQuizAutoSubmitPhase(params.assignmentId, "idle");
+      clearQuizAutoSubmitError(params.assignmentId);
+      setQuizNowTickMs(Date.now());
+    },
+    [clearQuizAutoSubmitError, setQuizAutoSubmitPhase],
+  );
+
+  const registerLiveDraftProvider = useCallback(
+    (provider: ((assignmentId: string) => LiveDraftSnapshot | null) | null) => {
+      liveDraftProviderRef.current = provider;
+    },
+    [],
+  );
+
+  // Calibrate server clock offset from hub assignments
+  useEffect(() => {
+    const offset = deriveClockOffsetFromAssignments(assignments);
+    if (offset !== null) {
+      setQuizClockOffsetMs(offset);
+    }
+  }, [assignments]);
+
+  const activeTimedQuizzes = useMemo(
+    () =>
+      collectActiveTimedQuizzes({
+        assignments,
+        startedAtMap: quizStartedAtMap,
+        deadlineAtMap: quizDeadlineAtMap,
+        clockOffsetMs: quizClockOffsetMs,
+        localNowMs: quizNowTickMs,
+      }),
+    [assignments, quizStartedAtMap, quizDeadlineAtMap, quizClockOffsetMs, quizNowTickMs],
+  );
+
+  const hasActiveTimedQuizzes = activeTimedQuizzes.length > 0;
+
+  // Keep global exam AI lock active across all tabs whenever any timed quiz is in progress
+  const primaryActiveQuiz = activeTimedQuizzes[0] ?? null;
+  useEffect(() => {
+    if (!agent) return;
+    if (primaryActiveQuiz) {
+      agent.setExamLockState({
+        locked: true,
+        assignmentId: primaryActiveQuiz.assignment.id,
+        assignmentTitle: pick(
+          primaryActiveQuiz.assignment.titleZh,
+          primaryActiveQuiz.assignment.titleEn,
+        ),
+      });
+    } else {
+      agent.setExamLockState({ locked: false });
+    }
+  }, [agent, primaryActiveQuiz, pick]);
+
+  useEffect(() => {
+    return () => {
+      agent?.setExamLockState({ locked: false });
+    };
+  }, [agent]);
+
+  const handleRefreshAllRef = useRef(handleRefreshAll);
+  handleRefreshAllRef.current = handleRefreshAll;
+
+  const triggerWorkspaceAutoSubmit = useCallback(
+    async (assignmentId: string, options?: { manualRetry?: boolean }) => {
+      const currentPhase = quizAutoSubmitPhaseRef.current[assignmentId] ?? "idle";
+      if (options?.manualRetry) {
+        if (currentPhase !== "failed" && currentPhase !== "idle") return;
+      } else if (currentPhase !== "idle") {
+        return;
+      }
+
+      const target = assignmentsRef.current.find((a) => a.id === assignmentId);
+      if (!target) return;
+      if (
+        target.submissionStatus === "graded" ||
+        target.submissionStatus === "submitted" ||
+        target.submissionStatus === "late"
+      ) {
+        setQuizAutoSubmitPhase(assignmentId, "submitted");
+        clearQuizAutoSubmitError(assignmentId);
+        return;
+      }
+
+      if (!quizSubmissionLockRef.current.tryAcquire(assignmentId)) {
+        return;
+      }
+
+      setQuizAutoSubmitPhase(assignmentId, "submitting");
+      clearQuizAutoSubmitError(assignmentId);
+      try {
+        const liveDraft = liveDraftProviderRef.current?.(assignmentId) ?? null;
+        const payload = buildCrossTabAutoSubmitPayload({
+          assignment: target,
+          userId: dashboard.currentUser.id,
+          liveDraft,
+        });
+        await submitStudentAssignment(assignmentId, payload);
+        try {
+          if (typeof window !== "undefined") {
+            window.localStorage.removeItem(
+              timedQuizDraftStorageKey(dashboard.currentUser.id, assignmentId),
+            );
+          }
+        } catch {
+          // ignore storage cleanup errors
+        }
+        setQuizAutoSubmitPhase(assignmentId, "submitted");
+        setQuizAutoSubmitNotice(
+          locale === "en"
+            ? `Time expired — "${pick(target.titleZh, target.titleEn)}" was auto-submitted.`
+            : `限时测验《${pick(target.titleZh, target.titleEn)}》倒计时结束，系统已自动交卷。`,
+        );
+        await handleRefreshAllRef.current();
+      } catch (err) {
+        if (isNonRetryableAutoSubmitError(err)) {
+          setQuizAutoSubmitPhase(assignmentId, "submitted");
+          clearQuizAutoSubmitError(assignmentId);
+          await handleRefreshAllRef.current();
+        } else {
+          // Preserve localStorage draft and surface explicit retry entry
+          setQuizAutoSubmitPhase(assignmentId, "failed");
+          const msg = getLocalizedErrorMessage(err, t);
+          setQuizAutoSubmitErrorMap((prev) => ({
+            ...prev,
+            [assignmentId]:
+              locale === "en"
+                ? `Auto-submit failed (${msg}). Your local draft is preserved — click "Retry Submit" to try again.`
+                : `自动交卷失败（${msg}），本地草稿已保留，请点击“重新交卷”重试。`,
+          }));
+        }
+      } finally {
+        quizSubmissionLockRef.current.release(assignmentId);
+      }
+    },
+    [clearQuizAutoSubmitError, dashboard.currentUser.id, locale, pick, setQuizAutoSubmitPhase, t],
+  );
+
+  // Global 1-second ticker across all workspace tabs
+  useEffect(() => {
+    if (!hasActiveTimedQuizzes) return;
+    setQuizNowTickMs(Date.now());
+    const interval = window.setInterval(() => {
+      setQuizNowTickMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(interval);
+  }, [hasActiveTimedQuizzes]);
+
+  // Trigger auto-submit when any active timed quiz reaches 0 remaining seconds
+  useEffect(() => {
+    for (const entry of activeTimedQuizzes) {
+      const phase = quizAutoSubmitPhaseRef.current[entry.assignment.id] ?? "idle";
+      if (
+        entry.remainingSec === 0 &&
+        phase === "idle" &&
+        !quizSubmissionLockRef.current.isLocked(entry.assignment.id)
+      ) {
+        void triggerWorkspaceAutoSubmit(entry.assignment.id);
+      }
+    }
+  }, [activeTimedQuizzes, triggerWorkspaceAutoSubmit]);
+
+  const timedQuizGuardController = useMemo<WorkspaceTimedQuizGuardController>(
+    () => ({
+      startedAtMap: quizStartedAtMap,
+      deadlineAtMap: quizDeadlineAtMap,
+      clockOffsetMs: quizClockOffsetMs,
+      activeQuizzes: activeTimedQuizzes,
+      autoSubmitPhaseMap: quizAutoSubmitPhaseMap,
+      autoSubmitErrorMap: quizAutoSubmitErrorMap,
+      submissionLock: quizSubmissionLockRef.current,
+      registerStartedAttempt,
+      setAutoSubmitPhase: setQuizAutoSubmitPhase,
+      clearAutoSubmitError: clearQuizAutoSubmitError,
+      triggerAutoSubmit: triggerWorkspaceAutoSubmit,
+      registerLiveDraftProvider,
+    }),
+    [
+      quizStartedAtMap,
+      quizDeadlineAtMap,
+      quizClockOffsetMs,
+      activeTimedQuizzes,
+      quizAutoSubmitPhaseMap,
+      quizAutoSubmitErrorMap,
+      registerStartedAttempt,
+      setQuizAutoSubmitPhase,
+      clearQuizAutoSubmitError,
+      triggerWorkspaceAutoSubmit,
+      registerLiveDraftProvider,
+    ],
+  );
+
   const studentAgentContext = useMemo(() => {
     const entities: AgentFocusedEntity[] = [];
     const focusedAsg =
@@ -382,6 +649,135 @@ export function StudentWorkspace({
 
   return (
     <div className={focusMode ? "space-y-3" : "space-y-5"}>
+      {/* Global Cross-Tab Timed Quiz Guard Floating Bar */}
+      {activeTimedQuizzes.length > 0 && (
+        <section
+          data-testid="workspace-timed-quiz-guard"
+          aria-live="polite"
+          className="sticky top-2 z-30 space-y-2"
+        >
+          {activeTimedQuizzes.map((entry) => {
+            const asg = entry.assignment;
+            const phase = quizAutoSubmitPhaseMap[asg.id] ?? "idle";
+            const autoErr = quizAutoSubmitErrorMap[asg.id];
+            const isFailed = phase === "failed";
+            const isSubmitting = phase === "submitting";
+            const isUrgent = isFailed || entry.alertLevel === "warn1m" || entry.alertLevel === "expired";
+            const isWarn5m = !isUrgent && entry.alertLevel === "warn5m";
+            const quizTitle = pick(asg.titleZh, asg.titleEn);
+
+            const toneClasses = isUrgent
+              ? "border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)]"
+              : isWarn5m
+                ? "border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]"
+                : "border-[var(--role-border)] bg-[var(--surface-elevated)] text-[var(--ink-primary)]";
+
+            return (
+              <div
+                key={asg.id}
+                data-testid={`workspace-timed-quiz-banner-${asg.id}`}
+                data-alert-level={entry.alertLevel}
+                className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-2.5 text-xs shadow-sm backdrop-blur-md ${toneClasses}`}
+              >
+                <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                  <span
+                    className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${
+                      isUrgent
+                        ? "bg-[var(--tone-danger-ink)]/15 text-[var(--tone-danger-ink)]"
+                        : isWarn5m
+                          ? "bg-[var(--tone-warning-ink)]/15 text-[var(--tone-warning-ink)]"
+                          : "bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
+                    }`}
+                  >
+                    {isUrgent || isWarn5m ? (
+                      <AlertTriangle className="h-4 w-4" />
+                    ) : (
+                      <Clock className="h-4 w-4" />
+                    )}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="truncate font-semibold">{quizTitle}</span>
+                      <span
+                        data-testid={`workspace-timed-quiz-clock-${asg.id}`}
+                        className="inline-flex items-center rounded-md bg-[var(--surface-card)] px-2 py-0.5 font-mono text-xs font-bold tabular-nums text-[var(--ink-primary)] shadow-2xs"
+                      >
+                        {formatCountdownClock(entry.remainingSec)}
+                      </span>
+                      {entry.alertLevel === "warn5m" && !isFailed && (
+                        <span className="rounded-full bg-[var(--tone-warning-ink)]/15 px-2 py-0.5 text-[11px] font-semibold">
+                          {locale === "en" ? "Under 5 min left" : "剩余不足 5 分钟"}
+                        </span>
+                      )}
+                      {entry.alertLevel === "warn1m" && !isFailed && (
+                        <span className="rounded-full bg-[var(--tone-danger-ink)]/15 px-2 py-0.5 text-[11px] font-semibold">
+                          {locale === "en"
+                            ? "Under 1 min — auto-submit soon"
+                            : "剩余不足 1 分钟，即将自动交卷"}
+                        </span>
+                      )}
+                      {isSubmitting && (
+                        <span className="font-semibold">
+                          {locale === "en" ? "Auto-submitting..." : "正在自动交卷…"}
+                        </span>
+                      )}
+                    </div>
+                    {isFailed && autoErr && (
+                      <p className="mt-0.5 text-[11px] font-medium">{autoErr}</p>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-2">
+                  {isFailed && (
+                    <button
+                      type="button"
+                      data-testid={`workspace-timed-quiz-retry-${asg.id}`}
+                      onClick={() =>
+                        void triggerWorkspaceAutoSubmit(asg.id, { manualRetry: true })
+                      }
+                      className="inline-flex items-center gap-1 rounded-xl bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-rose-700"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      <span>{locale === "en" ? "Retry Submit" : "重新交卷"}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    data-testid={`workspace-timed-quiz-jump-${asg.id}`}
+                    onClick={() => handleOpenAssignment(asg.id)}
+                    className="inline-flex items-center gap-1 rounded-xl bg-[var(--role-primary)] px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-[var(--role-primary-hover)]"
+                  >
+                    <span>{locale === "en" ? "Return to Quiz" : "返回测验"}</span>
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </section>
+      )}
+
+      {quizAutoSubmitNotice && (
+        <section
+          role="status"
+          className="flex items-center justify-between gap-3 rounded-xl border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-4 py-2.5 text-xs font-medium text-[var(--tone-success-ink)]"
+        >
+          <span className="inline-flex items-center gap-1.5">
+            <CheckCircle2 className="h-4 w-4 shrink-0" />
+            {quizAutoSubmitNotice}
+          </span>
+          <button
+            type="button"
+            onClick={() => setQuizAutoSubmitNotice(null)}
+            className="rounded-lg p-1 hover:bg-black/5"
+            aria-label={t.common.dismiss}
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </section>
+      )}
+
       {/* URL ?joinCode= Auto-Prefill Banner */}
       {(pendingJoinCode || joinLinkNotice) && (
         <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/80 px-5 py-3.5 shadow-2xs">
@@ -832,6 +1228,7 @@ export function StudentWorkspace({
               onConsumeInitialAssignment={() => setTargetAssignmentId(null)}
               onRefresh={handleRefreshAll}
               onStartTutor={handleStartTutor}
+              timedQuizGuard={timedQuizGuardController}
             />
           </ContentFadeIn>
         </Suspense>
