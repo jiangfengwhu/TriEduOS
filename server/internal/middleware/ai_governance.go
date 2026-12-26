@@ -637,14 +637,17 @@ func (g *AIGovernor) middleware(endpoint string, asyncHandoff bool) gin.HandlerF
 
 		// 2. Daily Platform Token Quota Check (request-level and school-level BYOK requests are exempt).
 		// Prefer lightweight X-AI-BYOK header declaration to avoid buffering multi-MB payloads;
-		// when header bypasses quota, mark context so ai.Registry rejects empty apiKey (anti-spoofing).
-		hasBYOKHeader := requestHasBYOKHeader(c)
+		// for routes that do not consume request-body apiKey (e.g. agent.action.confirm), disable
+		// request-level BYOK exemption and only honor school-level BYOK. Whenever request-level BYOK
+		// (header or body) exempts a non-school-BYOK request, mark context with ai.WithRequireBYOK so
+		// downstream ai.Registry rejects empty apiKey instead of falling back to platform keys.
 		hasSchoolBYOK := schoolID != "" && g.hasSchoolBYOK(c.Request.Context(), schoolID)
-		isBYOK := hasBYOKHeader || hasSchoolBYOK
-		if !isBYOK {
-			isBYOK = requestHasBYOKKey(c)
+		hasRequestBYOK := false
+		if !hasSchoolBYOK && !endpointDisablesRequestBYOK(endpoint) {
+			hasRequestBYOK = requestHasBYOKHeader(c) || requestHasBYOKKey(c)
 		}
-		if hasBYOKHeader && !hasSchoolBYOK && c.Request != nil {
+		isBYOK := hasSchoolBYOK || hasRequestBYOK
+		if hasRequestBYOK && !hasSchoolBYOK && c.Request != nil {
 			c.Request = c.Request.WithContext(ai.WithRequireBYOK(c.Request.Context()))
 		}
 		if !isBYOK && policy != nil && policy.Enabled && policy.DailyTokenLimit > 0 && g.quotaProvider != nil && schoolID != "" {
@@ -811,6 +814,15 @@ func secondsUntilNextUTCDay(now time.Time) time.Duration {
 	return d
 }
 
+func endpointDisablesRequestBYOK(endpoint string) bool {
+	switch strings.TrimSpace(endpoint) {
+	case "agent.action.confirm", "agent.action.invoke":
+		return true
+	default:
+		return false
+	}
+}
+
 func requestHasBYOKHeader(c *gin.Context) bool {
 	if c == nil || c.Request == nil {
 		return false
@@ -932,15 +944,19 @@ func skipJSONValue(b []byte, i int) int {
 	}
 }
 
-// scanTopLevelJSONAPIKey inspects top-level fields of a JSON object without unmarshaling
+// scanTopLevelJSONAPIKey inspects all top-level fields of a JSON object without unmarshaling
 // large sibling fields (such as 6 MB base64 imageDataUrl strings) and returns true iff
-// a top-level string field "apiKey" (case-insensitive match matching Go encoding/json) is non-empty.
+// a top-level string field "apiKey" (case-insensitive match after JSON escape decoding, matching
+// Go encoding/json) appears exactly once and its trimmed string value is non-empty.
+// Duplicate "apiKey" keys are rejected (returns false) to prevent last-key-wins quota bypasses.
 func scanTopLevelJSONAPIKey(b []byte) bool {
 	i := skipJSONWhitespace(b, 0)
 	if i >= len(b) || b[i] != '{' {
 		return false
 	}
 	i++
+	apiKeyCount := 0
+	lastNonEmpty := false
 	for {
 		i = skipJSONWhitespace(b, i)
 		if i >= len(b) {
@@ -975,21 +991,24 @@ func scanTopLevelJSONAPIKey(b []byte) bool {
 		}
 
 		if isAPIKey {
+			apiKeyCount++
+			if apiKeyCount > 1 {
+				return false
+			}
 			if b[i] == '"' {
 				valEnd := skipJSONString(b, i)
 				if valEnd < 0 {
 					return false
 				}
 				var val string
-				if json.Unmarshal(b[i:valEnd], &val) == nil && strings.TrimSpace(val) != "" {
-					return true
-				}
+				lastNonEmpty = json.Unmarshal(b[i:valEnd], &val) == nil && strings.TrimSpace(val) != ""
 				i = valEnd
 			} else {
 				next := skipJSONValue(b, i)
 				if next < 0 {
 					return false
 				}
+				lastNonEmpty = false
 				i = next
 			}
 		} else {
@@ -1007,6 +1026,9 @@ func scanTopLevelJSONAPIKey(b []byte) bool {
 		if b[i] == ',' {
 			i++
 			continue
+		}
+		if b[i] == '}' {
+			return skipJSONWhitespace(b, i+1) == len(b) && apiKeyCount == 1 && lastNonEmpty
 		}
 		return false
 	}

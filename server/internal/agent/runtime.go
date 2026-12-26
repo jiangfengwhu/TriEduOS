@@ -319,7 +319,7 @@ func (s *RuntimeService) ScheduleRunWithSlot(runID string, user *auth.AuthUser, 
 	// Store ephemeral provider credentials & structured AgentContext in memory for HITL resumption
 	incomingReqID := strings.TrimSpace(opts.RequestID)
 	s.mu.Lock()
-	if opts.APIKey != "" || opts.BaseURL != "" || opts.Provider != "" || opts.Model != "" || opts.MaxSteps > 0 || opts.AgentContext != nil || incomingReqID != "" {
+	if opts.APIKey != "" || opts.BaseURL != "" || opts.Provider != "" || opts.Model != "" || opts.MaxSteps > 0 || opts.AgentContext != nil || incomingReqID != "" || opts.RequireBYOK {
 		if saved, ok := s.ephemeralOpts[runID]; ok {
 			if opts.APIKey == "" {
 				opts.APIKey = saved.APIKey
@@ -342,6 +342,7 @@ func (s *RuntimeService) ScheduleRunWithSlot(runID string, user *auth.AuthUser, 
 			if opts.RequestID == "" {
 				opts.RequestID = saved.RequestID
 			}
+			opts.RequireBYOK = opts.RequireBYOK || saved.RequireBYOK
 		}
 		s.ephemeralOpts[runID] = opts
 	} else if saved, ok := s.ephemeralOpts[runID]; ok {
@@ -409,6 +410,9 @@ func (s *RuntimeService) ScheduleRunWithSlot(runID string, user *auth.AuthUser, 
 		runCtx, cancel := context.WithTimeout(baseCtx, runTimeout)
 		if opts.RequestID != "" {
 			runCtx = observability.WithRequestID(runCtx, opts.RequestID)
+		}
+		if opts.RequireBYOK {
+			runCtx = ai.WithRequireBYOK(runCtx)
 		}
 
 		s.mu.Lock()

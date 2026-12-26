@@ -275,6 +275,7 @@ func (h *AgentHandler) handleCreateRun(c *gin.Context, sessionIDOverride string)
 		MaxSteps:      in.MaxSteps,
 		AgentContext:  in.AgentContext,
 		RequestID:     observability.RequestIDFromGin(c),
+		RequireBYOK:   ai.IsRequireBYOK(c.Request.Context()),
 	}, combinedRelease)
 
 	c.JSON(http.StatusAccepted, res)
@@ -530,6 +531,7 @@ func (h *AgentHandler) retryRun(c *gin.Context) {
 		MaxSteps:      in.MaxSteps,
 		AgentContext:  in.AgentContext,
 		RequestID:     observability.RequestIDFromGin(c),
+		RequireBYOK:   ai.IsRequireBYOK(c.Request.Context()),
 	}, combinedRelease)
 
 	c.JSON(http.StatusAccepted, res)
@@ -595,7 +597,8 @@ func (h *AgentHandler) confirmAction(c *gin.Context) {
 		releaseGovSlot := middleware.TakeAIGovernorRelease(c)
 		combinedRelease := combineSlotReleases(releaseSlot, releaseGovSlot)
 		h.runtime.ScheduleRunWithSlot(outcome.Run.ID, user, agent.RunExecutionOptions{
-			RequestID: observability.RequestIDFromGin(c),
+			RequestID:   observability.RequestIDFromGin(c),
+			RequireBYOK: ai.IsRequireBYOK(c.Request.Context()),
 		}, combinedRelease)
 	}
 	c.JSON(http.StatusOK, outcome)
