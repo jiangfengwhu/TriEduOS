@@ -80,19 +80,21 @@ func TestAgentGuardsCollaboratorAccess_PGIntegration(t *testing.T) {
 		}
 	}
 
-	mustExec(`INSERT INTO schools (id, name, domain, plan) VALUES ($1, $2, $3, 'enterprise')`, schoolA, "守卫测试学校A", schoolA+".local")
-	mustExec(`INSERT INTO schools (id, name, domain, plan) VALUES ($1, $2, $3, 'enterprise')`, schoolB, "守卫测试学校B", schoolB+".local")
+	mustExec(`INSERT INTO schools (id, name, name_en, code) VALUES ($1, $2, $3, $4)`, schoolA, "守卫测试学校A", "Guard Test School A", "SCH-GA-"+suffix)
+	mustExec(`INSERT INTO schools (id, name, name_en, code) VALUES ($1, $2, $3, $4)`, schoolB, "守卫测试学校B", "Guard Test School B", "SCH-GB-"+suffix)
 
 	t.Cleanup(func() {
 		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cleanCancel()
-		_, _ = pool.Exec(cleanCtx, `DELETE FROM schools WHERE id = ANY($1)`, []string{schoolA, schoolB})
+		if _, err := pool.Exec(cleanCtx, `DELETE FROM schools WHERE id = ANY($1)`, []string{schoolA, schoolB}); err != nil {
+			t.Logf("清理测试学校失败: %v", err)
+		}
 	})
 
 	insertUser := func(id, schoolID, role, name string) {
 		mustExec(
-			`INSERT INTO users (id, school_id, email, password_hash, role, display_name, display_name_en, status)
-			 VALUES ($1, $2, $3, 'hash', $4, $5, $5, 'active')`,
+			`INSERT INTO users (id, school_id, email, role, display_name, display_name_en, status)
+			 VALUES ($1, $2, $3, $4, $5, $5, 'active')`,
 			id, schoolID, id+"@test.local", role, name,
 		)
 	}
