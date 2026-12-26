@@ -69,9 +69,9 @@ export function ParentLinkChildCard({
         <div>
           <div className="flex items-center gap-2">
             <Link2 className="h-4 w-4 text-[var(--role-primary)]" />
-            <h2 className="text-sm font-semibold text-slate-900">{t.parent.linkChildTitle}</h2>
+            <h2 className="text-sm font-semibold text-[var(--ink-primary)]">{t.parent.linkChildTitle}</h2>
           </div>
-          <p className="mt-1 text-xs text-slate-600">
+          <p className="mt-1 text-xs text-[var(--ink-secondary)]">
             {compact ? t.parent.linkChildSubtitle : t.parent.noLinkedChildrenCompact}
           </p>
         </div>
@@ -79,7 +79,7 @@ export function ParentLinkChildCard({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg px-2.5 py-1 text-xs font-medium text-slate-500 transition hover:bg-[var(--surface-hover)] hover:text-slate-800"
+            className="rounded-lg px-2.5 py-1 text-xs font-medium text-[var(--ink-muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
           >
             {t.parent.closeBindDrawerBtn}
           </button>
@@ -92,13 +92,13 @@ export function ParentLinkChildCard({
           value={linkCode}
           onChange={(e) => setLinkCode(e.target.value.toUpperCase())}
           placeholder={t.parent.linkCodePlaceholder}
-          className="min-w-[200px] flex-1 rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-3.5 py-2 font-mono text-xs uppercase text-slate-900 focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+          className="min-w-[200px] flex-1 rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-3.5 py-2 font-mono text-xs uppercase text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
         />
         <select
           value={relationship}
           onChange={(e) => setRelationship(e.target.value as "mother" | "father" | "guardian")}
           aria-label={t.parent.relationshipLabel}
-          className="rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-3 py-2 text-xs font-medium text-slate-700"
+          className="rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-3 py-2 text-xs font-medium text-[var(--ink-primary)]"
         >
           <option value="mother">{t.parent.relMother}</option>
           <option value="father">{t.parent.relFather}</option>
@@ -107,19 +107,19 @@ export function ParentLinkChildCard({
         <button
           type="submit"
           disabled={redeeming || !linkCode.trim()}
-          className="rounded-xl bg-[var(--role-primary)] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[var(--parent-accent-hover)] disabled:opacity-50"
+          className="rounded-xl bg-[var(--role-primary)] px-4 py-2 text-xs font-semibold text-[var(--role-primary-ink)] transition hover:bg-[var(--parent-accent-hover)] disabled:opacity-50"
         >
           {redeeming ? t.parent.redeemingLink : t.parent.redeemLinkButton}
         </button>
       </form>
 
       {linkNotice && (
-        <p className="mt-2.5 inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
+        <p className="mt-2.5 inline-flex items-center gap-1.5 text-xs font-medium text-[var(--tone-success-ink)]">
           <CheckCircle2 className="h-4 w-4" />
           {linkNotice}
         </p>
       )}
-      {linkError && <p className="mt-2.5 text-xs font-medium text-rose-600">{linkError}</p>}
+      {linkError && <p className="mt-2.5 text-xs font-medium text-[var(--tone-danger-ink)]">{linkError}</p>}
     </section>
   );
 }

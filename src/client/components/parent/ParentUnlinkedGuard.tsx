@@ -13,7 +13,7 @@ export function ParentUnlinkedGuard({ onChildLinked }: ParentUnlinkedGuardProps)
   }
 
   return (
-    <section className="rounded-2xl border border-amber-200 bg-amber-50/50 p-5 text-sm text-amber-900">
+    <section className="rounded-2xl border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] p-5 text-sm text-[var(--tone-warning-ink)]">
       {t.parent.noLinkedChildren}
     </section>
   );

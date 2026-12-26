@@ -354,7 +354,7 @@ export function ParentMessagingPanel({
                     </div>
                   </div>
                   {teacher.unreadCount > 0 && (
-                    <span className="shrink-0 rounded-full bg-rose-500 px-2 py-0.5 text-[10px] font-bold text-white tabular-nums">
+                    <span className="shrink-0 rounded-full bg-[var(--badge-unread-bg)] px-2 py-0.5 text-[10px] font-bold text-[var(--badge-unread-ink)] tabular-nums">
                       {teacher.unreadCount} {t.parent.chatUnreadBadge}
                     </span>
                   )}
@@ -388,7 +388,7 @@ export function ParentMessagingPanel({
         ) : (
           <>
             {fallbackNotice && (
-              <div className="border-b border-amber-200 bg-amber-50/90 px-4 py-2 text-xs font-medium text-amber-900">
+              <div className="border-b border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-4 py-2 text-xs font-medium text-[var(--tone-warning-ink)]">
                 {t.parent.chatFallbackTeacherNotice}
               </div>
             )}
