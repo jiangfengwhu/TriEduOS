@@ -329,7 +329,7 @@ func (s *AuthService) Register(ctx context.Context, input RegisterInput) (*auth.
 	if user.Role == "student" {
 		if redeemer, ok := s.classRepo.(preInviteRedeemer); ok {
 			if _, redeemErr := redeemer.RedeemPreInvitesForStudent(ctx, user.ID, user.Email); redeemErr != nil {
-				slog.Default().Warn("redeem_pre_invites_on_register_failed",
+				slog.Default().WarnContext(ctx, "redeem_pre_invites_on_register_failed",
 					slog.String("student_id", user.ID),
 					slog.String("error", redeemErr.Error()),
 				)

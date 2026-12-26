@@ -742,4 +742,126 @@ describe("Theme Design Tokens, Anti-FOUC & Focus-Visible Guards", () => {
     expect(css).not.toContain("#4338ca");
     expect(html.toLowerCase()).not.toContain("#4f46e5");
   });
+
+  it("ensures --ink-muted meets WCAG 2.1 AA (>= 4.5:1) against --surface-muted and --student-soft-card in both light and dark themes", () => {
+    const css = fs.readFileSync(path.resolve(process.cwd(), "src/client/index.css"), "utf8");
+    const lightRoot = css.match(/:root,\s*\[data-theme="light"\]\s*\{([\s\S]*?)\n\}/)?.[1] ?? "";
+    const darkRoot = css.match(/\[data-theme="dark"\]\s*\{([\s\S]*?)\n\}/)?.[1] ?? "";
+
+    const toLinear = (channel: number) => {
+      const c = channel / 255;
+      return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+    };
+    const luminance = (hex: string) => {
+      const r = parseInt(hex.slice(1, 3), 16);
+      const g = parseInt(hex.slice(3, 5), 16);
+      const b = parseInt(hex.slice(5, 7), 16);
+      return 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+    };
+    const contrast = (a: string, b: string) => {
+      const l1 = luminance(a);
+      const l2 = luminance(b);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+    const readHex = (block: string, token: string) => {
+      const m = block.match(new RegExp(`${token}:\\s*(#[0-9a-fA-F]{6})\\s*;`));
+      expect(m, `Missing hex token ${token}`).not.toBeNull();
+      return m![1];
+    };
+
+    const lightMuted = readHex(lightRoot, "--ink-muted");
+    const lightSurfaceMuted = readHex(lightRoot, "--surface-muted");
+    const lightStudentSoftCard = readHex(lightRoot, "--student-soft-card");
+    expect(
+      contrast(lightMuted, lightSurfaceMuted),
+      `light --ink-muted ${lightMuted} on --surface-muted ${lightSurfaceMuted}`,
+    ).toBeGreaterThanOrEqual(4.5);
+    expect(
+      contrast(lightMuted, lightStudentSoftCard),
+      `light --ink-muted ${lightMuted} on --student-soft-card ${lightStudentSoftCard}`,
+    ).toBeGreaterThanOrEqual(4.5);
+
+    const darkMuted = readHex(darkRoot, "--ink-muted");
+    const darkSurfaceMuted = readHex(darkRoot, "--surface-muted");
+    const darkStudentSoftCard = readHex(darkRoot, "--student-soft-card");
+    expect(
+      contrast(darkMuted, darkSurfaceMuted),
+      `dark --ink-muted ${darkMuted} on --surface-muted ${darkSurfaceMuted}`,
+    ).toBeGreaterThanOrEqual(4.5);
+    expect(
+      contrast(darkMuted, darkStudentSoftCard),
+      `dark --ink-muted ${darkMuted} on --student-soft-card ${darkStudentSoftCard}`,
+    ).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it("forbids low-contrast hardcoded slate-400/slate-500 and emerald-600/teal-600 white-text combinations across the 5 migrated teacher/student panels", () => {
+    const migratedPanels = [
+      "src/client/components/student/StudentOverviewPanel.tsx",
+      "src/client/components/student/MistakeNotebookPanel.tsx",
+      "src/client/components/teacher/AssignmentsGradingPanel.tsx",
+      "src/client/views/TeacherWorkspace.tsx",
+      "src/client/components/student/StudentAssignmentsPanel.tsx",
+    ];
+
+    const forbiddenPatterns: Array<{ name: string; regex: RegExp }> = [
+      { name: "text-slate-400", regex: /\btext-slate-400\b/ },
+      { name: "text-slate-500", regex: /\btext-slate-500\b/ },
+      {
+        name: "bg-emerald-600 + text-white",
+        regex: /\bbg-emerald-600\b[^\n]*\btext-white\b|\btext-white\b[^\n]*\bbg-emerald-600\b/,
+      },
+      {
+        name: "bg-teal-600 + text-white",
+        regex: /\bbg-teal-600\b[^\n]*\btext-white\b|\btext-white\b[^\n]*\bbg-teal-600\b/,
+      },
+    ];
+
+    const violations: Array<{ file: string; rule: string }> = [];
+    for (const relPath of migratedPanels) {
+      const source = fs.readFileSync(path.resolve(process.cwd(), relPath), "utf8");
+      for (const { name, regex } of forbiddenPatterns) {
+        if (regex.test(source)) {
+          violations.push({ file: relPath, rule: name });
+        }
+      }
+    }
+
+    expect(violations).toEqual([]);
+  });
+
+  it("upgrades e2e/trirole-smoke.mjs contrast audit to normalize CSS Color 4 (oklch/color()) and fail-closed on unparseable colors", async () => {
+    const smokePath = path.resolve(process.cwd(), "e2e/trirole-smoke.mjs");
+    const smokeSrc = fs.readFileSync(smokePath, "utf8");
+
+    expect(smokeSrc).toContain("parseCssColor");
+    expect(smokeSrc).toContain('getContext("2d", { willReadFrequently: true })');
+    expect(smokeSrc).toContain("unparseableColorCount");
+    expect(smokeSrc).toContain("unparseableColors");
+    expect(smokeSrc).toContain('reason: "unparseable-color"');
+    expect(smokeSrc).toContain('reason: "unparseable-background-color"');
+    expect(smokeSrc).not.toContain("const parseRgba =");
+
+    const smokeMod = (await import(path.resolve(process.cwd(), "e2e/trirole-smoke.mjs"))) as {
+      extractGradientColorStops: (bgImage: string) => string[];
+      isTransparentCssColor: (raw: string) => boolean;
+    };
+
+    expect(
+      smokeMod.extractGradientColorStops(
+        "linear-gradient(135deg, oklch(0.55 0.12 165) 0%, color(srgb 0.02 0.47 0.34) 100%)",
+      ),
+    ).toEqual(["oklch(0.55 0.12 165)", "color(srgb 0.02 0.47 0.34)"]);
+
+    expect(
+      smokeMod.extractGradientColorStops("linear-gradient(180deg, #fcfaf6 0%, rgb(246, 241, 232) 100%)"),
+    ).toEqual(["#fcfaf6", "rgb(246, 241, 232)"]);
+
+    expect(smokeMod.extractGradientColorStops("none")).toEqual([]);
+
+    expect(smokeMod.isTransparentCssColor("transparent")).toBe(true);
+    expect(smokeMod.isTransparentCssColor("rgba(0, 0, 0, 0)")).toBe(true);
+    expect(smokeMod.isTransparentCssColor("oklch(0.6 0.1 180 / 0)")).toBe(true);
+    expect(smokeMod.isTransparentCssColor("oklch(0.6 0.1 180)")).toBe(false);
+    expect(smokeMod.isTransparentCssColor("color(srgb 0.1 0.2 0.3)")).toBe(false);
+  });
 });

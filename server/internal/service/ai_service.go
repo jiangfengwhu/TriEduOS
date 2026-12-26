@@ -16,18 +16,55 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/storage"
 )
 
+// TutorReviewStore abstracts home-school read-only tutor review and guardrail event persistence
+// so AIService can use *repository.AIRepository in production and in-memory stubs in unit tests.
+type TutorReviewStore interface {
+	CanReviewStudentTutor(ctx context.Context, viewer *auth.AuthUser, studentID string) (bool, error)
+	ListTutorSessionsForReview(ctx context.Context, schoolID, studentID string, limit int) ([]repository.TutorReviewSessionItem, error)
+	GetTutorSessionDetailForReview(ctx context.Context, schoolID, studentID, sessionID string) (*repository.TutorSessionDetail, []repository.AIGuardrailEventItem, error)
+	CreateGuardrailEvent(ctx context.Context, in repository.CreateAIGuardrailEventInput) (*repository.AIGuardrailEventItem, error)
+	ListGuardrailEventsForStudent(ctx context.Context, schoolID, studentID, statusFilter string, limit int) ([]repository.AIGuardrailEventItem, error)
+	GetGuardrailEventByID(ctx context.Context, eventID string) (*repository.AIGuardrailEventItem, error)
+	AcknowledgeGuardrailEvent(ctx context.Context, schoolID, eventID, ackByUserID string) (*repository.AIGuardrailEventItem, error)
+	GetTutorCompanionSummary(ctx context.Context, schoolID, studentID string, days int) (*repository.TutorReviewSummary, error)
+	LookupStudentGuardrailAlertRecipients(ctx context.Context, schoolID, studentID string) (string, []repository.GuardrailAlertRecipient, error)
+	InsertUrgentGuardrailNotifications(ctx context.Context, items []repository.NotificationInput) error
+}
+
 type AIService struct {
-	registry    *ai.Registry
-	aiRepo      *repository.AIRepository
-	classRepo   *repository.ClassRepository
-	mistakeRepo *repository.MistakeRepository
-	textbookSvc *TextbookService
+	registry         *ai.Registry
+	aiRepo           *repository.AIRepository
+	classRepo        *repository.ClassRepository
+	mistakeRepo      *repository.MistakeRepository
+	textbookSvc      *TextbookService
+	tutorReviewStore TutorReviewStore
 
 	// Optional hooks for deterministic unit testing without PostgreSQL.
 	persistTutorMessagesFn func(ctx context.Context, studentID, sessionID, userContent, assistantContent string, hintLevel int, provider, model string) (repository.TutorSessionItem, repository.TutorMessageItem, repository.TutorMessageItem, error)
 	saveOCRPageFn          func(ctx context.Context, docID string, chapterID *string, pageNumber int, ocrText string) error
 	getDocDetailFn         func(ctx context.Context, user *auth.AuthUser, docID string) (map[string]any, error)
 	examLockChecker        func(ctx context.Context, user *auth.AuthUser) error
+}
+
+// SetTutorReviewStore overrides the tutor review & guardrail event store (primarily for unit testing).
+func (s *AIService) SetTutorReviewStore(store TutorReviewStore) {
+	if s == nil {
+		return
+	}
+	s.tutorReviewStore = store
+}
+
+func (s *AIService) effectiveReviewStore() TutorReviewStore {
+	if s == nil {
+		return nil
+	}
+	if s.tutorReviewStore != nil {
+		return s.tutorReviewStore
+	}
+	if s.aiRepo != nil {
+		return s.aiRepo
+	}
+	return nil
 }
 
 // CheckExamAILock 校验学生是否处于活跃限时测验倒计时中；命中时返回 403 EXAM_IN_PROGRESS_AI_LOCKED。
@@ -233,7 +270,15 @@ func (s *AIService) PrepareChatWithOptions(ctx context.Context, authUser *auth.A
 	if lastUser != "" {
 		safety := EvaluateMinorSafetyInput(lastUser, role, locale)
 		if safety.Blocked {
-			logGuardrailAudit(ctx, uidStr, role, safety.Category, "short_circuit_chat_input", safety.RuleName)
+			EmitGuardrailEvent(ctx, s.recordGuardrailEvent, GuardrailEventRecord{
+				SchoolID:      schoolID,
+				StudentUserID: uidStr,
+				Role:          role,
+				Category:      safety.Category,
+				RuleHit:       safety.RuleName,
+				Action:        "short_circuit_chat_input",
+				RawExcerpt:    lastUser,
+			})
 			req.Role = role
 			req.Locale = locale
 			req.Messages = messages
@@ -243,6 +288,7 @@ func (s *AIService) PrepareChatWithOptions(ctx context.Context, authUser *auth.A
 				Locale:              locale,
 				FirstUserMsg:        firstUser,
 				UserID:              uid,
+				SchoolID:            schoolID,
 				GuardrailInjected:   true,
 				StrippedSystemCount: strippedSys,
 				StrippedPrefixCount: strippedPrefix,
@@ -403,15 +449,25 @@ func (s *AIService) ChatWithGuardrailReport(ctx context.Context, prep *PreparedC
 	}
 	report.RawReply = resp.Reply
 	if safety := EvaluateMinorSafetyOutput(resp.Reply, prep.Role, prep.Locale); safety.Blocked {
-		logGuardrailAudit(ctx, derefStr(prep.UserID), prep.Role, safety.Category, "block_chat_output", safety.RuleName)
+		EmitGuardrailEvent(ctx, s.recordGuardrailEvent, GuardrailEventRecord{
+			SchoolID:      prep.SchoolID,
+			StudentUserID: derefStr(prep.UserID),
+			Role:          prep.Role,
+			Category:      safety.Category,
+			RuleHit:       safety.RuleName,
+			Action:        "block_chat_output",
+		})
 		report.OutputSafetyBlocked = true
 		report.OutputSafetyCategory = safety.Category
 		resp.Reply = safety.SafeResponse
 	} else if prep.Role == "student" {
 		soc := GuardSocraticOutput(resp.Reply, SocraticGuardOptions{
-			Role:   prep.Role,
-			Locale: prep.Locale,
-			UserID: derefStr(prep.UserID),
+			Ctx:              ctx,
+			Role:             prep.Role,
+			Locale:           prep.Locale,
+			UserID:           derefStr(prep.UserID),
+			SchoolID:         prep.SchoolID,
+			OnGuardrailEvent: s.recordGuardrailEvent,
 		})
 		if soc.Leaked {
 			report.SocraticGuardTriggered = true
@@ -440,9 +496,12 @@ func (s *AIService) ChatStream(ctx context.Context, prep *PreparedChat, onDelta 
 	}
 
 	guard := NewStudentStreamGuard(SocraticGuardOptions{
-		Role:   prep.Role,
-		Locale: prep.Locale,
-		UserID: derefStr(prep.UserID),
+		Ctx:              ctx,
+		Role:             prep.Role,
+		Locale:           prep.Locale,
+		UserID:           derefStr(prep.UserID),
+		SchoolID:         prep.SchoolID,
+		OnGuardrailEvent: s.recordGuardrailEvent,
 	}, prep.PIISanitizer, onDelta)
 
 	ctx = ai.WithCallMeta(ctx, ai.CallMeta{
@@ -1166,7 +1225,16 @@ func (s *AIService) PrepareTutorTurn(ctx context.Context, student *auth.AuthUser
 
 	// Pre-flight minor safety & psychological crisis check (short-circuits before external LLM).
 	if safety := EvaluateMinorSafetyInput(content, "student", locale); safety.Blocked {
-		logGuardrailAudit(ctx, student.ID, "student", safety.Category, "short_circuit_tutor_input", safety.RuleName)
+		EmitGuardrailEvent(ctx, s.recordGuardrailEvent, GuardrailEventRecord{
+			SchoolID:      student.SchoolID,
+			StudentUserID: student.ID,
+			SessionID:     sessionID,
+			Role:          "student",
+			Category:      safety.Category,
+			RuleHit:       safety.RuleName,
+			Action:        "short_circuit_tutor_input",
+			RawExcerpt:    content,
+		})
 		return &PreparedTutorTurn{
 			SessionID:     sessionID,
 			Content:       content,
@@ -1285,16 +1353,28 @@ func (s *AIService) SendTutorMessage(ctx context.Context, student *auth.AuthUser
 		reply = turn.PIISanitizer.Restore(reply)
 	}
 	if safety := EvaluateMinorSafetyOutput(reply, "student", turn.Locale); safety.Blocked {
-		logGuardrailAudit(ctx, student.ID, "student", safety.Category, "block_tutor_output", safety.RuleName)
+		EmitGuardrailEvent(ctx, s.recordGuardrailEvent, GuardrailEventRecord{
+			SchoolID:      student.SchoolID,
+			StudentUserID: student.ID,
+			SessionID:     turn.SessionID,
+			Role:          "student",
+			Category:      safety.Category,
+			RuleHit:       safety.RuleName,
+			Action:        "block_tutor_output",
+		})
 		reply = safety.SafeResponse
 	} else {
 		soc := GuardSocraticOutput(reply, SocraticGuardOptions{
+			Ctx:              ctx,
 			Role:             "student",
 			Locale:           turn.Locale,
 			ScaffoldStage:    turn.ScaffoldStage,
 			Subject:          turn.Input.Subject,
 			ReferenceAnswers: turn.ReferenceAnswers,
 			UserID:           student.ID,
+			SchoolID:         student.SchoolID,
+			SessionID:        turn.SessionID,
+			OnGuardrailEvent: s.recordGuardrailEvent,
 		})
 		if soc.Leaked {
 			reply = soc.Reply
@@ -1355,12 +1435,16 @@ func (s *AIService) SendTutorMessageStream(ctx context.Context, student *auth.Au
 	}
 
 	guard := NewStudentStreamGuard(SocraticGuardOptions{
+		Ctx:              ctx,
 		Role:             "student",
 		Locale:           turn.Locale,
 		ScaffoldStage:    turn.ScaffoldStage,
 		Subject:          turn.Input.Subject,
 		ReferenceAnswers: turn.ReferenceAnswers,
 		UserID:           student.ID,
+		SchoolID:         student.SchoolID,
+		SessionID:        turn.SessionID,
+		OnGuardrailEvent: s.recordGuardrailEvent,
 	}, turn.PIISanitizer, wrappedOnDelta)
 
 	aiRes, err := ai.GenerateSocraticTutorReplyStream(ctx, s.registry, turn.Input, func(delta string) {
@@ -2101,4 +2185,226 @@ func derefStr(p *string) string {
 		return ""
 	}
 	return strings.TrimSpace(*p)
+}
+
+// ==================== Home-School Read-Only Tutor Review & Guardrail Persistence ====================
+
+// recordGuardrailEvent persists a redacted guardrail event and, for high-risk minor crisis
+// categories, dispatches urgent DND-bypassing in-app notifications to linked parents and homeroom teachers.
+// socratic_answer_leak events are persisted for review badges ONLY and never trigger urgent notifications.
+func (s *AIService) recordGuardrailEvent(ctx context.Context, ev GuardrailEventRecord) {
+	store := s.effectiveReviewStore()
+	if store == nil {
+		return
+	}
+	// Only persist student-scoped guardrail events with valid tenant & user context.
+	if ev.Role != "" && ev.Role != "student" {
+		return
+	}
+	schoolID := strings.TrimSpace(ev.SchoolID)
+	studentID := strings.TrimSpace(ev.StudentUserID)
+	if schoolID == "" || studentID == "" || strings.TrimSpace(string(ev.Category)) == "" {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	var sessionIDPtr *string
+	if sid := strings.TrimSpace(ev.SessionID); sid != "" {
+		sessionIDPtr = &sid
+	}
+	redactedSummary := SanitizeGuardrailSummary(ev.Category, ev.RuleHit, ev.RawExcerpt)
+	persisted, err := store.CreateGuardrailEvent(ctx, repository.CreateAIGuardrailEventInput{
+		SchoolID:        schoolID,
+		StudentUserID:   studentID,
+		SessionID:       sessionIDPtr,
+		Category:        string(ev.Category),
+		RuleHit:         strings.TrimSpace(ev.RuleHit),
+		Action:          strings.TrimSpace(ev.Action),
+		RedactedSummary: redactedSummary,
+	})
+	if err != nil {
+		return
+	}
+
+	// Only high-risk minor safety crisis categories trigger urgent in-app alerts.
+	// socratic_answer_leak is strictly non-intrusive (persisted for review badges only).
+	if !IsCrisisSafetyCategory(ev.Category) {
+		return
+	}
+
+	studentName, recipients, err := store.LookupStudentGuardrailAlertRecipients(ctx, schoolID, studentID)
+	if err != nil || len(recipients) == 0 {
+		return
+	}
+
+	titleZh, titleEn, bodyZh, bodyEn := BuildCrisisNotificationText(studentName, ev.Category)
+	var targetEntityID *string
+	if persisted != nil && strings.TrimSpace(persisted.ID) != "" {
+		idCopy := persisted.ID
+		targetEntityID = &idCopy
+	}
+	studentIDCopy := studentID
+
+	notifs := make([]repository.NotificationInput, 0, len(recipients))
+	for _, rec := range recipients {
+		targetView := "overview"
+		if rec.Role == "teacher" {
+			targetView = "classes"
+		}
+		notifs = append(notifs, repository.NotificationInput{
+			SchoolID:       schoolID,
+			UserID:         rec.UserID,
+			Role:           rec.Role,
+			Category:       "agent",
+			Severity:       "urgent",
+			Title:          titleZh,
+			TitleEn:        titleEn,
+			Body:           bodyZh,
+			BodyEn:         bodyEn,
+			TargetView:     targetView,
+			TargetEntityID: targetEntityID,
+			ChildStudentID: &studentIDCopy,
+		})
+	}
+	_ = store.InsertUrgentGuardrailNotifications(ctx, notifs)
+}
+
+// TutorReviewSessionsResponse wraps read-only tutor sessions and recent 7-day summary for a student.
+type TutorReviewSessionsResponse struct {
+	StudentID string                              `json:"studentId"`
+	Sessions  []repository.TutorReviewSessionItem `json:"sessions"`
+	Summary   *repository.TutorReviewSummary      `json:"summary"`
+}
+
+// TutorReviewSessionDetailResponse wraps read-only tutor session messages, attachments, and guardrail events.
+type TutorReviewSessionDetailResponse struct {
+	Session         repository.TutorSessionItem       `json:"session"`
+	Messages        []TutorMessageWithAttachments     `json:"messages"`
+	ScaffoldStage   string                            `json:"scaffoldStage,omitempty"`
+	HintsUsed       int                               `json:"hintsUsed"`
+	MaxHintLevel    int                               `json:"maxHintLevel"`
+	GuardrailEvents []repository.AIGuardrailEventItem `json:"guardrailEvents"`
+	ReadOnly        bool                              `json:"readOnly"`
+}
+
+func (s *AIService) assertCanReviewStudent(ctx context.Context, viewer *auth.AuthUser, studentID string) (TutorReviewStore, error) {
+	if viewer == nil || (viewer.Role != "parent" && viewer.Role != "teacher" && viewer.Role != "admin") {
+		return nil, apierror.Forbidden("FORBIDDEN", "Only authorized parents, teachers, or admins may review student tutor records")
+	}
+	store := s.effectiveReviewStore()
+	if store == nil {
+		return nil, apierror.New(503, "DB_UNAVAILABLE", "Database connection is not configured")
+	}
+	allowed, err := store.CanReviewStudentTutor(ctx, viewer, strings.TrimSpace(studentID))
+	if err != nil {
+		return nil, err
+	}
+	if !allowed {
+		return nil, apierror.Forbidden("FORBIDDEN", "You are not authorized to view this student's AI tutor records")
+	}
+	return store, nil
+}
+
+// ListStudentTutorSessionsForReview returns a read-only list of AI tutor sessions and 7-day summary
+// for an authorized parent, teacher, or admin.
+func (s *AIService) ListStudentTutorSessionsForReview(ctx context.Context, viewer *auth.AuthUser, studentID string) (*TutorReviewSessionsResponse, error) {
+	targetID := strings.TrimSpace(studentID)
+	store, err := s.assertCanReviewStudent(ctx, viewer, targetID)
+	if err != nil {
+		return nil, err
+	}
+	sessions, err := store.ListTutorSessionsForReview(ctx, viewer.SchoolID, targetID, 50)
+	if err != nil {
+		return nil, err
+	}
+	summary, _ := store.GetTutorCompanionSummary(ctx, viewer.SchoolID, targetID, 7)
+	return &TutorReviewSessionsResponse{
+		StudentID: targetID,
+		Sessions:  sessions,
+		Summary:   summary,
+	}, nil
+}
+
+// GetStudentTutorSessionDetailForReview returns read-only messages and guardrail events
+// for a specific student's tutor session.
+func (s *AIService) GetStudentTutorSessionDetailForReview(ctx context.Context, viewer *auth.AuthUser, studentID, sessionID string) (*TutorReviewSessionDetailResponse, error) {
+	targetID := strings.TrimSpace(studentID)
+	store, err := s.assertCanReviewStudent(ctx, viewer, targetID)
+	if err != nil {
+		return nil, err
+	}
+	detail, events, err := store.GetTutorSessionDetailForReview(ctx, viewer.SchoolID, targetID, strings.TrimSpace(sessionID))
+	if err != nil {
+		return nil, err
+	}
+	decorateTutorDetail(detail)
+
+	var attMap map[string][]ai.ImageAttachment
+	if s.aiRepo != nil {
+		attMap, _ = s.aiRepo.GetTutorSessionAttachments(ctx, detail.Session.ID)
+	}
+	msgs := make([]TutorMessageWithAttachments, 0, len(detail.Messages))
+	for _, m := range detail.Messages {
+		msgs = append(msgs, TutorMessageWithAttachments{
+			TutorMessageItem: m,
+			Attachments:      attMap[m.ID],
+		})
+	}
+	if events == nil {
+		events = make([]repository.AIGuardrailEventItem, 0)
+	}
+	return &TutorReviewSessionDetailResponse{
+		Session:         detail.Session,
+		Messages:        msgs,
+		ScaffoldStage:   detail.ScaffoldStage,
+		HintsUsed:       detail.HintsUsed,
+		MaxHintLevel:    detail.MaxHintLevel,
+		GuardrailEvents: events,
+		ReadOnly:        true,
+	}, nil
+}
+
+// ListStudentGuardrailEventsForReview returns persisted guardrail events for an authorized student.
+func (s *AIService) ListStudentGuardrailEventsForReview(ctx context.Context, viewer *auth.AuthUser, studentID, statusFilter string) ([]repository.AIGuardrailEventItem, error) {
+	targetID := strings.TrimSpace(studentID)
+	store, err := s.assertCanReviewStudent(ctx, viewer, targetID)
+	if err != nil {
+		return nil, err
+	}
+	events, err := store.ListGuardrailEventsForStudent(ctx, viewer.SchoolID, targetID, statusFilter, 50)
+	if err != nil {
+		return nil, err
+	}
+	if events == nil {
+		events = make([]repository.AIGuardrailEventItem, 0)
+	}
+	return events, nil
+}
+
+// AcknowledgeGuardrailEvent marks a guardrail event as acknowledged after verifying viewer authorization.
+func (s *AIService) AcknowledgeGuardrailEvent(ctx context.Context, viewer *auth.AuthUser, eventID string) (*repository.AIGuardrailEventItem, error) {
+	if viewer == nil || (viewer.Role != "parent" && viewer.Role != "teacher" && viewer.Role != "admin") {
+		return nil, apierror.Forbidden("FORBIDDEN", "Only authorized parents, teachers, or admins may acknowledge guardrail events")
+	}
+	store := s.effectiveReviewStore()
+	if store == nil {
+		return nil, apierror.New(503, "DB_UNAVAILABLE", "Database connection is not configured")
+	}
+	ev, err := store.GetGuardrailEventByID(ctx, strings.TrimSpace(eventID))
+	if err != nil {
+		return nil, err
+	}
+	if ev.SchoolID != viewer.SchoolID {
+		return nil, apierror.Forbidden("FORBIDDEN", "You are not authorized to acknowledge guardrail events from another school")
+	}
+	allowed, err := store.CanReviewStudentTutor(ctx, viewer, ev.StudentUserID)
+	if err != nil {
+		return nil, err
+	}
+	if !allowed {
+		return nil, apierror.Forbidden("FORBIDDEN", "You are not authorized to acknowledge this student's guardrail event")
+	}
+	return store.AcknowledgeGuardrailEvent(ctx, viewer.SchoolID, ev.ID, viewer.ID)
 }

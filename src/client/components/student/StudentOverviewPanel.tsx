@@ -361,7 +361,7 @@ export function StudentOverviewPanel({
                 <button
                   type="button"
                   onClick={() => onOpenTab("progress")}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-emerald-700"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-4 py-2 text-xs font-semibold text-[var(--role-primary-ink)] transition hover:bg-[var(--role-primary-hover)]"
                 >
                   {locale === "en" ? "Open Knowledge Graph" : "查看知识图谱"}
                   <ArrowRight className="h-3.5 w-3.5" />
@@ -376,50 +376,81 @@ export function StudentOverviewPanel({
       )}
 
       {/* In-Place Contextual AI Today's Study Plan & Weak-Point Action Card */}
-      {!showColdStartJoinCard && (
-        <InlineContextualAgentBar
-          slotId="student-overview-ai"
-          role="student"
-          socraticGuardrail
-          title={
-            locale === "en"
-              ? "AI Today's Study Plan & Weak-Point Actions"
-              : "原位 AI 今日学习规划与薄弱点行动卡片"
-          }
-          subtitle={
-            locale === "en"
+      <InlineContextualAgentBar
+        slotId="student-overview-ai"
+        role="student"
+        socraticGuardrail
+        title={
+          locale === "en"
+            ? "AI Today's Study Plan & Weak-Point Actions"
+            : "原位 AI 今日学习规划与薄弱点行动卡片"
+        }
+        subtitle={
+          showColdStartJoinCard
+            ? locale === "en"
+              ? "Even before joining a class, you can plan self-study goals or preview textbook topics right here"
+              : "暂未加入班级时，也可直接在这里规划自主预习目标或梳理学科学习节奏"
+            : locale === "en"
               ? "Generate a realistic study schedule or focus tips right here based on your pending tasks"
               : "结合你今天的待交作业、到期错题与知识掌握度，就地生成行动建议"
-          }
-          actions={[
-            {
-              id: "today-plan",
-              label: locale === "en" ? "Today's 30-Min Plan" : "生成今日 30 分钟学习规划",
-              prompt:
-                locale === "en"
-                  ? `Create a focused 30-minute study plan for me today. Pending assignments: ${taskCounts.pendingCount}, returned for revision: ${taskCounts.returnedCount}, due mistakes: ${dueMistakeCount}.`
-                  : `请结合我当前的学习状态（待完成作业 ${taskCounts.pendingCount} 项、待订正 ${taskCounts.returnedCount} 项、到期错题 ${dueMistakeCount} 道），帮我制定一份轻松可执行的今日 30 分钟学习规划。`,
-            },
-            {
-              id: "weak-points",
-              label: locale === "en" ? "Focus Weak Points" : "梳理当前薄弱点行动",
-              prompt:
-                locale === "en"
-                  ? "Identify my top 2 weak knowledge points and suggest gentle step-by-step review actions without giving away direct answers."
-                  : "请帮我梳理当前最需要巩固的 2 个薄弱知识点，并给出循序渐进的复习步骤建议。",
-            },
-            {
-              id: "mistake-checklist",
-              label: locale === "en" ? "Mistake Review Order" : "错题复盘顺序建议",
-              prompt:
-                locale === "en"
-                  ? "Suggest the best order to review my mistakes today and 1 self-check question to verify mastery."
-                  : "请给我一个今天的错题复盘顺序建议，并附 1 个帮我自查是否真正掌握的苏格拉底小问题。",
-            },
-          ]}
-          testId="student-overview-inline-ai"
-        />
-      )}
+        }
+        actions={
+          showColdStartJoinCard
+            ? [
+                {
+                  id: "self-study-plan",
+                  label: locale === "en" ? "30-Min Self-Study Plan" : "制定 30 分钟自主学习计划",
+                  prompt:
+                    locale === "en"
+                      ? "I haven't joined a class yet. Help me create a gentle 30-minute self-study warm-up plan with 1 guiding question to pick today's focus."
+                      : "我暂时还没有加入班级，请帮我制定一份轻松可执行的 30 分钟自主预习与巩固计划，并用 1 个小问题引导我确定今天的学习重点。",
+                },
+                {
+                  id: "textbook-preview",
+                  label: locale === "en" ? "Textbook Preview Tips" : "新学期教材预习建议",
+                  prompt:
+                    locale === "en"
+                      ? "Give me a concise 3-step method to preview a new textbook chapter effectively using Socratic self-questioning."
+                      : "请给我一套 3 步高效教材预习方法，并用苏格拉底式自问清单帮我检验是否真正看懂。",
+                },
+                {
+                  id: "study-habits",
+                  label: locale === "en" ? "Build Mistake Notebook" : "错题整理起步指南",
+                  prompt:
+                    locale === "en"
+                      ? "How should I organize my mistake notebook from day one so spaced review works best?"
+                      : "如果我从零开始建立错题本，应该如何记录思路与错因才能让后续间隔复习最高效？",
+                },
+              ]
+            : [
+                {
+                  id: "today-plan",
+                  label: locale === "en" ? "Today's 30-Min Plan" : "生成今日 30 分钟学习规划",
+                  prompt:
+                    locale === "en"
+                      ? `Create a focused 30-minute study plan for me today. Pending assignments: ${taskCounts.pendingCount}, returned for revision: ${taskCounts.returnedCount}, due mistakes: ${dueMistakeCount}.`
+                      : `请结合我当前的学习状态（待完成作业 ${taskCounts.pendingCount} 项、待订正 ${taskCounts.returnedCount} 项、到期错题 ${dueMistakeCount} 道），帮我制定一份轻松可执行的今日 30 分钟学习规划。`,
+                },
+                {
+                  id: "weak-points",
+                  label: locale === "en" ? "Focus Weak Points" : "梳理当前薄弱点行动",
+                  prompt:
+                    locale === "en"
+                      ? "Identify my top 2 weak knowledge points and suggest gentle step-by-step review actions without giving away direct answers."
+                      : "请帮我梳理当前最需要巩固的 2 个薄弱知识点，并给出循序渐进的复习步骤建议。",
+                },
+                {
+                  id: "mistake-checklist",
+                  label: locale === "en" ? "Mistake Review Order" : "错题复盘顺序建议",
+                  prompt:
+                    locale === "en"
+                      ? "Suggest the best order to review my mistakes today and 1 self-check question to verify mastery."
+                      : "请给我一个今天的错题复盘顺序建议，并附 1 个帮我自查是否真正掌握的苏格拉底小问题。",
+                },
+              ]
+        }
+        testId="student-overview-inline-ai"
+      />
 
       {/* Real BKT Knowledge Mastery Path */}
       <section
@@ -1063,7 +1094,7 @@ export function StudentOverviewPanel({
                       {dayLabel[day]}
                     </p>
                     {isTodayColumn && (
-                      <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-semibold text-white">
+                      <span className="rounded-full bg-[var(--role-primary)] px-2 py-0.5 text-[10px] font-semibold text-[var(--role-primary-ink)]">
                         {locale === "en" ? "Today" : "今天"}
                       </span>
                     )}
@@ -1108,13 +1139,13 @@ export function StudentOverviewPanel({
                             <p
                               className={`mt-0.5 text-xs font-semibold ${
                                 isTodayColumn && slot.isCancelled
-                                  ? "line-through text-slate-400"
+                                  ? "line-through text-[var(--ink-muted)]"
                                   : "text-slate-900"
                               }`}
                             >
                               {slot.subject}
                             </p>
-                            <p className="mt-0.5 text-[11px] text-slate-500">
+                            <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
                               {slot.room ? `${t.common.roomLabel} ${slot.room}` : ""}
                               {slot.room && (subTeacher || slot.overrideReason || slot.note)
                                 ? " · "
@@ -1181,7 +1212,7 @@ export function StudentOverviewPanel({
                       {lp.subject}
                     </span>
                     <h3 className="mt-1.5 text-sm font-bold text-slate-900">{lp.topic}</h3>
-                    <p className="mt-0.5 text-xs text-slate-500">
+                    <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
                       {pick(lp.className, lp.classNameEn)} · {t.common.teacherLabel}:{" "}
                       {pick(lp.teacherName, lp.teacherNameEn)}
                     </p>
@@ -1268,7 +1299,7 @@ export function StudentOverviewPanel({
             </div>
             <div>
               <h2 className="text-sm font-bold text-slate-900">{t.student.adminToolsTitle}</h2>
-              <p className="text-xs text-slate-500">{t.student.adminToolsExpandHint}</p>
+              <p className="text-xs text-[var(--ink-muted)]">{t.student.adminToolsExpandHint}</p>
             </div>
           </div>
           <ChevronDown
@@ -1300,7 +1331,7 @@ export function StudentOverviewPanel({
                     <button
                       type="submit"
                       disabled={joining || !inviteCode.trim()}
-                      className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-3.5 py-2 text-xs font-semibold text-[var(--role-primary-ink)] transition hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
                     >
                       <KeyRound className="h-3.5 w-3.5" />
                       <span>{joining ? t.student.joiningClass : t.student.joinClassButton}</span>
@@ -1318,7 +1349,7 @@ export function StudentOverviewPanel({
               )}
 
               {enrolledClasses.length === 0 ? (
-                <p className="text-xs text-slate-500">{t.student.noEnrolledClasses}</p>
+                <p className="text-xs text-[var(--ink-muted)]">{t.student.noEnrolledClasses}</p>
               ) : (
                 <div className="space-y-2">
                   {enrolledClasses.map((cls) => (
@@ -1330,7 +1361,7 @@ export function StudentOverviewPanel({
                         <p className="text-xs font-semibold text-slate-900">
                           {pick(cls.className, cls.classNameEn)}
                         </p>
-                        <p className="text-[11px] text-slate-500">
+                        <p className="text-[11px] text-[var(--ink-muted)]">
                           {t.stages[cls.stage]} · {formatGradeLevel(cls.gradeLevel, locale)} ·{" "}
                           {cls.academicYear}
                         </p>
@@ -1352,7 +1383,7 @@ export function StudentOverviewPanel({
                   {t.student.parentLinkTitle}
                 </h3>
               </div>
-              <p className="text-xs leading-relaxed text-slate-500">
+              <p className="text-xs leading-relaxed text-[var(--ink-muted)]">
                 {t.student.parentLinkSubtitle}
               </p>
 

@@ -1965,7 +1965,7 @@ export function AssignmentsGradingPanel({
               type="button"
               disabled={batchConfirming}
               onClick={() => void handleBatchConfirmDrafts()}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-3 py-1.5 text-xs font-semibold text-[var(--role-primary-ink)] transition hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
             >
               <CheckCircle2 className="h-3.5 w-3.5" />
               <span className="tabular-nums">
@@ -2168,7 +2168,7 @@ export function AssignmentsGradingPanel({
                             type="button"
                             disabled={busyAssignmentId === asg.id}
                             onClick={() => void handleStatusQuickChange(asg, "published")}
-                            className="rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-semibold text-white hover:bg-emerald-700"
+                            className="rounded bg-[var(--role-primary)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--role-primary-ink)] hover:bg-[var(--role-primary-hover)]"
                           >
                             {t.teacher.asgPublishBtn}
                           </button>
@@ -2191,7 +2191,7 @@ export function AssignmentsGradingPanel({
                               setCloneClassIds([]);
                             }}
                             title={t.loop7.cloneAssignmentBtn}
-                            className="rounded p-1 text-slate-400 hover:bg-white hover:text-[var(--role-soft-ink)]"
+                            className="rounded p-1 text-[var(--ink-muted)] hover:bg-white hover:text-[var(--role-soft-ink)]"
                           >
                             <CopyPlus className="h-3 w-3" />
                           </button>
@@ -2200,7 +2200,7 @@ export function AssignmentsGradingPanel({
                           type="button"
                           onClick={() => startEditAssignment(asg)}
                           title={t.teacher.asgEditTitle}
-                          className="rounded p-1 text-slate-400 hover:bg-white hover:text-[var(--role-soft-ink)]"
+                          className="rounded p-1 text-[var(--ink-muted)] hover:bg-white hover:text-[var(--role-soft-ink)]"
                         >
                           <Pencil className="h-3 w-3" />
                         </button>
@@ -2208,7 +2208,7 @@ export function AssignmentsGradingPanel({
                           type="button"
                           onClick={() => void handleDeleteAssignment(asg.id)}
                           title={t.teacher.lpDeleteBtn}
-                          className="rounded p-1 text-slate-400 hover:bg-white hover:text-rose-600"
+                          className="rounded p-1 text-[var(--ink-muted)] hover:bg-white hover:text-rose-600"
                         >
                           <Trash2 className="h-3 w-3" />
                         </button>
@@ -2243,7 +2243,7 @@ export function AssignmentsGradingPanel({
                       </div>
                     )}
                   </div>
-                  <div className="mt-2 flex items-center justify-between text-[11px] text-slate-500 tabular-nums">
+                  <div className="mt-2 flex items-center justify-between text-[11px] text-[var(--ink-muted)] tabular-nums">
                     <span>{formatLocalDate(asg.dueAt, locale)}</span>
                     <span
                       data-testid="assignment-card-submitted-badge"
@@ -2297,7 +2297,7 @@ export function AssignmentsGradingPanel({
                 </button>
               </div>
               {gradingMode === "question" && (
-                <div className="flex items-center gap-2 text-xs text-slate-500">
+                <div className="flex items-center gap-2 text-xs text-[var(--ink-muted)]">
                   <span>
                     {locale === "zh-CN"
                       ? "快捷键：Alt+↑/↓ 切换题目 · 与按人批改共享草稿"
@@ -2390,13 +2390,13 @@ export function AssignmentsGradingPanel({
                                   ? "主观题"
                                   : "Subj"}
                             </span>
-                            <span className="text-slate-500 tabular-nums">
+                            <span className="text-[var(--ink-muted)] tabular-nums">
                               {gradedForQ}/{submittedList.length}
                             </span>
                           </div>
                         </div>
                         <p className="mt-1 line-clamp-2 text-xs text-slate-700">{q.prompt}</p>
-                        <div className="mt-1 text-[10px] text-slate-400">
+                        <div className="mt-1 text-[10px] text-[var(--ink-muted)]">
                           {q.points} {t.teacher.asgPointsUnit}
                         </div>
                       </button>
@@ -2475,7 +2475,7 @@ export function AssignmentsGradingPanel({
                                     )}
                                   </div>
                                   <div className="flex items-center gap-1.5">
-                                    <span className="text-xs text-slate-500">
+                                    <span className="text-xs text-[var(--ink-muted)]">
                                       {locale === "zh-CN" ? "得分" : "Score"}
                                     </span>
                                     <input
@@ -2491,7 +2491,7 @@ export function AssignmentsGradingPanel({
                                       }
                                       className="w-20 rounded-lg border border-slate-200 bg-white px-2 py-1 text-right text-xs font-bold text-[var(--role-soft-ink)] tabular-nums focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                                     />
-                                    <span className="text-xs text-slate-500">/ {q.points}</span>
+                                    <span className="text-xs text-[var(--ink-muted)]">/ {q.points}</span>
                                   </div>
                                 </div>
                                 <div className="mt-2 rounded-lg bg-white p-2.5 text-xs text-slate-800">
@@ -2500,7 +2500,7 @@ export function AssignmentsGradingPanel({
                                   ) : sub.content ? (
                                     <RichContentRenderer content={sub.content} compact />
                                   ) : (
-                                    <span className="italic text-slate-400">
+                                    <span className="italic text-[var(--ink-muted)]">
                                       {t.teacher.subNoContent}
                                     </span>
                                   )}
@@ -2624,7 +2624,7 @@ export function AssignmentsGradingPanel({
 
             {/* Search */}
             <div className="relative mb-2.5">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ink-muted)]" />
               <input
                 type="text"
                 value={subSearch}
@@ -2638,7 +2638,7 @@ export function AssignmentsGradingPanel({
             {loadingSubs ? (
               <CardListSkeleton count={4} />
             ) : filteredSubmissions.length === 0 ? (
-              <p className="py-10 text-center text-xs text-slate-400">{t.teacher.subEmptyList}</p>
+              <p className="py-10 text-center text-xs text-[var(--ink-muted)]">{t.teacher.subEmptyList}</p>
             ) : (
               <div className="max-h-[560px] flex-1 space-y-1.5 overflow-y-auto pr-0.5">
                 {filteredSubmissions.map((sub) => {
@@ -2685,7 +2685,7 @@ export function AssignmentsGradingPanel({
                           )}
                         </div>
                       </div>
-                      <div className="mt-1 flex items-center justify-between gap-2 text-[10px] text-slate-400">
+                      <div className="mt-1 flex items-center justify-between gap-2 text-[10px] text-[var(--ink-muted)]">
                         <span className="truncate">
                           {sub.attachmentKey ? "📎 " : ""}
                           {sub.submittedAt
@@ -2704,7 +2704,7 @@ export function AssignmentsGradingPanel({
               </div>
             )}
 
-            <p className="mt-2.5 border-t border-slate-100 pt-2 text-[10px] text-slate-400">
+            <p className="mt-2.5 border-t border-slate-100 pt-2 text-[10px] text-[var(--ink-muted)]">
               {t.teacher.subShortcutHint}
             </p>
           </aside>
@@ -2750,7 +2750,7 @@ export function AssignmentsGradingPanel({
                             </span>
                           )}
                         </div>
-                        <p className="mt-0.5 text-xs text-slate-500 tabular-nums">
+                        <p className="mt-0.5 text-xs text-[var(--ink-muted)] tabular-nums">
                           {sub.submittedAt
                             ? formatLocalDate(sub.submittedAt, locale)
                             : t.common.submissionPending}
@@ -2802,7 +2802,7 @@ export function AssignmentsGradingPanel({
 
                     {/* Student Written Answer */}
                     <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3.5">
-                      <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                      <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-[var(--ink-muted)]">
                         {t.teacher.subStudentAnswerLabel}
                       </p>
                       {sub.content ? (
@@ -2887,13 +2887,13 @@ export function AssignmentsGradingPanel({
                                   </div>
                                 </div>
                                 <div className="mt-1.5 rounded-md bg-slate-50 px-2.5 py-1.5 text-slate-800">
-                                  <span className="font-semibold text-slate-500">
+                                  <span className="font-semibold text-[var(--ink-muted)]">
                                     {t.teacher.subStudentAnswerLabel}:{" "}
                                   </span>
                                   {ans?.answer ? (
                                     <RichContentRenderer content={ans.answer} compact />
                                   ) : (
-                                    <span className="italic text-slate-400">
+                                    <span className="italic text-[var(--ink-muted)]">
                                       {t.teacher.subNoContent}
                                     </span>
                                   )}
@@ -3118,13 +3118,13 @@ export function AssignmentsGradingPanel({
 
                         <div className="grid gap-2.5 sm:grid-cols-2">
                           <div className="rounded-lg border border-slate-200 bg-white p-2.5">
-                            <div className="text-[10px] font-semibold uppercase text-slate-400">
+                            <div className="text-[10px] font-semibold uppercase text-[var(--ink-muted)]">
                               {locale === "zh-CN" ? "当前教师草稿" : "Current Teacher Draft"}
                             </div>
                             <div className="mt-1 text-sm font-bold text-slate-800 tabular-nums">
                               {draftScores[sub.id] ? `${draftScores[sub.id]} / ${activeAssignment.maxScore}` : (locale === "zh-CN" ? "未打分" : "Not scored")}
                             </div>
-                            <p className="mt-1 line-clamp-2 text-[11px] text-slate-500">
+                            <p className="mt-1 line-clamp-2 text-[11px] text-[var(--ink-muted)]">
                               {draftFeedbacks[sub.id]?.trim() || (locale === "zh-CN" ? "暂无评语草稿" : "No feedback draft")}
                             </p>
                           </div>
@@ -3157,11 +3157,11 @@ export function AssignmentsGradingPanel({
                                   <div className="min-w-0 flex-1">
                                     <span className="font-medium text-slate-800">{rs.criterion}</span>
                                     {rs.comment && (
-                                      <span className="ml-1.5 text-slate-500">({rs.comment})</span>
+                                      <span className="ml-1.5 text-[var(--ink-muted)]">({rs.comment})</span>
                                     )}
                                   </div>
                                   <div className="flex items-center gap-2">
-                                    <span className="text-slate-500 tabular-nums">
+                                    <span className="text-[var(--ink-muted)] tabular-nums">
                                       {locale === "zh-CN" ? "草稿" : "Draft"}: {curVal} →{" "}
                                       <strong className="text-[var(--role-soft-ink)]">
                                         {rs.score}/{rs.maxPoints}
@@ -3230,7 +3230,7 @@ export function AssignmentsGradingPanel({
                               <div className="min-w-0 flex-1">
                                 <p className="font-semibold text-slate-900">{r.criterion}</p>
                                 {r.description && (
-                                  <p className="text-[11px] text-slate-500">{r.description}</p>
+                                  <p className="text-[11px] text-[var(--ink-muted)]">{r.description}</p>
                                 )}
                               </div>
                               <div className="flex items-center gap-1.5">
@@ -3264,7 +3264,7 @@ export function AssignmentsGradingPanel({
                                   }}
                                   className="w-16 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-right text-xs font-semibold tabular-nums focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                                 />
-                                <span className="text-[11px] text-slate-500 tabular-nums">
+                                <span className="text-[11px] text-[var(--ink-muted)] tabular-nums">
                                   / {r.maxPoints}
                                 </span>
                               </div>
@@ -3439,7 +3439,7 @@ export function AssignmentsGradingPanel({
             type="button"
             onClick={() => setDrawerOpen(false)}
             aria-label={t.common.closeDialog}
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+            className="rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-slate-100 hover:text-slate-600"
           >
             <X className="h-5 w-5" />
           </button>
@@ -3579,7 +3579,7 @@ export function AssignmentsGradingPanel({
                   {showBilingualFields ? (
                     <div className="grid gap-3 sm:grid-cols-2">
                       <div>
-                        <label className="mb-1 block text-[11px] font-medium text-slate-500">
+                        <label className="mb-1 block text-[11px] font-medium text-[var(--ink-muted)]">
                           {t.teacher.asgTitleZhLabel}
                         </label>
                         <input
@@ -3591,7 +3591,7 @@ export function AssignmentsGradingPanel({
                         />
                       </div>
                       <div>
-                        <label className="mb-1 block text-[11px] font-medium text-slate-500">
+                        <label className="mb-1 block text-[11px] font-medium text-[var(--ink-muted)]">
                           {t.teacher.asgTitleEnLabel}
                         </label>
                         <input
@@ -3625,7 +3625,7 @@ export function AssignmentsGradingPanel({
                   {showBilingualFields ? (
                     <div className="grid gap-3 sm:grid-cols-2">
                       <div>
-                        <label className="mb-1 block text-[11px] font-medium text-slate-500">
+                        <label className="mb-1 block text-[11px] font-medium text-[var(--ink-muted)]">
                           {t.teacher.asgDescZhLabel}
                         </label>
                         <textarea
@@ -3637,7 +3637,7 @@ export function AssignmentsGradingPanel({
                         />
                       </div>
                       <div>
-                        <label className="mb-1 block text-[11px] font-medium text-slate-500">
+                        <label className="mb-1 block text-[11px] font-medium text-[var(--ink-muted)]">
                           {t.teacher.asgDescEnLabel}
                         </label>
                         <textarea
@@ -3675,7 +3675,7 @@ export function AssignmentsGradingPanel({
                       className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                     />
                     <div className="mt-1.5 flex flex-wrap items-center gap-1">
-                      <span className="text-[10px] text-slate-400">
+                      <span className="text-[10px] text-[var(--ink-muted)]">
                         {t.assignmentPolicy.deadlinePresetsLabel}:
                       </span>
                       {(
@@ -3706,7 +3706,7 @@ export function AssignmentsGradingPanel({
                       onChange={(e) => setPublishAtInput(e.target.value)}
                       className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                     />
-                    <p className="mt-0.5 text-[10px] text-slate-400">{t.loop7.publishAtHint}</p>
+                    <p className="mt-0.5 text-[10px] text-[var(--ink-muted)]">{t.loop7.publishAtHint}</p>
                   </div>
                   <div>
                     <label className="mb-1 block text-xs font-medium text-slate-600">
@@ -3794,7 +3794,7 @@ export function AssignmentsGradingPanel({
                       {targetMode === "groups" && (
                         <div className="space-y-1.5">
                           {studyGroups.length === 0 ? (
-                            <p className="text-[11px] text-slate-500">
+                            <p className="text-[11px] text-[var(--ink-muted)]">
                               {t.assignmentPolicy.targetingNoGroupsHint}
                             </p>
                           ) : (
@@ -3833,7 +3833,7 @@ export function AssignmentsGradingPanel({
 
                       {targetMode === "students" && (
                         <div className="space-y-1.5">
-                          <div className="text-[11px] text-slate-500 tabular-nums">
+                          <div className="text-[11px] text-[var(--ink-muted)] tabular-nums">
                             {t.assignmentPolicy.targetingSelectedCount.replace(
                               "{count}",
                               String(selectedTargetStudentIds.length),
@@ -3841,7 +3841,7 @@ export function AssignmentsGradingPanel({
                           </div>
                           <div className="flex max-h-36 flex-wrap gap-1.5 overflow-y-auto rounded-lg border border-slate-200 bg-[var(--surface-card)] p-2">
                             {classStudents.length === 0 ? (
-                              <span className="text-[11px] text-slate-400">
+                              <span className="text-[11px] text-[var(--ink-muted)]">
                                 {t.assignmentPolicy.groupEmptyMembers}
                               </span>
                             ) : (
@@ -3974,7 +3974,7 @@ export function AssignmentsGradingPanel({
                     <p className="text-xs font-semibold text-slate-700">
                       {t.loop7.multiClassLabel}
                     </p>
-                    <p className="text-[11px] text-slate-500">{t.loop7.multiClassHint}</p>
+                    <p className="text-[11px] text-[var(--ink-muted)]">{t.loop7.multiClassHint}</p>
                     <div className="mt-2 flex flex-wrap gap-2">
                       {classes
                         .filter((c) => c.id !== selectedClassId)
@@ -4124,7 +4124,7 @@ export function AssignmentsGradingPanel({
                             )}
                           </div>
                           <div className="flex items-center gap-2">
-                            <label className="text-[11px] text-slate-500">
+                            <label className="text-[11px] text-[var(--ink-muted)]">
                               {t.teacher.asgQuestionPointsLabel}
                             </label>
                             <input
@@ -4148,7 +4148,7 @@ export function AssignmentsGradingPanel({
                               onClick={() =>
                                 setQuestions((prev) => prev.filter((_, i) => i !== idx))
                               }
-                              className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                              className="rounded p-1 text-[var(--ink-muted)] hover:bg-rose-50 hover:text-rose-600"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
                             </button>
@@ -4452,7 +4452,7 @@ export function AssignmentsGradingPanel({
                           <button
                             type="button"
                             onClick={() => setRubric((prev) => prev.filter((_, i) => i !== idx))}
-                            className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                            className="rounded p-1 text-[var(--ink-muted)] hover:bg-rose-50 hover:text-rose-600"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -4564,14 +4564,14 @@ export function AssignmentsGradingPanel({
             <div className="flex items-start justify-between gap-2">
               <div>
                 <h3 className="text-base font-bold text-slate-900">{t.loop7.cloneModalTitle}</h3>
-                <p className="mt-0.5 text-xs text-slate-500">
+                <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
                   {t.loop7.cloneSelectClasses} ({pick(cloneSourceAsg.titleZh, cloneSourceAsg.titleEn)})
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setCloneSourceAsg(null)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                className="rounded-lg p-1 text-[var(--ink-muted)] hover:bg-slate-100 hover:text-slate-600"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -4602,12 +4602,12 @@ export function AssignmentsGradingPanel({
                       <span className="font-medium text-slate-800">
                         {pick(cls.className, cls.classNameEn)}
                       </span>
-                      <span className="text-[11px] text-slate-400">({cls.subject})</span>
+                      <span className="text-[11px] text-[var(--ink-muted)]">({cls.subject})</span>
                     </label>
                   );
                 })}
               {classes.filter((cls) => cls.id !== cloneSourceAsg.classId).length === 0 && (
-                <p className="text-xs text-slate-400">{t.teacher.noClassesYet}</p>
+                <p className="text-xs text-[var(--ink-muted)]">{t.teacher.noClassesYet}</p>
               )}
             </div>
 
@@ -4645,14 +4645,14 @@ export function AssignmentsGradingPanel({
             <div className="flex items-start justify-between gap-2">
               <div>
                 <h3 className="text-base font-bold text-slate-900">{t.loop7.returnModalTitle}</h3>
-                <p className="mt-0.5 text-xs text-slate-500">
+                <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
                   {returnTargetSub.studentName}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setReturnTargetSub(null)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                className="rounded-lg p-1 text-[var(--ink-muted)] hover:bg-slate-100 hover:text-slate-600"
               >
                 <X className="h-4 w-4" />
               </button>

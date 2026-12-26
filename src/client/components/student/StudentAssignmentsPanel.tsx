@@ -1227,10 +1227,92 @@ export function StudentAssignmentsPanel({
       )}
 
       {loading && assignments.length === 0 ? (
-        <SplitWorkbenchSkeleton />
+        <div className="space-y-4">
+          <SplitWorkbenchSkeleton />
+          <InlineContextualAgentBar
+            slotId="student-assignment-ai"
+            role="student"
+            compact
+            socraticGuardrail
+            title={
+              locale === "en"
+                ? "In-Place Socratic Thinking Hints"
+                : "原位苏格拉底引导 · 分步解题思路提示"
+            }
+            subtitle={
+              locale === "en"
+                ? "Ask for step-by-step thinking scaffolds or self-check questions anytime — answers are never spoiled."
+                : "随时在这里获取分步解题思路提示与自查提问，绝不直接给答案"
+            }
+            actions={[
+              {
+                id: "study-scaffold",
+                label: locale === "en" ? "Problem-Solving Scaffold" : "通用审题与拆解思路",
+                prompt:
+                  locale === "en"
+                    ? "Share a concise 3-step Socratic scaffold for breaking down tricky math or science homework problems without spoiling answers."
+                    : "请给我一套 3 步通用的审题与条件拆解思路，帮我在做作业遇到难题时独立理清切入点。",
+              },
+              {
+                id: "self-check-habit",
+                label: locale === "en" ? "Pre-Submit Self-Check" : "交卷前自查清单",
+                prompt:
+                  locale === "en"
+                    ? "Give me a quick 3-item checklist to verify my answers before submitting homework or a quiz."
+                    : "请给我一份简明实用的作业与测验提交前 3 步自查清单，帮我减少粗心失分。",
+              },
+            ]}
+            testId="student-assignment-inline-ai"
+          />
+        </div>
       ) : filtered.length === 0 ? (
-        <div className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-6 text-sm text-[var(--ink-muted)]">
-          {t.common.noData}
+        <div className="space-y-4">
+          <div className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-6 text-sm text-[var(--ink-muted)]">
+            {t.common.noData}
+          </div>
+          <InlineContextualAgentBar
+            slotId="student-assignment-ai"
+            role="student"
+            compact
+            socraticGuardrail
+            title={
+              locale === "en"
+                ? "In-Place Socratic Thinking Hints"
+                : "原位苏格拉底引导 · 自主练习与解题思路"
+            }
+            subtitle={
+              locale === "en"
+                ? "No assignments in this view yet — ask for a quick warm-up problem or step-by-step study guide right here."
+                : "当前列表暂无作业任务，也可以直接在这里获取自主巩固思路或启发式自测题"
+            }
+            actions={[
+              {
+                id: "warmup-practice",
+                label: locale === "en" ? "1-Question Warm-Up" : "来一道启发式热身题",
+                prompt:
+                  locale === "en"
+                    ? "I currently have no pending assignments. Give me 1 short warm-up problem with a Socratic starting hint (no direct answer)."
+                    : "我当前没有待完成作业，请给我出一道简短的综合思维热身题，只给第一步启发提示，不要直接给答案。",
+              },
+              {
+                id: "study-scaffold",
+                label: locale === "en" ? "Problem-Solving Scaffold" : "通用审题与拆解思路",
+                prompt:
+                  locale === "en"
+                    ? "Share a concise 3-step Socratic scaffold for breaking down tricky homework problems independently."
+                    : "请给我一套 3 步通用的审题与已知条件拆解思路，帮我提升独立解题能力。",
+              },
+              {
+                id: "self-check-habit",
+                label: locale === "en" ? "Pre-Submit Self-Check" : "交卷前自查清单",
+                prompt:
+                  locale === "en"
+                    ? "Give me a quick 3-item checklist to verify my work before submitting assignments."
+                    : "请给我一份简明实用的作业提交前 3 步自查清单，帮我排查常见易错点。",
+              },
+            ]}
+            testId="student-assignment-inline-ai"
+          />
         </div>
       ) : (
         <ContentFadeIn className={isImmersiveView ? "mx-auto max-w-4xl" : "grid gap-6 lg:grid-cols-12"}>
@@ -1311,7 +1393,7 @@ export function StudentAssignmentsPanel({
                       {badge.label}
                     </span>
                   </div>
-                  <div className="mt-3 flex flex-wrap items-center justify-between gap-1.5 text-xs text-slate-500 tabular-nums">
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-1.5 text-xs text-[var(--ink-muted)] tabular-nums">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span>
                         {t.common.dueDate}: {formatStudentDueDateTime(asg.dueAt, locale)}
@@ -1478,9 +1560,9 @@ export function StudentAssignmentsPanel({
                   <h3 className="mt-1 text-lg font-bold text-slate-900">
                     {pick(effectiveSelected.titleZh, effectiveSelected.titleEn)}
                   </h3>
-                  <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-slate-500 tabular-nums">
+                  <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-[var(--ink-muted)] tabular-nums">
                     <span className="inline-flex items-center gap-1">
-                      <Clock className="h-3.5 w-3.5 text-slate-400" />
+                      <Clock className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
                       {t.common.dueDate}: {formatStudentDueDateTime(effectiveSelected.dueAt, locale)}
                     </span>
                     {effectiveSelected.status === "closed" && (
@@ -1814,7 +1896,7 @@ export function StudentAssignmentsPanel({
                           <div className="min-w-0">
                             <p className="font-semibold text-slate-900">{item.criterion}</p>
                             {item.description && (
-                              <p className="mt-0.5 text-[11px] text-slate-500">
+                              <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
                                 {item.description}
                               </p>
                             )}
@@ -2186,7 +2268,7 @@ export function StudentAssignmentsPanel({
                                 className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition ${
                                   isFlagged
                                     ? "border-amber-300 bg-amber-100 text-amber-800"
-                                    : "border-slate-200 bg-white text-slate-500 hover:text-amber-700"
+                                    : "border-slate-200 bg-white text-[var(--ink-muted)] hover:text-amber-700"
                                 }`}
                               >
                                 <Flag className="h-3 w-3" />
@@ -2718,7 +2800,7 @@ export function StudentAssignmentsPanel({
                   <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
                     <div>
                       {draftSavedAt && (
-                        <span className="inline-flex items-center gap-1 text-[11px] text-slate-500">
+                        <span className="inline-flex items-center gap-1 text-[11px] text-[var(--ink-muted)]">
                           <Save className="h-3 w-3 text-emerald-600" />
                           {t.loop7.draftSavedIndicator}
                         </span>

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gin-gonic/gin"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/config"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
@@ -74,4 +76,25 @@ func TestRouterHealthRequestIDAndCORSHeaders(t *testing.T) {
 	if healthResp.ReleaseVersion != "a1b2c3d4e5f6" {
 		t.Fatalf("expected health releaseVersion=a1b2c3d4e5f6, got %q", healthResp.ReleaseVersion)
 	}
+}
+
+func TestRouterServerErrorObserverNilContextNoPanic(t *testing.T) {
+	obsSvc := service.NewObservabilityService(nil, service.ObservabilityOptions{})
+	t.Cleanup(func() { _ = obsSvc.Shutdown(context.Background()) })
+
+	observer := newServerErrorObserver(obsSvc)
+	ev := apierror.ServerErrorEvent{
+		RequestID: "req-nil-ctx-001",
+		Method:    http.MethodPost,
+		Route:     "/api/test",
+		Status:    http.StatusInternalServerError,
+		Code:      "INTERNAL_ERROR",
+		Message:   "boom",
+	}
+
+	// Must not panic when *gin.Context is nil
+	observer(nil, ev)
+
+	// Must not panic when *gin.Context is non-nil but c.Request is nil
+	observer(&gin.Context{Request: nil}, ev)
 }

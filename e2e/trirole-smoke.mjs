@@ -529,6 +529,15 @@ async function detectErrorBoundaryUI(page) {
 
 async function auditInlineContextualAI(page, role, tabId) {
   const expectedInline = Boolean(INLINE_AI_EXPECTED_TABS_BY_ROLE[role]?.has(tabId));
+  if (expectedInline) {
+    await page
+      .locator(
+        "[data-inline-contextual-ai='true'], [data-testid='timed-quiz-ai-locked-banner'], [data-testid='exam-ai-locked-badge']",
+      )
+      .first()
+      .waitFor({ state: "attached", timeout: 4000 })
+      .catch(() => {});
+  }
   return page
     .evaluate(
       ({ detachedSelectors, expectInline }) => {
@@ -572,19 +581,87 @@ export async function applyPageTheme(page, theme) {
   await page.waitForTimeout(160);
 }
 
+export function isTransparentCssColor(raw) {
+  if (!raw) return true;
+  const trimmed = String(raw).trim().toLowerCase();
+  if (!trimmed || trimmed === "transparent" || trimmed === "none") return true;
+  if (/^rgba\(\s*0(?:\.0+)?\s*,\s*0(?:\.0+)?\s*,\s*0(?:\.0+)?\s*,\s*0(?:\.0+)?\s*\)$/.test(trimmed)) {
+    return true;
+  }
+  if (/^(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\([^)]*\/\s*0(?:\.0+)?%?\s*\)$/.test(trimmed)) {
+    return true;
+  }
+  return false;
+}
+
+export function extractGradientColorStops(backgroundImage) {
+  if (!backgroundImage || !String(backgroundImage).includes("gradient(")) {
+    return [];
+  }
+  const matches = String(backgroundImage).match(
+    /(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\([^)]+\)|#[0-9a-fA-F]{3,8}\b/gi,
+  );
+  return matches ? matches.map((s) => s.trim()) : [];
+}
+
 export async function auditPageContrast(page, options = {}) {
   const maxViolations = options.maxViolations ?? 20;
   return page.evaluate((limit) => {
-    const parseRgba = (raw) => {
-      if (!raw || raw === "transparent") return null;
-      const m = raw.match(/rgba?\(\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)(?:\s*,\s*([0-9.]+))?\s*\)/);
-      if (!m) return null;
-      return {
-        r: Number(m[1]),
-        g: Number(m[2]),
-        b: Number(m[3]),
-        a: m[4] !== undefined ? Number(m[4]) : 1,
-      };
+    const colorCanvas = document.createElement("canvas");
+    colorCanvas.width = 1;
+    colorCanvas.height = 1;
+    const colorCtx = colorCanvas.getContext("2d", { willReadFrequently: true });
+
+    const isTransparentValue = (raw) => {
+      if (!raw) return true;
+      const trimmed = String(raw).trim().toLowerCase();
+      if (!trimmed || trimmed === "transparent" || trimmed === "none") return true;
+      if (/^rgba\(\s*0(?:\.0+)?\s*,\s*0(?:\.0+)?\s*,\s*0(?:\.0+)?\s*,\s*0(?:\.0+)?\s*\)$/.test(trimmed)) {
+        return true;
+      }
+      if (/^(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\([^)]*\/\s*0(?:\.0+)?%?\s*\)$/.test(trimmed)) {
+        return true;
+      }
+      return false;
+    };
+
+    const parseCssColor = (raw) => {
+      if (!raw) return null;
+      const trimmed = String(raw).trim();
+      if (!trimmed) return null;
+      if (trimmed.toLowerCase() === "transparent") {
+        return { r: 0, g: 0, b: 0, a: 0 };
+      }
+
+      const rgbaMatch = trimmed.match(
+        /^rgba?\(\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)(?:\s*,\s*([0-9.]+))?\s*\)$/i,
+      );
+      if (rgbaMatch) {
+        return {
+          r: Math.max(0, Math.min(255, Number(rgbaMatch[1]))),
+          g: Math.max(0, Math.min(255, Number(rgbaMatch[2]))),
+          b: Math.max(0, Math.min(255, Number(rgbaMatch[3]))),
+          a: rgbaMatch[4] !== undefined ? Math.max(0, Math.min(1, Number(rgbaMatch[4]))) : 1,
+        };
+      }
+
+      if (!colorCtx) return null;
+      const supported =
+        typeof CSS !== "undefined" && typeof CSS.supports === "function"
+          ? CSS.supports("color", trimmed)
+          : false;
+      if (!supported) return null;
+
+      try {
+        colorCtx.clearRect(0, 0, 1, 1);
+        colorCtx.fillStyle = "#000000";
+        colorCtx.fillStyle = trimmed;
+        colorCtx.fillRect(0, 0, 1, 1);
+        const [r, g, b, aByte] = colorCtx.getImageData(0, 0, 1, 1).data;
+        return { r, g, b, a: aByte / 255 };
+      } catch {
+        return null;
+      }
     };
 
     const composite = (fg, bg) => {
@@ -632,31 +709,65 @@ export async function auditPageContrast(page, options = {}) {
 
     const resolveEffectiveBg = (el) => {
       const layers = [];
+      const unparseable = [];
       let cur = el;
       while (cur && cur.nodeType === 1) {
         const st = window.getComputedStyle(cur);
-        const bg = parseRgba(st.backgroundColor);
-        if (bg && bg.a > 0) {
-          layers.push(bg);
-          if (bg.a >= 0.999) break;
+        const rawBg = st.backgroundColor;
+        let opaqueReached = false;
+        if (rawBg && !isTransparentValue(rawBg)) {
+          const bg = parseCssColor(rawBg);
+          if (!bg) {
+            unparseable.push({
+              property: "backgroundColor",
+              rawValue: rawBg,
+              elementTag: cur.tagName.toLowerCase(),
+            });
+          } else if (bg.a > 0) {
+            layers.push(bg);
+            if (bg.a >= 0.999) {
+              opaqueReached = true;
+            }
+          }
         } else if (st.backgroundImage && st.backgroundImage.includes("gradient(")) {
-          const stopMatch = st.backgroundImage.match(/rgba?\([^)]+\)/);
-          const stopColor = stopMatch ? parseRgba(stopMatch[0]) : null;
-          if (stopColor && stopColor.a > 0) {
-            layers.push(stopColor);
-            if (stopColor.a >= 0.999) break;
+          const stops = st.backgroundImage.match(
+            /(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\([^)]+\)|#[0-9a-fA-F]{3,8}\b/gi,
+          );
+          if (stops && stops.length > 0) {
+            for (const stop of stops) {
+              if (isTransparentValue(stop)) continue;
+              const stopColor = parseCssColor(stop);
+              if (!stopColor) {
+                unparseable.push({
+                  property: "backgroundImage",
+                  rawValue: stop,
+                  elementTag: cur.tagName.toLowerCase(),
+                });
+                continue;
+              }
+              if (stopColor.a > 0) {
+                layers.push(stopColor);
+                if (stopColor.a >= 0.999) {
+                  opaqueReached = true;
+                }
+                break;
+              }
+            }
           }
         }
+        if (opaqueReached) break;
         cur = cur.parentElement;
       }
       let acc = defaultCanvas;
       for (let i = layers.length - 1; i >= 0; i -= 1) {
         acc = composite(layers[i], acc);
       }
-      return acc;
+      return { color: acc, unparseable };
     };
 
     const violations = [];
+    const unparseableColors = [];
+    let unparseableColorCount = 0;
     let checkedCount = 0;
 
     const allElements = document.querySelectorAll("body *");
@@ -685,15 +796,67 @@ export async function auditPageContrast(page, options = {}) {
       const fontSize = Number.parseFloat(st.fontSize) || 14;
       if (fontSize < 1) continue;
 
-      const fgRaw = parseRgba(st.color);
-      if (!fgRaw || fgRaw.a < 0.05) continue;
-
-      const bg = resolveEffectiveBg(el);
-      const fg = composite({ ...fgRaw, a: fgRaw.a * (Number(st.opacity) || 1) }, bg);
-      const ratio = contrastRatio(fg, bg);
       const fontWeight = Number.parseInt(st.fontWeight, 10) || 400;
       const isLargeText = fontSize >= 24 || (fontSize >= 18.66 && fontWeight >= 700);
       const threshold = isLargeText ? 3.0 : 4.5;
+
+      const fgRaw = parseCssColor(st.color);
+      if (!fgRaw) {
+        unparseableColorCount += 1;
+        if (unparseableColors.length < limit) {
+          unparseableColors.push({
+            text: trimmed.slice(0, 60),
+            tag: tag.toLowerCase(),
+            property: "color",
+            rawValue: String(st.color ?? ""),
+          });
+        }
+        if (violations.length < limit) {
+          violations.push({
+            text: trimmed.slice(0, 60),
+            tag: tag.toLowerCase(),
+            ratio: 0,
+            threshold,
+            fg: String(st.color ?? ""),
+            bg: "",
+            fontSize: Number(fontSize.toFixed(1)),
+            reason: "unparseable-color",
+          });
+        }
+        continue;
+      }
+      if (fgRaw.a < 0.05) continue;
+
+      const bgResolved = resolveEffectiveBg(el);
+      if (bgResolved.unparseable.length > 0) {
+        unparseableColorCount += 1;
+        const firstBad = bgResolved.unparseable[0];
+        if (unparseableColors.length < limit) {
+          unparseableColors.push({
+            text: trimmed.slice(0, 60),
+            tag: tag.toLowerCase(),
+            property: firstBad.property,
+            rawValue: firstBad.rawValue,
+          });
+        }
+        if (violations.length < limit) {
+          violations.push({
+            text: trimmed.slice(0, 60),
+            tag: tag.toLowerCase(),
+            ratio: 0,
+            threshold,
+            fg: `rgb(${fgRaw.r}, ${fgRaw.g}, ${fgRaw.b})`,
+            bg: firstBad.rawValue,
+            fontSize: Number(fontSize.toFixed(1)),
+            reason: "unparseable-background-color",
+          });
+        }
+        continue;
+      }
+
+      const bg = bgResolved.color;
+      const fg = composite({ ...fgRaw, a: fgRaw.a * (Number(st.opacity) || 1) }, bg);
+      const ratio = contrastRatio(fg, bg);
 
       checkedCount += 1;
       if (ratio + 0.01 < threshold) {
@@ -714,6 +877,8 @@ export async function auditPageContrast(page, options = {}) {
     return {
       checkedCount,
       violationCount: violations.length,
+      unparseableColorCount,
+      unparseableColors,
       violations,
     };
   }, maxViolations);
@@ -734,7 +899,7 @@ async function inspectAuthContrast({ browser, baseUrl, timeoutMs, settleMs, scre
       for (const theme of CONTRAST_THEMES) {
         await applyPageTheme(page, theme);
         const audit = await auditPageContrast(page);
-        const passed = audit.violationCount === 0;
+        const passed = audit.violationCount === 0 && (audit.unparseableColorCount ?? 0) === 0;
         if (!passed && !screenshotPath && screenshotsDir) {
           mkdirSync(screenshotsDir, { recursive: true });
           const candidatePath = join(screenshotsDir, `auth-screen-${vp.id}-${theme}.png`);
@@ -755,6 +920,8 @@ async function inspectAuthContrast({ browser, baseUrl, timeoutMs, settleMs, scre
           theme,
           passed,
           checkedCount: audit.checkedCount,
+          unparseableColorCount: audit.unparseableColorCount ?? 0,
+          unparseableColors: audit.unparseableColors ?? [],
           violations: audit.violations,
         });
       }
@@ -945,8 +1112,10 @@ async function inspectSingleEntry({
             label: item.labelZh,
             viewport: vp.id,
             theme,
-            passed: audit.violationCount === 0,
+            passed: audit.violationCount === 0 && (audit.unparseableColorCount ?? 0) === 0,
             checkedCount: audit.checkedCount,
+            unparseableColorCount: audit.unparseableColorCount ?? 0,
+            unparseableColors: audit.unparseableColors ?? [],
             violations: audit.violations,
           });
         }
@@ -971,6 +1140,10 @@ async function inspectSingleEntry({
       ...v,
     })),
   );
+  const contrastUnparseableColorCount = contrastChecks.reduce(
+    (sum, c) => sum + Number(c.unparseableColorCount ?? 0),
+    0,
+  );
 
   const runtimePassed =
     navigationError === null &&
@@ -978,7 +1151,7 @@ async function inspectSingleEntry({
     consoleErrors.length === 0 &&
     http5xx.length === 0 &&
     !errorBoundary.triggered;
-  const contrastPassed = contrastViolations.length === 0;
+  const contrastPassed = contrastViolations.length === 0 && contrastUnparseableColorCount === 0;
   const passed = runtimePassed && (!failOnContrast || contrastPassed);
 
   if (!runtimePassed || (checkContrast && !contrastPassed)) {
@@ -1090,9 +1263,15 @@ export function buildMarkdownSummary(report) {
     for (const f of contrastFailedEntries) {
       lines.push(`- **${f.roleLabel} / ${f.label} (\`${f.tabId}\`)**（共 ${f.contrastViolations.length} 条）`);
       for (const cv of f.contrastViolations.slice(0, 5)) {
-        lines.push(
-          `  - 对比度不足（${cv.viewport}/${cv.theme}）：\`${cv.text}\` 实测 ${cv.ratio}:1 < ${cv.threshold}:1（fg=${cv.fg}, bg=${cv.bg}）`,
-        );
+        if (cv.reason === "unparseable-color" || cv.reason === "unparseable-background-color") {
+          lines.push(
+            `  - 色彩解析失败（${cv.viewport}/${cv.theme}，${cv.reason}）：\`${cv.text}\`（fg=${cv.fg}, bg=${cv.bg}）`,
+          );
+        } else {
+          lines.push(
+            `  - 对比度不足（${cv.viewport}/${cv.theme}）：\`${cv.text}\` 实测 ${cv.ratio}:1 < ${cv.threshold}:1（fg=${cv.fg}, bg=${cv.bg}）`,
+          );
+        }
       }
       if (f.screenshotPath) lines.push(`  - 审计截图：\`${f.screenshotPath}\``);
     }
@@ -1464,6 +1643,10 @@ export async function runTriRoleSmoke(argv = process.argv.slice(2), env = proces
       .filter((e) => e.role !== "auth" && Array.isArray(e.contrastChecks))
       .flatMap((e) => e.contrastChecks),
   ];
+  const contrastUnparseableColorCount = allContrastChecks.reduce(
+    (sum, c) => sum + Number(c.unparseableColorCount ?? 0),
+    0,
+  );
 
   const report = {
     baseUrl,
@@ -1489,6 +1672,7 @@ export async function runTriRoleSmoke(argv = process.argv.slice(2), env = proces
       contrastEntriesPassed,
       contrastEntriesFailed,
       contrastViolationsTotal,
+      contrastUnparseableColorCount,
       contrastChecksTotal: allContrastChecks.length,
       contrastChecksPassed: allContrastChecks.filter((c) => c.passed).length,
       contrastChecksFailed: allContrastChecks.filter((c) => !c.passed).length,
@@ -1503,7 +1687,7 @@ export async function runTriRoleSmoke(argv = process.argv.slice(2), env = proces
   console.log(
     `[smoke] Completed (mode=${gateMode.mode}): runtime=${runtimePassed}/${runtimeTotal} (${runtimePassRate}%)` +
       (checkContrast
-        ? `, contrastEntries=${contrastEntriesPassed}/${contrastEntriesTotal} (violations=${contrastViolationsTotal})`
+        ? `, contrastEntries=${contrastEntriesPassed}/${contrastEntriesTotal} (violations=${contrastViolationsTotal}, unparseable=${contrastUnparseableColorCount})`
         : "") +
       ` in ${(report.durationMs / 1000).toFixed(2)}s -> ${reportPath}`,
   );

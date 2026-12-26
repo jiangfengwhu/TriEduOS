@@ -508,3 +508,74 @@ func TestObservabilityHandlerSystemScopeAuthorizationAndTriageLifecycle(t *testi
 		t.Fatalf("expected 200 for authorized PATCH on system group, got %d body=%s", wSysPatch.Code, wSysPatch.Body.String())
 	}
 }
+
+func TestObservabilityHandlerBatchValidationVsRateLimit(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	store := &stubObsStore{}
+	svc := service.NewObservabilityService(store, service.ObservabilityOptions{
+		IPPerMinute: 100,
+		FPPerMinute: 1,
+	})
+	t.Cleanup(func() { _ = svc.Shutdown(context.Background()) })
+
+	authenticator := auth.NewAuthenticator(auth.DefaultSessionCookieName, &handlerTestSessionStore{})
+	h := NewObservabilityHandler(svc, authenticator, true)
+
+	r := gin.New()
+	r.Use(observability.RequestIDMiddleware())
+	api := r.Group("/api")
+	h.RegisterRoutes(api)
+
+	// 1. All-invalid batch must return 400 INVALID_TELEMETRY_PAYLOAD (not 429)
+	reqInvalid := httptest.NewRequest(http.MethodPost, "/api/v1/telemetry/client-errors", strings.NewReader(`{"events":[{},{"errorType":" ","message":""}]}`))
+	reqInvalid.Header.Set("Content-Type", "application/json")
+	reqInvalid.Header.Set("X-Request-ID", "req-invalid-batch-001")
+	wInvalid := httptest.NewRecorder()
+	r.ServeHTTP(wInvalid, reqInvalid)
+	if wInvalid.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for all-invalid batch, got %d body=%s", wInvalid.Code, wInvalid.Body.String())
+	}
+	var errResp struct {
+		Error struct {
+			Code      string `json:"code"`
+			RequestID string `json:"requestId"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(wInvalid.Body.Bytes(), &errResp); err != nil {
+		t.Fatalf("invalid error JSON: %v", err)
+	}
+	if errResp.Error.Code != "INVALID_TELEMETRY_PAYLOAD" || errResp.Error.RequestID != "req-invalid-batch-001" {
+		t.Fatalf("unexpected 400 error payload: %+v", errResp.Error)
+	}
+
+	// 2. Exhaust fingerprint bucket with first event (202), then second identical batch hits 429 TELEMETRY_RATE_LIMITED
+	validPayload := `{"events":[{"errorType":"TypeError","message":"boom"}]}`
+	reqFirst := httptest.NewRequest(http.MethodPost, "/api/v1/telemetry/client-errors", strings.NewReader(validPayload))
+	reqFirst.Header.Set("Content-Type", "application/json")
+	wFirst := httptest.NewRecorder()
+	r.ServeHTTP(wFirst, reqFirst)
+	if wFirst.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 for first valid batch, got %d body=%s", wFirst.Code, wFirst.Body.String())
+	}
+
+	reqLimited := httptest.NewRequest(http.MethodPost, "/api/v1/telemetry/client-errors", strings.NewReader(validPayload))
+	reqLimited.Header.Set("Content-Type", "application/json")
+	reqLimited.Header.Set("X-Request-ID", "req-ratelimit-batch-002")
+	wLimited := httptest.NewRecorder()
+	r.ServeHTTP(wLimited, reqLimited)
+	if wLimited.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 for rate-limited batch, got %d body=%s", wLimited.Code, wLimited.Body.String())
+	}
+	var rlResp struct {
+		Error struct {
+			Code      string `json:"code"`
+			RequestID string `json:"requestId"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(wLimited.Body.Bytes(), &rlResp); err != nil {
+		t.Fatalf("invalid 429 JSON: %v", err)
+	}
+	if rlResp.Error.Code != "TELEMETRY_RATE_LIMITED" || rlResp.Error.RequestID != "req-ratelimit-batch-002" {
+		t.Fatalf("unexpected 429 error payload: %+v", rlResp.Error)
+	}
+}

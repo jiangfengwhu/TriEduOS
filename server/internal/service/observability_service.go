@@ -57,9 +57,11 @@ type ClientErrorPayload struct {
 
 // ClientIngestResult reports how many client events were accepted or dropped by rate limiting / validation.
 type ClientIngestResult struct {
-	Accepted  int    `json:"accepted"`
-	Dropped   int    `json:"dropped"`
-	RequestID string `json:"requestId,omitempty"`
+	Accepted          int    `json:"accepted"`
+	Dropped           int    `json:"dropped"`
+	ValidationDropped int    `json:"-"`
+	RateLimitDropped  int    `json:"-"`
+	RequestID         string `json:"requestId,omitempty"`
 }
 
 // ErrorGroupDetailResponse pairs an error group with its paginated sampled events.
@@ -515,6 +517,7 @@ func (s *ObservabilityService) IngestClientErrors(
 		rawMsg := strings.TrimSpace(ev.Message)
 		if errType == "" && rawMsg == "" {
 			res.Dropped++
+			res.ValidationDropped++
 			continue
 		}
 		if errType == "" {
@@ -531,6 +534,7 @@ func (s *ObservabilityService) IngestClientErrors(
 
 		if s.fingerprintLimiter != nil && !s.fingerprintLimiter.Allow("fp:"+clientIP+":"+fp) {
 			res.Dropped++
+			res.RateLimitDropped++
 			continue
 		}
 

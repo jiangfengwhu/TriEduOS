@@ -538,3 +538,224 @@ func TestAccessLogMiddlewareElevatesStreamErrorToErrorLevel(t *testing.T) {
 		t.Fatalf("access log leaked API key: %s", line)
 	}
 }
+
+func TestRedactingHandlerWithGroupTopLevelTracePropagation(t *testing.T) {
+	ctx := WithRequestID(context.Background(), "req-group-trace-001")
+
+	t.Run("single level WithGroup keeps request_id and trace_id at top level", func(t *testing.T) {
+		var buf bytes.Buffer
+		logger := InitLogger("production", "info", &buf)
+
+		grouped := logger.WithGroup("auth").With(slog.String("password", "TopSecret!"), slog.String("stage", "verify"))
+		grouped.InfoContext(ctx, "login_check", slog.String("user_id", "usr_1"))
+
+		line := strings.TrimSpace(buf.String())
+		if strings.Contains(line, "TopSecret!") {
+			t.Fatalf("secret leaked in grouped log: %s", line)
+		}
+		var parsed map[string]any
+		if err := json.Unmarshal([]byte(line), &parsed); err != nil {
+			t.Fatalf("invalid JSON: %v (raw=%s)", err, line)
+		}
+		if parsed["request_id"] != "req-group-trace-001" || parsed["trace_id"] != "req-group-trace-001" {
+			t.Fatalf("expected top-level request_id/trace_id, got %+v", parsed)
+		}
+		authGroup, ok := parsed["auth"].(map[string]any)
+		if !ok {
+			t.Fatalf("expected nested auth group, got %+v", parsed)
+		}
+		if authGroup["password"] != RedactedPlaceholder || authGroup["stage"] != "verify" || authGroup["user_id"] != "usr_1" {
+			t.Fatalf("unexpected auth group attrs: %+v", authGroup)
+		}
+		if _, leaked := authGroup["request_id"]; leaked {
+			t.Fatalf("request_id must not be nested inside auth group: %+v", authGroup)
+		}
+	})
+
+	t.Run("multi-level WithGroup preserves root attrs and nests grouped attrs", func(t *testing.T) {
+		var buf bytes.Buffer
+		logger := InitLogger("production", "info", &buf)
+
+		nested := logger.
+			With(slog.String("service", "edu")).
+			WithGroup("outer").
+			With(slog.String("outer_k", "outer_v")).
+			WithGroup("inner")
+		nested.InfoContext(ctx, "nested_event", slog.Int("count", 3), slog.String("api_key", "sk-secret1234567890"))
+
+		line := strings.TrimSpace(buf.String())
+		if strings.Contains(line, "sk-secret1234567890") {
+			t.Fatalf("secret leaked in nested group log: %s", line)
+		}
+		var parsed map[string]any
+		if err := json.Unmarshal([]byte(line), &parsed); err != nil {
+			t.Fatalf("invalid JSON: %v (raw=%s)", err, line)
+		}
+		if parsed["request_id"] != "req-group-trace-001" || parsed["trace_id"] != "req-group-trace-001" {
+			t.Fatalf("expected top-level request_id/trace_id, got %+v", parsed)
+		}
+		if parsed["service"] != "edu" {
+			t.Fatalf("expected root attr service=edu, got %+v", parsed)
+		}
+		outer, ok := parsed["outer"].(map[string]any)
+		if !ok || outer["outer_k"] != "outer_v" {
+			t.Fatalf("expected outer group with outer_k=outer_v, got %+v", parsed)
+		}
+		inner, ok := outer["inner"].(map[string]any)
+		if !ok || inner["count"] != float64(3) || inner["api_key"] != RedactedPlaceholder {
+			t.Fatalf("expected inner group with count=3 and redacted api_key, got %+v", outer)
+		}
+	})
+
+	t.Run("explicit root request_id is not duplicated under WithGroup", func(t *testing.T) {
+		var buf bytes.Buffer
+		logger := InitLogger("production", "info", &buf)
+
+		grouped := logger.With(slog.String("request_id", "req-root-explicit")).WithGroup("mod")
+		grouped.InfoContext(ctx, "explicit_root_req", slog.String("op", "sync"))
+
+		line := strings.TrimSpace(buf.String())
+		if strings.Count(line, `"request_id"`) != 1 || strings.Count(line, `"trace_id"`) != 1 {
+			t.Fatalf("expected exactly one request_id and trace_id, got: %s", line)
+		}
+		var parsed map[string]any
+		if err := json.Unmarshal([]byte(line), &parsed); err != nil {
+			t.Fatalf("invalid JSON: %v", err)
+		}
+		if parsed["request_id"] != "req-root-explicit" || parsed["trace_id"] != "req-group-trace-001" {
+			t.Fatalf("unexpected top-level IDs: %+v", parsed)
+		}
+	})
+}
+
+func TestRedactingHandlerCompositeTypesRecursiveRedaction(t *testing.T) {
+	type nestedCred struct {
+		DSN          string `json:"dsn"`
+		SystemPrompt string `json:"system_prompt"`
+		Note         string `json:"note"`
+	}
+	type payloadStruct struct {
+		Password string      `json:"password"`
+		APIKey   string      `json:"x-api-key"`
+		Owner    string      `json:"owner"`
+		Cred     *nestedCred `json:"cred"`
+		Hidden   string      `json:"-"`
+	}
+	type cyclicNode struct {
+		Name string      `json:"name"`
+		Next *cyclicNode `json:"next"`
+	}
+
+	var buf bytes.Buffer
+	logger := InitLogger("production", "info", &buf)
+
+	cycle := &cyclicNode{Name: "contact admin@school.edu"}
+	cycle.Next = cycle
+
+	oversizedSlice := make([]string, 35)
+	for i := range oversizedSlice {
+		oversizedSlice[i] = "phone=13812345678"
+	}
+
+	var typedNilErr *time.ParseError
+
+	logger.Info("composite_redaction",
+		slog.Any("str_slice", []string{"ok", "Bearer my_secret_bearer_token", "alice@school.edu"}),
+		slog.Any("any_slice", []any{"x-api-key: raw_hyphen_key_99", map[string]any{"prompt": "student secret prompt"}}),
+		slog.Any("raw_bytes", []byte("postgres://admin:SuperDbPass@10.0.0.5:5432/eduos")),
+		slog.Any("struct_val", &payloadStruct{
+			Password: "PlainPassword123",
+			APIKey:   "raw_struct_api_key",
+			Owner:    "teacher@school.edu",
+			Cred: &nestedCred{
+				DSN:          "postgres://u:p@db.local:5432/app",
+				SystemPrompt: "internal system prompt",
+				Note:         "trieduos_session=a1b2c3d4e5f60718293a4b5c",
+			},
+			Hidden: "must_not_appear",
+		}),
+		slog.Any("cycle", cycle),
+		slog.Any("big_slice", oversizedSlice),
+		slog.Any("nil_err", typedNilErr),
+	)
+
+	line := strings.TrimSpace(buf.String())
+	for _, forbidden := range []string{
+		"my_secret_bearer_token",
+		"alice@school.edu",
+		"raw_hyphen_key_99",
+		"student secret prompt",
+		"SuperDbPass",
+		"PlainPassword123",
+		"raw_struct_api_key",
+		"teacher@school.edu",
+		"postgres://u:p@",
+		"internal system prompt",
+		"a1b2c3d4e5f60718293a4b5c",
+		"must_not_appear",
+		"admin@school.edu",
+		"13812345678",
+	} {
+		if strings.Contains(line, forbidden) {
+			t.Fatalf("sensitive value %q leaked in composite log: %s", forbidden, line)
+		}
+	}
+
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(line), &parsed); err != nil {
+		t.Fatalf("invalid JSON: %v (raw=%s)", err, line)
+	}
+	bigSlice, ok := parsed["big_slice"].([]any)
+	if !ok || len(bigSlice) != maxRedactSliceItems {
+		t.Fatalf("expected big_slice capped at %d items, got %T len=%d", maxRedactSliceItems, parsed["big_slice"], len(bigSlice))
+	}
+	sv, ok := parsed["struct_val"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected struct_val serialized as map, got %T", parsed["struct_val"])
+	}
+	if sv["password"] != RedactedPlaceholder || sv["x-api-key"] != RedactedPlaceholder {
+		t.Fatalf("expected sensitive struct fields redacted, got %+v", sv)
+	}
+	cred, ok := sv["cred"].(map[string]any)
+	if !ok || cred["dsn"] != RedactedPlaceholder || cred["system_prompt"] != RedactedPlaceholder {
+		t.Fatalf("expected nested struct sensitive fields redacted, got %+v", sv["cred"])
+	}
+}
+
+func TestRedactStringDSNHyphenatedKeysSessionAndSensitiveKeys(t *testing.T) {
+	raw := `connect postgres://trieduos:DbSecret99!@127.0.0.1:5432/trieduos_db?sslmode=disable x-api-key: key_dash_12345 api-key=key_dash_67890 access-token=tok_dash_abcde trieduos_session=a1b2c3d4e5f60718293a4b5c6d7e8f90 {"x-api-key":"json_dash_key"}`
+	redacted := RedactString(raw, 0)
+
+	for _, forbidden := range []string{
+		"DbSecret99!",
+		"key_dash_12345",
+		"key_dash_67890",
+		"tok_dash_abcde",
+		"a1b2c3d4e5f60718293a4b5c6d7e8f90",
+		"json_dash_key",
+	} {
+		if strings.Contains(redacted, forbidden) {
+			t.Fatalf("expected %q to be redacted, got: %s", forbidden, redacted)
+		}
+	}
+	if !strings.Contains(redacted, "postgres://[REDACTED]@127.0.0.1:5432/trieduos_db") {
+		t.Fatalf("expected DSN credentials replaced with placeholder, got: %s", redacted)
+	}
+
+	m := RedactMap(map[string]any{
+		"prompt":        "explain quadratic equations",
+		"system_prompt": "you are a K12 tutor",
+		"messages":      []any{"hi", "secret"},
+		"dsn":           "postgres://u:p@h/db",
+		"database_url":  "postgres://u:p@h/db",
+		"route":         "/api/v1/health",
+	}, 4)
+	for _, k := range []string{"prompt", "system_prompt", "messages", "dsn", "database_url"} {
+		if m[k] != RedactedPlaceholder {
+			t.Fatalf("expected sensitive key %q redacted, got %v", k, m[k])
+		}
+	}
+	if m["route"] != "/api/v1/health" {
+		t.Fatalf("expected safe key route preserved, got %v", m["route"])
+	}
+}

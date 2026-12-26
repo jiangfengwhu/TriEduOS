@@ -1573,7 +1573,7 @@ export function TeacherWorkspace({
                       type="button"
                       onClick={() => setCreateClassExpanded(false)}
                       aria-label={t.common.closeDialog}
-                      className="rounded-lg p-1 text-slate-400 transition hover:bg-slate-100 hover:text-slate-600"
+                      className="rounded-lg p-1 text-[var(--ink-muted)] transition hover:bg-slate-100 hover:text-slate-600"
                     >
                       <X className="h-4 w-4" />
                     </button>
@@ -1735,7 +1735,7 @@ export function TeacherWorkspace({
                 {classStatusFilter === "archived" && loadingArchivedClasses ? (
                   <CardListSkeleton count={2} className="py-2" />
                 ) : displayedClasses.length === 0 ? (
-                  <p className="text-sm text-[var(--ink-secondary)]">
+                  <p className="text-sm text-[var(--ink-muted)]">
                     {classStatusFilter === "archived"
                       ? locale === "zh-CN"
                         ? "暂无已归档班级。"
@@ -2000,7 +2000,7 @@ export function TeacherWorkspace({
                                       </div>
                                       <div className="grid gap-2 sm:grid-cols-2">
                                         <div>
-                                          <label className="mb-0.5 block text-[11px] text-slate-500">
+                                          <label className="mb-0.5 block text-[11px] text-[var(--ink-muted)]">
                                             {t.loop7.inviteMaxUsesLabel}
                                           </label>
                                           <input
@@ -2014,7 +2014,7 @@ export function TeacherWorkspace({
                                           />
                                         </div>
                                         <div>
-                                          <label className="mb-0.5 block text-[11px] text-slate-500">
+                                          <label className="mb-0.5 block text-[11px] text-[var(--ink-muted)]">
                                             {t.loop7.inviteExpiresAtLabel}
                                           </label>
                                           <input
@@ -2074,7 +2074,7 @@ export function TeacherWorkspace({
                               <div className="mt-2 space-y-2.5 rounded-xl border border-slate-200 bg-white p-3">
                                 <div className="flex flex-wrap items-center gap-2">
                                   <div className="relative flex-1 min-w-[160px]">
-                                    <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                                    <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ink-muted)]" />
                                     <input
                                       type="text"
                                       value={rosterSearchByClass[cls.id] ?? ""}
@@ -2142,7 +2142,7 @@ export function TeacherWorkspace({
                                 ) : (
                                   <ContentFadeIn className="space-y-3">
                                   {filteredRoster.length === 0 ? (
-                                  <p className="py-3 text-center text-xs text-slate-500">
+                                  <p className="py-3 text-center text-xs text-[var(--ink-muted)]">
                                     {t.teacher.rosterEmpty}
                                   </p>
                                 ) : (
@@ -2181,7 +2181,7 @@ export function TeacherWorkspace({
                                                 <User className="h-3 w-3 shrink-0 text-[var(--role-primary)]" />
                                                 <span className="truncate">{studentName}</span>
                                               </button>
-                                              <p className="truncate text-[11px] text-slate-500">
+                                              <p className="truncate text-[11px] text-[var(--ink-muted)]">
                                                 {stu.email}
                                               </p>
                                             </div>
@@ -2268,7 +2268,7 @@ export function TeacherWorkspace({
                                                               )}
                                                           </span>
                                                         )}
-                                                      <span className="text-[11px] text-slate-400">
+                                                      <span className="text-[11px] text-[var(--ink-muted)]">
                                                         {formatLocalDateTime(
                                                           activeCode.expiresAt,
                                                           locale,
@@ -2332,7 +2332,7 @@ export function TeacherWorkspace({
                                                 </div>
                                               ) : (
                                                 <div className="flex flex-wrap items-center justify-between gap-2">
-                                                  <span className="text-slate-500">
+                                                  <span className="text-[var(--ink-muted)]">
                                                     {t.teacher.rosterNoActiveCode}
                                                   </span>
                                                   <button
@@ -2369,7 +2369,7 @@ export function TeacherWorkspace({
                                         </span>
                                       </div>
                                     </div>
-                                    <p className="text-[11px] text-slate-500">
+                                    <p className="text-[11px] text-[var(--ink-muted)]">
                                       {t.loop7.preInvitesEmpty}
                                     </p>
                                     <div className="space-y-1.5">
@@ -2382,7 +2382,7 @@ export function TeacherWorkspace({
                                             <p className="truncate font-semibold text-slate-900">
                                               {item.displayName || item.email}
                                             </p>
-                                            <p className="truncate text-[11px] text-slate-500">
+                                            <p className="truncate text-[11px] text-[var(--ink-muted)]">
                                               {item.email}
                                             </p>
                                           </div>

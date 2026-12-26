@@ -314,6 +314,12 @@ func (h *AIHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.POST("/student/tutor/sessions/:id/mastery-check/:practiceId/submit", studentOnly, h.governMiddleware("student.tutor.mastery_submit"), h.submitTutorMasteryCheck)
 	api.DELETE("/student/tutor/sessions/:id", studentOnly, h.deleteTutorSession)
 
+	// Home-School Read-Only AI Tutor Review & Guardrail Alert Acknowledgment (parent / teacher / admin)
+	api.GET("/tutor/review/students/:studentId/sessions", msgRoles, h.listReviewTutorSessions)
+	api.GET("/tutor/review/students/:studentId/sessions/:sessionId", msgRoles, h.getReviewTutorSessionDetail)
+	api.GET("/tutor/review/students/:studentId/guardrail-events", msgRoles, h.listReviewGuardrailEvents)
+	api.POST("/tutor/review/guardrail-events/:eventId/ack", msgRoles, h.acknowledgeReviewGuardrailEvent)
+
 	// Parent Weekly Report AI Generation & Home-School Message AI Translation
 	api.POST("/parent/children/:studentId/reports/generate", parentOnly, h.governMiddleware("parent.weekly_report"), h.generateParentWeeklyReport)
 	api.POST("/messages/:messageId/translate", msgRoles, h.governMiddleware("message.translate"), h.translateMessage)
@@ -1021,4 +1027,34 @@ func (h *AIHandler) submitDocumentOCRPage(c *gin.Context) {
 	}
 	detail, err := h.svc.SubmitDocumentOCRPage(c.Request.Context(), user, c.Param("id"), in)
 	h.writeJSON(c, http.StatusOK, detail, mapAISecurityError(err))
+}
+
+// ==================== Home-School Read-Only Tutor Review & Guardrail Handlers ====================
+
+func (h *AIHandler) listReviewTutorSessions(c *gin.Context) {
+	user := h.currentUser(c)
+	res, err := h.svc.ListStudentTutorSessionsForReview(c.Request.Context(), user, c.Param("studentId"))
+	h.writeJSON(c, http.StatusOK, res, err)
+}
+
+func (h *AIHandler) getReviewTutorSessionDetail(c *gin.Context) {
+	user := h.currentUser(c)
+	res, err := h.svc.GetStudentTutorSessionDetailForReview(c.Request.Context(), user, c.Param("studentId"), c.Param("sessionId"))
+	h.writeJSON(c, http.StatusOK, res, err)
+}
+
+func (h *AIHandler) listReviewGuardrailEvents(c *gin.Context) {
+	user := h.currentUser(c)
+	statusFilter := strings.TrimSpace(c.Query("status"))
+	events, err := h.svc.ListStudentGuardrailEventsForReview(c.Request.Context(), user, c.Param("studentId"), statusFilter)
+	h.writeJSON(c, http.StatusOK, gin.H{
+		"studentId": c.Param("studentId"),
+		"events":    events,
+	}, err)
+}
+
+func (h *AIHandler) acknowledgeReviewGuardrailEvent(c *gin.Context) {
+	user := h.currentUser(c)
+	event, err := h.svc.AcknowledgeGuardrailEvent(c.Request.Context(), user, c.Param("eventId"))
+	h.writeJSON(c, http.StatusOK, gin.H{"event": event}, err)
 }

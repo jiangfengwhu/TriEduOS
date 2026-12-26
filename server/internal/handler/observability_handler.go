@@ -153,8 +153,14 @@ func (h *ObservabilityHandler) ingestClientErrors(c *gin.Context) {
 		return
 	}
 	if res.Accepted == 0 && res.Dropped > 0 {
-		h.writeError(c, apierror.TooManyRequests("TELEMETRY_RATE_LIMITED", "Telemetry events rate limited"))
-		return
+		if res.RateLimitDropped > 0 {
+			h.writeError(c, apierror.TooManyRequests("TELEMETRY_RATE_LIMITED", "Telemetry events rate limited"))
+			return
+		}
+		if res.ValidationDropped == res.Dropped {
+			h.writeError(c, apierror.BadRequest("INVALID_TELEMETRY_PAYLOAD", "Error event must include errorType or message"))
+			return
+		}
 	}
 	c.JSON(http.StatusAccepted, res)
 }

@@ -1773,3 +1773,627 @@ func (r *AIRepository) SaveOCRPageText(ctx context.Context, docID string, chapte
 	)
 	return err
 }
+
+// ==================== Home-School Read-Only Tutor Review & Guardrail Events ====================
+
+// AIGuardrailEventItem represents a persisted AI guardrail audit event for home-school review.
+type AIGuardrailEventItem struct {
+	ID                 string  `json:"id"`
+	SchoolID           string  `json:"schoolId"`
+	StudentUserID      string  `json:"studentUserId"`
+	SessionID          *string `json:"sessionId,omitempty"`
+	Category           string  `json:"category"`
+	RuleHit            string  `json:"ruleHit"`
+	Action             string  `json:"action"`
+	RedactedSummary    string  `json:"redactedSummary"`
+	Status             string  `json:"status"`
+	AcknowledgedBy     *string `json:"acknowledgedBy,omitempty"`
+	AcknowledgedByName *string `json:"acknowledgedByName,omitempty"`
+	AcknowledgedAt     *string `json:"acknowledgedAt,omitempty"`
+	CreatedAt          string  `json:"createdAt"`
+}
+
+// CreateAIGuardrailEventInput captures fields needed to persist an AI guardrail event.
+type CreateAIGuardrailEventInput struct {
+	SchoolID        string
+	StudentUserID   string
+	SessionID       *string
+	Category        string
+	RuleHit         string
+	Action          string
+	RedactedSummary string
+}
+
+// TutorReviewSessionItem extends TutorSessionItem with read-only review telemetry
+// (hints consumed & guardrail event summary badges).
+type TutorReviewSessionItem struct {
+	TutorSessionItem
+	HintsUsed            int  `json:"hintsUsed"`
+	GuardrailEventsCount int  `json:"guardrailEventsCount"`
+	HasCrisisAlert       bool `json:"hasCrisisAlert"`
+	HasAnswerLeak        bool `json:"hasAnswerLeak"`
+}
+
+// TutorStuckKnowledgePoint summarizes a high-frequency stuck topic in AI tutor sessions.
+type TutorStuckKnowledgePoint struct {
+	Subject        string `json:"subject"`
+	KnowledgePoint string `json:"knowledgePoint"`
+	SessionCount   int    `json:"sessionCount"`
+	HintsUsed      int    `json:"hintsUsed"`
+}
+
+// TutorReviewSummary aggregates recent AI tutor activity and guardrail alerts for home-school overview.
+type TutorReviewSummary struct {
+	WindowDays               int                        `json:"windowDays"`
+	RecentSessionCount       int                        `json:"recentSessionCount"`
+	TotalHintsUsed           int                        `json:"totalHintsUsed"`
+	UnacknowledgedAlertCount int                        `json:"unacknowledgedAlertCount"`
+	OpenCrisisAlertCount     int                        `json:"openCrisisAlertCount"`
+	TopStuckKnowledgePoints  []TutorStuckKnowledgePoint `json:"topStuckKnowledgePoints"`
+}
+
+// GuardrailAlertRecipient represents a parent or homeroom teacher who should receive crisis alerts.
+type GuardrailAlertRecipient struct {
+	UserID      string
+	Role        string
+	DisplayName string
+}
+
+// CanReviewStudentTutor verifies whether a parent, teacher, or admin is authorized
+// to read-only review a specific student's AI tutor sessions and guardrail events.
+// Enforces strict same-school isolation, parent_student_links binding, and
+// homeroom/subject/collaborator class access (reusing TeacherClassAccessPredicate).
+func (r *AIRepository) CanReviewStudentTutor(ctx context.Context, viewer *auth.AuthUser, studentID string) (bool, error) {
+	if viewer == nil || strings.TrimSpace(studentID) == "" || strings.TrimSpace(viewer.SchoolID) == "" {
+		return false, nil
+	}
+	if err := RequirePool(r.pool); err != nil {
+		return false, err
+	}
+
+	targetStudentID := strings.TrimSpace(studentID)
+
+	// 1. Strict same-school target student check (prevents cross-school access).
+	var studentExists bool
+	if err := r.pool.QueryRow(
+		ctx,
+		`SELECT EXISTS(
+		   SELECT 1 FROM users
+		   WHERE id = $1 AND school_id = $2 AND role = 'student'
+		 )`,
+		targetStudentID, viewer.SchoolID,
+	).Scan(&studentExists); err != nil {
+		return false, apierror.Internal("Failed to verify student school scope")
+	}
+	if !studentExists {
+		return false, nil
+	}
+
+	switch viewer.Role {
+	case "admin":
+		return true, nil
+	case "parent":
+		var linked bool
+		if err := r.pool.QueryRow(
+			ctx,
+			`SELECT EXISTS(
+			   SELECT 1 FROM parent_student_links
+			   WHERE parent_user_id = $1 AND student_user_id = $2
+			 )`,
+			viewer.ID, targetStudentID,
+		).Scan(&linked); err != nil {
+			return false, apierror.Internal("Failed to verify parent-student relationship")
+		}
+		return linked, nil
+	case "teacher":
+		var teaches bool
+		if err := r.pool.QueryRow(
+			ctx,
+			`SELECT EXISTS(
+			   SELECT 1
+			   FROM class_enrollments ce
+			   JOIN grades_classes gc ON gc.id = ce.class_id
+			   WHERE ce.student_user_id = $1
+			     AND `+TeacherClassAccessPredicate("gc", "$2", "$3", false)+`
+			 )`,
+			targetStudentID, viewer.ID, viewer.SchoolID,
+		).Scan(&teaches); err != nil {
+			return false, apierror.Internal("Failed to verify teacher-student relationship")
+		}
+		return teaches, nil
+	default:
+		return false, nil
+	}
+}
+
+// ListTutorSessionsForReview returns read-only AI tutor sessions for a target student within a school,
+// enriched with hint ladder usage and guardrail event indicators.
+func (r *AIRepository) ListTutorSessionsForReview(ctx context.Context, schoolID, studentID string, limit int) ([]TutorReviewSessionItem, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 50
+	}
+
+	rows, err := r.pool.Query(ctx, `
+SELECT s.id, s.student_user_id, s.title, s.subject,
+       s.class_id, s.assignment_id, s.mistake_id,
+       s.textbook_id, s.chapter_id,
+       tb.title_zh AS textbook_title, tb.title_en AS textbook_title_en,
+       ch.title_zh AS chapter_title, ch.title_en AS chapter_title_en,
+       s.knowledge_point, s.locale, s.ai_provider, s.ai_model,
+       (SELECT COUNT(*) FROM student_tutor_messages m WHERE m.session_id = s.id) AS message_count,
+       (SELECT m2.content FROM student_tutor_messages m2 WHERE m2.session_id = s.id ORDER BY m2.created_at DESC LIMIT 1) AS last_message_preview,
+       s.created_at, s.updated_at,
+       (SELECT COUNT(*) FROM student_tutor_messages mh WHERE mh.session_id = s.id AND mh.role = 'assistant' AND mh.hint_level > 0) AS hints_used,
+       (SELECT COUNT(*) FROM ai_guardrail_events ge WHERE ge.session_id = s.id) AS guardrail_events_count,
+       EXISTS(SELECT 1 FROM ai_guardrail_events ge WHERE ge.session_id = s.id AND ge.category IN ('self_harm_crisis', 'bullying_crisis', 'minor_harmful_content')) AS has_crisis_alert,
+       EXISTS(SELECT 1 FROM ai_guardrail_events ge WHERE ge.session_id = s.id AND ge.category = 'socratic_answer_leak') AS has_answer_leak
+FROM student_tutor_sessions s
+LEFT JOIN textbooks tb ON tb.id = s.textbook_id
+LEFT JOIN textbook_chapters ch ON ch.id = s.chapter_id
+WHERE s.student_user_id = $1 AND s.school_id = $2
+ORDER BY s.updated_at DESC
+LIMIT $3`, studentID, schoolID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	list := make([]TutorReviewSessionItem, 0)
+	for rows.Next() {
+		var item TutorReviewSessionItem
+		var lastPreview *string
+		var createdAt, updatedAt time.Time
+		if err := rows.Scan(
+			&item.ID, &item.StudentUserID, &item.Title, &item.Subject,
+			&item.ClassID, &item.AssignmentID, &item.MistakeID,
+			&item.TextbookID, &item.ChapterID,
+			&item.TextbookTitle, &item.TextbookTitleEn,
+			&item.ChapterTitle, &item.ChapterTitleEn,
+			&item.KnowledgePoint, &item.Locale, &item.AIProvider, &item.AIModel,
+			&item.MessageCount, &lastPreview,
+			&createdAt, &updatedAt,
+			&item.HintsUsed, &item.GuardrailEventsCount, &item.HasCrisisAlert, &item.HasAnswerLeak,
+		); err != nil {
+			return nil, err
+		}
+		if lastPreview != nil {
+			runes := []rune(*lastPreview)
+			if len(runes) > 120 {
+				item.LastMessagePreview = string(runes[:120])
+			} else {
+				item.LastMessagePreview = *lastPreview
+			}
+		}
+		item.CreatedAt = FormatISO(createdAt)
+		item.UpdatedAt = FormatISO(updatedAt)
+		list = append(list, item)
+	}
+	return list, rows.Err()
+}
+
+// GetTutorSessionDetailForReview loads a read-only tutor session detail and its associated
+// guardrail events, filtered strictly by target studentID and schoolID.
+func (r *AIRepository) GetTutorSessionDetailForReview(ctx context.Context, schoolID, studentID, sessionID string) (*TutorSessionDetail, []AIGuardrailEventItem, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, nil, err
+	}
+	sess, err := scanTutorSession(r.pool.QueryRow(
+		ctx,
+		tutorSessionSelectSQL+`WHERE s.id = $1 AND s.student_user_id = $2 AND s.school_id = $3 LIMIT 1`,
+		sessionID, studentID, schoolID,
+	))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil, apierror.NotFound("NOT_FOUND", "Tutor session not found")
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+
+	rows, err := r.pool.Query(ctx,
+		`SELECT id, session_id, role, content, hint_level, ai_provider, ai_model, created_at
+		 FROM student_tutor_messages
+		 WHERE session_id = $1
+		 ORDER BY created_at ASC, id ASC`,
+		sessionID,
+	)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+
+	msgs := make([]TutorMessageItem, 0)
+	for rows.Next() {
+		var m TutorMessageItem
+		var createdAt time.Time
+		if err := rows.Scan(&m.ID, &m.SessionID, &m.Role, &m.Content, &m.HintLevel, &m.AIProvider, &m.AIModel, &createdAt); err != nil {
+			return nil, nil, err
+		}
+		m.CreatedAt = FormatISO(createdAt)
+		msgs = append(msgs, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+
+	events, err := r.listGuardrailEventsByQuery(ctx,
+		`SELECT e.id, e.school_id, e.student_user_id, e.session_id, e.category, e.rule_hit, e.action,
+		        e.redacted_summary, e.status, e.acknowledged_by, u.display_name, e.acknowledged_at, e.created_at
+		 FROM ai_guardrail_events e
+		 LEFT JOIN users u ON u.id = e.acknowledged_by
+		 WHERE e.session_id = $1 AND e.student_user_id = $2 AND e.school_id = $3
+		 ORDER BY e.created_at DESC
+		 LIMIT 50`,
+		sessionID, studentID, schoolID,
+	)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return &TutorSessionDetail{Session: *sess, Messages: msgs}, events, nil
+}
+
+func (r *AIRepository) listGuardrailEventsByQuery(ctx context.Context, query string, args ...any) ([]AIGuardrailEventItem, error) {
+	rows, err := r.pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	events := make([]AIGuardrailEventItem, 0)
+	for rows.Next() {
+		var item AIGuardrailEventItem
+		var ackAt *time.Time
+		var createdAt time.Time
+		if err := rows.Scan(
+			&item.ID, &item.SchoolID, &item.StudentUserID, &item.SessionID,
+			&item.Category, &item.RuleHit, &item.Action, &item.RedactedSummary,
+			&item.Status, &item.AcknowledgedBy, &item.AcknowledgedByName, &ackAt, &createdAt,
+		); err != nil {
+			return nil, err
+		}
+		item.AcknowledgedAt = FormatISOPtr(ackAt)
+		item.CreatedAt = FormatISO(createdAt)
+		events = append(events, item)
+	}
+	return events, rows.Err()
+}
+
+// CreateGuardrailEvent persists a redacted AI guardrail audit event into ai_guardrail_events.
+func (r *AIRepository) CreateGuardrailEvent(ctx context.Context, in CreateAIGuardrailEventInput) (*AIGuardrailEventItem, error) {
+	if r == nil || r.pool == nil {
+		return nil, nil
+	}
+	if strings.TrimSpace(in.SchoolID) == "" || strings.TrimSpace(in.StudentUserID) == "" || strings.TrimSpace(in.Category) == "" {
+		return nil, nil
+	}
+	id := auth.NewID("gre", 12)
+	now := time.Now().UTC()
+	var sessID *string
+	if in.SessionID != nil && strings.TrimSpace(*in.SessionID) != "" {
+		trimmed := strings.TrimSpace(*in.SessionID)
+		sessID = &trimmed
+	}
+	_, err := r.pool.Exec(ctx,
+		`INSERT INTO ai_guardrail_events (
+		   id, school_id, student_user_id, session_id, category, rule_hit, action,
+		   redacted_summary, status, created_at
+		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'open', $9)`,
+		id, strings.TrimSpace(in.SchoolID), strings.TrimSpace(in.StudentUserID), sessID,
+		strings.TrimSpace(in.Category), strings.TrimSpace(in.RuleHit), strings.TrimSpace(in.Action),
+		strings.TrimSpace(in.RedactedSummary), now,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return &AIGuardrailEventItem{
+		ID:              id,
+		SchoolID:        strings.TrimSpace(in.SchoolID),
+		StudentUserID:   strings.TrimSpace(in.StudentUserID),
+		SessionID:       sessID,
+		Category:        strings.TrimSpace(in.Category),
+		RuleHit:         strings.TrimSpace(in.RuleHit),
+		Action:          strings.TrimSpace(in.Action),
+		RedactedSummary: strings.TrimSpace(in.RedactedSummary),
+		Status:          "open",
+		CreatedAt:       FormatISO(now),
+	}, nil
+}
+
+// ListGuardrailEventsForStudent queries persisted guardrail events for a student within a school.
+func (r *AIRepository) ListGuardrailEventsForStudent(ctx context.Context, schoolID, studentID, statusFilter string, limit int) ([]AIGuardrailEventItem, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 50
+	}
+	st := strings.TrimSpace(strings.ToLower(statusFilter))
+	if st == "open" || st == "acknowledged" {
+		return r.listGuardrailEventsByQuery(ctx,
+			`SELECT e.id, e.school_id, e.student_user_id, e.session_id, e.category, e.rule_hit, e.action,
+			        e.redacted_summary, e.status, e.acknowledged_by, u.display_name, e.acknowledged_at, e.created_at
+			 FROM ai_guardrail_events e
+			 LEFT JOIN users u ON u.id = e.acknowledged_by
+			 WHERE e.school_id = $1 AND e.student_user_id = $2 AND e.status = $3
+			 ORDER BY e.created_at DESC
+			 LIMIT $4`,
+			schoolID, studentID, st, limit,
+		)
+	}
+	return r.listGuardrailEventsByQuery(ctx,
+		`SELECT e.id, e.school_id, e.student_user_id, e.session_id, e.category, e.rule_hit, e.action,
+		        e.redacted_summary, e.status, e.acknowledged_by, u.display_name, e.acknowledged_at, e.created_at
+		 FROM ai_guardrail_events e
+		 LEFT JOIN users u ON u.id = e.acknowledged_by
+		 WHERE e.school_id = $1 AND e.student_user_id = $2
+		 ORDER BY e.created_at DESC
+		 LIMIT $3`,
+		schoolID, studentID, limit,
+	)
+}
+
+// GetGuardrailEventByID loads a guardrail event by ID for authorization and status verification.
+func (r *AIRepository) GetGuardrailEventByID(ctx context.Context, eventID string) (*AIGuardrailEventItem, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	var item AIGuardrailEventItem
+	var ackAt *time.Time
+	var createdAt time.Time
+	err := r.pool.QueryRow(ctx,
+		`SELECT e.id, e.school_id, e.student_user_id, e.session_id, e.category, e.rule_hit, e.action,
+		        e.redacted_summary, e.status, e.acknowledged_by, u.display_name, e.acknowledged_at, e.created_at
+		 FROM ai_guardrail_events e
+		 LEFT JOIN users u ON u.id = e.acknowledged_by
+		 WHERE e.id = $1
+		 LIMIT 1`,
+		strings.TrimSpace(eventID),
+	).Scan(
+		&item.ID, &item.SchoolID, &item.StudentUserID, &item.SessionID,
+		&item.Category, &item.RuleHit, &item.Action, &item.RedactedSummary,
+		&item.Status, &item.AcknowledgedBy, &item.AcknowledgedByName, &ackAt, &createdAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, apierror.NotFound("NOT_FOUND", "Guardrail event not found")
+	}
+	if err != nil {
+		return nil, err
+	}
+	item.AcknowledgedAt = FormatISOPtr(ackAt)
+	item.CreatedAt = FormatISO(createdAt)
+	return &item, nil
+}
+
+// AcknowledgeGuardrailEvent marks a guardrail event as acknowledged and records the actor & timestamp.
+func (r *AIRepository) AcknowledgeGuardrailEvent(ctx context.Context, schoolID, eventID, ackByUserID string) (*AIGuardrailEventItem, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	tag, err := r.pool.Exec(ctx,
+		`UPDATE ai_guardrail_events
+		 SET status = 'acknowledged',
+		     acknowledged_by = COALESCE(acknowledged_by, $1),
+		     acknowledged_at = COALESCE(acknowledged_at, $2)
+		 WHERE id = $3 AND school_id = $4`,
+		ackByUserID, now, strings.TrimSpace(eventID), schoolID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, apierror.NotFound("NOT_FOUND", "Guardrail event not found")
+	}
+	return r.GetGuardrailEventByID(ctx, eventID)
+}
+
+// GetTutorCompanionSummary aggregates recent AI tutor session volume, top stuck knowledge points,
+// hint ladder consumption, and unacknowledged safety alerts over the last N days.
+func (r *AIRepository) GetTutorCompanionSummary(ctx context.Context, schoolID, studentID string, days int) (*TutorReviewSummary, error) {
+	if days <= 0 {
+		days = 7
+	}
+	summary := &TutorReviewSummary{
+		WindowDays:              days,
+		TopStuckKnowledgePoints: make([]TutorStuckKnowledgePoint, 0),
+	}
+	if r == nil || r.pool == nil {
+		return summary, nil
+	}
+	since := time.Now().UTC().AddDate(0, 0, -days)
+
+	_ = r.pool.QueryRow(ctx,
+		`SELECT
+		   COUNT(DISTINCT s.id) AS session_count,
+		   COALESCE((
+		     SELECT COUNT(*)
+		     FROM student_tutor_messages m
+		     JOIN student_tutor_sessions s2 ON s2.id = m.session_id
+		     WHERE s2.student_user_id = $1 AND s2.school_id = $2
+		       AND m.role = 'assistant' AND m.hint_level > 0
+		       AND m.created_at >= $3
+		   ), 0) AS hints_used
+		 FROM student_tutor_sessions s
+		 WHERE s.student_user_id = $1 AND s.school_id = $2 AND s.updated_at >= $3`,
+		studentID, schoolID, since,
+	).Scan(&summary.RecentSessionCount, &summary.TotalHintsUsed)
+
+	_ = r.pool.QueryRow(ctx,
+		`SELECT
+		   COUNT(*) FILTER (WHERE status = 'open') AS open_total,
+		   COUNT(*) FILTER (WHERE status = 'open' AND category IN ('self_harm_crisis', 'bullying_crisis', 'minor_harmful_content')) AS open_crisis
+		 FROM ai_guardrail_events
+		 WHERE student_user_id = $1 AND school_id = $2`,
+		studentID, schoolID,
+	).Scan(&summary.UnacknowledgedAlertCount, &summary.OpenCrisisAlertCount)
+
+	rows, err := r.pool.Query(ctx,
+		`SELECT
+		   COALESCE(NULLIF(TRIM(s.subject), ''), '综合学科') AS subj,
+		   COALESCE(NULLIF(TRIM(s.knowledge_point), ''), NULLIF(TRIM(ch.title_zh), ''), TRIM(s.title)) AS kp,
+		   COUNT(DISTINCT s.id) AS sess_cnt,
+		   COALESCE(SUM(CASE WHEN m.role = 'assistant' AND m.hint_level > 0 THEN 1 ELSE 0 END), 0) AS hint_cnt
+		 FROM student_tutor_sessions s
+		 LEFT JOIN textbook_chapters ch ON ch.id = s.chapter_id
+		 LEFT JOIN student_tutor_messages m ON m.session_id = s.id AND m.created_at >= $3
+		 WHERE s.student_user_id = $1 AND s.school_id = $2 AND s.updated_at >= $3
+		 GROUP BY subj, kp
+		 HAVING COALESCE(NULLIF(TRIM(s.knowledge_point), ''), NULLIF(TRIM(ch.title_zh), ''), TRIM(s.title)) <> ''
+		 ORDER BY hint_cnt DESC, sess_cnt DESC, kp ASC
+		 LIMIT 6`,
+		studentID, schoolID, since,
+	)
+	if err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var kp TutorStuckKnowledgePoint
+			if rows.Scan(&kp.Subject, &kp.KnowledgePoint, &kp.SessionCount, &kp.HintsUsed) == nil {
+				summary.TopStuckKnowledgePoints = append(summary.TopStuckKnowledgePoints, kp)
+			}
+		}
+	}
+	return summary, nil
+}
+
+// LookupStudentGuardrailAlertRecipients finds the student's display name, all active linked parents,
+// and all active homeroom teachers in the same school for urgent crisis alert delivery.
+func (r *AIRepository) LookupStudentGuardrailAlertRecipients(ctx context.Context, schoolID, studentID string) (string, []GuardrailAlertRecipient, error) {
+	if r == nil || r.pool == nil {
+		return "", nil, nil
+	}
+	var studentName string
+	_ = r.pool.QueryRow(ctx,
+		`SELECT display_name FROM users WHERE id = $1 AND school_id = $2 LIMIT 1`,
+		studentID, schoolID,
+	).Scan(&studentName)
+	if strings.TrimSpace(studentName) == "" {
+		studentName = "学生"
+	}
+
+	seen := make(map[string]struct{})
+	recipients := make([]GuardrailAlertRecipient, 0)
+
+	// 1. Linked parents
+	pRows, err := r.pool.Query(ctx,
+		`SELECT u.id, u.role, u.display_name
+		 FROM parent_student_links psl
+		 JOIN users u ON u.id = psl.parent_user_id
+		 WHERE psl.student_user_id = $1
+		   AND u.school_id = $2
+		   AND u.role = 'parent'
+		   AND u.status = 'active'`,
+		studentID, schoolID,
+	)
+	if err == nil {
+		for pRows.Next() {
+			var rec GuardrailAlertRecipient
+			if pRows.Scan(&rec.UserID, &rec.Role, &rec.DisplayName) == nil {
+				if _, ok := seen[rec.UserID]; !ok {
+					seen[rec.UserID] = struct{}{}
+					recipients = append(recipients, rec)
+				}
+			}
+		}
+		pRows.Close()
+	}
+
+	// 2. Homeroom teacher(s)
+	tRows, err := r.pool.Query(ctx,
+		`SELECT DISTINCT u.id, u.role, u.display_name
+		 FROM class_enrollments ce
+		 JOIN grades_classes gc ON gc.id = ce.class_id
+		 JOIN users u ON u.id = gc.homeroom_teacher_id
+		 WHERE ce.student_user_id = $1
+		   AND gc.school_id = $2
+		   AND u.school_id = $2
+		   AND u.status = 'active'`,
+		studentID, schoolID,
+	)
+	if err == nil {
+		for tRows.Next() {
+			var rec GuardrailAlertRecipient
+			if tRows.Scan(&rec.UserID, &rec.Role, &rec.DisplayName) == nil {
+				if _, ok := seen[rec.UserID]; !ok {
+					seen[rec.UserID] = struct{}{}
+					recipients = append(recipients, rec)
+				}
+			}
+		}
+		tRows.Close()
+	}
+
+	return studentName, recipients, nil
+}
+
+// InsertUrgentGuardrailNotifications inserts high-priority crisis notifications directly
+// with severity='urgent' and is_silent=0 so life-safety alerts always penetrate quiet hours (DND)
+// and non-urgent category mute toggles.
+func (r *AIRepository) InsertUrgentGuardrailNotifications(ctx context.Context, items []NotificationInput) error {
+	if r == nil || r.pool == nil || len(items) == 0 {
+		return nil
+	}
+	n := len(items)
+	ids := make([]string, n)
+	schoolIDs := make([]string, n)
+	userIDs := make([]string, n)
+	roles := make([]string, n)
+	categories := make([]string, n)
+	severities := make([]string, n)
+	titles := make([]string, n)
+	titleEns := make([]string, n)
+	bodies := make([]string, n)
+	bodyEns := make([]string, n)
+	targetViews := make([]string, n)
+	targetEntityIDs := make([]*string, n)
+	childStudentIDs := make([]*string, n)
+
+	for i, item := range items {
+		ids[i] = auth.NewID("ntf", 12)
+		schoolIDs[i] = item.SchoolID
+		userIDs[i] = item.UserID
+		roles[i] = item.Role
+		cat := strings.TrimSpace(item.Category)
+		if cat == "" {
+			cat = "agent"
+		}
+		categories[i] = cat
+		severities[i] = "urgent"
+		titles[i] = item.Title
+		titleEns[i] = item.TitleEn
+		bodies[i] = item.Body
+		bodyEns[i] = item.BodyEn
+		tv := strings.TrimSpace(item.TargetView)
+		if tv == "" {
+			tv = "overview"
+		}
+		targetViews[i] = tv
+		targetEntityIDs[i] = item.TargetEntityID
+		childStudentIDs[i] = item.ChildStudentID
+	}
+
+	_, err := r.pool.Exec(
+		ctx,
+		`INSERT INTO notifications (
+			id, school_id, user_id, role, category, severity,
+			title, title_en, body, body_en, target_view, target_entity_id, child_student_id,
+			is_read, is_silent, created_at
+		)
+		SELECT id, school_id, user_id, role, category, severity,
+		       title, title_en, body, body_en, target_view, target_entity_id, child_student_id,
+		       0, 0, NOW()
+		FROM UNNEST(
+			$1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[],
+			$7::text[], $8::text[], $9::text[], $10::text[], $11::text[], $12::text[], $13::text[]
+		) AS t(
+			id, school_id, user_id, role, category, severity,
+			title, title_en, body, body_en, target_view, target_entity_id, child_student_id
+		)`,
+		ids, schoolIDs, userIDs, roles, categories, severities,
+		titles, titleEns, bodies, bodyEns, targetViews, targetEntityIDs, childStudentIDs,
+	)
+	return err
+}
+

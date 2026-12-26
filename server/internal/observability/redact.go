@@ -1,25 +1,35 @@
 package observability
 
 import (
+	"fmt"
 	"net/url"
+	"reflect"
 	"regexp"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
 const (
-	RedactedPlaceholder = "[REDACTED]"
-	DefaultMaxMsgBytes  = 2048
-	DefaultMaxStackByte = 8192
-	DefaultMaxMetaBytes = 4096
+	RedactedPlaceholder   = "[REDACTED]"
+	DefaultMaxMsgBytes    = 2048
+	DefaultMaxStackByte   = 8192
+	DefaultMaxMetaBytes   = 4096
+	defaultRedactMaxDepth = 4
+	maxRedactSliceItems   = 20
+	maxRedactMapEntries   = 40
+	maxRedactStructFields = 40
+	maxRedactStringLen    = 512
 )
 
 var (
+	reDSNCredentials    = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s:@]*):([^/\s@]+)@`)
 	reBearerToken       = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9\-._~+/]+=*`)
 	reJWT               = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\b`)
 	reAPIKeyValue       = regexp.MustCompile(`\b(?:sk-[A-Za-z0-9_-]{12,}|re_[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z\-_]{20,})\b`)
-	reJSONKVSecret      = regexp.MustCompile(`(?i)("(?:api[_-]?key|access[_-]?token|refresh[_-]?token|reset[_-]?token|jwt|token|password|passwd|pwd|secret|authorization|cookie|set-cookie|private[_-]?key|student[_-]?name|parent[_-]?name|guardian[_-]?name|real[_-]?name|full[_-]?name|student[_-]?no|student[_-]?id|student[_-]?number|exam[_-]?id|exam[_-]?no|exam[_-]?number)"\s*:\s*")([^"\\]*(?:\\.[^"\\]*)*)(")`)
-	reKVSecret          = regexp.MustCompile(`(?i)\b(api_?key|access_?token|refresh_?token|reset_?token|jwt|token|password|passwd|pwd|secret|authorization|cookie|set-cookie)\s*([:=])\s*([^\s&,;"'\]\)]+)`)
+	reSessionToken      = regexp.MustCompile(`(?i)\b(trieduos_session)\s*([:=])\s*([A-Za-z0-9._~+/=-]{6,})`)
+	reJSONKVSecret      = regexp.MustCompile(`(?i)("(?:(?:x[_-])?api[_-]?key|access[_-]?token|refresh[_-]?token|reset[_-]?token|jwt|token|password|passwd|pwd|secret|authorization|cookie|set-cookie|private[_-]?key|student[_-]?name|parent[_-]?name|guardian[_-]?name|real[_-]?name|full[_-]?name|student[_-]?no|student[_-]?id|student[_-]?number|exam[_-]?id|exam[_-]?no|exam[_-]?number)"\s*:\s*")([^"\\]*(?:\\.[^"\\]*)*)(")`)
+	reKVSecret          = regexp.MustCompile(`(?i)\b((?:x[-_])?api[_-]?key|access[_-]?token|refresh[_-]?token|reset[_-]?token|jwt|token|password|passwd|pwd|secret|authorization|cookie|set-cookie)\s*([:=])\s*([^\s&,;"'\]\)]+)`)
 	reLabeledStudentID  = regexp.MustCompile(`(?i)((?:学号|学生编号|考号|准考证号|student[\s_-]*(?:id|no|number)|stu[\s_-]*id|exam[\s_-]*(?:id|no|number))\s*[:：=#]?\s*)([A-Za-z0-9][A-Za-z0-9\-_]{3,23})`)
 	reLabeledPersonName = regexp.MustCompile(`(?i)((?:学生姓名|家长姓名|监护人姓名|真实姓名|student[_-]?name|parent[_-]?name|guardian[_-]?name|real[_-]?name|full[_-]?name)\s*[:：=]\s*)([^\s,;，；"'\]\)\}]{2,24})`)
 	reEmail             = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
@@ -48,6 +58,14 @@ var sensitiveKeyTokens = []string{
 	"credential",
 	"private_key",
 	"privatekey",
+	"prompt",
+	"system_prompt",
+	"system-prompt",
+	"messages",
+	"dsn",
+	"database_url",
+	"database-url",
+	"databaseurl",
 	"student_name",
 	"studentname",
 	"student-name",
@@ -115,9 +133,11 @@ func RedactString(s string, maxBytes int) string {
 	if s == "" {
 		return ""
 	}
-	out := reBearerToken.ReplaceAllString(s, "Bearer "+RedactedPlaceholder)
+	out := reDSNCredentials.ReplaceAllString(s, "${1}"+RedactedPlaceholder+"@")
+	out = reBearerToken.ReplaceAllString(out, "Bearer "+RedactedPlaceholder)
 	out = reJWT.ReplaceAllString(out, "[REDACTED_JWT]")
 	out = reAPIKeyValue.ReplaceAllString(out, "[REDACTED_KEY]")
+	out = reSessionToken.ReplaceAllString(out, "${1}${2}"+RedactedPlaceholder)
 	out = reJSONKVSecret.ReplaceAllString(out, "${1}"+RedactedPlaceholder+"${3}")
 	out = reKVSecret.ReplaceAllString(out, "${1}${2}"+RedactedPlaceholder)
 	out = reLabeledPersonName.ReplaceAllString(out, "${1}[REDACTED_NAME]")
@@ -177,7 +197,7 @@ func RedactMap(input map[string]any, maxDepth int) map[string]any {
 		return nil
 	}
 	if maxDepth <= 0 {
-		maxDepth = 4
+		maxDepth = defaultRedactMaxDepth
 	}
 	return redactMapDepth(input, maxDepth)
 }
@@ -186,11 +206,11 @@ func redactMapDepth(input map[string]any, remainingDepth int) map[string]any {
 	if len(input) == 0 {
 		return nil
 	}
-	out := make(map[string]any, len(input))
+	out := make(map[string]any, min(len(input), maxRedactMapEntries+1))
 	count := 0
 	for k, v := range input {
 		count++
-		if count > 40 {
+		if count > maxRedactMapEntries {
 			out["_truncated"] = true
 			break
 		}
@@ -203,17 +223,69 @@ func redactMapDepth(input map[string]any, remainingDepth int) map[string]any {
 	return out
 }
 
+func isTypedNil(v any) bool {
+	if v == nil {
+		return true
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Pointer, reflect.Interface, reflect.Slice, reflect.Map, reflect.Func, reflect.Chan:
+		return rv.IsNil()
+	default:
+		return false
+	}
+}
+
+func redactBytes(b []byte) string {
+	if len(b) == 0 {
+		return ""
+	}
+	maxRaw := DefaultMaxMsgBytes * 2
+	if len(b) > maxRaw {
+		b = b[:maxRaw]
+	}
+	return RedactString(string(b), DefaultMaxMsgBytes)
+}
+
+func structFieldLogKey(sf reflect.StructField) (string, bool) {
+	tag := sf.Tag.Get("json")
+	if tag == "-" {
+		return "", false
+	}
+	if tag != "" {
+		if name, _, _ := strings.Cut(tag, ","); name != "" {
+			return name, true
+		}
+	}
+	return sf.Name, true
+}
+
 func redactValueDepth(v any, remainingDepth int) any {
-	switch val := v.(type) {
-	case nil:
+	if v == nil {
 		return nil
+	}
+	switch val := v.(type) {
 	case string:
-		return RedactString(val, 512)
-	case error:
+		return RedactString(val, maxRedactStringLen)
+	case []byte:
+		return redactBytes(val)
+	case time.Time:
+		return val
+	case *time.Time:
 		if val == nil {
 			return nil
 		}
-		return RedactString(val.Error(), 512)
+		return *val
+	case error:
+		if isTypedNil(val) {
+			return nil
+		}
+		return RedactString(val.Error(), DefaultMaxMsgBytes)
+	case fmt.Stringer:
+		if isTypedNil(val) {
+			return nil
+		}
+		return RedactString(val.String(), DefaultMaxMsgBytes)
 	case map[string]any:
 		if remainingDepth <= 0 {
 			return "[TRUNCATED_OBJECT]"
@@ -223,20 +295,140 @@ func redactValueDepth(v any, remainingDepth int) any {
 		if remainingDepth <= 0 {
 			return "[TRUNCATED_ARRAY]"
 		}
-		limit := min(len(val), 20)
+		limit := min(len(val), maxRedactSliceItems)
 		res := make([]any, 0, limit)
 		for i := range limit {
 			res = append(res, redactValueDepth(val[i], remainingDepth-1))
 		}
 		return res
 	case []string:
-		limit := min(len(val), 20)
+		limit := min(len(val), maxRedactSliceItems)
 		res := make([]string, 0, limit)
 		for i := range limit {
-			res = append(res, RedactString(val[i], 256))
+			res = append(res, RedactString(val[i], maxRedactStringLen))
 		}
 		return res
+	}
+
+	rv := reflect.ValueOf(v)
+	for deref := 0; rv.Kind() == reflect.Pointer && deref < defaultRedactMaxDepth; deref++ {
+		if rv.IsNil() {
+			return nil
+		}
+		rv = rv.Elem()
+		if rv.CanInterface() {
+			switch inner := rv.Interface().(type) {
+			case string:
+				return RedactString(inner, maxRedactStringLen)
+			case []byte:
+				return redactBytes(inner)
+			case time.Time:
+				return inner
+			case error:
+				if !isTypedNil(inner) {
+					return RedactString(inner.Error(), DefaultMaxMsgBytes)
+				}
+				return nil
+			case fmt.Stringer:
+				if !isTypedNil(inner) {
+					return RedactString(inner.String(), DefaultMaxMsgBytes)
+				}
+				return nil
+			}
+		}
+	}
+	if rv.Kind() == reflect.Pointer {
+		if rv.IsNil() {
+			return nil
+		}
+		return "[TRUNCATED_OBJECT]"
+	}
+
+	switch rv.Kind() {
+	case reflect.String:
+		return RedactString(rv.String(), maxRedactStringLen)
+	case reflect.Struct:
+		if remainingDepth <= 0 {
+			return "[TRUNCATED_OBJECT]"
+		}
+		rt := rv.Type()
+		out := make(map[string]any, min(rt.NumField(), maxRedactStructFields+1))
+		count := 0
+		for i := range rt.NumField() {
+			sf := rt.Field(i)
+			if !sf.IsExported() {
+				continue
+			}
+			keyName, ok := structFieldLogKey(sf)
+			if !ok {
+				continue
+			}
+			count++
+			if count > maxRedactStructFields {
+				out["_truncated"] = true
+				break
+			}
+			if IsSensitiveKey(keyName) || IsSensitiveKey(sf.Name) {
+				out[keyName] = RedactedPlaceholder
+				continue
+			}
+			fv := rv.Field(i)
+			if !fv.CanInterface() {
+				continue
+			}
+			out[keyName] = redactValueDepth(fv.Interface(), remainingDepth-1)
+		}
+		return out
+	case reflect.Slice, reflect.Array:
+		if rv.Kind() == reflect.Slice && rv.IsNil() {
+			return nil
+		}
+		if rv.Type().Elem().Kind() == reflect.Uint8 {
+			n := min(rv.Len(), DefaultMaxMsgBytes*2)
+			buf := make([]byte, n)
+			for i := range n {
+				buf[i] = byte(rv.Index(i).Uint())
+			}
+			return RedactString(string(buf), DefaultMaxMsgBytes)
+		}
+		if remainingDepth <= 0 {
+			return "[TRUNCATED_ARRAY]"
+		}
+		limit := min(rv.Len(), maxRedactSliceItems)
+		res := make([]any, 0, limit)
+		for i := range limit {
+			elem := rv.Index(i)
+			if !elem.CanInterface() {
+				continue
+			}
+			res = append(res, redactValueDepth(elem.Interface(), remainingDepth-1))
+		}
+		return res
+	case reflect.Map:
+		if rv.IsNil() {
+			return nil
+		}
+		if remainingDepth <= 0 {
+			return "[TRUNCATED_OBJECT]"
+		}
+		out := make(map[string]any, min(rv.Len(), maxRedactMapEntries+1))
+		count := 0
+		iter := rv.MapRange()
+		for iter.Next() {
+			count++
+			if count > maxRedactMapEntries {
+				out["_truncated"] = true
+				break
+			}
+			k := fmt.Sprint(iter.Key().Interface())
+			if IsSensitiveKey(k) {
+				out[k] = RedactedPlaceholder
+				continue
+			}
+			out[k] = redactValueDepth(iter.Value().Interface(), remainingDepth-1)
+		}
+		return out
 	default:
-		return val
+		return v
 	}
 }
