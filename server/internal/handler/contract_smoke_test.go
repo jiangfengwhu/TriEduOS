@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/db"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/storage"
@@ -305,9 +306,10 @@ func TestContractSmoke_JSONSchemas(t *testing.T) {
 }
 
 type contractSmokeEnv struct {
-	t      *testing.T
-	engine *gin.Engine
-	pool   *pgxpool.Pool
+	t        *testing.T
+	engine   *gin.Engine
+	pool     *pgxpool.Pool
+	authRepo *repository.AuthRepository
 }
 
 func setupContractSmokeEnv(t *testing.T) *contractSmokeEnv {
@@ -366,30 +368,43 @@ func setupContractSmokeEnv(t *testing.T) *contractSmokeEnv {
 	commRepo := repository.NewCommunicationRepository(pool)
 	textbookRepo := repository.NewTextbookRepository(pool)
 	asgRepo := repository.NewAssignmentRepository(pool)
+	obsRepo := repository.NewObservabilityRepository(pool)
 
 	authSvc := service.NewAuthService(authRepo, classRepo)
 	textbookSvc := service.NewTextbookService(textbookRepo, classRepo, localStore)
 	asgSvc := service.NewAssignmentService(asgRepo, classRepo, commRepo, localStore)
+	obsSvc := service.NewObservabilityService(obsRepo, service.ObservabilityOptions{
+		IPPerMinute: 120,
+		FPPerMinute: 2,
+	})
+	t.Cleanup(func() { _ = obsSvc.Shutdown(context.Background()) })
 
 	authHandler := NewAuthHandler(authSvc, authenticator, false, &stubMailer{configured: false, provider: "none"}, "http://127.0.0.1:8787", nil)
 	textbookHandler := NewTextbookHandler(textbookSvc, authenticator, false)
 	asgHandler := NewAssignmentHandler(asgSvc, authenticator, false)
+	obsHandler := NewObservabilityHandler(obsSvc, authenticator, false)
 
 	engine := gin.New()
-	engine.Use(gin.Recovery())
+	engine.Use(observability.RequestIDMiddleware(), gin.Recovery())
 	api := engine.Group("/api")
 	authHandler.RegisterRoutes(api)
 	textbookHandler.RegisterRoutes(api)
 	asgHandler.RegisterRoutes(api)
+	obsHandler.RegisterRoutes(api)
 
 	return &contractSmokeEnv{
-		t:      t,
-		engine: engine,
-		pool:   pool,
+		t:        t,
+		engine:   engine,
+		pool:     pool,
+		authRepo: authRepo,
 	}
 }
 
 func (e *contractSmokeEnv) doJSON(method, path string, payload any, token string) *httptest.ResponseRecorder {
+	return e.doJSONWithHeaders(method, path, payload, token, nil)
+}
+
+func (e *contractSmokeEnv) doJSONWithHeaders(method, path string, payload any, token string, headers map[string]string) *httptest.ResponseRecorder {
 	e.t.Helper()
 	var body io.Reader
 	if payload != nil {
@@ -405,6 +420,9 @@ func (e *contractSmokeEnv) doJSON(method, path string, payload any, token string
 	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
 	}
 	rec := httptest.NewRecorder()
 	e.engine.ServeHTTP(rec, req)
@@ -571,6 +589,186 @@ func TestContractSmoke_LivePostgresEndpoints(t *testing.T) {
 					t.Fatalf("workspace[parent]: expected seeded linkedChildren, got 0")
 				}
 			}
+		}
+	})
+
+	// 5. Observability telemetry ingestion, admin diagnostics RBAC, and X-Request-ID / error.requestId contract
+	t.Run("ObservabilityTelemetryAndAdminContract", func(t *testing.T) {
+		ctx := context.Background()
+		schoolID, err := env.authRepo.EnsureDefaultSchool(ctx)
+		if err != nil {
+			t.Fatalf("EnsureDefaultSchool failed: %v", err)
+		}
+		cred, err := auth.HashPassword("AdminSmokePass123!")
+		if err != nil {
+			t.Fatalf("HashPassword failed: %v", err)
+		}
+		adminUser := auth.AuthUser{
+			ID:              "usr_admin_contract_01",
+			SchoolID:        schoolID,
+			Email:           "admin-contract@school.edu",
+			DisplayName:     "契约测试管理员",
+			DisplayNameEn:   "Contract Admin",
+			Role:            "admin",
+			PreferredLocale: "zh-CN",
+		}
+		if err := env.authRepo.CreateUserWithCredentials(ctx, adminUser, "prf_admin_contract_01", cred); err != nil {
+			t.Fatalf("seed admin user failed: %v", err)
+		}
+		loginRec := env.doJSON(http.MethodPost, "/api/auth/login", map[string]any{
+			"email":    adminUser.Email,
+			"password": "AdminSmokePass123!",
+		}, "")
+		if loginRec.Code != http.StatusOK {
+			t.Fatalf("admin login failed (%d): %s", loginRec.Code, loginRec.Body.String())
+		}
+		adminTok := assertJSONNonEmptyString(t, env.decodeJSON(loginRec.Body.Bytes()), "token", "adminLogin")
+
+		assertErrorRequestIDContract := func(rec *httptest.ResponseRecorder, wantStatus int, wantCode string, wantReqID string, label string) {
+			t.Helper()
+			if rec.Code != wantStatus {
+				t.Fatalf("%s: expected HTTP %d, got %d body=%s", label, wantStatus, rec.Code, rec.Body.String())
+			}
+			headerReqID := strings.TrimSpace(rec.Header().Get(observability.RequestIDHeader))
+			if headerReqID == "" {
+				t.Fatalf("%s: expected non-empty %s header", label, observability.RequestIDHeader)
+			}
+			if wantReqID != "" && headerReqID != wantReqID {
+				t.Fatalf("%s: expected %s=%q, got %q", label, observability.RequestIDHeader, wantReqID, headerReqID)
+			}
+			body := env.decodeJSON(rec.Body.Bytes())
+			errObj, ok := body["error"].(map[string]any)
+			if !ok || errObj == nil {
+				t.Fatalf("%s: expected error object, got %+v", label, body)
+			}
+			if gotCode := assertJSONNonEmptyString(t, errObj, "code", label+".error"); gotCode != wantCode {
+				t.Fatalf("%s: expected error.code=%q, got %q", label, wantCode, gotCode)
+			}
+			gotReqID := assertJSONNonEmptyString(t, errObj, "requestId", label+".error")
+			if gotReqID != headerReqID {
+				t.Fatalf("%s: expected error.requestId=%q to match header %s=%q", label, gotReqID, observability.RequestIDHeader, headerReqID)
+			}
+		}
+
+		// 5a. Single event ingestion -> 202
+		singleRec := env.doJSONWithHeaders(http.MethodPost, "/api/v1/telemetry/client-errors", map[string]any{
+			"eventId":        "evt_contract_single_1",
+			"errorType":      "TypeError",
+			"message":        "Contract smoke single error",
+			"route":          "/teacher/dashboard",
+			"releaseVersion": "v2026.12.26",
+		}, teacherTok, map[string]string{
+			observability.RequestIDHeader: "req-contract-single-001",
+		})
+		if singleRec.Code != http.StatusAccepted {
+			t.Fatalf("single telemetry ingest failed (%d): %s", singleRec.Code, singleRec.Body.String())
+		}
+		if got := singleRec.Header().Get(observability.RequestIDHeader); got != "req-contract-single-001" {
+			t.Fatalf("expected echoed X-Request-ID, got %q", got)
+		}
+		singleBody := env.decodeJSON(singleRec.Body.Bytes())
+		if singleBody["accepted"] != float64(1) || singleBody["dropped"] != float64(0) {
+			t.Fatalf("unexpected single ingest body: %+v", singleBody)
+		}
+
+		// 5b. Batch ingestion -> 202
+		batchRec := env.doJSON(http.MethodPost, "/api/v1/telemetry/client-errors", map[string]any{
+			"events": []map[string]any{
+				{
+					"eventId":        "evt_contract_batch_1",
+					"errorType":      "ReferenceError",
+					"message":        "Contract smoke batch error A",
+					"route":          "/student/assignments",
+					"releaseVersion": "v2026.12.26",
+				},
+				{
+					"eventId":        "evt_contract_batch_2",
+					"errorType":      "RangeError",
+					"message":        "Contract smoke batch error B",
+					"route":          "/student/assignments",
+					"releaseVersion": "v2026.12.26",
+				},
+			},
+		}, studentTok)
+		if batchRec.Code != http.StatusAccepted {
+			t.Fatalf("batch telemetry ingest failed (%d): %s", batchRec.Code, batchRec.Body.String())
+		}
+		batchBody := env.decodeJSON(batchRec.Body.Bytes())
+		if batchBody["accepted"] != float64(2) || batchBody["dropped"] != float64(0) {
+			t.Fatalf("unexpected batch ingest body: %+v", batchBody)
+		}
+
+		// 5c. All-invalid batch -> 400 INVALID_TELEMETRY_PAYLOAD with matching X-Request-ID and error.requestId
+		invalidBatchRec := env.doJSONWithHeaders(http.MethodPost, "/api/v1/telemetry/client-errors", map[string]any{
+			"events": []map[string]any{
+				{},
+				{"errorType": "  ", "message": ""},
+			},
+		}, teacherTok, map[string]string{
+			observability.RequestIDHeader: "req-contract-invalid-001",
+		})
+		assertErrorRequestIDContract(invalidBatchRec, http.StatusBadRequest, "INVALID_TELEMETRY_PAYLOAD", "req-contract-invalid-001", "invalidBatch")
+
+		// 5d. Fingerprint rate limit -> 429 TELEMETRY_RATE_LIMITED with generated X-Request-ID matching error.requestId
+		rlPayload := map[string]any{
+			"events": []map[string]any{
+				{"errorType": "RateLimitTestError", "message": "duplicate fingerprint event", "route": "/rate-limit"},
+			},
+		}
+		for i := range 2 {
+			okRec := env.doJSON(http.MethodPost, "/api/v1/telemetry/client-errors", rlPayload, teacherTok)
+			if okRec.Code != http.StatusAccepted {
+				t.Fatalf("rate-limit warmup %d expected 202, got %d body=%s", i, okRec.Code, okRec.Body.String())
+			}
+		}
+		rlRec := env.doJSON(http.MethodPost, "/api/v1/telemetry/client-errors", rlPayload, teacherTok)
+		assertErrorRequestIDContract(rlRec, http.StatusTooManyRequests, "TELEMETRY_RATE_LIMITED", "", "rateLimitedBatch")
+
+		// 5e. Non-admin access to /api/v1/observability/errors/* -> 403 with consistent requestId
+		for role, tok := range map[string]string{"teacher": teacherTok, "student": studentTok} {
+			forbidRec := env.doJSONWithHeaders(http.MethodGet, "/api/v1/observability/errors/groups", nil, tok, map[string]string{
+				observability.RequestIDHeader: "req-contract-forbid-" + role,
+			})
+			assertErrorRequestIDContract(forbidRec, http.StatusForbidden, "FORBIDDEN", "req-contract-forbid-"+role, "nonAdminGroups("+role+")")
+		}
+
+		// 5f. Admin queries /groups, /groups/:groupId, and /events -> 200 with expected contract schema
+		groupsRec := env.doJSON(http.MethodGet, "/api/v1/observability/errors/groups", nil, adminTok)
+		if groupsRec.Code != http.StatusOK {
+			t.Fatalf("admin GET /groups failed (%d): %s", groupsRec.Code, groupsRec.Body.String())
+		}
+		groupsBody := env.decodeJSON(groupsRec.Body.Bytes())
+		groups := assertJSONNonNullArray(t, groupsBody, "groups", "GET /api/v1/observability/errors/groups")
+		if len(groups) == 0 {
+			t.Fatalf("expected at least 1 persisted error group, got 0")
+		}
+		if _, ok := groupsBody["summary"].(map[string]any); !ok {
+			t.Fatalf("expected summary object in /groups response, got %T", groupsBody["summary"])
+		}
+		firstGroup, ok := groups[0].(map[string]any)
+		if !ok {
+			t.Fatalf("expected group object, got %T", groups[0])
+		}
+		firstGroupID := assertJSONNonEmptyString(t, firstGroup, "id", "groups[0]")
+
+		detailRec := env.doJSON(http.MethodGet, "/api/v1/observability/errors/groups/"+firstGroupID, nil, adminTok)
+		if detailRec.Code != http.StatusOK {
+			t.Fatalf("admin GET /groups/%s failed (%d): %s", firstGroupID, detailRec.Code, detailRec.Body.String())
+		}
+		detailBody := env.decodeJSON(detailRec.Body.Bytes())
+		if _, ok := detailBody["group"].(map[string]any); !ok {
+			t.Fatalf("expected group object in detail response, got %T", detailBody["group"])
+		}
+		assertJSONNonNullArray(t, detailBody, "events", "GET /api/v1/observability/errors/groups/:groupId")
+
+		eventsRec := env.doJSON(http.MethodGet, "/api/v1/observability/errors/events?eventId=evt_contract_single_1", nil, adminTok)
+		if eventsRec.Code != http.StatusOK {
+			t.Fatalf("admin GET /events failed (%d): %s", eventsRec.Code, eventsRec.Body.String())
+		}
+		eventsBody := env.decodeJSON(eventsRec.Body.Bytes())
+		events := assertJSONNonNullArray(t, eventsBody, "events", "GET /api/v1/observability/errors/events")
+		if len(events) != 1 {
+			t.Fatalf("expected 1 matching event for evt_contract_single_1, got %d", len(events))
 		}
 	})
 }

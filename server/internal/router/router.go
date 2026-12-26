@@ -46,6 +46,38 @@ type Dependencies struct {
 	SearchStore           repository.SearchStore            // Optional override for global search testing.
 }
 
+func newServerErrorObserver(obsSvc *service.ObservabilityService) func(c *gin.Context, ev apierror.ServerErrorEvent) {
+	return func(c *gin.Context, ev apierror.ServerErrorEvent) {
+		role := "anonymous"
+		schoolID := ""
+		if user, ok := auth.CurrentUser(c); ok && user != nil {
+			role = user.Role
+			schoolID = strings.TrimSpace(user.SchoolID)
+		}
+		errMsg := ev.Message
+		if ev.Err != nil {
+			errMsg = ev.Err.Error()
+		}
+		ctx := context.Background()
+		if c != nil && c.Request != nil {
+			ctx = c.Request.Context()
+		}
+		obsSvc.RecordBackendError(ctx, observability.ServerErrorRecord{
+			SchoolID:       schoolID,
+			RequestID:      ev.RequestID,
+			ErrorType:      ev.Code,
+			Message:        errMsg,
+			Route:          ev.Route,
+			Role:           role,
+			HTTPStatus:     ev.Status,
+			ReleaseVersion: observability.CurrentReleaseVersion(),
+			Metadata: map[string]any{
+				"method": ev.Method,
+			},
+		})
+	}
+}
+
 // New constructs and configures the Gin HTTP engine with core middleware,
 // /api/health endpoint, Phase 2A/2B/3A business routes, observability routes, and SPA static hosting with history fallback.
 func New(deps Dependencies) *gin.Engine {
@@ -70,32 +102,7 @@ func New(deps Dependencies) *gin.Engine {
 		deps.OnObservabilityReady(obsSvc)
 	}
 
-	apierror.SetServerErrorObserver(func(c *gin.Context, ev apierror.ServerErrorEvent) {
-		role := "anonymous"
-		schoolID := ""
-		if user, ok := auth.CurrentUser(c); ok && user != nil {
-			role = user.Role
-			schoolID = strings.TrimSpace(user.SchoolID)
-		}
-		errMsg := ev.Message
-		if ev.Err != nil {
-			errMsg = ev.Err.Error()
-		}
-		ctx := c.Request.Context()
-		obsSvc.RecordBackendError(ctx, observability.ServerErrorRecord{
-			SchoolID:       schoolID,
-			RequestID:      ev.RequestID,
-			ErrorType:      ev.Code,
-			Message:        errMsg,
-			Route:          ev.Route,
-			Role:           role,
-			HTTPStatus:     ev.Status,
-			ReleaseVersion: observability.CurrentReleaseVersion(),
-			Metadata: map[string]any{
-				"method": ev.Method,
-			},
-		})
-	})
+	apierror.SetServerErrorObserver(newServerErrorObserver(obsSvc))
 
 	engine := gin.New()
 	trustedProxies, explicitProxies := deps.Config.EffectiveTrustedProxies()

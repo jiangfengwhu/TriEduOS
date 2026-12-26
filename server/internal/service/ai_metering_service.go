@@ -19,6 +19,11 @@ const (
 	defaultMeteringWriteTimeout = 3 * time.Second
 )
 
+type queuedUsageEvent struct {
+	event     ai.UsageEvent
+	requestID string
+}
+
 // AIMeteringService provides non-blocking async persistence for ai.UsageEvent records,
 // school-isolated admin cost analytics, and school/role quota policy management.
 type AIMeteringService struct {
@@ -26,7 +31,7 @@ type AIMeteringService struct {
 	auditSvc *AuditService
 	now      func() time.Time
 
-	queue   chan ai.UsageEvent
+	queue   chan queuedUsageEvent
 	flushCh chan chan struct{}
 	stopCh  chan struct{}
 	doneCh  chan struct{}
@@ -167,7 +172,7 @@ func NewAIMeteringService(store repository.AIMeteringStore) *AIMeteringService {
 	svc := &AIMeteringService{
 		store:   store,
 		now:     func() time.Time { return time.Now().UTC() },
-		queue:   make(chan ai.UsageEvent, defaultMeteringQueueSize),
+		queue:   make(chan queuedUsageEvent, defaultMeteringQueueSize),
 		flushCh: make(chan chan struct{}),
 		stopCh:  make(chan struct{}),
 		doneCh:  make(chan struct{}),
@@ -210,12 +215,14 @@ func (s *AIMeteringService) worker() {
 	}
 }
 
-func (s *AIMeteringService) persistEvent(ev ai.UsageEvent) {
+func (s *AIMeteringService) persistEvent(item queuedUsageEvent) {
 	if s == nil || s.store == nil {
 		return
 	}
+	ev := item.event
 	ctx, cancel := context.WithTimeout(context.Background(), defaultMeteringWriteTimeout)
 	defer cancel()
+	ctx = observability.WithRequestID(ctx, item.requestID)
 	if err := s.store.RecordUsageEvent(ctx, ev); err != nil {
 		slog.WarnContext(ctx, "ai_metering_persist_failed",
 			slog.String("school_id", ev.SchoolID),
@@ -242,8 +249,12 @@ func (s *AIMeteringService) UsageHook() ai.UsageHook {
 		if closed {
 			return
 		}
+		item := queuedUsageEvent{
+			event:     ev,
+			requestID: observability.RequestIDFromContext(ctx),
+		}
 		select {
-		case s.queue <- ev:
+		case s.queue <- item:
 			s.notifyPlatformTokens(ev)
 		default:
 			slog.WarnContext(ctx, "ai_metering_queue_full_dropped",
