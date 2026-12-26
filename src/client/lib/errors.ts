@@ -7,6 +7,29 @@ export interface LocalizedErrorInfo {
   requestId?: string;
   status?: number;
   code?: string;
+  isQuotaExceeded?: boolean;
+}
+
+export const OPEN_AI_SETTINGS_EVENT = "trieduos:open-ai-settings";
+
+export type AISettingsModalTab = "school" | "personal";
+
+export function isAIDailyQuotaExceededError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  if (error instanceof ApiError) {
+    return error.code === "AI_DAILY_QUOTA_EXCEEDED";
+  }
+  const candidate = error as { code?: unknown };
+  return candidate.code === "AI_DAILY_QUOTA_EXCEEDED";
+}
+
+export function openAISettingsModal(tab: AISettingsModalTab = "personal"): void {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(
+    new CustomEvent<{ tab: AISettingsModalTab }>(OPEN_AI_SETTINGS_EVENT, {
+      detail: { tab },
+    }),
+  );
 }
 
 export function extractErrorRequestId(error: unknown): string | undefined {
@@ -70,10 +93,12 @@ export function getLocalizedErrorInfo(
       requestId,
       status: error.status,
       code: error.code,
+      isQuotaExceeded: error.code === "AI_DAILY_QUOTA_EXCEEDED",
     };
   }
   return {
     message,
     requestId,
+    isQuotaExceeded: isAIDailyQuotaExceededError(error),
   };
 }

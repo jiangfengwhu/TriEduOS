@@ -11,6 +11,7 @@ import {
   Copy,
   Download,
   FileSpreadsheet,
+  Gauge,
   KeyRound,
   Link2,
   Loader2,
@@ -90,6 +91,10 @@ const loadAdminErrorDiagnosticsPanel = () =>
   import("../components/teacher/AdminErrorDiagnosticsPanel").then((m) => ({
     default: m.AdminErrorDiagnosticsPanel,
   }));
+const loadAdminAIGovernancePanel = () =>
+  import("../components/teacher/AdminAIGovernancePanel").then((m) => ({
+    default: m.AdminAIGovernancePanel,
+  }));
 
 const AnnouncementsPanel = lazy(loadAnnouncementsPanel);
 const AssignmentsGradingPanel = lazy(loadAssignmentsGradingPanel);
@@ -99,6 +104,7 @@ const LessonPrepStudio = lazy(loadLessonPrepStudio);
 const TeacherMessagesPanel = lazy(loadTeacherMessagesPanel);
 const TextbookLibraryPanel = lazy(loadTextbookLibraryPanel);
 const AdminErrorDiagnosticsPanel = lazy(loadAdminErrorDiagnosticsPanel);
+const AdminAIGovernancePanel = lazy(loadAdminAIGovernancePanel);
 import { useI18n } from "../i18n/context";
 import {
   batchGenerateClassParentLinks,
@@ -201,7 +207,9 @@ export function TeacherWorkspace({
     slotId: string;
   } | null>(null);
   const [gradingSubtab, setGradingSubtab] = useState<"assignments" | "gradebook">("assignments");
-  const [adminSubtab, setAdminSubtab] = useState<"announcements" | "diagnostics">("announcements");
+  const [adminSubtab, setAdminSubtab] = useState<
+    "announcements" | "diagnostics" | "ai-governance"
+  >("announcements");
 
   useEffect(() => {
     if (activeTab === "classes" && notificationFocus?.tab === "classes" && notificationFocus.classesSubtab) {
@@ -2034,6 +2042,21 @@ export function TeacherWorkspace({
                 <ShieldAlert className="h-3.5 w-3.5" />
                 <span>{locale === "en" ? "Error Diagnostics" : "异常诊断"}</span>
               </button>
+              <button
+                type="button"
+                data-testid="teacher-admin-subtab-ai-governance"
+                onClick={() => setAdminSubtab("ai-governance")}
+                onMouseEnter={() => void loadAdminAIGovernancePanel()}
+                onFocus={() => void loadAdminAIGovernancePanel()}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+                  adminSubtab === "ai-governance"
+                    ? "bg-[var(--role-primary)] text-white shadow-2xs"
+                    : "text-slate-600 hover:bg-slate-100"
+                }`}
+              >
+                <Gauge className="h-3.5 w-3.5" />
+                <span>{t.aiGovernance.subtabLabel}</span>
+              </button>
             </div>
           )}
 
@@ -2050,6 +2073,12 @@ export function TeacherWorkspace({
           {isAdmin && adminSubtab === "diagnostics" && (
             <Suspense fallback={<CardListSkeleton count={3} />}>
               <AdminErrorDiagnosticsPanel isAdmin={isAdmin} />
+            </Suspense>
+          )}
+
+          {isAdmin && adminSubtab === "ai-governance" && (
+            <Suspense fallback={<CardListSkeleton count={3} />}>
+              <AdminAIGovernancePanel isAdmin={isAdmin} />
             </Suspense>
           )}
         </div>

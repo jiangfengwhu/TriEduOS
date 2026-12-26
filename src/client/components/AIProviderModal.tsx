@@ -2,10 +2,12 @@ import {
   AlertCircle,
   Building2,
   CheckCircle2,
+  Clock,
   Cloud,
   Cpu,
   Eye,
   EyeOff,
+  Gauge,
   KeyRound,
   Loader2,
   PlugZap,
@@ -40,6 +42,8 @@ import {
   testSchoolAISettings,
 } from "../lib/ai-settings-api";
 import { testAIConnection } from "../lib/api";
+import { fetchMyAIQuota, type MyAIQuotaResponse } from "../lib/ai-governance-api";
+import { formatLocalDateTime } from "../lib/datetime";
 import { useConfirm } from "./ui/ConfirmDialog";
 import { Dialog } from "./ui/Dialog";
 
@@ -49,6 +53,7 @@ interface AIProviderModalProps {
   providersData: AIProvidersResponse | null;
   aiSettings: ClientAISettings;
   onSaveSettings: (next: ClientAISettings) => void;
+  initialTab?: ModalScopeTab;
 }
 
 const EXTERNAL_PROVIDERS: ReadonlyArray<ExternalAIProviderId> = [
@@ -81,8 +86,9 @@ export function AIProviderModal({
   providersData,
   aiSettings,
   onSaveSettings,
+  initialTab = "school",
 }: AIProviderModalProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const confirm = useConfirm();
   const titleId = useId();
   const modelPresetId = useId();
@@ -91,7 +97,12 @@ export function AIProviderModal({
   const baseUrlInputId = useId();
   const enabledSwitchId = useId();
 
-  const [scopeTab, setScopeTab] = useState<ModalScopeTab>("school");
+  const [scopeTab, setScopeTab] = useState<ModalScopeTab>(initialTab);
+
+  // 当日平台配额状态（GET /api/ai/quota/me，失败时优雅降级不阻断弹窗）
+  const [quotaLoading, setQuotaLoading] = useState(false);
+  const [quotaData, setQuotaData] = useState<MyAIQuotaResponse | null>(null);
+  const [quotaUnavailable, setQuotaUnavailable] = useState(false);
 
   // 学校级共享配置状态
   const [schoolLoading, setSchoolLoading] = useState(false);
@@ -122,6 +133,7 @@ export function AIProviderModal({
 
   useEffect(() => {
     if (!open) return;
+    setScopeTab(initialTab);
     setDraft(aiSettings);
     setShowKey(false);
     setTestResult(null);
@@ -163,8 +175,27 @@ export function AIProviderModal({
         }
       });
 
+    setQuotaLoading(true);
+    setQuotaUnavailable(false);
+    void fetchMyAIQuota(controller.signal)
+      .then((res) => {
+        if (controller.signal.aborted) return;
+        setQuotaData(res);
+        setQuotaUnavailable(Boolean(res.degraded));
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return;
+        setQuotaData(null);
+        setQuotaUnavailable(true);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setQuotaLoading(false);
+        }
+      });
+
     return () => controller.abort();
-  }, [open, aiSettings, t.ai.errorMessage]);
+  }, [open, initialTab, aiSettings, t.ai.errorMessage]);
 
   if (!open) return null;
 
@@ -469,6 +500,15 @@ export function AIProviderModal({
         ? t.ai.sourceEnv
         : t.ai.sourceMock;
 
+  const hasPersonalByok = isBrowserConfigured(aiSettings.activeProvider, aiSettings);
+  const quotaPct =
+    quotaData && !quotaData.unlimited && quotaData.dailyTokenLimit > 0
+      ? Math.min(100, Math.round((quotaData.todayPlatformTokens / quotaData.dailyTokenLimit) * 100))
+      : 0;
+  const formattedResetAt = quotaData?.resetAt
+    ? formatLocalDateTime(quotaData.resetAt, locale)
+    : "";
+
   return (
     <Dialog open={open} onClose={onClose} labelledBy={titleId} maxWidthClassName="max-w-3xl">
       {/* Header */}
@@ -492,6 +532,149 @@ export function AIProviderModal({
         >
           <X className="h-5 w-5" />
         </button>
+      </div>
+
+      {/* Daily Platform AI Quota & BYOK Status Banner */}
+      <div
+        data-testid="ai-modal-quota-banner"
+        className="border-b border-[var(--surface-border)] bg-[var(--surface-canvas)] px-6 py-3.5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Gauge className="h-4 w-4 text-[var(--role-primary)]" />
+            <span className="text-xs font-semibold text-[var(--ink-primary)]">
+              {t.ai.quotaCardTitle}
+            </span>
+            {quotaData && !quotaUnavailable && (
+              <span className="rounded-full border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)]">
+                {quotaData.policyRole && quotaData.policyRole !== "*"
+                  ? t.ai.quotaScopeRole
+                  : t.ai.quotaScopeSchool}
+              </span>
+            )}
+            {quotaData && !quotaUnavailable && quotaData.unlimited && (
+              <span className="rounded-full border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-2 py-0.5 text-[11px] font-semibold text-[var(--tone-success-ink)]">
+                {t.ai.quotaUnlimitedBadge}
+              </span>
+            )}
+            {quotaData && !quotaUnavailable && quotaData.exceeded && (
+              <span className="rounded-full border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-2 py-0.5 text-[11px] font-semibold text-[var(--tone-danger-ink)]">
+                {t.ai.quotaExceededBadge}
+              </span>
+            )}
+          </div>
+          <span
+            data-testid="ai-modal-key-source-badge"
+            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
+              hasPersonalByok
+                ? "border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
+                : "border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
+            }`}
+          >
+            <KeyRound className="h-3 w-3" />
+            <span>{hasPersonalByok ? t.ai.quotaSourceByokBadge : t.ai.quotaSourcePlatformBadge}</span>
+          </span>
+        </div>
+
+        {quotaLoading ? (
+          <div className="mt-2 flex items-center gap-1.5 text-xs text-[var(--ink-muted)]">
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            <span>{t.ai.quotaLoading}</span>
+          </div>
+        ) : quotaUnavailable || !quotaData ? (
+          <p className="mt-1.5 text-xs text-[var(--ink-muted)]">{t.ai.quotaUnavailable}</p>
+        ) : (
+          <div className="mt-2.5 space-y-2">
+            {!quotaData.unlimited && quotaData.dailyTokenLimit > 0 ? (
+              <>
+                <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--surface-muted)]">
+                  <div
+                    data-testid="ai-modal-quota-progress"
+                    className={`h-full rounded-full transition-all ${
+                      quotaData.exceeded
+                        ? "bg-[var(--tone-danger-ink)]"
+                        : quotaPct >= 80
+                          ? "bg-[var(--tone-warning-ink)]"
+                          : "bg-[var(--role-primary)]"
+                    }`}
+                    style={{ width: `${quotaPct}%` }}
+                  />
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ink-secondary)]">
+                  <div className="flex flex-wrap items-center gap-3 tabular-nums">
+                    <span>
+                      {t.ai.quotaUsedLabel}:{" "}
+                      <strong className="font-semibold text-[var(--ink-primary)]">
+                        {quotaData.todayPlatformTokens.toLocaleString()}
+                      </strong>
+                    </span>
+                    <span>
+                      {t.ai.quotaRemainingLabel}:{" "}
+                      <strong
+                        className={`font-semibold ${
+                          quotaData.exceeded
+                            ? "text-[var(--tone-danger-ink)]"
+                            : "text-[var(--ink-primary)]"
+                        }`}
+                      >
+                        {(quotaData.remainingTokens ?? 0).toLocaleString()}
+                      </strong>
+                    </span>
+                    <span>
+                      {t.ai.quotaLimitLabel}:{" "}
+                      <strong className="font-semibold text-[var(--ink-primary)]">
+                        {quotaData.dailyTokenLimit.toLocaleString()}
+                      </strong>
+                    </span>
+                  </div>
+                  {formattedResetAt && (
+                    <span className="inline-flex items-center gap-1 text-[11px] text-[var(--ink-muted)]">
+                      <Clock className="h-3 w-3" />
+                      <span>
+                        {t.ai.quotaResetAtLabel}: {formattedResetAt}
+                      </span>
+                    </span>
+                  )}
+                </div>
+              </>
+            ) : (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ink-secondary)]">
+                <span className="tabular-nums">
+                  {t.ai.quotaUsedLabel}:{" "}
+                  <strong className="font-semibold text-[var(--ink-primary)]">
+                    {quotaData.todayPlatformTokens.toLocaleString()}
+                  </strong>{" "}
+                  tokens
+                </span>
+                {formattedResetAt && (
+                  <span className="inline-flex items-center gap-1 text-[11px] text-[var(--ink-muted)]">
+                    <Clock className="h-3 w-3" />
+                    <span>
+                      {t.ai.quotaResetAtLabel}: {formattedResetAt}
+                    </span>
+                  </span>
+                )}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+              <p className="text-[11px] leading-relaxed text-[var(--ink-muted)]">
+                {t.ai.quotaByokExemptHint}
+              </p>
+              {quotaData.exceeded && !hasPersonalByok && scopeTab !== "personal" && (
+                <button
+                  type="button"
+                  data-testid="ai-modal-switch-byok"
+                  onClick={() => setScopeTab("personal")}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[var(--role-primary)] px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-[var(--role-primary-hover)]"
+                >
+                  <KeyRound className="h-3 w-3" />
+                  <span>{t.ai.quotaExceededByokCta}</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Scope Tabs: School Shared Config vs Personal Browser Override */}

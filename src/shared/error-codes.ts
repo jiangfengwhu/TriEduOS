@@ -61,6 +61,9 @@ export const API_ERROR_CODES = [
   // AI engine
   "AI_ERROR",
   "AI_NOT_CONFIGURED",
+  "AI_DAILY_QUOTA_EXCEEDED",
+  "AI_RPM_LIMITED",
+  "AI_SCHOOL_RPM_LIMITED",
   "INVALID_MESSAGES",
   "INVALID_PROVIDER",
   // File upload / object storage

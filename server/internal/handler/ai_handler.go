@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/middleware"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
 )
 
@@ -102,6 +104,8 @@ type AIHandler struct {
 	baseHandler
 	svc               *service.AIService
 	schoolSettingsSvc *service.SchoolAISettingsService
+	meteringStore     repository.AIMeteringStore
+	now               func() time.Time
 	testLimiter       *aiUserRateLimiter
 	chatLimiter       *aiUserRateLimiter
 	governor          *middleware.AIGovernor
@@ -111,9 +115,18 @@ func NewAIHandler(svc *service.AIService, authenticator *auth.Authenticator, isP
 	return &AIHandler{
 		baseHandler: newBaseHandler(authenticator, isProd),
 		svc:         svc,
+		now:         func() time.Time { return time.Now().UTC() },
 		testLimiter: newAIUserRateLimiter(defaultAITestRateLimit, defaultAIRateWindow),
 		chatLimiter: newAIUserRateLimiter(defaultAIChatRateLimit, defaultAIRateWindow),
 	}
+}
+
+// SetMeteringStore 注入只读配额与当日用量查询存储（用于 GET /api/ai/quota/me）。
+func (h *AIHandler) SetMeteringStore(store repository.AIMeteringStore) {
+	if h == nil {
+		return
+	}
+	h.meteringStore = store
 }
 
 // SetSchoolSettingsService 注入学校级加密 AI 配置服务。
@@ -221,13 +234,15 @@ func mapAISecurityError(err error) error {
 
 func (h *AIHandler) RegisterRoutes(api *gin.RouterGroup) {
 	requireAuth := h.authenticator.RequireAuth()
+	quotaRoles := h.authenticator.RequireAuth("teacher", "student", "parent", "admin")
 	teacherOrAdmin := h.authenticator.RequireAuth("teacher", "admin")
 	studentOnly := h.authenticator.RequireAuth("student")
 	parentOnly := h.authenticator.RequireAuth("parent")
 	msgRoles := h.authenticator.RequireAuth("parent", "teacher", "admin")
 
-	// Core AI provider discovery, public/auth status, school encrypted settings, connectivity check, and general chat (JSON + SSE)
+	// Core AI provider discovery, public/auth status, personal quota status, school encrypted settings, connectivity check, and general chat (JSON + SSE)
 	api.GET("/ai/status", h.authenticator.OptionalAuth(), h.getAIStatus)
+	api.GET("/ai/quota/me", quotaRoles, h.getMyAIQuota)
 	api.GET("/ai/providers", requireAuth, h.listProviders)
 	api.GET("/school/ai-settings", teacherOrAdmin, h.getSchoolAISettings)
 	api.PUT("/school/ai-settings", teacherOrAdmin, h.upsertSchoolAISettings)
@@ -414,6 +429,116 @@ func (h *AIHandler) getAIStatus(c *gin.Context) {
 	}
 	setAIObservabilityHeaders(c, status.Provider, status.Model, status.Degraded)
 	c.JSON(http.StatusOK, status)
+}
+
+// MyAIQuotaResponse 表示当前登录用户所属学校与自身角色生效的聚合 AI 平台配额状态。
+// 严禁包含其他用户或全校明细数据。
+type MyAIQuotaResponse struct {
+	Role                string `json:"role"`
+	PolicyRole          string `json:"policyRole"`
+	Enabled             bool   `json:"enabled"`
+	Unlimited           bool   `json:"unlimited"`
+	DailyTokenLimit     int64  `json:"dailyTokenLimit"`
+	TodayPlatformTokens int64  `json:"todayPlatformTokens"`
+	RemainingTokens     *int64 `json:"remainingTokens"`
+	Exceeded            bool   `json:"exceeded"`
+	RPMLimit            int    `json:"rpmLimit"`
+	MaxConcurrent       int    `json:"maxConcurrent"`
+	ResetAt             string `json:"resetAt"`
+	Degraded            bool   `json:"degraded,omitempty"`
+}
+
+func nextUTCMidnightRFC3339(now time.Time) string {
+	u := now.UTC()
+	next := time.Date(u.Year(), u.Month(), u.Day()+1, 0, 0, 0, 0, time.UTC)
+	return next.Format(time.RFC3339)
+}
+
+func (h *AIHandler) getMyAIQuota(c *gin.Context) {
+	now := time.Now().UTC()
+	if h != nil && h.now != nil {
+		now = h.now().UTC()
+	}
+
+	user := h.currentUser(c)
+	role := ""
+	schoolID := ""
+	if user != nil {
+		role = strings.TrimSpace(user.Role)
+		schoolID = strings.TrimSpace(user.SchoolID)
+	}
+
+	resp := MyAIQuotaResponse{
+		Role:      role,
+		Unlimited: true,
+		ResetAt:   nextUTCMidnightRFC3339(now),
+	}
+
+	// 无有效 schoolId 或未注入 meteringStore 时优雅降级，不阻断客户端设置弹窗打开。
+	if schoolID == "" || h == nil || h.meteringStore == nil {
+		resp.Degraded = true
+		c.JSON(http.StatusOK, resp)
+		return
+	}
+
+	ctx := c.Request.Context()
+	policy, err := h.meteringStore.GetEffectiveQuotaPolicy(ctx, schoolID, role)
+	if err != nil {
+		slog.WarnContext(ctx, "ai_quota_me_policy_lookup_failed",
+			slog.String("role", role),
+			slog.String("error", err.Error()),
+		)
+		resp.Degraded = true
+		c.JSON(http.StatusOK, resp)
+		return
+	}
+
+	usageRole := role
+	if usageRole == "" {
+		usageRole = "*"
+	}
+	if policy != nil {
+		resp.PolicyRole = strings.TrimSpace(policy.Role)
+		resp.Enabled = policy.Enabled
+		resp.DailyTokenLimit = policy.DailyTokenLimit
+		resp.RPMLimit = policy.RPMLimit
+		resp.MaxConcurrent = policy.MaxConcurrent
+		if resp.PolicyRole != "" {
+			usageRole = resp.PolicyRole
+		}
+	}
+
+	usedTokens, err := h.meteringStore.GetDailyPlatformTokens(ctx, schoolID, usageRole, now)
+	if err != nil {
+		slog.WarnContext(ctx, "ai_quota_me_daily_usage_lookup_failed",
+			slog.String("role", role),
+			slog.String("usage_role", usageRole),
+			slog.String("error", err.Error()),
+		)
+		resp.Degraded = true
+		c.JSON(http.StatusOK, resp)
+		return
+	}
+	if usedTokens < 0 {
+		usedTokens = 0
+	}
+	resp.TodayPlatformTokens = usedTokens
+
+	if policy != nil && policy.Enabled && policy.DailyTokenLimit > 0 {
+		resp.Unlimited = false
+		remaining := policy.DailyTokenLimit - usedTokens
+		if remaining < 0 {
+			remaining = 0
+		}
+		resp.RemainingTokens = &remaining
+		resp.Exceeded = usedTokens >= policy.DailyTokenLimit
+	} else {
+		resp.Unlimited = true
+		resp.RemainingTokens = nil
+		resp.Exceeded = false
+	}
+
+	c.JSON(http.StatusOK, resp)
 }
 
 func (h *AIHandler) getSchoolAISettings(c *gin.Context) {
