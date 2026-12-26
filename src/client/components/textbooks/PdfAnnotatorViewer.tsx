@@ -7,6 +7,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
+  ExternalLink,
   Eye,
   FileText,
   Highlighter,
@@ -18,6 +19,7 @@ import {
   PanelLeftOpen,
   PanelRightClose,
   PanelRightOpen,
+  RefreshCw,
   ScanEye,
   Search,
   Sparkles,
@@ -283,6 +285,129 @@ async function resolvePdfOutlineNodes(
   return acc;
 }
 
+export function filterValidOutlineItems(
+  items: DocumentOutlineItem[] | null | undefined,
+): DocumentOutlineItem[] {
+  if (!Array.isArray(items)) return [];
+  return items.filter(
+    (item) =>
+      Boolean(item?.title?.trim()) &&
+      typeof item.pageNumber === "number" &&
+      Number.isFinite(item.pageNumber) &&
+      item.pageNumber > 0,
+  );
+}
+
+export function isBuiltinTextbookDocument(
+  detail: TextbookDocumentDetailResponse | null | undefined,
+): boolean {
+  if (!detail) return false;
+  const r2Key = (detail.document.r2Key || "").trim();
+  if (r2Key.startsWith("builtin-textbooks/")) return true;
+  const pdfUrl = (detail.pdfUrl || detail.document.pdfUrl || "").trim();
+  return Boolean(
+    detail.document.textbookId &&
+      detail.document.sourceType === "textbook" &&
+      detail.document.wordCount === 0 &&
+      pdfUrl.startsWith("/api/textbooks/"),
+  );
+}
+
+export interface PdfFallbackCardProps {
+  heading: string;
+  pdfLoadError: string | null;
+  pdfFileUrl: string;
+  currentChunk: TextbookDocumentDetailResponse["chunks"][number] | null;
+  canRunOcr: boolean;
+  isBuiltinTextbookDoc: boolean;
+  isEn: boolean;
+  onRetry: () => void;
+}
+
+export function PdfFallbackCard({
+  heading,
+  pdfLoadError,
+  pdfFileUrl,
+  currentChunk,
+  canRunOcr,
+  isBuiltinTextbookDoc,
+  isEn,
+  onRetry,
+}: PdfFallbackCardProps) {
+  const showOcrGuidance = Boolean(canRunOcr && !isBuiltinTextbookDoc);
+
+  return (
+    <div className="w-full max-w-2xl rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-6 shadow-xs">
+      <div className="mb-3 flex items-center gap-2 border-b border-[var(--surface-border)] pb-2">
+        <FileText className="h-4 w-4 text-[var(--role-primary)]" />
+        <h4 className="text-sm font-bold text-[var(--ink-primary)]">{heading}</h4>
+      </div>
+      {pdfLoadError && (
+        <div
+          data-testid="pdf-load-error-card"
+          className="mb-4 space-y-3 rounded-lg border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-3.5 py-3 text-xs text-[var(--tone-warning-ink)]"
+        >
+          <p className="leading-relaxed">
+            {isEn
+              ? `PDF stream preview unavailable (${pdfLoadError}). Please retry loading or open the original PDF in a new window.`
+              : `PDF 流式预览加载失败（${pdfLoadError}）。您可以点击下方按钮重新加载，或在新窗口中打开原始 PDF。`}
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="pdf-retry-load-button"
+              onClick={onRetry}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--role-primary)] px-3 py-1.5 text-xs font-semibold text-white transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              <span>{isEn ? "Reload PDF" : "重新加载 PDF"}</span>
+            </button>
+            {pdfFileUrl && (
+              <a
+                href={pdfFileUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                data-testid="pdf-open-original-link"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-3 py-1.5 text-xs font-semibold text-[var(--ink-primary)] transition hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                <span>{isEn ? "Open Original PDF" : "新窗口打开原始 PDF"}</span>
+              </a>
+            )}
+          </div>
+        </div>
+      )}
+      {currentChunk ? (
+        <div className="space-y-4">
+          <div className="whitespace-pre-wrap text-sm leading-relaxed text-[var(--ink-primary)]">
+            {currentChunk.content}
+          </div>
+          {currentChunk.notesText && (
+            <div className="rounded-xl border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] p-3 text-xs text-[var(--tone-warning-ink)]">
+              <p className="mb-1 font-bold">{isEn ? "Speaker Notes" : "教师讲稿备注"}</p>
+              <p className="whitespace-pre-wrap leading-relaxed">{currentChunk.notesText}</p>
+            </div>
+          )}
+        </div>
+      ) : (
+        <p data-testid="pdf-empty-text-hint" className="text-xs leading-relaxed text-[var(--ink-muted)]">
+          {showOcrGuidance
+            ? isEn
+              ? "No extracted text on this page yet. If this is a scanned document, click Visual OCR in the top toolbar."
+              : "本页暂无提取文本；如为扫描件，可点击顶部「视觉识别」。"
+            : pdfLoadError
+              ? isEn
+                ? "Network instability may have interrupted the PDF stream. Click \"Reload PDF\" above to retry."
+                : "当前网络可能存在波动，可点击上方「重新加载 PDF」重试，或在新窗口打开原始 PDF 阅读。"
+              : isEn
+                ? "No extracted text on this page yet."
+                : "本页暂无提取文本。"}
+        </p>
+      )}
+    </div>
+  );
+}
+
 export interface PdfAnnotatorTextbookMeta {
   id?: string;
   title?: string;
@@ -335,6 +460,7 @@ export default function PdfAnnotatorViewer({
   const [pageInput, setPageInput] = useState("1");
   const [scale, setScale] = useState(1.1);
   const [pdfLoadError, setPdfLoadError] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
 
   // Desktop collapsible sidebars (Sioyek focus mode)
   const [leftSidebarOpen, setLeftSidebarOpen] = useState(true);
@@ -463,21 +589,35 @@ export default function PdfAnnotatorViewer({
     return detail?.document.filename || (isEn ? "Loading document..." : "正在加载文档…");
   }, [detail?.document.filename, isEn, textbookMeta?.title]);
 
-  const dbOutline = useMemo(() => detail?.document.outline ?? [], [detail?.document.outline]);
-  const hasBothOutlines = pdfBookmarks.length > 0 && dbOutline.length > 0;
+  const isBuiltinTextbookDoc = useMemo(() => isBuiltinTextbookDocument(detail), [detail]);
+
+  const handleRetryPdfLoad = useCallback(() => {
+    setPdfLoadError(null);
+    setReloadKey((prev) => prev + 1);
+  }, []);
+
+  const dbOutline = useMemo(
+    () => filterValidOutlineItems(detail?.document.outline),
+    [detail?.document.outline],
+  );
+  const validPdfBookmarks = useMemo(
+    () => filterValidOutlineItems(pdfBookmarks),
+    [pdfBookmarks],
+  );
+  const hasBothOutlines = validPdfBookmarks.length > 0 && dbOutline.length > 0;
   const activeOutlineItems = useMemo(() => {
     const raw =
       hasBothOutlines
         ? outlineSource === "pdf"
-          ? pdfBookmarks
+          ? validPdfBookmarks
           : dbOutline
-        : pdfBookmarks.length > 0
-          ? pdfBookmarks
+        : validPdfBookmarks.length > 0
+          ? validPdfBookmarks
           : dbOutline;
     const q = outlineQuery.trim().toLowerCase();
     if (!q) return raw;
     return raw.filter((item) => item.title.toLowerCase().includes(q));
-  }, [dbOutline, hasBothOutlines, outlineQuery, outlineSource, pdfBookmarks]);
+  }, [dbOutline, hasBothOutlines, outlineQuery, outlineSource, validPdfBookmarks]);
 
   const pageAnnotations = useMemo(() => {
     if (!detail) return [];
@@ -1006,7 +1146,7 @@ export default function PdfAnnotatorViewer({
                   : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
               }`}
             >
-              {isEn ? "PDF Bookmarks" : "PDF 书签"} ({pdfBookmarks.length})
+              {isEn ? "PDF Bookmarks" : "PDF 书签"} ({validPdfBookmarks.length})
             </button>
             <button
               type="button"
@@ -1041,8 +1181,8 @@ export default function PdfAnnotatorViewer({
                   ? "No outline entries match your filter."
                   : "未找到匹配的目录条目。"
                 : isEn
-                  ? "No embedded bookmarks found. Use the page jump bar above to navigate."
-                  : "当前文档未检测到书签目录，可使用顶部页码直达跳转。"}
+                  ? `No valid page bookmarks found. Use the top page jump box to navigate directly (1–${numPages}).`
+                  : `当前文档暂无有效页码书签，可使用顶部页码输入框直达目标页（共 ${numPages} 页）。`}
             </p>
           ) : (
             <ul className="space-y-0.5">
@@ -1377,6 +1517,7 @@ export default function PdfAnnotatorViewer({
                 className="relative inline-block max-w-full"
               >
                 <Document
+                  key={`${pdfFileUrl}#${reloadKey}`}
                   file={pdfFileUrl}
                   options={PDF_OPTIONS}
                   onLoadSuccess={async (pdf) => {
@@ -1531,45 +1672,19 @@ export default function PdfAnnotatorViewer({
                 )}
               </div>
             ) : (
-              <div className="w-full max-w-2xl rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-6 shadow-xs">
-                <div className="mb-3 flex items-center gap-2 border-b border-[var(--surface-border)] pb-2">
-                  <FileText className="h-4 w-4 text-[var(--role-primary)]" />
-                  <h4 className="text-sm font-bold text-[var(--ink-primary)]">
-                    {currentChunk?.heading ||
-                      `${isEn ? "Page" : "第"} ${pageNumber} ${isEn ? "" : "页"}`}
-                  </h4>
-                </div>
-                {pdfLoadError && (
-                  <p className="mb-3 rounded-lg border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-3 py-2 text-xs text-[var(--tone-warning-ink)]">
-                    {isEn
-                      ? `PDF stream preview unavailable (${pdfLoadError}). Showing extracted text below.`
-                      : `PDF 流式预览暂不可用（${pdfLoadError}），下方为您展示已提取文本。`}
-                  </p>
-                )}
-                {currentChunk ? (
-                  <div className="space-y-4">
-                    <div className="whitespace-pre-wrap text-sm leading-relaxed text-[var(--ink-primary)]">
-                      {currentChunk.content}
-                    </div>
-                    {currentChunk.notesText && (
-                      <div className="rounded-xl border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] p-3 text-xs text-[var(--tone-warning-ink)]">
-                        <p className="mb-1 font-bold">
-                          {isEn ? "Speaker Notes" : "教师讲稿备注"}
-                        </p>
-                        <p className="whitespace-pre-wrap leading-relaxed">
-                          {currentChunk.notesText}
-                        </p>
-                      </div>
-                    )}
-                  </div>
-                ) : (
-                  <p className="text-xs text-[var(--ink-muted)]">
-                    {isEn
-                      ? "No extracted text on this page yet."
-                      : "本页暂无提取文本；如为扫描件，可点击顶部「视觉识别」。"}
-                  </p>
-                )}
-              </div>
+              <PdfFallbackCard
+                heading={
+                  currentChunk?.heading ||
+                  `${isEn ? "Page" : "第"} ${pageNumber} ${isEn ? "" : "页"}`
+                }
+                pdfLoadError={pdfLoadError}
+                pdfFileUrl={pdfFileUrl}
+                currentChunk={currentChunk}
+                canRunOcr={canRunOcr}
+                isBuiltinTextbookDoc={isBuiltinTextbookDoc}
+                isEn={isEn}
+                onRetry={handleRetryPdfLoad}
+              />
             )}
           </main>
 

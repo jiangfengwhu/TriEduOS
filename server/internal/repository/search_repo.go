@@ -789,16 +789,7 @@ func (r *SearchRepository) searchStudents(
 	return items, rows.Err()
 }
 
-func (r *SearchRepository) searchTextbooks(
-	ctx context.Context,
-	user *auth.AuthUser,
-	pattern string,
-	limit int,
-) ([]SearchResultItem, error) {
-	// 同时支持内置教材目录（公共课标目录）与本校上传的讲义文档（按 school_id 严格隔离）。
-	rows, err := r.pool.Query(
-		ctx,
-		`SELECT id, title_zh, title_en, subtitle_zh, subtitle_en, snippet
+const searchTextbooksSQL = `SELECT id, title_zh, title_en, subtitle_zh, subtitle_en, snippet
 		 FROM (
 		   SELECT tb.id,
 		          tb.title_zh,
@@ -824,13 +815,25 @@ func (r *SearchRepository) searchTextbooks(
 		          1 AS sort_bucket
 		   FROM textbook_documents td
 		   WHERE td.school_id = $1
+		     AND COALESCE(td.r2_key, '') NOT LIKE 'builtin-textbooks/%'
 		     AND (
 		       td.filename ILIKE $2 ESCAPE '\'
 		       OR td.summary_text ILIKE $2 ESCAPE '\'
 		     )
 		 ) combined
 		 ORDER BY sort_bucket ASC, title_zh ASC
-		 LIMIT $3`,
+		 LIMIT $3`
+
+func (r *SearchRepository) searchTextbooks(
+	ctx context.Context,
+	user *auth.AuthUser,
+	pattern string,
+	limit int,
+) ([]SearchResultItem, error) {
+	// 同时支持内置教材目录（公共课标目录）与本校上传的讲义文档（按 school_id 严格隔离，排除内置教材自动建档记录）。
+	rows, err := r.pool.Query(
+		ctx,
+		searchTextbooksSQL,
 		user.SchoolID, pattern, limit,
 	)
 	if err != nil {

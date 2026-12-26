@@ -2,6 +2,7 @@ package repository
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -100,4 +101,54 @@ func TestTextbookBinding_EmptySliceSerializesAsJSONArray(t *testing.T) {
 	if string(payload) != `{"bindings":[]}` {
 		t.Fatalf("expected {\"bindings\":[]}, got %s", string(payload))
 	}
+}
+
+func TestTextbookChapter_EmptyChildrenSerializesAsJSONArray(t *testing.T) {
+	ch := TextbookChapter{
+		ID:        "ch_pep_math_9a_u1",
+		TextbookID: "tb_pep_g9_math_1",
+		SortOrder: 1,
+		NodeType:  "unit",
+		Code:      "第21章",
+		TitleZh:   "一元二次方程",
+		KeyPoints: make([]string, 0),
+		Children:  make([]TextbookChapter, 0),
+	}
+
+	raw, err := json.Marshal(ch)
+	if err != nil {
+		t.Fatalf("marshal TextbookChapter: %v", err)
+	}
+	if !strings.Contains(string(raw), `"children":[]`) {
+		t.Fatalf("expected serialized TextbookChapter to include \"children\":[], got %s", string(raw))
+	}
+	if !strings.Contains(string(raw), `"keyPoints":[]`) {
+		t.Fatalf("expected serialized TextbookChapter to include \"keyPoints\":[], got %s", string(raw))
+	}
+}
+
+func TestBuildListDocumentsQuery_ExcludesBuiltinUnlessR2KeysSpecified(t *testing.T) {
+	t.Run("default list excludes builtin-textbooks prefix", func(t *testing.T) {
+		query, args := buildListDocumentsQuery("sch_01", "", "", "", nil)
+		if !strings.Contains(query, "COALESCE(r2_key, '') NOT LIKE $2") {
+			t.Fatalf("expected builtin-textbooks exclusion predicate, got query:\n%s", query)
+		}
+		if len(args) != 2 || args[0] != "sch_01" || args[1] != "builtin-textbooks/%" {
+			t.Fatalf("unexpected args: %#v", args)
+		}
+	})
+
+	t.Run("explicit r2Keys bypasses builtin exclusion for direct lookup", func(t *testing.T) {
+		keys := []string{"builtin-textbooks/tb_pep_g9_math_1.pdf"}
+		query, args := buildListDocumentsQuery("sch_01", "tb_pep_g9_math_1", "", "", keys)
+		if strings.Contains(query, "NOT LIKE") {
+			t.Fatalf("expected explicit r2Keys query not to exclude builtin keys, got query:\n%s", query)
+		}
+		if !strings.Contains(query, "r2_key = ANY($3)") {
+			t.Fatalf("expected r2_key = ANY($3) predicate, got query:\n%s", query)
+		}
+		if len(args) != 3 {
+			t.Fatalf("expected 3 args, got %d (%#v)", len(args), args)
+		}
+	})
 }

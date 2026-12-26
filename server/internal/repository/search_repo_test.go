@@ -232,6 +232,12 @@ func TestSearchResponseJSONContract(t *testing.T) {
 	}
 }
 
+func TestSearchTextbooksSQL_ExcludesBuiltinTextbookDocuments(t *testing.T) {
+	if !strings.Contains(searchTextbooksSQL, "COALESCE(td.r2_key, '') NOT LIKE 'builtin-textbooks/%'") {
+		t.Fatalf("expected searchTextbooksSQL to exclude builtin-textbooks/%% documents, got:\n%s", searchTextbooksSQL)
+	}
+}
+
 func setupSearchPostgresTestPool(t *testing.T) (*pgxpool.Pool, string) {
 	t.Helper()
 	testDSN := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
@@ -359,6 +365,7 @@ func TestSearchRepository_Postgres_RoleIsolationAndTargetedAssignments(t *testin
 		  ('mst_trgm_stu2', 'sch_triedu_01', 'usr_search_stu2', 'cls_mid_8a', '数学', '星辰测验学生2错题', '不应被学生1看到', '隔离')`,
 		`INSERT INTO textbook_documents (id, school_id, uploader_user_id, class_id, r2_key, filename, mime_type, source_type, summary_text) VALUES
 		  ('td_trgm_local', 'sch_triedu_01', 'usr_teacher_01', 'cls_mid_8a', 'r2/star_local.pdf', '星辰测验讲义.pdf', 'application/pdf', 'courseware', '本校讲义摘要'),
+		  ('td_trgm_builtin', 'sch_triedu_01', 'usr_teacher_01', NULL, 'builtin-textbooks/tb_star_builtin.pdf', '星辰测验内置教材.pdf', 'application/pdf', 'textbook', '内置教材自动建档记录'),
 		  ('td_trgm_other', 'sch_other_search', 'usr_other_teacher', 'cls_search_other', 'r2/star_other.pdf', '外校星辰测验讲义.pdf', 'application/pdf', 'courseware', '外校讲义摘要')`,
 	}
 	for _, stmt := range setupSQL {
@@ -422,8 +429,8 @@ func TestSearchRepository_Postgres_RoleIsolationAndTargetedAssignments(t *testin
 		t.Errorf("student1 expected course [crs_search_local], got %v", stu1Courses)
 	}
 	stu1Docs := idsByType(stu1Resp, SearchEntityTextbook)
-	if !slices.Contains(stu1Docs, "td_trgm_local") || slices.Contains(stu1Docs, "td_trgm_other") {
-		t.Errorf("student1 unexpected textbooks/docs: %v", stu1Docs)
+	if !slices.Contains(stu1Docs, "td_trgm_local") || slices.Contains(stu1Docs, "td_trgm_other") || slices.Contains(stu1Docs, "td_trgm_builtin") {
+		t.Errorf("student1 unexpected textbooks/docs (builtin must be excluded): %v", stu1Docs)
 	}
 
 	// 4. 学生2（usr_search_stu2）：可见全班+定向学生2+回退作业，不可见定向学生1/草稿

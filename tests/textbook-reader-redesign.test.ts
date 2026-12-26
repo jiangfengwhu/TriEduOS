@@ -14,8 +14,11 @@ vi.mock("react-pdf/dist/Page/TextLayer.css", () => ({}));
 
 import PdfAnnotatorViewer, {
   extractAnnotationBoxes,
+  filterValidOutlineItems,
   formatAnnotationsAsMarkdown,
+  isBuiltinTextbookDocument,
   PDF_OPTIONS,
+  PdfFallbackCard,
 } from "../src/client/components/textbooks/PdfAnnotatorViewer";
 import {
   formatPdfFileSize,
@@ -26,6 +29,8 @@ import { ConfirmProvider } from "../src/client/components/ui/ConfirmDialog";
 import { I18nProvider } from "../src/client/i18n/context";
 import type {
   TextbookAnnotationItem,
+  TextbookChapterNode,
+  TextbookDetailResponse,
   TextbookDocumentDetailResponse,
 } from "../src/shared/types";
 
@@ -246,6 +251,191 @@ describe("Stage 2 Textbook Bookshelf & Three-Column PDF Workbench", () => {
     expect(readerSrc).toContain("proxy.getOutline");
     expect(readerSrc).toContain("createStudentMistake");
     expect(readerSrc).toContain("Boolean(currentUserId) && ann.userId === currentUserId");
+    expect(readerSrc).toContain("key={`${pdfFileUrl}#${reloadKey}`}");
+    expect(readerSrc).toContain("handleRetryPdfLoad");
     expect(extractAnnotationBoxes(SAMPLE_DETAIL.annotations[0].rect)).toHaveLength(1);
+  });
+
+  it("renders TextbookLibraryPanel without crashing when backend omits chapter children or keyPoints", () => {
+    const malformedChapter = {
+      id: "ch_pep_g9_u1",
+      textbookId: "tb_pep_g9_math_1",
+      parentId: null,
+      sortOrder: 1,
+      nodeType: "unit",
+      code: "第二十一章",
+      titleZh: "一元二次方程",
+      titleEn: "Quadratic Equations",
+      learningObjectives: "掌握一元二次方程的解法",
+      curriculumStandard: "课标要求",
+      // Intentionally omit children and keyPoints to simulate legacy/malformed API payload
+    } as unknown as TextbookChapterNode;
+
+    const detailWithMissingArrays: TextbookDetailResponse = {
+      textbook: {
+        id: "tb_pep_g9_math_1",
+        regionCode: "national_pep",
+        regionNameZh: "人教版",
+        regionNameEn: "PEP",
+        stage: "middle",
+        schoolSystem: "6-3",
+        gradeLevel: 9,
+        semester: "上册",
+        semesterEn: "Semester 1",
+        subjectCode: "math",
+        subjectZh: "数学",
+        subjectEn: "Mathematics",
+        titleZh: "义务教育教科书·数学九年级上册",
+        titleEn: "PEP Math Grade 9 Semester 1",
+        editionName: "人教版",
+        publisher: "人民教育出版社",
+        revisionYear: 2024,
+        curriculumStandardZh: "义务教育数学课程标准（2022年版）",
+        curriculumStandardEn: "Math Standards 2022",
+        coverAccent: "math",
+        chapterCount: 1,
+        hasPdf: true,
+        pdfUrl: "/api/textbooks/tb_pep_g9_math_1/pdf",
+        pdfFileSize: 17284611,
+      },
+      chapters: [malformedChapter],
+    };
+
+    const html = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        null,
+        createElement(
+          ConfirmProvider,
+          null,
+          createElement(TextbookLibraryPanel, {
+            role: "student",
+            currentUserId: "stu_1",
+            initialDetail: detailWithMissingArrays,
+          }),
+        ),
+      ),
+    );
+    expect(html).toContain("第二十一章");
+    expect(html).toContain("一元二次方程");
+  });
+
+  it("filters out invalid outline items (pageNumber <= 0) and shows page jump guidance", () => {
+    const filtered = filterValidOutlineItems([
+      { title: "伪造零页章节", pageNumber: 0, level: 0 },
+      { title: "无效负页章节", pageNumber: -2, level: 1 },
+      { title: "第二十一章 一元二次方程", pageNumber: 12, level: 0 },
+    ]);
+    expect(filtered).toHaveLength(1);
+    expect(filtered[0].title).toBe("第二十一章 一元二次方程");
+    expect(filtered[0].pageNumber).toBe(12);
+
+    const zeroPageDetail: TextbookDocumentDetailResponse = {
+      ...SAMPLE_DETAIL,
+      document: {
+        ...SAMPLE_DETAIL.document,
+        r2Key: "builtin-textbooks/tb_pep_g9_math_1.pdf",
+        outline: [
+          { title: "无页码章节A", pageNumber: 0, level: 0 },
+          { title: "无页码章节B", pageNumber: -1, level: 1 },
+        ],
+      },
+    };
+    const readerHtml = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        null,
+        createElement(
+          ConfirmProvider,
+          null,
+          createElement(PdfAnnotatorViewer, {
+            documentId: zeroPageDetail.document.id,
+            initialDetail: zeroPageDetail,
+            role: "student",
+            currentUserId: "stu_1",
+            onClose: () => {},
+          }),
+        ),
+      ),
+    );
+    expect(readerHtml).not.toContain("无页码章节A");
+    expect(readerHtml).not.toContain("无页码章节B");
+    expect(readerHtml).toContain("顶部页码输入框直达目标页");
+  });
+
+  it("renders retry & open-original controls on PDF load error and hides OCR guidance for students or built-in textbooks", () => {
+    const retrySpy = vi.fn();
+
+    // 1. Student (canRunOcr=false) on built-in textbook PDF load failure: no OCR guidance, shows retry + open original
+    const studentFallbackHtml = renderToStaticMarkup(
+      createElement(PdfFallbackCard, {
+        heading: "第 1 页",
+        pdfLoadError: "Network timeout",
+        pdfFileUrl: "/api/textbooks/tb_pep_g9_math_1/pdf",
+        currentChunk: null,
+        canRunOcr: false,
+        isBuiltinTextbookDoc: true,
+        isEn: false,
+        onRetry: retrySpy,
+      }),
+    );
+    expect(studentFallbackHtml).toContain("pdf-retry-load-button");
+    expect(studentFallbackHtml).toContain("重新加载 PDF");
+    expect(studentFallbackHtml).toContain("pdf-open-original-link");
+    expect(studentFallbackHtml).toContain("新窗口打开原始 PDF");
+    expect(studentFallbackHtml).not.toContain("视觉识别");
+
+    // 2. Teacher (canRunOcr=true) on built-in zero-word textbook: still hides OCR guidance
+    const teacherBuiltinHtml = renderToStaticMarkup(
+      createElement(PdfFallbackCard, {
+        heading: "第 1 页",
+        pdfLoadError: "502 Bad Gateway",
+        pdfFileUrl: "/api/textbooks/tb_pep_g9_math_1/pdf",
+        currentChunk: null,
+        canRunOcr: true,
+        isBuiltinTextbookDoc: true,
+        isEn: false,
+        onRetry: retrySpy,
+      }),
+    );
+    expect(teacherBuiltinHtml).toContain("重新加载 PDF");
+    expect(teacherBuiltinHtml).not.toContain("视觉识别");
+
+    // 3. Teacher (canRunOcr=true) on uploaded BYOD scanned PDF: shows OCR guidance
+    const teacherByodHtml = renderToStaticMarkup(
+      createElement(PdfFallbackCard, {
+        heading: "第 1 页",
+        pdfLoadError: null,
+        pdfFileUrl: "/api/storage/download?key=sch_1/textbook-docs/scan.pdf",
+        currentChunk: null,
+        canRunOcr: true,
+        isBuiltinTextbookDoc: false,
+        isEn: false,
+        onRetry: retrySpy,
+      }),
+    );
+    expect(teacherByodHtml).toContain("视觉识别");
+
+    // 4. Built-in textbook detection helper
+    expect(
+      isBuiltinTextbookDocument({
+        ...SAMPLE_DETAIL,
+        document: { ...SAMPLE_DETAIL.document, r2Key: "builtin-textbooks/tb_pep_g9_math_1.pdf" },
+      }),
+    ).toBe(true);
+    expect(
+      isBuiltinTextbookDocument({
+        ...SAMPLE_DETAIL,
+        pdfUrl: undefined,
+        document: {
+          ...SAMPLE_DETAIL.document,
+          textbookId: null,
+          r2Key: "sch_1/textbook-docs/custom.pdf",
+          sourceType: "courseware",
+          wordCount: 520,
+          pdfUrl: undefined,
+        },
+      }),
+    ).toBe(false);
   });
 });
