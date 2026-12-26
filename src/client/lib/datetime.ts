@@ -57,6 +57,24 @@ export function formatLocalDate(
   }).format(date);
 }
 
+export function formatLocalMonthDay(
+  iso: string | null | undefined,
+  locale: Locale,
+  timeZone?: string,
+): string {
+  const date = parseDateSafe(iso);
+  if (!date) return iso || "";
+  const parts = formatParts(date, locale, false, timeZone);
+  if (parts.month && parts.day) {
+    return locale === "zh-CN" ? `${parts.month}-${parts.day}` : `${parts.month}/${parts.day}`;
+  }
+  return new Intl.DateTimeFormat(locale === "zh-CN" ? "zh-CN" : "en-US", {
+    month: "2-digit",
+    day: "2-digit",
+    ...(timeZone ? { timeZone } : {}),
+  }).format(date);
+}
+
 export function formatLocalDateTime(
   iso: string | null | undefined,
   locale: Locale,

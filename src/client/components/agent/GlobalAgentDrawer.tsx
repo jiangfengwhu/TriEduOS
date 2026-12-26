@@ -67,7 +67,14 @@ import {
   type AgentContextActionChip,
 } from "../../lib/agent-prompts";
 import { getEntityKey, isRunActiveStatus } from "../../lib/agent-store";
+import {
+  formatAuditDecision,
+  formatAuditOutcomeStatus,
+  formatAuditRiskLevel,
+  formatAuditToolLabel,
+} from "../../lib/agent-audit-labels";
 import { listAgentAuditLogsApi } from "../../lib/api";
+import { formatLocalDateTime } from "../../lib/datetime";
 import {
   applyMentionSelection,
   applySlashSelection,
@@ -2182,7 +2189,7 @@ function GlobalAgentDrawerContent({
                       )}
                       <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-[var(--surface-border)] pt-2">
                         <span className="text-[10px] text-[var(--ink-muted)] tabular-nums">
-                          {new Date(run.createdAt).toLocaleString()}
+                          {formatLocalDateTime(run.createdAt, locale)}
                         </span>
                         <div className="flex items-center gap-1.5">
                           <button
@@ -2288,7 +2295,16 @@ function GlobalAgentDrawerContent({
             ) : (
               <div className="space-y-2.5">
                 {auditLogs.map((log) => {
-                  const isErr = log.outcomeStatus !== "ok" && log.outcomeStatus !== "success";
+                  const toolLabel = formatAuditToolLabel(log.toolName, locale);
+                  const riskInfo = formatAuditRiskLevel(log.riskLevel, locale);
+                  const decisionLabel = formatAuditDecision(log.decision, locale);
+                  const outcomeInfo = formatAuditOutcomeStatus(log.outcomeStatus, locale);
+                  const riskToneClass =
+                    riskInfo.tone === "danger"
+                      ? "border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)]"
+                      : riskInfo.tone === "warning"
+                        ? "border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]"
+                        : "border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)]";
                   return (
                     <article
                       key={log.id}
@@ -2296,61 +2312,67 @@ function GlobalAgentDrawerContent({
                       className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-3 text-xs"
                     >
                       <div className="flex flex-wrap items-center justify-between gap-1.5">
-                        <code className="rounded bg-[var(--surface-muted)] px-1.5 py-0.5 font-mono text-[11px] font-semibold text-[var(--ink-primary)]">
-                          {log.toolName}
-                        </code>
-                        <div className="flex items-center gap-1">
-                          <span className="rounded-full border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)]">
-                            {log.riskLevel}
+                        <span className="font-semibold text-[var(--ink-primary)]">
+                          {toolLabel}
+                        </span>
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span
+                            className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${riskToneClass}`}
+                          >
+                            {riskInfo.label}
                           </span>
                           <span
                             className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
-                              isErr
+                              outcomeInfo.isError
                                 ? "border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)]"
                                 : "border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
                             }`}
                           >
-                            {log.decision} · {log.outcomeStatus}
+                            {decisionLabel} · {outcomeInfo.label}
                           </span>
                         </div>
                       </div>
                       <p className="mt-1 text-[10px] text-[var(--ink-muted)] tabular-nums">
-                        {new Date(log.createdAt).toLocaleString()}
+                        {formatLocalDateTime(log.createdAt, locale)}
                       </p>
                       {log.errorMessage && (
                         <p className="mt-1.5 rounded-lg border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-2 py-1 text-[11px] text-[var(--tone-danger-ink)]">
                           {log.errorMessage}
                         </p>
                       )}
-                      {(log.paramsBefore || log.paramsAfter) && (
-                        <details className="mt-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/50 px-2.5 py-1.5">
-                          <summary className="cursor-pointer text-[10px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]">
-                            {t.agent.hitlTechnicalDetails}
-                          </summary>
-                          <div className="mt-1.5 space-y-1.5">
-                            {log.paramsBefore && (
-                              <div>
-                                <p className="text-[10px] font-semibold text-[var(--ink-muted)]">
-                                  {t.agent.auditParamsBefore}
-                                </p>
-                                <pre className="mt-0.5 max-h-28 overflow-auto rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] p-1.5 font-mono text-[10px] text-[var(--ink-secondary)]">
-                                  {JSON.stringify(log.paramsBefore, null, 2)}
-                                </pre>
-                              </div>
-                            )}
-                            {log.paramsAfter && (
-                              <div>
-                                <p className="text-[10px] font-semibold text-[var(--ink-muted)]">
-                                  {t.agent.auditParamsAfter}
-                                </p>
-                                <pre className="mt-0.5 max-h-28 overflow-auto rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] p-1.5 font-mono text-[10px] text-[var(--ink-secondary)]">
-                                  {JSON.stringify(log.paramsAfter, null, 2)}
-                                </pre>
-                              </div>
-                            )}
+                      <details className="mt-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/50 px-2.5 py-1.5">
+                        <summary className="cursor-pointer text-[10px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]">
+                          {t.agent.hitlTechnicalDetails}
+                        </summary>
+                        <div className="mt-1.5 space-y-1.5">
+                          <div className="grid grid-cols-2 gap-1.5 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] p-1.5 font-mono text-[10px] text-[var(--ink-secondary)]">
+                            <span className="truncate">tool: {log.toolName}</span>
+                            <span className="truncate">risk: {log.riskLevel}</span>
+                            <span className="truncate">decision: {log.decision}</span>
+                            <span className="truncate">status: {log.outcomeStatus}</span>
                           </div>
-                        </details>
-                      )}
+                          {log.paramsBefore && (
+                            <div>
+                              <p className="text-[10px] font-semibold text-[var(--ink-muted)]">
+                                {t.agent.auditParamsBefore}
+                              </p>
+                              <pre className="mt-0.5 max-h-28 overflow-auto rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] p-1.5 font-mono text-[10px] text-[var(--ink-secondary)]">
+                                {JSON.stringify(log.paramsBefore, null, 2)}
+                              </pre>
+                            </div>
+                          )}
+                          {log.paramsAfter && (
+                            <div>
+                              <p className="text-[10px] font-semibold text-[var(--ink-muted)]">
+                                {t.agent.auditParamsAfter}
+                              </p>
+                              <pre className="mt-0.5 max-h-28 overflow-auto rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] p-1.5 font-mono text-[10px] text-[var(--ink-secondary)]">
+                                {JSON.stringify(log.paramsAfter, null, 2)}
+                              </pre>
+                            </div>
+                          )}
+                        </div>
+                      </details>
                     </article>
                   );
                 })}
@@ -2367,7 +2389,7 @@ function GlobalAgentDrawerContent({
             <div
               ref={containerRef}
               onScroll={handleScroll}
-              className="flex flex-1 flex-col gap-4 overflow-y-auto p-4"
+              className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4"
             >
               {/* Standalone Pending HITL Actions (e.g. from background tasks) */}
               {standalonePendingActions.length > 0 && (
@@ -2389,11 +2411,14 @@ function GlobalAgentDrawerContent({
               )}
 
               {loadingSession ? (
-                <div className="flex flex-1 flex-col justify-center py-4">
+                <div className="my-auto flex w-full shrink-0 flex-col py-4">
                   <CardListSkeleton count={2} />
                 </div>
               ) : runs.length === 0 && standalonePendingActions.length === 0 ? (
-                <div className="flex flex-1 flex-col items-center justify-center py-4">
+                <div
+                  data-testid="agent-chat-empty-state"
+                  className="my-auto flex w-full shrink-0 flex-col items-center py-4"
+                >
                   <EmptyState
                     illustration="ai"
                     title={drawerSubtitle}

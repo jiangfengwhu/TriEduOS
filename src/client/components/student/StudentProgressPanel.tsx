@@ -16,7 +16,7 @@ import type {
 } from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
 import { fetchStudentProgress } from "../../lib/api";
-import { formatLocalDate } from "../../lib/datetime";
+import { formatLocalDate, formatLocalMonthDay } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import { isAbortError } from "../../lib/useAsyncResource";
 import { useTheme, type AppearanceTheme } from "../../theme/context";
@@ -347,7 +347,7 @@ export function StudentProgressPanel({
                   <ScoreTrendLineChart
                     points={scoreTrend}
                     getTitle={(pt) => pick(pt.titleZh, pt.titleEn)}
-                    formatDate={(iso) => formatLocalDate(iso, locale)}
+                    formatDate={(iso) => formatLocalMonthDay(iso, locale)}
                     classMedian={progress.classAnonymousDistribution?.median}
                   />
                   <div className="space-y-2">
@@ -531,6 +531,70 @@ export function buildStudentProgressChartPalette(
   };
 }
 
+function escapeChartHtml(raw: string): string {
+  return raw
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+/**
+ * Formats a subject label for the mastery radar chart axis:
+ * - Strips parenthetical annotations
+ * - Strips redundant leading grade prefixes (e.g. "Grade 8 English" -> "English", "八年级数学" -> "数学")
+ * - Wraps long names onto multiple lines instead of hard-truncating mid-word
+ */
+export function formatRadarSubjectLabel(rawLabel: string, isEn: boolean): string {
+  const withoutParens = rawLabel.replace(/（.*?）|\(.*?\)/g, "").trim();
+  const base = withoutParens || rawLabel.trim();
+  if (!base) return "—";
+
+  const stripped = isEn
+    ? base.replace(/^(?:Grade\s*\d+|G\d+)\s+/i, "").trim() || base
+    : base.replace(/^(?:[一二三四五六七八九十]+年级|初[一二三]|高[一二三]|\d+年级)\s*/, "").trim() || base;
+
+  if (isEn) {
+    if (stripped.length <= 14) return stripped;
+    const words = stripped.split(/\s+/);
+    if (words.length <= 1) return stripped;
+    const lines: string[] = [];
+    let current = "";
+    for (const word of words) {
+      if (!current) {
+        current = word;
+      } else if (`${current} ${word}`.length <= 14) {
+        current = `${current} ${word}`;
+      } else {
+        lines.push(current);
+        current = word;
+      }
+    }
+    if (current) lines.push(current);
+    return lines.join("\n");
+  }
+
+  if (stripped.length <= 7) return stripped;
+  const chunks: string[] = [];
+  for (let i = 0; i < stripped.length; i += 6) {
+    chunks.push(stripped.slice(i, i + 6));
+  }
+  return chunks.join("\n");
+}
+
+function normalizeTrendAxisDateLabel(formatted: string): string {
+  const trimmed = formatted.trim();
+  if (!trimmed) return "";
+  // Full ISO date YYYY-MM-DD -> MM-DD
+  const isoMatch = trimmed.match(/^\d{4}-(\d{2}-\d{2})$/);
+  if (isoMatch?.[1]) return isoMatch[1];
+  // US date MM/DD/YYYY -> MM/DD
+  const usMatch = trimmed.match(/^(\d{1,2}\/\d{1,2})\/\d{4}$/);
+  if (usMatch?.[1]) return usMatch[1];
+  return trimmed;
+}
+
 export function buildSubjectMasteryRadarOption(
   items: SubjectMasteryItem[],
   getLabel: (item: SubjectMasteryItem) => string,
@@ -538,13 +602,15 @@ export function buildSubjectMasteryRadarOption(
   theme: AppearanceTheme,
 ): EChartsCoreOption {
   const palette = buildStudentProgressChartPalette(theme);
+  const fullNames = items.map((it) => getLabel(it).trim() || "—");
   const indicators = items.map((it) => ({
-    name: getLabel(it).replace(/（.*?）|\(.*?\)/g, "").slice(0, 10),
+    name: formatRadarSubjectLabel(getLabel(it), isEn),
     max: 100,
   }));
   const values = items.map((it) => Math.min(100, Math.max(0, it.masteryPercent)));
   while (indicators.length < 3) {
     indicators.push({ name: "—", max: 100 });
+    fullNames.push("—");
     values.push(0);
   }
 
@@ -555,12 +621,23 @@ export function buildSubjectMasteryRadarOption(
       backgroundColor: palette.tooltipBg,
       borderColor: palette.tooltipBorder,
       textStyle: { color: palette.tooltipText, fontSize: 12 },
+      formatter: (params: unknown) => {
+        const item = params as { name?: string; value?: number[] };
+        const vals = Array.isArray(item?.value) ? item.value : values;
+        const header = escapeChartHtml(item?.name || (isEn ? "Mastery %" : "学科掌握度 %"));
+        const rows = fullNames
+          .map((name, idx) =>
+            name === "—" ? null : `${escapeChartHtml(name)}: <strong>${vals[idx] ?? 0}%</strong>`,
+          )
+          .filter(Boolean);
+        return `<strong>${header}</strong><br/>${rows.join("<br/>")}`;
+      },
     },
     radar: {
       indicator: indicators,
-      radius: "64%",
+      radius: "62%",
       splitNumber: 4,
-      axisName: { color: palette.radarAxisName, fontSize: 11, fontWeight: 600 },
+      axisName: { color: palette.radarAxisName, fontSize: 11, fontWeight: 600, lineHeight: 14 },
       axisLine: { lineStyle: { color: palette.radarAxisLine } },
       splitLine: { lineStyle: { color: palette.radarSplitLine } },
       splitArea: { areaStyle: { color: palette.radarSplitArea } },
@@ -591,7 +668,7 @@ export function buildScoreTrendLineOption(
   theme: AppearanceTheme,
 ): EChartsCoreOption {
   const palette = buildStudentProgressChartPalette(theme);
-  const labels = points.map((pt) => formatDate(pt.gradedAt).slice(-5));
+  const labels = points.map((pt) => normalizeTrendAxisDateLabel(formatDate(pt.gradedAt)));
   const values = points.map((pt) => ({
     value: Math.min(100, Math.max(0, pt.percent)),
     title: getTitle(pt),

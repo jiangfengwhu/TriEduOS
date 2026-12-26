@@ -2043,6 +2043,10 @@ export interface TranslationDictionary {
     quotaUnlimitedText: string;
     quotaEnabledBadge: string;
     quotaDisabledBadge: string;
+    quotaEnableAction: string;
+    quotaDisableAction: string;
+    quotaToggleEnableAria: string;
+    quotaToggleDisableAria: string;
     quotaEditBtn: string;
     quotaDeleteBtn: string;
     quotaDeleteConfirmTitle: string;
