@@ -604,6 +604,62 @@ export function mergeRunStepsBySeq(
 }
 
 /**
+ * Rebuilds the persisted streaming draft from `assistant_delta` steps ordered by
+ * ascending `seq`, deduplicating by `seq` and ignoring non-delta steps.
+ */
+export function rebuildStreamingDraftFromSteps(steps: readonly AgentRunStepItem[]): string {
+  if (!steps || steps.length === 0) return "";
+  const bySeq = new Map<number, string>();
+  for (const step of steps) {
+    if (step.stepType !== "assistant_delta") continue;
+    const delta = step.payload?.delta;
+    if (typeof delta !== "string" || delta.length === 0) continue;
+    bySeq.set(step.seq, delta);
+  }
+  if (bySeq.size === 0) return "";
+  const sortedSeqs = Array.from(bySeq.keys()).sort((a, b) => a - b);
+  let out = "";
+  for (const seq of sortedSeqs) {
+    out += bySeq.get(seq) ?? "";
+  }
+  return out;
+}
+
+/**
+ * Reconciles a persisted draft rebuilt from `assistant_delta` steps with a live
+ * in-memory streaming draft, preserving unpersisted tails without duplication or gaps.
+ */
+export function reconcileStreamingDraft(persistedDraft: string, liveDraft: string): string {
+  if (!liveDraft) return persistedDraft || "";
+  if (!persistedDraft) return liveDraft;
+  if (liveDraft === persistedDraft) return liveDraft;
+
+  if (liveDraft.startsWith(persistedDraft)) return liveDraft;
+  if (persistedDraft.startsWith(liveDraft)) return persistedDraft;
+  if (persistedDraft.includes(liveDraft)) return persistedDraft;
+  if (liveDraft.includes(persistedDraft)) return liveDraft;
+
+  const maxOverlap = Math.min(persistedDraft.length, liveDraft.length);
+  const liveFirstChar = liveDraft.charCodeAt(0);
+  for (let overlap = maxOverlap; overlap >= 1; overlap--) {
+    if (persistedDraft.charCodeAt(persistedDraft.length - overlap) !== liveFirstChar) {
+      continue;
+    }
+    if (persistedDraft.endsWith(liveDraft.slice(0, overlap))) {
+      return persistedDraft + liveDraft.slice(overlap);
+    }
+  }
+
+  // If both drafts share a common leading character without suffix-prefix overlap,
+  // liveDraft has diverged (e.g., dropped mid-stream chunk); trust authoritative persistedDraft.
+  if (persistedDraft.charCodeAt(0) === liveFirstChar) {
+    return persistedDraft;
+  }
+
+  return persistedDraft + liveDraft;
+}
+
+/**
  * Merges incoming pending actions with existing ones keyed by `id`, preserving recency order.
  */
 export function mergePendingActions(

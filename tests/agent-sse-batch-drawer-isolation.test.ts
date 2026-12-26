@@ -4,6 +4,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  buildHydratedStreamingDrafts,
   GlobalAgentProvider,
   useOptionalGlobalAgentActions,
   useOptionalGlobalAgentBridge,
@@ -16,7 +17,12 @@ import {
   type CachedRunExternalMessages,
 } from "../src/client/components/agent/useAgentExternalStoreRuntime";
 import { I18nProvider } from "../src/client/i18n/context";
+import {
+  rebuildStreamingDraftFromSteps,
+  reconcileStreamingDraft,
+} from "../src/client/lib/agent-store";
 import { createDefaultAISettings } from "../src/client/lib/ai-settings";
+import { streamAgentRunEventsApi } from "../src/client/lib/api";
 import { createKeyedDeltaBatcher } from "../src/client/lib/rafBatcher";
 import type {
   AgentContextPayload,
@@ -407,5 +413,201 @@ describe("SocraticTutorPanel fine-grained GlobalAgentBridgeContext isolation", (
     expect(html).toContain('data-sync="0"');
     expect(html).toContain('data-has-notify="true"');
     expect(html).toContain(">student<");
+  });
+});
+
+describe("Agent streaming draft reconstruction, reconciliation, and hydration", () => {
+  function makeDeltaStep(runId: string, seq: number, delta: string): AgentRunStepItem {
+    return {
+      id: `${runId}-delta-${seq}`,
+      runId,
+      seq,
+      stepType: "assistant_delta",
+      title: "流式回复片段",
+      payload: { delta, provider: "mock" },
+      createdAt: "2026-12-25T10:00:00.500Z",
+    };
+  }
+
+  it("rebuilds streaming draft from assistant_delta steps sorted by seq and ignores non-delta steps", () => {
+    const steps: AgentRunStepItem[] = [
+      makeDeltaStep("run-1", 5, "性质与应用。"),
+      makeToolStep("run-1", 2, { classId: "cls-1" }),
+      makeDeltaStep("run-1", 3, "教学目标："),
+      makeDeltaStep("run-1", 4, "掌握二次函数"),
+      makeDeltaStep("run-1", 4, "掌握二次函数"), // duplicate seq deduplicated
+      {
+        id: "run-1-status-6",
+        runId: "run-1",
+        seq: 6,
+        stepType: "status_change",
+        title: "状态更新",
+        payload: { status: "running" },
+        createdAt: "2026-12-25T10:00:01.000Z",
+      },
+      {
+        id: "run-1-empty-7",
+        runId: "run-1",
+        seq: 7,
+        stepType: "assistant_delta",
+        title: "空片段",
+        payload: { delta: "" },
+        createdAt: "2026-12-25T10:00:01.100Z",
+      },
+    ];
+
+    expect(rebuildStreamingDraftFromSteps(steps)).toBe("教学目标：掌握二次函数性质与应用。");
+    expect(rebuildStreamingDraftFromSteps([])).toBe("");
+  });
+
+  it("reconciles persisted and live drafts across empty backfill, live-ahead, backpressure, and partial overlap", () => {
+    // 1. Empty live draft -> adopt persisted draft (reload / session switch)
+    expect(reconcileStreamingDraft("已持久化的前半段", "")).toBe("已持久化的前半段");
+    // 2. Empty persisted draft -> keep live draft
+    expect(reconcileStreamingDraft("", "尚未落库的实时片段")).toBe("尚未落库的实时片段");
+    // 3. Live ahead of persisted -> keep longer live version
+    expect(reconcileStreamingDraft("教学目标：掌握", "教学目标：掌握二次函数性质")).toBe(
+      "教学目标：掌握二次函数性质",
+    );
+    // 4. Persisted ahead of live (backpressure sync catch-up) -> keep longer persisted version
+    expect(reconcileStreamingDraft("教学目标：掌握二次函数性质", "教学目标：掌握")).toBe(
+      "教学目标：掌握二次函数性质",
+    );
+    // 5. Partial suffix-prefix overlap -> merge unpersisted tail without duplication
+    expect(
+      reconcileStreamingDraft("教学目标：掌握二次函数", "二次函数的图像与性质"),
+    ).toBe("教学目标：掌握二次函数的图像与性质");
+    // 6. Live substring already contained in persisted -> avoid duplication
+    expect(reconcileStreamingDraft("第一段，第二段，第三段", "第二段")).toBe(
+      "第一段，第二段，第三段",
+    );
+    // 7. Diverged live draft sharing same prefix (dropped middle chunk) -> trust persisted
+    expect(reconcileStreamingDraft("第一段第二段", "第一段第三段")).toBe("第一段第二段");
+  });
+
+  it("hydrates streaming drafts only for active runs without finalOutput", () => {
+    const activeRun = makeRun({ id: "run-active", status: "running", finalOutput: "" });
+    const queuedRun = makeRun({ id: "run-queued", status: "queued", finalOutput: "" });
+    const completedRun = makeRun({
+      id: "run-done",
+      status: "completed",
+      finalOutput: "最终完整回复",
+    });
+    const activeWithFinal = makeRun({
+      id: "run-final",
+      status: "running",
+      finalOutput: "已有最终输出",
+    });
+
+    const drafts = buildHydratedStreamingDrafts(
+      [activeRun, queuedRun, completedRun, activeWithFinal],
+      {
+        "run-active": [makeDeltaStep("run-active", 1, "已持久化内容")],
+        "run-queued": [makeDeltaStep("run-queued", 1, "排队回放内容")],
+        "run-done": [makeDeltaStep("run-done", 1, "旧草稿")],
+        "run-final": [makeDeltaStep("run-final", 1, "不应回填")],
+      },
+      {
+        "run-active": "内容与实时增量",
+      },
+    );
+
+    expect(drafts).toEqual({
+      "run-active": "已持久化内容与实时增量",
+      "run-queued": "排队回放内容",
+    });
+    expect(drafts["run-done"]).toBeUndefined();
+    expect(drafts["run-final"]).toBeUndefined();
+  });
+
+  it("wires draft hydration and reconciliation into GlobalAgentProvider paths", () => {
+    const providerSrc = readSource("src/client/agent/GlobalAgentProvider.tsx");
+    expect(providerSrc).toContain("rebuildStreamingDraftFromSteps");
+    expect(providerSrc).toContain("reconcileStreamingDraft");
+    expect(providerSrc).toContain("buildHydratedStreamingDrafts");
+    expect(providerSrc).toContain('step.stepType === "assistant_delta"');
+    // ScopeSnapshot preserves streamingDraftByRunId
+    expect(providerSrc).toMatch(/interface ScopeSnapshot\s*\{[\s\S]*streamingDraftByRunId:/);
+  });
+});
+
+describe("streamAgentRunEventsApi SSE CRLF framing and UTF-8 tail decoding", () => {
+  it("parses CRLF-delimited frames incrementally and decodes split/trailing multi-byte UTF-8 Chinese characters", async () => {
+    const encoder = new TextEncoder();
+    const runObj = makeRun({ id: "run-sse-1", status: "running", finalOutput: "" });
+    const stepObj: AgentRunStepItem = {
+      id: "step-1",
+      runId: "run-sse-1",
+      seq: 2,
+      stepType: "assistant_delta",
+      title: "流式回复片段",
+      payload: { delta: "中文边界测试" },
+      createdAt: "2026-12-25T10:00:01.000Z",
+    };
+
+    const frame1 = `event: snapshot\r\ndata: ${JSON.stringify({ run: runObj, lastSeq: 1 })}\r\n\r\n`;
+    const frame2 = `event: delta\r\ndata: ${JSON.stringify({ runId: "run-sse-1", delta: "你好，世界！" })}\r\n\r\n`;
+    const frame3 = `event: step\r\ndata: ${JSON.stringify(stepObj)}\r\n\r\n`;
+    // Trailing frame without trailing \r\n\r\n and ending with multi-byte Chinese characters
+    const frame4 = `event: delta\r\ndata: ${JSON.stringify({ runId: "run-sse-1", delta: "末尾汉字完整解码" })}`;
+
+    const fullBytes = encoder.encode(frame1 + frame2 + frame3 + frame4);
+    // Split right in the middle of a 3-byte UTF-8 Chinese character in frame2 and across CRLF boundary
+    const frame1Len = encoder.encode(frame1).length;
+    const chineseIdx = fullBytes.indexOf(encoder.encode("世")[0], frame1Len);
+    expect(chineseIdx).toBeGreaterThan(frame1Len);
+
+    const chunks = [
+      fullBytes.slice(0, frame1Len - 1), // splits \r\n\r | \n
+      fullBytes.slice(frame1Len - 1, chineseIdx + 1), // splits 3-byte UTF-8 '世' after 1st byte
+      fullBytes.slice(chineseIdx + 1, fullBytes.length - 2), // splits last 2 bytes of final frame
+      fullBytes.slice(fullBytes.length - 2),
+    ];
+
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of chunks) {
+          controller.enqueue(chunk);
+        }
+        controller.close();
+      },
+    });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        return new Response(stream, {
+          status: 200,
+          headers: { "content-type": "text/event-stream; charset=utf-8" },
+        });
+      }),
+    );
+
+    const events: string[] = [];
+    const deltas: string[] = [];
+    const steps: AgentRunStepItem[] = [];
+
+    const result = await streamAgentRunEventsApi("run-sse-1", 0, {
+      onSnapshot: () => events.push("snapshot"),
+      onDelta: (ev) => {
+        events.push(`delta:${ev.delta}`);
+        deltas.push(ev.delta);
+      },
+      onStep: (st) => {
+        events.push(`step:${st.seq}`);
+        steps.push(st);
+      },
+    });
+
+    expect(events).toEqual([
+      "snapshot",
+      "delta:你好，世界！",
+      "step:2",
+      "delta:末尾汉字完整解码",
+    ]);
+    expect(deltas).toEqual(["你好，世界！", "末尾汉字完整解码"]);
+    expect(steps).toHaveLength(1);
+    expect(steps[0].payload?.delta).toBe("中文边界测试");
+    expect(result.lastSeq).toBe(2);
   });
 });
