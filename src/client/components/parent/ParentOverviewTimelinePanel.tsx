@@ -25,7 +25,10 @@ import type {
 import { useI18n } from "../../i18n/context";
 import { acknowledgeAnnouncement } from "../../lib/api";
 import { formatLocalDate, formatLocalDateTime } from "../../lib/datetime";
-import { getLocalizedErrorMessage } from "../../lib/errors";
+import {
+  getLocalizedErrorInfo,
+  type LocalizedErrorInfo,
+} from "../../lib/errors";
 import { safeScrollIntoView } from "../../lib/motion";
 import {
   buildTodayCompanionSummary,
@@ -44,6 +47,8 @@ interface ParentOverviewTimelinePanelProps {
   hub: ParentChildHubResponse | null;
   loading: boolean;
   hubError?: string | null;
+  hubErrorCode?: string;
+  hubErrorRequestId?: string;
   hasLinkedChild?: boolean;
   onRetry?: () => void;
   onChildLinked: (studentId: string) => Promise<void>;
@@ -60,6 +65,8 @@ export function ParentOverviewTimelinePanel({
   hub,
   loading,
   hubError,
+  hubErrorCode,
+  hubErrorRequestId,
   hasLinkedChild,
   onRetry,
   onChildLinked,
@@ -84,6 +91,7 @@ export function ParentOverviewTimelinePanel({
   }>({ pending: true, returned: true, completed: false });
   const [ackingId, setAckingId] = useState<string | null>(null);
   const [ackError, setAckError] = useState<string | null>(null);
+  const [ackErrorInfo, setAckErrorInfo] = useState<LocalizedErrorInfo | null>(null);
   const [highlightedEntityId, setHighlightedEntityId] = useState<string | null>(null);
 
   const studentId = hub?.child.studentId;
@@ -92,6 +100,7 @@ export function ParentOverviewTimelinePanel({
     setSelectedHomeworkSubject("all");
     setExpandedHomeworkGroups({ pending: true, returned: true, completed: false });
     setAckError(null);
+    setAckErrorInfo(null);
     setHighlightedEntityId(null);
   }, [studentId]);
 
@@ -266,11 +275,14 @@ export function ParentOverviewTimelinePanel({
   async function handleQuickAcknowledge(announcementId: string) {
     setAckingId(announcementId);
     setAckError(null);
+    setAckErrorInfo(null);
     try {
       const res = await acknowledgeAnnouncement(announcementId);
       onAnnouncementAcknowledged?.(announcementId, res.acknowledgedAt);
     } catch (err) {
-      setAckError(getLocalizedErrorMessage(err, t));
+      const info = getLocalizedErrorInfo(err, t);
+      setAckError(info.message);
+      setAckErrorInfo(info);
     } finally {
       setAckingId(null);
     }
@@ -458,7 +470,13 @@ export function ParentOverviewTimelinePanel({
   return (
     <div className="space-y-4 sm:space-y-5">
       {hubError && hub && (
-        <InlineErrorAlert message={hubError} retryLabel={t.common.retry} onRetry={onRetry} />
+        <InlineErrorAlert
+          message={hubError}
+          errorCode={hubErrorCode}
+          requestId={hubErrorRequestId}
+          retryLabel={t.common.retry}
+          onRetry={onRetry}
+        />
       )}
 
       {loading && !hub ? (
@@ -466,7 +484,13 @@ export function ParentOverviewTimelinePanel({
           <TimelineSkeleton count={4} />
         </div>
       ) : hubError && !hub ? (
-        <InlineErrorAlert message={hubError} retryLabel={t.common.retry} onRetry={onRetry} />
+        <InlineErrorAlert
+          message={hubError}
+          errorCode={hubErrorCode}
+          requestId={hubErrorRequestId}
+          retryLabel={t.common.retry}
+          onRetry={onRetry}
+        />
       ) : hub ? (
         <ContentFadeIn className="space-y-4 sm:space-y-5">
           {/* Today's Companion Snapshot Strip */}
@@ -637,8 +661,13 @@ export function ParentOverviewTimelinePanel({
               <div className="mb-3">
                 <InlineErrorAlert
                   message={ackError}
+                  errorCode={ackErrorInfo?.code}
+                  requestId={ackErrorInfo?.requestId}
                   dismissLabel={t.common.dismiss}
-                  onDismiss={() => setAckError(null)}
+                  onDismiss={() => {
+                    setAckError(null);
+                    setAckErrorInfo(null);
+                  }}
                 />
               </div>
             )}

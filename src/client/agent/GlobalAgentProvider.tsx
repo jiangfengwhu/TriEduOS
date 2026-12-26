@@ -43,7 +43,7 @@ import {
   type PendingWorkspaceDraft,
 } from "../lib/agent-store";
 import { getActiveProviderRequestConfig } from "../lib/ai-settings";
-import { getDefaultImagePrompt } from "../lib/chat-attachments";
+import { getDefaultImagePrompt, type ChatImageAttachment } from "../lib/chat-attachments";
 import {
   buildAgentDraftStorageKey,
   clearAllMemoryChatDrafts,
@@ -71,7 +71,7 @@ import {
   retryAgentRunApi,
   streamAgentRunEventsApi,
 } from "../lib/api";
-import { getLocalizedErrorMessage } from "../lib/errors";
+import { getLocalizedErrorInfo, getLocalizedErrorMessage } from "../lib/errors";
 import {
   EXAM_LOCK_ERROR_MESSAGES,
   isExamInProgressAILockedError,
@@ -249,6 +249,9 @@ export interface SendAgentMessageOptions {
 
 export interface GlobalAgentActionsContextValue {
   setDraftInput: (value: string) => void;
+  setDraftAttachments: (
+    updater: ChatImageAttachment[] | ((prev: ChatImageAttachment[]) => ChatImageAttachment[]),
+  ) => void;
   setDrawerMode: (mode: GlobalAgentDrawerMode) => void;
   openDrawer: (options?: OpenAgentDrawerOptions) => void;
   closeDrawer: () => void;
@@ -337,7 +340,10 @@ export interface GlobalAgentStreamContextValue {
   pendingActions: AgentPendingActionItem[];
   sending: boolean;
   loadingSession: boolean;
+  draftAttachments: ChatImageAttachment[];
   error: string | null;
+  errorCode: string | null;
+  errorRequestId: string | null;
   restoredNotice: string | null;
   focusedRunId: string | null;
   focusedActionId: string | null;
@@ -470,7 +476,21 @@ export function GlobalAgentProvider({
   const loadedDraftScopeRef = useRef(scopeKey);
   const [sending, setSending] = useState(false);
   const [loadingSession, setLoadingSession] = useState(false);
+  const [draftAttachments, setDraftAttachmentsState] = useState<ChatImageAttachment[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [errorCode, setErrorCode] = useState<string | null>(null);
+  const [errorRequestId, setErrorRequestId] = useState<string | null>(null);
+  const setErrorFromUnknown = useCallback((err: unknown, fallback?: string) => {
+    const info = getLocalizedErrorInfo(err, tRef.current, fallback);
+    setError(info.message);
+    setErrorCode(info.code ?? (info.isQuotaExceeded ? "AI_DAILY_QUOTA_EXCEEDED" : null));
+    setErrorRequestId(info.requestId ?? null);
+  }, []);
+  const resetError = useCallback(() => {
+    setError(null);
+    setErrorCode(null);
+    setErrorRequestId(null);
+  }, []);
   const [restoredNotice, setRestoredNotice] = useState<string | null>(null);
   const [workspaceActionNotice, setWorkspaceActionNotice] = useState<string | null>(null);
   const [pendingWorkspaceDraft, setPendingWorkspaceDraft] =
@@ -1086,7 +1106,8 @@ export function GlobalAgentProvider({
     setPendingActions(cached.pendingActions);
     draftInputRef.current = restoredDraft;
     setDraftInput(restoredDraft);
-    setError(null);
+    setDraftAttachmentsState([]);
+    resetError();
     setRestoredNotice(null);
     setFocusedRunId(null);
     setFocusedActionId(null);
@@ -1415,7 +1436,7 @@ export function GlobalAgentProvider({
         trackRun(created.run.id, 0);
       } catch (err) {
         if (scopeKeyRef.current !== capturedScope) return;
-        setError(getLocalizedErrorMessage(err, tRef.current, tRef.current.common.actionFailed));
+        setErrorFromUnknown(err, tRef.current.common.actionFailed);
       } finally {
         if (scopeKeyRef.current === capturedScope) {
           const nextMap = { ...retryingRunIdsRef.current };
@@ -1425,7 +1446,7 @@ export function GlobalAgentProvider({
         }
       }
     },
-    [trackRun, updateLastSeq, upsertRun],
+    [setErrorFromUnknown, trackRun, updateLastSeq, upsertRun],
   );
 
   const jumpToRun = useCallback(
@@ -1451,16 +1472,20 @@ export function GlobalAgentProvider({
       }
       const rawText = overrideText ?? draftInputRef.current;
       const trimmedText = rawText.trim();
-      const effectiveImageDataUrl =
-        options?.imageDataUrl?.trim() || options?.attachments?.[0]?.dataUrl?.trim() || undefined;
-      if ((!trimmedText && !effectiveImageDataUrl) || sendingRef.current) return false;
+      const effectiveAttachments: ChatImageAttachmentPayload[] | undefined =
+        options?.attachments && options.attachments.length > 0
+          ? options.attachments
+          : options?.imageDataUrl?.trim()
+            ? [{ dataUrl: options.imageDataUrl.trim() }]
+            : undefined;
+      if ((!trimmedText && !effectiveAttachments) || sendingRef.current) return false;
 
       const message = trimmedText || getDefaultImagePrompt("agent", localeRef.current);
       const capturedScope = scopeKeyRef.current;
       const draftStorageKey = buildAgentDraftStorageKey(capturedScope);
       sendingRef.current = true;
       setSending(true);
-      setError(null);
+      resetError();
       if (overrideText === undefined) {
         draftInputRef.current = "";
         setDraftInput("");
@@ -1472,8 +1497,7 @@ export function GlobalAgentProvider({
           sessionId: activeSessionIdRef.current ?? undefined,
           studentId: roleRef.current === "parent" ? (selectedChildIdRef.current ?? null) : null,
           message,
-          imageDataUrl: effectiveImageDataUrl,
-          attachments: options?.attachments?.length ? options.attachments : undefined,
+          attachments: effectiveAttachments,
           locale: localeRef.current,
           provider: providerCfg.provider,
           model: providerCfg.model,
@@ -1485,6 +1509,7 @@ export function GlobalAgentProvider({
 
         if (overrideText === undefined) {
           draftWriterRef.current?.clear(draftStorageKey);
+          setDraftAttachmentsState([]);
         }
 
         if (scopeKeyRef.current !== capturedScope) return true;
@@ -1507,8 +1532,10 @@ export function GlobalAgentProvider({
               ? EXAM_LOCK_ERROR_MESSAGES.en
               : EXAM_LOCK_ERROR_MESSAGES["zh-CN"],
           );
+          setErrorCode(null);
+          setErrorRequestId(null);
         } else {
-          setError(getLocalizedErrorMessage(err, tRef.current, tRef.current.ai.errorMessage));
+          setErrorFromUnknown(err, tRef.current.ai.errorMessage);
         }
         if (overrideText === undefined) {
           draftInputRef.current = rawText;
@@ -1523,7 +1550,7 @@ export function GlobalAgentProvider({
         }
       }
     },
-    [trackRun, updateLastSeq, upsertRun],
+    [resetError, setErrorFromUnknown, trackRun, updateLastSeq, upsertRun],
   );
 
   const cancelRun = useCallback(
@@ -2092,9 +2119,12 @@ export function GlobalAgentProvider({
       }
       drawerOpenRef.current = true;
       setDrawerOpen(true);
+      let targetMode: GlobalAgentDrawerMode | undefined = options?.mode;
       if (options?.mode) {
         if (options.mode !== "socratic" || roleRef.current === "student") {
           setDrawerMode(options.mode);
+        } else {
+          targetMode = "agent";
         }
       }
       if (options?.transientEntity) {
@@ -2106,6 +2136,7 @@ export function GlobalAgentProvider({
         setSocraticLaunchContext(options.socraticContext);
         if (roleRef.current === "student") {
           setDrawerMode("socratic");
+          targetMode = "socratic";
         }
       }
       if (options?.sessionId) {
@@ -2117,7 +2148,7 @@ export function GlobalAgentProvider({
       if (options?.focusActionId) {
         setFocusedActionId(options.focusActionId);
       }
-      if (options?.prompt) {
+      if (options?.prompt && targetMode !== "socratic") {
         if (options.autoSend) {
           void sendMessage(options.prompt);
         } else {
@@ -2211,7 +2242,9 @@ export function GlobalAgentProvider({
   }, []);
 
   const clearRestoredNotice = useCallback(() => setRestoredNotice(null), []);
-  const clearError = useCallback(() => setError(null), []);
+  const clearError = useCallback(() => {
+    resetError();
+  }, [resetError]);
   const clearWorkspaceActionNotice = useCallback(() => setWorkspaceActionNotice(null), []);
   const consumeSocraticLaunchContext = useCallback(() => setSocraticLaunchContext(null), []);
   const openAISettingsStable = useCallback(() => {
@@ -2254,6 +2287,7 @@ export function GlobalAgentProvider({
   const actionsValue = useMemo<GlobalAgentActionsContextValue>(
     () => ({
       setDraftInput: setDraftInputStable,
+      setDraftAttachments: setDraftAttachmentsState,
       setDrawerMode,
       openDrawer,
       closeDrawer,
@@ -2385,7 +2419,10 @@ export function GlobalAgentProvider({
       pendingActions,
       sending,
       loadingSession,
+      draftAttachments,
       error,
+      errorCode,
+      errorRequestId,
       restoredNotice,
       focusedRunId,
       focusedActionId,
@@ -2412,7 +2449,10 @@ export function GlobalAgentProvider({
       pendingActions,
       sending,
       loadingSession,
+      draftAttachments,
       error,
+      errorCode,
+      errorRequestId,
       restoredNotice,
       focusedRunId,
       focusedActionId,

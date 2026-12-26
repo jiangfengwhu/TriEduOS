@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -299,6 +300,12 @@ func (s *AIService) PrepareChat(ctx context.Context, authUser *auth.AuthUser, re
 }
 
 func aiBadGatewayError(err error, apiKey string) error {
+	if errors.Is(err, ai.ErrBYOKRequired) {
+		return apierror.TooManyRequests(
+			ai.ErrCodeBYOKRequired,
+			"当前学校或角色今日平台 AI Token 配额已用尽，请明日再试或在设置中配置自有 API Key（BYOK）。",
+		)
+	}
 	return apierror.New(502, "AI_ERROR", ai.SanitizeSecret(err.Error(), apiKey))
 }
 
@@ -916,12 +923,64 @@ func (s *AIService) CreateTutorSession(ctx context.Context, student *auth.AuthUs
 	return decorateTutorDetail(detail), nil
 }
 
-func (s *AIService) GetTutorSessionDetail(ctx context.Context, student *auth.AuthUser, sessionID string) (*repository.TutorSessionDetail, error) {
+// TutorMessageWithAttachments extends repository.TutorMessageItem with optional persisted
+// multimodal image thumbnails without modifying repository/ai_repo.go.
+type TutorMessageWithAttachments struct {
+	repository.TutorMessageItem
+	Attachments []ai.ImageAttachment `json:"attachments,omitempty"`
+}
+
+// TutorSessionDetailWithAttachments mirrors repository.TutorSessionDetail on the wire
+// while including persisted attachments on user messages.
+type TutorSessionDetailWithAttachments struct {
+	Session       repository.TutorSessionItem   `json:"session"`
+	Messages      []TutorMessageWithAttachments `json:"messages"`
+	ScaffoldStage string                        `json:"scaffoldStage,omitempty"`
+	HintsUsed     int                           `json:"hintsUsed,omitempty"`
+	MaxHintLevel  int                           `json:"maxHintLevel,omitempty"`
+}
+
+func (s *AIService) GetTutorSessionDetail(ctx context.Context, student *auth.AuthUser, sessionID string) (*TutorSessionDetailWithAttachments, error) {
 	detail, err := s.aiRepo.GetTutorSessionDetail(ctx, student.ID, sessionID)
 	if err != nil {
 		return nil, err
 	}
-	return decorateTutorDetail(detail), nil
+	decorateTutorDetail(detail)
+	attMap, _ := s.aiRepo.GetTutorSessionAttachments(ctx, sessionID)
+	msgs := make([]TutorMessageWithAttachments, 0, len(detail.Messages))
+	for _, m := range detail.Messages {
+		msgs = append(msgs, TutorMessageWithAttachments{
+			TutorMessageItem: m,
+			Attachments:      attMap[m.ID],
+		})
+	}
+	return &TutorSessionDetailWithAttachments{
+		Session:       detail.Session,
+		Messages:      msgs,
+		ScaffoldStage: detail.ScaffoldStage,
+		HintsUsed:     detail.HintsUsed,
+		MaxHintLevel:  detail.MaxHintLevel,
+	}, nil
+}
+
+func (s *AIService) appendTutorMessagesWithAttachments(
+	ctx context.Context,
+	studentID, sessionID, userContent, assistantContent string,
+	hintLevel int,
+	aiProvider, aiModel string,
+	attachments []ai.ImageAttachment,
+) (repository.TutorSessionItem, TutorMessageWithAttachments, TutorMessageWithAttachments, error) {
+	sess, uMsg, aMsg, err := s.appendTutorMessages(ctx, studentID, sessionID, userContent, assistantContent, hintLevel, aiProvider, aiModel)
+	if err != nil {
+		return repository.TutorSessionItem{}, TutorMessageWithAttachments{}, TutorMessageWithAttachments{}, err
+	}
+	if len(attachments) > 0 && s.aiRepo != nil && strings.TrimSpace(uMsg.ID) != "" {
+		_ = s.aiRepo.SaveTutorMessageAttachments(ctx, uMsg.ID, attachments)
+	}
+	return sess,
+		TutorMessageWithAttachments{TutorMessageItem: uMsg, Attachments: attachments},
+		TutorMessageWithAttachments{TutorMessageItem: aMsg},
+		nil
 }
 
 func (s *AIService) DeleteTutorSession(ctx context.Context, student *auth.AuthUser, sessionID string) error {
@@ -940,8 +999,8 @@ type SendTutorMessageInput struct {
 
 type SendTutorMessageResponse struct {
 	Session          repository.TutorSessionItem `json:"session"`
-	UserMessage      repository.TutorMessageItem `json:"userMessage"`
-	AssistantMessage repository.TutorMessageItem `json:"assistantMessage"`
+	UserMessage      TutorMessageWithAttachments `json:"userMessage"`
+	AssistantMessage TutorMessageWithAttachments `json:"assistantMessage"`
 	ScaffoldStage    string                      `json:"scaffoldStage"`
 	HintsUsed        int                         `json:"hintsUsed"`
 	MaxHintLevel     int                         `json:"maxHintLevel"`
@@ -963,8 +1022,8 @@ type TutorStreamInterruptedError struct {
 	PartialSaved     bool
 	PartialReply     string
 	Session          repository.TutorSessionItem
-	UserMessage      repository.TutorMessageItem
-	AssistantMessage repository.TutorMessageItem
+	UserMessage      TutorMessageWithAttachments
+	AssistantMessage TutorMessageWithAttachments
 }
 
 func (e *TutorStreamInterruptedError) Error() string {
@@ -982,16 +1041,17 @@ func (e *TutorStreamInterruptedError) Unwrap() error {
 }
 
 type PreparedTutorTurn struct {
-	SessionID        string
-	Content          string
-	HintLevel        int
-	HintsUsed        int
-	ScaffoldStage    string
-	Locale           string
-	Input            ai.SocraticTutorInput
-	ReferenceAnswers []string           `json:"-"`
-	PIISanitizer     *PIISanitizer      `json:"-"`
-	BlockedSafety    *MinorSafetyResult `json:"-"`
+	SessionID            string
+	Content              string
+	HintLevel            int
+	HintsUsed            int
+	ScaffoldStage        string
+	Locale               string
+	Input                ai.SocraticTutorInput
+	PersistedAttachments []ai.ImageAttachment `json:"-"`
+	ReferenceAnswers     []string             `json:"-"`
+	PIISanitizer         *PIISanitizer        `json:"-"`
+	BlockedSafety        *MinorSafetyResult   `json:"-"`
 }
 
 func (s *AIService) PrepareTutorTurn(ctx context.Context, student *auth.AuthUser, sessionID string, in SendTutorMessageInput) (*PreparedTutorTurn, error) {
@@ -1081,9 +1141,31 @@ func (s *AIService) PrepareTutorTurn(ctx context.Context, student *auth.AuthUser
 		pii.RegisterClassName(safeAgentCtx.ClassName)
 	}
 
+	persistedAttachments := ai.BuildPersistedImageAttachments(imageDataURL, in.Attachments)
+
+	// Load prior message attachments so follow-up turns retain visual context (at most 1 recent thumbnail).
+	var recentHistoryAttMsgID string
+	var recentHistoryImageURL string
+	if imageDataURL == "" && s.aiRepo != nil {
+		if attMap, attErr := s.aiRepo.GetTutorSessionAttachments(ctx, sessionID); attErr == nil && len(attMap) > 0 {
+			for i := len(detail.Messages) - 1; i >= 0; i-- {
+				m := detail.Messages[i]
+				if m.Role == "user" && len(attMap[m.ID]) > 0 && strings.TrimSpace(attMap[m.ID][0].DataURL) != "" {
+					recentHistoryAttMsgID = m.ID
+					recentHistoryImageURL = strings.TrimSpace(attMap[m.ID][0].DataURL)
+					break
+				}
+			}
+		}
+	}
+
 	history := make([]ai.Message, 0, len(detail.Messages))
 	for _, m := range detail.Messages {
-		history = append(history, ai.Message{Role: m.Role, Content: pii.Mask(m.Content)})
+		msg := ai.Message{Role: m.Role, Content: pii.Mask(m.Content)}
+		if m.ID != "" && m.ID == recentHistoryAttMsgID && recentHistoryImageURL != "" {
+			msg.ImageDataURL = recentHistoryImageURL
+		}
+		history = append(history, msg)
 	}
 
 	// Load reference answers strictly in memory for post-generation anti-leakage verification.
@@ -1092,14 +1174,15 @@ func (s *AIService) PrepareTutorTurn(ctx context.Context, student *auth.AuthUser
 	displayHint := max(hintLevel, 1)
 
 	return &PreparedTutorTurn{
-		SessionID:        sessionID,
-		Content:          content,
-		HintLevel:        hintLevel,
-		HintsUsed:        hintsUsedAfter,
-		ScaffoldStage:    scaffoldStage,
-		Locale:           locale,
-		ReferenceAnswers: refAnswers,
-		PIISanitizer:     pii,
+		SessionID:            sessionID,
+		Content:              content,
+		HintLevel:            hintLevel,
+		HintsUsed:            hintsUsedAfter,
+		ScaffoldStage:        scaffoldStage,
+		Locale:               locale,
+		PersistedAttachments: persistedAttachments,
+		ReferenceAnswers:     refAnswers,
+		PIISanitizer:         pii,
 		Input: ai.SocraticTutorInput{
 			RequestProviderConfig: in.RequestProviderConfig,
 			Subject:               detail.Session.Subject,
@@ -1119,7 +1202,7 @@ func (s *AIService) SendTutorMessage(ctx context.Context, student *auth.AuthUser
 	ctx = withUserCallMeta(ctx, student, "student.tutor.message")
 	if turn.BlockedSafety != nil && turn.BlockedSafety.Blocked {
 		reply := turn.BlockedSafety.SafeResponse
-		sess, uMsg, aMsg, err := s.aiRepo.AppendTutorMessages(ctx, student.ID, turn.SessionID, turn.Content, reply, turn.HintLevel, string(ai.ProviderMock), "trieduos-safety-guardrail")
+		sess, uMsg, aMsg, err := s.appendTutorMessagesWithAttachments(ctx, student.ID, turn.SessionID, turn.Content, reply, turn.HintLevel, string(ai.ProviderMock), "trieduos-safety-guardrail", turn.PersistedAttachments)
 		if err != nil {
 			return SendTutorMessageResponse{}, apierror.Internal("Failed to persist tutor messages")
 		}
@@ -1161,7 +1244,7 @@ func (s *AIService) SendTutorMessage(ctx context.Context, student *auth.AuthUser
 		}
 	}
 
-	sess, uMsg, aMsg, err := s.appendTutorMessages(ctx, student.ID, turn.SessionID, turn.Content, reply, turn.HintLevel, string(aiRes.Provider), aiRes.Model)
+	sess, uMsg, aMsg, err := s.appendTutorMessagesWithAttachments(ctx, student.ID, turn.SessionID, turn.Content, reply, turn.HintLevel, string(aiRes.Provider), aiRes.Model, turn.PersistedAttachments)
 	if err != nil {
 		return SendTutorMessageResponse{}, apierror.Internal("Failed to persist tutor messages")
 	}
@@ -1189,7 +1272,7 @@ func (s *AIService) SendTutorMessageStream(ctx context.Context, student *auth.Au
 		if onDelta != nil {
 			onDelta(reply)
 		}
-		sess, uMsg, aMsg, err := s.appendTutorMessages(ctx, student.ID, turn.SessionID, turn.Content, reply, turn.HintLevel, string(ai.ProviderMock), "trieduos-safety-guardrail")
+		sess, uMsg, aMsg, err := s.appendTutorMessagesWithAttachments(ctx, student.ID, turn.SessionID, turn.Content, reply, turn.HintLevel, string(ai.ProviderMock), "trieduos-safety-guardrail", turn.PersistedAttachments)
 		if err != nil {
 			return SendTutorMessageResponse{}, apierror.Internal("Failed to persist tutor messages")
 		}
@@ -1236,7 +1319,7 @@ func (s *AIService) SendTutorMessageStream(ctx context.Context, student *auth.Au
 			}
 			saveCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			sess, uMsg, aMsg, saveErr := s.appendTutorMessages(
+			sess, uMsg, aMsg, saveErr := s.appendTutorMessagesWithAttachments(
 				saveCtx,
 				student.ID,
 				turn.SessionID,
@@ -1245,6 +1328,7 @@ func (s *AIService) SendTutorMessageStream(ctx context.Context, student *auth.Au
 				turn.HintLevel,
 				provName,
 				strings.TrimSpace(turn.Input.Model),
+				turn.PersistedAttachments,
 			)
 			return SendTutorMessageResponse{}, &TutorStreamInterruptedError{
 				Err:              gwErr,
@@ -1259,7 +1343,7 @@ func (s *AIService) SendTutorMessageStream(ctx context.Context, student *auth.Au
 	}
 	guardedReply := guard.Finalize(aiRes.Reply)
 
-	sess, uMsg, aMsg, err := s.appendTutorMessages(ctx, student.ID, turn.SessionID, turn.Content, guardedReply, turn.HintLevel, string(aiRes.Provider), aiRes.Model)
+	sess, uMsg, aMsg, err := s.appendTutorMessagesWithAttachments(ctx, student.ID, turn.SessionID, turn.Content, guardedReply, turn.HintLevel, string(aiRes.Provider), aiRes.Model, turn.PersistedAttachments)
 	if err != nil {
 		return SendTutorMessageResponse{}, apierror.Internal("Failed to persist tutor messages")
 	}

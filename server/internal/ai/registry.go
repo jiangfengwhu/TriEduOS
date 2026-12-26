@@ -609,6 +609,12 @@ func (r *Registry) prepareChatRequest(ctx context.Context, req ChatRequest) (pre
 	appliedSchoolAPIKey := ""
 	schoolID := strings.TrimSpace(CallMetaFromContext(ctx).SchoolID)
 
+	// Anti-spoofing guard: if the request bypassed daily quota via the X-AI-BYOK header,
+	// refuse to fall back to school or platform keys when caller apiKey is empty.
+	if IsRequireBYOK(ctx) && strings.TrimSpace(req.APIKey) == "" {
+		return preparedRequest{}, ErrBYOKRequired
+	}
+
 	// 统一路由优先级：请求显式凭据覆盖 > 学校级已启用加密配置 > 服务端环境变量 > 显式 Mock 降级
 	if !hasRequestCredentialsOverride(req) && req.Provider != ProviderMock {
 		if schoolCfg := r.resolveSchoolConfig(ctx); schoolCfg != nil {
@@ -1166,6 +1172,17 @@ func (r *Registry) TestConnection(ctx context.Context, req TestConnectionRequest
 			Model:     req.Model,
 			LatencyMs: maxLatency(startedAt),
 			Error:     testErr.Error(),
+		}
+	}
+
+	if IsRequireBYOK(ctx) && strings.TrimSpace(req.APIKey) == "" {
+		testErr = ErrBYOKRequired
+		return TestConnectionResponse{
+			OK:        false,
+			Provider:  providerID,
+			Model:     req.Model,
+			LatencyMs: maxLatency(startedAt),
+			Error:     ErrBYOKRequired.Error(),
 		}
 	}
 

@@ -362,9 +362,10 @@ type RunItem struct {
 	Status           string           `json:"status"`
 	Provider         *string          `json:"provider"`
 	Model            *string          `json:"model"`
-	Locale           string           `json:"locale"`
-	InputMessage     string           `json:"inputMessage"`
-	FinalOutput      string           `json:"finalOutput"`
+	Locale           string               `json:"locale"`
+	InputMessage     string               `json:"inputMessage"`
+	Attachments      []ai.ImageAttachment `json:"attachments,omitempty"`
+	FinalOutput      string               `json:"finalOutput"`
 	ResultCards      []map[string]any `json:"resultCards"`
 	UsedFallback     bool             `json:"usedFallback,omitempty"`
 	FallbackReason   string           `json:"fallbackReason,omitempty"`

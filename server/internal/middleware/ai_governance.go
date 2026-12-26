@@ -33,6 +33,7 @@ const (
 	defaultGovCacheMaxEntries  = 4096
 
 	govConcurrencySlotKey = "_ai_governor_concurrency_slot"
+	HeaderAIBYOK          = "X-AI-BYOK"
 )
 
 type rpmBucketTable struct {
@@ -635,9 +636,16 @@ func (g *AIGovernor) middleware(endpoint string, asyncHandoff bool) gin.HandlerF
 		}
 
 		// 2. Daily Platform Token Quota Check (request-level and school-level BYOK requests are exempt).
-		isBYOK := requestHasBYOKKey(c)
-		if !isBYOK && schoolID != "" && g.hasSchoolBYOK(c.Request.Context(), schoolID) {
-			isBYOK = true
+		// Prefer lightweight X-AI-BYOK header declaration to avoid buffering multi-MB payloads;
+		// when header bypasses quota, mark context so ai.Registry rejects empty apiKey (anti-spoofing).
+		hasBYOKHeader := requestHasBYOKHeader(c)
+		hasSchoolBYOK := schoolID != "" && g.hasSchoolBYOK(c.Request.Context(), schoolID)
+		isBYOK := hasBYOKHeader || hasSchoolBYOK
+		if !isBYOK {
+			isBYOK = requestHasBYOKKey(c)
+		}
+		if hasBYOKHeader && !hasSchoolBYOK && c.Request != nil {
+			c.Request = c.Request.WithContext(ai.WithRequireBYOK(c.Request.Context()))
 		}
 		if !isBYOK && policy != nil && policy.Enabled && policy.DailyTokenLimit > 0 && g.quotaProvider != nil && schoolID != "" {
 			usedTokens, err := g.getDailyPlatformTokens(c.Request.Context(), schoolID, policy.Role, g.now())
@@ -803,11 +811,22 @@ func secondsUntilNextUTCDay(now time.Time) time.Duration {
 	return d
 }
 
+func requestHasBYOKHeader(c *gin.Context) bool {
+	if c == nil || c.Request == nil {
+		return false
+	}
+	v := strings.TrimSpace(strings.ToLower(c.GetHeader(HeaderAIBYOK)))
+	return v == "1" || v == "true"
+}
+
 // requestHasBYOKKey scans up to defaultGovernancePeekBytes (10 MiB, matching LargePayloadMaxJSONBodyBytes)
 // of a JSON request body (restoring c.Request.Body losslessly for downstream handlers) and returns true
 // when a non-empty top-level caller-supplied "apiKey" field is present.
 // Uses a zero-allocation byte scanner so multi-megabyte base64 imageDataUrl payloads are skipped in-place.
 func requestHasBYOKKey(c *gin.Context) bool {
+	if requestHasBYOKHeader(c) {
+		return true
+	}
 	if c == nil || c.Request == nil || c.Request.Body == nil {
 		return false
 	}

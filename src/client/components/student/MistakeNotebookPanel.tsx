@@ -78,13 +78,14 @@ import {
 } from "../../lib/api";
 import type { ProcessedPhotoResult } from "../../lib/image-preprocess";
 import { formatLocalDate } from "../../lib/datetime";
-import { getLocalizedErrorMessage } from "../../lib/errors";
+import { getLocalizedErrorInfo, getLocalizedErrorMessage, type LocalizedErrorInfo } from "../../lib/errors";
 import { useOverlayA11y } from "../../lib/motion";
 import { localizeSubjectName } from "../../lib/subject";
 import { getRetentionBadgeClasses } from "../../lib/ui-semantics";
 import { TextbookChapterSelector } from "../textbooks/TextbookChapterSelector";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { FileUploadDropzone } from "../ui/FileUploadDropzone";
+import { InlineErrorAlert } from "../ui/InlineErrorAlert";
 import { PhotoCaptureModal } from "../ui/PhotoCaptureModal";
 import { RichContentRenderer } from "../ui/RichContentRenderer";
 import { CardListSkeleton, ContentFadeIn } from "../ui/Skeleton";
@@ -1409,6 +1410,7 @@ export function MistakeNotebookPanel({
   const [imagePreviewUrl, setImagePreviewUrl] = useState<string | null>(null);
   const [recognizingPhoto, setRecognizingPhoto] = useState(false);
   const [visionError, setVisionError] = useState<string | null>(null);
+  const [visionErrorInfo, setVisionErrorInfo] = useState<LocalizedErrorInfo | null>(null);
   const [diagnosingCreate, setDiagnosingCreate] = useState(false);
   const [subject, setSubject] = useState("");
   const [knowledgePoint, setKnowledgePoint] = useState("");
@@ -1432,6 +1434,7 @@ export function MistakeNotebookPanel({
   });
   const [editImagePreviewUrl, setEditImagePreviewUrl] = useState<string | null>(null);
   const [editVisionError, setEditVisionError] = useState<string | null>(null);
+  const [editVisionErrorInfo, setEditVisionErrorInfo] = useState<LocalizedErrorInfo | null>(null);
   const [recognizingEditPhoto, setRecognizingEditPhoto] = useState(false);
   const [diagnosingEdit, setDiagnosingEdit] = useState(false);
 
@@ -1571,6 +1574,7 @@ export function MistakeNotebookPanel({
   const [importingSubId, setImportingSubId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [errorInfo, setErrorInfo] = useState<LocalizedErrorInfo | null>(null);
 
   const dueItems = useMemo(
     () => dueSummary?.items ?? dueSummary?.dueMistakes ?? [],
@@ -1747,16 +1751,20 @@ export function MistakeNotebookPanel({
         const msg = getVisionFailureMessage(rec.reason, locale);
         if (target === "create") {
           setVisionError(msg);
+          setVisionErrorInfo(null);
         } else {
           setEditVisionError(msg);
+          setEditVisionErrorInfo(null);
         }
       }
     } catch (err) {
-      const msg = getLocalizedErrorMessage(err, t);
+      const info = getLocalizedErrorInfo(err, t);
       if (target === "create") {
-        setVisionError(msg);
+        setVisionError(info.message);
+        setVisionErrorInfo(info);
       } else {
-        setEditVisionError(msg);
+        setEditVisionError(info.message);
+        setEditVisionErrorInfo(info);
       }
     } finally {
       if (target === "create") {
@@ -1844,7 +1852,9 @@ export function MistakeNotebookPanel({
           : "已完成 AI 错因诊断并填入错因栏。",
       );
     } catch (err) {
-      setError(getLocalizedErrorMessage(err, t));
+      const info = getLocalizedErrorInfo(err, t);
+      setError(info.message);
+      setErrorInfo(info);
     } finally {
       if (target === "create") setDiagnosingCreate(false);
       else setDiagnosingEdit(false);
@@ -2285,7 +2295,9 @@ export function MistakeNotebookPanel({
       setReflowedQuestionIds({});
       await loadData();
     } catch (err) {
-      setError(getLocalizedErrorMessage(err, t, t.ai.errorMessage));
+      const info = getLocalizedErrorInfo(err, t, t.ai.errorMessage);
+      setError(info.message);
+      setErrorInfo(info);
     } finally {
       setGeneratingForId(null);
     }
@@ -2295,6 +2307,7 @@ export function MistakeNotebookPanel({
     if (!activePractice || submittingPractice) return;
     setSubmittingPractice(true);
     setError(null);
+    setErrorInfo(null);
     try {
       const payload = activePractice.questions.map((q) => ({
         questionId: q.id,
@@ -2339,7 +2352,9 @@ export function MistakeNotebookPanel({
       }
       void onRefresh?.();
     } catch (err) {
-      setError(getLocalizedErrorMessage(err, t));
+      const info = getLocalizedErrorInfo(err, t);
+      setError(info.message);
+      setErrorInfo(info);
     } finally {
       setSubmittingPractice(false);
     }
@@ -2759,7 +2774,19 @@ export function MistakeNotebookPanel({
             {notice}
           </p>
         )}
-        {error && <p className="mt-3 text-xs font-medium text-rose-600">{error}</p>}
+        {error && (
+          <InlineErrorAlert
+            message={error}
+            errorCode={errorInfo?.code}
+            requestId={errorInfo?.requestId}
+            dismissLabel={t.common.dismiss}
+            onDismiss={() => {
+              setError(null);
+              setErrorInfo(null);
+            }}
+            className="mt-3"
+          />
+        )}
 
         {/* Manual Mistake Entry Form */}
         {showCreateForm && (
@@ -2809,7 +2836,17 @@ export function MistakeNotebookPanel({
                           : "已附加去阴影增强错题照片"}
                     </p>
                     {visionError && (
-                      <p className="mt-1 text-[11px] font-medium text-amber-700">{visionError}</p>
+                      <InlineErrorAlert
+                        message={visionError}
+                        errorCode={visionErrorInfo?.code}
+                        requestId={visionErrorInfo?.requestId}
+                        dismissLabel={t.common.dismiss}
+                        onDismiss={() => {
+                          setVisionError(null);
+                          setVisionErrorInfo(null);
+                        }}
+                        className="mt-1.5"
+                      />
                     )}
                     <div className="mt-1.5 flex flex-wrap items-center gap-2.5">
                       {imagePreviewUrl && (
@@ -3306,9 +3343,17 @@ export function MistakeNotebookPanel({
                           : "已关联错题照片"}
                     </p>
                     {editVisionError && (
-                      <p className="mt-1 text-[11px] font-medium text-amber-700">
-                        {editVisionError}
-                      </p>
+                      <InlineErrorAlert
+                        message={editVisionError}
+                        errorCode={editVisionErrorInfo?.code}
+                        requestId={editVisionErrorInfo?.requestId}
+                        dismissLabel={t.common.dismiss}
+                        onDismiss={() => {
+                          setEditVisionError(null);
+                          setEditVisionErrorInfo(null);
+                        }}
+                        className="mt-1.5"
+                      />
                     )}
                     {editImagePreviewUrl && (
                       <button

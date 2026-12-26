@@ -129,7 +129,9 @@ func TestAIHandler_AuthAndRBAC(t *testing.T) {
 		t.Fatalf("expected 401 for invalid token, got %d %s", badTokRec.Code, badTokRec.Body.String())
 	}
 
-	// 2. POST /api/ai/test must reject student and parent with 403 FORBIDDEN.
+	// 2. POST /api/school/ai-settings/test remains teacher/admin-only (403 FORBIDDEN for student/parent),
+	// while POST /api/ai/test allows student/parent to test mock or explicit personal BYOK apiKey
+	// and rejects empty apiKey for external providers with 400 VALIDATION_ERROR (no probing server/school keys).
 	for _, tc := range []struct {
 		role  string
 		token string
@@ -137,13 +139,28 @@ func TestAIHandler_AuthAndRBAC(t *testing.T) {
 		{"student", studentToken},
 		{"parent", parentToken},
 	} {
-		t.Run("forbidden_test/"+tc.role, func(t *testing.T) {
-			rec := doAISecurityRequest(engine, http.MethodPost, "/api/ai/test", map[string]any{"provider": "mock"}, tc.token)
+		t.Run("school_test_forbidden/"+tc.role, func(t *testing.T) {
+			rec := doAISecurityRequest(engine, http.MethodPost, "/api/school/ai-settings/test", map[string]any{"provider": "openai", "apiKey": "sk-test"}, tc.token)
 			if rec.Code != http.StatusForbidden {
-				t.Fatalf("expected 403 for %s on POST /api/ai/test, got %d %s", tc.role, rec.Code, rec.Body.String())
+				t.Fatalf("expected 403 for %s on POST /api/school/ai-settings/test, got %d %s", tc.role, rec.Code, rec.Body.String())
 			}
 			if code := decodeAIErrorCode(t, rec); code != "FORBIDDEN" {
 				t.Fatalf("expected FORBIDDEN, got %q", code)
+			}
+		})
+		t.Run("personal_test_requires_explicit_key/"+tc.role, func(t *testing.T) {
+			rec := doAISecurityRequest(engine, http.MethodPost, "/api/ai/test", map[string]any{"provider": "openai"}, tc.token)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("expected 400 for %s on POST /api/ai/test without apiKey, got %d %s", tc.role, rec.Code, rec.Body.String())
+			}
+			if code := decodeAIErrorCode(t, rec); code != "VALIDATION_ERROR" {
+				t.Fatalf("expected VALIDATION_ERROR, got %q", code)
+			}
+		})
+		t.Run("personal_test_mock_allowed/"+tc.role, func(t *testing.T) {
+			rec := doAISecurityRequest(engine, http.MethodPost, "/api/ai/test", map[string]any{"provider": "mock"}, tc.token)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("expected 200 for %s on POST /api/ai/test with mock, got %d %s", tc.role, rec.Code, rec.Body.String())
 			}
 		})
 	}

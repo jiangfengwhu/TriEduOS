@@ -62,8 +62,13 @@ import {
   updateStudentChapterProgress,
   upsertTextbookBinding,
 } from "../../lib/api";
+import { getActiveProviderRequestConfig, loadClientAISettings } from "../../lib/ai-settings";
 import { maybePreparseFileInBrowser } from "../../lib/client-doc-parser";
-import { getLocalizedErrorMessage } from "../../lib/errors";
+import {
+  getLocalizedErrorInfo,
+  getLocalizedErrorMessage,
+  type LocalizedErrorInfo,
+} from "../../lib/errors";
 import { safeScrollIntoView } from "../../lib/motion";
 import { isAbortError } from "../../lib/useAsyncResource";
 import { useConfirm } from "../ui/ConfirmDialog";
@@ -248,6 +253,7 @@ export function TextbookLibraryPanel({
   const [practiceLoading, setPracticeLoading] = useState(false);
   const [practiceSubmitting, setPracticeSubmitting] = useState(false);
   const [practiceError, setPracticeError] = useState<string | null>(null);
+  const [practiceErrorInfo, setPracticeErrorInfo] = useState<LocalizedErrorInfo | null>(null);
 
   // Filters & bookshelf view mode
   const [regionFilter, setRegionFilter] = useState<string>("");
@@ -813,19 +819,24 @@ export function TextbookLibraryPanel({
     setPracticeOpen(true);
     setPracticeLoading(true);
     setPracticeError(null);
+    setPracticeErrorInfo(null);
     setPracticeSession(null);
     setPracticeAnswers({});
     const chLabel = pick(chapter.titleZh, chapter.titleEn);
     setPracticeContextLabel(knowledgePoint ? `${chLabel} · ${knowledgePoint}` : chLabel);
     try {
+      const providerCfg = getActiveProviderRequestConfig(aiSettings ?? loadClientAISettings());
       const res = await generateChapterPractice(textbook.id, chapter.id, {
+        ...providerCfg,
         knowledgePoint,
         questionCount: 3,
         locale,
       });
       setPracticeSession(res.session);
     } catch (err) {
-      setPracticeError(getLocalizedErrorMessage(err, t, t.common.loadFailed));
+      const info = getLocalizedErrorInfo(err, t, t.common.loadFailed);
+      setPracticeError(info.message);
+      setPracticeErrorInfo(info);
     } finally {
       setPracticeLoading(false);
     }
@@ -2207,7 +2218,11 @@ export function TextbookLibraryPanel({
                 </span>
               </div>
             ) : practiceError ? (
-              <InlineErrorAlert message={practiceError} />
+              <InlineErrorAlert
+                message={practiceError}
+                errorCode={practiceErrorInfo?.code}
+                requestId={practiceErrorInfo?.requestId}
+              />
             ) : practiceSession ? (
               <>
                 {practiceSession.status === "completed" && practiceSession.score !== null && (

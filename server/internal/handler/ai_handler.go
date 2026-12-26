@@ -223,6 +223,9 @@ func mapAISecurityError(err error) error {
 		return nil
 	}
 	msg := err.Error()
+	if errors.Is(err, ai.ErrBYOKRequired) || strings.Contains(msg, ai.ErrCodeBYOKRequired) {
+		return apierror.TooManyRequests(ai.ErrCodeBYOKRequired, "当前学校或角色今日平台 AI Token 配额已用尽，请明日再试或在设置中配置自有 API Key（BYOK）。")
+	}
 	if errors.Is(err, ai.ErrCustomEndpointRequiresAPIKey) || strings.Contains(msg, ai.ErrCodeCustomEndpointRequiresAPIKey) {
 		return apierror.BadRequest(ai.ErrCodeCustomEndpointRequiresAPIKey, "Custom baseUrl requires an explicit apiKey")
 	}
@@ -248,7 +251,7 @@ func (h *AIHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.PUT("/school/ai-settings", teacherOrAdmin, h.upsertSchoolAISettings)
 	api.DELETE("/school/ai-settings", teacherOrAdmin, h.deleteSchoolAISettings)
 	api.POST("/school/ai-settings/test", teacherOrAdmin, h.rateLimitMiddleware(h.testLimiter), h.testSchoolAISettings)
-	api.POST("/ai/test", teacherOrAdmin, h.rateLimitMiddleware(h.testLimiter), h.governMiddleware("ai.test"), h.testConnection)
+	api.POST("/ai/test", quotaRoles, h.rateLimitMiddleware(h.testLimiter), h.governMiddleware("ai.test"), h.testConnection)
 	api.POST("/ai/chat", requireAuth, h.rateLimitMiddleware(h.chatLimiter), h.governMiddleware("ai.chat"), h.chat)
 
 	// Teacher AI endpoints
@@ -610,6 +613,16 @@ func (h *AIHandler) testConnection(c *gin.Context) {
 		h.writeError(c, err)
 		return
 	}
+	// Students and parents may only test their own explicit BYOK API key (or local mock),
+	// never probing server-configured or school-managed credentials.
+	user := h.currentUser(c)
+	if user != nil && user.Role != "teacher" && user.Role != "admin" {
+		normProv, _ := ai.NormalizeProviderID(in.Provider)
+		if normProv != ai.ProviderMock && strings.TrimSpace(in.APIKey) == "" {
+			h.writeError(c, apierror.BadRequest("VALIDATION_ERROR", "请先填写个人 API Key 后再测试连接。"))
+			return
+		}
+	}
 	res, err := h.svc.TestConnection(c.Request.Context(), in)
 	if err != nil {
 		h.writeError(c, mapAISecurityError(err))
@@ -617,6 +630,10 @@ func (h *AIHandler) testConnection(c *gin.Context) {
 	}
 	if !res.OK {
 		errMsg := strings.TrimSpace(res.Error)
+		if strings.Contains(errMsg, ai.ErrCodeBYOKRequired) {
+			h.writeError(c, apierror.TooManyRequests(ai.ErrCodeBYOKRequired, "当前学校或角色今日平台 AI Token 配额已用尽，请明日再试或在设置中配置自有 API Key（BYOK）。"))
+			return
+		}
 		if strings.Contains(errMsg, ai.ErrCodeCustomEndpointRequiresAPIKey) {
 			h.writeError(c, apierror.BadRequest(ai.ErrCodeCustomEndpointRequiresAPIKey, "Custom baseUrl requires an explicit apiKey"))
 			return

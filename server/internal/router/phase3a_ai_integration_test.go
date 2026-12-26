@@ -83,11 +83,16 @@ func TestPhase3A_CoreAIEndpoints_ProvidersTestChatAndSSE(t *testing.T) {
 		}
 	}
 
-	// 2. POST /api/ai/test (student 403; teacher mock, invalid provider, upstream custom)
+	// 2. POST /api/ai/test (student cannot probe server/school keys without explicit apiKey,
+	//    but can test mock or personal BYOK key; teacher mock, invalid provider, upstream custom)
 	_, teacherToken, _ := env.registerUser("p3a-ai-teacher@school.edu", "Pass1234!", "AI测试教师", "teacher")
-	testStudentForbid := env.doJSON(http.MethodPost, "/api/ai/test", map[string]any{"provider": "mock"}, studentToken)
-	if testStudentForbid.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 for student calling POST /api/ai/test, got %d %s", testStudentForbid.Code, testStudentForbid.Body.String())
+	testStudentNoKey := env.doJSON(http.MethodPost, "/api/ai/test", map[string]any{"provider": "openai"}, studentToken)
+	if testStudentNoKey.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for student calling POST /api/ai/test without apiKey, got %d %s", testStudentNoKey.Code, testStudentNoKey.Body.String())
+	}
+	testStudentMock := env.doJSON(http.MethodPost, "/api/ai/test", map[string]any{"provider": "mock"}, studentToken)
+	if testStudentMock.Code != http.StatusOK || decodeJSONMap(t, testStudentMock)["ok"] != true {
+		t.Fatalf("expected 200 for student calling POST /api/ai/test with mock, got %d %s", testStudentMock.Code, testStudentMock.Body.String())
 	}
 	testMock := env.doJSON(http.MethodPost, "/api/ai/test", map[string]any{"provider": "mock"}, teacherToken)
 	if testMock.Code != http.StatusOK || decodeJSONMap(t, testMock)["ok"] != true {

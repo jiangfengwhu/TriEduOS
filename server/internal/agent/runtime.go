@@ -1162,17 +1162,25 @@ func (s *RuntimeService) CreateRun(ctx context.Context, user *auth.AuthUser, in 
 	})
 	msgBytes, _ := json.Marshal(historyMessages)
 
+	persistedAttachments := ai.BuildPersistedImageAttachments(imageDataURL, in.Attachments)
+	attachmentsJSON := "[]"
+	if len(persistedAttachments) > 0 {
+		if rawAtts, mErr := json.Marshal(persistedAttachments); mErr == nil {
+			attachmentsJSON = string(rawAtts)
+		}
+	}
+
 	modelPtr := strPtr(in.Model)
 
 	if _, err := repo.pool.Exec(ctx, `
 		INSERT INTO agent_runs (
 			id, session_id, school_id, user_id, role, student_id, status,
-			provider, model, locale, input_message, messages_json,
+			provider, model, locale, input_message, attachments_json, messages_json,
 			final_output, result_cards_json, error_code, error_message,
 			last_seq, heartbeat_at, timeout_at, started_at, completed_at, created_at, updated_at
-		) VALUES ($1,$2,$3,$4,$5,$6,'queued',$7,$8,$9,$10,$11,'','[]',NULL,NULL,0,$12,$13,NULL,NULL,$12,$12)`,
+		) VALUES ($1,$2,$3,$4,$5,$6,'queued',$7,$8,$9,$10,$11,$12,'','[]',NULL,NULL,0,$13,$14,NULL,NULL,$13,$13)`,
 		runID, session.ID, user.SchoolID, user.ID, user.Role, verifiedStudentID,
-		provPtr, modelPtr, locale, message, string(msgBytes), now, timeoutAt,
+		provPtr, modelPtr, locale, message, attachmentsJSON, string(msgBytes), now, timeoutAt,
 	); err != nil {
 		return CreateRunResponse{}, err
 	}
@@ -2338,7 +2346,7 @@ func (s *RuntimeService) ListRuns(
 	args = append(args, limit)
 	query := fmt.Sprintf(`
 		SELECT r.id, r.session_id, r.school_id, r.user_id, r.role, r.student_id, r.status,
-		       r.provider, r.model, r.locale, r.input_message, r.messages_json, r.final_output,
+		       r.provider, r.model, r.locale, r.input_message, r.attachments_json, r.messages_json, r.final_output,
 		       r.result_cards_json, r.error_code, r.error_message, r.last_seq,
 		       r.prompt_tokens, r.completion_tokens, r.total_tokens, r.ttft_ms, r.latency_ms, r.llm_calls_count,
 		       r.heartbeat_at, r.timeout_at, r.started_at, r.completed_at, r.created_at, r.updated_at,
@@ -2362,7 +2370,7 @@ func (s *RuntimeService) ListRuns(
 		var sessTitle string
 		if sErr := rows.Scan(
 			&rr.ID, &rr.SessionID, &rr.SchoolID, &rr.UserID, &rr.Role, &rr.StudentID,
-			&rr.Status, &rr.Provider, &rr.Model, &rr.Locale, &rr.InputMessage, &rr.MessagesJSON,
+			&rr.Status, &rr.Provider, &rr.Model, &rr.Locale, &rr.InputMessage, &rr.AttachmentsJSON, &rr.MessagesJSON,
 			&rr.FinalOutput, &rr.ResultCardsJSON, &rr.ErrorCode, &rr.ErrorMessage,
 			&rr.LastSeq, &rr.PromptTokens, &rr.CompletionTokens, &rr.TotalTokens,
 			&rr.TTFTMs, &rr.LatencyMs, &rr.LLMCallsCount,
@@ -2424,10 +2432,14 @@ func (s *RuntimeService) RetryRun(ctx context.Context, user *auth.AuthUser, runI
 		model = strings.TrimSpace(*reconciled.Model)
 	}
 
+	// Preserve original multimodal image attachment context when retrying a failed/timed_out/cancelled run.
+	retryAttachments := extractRetryAttachments(reconciled)
+
 	return s.CreateRun(ctx, user, CreateRunRequest{
 		SessionID:     reconciled.SessionID,
 		StudentID:     reconciled.StudentID,
 		Message:       reconciled.InputMessage,
+		Attachments:   retryAttachments,
 		Provider:      provider,
 		Model:         model,
 		APIKey:        strings.TrimSpace(in.APIKey),
@@ -2437,6 +2449,32 @@ func (s *RuntimeService) RetryRun(ctx context.Context, user *auth.AuthUser, runI
 		MaxSteps:      in.MaxSteps,
 		AgentContext:  in.AgentContext,
 	})
+}
+
+func extractRetryAttachments(row runRow) []ai.ImageAttachment {
+	persisted := safeJSONUnmarshal(row.AttachmentsJSON, []ai.ImageAttachment{})
+	msgs := safeJSONUnmarshal(row.MessagesJSON, []ai.Message{})
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i].Role == "user" && strings.TrimSpace(msgs[i].ImageDataURL) != "" {
+			name := "image"
+			mimeType := ""
+			if len(persisted) > 0 {
+				if strings.TrimSpace(persisted[0].Name) != "" {
+					name = persisted[0].Name
+				}
+				mimeType = persisted[0].MimeType
+			}
+			return []ai.ImageAttachment{{
+				Name:     name,
+				MimeType: mimeType,
+				DataURL:  strings.TrimSpace(msgs[i].ImageDataURL),
+			}}
+		}
+	}
+	if len(persisted) > 0 {
+		return persisted
+	}
+	return nil
 }
 
 func (s *RuntimeService) CancelRun(ctx context.Context, user *auth.AuthUser, runID string) (RunItem, error) {
