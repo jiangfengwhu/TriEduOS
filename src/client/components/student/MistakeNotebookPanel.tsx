@@ -1,5 +1,6 @@
 import {
   BookMarked,
+  BookOpen,
   Camera,
   CheckCircle2,
   Clock,
@@ -103,6 +104,12 @@ interface MistakeNotebookPanelProps {
     textbookId?: string;
     chapterId?: string;
     knowledgePoint?: string;
+  }) => void;
+  onOpenTextbookPage?: (opts: {
+    textbookId: string;
+    chapterId?: string | null;
+    pageNumber?: number | null;
+    subjectCode?: string | null;
   }) => void;
   focusMode?: boolean;
   onSetTransientFocusMode?: (enabled: boolean) => void;
@@ -409,6 +416,7 @@ interface MistakeFlipCardProps {
   onFsrsReview: (id: string, rating: FsrsRating) => void;
   onGeneratePractice: (mistake: MistakeNotebookItem) => void;
   onStartTutor: (mistake: MistakeNotebookItem) => void;
+  onOpenTextbookPage?: (mistake: MistakeNotebookItem) => void;
   onEdit: (mistake: MistakeNotebookItem) => void;
   onDelete: (id: string) => void;
 }
@@ -427,6 +435,7 @@ const MistakeFlipCard = memo(function MistakeFlipCard({
   onFsrsReview,
   onGeneratePractice,
   onStartTutor,
+  onOpenTextbookPage,
   onEdit,
   onDelete,
 }: MistakeFlipCardProps) {
@@ -506,11 +515,37 @@ const MistakeFlipCard = memo(function MistakeFlipCard({
             <span className="rounded-md bg-[var(--surface-muted)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)]">
               {mst.knowledgePoint}
             </span>
-            {textbookLabel && (
-              <span className="rounded-md bg-teal-50 px-2 py-0.5 text-[11px] font-medium text-teal-700">
-                {textbookLabel}
-              </span>
-            )}
+            {(textbookLabel || (mst.textbookId && onOpenTextbookPage)) &&
+              (mst.textbookId && onOpenTextbookPage ? (
+                <button
+                  type="button"
+                  data-testid="mistake-open-textbook-btn"
+                  onClick={() => onOpenTextbookPage(mst)}
+                  className="inline-flex items-center gap-1 rounded-md border border-[var(--surface-border)] bg-[var(--role-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--role-soft-ink)] transition hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                >
+                  <BookOpen className="h-3 w-3 shrink-0" />
+                  <span>
+                    {textbookLabel || (locale === "en" ? "Textbook" : "关联教材")}
+                    {mst.sourcePage && mst.sourcePage > 0
+                      ? locale === "en"
+                        ? ` · p.${mst.sourcePage}`
+                        : ` · 第${mst.sourcePage}页`
+                      : ""}
+                  </span>
+                  <span className="opacity-75">
+                    {locale === "en" ? "· View Page" : "· 回看教材对应页"}
+                  </span>
+                </button>
+              ) : (
+                <span className="rounded-md bg-teal-50 px-2 py-0.5 text-[11px] font-medium text-teal-700">
+                  {textbookLabel}
+                  {mst.sourcePage && mst.sourcePage > 0
+                    ? locale === "en"
+                      ? ` · p.${mst.sourcePage}`
+                      : ` · 第${mst.sourcePage}页`
+                    : ""}
+                </span>
+              ))}
           </div>
           <select
             value={mst.masteryStatus}
@@ -1358,6 +1393,7 @@ export function MistakeNotebookPanel({
   onConsumeInitialViewMode,
   onRefresh,
   onStartTutor,
+  onOpenTextbookPage,
   focusMode = false,
   onSetTransientFocusMode,
   onSetFocusMode,
@@ -3341,6 +3377,18 @@ export function MistakeNotebookPanel({
                 onFsrsReview={handleCardFsrsReview}
                 onGeneratePractice={handleCardGeneratePractice}
                 onStartTutor={handleCardStartTutor}
+                onOpenTextbookPage={
+                  onOpenTextbookPage
+                    ? (item) => {
+                        if (!item.textbookId) return;
+                        onOpenTextbookPage({
+                          textbookId: item.textbookId,
+                          chapterId: item.chapterId ?? null,
+                          pageNumber: item.sourcePage ?? null,
+                        });
+                      }
+                    : undefined
+                }
                 onEdit={handleCardEdit}
                 onDelete={handleCardDelete}
               />

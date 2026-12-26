@@ -24,9 +24,20 @@ type KnowledgeObservationInput struct {
 	NodeID             string
 	KnowledgePointName string
 	Subject            string
+	TextbookID         string
+	ChapterID          string
 	IdempotencyKey     string
 	Source             string
 	IsCorrect          bool
+}
+
+// KnowledgeNodeLookup specifies identifiers used to resolve or auto-create a knowledge_nodes record.
+type KnowledgeNodeLookup struct {
+	NodeID             string
+	KnowledgePointName string
+	Subject            string
+	TextbookID         string
+	ChapterID          string
 }
 
 type knowledgeNodeCandidate struct {
@@ -221,10 +232,31 @@ const PracticeSessionCorrectThreshold = 0.75
 // ResolveKnowledgeNodeID finds a knowledge_nodes.id by prioritizing explicit nodeID,
 // then subject-scoped exact name_zh/name_en match, then normalized/rune-safe fallback.
 func ResolveKnowledgeNodeID(ctx context.Context, pool *pgxpool.Pool, nodeID, knowledgePointName string, subjectHints ...string) (string, error) {
+	var subjectHint string
+	for _, h := range subjectHints {
+		if t := strings.TrimSpace(h); t != "" {
+			subjectHint = t
+			break
+		}
+	}
+	return ResolveKnowledgeNodeIDWithContext(ctx, pool, KnowledgeNodeLookup{
+		NodeID:             nodeID,
+		KnowledgePointName: knowledgePointName,
+		Subject:            subjectHint,
+	})
+}
+
+// ResolveKnowledgeNodeIDWithContext resolves a knowledge_nodes.id with full textbook/chapter fallback:
+// 1. Explicit NodeID
+// 2. Subject-scoped exact name_zh / name_en match
+// 3. Normalized & rune-safe partial match
+// 4. ChapterID fallback match (knowledge_nodes.chapter_id = ChapterID)
+// 5. Idempotent chapter-level node creation from textbook_chapters metadata (eliminating silent nil skips)
+func ResolveKnowledgeNodeIDWithContext(ctx context.Context, pool *pgxpool.Pool, lookup KnowledgeNodeLookup) (string, error) {
 	if pool == nil {
 		return "", nil
 	}
-	trimmedID := strings.TrimSpace(nodeID)
+	trimmedID := strings.TrimSpace(lookup.NodeID)
 	if trimmedID != "" {
 		var found string
 		err := pool.QueryRow(ctx, `SELECT id FROM knowledge_nodes WHERE id = $1 LIMIT 1`, trimmedID).Scan(&found)
@@ -233,72 +265,137 @@ func ResolveKnowledgeNodeID(ctx context.Context, pool *pgxpool.Pool, nodeID, kno
 		}
 	}
 
-	kp := strings.TrimSpace(knowledgePointName)
-	if kp == "" {
-		return "", nil
-	}
+	kp := strings.TrimSpace(lookup.KnowledgePointName)
+	subjectHint := strings.TrimSpace(lookup.Subject)
+	chapterID := strings.TrimSpace(lookup.ChapterID)
+	textbookID := strings.TrimSpace(lookup.TextbookID)
 
-	var subjectHint string
-	for _, h := range subjectHints {
-		if t := strings.TrimSpace(h); t != "" {
-			subjectHint = t
-			break
+	if kp != "" {
+		// 1) Fast exact match (subject-scoped when subjectHint is provided)
+		var exactID string
+		if subjectHint == "" {
+			err := pool.QueryRow(
+				ctx,
+				`SELECT id FROM knowledge_nodes
+				 WHERE name_zh = $1 OR LOWER(name_en) = LOWER($1)
+				 ORDER BY CASE WHEN $2 <> '' AND chapter_id = $2 THEN 0 WHEN $3 <> '' AND textbook_id = $3 THEN 1 ELSE 2 END, created_at ASC
+				 LIMIT 1`,
+				kp, chapterID, textbookID,
+			).Scan(&exactID)
+			if err == nil && exactID != "" {
+				return exactID, nil
+			}
+		} else {
+			canonSubj := canonicalizeSubjectHint(subjectHint)
+			err := pool.QueryRow(
+				ctx,
+				`SELECT id FROM knowledge_nodes
+				 WHERE (name_zh = $1 OR LOWER(name_en) = LOWER($1))
+				   AND (
+				     LOWER(subject_code) = LOWER($2)
+				     OR LOWER(subject_code) = LOWER($3)
+				     OR subject_zh = $2
+				     OR LOWER(subject_en) = LOWER($2)
+				   )
+				 ORDER BY CASE WHEN $4 <> '' AND chapter_id = $4 THEN 0 WHEN $5 <> '' AND textbook_id = $5 THEN 1 ELSE 2 END, created_at ASC
+				 LIMIT 1`,
+				kp, subjectHint, canonSubj, chapterID, textbookID,
+			).Scan(&exactID)
+			if err == nil && exactID != "" {
+				return exactID, nil
+			}
+		}
+
+		// 2) Normalized name & rune-safe fallback (subject-scoped when subjectHint is provided)
+		normTarget := NormalizeKnowledgePointName(kp)
+		if normTarget != "" {
+			rows, err := pool.Query(ctx, `SELECT id, subject_code, subject_zh, subject_en, name_zh, name_en FROM knowledge_nodes`)
+			if err != nil {
+				return "", err
+			}
+			candidates := make([]knowledgeNodeCandidate, 0, 64)
+			for rows.Next() {
+				var c knowledgeNodeCandidate
+				if rows.Scan(&c.ID, &c.SubjectCode, &c.SubjectZh, &c.SubjectEn, &c.NameZh, &c.NameEn) != nil {
+					continue
+				}
+				candidates = append(candidates, c)
+			}
+			rows.Close()
+			if matched := matchKnowledgeNodeCandidate(candidates, kp, subjectHint); matched != "" {
+				return matched, nil
+			}
 		}
 	}
 
-	// 1) Fast exact match (subject-scoped when subjectHint is provided)
-	var exactID string
-	if subjectHint == "" {
+	// 3) Fallback by chapter_id: reuse existing primary node bound to this chapter
+	if chapterID != "" {
+		var chNodeID string
 		err := pool.QueryRow(
 			ctx,
 			`SELECT id FROM knowledge_nodes
-			 WHERE name_zh = $1 OR LOWER(name_en) = LOWER($1)
+			 WHERE chapter_id = $1
+			 ORDER BY CASE WHEN id = 'kn_' || $1 THEN 0 ELSE 1 END, created_at ASC
 			 LIMIT 1`,
-			kp,
-		).Scan(&exactID)
-		if err == nil && exactID != "" {
-			return exactID, nil
+			chapterID,
+		).Scan(&chNodeID)
+		if err == nil && chNodeID != "" {
+			return chNodeID, nil
 		}
-	} else {
-		canonSubj := canonicalizeSubjectHint(subjectHint)
+
+		// 4) Idempotent chapter-level auto-create from textbook_chapters + textbooks metadata
+		var (
+			tbID, subjCode, subjZh, subjEn, stage, chTitleZh, chTitleEn, chObjectives, tbTitleZh string
+			gradeLevel                                                                            int
+		)
+		metaErr := pool.QueryRow(
+			ctx,
+			`SELECT tc.textbook_id, tb.subject_code, tb.subject_zh, tb.subject_en, tb.stage, tb.grade_level,
+			        tc.title_zh, tc.title_en, COALESCE(tc.learning_objectives, ''), tb.title_zh
+			 FROM textbook_chapters tc
+			 JOIN textbooks tb ON tb.id = tc.textbook_id
+			 WHERE tc.id = $1
+			 LIMIT 1`,
+			chapterID,
+		).Scan(&tbID, &subjCode, &subjZh, &subjEn, &stage, &gradeLevel, &chTitleZh, &chTitleEn, &chObjectives, &tbTitleZh)
+		if metaErr == nil && tbID != "" {
+			autoNodeID := "kn_" + chapterID
+			desc := strings.TrimSpace(chObjectives)
+			if desc == "" {
+				desc = tbTitleZh + " · " + chTitleZh
+			}
+			if _, insErr := pool.Exec(
+				ctx,
+				`INSERT INTO knowledge_nodes (
+				   id, subject_code, subject_zh, subject_en, name_zh, name_en,
+				   stage, grade_level, textbook_id, chapter_id, difficulty, description
+				 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'medium', $11)
+				 ON CONFLICT (id) DO NOTHING`,
+				autoNodeID, subjCode, subjZh, subjEn, chTitleZh, chTitleEn,
+				stage, gradeLevel, tbID, chapterID, desc,
+			); insErr == nil {
+				return autoNodeID, nil
+			}
+		}
+	}
+
+	// 5) Optional textbook-level fallback when textbookID is provided without chapterID
+	if textbookID != "" && kp != "" {
+		var tbNodeID string
 		err := pool.QueryRow(
 			ctx,
 			`SELECT id FROM knowledge_nodes
-			 WHERE (name_zh = $1 OR LOWER(name_en) = LOWER($1))
-			   AND (
-			     LOWER(subject_code) = LOWER($2)
-			     OR LOWER(subject_code) = LOWER($3)
-			     OR subject_zh = $2
-			     OR LOWER(subject_en) = LOWER($2)
-			   )
+			 WHERE textbook_id = $1
+			 ORDER BY created_at ASC
 			 LIMIT 1`,
-			kp, subjectHint, canonSubj,
-		).Scan(&exactID)
-		if err == nil && exactID != "" {
-			return exactID, nil
+			textbookID,
+		).Scan(&tbNodeID)
+		if err == nil && tbNodeID != "" {
+			return tbNodeID, nil
 		}
 	}
 
-	// 2) Normalized name & rune-safe fallback (subject-scoped when subjectHint is provided)
-	normTarget := NormalizeKnowledgePointName(kp)
-	if normTarget == "" {
-		return "", nil
-	}
-	rows, err := pool.Query(ctx, `SELECT id, subject_code, subject_zh, subject_en, name_zh, name_en FROM knowledge_nodes`)
-	if err != nil {
-		return "", err
-	}
-	defer rows.Close()
-
-	candidates := make([]knowledgeNodeCandidate, 0, 32)
-	for rows.Next() {
-		var c knowledgeNodeCandidate
-		if rows.Scan(&c.ID, &c.SubjectCode, &c.SubjectZh, &c.SubjectEn, &c.NameZh, &c.NameEn) != nil {
-			continue
-		}
-		candidates = append(candidates, c)
-	}
-	return matchKnowledgeNodeCandidate(candidates, kp, subjectHint), nil
+	return "", nil
 }
 
 // RecordKnowledgeObservation updates student_knowledge_mastery for a single observation.
@@ -309,7 +406,13 @@ func RecordKnowledgeObservation(ctx context.Context, pool *pgxpool.Pool, in Know
 	if pool == nil || strings.TrimSpace(in.StudentID) == "" || strings.TrimSpace(in.SchoolID) == "" {
 		return nil, nil
 	}
-	nodeID, err := ResolveKnowledgeNodeID(ctx, pool, in.NodeID, in.KnowledgePointName, in.Subject)
+	nodeID, err := ResolveKnowledgeNodeIDWithContext(ctx, pool, KnowledgeNodeLookup{
+		NodeID:             in.NodeID,
+		KnowledgePointName: in.KnowledgePointName,
+		Subject:            in.Subject,
+		TextbookID:         in.TextbookID,
+		ChapterID:          in.ChapterID,
+	})
 	if err != nil {
 		return nil, err
 	}

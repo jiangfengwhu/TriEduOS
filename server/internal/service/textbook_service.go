@@ -27,8 +27,11 @@ type TextbookService struct {
 	attachmentFinder attachmentBindingFinder
 	pdfHTTPClient    *http.Client
 	gdriveBaseURL    string
+	pdfMirrorBaseURL string
 	warmupMu         sync.Mutex
 	warmupInFlight   map[string]struct{}
+	indexMu          sync.Mutex
+	indexInFlight    map[string]struct{}
 	recorderMu       sync.RWMutex
 	errorRecorder    observability.ErrorRecorder
 }
@@ -80,6 +83,7 @@ func NewTextbookService(repo *repository.TextbookRepository, classRepo *reposito
 		classRepo:      classRepo,
 		store:          store,
 		warmupInFlight: make(map[string]struct{}),
+		indexInFlight:  make(map[string]struct{}),
 	}
 }
 

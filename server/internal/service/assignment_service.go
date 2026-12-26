@@ -1968,15 +1968,28 @@ func (s *AssignmentService) SubmitAssignment(ctx context.Context, student *auth.
 		if len(kps) == 0 && strings.TrimSpace(rec.TitleZh) != "" {
 			kps = []string{strings.TrimSpace(rec.TitleZh)}
 		}
-		obs := make([]KnowledgeObservationInput, 0, len(kps))
+		obs := make([]KnowledgeObservationInput, 0, max(len(kps), 1))
 		for _, kp := range kps {
 			obs = append(obs, KnowledgeObservationInput{
 				StudentID:          student.ID,
 				SchoolID:           student.SchoolID,
 				KnowledgePointName: kp,
 				Subject:            courseSubject,
+				TextbookID:         derefStr(rec.TextbookID),
+				ChapterID:          derefStr(rec.ChapterID),
 				Source:             "quiz_auto_grade",
 				IsCorrect:          passed,
+			})
+		}
+		if len(obs) == 0 && rec.ChapterID != nil && strings.TrimSpace(*rec.ChapterID) != "" {
+			obs = append(obs, KnowledgeObservationInput{
+				StudentID:  student.ID,
+				SchoolID:   student.SchoolID,
+				Subject:    courseSubject,
+				TextbookID: derefStr(rec.TextbookID),
+				ChapterID:  derefStr(rec.ChapterID),
+				Source:     "quiz_auto_grade",
+				IsCorrect:  passed,
 			})
 		}
 		RecordKnowledgeObservationsBestEffort(ctx, s.repo.Pool(), obs, "quiz_auto_grade")
@@ -2282,16 +2295,30 @@ func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.A
 			kps = []string{strings.TrimSpace(titleZh)}
 		}
 		idempBase := fmt.Sprintf("teacher_grade:%s:rev%d", submissionID, revisionCount)
-		obs := make([]KnowledgeObservationInput, 0, len(kps))
+		obs := make([]KnowledgeObservationInput, 0, max(len(kps), 1))
 		for _, kp := range kps {
 			obs = append(obs, KnowledgeObservationInput{
 				StudentID:          studentID,
 				SchoolID:           targetSchoolID,
 				KnowledgePointName: kp,
 				Subject:            courseSubject,
+				TextbookID:         derefStr(textbookID),
+				ChapterID:          derefStr(chapterID),
 				IdempotencyKey:     idempBase,
 				Source:             "teacher_grade",
 				IsCorrect:          passed,
+			})
+		}
+		if len(obs) == 0 && chapterID != nil && strings.TrimSpace(*chapterID) != "" {
+			obs = append(obs, KnowledgeObservationInput{
+				StudentID:      studentID,
+				SchoolID:       targetSchoolID,
+				Subject:        courseSubject,
+				TextbookID:     derefStr(textbookID),
+				ChapterID:      derefStr(chapterID),
+				IdempotencyKey: idempBase,
+				Source:         "teacher_grade",
+				IsCorrect:      passed,
 			})
 		}
 		RecordKnowledgeObservationsBestEffort(ctx, s.repo.Pool(), obs, "teacher_grade")

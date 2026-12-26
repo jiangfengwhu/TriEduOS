@@ -1507,6 +1507,7 @@ export interface MistakeNotebookItem {
   schedulePreview?: Record<FsrsRating, MistakeSchedulePreviewItem>;
   textbookId?: string | null;
   chapterId?: string | null;
+  sourcePage?: number | null;
   textbookTitle?: string | null;
   textbookTitleEn?: string | null;
   chapterTitle?: string | null;
@@ -1522,6 +1523,7 @@ export interface CreateMistakeRequest {
   submissionId?: string | null;
   textbookId?: string | null;
   chapterId?: string | null;
+  sourcePage?: number | null;
   imageKey?: string | null;
   subject: string;
   knowledgePoint: string;
@@ -2290,6 +2292,8 @@ export interface TextbookChapterNode {
   learningObjectives: string;
   keyPoints: string[];
   curriculumStandard: string;
+  startPage?: number | null;
+  endPage?: number | null;
   children: TextbookChapterNode[];
 }
 

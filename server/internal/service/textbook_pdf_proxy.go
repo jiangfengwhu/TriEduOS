@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
@@ -35,6 +36,7 @@ const (
 
 var (
 	reValidGDriveFileID  = regexp.MustCompile(`^[a-zA-Z0-9_-]{10,80}$`)
+	reValidMirrorObjPath = regexp.MustCompile(`^[a-zA-Z0-9._/-]{1,200}$`)
 	errInvalidPDFMagic   = errors.New("upstream payload does not start with %PDF- magic bytes")
 	defaultPDFHTTPClient = newPDFProxyHTTPClient(
 		pdfProxyDialTimeout,
@@ -86,6 +88,14 @@ func (s *TextbookService) SetPDFProxyForTest(baseURL string, client *http.Client
 	}
 }
 
+// SetPDFMirrorForTest overrides the domestic OSS/HTTPS mirror base URL and HTTP client for tests.
+func (s *TextbookService) SetPDFMirrorForTest(mirrorBaseURL string, client *http.Client) {
+	s.pdfMirrorBaseURL = strings.TrimSpace(mirrorBaseURL)
+	if client != nil {
+		s.pdfHTTPClient = client
+	}
+}
+
 func (s *TextbookService) resolveGDriveBaseURL() string {
 	if s.gdriveBaseURL != "" {
 		return s.gdriveBaseURL
@@ -96,6 +106,61 @@ func (s *TextbookService) resolveGDriveBaseURL() string {
 		}
 	}
 	return defaultGDriveDownloadBase
+}
+
+func (s *TextbookService) resolvePDFMirrorBaseURL() string {
+	if s.pdfMirrorBaseURL != "" {
+		return s.pdfMirrorBaseURL
+	}
+	return strings.TrimSpace(os.Getenv("TEXTBOOK_PDF_MIRROR_BASE_URL"))
+}
+
+func buildControlledMirrorURL(mirrorBaseURL, textbookID, sourceType, sourceID string) (string, error) {
+	base := strings.TrimSpace(mirrorBaseURL)
+	if base == "" {
+		return "", apierror.BadRequest("MIRROR_BASE_URL_MISSING", "Domestic textbook PDF mirror base URL is not configured")
+	}
+	u, err := url.Parse(base)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return "", apierror.Internal("Invalid textbook PDF mirror base URL")
+	}
+	// Determine safe relative object path under the configured mirror prefix
+	relPath := strings.TrimSpace(textbookID) + ".pdf"
+	if sourceType == "oss" || sourceType == "mirror" || sourceType == "https" {
+		sid := strings.TrimSpace(sourceID)
+		if sid != "" {
+			if strings.Contains(sid, "..") || strings.HasPrefix(sid, "/") || !reValidMirrorObjPath.MatchString(sid) {
+				return "", apierror.BadRequest("INVALID_PDF_SOURCE_ID", "Invalid textbook mirror object path")
+			}
+			relPath = sid
+		}
+	} else {
+		if strings.Contains(relPath, "..") || !reValidMirrorObjPath.MatchString(relPath) {
+			return "", apierror.BadRequest("INVALID_TEXTBOOK_ID", "Invalid textbook identifier for mirror URL")
+		}
+	}
+	u.Path = strings.TrimRight(u.Path, "/") + "/" + strings.TrimLeft(relPath, "/")
+	u.RawQuery = ""
+	u.Fragment = ""
+	return u.String(), nil
+}
+
+func (s *TextbookService) resolveUpstreamPDFURL(src *repository.TextbookPDFSource) (string, error) {
+	srcType := strings.ToLower(strings.TrimSpace(src.PDFSourceType))
+	mirrorBase := s.resolvePDFMirrorBaseURL()
+
+	switch srcType {
+	case "oss", "mirror", "https":
+		return buildControlledMirrorURL(mirrorBase, src.ID, srcType, src.PDFSourceID)
+	case "gdrive":
+		// Domestic mirror takes precedence over overseas Google Drive when configured.
+		if mirrorBase != "" {
+			return buildControlledMirrorURL(mirrorBase, src.ID, srcType, src.PDFSourceID)
+		}
+		return buildControlledGDriveURL(s.resolveGDriveBaseURL(), strings.TrimSpace(src.PDFSourceID))
+	default:
+		return "", apierror.BadRequest("UNSUPPORTED_PDF_SOURCE", "Unsupported textbook PDF source type")
+	}
 }
 
 func (s *TextbookService) getPDFHTTPClient() *http.Client {
@@ -188,11 +253,8 @@ func (s *TextbookService) ServeTextbookPDF(ctx context.Context, w http.ResponseW
 	if src.PDFSourceType == "local" {
 		return apierror.NotFound("TEXTBOOK_PDF_NOT_CACHED", "Local textbook PDF is not available on disk")
 	}
-	if src.PDFSourceType != "gdrive" {
-		return apierror.BadRequest("UNSUPPORTED_PDF_SOURCE", "Unsupported textbook PDF source type")
-	}
 
-	upstreamURL, err := buildControlledGDriveURL(s.resolveGDriveBaseURL(), strings.TrimSpace(src.PDFSourceID))
+	upstreamURL, err := s.resolveUpstreamPDFURL(src)
 	if err != nil {
 		return err
 	}
@@ -304,7 +366,9 @@ func (s *TextbookService) triggerTextbookPDFWarmup(ctx context.Context, textbook
 		if sp, ok := s.store.(streamPutter); ok {
 			if _, err := sp.PutStream(warmCtx, cacheKey, resp.Body, maxBuiltinTextbookCacheBytes, "application/pdf", filename, validatePDFMagic); err != nil {
 				slog.WarnContext(warmCtx, "textbook_pdf_warmup_store_failed", slog.String("textbookId", textbookID), slog.Any("error", err))
+				return
 			}
+			s.indexExistingBuiltinDocuments(warmCtx, textbookID, cacheKey)
 			return
 		}
 
@@ -318,19 +382,237 @@ func (s *TextbookService) triggerTextbookPDFWarmup(ctx context.Context, textbook
 		}
 		if _, err := s.store.Put(warmCtx, cacheKey, data, "application/pdf", filename); err != nil {
 			slog.WarnContext(warmCtx, "textbook_pdf_warmup_put_failed", slog.String("textbookId", textbookID), slog.Any("error", err))
+			return
+		}
+		s.indexExistingBuiltinDocuments(warmCtx, textbookID, cacheKey)
+	})
+}
+
+func buildOutlineFromChapters(chapters []repository.TextbookChapter) []DocumentOutlineItem {
+	// Never forge sequential 1, 2, 3... page numbers. Only include chapters that have
+	// verified positive StartPage mappings from textbook_chapters or PDF text alignment.
+	outline := make([]DocumentOutlineItem, 0, len(chapters))
+	for _, ch := range chapters {
+		if ch.StartPage == nil || *ch.StartPage <= 0 {
+			continue
+		}
+		title := strings.TrimSpace(ch.TitleZh)
+		if code := strings.TrimSpace(ch.Code); code != "" {
+			title = code + " " + title
+		}
+		if title == "" {
+			continue
+		}
+		level := 0
+		if ch.ParentID != nil && strings.TrimSpace(*ch.ParentID) != "" {
+			level = 1
+		}
+		outline = append(outline, DocumentOutlineItem{
+			Title:      truncateRunes(title, 120),
+			PageNumber: *ch.StartPage,
+			Level:      level,
+		})
+	}
+	return outline
+}
+
+// indexExistingBuiltinDocuments triggers indexing for any unindexed textbook_documents bound to cacheKey.
+func (s *TextbookService) indexExistingBuiltinDocuments(ctx context.Context, textbookID, cacheKey string) {
+	if s.repo == nil || s.repo.Pool() == nil {
+		return
+	}
+	rows, err := s.repo.Pool().Query(
+		ctx,
+		`SELECT id, school_id FROM textbook_documents
+		 WHERE r2_key = $1 AND word_count = 0
+		 LIMIT 10`,
+		cacheKey,
+	)
+	if err != nil {
+		return
+	}
+	type docTarget struct {
+		id       string
+		schoolID string
+	}
+	targets := make([]docTarget, 0)
+	for rows.Next() {
+		var t docTarget
+		if rows.Scan(&t.id, &t.schoolID) == nil {
+			targets = append(targets, t)
+		}
+	}
+	rows.Close()
+	for _, t := range targets {
+		_ = s.IndexBuiltinTextbookDocument(ctx, t.id, textbookID, t.schoolID)
+	}
+}
+
+// triggerBuiltinTextbookIndex runs IndexBuiltinTextbookDocument asynchronously without blocking
+// OpenBuiltinTextbookReader's first-screen response.
+func (s *TextbookService) triggerBuiltinTextbookIndex(ctx context.Context, docID, textbookID, schoolID string) {
+	if s.store == nil || s.repo == nil || s.repo.Pool() == nil {
+		return
+	}
+	key := docID + ":" + textbookID
+	s.indexMu.Lock()
+	if s.indexInFlight == nil {
+		s.indexInFlight = make(map[string]struct{})
+	}
+	if _, running := s.indexInFlight[key]; running {
+		s.indexMu.Unlock()
+		return
+	}
+	s.indexInFlight[key] = struct{}{}
+	s.indexMu.Unlock()
+
+	baseCtx := observability.WithRequestID(context.Background(), observability.RequestIDFromContext(ctx))
+	observability.SafeGo(baseCtx, "textbook-pdf-index", observability.ErrorRecorderFunc(func(errCtx context.Context, rec observability.ServerErrorRecord) {
+		if r := s.getErrorRecorder(); r != nil {
+			r.RecordBackendError(errCtx, rec)
+		}
+	}), func() {
+		defer func() {
+			s.indexMu.Lock()
+			delete(s.indexInFlight, key)
+			s.indexMu.Unlock()
+		}()
+		idxCtx, cancel := context.WithTimeout(baseCtx, 2*time.Minute)
+		defer cancel()
+		if err := s.IndexBuiltinTextbookDocument(idxCtx, docID, textbookID, schoolID); err != nil {
+			slog.WarnContext(idxCtx, "textbook_pdf_index_failed",
+				slog.String("docId", docID),
+				slog.String("textbookId", textbookID),
+				slog.Any("error", err),
+			)
 		}
 	})
 }
 
-func buildOutlineFromChapters(_ []repository.TextbookChapter) []DocumentOutlineItem {
-	// TextbookChapter records do not carry real PDF page mappings; never forge
-	// sequential 1, 2, 3... page numbers that jump to cover/preface pages.
-	// PdfAnnotatorViewer extracts real embedded bookmarks directly via PDF.js.
-	return make([]DocumentOutlineItem, 0)
+// IndexBuiltinTextbookDocument reads the locally cached built-in textbook PDF, extracts real page
+// count & clean text, aligns chapter page ranges, and idempotently writes chapter-bound RAG chunks
+// into textbook_document_chunks while updating textbook_documents metadata.
+func (s *TextbookService) IndexBuiltinTextbookDocument(ctx context.Context, docID, textbookID, schoolID string) error {
+	if s.store == nil || s.repo == nil || s.repo.Pool() == nil {
+		return nil
+	}
+	cacheKey, err := storage.BuildBuiltinTextbookKey(textbookID)
+	if err != nil {
+		return err
+	}
+	obj, err := s.store.Get(ctx, cacheKey)
+	if err != nil || obj == nil || len(obj.Body) == 0 {
+		return nil
+	}
+	if err := validatePDFMagic(obj.Body); err != nil {
+		return err
+	}
+
+	tb, _, flatChapters, err := s.repo.GetTextbookDetail(ctx, textbookID)
+	if err != nil {
+		return err
+	}
+
+	extracted := ExtractPDFTextPages(obj.Body, maxBuiltinPDFParsePages)
+	alignedChapters := AlignChaptersWithPDFPages(flatChapters, extracted.Pages)
+	outline := buildOutlineFromChapters(alignedChapters)
+	chunks := BuildChapterBoundChunks(extracted.Pages, alignedChapters, tb.TitleZh)
+
+	outlineJSON, _ := json.Marshal(outline)
+	scannedPages := extracted.ScannedPages
+	if scannedPages == nil {
+		scannedPages = []int{}
+	}
+	scannedJSON, _ := json.Marshal(scannedPages)
+	isScannedInt := 0
+	parseStatus := "ready"
+	if extracted.IsScanned && len(chunks) == 0 {
+		isScannedInt = 1
+		parseStatus = "needs_ocr"
+	}
+
+	summaryText := tb.CurriculumStandardZh
+	if len(chunks) > 0 {
+		preparsed := make([]PreparsedChunkInput, 0, min(len(chunks), 4))
+		for i := 0; i < len(chunks) && i < 4; i++ {
+			preparsed = append(preparsed, PreparsedChunkInput{
+				PageNumber: chunks[i].PageNumber,
+				Heading:    chunks[i].Heading,
+				Content:    chunks[i].Content,
+			})
+		}
+		if built := BuildSummaryFromChunks(preparsed, 280); built != "" {
+			summaryText = built
+		}
+	}
+
+	now := time.Now().UTC()
+	return repository.WithTxInternal(
+		ctx,
+		s.repo.Pool(),
+		"Failed to start textbook indexing transaction",
+		"Failed to commit textbook indexing",
+		func(tx pgx.Tx) error {
+			// Update chapter start_page / end_page when aligned from real PDF headings
+			for i := range alignedChapters {
+				ac := alignedChapters[i]
+				if ac.StartPage == nil || *ac.StartPage <= 0 {
+					continue
+				}
+				orig := flatChapters[i]
+				changed := orig.StartPage == nil || *orig.StartPage != *ac.StartPage ||
+					(ac.EndPage != nil && (orig.EndPage == nil || *orig.EndPage != *ac.EndPage))
+				if changed {
+					_, _ = tx.Exec(
+						ctx,
+						`UPDATE textbook_chapters SET start_page = $1, end_page = $2 WHERE id = $3`,
+						ac.StartPage, ac.EndPage, ac.ID,
+					)
+				}
+			}
+
+			if _, err := tx.Exec(
+				ctx,
+				`UPDATE textbook_documents
+				 SET page_count = $1,
+				     is_scanned = $2,
+				     scanned_pages_json = $3,
+				     outline_json = $4,
+				     summary_text = $5,
+				     word_count = $6,
+				     file_size = $7,
+				     parse_status = $8,
+				     updated_at = $9
+				 WHERE id = $10 AND school_id = $11`,
+				max(extracted.PageCount, 1), isScannedInt, string(scannedJSON), string(outlineJSON),
+				summaryText, extracted.WordCount, int64(len(obj.Body)), parseStatus, now, docID, schoolID,
+			); err != nil {
+				return apierror.Internal("Failed to update textbook document index metadata")
+			}
+
+			if _, err := tx.Exec(ctx, `DELETE FROM textbook_document_chunks WHERE document_id = $1`, docID); err != nil {
+				return apierror.Internal("Failed to clear stale textbook chunks")
+			}
+			for i, ch := range chunks {
+				if _, err := tx.Exec(
+					ctx,
+					`INSERT INTO textbook_document_chunks (
+					   id, document_id, chunk_index, page_number, chapter_id, heading, content, notes_text, is_ocr, created_at
+					 ) VALUES ($1, $2, $3, $4, $5, $6, $7, '', 0, $8)`,
+					auth.NewID("dch", 10), docID, i, ch.PageNumber, ch.ChapterID, ch.Heading, ch.Content, now,
+				); err != nil {
+					return apierror.Internal("Failed to insert textbook document chunk")
+				}
+			}
+			return nil
+		},
+	)
 }
 
 // OpenBuiltinTextbookReader idempotently finds or creates a school-scoped textbook_documents
 // record bound to a built-in textbook PDF and returns the reader payload compatible with PdfAnnotatorViewer.
+// When the PDF is already cached locally and not yet indexed, it schedules non-blocking background
+// text extraction and chapter-bound RAG chunking so first-screen latency stays under 500ms.
 func (s *TextbookService) OpenBuiltinTextbookReader(ctx context.Context, user *auth.AuthUser, textbookID string) (map[string]any, error) {
 	if user == nil {
 		return nil, apierror.Unauthorized("UNAUTHORIZED", "Authentication required")
@@ -357,6 +639,7 @@ func (s *TextbookService) OpenBuiltinTextbookReader(ctx context.Context, user *a
 	now := time.Now().UTC()
 
 	var docID string
+	var existingWordCount int
 	err = s.repo.Pool().QueryRow(
 		ctx,
 		`INSERT INTO textbook_documents (
@@ -368,14 +651,22 @@ func (s *TextbookService) OpenBuiltinTextbookReader(ctx context.Context, user *a
 		 ON CONFLICT (school_id, r2_key) DO UPDATE SET
 		   textbook_id = EXCLUDED.textbook_id,
 		   filename = EXCLUDED.filename,
+		   outline_json = CASE WHEN textbook_documents.outline_json = '[]' AND EXCLUDED.outline_json <> '[]' THEN EXCLUDED.outline_json ELSE textbook_documents.outline_json END,
 		   file_size = CASE WHEN textbook_documents.file_size <= 0 THEN EXCLUDED.file_size ELSE textbook_documents.file_size END,
 		   updated_at = EXCLUDED.updated_at
-		 RETURNING id`,
+		 RETURNING id, word_count`,
 		auth.NewID("doc", 10), user.SchoolID, user.ID, tb.ID, r2Key, filename,
 		tb.PDFFileSize, string(outlineJSON), tb.CurriculumStandardZh, now,
-	).Scan(&docID)
+	).Scan(&docID, &existingWordCount)
 	if err != nil {
 		return nil, apierror.Internal("Failed to open built-in textbook reader")
+	}
+
+	// Non-blocking background indexing if the PDF is cached locally and hasn't been indexed yet.
+	if existingWordCount == 0 && s.store != nil {
+		if _, headErr := s.store.Head(ctx, r2Key); headErr == nil {
+			s.triggerBuiltinTextbookIndex(ctx, docID, tb.ID, user.SchoolID)
+		}
 	}
 
 	detail, err := s.GetDocumentDetail(ctx, user, docID)
