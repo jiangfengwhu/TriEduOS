@@ -4,12 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 )
+
+// ErrCrossSchoolEnrollment indicates the target class and student do not belong to the same school.
+var ErrCrossSchoolEnrollment = errors.New("cross-school class enrollment forbidden")
 
 // ClassRepository handles PostgreSQL persistence for classes, invite codes, enrollments,
 // student rosters, and class_roster_audit_logs.
@@ -118,6 +122,7 @@ type ClassStudentSummary struct {
 type ActiveInviteRecord struct {
 	ID            string
 	ClassID       string
+	SchoolID      string
 	MaxUses       *int
 	UseCount      int
 	ExpiresAt     *time.Time
@@ -679,13 +684,13 @@ func (r *ClassRepository) FindActiveInviteByCode(ctx context.Context, upperCode 
 	var rec ActiveInviteRecord
 	err := r.pool.QueryRow(
 		ctx,
-		`SELECT ic.id, ic.class_id, ic.max_uses, ic.use_count, ic.expires_at, (gc.archived_at IS NOT NULL)
+		`SELECT ic.id, ic.class_id, COALESCE(gc.school_id, ''), ic.max_uses, ic.use_count, ic.expires_at, (gc.archived_at IS NOT NULL)
 		 FROM class_invite_codes ic
 		 JOIN grades_classes gc ON gc.id = ic.class_id
 		 WHERE UPPER(ic.code) = $1 AND ic.is_active = 1
 		 LIMIT 1`,
 		upperCode,
-	).Scan(&rec.ID, &rec.ClassID, &rec.MaxUses, &rec.UseCount, &rec.ExpiresAt, &rec.ClassArchived)
+	).Scan(&rec.ID, &rec.ClassID, &rec.SchoolID, &rec.MaxUses, &rec.UseCount, &rec.ExpiresAt, &rec.ClassArchived)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -695,7 +700,10 @@ func (r *ClassRepository) FindActiveInviteByCode(ctx context.Context, upperCode 
 	return &rec, nil
 }
 
-func (r *ClassRepository) IsInviteCodeForArchivedClass(ctx context.Context, upperCode string) (bool, error) {
+func (r *ClassRepository) IsInviteCodeForArchivedClass(ctx context.Context, upperCode, schoolID string) (bool, error) {
+	if strings.TrimSpace(schoolID) == "" {
+		return false, nil
+	}
 	if err := RequirePool(r.pool); err != nil {
 		return false, err
 	}
@@ -705,10 +713,10 @@ func (r *ClassRepository) IsInviteCodeForArchivedClass(ctx context.Context, uppe
 		`SELECT (gc.archived_at IS NOT NULL)
 		 FROM class_invite_codes ic
 		 JOIN grades_classes gc ON gc.id = ic.class_id
-		 WHERE UPPER(ic.code) = $1
+		 WHERE UPPER(ic.code) = $1 AND gc.school_id = $2
 		 ORDER BY ic.created_at DESC
 		 LIMIT 1`,
-		upperCode,
+		upperCode, schoolID,
 	).Scan(&archived)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
@@ -728,6 +736,25 @@ func (r *ClassRepository) EnrollStudentByInvite(
 		return false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+
+	var sameSchool int
+	err = tx.QueryRow(
+		ctx,
+		`SELECT 1
+		 FROM grades_classes gc
+		 JOIN users u ON u.id = $2
+		 WHERE gc.id = $1
+		   AND COALESCE(gc.school_id, '') <> ''
+		   AND gc.school_id = u.school_id
+		 LIMIT 1`,
+		classID, studentID,
+	).Scan(&sameSchool)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, ErrCrossSchoolEnrollment
+	}
+	if err != nil {
+		return false, err
+	}
 
 	var existingID string
 	err = tx.QueryRow(

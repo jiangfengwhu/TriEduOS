@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/csv"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -338,15 +339,21 @@ func (s *ClassService) JoinClassByCode(ctx context.Context, student *auth.AuthUs
 	if code == "" {
 		return nil, apierror.BadRequest("INVALID_CODE", "Invite code is required")
 	}
+	if student == nil || strings.TrimSpace(student.SchoolID) == "" {
+		return nil, apierror.NotFound("INVALID_INVITE_CODE", "Invite code is invalid or expired")
+	}
 
 	invite, err := s.classRepo.FindActiveInviteByCode(ctx, code)
 	if err != nil {
 		return nil, err
 	}
 	if invite == nil {
-		if archived, aErr := s.classRepo.IsInviteCodeForArchivedClass(ctx, code); aErr == nil && archived {
+		if archived, aErr := s.classRepo.IsInviteCodeForArchivedClass(ctx, code, student.SchoolID); aErr == nil && archived {
 			return nil, apierror.BadRequest("CLASS_ARCHIVED", "This class has been archived and is no longer accepting new enrollments")
 		}
+		return nil, apierror.NotFound("INVALID_INVITE_CODE", "Invite code is invalid or expired")
+	}
+	if strings.TrimSpace(invite.SchoolID) == "" || invite.SchoolID != student.SchoolID {
 		return nil, apierror.NotFound("INVALID_INVITE_CODE", "Invite code is invalid or expired")
 	}
 	if invite.ClassArchived {
@@ -361,6 +368,9 @@ func (s *ClassService) JoinClassByCode(ctx context.Context, student *auth.AuthUs
 
 	alreadyEnrolled, err := s.classRepo.EnrollStudentByInvite(ctx, auth.NewID("enr", 10), invite.ClassID, student.ID, invite.ID, code)
 	if err != nil {
+		if errors.Is(err, repository.ErrCrossSchoolEnrollment) {
+			return nil, apierror.NotFound("INVALID_INVITE_CODE", "Invite code is invalid or expired")
+		}
 		return nil, err
 	}
 

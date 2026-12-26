@@ -125,7 +125,7 @@ func (h *AuthHandler) writeSessionAndVaultCookies(c *gin.Context, sessionCookie,
 
 func (h *AuthHandler) Register(c *gin.Context) {
 	var body service.RegisterInput
-	if !h.bindJSON(c, &body, false) {
+	if !h.bindJSONWithLimit(c, &body, false, middleware.AuthJSONBodyLimitBytes) {
 		return
 	}
 	existingVault := h.readVaultWithCurrentSession(c)
@@ -145,7 +145,7 @@ func (h *AuthHandler) Register(c *gin.Context) {
 
 func (h *AuthHandler) Login(c *gin.Context) {
 	var body service.LoginInput
-	if !h.bindJSON(c, &body, false) {
+	if !h.bindJSONWithLimit(c, &body, false, middleware.AuthJSONBodyLimitBytes) {
 		return
 	}
 	existingVault := h.readVaultWithCurrentSession(c)
@@ -437,7 +437,7 @@ func (h *AuthHandler) ForgotPassword(c *gin.Context) {
 	var body struct {
 		Email string `json:"email"`
 	}
-	if !h.bindJSON(c, &body, false) {
+	if !h.bindJSONWithLimit(c, &body, false, middleware.AuthJSONBodyLimitBytes) {
 		return
 	}
 
@@ -496,7 +496,7 @@ func (h *AuthHandler) ResetPassword(c *gin.Context) {
 		Token       string `json:"token"`
 		NewPassword string `json:"newPassword"`
 	}
-	if !h.bindJSON(c, &body, false) {
+	if !h.bindJSONWithLimit(c, &body, false, middleware.AuthJSONBodyLimitBytes) {
 		return
 	}
 	err := h.authSvc.ResetPassword(c.Request.Context(), body.Token, body.NewPassword)

@@ -17,11 +17,17 @@ import (
 )
 
 const (
-	sessionTTL           = 7 * 24 * time.Hour
-	parentLinkTTL        = 7 * 24 * time.Hour
-	passwordResetTTL     = 30 * time.Minute
-	resetRateWindow      = 15 * time.Minute
-	resetRateMaxRequests = 5
+	sessionTTL                  = 7 * 24 * time.Hour
+	parentLinkTTL               = 7 * 24 * time.Hour
+	passwordResetTTL            = 30 * time.Minute
+	resetRateWindow             = 15 * time.Minute
+	resetRateMaxRequests        = 5
+	loginRateWindow             = 15 * time.Minute
+	loginRateMaxRequests        = 10
+	registerRateWindow          = 15 * time.Minute
+	registerRateMaxRequests     = 5
+	resetConfirmRateWindow      = 15 * time.Minute
+	resetConfirmRateMaxRequests = 5
 )
 
 var (
@@ -115,13 +121,28 @@ type AuthService struct {
 	classRepo ClassAuthzStore
 	auditSvc  *AuditService
 
-	resetRateLimiter *middleware.BoundedRateLimiter
-	now              func() time.Time
-	onResetAudit     func(entry StudentPasswordResetAuditEntry)
+	resetRateLimiter        *middleware.BoundedRateLimiter
+	loginRateLimiter        *middleware.BoundedRateLimiter
+	registerRateLimiter     *middleware.BoundedRateLimiter
+	resetConfirmRateLimiter *middleware.BoundedRateLimiter
+	now                     func() time.Time
+	onResetAudit            func(entry StudentPasswordResetAuditEntry)
 }
 
 func (s *AuthService) SetAuditService(auditSvc *AuditService) {
 	s.auditSvc = auditSvc
+}
+
+// SetClock overrides the time source for AuthService and all internal rate limiters.
+func (s *AuthService) SetClock(fn func() time.Time) {
+	if s == nil || fn == nil {
+		return
+	}
+	s.now = fn
+	s.resetRateLimiter.SetClock(fn)
+	s.loginRateLimiter.SetClock(fn)
+	s.registerRateLimiter.SetClock(fn)
+	s.resetConfirmRateLimiter.SetClock(fn)
 }
 
 func NewAuthService(authRepo *repository.AuthRepository, classRepo *repository.ClassRepository) *AuthService {
@@ -130,13 +151,22 @@ func NewAuthService(authRepo *repository.AuthRepository, classRepo *repository.C
 
 func NewAuthServiceWithStores(authRepo AuthStore, classRepo ClassAuthzStore) *AuthService {
 	nowFn := func() time.Time { return time.Now().UTC() }
-	rl := middleware.NewBoundedRateLimiter(resetRateMaxRequests, resetRateWindow, middleware.DefaultMaxRateLimitEntries)
-	rl.SetClock(nowFn)
+	resetRL := middleware.NewBoundedRateLimiter(resetRateMaxRequests, resetRateWindow, middleware.DefaultMaxRateLimitEntries)
+	resetRL.SetClock(nowFn)
+	loginRL := middleware.NewBoundedRateLimiter(loginRateMaxRequests, loginRateWindow, middleware.DefaultMaxRateLimitEntries)
+	loginRL.SetClock(nowFn)
+	registerRL := middleware.NewBoundedRateLimiter(registerRateMaxRequests, registerRateWindow, middleware.DefaultMaxRateLimitEntries)
+	registerRL.SetClock(nowFn)
+	resetConfirmRL := middleware.NewBoundedRateLimiter(resetConfirmRateMaxRequests, resetConfirmRateWindow, middleware.DefaultMaxRateLimitEntries)
+	resetConfirmRL.SetClock(nowFn)
 	return &AuthService{
-		authRepo:         authRepo,
-		classRepo:        classRepo,
-		resetRateLimiter: rl,
-		now:              nowFn,
+		authRepo:                authRepo,
+		classRepo:               classRepo,
+		resetRateLimiter:        resetRL,
+		loginRateLimiter:        loginRL,
+		registerRateLimiter:     registerRL,
+		resetConfirmRateLimiter: resetConfirmRL,
+		now:                     nowFn,
 	}
 }
 
@@ -244,6 +274,11 @@ func (s *AuthService) Register(ctx context.Context, input RegisterInput) (*auth.
 	if email == "" || !emailRegex.MatchString(email) {
 		return nil, "", apierror.BadRequest("INVALID_EMAIL", "Please provide a valid email address")
 	}
+	if s.registerRateLimiter != nil {
+		if allowed, _ := s.registerRateLimiter.Allow("register:email:" + email); !allowed {
+			return nil, "", apierror.TooManyRequests("RATE_LIMITED", "Too many registration attempts. Please try again later.")
+		}
+	}
 	if len(input.Password) < 8 {
 		return nil, "", apierror.BadRequest("WEAK_PASSWORD", "Password must be at least 8 characters long")
 	}
@@ -313,6 +348,11 @@ func (s *AuthService) Login(ctx context.Context, input LoginInput) (*auth.AuthUs
 	email := strings.ToLower(strings.TrimSpace(input.Email))
 	if email == "" || input.Password == "" {
 		return nil, "", apierror.BadRequest("MISSING_CREDENTIALS", "Email and password are required")
+	}
+	if s.loginRateLimiter != nil {
+		if allowed, _ := s.loginRateLimiter.Allow("login:email:" + email); !allowed {
+			return nil, "", apierror.TooManyRequests("RATE_LIMITED", "Too many login attempts. Please try again later.")
+		}
 	}
 
 	rec, err := s.authRepo.FindUserWithCredentialsByEmail(ctx, email)
@@ -897,6 +937,11 @@ func (s *AuthService) ResetPassword(ctx context.Context, rawToken, newPassword s
 	}
 
 	tokenHash := auth.HashSessionToken(token)
+	if s.resetConfirmRateLimiter != nil {
+		if allowed, _ := s.resetConfirmRateLimiter.Allow("reset-password:token:" + tokenHash); !allowed {
+			return apierror.TooManyRequests("RATE_LIMITED", "Too many password reset attempts. Please try again later.")
+		}
+	}
 	row, err := s.authRepo.FindPasswordResetToken(ctx, tokenHash)
 	if err != nil {
 		return err
@@ -1176,6 +1221,9 @@ func (s *AuthService) RedeemParentLinkCode(ctx context.Context, parent *auth.Aut
 	if code == "" {
 		return nil, apierror.BadRequest("INVALID_CODE", "Parent link code is required")
 	}
+	if parent == nil || strings.TrimSpace(parent.SchoolID) == "" {
+		return nil, apierror.New(http.StatusNotFound, "INVALID_LINK_CODE", "Link code is invalid, used, or expired")
+	}
 	validRel := "guardian"
 	if relationship == "mother" || relationship == "father" || relationship == "guardian" {
 		validRel = relationship
@@ -1186,7 +1234,7 @@ func (s *AuthService) RedeemParentLinkCode(ctx context.Context, parent *auth.Aut
 		return nil, err
 	}
 	now := s.now()
-	if rec == nil || !rec.ExpiresAt.After(now) {
+	if rec == nil || strings.TrimSpace(rec.StudentSchoolID) == "" || rec.StudentSchoolID != parent.SchoolID || !rec.ExpiresAt.After(now) {
 		return nil, apierror.New(http.StatusNotFound, "INVALID_LINK_CODE", "Link code is invalid, used, or expired")
 	}
 
@@ -1202,6 +1250,9 @@ func (s *AuthService) RedeemParentLinkCode(ctx context.Context, parent *auth.Aut
 	}
 
 	if err := s.authRepo.RedeemParentLinkCode(ctx, auth.NewID("psl", 10), rec.ID, parent.ID, rec.StudentUserID, validRel, now); err != nil {
+		if errors.Is(err, repository.ErrParentLinkCrossSchool) {
+			return nil, apierror.New(http.StatusNotFound, "INVALID_LINK_CODE", "Link code is invalid, used, or expired")
+		}
 		if errors.Is(err, repository.ErrParentLinkCodeLimitReached) {
 			return nil, apierror.BadRequest("LINK_CODE_LIMIT_REACHED", "Parent link code usage limit has been reached")
 		}
