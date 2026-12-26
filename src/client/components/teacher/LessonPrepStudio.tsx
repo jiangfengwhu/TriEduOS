@@ -8,9 +8,11 @@ import {
   Clock,
   Download,
   Eye,
+  FileEdit,
   FilePlus2,
   FileText,
   Layers,
+  LayoutList,
   Loader2,
   Paperclip,
   Pencil,
@@ -67,6 +69,14 @@ import { InlineErrorAlert } from "../ui/InlineErrorAlert";
 import { EmptyState } from "../ui/EmptyState";
 import { CardListSkeleton, ContentFadeIn } from "../ui/Skeleton";
 import { InlineAIPolishTextarea } from "../common/InlineAIPolishTextarea";
+import { LessonPlanRichEditor } from "./LessonPlanRichEditor";
+import {
+  extractStructuredFieldsFromMarkdown,
+  hasRichDocMarker,
+  lessonPlanToMarkdown,
+  stripRichDocMarker,
+  withRichDocMarker,
+} from "../../lib/lesson-plan-document";
 import { resolvePreferredClassId } from "./useSelectedClassId";
 
 export function resolveInitialLessonPrepClass(
@@ -184,6 +194,10 @@ export function LessonPrepStudio({
   const [objectivesText, setObjectivesText] = useState<string>("");
   const [keyPointsText, setKeyPointsText] = useState<string>("");
   const [difficultPointsText, setDifficultPointsText] = useState<string>("");
+  const [editorMode, setEditorMode] = useState<"rich" | "structured">("rich");
+  const [richDocMarkdown, setRichDocMarkdown] = useState<string>("");
+  const [richDocSyncKey, setRichDocSyncKey] = useState<number>(0);
+  const [richDocTouched, setRichDocTouched] = useState<boolean>(false);
 
   const lessonDraftConsumer = useWorkspaceDraftConsumer({
     sourceId: "teacher-lesson-prep",
@@ -247,6 +261,36 @@ export function LessonPrepStudio({
       } else if (typeof values.difficultPoints === "string") {
         setDifficultPointsText(values.difficultPoints);
       }
+      const nextTopic = typeof values.topic === "string" && values.topic.trim() ? values.topic.trim() : topic;
+      const nextObjArr = Array.isArray(values.objectives)
+        ? values.objectives.map(String)
+        : typeof values.objectives === "string"
+          ? values.objectives.split("\n").map((s) => s.trim()).filter(Boolean)
+          : objectivesText.split("\n").map((s) => s.trim()).filter(Boolean);
+      const nextKpArr = Array.isArray(values.keyPoints)
+        ? values.keyPoints.map(String)
+        : typeof values.keyPoints === "string"
+          ? values.keyPoints.split("\n").map((s) => s.trim()).filter(Boolean)
+          : keyPointsText.split("\n").map((s) => s.trim()).filter(Boolean);
+      const nextDiffArr = Array.isArray(values.difficultPoints)
+        ? values.difficultPoints.map(String)
+        : typeof values.difficultPoints === "string"
+          ? values.difficultPoints.split("\n").map((s) => s.trim()).filter(Boolean)
+          : difficultPointsText.split("\n").map((s) => s.trim()).filter(Boolean);
+      const nextNotes = typeof values.notes === "string" ? values.notes : notes;
+      setRichDocMarkdown(
+        lessonPlanToMarkdown({
+          topic: nextTopic,
+          objectives: nextObjArr,
+          keyPoints: nextKpArr,
+          difficultPoints: nextDiffArr,
+          teachingFlow,
+          exercises,
+          layeredPlan,
+          notes: nextNotes,
+        }),
+      );
+      setRichDocSyncKey((k) => k + 1);
       return true;
     },
   });
@@ -295,6 +339,7 @@ export function LessonPrepStudio({
     (override?: {
       topic?: string;
       notes?: string;
+      richDocMarkdown?: string;
       objectivesText?: string;
       keyPointsText?: string;
       difficultPointsText?: string;
@@ -307,6 +352,7 @@ export function LessonPrepStudio({
       JSON.stringify({
         topic: override?.topic ?? topic,
         notes: override?.notes ?? notes,
+        richDocMarkdown: override?.richDocMarkdown ?? richDocMarkdown,
         objectivesText: override?.objectivesText ?? objectivesText,
         keyPointsText: override?.keyPointsText ?? keyPointsText,
         difficultPointsText: override?.difficultPointsText ?? difficultPointsText,
@@ -324,6 +370,7 @@ export function LessonPrepStudio({
       keyPointsText,
       notes,
       objectivesText,
+      richDocMarkdown,
       teachingFlow,
       textbookId,
       topic,
@@ -454,15 +501,41 @@ export function LessonPrepStudio({
       autoFilledKeyPointsRef.current = nextKeyPoints;
     }
     setPendingChapterSync(null);
+    const nextRichMd = lessonPlanToMarkdown({
+      topic: nextTopic,
+      objectives: (nextObjectives || objectivesText).split("\n").map((s) => s.trim()).filter(Boolean),
+      keyPoints: (nextKeyPoints || keyPointsText).split("\n").map((s) => s.trim()).filter(Boolean),
+      difficultPoints: difficultPointsText.split("\n").map((s) => s.trim()).filter(Boolean),
+      teachingFlow,
+      exercises,
+      layeredPlan,
+      notes,
+    });
+    setRichDocMarkdown(nextRichMd);
+    setRichDocSyncKey((k) => k + 1);
+    setRichDocTouched(false);
     baselineSnapshotRef.current = serializeEditorState({
       topic: nextTopic,
+      richDocMarkdown: nextRichMd,
       objectivesText: nextObjectives || objectivesText,
       keyPointsText: nextKeyPoints || keyPointsText,
       textbookId: textbook.id,
       chapterId: chapter.id,
     });
     onConsumeLaunchContext?.();
-  }, [launchContext, locale, onConsumeLaunchContext, serializeEditorState, objectivesText, keyPointsText]);
+  }, [
+    launchContext,
+    locale,
+    onConsumeLaunchContext,
+    serializeEditorState,
+    objectivesText,
+    keyPointsText,
+    difficultPointsText,
+    teachingFlow,
+    exercises,
+    layeredPlan,
+    notes,
+  ]);
 
   function resetToBlank() {
     setEditingId(null);
@@ -470,6 +543,9 @@ export function LessonPrepStudio({
     setChapterId(null);
     setTopic("");
     setNotes("");
+    setRichDocMarkdown("");
+    setRichDocSyncKey((k) => k + 1);
+    setRichDocTouched(false);
     setObjectivesText("");
     setKeyPointsText("");
     setDifficultPointsText("");
@@ -487,6 +563,7 @@ export function LessonPrepStudio({
     baselineSnapshotRef.current = serializeEditorState({
       topic: "",
       notes: "",
+      richDocMarkdown: "",
       objectivesText: "",
       keyPointsText: "",
       difficultPointsText: "",
@@ -502,6 +579,19 @@ export function LessonPrepStudio({
     const nextObjectives = plan.objectives.join("\n");
     const nextKeyPoints = plan.keyPoints.join("\n");
     const nextDifficult = plan.difficultPoints.join("\n");
+    const nextRichMd = lessonPlanToMarkdown({
+      topic: plan.topic,
+      subject: plan.subject,
+      gradeLevel: plan.gradeLevel,
+      durationMinutes: plan.durationMinutes,
+      objectives: plan.objectives,
+      keyPoints: plan.keyPoints,
+      difficultPoints: plan.difficultPoints,
+      teachingFlow: plan.teachingFlow,
+      exercises: plan.differentiatedExercises,
+      layeredPlan: plan.layeredPlan ?? null,
+      notes: plan.notes,
+    });
     setEditingId(plan.id);
     setClassId(plan.classId ?? "");
     setTextbookId(plan.textbookId ?? null);
@@ -511,6 +601,9 @@ export function LessonPrepStudio({
     setTopic(plan.topic);
     setDurationMinutes(plan.durationMinutes);
     setNotes(plan.notes);
+    setRichDocMarkdown(nextRichMd);
+    setRichDocSyncKey((k) => k + 1);
+    setRichDocTouched(hasRichDocMarker(plan.notes));
     setObjectivesText(nextObjectives);
     setKeyPointsText(nextKeyPoints);
     setDifficultPointsText(nextDifficult);
@@ -528,6 +621,7 @@ export function LessonPrepStudio({
     baselineSnapshotRef.current = serializeEditorState({
       topic: plan.topic,
       notes: plan.notes,
+      richDocMarkdown: nextRichMd,
       objectivesText: nextObjectives,
       keyPointsText: nextKeyPoints,
       difficultPointsText: nextDifficult,
@@ -594,6 +688,22 @@ export function LessonPrepStudio({
       setTeachingFlow(res.draft.teachingFlow);
       setExercises(res.draft.differentiatedExercises);
       setLayeredPlan(res.draft.layeredPlan ?? null);
+      const generatedMd = lessonPlanToMarkdown({
+        topic: topic.trim(),
+        subject: subject.trim(),
+        gradeLevel,
+        durationMinutes,
+        objectives: res.draft.objectives,
+        keyPoints: res.draft.keyPoints,
+        difficultPoints: res.draft.difficultPoints,
+        teachingFlow: res.draft.teachingFlow,
+        exercises: res.draft.differentiatedExercises,
+        layeredPlan: res.draft.layeredPlan ?? null,
+        notes: "",
+      });
+      setRichDocMarkdown(generatedMd);
+      setRichDocSyncKey((k) => k + 1);
+      setRichDocTouched(true);
       setAiMeta({ provider: res.provider, model: res.model });
       setAiDegradation(extractAIDegradation(res));
     } catch (err) {
@@ -605,6 +715,42 @@ export function LessonPrepStudio({
     }
   }
 
+  function handleSwitchEditorMode(nextMode: "rich" | "structured") {
+    if (nextMode === editorMode) return;
+    if (nextMode === "structured") {
+      if (richDocTouched && richDocMarkdown.trim()) {
+        const extracted = extractStructuredFieldsFromMarkdown(richDocMarkdown, {
+          objectives: objectivesText.split("\n").map((s) => s.trim()).filter(Boolean),
+          keyPoints: keyPointsText.split("\n").map((s) => s.trim()).filter(Boolean),
+          difficultPoints: difficultPointsText.split("\n").map((s) => s.trim()).filter(Boolean),
+          teachingFlow,
+        });
+        setObjectivesText(extracted.objectives.join("\n"));
+        setKeyPointsText(extracted.keyPoints.join("\n"));
+        setDifficultPointsText(extracted.difficultPoints.join("\n"));
+        setTeachingFlow(extracted.teachingFlow);
+        setNotes(withRichDocMarker(richDocMarkdown));
+      }
+    } else {
+      const nextMd = lessonPlanToMarkdown({
+        topic: topic.trim(),
+        subject: subject.trim(),
+        gradeLevel,
+        durationMinutes,
+        objectives: objectivesText.split("\n").map((s) => s.trim()).filter(Boolean),
+        keyPoints: keyPointsText.split("\n").map((s) => s.trim()).filter(Boolean),
+        difficultPoints: difficultPointsText.split("\n").map((s) => s.trim()).filter(Boolean),
+        teachingFlow,
+        exercises,
+        layeredPlan,
+        notes,
+      });
+      setRichDocMarkdown(nextMd);
+      setRichDocSyncKey((k) => k + 1);
+    }
+    setEditorMode(nextMode);
+  }
+
   async function handleSavePlan(e: SubmitEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!subject.trim() || !topic.trim()) return;
@@ -613,15 +759,7 @@ export function LessonPrepStudio({
     setErrorInfo(null);
     setNotice(null);
     try {
-      const payload = {
-        classId: classId || null,
-        textbookId: textbookId || null,
-        chapterId: chapterId || null,
-        stage: inferStage(gradeLevel),
-        gradeLevel,
-        subject: subject.trim(),
-        topic: topic.trim(),
-        durationMinutes,
+      const fallbackStructured = {
         objectives: objectivesText
           .split("\n")
           .map((s) => s.trim())
@@ -635,10 +773,32 @@ export function LessonPrepStudio({
           .map((s) => s.trim())
           .filter(Boolean),
         teachingFlow,
+      };
+      const syncedStructured =
+        richDocTouched && richDocMarkdown.trim()
+          ? extractStructuredFieldsFromMarkdown(richDocMarkdown, fallbackStructured)
+          : fallbackStructured;
+      const persistedNotes =
+        richDocTouched && richDocMarkdown.trim()
+          ? withRichDocMarker(richDocMarkdown)
+          : notes.trim();
+      const payload = {
+        classId: classId || null,
+        textbookId: textbookId || null,
+        chapterId: chapterId || null,
+        stage: inferStage(gradeLevel),
+        gradeLevel,
+        subject: subject.trim(),
+        topic: topic.trim(),
+        durationMinutes,
+        objectives: syncedStructured.objectives,
+        keyPoints: syncedStructured.keyPoints,
+        difficultPoints: syncedStructured.difficultPoints,
+        teachingFlow: syncedStructured.teachingFlow,
         differentiatedExercises: exercises,
         layeredPlan,
         attachmentKeys,
-        notes: notes.trim(),
+        notes: persistedNotes,
         aiProvider: aiMeta.provider ?? null,
         aiModel: aiMeta.model ?? null,
       };
@@ -649,8 +809,19 @@ export function LessonPrepStudio({
         const res = await createLessonPlan(payload);
         setEditingId(res.lessonPlan.id);
       }
+      setNotes(persistedNotes);
+      setObjectivesText(syncedStructured.objectives.join("\n"));
+      setKeyPointsText(syncedStructured.keyPoints.join("\n"));
+      setDifficultPointsText(syncedStructured.difficultPoints.join("\n"));
+      setTeachingFlow(syncedStructured.teachingFlow);
       setNotice(t.teacher.lpSavedSuccess);
-      baselineSnapshotRef.current = serializeEditorState();
+      baselineSnapshotRef.current = serializeEditorState({
+        notes: persistedNotes,
+        objectivesText: syncedStructured.objectives.join("\n"),
+        keyPointsText: syncedStructured.keyPoints.join("\n"),
+        difficultPointsText: syncedStructured.difficultPoints.join("\n"),
+        teachingFlow: syncedStructured.teachingFlow,
+      });
       await loadPlans();
     } catch (err) {
       const info = getLocalizedErrorInfo(err, t);
@@ -793,11 +964,29 @@ export function LessonPrepStudio({
       teachingFlow,
       exercises,
       layeredPlan,
-      notes: notes.trim(),
+      notes: richDocTouched && richDocMarkdown.trim() ? withRichDocMarker(richDocMarkdown) : notes.trim(),
     };
   }
 
   function exportLessonPlanMarkdown(data: ReturnType<typeof buildCurrentPlanSnapshot>) {
+    if (hasRichDocMarker(data.notes)) {
+      const cleanBody = stripRichDocMarker(data.notes).trim();
+      const metaLine = `- **学科**：${data.subject} | **年级**：${formatGradeLevel(data.gradeLevel, locale)} | **课时**：${data.durationMinutes} 分钟`;
+      const content = cleanBody.startsWith("# ")
+        ? `${cleanBody}\n\n---\n${metaLine}\n`
+        : `# ${data.topic}\n\n${metaLine}\n\n${cleanBody}\n`;
+      const blob = new Blob([content], { type: "text/markdown;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${data.topic.replace(/[\\/:*?"<>|]/g, "_")}_教案.md`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      return;
+    }
+
     const lines: string[] = [];
     lines.push(`# ${data.topic}`);
     lines.push("");
@@ -1278,6 +1467,79 @@ export function LessonPrepStudio({
               />
             )}
 
+            {/* 编辑器视图模式切换（默认：富文本 AI 教案编辑器；支持无缝切换结构化字段） */}
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/60 px-3 py-2">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--ink-primary)]">
+                <FileEdit className="h-3.5 w-3.5 text-[var(--role-accent-fg)]" aria-hidden="true" />
+                <span>{locale === "zh-CN" ? "教案正文编辑器" : "Lesson Plan Editor"}</span>
+                <span className="hidden text-[11px] font-normal text-[var(--ink-muted)] sm:inline">
+                  {editorMode === "rich"
+                    ? locale === "zh-CN"
+                      ? "· 支持富文本排版、划词 AI 与 / 斜杠生成"
+                      : "· Rich text, selection AI & / slash commands"
+                    : locale === "zh-CN"
+                      ? "· 结构化字段与分层练习微调"
+                      : "· Structured fields & layered exercises"}
+                </span>
+              </div>
+              <div
+                role="tablist"
+                aria-label={locale === "zh-CN" ? "教案编辑模式" : "Lesson editor mode"}
+                className="inline-flex rounded-lg bg-[var(--surface-card)] p-0.5 shadow-2xs ring-1 ring-[var(--surface-border)]"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={editorMode === "rich"}
+                  data-testid="lesson-editor-mode-rich"
+                  onClick={() => handleSwitchEditorMode("rich")}
+                  className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold transition ${
+                    editorMode === "rich"
+                      ? "bg-[var(--role-primary)] text-white"
+                      : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                  }`}
+                >
+                  <FileEdit className="h-3 w-3" aria-hidden="true" />
+                  <span>{locale === "zh-CN" ? "富文本教案" : "Rich Editor"}</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={editorMode === "structured"}
+                  data-testid="lesson-editor-mode-structured"
+                  onClick={() => handleSwitchEditorMode("structured")}
+                  className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold transition ${
+                    editorMode === "structured"
+                      ? "bg-[var(--role-primary)] text-white"
+                      : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                  }`}
+                >
+                  <LayoutList className="h-3 w-3" aria-hidden="true" />
+                  <span>{locale === "zh-CN" ? "结构化字段" : "Structured"}</span>
+                </button>
+              </div>
+            </div>
+
+            {editorMode === "rich" ? (
+              <LessonPlanRichEditor
+                markdown={richDocMarkdown}
+                syncKey={richDocSyncKey}
+                onChange={(nextMd) => {
+                  setRichDocMarkdown(nextMd);
+                  setRichDocTouched(true);
+                }}
+                context={{
+                  subject: subject.trim() || t.common.defaultSubjectMath,
+                  gradeLevel,
+                  topic: topic.trim(),
+                  durationMinutes,
+                }}
+                aiSettings={aiSettings}
+                userId={currentUserId}
+                disabled={saving}
+              />
+            ) : (
+              <div className="space-y-3">
             {/* Layered Lesson Plan Tabs (General / Basic / Standard / Challenge) */}
             <div className="rounded-xl border border-[var(--role-border)] bg-[var(--role-soft)]/45 px-3 py-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1699,11 +1961,13 @@ export function LessonPrepStudio({
                 placeholder={t.teacher.lpNotesPlaceholder}
                 contextHint={locale === "en" ? "Lesson Plan Teaching Notes" : "教案备注与课堂反思"}
                 testId="lesson-prep-notes-polish"
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3.5 py-2 text-sm text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
               />
             </div>
+              </div>
+            )}
 
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--surface-border)] pt-3">
               <div>
                 {notice && (
                   <p className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
@@ -1729,7 +1993,7 @@ export function LessonPrepStudio({
                   type="button"
                   disabled={!topic.trim()}
                   onClick={() => exportLessonPlanMarkdown(buildCurrentPlanSnapshot())}
-                  className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                  className="inline-flex items-center gap-1 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-3 py-2 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] disabled:opacity-50"
                 >
                   <Download className="h-3.5 w-3.5" />
                   <span>{locale === "zh-CN" ? "导出 Markdown" : "Export .md"}</span>
@@ -1738,7 +2002,7 @@ export function LessonPrepStudio({
                   type="button"
                   disabled={!topic.trim()}
                   onClick={() => handlePrintHandout(buildCurrentPlanSnapshot())}
-                  className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                  className="inline-flex items-center gap-1 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-3 py-2 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] disabled:opacity-50"
                 >
                   <Printer className="h-3.5 w-3.5" />
                   <span>{locale === "zh-CN" ? "打印讲义 / PDF" : "Print / PDF"}</span>
@@ -1807,10 +2071,10 @@ export function LessonPrepStudio({
 
         {/* Right: Saved Lesson Plans & Courseware Upload */}
         <div className="space-y-6 xl:col-span-5">
-          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+          <section className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-5 shadow-2xs">
             <div className="mb-3 flex items-center gap-2">
               <BookOpen className="h-5 w-5 text-[var(--role-soft-ink)]" />
-              <h2 className="text-base font-semibold text-slate-900">
+              <h2 className="text-base font-semibold text-[var(--ink-primary)]">
                 {t.teacher.lpSavedListTitle}
               </h2>
             </div>
@@ -1842,7 +2106,7 @@ export function LessonPrepStudio({
                     className={`rounded-xl border p-3.5 transition ${
                       editingId === plan.id
                         ? "border-[var(--role-primary)] bg-[var(--role-soft)]/50"
-                        : "border-slate-100 bg-slate-50/70"
+                        : "border-[var(--surface-border)] bg-[var(--surface-muted)]/60"
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
@@ -1851,14 +2115,14 @@ export function LessonPrepStudio({
                           <span className="rounded-full bg-[var(--role-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--role-soft-ink)]">
                             {t.stages[plan.stage]} · {formatGradeLevel(plan.gradeLevel, locale)}
                           </span>
-                          <span className="rounded-full bg-slate-200/80 px-2 py-0.5 text-[10px] text-slate-700">
+                          <span className="rounded-full bg-[var(--surface-hover)] px-2 py-0.5 text-[10px] text-[var(--ink-secondary)]">
                             {plan.subject}
                           </span>
-                          <span className="text-[11px] text-slate-500 tabular-nums">
+                          <span className="text-[11px] text-[var(--ink-muted)] tabular-nums">
                             {plan.durationMinutes} {t.teacher.lpMinutesUnit}
                           </span>
                         </div>
-                        <p className="mt-1.5 text-sm font-semibold text-slate-900">{plan.topic}</p>
+                        <p className="mt-1.5 text-sm font-semibold text-[var(--ink-primary)]">{plan.topic}</p>
                         {(plan.textbookTitle || plan.chapterTitle) && (
                           <p className="mt-1 inline-flex items-center gap-1 rounded-md bg-sky-50 px-2 py-0.5 text-[11px] font-medium text-sky-700">
                             <BookOpen className="h-3 w-3" />
@@ -1956,11 +2220,11 @@ export function LessonPrepStudio({
             )}
           </section>
 
-          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+          <section className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-5 shadow-2xs">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Upload className="h-5 w-5 text-[var(--role-soft-ink)]" />
-                <h2 className="text-base font-semibold text-slate-900">
+                <h2 className="text-base font-semibold text-[var(--ink-primary)]">
                   {t.teacher.uploadMaterialTitle}
                 </h2>
               </div>

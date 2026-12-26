@@ -1610,5 +1610,186 @@ html[data-student-focus-mode="true"] #main-content {
   z-index: 2;
 }
 
+/* Lesson Plan TipTap Rich Text Editor Prose (Day #F8F7F4/#FFFFFF & Dark Obsidian #09090B/#111114) */
+.lesson-rich-prose {
+  color: var(--ink-primary);
+  line-height: 1.7;
+  word-break: break-word;
+}
+
+.lesson-rich-prose p {
+  margin: 0.45rem 0;
+}
+
+.lesson-rich-prose p:first-child {
+  margin-top: 0;
+}
+
+.lesson-rich-prose p:last-child {
+  margin-bottom: 0;
+}
+
+.lesson-rich-prose h1 {
+  margin: 0.9rem 0 0.5rem;
+  font-size: 1.35rem;
+  font-weight: 700;
+  line-height: 1.32;
+  letter-spacing: -0.015em;
+  color: var(--ink-primary);
+}
+
+.lesson-rich-prose h2 {
+  margin: 0.85rem 0 0.4rem;
+  padding-bottom: 0.25rem;
+  border-bottom: 1px solid var(--surface-border);
+  font-size: 1.075rem;
+  font-weight: 700;
+  line-height: 1.38;
+  color: var(--ink-primary);
+}
+
+.lesson-rich-prose h3 {
+  margin: 0.7rem 0 0.3rem;
+  font-size: 0.95rem;
+  font-weight: 600;
+  line-height: 1.42;
+  color: var(--role-soft-ink);
+}
+
+.lesson-rich-prose h1:first-child,
+.lesson-rich-prose h2:first-child,
+.lesson-rich-prose h3:first-child {
+  margin-top: 0;
+}
+
+.lesson-rich-prose strong {
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.lesson-rich-prose u {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.lesson-rich-prose s {
+  color: var(--ink-muted);
+}
+
+.lesson-rich-prose code {
+  border-radius: 0.35rem;
+  border: 1px solid var(--surface-border);
+  background-color: var(--surface-muted);
+  padding: 0.1rem 0.35rem;
+  font-size: 0.84em;
+  color: var(--ink-primary);
+}
+
+.lesson-rich-prose ul:not([data-type="taskList"]) {
+  margin: 0.45rem 0;
+  padding-left: 1.35rem;
+  list-style-type: disc;
+}
+
+.lesson-rich-prose ol {
+  margin: 0.45rem 0;
+  padding-left: 1.35rem;
+  list-style-type: decimal;
+}
+
+.lesson-rich-prose li {
+  margin: 0.2rem 0;
+}
+
+.lesson-rich-prose ul[data-type="taskList"] {
+  margin: 0.5rem 0;
+  padding-left: 0;
+  list-style: none;
+}
+
+.lesson-rich-prose ul[data-type="taskList"] li {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  margin: 0.3rem 0;
+}
+
+.lesson-rich-prose ul[data-type="taskList"] li > label {
+  flex: 0 0 auto;
+  margin-top: 0.22rem;
+  user-select: none;
+}
+
+.lesson-rich-prose ul[data-type="taskList"] li > label input[type="checkbox"] {
+  width: 0.95rem;
+  height: 0.95rem;
+  cursor: pointer;
+  accent-color: var(--role-primary);
+}
+
+.lesson-rich-prose ul[data-type="taskList"] li > div {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.lesson-rich-prose ul[data-type="taskList"] li[data-checked="true"] > div {
+  color: var(--ink-muted);
+  text-decoration: line-through;
+}
+
+.lesson-rich-prose blockquote {
+  margin: 0.6rem 0;
+  border-left: 3px solid var(--role-primary);
+  border-radius: 0 0.65rem 0.65rem 0;
+  background-color: var(--role-soft);
+  padding: 0.55rem 0.85rem;
+  color: var(--role-soft-ink);
+}
+
+.lesson-rich-prose hr {
+  margin: 0.9rem 0;
+  border: 0;
+  border-top: 1px solid var(--surface-border);
+}
+
+.lesson-rich-prose table {
+  width: 100%;
+  margin: 0.7rem 0;
+  border-collapse: collapse;
+  overflow: hidden;
+  border-radius: 0.65rem;
+  border: 1px solid var(--surface-border);
+  font-size: 0.84rem;
+}
+
+.lesson-rich-prose th,
+.lesson-rich-prose td {
+  min-width: 4.5rem;
+  border: 1px solid var(--surface-border);
+  padding: 0.45rem 0.65rem;
+  vertical-align: top;
+  text-align: left;
+}
+
+.lesson-rich-prose th {
+  background-color: var(--surface-muted);
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.lesson-rich-prose td {
+  background-color: var(--surface-card);
+  color: var(--ink-secondary);
+}
+
+.lesson-rich-prose .is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  pointer-events: none;
+  color: var(--ink-muted);
+}
+
+
 
 
