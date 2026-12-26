@@ -297,8 +297,8 @@ func TestWave16_StudyGroupsTargetingLatePolicyAndDualReminders(t *testing.T) {
 	if len(gbAsgs) != 1 || gbAsgs[0].TargetStudentCount != 2 || gbAsgs[0].CompletionRate != 50 {
 		t.Fatalf("expected gradebook targeted assignment TargetStudentCount=2 CompletionRate=50, got %+v", gbAsgs)
 	}
-	if gb["overallCompletion"] != 50.0 {
-		t.Fatalf("expected gradebook overallCompletion=50, got %v", gb["overallCompletion"])
+	if gb["overallCompletionRate"] != 50.0 {
+		t.Fatalf("expected gradebook overallCompletionRate=50, got %v", gb["overallCompletionRate"])
 	}
 	gbStudents := gb["students"].([]map[string]any)
 	for _, row := range gbStudents {
