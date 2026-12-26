@@ -694,56 +694,58 @@ func (s *TextbookService) ImportOERSource(ctx context.Context, user *auth.AuthUs
 		subjectCode = "math"
 	}
 
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return nil, apierror.Internal("Failed to begin OER import transaction")
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	if _, err := tx.Exec(
-		ctx,
-		`INSERT INTO oer_sources (id, name, repo_url, code_license, content_license, status, rejection_reason, imported_count, imported_by_user_id, created_at, updated_at)
-		 VALUES ($1, $2, $3, $4, $5, 'approved', '', 0, $6, $7, $7)`,
-		sourceID, name, strings.TrimSpace(in.RepoURL), strings.TrimSpace(in.CodeLicense), check.NormalizedContentLicense, user.ID, now,
-	); err != nil {
-		return nil, apierror.Internal("Failed to create OER source")
-	}
-
 	imported := 0
-	for i, raw := range in.Records {
-		parsed := ParseTalScq5kRecord(raw, i)
-		if parsed == nil {
-			continue
-		}
-		optJSON, _ := json.Marshal(parsed.Options)
-		kpJSON, _ := json.Marshal(parsed.KnowledgePointRoutes)
-		subj := parsed.SubjectCode
-		if subj == "" {
-			subj = subjectCode
-		}
-		locale := parsed.Locale
-		if locale != "en" {
-			locale = "zh-CN"
-		}
-		if _, err := tx.Exec(
-			ctx,
-			`INSERT INTO oer_questions (
-			   id, source_id, external_id, subject_code, difficulty, question_text,
-			   options_json, answer_key, explanation, knowledge_point_routes_json, locale, created_at
-			 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
-			auth.NewID("oerq", 10), sourceID, parsed.ExternalID, subj, parsed.Difficulty,
-			parsed.QuestionText, string(optJSON), parsed.AnswerKey, parsed.Explanation, string(kpJSON), locale, now,
-		); err != nil {
-			return nil, apierror.Internal("Failed to insert OER question")
-		}
-		imported++
-	}
+	if err := repository.WithTxInternal(
+		ctx,
+		pool,
+		"Failed to begin OER import transaction",
+		"Failed to commit OER import",
+		func(tx pgx.Tx) error {
+			if _, err := tx.Exec(
+				ctx,
+				`INSERT INTO oer_sources (id, name, repo_url, code_license, content_license, status, rejection_reason, imported_count, imported_by_user_id, created_at, updated_at)
+				 VALUES ($1, $2, $3, $4, $5, 'approved', '', 0, $6, $7, $7)`,
+				sourceID, name, strings.TrimSpace(in.RepoURL), strings.TrimSpace(in.CodeLicense), check.NormalizedContentLicense, user.ID, now,
+			); err != nil {
+				return apierror.Internal("Failed to create OER source")
+			}
 
-	if _, err := tx.Exec(ctx, `UPDATE oer_sources SET imported_count = $1, updated_at = $2 WHERE id = $3`, imported, now, sourceID); err != nil {
-		return nil, apierror.Internal("Failed to update OER source count")
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, apierror.Internal("Failed to commit OER import")
+			for i, raw := range in.Records {
+				parsed := ParseTalScq5kRecord(raw, i)
+				if parsed == nil {
+					continue
+				}
+				optJSON, _ := json.Marshal(parsed.Options)
+				kpJSON, _ := json.Marshal(parsed.KnowledgePointRoutes)
+				subj := parsed.SubjectCode
+				if subj == "" {
+					subj = subjectCode
+				}
+				locale := parsed.Locale
+				if locale != "en" {
+					locale = "zh-CN"
+				}
+				if _, err := tx.Exec(
+					ctx,
+					`INSERT INTO oer_questions (
+					   id, source_id, external_id, subject_code, difficulty, question_text,
+					   options_json, answer_key, explanation, knowledge_point_routes_json, locale, created_at
+					 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+					auth.NewID("oerq", 10), sourceID, parsed.ExternalID, subj, parsed.Difficulty,
+					parsed.QuestionText, string(optJSON), parsed.AnswerKey, parsed.Explanation, string(kpJSON), locale, now,
+				); err != nil {
+					return apierror.Internal("Failed to insert OER question")
+				}
+				imported++
+			}
+
+			if _, err := tx.Exec(ctx, `UPDATE oer_sources SET imported_count = $1, updated_at = $2 WHERE id = $3`, imported, now, sourceID); err != nil {
+				return apierror.Internal("Failed to update OER source count")
+			}
+			return nil
+		},
+	); err != nil {
+		return nil, err
 	}
 
 	return map[string]any{
@@ -973,94 +975,92 @@ func (s *TextbookService) RegisterAndParseDocument(ctx context.Context, user *au
 		isScannedInt = 1
 	}
 
-	pool := s.repo.Pool()
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return nil, apierror.Internal("Failed to begin document transaction")
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	now := time.Now().UTC()
-	var (
-		docID              string
-		existingSchoolID   string
-		existingUploaderID string
-	)
-	checkErr := tx.QueryRow(
+	var docID string
+	if err := repository.WithTxInternal(
 		ctx,
-		`SELECT id, school_id, uploader_user_id FROM textbook_documents WHERE school_id = $1 AND r2_key = $2 FOR UPDATE`,
-		user.SchoolID, r2Key,
-	).Scan(&docID, &existingSchoolID, &existingUploaderID)
-	switch {
-	case checkErr == nil:
-		if existingSchoolID != user.SchoolID || (user.Role != "admin" && existingUploaderID != user.ID) {
-			return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to overwrite this document")
-		}
-		_, err = tx.Exec(
-			ctx,
-			`UPDATE textbook_documents
-			 SET filename = $1,
-			     mime_type = $2,
-			     file_size = $3,
-			     parse_status = $4,
-			     page_count = $5,
-			     is_scanned = $6,
-			     scanned_pages_json = $7,
-			     outline_json = $8,
-			     summary_text = $9,
-			     word_count = $10,
-			     parse_error = $11,
-			     updated_at = $12
-			 WHERE id = $13 AND school_id = $14`,
-			filename, mimeType, fileSize, parseStatus,
-			parsed.PageCount, isScannedInt, string(scannedJSON), string(outlineJSON),
-			parsed.SummaryText, parsed.WordCount, parseError, now, docID, user.SchoolID,
-		)
-		if err != nil {
-			return nil, apierror.Internal("Failed to update document metadata")
-		}
-	case errors.Is(checkErr, pgx.ErrNoRows):
-		err = tx.QueryRow(
-			ctx,
-			`INSERT INTO textbook_documents (
-			   id, school_id, uploader_user_id, class_id, textbook_id, chapter_id,
-			   r2_key, filename, mime_type, file_size, source_type, parse_status,
-			   page_count, is_scanned, scanned_pages_json, outline_json, summary_text, word_count,
-			   parse_error, created_at, updated_at
-			 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $20)
-			 RETURNING id`,
-			auth.NewID("doc", 10), user.SchoolID, user.ID, classIDPtr, in.TextbookID, in.ChapterID,
-			r2Key, filename, mimeType, fileSize, sourceType, parseStatus,
-			parsed.PageCount, isScannedInt, string(scannedJSON), string(outlineJSON), parsed.SummaryText, parsed.WordCount,
-			parseError, now,
-		).Scan(&docID)
-		if err != nil {
-			return nil, apierror.Internal("Failed to save document metadata")
-		}
-	default:
-		return nil, apierror.Internal("Failed to verify existing document ownership")
-	}
+		s.repo.Pool(),
+		"Failed to begin document transaction",
+		"Failed to commit document parse",
+		func(tx pgx.Tx) error {
+			now := time.Now().UTC()
+			var (
+				existingSchoolID   string
+				existingUploaderID string
+			)
+			checkErr := tx.QueryRow(
+				ctx,
+				`SELECT id, school_id, uploader_user_id FROM textbook_documents WHERE school_id = $1 AND r2_key = $2 FOR UPDATE`,
+				user.SchoolID, r2Key,
+			).Scan(&docID, &existingSchoolID, &existingUploaderID)
+			switch {
+			case checkErr == nil:
+				if existingSchoolID != user.SchoolID || (user.Role != "admin" && existingUploaderID != user.ID) {
+					return apierror.Forbidden("FORBIDDEN", "Not authorized to overwrite this document")
+				}
+				if _, err := tx.Exec(
+					ctx,
+					`UPDATE textbook_documents
+					 SET filename = $1,
+					     mime_type = $2,
+					     file_size = $3,
+					     parse_status = $4,
+					     page_count = $5,
+					     is_scanned = $6,
+					     scanned_pages_json = $7,
+					     outline_json = $8,
+					     summary_text = $9,
+					     word_count = $10,
+					     parse_error = $11,
+					     updated_at = $12
+					 WHERE id = $13 AND school_id = $14`,
+					filename, mimeType, fileSize, parseStatus,
+					parsed.PageCount, isScannedInt, string(scannedJSON), string(outlineJSON),
+					parsed.SummaryText, parsed.WordCount, parseError, now, docID, user.SchoolID,
+				); err != nil {
+					return apierror.Internal("Failed to update document metadata")
+				}
+			case errors.Is(checkErr, pgx.ErrNoRows):
+				if err := tx.QueryRow(
+					ctx,
+					`INSERT INTO textbook_documents (
+					   id, school_id, uploader_user_id, class_id, textbook_id, chapter_id,
+					   r2_key, filename, mime_type, file_size, source_type, parse_status,
+					   page_count, is_scanned, scanned_pages_json, outline_json, summary_text, word_count,
+					   parse_error, created_at, updated_at
+					 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $20)
+					 RETURNING id`,
+					auth.NewID("doc", 10), user.SchoolID, user.ID, classIDPtr, in.TextbookID, in.ChapterID,
+					r2Key, filename, mimeType, fileSize, sourceType, parseStatus,
+					parsed.PageCount, isScannedInt, string(scannedJSON), string(outlineJSON), parsed.SummaryText, parsed.WordCount,
+					parseError, now,
+				).Scan(&docID); err != nil {
+					return apierror.Internal("Failed to save document metadata")
+				}
+			default:
+				return apierror.Internal("Failed to verify existing document ownership")
+			}
 
-	if _, err := tx.Exec(ctx, `DELETE FROM textbook_document_chunks WHERE document_id = $1`, docID); err != nil {
-		return nil, apierror.Internal("Failed to replace document chunks")
-	}
-	for i, ch := range parsed.Chunks {
-		pn := ch.PageNumber
-		if pn <= 0 {
-			pn = i + 1
-		}
-		if _, err := tx.Exec(
-			ctx,
-			`INSERT INTO textbook_document_chunks (id, document_id, chunk_index, page_number, chapter_id, heading, content, notes_text, is_ocr, created_at)
-			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, $9)`,
-			auth.NewID("dch", 10), docID, i, pn, in.ChapterID, ch.Heading, ch.Content, ch.NotesText, now,
-		); err != nil {
-			return nil, apierror.Internal("Failed to insert document chunk")
-		}
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return nil, apierror.Internal("Failed to commit document parse")
+			if _, err := tx.Exec(ctx, `DELETE FROM textbook_document_chunks WHERE document_id = $1`, docID); err != nil {
+				return apierror.Internal("Failed to replace document chunks")
+			}
+			for i, ch := range parsed.Chunks {
+				pn := ch.PageNumber
+				if pn <= 0 {
+					pn = i + 1
+				}
+				if _, err := tx.Exec(
+					ctx,
+					`INSERT INTO textbook_document_chunks (id, document_id, chunk_index, page_number, chapter_id, heading, content, notes_text, is_ocr, created_at)
+					 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, $9)`,
+					auth.NewID("dch", 10), docID, i, pn, in.ChapterID, ch.Heading, ch.Content, ch.NotesText, now,
+				); err != nil {
+					return apierror.Internal("Failed to insert document chunk")
+				}
+			}
+			return nil
+		},
+	); err != nil {
+		return nil, err
 	}
 
 	return s.GetDocumentDetail(ctx, user, docID)

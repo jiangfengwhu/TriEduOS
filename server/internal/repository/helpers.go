@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
@@ -32,6 +33,53 @@ func RequirePool(pool *pgxpool.Pool) error {
 		return apierror.New(503, "DB_UNAVAILABLE", "Database connection is not configured")
 	}
 	return nil
+}
+
+type txBeginner interface {
+	Begin(ctx context.Context) (pgx.Tx, error)
+}
+
+// WithTx executes fn inside a PostgreSQL transaction via pgx.BeginFunc after verifying the pool.
+// If fn returns an error or panics, the transaction is rolled back automatically.
+func WithTx(ctx context.Context, pool *pgxpool.Pool, fn func(pgx.Tx) error) error {
+	if err := RequirePool(pool); err != nil {
+		return err
+	}
+	return withTx(ctx, pool, fn)
+}
+
+func withTx(ctx context.Context, db txBeginner, fn func(pgx.Tx) error) error {
+	return pgx.BeginFunc(ctx, db, fn)
+}
+
+// WithTxInternal executes fn inside a PostgreSQL transaction via pgx.BeginFunc, mapping
+// Begin failures to apierror.Internal(beginMsg) and Commit failures to apierror.Internal(commitMsg),
+// while returning RequirePool errors and callback errors unchanged.
+func WithTxInternal(ctx context.Context, pool *pgxpool.Pool, beginMsg, commitMsg string, fn func(pgx.Tx) error) error {
+	if err := RequirePool(pool); err != nil {
+		return err
+	}
+	return withTxInternal(ctx, pool, beginMsg, commitMsg, fn)
+}
+
+func withTxInternal(ctx context.Context, db txBeginner, beginMsg, commitMsg string, fn func(pgx.Tx) error) error {
+	var fnCalled bool
+	var fnErr error
+	err := pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+		fnCalled = true
+		fnErr = fn(tx)
+		return fnErr
+	})
+	if err == nil {
+		return nil
+	}
+	if !fnCalled {
+		return apierror.Internal(beginMsg)
+	}
+	if fnErr != nil {
+		return fnErr
+	}
+	return apierror.Internal(commitMsg)
 }
 
 // NotificationInput represents a persistent notification to dispatch non-blockingly.

@@ -245,32 +245,27 @@ func (r *BehaviorRepository) BulkInsertLogs(ctx context.Context, entries []Behav
 
 	ts := now.UTC()
 	insertedIDs := make([]string, 0, len(entries))
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	for _, e := range entries {
-		id := e.ID
-		if id == "" {
-			id = auth.NewID("cbl", 12)
+	if err := WithTx(ctx, r.pool, func(tx pgx.Tx) error {
+		for _, e := range entries {
+			id := e.ID
+			if id == "" {
+				id = auth.NewID("cbl", 12)
+			}
+			insertedIDs = append(insertedIDs, id)
+			if _, err := tx.Exec(
+				ctx,
+				`INSERT INTO classroom_behavior_logs (
+					id, school_id, class_id, student_user_id, teacher_user_id, timetable_slot_id,
+					rule_id, label_zh, label_en, category, delta, comment, created_at
+				) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+				id, e.SchoolID, e.ClassID, e.StudentUserID, e.TeacherUserID, e.TimetableSlotID,
+				e.RuleID, e.LabelZh, e.LabelEn, e.Category, e.Delta, e.Comment, ts,
+			); err != nil {
+				return err
+			}
 		}
-		insertedIDs = append(insertedIDs, id)
-		_, err := tx.Exec(
-			ctx,
-			`INSERT INTO classroom_behavior_logs (
-				id, school_id, class_id, student_user_id, teacher_user_id, timetable_slot_id,
-				rule_id, label_zh, label_en, category, delta, comment, created_at
-			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
-			id, e.SchoolID, e.ClassID, e.StudentUserID, e.TeacherUserID, e.TimetableSlotID,
-			e.RuleID, e.LabelZh, e.LabelEn, e.Category, e.Delta, e.Comment, ts,
-		)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
+		return nil
+	}); err != nil {
 		return nil, err
 	}
 

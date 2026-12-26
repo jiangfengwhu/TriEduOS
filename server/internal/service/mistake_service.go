@@ -503,44 +503,45 @@ func (s *MistakeService) ReviewMistake(ctx context.Context, student *auth.AuthUs
 		LastReviewAt:  existing.FSRSLastReviewAt,
 	}, rating, now)
 
-	tx, err := s.repo.Pool().Begin(ctx)
-	if err != nil {
-		return nil, apierror.Internal("Failed to begin review transaction")
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	if _, err := tx.Exec(
-		ctx,
-		`UPDATE student_mistakes SET
-		   due_at = $1, fsrs_state = $2, fsrs_stability = $3, fsrs_difficulty = $4,
-		   fsrs_reps = $5, fsrs_lapses = $6, fsrs_scheduled_days = $7, fsrs_learning_steps = $8,
-		   fsrs_last_review_at = $9, mastery_status = $10, practice_count = practice_count + 1,
-		   last_practiced_at = $9, updated_at = $9
-		 WHERE id = $11`,
-		outcome.DueAtTime, outcome.FSRS.State, outcome.FSRS.Stability, outcome.FSRS.Difficulty,
-		outcome.FSRS.Reps, outcome.FSRS.Lapses, outcome.FSRS.ScheduledDays, outcome.FSRS.LearningSteps,
-		now, outcome.DerivedMasteryStatus, mistakeID,
-	); err != nil {
-		return nil, apierror.Internal("Failed to update FSRS state")
-	}
-
 	logID := auth.NewID("mrl", 10)
-	if _, err := tx.Exec(
+	if err := repository.WithTxInternal(
 		ctx,
-		`INSERT INTO mistake_review_logs (
-		   id, mistake_id, student_user_id, school_id, rating,
-		   state_before, state_after, stability_after, difficulty_after,
-		   scheduled_days, due_after, elapsed_ms, source, reviewed_at
-		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
-		logID, mistakeID, student.ID, student.SchoolID, rating,
-		outcome.StateBefore, outcome.FSRS.State, outcome.FSRS.Stability, outcome.FSRS.Difficulty,
-		outcome.FSRS.ScheduledDays, outcome.DueAtTime, elapsedMs, source, now,
-	); err != nil {
-		return nil, apierror.Internal("Failed to append mistake review log")
-	}
+		s.repo.Pool(),
+		"Failed to begin review transaction",
+		"Failed to commit FSRS review",
+		func(tx pgx.Tx) error {
+			if _, err := tx.Exec(
+				ctx,
+				`UPDATE student_mistakes SET
+				   due_at = $1, fsrs_state = $2, fsrs_stability = $3, fsrs_difficulty = $4,
+				   fsrs_reps = $5, fsrs_lapses = $6, fsrs_scheduled_days = $7, fsrs_learning_steps = $8,
+				   fsrs_last_review_at = $9, mastery_status = $10, practice_count = practice_count + 1,
+				   last_practiced_at = $9, updated_at = $9
+				 WHERE id = $11`,
+				outcome.DueAtTime, outcome.FSRS.State, outcome.FSRS.Stability, outcome.FSRS.Difficulty,
+				outcome.FSRS.Reps, outcome.FSRS.Lapses, outcome.FSRS.ScheduledDays, outcome.FSRS.LearningSteps,
+				now, outcome.DerivedMasteryStatus, mistakeID,
+			); err != nil {
+				return apierror.Internal("Failed to update FSRS state")
+			}
 
-	if err := tx.Commit(ctx); err != nil {
-		return nil, apierror.Internal("Failed to commit FSRS review")
+			if _, err := tx.Exec(
+				ctx,
+				`INSERT INTO mistake_review_logs (
+				   id, mistake_id, student_user_id, school_id, rating,
+				   state_before, state_after, stability_after, difficulty_after,
+				   scheduled_days, due_after, elapsed_ms, source, reviewed_at
+				 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+				logID, mistakeID, student.ID, student.SchoolID, rating,
+				outcome.StateBefore, outcome.FSRS.State, outcome.FSRS.Stability, outcome.FSRS.Difficulty,
+				outcome.FSRS.ScheduledDays, outcome.DueAtTime, elapsedMs, source, now,
+			); err != nil {
+				return apierror.Internal("Failed to append mistake review log")
+			}
+			return nil
+		},
+	); err != nil {
+		return nil, err
 	}
 
 	// Best-effort BKT mastery update if a knowledge_node matches this mistake's knowledgePoint
@@ -615,38 +616,39 @@ func (s *MistakeService) UndoReviewMistake(ctx context.Context, student *auth.Au
 	}
 	practiceCount := max(snap.PracticeCount, 0)
 
-	tx, err := s.repo.Pool().Begin(ctx)
-	if err != nil {
-		return nil, apierror.Internal("Failed to begin undo transaction")
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	if _, err := tx.Exec(
+	if err := repository.WithTxInternal(
 		ctx,
-		`UPDATE student_mistakes SET
-		   due_at = $1, fsrs_state = $2, fsrs_stability = $3, fsrs_difficulty = $4,
-		   fsrs_reps = $5, fsrs_lapses = $6, fsrs_scheduled_days = $7, fsrs_learning_steps = $8,
-		   fsrs_last_review_at = $9, mastery_status = $10, practice_count = $11,
-		   last_practiced_at = $12, updated_at = $13
-		 WHERE id = $14 AND student_user_id = $15`,
-		parseOptionalISO(snap.DueAt), stateVal, snap.Stability, snap.Difficulty,
-		snap.Reps, snap.Lapses, snap.ScheduledDays, snap.LearningSteps,
-		parseOptionalISO(snap.LastReviewAt), mastery, practiceCount,
-		parseOptionalISO(snap.LastPracticedAt), now, mistakeID, student.ID,
-	); err != nil {
-		return nil, apierror.Internal("Failed to restore FSRS state")
-	}
+		s.repo.Pool(),
+		"Failed to begin undo transaction",
+		"Failed to commit review undo",
+		func(tx pgx.Tx) error {
+			if _, err := tx.Exec(
+				ctx,
+				`UPDATE student_mistakes SET
+				   due_at = $1, fsrs_state = $2, fsrs_stability = $3, fsrs_difficulty = $4,
+				   fsrs_reps = $5, fsrs_lapses = $6, fsrs_scheduled_days = $7, fsrs_learning_steps = $8,
+				   fsrs_last_review_at = $9, mastery_status = $10, practice_count = $11,
+				   last_practiced_at = $12, updated_at = $13
+				 WHERE id = $14 AND student_user_id = $15`,
+				parseOptionalISO(snap.DueAt), stateVal, snap.Stability, snap.Difficulty,
+				snap.Reps, snap.Lapses, snap.ScheduledDays, snap.LearningSteps,
+				parseOptionalISO(snap.LastReviewAt), mastery, practiceCount,
+				parseOptionalISO(snap.LastPracticedAt), now, mistakeID, student.ID,
+			); err != nil {
+				return apierror.Internal("Failed to restore FSRS state")
+			}
 
-	if _, err := tx.Exec(
-		ctx,
-		`DELETE FROM mistake_review_logs WHERE id = $1 AND student_user_id = $2`,
-		logID, student.ID,
+			if _, err := tx.Exec(
+				ctx,
+				`DELETE FROM mistake_review_logs WHERE id = $1 AND student_user_id = $2`,
+				logID, student.ID,
+			); err != nil {
+				return apierror.Internal("Failed to delete review log")
+			}
+			return nil
+		},
 	); err != nil {
-		return nil, apierror.Internal("Failed to delete review log")
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return nil, apierror.Internal("Failed to commit review undo")
+		return nil, err
 	}
 
 	restored, err := s.repo.GetMistakeByID(ctx, mistakeID)

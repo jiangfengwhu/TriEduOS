@@ -125,45 +125,32 @@ func (r *AuthRepository) CreateUserWithCredentials(
 	profileID string,
 	cred auth.PasswordHashResult,
 ) error {
-	if err := RequirePool(r.pool); err != nil {
-		return err
-	}
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	return WithTx(ctx, r.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(
+			ctx,
+			`INSERT INTO users (id, school_id, email, display_name, display_name_en, role, preferred_locale)
+			 VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+			user.ID, user.SchoolID, user.Email, user.DisplayName, user.DisplayNameEn, user.Role, user.PreferredLocale,
+		); err != nil {
+			return err
+		}
 
-	_, err = tx.Exec(
-		ctx,
-		`INSERT INTO users (id, school_id, email, display_name, display_name_en, role, preferred_locale)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-		user.ID, user.SchoolID, user.Email, user.DisplayName, user.DisplayNameEn, user.Role, user.PreferredLocale,
-	)
-	if err != nil {
-		return err
-	}
+		if _, err := tx.Exec(
+			ctx,
+			`INSERT INTO role_profiles (id, user_id, role) VALUES ($1, $2, $3)`,
+			profileID, user.ID, user.Role,
+		); err != nil {
+			return err
+		}
 
-	_, err = tx.Exec(
-		ctx,
-		`INSERT INTO role_profiles (id, user_id, role) VALUES ($1, $2, $3)`,
-		profileID, user.ID, user.Role,
-	)
-	if err != nil {
+		_, err := tx.Exec(
+			ctx,
+			`INSERT INTO user_credentials (user_id, password_hash, password_salt, iterations)
+			 VALUES ($1, $2, $3, $4)`,
+			user.ID, cred.Hash, cred.Salt, cred.Iterations,
+		)
 		return err
-	}
-
-	_, err = tx.Exec(
-		ctx,
-		`INSERT INTO user_credentials (user_id, password_hash, password_salt, iterations)
-		 VALUES ($1, $2, $3, $4)`,
-		user.ID, cred.Hash, cred.Salt, cred.Iterations,
-	)
-	if err != nil {
-		return err
-	}
-
-	return tx.Commit(ctx)
+	})
 }
 
 func (r *AuthRepository) FindUserWithCredentialsByEmail(ctx context.Context, lowerEmail string) (*UserWithCredentials, error) {
@@ -494,33 +481,23 @@ func (r *AuthRepository) ReplacePasswordResetToken(
 	id, userID, tokenHash string,
 	now, expiresAt time.Time,
 ) error {
-	if err := RequirePool(r.pool); err != nil {
-		return err
-	}
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	return WithTx(ctx, r.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(
+			ctx,
+			`UPDATE password_reset_tokens SET used_at = $1 WHERE user_id = $2 AND used_at IS NULL`,
+			now.UTC(), userID,
+		); err != nil {
+			return err
+		}
 
-	if _, err = tx.Exec(
-		ctx,
-		`UPDATE password_reset_tokens SET used_at = $1 WHERE user_id = $2 AND used_at IS NULL`,
-		now.UTC(), userID,
-	); err != nil {
+		_, err := tx.Exec(
+			ctx,
+			`INSERT INTO password_reset_tokens (id, user_id, token_hash, expires_at)
+			 VALUES ($1, $2, $3, $4)`,
+			id, userID, tokenHash, expiresAt.UTC(),
+		)
 		return err
-	}
-
-	if _, err = tx.Exec(
-		ctx,
-		`INSERT INTO password_reset_tokens (id, user_id, token_hash, expires_at)
-		 VALUES ($1, $2, $3, $4)`,
-		id, userID, tokenHash, expiresAt.UTC(),
-	); err != nil {
-		return err
-	}
-
-	return tx.Commit(ctx)
+	})
 }
 
 func (r *AuthRepository) FindPasswordResetToken(ctx context.Context, tokenHash string) (*PasswordResetRow, error) {
@@ -565,57 +542,45 @@ func (r *AuthRepository) CompletePasswordReset(
 	cred auth.PasswordHashResult,
 	now time.Time,
 ) error {
-	if err := RequirePool(r.pool); err != nil {
-		return err
-	}
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	return WithTx(ctx, r.pool, func(tx pgx.Tx) error {
+		nowUTC := now.UTC()
+		tag, err := tx.Exec(
+			ctx,
+			`UPDATE password_reset_tokens
+			 SET used_at = $1
+			 WHERE id = $2
+			   AND used_at IS NULL
+			   AND expires_at > $1`,
+			nowUTC, resetID,
+		)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return ErrResetTokenAlreadyUsedOrExpired
+		}
 
-	nowUTC := now.UTC()
-	tag, err := tx.Exec(
-		ctx,
-		`UPDATE password_reset_tokens
-		 SET used_at = $1
-		 WHERE id = $2
-		   AND used_at IS NULL
-		   AND expires_at > $1`,
-		nowUTC, resetID,
-	)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() != 1 {
-		return ErrResetTokenAlreadyUsedOrExpired
-	}
+		if _, err := tx.Exec(
+			ctx,
+			`INSERT INTO user_credentials (user_id, password_hash, password_salt, iterations, updated_at)
+			 VALUES ($1, $2, $3, $4, $5)
+			 ON CONFLICT (user_id) DO UPDATE SET
+			   password_hash = EXCLUDED.password_hash,
+			   password_salt = EXCLUDED.password_salt,
+			   iterations = EXCLUDED.iterations,
+			   updated_at = EXCLUDED.updated_at`,
+			userID, cred.Hash, cred.Salt, cred.Iterations, nowUTC,
+		); err != nil {
+			return err
+		}
 
-	_, err = tx.Exec(
-		ctx,
-		`INSERT INTO user_credentials (user_id, password_hash, password_salt, iterations, updated_at)
-		 VALUES ($1, $2, $3, $4, $5)
-		 ON CONFLICT (user_id) DO UPDATE SET
-		   password_hash = EXCLUDED.password_hash,
-		   password_salt = EXCLUDED.password_salt,
-		   iterations = EXCLUDED.iterations,
-		   updated_at = EXCLUDED.updated_at`,
-		userID, cred.Hash, cred.Salt, cred.Iterations, nowUTC,
-	)
-	if err != nil {
+		_, err = tx.Exec(
+			ctx,
+			`UPDATE user_sessions SET revoked_at = $1 WHERE user_id = $2 AND revoked_at IS NULL`,
+			nowUTC, userID,
+		)
 		return err
-	}
-
-	_, err = tx.Exec(
-		ctx,
-		`UPDATE user_sessions SET revoked_at = $1 WHERE user_id = $2 AND revoked_at IS NULL`,
-		nowUTC, userID,
-	)
-	if err != nil {
-		return err
-	}
-
-	return tx.Commit(ctx)
+	})
 }
 
 func (r *AuthRepository) GetUserCredentials(ctx context.Context, userID string) (*auth.PasswordHashResult, error) {
@@ -647,46 +612,35 @@ func (r *AuthRepository) UpdatePasswordAndRevokeOthers(
 	keepTokenHash string,
 	now time.Time,
 ) error {
-	if err := RequirePool(r.pool); err != nil {
-		return err
-	}
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	_, err = tx.Exec(
-		ctx,
-		`UPDATE user_credentials
-		 SET password_hash = $1, password_salt = $2, iterations = $3, updated_at = $4
-		 WHERE user_id = $5`,
-		cred.Hash, cred.Salt, cred.Iterations, now.UTC(), userID,
-	)
-	if err != nil {
-		return err
-	}
-
-	if keepTokenHash != "" {
-		_, err = tx.Exec(
+	return WithTx(ctx, r.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(
 			ctx,
-			`UPDATE user_sessions SET revoked_at = $1
-			 WHERE user_id = $2 AND revoked_at IS NULL AND token_hash != $3`,
-			now.UTC(), userID, keepTokenHash,
-		)
-	} else {
-		_, err = tx.Exec(
-			ctx,
-			`UPDATE user_sessions SET revoked_at = $1
-			 WHERE user_id = $2 AND revoked_at IS NULL`,
-			now.UTC(), userID,
-		)
-	}
-	if err != nil {
-		return err
-	}
+			`UPDATE user_credentials
+			 SET password_hash = $1, password_salt = $2, iterations = $3, updated_at = $4
+			 WHERE user_id = $5`,
+			cred.Hash, cred.Salt, cred.Iterations, now.UTC(), userID,
+		); err != nil {
+			return err
+		}
 
-	return tx.Commit(ctx)
+		var err error
+		if keepTokenHash != "" {
+			_, err = tx.Exec(
+				ctx,
+				`UPDATE user_sessions SET revoked_at = $1
+				 WHERE user_id = $2 AND revoked_at IS NULL AND token_hash != $3`,
+				now.UTC(), userID, keepTokenHash,
+			)
+		} else {
+			_, err = tx.Exec(
+				ctx,
+				`UPDATE user_sessions SET revoked_at = $1
+				 WHERE user_id = $2 AND revoked_at IS NULL`,
+				now.UTC(), userID,
+			)
+		}
+		return err
+	})
 }
 
 // -------------------- Parent-Student Link Codes & Links --------------------
@@ -866,103 +820,90 @@ func (r *AuthRepository) RedeemParentLinkCode(
 	linkID, codeID, parentUserID, studentUserID, relationship string,
 	now time.Time,
 ) error {
-	if err := RequirePool(r.pool); err != nil {
-		return err
-	}
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	var sameSchool int
-	err = tx.QueryRow(
-		ctx,
-		`SELECT 1
-		 FROM users p
-		 JOIN users s ON s.id = $2
-		 WHERE p.id = $1
-		   AND COALESCE(p.school_id, '') <> ''
-		   AND p.school_id = s.school_id
-		 LIMIT 1`,
-		parentUserID, studentUserID,
-	).Scan(&sameSchool)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrParentLinkCrossSchool
-	}
-	if err != nil {
-		return err
-	}
-
-	// Idempotent check: if this parent is already linked to the student, do not burn another use.
-	var existingLinkID string
-	err = tx.QueryRow(
-		ctx,
-		`SELECT id FROM parent_student_links
-		 WHERE parent_user_id = $1 AND student_user_id = $2
-		 LIMIT 1`,
-		parentUserID, studentUserID,
-	).Scan(&existingLinkID)
-	if err == nil && existingLinkID != "" {
-		if _, updErr := tx.Exec(
+	return WithTx(ctx, r.pool, func(tx pgx.Tx) error {
+		var sameSchool int
+		err := tx.QueryRow(
 			ctx,
-			`UPDATE parent_student_links SET relationship = $1 WHERE id = $2`,
-			relationship, existingLinkID,
-		); updErr != nil {
+			`SELECT 1
+			 FROM users p
+			 JOIN users s ON s.id = $2
+			 WHERE p.id = $1
+			   AND COALESCE(p.school_id, '') <> ''
+			   AND p.school_id = s.school_id
+			 LIMIT 1`,
+			parentUserID, studentUserID,
+		).Scan(&sameSchool)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrParentLinkCrossSchool
+		}
+		if err != nil {
+			return err
+		}
+
+		// Idempotent check: if this parent is already linked to the student, do not burn another use.
+		var existingLinkID string
+		err = tx.QueryRow(
+			ctx,
+			`SELECT id FROM parent_student_links
+			 WHERE parent_user_id = $1 AND student_user_id = $2
+			 LIMIT 1`,
+			parentUserID, studentUserID,
+		).Scan(&existingLinkID)
+		if err == nil && existingLinkID != "" {
+			_, updErr := tx.Exec(
+				ctx,
+				`UPDATE parent_student_links SET relationship = $1 WHERE id = $2`,
+				relationship, existingLinkID,
+			)
 			return updErr
 		}
-		return tx.Commit(ctx)
-	}
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return err
-	}
-
-	nowUTC := now.UTC()
-	tag, err := tx.Exec(
-		ctx,
-		`UPDATE parent_link_codes
-		 SET use_count = use_count + 1,
-		     is_used = CASE WHEN use_count + 1 >= max_uses THEN 1 ELSE 0 END,
-		     used_by_parent_id = $1,
-		     used_at = $2
-		 WHERE id = $3
-		   AND is_used = 0
-		   AND use_count < max_uses
-		   AND expires_at > $2`,
-		parentUserID, nowUTC, codeID,
-	)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() != 1 {
-		var (
-			maxUses   int
-			useCount  int
-			expiresAt time.Time
-		)
-		checkErr := tx.QueryRow(
-			ctx,
-			`SELECT max_uses, use_count, expires_at FROM parent_link_codes WHERE id = $1`,
-			codeID,
-		).Scan(&maxUses, &useCount, &expiresAt)
-		if checkErr == nil && expiresAt.After(nowUTC) && useCount >= maxUses {
-			return ErrParentLinkCodeLimitReached
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
 		}
-		return ErrParentLinkCodeAlreadyUsedOrExpired
-	}
 
-	_, err = tx.Exec(
-		ctx,
-		`INSERT INTO parent_student_links (id, parent_user_id, student_user_id, relationship, is_primary)
-		 VALUES ($1, $2, $3, $4, 1)
-		 ON CONFLICT (parent_user_id, student_user_id) DO NOTHING`,
-		linkID, parentUserID, studentUserID, relationship,
-	)
-	if err != nil {
+		nowUTC := now.UTC()
+		tag, err := tx.Exec(
+			ctx,
+			`UPDATE parent_link_codes
+			 SET use_count = use_count + 1,
+			     is_used = CASE WHEN use_count + 1 >= max_uses THEN 1 ELSE 0 END,
+			     used_by_parent_id = $1,
+			     used_at = $2
+			 WHERE id = $3
+			   AND is_used = 0
+			   AND use_count < max_uses
+			   AND expires_at > $2`,
+			parentUserID, nowUTC, codeID,
+		)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			var (
+				maxUses   int
+				useCount  int
+				expiresAt time.Time
+			)
+			checkErr := tx.QueryRow(
+				ctx,
+				`SELECT max_uses, use_count, expires_at FROM parent_link_codes WHERE id = $1`,
+				codeID,
+			).Scan(&maxUses, &useCount, &expiresAt)
+			if checkErr == nil && expiresAt.After(nowUTC) && useCount >= maxUses {
+				return ErrParentLinkCodeLimitReached
+			}
+			return ErrParentLinkCodeAlreadyUsedOrExpired
+		}
+
+		_, err = tx.Exec(
+			ctx,
+			`INSERT INTO parent_student_links (id, parent_user_id, student_user_id, relationship, is_primary)
+			 VALUES ($1, $2, $3, $4, 1)
+			 ON CONFLICT (parent_user_id, student_user_id) DO NOTHING`,
+			linkID, parentUserID, studentUserID, relationship,
+		)
 		return err
-	}
-
-	return tx.Commit(ctx)
+	})
 }
 
 func (r *AuthRepository) IsParentLinkedToStudent(ctx context.Context, parentUserID, studentUserID string) (bool, error) {

@@ -12,7 +12,37 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 )
+
+// errTxAbort is a sentinel error returned from an agent transaction callback to
+// intentionally roll back and exit without treating the abort as an error.
+var errTxAbort = errors.New("agent: abort transaction")
+
+type agentTxBeginner interface {
+	Begin(ctx context.Context) (pgx.Tx, error)
+}
+
+// runTx executes fn inside a PostgreSQL transaction via pgx.BeginFunc.
+// It returns (true, nil) when the transaction commits, (false, nil) when fn
+// returns errTxAbort (rolling back cleanly), and (false, err) on any other error.
+func runTx(ctx context.Context, pool *pgxpool.Pool, fn func(pgx.Tx) error) (bool, error) {
+	if pool == nil {
+		return false, apierror.New(503, "DB_UNAVAILABLE", "Database connection is not configured")
+	}
+	return runTxWith(ctx, pool, fn)
+}
+
+func runTxWith(ctx context.Context, db agentTxBeginner, fn func(pgx.Tx) error) (bool, error) {
+	err := pgx.BeginFunc(ctx, db, fn)
+	if err == nil {
+		return true, nil
+	}
+	if errors.Is(err, errTxAbort) {
+		return false, nil
+	}
+	return false, err
+}
 
 type dbQuerier interface {
 	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
@@ -493,31 +523,26 @@ func (r *runtimeRepo) appendStepTx(ctx context.Context, tx pgx.Tx, runID string,
 }
 
 func (r *runtimeRepo) appendStep(ctx context.Context, runID, stepType, title string, payload map[string]any) (RunStepItem, error) {
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return RunStepItem{}, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	var step RunStepItem
+	if _, err := runTx(ctx, r.pool, func(tx pgx.Tx) error {
+		// Lock the parent run row so concurrent step appends serialize cleanly on seq
+		var curSeq int
+		if err := tx.QueryRow(ctx, `SELECT last_seq FROM agent_runs WHERE id = $1 FOR UPDATE`, runID).Scan(&curSeq); err != nil {
+			return err
+		}
+		now := time.Now().UTC()
+		var err error
+		step, err = r.appendStepTx(ctx, tx, runID, &curSeq, stepType, title, payload, now)
+		if err != nil {
+			return err
+		}
 
-	// Lock the parent run row so concurrent step appends serialize cleanly on seq
-	var curSeq int
-	if err := tx.QueryRow(ctx, `SELECT last_seq FROM agent_runs WHERE id = $1 FOR UPDATE`, runID).Scan(&curSeq); err != nil {
-		return RunStepItem{}, err
-	}
-	now := time.Now().UTC()
-	step, err := r.appendStepTx(ctx, tx, runID, &curSeq, stepType, title, payload, now)
-	if err != nil {
-		return RunStepItem{}, err
-	}
-
-	if _, err := tx.Exec(ctx, `
-		UPDATE agent_runs SET last_seq = $1, heartbeat_at = $2, updated_at = $2 WHERE id = $3`,
-		curSeq, now, runID,
-	); err != nil {
-		return RunStepItem{}, err
-	}
-
-	if err := tx.Commit(ctx); err != nil {
+		_, err = tx.Exec(ctx, `
+			UPDATE agent_runs SET last_seq = $1, heartbeat_at = $2, updated_at = $2 WHERE id = $3`,
+			curSeq, now, runID,
+		)
+		return err
+	}); err != nil {
 		return RunStepItem{}, err
 	}
 
@@ -533,49 +558,47 @@ type batchStepSpec struct {
 // startRunBatch transitions a run to 'running' and appends initial steps (status_change, plan)
 // in a single transaction, eliminating multiple serial lock acquisitions and round-trips.
 func (r *runtimeRepo) startRunBatch(ctx context.Context, runID string, steps []batchStepSpec) ([]RunStepItem, error) {
-	tx, err := r.pool.Begin(ctx)
+	var created []RunStepItem
+	committed, err := runTx(ctx, r.pool, func(tx pgx.Tx) error {
+		var curSeq int
+		if err := tx.QueryRow(ctx, `
+			SELECT last_seq FROM agent_runs
+			WHERE id = $1 AND status IN ('queued', 'running', 'awaiting_confirmation')
+			FOR UPDATE`, runID,
+		).Scan(&curSeq); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return errTxAbort
+			}
+			return err
+		}
+
+		now := time.Now().UTC()
+		created = make([]RunStepItem, 0, len(steps))
+		for _, spec := range steps {
+			st, err := r.appendStepTx(ctx, tx, runID, &curSeq, spec.StepType, spec.Title, spec.Payload, now)
+			if err != nil {
+				return err
+			}
+			created = append(created, st)
+		}
+
+		_, err := tx.Exec(ctx, `
+			UPDATE agent_runs
+			SET status = 'running',
+			    started_at = COALESCE(started_at, $1),
+			    last_seq = $2,
+			    heartbeat_at = $1,
+			    updated_at = $1
+			WHERE id = $3`,
+			now, curSeq, runID,
+		)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	var curSeq int
-	if err := tx.QueryRow(ctx, `
-		SELECT last_seq FROM agent_runs
-		WHERE id = $1 AND status IN ('queued', 'running', 'awaiting_confirmation')
-		FOR UPDATE`, runID,
-	).Scan(&curSeq); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, nil
-		}
-		return nil, err
-	}
-
-	now := time.Now().UTC()
-	created := make([]RunStepItem, 0, len(steps))
-	for _, spec := range steps {
-		st, err := r.appendStepTx(ctx, tx, runID, &curSeq, spec.StepType, spec.Title, spec.Payload, now)
-		if err != nil {
-			return nil, err
-		}
-		created = append(created, st)
-	}
-
-	if _, err := tx.Exec(ctx, `
-		UPDATE agent_runs
-		SET status = 'running',
-		    started_at = COALESCE(started_at, $1),
-		    last_seq = $2,
-		    heartbeat_at = $1,
-		    updated_at = $1
-		WHERE id = $3`,
-		now, curSeq, runID,
-	); err != nil {
-		return nil, err
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return nil, err
+	if !committed {
+		return nil, nil
 	}
 	return created, nil
 }
@@ -583,41 +606,35 @@ func (r *runtimeRepo) startRunBatch(ctx context.Context, runID string, steps []b
 // commitStepsAndAudit writes an optional audit log, appends one or more steps, and updates
 // last_seq and heartbeat_at in a single database transaction with one parent row lock.
 func (r *runtimeRepo) commitStepsAndAudit(ctx context.Context, runID string, auditIn *writeAuditInput, steps []batchStepSpec) ([]RunStepItem, error) {
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	var curSeq int
-	if err := tx.QueryRow(ctx, `SELECT last_seq FROM agent_runs WHERE id = $1 FOR UPDATE`, runID).Scan(&curSeq); err != nil {
-		return nil, err
-	}
-
-	if auditIn != nil {
-		if _, err := r.writeAuditLogWith(ctx, tx, *auditIn); err != nil {
-			return nil, err
+	var created []RunStepItem
+	if _, err := runTx(ctx, r.pool, func(tx pgx.Tx) error {
+		var curSeq int
+		if err := tx.QueryRow(ctx, `SELECT last_seq FROM agent_runs WHERE id = $1 FOR UPDATE`, runID).Scan(&curSeq); err != nil {
+			return err
 		}
-	}
 
-	now := time.Now().UTC()
-	created := make([]RunStepItem, 0, len(steps))
-	for _, spec := range steps {
-		st, err := r.appendStepTx(ctx, tx, runID, &curSeq, spec.StepType, spec.Title, spec.Payload, now)
-		if err != nil {
-			return nil, err
+		if auditIn != nil {
+			if _, err := r.writeAuditLogWith(ctx, tx, *auditIn); err != nil {
+				return err
+			}
 		}
-		created = append(created, st)
-	}
 
-	if _, err := tx.Exec(ctx, `
-		UPDATE agent_runs SET last_seq = $1, heartbeat_at = $2, updated_at = $2 WHERE id = $3`,
-		curSeq, now, runID,
-	); err != nil {
-		return nil, err
-	}
+		now := time.Now().UTC()
+		created = make([]RunStepItem, 0, len(steps))
+		for _, spec := range steps {
+			st, err := r.appendStepTx(ctx, tx, runID, &curSeq, spec.StepType, spec.Title, spec.Payload, now)
+			if err != nil {
+				return err
+			}
+			created = append(created, st)
+		}
 
-	if err := tx.Commit(ctx); err != nil {
+		_, err := tx.Exec(ctx, `
+			UPDATE agent_runs SET last_seq = $1, heartbeat_at = $2, updated_at = $2 WHERE id = $3`,
+			curSeq, now, runID,
+		)
+		return err
+	}); err != nil {
 		return nil, err
 	}
 	return created, nil

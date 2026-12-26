@@ -11,8 +11,10 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 )
 
 // KnowledgeObservationInput describes a single student performance observation for BKT mastery update.
@@ -321,91 +323,89 @@ func RecordKnowledgeObservation(ctx context.Context, pool *pgxpool.Pool, in Know
 	trimmedKey := strings.TrimSpace(in.IdempotencyKey)
 	if trimmedKey != "" {
 		dedupKey := fmt.Sprintf("%s:%s", trimmedKey, nodeID)
-		tx, txErr := pool.Begin(ctx)
-		if txErr != nil {
-			return nil, txErr
-		}
-		defer func() { _ = tx.Rollback(ctx) }()
+		var result *MasteryUpdateResult
+		if err := repository.WithTx(ctx, pool, func(tx pgx.Tx) error {
+			tag, insErr := tx.Exec(
+				ctx,
+				`INSERT INTO bkt_observation_idempotency (
+				   id, idempotency_key, school_id, student_user_id, node_id, source, is_correct
+				 ) VALUES ($1, $2, $3, $4, $5, $6, $7)
+				 ON CONFLICT (idempotency_key) DO NOTHING`,
+				auth.NewID("bktid", 10), dedupKey, in.SchoolID, in.StudentID, nodeID, strings.TrimSpace(in.Source), in.IsCorrect,
+			)
+			if insErr != nil {
+				return insErr
+			}
+			if tag.RowsAffected() == 0 {
+				// Duplicate observation: return current snapshot without modifying BKT state.
+				existing := CreateInitialBKTState()
+				if scanErr := tx.QueryRow(
+					ctx,
+					`SELECT p_know, p_init, p_transit, p_guess, p_slip, attempts, correct_count
+					 FROM student_knowledge_mastery
+					 WHERE student_user_id = $1 AND node_id = $2
+					 LIMIT 1`,
+					in.StudentID, nodeID,
+				).Scan(&existing.PKnow, &existing.PInit, &existing.PTransit, &existing.PGuess, &existing.PSlip, &existing.Attempts, &existing.CorrectCount); scanErr != nil {
+					return nil
+				}
+				result = &MasteryUpdateResult{
+					NodeID:       nodeID,
+					NodeName:     nodeName,
+					PKnowBefore:  existing.PKnow,
+					PKnow:        existing.PKnow,
+					MasteryBand:  ClassifyMasteryBand(existing.PKnow),
+					Attempts:     existing.Attempts,
+					CorrectCount: existing.CorrectCount,
+				}
+				return nil
+			}
 
-		tag, insErr := tx.Exec(
-			ctx,
-			`INSERT INTO bkt_observation_idempotency (
-			   id, idempotency_key, school_id, student_user_id, node_id, source, is_correct
-			 ) VALUES ($1, $2, $3, $4, $5, $6, $7)
-			 ON CONFLICT (idempotency_key) DO NOTHING`,
-			auth.NewID("bktid", 10), dedupKey, in.SchoolID, in.StudentID, nodeID, strings.TrimSpace(in.Source), in.IsCorrect,
-		)
-		if insErr != nil {
-			return nil, insErr
-		}
-		if tag.RowsAffected() == 0 {
-			// Duplicate observation: return current snapshot without modifying BKT state.
-			existing := CreateInitialBKTState()
-			if scanErr := tx.QueryRow(
+			state := CreateInitialBKTState()
+			_ = tx.QueryRow(
 				ctx,
 				`SELECT p_know, p_init, p_transit, p_guess, p_slip, attempts, correct_count
 				 FROM student_knowledge_mastery
 				 WHERE student_user_id = $1 AND node_id = $2
 				 LIMIT 1`,
 				in.StudentID, nodeID,
-			).Scan(&existing.PKnow, &existing.PInit, &existing.PTransit, &existing.PGuess, &existing.PSlip, &existing.Attempts, &existing.CorrectCount); scanErr != nil {
-				return nil, nil
+			).Scan(&state.PKnow, &state.PInit, &state.PTransit, &state.PGuess, &state.PSlip, &state.Attempts, &state.CorrectCount)
+
+			pKnowBefore := state.PKnow
+			next := UpdateBKTMastery(state, in.IsCorrect)
+			now := time.Now().UTC()
+			if _, err := tx.Exec(
+				ctx,
+				`INSERT INTO student_knowledge_mastery (
+				   id, school_id, student_user_id, node_id, p_know, p_init, p_transit, p_guess, p_slip,
+				   attempts, correct_count, last_event_at, updated_at
+				 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12)
+				 ON CONFLICT (student_user_id, node_id) DO UPDATE SET
+				   p_know = EXCLUDED.p_know,
+				   attempts = EXCLUDED.attempts,
+				   correct_count = EXCLUDED.correct_count,
+				   last_event_at = EXCLUDED.last_event_at,
+				   updated_at = EXCLUDED.updated_at`,
+				auth.NewID("skm", 10), in.SchoolID, in.StudentID, nodeID,
+				next.PKnow, next.PInit, next.PTransit, next.PGuess, next.PSlip,
+				next.Attempts, next.CorrectCount, now,
+			); err != nil {
+				return err
 			}
-			return &MasteryUpdateResult{
+			result = &MasteryUpdateResult{
 				NodeID:       nodeID,
 				NodeName:     nodeName,
-				PKnowBefore:  existing.PKnow,
-				PKnow:        existing.PKnow,
-				MasteryBand:  ClassifyMasteryBand(existing.PKnow),
-				Attempts:     existing.Attempts,
-				CorrectCount: existing.CorrectCount,
-			}, nil
-		}
-
-		state := CreateInitialBKTState()
-		_ = tx.QueryRow(
-			ctx,
-			`SELECT p_know, p_init, p_transit, p_guess, p_slip, attempts, correct_count
-			 FROM student_knowledge_mastery
-			 WHERE student_user_id = $1 AND node_id = $2
-			 LIMIT 1`,
-			in.StudentID, nodeID,
-		).Scan(&state.PKnow, &state.PInit, &state.PTransit, &state.PGuess, &state.PSlip, &state.Attempts, &state.CorrectCount)
-
-		pKnowBefore := state.PKnow
-		next := UpdateBKTMastery(state, in.IsCorrect)
-		now := time.Now().UTC()
-		_, err = tx.Exec(
-			ctx,
-			`INSERT INTO student_knowledge_mastery (
-			   id, school_id, student_user_id, node_id, p_know, p_init, p_transit, p_guess, p_slip,
-			   attempts, correct_count, last_event_at, updated_at
-			 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12)
-			 ON CONFLICT (student_user_id, node_id) DO UPDATE SET
-			   p_know = EXCLUDED.p_know,
-			   attempts = EXCLUDED.attempts,
-			   correct_count = EXCLUDED.correct_count,
-			   last_event_at = EXCLUDED.last_event_at,
-			   updated_at = EXCLUDED.updated_at`,
-			auth.NewID("skm", 10), in.SchoolID, in.StudentID, nodeID,
-			next.PKnow, next.PInit, next.PTransit, next.PGuess, next.PSlip,
-			next.Attempts, next.CorrectCount, now,
-		)
-		if err != nil {
+				PKnowBefore:  pKnowBefore,
+				PKnow:        next.PKnow,
+				MasteryBand:  ClassifyMasteryBand(next.PKnow),
+				Attempts:     next.Attempts,
+				CorrectCount: next.CorrectCount,
+			}
+			return nil
+		}); err != nil {
 			return nil, err
 		}
-		if err := tx.Commit(ctx); err != nil {
-			return nil, err
-		}
-		return &MasteryUpdateResult{
-			NodeID:       nodeID,
-			NodeName:     nodeName,
-			PKnowBefore:  pKnowBefore,
-			PKnow:        next.PKnow,
-			MasteryBand:  ClassifyMasteryBand(next.PKnow),
-			Attempts:     next.Attempts,
-			CorrectCount: next.CorrectCount,
-		}, nil
+		return result, nil
 	}
 
 	state := CreateInitialBKTState()
