@@ -2072,8 +2072,11 @@ export function AssignmentsGradingPanel({
                   </div>
                   <div className="mt-2 flex items-center justify-between text-[11px] text-slate-500 tabular-nums">
                     <span>{formatLocalDate(asg.dueAt, locale)}</span>
-                    <span className="font-semibold text-slate-700">
-                      {asg.submittedCount ?? 0}/{asg.totalStudents ?? 0}
+                    <span
+                      data-testid="assignment-card-submitted-badge"
+                      className="font-semibold text-slate-700"
+                    >
+                      {t.teacher.asgSubmittedPrefix} {asg.submittedCount ?? 0}/{asg.totalStudents ?? 0}
                     </span>
                   </div>
                 </div>
@@ -2358,14 +2361,17 @@ export function AssignmentsGradingPanel({
           ) : (
         <div className="grid gap-3 lg:h-[calc(100vh-425px)] lg:min-h-[340px] lg:max-h-[640px] lg:grid-cols-12">
           {/* Left Pane: Student Submission Queue */}
-          <aside className="flex min-h-0 flex-col overflow-hidden rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-3 shadow-2xs lg:col-span-4">
+          <aside className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-3 shadow-2xs lg:col-span-4">
             <div className="mb-2.5">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="truncate text-sm font-bold text-slate-900">
                   {pick(activeAssignment.titleZh, activeAssignment.titleEn)}
                 </h3>
-                <span className="shrink-0 rounded-full bg-[var(--role-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--role-soft-ink)] tabular-nums">
-                  {gradedCount}/{submissions.length}
+                <span
+                  data-testid="grading-queue-progress-badge"
+                  className="shrink-0 rounded-full bg-[var(--role-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--role-soft-ink)] tabular-nums"
+                >
+                  {t.teacher.subGradedPrefix} {gradedCount}/{submissions.length}
                 </span>
               </div>
               {(activeAssignment.textbookTitle || activeAssignment.chapterTitle) && (
@@ -2530,7 +2536,7 @@ export function AssignmentsGradingPanel({
           </aside>
 
           {/* Right Pane: Immersive Grading Inspector (Independently Scrollable + Sticky Bottom Action Bar) */}
-          <section className="flex min-h-0 flex-col overflow-hidden rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] shadow-2xs lg:col-span-8">
+          <section className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] shadow-2xs lg:col-span-8">
             {!activeSubmission ? (
               <div className="flex min-h-[360px] flex-1 items-center justify-center p-5 text-sm text-[var(--ink-muted)]">
                 {t.teacher.subEmptyList}
@@ -3188,10 +3194,6 @@ export function AssignmentsGradingPanel({
                               J/K
                             </kbd>
                             <span className="hidden xl:inline">{locale === "zh-CN" ? "切换" : "Nav"}</span>
-                            <span aria-hidden="true">·</span>
-                            <kbd className="rounded border border-[var(--surface-border)] bg-[var(--surface-muted)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-secondary)]">
-                              ⌘/Ctrl+Enter
-                            </kbd>
                           </span>
                         </div>
                         <div className="flex items-center gap-2">

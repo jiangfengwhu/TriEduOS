@@ -104,6 +104,57 @@ interface AttendanceTimetablePanelProps {
 const DAYS_ORDER: DayOfWeek[] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const WEEKDAYS_ORDER: DayOfWeek[] = ["Mon", "Tue", "Wed", "Thu", "Fri"];
 
+const TIME_24H_PATTERN = /^\d{2}:\d{2}$/;
+
+/** 生成 24 小时制 HH:mm 下拉选项（默认 5 分钟步进，若当前值不在步进内则自动保留并排序） */
+export function build24HourTimeOptions(stepMinutes = 5, currentValue?: string): string[] {
+  const safeStep = Number.isFinite(stepMinutes) && stepMinutes > 0 ? Math.floor(stepMinutes) : 5;
+  const options: string[] = [];
+  for (let total = 0; total < 24 * 60; total += safeStep) {
+    const h = String(Math.floor(total / 60)).padStart(2, "0");
+    const m = String(total % 60).padStart(2, "0");
+    options.push(`${h}:${m}`);
+  }
+  const trimmed = currentValue?.trim();
+  if (trimmed && TIME_24H_PATTERN.test(trimmed) && !options.includes(trimmed)) {
+    options.push(trimmed);
+    options.sort();
+  }
+  return options;
+}
+
+function Time24Select({
+  value,
+  onChange,
+  required,
+  ariaLabel,
+  testId,
+}: {
+  value: string;
+  onChange: (nextValue: string) => void;
+  required?: boolean;
+  ariaLabel?: string;
+  testId?: string;
+}) {
+  const options = useMemo(() => build24HourTimeOptions(5, value), [value]);
+  return (
+    <select
+      required={required}
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      aria-label={ariaLabel}
+      data-testid={testId}
+      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm tabular-nums text-slate-800 focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+    >
+      {options.map((opt) => (
+        <option key={opt} value={opt}>
+          {opt}
+        </option>
+      ))}
+    </select>
+  );
+}
+
 const ATTENDANCE_STATUSES: Array<"present" | "late" | "absent" | "excused"> = [
   "present",
   "late",
@@ -551,6 +602,7 @@ export function AttendanceTimetablePanel({
   const [ttError, setTtError] = useState<string | null>(null);
   const [serverConflicts, setServerConflicts] = useState<TimetableConflict[]>([]);
   const [showWeekend, setShowWeekend] = useState(false);
+  const [slotDrawerOpen, setSlotDrawerOpen] = useState(false);
   const [editingSlotId, setEditingSlotId] = useState<string | null>(null);
   const [dayOfWeek, setDayOfWeek] = useState<DayOfWeek>("Mon");
   const [periodLabel, setPeriodLabel] = useState("");
@@ -764,6 +816,18 @@ export function AttendanceTimetablePanel({
     setServerConflicts([]);
   }
 
+  function closeSlotDrawer() {
+    setSlotDrawerOpen(false);
+    setTtError(null);
+    resetSlotForm();
+  }
+
+  function openNewSlotDrawer() {
+    resetSlotForm();
+    setTtError(null);
+    setSlotDrawerOpen(true);
+  }
+
   function startEditSlot(slot: TimetableSlot) {
     setEditingSlotId(slot.id);
     setDayOfWeek(slot.dayOfWeek);
@@ -775,6 +839,8 @@ export function AttendanceTimetablePanel({
     setNote(slot.note);
     setTeacherUserId(slot.teacherUserId ?? "");
     setServerConflicts([]);
+    setTtError(null);
+    setSlotDrawerOpen(true);
   }
 
   function openOverrideModal(slot: TimetableSlot, date: string) {
@@ -873,7 +939,7 @@ export function AttendanceTimetablePanel({
           note: note.trim(),
         });
       }
-      resetSlotForm();
+      closeSlotDrawer();
       await loadTimetable();
     } catch (err) {
       if (err instanceof ApiError && err.code === "TIMETABLE_CONFLICT") {
@@ -1711,7 +1777,7 @@ export function AttendanceTimetablePanel({
             )}
           </section>
 
-          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs xl:col-span-2">
+          <section className="min-w-0 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs xl:col-span-2">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-semibold text-slate-900">
                 {t.teacher.attHistoryTitle}
@@ -1968,6 +2034,15 @@ export function AttendanceTimetablePanel({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
+                data-testid="timetable-add-slot-btn"
+                onClick={openNewSlotDrawer}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>{t.teacher.ttAddSlotBtn}</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => {
                   setCsvError(null);
                   setCsvFeedback(null);
@@ -1989,216 +2064,11 @@ export function AttendanceTimetablePanel({
             </div>
           </div>
 
-          <div className="grid gap-6 xl:grid-cols-3">
-            {/* Add / Edit Slot Form */}
-            <section className="min-w-0 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
-            <div className="mb-4 flex items-center gap-2">
-              <PlusCircle className="h-4 w-4 text-[var(--role-soft-ink)]" />
-              <h3 className="text-sm font-semibold text-slate-900">
-                {editingSlotId ? t.teacher.ttUpdateSlotBtn : t.teacher.ttAddSlotBtn}
-              </h3>
-            </div>
-
-            <form onSubmit={handleSubmitSlot} className="space-y-3">
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-600">
-                    {t.teacher.ttDayLabel}
-                  </label>
-                  <select
-                    value={dayOfWeek}
-                    onChange={(e) => setDayOfWeek(e.target.value as DayOfWeek)}
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm"
-                  >
-                    {DAYS_ORDER.map((d) => (
-                      <option key={d} value={d}>
-                        {dayLabel(d)}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-600">
-                    {t.teacher.ttPeriodLabel}
-                  </label>
-                  <input
-                    type="text"
-                    value={periodLabel}
-                    onChange={(e) => setPeriodLabel(e.target.value)}
-                    placeholder={t.teacher.ttPeriodPlaceholder}
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-600">
-                    {t.teacher.ttStartTimeLabel}
-                  </label>
-                  <input
-                    type="time"
-                    required
-                    value={startTime}
-                    onChange={(e) => setStartTime(e.target.value)}
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-600">
-                    {t.teacher.ttEndTimeLabel}
-                  </label>
-                  <input
-                    type="time"
-                    required
-                    value={endTime}
-                    onChange={(e) => setEndTime(e.target.value)}
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">
-                  {t.teacher.ttSubjectLabel}
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={subject}
-                  onChange={(e) => setSubject(e.target.value)}
-                  placeholder={t.teacher.subjectPlaceholder}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
-                />
-              </div>
-
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">
-                  {t.classroomOps.ttTeacherLabel}
-                </label>
-                <select
-                  data-testid="timetable-teacher-select"
-                  value={teacherUserId}
-                  onChange={(e) => setTeacherUserId(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-800"
-                >
-                  <option value="">{t.classroomOps.ttTeacherDefaultSelf}</option>
-                  {schoolTeacherOptions.map((teacher) => (
-                    <option key={teacher.id} value={teacher.id}>
-                      {pick(teacher.displayName, teacher.displayNameEn || teacher.displayName)}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">
-                  {t.teacher.ttRoomLabel}
-                </label>
-                <input
-                  type="text"
-                  value={room}
-                  onChange={(e) => setRoom(e.target.value)}
-                  placeholder={t.teacher.ttRoomPlaceholder}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
-                />
-              </div>
-
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">
-                  {t.teacher.ttNoteLabel}
-                </label>
-                <input
-                  type="text"
-                  value={note}
-                  onChange={(e) => setNote(e.target.value)}
-                  placeholder={t.teacher.ttNotePlaceholder}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
-                />
-              </div>
-
-              {/* Loop 7: Real-time 3D Conflict Detection Alert & Recommended Free Slots */}
-              {activeConflicts.length > 0 && (
-                <div className="rounded-xl border border-rose-200 bg-rose-50/90 p-3 text-xs text-rose-800">
-                  <div className="flex items-center gap-1.5 font-semibold text-rose-700">
-                    <AlertTriangle className="h-4 w-4 shrink-0" />
-                    <span>{t.loop7.conflictDetectedTitle}</span>
-                  </div>
-                  <ul className="mt-1.5 space-y-1 text-[11px]">
-                    {activeConflicts.map((c, idx) => (
-                      <li key={`${c.type}-${idx}`} className="flex items-start gap-1.5">
-                        <span className="mt-0.5 shrink-0 rounded bg-rose-200/80 px-1 py-0.5 text-[10px] font-semibold text-rose-900">
-                          {c.type === "class"
-                            ? t.loop7.conflictClassOverlap
-                            : c.type === "teacher"
-                              ? t.loop7.conflictTeacherOverlap
-                              : t.loop7.conflictRoomOverlap}
-                        </span>
-                        <span>{c.message}</span>
-                      </li>
-                    ))}
-                  </ul>
-                  {recommendedSlots.length > 0 && (
-                    <div className="mt-2.5 border-t border-rose-200/70 pt-2">
-                      <p className="mb-1.5 text-[11px] font-semibold text-rose-900">
-                        {t.loop7.recommendedFreeSlots}
-                      </p>
-                      <div className="flex flex-wrap gap-1.5">
-                        {recommendedSlots.map((rec, idx) => (
-                          <button
-                            key={`${rec.dayOfWeek}-${rec.startTime}-${idx}`}
-                            type="button"
-                            onClick={() => {
-                              setDayOfWeek(rec.dayOfWeek);
-                              setStartTime(rec.startTime);
-                              setEndTime(rec.endTime);
-                              setPeriodLabel(rec.periodLabel);
-                              setServerConflicts([]);
-                              setTtError(null);
-                            }}
-                            className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-white px-2 py-1 text-[10px] font-semibold text-emerald-700 hover:bg-emerald-50"
-                          >
-                            <Check className="h-3 w-3" />
-                            <span>
-                              {dayLabel(rec.dayOfWeek)} {rec.startTime}-{rec.endTime}
-                            </span>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {ttError && <p className="text-xs font-medium text-rose-600">{ttError}</p>}
-
-              <div className="flex items-center gap-2 pt-1">
-                <button
-                  type="submit"
-                  disabled={savingSlot || !subject.trim()}
-                  className="flex-1 rounded-xl bg-[var(--role-primary)] px-4 py-2 text-sm font-medium text-white hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
-                >
-                  {savingSlot
-                    ? t.common.saving
-                    : editingSlotId
-                      ? t.teacher.ttUpdateSlotBtn
-                      : t.teacher.ttAddSlotBtn}
-                </button>
-                {editingSlotId && (
-                  <button
-                    type="button"
-                    onClick={resetSlotForm}
-                    className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50"
-                  >
-                    {t.teacher.ttCancelEditBtn}
-                  </button>
-                )}
-              </div>
-            </form>
-          </section>
-
-          {/* 2D Weekly Timetable Matrix Grid */}
-          <section className="min-w-0 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs xl:col-span-2">
+          {/* Full-Width 2D Weekly Timetable Matrix Grid */}
+          <section
+            data-testid="weekly-timetable-section"
+            className="min-w-0 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs"
+          >
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
                 <p className="text-xs text-slate-500">{t.teacher.ttClickEmptyHint}</p>
@@ -2228,152 +2098,198 @@ export function AttendanceTimetablePanel({
                   </button>
                 </div>
               </div>
-              <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-slate-600">
-                <input
-                  type="checkbox"
-                  checked={showWeekend}
-                  onChange={(e) => setShowWeekend(e.target.checked)}
-                  className="rounded border-slate-300 text-[var(--role-soft-ink)] focus:ring-[var(--role-primary)]"
-                />
-                <span>{t.teacher.ttShowWeekendToggle}</span>
-              </label>
+              <div className="flex flex-wrap items-center gap-3">
+                {showWeekend && (
+                  <span
+                    data-testid="timetable-weekend-scroll-hint"
+                    className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-[11px] font-medium text-slate-500"
+                  >
+                    <ArrowLeftRight className="h-3 w-3 shrink-0" />
+                    <span>{t.classroomOps.ttWeekendScrollHint}</span>
+                  </span>
+                )}
+                <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-slate-600">
+                  <input
+                    type="checkbox"
+                    checked={showWeekend}
+                    onChange={(e) => setShowWeekend(e.target.checked)}
+                    className="rounded border-slate-300 text-[var(--role-soft-ink)] focus:ring-[var(--role-primary)]"
+                  />
+                  <span>{t.teacher.ttShowWeekendToggle}</span>
+                </label>
+              </div>
             </div>
 
             {loadingSlots ? (
               <TimelineSkeleton count={4} />
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full min-w-[580px] border-collapse text-left text-xs">
-                  <thead>
-                    <tr className="border-b border-slate-200 bg-slate-50/80 text-slate-600">
-                      <th className="w-24 px-2.5 py-2 font-semibold">
-                        <Clock className="inline h-3.5 w-3.5 text-[var(--role-soft-ink)]" />
-                      </th>
-                      {visibleDays.map((day) => (
-                        <th key={day} className="px-2 py-2 text-center font-semibold text-[var(--role-soft-ink)]">
-                          {dayLabel(day)}
+              <div className="relative">
+                <div className="w-full overflow-x-auto">
+                  <table
+                    data-testid="weekly-timetable-grid"
+                    className={`w-full table-fixed border-collapse text-left text-xs ${
+                      showWeekend ? "min-w-[960px]" : "min-w-[640px] md:min-w-0"
+                    }`}
+                  >
+                    <thead>
+                      <tr className="border-b border-slate-200 bg-slate-50/80 text-slate-600">
+                        <th className="w-20 px-2 py-2 font-semibold">
+                          <Clock className="inline h-3.5 w-3.5 text-[var(--role-soft-ink)]" />
                         </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {timeRows.map((row) => (
-                      <tr key={`${row.startTime}-${row.endTime}`} className="align-top">
-                        <td className="border-r border-slate-100 bg-slate-50/50 px-2.5 py-2.5 tabular-nums">
-                          {row.periodLabel && (
-                            <p className="text-[11px] font-semibold text-slate-800">
-                              {row.periodLabel}
+                        {visibleDays.map((day) => (
+                          <th key={day} className="px-2 py-2 text-center font-semibold text-[var(--role-soft-ink)]">
+                            {dayLabel(day)}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {timeRows.map((row) => (
+                        <tr key={`${row.startTime}-${row.endTime}`} className="align-top">
+                          <td className="border-r border-slate-100 bg-slate-50/50 px-2 py-2.5 tabular-nums">
+                            {row.periodLabel && (
+                              <p className="text-[11px] font-semibold text-slate-800">
+                                {row.periodLabel}
+                              </p>
+                            )}
+                            <p className="text-[10px] text-slate-500">
+                              {row.startTime}-{row.endTime}
                             </p>
-                          )}
-                          <p className="text-[10px] text-slate-500">
-                            {row.startTime}-{row.endTime}
-                          </p>
-                        </td>
-                        {visibleDays.map((day) => {
-                          const cellSlots = displayedSlots.filter(
-                            (s) =>
-                              s.dayOfWeek === day &&
-                              s.startTime === row.startTime &&
-                              s.endTime === row.endTime,
-                          );
-                          return (
-                            <td key={day} className="border-r border-slate-100 p-1.5 last:border-r-0">
-                              {cellSlots.length === 0 ? (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setEditingSlotId(null);
-                                    setDayOfWeek(day);
-                                    setStartTime(row.startTime);
-                                    setEndTime(row.endTime);
-                                    setPeriodLabel(row.periodLabel);
-                                    setSubject(activeClass?.subject ?? "");
-                                    setRoom("");
-                                    setNote("");
-                                  }}
-                                  className="group flex h-16 w-full items-center justify-center rounded-lg border border-dashed border-transparent text-slate-300 transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)]/60 hover:text-[var(--role-soft-ink)]"
-                                  title={t.teacher.ttAddSlotBtn}
-                                >
-                                  <Plus className="h-4 w-4 opacity-0 transition group-hover:opacity-100" />
-                                </button>
-                              ) : (
-                                <div className="space-y-1.5">
-                                  {cellSlots.map((slot) => {
-                                    const isEditing = editingSlotId === slot.id;
-                                    const dayDate = weekDateByDay[day];
-                                    const activeOverride = weekOverrides.find(
-                                      (ov) => ov.baseSlotId === slot.id && ov.overrideDate === dayDate,
-                                    );
-                                    const isCancelled = activeOverride?.overrideType === "cancelled";
-                                    return (
-                                      <div
-                                        key={slot.id}
-                                        className={`group relative rounded-lg border p-2 transition ${
-                                          isEditing
-                                            ? "border-[var(--role-primary)] bg-[var(--role-soft)] ring-1 ring-[var(--role-primary)]"
-                                            : isCancelled
-                                              ? "border-slate-200 bg-slate-100/80 opacity-75"
-                                              : activeOverride
-                                                ? "border-amber-300 bg-amber-50/70"
-                                                : "border-[var(--role-border)] bg-[var(--role-soft)]/60 hover:border-[var(--role-border)]"
-                                        }`}
-                                      >
-                                        {activeOverride && (
-                                          <div className="mb-1 flex items-center justify-between gap-1">
-                                            <span
-                                              className={`inline-flex rounded px-1.5 py-0.5 text-[10px] font-bold ${
-                                                activeOverride.overrideType === "cancelled"
-                                                  ? "bg-slate-200 text-slate-700"
-                                                  : "bg-amber-200 text-amber-900"
-                                              }`}
-                                            >
-                                              {activeOverride.overrideType === "substitute"
-                                                ? t.classroomOps.ttOverrideBadgeSubstitute
-                                                : activeOverride.overrideType === "reschedule"
-                                                  ? t.classroomOps.ttOverrideBadgeReschedule
-                                                  : t.classroomOps.ttOverrideBadgeCancelled}
-                                            </span>
+                          </td>
+                          {visibleDays.map((day) => {
+                            const cellSlots = displayedSlots.filter(
+                              (s) =>
+                                s.dayOfWeek === day &&
+                                s.startTime === row.startTime &&
+                                s.endTime === row.endTime,
+                            );
+                            return (
+                              <td key={day} className="border-r border-slate-100 p-1.5 last:border-r-0">
+                                {cellSlots.length === 0 ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingSlotId(null);
+                                      setDayOfWeek(day);
+                                      setStartTime(row.startTime);
+                                      setEndTime(row.endTime);
+                                      setPeriodLabel(row.periodLabel);
+                                      setSubject(activeClass?.subject ?? "");
+                                      setRoom("");
+                                      setNote("");
+                                      setTeacherUserId("");
+                                      setServerConflicts([]);
+                                      setTtError(null);
+                                      setSlotDrawerOpen(true);
+                                    }}
+                                    className="group flex h-20 w-full items-center justify-center rounded-lg border border-dashed border-transparent text-slate-300 transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)]/60 hover:text-[var(--role-soft-ink)]"
+                                    title={t.teacher.ttAddSlotBtn}
+                                    aria-label={t.teacher.ttAddSlotBtn}
+                                  >
+                                    <Plus className="h-4 w-4 opacity-0 transition group-hover:opacity-100" />
+                                  </button>
+                                ) : (
+                                  <div className="space-y-1.5">
+                                    {cellSlots.map((slot) => {
+                                      const isEditing = editingSlotId === slot.id;
+                                      const dayDate = weekDateByDay[day];
+                                      const activeOverride = weekOverrides.find(
+                                        (ov) => ov.baseSlotId === slot.id && ov.overrideDate === dayDate,
+                                      );
+                                      const isCancelled = activeOverride?.overrideType === "cancelled";
+                                      return (
+                                        <div
+                                          key={slot.id}
+                                          className={`group relative min-w-0 rounded-lg border p-1.5 transition ${
+                                            isEditing
+                                              ? "border-[var(--role-primary)] bg-[var(--role-soft)] ring-1 ring-[var(--role-primary)]"
+                                              : isCancelled
+                                                ? "border-slate-200 bg-slate-100/80 opacity-75"
+                                                : activeOverride
+                                                  ? "border-amber-300 bg-amber-50/70"
+                                                  : "border-[var(--role-border)] bg-[var(--role-soft)]/60 hover:border-[var(--role-border)]"
+                                          }`}
+                                        >
+                                          {activeOverride && (
+                                            <div className="mb-1 flex items-center justify-between gap-1">
+                                              <span
+                                                className={`inline-flex rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                                                  activeOverride.overrideType === "cancelled"
+                                                    ? "bg-slate-200 text-slate-700"
+                                                    : "bg-amber-200 text-amber-900"
+                                                }`}
+                                              >
+                                                {activeOverride.overrideType === "substitute"
+                                                  ? t.classroomOps.ttOverrideBadgeSubstitute
+                                                  : activeOverride.overrideType === "reschedule"
+                                                    ? t.classroomOps.ttOverrideBadgeReschedule
+                                                    : t.classroomOps.ttOverrideBadgeCancelled}
+                                              </span>
+                                              <button
+                                                type="button"
+                                                onClick={() => void handleCancelOverride(activeOverride.id)}
+                                                className="text-[10px] font-medium text-amber-800 hover:underline"
+                                              >
+                                                {t.classroomOps.ttOverrideCancelBtn}
+                                              </button>
+                                            </div>
+                                          )}
+                                          <div className="flex items-start justify-between gap-1">
                                             <button
                                               type="button"
-                                              onClick={() => void handleCancelOverride(activeOverride.id)}
-                                              className="text-[10px] font-medium text-amber-800 hover:underline"
+                                              onClick={() => startEditSlot(slot)}
+                                              className="block min-w-0 flex-1 text-left"
                                             >
-                                              {t.classroomOps.ttOverrideCancelBtn}
+                                              <p
+                                                className={`truncate text-xs font-semibold ${
+                                                  isCancelled
+                                                    ? "text-slate-500 line-through"
+                                                    : "text-slate-900"
+                                                }`}
+                                              >
+                                                {activeOverride?.subject || slot.subject}
+                                              </p>
+                                              {timetableViewMode !== "class" && slot.className && (
+                                                <p className="mt-0.5 truncate text-[10px] font-medium text-[var(--role-soft-ink)]">
+                                                  {slot.className}
+                                                </p>
+                                              )}
+                                              {(activeOverride?.teacherName || slot.teacherName) && (
+                                                <p className="mt-0.5 truncate text-[10px] text-slate-600">
+                                                  {activeOverride?.teacherName || slot.teacherName}
+                                                </p>
+                                              )}
+                                              {(activeOverride?.room || slot.room) && (
+                                                <p className="mt-0.5 truncate text-[10px] text-slate-500">
+                                                  {activeOverride?.room || slot.room}
+                                                </p>
+                                              )}
                                             </button>
+                                            <div className="flex shrink-0 items-center gap-0.5 opacity-75 group-hover:opacity-100">
+                                              <button
+                                                type="button"
+                                                onClick={() => startEditSlot(slot)}
+                                                title={t.teacher.lpEditBtn}
+                                                aria-label={t.teacher.lpEditBtn}
+                                                className="rounded p-0.5 text-slate-500 hover:bg-white hover:text-[var(--role-soft-ink)]"
+                                              >
+                                                <Edit3 className="h-3 w-3" />
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() => void handleDeleteSlot(slot.id)}
+                                                title={t.teacher.lpDeleteBtn}
+                                                aria-label={t.teacher.lpDeleteBtn}
+                                                className="rounded p-0.5 text-slate-500 hover:bg-white hover:text-rose-600"
+                                              >
+                                                <Trash2 className="h-3 w-3" />
+                                              </button>
+                                            </div>
                                           </div>
-                                        )}
-                                        <button
-                                          type="button"
-                                          onClick={() => startEditSlot(slot)}
-                                          className="block w-full text-left"
-                                        >
-                                          <p
-                                            className={`truncate text-xs font-semibold ${
-                                              isCancelled
-                                                ? "text-slate-500 line-through"
-                                                : "text-slate-900"
-                                            }`}
+                                          <div
+                                            data-testid="timetable-card-actions"
+                                            className="mt-2 flex items-center justify-between gap-0.5 border-t border-slate-200/60 pt-1.5"
                                           >
-                                            {activeOverride?.subject || slot.subject}
-                                          </p>
-                                          {timetableViewMode !== "class" && slot.className && (
-                                            <p className="mt-0.5 truncate text-[10px] font-medium text-[var(--role-soft-ink)]">
-                                              {slot.className}
-                                            </p>
-                                          )}
-                                          {(activeOverride?.teacherName || slot.teacherName) && (
-                                            <p className="mt-0.5 truncate text-[10px] text-slate-600">
-                                              {activeOverride?.teacherName || slot.teacherName}
-                                            </p>
-                                          )}
-                                          {(activeOverride?.room || slot.room) && (
-                                            <p className="mt-0.5 truncate text-[10px] text-slate-500">
-                                              {activeOverride?.room || slot.room}
-                                            </p>
-                                          )}
-                                        </button>
-                                        <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1 border-t border-slate-200/60 pt-1">
-                                          <div className="flex items-center gap-0.5">
                                             {onOpenAttendanceForSlot && !isCancelled && (
                                               <button
                                                 type="button"
@@ -2385,10 +2301,11 @@ export function AttendanceTimetablePanel({
                                                   })
                                                 }
                                                 title={t.classroomOps.ttQuickAttendance}
-                                                className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[10px] font-medium text-emerald-700 hover:bg-white"
+                                                aria-label={t.classroomOps.ttQuickAttendance}
+                                                className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded px-0.5 py-0.5 text-[10px] font-medium text-emerald-700 hover:bg-white"
                                               >
-                                                <ClipboardCheck className="h-3 w-3" />
-                                                <span>{t.classroomOps.ttQuickAttendance}</span>
+                                                <ClipboardCheck className="h-2.5 w-2.5 shrink-0" />
+                                                <span>{t.classroomOps.ttQuickAttendanceShort}</span>
                                               </button>
                                             )}
                                             {onOpenLessonPrepForSlot && !isCancelled && (
@@ -2401,57 +2318,274 @@ export function AttendanceTimetablePanel({
                                                   })
                                                 }
                                                 title={t.classroomOps.ttQuickLessonPrep}
-                                                className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[10px] font-medium text-sky-700 hover:bg-white"
+                                                aria-label={t.classroomOps.ttQuickLessonPrep}
+                                                className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded px-0.5 py-0.5 text-[10px] font-medium text-sky-700 hover:bg-white"
                                               >
-                                                <BookOpen className="h-3 w-3" />
-                                                <span>{t.classroomOps.ttQuickLessonPrep}</span>
+                                                <BookOpen className="h-2.5 w-2.5 shrink-0" />
+                                                <span>{t.classroomOps.ttQuickLessonPrepShort}</span>
                                               </button>
                                             )}
                                             <button
                                               type="button"
                                               onClick={() => openOverrideModal(slot, dayDate)}
                                               title={t.classroomOps.ttQuickOverride}
-                                              className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[10px] font-medium text-amber-700 hover:bg-white"
+                                              aria-label={t.classroomOps.ttQuickOverride}
+                                              className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded px-0.5 py-0.5 text-[10px] font-medium text-amber-700 hover:bg-white"
                                             >
-                                              <ArrowLeftRight className="h-3 w-3" />
-                                              <span>{t.classroomOps.ttQuickOverride}</span>
-                                            </button>
-                                          </div>
-                                          <div className="flex items-center gap-0.5 opacity-80 group-hover:opacity-100">
-                                            <button
-                                              type="button"
-                                              onClick={() => startEditSlot(slot)}
-                                              title={t.teacher.lpEditBtn}
-                                              className="rounded p-0.5 text-slate-500 hover:bg-white hover:text-[var(--role-soft-ink)]"
-                                            >
-                                              <Edit3 className="h-3 w-3" />
-                                            </button>
-                                            <button
-                                              type="button"
-                                              onClick={() => void handleDeleteSlot(slot.id)}
-                                              title={t.teacher.lpDeleteBtn}
-                                              className="rounded p-0.5 text-slate-500 hover:bg-white hover:text-rose-600"
-                                            >
-                                              <Trash2 className="h-3 w-3" />
+                                              <ArrowLeftRight className="h-2.5 w-2.5 shrink-0" />
+                                              <span>{t.classroomOps.ttQuickOverrideShort}</span>
                                             </button>
                                           </div>
                                         </div>
-                                      </div>
-                                    );
-                                  })}
-                                </div>
-                              )}
-                            </td>
-                          );
-                        })}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                {showWeekend && (
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-y-0 right-0 w-6 bg-gradient-to-l from-white/90 to-transparent xl:hidden"
+                  />
+                )}
               </div>
             )}
           </section>
-        </div>
+
+          {/* Right Slide-Over Drawer: Add / Edit Timetable Slot with 3D Conflict Detection */}
+          <Dialog
+            open={slotDrawerOpen}
+            onClose={closeSlotDrawer}
+            variant="drawer"
+            maxWidthClassName="max-w-md"
+            ariaLabel={editingSlotId ? t.teacher.ttUpdateSlotBtn : t.teacher.ttAddSlotBtn}
+          >
+            <div className="flex items-center justify-between border-b border-[var(--surface-border)] px-5 py-4">
+              <div className="flex items-center gap-2">
+                <PlusCircle className="h-4 w-4 text-[var(--role-soft-ink)]" />
+                <h3 className="text-sm font-semibold text-slate-900">
+                  {editingSlotId ? t.teacher.ttUpdateSlotBtn : t.teacher.ttAddSlotBtn}
+                </h3>
+              </div>
+              <button
+                type="button"
+                data-testid="timetable-drawer-close-btn"
+                onClick={closeSlotDrawer}
+                aria-label={t.common.closeDialog}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleSubmitSlot}
+              data-testid="timetable-slot-drawer-form"
+              className="flex flex-1 flex-col overflow-y-auto p-5"
+            >
+              <div className="space-y-3.5">
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="min-w-0">
+                    <label className="mb-1 block text-xs font-medium text-slate-600">
+                      {t.teacher.ttDayLabel}
+                    </label>
+                    <select
+                      value={dayOfWeek}
+                      onChange={(e) => setDayOfWeek(e.target.value as DayOfWeek)}
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm"
+                    >
+                      {DAYS_ORDER.map((d) => (
+                        <option key={d} value={d}>
+                          {dayLabel(d)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="min-w-0">
+                    <label className="mb-1 block text-xs font-medium text-slate-600">
+                      {t.teacher.ttPeriodLabel}
+                    </label>
+                    <input
+                      type="text"
+                      value={periodLabel}
+                      onChange={(e) => setPeriodLabel(e.target.value)}
+                      placeholder={t.teacher.ttPeriodPlaceholder}
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="min-w-0">
+                    <label className="mb-1 block text-xs font-medium text-slate-600">
+                      {t.teacher.ttStartTimeLabel}
+                    </label>
+                    <Time24Select
+                      required
+                      value={startTime}
+                      onChange={setStartTime}
+                      ariaLabel={t.teacher.ttStartTimeLabel}
+                      testId="timetable-start-time-select"
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <label className="mb-1 block text-xs font-medium text-slate-600">
+                      {t.teacher.ttEndTimeLabel}
+                    </label>
+                    <Time24Select
+                      required
+                      value={endTime}
+                      onChange={setEndTime}
+                      ariaLabel={t.teacher.ttEndTimeLabel}
+                      testId="timetable-end-time-select"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-600">
+                    {t.teacher.ttSubjectLabel}
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={subject}
+                    onChange={(e) => setSubject(e.target.value)}
+                    placeholder={t.teacher.subjectPlaceholder}
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-600">
+                    {t.classroomOps.ttTeacherLabel}
+                  </label>
+                  <select
+                    data-testid="timetable-teacher-select"
+                    value={teacherUserId}
+                    onChange={(e) => setTeacherUserId(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-800"
+                  >
+                    <option value="">{t.classroomOps.ttTeacherDefaultSelf}</option>
+                    {schoolTeacherOptions.map((teacher) => (
+                      <option key={teacher.id} value={teacher.id}>
+                        {pick(teacher.displayName, teacher.displayNameEn || teacher.displayName)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-600">
+                    {t.teacher.ttRoomLabel}
+                  </label>
+                  <input
+                    type="text"
+                    value={room}
+                    onChange={(e) => setRoom(e.target.value)}
+                    placeholder={t.teacher.ttRoomPlaceholder}
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-600">
+                    {t.teacher.ttNoteLabel}
+                  </label>
+                  <input
+                    type="text"
+                    value={note}
+                    onChange={(e) => setNote(e.target.value)}
+                    placeholder={t.teacher.ttNotePlaceholder}
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                  />
+                </div>
+
+                {/* Loop 7: Real-time 3D Conflict Detection Alert & Recommended Free Slots */}
+                {activeConflicts.length > 0 && (
+                  <div className="rounded-xl border border-rose-200 bg-rose-50/90 p-3 text-xs text-rose-800">
+                    <div className="flex items-center gap-1.5 font-semibold text-rose-700">
+                      <AlertTriangle className="h-4 w-4 shrink-0" />
+                      <span>{t.loop7.conflictDetectedTitle}</span>
+                    </div>
+                    <ul className="mt-1.5 space-y-1 text-[11px]">
+                      {activeConflicts.map((c, idx) => (
+                        <li key={`${c.type}-${idx}`} className="flex items-start gap-1.5">
+                          <span className="mt-0.5 shrink-0 rounded bg-rose-200/80 px-1 py-0.5 text-[10px] font-semibold text-rose-900">
+                            {c.type === "class"
+                              ? t.loop7.conflictClassOverlap
+                              : c.type === "teacher"
+                                ? t.loop7.conflictTeacherOverlap
+                                : t.loop7.conflictRoomOverlap}
+                          </span>
+                          <span>{c.message}</span>
+                        </li>
+                      ))}
+                    </ul>
+                    {recommendedSlots.length > 0 && (
+                      <div className="mt-2.5 border-t border-rose-200/70 pt-2">
+                        <p className="mb-1.5 text-[11px] font-semibold text-rose-900">
+                          {t.loop7.recommendedFreeSlots}
+                        </p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {recommendedSlots.map((rec, idx) => (
+                            <button
+                              key={`${rec.dayOfWeek}-${rec.startTime}-${idx}`}
+                              type="button"
+                              onClick={() => {
+                                setDayOfWeek(rec.dayOfWeek);
+                                setStartTime(rec.startTime);
+                                setEndTime(rec.endTime);
+                                setPeriodLabel(rec.periodLabel);
+                                setServerConflicts([]);
+                                setTtError(null);
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-white px-2 py-1 text-[10px] font-semibold text-emerald-700 hover:bg-emerald-50"
+                            >
+                              <Check className="h-3 w-3" />
+                              <span>
+                                {dayLabel(rec.dayOfWeek)} {rec.startTime}-{rec.endTime}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {ttError && <p className="text-xs font-medium text-rose-600">{ttError}</p>}
+              </div>
+
+              <div className="mt-auto flex items-center gap-2 border-t border-slate-100 pt-4">
+                <button
+                  type="submit"
+                  disabled={savingSlot || !subject.trim()}
+                  className="flex-1 rounded-xl bg-[var(--role-primary)] px-4 py-2 text-sm font-medium text-white hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
+                >
+                  {savingSlot
+                    ? t.common.saving
+                    : editingSlotId
+                      ? t.teacher.ttUpdateSlotBtn
+                      : t.teacher.ttAddSlotBtn}
+                </button>
+                <button
+                  type="button"
+                  onClick={closeSlotDrawer}
+                  className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                >
+                  {editingSlotId ? t.teacher.ttCancelEditBtn : t.confirm.cancel}
+                </button>
+              </div>
+            </form>
+          </Dialog>
 
           {/* Loop 7: Timetable CSV Batch Import Modal */}
           <Dialog
@@ -2994,26 +3128,26 @@ export function AttendanceTimetablePanel({
                     </div>
 
                     <div className="grid grid-cols-2 gap-3">
-                      <div>
+                      <div className="min-w-0">
                         <label className="mb-1 block text-xs font-medium text-slate-600">
                           {t.teacher.ttStartTimeLabel}
                         </label>
-                        <input
-                          type="time"
+                        <Time24Select
                           value={overrideStartTime}
-                          onChange={(e) => setOverrideStartTime(e.target.value)}
-                          className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm"
+                          onChange={setOverrideStartTime}
+                          ariaLabel={t.teacher.ttStartTimeLabel}
+                          testId="override-start-time-select"
                         />
                       </div>
-                      <div>
+                      <div className="min-w-0">
                         <label className="mb-1 block text-xs font-medium text-slate-600">
                           {t.teacher.ttEndTimeLabel}
                         </label>
-                        <input
-                          type="time"
+                        <Time24Select
                           value={overrideEndTime}
-                          onChange={(e) => setOverrideEndTime(e.target.value)}
-                          className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm"
+                          onChange={setOverrideEndTime}
+                          ariaLabel={t.teacher.ttEndTimeLabel}
+                          testId="override-end-time-select"
                         />
                       </div>
                     </div>

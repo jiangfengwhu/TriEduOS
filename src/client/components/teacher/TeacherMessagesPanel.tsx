@@ -541,7 +541,7 @@ export function TeacherMessagesPanel({
 
       <div className="grid gap-6 lg:grid-cols-12">
         {/* Left: Bound Parents of Enrolled Students */}
-        <aside className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs lg:col-span-4">
+        <aside className="min-w-0 rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs lg:col-span-4">
           <div className="mb-3 space-y-2">
             <div className="relative">
               <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
@@ -608,7 +608,7 @@ export function TeacherMessagesPanel({
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-center gap-2">
+                      <div className="flex min-w-0 items-center gap-2">
                         <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--role-soft)] text-[var(--role-soft-ink)]">
                           <UserRound className="h-4 w-4" />
                         </div>
@@ -645,7 +645,7 @@ export function TeacherMessagesPanel({
         </aside>
 
         {/* Right: Conversation Thread */}
-        <section className="flex min-h-[480px] max-h-[680px] flex-col rounded-2xl border border-slate-200 bg-white shadow-2xs lg:col-span-8">
+        <section className="flex min-h-[480px] max-h-[680px] min-w-0 flex-col rounded-2xl border border-slate-200 bg-white shadow-2xs lg:col-span-8">
           {!activeContact ? (
             <div className="flex flex-1 items-center justify-center p-8 text-center text-sm text-slate-500">
               {t.teacher.messagesSelectPrompt}
@@ -653,7 +653,7 @@ export function TeacherMessagesPanel({
           ) : (
             <>
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-5 py-3.5">
-                <div>
+                <div className="min-w-0">
                   <h3 className="text-sm font-bold text-slate-900">
                     {pick(activeContact.parentName, activeContact.parentNameEn)}
                   </h3>

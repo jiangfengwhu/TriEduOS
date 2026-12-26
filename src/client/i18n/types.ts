@@ -637,6 +637,8 @@ export interface TranslationDictionary {
     subBatchConfirmBtn: string;
     subSaveAndNextBtn: string;
     subShortcutHint: string;
+    asgSubmittedPrefix: string;
+    subGradedPrefix: string;
     subUnsavedDraftBadge: string;
     subQuizAnswersTitle: string;
     subReferenceAnswerLabel: string;
@@ -1688,6 +1690,10 @@ export interface TranslationDictionary {
     ttQuickAttendance: string;
     ttQuickLessonPrep: string;
     ttQuickOverride: string;
+    ttQuickAttendanceShort: string;
+    ttQuickLessonPrepShort: string;
+    ttQuickOverrideShort: string;
+    ttWeekendScrollHint: string;
     ttOverrideModalTitle: string;
     ttOverrideDateLabel: string;
     ttOverrideTypeLabel: string;

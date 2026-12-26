@@ -362,7 +362,7 @@ export function AnnouncementsPanel({
   return (
     <div className="grid gap-6 lg:grid-cols-2">
       {/* Announcement Composer */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+      <section className="min-w-0 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
         <div className="mb-4 flex items-center gap-2">
           <Megaphone className="h-5 w-5 text-[var(--role-soft-ink)]" />
           <h2 className="text-base font-semibold text-slate-900">
@@ -428,7 +428,7 @@ export function AnnouncementsPanel({
           </div>
 
           <div className="grid grid-cols-2 gap-3">
-            <div>
+            <div className="min-w-0">
               <label className="mb-1 block text-xs font-medium text-slate-600">
                 {t.teacher.announcementAudienceLabel}
               </label>
@@ -445,7 +445,7 @@ export function AnnouncementsPanel({
                 <option value="parents">{t.common.audienceParents}</option>
               </select>
             </div>
-            <div>
+            <div className="min-w-0">
               <label className="mb-1 block text-xs font-medium text-slate-600">
                 {t.teacher.announcementPriorityLabel}
               </label>
@@ -526,7 +526,7 @@ export function AnnouncementsPanel({
       </section>
 
       {/* Announcements List with Filter, Pin/Unpin & Delete */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+      <section className="min-w-0 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-base font-semibold text-slate-900">
             {t.teacher.recentAnnouncements}
@@ -563,8 +563,8 @@ export function AnnouncementsPanel({
                     : "border-slate-100 bg-slate-50/70"
                 }`}
               >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-1.5">
                       {ann.isPinned && (
                         <span className="inline-flex items-center gap-1 rounded-full bg-[var(--role-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--role-soft-ink)]">
