@@ -1307,12 +1307,12 @@ func walkToolDataForPII(v reflect.Value, scope string, depth int, batch *service
 		}
 	case reflect.Slice, reflect.Array:
 		n := v.Len()
-		for i := 0; i < n; i++ {
+		for i := range n {
 			walkToolDataForPII(v.Index(i), scope, depth+1, batch)
 		}
 	case reflect.Struct:
 		t := v.Type()
-		for i := 0; i < v.NumField(); i++ {
+		for i := range v.NumField() {
 			sf := t.Field(i)
 			if !sf.IsExported() {
 				continue
@@ -1405,7 +1405,7 @@ func registerPIIFromResultCards(pii *service.PIISanitizer, cards []map[string]an
 						batch.StudentNames = append(batch.StudentNames, title)
 					}
 					if rest, ok := strings.CutPrefix(subtitle, "家长："); ok {
-						for _, part := range strings.Split(rest, "、") {
+						for part := range strings.SplitSeq(rest, "、") {
 							name := strings.TrimSpace(part)
 							if idx := strings.IndexAny(name, "(（"); idx > 0 {
 								name = strings.TrimSpace(name[:idx])

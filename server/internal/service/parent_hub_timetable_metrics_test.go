@@ -136,7 +136,7 @@ func TestParentHub_PeriodAttendanceOverridesAndDashboardMetricsParity_PG(t *test
 
 	// Insert 36 period attendance records within the last 6 days (6 periods/day) + 1 older than 30 days
 	// Status mix within 30d: 32 present, 2 excused, 2 late => (32+2)/36 = 94%
-	for d := 0; d < 6; d++ {
+	for d := range 6 {
 		recDate := nowUTC.AddDate(0, 0, -d).Format("2006-01-02")
 		for p := 1; p <= 6; p++ {
 			status := "present"

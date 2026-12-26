@@ -25,8 +25,8 @@ func assertAPIErrorStatus(t *testing.T, err error, wantStatus int, label string)
 	if err == nil {
 		t.Fatalf("%s: expected error with status %d, got nil", label, wantStatus)
 	}
-	var apiErr *apierror.AppError
-	if !errors.As(err, &apiErr) {
+	apiErr, ok := errors.AsType[*apierror.AppError](err)
+	if !ok {
 		t.Fatalf("%s: expected *apierror.AppError with status %d, got %T (%v)", label, wantStatus, err, err)
 	}
 	if apiErr.Status != wantStatus {

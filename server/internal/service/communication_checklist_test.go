@@ -46,8 +46,7 @@ func TestNormalizeWeeklyChecklistActionIDs(t *testing.T) {
 
 	t.Run("rejects empty or whitespace-only ID", func(t *testing.T) {
 		_, err := NormalizeWeeklyChecklistActionIDs([]string{"act-1", "   "})
-		var apiErr *apierror.AppError
-		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusBadRequest {
+		if apiErr, ok := errors.AsType[*apierror.AppError](err); !ok || apiErr.Status != http.StatusBadRequest {
 			t.Fatalf("expected 400 AppError, got %v", err)
 		}
 	})
@@ -55,8 +54,7 @@ func TestNormalizeWeeklyChecklistActionIDs(t *testing.T) {
 	t.Run("rejects ID longer than 64 characters", func(t *testing.T) {
 		longID := strings.Repeat("a", 65)
 		_, err := NormalizeWeeklyChecklistActionIDs([]string{longID})
-		var apiErr *apierror.AppError
-		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusBadRequest {
+		if apiErr, ok := errors.AsType[*apierror.AppError](err); !ok || apiErr.Status != http.StatusBadRequest {
 			t.Fatalf("expected 400 AppError for >64 char ID, got %v", err)
 		}
 		// Exactly 64 characters is allowed
@@ -73,8 +71,7 @@ func TestNormalizeWeeklyChecklistActionIDs(t *testing.T) {
 			items[i] = fmt.Sprintf("action-%02d", i+1)
 		}
 		_, err := NormalizeWeeklyChecklistActionIDs(items)
-		var apiErr *apierror.AppError
-		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusBadRequest {
+		if apiErr, ok := errors.AsType[*apierror.AppError](err); !ok || apiErr.Status != http.StatusBadRequest {
 			t.Fatalf("expected 400 AppError for >50 items, got %v", err)
 		}
 		// Exactly 50 items is allowed
@@ -162,8 +159,7 @@ func TestWeeklyReportChecklist_PostgresPersistenceAndIDOR(t *testing.T) {
 	if _, err := svc.UpdateWeeklyReportChecklist(ctx, unboundParent, "usr_student_01", "pwr_demo_01", []string{"tip-1"}); err == nil {
 		t.Fatalf("expected unbound parent to be rejected")
 	} else {
-		var apiErr *apierror.AppError
-		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusForbidden {
+		if apiErr, ok := errors.AsType[*apierror.AppError](err); !ok || apiErr.Status != http.StatusForbidden {
 			t.Fatalf("expected 403 for unbound parent, got %v", err)
 		}
 	}
@@ -172,8 +168,7 @@ func TestWeeklyReportChecklist_PostgresPersistenceAndIDOR(t *testing.T) {
 	if _, err := svc.UpdateWeeklyReportChecklist(ctx, teacherUser, "usr_student_01", "pwr_demo_01", []string{"tip-1"}); err == nil {
 		t.Fatalf("expected teacher role to be rejected")
 	} else {
-		var apiErr *apierror.AppError
-		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusForbidden {
+		if apiErr, ok := errors.AsType[*apierror.AppError](err); !ok || apiErr.Status != http.StatusForbidden {
 			t.Fatalf("expected 403 for teacher role, got %v", err)
 		}
 	}

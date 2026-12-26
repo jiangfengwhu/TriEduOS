@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -248,10 +249,8 @@ type AddWorkbenchTextbooksInput struct {
 }
 
 func appendUniqueSource(sources []string, src string) []string {
-	for _, existing := range sources {
-		if existing == src {
-			return sources
-		}
+	if slices.Contains(sources, src) {
+		return sources
 	}
 	return append(sources, src)
 }
@@ -916,8 +915,7 @@ func (s *TextbookService) RegisterAndParseDocument(ctx context.Context, user *au
 		ClassAuth:                 classAuth,
 	})
 	if err != nil {
-		var appErr *apierror.AppError
-		if errors.As(err, &appErr) && appErr.Status == http.StatusBadRequest {
+		if appErr, ok := errors.AsType[*apierror.AppError](err); ok && appErr.Status == http.StatusBadRequest {
 			return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to register this document key")
 		}
 		return nil, err

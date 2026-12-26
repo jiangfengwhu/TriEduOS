@@ -351,8 +351,7 @@ func TestRuntimePG_SecurityHardening_CardPathAContextSanitizePathBFailAndExamLoc
 	}
 
 	execItem, execErr := rt.ExecuteRun(ctx, stuRun.Run.ID, &student, RunExecutionOptions{})
-	var apiErr *apierror.AppError
-	if !errors.As(execErr, &apiErr) || apiErr.Code != service.ErrCodeExamInProgressAILocked {
+	if apiErr, ok := errors.AsType[*apierror.AppError](execErr); !ok || apiErr.Code != service.ErrCodeExamInProgressAILocked {
 		t.Fatalf("expected ExecuteRun to return EXAM_IN_PROGRESS_AI_LOCKED, got %v", execErr)
 	}
 	if execItem.Status != "failed" || execItem.ErrorCode == nil || *execItem.ErrorCode != service.ErrCodeExamInProgressAILocked {

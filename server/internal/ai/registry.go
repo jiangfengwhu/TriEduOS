@@ -2206,7 +2206,7 @@ func (d *toolLoopDetector) RecordAndCheck(sig string) bool {
 		for rep := 1; rep < d.maxDup && matched; rep++ {
 			baseA := n - period
 			baseB := n - (rep+1)*period
-			for i := 0; i < period; i++ {
+			for i := range period {
 				if d.history[baseA+i] != d.history[baseB+i] {
 					matched = false
 					break

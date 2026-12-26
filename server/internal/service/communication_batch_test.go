@@ -20,11 +20,7 @@ import (
 )
 
 func asAppError(err error) (*apierror.AppError, bool) {
-	var ae *apierror.AppError
-	if errors.As(err, &ae) {
-		return ae, true
-	}
-	return nil, false
+	return errors.AsType[*apierror.AppError](err)
 }
 
 func TestRenderBatchMessageTemplate_WhitelistFallbacksAndSafety(t *testing.T) {

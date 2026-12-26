@@ -38,8 +38,8 @@ func TestValidateChatImageDataURL(t *testing.T) {
 			if err == nil {
 				t.Fatalf("expected error for %q", bad)
 			}
-			var appErr *apierror.AppError
-			if !errors.As(err, &appErr) {
+			appErr, ok := errors.AsType[*apierror.AppError](err)
+			if !ok {
 				t.Fatalf("expected apierror.AppError, got %T", err)
 			}
 			if appErr.Code != "INVALID_IMAGE_FORMAT" {
@@ -57,8 +57,7 @@ func TestValidateChatImageDataURL(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected error for oversized image")
 		}
-		var appErr *apierror.AppError
-		if !errors.As(err, &appErr) || appErr.Code != "IMAGE_TOO_LARGE" {
+		if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Code != "IMAGE_TOO_LARGE" {
 			t.Fatalf("expected IMAGE_TOO_LARGE AppError, got %v", err)
 		}
 	})
@@ -91,8 +90,8 @@ func TestRegistryCheckVisionSupport(t *testing.T) {
 	if err := mockOnly.CheckVisionSupport(context.Background(), "", "", ""); err == nil {
 		t.Fatal("expected mock-only registry to reject vision request")
 	} else {
-		var appErr *apierror.AppError
-		if !errors.As(err, &appErr) || appErr.Code != "VISION_NOT_SUPPORTED" {
+		appErr, ok := errors.AsType[*apierror.AppError](err)
+		if !ok || appErr.Code != "VISION_NOT_SUPPORTED" {
 			t.Fatalf("expected VISION_NOT_SUPPORTED, got %v", err)
 		}
 		if !strings.Contains(appErr.Message, "暂不支持图片识图") {

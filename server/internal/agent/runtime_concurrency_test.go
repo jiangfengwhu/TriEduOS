@@ -27,8 +27,7 @@ func TestRuntimeServiceConcurrencySlotLimits(t *testing.T) {
 	if _, err := rt.TryReserveRunSlot("user_a"); err == nil {
 		t.Fatalf("expected user_a slot 3 to fail with per-user concurrency limit")
 	} else {
-		var appErr *apierror.AppError
-		if !errors.As(err, &appErr) || appErr.Status != http.StatusTooManyRequests || appErr.Code != "AGENT_USER_CONCURRENCY_LIMITED" {
+		if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Status != http.StatusTooManyRequests || appErr.Code != "AGENT_USER_CONCURRENCY_LIMITED" {
 			t.Fatalf("unexpected error for user concurrency limit: %v", err)
 		}
 	}
@@ -43,8 +42,7 @@ func TestRuntimeServiceConcurrencySlotLimits(t *testing.T) {
 	if _, err := rt.TryReserveRunSlot("user_c"); err == nil {
 		t.Fatalf("expected user_c slot 1 to fail with global concurrency limit")
 	} else {
-		var appErr *apierror.AppError
-		if !errors.As(err, &appErr) || appErr.Status != http.StatusTooManyRequests || appErr.Code != "AGENT_CONCURRENCY_LIMITED" {
+		if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Status != http.StatusTooManyRequests || appErr.Code != "AGENT_CONCURRENCY_LIMITED" {
 			t.Fatalf("unexpected error for global concurrency limit: %v", err)
 		}
 	}

@@ -253,8 +253,8 @@ func detectSocraticAnswerLeak(reply string, referenceAnswers []string) string {
 	if hasUnclosedCodeFence(reply) {
 		if idx := strings.LastIndex(reply, "```"); idx != -1 {
 			tail := reply[idx+3:]
-			if nl := strings.IndexByte(tail, '\n'); nl != -1 {
-				codeBody := strings.TrimSpace(tail[nl+1:])
+			if _, after, ok := strings.Cut(tail, "\n"); ok {
+				codeBody := strings.TrimSpace(after)
 				if len([]rune(codeBody)) >= 40 {
 					return "unclosed_code_solution_dump"
 				}

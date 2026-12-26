@@ -70,8 +70,7 @@ func TestWithTx_NilPoolReturnsDBUnavailable(t *testing.T) {
 		t.Fatal("callback must not run when pool is nil")
 		return nil
 	})
-	var apiErr *apierror.AppError
-	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusServiceUnavailable || apiErr.Code != "DB_UNAVAILABLE" {
+	if apiErr, ok := errors.AsType[*apierror.AppError](err); !ok || apiErr.Status != http.StatusServiceUnavailable || apiErr.Code != "DB_UNAVAILABLE" {
 		t.Fatalf("expected 503 DB_UNAVAILABLE, got %v", err)
 	}
 }
@@ -81,8 +80,7 @@ func TestWithTxInternal_NilPoolReturnsDBUnavailable(t *testing.T) {
 		t.Fatal("callback must not run when pool is nil")
 		return nil
 	})
-	var apiErr *apierror.AppError
-	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusServiceUnavailable || apiErr.Code != "DB_UNAVAILABLE" {
+	if apiErr, ok := errors.AsType[*apierror.AppError](err); !ok || apiErr.Status != http.StatusServiceUnavailable || apiErr.Code != "DB_UNAVAILABLE" {
 		t.Fatalf("expected 503 DB_UNAVAILABLE, got %v", err)
 	}
 }
@@ -153,8 +151,7 @@ func TestWithTxInternal_MapsBeginAndCommitErrorsOnly(t *testing.T) {
 			t.Fatal("callback must not execute when Begin fails")
 			return nil
 		})
-		var apiErr *apierror.AppError
-		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusInternalServerError || apiErr.Message != "Failed to begin tx" {
+		if apiErr, ok := errors.AsType[*apierror.AppError](err); !ok || apiErr.Status != http.StatusInternalServerError || apiErr.Message != "Failed to begin tx" {
 			t.Fatalf("expected internal error 'Failed to begin tx', got %v", err)
 		}
 	})
@@ -180,8 +177,7 @@ func TestWithTxInternal_MapsBeginAndCommitErrorsOnly(t *testing.T) {
 		err := withTxInternal(context.Background(), db, "Failed to begin tx", "Failed to commit tx", func(pgx.Tx) error {
 			return nil
 		})
-		var apiErr *apierror.AppError
-		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusInternalServerError || apiErr.Message != "Failed to commit tx" {
+		if apiErr, ok := errors.AsType[*apierror.AppError](err); !ok || apiErr.Status != http.StatusInternalServerError || apiErr.Message != "Failed to commit tx" {
 			t.Fatalf("expected internal error 'Failed to commit tx', got %v", err)
 		}
 		if tx.commitCalls != 1 {

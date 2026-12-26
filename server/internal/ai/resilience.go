@@ -129,13 +129,11 @@ func IsRetryableError(err error) bool {
 		return false
 	}
 
-	var httpErr *UpstreamHTTPError
-	if errors.As(err, &httpErr) {
+	if httpErr, ok := errors.AsType[*UpstreamHTTPError](err); ok {
 		return httpErr.IsRetryable()
 	}
 
-	var reqErr *aiRequestError
-	if errors.As(err, &reqErr) {
+	if reqErr, ok := errors.AsType[*aiRequestError](err); ok {
 		return reqErr.retryable
 	}
 
@@ -164,12 +162,10 @@ func isTransientTransportError(err error) bool {
 		errors.Is(err, syscall.ECONNABORTED) {
 		return true
 	}
-	var netErr net.Error
-	if errors.As(err, &netErr) && netErr.Timeout() {
+	if netErr, ok := errors.AsType[net.Error](err); ok && netErr.Timeout() {
 		return true
 	}
-	var urlErr *url.Error
-	if errors.As(err, &urlErr) && urlErr.Err != nil {
+	if urlErr, ok := errors.AsType[*url.Error](err); ok && urlErr.Err != nil {
 		if errors.Is(urlErr.Err, context.Canceled) || errors.Is(urlErr.Err, context.DeadlineExceeded) {
 			return false
 		}

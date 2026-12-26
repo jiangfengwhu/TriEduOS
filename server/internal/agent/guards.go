@@ -38,12 +38,10 @@ func ExtractErrorInfo(err error) (status int, code string, message string) {
 	if err == nil {
 		return http.StatusOK, "", ""
 	}
-	var ge *GuardError
-	if errors.As(err, &ge) {
+	if ge, ok := errors.AsType[*GuardError](err); ok {
 		return ge.Status, ge.Code, ge.Message
 	}
-	var ae *apierror.AppError
-	if errors.As(err, &ae) {
+	if ae, ok := errors.AsType[*apierror.AppError](err); ok {
 		return ae.Status, ae.Code, ae.Message
 	}
 	return http.StatusInternalServerError, "INTERNAL_ERROR", err.Error()
@@ -252,8 +250,7 @@ func assertCanAccessDocumentRecord(
 		return nil
 	}
 	if err := checkClassRead(ctx, execCtx, classID); err != nil {
-		var ge *GuardError
-		if errors.As(err, &ge) && (ge.Status == http.StatusForbidden || ge.Status == http.StatusNotFound) {
+		if ge, ok := errors.AsType[*GuardError](err); ok && (ge.Status == http.StatusForbidden || ge.Status == http.StatusNotFound) {
 			return NewGuardError(
 				http.StatusForbidden,
 				"FORBIDDEN",

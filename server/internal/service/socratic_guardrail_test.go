@@ -314,7 +314,7 @@ func TestStudentStreamGuard_UnclosedCodeFenceOverflowTriggersRewrite(t *testing.
 	})
 
 	guard.Push("```python\n")
-	for i := 0; i < 18; i++ {
+	for range 18 {
 		guard.Push("x = x + 1\n")
 	}
 	finalReply := guard.Finalize("```python\n" + strings.Repeat("x = x + 1\n", 18))

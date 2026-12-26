@@ -154,8 +154,7 @@ func TestSubmitDocumentOCRPage_RejectsMockFallbackAndInvalidImage(t *testing.T) 
 		PageNumber:   1,
 		ImageDataURL: "not-a-valid-data-url",
 	})
-	var apiErr *apierror.AppError
-	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusBadRequest || apiErr.Code != "INVALID_IMAGE" {
+	if apiErr, ok := errors.AsType[*apierror.AppError](err); !ok || apiErr.Status != http.StatusBadRequest || apiErr.Code != "INVALID_IMAGE" {
 		t.Fatalf("expected 400 INVALID_IMAGE, got %v", err)
 	}
 
@@ -164,7 +163,7 @@ func TestSubmitDocumentOCRPage_RejectsMockFallbackAndInvalidImage(t *testing.T) 
 		PageNumber:   1,
 		ImageDataURL: validPNG,
 	})
-	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusServiceUnavailable || apiErr.Code != "VISION_NOT_CONFIGURED" {
+	if apiErr, ok := errors.AsType[*apierror.AppError](err); !ok || apiErr.Status != http.StatusServiceUnavailable || apiErr.Code != "VISION_NOT_CONFIGURED" {
 		t.Fatalf("expected 503 VISION_NOT_CONFIGURED, got %v", err)
 	}
 }
@@ -208,8 +207,7 @@ func TestSubmitDocumentOCRPage_RejectsUnauthorizedBeforeVisionCall(t *testing.T)
 		PageNumber:            1,
 		ImageDataURL:          validPNG,
 	})
-	var apiErr *apierror.AppError
-	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusForbidden || apiErr.Code != "FORBIDDEN" {
+	if apiErr, ok := errors.AsType[*apierror.AppError](err); !ok || apiErr.Status != http.StatusForbidden || apiErr.Code != "FORBIDDEN" {
 		t.Fatalf("expected 403 FORBIDDEN for non-uploader teacher, got %v", err)
 	}
 	if visionCalls != 0 || saveCalls != 0 {
@@ -223,7 +221,7 @@ func TestSubmitDocumentOCRPage_RejectsUnauthorizedBeforeVisionCall(t *testing.T)
 		PageNumber:            1,
 		ImageDataURL:          validPNG,
 	})
-	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusForbidden || apiErr.Code != "FORBIDDEN" {
+	if apiErr, ok := errors.AsType[*apierror.AppError](err); !ok || apiErr.Status != http.StatusForbidden || apiErr.Code != "FORBIDDEN" {
 		t.Fatalf("expected 403 FORBIDDEN for cross-school admin, got %v", err)
 	}
 	if visionCalls != 0 || saveCalls != 0 {
@@ -245,7 +243,7 @@ func TestSubmitDocumentOCRPage_RejectsUnauthorizedBeforeVisionCall(t *testing.T)
 		PageNumber:            1,
 		ImageDataURL:          validPNG,
 	})
-	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusForbidden || apiErr.Code != "FORBIDDEN" {
+	if apiErr, ok := errors.AsType[*apierror.AppError](err); !ok || apiErr.Status != http.StatusForbidden || apiErr.Code != "FORBIDDEN" {
 		t.Fatalf("expected 403 FORBIDDEN for builtin textbook document, got %v", err)
 	}
 	if visionCalls != 0 || saveCalls != 0 {
@@ -333,8 +331,8 @@ func TestSendTutorMessageStream_PersistsPartialReplyOnInterruption(t *testing.T)
 		t.Fatalf("expected error on interrupted stream")
 	}
 
-	var interrupted *TutorStreamInterruptedError
-	if !errors.As(err, &interrupted) {
+	interrupted, ok := errors.AsType[*TutorStreamInterruptedError](err)
+	if !ok {
 		t.Fatalf("expected *TutorStreamInterruptedError, got %T (%v)", err, err)
 	}
 	if !interrupted.PartialSaved {

@@ -45,8 +45,7 @@ func (h *StorageHandler) Upload(c *gin.Context) {
 	if strings.Contains(reqCT, "multipart/form-data") {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, MaxMultipartUploadBodyBytes)
 		if err := c.Request.ParseMultipartForm(2 << 20); err != nil {
-			var maxBytesErr *http.MaxBytesError
-			if errors.As(err, &maxBytesErr) || strings.Contains(err.Error(), "http: request body too large") {
+			if _, ok := errors.AsType[*http.MaxBytesError](err); ok || strings.Contains(err.Error(), "http: request body too large") {
 				h.writeError(c, apierror.PayloadTooLarge("PAYLOAD_TOO_LARGE", "Upload payload exceeds maximum allowed size"))
 				return
 			}
@@ -81,8 +80,7 @@ func (h *StorageHandler) Upload(c *gin.Context) {
 			file,
 		)
 		if err != nil {
-			var maxBytesErr *http.MaxBytesError
-			if errors.As(err, &maxBytesErr) {
+			if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 				h.writeError(c, apierror.PayloadTooLarge("PAYLOAD_TOO_LARGE", "Upload payload exceeds maximum allowed size"))
 				return
 			}

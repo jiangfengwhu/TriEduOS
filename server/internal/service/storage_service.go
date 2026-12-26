@@ -499,8 +499,7 @@ func (s *StorageService) UploadMultipartStream(
 	sniffBuf := make([]byte, magicSniffBytes)
 	n, readErr := io.ReadFull(body, sniffBuf)
 	if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
-		var maxBytesErr *http.MaxBytesError
-		if errors.As(readErr, &maxBytesErr) {
+		if _, ok := errors.AsType[*http.MaxBytesError](readErr); ok {
 			return nil, apierror.PayloadTooLarge("FILE_TOO_LARGE", "Upload payload exceeds maximum allowed size")
 		}
 		return nil, apierror.BadRequest("UPLOAD_ERROR", "Failed to read upload stream")

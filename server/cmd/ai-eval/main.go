@@ -60,7 +60,7 @@ func main() {
 
 	var scenarios []eval.ScenarioID
 	if strings.TrimSpace(*scenariosFlag) != "" {
-		for _, part := range strings.Split(*scenariosFlag, ",") {
+		for part := range strings.SplitSeq(*scenariosFlag, ",") {
 			p := strings.TrimSpace(part)
 			if p != "" {
 				scenarios = append(scenarios, eval.ScenarioID(p))

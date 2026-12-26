@@ -1148,10 +1148,7 @@ func (s *AuthService) CreateParentLinkCode(ctx context.Context, actor *auth.Auth
 
 	limit := 1
 	if len(maxUses) > 0 && maxUses[0] > 0 {
-		limit = maxUses[0]
-		if limit > 4 {
-			limit = 4
-		}
+		limit = min(maxUses[0], 4)
 	}
 
 	code, err := auth.GenerateShareCode("LNK", 6)

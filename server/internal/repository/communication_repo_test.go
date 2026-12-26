@@ -315,8 +315,7 @@ func TestCommunicationRepositoryBulkMethods_NilPool(t *testing.T) {
 
 	assertUnavailable := func(name string, err error) {
 		t.Helper()
-		var ae *apierror.AppError
-		if !errors.As(err, &ae) || ae.Status != 503 {
+		if ae, ok := errors.AsType[*apierror.AppError](err); !ok || ae.Status != 503 {
 			t.Fatalf("%s: expected 503 DB_UNAVAILABLE, got %v", name, err)
 		}
 	}

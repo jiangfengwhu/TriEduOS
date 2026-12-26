@@ -146,8 +146,7 @@ func TestCheckVisionSupport_BYOKTextOnlyBlockedAndCustomGatewayAllowed(t *testin
 			if err == nil {
 				t.Fatalf("预期拦截已知纯文本 BYOK 模型 %q，但返回 nil", m)
 			}
-			var appErr *apierror.AppError
-			if !errors.As(err, &appErr) || appErr.Code != "VISION_NOT_SUPPORTED" {
+			if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Code != "VISION_NOT_SUPPORTED" {
 				t.Fatalf("模型 %q 预期返回 VISION_NOT_SUPPORTED，实际为 %v", m, err)
 			}
 		}

@@ -221,7 +221,7 @@ func TestBadgeSummary_AllRolesParityPayloadSizeAndQueryCount(t *testing.T) {
 	}
 
 	// Parent sends 2 unread messages to teacher; teacher sends 1 unread message to parent.
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		mRec := env.doJSON(
 			http.MethodPost,
 			fmt.Sprintf("/api/parent/children/%s/threads/%s/messages", studentID, teacherID),
@@ -522,7 +522,7 @@ func TestBadgeSummary_EdgeCases_TeacherTransferUnlinkedParentAndUntruncatedAnnou
 	}
 
 	const extraAnnouncements = 85
-	for i := 0; i < extraAnnouncements; i++ {
+	for i := range extraAnnouncements {
 		if _, err := env.pool.Exec(
 			ctx,
 			`INSERT INTO announcements (id, school_id, class_id, author_user_id, title_zh, title_en, body_zh, body_en, audience, priority)

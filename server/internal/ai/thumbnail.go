@@ -123,7 +123,7 @@ func BuildImageThumbnailDataURL(dataURL string, maxEdge int, maxBytes int) (stri
 
 	targetEdge := maxEdge
 	qualities := []int{78, 65, 52, 40}
-	for attempt := 0; attempt < 3; attempt++ {
+	for range 3 {
 		scaled := resizeImageNearestOrBox(img, targetEdge)
 		for _, q := range qualities {
 			var buf bytes.Buffer
@@ -171,9 +171,9 @@ func resizeImageNearestOrBox(src image.Image, maxEdge int) image.Image {
 	}
 
 	// Fast area-average / nearest sampling with alpha compositing over white.
-	for y := 0; y < dstH; y++ {
+	for y := range dstH {
 		srcY := b.Min.Y + (y*srcH)/dstH
-		for x := 0; x < dstW; x++ {
+		for x := range dstW {
 			srcX := b.Min.X + (x*srcW)/dstW
 			r, g, bl, a := src.At(srcX, srcY).RGBA()
 			// Composite over white background so transparent PNGs encode cleanly as JPEG.

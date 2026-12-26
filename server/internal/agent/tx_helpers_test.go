@@ -73,8 +73,7 @@ func TestRunTx_NilPoolReturnsDBUnavailable(t *testing.T) {
 	if committed {
 		t.Fatal("expected committed=false")
 	}
-	var apiErr *apierror.AppError
-	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusServiceUnavailable || apiErr.Code != "DB_UNAVAILABLE" {
+	if apiErr, ok := errors.AsType[*apierror.AppError](err); !ok || apiErr.Status != http.StatusServiceUnavailable || apiErr.Code != "DB_UNAVAILABLE" {
 		t.Fatalf("expected 503 DB_UNAVAILABLE, got %v", err)
 	}
 }

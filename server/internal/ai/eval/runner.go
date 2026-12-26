@@ -140,8 +140,8 @@ func Run(ctx context.Context, opts RunOptions) (Report, error) {
 
 	// Construct real production AIService and agent.RuntimeService backed by the same Registry.
 	var (
-		ocrMu          sync.Mutex
-		savedOCRByDoc  = make(map[string]string)
+		ocrMu         sync.Mutex
+		savedOCRByDoc = make(map[string]string)
 	)
 	aiSvc := service.NewAIService(reg, nil, nil, nil, nil)
 	aiSvc.SetInMemoryOCRHooks(
@@ -390,9 +390,7 @@ func collectOfflineTurns(ds *Dataset, overrides map[string][]ReplayTurn) map[str
 			m[s.ID] = s.OfflineReplayTurns
 		}
 	}
-	for k, v := range overrides {
-		m[k] = v
-	}
+	maps.Copy(m, overrides)
 	return m
 }
 

@@ -179,8 +179,7 @@ func classifyAIErrorCode(ctx context.Context, err error) string {
 	if errors.Is(err, context.DeadlineExceeded) || (ctx != nil && errors.Is(ctx.Err(), context.DeadlineExceeded)) {
 		return "DEADLINE_EXCEEDED"
 	}
-	var httpErr *UpstreamHTTPError
-	if errors.As(err, &httpErr) && httpErr != nil {
+	if httpErr, ok := errors.AsType[*UpstreamHTTPError](err); ok && httpErr != nil {
 		switch {
 		case httpErr.StatusCode == http.StatusBadRequest:
 			return "UPSTREAM_400"

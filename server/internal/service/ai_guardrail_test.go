@@ -312,16 +312,19 @@ func TestAIService_ExamInProgressLockReturns403ForStudentOnly(t *testing.T) {
 		Locale:   "zh-CN",
 		Messages: []ai.Message{{Role: "user", Content: "请帮我做这道限时测验题"}},
 	})
-	var apiErr *apierror.AppError
-	if !errors.As(err, &apiErr) || apiErr.Status != 403 || apiErr.Code != ErrCodeExamInProgressAILocked {
+	if apiErr, ok := errors.AsType[*apierror.AppError](err); !ok || apiErr.Status != 403 || apiErr.Code != ErrCodeExamInProgressAILocked {
 		t.Fatalf("expected 403 %s from PrepareChat, got %v", ErrCodeExamInProgressAILocked, err)
 	}
 
 	// 2. CreateTutorSession / PrepareTutorTurn / GenerateMistakePractice 同样拦截学生
-	if _, err := svc.CreateTutorSession(context.Background(), student, CreateTutorSessionInput{Subject: "数学"}); !errors.As(err, &apiErr) || apiErr.Code != ErrCodeExamInProgressAILocked {
+	if _, err := svc.CreateTutorSession(context.Background(), student, CreateTutorSessionInput{Subject: "数学"}); err == nil {
+		t.Fatalf("expected %s from CreateTutorSession, got nil", ErrCodeExamInProgressAILocked)
+	} else if apiErr, ok := errors.AsType[*apierror.AppError](err); !ok || apiErr.Code != ErrCodeExamInProgressAILocked {
 		t.Fatalf("expected %s from CreateTutorSession, got %v", ErrCodeExamInProgressAILocked, err)
 	}
-	if _, err := svc.PrepareTutorTurn(context.Background(), student, "ts_1", SendTutorMessageInput{Content: "帮我解答"}); !errors.As(err, &apiErr) || apiErr.Code != ErrCodeExamInProgressAILocked {
+	if _, err := svc.PrepareTutorTurn(context.Background(), student, "ts_1", SendTutorMessageInput{Content: "帮我解答"}); err == nil {
+		t.Fatalf("expected %s from PrepareTutorTurn, got nil", ErrCodeExamInProgressAILocked)
+	} else if apiErr, ok := errors.AsType[*apierror.AppError](err); !ok || apiErr.Code != ErrCodeExamInProgressAILocked {
 		t.Fatalf("expected %s from PrepareTutorTurn, got %v", ErrCodeExamInProgressAILocked, err)
 	}
 
@@ -353,8 +356,7 @@ func TestAIServiceAndMistakeService_ExamLockDefenseInDepth(t *testing.T) {
 
 	assertLocked := func(name string, err error) {
 		t.Helper()
-		var apiErr *apierror.AppError
-		if !errors.As(err, &apiErr) || apiErr.Status != 403 || apiErr.Code != ErrCodeExamInProgressAILocked {
+		if apiErr, ok := errors.AsType[*apierror.AppError](err); !ok || apiErr.Status != 403 || apiErr.Code != ErrCodeExamInProgressAILocked {
 			t.Fatalf("%s: expected 403 %s, got %v", name, ErrCodeExamInProgressAILocked, err)
 		}
 	}

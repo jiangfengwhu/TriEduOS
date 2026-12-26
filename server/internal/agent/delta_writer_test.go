@@ -437,13 +437,11 @@ func TestAsyncDeltaWriter_ConcurrentRaceAndZeroGoroutineLeak(t *testing.T) {
 	// Concurrent Close calls must be race-free and idempotent.
 	var closeWg sync.WaitGroup
 	for range 4 {
-		closeWg.Add(1)
-		go func() {
-			defer closeWg.Done()
+		closeWg.Go(func() {
 			if err := writer.Close(context.Background()); err != nil {
 				t.Errorf("concurrent Close failed: %v", err)
 			}
-		}()
+		})
 	}
 	closeWg.Wait()
 
