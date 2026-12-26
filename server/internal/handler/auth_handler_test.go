@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/mail"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/middleware"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
 )
@@ -375,6 +377,72 @@ func TestAuthHandler_Session_OptionalAuthNo401(t *testing.T) {
 	userMap, ok := authBody["user"].(map[string]any)
 	if !ok || userMap["id"] != teacher.ID {
 		t.Fatalf("expected authenticated user %q, got %#v", teacher.ID, authBody["user"])
+	}
+}
+
+func TestPublicAuthEndpointsRejectOversizedJSONWith413(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	store := &handlerTestAuthStore{
+		usersByEmail: map[string]*auth.AuthUser{},
+		usersByID:    map[string]*auth.AuthUser{},
+	}
+	mailer := &stubMailer{configured: true, provider: "resend"}
+	engine := newHandlerTestEngine(mailer, store, &handlerTestClassStore{}, nil)
+
+	pad := strings.Repeat("x", int(middleware.AuthJSONBodyLimitBytes)+128)
+	endpoints := []struct {
+		path    string
+		payload string
+	}{
+		{"/api/auth/register", `{"email":"reg@school.edu","password":"Password123!","displayName":"Test","role":"student","pad":"` + pad + `"}`},
+		{"/api/auth/login", `{"email":"login@school.edu","password":"Password123!","pad":"` + pad + `"}`},
+		{"/api/auth/forgot-password", `{"email":"forgot@school.edu","pad":"` + pad + `"}`},
+		{"/api/auth/reset-password", `{"token":"tok123","newPassword":"NewPassword123!","pad":"` + pad + `"}`},
+	}
+
+	for _, ep := range endpoints {
+		t.Run("Middleware_"+ep.path, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, ep.path, strings.NewReader(ep.payload))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			engine.ServeHTTP(rec, req)
+			if rec.Code != http.StatusRequestEntityTooLarge || !strings.Contains(rec.Body.String(), "PAYLOAD_TOO_LARGE") {
+				t.Fatalf("%s expected 413 PAYLOAD_TOO_LARGE, got %d: %s", ep.path, rec.Code, rec.Body.String())
+			}
+
+			// Chunked transfer (unknown Content-Length) must also return 413
+			chunkedReq := httptest.NewRequest(http.MethodPost, ep.path, io.NopCloser(strings.NewReader(ep.payload)))
+			chunkedReq.ContentLength = -1
+			chunkedReq.Header.Set("Content-Type", "application/json")
+			chunkedRec := httptest.NewRecorder()
+			engine.ServeHTTP(chunkedRec, chunkedReq)
+			if chunkedRec.Code != http.StatusRequestEntityTooLarge || !strings.Contains(chunkedRec.Body.String(), "PAYLOAD_TOO_LARGE") {
+				t.Fatalf("%s (chunked) expected 413 PAYLOAD_TOO_LARGE, got %d: %s", ep.path, chunkedRec.Code, chunkedRec.Body.String())
+			}
+		})
+	}
+
+	// Defense-in-depth: handlers called directly without rate-limit middleware must also enforce 413
+	authSvc := service.NewAuthServiceWithStores(store, &handlerTestClassStore{})
+	authenticator := auth.NewAuthenticator("trieduos_session", &handlerTestSessionStore{})
+	h := NewAuthHandler(authSvc, authenticator, false, mailer, "https://eduos.example.com", nil)
+	direct := gin.New()
+	direct.POST("/api/auth/register", h.Register)
+	direct.POST("/api/auth/login", h.Login)
+	direct.POST("/api/auth/forgot-password", h.ForgotPassword)
+	direct.POST("/api/auth/reset-password", h.ResetPassword)
+
+	for _, ep := range endpoints {
+		t.Run("DirectHandler_"+ep.path, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, ep.path, io.NopCloser(strings.NewReader(ep.payload)))
+			req.ContentLength = -1
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			direct.ServeHTTP(rec, req)
+			if rec.Code != http.StatusRequestEntityTooLarge || !strings.Contains(rec.Body.String(), "PAYLOAD_TOO_LARGE") {
+				t.Fatalf("direct %s expected 413 PAYLOAD_TOO_LARGE, got %d: %s", ep.path, rec.Code, rec.Body.String())
+			}
+		})
 	}
 }
 

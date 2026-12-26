@@ -300,6 +300,8 @@ func TestResetPasswordConcurrentReplayAllowsOnlySingleSuccess(t *testing.T) {
 	}
 	store := newFakeAuthStore(student)
 	svc := NewAuthServiceWithStores(store, &fakeClassAuthzStore{})
+	// Disable service-layer reset rate limiter so all 8 concurrent workers race against the atomic token replay guard.
+	svc.resetConfirmRateLimiter = nil
 
 	res, err := svc.RequestPasswordReset(context.Background(), student.Email, "10.0.0.1")
 	if err != nil || !res.Issued || res.Token == "" {
@@ -403,4 +405,139 @@ func TestAuthService_RegisterBlocksPublicTeacherSelfRegistration(t *testing.T) {
 			t.Fatalf("unexpected registered user/token for %s: user=%+v tokenEmpty=%v", tc.role, user, token == "")
 		}
 	}
+}
+
+func (f *fakeAuthStore) FindUserWithCredentialsByEmail(_ context.Context, lowerEmail string) (*repository.UserWithCredentials, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	u, ok := f.usersByEmail[lowerEmail]
+	if !ok {
+		return nil, nil
+	}
+	cred := f.credentials[u.ID]
+	return &repository.UserWithCredentials{
+		User:         *u,
+		Status:       "active",
+		PasswordHash: cred.Hash,
+		PasswordSalt: cred.Salt,
+		Iterations:   cred.Iterations,
+	}, nil
+}
+
+func (f *fakeAuthStore) FindParentLinkCodeByCode(_ context.Context, upperCode string) (*repository.ParentLinkCodeRecord, error) {
+	switch upperCode {
+	case "LNK-SCHA":
+		return &repository.ParentLinkCodeRecord{
+			ID:              "plc_a",
+			StudentUserID:   "usr_stu_a",
+			StudentSchoolID: "sch_a",
+			MaxUses:         2,
+			UseCount:        0,
+			ExpiresAt:       time.Now().UTC().Add(time.Hour),
+		}, nil
+	case "LNK-EMPTY":
+		return &repository.ParentLinkCodeRecord{
+			ID:              "plc_empty",
+			StudentUserID:   "usr_stu_empty",
+			StudentSchoolID: "",
+			MaxUses:         2,
+			UseCount:        0,
+			ExpiresAt:       time.Now().UTC().Add(time.Hour),
+		}, nil
+	case "LNK-REPO-CROSS":
+		return &repository.ParentLinkCodeRecord{
+			ID:              "plc_repo_cross",
+			StudentUserID:   "usr_stu_cross",
+			StudentSchoolID: "sch_b",
+			MaxUses:         2,
+			UseCount:        0,
+			ExpiresAt:       time.Now().UTC().Add(time.Hour),
+		}, nil
+	default:
+		return nil, nil
+	}
+}
+
+func (f *fakeAuthStore) IsParentLinkedToStudent(_ context.Context, _, _ string) (bool, error) {
+	return false, nil
+}
+
+func (f *fakeAuthStore) RedeemParentLinkCode(_ context.Context, _, _, _, _, _ string, _ time.Time) error {
+	return repository.ErrParentLinkCrossSchool
+}
+
+func TestAuthService_ServiceLayerTargetRateLimiters(t *testing.T) {
+	now := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
+	store := newFakeAuthStore()
+	svc := NewAuthServiceWithStores(store, &fakeClassAuthzStore{})
+	svc.SetClock(func() time.Time { return now })
+
+	// 1. Login: 10 attempts per 15 min per normalized email -> 11th returns 429 RATE_LIMITED
+	for i := range loginRateMaxRequests {
+		email := "target@school.edu"
+		if i%2 == 1 {
+			email = "  TARGET@School.Edu "
+		}
+		_, _, err := svc.Login(context.Background(), LoginInput{Email: email, Password: "WrongPassword123"})
+		assertAppError(t, err, http.StatusUnauthorized, "INVALID_CREDENTIALS")
+	}
+	_, _, err := svc.Login(context.Background(), LoginInput{Email: "target@school.edu", Password: "WrongPassword123"})
+	assertAppError(t, err, http.StatusTooManyRequests, "RATE_LIMITED")
+
+	// 2. Register: 5 attempts per 15 min per normalized email -> 6th returns 429 RATE_LIMITED
+	for i := range registerRateMaxRequests {
+		_, _, regErr := svc.Register(context.Background(), RegisterInput{
+			Email:       "flood-reg@school.edu",
+			Password:    "short", // fails validation after rate limit check
+			DisplayName: "Flood",
+			Role:        "student",
+		})
+		if i == 0 {
+			assertAppError(t, regErr, http.StatusBadRequest, "WEAK_PASSWORD")
+		}
+	}
+	_, _, err = svc.Register(context.Background(), RegisterInput{
+		Email:       "FLOOD-REG@school.edu",
+		Password:    "StrongPass123!",
+		DisplayName: "Flood",
+		Role:        "student",
+	})
+	assertAppError(t, err, http.StatusTooManyRequests, "RATE_LIMITED")
+
+	// 3. ResetPassword: 5 attempts per 15 min per token digest -> 6th returns 429 RATE_LIMITED
+	for range resetConfirmRateMaxRequests {
+		resetErr := svc.ResetPassword(context.Background(), "unknown-reset-token", "NewStrongPass123!")
+		assertAppError(t, resetErr, http.StatusBadRequest, "INVALID_RESET_TOKEN")
+	}
+	err = svc.ResetPassword(context.Background(), "unknown-reset-token", "NewStrongPass123!")
+	assertAppError(t, err, http.StatusTooManyRequests, "RATE_LIMITED")
+
+	// Advancing clock past 15-minute window resets all service-layer limiters
+	now = now.Add(16 * time.Minute)
+	_, _, err = svc.Login(context.Background(), LoginInput{Email: "target@school.edu", Password: "WrongPassword123"})
+	assertAppError(t, err, http.StatusUnauthorized, "INVALID_CREDENTIALS")
+}
+
+func TestAuthService_RedeemParentLinkCodeCrossSchoolAndEmptySchoolRejected(t *testing.T) {
+	store := newFakeAuthStore()
+	svc := NewAuthServiceWithStores(store, &fakeClassAuthzStore{})
+
+	parentB := &auth.AuthUser{ID: "usr_parent_b", SchoolID: "sch_b", Role: "parent"}
+	parentEmpty := &auth.AuthUser{ID: "usr_parent_empty", SchoolID: "", Role: "parent"}
+
+	// Cross-school code -> 404 INVALID_LINK_CODE
+	_, err := svc.RedeemParentLinkCode(context.Background(), parentB, "LNK-SCHA", "mother")
+	assertAppError(t, err, http.StatusNotFound, "INVALID_LINK_CODE")
+
+	// Empty student school -> 404 INVALID_LINK_CODE
+	_, err = svc.RedeemParentLinkCode(context.Background(), parentB, "LNK-EMPTY", "mother")
+	assertAppError(t, err, http.StatusNotFound, "INVALID_LINK_CODE")
+
+	// Empty parent school -> 404 INVALID_LINK_CODE
+	_, err = svc.RedeemParentLinkCode(context.Background(), parentEmpty, "LNK-SCHA", "mother")
+	assertAppError(t, err, http.StatusNotFound, "INVALID_LINK_CODE")
+
+	// Repository ErrParentLinkCrossSchool fallback -> 404 INVALID_LINK_CODE
+	_, err = svc.RedeemParentLinkCode(context.Background(), parentB, "LNK-REPO-CROSS", "mother")
+	assertAppError(t, err, http.StatusNotFound, "INVALID_LINK_CODE")
 }

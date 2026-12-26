@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"math"
 	"strconv"
@@ -22,8 +23,11 @@ const (
 	// DefaultMaxRateLimitEntries caps the number of distinct keys tracked in memory
 	// to prevent memory exhaustion under random IP or email flooding.
 	DefaultMaxRateLimitEntries = 10000
-	defaultPeekBodyLimitBytes  = 64 << 10 // 64 KiB for peeking JSON target key
-	maxLazyStaleEvictions      = 4
+	// AuthJSONBodyLimitBytes is the shared maximum JSON request body size (16 KiB)
+	// enforced by both rate-limit body peeking and public auth handlers.
+	AuthJSONBodyLimitBytes    int64 = 16 << 10
+	defaultPeekBodyLimitBytes       = AuthJSONBodyLimitBytes
+	maxLazyStaleEvictions           = 4
 )
 
 type rateLimitBucket struct {
@@ -212,6 +216,9 @@ func RateLimitMiddleware(cfg RateLimitConfig) gin.HandlerFunc {
 
 		if cfg.TargetLimiter != nil && cfg.TargetKey != nil {
 			target := strings.TrimSpace(cfg.TargetKey(c))
+			if c.IsAborted() {
+				return
+			}
 			if target != "" {
 				allowed, retryAfter := cfg.TargetLimiter.Allow(scope + ":target:" + target)
 				if !allowed {
@@ -284,9 +291,12 @@ func peekJSONBody(c *gin.Context) ([]byte, bool) {
 	if err != nil {
 		return nil, false
 	}
-	// Restore the request body so the downstream handler can read all bytes (including if > peek limit).
 	if int64(len(raw)) > defaultPeekBodyLimitBytes {
-		c.Request.Body = io.NopCloser(io.MultiReader(bytes.NewReader(raw), c.Request.Body))
+		apierror.WriteError(
+			c,
+			apierror.PayloadTooLarge("PAYLOAD_TOO_LARGE", fmt.Sprintf("请求体大小超出限制（最大允许 %d 字节）", defaultPeekBodyLimitBytes)),
+			true,
+		)
 		return nil, false
 	}
 	c.Request.Body = io.NopCloser(bytes.NewReader(raw))

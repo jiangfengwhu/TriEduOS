@@ -556,6 +556,9 @@ var ErrParentLinkCodeAlreadyUsedOrExpired = errors.New("parent link code already
 // ErrParentLinkCodeLimitReached indicates the parent link code has reached its max_uses limit.
 var ErrParentLinkCodeLimitReached = errors.New("parent link code usage limit reached")
 
+// ErrParentLinkCrossSchool indicates the parent and student do not belong to the same school.
+var ErrParentLinkCrossSchool = errors.New("parent link cross-school forbidden")
+
 func (r *AuthRepository) CompletePasswordReset(
 	ctx context.Context,
 	resetID, userID string,
@@ -819,12 +822,13 @@ func (r *AuthRepository) ListActiveParentLinkCodes(
 }
 
 type ParentLinkCodeRecord struct {
-	ID            string
-	StudentUserID string
-	IsUsed        bool
-	MaxUses       int
-	UseCount      int
-	ExpiresAt     time.Time
+	ID              string
+	StudentUserID   string
+	StudentSchoolID string
+	IsUsed          bool
+	MaxUses         int
+	UseCount        int
+	ExpiresAt       time.Time
 }
 
 func (r *AuthRepository) FindParentLinkCodeByCode(ctx context.Context, upperCode string) (*ParentLinkCodeRecord, error) {
@@ -837,12 +841,13 @@ func (r *AuthRepository) FindParentLinkCodeByCode(ctx context.Context, upperCode
 	)
 	err := r.pool.QueryRow(
 		ctx,
-		`SELECT id, student_user_id, is_used, max_uses, use_count, expires_at
-		 FROM parent_link_codes
-		 WHERE UPPER(code) = $1
+		`SELECT plc.id, plc.student_user_id, COALESCE(u.school_id, ''), plc.is_used, plc.max_uses, plc.use_count, plc.expires_at
+		 FROM parent_link_codes plc
+		 JOIN users u ON u.id = plc.student_user_id
+		 WHERE UPPER(plc.code) = $1
 		 LIMIT 1`,
 		upperCode,
-	).Scan(&rec.ID, &rec.StudentUserID, &isUsedInt, &rec.MaxUses, &rec.UseCount, &rec.ExpiresAt)
+	).Scan(&rec.ID, &rec.StudentUserID, &rec.StudentSchoolID, &isUsedInt, &rec.MaxUses, &rec.UseCount, &rec.ExpiresAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -869,6 +874,25 @@ func (r *AuthRepository) RedeemParentLinkCode(
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+
+	var sameSchool int
+	err = tx.QueryRow(
+		ctx,
+		`SELECT 1
+		 FROM users p
+		 JOIN users s ON s.id = $2
+		 WHERE p.id = $1
+		   AND COALESCE(p.school_id, '') <> ''
+		   AND p.school_id = s.school_id
+		 LIMIT 1`,
+		parentUserID, studentUserID,
+	).Scan(&sameSchool)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrParentLinkCrossSchool
+	}
+	if err != nil {
+		return err
+	}
 
 	// Idempotent check: if this parent is already linked to the student, do not burn another use.
 	var existingLinkID string
@@ -948,8 +972,14 @@ func (r *AuthRepository) IsParentLinkedToStudent(ctx context.Context, parentUser
 	var id string
 	err := r.pool.QueryRow(
 		ctx,
-		`SELECT id FROM parent_student_links
-		 WHERE parent_user_id = $1 AND student_user_id = $2
+		`SELECT psl.id
+		 FROM parent_student_links psl
+		 JOIN users p ON p.id = psl.parent_user_id
+		 JOIN users s ON s.id = psl.student_user_id
+		 WHERE psl.parent_user_id = $1
+		   AND psl.student_user_id = $2
+		   AND COALESCE(p.school_id, '') <> ''
+		   AND p.school_id = s.school_id
 		 LIMIT 1`,
 		parentUserID, studentUserID,
 	).Scan(&id)
@@ -1004,10 +1034,13 @@ func (r *AuthRepository) ListLinkedChildren(ctx context.Context, parentUserID st
 			       COALESCE(gc.class_name, '未加入班级') AS class_name,
 			       COALESCE(gc.class_name_en, 'Not enrolled yet') AS class_name_en
 			FROM parent_student_links psl
+			JOIN users p ON p.id = psl.parent_user_id
 			JOIN users u ON u.id = psl.student_user_id
 			LEFT JOIN role_profiles rp ON rp.user_id = u.id
-			LEFT JOIN grades_classes gc ON gc.id = rp.class_id
+			LEFT JOIN grades_classes gc ON gc.id = rp.class_id AND gc.school_id = u.school_id
 			WHERE psl.parent_user_id = $1
+			  AND COALESCE(p.school_id, '') <> ''
+			  AND u.school_id = p.school_id
 		),
 		sub_stats AS (
 			SELECT s.student_user_id,

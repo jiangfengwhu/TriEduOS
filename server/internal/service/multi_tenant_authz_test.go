@@ -581,4 +581,129 @@ func TestMultiTenantAndRoleAuthzGuards(t *testing.T) {
 			t.Fatalf("adminA school-wide announcement unexpected err: %v", err)
 		}
 	})
+
+	// -------------------------------------------------------------------------
+	// 4. Cross-school class invite code, parent link code, and legacy dirty data defense-in-depth
+	// -------------------------------------------------------------------------
+	t.Run("CrossSchoolInviteAndParentLinkIsolation", func(t *testing.T) {
+		classSvc := NewClassService(classRepo)
+		authSvc := NewAuthService(authRepo, classRepo)
+		behaviorRepo := repository.NewBehaviorRepository(pool)
+		behaviorSvc := NewBehaviorService(behaviorRepo, classRepo, repository.NewAttendanceRepository(pool), authRepo)
+
+		studentA3 := &auth.AuthUser{ID: "usr_sa3_" + sfx, SchoolID: schoolA, Role: "student", DisplayName: "Student A3", DisplayNameEn: "Student A3", Email: "sa3_" + sfx + "@test.edu"}
+		studentB2 := &auth.AuthUser{ID: "usr_sb2_" + sfx, SchoolID: schoolB, Role: "student", DisplayName: "Student B2", DisplayNameEn: "Student B2", Email: "sb2_" + sfx + "@test.edu"}
+		parentA2 := &auth.AuthUser{ID: "usr_pa2_" + sfx, SchoolID: schoolA, Role: "parent", DisplayName: "Parent A2", DisplayNameEn: "Parent A2", Email: "pa2_" + sfx + "@test.edu"}
+		for _, u := range []*auth.AuthUser{studentA3, studentB2, parentA2} {
+			mustExec(`INSERT INTO users (id, school_id, email, display_name, display_name_en, role, status) VALUES ($1, $2, $3, $4, $5, $6, 'active')`,
+				u.ID, u.SchoolID, u.Email, u.DisplayName, u.DisplayNameEn, u.Role)
+		}
+		mustExec(`INSERT INTO role_profiles (id, user_id, role, class_id) VALUES ($1, $2, 'student', NULL), ($3, $4, 'student', NULL)`,
+			"prf_sa3_"+sfx, studentA3.ID, "prf_sb2_"+sfx, studentB2.ID)
+
+		// Active invite code for classA1
+		activeCodeA := strings.ToUpper("INV" + sfx)
+		inviteA1ID := "inv_a1_" + sfx
+		mustExec(`INSERT INTO class_invite_codes (id, class_id, code, created_by, is_active, use_count) VALUES ($1, $2, $3, $4, 1, 0)`,
+			inviteA1ID, classA1, activeCodeA, teacherA1.ID)
+
+		// Archived class in schoolA with an inactive invite code
+		classAArchived := "cls_a_arch_" + sfx
+		archivedCodeA := strings.ToUpper("ARC" + sfx)
+		mustExec(`INSERT INTO grades_classes (id, school_id, stage, grade_level, class_name, class_name_en, subject, academic_year, homeroom_teacher_id, archived_at)
+			VALUES ($1, $2, 'middle', 8, 'A校归档班', 'School A Archived', 'math', '2024-2025', $3, NOW())`,
+			classAArchived, schoolA, teacherA1.ID)
+		mustExec(`INSERT INTO class_invite_codes (id, class_id, code, created_by, is_active, use_count) VALUES ($1, $2, $3, $4, 0, 0)`,
+			"inv_arch_"+sfx, classAArchived, archivedCodeA, teacherA1.ID)
+
+		// 4.1 Cross-school student using School A active invite code -> 404 INVALID_INVITE_CODE, zero DB mutations
+		_, err := classSvc.JoinClassByCode(ctx, studentB2, activeCodeA)
+		assertAppError(t, err, http.StatusNotFound, "INVALID_INVITE_CODE")
+
+		var useCount int
+		if qErr := pool.QueryRow(ctx, `SELECT use_count FROM class_invite_codes WHERE id = $1`, inviteA1ID).Scan(&useCount); qErr != nil || useCount != 0 {
+			t.Fatalf("expected invite use_count=0 after cross-school attempt, got count=%d err=%v", useCount, qErr)
+		}
+		var enrollCount int
+		if qErr := pool.QueryRow(ctx, `SELECT COUNT(*) FROM class_enrollments WHERE class_id = $1 AND student_user_id = $2`, classA1, studentB2.ID).Scan(&enrollCount); qErr != nil || enrollCount != 0 {
+			t.Fatalf("expected 0 cross-school enrollments, got %d err=%v", enrollCount, qErr)
+		}
+		var profileClassID *string
+		if qErr := pool.QueryRow(ctx, `SELECT class_id FROM role_profiles WHERE user_id = $1`, studentB2.ID).Scan(&profileClassID); qErr != nil || profileClassID != nil {
+			t.Fatalf("expected studentB2 role_profiles.class_id to remain NULL, got %v err=%v", profileClassID, qErr)
+		}
+
+		// 4.2 Cross-school student using School A archived invite code -> 404 INVALID_INVITE_CODE (no archived oracle)
+		_, err = classSvc.JoinClassByCode(ctx, studentB2, archivedCodeA)
+		assertAppError(t, err, http.StatusNotFound, "INVALID_INVITE_CODE")
+		// Same-school student still sees 400 CLASS_ARCHIVED
+		_, err = classSvc.JoinClassByCode(ctx, studentA3, archivedCodeA)
+		assertAppError(t, err, http.StatusBadRequest, "CLASS_ARCHIVED")
+
+		// 4.3 Direct repository EnrollStudentByInvite defense-in-depth rejects cross-school enrollment
+		if _, repoErr := classRepo.EnrollStudentByInvite(ctx, auth.NewID("enr", 8), classA1, studentB2.ID, inviteA1ID, activeCodeA); !errors.Is(repoErr, repository.ErrCrossSchoolEnrollment) {
+			t.Fatalf("expected ErrCrossSchoolEnrollment from repo, got %v", repoErr)
+		}
+
+		// 4.4 Same-school student joining classA1 succeeds normally
+		joinRes, err := classSvc.JoinClassByCode(ctx, studentA3, activeCodeA)
+		if err != nil || joinRes == nil || joinRes.SchoolClass.ID != classA1 {
+			t.Fatalf("same-school studentA3 JoinClassByCode expected success, got res=%+v err=%v", joinRes, err)
+		}
+
+		// 4.5 Cross-school parent redeeming School A student's parent link code -> 404 INVALID_LINK_CODE, zero DB mutations
+		linkCodeInfo, err := authSvc.CreateParentLinkCode(ctx, studentA1, studentA1.ID, 2)
+		if err != nil {
+			t.Fatalf("CreateParentLinkCode(studentA1) err: %v", err)
+		}
+		_, err = authSvc.RedeemParentLinkCode(ctx, parentB1, linkCodeInfo.Code, "father")
+		assertAppError(t, err, http.StatusNotFound, "INVALID_LINK_CODE")
+
+		var plcUseCount, plcIsUsed int
+		if qErr := pool.QueryRow(ctx, `SELECT use_count, is_used FROM parent_link_codes WHERE id = $1`, linkCodeInfo.ID).Scan(&plcUseCount, &plcIsUsed); qErr != nil || plcUseCount != 0 || plcIsUsed != 0 {
+			t.Fatalf("expected parent link code untouched (use_count=0, is_used=0), got (%d, %d) err=%v", plcUseCount, plcIsUsed, qErr)
+		}
+		var crossLinkCnt int
+		if qErr := pool.QueryRow(ctx, `SELECT COUNT(*) FROM parent_student_links WHERE parent_user_id = $1 AND student_user_id = $2`, parentB1.ID, studentA1.ID).Scan(&crossLinkCnt); qErr != nil || crossLinkCnt != 0 {
+			t.Fatalf("expected 0 cross-school parent_student_links, got %d err=%v", crossLinkCnt, qErr)
+		}
+
+		// 4.6 Direct repository RedeemParentLinkCode defense-in-depth rejects cross-school link
+		if repoErr := authRepo.RedeemParentLinkCode(ctx, auth.NewID("psl", 8), linkCodeInfo.ID, parentB1.ID, studentA1.ID, "father", time.Now().UTC()); !errors.Is(repoErr, repository.ErrParentLinkCrossSchool) {
+			t.Fatalf("expected ErrParentLinkCrossSchool from repo, got %v", repoErr)
+		}
+
+		// 4.7 Same-school parent redeeming School A student's parent link code succeeds normally
+		linkedChild, err := authSvc.RedeemParentLinkCode(ctx, parentA2, linkCodeInfo.Code, "mother")
+		if err != nil || linkedChild == nil || linkedChild.StudentID != studentA1.ID {
+			t.Fatalf("same-school parentA2 RedeemParentLinkCode expected success, got child=%+v err=%v", linkedChild, err)
+		}
+
+		// 4.8 Legacy dirty cross-school parent_student_links record is filtered out in ListLinkedChildren & blocked in ListParentChildBehavior
+		mustExec(`INSERT INTO parent_student_links (id, parent_user_id, student_user_id, relationship) VALUES ($1, $2, $3, 'guardian')`,
+			"psl_dirty_"+sfx, parentB1.ID, studentA1.ID)
+		mustExec(`INSERT INTO classroom_behavior_logs (id, school_id, class_id, student_user_id, teacher_user_id, category, label_zh, label_en, delta)
+			VALUES ($1, $2, $3, $4, $5, 'positive', '课堂积极', 'Active', 2)`,
+			"beh_a1_"+sfx, schoolA, classA1, studentA1.ID, teacherA1.ID)
+
+		childrenB1, err := authRepo.ListLinkedChildren(ctx, parentB1.ID)
+		if err != nil {
+			t.Fatalf("ListLinkedChildren(parentB1) err: %v", err)
+		}
+		for _, ch := range childrenB1 {
+			if ch.StudentID == studentA1.ID {
+				t.Fatalf("legacy cross-school studentA1 must be filtered out of parentB1 ListLinkedChildren")
+			}
+		}
+		if linked, lErr := authRepo.IsParentLinkedToStudent(ctx, parentB1.ID, studentA1.ID); lErr != nil || linked {
+			t.Fatalf("expected IsParentLinkedToStudent(parentB1, studentA1)=false for cross-school dirty link, got (%v, %v)", linked, lErr)
+		}
+		_, err = behaviorSvc.ListParentChildBehavior(ctx, parentB1, studentA1.ID, 20)
+		assertAppError(t, err, http.StatusForbidden, "FORBIDDEN")
+
+		// Even with legacy dirty link present, repo RedeemParentLinkCode must reject instead of taking idempotent branch
+		if repoErr := authRepo.RedeemParentLinkCode(ctx, auth.NewID("psl", 8), linkCodeInfo.ID, parentB1.ID, studentA1.ID, "father", time.Now().UTC()); !errors.Is(repoErr, repository.ErrParentLinkCrossSchool) {
+			t.Fatalf("expected ErrParentLinkCrossSchool even when dirty link exists, got %v", repoErr)
+		}
+	})
 }

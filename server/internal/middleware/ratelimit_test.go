@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -233,5 +235,108 @@ func TestBoundedRateLimiterFullCapacityO1LRUEvictionOrder(t *testing.T) {
 	}
 	if rl.Len() != 3 {
 		t.Fatalf("expected Len()=3 after active flood, got %d", rl.Len())
+	}
+}
+
+func TestRateLimitMiddlewareOversizedJSONReturns413AndExactLimitSucceeds(t *testing.T) {
+	now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	emailTargetRL := NewBoundedRateLimiter(1, time.Minute, 100)
+	emailTargetRL.SetClock(func() time.Time { return now })
+	tokenTargetRL := NewBoundedRateLimiter(1, time.Minute, 100)
+	tokenTargetRL.SetClock(func() time.Time { return now })
+
+	r := gin.New()
+	_ = r.SetTrustedProxies(nil)
+
+	emailHandlerCalls := 0
+	r.POST("/login", RateLimitMiddleware(RateLimitConfig{
+		Scope:         "auth-login",
+		TargetLimiter: emailTargetRL,
+		TargetKey:     JSONEmailKey,
+	}), func(c *gin.Context) {
+		emailHandlerCalls++
+		var body struct {
+			Email string `json:"email"`
+		}
+		if err := c.ShouldBindJSON(&body); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"code": "INVALID_JSON"})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"email": body.Email})
+	})
+
+	tokenHandlerCalls := 0
+	r.POST("/reset", RateLimitMiddleware(RateLimitConfig{
+		Scope:         "auth-reset",
+		TargetLimiter: tokenTargetRL,
+		TargetKey:     JSONTokenDigestKey,
+	}), func(c *gin.Context) {
+		tokenHandlerCalls++
+		var body struct {
+			Token string `json:"token"`
+		}
+		if err := c.ShouldBindJSON(&body); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"code": "INVALID_JSON"})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"token": body.Token})
+	})
+
+	// 1. Oversized padded JSON (> AuthJSONBodyLimitBytes) must return 413 PAYLOAD_TOO_LARGE and not invoke downstream handler
+	oversizedEmail := `{"email":"alice@school.edu","pad":"` + strings.Repeat("a", int(AuthJSONBodyLimitBytes)) + `"}`
+	req1 := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(oversizedEmail))
+	req1.Header.Set("Content-Type", "application/json")
+	w1 := httptest.NewRecorder()
+	r.ServeHTTP(w1, req1)
+	if w1.Code != http.StatusRequestEntityTooLarge || !strings.Contains(w1.Body.String(), "PAYLOAD_TOO_LARGE") {
+		t.Fatalf("expected 413 PAYLOAD_TOO_LARGE for oversized login, got %d: %s", w1.Code, w1.Body.String())
+	}
+	if emailHandlerCalls != 0 {
+		t.Fatalf("downstream handler must not be called on 413, got %d calls", emailHandlerCalls)
+	}
+
+	// 2. Chunked request (ContentLength = -1) exceeding limit must also return 413 PAYLOAD_TOO_LARGE
+	oversizedToken := `{"token":"reset-tok-123"}` + strings.Repeat(" ", int(AuthJSONBodyLimitBytes))
+	req2 := httptest.NewRequest(http.MethodPost, "/reset", io.NopCloser(strings.NewReader(oversizedToken)))
+	req2.ContentLength = -1
+	req2.Header.Set("Content-Type", "application/json")
+	w2 := httptest.NewRecorder()
+	r.ServeHTTP(w2, req2)
+	if w2.Code != http.StatusRequestEntityTooLarge || !strings.Contains(w2.Body.String(), "PAYLOAD_TOO_LARGE") {
+		t.Fatalf("expected 413 PAYLOAD_TOO_LARGE for chunked oversized reset, got %d: %s", w2.Code, w2.Body.String())
+	}
+	if tokenHandlerCalls != 0 {
+		t.Fatalf("downstream token handler must not be called on 413, got %d calls", tokenHandlerCalls)
+	}
+
+	// 3. Payload with exact AuthJSONBodyLimitBytes succeeds, triggers target limiter, and preserves body for downstream
+	prefix := `{"email":"exact@school.edu"}`
+	exactPayload := prefix + strings.Repeat(" ", int(AuthJSONBodyLimitBytes)-len(prefix))
+	if int64(len(exactPayload)) != AuthJSONBodyLimitBytes {
+		t.Fatalf("unexpected exact payload size: %d", len(exactPayload))
+	}
+	req3 := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(exactPayload))
+	req3.Header.Set("Content-Type", "application/json")
+	w3 := httptest.NewRecorder()
+	r.ServeHTTP(w3, req3)
+	if w3.Code != http.StatusOK {
+		t.Fatalf("exact-limit legal JSON expected 200, got %d: %s", w3.Code, w3.Body.String())
+	}
+	// Second request with same email hits target rate limit (429)
+	req4 := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(exactPayload))
+	req4.Header.Set("Content-Type", "application/json")
+	w4 := httptest.NewRecorder()
+	r.ServeHTTP(w4, req4)
+	if w4.Code != http.StatusTooManyRequests {
+		t.Fatalf("2nd exact-limit request for same email expected 429, got %d: %s", w4.Code, w4.Body.String())
+	}
+
+	// 4. Malformed JSON or missing target field within limit passes through to handler (400 / 200) without panic
+	reqBad := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(`{"email":`))
+	reqBad.Header.Set("Content-Type", "application/json")
+	wBad := httptest.NewRecorder()
+	r.ServeHTTP(wBad, reqBad)
+	if wBad.Code != http.StatusBadRequest {
+		t.Fatalf("malformed JSON expected 400 from handler, got %d: %s", wBad.Code, wBad.Body.String())
 	}
 }
