@@ -3,8 +3,10 @@ import {
   type TimetableSlotLike,
 } from "../../shared/timetable-engine";
 import type {
+  DayOfWeek,
   SchoolClassSummary,
   TimetableConflict,
+  TimetableDateOverride,
   TimetableSlot,
 } from "../../shared/types";
 
@@ -208,4 +210,68 @@ export function buildBulkOverwritePreview(
     totalIncomingCount,
     conflicts,
   };
+}
+
+const WEEKDAY_KEYS_SUN_FIRST: DayOfWeek[] = [
+  "Sun",
+  "Mon",
+  "Tue",
+  "Wed",
+  "Thu",
+  "Fri",
+  "Sat",
+];
+
+function dateStringToDayOfWeek(dateStr: string): DayOfWeek {
+  const parts = dateStr.split("-").map(Number);
+  if (parts.length === 3 && !parts.some((n) => Number.isNaN(n))) {
+    const d = new Date(parts[0], parts[1] - 1, parts[2]);
+    return WEEKDAY_KEYS_SUN_FIRST[d.getDay()] ?? "Mon";
+  }
+  return WEEKDAY_KEYS_SUN_FIRST[new Date().getDay()] ?? "Mon";
+}
+
+/**
+ * 结合当日临时调代课记录解析教师考勤点名可用的有效课节列表：
+ * - 自动过滤当日已停课（cancelled）的课节；
+ * - 将代课/调课后的学科、时间、教室、任课教师与节次标签合并展示，同时保留原 baseSlot.id 以供后端校验落库。
+ */
+export function resolveAttendanceDaySlots(
+  baseSlots: readonly TimetableSlot[],
+  overrides: readonly TimetableDateOverride[] | undefined,
+  recordDate: string,
+): TimetableSlot[] {
+  const targetDay = dateStringToDayOfWeek(recordDate);
+  const dayBaseSlots = baseSlots.filter((s) => s.dayOfWeek === targetDay);
+  const overrideByBaseId = new Map<string, TimetableDateOverride>();
+  for (const ov of overrides ?? []) {
+    if (ov.overrideDate === recordDate && ov.baseSlotId?.trim()) {
+      overrideByBaseId.set(ov.baseSlotId.trim(), ov);
+    }
+  }
+
+  const effective: TimetableSlot[] = [];
+  for (const slot of dayBaseSlots) {
+    const ov = overrideByBaseId.get(slot.id);
+    if (ov?.overrideType === "cancelled") {
+      continue;
+    }
+    if (ov) {
+      effective.push({
+        ...slot,
+        subject: ov.subject || slot.subject,
+        startTime: ov.startTime || slot.startTime,
+        endTime: ov.endTime || slot.endTime,
+        periodLabel: ov.periodLabel || slot.periodLabel,
+        room: ov.room || slot.room,
+        teacherUserId: ov.teacherUserId || slot.teacherUserId,
+        teacherName: ov.teacherName || slot.teacherName,
+        teacherNameEn: ov.teacherNameEn || slot.teacherNameEn,
+      });
+    } else {
+      effective.push(slot);
+    }
+  }
+
+  return effective.sort((a, b) => a.startTime.localeCompare(b.startTime));
 }

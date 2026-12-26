@@ -3887,20 +3887,23 @@ func (s *AssignmentService) queryStudentAttendanceRecords(ctx context.Context, s
 	attRecords := make([]repository.AttendanceItem, 0)
 	if attRows, err := s.repo.Pool().Query(
 		ctx,
-		`SELECT ar.id, ar.class_id, ar.student_user_id, ar.record_date, ar.status, ar.note_zh, ar.note_en,
+		`SELECT ar.id, ar.class_id, ar.student_user_id, ar.record_date,
+		        COALESCE(ar.timetable_slot_id, ''), COALESCE(ar.period_label, ''),
+		        ar.status, ar.note_zh, ar.note_en,
 		        u.display_name, u.display_name_en
 		 FROM attendance_records ar
 		 JOIN users u ON u.id = ar.student_user_id
 		 WHERE ar.student_user_id = $1
-		 ORDER BY ar.record_date DESC
+		 ORDER BY ar.record_date DESC, ar.created_at DESC, ar.id DESC
 		 LIMIT 100`,
 		studentID,
 	); err == nil {
 		for attRows.Next() {
 			var item repository.AttendanceItem
 			if attRows.Scan(
-				&item.ID, &item.ClassID, &item.StudentID, &item.RecordDate, &item.Status,
-				&item.NoteZh, &item.NoteEn, &item.StudentName, &item.StudentNameEn,
+				&item.ID, &item.ClassID, &item.StudentID, &item.RecordDate,
+				&item.TimetableSlotID, &item.PeriodLabel,
+				&item.Status, &item.NoteZh, &item.NoteEn, &item.StudentName, &item.StudentNameEn,
 			) == nil {
 				attRecords = append(attRecords, item)
 			}
@@ -4345,6 +4348,55 @@ func (s *AssignmentService) queryStudentTimetableSlots(ctx context.Context, clas
 		timetable = MergeStudentTimetableOverrides(timetable, overrides, todayDow)
 	}
 	return timetable
+}
+
+// queryStudentTimetableOverrides 查询学生所在班级当周及近期（-7d 至 +14d）的单日调代课覆盖记录。
+func (s *AssignmentService) queryStudentTimetableOverrides(ctx context.Context, classIDs []string, nowLocal time.Time) []repository.TimetableDateOverride {
+	overrides := make([]repository.TimetableDateOverride, 0)
+	if len(classIDs) == 0 || s.repo == nil || s.repo.Pool() == nil {
+		return overrides
+	}
+	fromDate := nowLocal.AddDate(0, 0, -7).Format("2006-01-02")
+	toDate := nowLocal.AddDate(0, 0, 14).Format("2006-01-02")
+	ovRows, err := s.repo.Pool().Query(
+		ctx,
+		`SELECT o.id, o.school_id, o.class_id,
+		        COALESCE(gc.class_name, ''), COALESCE(gc.class_name_en, ''),
+		        o.base_slot_id, o.override_date, o.override_type,
+		        COALESCE(o.teacher_user_id, ''), COALESCE(u.display_name, ''), COALESCE(u.display_name_en, ''),
+		        o.period_label, o.start_time, o.end_time, o.subject, o.room, o.reason,
+		        o.created_by, o.created_at, o.updated_at
+		 FROM timetable_date_overrides o
+		 LEFT JOIN grades_classes gc ON gc.id = o.class_id
+		 LEFT JOIN users u ON u.id = o.teacher_user_id
+		 WHERE o.class_id = ANY($1) AND o.override_date >= $2 AND o.override_date <= $3
+		 ORDER BY o.override_date ASC, o.start_time ASC, o.created_at ASC`,
+		classIDs, fromDate, toDate,
+	)
+	if err != nil {
+		return overrides
+	}
+	defer ovRows.Close()
+	for ovRows.Next() {
+		var (
+			ov        repository.TimetableDateOverride
+			createdAt time.Time
+			updatedAt time.Time
+		)
+		if ovRows.Scan(
+			&ov.ID, &ov.SchoolID, &ov.ClassID,
+			&ov.ClassName, &ov.ClassNameEn,
+			&ov.BaseSlotID, &ov.OverrideDate, &ov.OverrideType,
+			&ov.TeacherUserID, &ov.TeacherName, &ov.TeacherNameEn,
+			&ov.PeriodLabel, &ov.StartTime, &ov.EndTime, &ov.Subject, &ov.Room, &ov.Reason,
+			&ov.CreatedBy, &createdAt, &updatedAt,
+		) == nil {
+			ov.CreatedAt = repository.FormatISO(createdAt)
+			ov.UpdatedAt = repository.FormatISO(updatedAt)
+			overrides = append(overrides, ov)
+		}
+	}
+	return overrides
 }
 
 func (s *AssignmentService) queryStudentLessonMaterials(ctx context.Context, classIDs []string) []map[string]any {
@@ -4883,6 +4935,7 @@ func (s *AssignmentService) GetStudentHub(ctx context.Context, student *auth.Aut
 		asgs                  = make([]map[string]any, 0)
 		anns                  = make([]repository.AnnouncementItem, 0)
 		timetable             = make([]repository.TimetableSlot, 0)
+		timetableOverrides    = make([]repository.TimetableDateOverride, 0)
 		materials             = make([]map[string]any, 0)
 		r2Materials           = make([]storage.ObjectSummary, 0)
 		mistakes              StudentMistakeSummaryInput
@@ -4908,6 +4961,10 @@ func (s *AssignmentService) GetStudentHub(ctx context.Context, student *auth.Aut
 		classGroup := observability.NewSafeGroup(ctx, "assignment_student_hub_class")
 		classGroup.Go(func() error {
 			timetable = s.queryStudentTimetableSlots(ctx, classIDs, todayDateLocal, todayDowLocal)
+			return nil
+		})
+		classGroup.Go(func() error {
+			timetableOverrides = s.queryStudentTimetableOverrides(ctx, classIDs, nowLocal)
 			return nil
 		})
 		classGroup.Go(func() error {
@@ -5003,9 +5060,10 @@ func (s *AssignmentService) GetStudentHub(ctx context.Context, student *auth.Aut
 	return map[string]any{
 		"enrolledClasses":  classes,
 		"classes":          classes, // backward-compatible alias
-		"assignments":      asgs,
-		"timetable":        timetable,
-		"materials":        materials,
+		"assignments":        asgs,
+		"timetable":          timetable,
+		"timetableOverrides": timetableOverrides,
+		"materials":          materials,
 		"r2Materials":      r2Materials,
 		"announcements":    anns,
 		"mistakesSummary":  mistakesSummary,

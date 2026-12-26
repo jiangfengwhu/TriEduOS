@@ -32,6 +32,10 @@ import {
 import { formatGradeLevel, formatLocalDate } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import {
+  getWeekDateKeys,
+  mergeTimetableSlotsWithOverrides,
+} from "../../lib/parent-hub";
+import {
   analyzeTodaySchedule,
   computeStudentTaskCounts,
   deriveMasteryPathNodes,
@@ -1073,8 +1077,16 @@ export function StudentOverviewPanel({
               <EmptyState illustration="schedule" title={t.student.weeklyTimetableEmpty} compact />
             ) : (
               <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-            {activeWeekDays.map((day) => {
-              const slots = timetable.filter((s) => s.dayOfWeek === day);
+            {(() => {
+              const weekDateKeys = getWeekDateKeys();
+              return activeWeekDays.map((day) => {
+              const dayDateKey = weekDateKeys[day];
+              const baseDaySlots = timetable.filter((s) => s.dayOfWeek === day);
+              const slots = mergeTimetableSlotsWithOverrides(
+                baseDaySlots,
+                hub?.timetableOverrides,
+                dayDateKey,
+              );
               const isTodayColumn = day === todayDow;
               return (
                 <div
@@ -1104,15 +1116,17 @@ export function StudentOverviewPanel({
                   ) : (
                     <div className="space-y-2">
                       {slots.map((slot) => {
-                        const ovMeta = isTodayColumn ? overrideBadgeMeta(slot.overrideType) : null;
-                        const subTeacher = isTodayColumn
+                        const hasOverride = Boolean(slot.overrideType);
+                        const ovMeta = hasOverride ? overrideBadgeMeta(slot.overrideType) : null;
+                        const subTeacher = hasOverride
                           ? pick(slot.overrideTeacherName, slot.overrideTeacherNameEn)
                           : "";
                         return (
                           <div
                             key={slot.id}
+                            data-override-type={slot.overrideType ?? undefined}
                             className={`rounded-lg border p-2.5 shadow-2xs ${
-                              isTodayColumn && slot.isCancelled
+                              slot.isCancelled
                                 ? "border-rose-200 bg-rose-50/70"
                                 : "border-emerald-100 bg-[var(--surface-card)]"
                             }`}
@@ -1120,7 +1134,7 @@ export function StudentOverviewPanel({
                             <div className="flex flex-wrap items-center justify-between gap-1">
                               <p
                                 className={`text-[11px] font-semibold tabular-nums ${
-                                  isTodayColumn && slot.isCancelled
+                                  slot.isCancelled
                                     ? "line-through text-rose-600"
                                     : "text-emerald-700"
                                 }`}
@@ -1138,7 +1152,7 @@ export function StudentOverviewPanel({
                             </div>
                             <p
                               className={`mt-0.5 text-xs font-semibold ${
-                                isTodayColumn && slot.isCancelled
+                                slot.isCancelled
                                   ? "line-through text-[var(--ink-muted)]"
                                   : "text-[var(--ink-primary)]"
                               }`}
@@ -1154,7 +1168,7 @@ export function StudentOverviewPanel({
                                 ? `${locale === "en" ? "Sub: " : "代课："}${subTeacher}`
                                 : ""}
                               {subTeacher && (slot.overrideReason || slot.note) ? " · " : ""}
-                              {(isTodayColumn && slot.overrideReason) || slot.note}
+                              {(hasOverride && slot.overrideReason) || slot.note}
                             </p>
                           </div>
                         );
@@ -1163,7 +1177,8 @@ export function StudentOverviewPanel({
                   )}
                 </div>
               );
-            })}
+              });
+            })()}
             </div>
             )}
           </div>

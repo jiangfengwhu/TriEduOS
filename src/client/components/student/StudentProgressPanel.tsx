@@ -34,17 +34,19 @@ interface StudentProgressPanelProps {
     subjectCode?: string | null;
   }) => void;
   onStartTutor?: (opts: TutorLaunchContext) => void;
+  initialProgress?: StudentProgressResponse | null;
 }
 
 export function StudentProgressPanel({
   onOpenTextbookChapter,
   onStartTutor,
-}: StudentProgressPanelProps = {}) {
+  initialProgress,
+}: StudentProgressPanelProps) {
   const { locale, t, pick } = useI18n();
   const isEn = locale === "en";
   const [activeTab, setActiveTab] = useState<"analytics" | "knowledge">("analytics");
-  const [progress, setProgress] = useState<StudentProgressResponse | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [progress, setProgress] = useState<StudentProgressResponse | null>(initialProgress ?? null);
+  const [loading, setLoading] = useState(!initialProgress);
   const [error, setError] = useState<string | null>(null);
 
   const loadProgress = useCallback(
@@ -431,10 +433,15 @@ export function StudentProgressPanel({
                         key={rec.id}
                         className="flex items-center justify-between gap-2 rounded-xl border border-[var(--student-soft-border)] bg-[var(--student-soft-card)] px-3.5 py-2.5 text-xs"
                       >
-                        <div>
-                          <span className="font-semibold text-[var(--ink-primary)] tabular-nums">
-                            {rec.recordDate}
-                          </span>
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-semibold text-[var(--ink-primary)] tabular-nums">
+                              {rec.recordDate}
+                            </span>
+                            <span className="rounded-md bg-[var(--surface-card)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)]">
+                              {rec.periodLabel?.trim() || t.student.progressAttendanceFullDay}
+                            </span>
+                          </div>
                           {(rec.noteZh || rec.noteEn) && (
                             <p className="mt-0.5 text-[var(--ink-muted)]">{pick(rec.noteZh, rec.noteEn)}</p>
                           )}

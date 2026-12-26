@@ -74,6 +74,12 @@ func LeaveRequestsOverlap(startA, endA, slotA, startB, endB, slotB string) bool 
 	return slotA == slotB
 }
 
+// attendanceTimetableLookup 抽象考勤保存时所需的课表节次与单日调代课查询能力，便于单元测试解耦。
+type attendanceTimetableLookup interface {
+	FindSlotByID(ctx context.Context, slotID string) (*repository.TimetableSlot, error)
+	ListDateOverridesByRange(ctx context.Context, schoolID, classID, fromDate, toDate string) ([]repository.TimetableDateOverride, error)
+}
+
 // AttendanceService handles class attendance queries/bulk upserts, teacher leave reviews
 // (with automatic attendance excused sync), and parent leave requests.
 type AttendanceService struct {
@@ -243,6 +249,164 @@ func (s *AttendanceService) BulkUpsertAttendance(
 	return s.BulkUpsertAttendanceForSlot(ctx, user, classID, recordDate, "", "", entries, notifyGuardiansOnAnomaly)
 }
 
+// attendanceNotificationCopy 保存异常考勤家校消息与学生/家长双语站内通知文案。
+type attendanceNotificationCopy struct {
+	HomeSchoolSubject string
+	HomeSchoolBody    string
+	StudentTitleZh    string
+	StudentTitleEn    string
+	StudentBodyZh     string
+	StudentBodyEn     string
+	ParentTitleZh     string
+	ParentTitleEn     string
+	ParentBodyZh      string
+	ParentBodyEn      string
+}
+
+// formatAttendanceNotificationCopy 构建包含可选节次标签的双语异常考勤通知文案。
+func formatAttendanceNotificationCopy(
+	recordDate, periodLabel, status, studentNameZh, studentNameEn, className, noteZh, noteEn string,
+) attendanceNotificationCopy {
+	labelZh, labelEn := "迟到", "Late"
+	if status == "absent" {
+		labelZh, labelEn = "缺勤", "Absent"
+	}
+	trimmedPeriod := strings.TrimSpace(periodLabel)
+	trimmedNoteZh := strings.TrimSpace(noteZh)
+	trimmedNoteEn := strings.TrimSpace(noteEn)
+	if trimmedNoteEn == "" {
+		trimmedNoteEn = trimmedNoteZh
+	}
+	stuNameEn := strings.TrimSpace(studentNameEn)
+	if stuNameEn == "" {
+		stuNameEn = studentNameZh
+	}
+
+	noteSuffixZh := ""
+	if trimmedNoteZh != "" {
+		noteSuffixZh = fmt.Sprintf("（备注：%s）", trimmedNoteZh)
+	}
+	notePartZh := ""
+	if trimmedNoteZh != "" {
+		notePartZh = "：" + trimmedNoteZh
+	}
+	notePartEn := ""
+	if trimmedNoteEn != "" {
+		notePartEn = ": " + trimmedNoteEn
+	}
+
+	if trimmedPeriod != "" {
+		stuBodyZh := fmt.Sprintf("%s %s 考勤记录为%s。", recordDate, trimmedPeriod, labelZh)
+		if trimmedNoteZh != "" {
+			stuBodyZh = fmt.Sprintf("%s：%s", trimmedPeriod, trimmedNoteZh)
+		}
+		stuBodyEn := fmt.Sprintf("Attendance on %s (%s) was marked as %s.", recordDate, trimmedPeriod, labelEn)
+		if trimmedNoteEn != "" {
+			stuBodyEn = fmt.Sprintf("%s: %s", trimmedPeriod, trimmedNoteEn)
+		}
+		return attendanceNotificationCopy{
+			HomeSchoolSubject: fmt.Sprintf("考勤提醒 / Attendance Alert (%s · %s)", recordDate, trimmedPeriod),
+			HomeSchoolBody: fmt.Sprintf("%s 于 %s（%s）在 %s 考勤记录为「%s / %s」%s。如有特殊情况请及时联系班主任。",
+				studentNameZh, recordDate, trimmedPeriod, className, labelZh, labelEn, noteSuffixZh),
+			StudentTitleZh: fmt.Sprintf("考勤异常提醒（%s · %s）：%s", recordDate, trimmedPeriod, labelZh),
+			StudentTitleEn: fmt.Sprintf("Attendance Alert (%s · %s): %s", recordDate, trimmedPeriod, labelEn),
+			StudentBodyZh:  stuBodyZh,
+			StudentBodyEn:  stuBodyEn,
+			ParentTitleZh:  fmt.Sprintf("孩子考勤异常：%s（%s · %s）", studentNameZh, trimmedPeriod, labelZh),
+			ParentTitleEn:  fmt.Sprintf("Attendance Alert: %s (%s · %s)", stuNameEn, trimmedPeriod, labelEn),
+			ParentBodyZh:   fmt.Sprintf("%s %s 考勤标记为「%s」%s。", recordDate, trimmedPeriod, labelZh, notePartZh),
+			ParentBodyEn:   fmt.Sprintf("Attendance on %s (%s) marked as %s%s.", recordDate, trimmedPeriod, labelEn, notePartEn),
+		}
+	}
+
+	stuBodyZh := trimmedNoteZh
+	if stuBodyZh == "" {
+		stuBodyZh = fmt.Sprintf("%s 考勤记录为%s。", recordDate, labelZh)
+	}
+	stuBodyEn := trimmedNoteEn
+	if stuBodyEn == "" {
+		stuBodyEn = fmt.Sprintf("Attendance on %s was marked as %s.", recordDate, labelEn)
+	}
+	return attendanceNotificationCopy{
+		HomeSchoolSubject: fmt.Sprintf("考勤提醒 / Attendance Alert (%s)", recordDate),
+		HomeSchoolBody: fmt.Sprintf("%s 于 %s 在 %s 考勤记录为「%s / %s」%s。如有特殊情况请及时联系班主任。",
+			studentNameZh, recordDate, className, labelZh, labelEn, noteSuffixZh),
+		StudentTitleZh: fmt.Sprintf("考勤异常提醒（%s）：%s", recordDate, labelZh),
+		StudentTitleEn: fmt.Sprintf("Attendance Alert (%s): %s", recordDate, labelEn),
+		StudentBodyZh:  stuBodyZh,
+		StudentBodyEn:  stuBodyEn,
+		ParentTitleZh:  fmt.Sprintf("孩子考勤异常：%s（%s）", studentNameZh, labelZh),
+		ParentTitleEn:  fmt.Sprintf("Attendance Alert: %s (%s)", stuNameEn, labelEn),
+		ParentBodyZh:   fmt.Sprintf("%s 考勤标记为「%s」%s。", recordDate, labelZh, notePartZh),
+		ParentBodyEn:   fmt.Sprintf("Attendance on %s marked as %s%s.", recordDate, labelEn, notePartEn),
+	}
+}
+
+// validateAttendanceTimetableSlot 校验非空节次 ID 归属目标班级、匹配当日星期且未被停课覆盖，并返回解析后的节次标签。
+func validateAttendanceTimetableSlot(
+	ctx context.Context,
+	ttRepo attendanceTimetableLookup,
+	classID, recordDate, slotID, periodLabel string,
+) (string, error) {
+	resolvedPeriodLabel := strings.TrimSpace(periodLabel)
+	if slotID == "" || ttRepo == nil {
+		return resolvedPeriodLabel, nil
+	}
+	slot, err := ttRepo.FindSlotByID(ctx, slotID)
+	if err != nil {
+		return "", err
+	}
+	if slot == nil {
+		return "", apierror.BadRequest("INVALID_TIMETABLE_SLOT", "Timetable slot not found")
+	}
+	if slot.ClassID != classID {
+		return "", apierror.BadRequest("INVALID_TIMETABLE_SLOT", "Timetable slot does not belong to this class")
+	}
+	recordDow, okDate := isoDateToDayOfWeek(recordDate)
+	if !okDate {
+		return "", apierror.BadRequest("INVALID_DATE", "recordDate must be in YYYY-MM-DD format")
+	}
+	if slot.DayOfWeek != recordDow {
+		return "", apierror.BadRequest(
+			"INVALID_TIMETABLE_SLOT",
+			fmt.Sprintf("Timetable slot day (%s) does not match recordDate (%s)", slot.DayOfWeek, recordDow),
+		)
+	}
+
+	// 检查当日是否存在针对该节次的临时调代课或停课覆盖
+	var matchedOverride *repository.TimetableDateOverride
+	if overrides, ovErr := ttRepo.ListDateOverridesByRange(ctx, "", classID, recordDate, recordDate); ovErr == nil {
+		for i := range overrides {
+			ov := overrides[i]
+			if ov.BaseSlotID != nil && strings.TrimSpace(*ov.BaseSlotID) == slotID {
+				matchedOverride = &ov
+				break
+			}
+		}
+	}
+	if matchedOverride != nil && matchedOverride.OverrideType == "cancelled" {
+		return "", apierror.BadRequest("TIMETABLE_SLOT_CANCELLED", "Cannot record attendance for a cancelled timetable slot")
+	}
+
+	if resolvedPeriodLabel == "" {
+		if matchedOverride != nil {
+			if lbl := strings.TrimSpace(matchedOverride.PeriodLabel); lbl != "" {
+				resolvedPeriodLabel = lbl
+			} else if subj := strings.TrimSpace(matchedOverride.Subject); subj != "" {
+				resolvedPeriodLabel = subj
+			}
+		}
+		if resolvedPeriodLabel == "" {
+			if strings.TrimSpace(slot.PeriodLabel) != "" {
+				resolvedPeriodLabel = strings.TrimSpace(slot.PeriodLabel)
+			} else {
+				resolvedPeriodLabel = strings.TrimSpace(slot.Subject)
+			}
+		}
+	}
+	return resolvedPeriodLabel, nil
+}
+
 func (s *AttendanceService) BulkUpsertAttendanceForSlot(
 	ctx context.Context,
 	user *auth.AuthUser,
@@ -261,15 +425,13 @@ func (s *AttendanceService) BulkUpsertAttendanceForSlot(
 	}
 
 	slotID := strings.TrimSpace(timetableSlotID)
-	resolvedPeriodLabel := strings.TrimSpace(periodLabel)
-	if slotID != "" && resolvedPeriodLabel == "" && s.ttRepo != nil {
-		if slot, err := s.ttRepo.FindSlotByID(ctx, slotID); err == nil && slot != nil {
-			if strings.TrimSpace(slot.PeriodLabel) != "" {
-				resolvedPeriodLabel = strings.TrimSpace(slot.PeriodLabel)
-			} else {
-				resolvedPeriodLabel = strings.TrimSpace(slot.Subject)
-			}
-		}
+	var ttLookup attendanceTimetableLookup
+	if s.ttRepo != nil {
+		ttLookup = s.ttRepo
+	}
+	resolvedPeriodLabel, err := validateAttendanceTimetableSlot(ctx, ttLookup, classID, recordDate, slotID, periodLabel)
+	if err != nil {
+		return nil, err
 	}
 
 	enrolledStudents, err := s.classRepo.ListClassStudents(ctx, classID)
@@ -350,17 +512,16 @@ func (s *AttendanceService) BulkUpsertAttendanceForSlot(
 			if len(parentIDs) == 0 {
 				continue
 			}
-			statusLabelZh, statusLabelEn := "迟到", "Late"
-			if entry.Status == "absent" {
-				statusLabelZh, statusLabelEn = "缺勤", "Absent"
-			}
-			noteSuffix := ""
-			if trimmed := strings.TrimSpace(entry.NoteZh); trimmed != "" {
-				noteSuffix = fmt.Sprintf("（备注：%s）", trimmed)
-			}
-			subject := fmt.Sprintf("考勤提醒 / Attendance Alert (%s)", recordDate)
-			body := fmt.Sprintf("%s 于 %s 在 %s 考勤记录为「%s / %s」%s。如有特殊情况请及时联系班主任。",
-				student.DisplayName, recordDate, className, statusLabelZh, statusLabelEn, noteSuffix)
+			msgCopy := formatAttendanceNotificationCopy(
+				recordDate,
+				resolvedPeriodLabel,
+				entry.Status,
+				student.DisplayName,
+				student.DisplayNameEn,
+				className,
+				entry.NoteZh,
+				entry.NoteEn,
+			)
 			for _, pid := range parentIDs {
 				msgs = append(msgs, repository.HomeSchoolMessageInsert{
 					ID:              auth.NewID("msg", 12),
@@ -369,8 +530,8 @@ func (s *AttendanceService) BulkUpsertAttendanceForSlot(
 					SenderUserID:    user.ID,
 					RecipientUserID: pid,
 					StudentUserID:   entry.StudentUserID,
-					Subject:         subject,
-					Body:            body,
+					Subject:         msgCopy.HomeSchoolSubject,
+					Body:            msgCopy.HomeSchoolBody,
 					CreatedAt:       now,
 				})
 			}
@@ -387,22 +548,20 @@ func (s *AttendanceService) BulkUpsertAttendanceForSlot(
 		notifs := make([]repository.NotificationInput, 0, len(anomalyEntries)*2)
 		for _, entry := range anomalyEntries {
 			stu := enrolledByID[entry.StudentUserID]
-			label := "迟到"
-			labelEn := "Late"
 			stuSev, parentSev := "info", "warning"
 			if entry.Status == "absent" {
-				label = "缺勤"
-				labelEn = "Absent"
 				stuSev, parentSev = "warning", "urgent"
 			}
-			bodyText := strings.TrimSpace(entry.NoteZh)
-			if bodyText == "" {
-				bodyText = fmt.Sprintf("%s 考勤记录为%s。", recordDate, label)
-			}
-			bodyTextEn := strings.TrimSpace(entry.NoteEn)
-			if bodyTextEn == "" {
-				bodyTextEn = fmt.Sprintf("Attendance on %s was marked as %s.", recordDate, labelEn)
-			}
+			notifCopy := formatAttendanceNotificationCopy(
+				recordDate,
+				resolvedPeriodLabel,
+				entry.Status,
+				stu.DisplayName,
+				stu.DisplayNameEn,
+				"",
+				entry.NoteZh,
+				entry.NoteEn,
+			)
 			cid := classID
 			notifs = append(notifs, repository.NotificationInput{
 				SchoolID:       user.SchoolID,
@@ -410,29 +569,15 @@ func (s *AttendanceService) BulkUpsertAttendanceForSlot(
 				Role:           "student",
 				Category:       "attendance",
 				Severity:       stuSev,
-				Title:          fmt.Sprintf("考勤异常提醒（%s）：%s", recordDate, label),
-				TitleEn:        fmt.Sprintf("Attendance Alert (%s): %s", recordDate, labelEn),
-				Body:           bodyText,
-				BodyEn:         bodyTextEn,
+				Title:          notifCopy.StudentTitleZh,
+				TitleEn:        notifCopy.StudentTitleEn,
+				Body:           notifCopy.StudentBodyZh,
+				BodyEn:         notifCopy.StudentBodyEn,
 				TargetView:     "overview",
 				TargetEntityID: &cid,
 			})
 
 			parentIDs := parentsByStudent[entry.StudentUserID]
-			notePart := ""
-			if trimmed := strings.TrimSpace(entry.NoteZh); trimmed != "" {
-				notePart = "：" + trimmed
-			}
-			notePartEn := ""
-			if trimmed := strings.TrimSpace(entry.NoteEn); trimmed != "" {
-				notePartEn = ": " + trimmed
-			} else if trimmed := strings.TrimSpace(entry.NoteZh); trimmed != "" {
-				notePartEn = ": " + trimmed
-			}
-			stuNameEn := stu.DisplayNameEn
-			if strings.TrimSpace(stuNameEn) == "" {
-				stuNameEn = stu.DisplayName
-			}
 			sid := entry.StudentUserID
 			for _, pid := range parentIDs {
 				notifs = append(notifs, repository.NotificationInput{
@@ -441,10 +586,10 @@ func (s *AttendanceService) BulkUpsertAttendanceForSlot(
 					Role:           "parent",
 					Category:       "attendance",
 					Severity:       parentSev,
-					Title:          fmt.Sprintf("孩子考勤异常：%s（%s）", stu.DisplayName, label),
-					TitleEn:        fmt.Sprintf("Attendance Alert: %s (%s)", stuNameEn, labelEn),
-					Body:           fmt.Sprintf("%s 考勤标记为「%s」%s。", recordDate, label, notePart),
-					BodyEn:         fmt.Sprintf("Attendance on %s marked as %s%s.", recordDate, labelEn, notePartEn),
+					Title:          notifCopy.ParentTitleZh,
+					TitleEn:        notifCopy.ParentTitleEn,
+					Body:           notifCopy.ParentBodyZh,
+					BodyEn:         notifCopy.ParentBodyEn,
 					TargetView:     "attendance",
 					TargetEntityID: &cid,
 					ChildStudentID: &sid,

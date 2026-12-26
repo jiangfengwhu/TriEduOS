@@ -21,6 +21,13 @@ func NewTimetableRepository(pool *pgxpool.Pool) *TimetableRepository {
 	return &TimetableRepository{pool: pool}
 }
 
+func (r *TimetableRepository) Pool() *pgxpool.Pool {
+	if r == nil {
+		return nil
+	}
+	return r.pool
+}
+
 type TimetableSlot struct {
 	ID            string `json:"id"`
 	ClassID       string `json:"classId"`

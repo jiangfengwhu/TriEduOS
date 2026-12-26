@@ -66,6 +66,7 @@ import {
   fetchClassAttendance,
   fetchClassLeaveRequests,
   listClassTimetable,
+  listClassTimetableOverrides,
   listSchoolTeachers,
   listSchoolTimetable,
   reviewClassLeaveRequestApi,
@@ -76,6 +77,7 @@ import {
   buildBulkOverwritePreview,
   buildDefaultAutoScheduleConfigs,
   normalizeSchoolTimetableResponse,
+  resolveAttendanceDaySlots,
   type AutoScheduleClassConfig,
   type BulkOverwritePreview,
 } from "../../lib/timetable-utils";
@@ -168,14 +170,6 @@ function todayDateString(): string {
   const m = String(now.getMonth() + 1).padStart(2, "0");
   const d = String(now.getDate()).padStart(2, "0");
   return `${y}-${m}-${d}`;
-}
-
-function isoDateToDayOfWeek(dateStr: string): DayOfWeek {
-  const parts = dateStr.split("-").map(Number);
-  if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) return "Mon";
-  const d = new Date(parts[0], parts[1] - 1, parts[2]);
-  const map: DayOfWeek[] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-  return map[d.getDay()] ?? "Mon";
 }
 
 function getMondayOfDate(dateStr: string): string {
@@ -411,7 +405,7 @@ export function AttendanceTimetablePanel({
     setLoadingAttendance(true);
     setAttError(null);
     try {
-      const [dayRes, historyRes, ttRes] = await Promise.all([
+      const [dayRes, historyRes, ttRes, ovRes] = await Promise.all([
         fetchClassAttendance(selectedClassId, { date: recordDate }),
         fetchClassAttendance(selectedClassId, {
           fromDate: historyFromDate || undefined,
@@ -419,21 +413,29 @@ export function AttendanceTimetablePanel({
           limit: 150,
         }),
         listClassTimetable(selectedClassId).catch(() => ({ slots: [] as TimetableSlot[] })),
+        listClassTimetableOverrides(selectedClassId, {
+          fromDate: recordDate,
+          toDate: recordDate,
+        }).catch(() => ({ overrides: [] as TimetableDateOverride[] })),
       ]);
       setStudents(dayRes.students);
       setDayAllRecords(dayRes.records);
       setHistoryRecords(historyRes.records);
 
-      const dateWeekday = isoDateToDayOfWeek(recordDate);
-      const matchingDaySlots = (ttRes.slots ?? [])
-        .filter((s) => s.dayOfWeek === dateWeekday)
-        .sort((a, b) => a.startTime.localeCompare(b.startTime));
+      const matchingDaySlots = resolveAttendanceDaySlots(
+        ttRes.slots ?? [],
+        ovRes.overrides ?? [],
+        recordDate,
+      );
       setDayTimetableSlots(matchingDaySlots);
 
       const effectiveSlotId =
         selectedSlotId && matchingDaySlots.some((s) => s.id === selectedSlotId)
           ? selectedSlotId
           : "";
+      if (selectedSlotId && effectiveSlotId !== selectedSlotId) {
+        setSelectedSlotId("");
+      }
 
       const nextDraft: Record<
         string,
@@ -524,6 +526,7 @@ export function AttendanceTimetablePanel({
       });
       if (!ok) return;
     }
+    setSelectedSlotId("");
     setSelectedClassId(nextId);
   }
 
@@ -538,6 +541,7 @@ export function AttendanceTimetablePanel({
       });
       if (!ok) return;
     }
+    setSelectedSlotId("");
     setRecordDate(nextDate);
   }
 
@@ -570,9 +574,10 @@ export function AttendanceTimetablePanel({
         };
       });
       const activeSlotObj = dayTimetableSlots.find((s) => s.id === selectedSlotId);
+      const effectiveSlotId = activeSlotObj ? activeSlotObj.id : "";
       await bulkMarkAttendance(selectedClassId, {
         recordDate,
-        timetableSlotId: selectedSlotId || "",
+        timetableSlotId: effectiveSlotId,
         periodLabel: activeSlotObj
           ? activeSlotObj.periodLabel || activeSlotObj.subject
           : "",
@@ -622,6 +627,7 @@ export function AttendanceTimetablePanel({
     date: string;
   } | null>(null);
   const [overrideType, setOverrideType] = useState<TimetableOverrideType>("substitute");
+  const [overrideSubject, setOverrideSubject] = useState("");
   const [overrideTeacherId, setOverrideTeacherId] = useState("");
   const [overrideStartTime, setOverrideStartTime] = useState("");
   const [overrideEndTime, setOverrideEndTime] = useState("");
@@ -846,6 +852,7 @@ export function AttendanceTimetablePanel({
   function openOverrideModal(slot: TimetableSlot, date: string) {
     setOverrideModalSlot({ slot, date });
     setOverrideType("substitute");
+    setOverrideSubject(slot.subject);
     setOverrideTeacherId(slot.teacherUserId ?? "");
     setOverrideStartTime(slot.startTime);
     setOverrideEndTime(slot.endTime);
@@ -870,7 +877,7 @@ export function AttendanceTimetablePanel({
         periodLabel: overrideModalSlot.slot.periodLabel,
         startTime: overrideStartTime || overrideModalSlot.slot.startTime,
         endTime: overrideEndTime || overrideModalSlot.slot.endTime,
-        subject: overrideModalSlot.slot.subject,
+        subject: overrideSubject.trim() || overrideModalSlot.slot.subject,
         room: overrideRoom.trim(),
         reason: overrideReason.trim(),
       });
@@ -3109,6 +3116,20 @@ export function AttendanceTimetablePanel({
 
                 {overrideType !== "cancelled" && (
                   <>
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">
+                        {t.teacher.ttSubjectLabel}
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        data-testid="override-subject-input"
+                        value={overrideSubject}
+                        onChange={(e) => setOverrideSubject(e.target.value)}
+                        className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 text-sm text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                      />
+                    </div>
+
                     <div>
                       <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">
                         {t.classroomOps.ttTeacherLabel}
