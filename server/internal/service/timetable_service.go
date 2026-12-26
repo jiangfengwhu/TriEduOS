@@ -140,31 +140,43 @@ func toSlotLike(s repository.TimetableSlot) TimetableSlotLike {
 }
 
 func (s *TimetableService) ensureTeacherOwnsClass(ctx context.Context, user *auth.AuthUser, classID string) error {
-	owns, err := s.classRepo.IsTeacherOfClass(ctx, user, classID)
-	if err != nil {
-		return err
-	}
-	if !owns {
-		return apierror.Forbidden("FORBIDDEN", "You do not manage this class")
-	}
-	return nil
+	return s.ensureTeacherOwnsClasses(ctx, user, []string{classID})
 }
 
 func (s *TimetableService) ensureTeacherOwnsClasses(ctx context.Context, user *auth.AuthUser, classIDs []string) error {
 	if len(classIDs) == 0 {
 		return nil
 	}
-	if user == nil {
+	if user == nil || strings.TrimSpace(user.SchoolID) == "" {
 		return apierror.Forbidden("FORBIDDEN", "You do not manage this class")
 	}
 	uniqueIDs := uniqueNonEmptyStrings(classIDs)
 	if len(uniqueIDs) == 0 {
 		return nil
 	}
-	if user.Role == "admin" {
-		if user.SchoolID == "" {
-			return apierror.Forbidden("FORBIDDEN", "You do not manage this class")
+	if user.Role != "admin" && user.Role != "teacher" {
+		return apierror.Forbidden("FORBIDDEN", "You do not manage this class")
+	}
+
+	// 优先使用统一班级角色批量查询与分级权限矩阵校验；若测试中未注入 classRepo 则回退到仓储查询。
+	if s.classRepo != nil {
+		roles, err := s.classRepo.ListTeacherClassRoles(ctx, user, uniqueIDs)
+		if err != nil {
+			return err
 		}
+		for _, cid := range uniqueIDs {
+			role, ok := roles[cid]
+			if !ok || role == "" {
+				return apierror.Forbidden("FORBIDDEN", "You do not manage this class")
+			}
+			if !repository.CanClassRolePerform(role, repository.ClassActionTimetableWrite) {
+				return apierror.Forbidden("FORBIDDEN", "Your class role does not have permission to edit this class timetable")
+			}
+		}
+		return nil
+	}
+
+	if user.Role == "admin" {
 		schoolClassIDs, err := s.ttRepo.ListSchoolClassIDs(ctx, user.SchoolID, uniqueIDs)
 		if err != nil {
 			return err
@@ -173,9 +185,6 @@ func (s *TimetableService) ensureTeacherOwnsClasses(ctx context.Context, user *a
 			return apierror.Forbidden("FORBIDDEN", "You do not manage this class")
 		}
 		return nil
-	}
-	if user.Role != "teacher" {
-		return apierror.Forbidden("FORBIDDEN", "You do not manage this class")
 	}
 	ownedIDs, err := s.ttRepo.ListOwnedClassIDs(ctx, user.ID, uniqueIDs)
 	if err != nil {

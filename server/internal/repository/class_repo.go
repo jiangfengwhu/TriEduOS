@@ -198,6 +198,21 @@ func (r *ClassRepository) IsTeacherOfClass(ctx context.Context, user *auth.AuthU
 	return role != "", nil
 }
 
+// ListTeacherClassRoles 批量查询教师或管理员对一组班级的角色映射（classID -> role）。
+func (r *ClassRepository) ListTeacherClassRoles(ctx context.Context, user *auth.AuthUser, classIDs []string) (map[string]string, error) {
+	return NewClassAccessScope(r.pool).ListTeacherClassRoles(ctx, user, classIDs)
+}
+
+// ListClassCollaboratorTeacherIDs 统一获取班级全部关联教师 ID 列表（班主任、协作者与存量课程教师）。
+func (r *ClassRepository) ListClassCollaboratorTeacherIDs(ctx context.Context, schoolID, classID string) ([]string, error) {
+	return NewClassAccessScope(r.pool).ListClassCollaboratorTeacherIDs(ctx, schoolID, classID)
+}
+
+// CanTeacherReadClass 校验教师或管理员是否具备指定班级的读取权限。
+func (r *ClassRepository) CanTeacherReadClass(ctx context.Context, user *auth.AuthUser, classID string, includeTimetableSlots bool) (bool, error) {
+	return NewClassAccessScope(r.pool).CanTeacherReadClass(ctx, user, classID, includeTimetableSlots)
+}
+
 func (r *ClassRepository) IsTeacherOfStudent(ctx context.Context, user *auth.AuthUser, studentID string) (bool, error) {
 	if user == nil {
 		return false, nil
@@ -226,37 +241,7 @@ func (r *ClassRepository) IsTeacherOfStudent(ctx context.Context, user *auth.Aut
 	if user.Role != "teacher" {
 		return false, nil
 	}
-	if user.SchoolID == "" {
-		return false, nil
-	}
-	if err := RequirePool(r.pool); err != nil {
-		return false, err
-	}
-	var id string
-	err := r.pool.QueryRow(
-		ctx,
-		`SELECT ce.id
-		 FROM class_enrollments ce
-		 JOIN grades_classes gc ON gc.id = ce.class_id
-		 WHERE ce.student_user_id = $1
-		   AND gc.school_id = $3
-		   AND (
-		     gc.homeroom_teacher_id = $2
-		     OR EXISTS (
-		       SELECT 1 FROM class_teachers ct
-		       WHERE ct.class_id = gc.id AND ct.teacher_user_id = $2
-		     )
-		   )
-		 LIMIT 1`,
-		studentID, user.ID, user.SchoolID,
-	).Scan(&id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return true, nil
+	return NewClassAccessScope(r.pool).IsTeacherOfStudentInSchool(ctx, user.SchoolID, user.ID, studentID)
 }
 
 func (r *ClassRepository) CanReadClass(ctx context.Context, user *auth.AuthUser, classID string) (bool, error) {

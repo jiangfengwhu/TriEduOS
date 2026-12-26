@@ -800,31 +800,12 @@ func (r *AttendanceRepository) CancelLeaveRequest(ctx context.Context, requestID
 	return scanLeaveRequest(r.pool.QueryRow(ctx, leaveRequestSelectCols+` WHERE lr.id = $1 LIMIT 1`, requestID))
 }
 
+// ListClassTeacherIDs 聚合指定班级的全部关联教师 ID（含班主任、class_teachers 全部协作者与存量课程教师）。
 func (r *AttendanceRepository) ListClassTeacherIDs(ctx context.Context, classID string) ([]string, error) {
-	if err := RequirePool(r.pool); err != nil {
-		return nil, err
-	}
-	set := make(map[string]struct{})
-	var homeroom *string
-	err := r.pool.QueryRow(ctx, `SELECT homeroom_teacher_id FROM grades_classes WHERE id = $1 LIMIT 1`, classID).Scan(&homeroom)
-	if err == nil && homeroom != nil && *homeroom != "" {
-		set[*homeroom] = struct{}{}
-	}
+	return NewClassAccessScope(r.pool).ListClassCollaboratorTeacherIDs(ctx, "", classID)
+}
 
-	rows, err := r.pool.Query(ctx, `SELECT DISTINCT teacher_user_id FROM subjects_courses WHERE class_id = $1`, classID)
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var tid string
-			if scanErr := rows.Scan(&tid); scanErr == nil && tid != "" {
-				set[tid] = struct{}{}
-			}
-		}
-	}
-
-	ids := make([]string, 0, len(set))
-	for id := range set {
-		ids = append(ids, id)
-	}
-	return ids, nil
+// ListClassTeacherIDsInSchool 在严格学校隔离范围内聚合指定班级的全部关联教师 ID。
+func (r *AttendanceRepository) ListClassTeacherIDsInSchool(ctx context.Context, schoolID, classID string) ([]string, error) {
+	return NewClassAccessScope(r.pool).ListClassCollaboratorTeacherIDs(ctx, schoolID, classID)
 }
