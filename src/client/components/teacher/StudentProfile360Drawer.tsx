@@ -12,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { fetchStudentProfile360Api, sendTeacherThreadMessageApi } from "../../lib/api";
+import { TutorReviewSection } from "../tutor/TutorReviewSection";
 import { useOverlayA11y } from "../../lib/motion";
 import type {
   LessonPlanToAssignmentDraft,
@@ -384,6 +385,14 @@ export function StudentProfile360Drawer({
                   </div>
                 )}
               </section>
+
+              {/* AI Tutor Read-Only Review & Guardrail Events */}
+              <TutorReviewSection
+                studentId={studentId}
+                studentName={profile.student.displayName}
+                variant="teacher"
+                locale={locale}
+              />
 
               {/* Inline Parent Contact Box */}
               {showContactBox && profile.linkedParents.length > 0 && (

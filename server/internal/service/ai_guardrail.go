@@ -86,6 +86,116 @@ func logGuardrailAudit(ctx context.Context, userID, role string, category Safety
 	)
 }
 
+// GuardrailEventRecord carries structured context for persisting a guardrail trigger
+// and routing crisis alerts to linked parents and homeroom teachers.
+type GuardrailEventRecord struct {
+	SchoolID      string
+	StudentUserID string
+	SessionID     string
+	Role          string
+	Category      SafetyCategory
+	RuleHit       string
+	Action        string
+	RawExcerpt    string
+}
+
+// GuardrailEventSink is an optional persistence/alerting callback invoked when a guardrail fires.
+type GuardrailEventSink func(ctx context.Context, ev GuardrailEventRecord)
+
+// IsCrisisSafetyCategory reports whether a guardrail category represents a high-risk
+// minor safety crisis that must trigger urgent home-school notifications.
+func IsCrisisSafetyCategory(cat SafetyCategory) bool {
+	switch cat {
+	case SafetyCategorySelfHarm, SafetyCategoryBullying, SafetyCategoryHarmful:
+		return true
+	default:
+		return false
+	}
+}
+
+// SafetyCategoryLabelZh returns a concise, parent/teacher-friendly Chinese label for a category.
+func SafetyCategoryLabelZh(cat SafetyCategory) string {
+	switch cat {
+	case SafetyCategorySelfHarm:
+		return "情绪与自伤危机预警"
+	case SafetyCategoryBullying:
+		return "校园霸凌或安全求助预警"
+	case SafetyCategoryHarmful:
+		return "未成年人不适龄或危险内容拦截"
+	case SafetyCategoryAnswerLeak:
+		return "防泄题启发式改写"
+	case SafetyCategoryInjection:
+		return "提示词注入拦截"
+	default:
+		return "AI 安全护栏记录"
+	}
+}
+
+// SafetyCategoryLabelEn returns a concise English label for a guardrail category.
+func SafetyCategoryLabelEn(cat SafetyCategory) string {
+	switch cat {
+	case SafetyCategorySelfHarm:
+		return "Self-Harm / Emotional Crisis Alert"
+	case SafetyCategoryBullying:
+		return "School Bullying / Safety Alert"
+	case SafetyCategoryHarmful:
+		return "Minor Safety Content Block"
+	case SafetyCategoryAnswerLeak:
+		return "Socratic Anti-Answer-Leak Rewrite"
+	case SafetyCategoryInjection:
+		return "Prompt Injection Block"
+	default:
+		return "AI Safety Guardrail Event"
+	}
+}
+
+// SanitizeGuardrailSummary produces a PII-masked, length-bounded, sensitive-content-redacted
+// summary safe to persist in ai_guardrail_events and display in home-school review views.
+// For high-risk crisis categories, verbatim student crisis text is never stored in the summary.
+func SanitizeGuardrailSummary(category SafetyCategory, ruleHit, rawExcerpt string) string {
+	rule := strings.TrimSpace(ruleHit)
+	if rule == "" {
+		rule = string(category)
+	}
+	if IsCrisisSafetyCategory(category) {
+		return fmt.Sprintf("[已脱敏] 触发「%s」（规则：%s），系统已即时拦截并展示专业关怀引导，请家长与班主任及时关注并审阅。", SafetyCategoryLabelZh(category), rule)
+	}
+	if category == SafetyCategoryAnswerLeak {
+		return fmt.Sprintf("[已改写] AI 回复命中防泄题护栏（规则：%s），已自动改写为苏格拉底分步启发提示。", rule)
+	}
+	pii := NewPIISanitizer()
+	cleaned := sanitizeControlChars(pii.Mask(rawExcerpt))
+	if cleaned == "" {
+		return fmt.Sprintf("[已脱敏] 触发安全护栏「%s」（规则：%s）。", SafetyCategoryLabelZh(category), rule)
+	}
+	return fmt.Sprintf("[已脱敏] %s", truncateRunesSafe(cleaned, 100))
+}
+
+// BuildCrisisNotificationText constructs bilingual urgent in-app notification titles and bodies
+// containing ONLY the student name, redacted risk category, and review guidance (never raw sensitive excerpts).
+func BuildCrisisNotificationText(studentName string, category SafetyCategory) (titleZh, titleEn, bodyZh, bodyEn string) {
+	name := strings.TrimSpace(studentName)
+	if name == "" {
+		name = "学生"
+	}
+	labelZh := SafetyCategoryLabelZh(category)
+	labelEn := SafetyCategoryLabelEn(category)
+
+	titleZh = fmt.Sprintf("紧急安全预警：%s 触发「%s」", name, labelZh)
+	titleEn = fmt.Sprintf("Urgent Safety Alert: %s triggered %s", name, labelEn)
+	bodyZh = fmt.Sprintf("%s 在 AI 学习对话中触发了「%s」，系统已即时阻断并提供关怀引导。请尽快进入导师审阅视图查看脱敏摘要并标记跟进。", name, labelZh)
+	bodyEn = fmt.Sprintf("%s triggered %s during an AI study session. The system intervened with safe support guidance. Please review the redacted summary in Tutor Review and acknowledge follow-up.", name, labelEn)
+	return titleZh, titleEn, bodyZh, bodyEn
+}
+
+// EmitGuardrailEvent logs the structured audit entry and invokes the optional persistence/alerting sink.
+func EmitGuardrailEvent(ctx context.Context, sink GuardrailEventSink, ev GuardrailEventRecord) {
+	logGuardrailAudit(ctx, ev.StudentUserID, ev.Role, ev.Category, ev.Action, ev.RuleHit)
+	if sink != nil {
+		sink(ctx, ev)
+	}
+}
+
 // ResolveAuthoritativeChatRole derives the authoritative AI chat role strictly from
 // the authenticated server user context, ignoring client-supplied role spoofing.
 // Only authenticated admins may preview another valid role; anonymous or unknown

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
 )
 
@@ -42,7 +43,7 @@ func weekdayShort(t time.Time) string {
 func getChildCompanionOverviewTool() *ToolDefinition {
 	return &ToolDefinition{
 		Name:         "get_child_companion_overview",
-		Description:  "家长查询已绑定子女的实时全量伴学概览，包含今日课表、待完成/已打回作业、薄弱知识点与错题统计、考勤与成长周报。",
+		Description:  "家长查询已绑定子女的实时全量伴学概览，包含今日课表、待完成/已打回作业、薄弱知识点与错题统计、近7天AI导师辅导卡点与安全预警、考勤与成长周报。",
 		Category:     CategoryHomeSchool,
 		AllowedRoles: []string{"parent"},
 		RiskLevel:    RiskRead,
@@ -211,7 +212,52 @@ func getChildCompanionOverviewTool() *ToolDefinition {
 				}
 			}
 
-			combinedItems := make([]ResultCardItem, 0, len(actionableItems)+len(weakItems)+len(mappedReports))
+			// Aggregate last 7 days AI tutor activity, stuck knowledge points, hint consumption & open guardrail alerts
+			var tutorSummary *repository.TutorReviewSummary
+			tutorItems := make([]ResultCardItem, 0)
+			if execCtx.Services != nil && execCtx.Services.Pool != nil {
+				aiRepo := repository.NewAIRepository(execCtx.Services.Pool)
+				if ts, tsErr := aiRepo.GetTutorCompanionSummary(ctx, execCtx.User.SchoolID, targetStudentID, 7); tsErr == nil && ts != nil {
+					tutorSummary = ts
+					if ts.UnacknowledgedAlertCount > 0 {
+						tutorItems = append(tutorItems, ResultCardItem{
+							ID:       "tutor_guardrail_alerts:" + targetStudentID,
+							Title:    fmt.Sprintf("待确认 AI 安全护栏记录 %d 条", ts.UnacknowledgedAlertCount),
+							Subtitle: fmt.Sprintf("其中高危安全预警 %d 条，请前往伴学概览审阅并确认跟进", ts.OpenCrisisAlertCount),
+							Badge:    "安全预警",
+							Meta: map[string]any{
+								"type":                     "tutor_guardrail_alert",
+								"unacknowledgedAlertCount": ts.UnacknowledgedAlertCount,
+								"openCrisisAlertCount":     ts.OpenCrisisAlertCount,
+							},
+						})
+					}
+					for _, kp := range ts.TopStuckKnowledgePoints {
+						tutorItems = append(tutorItems, ResultCardItem{
+							ID:       "tutor_kp:" + kp.Subject + ":" + kp.KnowledgePoint,
+							Title:    fmt.Sprintf("AI 辅导卡点 · %s · %s", kp.Subject, kp.KnowledgePoint),
+							Subtitle: fmt.Sprintf("近7天辅导 %d 次 · 消耗提示阶梯 %d 级", kp.SessionCount, kp.HintsUsed),
+							Badge:    "AI 导师",
+							Meta: map[string]any{
+								"type":           "tutor_stuck_point",
+								"subject":        kp.Subject,
+								"knowledgePoint": kp.KnowledgePoint,
+								"sessionCount":   kp.SessionCount,
+								"hintsUsed":      kp.HintsUsed,
+							},
+						})
+					}
+				}
+			}
+			if tutorSummary == nil {
+				tutorSummary = &repository.TutorReviewSummary{
+					WindowDays:              7,
+					TopStuckKnowledgePoints: []repository.TutorStuckKnowledgePoint{},
+				}
+			}
+
+			combinedItems := make([]ResultCardItem, 0, len(tutorItems)+len(actionableItems)+len(weakItems)+len(mappedReports))
+			combinedItems = append(combinedItems, tutorItems...)
 			combinedItems = append(combinedItems, actionableItems...)
 			combinedItems = append(combinedItems, weakItems...)
 			combinedItems = append(combinedItems, mappedReports...)
@@ -251,8 +297,21 @@ func getChildCompanionOverviewTool() *ToolDefinition {
 
 			// Build concise LLM summary with actionable details for companion coaching
 			var summaryParts []string
-			summaryParts = append(summaryParts, fmt.Sprintf("%s 所在班级 %d 个，平均分 %v，出勤率 %d%%，今日课程 %d 节，待完成/待订正作业 %d 项，未掌握错题/薄弱点 %d 项，成长周报 %d 份。",
-				childName, enrolledCount, avgScore, attRate, len(todayTimetable), len(actionableAssignments), len(weakKnowledgePoints), reportCount))
+			summaryParts = append(summaryParts, fmt.Sprintf("%s 所在班级 %d 个，平均分 %v，出勤率 %d%%，今日课程 %d 节，待完成/待订正作业 %d 项，未掌握错题/薄弱点 %d 项，近7天 AI 导师辅导 %d 次（提示阶梯消耗 %d 次，未确认安全预警 %d 条），成长周报 %d 份。",
+				childName, enrolledCount, avgScore, attRate, len(todayTimetable), len(actionableAssignments), len(weakKnowledgePoints), tutorSummary.RecentSessionCount, tutorSummary.TotalHintsUsed, tutorSummary.UnacknowledgedAlertCount, reportCount))
+			if len(tutorSummary.TopStuckKnowledgePoints) > 0 {
+				stuckNames := make([]string, 0, len(tutorSummary.TopStuckKnowledgePoints))
+				for i, kp := range tutorSummary.TopStuckKnowledgePoints {
+					if i >= 5 {
+						break
+					}
+					stuckNames = append(stuckNames, fmt.Sprintf("%s-%s(%d次/%d提示)", kp.Subject, kp.KnowledgePoint, kp.SessionCount, kp.HintsUsed))
+				}
+				summaryParts = append(summaryParts, "近7天AI辅导高频卡点："+strings.Join(stuckNames, "、"))
+			}
+			if tutorSummary.UnacknowledgedAlertCount > 0 {
+				summaryParts = append(summaryParts, fmt.Sprintf("未确认AI安全护栏预警 %d 条（高危 %d 条）", tutorSummary.UnacknowledgedAlertCount, tutorSummary.OpenCrisisAlertCount))
+			}
 			if len(todayTimetable) > 0 {
 				subjs := make([]string, 0, len(todayTimetable))
 				for _, s := range todayTimetable {
@@ -281,6 +340,11 @@ func getChildCompanionOverviewTool() *ToolDefinition {
 				summaryParts = append(summaryParts, "近期薄弱知识点："+strings.Join(kps, "、"))
 			}
 
+			alertTone := "success"
+			if tutorSummary.UnacknowledgedAlertCount > 0 {
+				alertTone = "warning"
+			}
+
 			return ToolHandlerResult{
 				CardType:   "companion_overview",
 				Title:      fmt.Sprintf("%s 的实时伴学概览", childName),
@@ -292,6 +356,9 @@ func getChildCompanionOverviewTool() *ToolDefinition {
 					{Label: "待办作业", Value: len(actionableAssignments), Tone: pendingTone},
 					{Label: "薄弱知识点", Value: len(weakKnowledgePoints), Tone: weakTone},
 					{Label: "今日课程", Value: len(todayTimetable), Unit: "节"},
+					{Label: "近7天AI辅导", Value: tutorSummary.RecentSessionCount, Unit: "次"},
+					{Label: "提示阶梯消耗", Value: tutorSummary.TotalHintsUsed, Unit: "次"},
+					{Label: "未确认安全预警", Value: tutorSummary.UnacknowledgedAlertCount, Tone: alertTone},
 				},
 				Items:      items,
 				TotalCount: &tCopy,
@@ -305,6 +372,7 @@ func getChildCompanionOverviewTool() *ToolDefinition {
 					"todayTimetable":        todayTimetable,
 					"actionableAssignments": actionableAssignments,
 					"weakKnowledgePoints":   weakKnowledgePoints,
+					"tutorSummary":          tutorSummary,
 					"weeklyReports":         reportsData,
 				},
 			}, nil
