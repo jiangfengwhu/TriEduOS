@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useOptionalGlobalAgentActions } from "./GlobalAgentProvider";
 import { useAgentContextBridge } from "./useAgentContextBridge";
-import type {
-  AgentContextLayer,
-  AgentWorkspaceAction,
-  PendingWorkspaceDraft,
+import {
+  AGENT_WORKSPACE_REFRESH_EVENT,
+  type AgentContextLayer,
+  type AgentWorkspaceAction,
+  type AgentWorkspaceRefreshDetail,
+  type AgentWorkspaceRefreshDomain,
+  type PendingWorkspaceDraft,
 } from "../lib/agent-store";
 
 export interface WorkspaceDraftAppliedMeta {
@@ -39,6 +42,11 @@ export interface UseWorkspaceDraftConsumerOptions<TSnapshot = unknown> {
    */
   restoreSnapshot?: (snapshot: TSnapshot) => void;
   /**
+   * 面板是否已就绪（如联系人/班级列表等异步依赖加载完成）。默认 `true` 保持向后兼容。
+   * 仅当 `isReady === true` 时才尝试应用并消费跨标签草稿。
+   */
+  isReady?: boolean;
+  /**
    * Optional handler for non-prefill actions (`navigate`, `focusEntity`) routed to this panel.
    */
   onOtherWorkspaceAction?: (action: AgentWorkspaceAction) => boolean | void;
@@ -55,8 +63,9 @@ export interface WorkspaceDraftConsumerResult {
  * Unified declarative consumer hook for business form panels:
  * 1. Registers the panel's context layer + bidirectional `onWorkspaceAction` handler
  *    via `useAgentContextBridge`.
- * 2. On mount (e.g. after lazy-loading on cross-tab navigation), idempotently consumes
- *    any matching `pendingWorkspaceDraft` via synchronous `consumeWorkspaceDraft`.
+ * 2. On mount / readiness (e.g. after lazy-loading + async data hydration), peeks any
+ *    matching `pendingWorkspaceDraft`, applies it via `onApplyDraft`, and only calls
+ *    `consumeWorkspaceDraft` when `onApplyDraft` does not return `false`.
  * 3. Deduplicates by `draft.id` so a draft is never applied twice.
  * 4. Tracks an "AI Prefilled" banner state + optional one-click undo snapshot.
  */
@@ -71,10 +80,12 @@ export function useWorkspaceDraftConsumer<TSnapshot = unknown>(
     onApplyDraft,
     captureSnapshot,
     restoreSnapshot,
+    isReady = true,
     onOtherWorkspaceAction,
   } = options;
 
   const agentActions = useOptionalGlobalAgentActions();
+  const peekWorkspaceDraft = agentActions?.peekWorkspaceDraft;
   const consumeWorkspaceDraft = agentActions?.consumeWorkspaceDraft;
 
   const [appliedDraft, setAppliedDraft] = useState<WorkspaceDraftAppliedMeta | null>(null);
@@ -89,6 +100,8 @@ export function useWorkspaceDraftConsumer<TSnapshot = unknown>(
   restoreSnapshotRef.current = restoreSnapshot;
   const onOtherActionRef = useRef(onOtherWorkspaceAction);
   onOtherActionRef.current = onOtherWorkspaceAction;
+  const isReadyRef = useRef(isReady);
+  isReadyRef.current = isReady;
   const formKeysKey = formKeys.join(",");
 
   const applyDraftPayload = useCallback(
@@ -136,6 +149,10 @@ export function useWorkspaceDraftConsumer<TSnapshot = unknown>(
         if (allowedKeys.length > 0 && key && !allowedKeys.includes(key)) {
           return false;
         }
+        // 面板尚未就绪时暂不消费，保留在 pendingWorkspaceDraft 中等待 isReady 变为 true
+        if (!isReadyRef.current) {
+          return false;
+        }
         const draftId = action.id?.trim() || `action_${Date.now()}`;
         const ok = applyDraftPayload(draftId, key || allowedKeys[0] || "generic", action.draftValues ?? {}, {
           label: action.label,
@@ -162,22 +179,37 @@ export function useWorkspaceDraftConsumer<TSnapshot = unknown>(
     onWorkspaceAction: handleWorkspaceAction,
   });
 
-  // Mount / formKey consumption for drafts queued before this lazy panel mounted
+  // 就绪门控消费：仅在 isReady === true 时先窥视并应用草稿，应用成功后再调用 consumeWorkspaceDraft 销毁
   useEffect(() => {
-    if (!consumeWorkspaceDraft) return;
+    if (!isReady || !consumeWorkspaceDraft) return;
     const allowedKeys = formKeysKey ? formKeysKey.split(",") : [];
     for (const key of allowedKeys) {
-      const pending: PendingWorkspaceDraft | null = consumeWorkspaceDraft(key);
-      if (pending) {
-        applyDraftPayload(pending.id, pending.formKey, pending.values, {
-          label: pending.label,
-          toolName: pending.toolName,
-          sourceActionId: pending.sourceActionId,
-        });
-        break;
+      if (peekWorkspaceDraft) {
+        const pending: PendingWorkspaceDraft | null = peekWorkspaceDraft(key);
+        if (pending) {
+          const applied = applyDraftPayload(pending.id, pending.formKey, pending.values, {
+            label: pending.label,
+            toolName: pending.toolName,
+            sourceActionId: pending.sourceActionId,
+          });
+          if (applied) {
+            consumeWorkspaceDraft(key);
+          }
+          break;
+        }
+      } else {
+        const pending: PendingWorkspaceDraft | null = consumeWorkspaceDraft(key);
+        if (pending) {
+          applyDraftPayload(pending.id, pending.formKey, pending.values, {
+            label: pending.label,
+            toolName: pending.toolName,
+            sourceActionId: pending.sourceActionId,
+          });
+          break;
+        }
       }
     }
-  }, [consumeWorkspaceDraft, formKeysKey, applyDraftPayload]);
+  }, [isReady, peekWorkspaceDraft, consumeWorkspaceDraft, formKeysKey, applyDraftPayload]);
 
   const dismissBanner = useCallback(() => {
     setAppliedDraft(null);
@@ -198,4 +230,31 @@ export function useWorkspaceDraftConsumer<TSnapshot = unknown>(
     dismissBanner,
     undoDraft,
   };
+}
+
+/**
+ * 订阅由 GlobalAgentProvider 在 HITL 动作确认落库后广播的业务域静默刷新事件。
+ */
+export function useAgentWorkspaceRefresh(
+  domains: readonly AgentWorkspaceRefreshDomain[],
+  onRefresh: (detail: AgentWorkspaceRefreshDetail) => void,
+  enabled = true,
+): void {
+  const onRefreshRef = useRef(onRefresh);
+  onRefreshRef.current = onRefresh;
+  const domainsKey = domains.join(",");
+
+  useEffect(() => {
+    if (!enabled || typeof window === "undefined" || !domainsKey) return;
+    const targetDomains = new Set(domainsKey.split(","));
+    const handler = (ev: Event) => {
+      const detail = (ev as CustomEvent<AgentWorkspaceRefreshDetail>).detail;
+      if (!detail || !Array.isArray(detail.domains)) return;
+      if (detail.domains.some((d) => targetDomains.has(d))) {
+        onRefreshRef.current(detail);
+      }
+    };
+    window.addEventListener(AGENT_WORKSPACE_REFRESH_EVENT, handler);
+    return () => window.removeEventListener(AGENT_WORKSPACE_REFRESH_EVENT, handler);
+  }, [domainsKey, enabled]);
 }

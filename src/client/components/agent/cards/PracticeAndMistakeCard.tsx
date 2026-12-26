@@ -1,16 +1,23 @@
 import {
+  AlertCircle,
   BookOpenCheck,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Clock,
   HelpCircle,
   Loader2,
   PlusCircle,
   Sparkles,
   XCircle,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { AgentResultCardAction } from "../../../../shared/types";
+import {
+  useOptionalGlobalAgentActions,
+  useOptionalGlobalAgentStream,
+} from "../../../agent/GlobalAgentProvider";
+import type { AgentActionTerminalEvent } from "../../../lib/agent-store";
 import { RichContentRenderer } from "../../ui/RichContentRenderer";
 import { AgentCardActionBar } from "../AgentCardActionBar";
 import type { SpecializedCardProps } from "./TimetableConflictPreviewCard";
@@ -79,20 +86,96 @@ export default function PracticeAndMistakeCard({
   const [revealedAnswers, setRevealedAnswers] = useState<Record<string, boolean>>({});
   const [expandedMistakes, setExpandedMistakes] = useState<Record<string, boolean>>({});
   const [busyIds, setBusyIds] = useState<Record<string, boolean>>({});
+  const [awaitingIds, setAwaitingIds] = useState<
+    Record<string, { actionId: string; doneLabel: string }>
+  >({});
   const [completedIds, setCompletedIds] = useState<Record<string, string>>({});
+  const [errorByKey, setErrorByKey] = useState<Record<string, string>>({});
   const [showAll, setShowAll] = useState(false);
+
+  const agentActions = useOptionalGlobalAgentActions();
+  const agentStream = useOptionalGlobalAgentStream();
+  const subscribeActionTerminal = agentActions?.subscribeActionTerminal;
+  const terminalActionsById = agentStream?.terminalActionsById;
 
   const isPracticeMode = mode === "practice" && questions.length > 0;
   const isMistakeMode = mode === "mistake_review" && mistakes.length > 0;
 
+  // 处理来自全局终态通道的 HITL 确认/取消/过期/失败回流
+  useEffect(() => {
+    const applyTerminalEvent = (event: AgentActionTerminalEvent) => {
+      setAwaitingIds((prevAwaiting) => {
+        const matchedEntries = Object.entries(prevAwaiting).filter(
+          ([, entry]) => entry.actionId && entry.actionId === event.actionId,
+        );
+        if (matchedEntries.length === 0) return prevAwaiting;
+        const nextAwaiting = { ...prevAwaiting };
+        for (const [key, entry] of matchedEntries) {
+          delete nextAwaiting[key];
+          if (event.status === "executed") {
+            setCompletedIds((prev) => ({ ...prev, [key]: entry.doneLabel }));
+            setErrorByKey((prev) => {
+              if (!(key in prev)) return prev;
+              const next = { ...prev };
+              delete next[key];
+              return next;
+            });
+          } else {
+            const msg =
+              event.status === "rejected"
+                ? "已取消确认，可重新点击提交"
+                : event.status === "expired"
+                  ? "待确认操作已过期，请重新提交"
+                  : event.errorMessage || "确认后执行失败，请重试";
+            setErrorByKey((prev) => ({ ...prev, [key]: msg }));
+          }
+        }
+        return nextAwaiting;
+      });
+    };
+
+    if (terminalActionsById) {
+      for (const ev of Object.values(terminalActionsById)) {
+        applyTerminalEvent(ev);
+      }
+    }
+
+    if (!subscribeActionTerminal) return;
+    return subscribeActionTerminal(applyTerminalEvent);
+  }, [subscribeActionTerminal, terminalActionsById]);
+
   async function runInlineAction(key: string, action: AgentResultCardAction, doneLabel: string) {
-    if (!onAction || busyIds[key]) return;
+    if (!onAction || busyIds[key] || awaitingIds[key]) return;
     setBusyIds((prev) => ({ ...prev, [key]: true }));
+    setErrorByKey((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
     try {
       const res = await onAction(action, card);
-      if (res?.ok !== false) {
+      if (!res) {
+        setCompletedIds((prev) => ({ ...prev, [key]: doneLabel }));
+      } else if (res.ok === false || res.status === "failed") {
+        setErrorByKey((prev) => ({
+          ...prev,
+          [key]: res.message || "操作执行失败，请重试",
+        }));
+      } else if (res.status === "awaiting_confirmation") {
+        setAwaitingIds((prev) => ({
+          ...prev,
+          [key]: { actionId: res.pendingActionId || "", doneLabel },
+        }));
+      } else {
         setCompletedIds((prev) => ({ ...prev, [key]: doneLabel }));
       }
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message.trim()
+          ? err.message.trim()
+          : "网络或服务异常，请稍后重试";
+      setErrorByKey((prev) => ({ ...prev, [key]: msg }));
     } finally {
       setBusyIds((prev) => ({ ...prev, [key]: false }));
     }
@@ -147,6 +230,8 @@ export default function PracticeAndMistakeCard({
             const answerOpen = Boolean(revealedAnswers[qKey]);
             const addKey = `add-${qKey}`;
             const addDone = completedIds[addKey];
+            const addAwaiting = awaitingIds[addKey];
+            const addError = errorByKey[addKey];
             const addBusy = Boolean(busyIds[addKey]);
 
             return (
@@ -251,24 +336,50 @@ export default function PracticeAndMistakeCard({
                   {q.addMistakeAction && onAction && (
                     <button
                       type="button"
-                      disabled={addBusy || Boolean(addDone)}
+                      data-testid={`practice-add-mistake-${qKey}`}
+                      disabled={addBusy || Boolean(addDone) || Boolean(addAwaiting)}
                       onClick={() =>
                         void runInlineAction(addKey, q.addMistakeAction!, "已提交加入错题本")
                       }
-                      className="inline-flex items-center gap-1 rounded-md border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2 py-0.5 text-[10px] font-medium text-[var(--tone-warning-ink)] transition hover:opacity-90 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-medium transition hover:opacity-90 disabled:opacity-75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                        addDone
+                          ? "border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
+                          : "border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]"
+                      }`}
                     >
                       {addBusy ? (
                         <Loader2
                           className="h-3 w-3 animate-spin motion-reduce:animate-none"
                           aria-hidden="true"
                         />
+                      ) : addDone ? (
+                        <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                      ) : addAwaiting ? (
+                        <Clock className="h-3 w-3" aria-hidden="true" />
                       ) : (
                         <PlusCircle className="h-3 w-3" aria-hidden="true" />
                       )}
-                      <span>{addDone || q.addMistakeAction.label}</span>
+                      <span>
+                        {addDone
+                          ? addDone
+                          : addAwaiting
+                            ? "待确认加入错题本"
+                            : q.addMistakeAction.label}
+                      </span>
                     </button>
                   )}
                 </div>
+
+                {addError && (
+                  <p
+                    role="alert"
+                    data-testid={`practice-action-error-${qKey}`}
+                    className="mt-1.5 flex items-center gap-1 rounded-md border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-2 py-1 text-[10px] font-medium text-[var(--tone-danger-ink)]"
+                  >
+                    <AlertCircle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span className="break-words">{addError}</span>
+                  </p>
+                )}
 
                 {hintOpen && q.hint && (
                   <div className="mt-2 rounded-md border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] p-2 text-[11px] text-[var(--tone-info-ink)]">
@@ -326,6 +437,8 @@ export default function PracticeAndMistakeCard({
             const mKey = m.id || `m-${idx}`;
             const isExpanded = Boolean(expandedMistakes[mKey]);
             const ratedLabel = completedIds[mKey];
+            const awaitingRating = awaitingIds[mKey];
+            const mistakeError = errorByKey[mKey];
             const isBusy = Boolean(busyIds[mKey]);
             const ratings = Array.isArray(m.ratingActions) ? m.ratingActions : [];
 
@@ -389,31 +502,54 @@ export default function PracticeAndMistakeCard({
                 )}
 
                 {ratings.length > 0 && onAction && (
-                  <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-[var(--surface-border)] pt-2">
-                    <span className="text-[10px] text-[var(--ink-muted)]">本次记忆评分：</span>
-                    {ratedLabel ? (
-                      <span className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-2 py-0.5 text-[10px] font-medium text-[var(--tone-success-ink)]">
-                        <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
-                        <span>已提交：{ratedLabel}</span>
-                      </span>
-                    ) : (
-                      ratings.map((act) => (
-                        <button
-                          key={act.id}
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => void runInlineAction(mKey, act, act.label)}
-                          className={`rounded-md border px-2 py-0.5 text-[10px] font-medium transition disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
-                            act.variant === "danger"
-                              ? "border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)] hover:opacity-85"
-                              : act.variant === "primary"
-                                ? "border-[var(--role-primary)] bg-[var(--role-primary)] text-white hover:opacity-90"
-                                : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
-                          }`}
+                  <div className="mt-2 space-y-1.5 border-t border-[var(--surface-border)] pt-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[10px] text-[var(--ink-muted)]">本次记忆评分：</span>
+                      {ratedLabel ? (
+                        <span
+                          data-testid={`mistake-rating-completed-${mKey}`}
+                          className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-2 py-0.5 text-[10px] font-medium text-[var(--tone-success-ink)]"
                         >
-                          {act.label}
-                        </button>
-                      ))
+                          <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                          <span>已提交：{ratedLabel}</span>
+                        </span>
+                      ) : awaitingRating ? (
+                        <span
+                          data-testid={`mistake-rating-awaiting-${mKey}`}
+                          className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2 py-0.5 text-[10px] font-medium text-[var(--tone-warning-ink)]"
+                        >
+                          <Clock className="h-3 w-3" aria-hidden="true" />
+                          <span>待确认：{awaitingRating.doneLabel}</span>
+                        </span>
+                      ) : (
+                        ratings.map((act) => (
+                          <button
+                            key={act.id}
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void runInlineAction(mKey, act, act.label)}
+                            className={`rounded-md border px-2 py-0.5 text-[10px] font-medium transition disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                              act.variant === "danger"
+                                ? "border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)] hover:opacity-85"
+                                : act.variant === "primary"
+                                  ? "border-[var(--role-primary)] bg-[var(--role-primary)] text-[var(--role-primary-ink)] hover:opacity-90"
+                                  : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
+                            }`}
+                          >
+                            {act.label}
+                          </button>
+                        ))
+                      )}
+                    </div>
+                    {mistakeError && (
+                      <p
+                        role="alert"
+                        data-testid={`mistake-rating-error-${mKey}`}
+                        className="flex items-center gap-1 rounded-md border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-2 py-1 text-[10px] font-medium text-[var(--tone-danger-ink)]"
+                      >
+                        <AlertCircle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        <span className="break-words">{mistakeError}</span>
+                      </p>
                     )}
                   </div>
                 )}

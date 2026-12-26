@@ -50,7 +50,10 @@ import type {
   TimetableOverrideType,
   TimetableSlot,
 } from "../../../shared/types";
-import { useWorkspaceDraftConsumer } from "../../agent/useWorkspaceDraftConsumer";
+import {
+  useAgentWorkspaceRefresh,
+  useWorkspaceDraftConsumer,
+} from "../../agent/useWorkspaceDraftConsumer";
 import { AiPrefillBanner } from "../agent/AiPrefillBanner";
 import { useI18n } from "../../i18n/context";
 import {
@@ -468,6 +471,17 @@ export function AttendanceTimetablePanel({
       void loadClassLeaves();
     }
   }, [mode, selectedClassId, recordDate, selectedSlotId, loadAttendance, loadClassLeaves]);
+
+  useAgentWorkspaceRefresh(
+    ["attendance", "leaves"],
+    () => {
+      if (selectedClassId) {
+        void loadAttendance();
+        void loadClassLeaves();
+      }
+    },
+    Boolean(selectedClassId),
+  );
 
   async function handleReviewLeave(leaveId: string, decision: "approved" | "rejected") {
     if (!selectedClassId) return;

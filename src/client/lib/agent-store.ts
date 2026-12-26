@@ -744,19 +744,124 @@ export function mergePendingActions(
 }
 
 /**
- * Strictly scopes pending confirmation actions for parent role:
- * requires a non-empty `paramsSnapshot.studentId` matching the currently selected child.
- * Prevents cross-child visibility when `studentId` is missing or belongs to a sibling.
+ * 家长全局作用域工具白名单：此类工具在未显式绑定单一子女 studentId 时（例如全校级公告回执），
+ * 允许在归属当前家长会话范围的前提下展示待确认卡片，避免被静默丢弃。
+ */
+export const PARENT_GLOBAL_SCOPE_TOOLS: ReadonlySet<string> = new Set([
+  "acknowledge_parent_announcement",
+]);
+
+export type AgentActionTerminalStatus = "executed" | "rejected" | "expired" | "failed";
+
+export interface AgentActionTerminalEvent {
+  actionId: string;
+  toolName: string;
+  status: AgentActionTerminalStatus;
+  paramsSnapshot?: Record<string, unknown>;
+  editedParams?: Record<string, unknown> | null;
+  result?: Record<string, unknown> | null;
+  errorMessage?: string | null;
+  updatedAt?: string;
+}
+
+export type AgentWorkspaceRefreshDomain =
+  | "attendance"
+  | "leaves"
+  | "announcements"
+  | "assignments"
+  | "mistakes"
+  | "messages";
+
+export const AGENT_WORKSPACE_REFRESH_EVENT = "trieduos:agent-workspace-refresh";
+
+export interface AgentWorkspaceRefreshDetail extends AgentActionTerminalEvent {
+  domains: AgentWorkspaceRefreshDomain[];
+}
+
+export function isTerminalPendingActionStatus(
+  status: AgentPendingActionItem["status"],
+): status is AgentActionTerminalStatus {
+  return (
+    status === "executed" ||
+    status === "rejected" ||
+    status === "expired" ||
+    status === "failed"
+  );
+}
+
+/**
+ * 将 HITL 工具名映射到受影响的主工作区刷新域，用于确认落库后触发对应面板静默刷新。
+ */
+export function resolveWorkspaceRefreshDomains(
+  toolName: string,
+): AgentWorkspaceRefreshDomain[] {
+  switch (toolName.trim()) {
+    case "review_leave_request":
+    case "submit_leave_request":
+    case "cancel_leave_request":
+    case "record_class_attendance":
+    case "record_timetable_override":
+      return ["attendance", "leaves"];
+    case "publish_announcement":
+    case "remind_unread_parents":
+    case "acknowledge_parent_announcement":
+      return ["announcements"];
+    case "grade_assignment_submission":
+    case "remind_missing_submissions":
+    case "create_and_publish_assignment":
+      return ["assignments"];
+    case "add_student_mistake":
+    case "submit_mistake_review":
+    case "update_mistake_mastery":
+      return ["mistakes"];
+    case "send_home_school_message":
+      return ["messages"];
+    default:
+      return [];
+  }
+}
+
+/**
+ * 家长待确认动作安全过滤：
+ * 1. 当动作显式携带 `paramsSnapshot.studentId` 时，严格要求与当前 `selectedChildId` 完全一致（杜绝跨子女泄露）；
+ * 2. 当动作缺失 `studentId` 且属于家长全局作用域工具（如全校公告回执）时，
+ *    校验 `action.sessionId` 归属当前家长会话范围后放行展示，杜绝静默丢弃；
+ * 3. 其他缺失 `studentId` 的动作一律拦截。
  */
 export function filterParentPendingActions(
   actions: readonly AgentPendingActionItem[],
   selectedChildId?: string | null,
+  allowedSessionIds?: ReadonlySet<string> | readonly string[],
 ): AgentPendingActionItem[] {
-  const targetId = selectedChildId?.trim();
-  if (!targetId) return [];
+  const targetId = selectedChildId?.trim() || "";
+  let sessionSet: ReadonlySet<string> | null = null;
+  if (allowedSessionIds !== undefined) {
+    if (Array.isArray(allowedSessionIds)) {
+      sessionSet = new Set(
+        (allowedSessionIds as readonly string[]).map((id) => id.trim()).filter(Boolean),
+      );
+    } else {
+      sessionSet = allowedSessionIds as ReadonlySet<string>;
+    }
+  }
+
   return actions.filter((action) => {
-    const snapStudentId = action.paramsSnapshot?.studentId;
-    return typeof snapStudentId === "string" && snapStudentId.trim() === targetId;
+    const rawStudentId = action.paramsSnapshot?.studentId;
+    const snapStudentId = typeof rawStudentId === "string" ? rawStudentId.trim() : "";
+    if (snapStudentId) {
+      return Boolean(targetId) && snapStudentId === targetId;
+    }
+    if (!PARENT_GLOBAL_SCOPE_TOOLS.has(action.toolName)) {
+      return false;
+    }
+    const actionSessionId = typeof action.sessionId === "string" ? action.sessionId.trim() : "";
+    if (!actionSessionId) {
+      return false;
+    }
+    if (sessionSet !== null) {
+      return sessionSet.has(actionSessionId);
+    }
+    return Boolean(targetId);
   });
 }
 

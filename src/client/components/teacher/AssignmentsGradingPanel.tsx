@@ -53,7 +53,10 @@ import type {
   SubmissionItem,
   TeacherCommentTemplate,
 } from "../../../shared/types";
-import { useWorkspaceDraftConsumer } from "../../agent/useWorkspaceDraftConsumer";
+import {
+  useAgentWorkspaceRefresh,
+  useWorkspaceDraftConsumer,
+} from "../../agent/useWorkspaceDraftConsumer";
 import { AiPrefillBanner } from "../agent/AiPrefillBanner";
 import { InlineContextualAgentBar } from "../agent/InlineContextualAgentBar";
 import { useI18n } from "../../i18n/context";
@@ -863,6 +866,16 @@ export function AssignmentsGradingPanel({
     setActionError(null);
     return () => controller.abort();
   }, [selectedClassId, loadAssignments]);
+
+  useAgentWorkspaceRefresh(
+    ["assignments"],
+    () => {
+      if (selectedClassId) {
+        void loadAssignments(selectedClassId);
+      }
+    },
+    Boolean(selectedClassId),
+  );
 
   useEffect(() => {
     if (!pendingLayerFilter || studyGroups.length === 0) return;

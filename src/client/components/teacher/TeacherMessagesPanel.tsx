@@ -160,6 +160,7 @@ export function TeacherMessagesPanel({
   const batchModalTitleId = useId();
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [loadingContacts, setLoadingContacts] = useState(false);
+  const [contactsLoaded, setContactsLoaded] = useState(false);
 
   const contactsRef = useRef<HomeSchoolContactParent[]>([]);
   contactsRef.current = contacts;
@@ -238,8 +239,11 @@ export function TeacherMessagesPanel({
           setMessagingErrorRef.current(getLocalizedErrorMessage(err, t));
         }
       } finally {
-        if (!silent && seq === contactsSeqRef.current) {
-          setLoadingContacts(false);
+        if (seq === contactsSeqRef.current) {
+          setContactsLoaded(true);
+          if (!silent) {
+            setLoadingContacts(false);
+          }
         }
       }
     },
@@ -304,6 +308,7 @@ export function TeacherMessagesPanel({
     contextLayer: messagesAgentContext,
     targetTab: "messages",
     formKeys: ["home_school_message"],
+    isReady: contactsLoaded && !loadingContacts,
     captureSnapshot: () => ({
       subject: messaging.subject,
       body: messaging.body,

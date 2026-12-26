@@ -28,6 +28,7 @@ import { adaptCardNavigateAction } from "./card-navigation-adapter";
 import type { TutorLaunchContext } from "../components/student/SocraticTutorPanel";
 import { useI18n } from "../i18n/context";
 import {
+  AGENT_WORKSPACE_REFRESH_EVENT,
   AgentWorkspaceActionBus,
   applyDetachContextKey,
   buildAgentContextPayload,
@@ -37,6 +38,7 @@ import {
   getEntityKey,
   hasEntityKeyInLayers,
   isRunActiveStatus,
+  isTerminalPendingActionStatus,
   mergePendingActions,
   mergeRunStepsBySeq,
   rebuildStreamingDraftFromSteps,
@@ -44,12 +46,15 @@ import {
   removeTransientContextLayer,
   resolveAgentNotificationTarget,
   resolveWorkspaceActionTargetScope,
+  resolveWorkspaceRefreshDomains,
   shouldClearTransientOnTabChange,
   validateParentEntityAttachmentScope,
+  type AgentActionTerminalEvent,
   type AgentContextLayer,
   type AgentNotificationTarget,
   type AgentWorkspaceAction,
   type AgentWorkspaceActionHandler,
+  type AgentWorkspaceRefreshDetail,
   type PendingWorkspaceDraft,
 } from "../lib/agent-store";
 import { getActiveProviderRequestConfig } from "../lib/ai-settings";
@@ -179,6 +184,8 @@ export function buildHydratedStreamingDrafts(
 
 export interface CardActionExecutionResult {
   ok: boolean;
+  status?: "completed" | "awaiting_confirmation" | "failed";
+  pendingActionId?: string;
   message?: string;
   deliveryStatus?: "delivered" | "queued" | "undelivered";
 }
@@ -340,8 +347,10 @@ export interface GlobalAgentActionsContextValue {
     options?: { targetTab?: string; formKeys?: string[] },
   ) => void;
   unregisterWorkspaceActionHandler: (sourceId: string) => void;
+  peekWorkspaceDraft: (formKey?: string) => PendingWorkspaceDraft | null;
   consumeWorkspaceDraft: (formKey?: string) => PendingWorkspaceDraft | null;
   clearWorkspaceActionNotice: () => void;
+  subscribeActionTerminal: (listener: (event: AgentActionTerminalEvent) => void) => () => void;
 
   setSharedTutorSessionId: (sessionId: string | null) => void;
   notifyTutorSessionsUpdated: () => void;
@@ -388,6 +397,7 @@ export interface GlobalAgentStreamContextValue {
   streamingDraftByRunId: Record<string, string>;
   connectionStateByRunId: Record<string, AgentConnectionState>;
   pendingActions: AgentPendingActionItem[];
+  terminalActionsById: Record<string, AgentActionTerminalEvent>;
   sending: boolean;
   loadingSession: boolean;
   draftAttachments: ChatImageAttachment[];
@@ -574,6 +584,13 @@ export function GlobalAgentProvider({
   const pendingWorkspaceDraftRef = useRef<PendingWorkspaceDraft | null>(null);
   const consumedDraftIdsRef = useRef<Set<string>>(new Set());
   const draftExpiryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [terminalActionsById, setTerminalActionsById] = useState<
+    Record<string, AgentActionTerminalEvent>
+  >({});
+  const terminalActionListenersRef = useRef<Set<(event: AgentActionTerminalEvent) => void>>(
+    new Set(),
+  );
+  const emittedTerminalActionKeysRef = useRef<Set<string>>(new Set());
   const [focusedRunId, setFocusedRunId] = useState<string | null>(null);
   const [focusedActionId, setFocusedActionId] = useState<string | null>(null);
 
@@ -741,19 +758,121 @@ export function GlobalAgentProvider({
     [updateLastSeq],
   );
 
-  const mergeActions = useCallback((incoming: AgentPendingActionItem[]) => {
-    if (incoming.length === 0) return;
-    const scopedIncoming =
-      roleRef.current === "parent"
-        ? filterParentPendingActions(incoming, selectedChildIdRef.current)
-        : incoming;
-    if (scopedIncoming.length === 0) return;
-    setPendingActions((prev) => {
-      const next = mergePendingActions(prev, scopedIncoming);
-      pendingActionsRef.current = next;
-      return next;
-    });
-  }, []);
+  const getParentAllowedSessionIds = useCallback(
+    (extraSessionIds?: readonly string[]): Set<string> => {
+      const allowed = new Set<string>();
+      for (const s of sessionsRef.current) {
+        if (s.id) allowed.add(s.id);
+      }
+      if (activeSessionIdRef.current) {
+        allowed.add(activeSessionIdRef.current);
+      }
+      if (extraSessionIds) {
+        for (const id of extraSessionIds) {
+          if (id) allowed.add(id);
+        }
+      }
+      return allowed;
+    },
+    [],
+  );
+
+  const broadcastTerminalAction = useCallback(
+    (action: AgentPendingActionItem, explicitResult?: Record<string, unknown> | null) => {
+      if (!isTerminalPendingActionStatus(action.status)) return;
+      const dedupKey = `${action.id}:${action.status}:${action.updatedAt || ""}`;
+      if (emittedTerminalActionKeysRef.current.has(dedupKey)) return;
+      emittedTerminalActionKeysRef.current.add(dedupKey);
+      if (emittedTerminalActionKeysRef.current.size > 400) {
+        const first = emittedTerminalActionKeysRef.current.values().next().value;
+        if (first) emittedTerminalActionKeysRef.current.delete(first);
+      }
+
+      const event: AgentActionTerminalEvent = {
+        actionId: action.id,
+        toolName: action.toolName,
+        status: action.status,
+        paramsSnapshot: action.paramsSnapshot,
+        editedParams: action.editedParams ?? null,
+        result: explicitResult ?? action.result ?? null,
+        errorMessage: action.errorMessage ?? null,
+        updatedAt: action.updatedAt,
+      };
+
+      setTerminalActionsById((prev) => {
+        const existing = prev[action.id];
+        if (
+          existing &&
+          existing.status === event.status &&
+          existing.updatedAt === event.updatedAt &&
+          existing.result === event.result
+        ) {
+          return prev;
+        }
+        return { ...prev, [action.id]: event };
+      });
+
+      for (const listener of terminalActionListenersRef.current) {
+        try {
+          listener(event);
+        } catch {
+          // 单个订阅者异常不应影响其他终态广播
+        }
+      }
+
+      if (action.status === "executed" && typeof window !== "undefined") {
+        const domains = resolveWorkspaceRefreshDomains(action.toolName);
+        if (domains.length > 0) {
+          const detail: AgentWorkspaceRefreshDetail = {
+            ...event,
+            domains,
+          };
+          window.dispatchEvent(
+            new CustomEvent<AgentWorkspaceRefreshDetail>(AGENT_WORKSPACE_REFRESH_EVENT, {
+              detail,
+            }),
+          );
+        }
+      }
+    },
+    [],
+  );
+
+  const subscribeActionTerminal = useCallback(
+    (listener: (event: AgentActionTerminalEvent) => void): (() => void) => {
+      terminalActionListenersRef.current.add(listener);
+      return () => {
+        terminalActionListenersRef.current.delete(listener);
+      };
+    },
+    [],
+  );
+
+  const mergeActions = useCallback(
+    (incoming: AgentPendingActionItem[]) => {
+      if (incoming.length === 0) return;
+      const scopedIncoming =
+        roleRef.current === "parent"
+          ? filterParentPendingActions(
+              incoming,
+              selectedChildIdRef.current,
+              getParentAllowedSessionIds(),
+            )
+          : incoming;
+      if (scopedIncoming.length === 0) return;
+      setPendingActions((prev) => {
+        const next = mergePendingActions(prev, scopedIncoming);
+        pendingActionsRef.current = next;
+        return next;
+      });
+      for (const act of scopedIncoming) {
+        if (isTerminalPendingActionStatus(act.status)) {
+          broadcastTerminalAction(act);
+        }
+      }
+    },
+    [broadcastTerminalAction, getParentAllowedSessionIds],
+  );
 
   // Track a running/queued AgentRun via SSE + incremental afterSeq reconnect until terminal/paused
   const trackRun = useCallback(
@@ -1110,10 +1229,14 @@ export function GlobalAgentProvider({
         setSessions(sessRes.sessions);
         setBackgroundRuns(runsListRes.runs);
         setGlobalRunningCount(runsListRes.runningCount);
-        // Strictly filter pending actions for parent scope: require non-empty studentId === selectedChildId
+        // 家长作用域安全过滤：显式 studentId 严格匹配当前子女，全局公告回执校验当前家长会话范围
         const scopedActions =
           roleRef.current === "parent"
-            ? filterParentPendingActions(actRes.actions, selectedChildIdRef.current)
+            ? filterParentPendingActions(
+                actRes.actions,
+                selectedChildIdRef.current,
+                getParentAllowedSessionIds(sessRes.sessions.map((s) => s.id)),
+              )
             : actRes.actions;
         setPendingActions((prev) => {
           const next =
@@ -1195,7 +1318,7 @@ export function GlobalAgentProvider({
         // Silent fallback on initial bootstrap (e.g., if offline)
       }
     },
-    [mergeActions, shouldStreamBeActive, trackRun],
+    [getParentAllowedSessionIds, mergeActions, shouldStreamBeActive, trackRun],
   );
 
   // Persist current scope snapshot into cache & debounced localStorage whenever state changes (same identity)
@@ -2029,6 +2152,7 @@ export function GlobalAgentProvider({
         });
         if (scopeKeyRef.current !== capturedScope) return false;
         mergeActions([res.action]);
+        broadcastTerminalAction(res.action, res.result ?? null);
         upsertRun(res.run);
         if (isRunActiveStatus(res.run.status)) {
           trackRun(res.run.id, lastSeqRef.current[res.run.id] ?? res.run.lastSeq);
@@ -2046,7 +2170,7 @@ export function GlobalAgentProvider({
         return false;
       }
     },
-    [mergeActions, syncActionExpiry, trackRun, upsertRun],
+    [broadcastTerminalAction, mergeActions, syncActionExpiry, trackRun, upsertRun],
   );
 
   const cancelAction = useCallback(
@@ -2057,6 +2181,7 @@ export function GlobalAgentProvider({
         const res = await cancelAgentActionApi(actionId, { reason });
         if (scopeKeyRef.current !== capturedScope) return false;
         mergeActions([res.action]);
+        broadcastTerminalAction(res.action);
         upsertRun(res.run);
         return true;
       } catch (err) {
@@ -2071,7 +2196,7 @@ export function GlobalAgentProvider({
         return false;
       }
     },
-    [mergeActions, syncActionExpiry, upsertRun],
+    [broadcastTerminalAction, mergeActions, syncActionExpiry, upsertRun],
   );
 
   const registerWorkspaceActionHandler = useCallback(
@@ -2093,6 +2218,25 @@ export function GlobalAgentProvider({
 
   const unregisterWorkspaceActionHandler = useCallback((sourceId: string) => {
     workspaceActionBusRef.current?.unregisterHandler(sourceId);
+  }, []);
+
+  const peekWorkspaceDraft = useCallback((formKey?: string): PendingWorkspaceDraft | null => {
+    const current = pendingWorkspaceDraftRef.current;
+    if (!current) return null;
+    if (current.scopeKey !== scopeKeyRef.current) {
+      pendingWorkspaceDraftRef.current = null;
+      setPendingWorkspaceDraft(null);
+      return null;
+    }
+    if (formKey && current.formKey !== formKey) {
+      return null;
+    }
+    if (consumedDraftIdsRef.current.has(current.id)) {
+      pendingWorkspaceDraftRef.current = null;
+      setPendingWorkspaceDraft(null);
+      return null;
+    }
+    return current;
   }, []);
 
   const consumeWorkspaceDraft = useCallback((formKey?: string): PendingWorkspaceDraft | null => {
@@ -2187,13 +2331,23 @@ export function GlobalAgentProvider({
               if (res.status === "failed") {
                 const errMsg = res.errorMessage || tRef.current.common.actionFailed;
                 setError(errMsg);
-                return { ok: false, message: errMsg };
+                return { ok: false, status: "failed", message: errMsg };
               }
-              return { ok: true, message: action.label || toolName };
+              if (res.status === "awaiting_confirmation") {
+                return {
+                  ok: true,
+                  status: "awaiting_confirmation",
+                  pendingActionId: res.pendingAction?.id,
+                  message: isEn
+                    ? "Pending confirmation in AI Assistant"
+                    : "已生成待确认操作，请在 AI 助手中确认",
+                };
+              }
+              return { ok: true, status: "completed", message: action.label || toolName };
             } catch (err) {
               const msg = getLocalizedErrorMessage(err, tRef.current, tRef.current.common.actionFailed);
               setError(msg);
-              return { ok: false, message: msg };
+              return { ok: false, status: "failed", message: msg };
             }
           }
           const explicitPrompt = action.prompt?.trim() || "";
@@ -2859,8 +3013,10 @@ export function GlobalAgentProvider({
       dispatchWorkspaceAction,
       registerWorkspaceActionHandler,
       unregisterWorkspaceActionHandler,
+      peekWorkspaceDraft,
       consumeWorkspaceDraft,
       clearWorkspaceActionNotice,
+      subscribeActionTerminal,
       setSharedTutorSessionId,
       notifyTutorSessionsUpdated,
       consumeSocraticLaunchContext,
@@ -2904,8 +3060,10 @@ export function GlobalAgentProvider({
       dispatchWorkspaceAction,
       registerWorkspaceActionHandler,
       unregisterWorkspaceActionHandler,
+      peekWorkspaceDraft,
       consumeWorkspaceDraft,
       clearWorkspaceActionNotice,
+      subscribeActionTerminal,
       notifyTutorSessionsUpdated,
       consumeSocraticLaunchContext,
       expandToFocusMode,
@@ -2965,6 +3123,7 @@ export function GlobalAgentProvider({
       streamingDraftByRunId,
       connectionStateByRunId,
       pendingActions,
+      terminalActionsById,
       sending,
       loadingSession,
       draftAttachments,
@@ -2995,6 +3154,7 @@ export function GlobalAgentProvider({
       streamingDraftByRunId,
       connectionStateByRunId,
       pendingActions,
+      terminalActionsById,
       sending,
       loadingSession,
       draftAttachments,
