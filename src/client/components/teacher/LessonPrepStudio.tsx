@@ -1431,7 +1431,7 @@ export function LessonPrepStudio({
                 </button>
               </div>
               {teachingFlow.length === 0 ? (
-                <p className="text-[11px] text-slate-400">{t.common.noData}</p>
+                <p className="text-[11px] text-[var(--ink-muted)]">{t.common.noData}</p>
               ) : (
                 <div className="space-y-2">
                   {teachingFlow.map((step, idx) => (
@@ -1525,7 +1525,7 @@ export function LessonPrepStudio({
                 </button>
               </div>
               {exercises.length === 0 ? (
-                <p className="text-[11px] text-slate-400">{t.common.noData}</p>
+                <p className="text-[11px] text-[var(--ink-muted)]">{t.common.noData}</p>
               ) : (
                 <div className="space-y-2">
                   {exercises.map((ex, idx) => (

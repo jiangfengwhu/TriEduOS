@@ -363,10 +363,9 @@ describe("Theme Design Tokens, Anti-FOUC & Focus-Visible Guards", () => {
   });
 
   it("prevents legacy indigo-* brand classes across governed client TSX modules (excluding parallel Track 15-A files)", () => {
-    // Track 15-A is concurrently governing these 4 TSX files; temporarily skipped here to keep parallel CI green.
+    // Track 15-A is concurrently governing these remaining TSX files; temporarily skipped here to keep parallel CI green.
     const TRACK_15A_SKIP_FILES = new Set([
       "src/client/App.tsx",
-      "src/client/components/AuthScreen.tsx",
       "src/client/components/parent/ParentLinkChildCard.tsx",
       "src/client/views/TeacherWorkspace.tsx",
     ]);
@@ -579,5 +578,168 @@ describe("Theme Design Tokens, Anti-FOUC & Focus-Visible Guards", () => {
     }
 
     expect(violations).toEqual([]);
+  });
+
+  it("separates foreground accent tokens (--role-accent-fg, --parent-accent-fg) from button background tokens and meets WCAG 2.1 AA (>= 4.5:1) across light and dark surfaces", () => {
+    const css = fs.readFileSync(path.resolve(process.cwd(), "src/client/index.css"), "utf8");
+    const toLinear = (channel: number) => {
+      const c = channel / 255;
+      return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+    };
+    const hexToRgb = (hex: string): [number, number, number] => [
+      parseInt(hex.slice(1, 3), 16),
+      parseInt(hex.slice(3, 5), 16),
+      parseInt(hex.slice(5, 7), 16),
+    ];
+    const luminance = ([r, g, b]: [number, number, number]) =>
+      0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+    const contrast = (a: string, b: string) => {
+      const l1 = luminance(hexToRgb(a));
+      const l2 = luminance(hexToRgb(b));
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+    const extractBlock = (pattern: RegExp) => {
+      const match = css.match(pattern);
+      expect(match, `Missing CSS block for ${pattern}`).not.toBeNull();
+      return match![1];
+    };
+    const readHex = (block: string, token: string) => {
+      const m = block.match(new RegExp(`${token}:\\s*(#[0-9a-fA-F]{6})\\s*;`));
+      expect(m, `Missing hex token ${token}`).not.toBeNull();
+      return m![1];
+    };
+
+    const lightRoot = extractBlock(/:root,\s*\[data-theme="light"\]\s*\{([\s\S]*?)\n\}/);
+    const darkRoot = extractBlock(/\[data-theme="dark"\]\s*\{([\s\S]*?)\n\}/);
+    const teacherLight = extractBlock(/:root,\s*\[data-role="teacher"\]\s*\{([\s\S]*?)\n\}/);
+    const studentLight = extractBlock(/\n\[data-role="student"\]\s*\{([\s\S]*?)\n\}/);
+    const parentLight = extractBlock(/\n\[data-role="parent"\]\s*\{([\s\S]*?)\n\}/);
+    const teacherDark = extractBlock(
+      /\[data-theme="dark"\]\[data-role="teacher"\][^{]*\{([\s\S]*?)\n\}/,
+    );
+    const studentDark = extractBlock(
+      /\[data-theme="dark"\]\[data-role="student"\][^{]*\{([\s\S]*?)\n\}/,
+    );
+    const parentDark = extractBlock(
+      /\[data-theme="dark"\]\[data-role="parent"\][^{]*\{([\s\S]*?)\n\}/,
+    );
+
+    const lightSurfaces = [
+      readHex(lightRoot, "--surface-card"),
+      readHex(lightRoot, "--surface-canvas"),
+      readHex(lightRoot, "--parent-card-sub"),
+    ];
+    const darkSurfaces = [
+      readHex(darkRoot, "--surface-card"),
+      readHex(darkRoot, "--parent-card-sub"),
+      "#0f172a",
+      "#1e293b",
+    ];
+
+    // --parent-accent-fg must meet >= 4.5:1 on light and dark surfaces while --parent-accent-bg stays calibrated for white text
+    const parentAccentFgLight = readHex(lightRoot, "--parent-accent-fg");
+    const parentAccentFgDark = readHex(darkRoot, "--parent-accent-fg");
+    const parentAccentBgDark = readHex(darkRoot, "--parent-accent-bg");
+    expect(contrast(parentAccentBgDark, "#ffffff")).toBeGreaterThanOrEqual(4.5);
+    for (const bg of lightSurfaces) {
+      expect(
+        contrast(parentAccentFgLight, bg),
+        `light --parent-accent-fg ${parentAccentFgLight} on ${bg}`,
+      ).toBeGreaterThanOrEqual(4.5);
+    }
+    for (const bg of darkSurfaces) {
+      expect(
+        contrast(parentAccentFgDark, bg),
+        `dark --parent-accent-fg ${parentAccentFgDark} on ${bg}`,
+      ).toBeGreaterThanOrEqual(4.5);
+    }
+
+    // --role-accent-fg across all 3 roles in light and dark themes
+    for (const [role, block] of [
+      ["teacher", teacherLight],
+      ["student", studentLight],
+      ["parent", parentLight],
+    ] as const) {
+      const fg = readHex(block, "--role-accent-fg");
+      for (const bg of ["#ffffff", "#f8f7f4"]) {
+        expect(contrast(fg, bg), `light ${role} --role-accent-fg ${fg} on ${bg}`).toBeGreaterThanOrEqual(
+          4.5,
+        );
+      }
+    }
+
+    for (const [role, block] of [
+      ["teacher", teacherDark],
+      ["student", studentDark],
+      ["parent", parentDark],
+    ] as const) {
+      const fg = readHex(block, "--role-accent-fg");
+      for (const bg of darkSurfaces) {
+        expect(contrast(fg, bg), `dark ${role} --role-accent-fg ${fg} on ${bg}`).toBeGreaterThanOrEqual(
+          4.5,
+        );
+      }
+    }
+
+    // Parent foreground call sites must use --role-accent-fg (not --role-primary)
+    const parentShellSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/client/components/parent/ParentWorkbenchShell.tsx"),
+      "utf8",
+    );
+    const parentWorkspaceSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/client/views/ParentWorkspace.tsx"),
+      "utf8",
+    );
+    expect(parentShellSrc).toContain("text-[var(--role-accent-fg)]");
+    expect(parentWorkspaceSrc).toContain("text-[var(--role-accent-fg)]");
+  });
+
+  it("ensures --auth-obsidian-muted meets WCAG 2.1 AA (>= 4.5:1) and eliminates legacy indigo residuals in AuthScreen, Button, CSS, and index.html", () => {
+    const css = fs.readFileSync(path.resolve(process.cwd(), "src/client/index.css"), "utf8");
+    const authSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/client/components/AuthScreen.tsx"),
+      "utf8",
+    );
+    const buttonSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/client/components/ui/Button.tsx"),
+      "utf8",
+    );
+    const html = fs.readFileSync(path.resolve(process.cwd(), "index.html"), "utf8");
+
+    const mutedMatch = css.match(/--auth-obsidian-muted:\s*(#[0-9a-fA-F]{6})\s*;/);
+    expect(mutedMatch, "Missing --auth-obsidian-muted token").not.toBeNull();
+    const mutedHex = mutedMatch![1];
+
+    const toLinear = (channel: number) => {
+      const c = channel / 255;
+      return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+    };
+    const luminance = (hex: string) => {
+      const r = parseInt(hex.slice(1, 3), 16);
+      const g = parseInt(hex.slice(3, 5), 16);
+      const b = parseInt(hex.slice(5, 7), 16);
+      return 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+    };
+    const contrast = (a: string, b: string) => {
+      const l1 = luminance(a);
+      const l2 = luminance(b);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+
+    for (const bg of ["#17171a", "#111114", "#131315"]) {
+      expect(
+        contrast(mutedHex, bg),
+        `--auth-obsidian-muted ${mutedHex} must be >= 4.5:1 on ${bg}`,
+      ).toBeGreaterThanOrEqual(4.5);
+    }
+
+    // Zero legacy indigo button & entry branding residuals
+    expect(authSrc).not.toContain('variant="indigo"');
+    expect(buttonSrc).not.toContain("auth-indigo-btn");
+    expect(buttonSrc).not.toMatch(/\bindigo\s*:/);
+    expect(css).not.toContain(".auth-indigo-btn");
+    expect(css).not.toContain("#3730a3");
+    expect(css).not.toContain("#4338ca");
+    expect(html.toLowerCase()).not.toContain("#4f46e5");
   });
 });

@@ -34,6 +34,16 @@ import { chromium } from "@playwright/test";
 export const DEFAULT_LOCAL_BASE_URL = "http://127.0.0.1:8787";
 export const DEFAULT_LIVE_BASE_URL = "https://eduos.297782.xyz";
 export const DESKTOP_NAV_SELECTOR = "aside nav, header nav[data-testid='parent-desktop-nav']";
+export const CONTRAST_VIEWPORTS = [
+  { id: "desktop", width: 1440, height: 900 },
+  { id: "mobile", width: 390, height: 844 },
+];
+export const CONTRAST_THEMES = ["light", "dark"];
+export const MOBILE_CONTRAST_TABS_BY_ROLE = {
+  teacher: new Set(["overview", "lesson-prep"]),
+  student: new Set(["overview", "homework", "mistakes"]),
+  parent: new Set(["overview", "weekly-reports"]),
+};
 
 export const ERROR_BOUNDARY_SIGNATURES = [
   "页面渲染遇到一点小问题",
@@ -422,6 +432,224 @@ async function waitForSettle(page, settleMs) {
   await page.waitForTimeout(settleMs);
 }
 
+export async function applyPageTheme(page, theme) {
+  await page.evaluate((nextTheme) => {
+    document.documentElement.dataset.theme = nextTheme;
+    try {
+      window.localStorage.setItem("trieduos.theme", nextTheme);
+    } catch {
+      // ignore storage restrictions
+    }
+  }, theme);
+  await page.waitForTimeout(160);
+}
+
+export async function auditPageContrast(page, options = {}) {
+  const maxViolations = options.maxViolations ?? 20;
+  return page.evaluate((limit) => {
+    const parseRgba = (raw) => {
+      if (!raw || raw === "transparent") return null;
+      const m = raw.match(/rgba?\(\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)(?:\s*,\s*([0-9.]+))?\s*\)/);
+      if (!m) return null;
+      return {
+        r: Number(m[1]),
+        g: Number(m[2]),
+        b: Number(m[3]),
+        a: m[4] !== undefined ? Number(m[4]) : 1,
+      };
+    };
+
+    const composite = (fg, bg) => {
+      const a = fg.a;
+      return {
+        r: Math.round(fg.r * a + bg.r * (1 - a)),
+        g: Math.round(fg.g * a + bg.g * (1 - a)),
+        b: Math.round(fg.b * a + bg.b * (1 - a)),
+        a: 1,
+      };
+    };
+
+    const toLinear = (channel) => {
+      const c = channel / 255;
+      return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+    };
+
+    const luminance = (c) =>
+      0.2126 * toLinear(c.r) + 0.7152 * toLinear(c.g) + 0.0722 * toLinear(c.b);
+
+    const contrastRatio = (c1, c2) => {
+      const l1 = luminance(c1);
+      const l2 = luminance(c2);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+
+    const defaultCanvas =
+      document.documentElement.dataset.theme === "dark"
+        ? { r: 9, g: 9, b: 11, a: 1 }
+        : { r: 248, g: 247, b: 244, a: 1 };
+
+    const isHiddenAncestor = (el) => {
+      let cur = el;
+      while (cur && cur.nodeType === 1) {
+        if (cur.getAttribute("aria-hidden") === "true") return true;
+        if (cur.hasAttribute("disabled") || cur.getAttribute("aria-disabled") === "true") return true;
+        const st = window.getComputedStyle(cur);
+        if (st.display === "none" || st.visibility === "hidden" || Number(st.opacity) < 0.05) {
+          return true;
+        }
+        cur = cur.parentElement;
+      }
+      return false;
+    };
+
+    const resolveEffectiveBg = (el) => {
+      const layers = [];
+      let cur = el;
+      while (cur && cur.nodeType === 1) {
+        const st = window.getComputedStyle(cur);
+        const bg = parseRgba(st.backgroundColor);
+        if (bg && bg.a > 0) {
+          layers.push(bg);
+          if (bg.a >= 0.999) break;
+        } else if (st.backgroundImage && st.backgroundImage.includes("gradient(")) {
+          const stopMatch = st.backgroundImage.match(/rgba?\([^)]+\)/);
+          const stopColor = stopMatch ? parseRgba(stopMatch[0]) : null;
+          if (stopColor && stopColor.a > 0) {
+            layers.push(stopColor);
+            if (stopColor.a >= 0.999) break;
+          }
+        }
+        cur = cur.parentElement;
+      }
+      let acc = defaultCanvas;
+      for (let i = layers.length - 1; i >= 0; i -= 1) {
+        acc = composite(layers[i], acc);
+      }
+      return acc;
+    };
+
+    const violations = [];
+    let checkedCount = 0;
+
+    const allElements = document.querySelectorAll("body *");
+    for (const el of allElements) {
+      const tag = el.tagName;
+      if (tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT" || tag === "SVG" || tag === "PATH") {
+        continue;
+      }
+
+      let directText = "";
+      for (const node of el.childNodes) {
+        if (node.nodeType === 3) {
+          directText += node.nodeValue || "";
+        }
+      }
+      const trimmed = directText.replace(/\s+/g, " ").trim();
+      if (!trimmed) continue;
+
+      if (isHiddenAncestor(el)) continue;
+
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 1 || rect.height <= 1) continue;
+      if (rect.bottom < 0 || rect.right < 0) continue;
+
+      const st = window.getComputedStyle(el);
+      const fontSize = Number.parseFloat(st.fontSize) || 14;
+      if (fontSize < 1) continue;
+
+      const fgRaw = parseRgba(st.color);
+      if (!fgRaw || fgRaw.a < 0.05) continue;
+
+      const bg = resolveEffectiveBg(el);
+      const fg = composite({ ...fgRaw, a: fgRaw.a * (Number(st.opacity) || 1) }, bg);
+      const ratio = contrastRatio(fg, bg);
+      const fontWeight = Number.parseInt(st.fontWeight, 10) || 400;
+      const isLargeText = fontSize >= 24 || (fontSize >= 18.66 && fontWeight >= 700);
+      const threshold = isLargeText ? 3.0 : 4.5;
+
+      checkedCount += 1;
+      if (ratio + 0.01 < threshold) {
+        if (violations.length < limit) {
+          violations.push({
+            text: trimmed.slice(0, 60),
+            tag: tag.toLowerCase(),
+            ratio: Number(ratio.toFixed(2)),
+            threshold,
+            fg: `rgb(${fg.r}, ${fg.g}, ${fg.b})`,
+            bg: `rgb(${bg.r}, ${bg.g}, ${bg.b})`,
+            fontSize: Number(fontSize.toFixed(1)),
+          });
+        }
+      }
+    }
+
+    return {
+      checkedCount,
+      violationCount: violations.length,
+      violations,
+    };
+  }, maxViolations);
+}
+
+async function inspectAuthContrast({ browser, baseUrl, timeoutMs, settleMs }) {
+  const results = [];
+  for (const vp of CONTRAST_VIEWPORTS) {
+    const context = await browser.newContext({
+      viewport: { width: vp.width, height: vp.height },
+      locale: "zh-CN",
+    });
+    const page = await context.newPage();
+    try {
+      await page.goto(baseUrl, { waitUntil: "domcontentloaded", timeout: timeoutMs });
+      await waitForSettle(page, Math.min(settleMs, 800));
+      for (const theme of CONTRAST_THEMES) {
+        await applyPageTheme(page, theme);
+        const audit = await auditPageContrast(page);
+        results.push({
+          scope: "auth",
+          role: "auth",
+          roleLabel: "登录页",
+          tabId: "login",
+          label: "登录与身份认证",
+          viewport: vp.id,
+          theme,
+          passed: audit.violationCount === 0,
+          checkedCount: audit.checkedCount,
+          violations: audit.violations,
+        });
+      }
+    } catch (err) {
+      for (const theme of CONTRAST_THEMES) {
+        results.push({
+          scope: "auth",
+          role: "auth",
+          roleLabel: "登录页",
+          tabId: "login",
+          label: "登录与身份认证",
+          viewport: vp.id,
+          theme,
+          passed: false,
+          checkedCount: 0,
+          violations: [
+            {
+              text: err?.message || String(err),
+              tag: "error",
+              ratio: 0,
+              threshold: 4.5,
+              fg: "",
+              bg: "",
+              fontSize: 0,
+            },
+          ],
+        });
+      }
+    } finally {
+      await context.close().catch(() => {});
+    }
+  }
+  return results;
+}
+
 async function loginDemoRole(page, baseUrl, roleSpec, timeoutMs, settleMs) {
   await page.goto(baseUrl, { waitUntil: "domcontentloaded", timeout: timeoutMs });
   const demoBtn = page.getByRole("button", { name: roleSpec.demoButtonPattern }).first();
@@ -497,12 +725,14 @@ async function inspectSingleEntry({
   timeoutMs,
   settleMs,
   screenshotsDir,
+  checkContrast = true,
 }) {
   const startedAt = Date.now();
   const pageErrors = [];
   const consoleErrors = [];
   const http5xx = [];
   let navigationError = null;
+  const contrastChecks = [];
 
   const onPageError = (err) => {
     pageErrors.push(err?.stack || err?.message || String(err));
@@ -546,6 +776,37 @@ async function inspectSingleEntry({
     }
 
     errorBoundary = await detectErrorBoundaryUI(page);
+
+    if (checkContrast && !errorBoundary.triggered) {
+      const mobileTabs = MOBILE_CONTRAST_TABS_BY_ROLE[roleSpec.role];
+      const viewportsToCheck =
+        mobileTabs && mobileTabs.has(item.id) ? CONTRAST_VIEWPORTS : [CONTRAST_VIEWPORTS[0]];
+
+      for (const vp of viewportsToCheck) {
+        await page.setViewportSize({ width: vp.width, height: vp.height });
+        await page.waitForTimeout(120);
+        for (const theme of CONTRAST_THEMES) {
+          await applyPageTheme(page, theme);
+          const audit = await auditPageContrast(page);
+          contrastChecks.push({
+            scope: "workspace",
+            role: roleSpec.role,
+            roleLabel: roleSpec.roleLabel,
+            tabId: item.id,
+            label: item.labelZh,
+            viewport: vp.id,
+            theme,
+            passed: audit.violationCount === 0,
+            checkedCount: audit.checkedCount,
+            violations: audit.violations,
+          });
+        }
+      }
+
+      // Restore desktop light baseline before navigating to next tab
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await applyPageTheme(page, "light");
+    }
   } catch (err) {
     navigationError = err?.message || String(err);
   } finally {
@@ -554,12 +815,21 @@ async function inspectSingleEntry({
     page.off("response", onResponse);
   }
 
+  const contrastViolations = contrastChecks.flatMap((c) =>
+    c.violations.map((v) => ({
+      viewport: c.viewport,
+      theme: c.theme,
+      ...v,
+    })),
+  );
+
   const passed =
     navigationError === null &&
     pageErrors.length === 0 &&
     consoleErrors.length === 0 &&
     http5xx.length === 0 &&
-    !errorBoundary.triggered;
+    !errorBoundary.triggered &&
+    contrastViolations.length === 0;
 
   if (!passed) {
     mkdirSync(screenshotsDir, { recursive: true });
@@ -585,6 +855,8 @@ async function inspectSingleEntry({
     http5xx,
     errorBoundaryTriggered: errorBoundary.triggered,
     errorBoundarySignatures: errorBoundary.matchedSignatures,
+    contrastChecks,
+    contrastViolations,
     screenshotPath,
   };
 }
@@ -600,15 +872,16 @@ export function buildMarkdownSummary(report) {
     `- **总耗时**：${(durationMs / 1000).toFixed(2)}s`,
     `- **执行时间**：${report.startedAt}`,
     "",
-    "| 角色 | 入口 | 状态 | 耗时 (ms) | pageerror | console.error | HTTP 5xx | ErrorBoundary |",
-    "| --- | --- | :---: | ---: | ---: | ---: | ---: | :---: |",
+    "| 角色 | 入口 | 状态 | 耗时 (ms) | pageerror | console.error | HTTP 5xx | ErrorBoundary | WCAG AA 失败 |",
+    "| --- | --- | :---: | ---: | ---: | ---: | ---: | :---: | ---: |",
   ];
 
   for (const e of entries) {
     const badge = e.passed ? "✅ 通过" : "❌ 失败";
     const eb = e.errorBoundaryTriggered ? "⚠️ 触发" : "0";
+    const wcagFailCount = Array.isArray(e.contrastViolations) ? e.contrastViolations.length : 0;
     lines.push(
-      `| ${e.roleLabel} | ${e.label} (\`${e.tabId}\`) | ${badge} | ${e.durationMs} | ${e.pageErrors.length} | ${e.consoleErrors.length} | ${e.http5xx.length} | ${eb} |`,
+      `| ${e.roleLabel} | ${e.label} (\`${e.tabId}\`) | ${badge} | ${e.durationMs} | ${e.pageErrors.length} | ${e.consoleErrors.length} | ${e.http5xx.length} | ${eb} | ${wcagFailCount} |`,
     );
   }
 
@@ -623,6 +896,13 @@ export function buildMarkdownSummary(report) {
       for (const h of f.http5xx) lines.push(`  - HTTP ${h.status}：\`${h.method} ${h.url}\``);
       if (f.errorBoundaryTriggered) {
         lines.push(`  - ErrorBoundary UI：命中 ${f.errorBoundarySignatures.join("、")}`);
+      }
+      if (Array.isArray(f.contrastViolations) && f.contrastViolations.length > 0) {
+        for (const cv of f.contrastViolations.slice(0, 5)) {
+          lines.push(
+            `  - WCAG AA 对比度不足（${cv.viewport}/${cv.theme}）：\`${cv.text}\` 实测 ${cv.ratio}:1 < ${cv.threshold}:1（fg=${cv.fg}, bg=${cv.bg}）`,
+          );
+        }
       }
       if (f.screenshotPath) lines.push(`  - 失败截图：\`${f.screenshotPath}\``);
     }
@@ -640,6 +920,7 @@ async function runRoleWithRetry({
   settleMs,
   retries,
   screenshotsDir,
+  checkContrast = true,
 }) {
   let attempt = 0;
   let lastEntries = [];
@@ -690,6 +971,7 @@ async function runRoleWithRetry({
           timeoutMs,
           settleMs,
           screenshotsDir,
+          checkContrast,
         });
 
         // Attach any login-phase errors to the initial overview entry so nothing is silently lost
@@ -797,6 +1079,7 @@ export async function runTriRoleSmoke(argv = process.argv.slice(2), env = proces
   const timeoutMs = parsePositiveInt(env.SMOKE_TIMEOUT_MS, 25000);
   const settleMs = parsePositiveInt(env.SMOKE_SETTLE_MS, 1200);
   const retries = parseNonNegativeInt(env.SMOKE_RETRIES, 1);
+  const checkContrast = env.SMOKE_CHECK_CONTRAST !== "0";
 
   if (argv.includes("--dry-run")) {
     const total = TRI_ROLE_ENTRIES.reduce((acc, r) => acc + r.navItems.length, 0);
@@ -862,8 +1145,44 @@ export async function runTriRoleSmoke(argv = process.argv.slice(2), env = proces
 
   const browser = await chromium.launch(launchOptions);
   const allEntries = [];
+  const authContrastChecks = [];
 
   try {
+    if (checkContrast) {
+      const authResults = await inspectAuthContrast({
+        browser,
+        baseUrl,
+        timeoutMs,
+        settleMs,
+      });
+      authContrastChecks.push(...authResults);
+      const authFailed = authResults.filter((r) => !r.passed);
+      allEntries.push({
+        role: "auth",
+        roleLabel: "登录页",
+        tabId: "auth-screen",
+        label: "登录页双主题多视口 WCAG 2.1 AA",
+        labelEn: "AuthScreen Dual-Theme Multi-Viewport WCAG 2.1 AA",
+        passed: authFailed.length === 0,
+        durationMs: 0,
+        navigationError: null,
+        pageErrors: [],
+        consoleErrors: [],
+        http5xx: [],
+        errorBoundaryTriggered: false,
+        errorBoundarySignatures: [],
+        contrastChecks: authResults,
+        contrastViolations: authResults.flatMap((c) =>
+          c.violations.map((v) => ({
+            viewport: c.viewport,
+            theme: c.theme,
+            ...v,
+          })),
+        ),
+        screenshotPath: null,
+      });
+    }
+
     for (const roleSpec of TRI_ROLE_ENTRIES) {
       const roleAuth = authPlan.roleAuthMap[roleSpec.role];
       console.log(
@@ -878,14 +1197,18 @@ export async function runTriRoleSmoke(argv = process.argv.slice(2), env = proces
         settleMs,
         retries,
         screenshotsDir,
+        checkContrast,
       });
       for (const entry of roleEntries) {
         const icon = entry.passed ? "PASS" : "FAIL";
+        const contrastFailCount = Array.isArray(entry.contrastViolations)
+          ? entry.contrastViolations.length
+          : 0;
         console.log(
           `  [${icon}] ${entry.role}/${entry.tabId} (${entry.label}) - ${entry.durationMs}ms` +
             (entry.passed
               ? ""
-              : ` | pageErrors=${entry.pageErrors.length} consoleErrors=${entry.consoleErrors.length} http5xx=${entry.http5xx.length} errorBoundary=${entry.errorBoundaryTriggered}`),
+              : ` | pageErrors=${entry.pageErrors.length} consoleErrors=${entry.consoleErrors.length} http5xx=${entry.http5xx.length} errorBoundary=${entry.errorBoundaryTriggered} contrastViolations=${contrastFailCount}`),
         );
       }
       allEntries.push(...roleEntries);
@@ -900,6 +1223,13 @@ export async function runTriRoleSmoke(argv = process.argv.slice(2), env = proces
   const failed = total - passed;
   const passRate = total > 0 ? Number(((passed / total) * 100).toFixed(1)) : 0;
 
+  const allContrastChecks = [
+    ...authContrastChecks,
+    ...allEntries
+      .filter((e) => e.role !== "auth" && Array.isArray(e.contrastChecks))
+      .flatMap((e) => e.contrastChecks),
+  ];
+
   const report = {
     baseUrl,
     startedAt: startedAt.toISOString(),
@@ -910,6 +1240,9 @@ export async function runTriRoleSmoke(argv = process.argv.slice(2), env = proces
       passed,
       failed,
       passRate,
+      contrastChecksTotal: allContrastChecks.length,
+      contrastChecksPassed: allContrastChecks.filter((c) => c.passed).length,
+      contrastChecksFailed: allContrastChecks.filter((c) => !c.passed).length,
     },
     entries: allEntries,
   };

@@ -1053,7 +1053,7 @@ export function ParentWorkbenchShell({
                   onClick={() => onChangeTab(item.id)}
                   className={`flex min-h-[48px] w-full flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                     active
-                      ? "font-semibold text-[var(--role-primary)]"
+                      ? "font-semibold text-[var(--role-accent-fg)]"
                       : "font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                   }`}
                 >

@@ -1309,7 +1309,7 @@ export function AuthScreen({
                     <div className="pt-1">
                       <Button
                         type="submit"
-                        variant="indigo"
+                        variant="default"
                         size="lg"
                         loading={submitting}
                         className="w-full"
@@ -1456,7 +1456,7 @@ export function AuthScreen({
 
                     <Button
                       type="submit"
-                      variant="indigo"
+                      variant="default"
                       size="lg"
                       loading={submitting}
                       className="w-full"
@@ -1571,7 +1571,7 @@ export function AuthScreen({
 
                     <Button
                       type="submit"
-                      variant="indigo"
+                      variant="default"
                       size="lg"
                       loading={submitting}
                       className="w-full"

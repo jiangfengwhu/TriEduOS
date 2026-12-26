@@ -597,7 +597,7 @@ export function ParentOverviewTimelinePanel({
                     <>
                       <span className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1 font-semibold text-[var(--ink-primary)] tabular-nums">
                         <span>{t.parent.todayHomeworkDueLabel}</span>
-                        <strong className="text-[var(--role-primary)]">
+                        <strong className="text-[var(--role-accent-fg)]">
                           {todaySummary.dueTodayCount}
                         </strong>
                       </span>
