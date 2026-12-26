@@ -68,6 +68,7 @@ export interface StudentMotivationalMetrics {
   doneGoal: number;
   ratio: number;
   streakDays: number;
+  xpPoints: number;
   checkedInToday: boolean;
   streakProtected: boolean;
   isGoalCompleted: boolean;
@@ -143,11 +144,20 @@ export function deriveStudentMotivationalStats(
     badges.push(labels.badgeConsistent);
   }
 
+  const completedAssignmentsCount = computeStudentTaskCounts(assignments).completedCount;
+  const masteredMistakesCount = hub?.mistakesSummary?.mastered ?? 0;
+  const xpPoints =
+    completedAssignmentsCount * 60 +
+    masteredMistakesCount * 25 +
+    streakDays * 30 +
+    doneGoal * 20;
+
   return {
     totalGoal,
     doneGoal,
     ratio,
     streakDays,
+    xpPoints,
     checkedInToday,
     streakProtected,
     isGoalCompleted,

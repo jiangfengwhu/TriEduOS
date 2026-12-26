@@ -10,12 +10,16 @@ import {
   Download,
   FileText,
   KeyRound,
+  Layers,
   Link2,
   Megaphone,
   Pin,
+  PlayCircle,
   Settings2,
   Sparkles,
+  TrendingUp,
   Users,
+  Zap,
 } from "lucide-react";
 import { useEffect, useMemo, useState, type SubmitEvent } from "react";
 import type {
@@ -36,6 +40,10 @@ import {
   sortStudentOverviewTasks,
   WEEK_DAYS,
 } from "../../lib/student-daily-flow";
+import {
+  StudentHeroMathVisual,
+  StudentMasteryRingSvg,
+} from "../common/EduIllustrations";
 import { EmptyState } from "../ui/EmptyState";
 import { CardListSkeleton, ContentFadeIn } from "../ui/Skeleton";
 import type { TutorLaunchContext } from "./SocraticTutorPanel";
@@ -49,6 +57,12 @@ interface StudentOverviewPanelProps {
   onOpenDueMistakes?: () => void;
   onOpenAssignment: (assignmentId: string) => void;
   onStartTutor: (opts: TutorLaunchContext) => void;
+}
+
+interface MasteryPathNode {
+  id: string;
+  label: string;
+  status: "mastered" | "in_progress" | "upcoming";
 }
 
 export function StudentOverviewPanel({
@@ -74,6 +88,12 @@ export function StudentOverviewPanel({
   const [adminExpanded, setAdminExpanded] = useState(false);
 
   const dueMistakeCount = hub?.mistakesSummary?.dueCount ?? 0;
+  const totalMistakeCount = hub?.mistakesSummary?.total ?? 0;
+  const masteredMistakeCount = hub?.mistakesSummary?.mastered ?? 0;
+  const memoryRetentionPercent =
+    totalMistakeCount > 0
+      ? Math.round((masteredMistakeCount / totalMistakeCount) * 100)
+      : 100;
 
   const dayLabel: Record<DayOfWeek, string> = {
     Mon: t.teacher.ttDaysMon,
@@ -133,7 +153,10 @@ export function StudentOverviewPanel({
   const materials = hub?.materials ?? [];
   const r2Materials = hub?.r2Materials ?? [];
   const announcements = hub?.announcements ?? dashboard.announcements;
-  const enrolledClasses = hub?.enrolledClasses ?? dashboard.classes;
+  const enrolledClasses = useMemo(
+    () => hub?.enrolledClasses ?? dashboard.classes,
+    [hub, dashboard.classes],
+  );
 
   // Minute-level live clock for today's schedule status & countdown (cleaned up on unmount)
   const [scheduleNow, setScheduleNow] = useState<Date>(() => new Date());
@@ -148,6 +171,50 @@ export function StudentOverviewPanel({
 
   // Prioritize returned (needs revision) & pending assignments at the top
   const todayTasks = useMemo(() => sortStudentOverviewTasks(assignments, 5), [assignments]);
+
+  // Primary Hero Mission: returned -> pending -> due spaced review -> autonomous exploration
+  const priorityAssignment = useMemo(
+    () =>
+      todayTasks.find(
+        (a) => a.submissionStatus === "returned" || a.submissionStatus === "pending",
+      ) ?? null,
+    [todayTasks],
+  );
+
+  // Derive Knowledge Mastery Path nodes from real assignments and enrolled classes
+  const masteryPathNodes = useMemo<MasteryPathNode[]>(() => {
+    const map = new Map<string, MasteryPathNode>();
+    for (const asg of assignments) {
+      const courseLabel = pick(asg.courseNameZh, asg.courseNameEn) || pick(asg.titleZh, asg.titleEn);
+      if (!courseLabel) continue;
+      const existing = map.get(courseLabel);
+      const isActionable =
+        asg.submissionStatus === "returned" || asg.submissionStatus === "pending";
+      if (!existing) {
+        map.set(courseLabel, {
+          id: asg.courseId || asg.id,
+          label: courseLabel,
+          status: isActionable ? "in_progress" : "mastered",
+        });
+      } else if (isActionable) {
+        existing.status = "in_progress";
+      }
+    }
+    for (const cls of enrolledClasses) {
+      const clsLabel = cls.subject || pick(cls.className, cls.classNameEn);
+      if (clsLabel && !map.has(clsLabel)) {
+        map.set(clsLabel, {
+          id: cls.id,
+          label: clsLabel,
+          status: "upcoming",
+        });
+      }
+    }
+    const order = { mastered: 0, in_progress: 1, upcoming: 2 };
+    return Array.from(map.values())
+      .sort((a, b) => order[a.status] - order[b.status])
+      .slice(0, 4);
+  }, [assignments, enrolledClasses, pick]);
 
   const scheduleAnalysis = useMemo(
     () => analyzeTodaySchedule(timetable, scheduleNow),
@@ -166,517 +233,752 @@ export function StudentOverviewPanel({
     <div className="space-y-5">
       {/* Cold-Start Onboarding Card when student has no enrolled classes */}
       {showColdStartJoinCard && (
-        <section className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-5 shadow-2xs">
+        <section className="rounded-2xl border border-[var(--role-border)] bg-[var(--role-soft)] p-5 shadow-2xs">
           <div className="flex items-start gap-3">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--role-primary)] text-white">
               <KeyRound className="h-5 w-5" />
             </div>
             <div className="min-w-0 flex-1">
-              <h2 className="text-base font-semibold text-slate-900">
+              <h2 className="text-base font-semibold text-[var(--ink-primary)]">
                 {t.parent.studentOnboardingTitle}
               </h2>
-              <p className="mt-1 text-sm text-slate-600">{t.parent.studentOnboardingSubtitle}</p>
+              <p className="mt-1 text-sm text-[var(--ink-secondary)]">
+                {t.parent.studentOnboardingSubtitle}
+              </p>
               <form onSubmit={handleJoinClass} className="mt-4 flex flex-col gap-2 sm:flex-row">
                 <input
                   type="text"
                   value={inviteCode}
                   onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
                   placeholder={t.student.joinClassPlaceholder}
-                  className="flex-1 rounded-xl border border-emerald-200 bg-white px-3.5 py-2.5 font-mono text-sm uppercase focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                  className="flex-1 rounded-xl border border-[var(--role-border)] bg-[var(--surface-input)] px-3.5 py-2.5 font-mono text-sm uppercase text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                 />
                 <button
                   type="submit"
                   disabled={joining || !inviteCode.trim()}
-                  className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
+                  className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
                 >
                   <KeyRound className="h-4 w-4" />
                   <span>{joining ? t.student.joiningClass : t.student.joinClassButton}</span>
                 </button>
               </form>
               {joinNotice && (
-                <p className="mt-2.5 inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
+                <p className="mt-2.5 inline-flex items-center gap-1.5 text-xs font-medium text-[var(--tone-success-ink)]">
                   <CheckCircle2 className="h-4 w-4" />
                   {joinNotice}
                 </p>
               )}
-              {joinError && <p className="mt-2.5 text-xs font-medium text-rose-600">{joinError}</p>}
+              {joinError && (
+                <p className="mt-2.5 text-xs font-medium text-[var(--tone-danger-ink)]">
+                  {joinError}
+                </p>
+              )}
             </div>
           </div>
         </section>
       )}
 
-      {/* Loop 8: FSRS Spaced Repetition Due Review Reminder */}
-      {dueMistakeCount > 0 && (
-        <section
-          data-testid="student-fsrs-due-banner"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] px-5 py-3.5 shadow-2xs"
-        >
-          <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--role-primary)] text-white">
-              <Sparkles className="h-4 w-4" />
+      {/* =====================================================================
+       * v3 Hero Mainline Challenge Card (Brilliant / Duolingo / Khan inspired)
+       * Matte Forest-Emerald architectural card + local math curve SVG visual
+       * =================================================================== */}
+      <section
+        data-testid="student-hero-challenge"
+        className="student-hero-card relative overflow-hidden rounded-2xl p-5 sm:p-6"
+      >
+        <div className="grid grid-cols-1 items-center gap-6 lg:grid-cols-12">
+          {/* Left: Dynamic Primary Learning Mission & Tactile CTA */}
+          <div className="min-w-0 space-y-3.5 lg:col-span-7">
+            <div className="inline-flex items-center gap-2 rounded-full border border-emerald-300/25 bg-emerald-950/35 px-3 py-1 text-[11px] font-semibold text-emerald-100">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-300" aria-hidden="true" />
+              <span>{t.student.v3HeroEyebrow}</span>
+              {priorityAssignment &&
+                pick(priorityAssignment.courseNameZh, priorityAssignment.courseNameEn) && (
+                  <>
+                    <span className="text-emerald-300/60" aria-hidden="true">
+                      ·
+                    </span>
+                    <span className="truncate">
+                      {pick(priorityAssignment.courseNameZh, priorityAssignment.courseNameEn)}
+                    </span>
+                  </>
+                )}
             </div>
-            <div>
-              <p className="text-sm font-bold text-[var(--ink-primary)]">
-                {locale === "en"
-                  ? `${dueMistakeCount} mistake(s) due for smart spaced review today`
-                  : `今日有 ${dueMistakeCount} 道到期错题待智能间隔复习`}
-              </p>
-              <p className="text-xs text-[var(--ink-secondary)]">
-                {locale === "en"
-                  ? "Reviewing right before forgetting maximizes long-term retention."
-                  : "在遗忘临界点完成 4 级自评复习，可显著提升长期记忆保持率。"}
-              </p>
+
+            {priorityAssignment ? (
+              <>
+                <h2 className="text-xl font-bold tracking-tight text-white sm:text-2xl">
+                  {pick(priorityAssignment.titleZh, priorityAssignment.titleEn)}
+                </h2>
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs font-medium text-emerald-100/85 tabular-nums">
+                  <span className="inline-flex items-center gap-1">
+                    <Zap className="h-3.5 w-3.5 text-emerald-300" />
+                    +120 XP
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <Clock className="h-3.5 w-3.5 text-emerald-300" />
+                    {t.common.dueDate}: {formatLocalDate(priorityAssignment.dueAt, locale)}
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <ClipboardCheck className="h-3.5 w-3.5 text-emerald-300" />
+                    {priorityAssignment.submissionStatus === "returned"
+                      ? locale === "en"
+                        ? "Needs Revision"
+                        : "待订正"
+                      : priorityAssignment.assignmentType === "quiz"
+                        ? t.student.quizBadge
+                        : t.student.homeworkBadge}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => onOpenAssignment(priorityAssignment.id)}
+                    className="btn-3d-emerald inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-200"
+                  >
+                    <span>
+                      {priorityAssignment.submissionStatus === "returned"
+                        ? t.student.v3HeroReviseNowBtn
+                        : t.student.v3HeroStartChallengeBtn}
+                    </span>
+                    <ArrowRight className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onStartTutor({
+                        subject: pick(
+                          priorityAssignment.courseNameZh,
+                          priorityAssignment.courseNameEn,
+                        ),
+                        assignmentId: priorityAssignment.id,
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200/25 bg-emerald-950/35 px-4 py-2.5 text-xs font-semibold text-emerald-50 transition-colors hover:bg-emerald-950/55 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-200"
+                  >
+                    <Sparkles className="h-3.5 w-3.5 text-emerald-300" />
+                    <span>{t.student.v3HeroAskTutorBtn}</span>
+                  </button>
+                </div>
+              </>
+            ) : dueMistakeCount > 0 ? (
+              <>
+                <h2 className="text-xl font-bold tracking-tight text-white sm:text-2xl">
+                  {t.student.v3HeroReviewTitle.replace("{count}", String(dueMistakeCount))}
+                </h2>
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs font-medium text-emerald-100/85 tabular-nums">
+                  <span className="inline-flex items-center gap-1">
+                    <Zap className="h-3.5 w-3.5 text-emerald-300" />
+                    +60 XP
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <Clock className="h-3.5 w-3.5 text-emerald-300" />
+                    {t.student.v3HeroEstMinutes.replace(
+                      "{minutes}",
+                      String(Math.min(30, Math.max(5, dueMistakeCount * 3))),
+                    )}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onOpenDueMistakes ? onOpenDueMistakes() : onOpenTab("mistakes")
+                    }
+                    className="btn-3d-emerald inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-200"
+                  >
+                    <span>{t.student.v3HeroStartReviewBtn}</span>
+                    <ArrowRight className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onStartTutor({
+                        initialPrompt: t.student.socraticQuickPrompt2,
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200/25 bg-emerald-950/35 px-4 py-2.5 text-xs font-semibold text-emerald-50 transition-colors hover:bg-emerald-950/55 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-200"
+                  >
+                    <Sparkles className="h-3.5 w-3.5 text-emerald-300" />
+                    <span>{t.student.v3HeroAskTutorBtn}</span>
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <h2 className="text-xl font-bold tracking-tight text-white sm:text-2xl">
+                  {t.student.v3HeroFallbackTitle}
+                </h2>
+                <p className="max-w-xl text-xs leading-relaxed text-emerald-100/85 sm:text-sm">
+                  {t.student.v3HeroFallbackDesc}
+                </p>
+                <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => onOpenTab("textbooks")}
+                    className="btn-3d-emerald inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-200"
+                  >
+                    <span>{t.student.v3HeroExploreTextbooksBtn}</span>
+                    <ArrowRight className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onStartTutor({
+                        initialPrompt: t.student.socraticQuickPrompt2,
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200/25 bg-emerald-950/35 px-4 py-2.5 text-xs font-semibold text-emerald-50 transition-colors hover:bg-emerald-950/55 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-200"
+                  >
+                    <Sparkles className="h-3.5 w-3.5 text-emerald-300" />
+                    <span>{t.student.v3HeroAskTutorBtn}</span>
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+
+          {/* Right: Matte Mathematical Area-Under-Curve SVG Visual */}
+          <div className="hidden sm:block lg:col-span-5">
+            <StudentHeroMathVisual />
+          </div>
+        </div>
+      </section>
+
+      {/* =====================================================================
+       * v3 3-Column Bento Learning Lab
+       * 1. Smart Mistake Review  2. Courses & Assignments  3. Mastery Path
+       * =================================================================== */}
+      <div
+        data-testid="student-bento-lab"
+        className="grid grid-cols-1 gap-4 lg:grid-cols-3"
+      >
+        {/* Bento Card 1: Smart Mistake Review (Memory Curve Ring + Flashcard Preview) */}
+        <section className="student-bento-card flex flex-col justify-between rounded-2xl p-5">
+          <div>
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <span className="inline-flex items-center rounded-full border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--tone-success-ink)]">
+                  {t.student.v3BentoMemoryTag}
+                </span>
+                <h2 className="mt-2 text-base font-bold tracking-tight text-[var(--ink-primary)]">
+                  {t.student.v3BentoMemoryTitle}
+                </h2>
+              </div>
+              <StudentMasteryRingSvg
+                percent={memoryRetentionPercent}
+                label={`${t.student.v3BentoMemoryTag} ${memoryRetentionPercent}%`}
+              />
+            </div>
+
+            <div className="mt-4">
+              {dueMistakeCount > 0 ? (
+                <div
+                  data-testid="student-fsrs-due-banner"
+                  className="rounded-xl border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] p-4"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-[var(--ink-primary)] tabular-nums">
+                      {t.student.v3BentoMemoryDueLine.replace(
+                        "{count}",
+                        String(dueMistakeCount),
+                      )}
+                    </span>
+                    <span className="rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--role-soft-ink)] tabular-nums">
+                      {masteredMistakeCount}/{totalMistakeCount}
+                    </span>
+                  </div>
+                  <p className="mt-2 text-xs leading-relaxed text-[var(--ink-secondary)]">
+                    {locale === "en"
+                      ? "Reviewing right before forgetting maximizes long-term retention."
+                      : "在遗忘临界点完成 4 级自评复习，可显著提升长期记忆保持率。"}
+                  </p>
+                </div>
+              ) : (
+                <EmptyState
+                  illustration="mistakes"
+                  title={t.student.v3BentoMemoryAllClearTitle}
+                  description={t.student.v3BentoMemoryAllClearDesc}
+                  compact
+                />
+              )}
             </div>
           </div>
+
           <button
             type="button"
-            onClick={() => (onOpenDueMistakes ? onOpenDueMistakes() : onOpenTab("mistakes"))}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-[var(--role-primary-hover)]"
+            onClick={() =>
+              onOpenDueMistakes ? onOpenDueMistakes() : onOpenTab("mistakes")
+            }
+            className="mt-4 inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-[var(--role-primary-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
           >
-            {locale === "en" ? "Start Review" : "立即去复习"}
+            <span>
+              {dueMistakeCount > 0
+                ? t.student.v3BentoMemoryCta
+                : t.student.v3BentoMemoryExploreCta}
+            </span>
             <ArrowRight className="h-3.5 w-3.5" />
           </button>
         </section>
-      )}
 
-      {/* Row 1: Balanced 7:3 Two-Column Layout (Left 70%: Priority Assignments; Right 30%: Notices + Today Schedule & AI Prompts) */}
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-10">
-        {/* Left Column (70%) */}
-        <section className="rounded-2xl border border-[var(--student-soft-border)] bg-[var(--surface-card)] p-5 shadow-2xs lg:col-span-7">
-          <div className="mb-4 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <ClipboardCheck className="h-5 w-5 text-[var(--role-primary)]" />
-              <h2 className="text-base font-bold text-[var(--ink-primary)]">{t.student.todayTasksTitle}</h2>
+        {/* Bento Card 2: My Courses & Pending Assignments */}
+        <section className="student-bento-card flex flex-col justify-between rounded-2xl p-5">
+          <div>
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <span className="inline-flex items-center rounded-full border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--tone-info-ink)]">
+                  {t.student.v3BentoCoursesTag}
+                </span>
+                <h2 className="mt-2 text-base font-bold tracking-tight text-[var(--ink-primary)]">
+                  {t.student.v3BentoCoursesTitle}
+                </h2>
+              </div>
+              <span className="rounded-full border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--ink-secondary)] tabular-nums">
+                {todayTasks.length}
+              </span>
             </div>
-            <button
-              type="button"
-              onClick={() => onOpenTab("homework")}
-              className="text-xs font-semibold text-[var(--role-soft-ink)] transition hover:opacity-80"
-            >
-              {t.student.viewAllTasks} →
-            </button>
-          </div>
 
-          {loadingHub && !hub ? (
-            <CardListSkeleton count={3} />
-          ) : todayTasks.length === 0 ? (
-            <EmptyState
-              illustration="assignments"
-              title={t.student.todayTasksEmpty}
-              compact
-              action={
-                <button
-                  type="button"
-                  onClick={() => onOpenTab("homework")}
-                  className="rounded-xl bg-[var(--role-primary)] px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-[var(--role-primary-hover)]"
-                >
-                  {t.student.viewAllTasks}
-                </button>
-              }
-            />
-          ) : (
-            <ContentFadeIn className="space-y-3.5">
-              {todayTasks.map((asg) => {
-                const isReturned = asg.submissionStatus === "returned";
-                const isPending = asg.submissionStatus === "pending";
-                const needsAction = isReturned || isPending;
-                const statusBadge = isReturned
-                  ? {
-                      label: locale === "en" ? "Needs Revision" : "待订正",
-                      cls: "bg-rose-100 text-rose-800 border border-rose-300",
-                    }
-                  : asg.submissionStatus === "graded"
-                    ? {
-                        label: t.common.submissionGraded,
-                        cls: "bg-emerald-50 text-emerald-700 border border-emerald-200/70",
-                      }
-                    : asg.submissionStatus === "submitted"
+            <div className="mt-4">
+              {loadingHub && !hub ? (
+                <CardListSkeleton count={2} />
+              ) : todayTasks.length === 0 ? (
+                <EmptyState
+                  illustration="assignments"
+                  title={t.student.todayTasksEmpty}
+                  compact
+                />
+              ) : (
+                <ContentFadeIn className="space-y-2.5">
+                  {todayTasks.slice(0, 3).map((asg) => {
+                    const isReturned = asg.submissionStatus === "returned";
+                    const isPending = asg.submissionStatus === "pending";
+                    const statusBadge = isReturned
                       ? {
-                          label: t.common.submissionSubmitted,
-                          cls: "bg-sky-50 text-sky-700 border border-sky-200/70",
+                          label: locale === "en" ? "Needs Revision" : "待订正",
+                          cls: "border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)]",
                         }
-                      : asg.submissionStatus === "late"
+                      : asg.submissionStatus === "graded"
                         ? {
-                            label: t.common.submissionLate,
-                            cls: "bg-rose-50 text-rose-700 border border-rose-200/70",
+                            label: t.common.submissionGraded,
+                            cls: "border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]",
                           }
-                        : {
-                            label: t.common.submissionPending,
-                            cls: "bg-amber-100 text-amber-800 border border-amber-200",
-                          };
+                        : asg.submissionStatus === "submitted"
+                          ? {
+                              label: t.common.submissionSubmitted,
+                              cls: "border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] text-[var(--tone-info-ink)]",
+                            }
+                          : asg.submissionStatus === "late"
+                            ? {
+                                label: t.common.submissionLate,
+                                cls: "border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)]",
+                              }
+                            : {
+                                label: t.common.submissionPending,
+                                cls: "border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]",
+                              };
 
-                return (
-                  <article
-                    key={asg.id}
-                    onClick={() => onOpenAssignment(asg.id)}
-                    role="button"
-                    tabIndex={0}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
-                        onOpenAssignment(asg.id);
-                      }
-                    }}
-                    className={`cursor-pointer rounded-xl border p-4 transition ${
-                      isReturned
-                        ? "border-rose-300 bg-rose-50/70 hover:border-rose-400"
-                        : isPending
-                          ? "border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] hover:border-[var(--role-border)]"
-                          : "border-[var(--student-soft-border)] bg-[var(--surface-card)] hover:border-[var(--role-border)]"
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0 space-y-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="rounded-md border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)] shadow-2xs">
-                            {asg.assignmentType === "quiz"
-                              ? t.student.quizBadge
-                              : t.student.homeworkBadge}
-                          </span>
-                          <span className="text-xs font-medium text-[var(--role-soft-ink)]">
-                            {pick(asg.courseNameZh, asg.courseNameEn)}
-                          </span>
-                          {asg.isOverdue && (
-                            <span className="rounded-md border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-2 py-0.5 text-[11px] font-semibold text-[var(--tone-danger-ink)]">
-                              {t.student.overdueBadge}
+                    return (
+                      <article
+                        key={asg.id}
+                        onClick={() => onOpenAssignment(asg.id)}
+                        role="button"
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            onOpenAssignment(asg.id);
+                          }
+                        }}
+                        className="group cursor-pointer rounded-xl border border-[var(--surface-border)] bg-[var(--student-soft-card)] p-3 transition-colors hover:border-[var(--role-border)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex min-w-0 items-start gap-2.5">
+                            <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]">
+                              <Layers className="h-3.5 w-3.5" />
                             </span>
-                          )}
+                            <div className="min-w-0">
+                              <h3 className="truncate text-xs font-bold text-[var(--ink-primary)] group-hover:text-[var(--role-soft-ink)]">
+                                {pick(asg.titleZh, asg.titleEn)}
+                              </h3>
+                              <p className="mt-0.5 truncate text-[11px] text-[var(--ink-muted)] tabular-nums">
+                                {pick(asg.courseNameZh, asg.courseNameEn)} ·{" "}
+                                {formatLocalDate(asg.dueAt, locale)}
+                              </p>
+                            </div>
+                          </div>
+                          <span
+                            className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${statusBadge.cls}`}
+                          >
+                            {statusBadge.label}
+                          </span>
                         </div>
-                        <h3 className="text-sm font-bold text-[var(--ink-primary)] sm:text-base">
-                          {pick(asg.titleZh, asg.titleEn)}
-                        </h3>
+
                         {isReturned && asg.returnReason && (
-                          <p className="mt-1 line-clamp-2 rounded-lg border border-rose-200/80 bg-white/80 px-2.5 py-1.5 text-xs text-rose-800">
-                            <span className="font-semibold">
-                              {locale === "en" ? "Teacher note: " : "打回原因："}
-                            </span>
+                          <p className="mt-2 line-clamp-1 rounded-lg border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-2 py-1 text-[11px] text-[var(--tone-danger-ink)]">
                             {asg.returnReason}
                           </p>
                         )}
-                      </div>
-                      <span
-                        className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-semibold ${statusBadge.cls}`}
-                      >
-                        {statusBadge.label}
-                      </span>
-                    </div>
 
-                    {needsAction ? (
-                      <>
-                        <p className="mt-1.5 inline-flex items-center gap-1 text-xs text-slate-500 tabular-nums">
-                          <Clock className="h-3.5 w-3.5" />
-                          {t.common.dueDate}: {formatLocalDate(asg.dueAt, locale)}
-                        </p>
-                        <div className="mt-3.5 flex flex-wrap items-center gap-2.5">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onOpenAssignment(asg.id);
-                            }}
-                            className={
-                              isReturned
-                                ? "rounded-lg bg-rose-600 px-4 py-2 text-xs font-semibold text-white shadow-2xs transition hover:bg-rose-700"
-                                : "btn-3d-emerald rounded-lg px-4 py-2 text-xs font-semibold text-white"
-                            }
-                          >
-                            {isReturned
-                              ? locale === "en"
-                                ? "Revise Now"
-                                : "去订正"
-                              : t.student.startNowBtn}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onStartTutor({
-                                subject: pick(asg.courseNameZh, asg.courseNameEn),
-                                assignmentId: asg.id,
-                              });
-                            }}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-white px-3.5 py-2 text-xs font-medium text-emerald-700 transition hover:bg-emerald-50"
-                          >
-                            <Sparkles className="h-3.5 w-3.5" />
-                            {t.student.askTutorBtn}
-                          </button>
-                        </div>
-                      </>
-                    ) : (
-                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
-                        <span className="inline-flex items-center gap-1 tabular-nums">
-                          <Clock className="h-3.5 w-3.5" />
-                          {t.common.dueDate}: {formatLocalDate(asg.dueAt, locale)}
-                        </span>
-                        <div className="flex items-center gap-2.5">
-                          {typeof asg.score === "number" && (
-                            <span className="text-xs font-bold text-emerald-700 tabular-nums">
+                        {!isPending && !isReturned && typeof asg.score === "number" && (
+                          <div className="mt-2 flex items-center gap-2">
+                            <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-[var(--surface-border)]">
+                              <div
+                                className="h-full rounded-full bg-[var(--role-primary)]"
+                                style={{
+                                  width: `${Math.min(100, Math.round((asg.score / Math.max(1, asg.maxScore)) * 100))}%`,
+                                }}
+                              />
+                            </div>
+                            <span className="text-[11px] font-semibold text-[var(--role-soft-ink)] tabular-nums">
                               {asg.score}/{asg.maxScore}
                             </span>
-                          )}
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onStartTutor({
-                                subject: pick(asg.courseNameZh, asg.courseNameEn),
-                                assignmentId: asg.id,
-                              });
-                            }}
-                            className="inline-flex items-center gap-1 rounded-lg bg-emerald-50/80 px-2.5 py-1.5 text-xs font-medium text-emerald-700 transition hover:bg-emerald-100"
-                          >
-                            <Sparkles className="h-3 w-3" />
-                            {t.student.askTutorBtn}
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </article>
-                );
-              })}
-            </ContentFadeIn>
-          )}
-        </section>
-
-        {/* Right Column (30%): Compact Class Notices + Today's Schedule & Socratic Prompts */}
-        <div className="space-y-4 lg:col-span-3">
-          {/* Class Latest Notices */}
-          <section className="rounded-2xl border border-[var(--student-soft-border)] bg-white p-4 shadow-2xs">
-            <div className="mb-3 flex items-center gap-2">
-              <Megaphone className="h-4 w-4 text-amber-600" />
-              <h2 className="text-sm font-bold text-slate-900">{t.student.recentNoticesTitle}</h2>
-            </div>
-            {announcements.length === 0 ? (
-              <EmptyState illustration="notifications" title={t.common.noData} compact />
-            ) : (
-              <div className="space-y-2.5">
-                {announcements.slice(0, 3).map((ann) => (
-                  <article
-                    key={ann.id}
-                    className={`rounded-xl border p-3.5 ${
-                      ann.isPinned
-                        ? "border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)]"
-                        : "border-[var(--student-soft-border)] bg-[var(--student-soft-card)]"
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <h3 className="text-xs font-bold leading-snug text-slate-900">
-                        {pick(ann.titleZh, ann.titleEn)}
-                      </h3>
-                      <div className="flex shrink-0 items-center gap-1">
-                        {ann.isPinned && (
-                          <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
-                            <Pin className="h-2.5 w-2.5" />
-                            {t.teacher.annPinnedBadge}
-                          </span>
+                          </div>
                         )}
-                        {ann.priority !== "normal" && (
-                          <span
-                            className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                              ann.priority === "urgent"
-                                ? "bg-rose-100 text-rose-700"
-                                : "border border-amber-200 bg-amber-100 text-amber-800"
-                            }`}
-                          >
-                            {ann.priority === "urgent"
-                              ? t.common.priorityUrgent
-                              : t.common.priorityImportant}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                    <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
-                      {pick(ann.bodyZh, ann.bodyEn)}
-                    </p>
-                    <p className="mt-2 text-[11px] text-[var(--ink-muted)] tabular-nums">
-                      {pick(ann.authorName, ann.authorNameEn)} ·{" "}
-                      {formatLocalDate(ann.publishedAt, locale)}
-                    </p>
-                  </article>
-                ))}
-              </div>
-            )}
-          </section>
-
-          {/* Today's Compact Schedule & Socratic AI Prompts */}
-          <section className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-4 shadow-2xs">
-            <div className="mb-3 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Clock className="h-4 w-4 text-[var(--role-primary)]" />
-                <h2 className="text-sm font-bold text-[var(--ink-primary)]">
-                  {t.student.todayScheduleAndAiTitle}
-                </h2>
-              </div>
-              {todaySlots.length > 0 && (
-                <span className="text-[11px] font-medium text-[var(--ink-muted)] tabular-nums">
-                  {locale === "en" ? `${todaySlots.length} classes` : `共 ${todaySlots.length} 节`}
-                </span>
+                      </article>
+                    );
+                  })}
+                </ContentFadeIn>
               )}
             </div>
+          </div>
 
-            {visibleTodaySlots.length === 0 ? (
-              <div className="space-y-2 rounded-lg bg-[var(--surface-muted)] px-3 py-2.5 text-xs text-[var(--ink-secondary)]">
-                <p className="font-medium text-[var(--ink-primary)]">
-                  {locale === "en" ? "No classes scheduled today" : "今日无排课"}
-                </p>
-                <p>{t.student.todayScheduleEmpty}</p>
-                {nextUpcomingSlot && (
-                  <p className="rounded-md border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-2.5 py-1.5 text-[11px] text-[var(--tone-success-ink)]">
-                    <span className="font-semibold">
-                      {locale === "en" ? "Next class: " : "下一次有课："}
-                    </span>
-                    {dayLabel[nextUpcomingSlot.dayOfWeek]} {nextUpcomingSlot.slot.startTime}{" "}
-                    {nextUpcomingSlot.slot.subject}
-                  </p>
-                )}
+          <button
+            type="button"
+            onClick={() => onOpenTab("homework")}
+            className="mt-4 inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-4 py-2.5 text-xs font-semibold text-[var(--ink-primary)] transition-colors hover:border-[var(--role-border)] hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+          >
+            <span>{t.student.v3BentoCoursesCta}</span>
+            <ArrowRight className="h-3.5 w-3.5" />
+          </button>
+        </section>
+
+        {/* Bento Card 3: Knowledge Mastery Path */}
+        <section className="student-bento-card flex flex-col justify-between rounded-2xl p-5">
+          <div>
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <span className="inline-flex items-center rounded-full border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--tone-warning-ink)]">
+                  {t.student.v3BentoMasteryTag}
+                </span>
+                <h2 className="mt-2 text-base font-bold tracking-tight text-[var(--ink-primary)]">
+                  {t.student.v3BentoMasteryTitle}
+                </h2>
               </div>
-            ) : (
-              <div className="space-y-2">
-                <ul className="space-y-2" data-testid="today-schedule-list">
-                  {visibleTodaySlots.map(({ slot, status, startsInMinutes }) => {
-                    const countdownText =
-                      startsInMinutes !== null
-                        ? startsInMinutes >= 60
-                          ? locale === "en"
-                            ? `In ${Math.floor(startsInMinutes / 60)}h ${startsInMinutes % 60}m`
-                            : `${Math.floor(startsInMinutes / 60)}小时${startsInMinutes % 60}分后`
-                          : locale === "en"
-                            ? `In ${startsInMinutes}m`
-                            : `${startsInMinutes}分钟后`
-                        : null;
+              <TrendingUp className="h-5 w-5 text-[var(--role-primary)]" />
+            </div>
+
+            <div className="mt-4">
+              {masteryPathNodes.length === 0 ? (
+                <EmptyState
+                  illustration="ai"
+                  title={t.student.v3BentoMasteryEmptyTitle}
+                  description={t.student.v3BentoMasteryEmptyDesc}
+                  compact
+                />
+              ) : (
+                <ul className="space-y-2">
+                  {masteryPathNodes.map((node) => {
+                    const isMastered = node.status === "mastered";
+                    const isInProgress = node.status === "in_progress";
                     return (
                       <li
-                        key={slot.id}
-                        className={`flex items-start justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
-                          status === "in_progress"
+                        key={node.id}
+                        className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-xs ${
+                          isMastered
                             ? "border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
-                            : status === "ended"
-                              ? "border-transparent bg-[var(--surface-muted)] text-[var(--ink-muted)]"
-                              : "border-[var(--surface-border)] bg-[var(--surface-elevated)] text-[var(--ink-primary)]"
+                            : isInProgress
+                              ? "border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] text-[var(--tone-info-ink)]"
+                              : "border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)]"
                         }`}
                       >
-                        <div className="min-w-0 flex-1 space-y-0.5">
-                          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                            <span
-                              className={`font-mono text-[11px] font-semibold tabular-nums ${
-                                status === "ended"
-                                  ? "line-through text-[var(--ink-muted)]"
-                                  : status === "in_progress"
-                                    ? "text-[var(--tone-success-ink)]"
-                                    : "text-[var(--ink-secondary)]"
-                              }`}
-                            >
-                              {slot.startTime}–{slot.endTime}
-                            </span>
-                            {slot.room && (
-                              <span className="text-[11px] text-[var(--ink-muted)]">
-                                · {slot.room}
-                              </span>
-                            )}
-                          </div>
-                          <p
-                            className={`break-words text-xs font-semibold leading-snug ${
-                              status === "ended" ? "line-through text-[var(--ink-muted)]" : ""
-                            }`}
-                          >
-                            {slot.subject}
-                          </p>
+                        <div className="flex min-w-0 items-center gap-2">
+                          {isMastered ? (
+                            <CheckCircle2 className="h-4 w-4 shrink-0" />
+                          ) : isInProgress ? (
+                            <PlayCircle className="h-4 w-4 shrink-0" />
+                          ) : (
+                            <BookOpen className="h-4 w-4 shrink-0 opacity-75" />
+                          )}
+                          <span className="truncate font-semibold">{node.label}</span>
                         </div>
-                        <span
-                          className={`mt-0.5 shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                            status === "in_progress"
-                              ? "bg-[var(--role-primary)] text-white"
-                              : status === "ended"
-                                ? "bg-[var(--surface-card)] text-[var(--ink-muted)]"
-                                : countdownText
-                                  ? "bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]"
-                                  : "text-[var(--ink-muted)]"
-                          }`}
-                        >
-                          {status === "in_progress"
-                            ? locale === "en"
-                              ? "In Progress"
-                              : "上课中"
-                            : status === "ended"
-                              ? locale === "en"
-                                ? "Ended"
-                                : "已结束"
-                              : countdownText ?? (slot.room || dayLabel[slot.dayOfWeek])}
+                        <span className="shrink-0 text-[11px] font-semibold">
+                          {isMastered
+                            ? t.student.v3BentoMasteryMastered
+                            : isInProgress
+                              ? t.student.v3BentoMasteryInProgress
+                              : t.student.v3BentoMasteryUpcoming}
                         </span>
                       </li>
                     );
                   })}
                 </ul>
-                {todaySlots.length > 4 && (
-                  <button
-                    type="button"
-                    data-testid="toggle-all-today-slots"
-                    onClick={() => setShowAllTodaySlots((prev) => !prev)}
-                    className="w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-1.5 text-center text-xs font-semibold text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                  >
-                    {showAllTodaySlots
-                      ? locale === "en"
-                        ? "Collapse schedule"
-                        : "收起课表"
-                      : locale === "en"
-                        ? `Show all ${todaySlots.length} classes`
-                        : `展开全部 ${todaySlots.length} 节课`}
-                  </button>
-                )}
-              </div>
-            )}
-
-            {/* Socratic Quick Prompt Chips */}
-            <div className="mt-3.5 border-t border-[var(--student-soft-border)] pt-3">
-              <p className="mb-2 text-[11px] font-medium text-slate-500">
-                {t.student.socraticQuickPromptsTitle}
-              </p>
-              <div className="flex flex-col gap-2">
-                <button
-                  type="button"
-                  onClick={() =>
-                    onStartTutor({
-                      subject: todayTasks[0]
-                        ? pick(todayTasks[0].courseNameZh, todayTasks[0].courseNameEn)
-                        : undefined,
-                      assignmentId: todayTasks[0]?.id,
-                      initialPrompt: t.student.socraticQuickPrompt1,
-                    })
-                  }
-                  className="flex items-center justify-between rounded-lg border border-emerald-200/80 bg-emerald-50/50 px-3 py-2 text-left text-xs font-medium text-emerald-800 transition hover:bg-emerald-100/70"
-                >
-                  <span className="inline-flex items-center gap-1.5">
-                    <Sparkles className="h-3.5 w-3.5 text-emerald-600" />
-                    {t.student.socraticQuickPrompt1}
-                  </span>
-                  <ArrowRight className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onStartTutor({
-                      initialPrompt: t.student.socraticQuickPrompt2,
-                    })
-                  }
-                  className="flex items-center justify-between rounded-lg border border-emerald-200/80 bg-emerald-50/50 px-3 py-2 text-left text-xs font-medium text-emerald-800 transition hover:bg-emerald-100/70"
-                >
-                  <span className="inline-flex items-center gap-1.5">
-                    <Sparkles className="h-3.5 w-3.5 text-emerald-600" />
-                    {t.student.socraticQuickPrompt2}
-                  </span>
-                  <ArrowRight className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
-                </button>
-              </div>
+              )}
             </div>
-          </section>
-        </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => onOpenTab("progress")}
+            className="mt-4 inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-4 py-2.5 text-xs font-semibold text-[var(--ink-primary)] transition-colors hover:border-[var(--role-border)] hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+          >
+            <span>{t.student.v3BentoMasteryCta}</span>
+            <ArrowRight className="h-3.5 w-3.5" />
+          </button>
+        </section>
       </div>
 
-      {/* Row 2: Weekly Class Timetable */}
-      <section className="rounded-2xl border border-[var(--student-soft-border)] bg-white p-5 shadow-2xs">
+      {/* =====================================================================
+       * AI Socratic Tutor Direct Companion Strip
+       * =================================================================== */}
+      <section
+        data-testid="student-socratic-banner"
+        className="flex flex-col justify-between gap-4 rounded-2xl border border-[var(--role-border)] bg-[var(--surface-card)] p-4 shadow-2xs sm:flex-row sm:items-center sm:px-5"
+      >
+        <div className="flex items-start gap-3">
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--role-primary)] text-white">
+            <Sparkles className="h-5 w-5" />
+          </span>
+          <div className="min-w-0">
+            <h2 className="text-sm font-bold text-[var(--ink-primary)]">
+              {t.student.v3SocraticBannerTitle}
+            </h2>
+            <p className="mt-0.5 text-xs leading-relaxed text-[var(--ink-secondary)]">
+              {t.student.v3SocraticBannerDesc}
+            </p>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() =>
+              onStartTutor({
+                subject: todayTasks[0]
+                  ? pick(todayTasks[0].courseNameZh, todayTasks[0].courseNameEn)
+                  : undefined,
+                assignmentId: todayTasks[0]?.id,
+                initialPrompt: t.student.socraticQuickPrompt1,
+              })
+            }
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--role-border)] bg-[var(--role-soft)] px-3 py-2 text-xs font-semibold text-[var(--role-soft-ink)] transition-colors hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+          >
+            <span>{t.student.socraticQuickPrompt1}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              onStartTutor({
+                initialPrompt: t.student.socraticQuickPrompt2,
+              })
+            }
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[var(--role-primary-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+          >
+            <span>{t.student.v3SocraticBannerCta}</span>
+            <ArrowRight className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </section>
+
+      {/* =====================================================================
+       * Row 2: Today's Schedule & Class Notices (Balanced 2-Column Matte Grid)
+       * =================================================================== */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+        {/* Today's Compact Schedule */}
+        <section className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-5 shadow-2xs lg:col-span-7">
+          <div className="mb-3.5 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Clock className="h-4 w-4 text-[var(--role-primary)]" />
+              <h2 className="text-sm font-bold text-[var(--ink-primary)]">
+                {t.student.todayScheduleAndAiTitle}
+              </h2>
+            </div>
+            {todaySlots.length > 0 && (
+              <span className="text-[11px] font-medium text-[var(--ink-muted)] tabular-nums">
+                {locale === "en" ? `${todaySlots.length} classes` : `共 ${todaySlots.length} 节`}
+              </span>
+            )}
+          </div>
+
+          {visibleTodaySlots.length === 0 ? (
+            <div className="space-y-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-4 py-3 text-xs text-[var(--ink-secondary)]">
+              <p className="font-semibold text-[var(--ink-primary)]">
+                {locale === "en" ? "No classes scheduled today" : "今日无排课"}
+              </p>
+              <p>{t.student.todayScheduleEmpty}</p>
+              {nextUpcomingSlot && (
+                <p className="rounded-lg border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-3 py-1.5 text-[11px] text-[var(--tone-success-ink)]">
+                  <span className="font-semibold">
+                    {locale === "en" ? "Next class: " : "下一次有课："}
+                  </span>
+                  {dayLabel[nextUpcomingSlot.dayOfWeek]} {nextUpcomingSlot.slot.startTime}{" "}
+                  {nextUpcomingSlot.slot.subject}
+                </p>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-2">
+              <ul className="space-y-2" data-testid="today-schedule-list">
+                {visibleTodaySlots.map(({ slot, status, startsInMinutes }) => {
+                  const countdownText =
+                    startsInMinutes !== null
+                      ? startsInMinutes >= 60
+                        ? locale === "en"
+                          ? `In ${Math.floor(startsInMinutes / 60)}h ${startsInMinutes % 60}m`
+                          : `${Math.floor(startsInMinutes / 60)}小时${startsInMinutes % 60}分后`
+                        : locale === "en"
+                          ? `In ${startsInMinutes}m`
+                          : `${startsInMinutes}分钟后`
+                      : null;
+                  return (
+                    <li
+                      key={slot.id}
+                      className={`flex items-start justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs ${
+                        status === "in_progress"
+                          ? "border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
+                          : status === "ended"
+                            ? "border-transparent bg-[var(--surface-muted)] text-[var(--ink-muted)]"
+                            : "border-[var(--surface-border)] bg-[var(--surface-elevated)] text-[var(--ink-primary)]"
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                          <span
+                            className={`font-mono text-[11px] font-semibold tabular-nums ${
+                              status === "ended"
+                                ? "line-through text-[var(--ink-muted)]"
+                                : status === "in_progress"
+                                  ? "text-[var(--tone-success-ink)]"
+                                  : "text-[var(--ink-secondary)]"
+                            }`}
+                          >
+                            {slot.startTime}–{slot.endTime}
+                          </span>
+                          {slot.room && (
+                            <span className="text-[11px] text-[var(--ink-muted)]">
+                              · {slot.room}
+                            </span>
+                          )}
+                        </div>
+                        <p
+                          className={`break-words text-xs font-semibold leading-snug ${
+                            status === "ended" ? "line-through text-[var(--ink-muted)]" : ""
+                          }`}
+                        >
+                          {slot.subject}
+                        </p>
+                      </div>
+                      <span
+                        className={`mt-0.5 shrink-0 rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${
+                          status === "in_progress"
+                            ? "bg-[var(--role-primary)] text-white"
+                            : status === "ended"
+                              ? "bg-[var(--surface-card)] text-[var(--ink-muted)]"
+                              : countdownText
+                                ? "bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]"
+                                : "text-[var(--ink-muted)]"
+                        }`}
+                      >
+                        {status === "in_progress"
+                          ? locale === "en"
+                            ? "In Progress"
+                            : "上课中"
+                          : status === "ended"
+                            ? locale === "en"
+                              ? "Ended"
+                              : "已结束"
+                            : countdownText ?? (slot.room || dayLabel[slot.dayOfWeek])}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+              {todaySlots.length > 4 && (
+                <button
+                  type="button"
+                  data-testid="toggle-all-today-slots"
+                  onClick={() => setShowAllTodaySlots((prev) => !prev)}
+                  className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-1.5 text-center text-xs font-semibold text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                >
+                  {showAllTodaySlots
+                    ? locale === "en"
+                      ? "Collapse schedule"
+                      : "收起课表"
+                    : locale === "en"
+                      ? `Show all ${todaySlots.length} classes`
+                      : `展开全部 ${todaySlots.length} 节课`}
+                </button>
+              )}
+            </div>
+          )}
+        </section>
+
+        {/* Class Latest Notices */}
+        <section className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-5 shadow-2xs lg:col-span-5">
+          <div className="mb-3.5 flex items-center gap-2">
+            <Megaphone className="h-4 w-4 text-[var(--tone-warning-ink)]" />
+            <h2 className="text-sm font-bold text-[var(--ink-primary)]">
+              {t.student.recentNoticesTitle}
+            </h2>
+          </div>
+          {announcements.length === 0 ? (
+            <EmptyState illustration="notifications" title={t.common.noData} compact />
+          ) : (
+            <div className="space-y-2.5">
+              {announcements.slice(0, 3).map((ann) => (
+                <article
+                  key={ann.id}
+                  className={`rounded-xl border p-3.5 ${
+                    ann.isPinned
+                      ? "border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)]"
+                      : "border-[var(--surface-border)] bg-[var(--student-soft-card)]"
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <h3 className="text-xs font-bold leading-snug text-[var(--ink-primary)]">
+                      {pick(ann.titleZh, ann.titleEn)}
+                    </h3>
+                    <div className="flex shrink-0 items-center gap-1">
+                      {ann.isPinned && (
+                        <span className="inline-flex items-center gap-0.5 rounded-full border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2 py-0.5 text-[10px] font-semibold text-[var(--tone-warning-ink)]">
+                          <Pin className="h-2.5 w-2.5" />
+                          {t.teacher.annPinnedBadge}
+                        </span>
+                      )}
+                      {ann.priority !== "normal" && (
+                        <span
+                          className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                            ann.priority === "urgent"
+                              ? "border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)]"
+                              : "border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]"
+                          }`}
+                        >
+                          {ann.priority === "urgent"
+                            ? t.common.priorityUrgent
+                            : t.common.priorityImportant}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <p className="mt-1.5 text-xs leading-relaxed text-[var(--ink-secondary)]">
+                    {pick(ann.bodyZh, ann.bodyEn)}
+                  </p>
+                  <p className="mt-2 text-[11px] text-[var(--ink-muted)] tabular-nums">
+                    {pick(ann.authorName, ann.authorNameEn)} ·{" "}
+                    {formatLocalDate(ann.publishedAt, locale)}
+                  </p>
+                </article>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
+
+      {/* Row 3: Weekly Class Timetable */}
+      <section className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-5 shadow-2xs">
         <div className="mb-4 flex items-center gap-2">
-          <Calendar className="h-5 w-5 text-emerald-600" />
-          <h2 className="text-base font-bold text-slate-900">{t.student.weeklyTimetableTitle}</h2>
+          <Calendar className="h-5 w-5 text-[var(--role-primary)]" />
+          <h2 className="text-base font-bold text-[var(--ink-primary)]">
+            {t.student.weeklyTimetableTitle}
+          </h2>
         </div>
 
         {timetable.length === 0 ? (
@@ -691,20 +993,20 @@ export function StudentOverviewPanel({
                   key={day}
                   className={`rounded-xl border p-3 ${
                     isTodayColumn
-                      ? "border-emerald-400 bg-emerald-50/60 ring-1 ring-emerald-200"
-                      : "border-[var(--student-soft-border)] bg-[var(--student-soft-card)]"
+                      ? "border-[var(--role-border)] bg-[var(--role-soft)]"
+                      : "border-[var(--surface-border)] bg-[var(--student-soft-card)]"
                   }`}
                 >
-                  <div className="mb-2.5 flex items-center justify-between border-b border-[var(--student-soft-border)] pb-1.5">
+                  <div className="mb-2.5 flex items-center justify-between border-b border-[var(--surface-border)] pb-1.5">
                     <p
                       className={`text-xs font-bold ${
-                        isTodayColumn ? "text-emerald-800" : "text-slate-700"
+                        isTodayColumn ? "text-[var(--role-soft-ink)]" : "text-[var(--ink-primary)]"
                       }`}
                     >
                       {dayLabel[day]}
                     </p>
                     {isTodayColumn && (
-                      <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-semibold text-white">
+                      <span className="rounded-full bg-[var(--role-primary)] px-2 py-0.5 text-[10px] font-semibold text-white">
                         {locale === "en" ? "Today" : "今天"}
                       </span>
                     )}
@@ -716,16 +1018,16 @@ export function StudentOverviewPanel({
                       {slots.map((slot) => (
                         <div
                           key={slot.id}
-                          className="rounded-lg border border-emerald-100 bg-white p-2.5 shadow-2xs"
+                          className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] p-2.5 shadow-2xs"
                         >
-                          <p className="text-[11px] font-semibold text-emerald-700 tabular-nums">
+                          <p className="text-[11px] font-semibold text-[var(--role-soft-ink)] tabular-nums">
                             {slot.startTime}–{slot.endTime}
                             {slot.periodLabel ? ` · ${slot.periodLabel}` : ""}
                           </p>
-                          <p className="mt-0.5 text-xs font-semibold text-slate-900">
+                          <p className="mt-0.5 text-xs font-semibold text-[var(--ink-primary)]">
                             {slot.subject}
                           </p>
-                          <p className="mt-0.5 text-[11px] text-slate-500">
+                          <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
                             {slot.room ? `${t.common.roomLabel} ${slot.room}` : ""}
                             {slot.room && slot.note ? " · " : ""}
                             {slot.note}
@@ -741,11 +1043,13 @@ export function StudentOverviewPanel({
         )}
       </section>
 
-      {/* Row 3: Class Materials / Lesson Resources */}
-      <section className="rounded-2xl border border-[var(--student-soft-border)] bg-white p-5 shadow-2xs">
+      {/* Row 4: Class Materials / Lesson Resources */}
+      <section className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-5 shadow-2xs">
         <div className="mb-4 flex items-center gap-2">
-          <BookOpen className="h-5 w-5 text-emerald-600" />
-          <h2 className="text-base font-bold text-slate-900">{t.student.classMaterialsTitle}</h2>
+          <BookOpen className="h-5 w-5 text-[var(--role-primary)]" />
+          <h2 className="text-base font-bold text-[var(--ink-primary)]">
+            {t.student.classMaterialsTitle}
+          </h2>
         </div>
 
         {materials.length === 0 && r2Materials.length === 0 ? (
@@ -755,15 +1059,17 @@ export function StudentOverviewPanel({
             {materials.map((lp) => (
               <div
                 key={lp.id}
-                className="rounded-xl border border-[var(--student-soft-border)] bg-[var(--student-soft-card)] p-4"
+                className="rounded-xl border border-[var(--surface-border)] bg-[var(--student-soft-card)] p-4"
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
-                    <span className="rounded-md bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
+                    <span className="rounded-md border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--role-soft-ink)]">
                       {lp.subject}
                     </span>
-                    <h3 className="mt-1.5 text-sm font-bold text-slate-900">{lp.topic}</h3>
-                    <p className="mt-0.5 text-xs text-slate-500">
+                    <h3 className="mt-1.5 text-sm font-bold text-[var(--ink-primary)]">
+                      {lp.topic}
+                    </h3>
+                    <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
                       {pick(lp.className, lp.classNameEn)} · {t.common.teacherLabel}:{" "}
                       {pick(lp.teacherName, lp.teacherNameEn)}
                     </p>
@@ -771,7 +1077,7 @@ export function StudentOverviewPanel({
                   <button
                     type="button"
                     onClick={() => onStartTutor({ subject: lp.subject })}
-                    className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-50"
+                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-xs font-semibold text-[var(--role-soft-ink)] transition-colors hover:bg-[var(--role-soft)]"
                   >
                     <Sparkles className="h-3.5 w-3.5" />
                     {t.student.askTutorBtn}
@@ -780,8 +1086,10 @@ export function StudentOverviewPanel({
 
                 {lp.keyPoints.length > 0 && (
                   <div className="mt-3">
-                    <p className="text-xs font-semibold text-slate-700">{t.student.keyPointsLabel}</p>
-                    <ul className="mt-1 list-disc space-y-0.5 pl-4 text-xs text-slate-600">
+                    <p className="text-xs font-semibold text-[var(--ink-primary)]">
+                      {t.student.keyPointsLabel}
+                    </p>
+                    <ul className="mt-1 list-disc space-y-0.5 pl-4 text-xs text-[var(--ink-secondary)]">
                       {lp.keyPoints.map((kp, i) => (
                         <li key={i}>{kp}</li>
                       ))}
@@ -799,9 +1107,9 @@ export function StudentOverviewPanel({
                           href={buildStorageDownloadUrl(key)}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:border-emerald-300 hover:text-emerald-700"
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-3 py-1.5 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--role-border)] hover:text-[var(--role-soft-ink)]"
                         >
-                          <Download className="h-3.5 w-3.5 text-emerald-600" />
+                          <Download className="h-3.5 w-3.5 text-[var(--role-primary)]" />
                           <span>{filename}</span>
                         </a>
                       );
@@ -819,11 +1127,13 @@ export function StudentOverviewPanel({
                     href={buildStorageDownloadUrl(file.key)}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="flex items-center justify-between gap-2 rounded-xl border border-[var(--student-soft-border)] bg-white p-3 text-xs transition hover:border-emerald-300 hover:bg-emerald-50/30"
+                    className="flex items-center justify-between gap-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-3 text-xs transition-colors hover:border-[var(--role-border)] hover:bg-[var(--surface-hover)]"
                   >
                     <div className="flex min-w-0 items-center gap-2">
-                      <FileText className="h-4 w-4 shrink-0 text-emerald-600" />
-                      <span className="truncate font-medium text-slate-800">{file.filename}</span>
+                      <FileText className="h-4 w-4 shrink-0 text-[var(--role-primary)]" />
+                      <span className="truncate font-medium text-[var(--ink-primary)]">
+                        {file.filename}
+                      </span>
                     </div>
                     <Download className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
                   </a>
@@ -834,21 +1144,23 @@ export function StudentOverviewPanel({
         )}
       </section>
 
-      {/* Row 4: Collapsible Administrative Section (Join Class + Parent Link Code) */}
-      <section className="rounded-2xl border border-[var(--student-soft-border)] bg-white shadow-2xs">
+      {/* Row 5: Collapsible Administrative Section (Join Class + Parent Link Code) */}
+      <section className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] shadow-2xs">
         <button
           type="button"
           onClick={() => setAdminExpanded((prev) => !prev)}
           aria-expanded={adminExpanded}
-          className="flex w-full items-center justify-between gap-3 px-5 py-4 text-left transition hover:bg-[var(--surface-hover)]"
+          className="flex w-full items-center justify-between gap-3 rounded-2xl px-5 py-4 text-left transition-colors hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
         >
           <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-100 text-slate-600">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)]">
               <Settings2 className="h-4 w-4" />
             </div>
             <div>
-              <h2 className="text-sm font-bold text-slate-900">{t.student.adminToolsTitle}</h2>
-              <p className="text-xs text-slate-500">{t.student.adminToolsExpandHint}</p>
+              <h2 className="text-sm font-bold text-[var(--ink-primary)]">
+                {t.student.adminToolsTitle}
+              </h2>
+              <p className="text-xs text-[var(--ink-muted)]">{t.student.adminToolsExpandHint}</p>
             </div>
           </div>
           <ChevronDown
@@ -859,12 +1171,14 @@ export function StudentOverviewPanel({
         </button>
 
         {adminExpanded && (
-          <div className="grid gap-5 border-t border-[var(--student-soft-border)] p-5 lg:grid-cols-2">
+          <div className="grid gap-5 border-t border-[var(--surface-border)] p-5 lg:grid-cols-2">
             {/* Enrolled Classes & Join Class */}
-            <div className="rounded-xl border border-[var(--student-soft-border)] bg-[var(--student-soft-card)] p-4">
+            <div className="rounded-xl border border-[var(--surface-border)] bg-[var(--student-soft-card)] p-4">
               <div className="mb-3 flex items-center gap-2">
-                <Users className="h-4 w-4 text-emerald-600" />
-                <h3 className="text-sm font-semibold text-slate-900">{t.student.myClassesTitle}</h3>
+                <Users className="h-4 w-4 text-[var(--role-primary)]" />
+                <h3 className="text-sm font-semibold text-[var(--ink-primary)]">
+                  {t.student.myClassesTitle}
+                </h3>
               </div>
 
               {!showColdStartJoinCard && (
@@ -875,12 +1189,12 @@ export function StudentOverviewPanel({
                       value={inviteCode}
                       onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
                       placeholder={t.student.joinClassPlaceholder}
-                      className="flex-1 rounded-xl border border-slate-200 bg-white px-3.5 py-2 font-mono text-xs uppercase focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                      className="flex-1 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3.5 py-2 font-mono text-xs uppercase text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                     />
                     <button
                       type="submit"
                       disabled={joining || !inviteCode.trim()}
-                      className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
                     >
                       <KeyRound className="h-3.5 w-3.5" />
                       <span>{joining ? t.student.joiningClass : t.student.joinClassButton}</span>
@@ -888,34 +1202,38 @@ export function StudentOverviewPanel({
                   </form>
 
                   {joinNotice && (
-                    <p className="mb-3 inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
+                    <p className="mb-3 inline-flex items-center gap-1.5 text-xs font-medium text-[var(--tone-success-ink)]">
                       <CheckCircle2 className="h-4 w-4" />
                       {joinNotice}
                     </p>
                   )}
-                  {joinError && <p className="mb-3 text-xs font-medium text-rose-600">{joinError}</p>}
+                  {joinError && (
+                    <p className="mb-3 text-xs font-medium text-[var(--tone-danger-ink)]">
+                      {joinError}
+                    </p>
+                  )}
                 </>
               )}
 
               {enrolledClasses.length === 0 ? (
-                <p className="text-xs text-slate-500">{t.student.noEnrolledClasses}</p>
+                <p className="text-xs text-[var(--ink-muted)]">{t.student.noEnrolledClasses}</p>
               ) : (
                 <div className="space-y-2">
                   {enrolledClasses.map((cls) => (
                     <div
                       key={cls.id}
-                      className="flex items-center justify-between rounded-xl border border-[var(--student-soft-border)] bg-white p-3"
+                      className="flex items-center justify-between rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-3"
                     >
                       <div>
-                        <p className="text-xs font-semibold text-slate-900">
+                        <p className="text-xs font-semibold text-[var(--ink-primary)]">
                           {pick(cls.className, cls.classNameEn)}
                         </p>
-                        <p className="text-[11px] text-slate-500">
+                        <p className="text-[11px] text-[var(--ink-muted)]">
                           {t.stages[cls.stage]} · {formatGradeLevel(cls.gradeLevel, locale)} ·{" "}
                           {cls.academicYear}
                         </p>
                       </div>
-                      <span className="text-xs font-medium text-emerald-700 tabular-nums">
+                      <span className="text-xs font-medium text-[var(--role-soft-ink)] tabular-nums">
                         {cls.studentCount} {t.common.studentsUnit}
                       </span>
                     </div>
@@ -925,14 +1243,14 @@ export function StudentOverviewPanel({
             </div>
 
             {/* Parent Link Code */}
-            <div className="rounded-xl border border-[var(--student-soft-border)] bg-[var(--student-soft-card)] p-4">
+            <div className="rounded-xl border border-[var(--surface-border)] bg-[var(--student-soft-card)] p-4">
               <div className="mb-2 flex items-center gap-2">
-                <Link2 className="h-4 w-4 text-emerald-600" />
-                <h3 className="text-sm font-semibold text-slate-900">
+                <Link2 className="h-4 w-4 text-[var(--role-primary)]" />
+                <h3 className="text-sm font-semibold text-[var(--ink-primary)]">
                   {t.student.parentLinkTitle}
                 </h3>
               </div>
-              <p className="text-xs leading-relaxed text-slate-500">
+              <p className="text-xs leading-relaxed text-[var(--ink-secondary)]">
                 {t.student.parentLinkSubtitle}
               </p>
 
@@ -941,7 +1259,7 @@ export function StudentOverviewPanel({
                   type="button"
                   disabled={generatingLink}
                   onClick={() => void handleGenerateParentLinkCode()}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white transition hover:bg-slate-800 disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
                 >
                   <Link2 className="h-3.5 w-3.5" />
                   <span>
@@ -950,22 +1268,26 @@ export function StudentOverviewPanel({
                 </button>
               </div>
 
-              {linkError && <p className="mt-2.5 text-xs font-medium text-rose-600">{linkError}</p>}
+              {linkError && (
+                <p className="mt-2.5 text-xs font-medium text-[var(--tone-danger-ink)]">
+                  {linkError}
+                </p>
+              )}
 
               {displayedLinkCode && (
-                <div className="mt-3 flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3">
+                <div className="mt-3 flex items-center justify-between rounded-xl border border-[var(--role-border)] bg-[var(--role-soft)] px-4 py-3">
                   <div>
-                    <p className="text-[11px] font-medium text-emerald-700">
+                    <p className="text-[11px] font-medium text-[var(--role-soft-ink)]">
                       {t.student.activeLinkCodeLabel}
                     </p>
-                    <code className="mt-0.5 block font-mono text-base font-bold tracking-wider text-emerald-900 tabular-nums">
+                    <code className="mt-0.5 block font-mono text-base font-bold tracking-wider text-[var(--ink-primary)] tabular-nums">
                       {displayedLinkCode}
                     </code>
                   </div>
                   <button
                     type="button"
                     onClick={() => handleCopy(displayedLinkCode)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-white px-3 py-1.5 text-xs font-medium text-emerald-700 hover:bg-emerald-50"
+                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--surface-card)] px-3 py-1.5 text-xs font-medium text-[var(--role-soft-ink)] transition-colors hover:bg-[var(--surface-hover)]"
                   >
                     <Copy className="h-3.5 w-3.5" />
                     <span>
