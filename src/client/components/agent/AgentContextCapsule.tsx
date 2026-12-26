@@ -1,7 +1,9 @@
 import {
+  AtSign,
   ChevronDown,
   ChevronUp,
   Layers,
+  Plus,
   RotateCcw,
   School,
   Sparkles,
@@ -12,6 +14,7 @@ import { useId, useState } from "react";
 import type { AgentContextPayload, AgentFocusedEntity } from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
 import { getEntityKey } from "../../lib/agent-store";
+import { isManuallyAttachedEntity } from "../../lib/composer-commands";
 
 interface AgentContextCapsuleProps {
   context: AgentContextPayload;
@@ -21,6 +24,10 @@ interface AgentContextCapsuleProps {
   onDetach: (key: string) => void;
   onRestoreAll: () => void;
   onFocusEntity: (key: string | null) => void;
+  /** 点击 `+` 按钮打开统一跨实体检索浮层 */
+  onOpenEntityPicker?: () => void;
+  /** 当前实体搜索浮层是否已打开 */
+  entityPickerOpen?: boolean;
 }
 
 export function AgentContextCapsule({
@@ -31,8 +38,11 @@ export function AgentContextCapsule({
   onDetach,
   onRestoreAll,
   onFocusEntity,
+  onOpenEntityPicker,
+  entityPickerOpen = false,
 }: AgentContextCapsuleProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
+  const isEn = locale === "en";
   const contentId = useId();
   const [expanded, setExpanded] = useState(true);
 
@@ -68,17 +78,38 @@ export function AgentContextCapsule({
           )}
         </button>
 
-        {hasDetached && (
-          <button
-            type="button"
-            onClick={onRestoreAll}
-            data-testid="agent-context-restore-all"
-            className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-medium text-[var(--role-primary)] transition hover:bg-[var(--role-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
-          >
-            <RotateCcw className="h-3 w-3" />
-            <span>{t.agent.contextRestoreAllBtn}</span>
-          </button>
-        )}
+        <div className="flex shrink-0 items-center gap-1">
+          {onOpenEntityPicker && (
+            <button
+              type="button"
+              onClick={onOpenEntityPicker}
+              aria-expanded={entityPickerOpen}
+              aria-label={isEn ? "Attach entity to context" : "检索并附加跨页实体"}
+              title={isEn ? "Search & attach entity (@)" : "检索并附加跨页实体（@）"}
+              data-testid="agent-context-add-entity-btn"
+              className={`inline-flex shrink-0 items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                entityPickerOpen
+                  ? "border-[var(--role-primary)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
+                  : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] hover:text-[var(--role-soft-ink)]"
+              }`}
+            >
+              <Plus className="h-3 w-3" aria-hidden="true" />
+              <span>{isEn ? "Attach" : "引用"}</span>
+            </button>
+          )}
+
+          {hasDetached && (
+            <button
+              type="button"
+              onClick={onRestoreAll}
+              data-testid="agent-context-restore-all"
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-medium text-[var(--role-primary)] transition hover:bg-[var(--role-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+            >
+              <RotateCcw className="h-3 w-3" />
+              <span>{t.agent.contextRestoreAllBtn}</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {expanded && (
@@ -138,20 +169,30 @@ export function AgentContextCapsule({
             </span>
           )}
 
-          {/* Focused Business Entities */}
+          {/* Focused & Manually Attached Business Entities */}
           {(context.entities ?? []).map((ent) => {
             const key = getEntityKey(ent);
             const isFocused = focusedEntityKey === key;
+            const isManual = isManuallyAttachedEntity(ent);
             return (
               <span
                 key={key}
                 data-testid={`agent-context-entity-${ent.type}`}
+                data-manual-attached={isManual ? "true" : "false"}
                 className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition ${
                   isFocused
                     ? "border-[var(--role-primary)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
-                    : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)]"
+                    : isManual
+                      ? "border-[var(--role-border)] bg-[var(--role-soft)]/55 text-[var(--role-soft-ink)]"
+                      : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)]"
                 }`}
               >
+                {isManual && (
+                  <AtSign
+                    className="h-3 w-3 shrink-0 text-[var(--role-primary)]"
+                    aria-hidden="true"
+                  />
+                )}
                 <button
                   type="button"
                   onClick={() => onFocusEntity(isFocused ? null : key)}

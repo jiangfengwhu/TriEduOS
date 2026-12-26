@@ -66,6 +66,7 @@ import { FileUploadDropzone } from "../ui/FileUploadDropzone";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
 import { EmptyState } from "../ui/EmptyState";
 import { CardListSkeleton, ContentFadeIn } from "../ui/Skeleton";
+import { InlineAIPolishTextarea } from "../common/InlineAIPolishTextarea";
 
 const LazyPdfAnnotatorViewer = lazy(() => import("../textbooks/PdfAnnotatorViewer"));
 
@@ -1313,10 +1314,13 @@ export function LessonPrepStudio({
                 <label className="mb-1 block text-xs font-semibold text-slate-700">
                   {t.teacher.lpObjectivesTitle}
                 </label>
-                <textarea
+                <InlineAIPolishTextarea
                   rows={4}
                   value={objectivesText}
-                  onChange={(e) => setObjectivesText(e.target.value)}
+                  onValueChange={setObjectivesText}
+                  aiSettings={aiSettings}
+                  contextHint={locale === "en" ? "Lesson Plan Learning Objectives" : "教案教学目标"}
+                  testId="lesson-prep-objectives-polish"
                   className="w-full rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-xs leading-relaxed focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                 />
               </div>
@@ -1324,10 +1328,13 @@ export function LessonPrepStudio({
                 <label className="mb-1 block text-xs font-semibold text-slate-700">
                   {t.teacher.lpKeyPointsTitle}
                 </label>
-                <textarea
+                <InlineAIPolishTextarea
                   rows={4}
                   value={keyPointsText}
-                  onChange={(e) => setKeyPointsText(e.target.value)}
+                  onValueChange={setKeyPointsText}
+                  aiSettings={aiSettings}
+                  contextHint={locale === "en" ? "Lesson Plan Key Teaching Points" : "教案教学重点"}
+                  testId="lesson-prep-keypoints-polish"
                   className="w-full rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-xs leading-relaxed focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                 />
               </div>
@@ -1335,10 +1342,13 @@ export function LessonPrepStudio({
                 <label className="mb-1 block text-xs font-semibold text-slate-700">
                   {t.teacher.lpDifficultPointsTitle}
                 </label>
-                <textarea
+                <InlineAIPolishTextarea
                   rows={4}
                   value={difficultPointsText}
-                  onChange={(e) => setDifficultPointsText(e.target.value)}
+                  onValueChange={setDifficultPointsText}
+                  aiSettings={aiSettings}
+                  contextHint={locale === "en" ? "Lesson Plan Difficult Teaching Points" : "教案教学难点"}
+                  testId="lesson-prep-difficult-polish"
                   className="w-full rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-xs leading-relaxed focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                 />
               </div>
@@ -1626,11 +1636,14 @@ export function LessonPrepStudio({
               <label className="mb-1 block text-xs font-medium text-slate-600">
                 {t.teacher.lpNotesLabel}
               </label>
-              <input
-                type="text"
+              <InlineAIPolishTextarea
+                rows={2}
                 value={notes}
-                onChange={(e) => setNotes(e.target.value)}
+                onValueChange={setNotes}
+                aiSettings={aiSettings}
                 placeholder={t.teacher.lpNotesPlaceholder}
+                contextHint={locale === "en" ? "Lesson Plan Teaching Notes" : "教案备注与课堂反思"}
+                testId="lesson-prep-notes-polish"
                 className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
               />
             </div>

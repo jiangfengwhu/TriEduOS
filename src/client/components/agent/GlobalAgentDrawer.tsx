@@ -48,6 +48,7 @@ import type {
   AgentRunStepItem,
   CourseItem,
   StudentAssignmentDetail,
+  UserRole,
   WorkspaceRole,
 } from "../../../shared/types";
 import {
@@ -64,15 +65,35 @@ import {
   buildDynamicQuickPrompts,
   type AgentContextActionChip,
 } from "../../lib/agent-prompts";
-import { isRunActiveStatus } from "../../lib/agent-store";
+import { getEntityKey, isRunActiveStatus } from "../../lib/agent-store";
 import { listAgentAuditLogsApi } from "../../lib/api";
+import {
+  applyMentionSelection,
+  applySlashSelection,
+  detectComposerTrigger,
+  getSlashCommandsForRole,
+  mapSearchItemToAgentEntity,
+  MENTION_SEARCH_DEBOUNCE_MS,
+  type SlashCommandItem,
+} from "../../lib/composer-commands";
 import { safeScrollIntoView } from "../../lib/motion";
+import {
+  searchGlobalEntities,
+  type GlobalSearchGroup,
+  type GlobalSearchItem,
+} from "../../lib/search-api";
+import { isAbortError } from "../../lib/useAsyncResource";
 import { ChatComposer } from "../chat/ChatComposer";
 import { ThinkingBubble } from "../chat/ThinkingBubble";
 import { getPreferredScrollBehavior, useChatScroll } from "../chat/useChatScroll";
 import { EmptyState } from "../ui/EmptyState";
 import { RichContentRenderer } from "../ui/RichContentRenderer";
 import { CardListSkeleton, ContentFadeIn } from "../ui/Skeleton";
+import {
+  AgentManualEntityPicker,
+  AgentMentionPopover,
+  AgentSlashCommandPopover,
+} from "./AgentComposerPopovers";
 import { AgentContextCapsule } from "./AgentContextCapsule";
 import { AgentExecutionTrace } from "./AgentExecutionTrace";
 import { AgentHitlActionCard } from "./AgentHitlActionCard";
@@ -436,6 +457,8 @@ interface AgentDrawerComposerProps {
   accent: "emerald" | "indigo" | "amber";
   sending: boolean;
   latestActiveRunId: string | null;
+  userRole: UserRole;
+  attachedEntityKeys: ReadonlySet<string>;
   onSubmitted: () => void;
 }
 
@@ -444,11 +467,214 @@ const AgentDrawerComposer = memo(function AgentDrawerComposer({
   accent,
   sending,
   latestActiveRunId,
+  userRole,
+  attachedEntityKeys,
   onSubmitted,
 }: AgentDrawerComposerProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
+  const isEn = locale === "en";
   const draftInput = useGlobalAgentDraft();
-  const { setDraftInput, sendMessage, cancelRun } = useGlobalAgentActions();
+  const { setDraftInput, sendMessage, cancelRun, attachContextEntity } = useGlobalAgentActions();
+
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const [caretPos, setCaretPos] = useState(0);
+  const [isComposing, setIsComposing] = useState(false);
+  const [dismissedSig, setDismissedSig] = useState<string | null>(null);
+  const [activeIndex, setActiveIndex] = useState(0);
+
+  // `@` 跨实体检索状态
+  const [mentionGroups, setMentionGroups] = useState<GlobalSearchGroup[]>([]);
+  const [mentionFlatItems, setMentionFlatItems] = useState<GlobalSearchItem[]>([]);
+  const [mentionLoading, setMentionLoading] = useState(false);
+  const [mentionError, setMentionError] = useState<string | null>(null);
+  const mentionSeqRef = useRef(0);
+
+  const rawTrigger = useMemo(
+    () => detectComposerTrigger(draftInput, caretPos, isComposing),
+    [draftInput, caretPos, isComposing],
+  );
+
+  const triggerSig = rawTrigger
+    ? `${rawTrigger.kind}:${rawTrigger.start}:${rawTrigger.query}`
+    : null;
+
+  const activeTrigger = triggerSig && triggerSig !== dismissedSig ? rawTrigger : null;
+
+  const slashCommands = useMemo(() => {
+    if (activeTrigger?.kind !== "slash") return [];
+    return getSlashCommandsForRole(userRole, locale, activeTrigger.query);
+  }, [activeTrigger, userRole, locale]);
+
+  // 触发词变化时重置键盘高亮游标
+  useEffect(() => {
+    setActiveIndex(0);
+  }, [triggerSig]);
+
+  // 当 `@` 触发激活时，防抖调用后端 GET /api/search（带 AbortController 与序号防竞态）
+  useEffect(() => {
+    if (activeTrigger?.kind !== "mention") {
+      setMentionGroups([]);
+      setMentionFlatItems([]);
+      setMentionLoading(false);
+      setMentionError(null);
+      return;
+    }
+
+    const trimmed = activeTrigger.query.trim();
+    if (!trimmed) {
+      setMentionGroups([]);
+      setMentionFlatItems([]);
+      setMentionLoading(false);
+      setMentionError(null);
+      return;
+    }
+
+    const controller = new AbortController();
+    const mySeq = ++mentionSeqRef.current;
+    setMentionLoading(true);
+    setMentionError(null);
+
+    const timer = window.setTimeout(() => {
+      void searchGlobalEntities(trimmed, { limit: 5, signal: controller.signal })
+        .then((res) => {
+          if (mentionSeqRef.current !== mySeq || controller.signal.aborted) return;
+          setMentionGroups(res.groups ?? []);
+          setMentionFlatItems(res.items ?? []);
+          setActiveIndex(0);
+        })
+        .catch((err) => {
+          if (isAbortError(err) || mentionSeqRef.current !== mySeq) return;
+          setMentionGroups([]);
+          setMentionFlatItems([]);
+          setMentionError(
+            isEn ? "Failed to search entities. Please retry." : "实体检索失败，请稍后重试。",
+          );
+        })
+        .finally(() => {
+          if (mentionSeqRef.current === mySeq && !controller.signal.aborted) {
+            setMentionLoading(false);
+          }
+        });
+    }, MENTION_SEARCH_DEBOUNCE_MS);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [activeTrigger?.kind, activeTrigger?.query, isEn]);
+
+  const restoreCaretAfterUpdate = useCallback((nextCaret: number) => {
+    window.requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(nextCaret, nextCaret);
+      setCaretPos(nextCaret);
+    });
+  }, []);
+
+  const handleSelectMention = useCallback(
+    (item: GlobalSearchItem) => {
+      if (!activeTrigger || activeTrigger.kind !== "mention") return;
+      attachContextEntity(mapSearchItemToAgentEntity(item, locale));
+      const { nextValue, nextCaret } = applyMentionSelection(draftInput, activeTrigger);
+      setDraftInput(nextValue);
+      setDismissedSig(null);
+      setActiveIndex(0);
+      restoreCaretAfterUpdate(nextCaret);
+    },
+    [activeTrigger, attachContextEntity, draftInput, locale, restoreCaretAfterUpdate, setDraftInput],
+  );
+
+  const handleSelectSlash = useCallback(
+    (cmd: SlashCommandItem) => {
+      if (!activeTrigger || activeTrigger.kind !== "slash") return;
+      const { nextValue, nextCaret } = applySlashSelection(draftInput, activeTrigger, cmd, locale);
+      setDraftInput(nextValue);
+      setDismissedSig(null);
+      setActiveIndex(0);
+      restoreCaretAfterUpdate(nextCaret);
+    },
+    [activeTrigger, draftInput, locale, restoreCaretAfterUpdate, setDraftInput],
+  );
+
+  const handleClosePopover = useCallback(() => {
+    if (triggerSig) {
+      setDismissedSig(triggerSig);
+    }
+  }, [triggerSig]);
+
+  const handleKeyDownIntercept = useCallback(
+    (e: ReactKeyboardEvent<HTMLTextAreaElement>, meta: { isComposing: boolean }): boolean => {
+      if (meta.isComposing || !activeTrigger) return false;
+
+      if (e.key === "Escape") {
+        e.preventDefault();
+        handleClosePopover();
+        return true;
+      }
+
+      if (activeTrigger.kind === "mention") {
+        if (mentionFlatItems.length === 0) return false;
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          setActiveIndex((prev) => (prev + 1) % mentionFlatItems.length);
+          return true;
+        }
+        if (e.key === "ArrowUp") {
+          e.preventDefault();
+          setActiveIndex((prev) => (prev - 1 + mentionFlatItems.length) % mentionFlatItems.length);
+          return true;
+        }
+        if (e.key === "Enter" && !e.shiftKey) {
+          e.preventDefault();
+          const target = mentionFlatItems[activeIndex];
+          if (target) handleSelectMention(target);
+          return true;
+        }
+        return false;
+      }
+
+      if (activeTrigger.kind === "slash") {
+        if (slashCommands.length === 0) return false;
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          setActiveIndex((prev) => (prev + 1) % slashCommands.length);
+          return true;
+        }
+        if (e.key === "ArrowUp") {
+          e.preventDefault();
+          setActiveIndex((prev) => (prev - 1 + slashCommands.length) % slashCommands.length);
+          return true;
+        }
+        if (e.key === "Enter" && !e.shiftKey) {
+          e.preventDefault();
+          const target = slashCommands[activeIndex];
+          if (target) handleSelectSlash(target);
+          return true;
+        }
+      }
+
+      return false;
+    },
+    [
+      activeIndex,
+      activeTrigger,
+      handleClosePopover,
+      handleSelectMention,
+      handleSelectSlash,
+      mentionFlatItems,
+      slashCommands,
+    ],
+  );
+
+  const handleSelectionOrValueChange = useCallback(
+    (_nextValue: string, selectionStart: number, meta: { isComposing: boolean }) => {
+      setIsComposing(meta.isComposing);
+      setCaretPos(selectionStart);
+    },
+    [],
+  );
 
   const handleSubmit = useCallback(() => {
     void sendMessage().then(() => onSubmitted());
@@ -458,6 +684,38 @@ const AgentDrawerComposer = memo(function AgentDrawerComposer({
     () => (latestActiveRunId ? () => void cancelRun(latestActiveRunId) : undefined),
     [cancelRun, latestActiveRunId],
   );
+
+  const popupSlot = activeTrigger ? (
+    activeTrigger.kind === "mention" ? (
+      <AgentMentionPopover
+        query={activeTrigger.query}
+        groups={mentionGroups}
+        flatItems={mentionFlatItems}
+        activeIndex={activeIndex}
+        loading={mentionLoading}
+        error={mentionError}
+        attachedEntityKeys={attachedEntityKeys}
+        locale={locale}
+        onSelect={handleSelectMention}
+        onHighlight={setActiveIndex}
+        onClose={handleClosePopover}
+      />
+    ) : (
+      <AgentSlashCommandPopover
+        query={activeTrigger.query}
+        commands={slashCommands}
+        activeIndex={activeIndex}
+        locale={locale}
+        onSelect={handleSelectSlash}
+        onHighlight={setActiveIndex}
+        onClose={handleClosePopover}
+      />
+    )
+  ) : null;
+
+  const enhancedHint = isEn
+    ? `${t.ai.composerHint} · Type @ to reference entities, / for commands`
+    : `${t.ai.composerHint} · 输入 @ 引用跨页实体，输入 / 唤起快捷指令`;
 
   return (
     <ChatComposer
@@ -469,9 +727,14 @@ const AgentDrawerComposer = memo(function AgentDrawerComposer({
       sendLabel={t.ai.send}
       sendingLabel={t.ai.sending}
       stopLabel={t.agent.cancelRunBtn}
-      hintText={t.ai.composerHint}
+      hintText={enhancedHint}
       sending={sending || Boolean(latestActiveRunId)}
       accent={accent}
+      textareaRef={textareaRef}
+      popupSlot={popupSlot}
+      onKeyDownIntercept={handleKeyDownIntercept}
+      onSelectionOrValueChange={handleSelectionOrValueChange}
+      onCompositionStateChange={setIsComposing}
     />
   );
 });
@@ -523,6 +786,7 @@ function GlobalAgentDrawerContent({
   const { locale, t } = useI18n();
   const {
     role,
+    userRole,
     drawerMode,
     runningCount,
     pendingActionCount,
@@ -578,6 +842,7 @@ function GlobalAgentDrawerContent({
     clearRestoredNotice,
     clearWorkspaceActionNotice,
     clearError,
+    attachContextEntity,
     detachContextKey,
     restoreAllContext,
     setFocusedEntityKey,
@@ -587,6 +852,7 @@ function GlobalAgentDrawerContent({
   } = useGlobalAgentActions();
 
   const [showSessionsMenu, setShowSessionsMenu] = useState(false);
+  const [entityPickerOpen, setEntityPickerOpen] = useState(false);
   const [agentSubView, setAgentSubView] = useState<AgentDrawerSubView>("chat");
   const [sessionSearchInput, setSessionSearchInput] = useState("");
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
@@ -612,6 +878,11 @@ function GlobalAgentDrawerContent({
     : isParent
       ? "amber"
       : "indigo";
+
+  const attachedEntityKeys = useMemo(
+    () => new Set((agentContext.entities ?? []).map((ent) => getEntityKey(ent))),
+    [agentContext.entities],
+  );
 
   const latestActiveRun = useMemo(
     () => [...runs].reverse().find((r) => isRunActiveStatus(r.status)) ?? null,
@@ -1301,6 +1572,17 @@ function GlobalAgentDrawerContent({
           onDetach={detachContextKey}
           onRestoreAll={restoreAllContext}
           onFocusEntity={setFocusedEntityKey}
+          onOpenEntityPicker={() => setEntityPickerOpen((v) => !v)}
+          entityPickerOpen={entityPickerOpen}
+        />
+
+        {/* Manual Cross-Entity Search Picker (opened via `+` button) */}
+        <AgentManualEntityPicker
+          open={entityPickerOpen}
+          locale={locale}
+          attachedEntityKeys={attachedEntityKeys}
+          onAttachEntity={attachContextEntity}
+          onClose={() => setEntityPickerOpen(false)}
         />
 
         {/* Session Switcher Dropdown (Agent Mode) */}
@@ -1945,6 +2227,8 @@ function GlobalAgentDrawerContent({
                 accent={accent}
                 sending={sending}
                 latestActiveRunId={latestActiveRun?.id ?? null}
+                userRole={userRole}
+                attachedEntityKeys={attachedEntityKeys}
                 onSubmitted={handleComposerSubmitted}
               />
             </div>
