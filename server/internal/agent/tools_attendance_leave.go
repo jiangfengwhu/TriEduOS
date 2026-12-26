@@ -31,6 +31,8 @@ func recordClassAttendanceTool() *ToolDefinition {
 			Properties: map[string]*JSONSchema{
 				"classId":                  {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "班级 ID"},
 				"recordDate":               {Type: "string", Pattern: `^\d{4}-\d{2}-\d{2}$`, Description: "考勤日期（YYYY-MM-DD）"},
+				"timetableSlotId":          {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "可选，按节次考勤或筛选时的课表节次 ID"},
+				"periodLabel":              {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "可选，节次标签（如“第3节 数学”）"},
 				"notifyGuardiansOnAnomaly": {Type: "boolean", Description: "迟到/缺勤异常时是否通知家长"},
 				"records": {
 					Type:        "array",
@@ -63,6 +65,8 @@ func recordClassAttendanceTool() *ToolDefinition {
 		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
 			classID := strArg(args, "classId")
 			recDate := strArg(args, "recordDate")
+			slotID := strArg(args, "timetableSlotId")
+			periodLabel := strArg(args, "periodLabel")
 			rawRecs, hasRecs := toAnySlice(args["records"])
 			isWrite := hasRecs && len(rawRecs) > 0
 
@@ -80,17 +84,35 @@ func recordClassAttendanceTool() *ToolDefinition {
 						})
 					}
 				}
-				resp, err = execCtx.Services.AttendanceSvc.BulkUpsertAttendance(
-					ctx,
-					execCtx.User,
-					classID,
-					recDate,
-					entries,
-					boolArg(args, "notifyGuardiansOnAnomaly", false),
-				)
+				if slotID != "" || periodLabel != "" {
+					resp, err = execCtx.Services.AttendanceSvc.BulkUpsertAttendanceForSlot(
+						ctx,
+						execCtx.User,
+						classID,
+						recDate,
+						slotID,
+						periodLabel,
+						entries,
+						boolArg(args, "notifyGuardiansOnAnomaly", false),
+					)
+				} else {
+					resp, err = execCtx.Services.AttendanceSvc.BulkUpsertAttendance(
+						ctx,
+						execCtx.User,
+						classID,
+						recDate,
+						entries,
+						boolArg(args, "notifyGuardiansOnAnomaly", false),
+					)
+				}
 			} else {
+				var slotIDPtr *string
+				if slotID != "" {
+					slotIDPtr = &slotID
+				}
 				resp, err = execCtx.Services.AttendanceSvc.GetClassAttendance(ctx, execCtx.User, classID, service.AttendanceQueryOptions{
-					Date: recDate,
+					Date:            recDate,
+					TimetableSlotID: slotIDPtr,
 				})
 			}
 			if err != nil {
@@ -112,21 +134,37 @@ func recordClassAttendanceTool() *ToolDefinition {
 				if sub == "" {
 					sub = r.Status
 				}
+				if strings.TrimSpace(r.PeriodLabel) != "" {
+					sub = fmt.Sprintf("%s · %s", strings.TrimSpace(r.PeriodLabel), sub)
+				}
+				itemMeta := map[string]any{"studentId": r.StudentID, "status": r.Status}
+				if strings.TrimSpace(r.TimetableSlotID) != "" {
+					itemMeta["timetableSlotId"] = r.TimetableSlotID
+				}
+				if strings.TrimSpace(r.PeriodLabel) != "" {
+					itemMeta["periodLabel"] = r.PeriodLabel
+				}
 				mapped = append(mapped, ResultCardItem{
 					ID:       r.ID,
 					Title:    fmt.Sprintf("%s (%s)", r.StudentName, r.RecordDate),
 					Subtitle: sub,
 					Badge:    r.Status,
-					Meta:     map[string]any{"studentId": r.StudentID, "status": r.Status},
+					Meta:     itemMeta,
 				})
 			}
 			items, total, truncated := TruncateItems(mapped, execCtx.MaxListItems)
 			tCopy := total
-			title := "班级考勤记录"
-			summary := fmt.Sprintf("共查询到 %d 条考勤记录，异常 %d 条。", total, anomalyCount)
+			periodSuffix := ""
+			if periodLabel != "" {
+				periodSuffix = " · " + periodLabel
+			} else if slotID != "" {
+				periodSuffix = " · 节次 " + slotID
+			}
+			title := "班级考勤记录" + periodSuffix
+			summary := fmt.Sprintf("共查询到 %d 条考勤记录%s，异常 %d 条。", total, periodSuffix, anomalyCount)
 			if isWrite {
-				title = fmt.Sprintf("班级考勤已登记（%s）", recDate)
-				summary = fmt.Sprintf("已完成 %d 名学生考勤登记，异常（迟到/缺勤）%d 人。", len(rawRecs), anomalyCount)
+				title = fmt.Sprintf("班级考勤已登记（%s%s）", recDate, periodSuffix)
+				summary = fmt.Sprintf("已完成 %d 名学生考勤登记%s，异常（迟到/缺勤）%d 人。", len(rawRecs), periodSuffix, anomalyCount)
 			}
 			tone := "success"
 			if anomalyCount > 0 {

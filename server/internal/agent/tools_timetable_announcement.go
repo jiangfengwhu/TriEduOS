@@ -17,6 +17,8 @@ import (
 func TimetableAnnouncementTools() []*ToolDefinition {
 	return []*ToolDefinition{
 		getTimetableTool(),
+		listTimetableOverridesTool(),
+		createTimetableDateOverrideTool(),
 		getChildTimetableOverridesTool(),
 		acknowledgeParentAnnouncementTool(),
 		listPendingLeavesAndAnnouncementsTool(),
@@ -51,7 +53,7 @@ func mapTimetableSlotToCardItem(slot repository.TimetableSlot) ResultCardItem {
 func getTimetableTool() *ToolDefinition {
 	return &ToolDefinition{
 		Name:         "get_timetable",
-		Description:  "查询班级、学校或学生个人课表，支持按星期、班级、教室筛选。仅返回当前登录用户有权限访问的课表数据。",
+		Description:  "查询班级、学校或学生个人课表，支持按星期、班级、教室及日期范围筛选（传入 fromDate/toDate 时自动合并单日调代课记录）。仅返回当前登录用户有权限访问的课表数据。",
 		Category:     CategoryTimetableAnnouncement,
 		AllowedRoles: []string{"teacher", "student", "parent", "admin"},
 		RiskLevel:    RiskRead,
@@ -64,6 +66,8 @@ func getTimetableTool() *ToolDefinition {
 				"teacherUserId": {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "教师或管理员按任课教师筛选课表"},
 				"room":          {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "按教室名称筛选"},
 				"dayOfWeek":     {Type: "string", Enum: []any{"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"}, Description: "按星期筛选"},
+				"fromDate":      {Type: "string", Pattern: `^\d{4}-\d{2}-\d{2}$`, Description: "可选，起始日期（YYYY-MM-DD），传入时合并返回该日期范围内的单日调代课覆盖记录"},
+				"toDate":        {Type: "string", Pattern: `^\d{4}-\d{2}-\d{2}$`, Description: "可选，结束日期（YYYY-MM-DD），传入时合并返回该日期范围内的单日调代课覆盖记录"},
 			},
 		},
 		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {
@@ -85,8 +89,12 @@ func getTimetableTool() *ToolDefinition {
 			classID := strArg(args, "classId")
 			dayFilter := strArg(args, "dayOfWeek")
 			roomFilter := strings.ToLower(strArg(args, "room"))
+			fromDate := strArg(args, "fromDate")
+			toDate := strArg(args, "toDate")
+			includeOverrides := fromDate != "" || toDate != ""
 
 			var slots []repository.TimetableSlot
+			var overrides []repository.TimetableDateOverride
 			var err error
 
 			switch {
@@ -94,6 +102,11 @@ func getTimetableTool() *ToolDefinition {
 				slots, err = execCtx.Services.TimetableSvc.ListClassTimetable(ctx, execCtx.User, classID)
 				if err != nil {
 					return ToolHandlerResult{}, err
+				}
+				if includeOverrides {
+					if ovs, oErr := execCtx.Services.TimetableSvc.ListClassTimetableOverrides(ctx, execCtx.User, classID, fromDate, toDate); oErr == nil {
+						overrides = append(overrides, ovs...)
+					}
 				}
 			case execCtx.User.Role == "student":
 				classes, cErr := execCtx.Services.ClassRepo.ListClassesForUser(ctx, execCtx.User)
@@ -104,6 +117,11 @@ func getTimetableTool() *ToolDefinition {
 					clsSlots, sErr := execCtx.Services.TimetableSvc.ListClassTimetable(ctx, execCtx.User, cls.ID)
 					if sErr == nil {
 						slots = append(slots, clsSlots...)
+					}
+					if includeOverrides {
+						if ovs, oErr := execCtx.Services.TimetableSvc.ListClassTimetableOverrides(ctx, execCtx.User, cls.ID, fromDate, toDate); oErr == nil {
+							overrides = append(overrides, ovs...)
+						}
 					}
 				}
 			case execCtx.User.Role == "parent":
@@ -120,7 +138,7 @@ func getTimetableTool() *ToolDefinition {
 							Summary:  "当前账号尚未绑定子女，暂无可展示的课表。",
 							Items:    []ResultCardItem{},
 							Metrics:  []ResultCardMetric{{Label: "课程节数", Value: 0}},
-							Data:     map[string]any{"slots": []any{}},
+							Data:     map[string]any{"slots": []any{}, "overrides": []any{}},
 						}, nil
 					}
 					targetStudentID = children[0].StudentID
@@ -142,6 +160,11 @@ func getTimetableTool() *ToolDefinition {
 					if sErr == nil {
 						slots = append(slots, clsSlots...)
 					}
+					if includeOverrides {
+						if ovs, oErr := execCtx.Services.TimetableSvc.ListClassTimetableOverrides(ctx, execCtx.User, cls.ID, fromDate, toDate); oErr == nil {
+							overrides = append(overrides, ovs...)
+						}
+					}
 				}
 			default:
 				slots, err = execCtx.Services.TimetableSvc.ListSchoolTimetable(ctx, execCtx.User, service.SchoolTimetableFilters{
@@ -151,6 +174,11 @@ func getTimetableTool() *ToolDefinition {
 				})
 				if err != nil {
 					return ToolHandlerResult{}, err
+				}
+				if includeOverrides {
+					if ovs, oErr := execCtx.Services.TimetableSvc.ListSchoolTimetableOverrides(ctx, execCtx.User, classID, fromDate, toDate); oErr == nil {
+						overrides = append(overrides, ovs...)
+					}
 				}
 			}
 
@@ -165,9 +193,12 @@ func getTimetableTool() *ToolDefinition {
 				filtered = append(filtered, s)
 			}
 
-			mapped := make([]ResultCardItem, 0, len(filtered))
+			mapped := make([]ResultCardItem, 0, len(filtered)+len(overrides))
 			for _, s := range filtered {
 				mapped = append(mapped, mapTimetableSlotToCardItem(s))
+			}
+			for _, ov := range overrides {
+				mapped = append(mapped, mapTimetableOverrideToCardItem(ov))
 			}
 			items, total, truncated := TruncateItems(mapped, execCtx.MaxListItems)
 			tCopy := total
@@ -184,9 +215,31 @@ func getTimetableTool() *ToolDefinition {
 			if uiArtifact.ConflictCount > 0 {
 				conflictTone = "danger"
 			}
-			summary := fmt.Sprintf("共查询到 %d 节课程安排%s。", total, suffix)
+			overrideNote := ""
+			if includeOverrides {
+				overrideNote = fmt.Sprintf("，含 %d 条单日调代课记录", len(overrides))
+			}
+			summary := fmt.Sprintf("共查询到 %d 节课程安排%s%s。", len(filtered), overrideNote, suffix)
 			if uiArtifact.ConflictCount > 0 {
-				summary = fmt.Sprintf("共查询到 %d 节课程安排%s，检测到 %d 处时间冲突。", total, suffix, uiArtifact.ConflictCount)
+				summary = fmt.Sprintf("共查询到 %d 节课程安排%s%s，检测到 %d 处时间冲突。", len(filtered), overrideNote, suffix, uiArtifact.ConflictCount)
+			}
+			metrics := []ResultCardMetric{
+				{Label: "课程节数", Value: len(filtered)},
+				{Label: "当前展示", Value: len(items)},
+				{Label: "冲突检测", Value: uiArtifact.ConflictCount, Unit: "处", Tone: conflictTone},
+			}
+			if includeOverrides {
+				metrics = append(metrics, ResultCardMetric{Label: "单日调代课", Value: len(overrides), Unit: "条"})
+			}
+			data := map[string]any{
+				"slots":         filtered,
+				"totalCount":    total,
+				"conflictCount": uiArtifact.ConflictCount,
+			}
+			if includeOverrides {
+				data["fromDate"] = fromDate
+				data["toDate"] = toDate
+				data["overrides"] = overrides
 			}
 			return ToolHandlerResult{
 				SchemaVersion: uiArtifact.SchemaVersion,
@@ -195,17 +248,13 @@ func getTimetableTool() *ToolDefinition {
 				UIPayload:     uiArtifact.UIPayload,
 				Title:         title,
 				Summary:       summary,
-				Metrics: []ResultCardMetric{
-					{Label: "课程节数", Value: total},
-					{Label: "当前展示", Value: len(items)},
-					{Label: "冲突检测", Value: uiArtifact.ConflictCount, Unit: "处", Tone: conflictTone},
-				},
+				Metrics:       metrics,
 				Items:         items,
 				Actions:       uiArtifact.Actions,
 				FollowUpChips: uiArtifact.FollowUpChips,
 				TotalCount:    &tCopy,
 				Truncated:     truncated,
-				Data:          map[string]any{"slots": filtered, "totalCount": total, "conflictCount": uiArtifact.ConflictCount},
+				Data:          data,
 			}, nil
 		},
 	}
@@ -832,6 +881,407 @@ func acknowledgeParentAnnouncementTool() *ToolDefinition {
 					},
 				},
 				Data: data,
+			}, nil
+		},
+	}
+}
+
+func mapTimetableOverrideToCardItem(ov repository.TimetableDateOverride) ResultCardItem {
+	typeLabel := formatOverrideTypeLabel(ov.OverrideType)
+	timeSpan := strings.TrimSpace(ov.StartTime)
+	if strings.TrimSpace(ov.EndTime) != "" {
+		timeSpan = fmt.Sprintf("%s-%s", strings.TrimSpace(ov.StartTime), strings.TrimSpace(ov.EndTime))
+	}
+	titleParts := []string{ov.OverrideDate}
+	if strings.TrimSpace(ov.PeriodLabel) != "" {
+		titleParts = append(titleParts, strings.TrimSpace(ov.PeriodLabel))
+	}
+	if timeSpan != "" {
+		titleParts = append(titleParts, timeSpan)
+	}
+	if strings.TrimSpace(ov.Subject) != "" {
+		titleParts = append(titleParts, strings.TrimSpace(ov.Subject))
+	}
+	subParts := make([]string, 0, 4)
+	if strings.TrimSpace(ov.ClassName) != "" {
+		subParts = append(subParts, strings.TrimSpace(ov.ClassName))
+	}
+	if strings.TrimSpace(ov.TeacherName) != "" {
+		subParts = append(subParts, "任课："+strings.TrimSpace(ov.TeacherName))
+	}
+	if strings.TrimSpace(ov.Room) != "" {
+		subParts = append(subParts, "教室："+strings.TrimSpace(ov.Room))
+	}
+	if strings.TrimSpace(ov.Reason) != "" {
+		subParts = append(subParts, "说明："+truncateRunes(strings.TrimSpace(ov.Reason), 80))
+	}
+	return ResultCardItem{
+		ID:       ov.ID,
+		Title:    strings.Join(titleParts, " · "),
+		Subtitle: strings.Join(subParts, " · "),
+		Badge:    typeLabel,
+		Meta: map[string]any{
+			"classId":      ov.ClassID,
+			"baseSlotId":   ov.BaseSlotID,
+			"overrideDate": ov.OverrideDate,
+			"overrideType": ov.OverrideType,
+			"subject":      ov.Subject,
+			"room":         ov.Room,
+		},
+	}
+}
+
+func listTimetableOverridesTool() *ToolDefinition {
+	return &ToolDefinition{
+		Name:         "list_timetable_overrides",
+		Description:  "教师或管理员查询指定班级或全校在日期范围内的单日临时调课、代课或停课覆盖记录。",
+		Category:     CategoryTimetableAnnouncement,
+		AllowedRoles: []string{"teacher", "admin"},
+		RiskLevel:    RiskRead,
+		InputSchema: JSONSchema{
+			Type:                 "object",
+			AdditionalProperties: new(false),
+			Properties: map[string]*JSONSchema{
+				"classId":  {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "可选，目标班级 ID；省略时查询本校全部调代课记录"},
+				"fromDate": {Type: "string", Pattern: `^\d{4}-\d{2}-\d{2}$`, Description: "可选，起始日期（YYYY-MM-DD，默认今天）"},
+				"toDate":   {Type: "string", Pattern: `^\d{4}-\d{2}-\d{2}$`, Description: "可选，结束日期（YYYY-MM-DD，默认未来 7 天）"},
+			},
+		},
+		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {
+			if cid := strArg(args, "classId"); cid != "" {
+				return AssertCanReadClass(ctx, execCtx, cid)
+			}
+			return nil
+		},
+		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
+			if execCtx.Services == nil || execCtx.Services.TimetableSvc == nil {
+				return ToolHandlerResult{}, NewGuardError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "单日调代课查询服务暂不可用")
+			}
+			classID := strArg(args, "classId")
+			fromDate := strArg(args, "fromDate")
+			toDate := strArg(args, "toDate")
+			if fromDate == "" && toDate == "" {
+				now := time.Now()
+				fromDate = now.Format("2006-01-02")
+				toDate = now.AddDate(0, 0, 7).Format("2006-01-02")
+			}
+
+			var overrides []repository.TimetableDateOverride
+			var err error
+			if classID != "" {
+				overrides, err = execCtx.Services.TimetableSvc.ListClassTimetableOverrides(ctx, execCtx.User, classID, fromDate, toDate)
+			} else {
+				overrides, err = execCtx.Services.TimetableSvc.ListSchoolTimetableOverrides(ctx, execCtx.User, "", fromDate, toDate)
+			}
+			if err != nil {
+				return ToolHandlerResult{}, err
+			}
+
+			cancelCount, adjustCount := 0, 0
+			mapped := make([]ResultCardItem, 0, len(overrides))
+			for _, ov := range overrides {
+				if strings.EqualFold(ov.OverrideType, "cancelled") || strings.EqualFold(ov.OverrideType, "cancel") {
+					cancelCount++
+				} else {
+					adjustCount++
+				}
+				mapped = append(mapped, mapTimetableOverrideToCardItem(ov))
+			}
+
+			items, total, truncated := TruncateItems(mapped, execCtx.MaxListItems)
+			tCopy := total
+			rangeText := "近期"
+			if fromDate != "" && toDate != "" {
+				rangeText = fmt.Sprintf("%s 至 %s", fromDate, toDate)
+			} else if fromDate != "" {
+				rangeText = fromDate + " 起"
+			} else if toDate != "" {
+				rangeText = "截至 " + toDate
+			}
+			summary := fmt.Sprintf("%s 共查询到 %d 条单日调代课记录（调课/代课 %d 条，停课 %d 条）。", rangeText, total, adjustCount, cancelCount)
+			if total == 0 {
+				summary = fmt.Sprintf("%s 暂无单日临时调课、代课或停课记录。", rangeText)
+			}
+
+			return ToolHandlerResult{
+				CardType: "timetable_overrides",
+				Title:    "单日临时调代课记录",
+				Summary:  summary,
+				Metrics: []ResultCardMetric{
+					{Label: "调代课总数", Value: total, Unit: "条"},
+					{Label: "调课/代课", Value: adjustCount, Unit: "条"},
+					{Label: "停课取消", Value: cancelCount, Unit: "条"},
+				},
+				Items:      items,
+				TotalCount: &tCopy,
+				Truncated:  truncated,
+				Data: map[string]any{
+					"classId":   classID,
+					"fromDate":  fromDate,
+					"toDate":    toDate,
+					"overrides": overrides,
+				},
+			}, nil
+		},
+	}
+}
+
+func isoDateWeekdayShort(dateStr string) string {
+	parsed, err := time.Parse("2006-01-02", strings.TrimSpace(dateStr))
+	if err != nil {
+		return ""
+	}
+	return weekdayShort(parsed)
+}
+
+func createTimetableDateOverrideTool() *ToolDefinition {
+	return &ToolDefinition{
+		Name:                 "create_timetable_date_override",
+		Description:          "【高风险】为指定班级在特定日期创建单日临时调课（reschedule）、代课（substitute）或停课（cancelled）覆盖记录，并自动检测时间冲突与通知学生家长。首次调用需人工二次确认。",
+		Category:             CategoryTimetableAnnouncement,
+		AllowedRoles:         []string{"teacher", "admin"},
+		RiskLevel:            RiskHighRisk,
+		RequiresConfirmation: true,
+		InputSchema: JSONSchema{
+			Type:                 "object",
+			AdditionalProperties: new(false),
+			Required:             []string{"classId", "overrideDate", "overrideType"},
+			Properties: map[string]*JSONSchema{
+				"classId":       {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "目标班级 ID"},
+				"baseSlotId":    {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "可选，被覆盖的原周课表节次 ID"},
+				"overrideDate":  {Type: "string", Pattern: `^\d{4}-\d{2}-\d{2}$`, Description: "生效日期（YYYY-MM-DD）"},
+				"overrideType":  {Type: "string", Enum: []any{"substitute", "reschedule", "cancelled"}, Description: "调整类型：substitute（代课）、reschedule（调课）或 cancelled（停课）"},
+				"teacherUserId": {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "可选，代课或调课后的任课教师 ID"},
+				"periodLabel":   {Type: "string", MaxLength: new(64), Description: "可选，节次标签（如“第3节”）"},
+				"startTime":     {Type: "string", Pattern: `^\d{2}:\d{2}$`, Description: "开始时间（HH:MM；停课或指定 baseSlotId 时可省略）"},
+				"endTime":       {Type: "string", Pattern: `^\d{2}:\d{2}$`, Description: "结束时间（HH:MM；停课或指定 baseSlotId 时可省略）"},
+				"subject":       {Type: "string", MaxLength: new(80), Description: "课程科目（停课或指定 baseSlotId 时可省略）"},
+				"room":          {Type: "string", MaxLength: new(64), Description: "可选，教室名称"},
+				"reason":        {Type: "string", MaxLength: new(300), Description: "可选，调代课或停课原因说明"},
+			},
+		},
+		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {
+			if err := AssertTeacherOwnsClass(ctx, execCtx, strArg(args, "classId")); err != nil {
+				return err
+			}
+			overrideType := strArg(args, "overrideType")
+			startTime := strArg(args, "startTime")
+			endTime := strArg(args, "endTime")
+			if overrideType != "cancelled" && startTime != "" && endTime != "" && startTime >= endTime {
+				return NewGuardError(http.StatusBadRequest, "INVALID_TIME_RANGE", "endTime must be later than startTime")
+			}
+			return nil
+		},
+		BuildConfirmationPreview: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ConfirmationPreview, error) {
+			classID := strArg(args, "classId")
+			baseSlotID := strArg(args, "baseSlotId")
+			overrideDate := strArg(args, "overrideDate")
+			overrideType := strArg(args, "overrideType")
+			typeLabel := formatOverrideTypeLabel(overrideType)
+			startTime := strArg(args, "startTime")
+			endTime := strArg(args, "endTime")
+			subject := strArg(args, "subject")
+			room := strArg(args, "room")
+			periodLabel := strArg(args, "periodLabel")
+			teacherUserID := strArg(args, "teacherUserId")
+			reason := strArg(args, "reason")
+
+			baseSlotDesc := "新增/未绑定原节次"
+			if execCtx.Services != nil && execCtx.Services.TimetableSvc != nil && baseSlotID != "" {
+				if slots, err := execCtx.Services.TimetableSvc.ListClassTimetable(ctx, execCtx.User, classID); err == nil {
+					for _, s := range slots {
+						if s.ID == baseSlotID {
+							baseSlotDesc = fmt.Sprintf("%s %s-%s %s（%s）", s.DayOfWeek, s.StartTime, s.EndTime, s.Subject, fallbackText(s.TeacherName, s.TeacherUserID))
+							if startTime == "" {
+								startTime = s.StartTime
+							}
+							if endTime == "" {
+								endTime = s.EndTime
+							}
+							if subject == "" {
+								subject = s.Subject
+							}
+							if room == "" {
+								room = s.Room
+							}
+							if periodLabel == "" {
+								periodLabel = s.PeriodLabel
+							}
+							if teacherUserID == "" {
+								teacherUserID = s.TeacherUserID
+							}
+							break
+						}
+					}
+				}
+			}
+			if teacherUserID == "" && execCtx.User != nil {
+				teacherUserID = execCtx.User.ID
+			}
+
+			// Pre-flight conflict detection for human confirmation preview
+			conflictCount := 0
+			conflictMsgs := make([]string, 0)
+			if overrideType != "cancelled" && startTime != "" && endTime != "" && execCtx.Services != nil && execCtx.Services.TimetableSvc != nil {
+				dow := isoDateWeekdayShort(overrideDate)
+				if dow != "" {
+					schoolSlots, sErr := execCtx.Services.TimetableSvc.ListSchoolTimetable(ctx, execCtx.User, service.SchoolTimetableFilters{})
+					existingOvs, oErr := execCtx.Services.TimetableSvc.ListSchoolTimetableOverrides(ctx, execCtx.User, "", overrideDate, overrideDate)
+					if sErr == nil {
+						overriddenBaseIDs := map[string]struct{}{}
+						if baseSlotID != "" {
+							overriddenBaseIDs[baseSlotID] = struct{}{}
+						}
+						for _, ov := range existingOvs {
+							if ov.BaseSlotID != nil && *ov.BaseSlotID != "" {
+								overriddenBaseIDs[*ov.BaseSlotID] = struct{}{}
+							}
+						}
+						effective := make([]service.TimetableSlotLike, 0, len(schoolSlots)+len(existingOvs))
+						for _, bs := range schoolSlots {
+							if bs.DayOfWeek != dow {
+								continue
+							}
+							if _, replaced := overriddenBaseIDs[bs.ID]; replaced {
+								continue
+							}
+							effective = append(effective, service.TimetableSlotLike{
+								ID:            bs.ID,
+								ClassID:       bs.ClassID,
+								ClassName:     bs.ClassName,
+								TeacherUserID: bs.TeacherUserID,
+								TeacherName:   bs.TeacherName,
+								DayOfWeek:     bs.DayOfWeek,
+								StartTime:     bs.StartTime,
+								EndTime:       bs.EndTime,
+								Subject:       bs.Subject,
+								Room:          bs.Room,
+							})
+						}
+						if oErr == nil {
+							for _, ov := range existingOvs {
+								if ov.OverrideType == "cancelled" {
+									continue
+								}
+								if baseSlotID != "" && ov.BaseSlotID != nil && *ov.BaseSlotID == baseSlotID {
+									continue
+								}
+								effective = append(effective, service.TimetableSlotLike{
+									ID:            ov.ID,
+									ClassID:       ov.ClassID,
+									ClassName:     ov.ClassName,
+									TeacherUserID: ov.TeacherUserID,
+									TeacherName:   ov.TeacherName,
+									DayOfWeek:     dow,
+									StartTime:     ov.StartTime,
+									EndTime:       ov.EndTime,
+									Subject:       ov.Subject,
+									Room:          ov.Room,
+								})
+							}
+						}
+						conflicts := service.DetectTimetableSlotConflicts(service.TimetableSlotLike{
+							ClassID:       classID,
+							TeacherUserID: teacherUserID,
+							DayOfWeek:     dow,
+							StartTime:     startTime,
+							EndTime:       endTime,
+							Subject:       subject,
+							Room:          room,
+						}, effective, "")
+						conflictCount = len(conflicts)
+						for _, cf := range conflicts {
+							conflictMsgs = append(conflictMsgs, cf.Message)
+						}
+					}
+				}
+			}
+
+			newPlan := fmt.Sprintf("%s %s-%s %s", fallbackText(periodLabel, "单日调整"), fallbackText(startTime, "--:--"), fallbackText(endTime, "--:--"), fallbackText(subject, "待确认科目"))
+			if room != "" {
+				newPlan += " · 教室 " + room
+			}
+			if overrideType == "cancelled" {
+				newPlan = fmt.Sprintf("停课取消（%s）", fallbackText(subject, baseSlotDesc))
+			}
+
+			conflictTone := "success"
+			conflictVal := "无冲突"
+			summary := fmt.Sprintf("即将为班级 %s 在 %s 创建「%s」单日课表覆盖（原节次：%s；新安排：%s），确认后将落库并通知学生与家长。", classID, overrideDate, typeLabel, baseSlotDesc, newPlan)
+			if conflictCount > 0 {
+				conflictTone = "danger"
+				conflictVal = fmt.Sprintf("检测到 %d 处冲突", conflictCount)
+				summary = fmt.Sprintf("【冲突预警】%s 在 %s 创建「%s」存在 %d 处时间冲突（%s）。请调整时间/教师/教室后再确认。", classID, overrideDate, typeLabel, conflictCount, strings.Join(conflictMsgs, "；"))
+			}
+
+			items := []ResultCardItem{
+				{
+					ID:       fallbackText(baseSlotID, overrideDate),
+					Title:    fmt.Sprintf("%s · %s", overrideDate, typeLabel),
+					Subtitle: fmt.Sprintf("原节次：%s → 新安排：%s", baseSlotDesc, newPlan),
+					Badge:    "pending_confirmation",
+				},
+			}
+			if reason != "" {
+				items = append(items, ResultCardItem{
+					ID:       "override_reason",
+					Title:    "调整原因",
+					Subtitle: reason,
+					Badge:    "说明",
+				})
+			}
+			for idx, cm := range conflictMsgs {
+				items = append(items, ResultCardItem{
+					ID:       fmt.Sprintf("conflict_%d", idx+1),
+					Title:    "时间冲突检测",
+					Subtitle: cm,
+					Badge:    "冲突",
+				})
+			}
+
+			return ConfirmationPreview{
+				Title:   fmt.Sprintf("待确认：创建%s安排（%s）", typeLabel, overrideDate),
+				Summary: summary,
+				Metrics: []ResultCardMetric{
+					{Label: "生效日期", Value: overrideDate},
+					{Label: "调整类型", Value: typeLabel},
+					{Label: "冲突检测", Value: conflictVal, Tone: conflictTone},
+				},
+				Items: items,
+			}, nil
+		},
+		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
+			if execCtx.Services == nil || execCtx.Services.TimetableSvc == nil {
+				return ToolHandlerResult{}, NewGuardError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "单日调代课服务暂不可用")
+			}
+			classID := strArg(args, "classId")
+			created, err := execCtx.Services.TimetableSvc.CreateTimetableDateOverride(ctx, execCtx.User, classID, service.CreateTimetableDateOverrideInput{
+				BaseSlotID:    strArg(args, "baseSlotId"),
+				OverrideDate:  strArg(args, "overrideDate"),
+				OverrideType:  strArg(args, "overrideType"),
+				TeacherUserID: strArg(args, "teacherUserId"),
+				PeriodLabel:   strArg(args, "periodLabel"),
+				StartTime:     strArg(args, "startTime"),
+				EndTime:       strArg(args, "endTime"),
+				Subject:       strArg(args, "subject"),
+				Room:          strArg(args, "room"),
+				Reason:        strArg(args, "reason"),
+			})
+			if err != nil {
+				return ToolHandlerResult{}, err
+			}
+			typeLabel := formatOverrideTypeLabel(created.OverrideType)
+			return ToolHandlerResult{
+				CardType: "timetable_override",
+				Title:    fmt.Sprintf("单日%s已生效（%s）", typeLabel, created.OverrideDate),
+				Summary:  fmt.Sprintf("已为班级 %s 在 %s 创建「%s」单日调代课覆盖并推送站内通知。", created.ClassID, created.OverrideDate, typeLabel),
+				Metrics: []ResultCardMetric{
+					{Label: "覆盖记录 ID", Value: created.ID},
+					{Label: "生效日期", Value: created.OverrideDate},
+					{Label: "调整类型", Value: typeLabel, Tone: "success"},
+				},
+				Items: []ResultCardItem{mapTimetableOverrideToCardItem(*created)},
+				Data:  map[string]any{"override": created},
 			}, nil
 		},
 	}

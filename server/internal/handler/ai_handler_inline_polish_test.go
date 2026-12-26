@@ -278,3 +278,201 @@ func TestAIHandler_InlinePolish_RejectsUnknownActionAndStillStripsClientSystem(t
 		}
 	}
 }
+
+func TestAIHandler_DedicatedInlinePolishEndpoint_WhitelistScenariosPlaceholdersAndSSE(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	var (
+		mu              sync.Mutex
+		capturedPayload struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+	)
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var reqBody struct {
+			Stream   bool `json:"stream"`
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.Unmarshal(raw, &reqBody)
+		mu.Lock()
+		capturedPayload.Messages = reqBody.Messages
+		mu.Unlock()
+
+		if reqBody.Stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"尊敬的{{parentName}}，\"}}]}\n\n"))
+			_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"{{studentName}}在{{className}}表现优秀。\"},\"finish_reason\":\"stop\"}]}\n\n"))
+			_, _ = w.Write([]byte("data: [DONE]\n\n"))
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"model": "gpt-4o-mini",
+			"choices": []map[string]any{
+				{
+					"message": map[string]any{
+						"role":    "assistant",
+						"content": "尊敬的{{parentName}}，{{studentName}}在{{className}}表现优秀。",
+					},
+					"finish_reason": "stop",
+				},
+			},
+		})
+	}))
+	defer upstream.Close()
+
+	reg := ai.NewRegistry(config.AIConfig{
+		DefaultProvider: "openai",
+		OpenAIAPIKey:    "sk-inline-polish-dedicated",
+		OpenAIBaseURL:   upstream.URL,
+		OpenAIModel:     "gpt-4o-mini",
+	}, upstream.Client())
+	aiRepo := repository.NewAIRepository(nil)
+	aiSvc := service.NewAIService(reg, aiRepo, nil, nil, nil)
+	authenticator := auth.NewAuthenticator(auth.DefaultSessionCookieName, &aiSecurityStubSessionStore{})
+	h := NewAIHandler(aiSvc, authenticator, false)
+
+	engine := gin.New()
+	h.RegisterRoutes(engine.Group("/api"))
+
+	// 1. Unauthenticated request must return 401
+	unauthRec := doAISecurityRequest(engine, http.MethodPost, "/api/ai/inline-polish", map[string]any{
+		"action":   "polish",
+		"scenario": "grading_feedback",
+		"text":     "作业完成得不错",
+	}, "")
+	if unauthRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthenticated /api/ai/inline-polish, got %d", unauthRec.Code)
+	}
+
+	teacherToken := signTestRoleToken(t, "tch-dedicated-1", "teacher")
+
+	// 2. Invalid action / scenario / language / empty text must return 400
+	invalidCases := []struct {
+		name     string
+		body     map[string]any
+		wantCode string
+	}{
+		{
+			name:     "invalid_action",
+			body:     map[string]any{"action": "hack", "scenario": "grading_feedback", "text": "测试"},
+			wantCode: "INVALID_INLINE_POLISH_ACTION",
+		},
+		{
+			name:     "invalid_scenario",
+			body:     map[string]any{"action": "polish", "scenario": "unknown_scene", "text": "测试"},
+			wantCode: "INVALID_INLINE_POLISH_SCENARIO",
+		},
+		{
+			name:     "invalid_language",
+			body:     map[string]any{"action": "polish", "scenario": "grading_feedback", "language": "fr", "text": "测试"},
+			wantCode: "INVALID_INLINE_POLISH_LANGUAGE",
+		},
+		{
+			name:     "empty_text",
+			body:     map[string]any{"action": "polish", "scenario": "grading_feedback", "text": "   "},
+			wantCode: "INVALID_INLINE_POLISH_TEXT",
+		},
+	}
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := doAISecurityRequest(engine, http.MethodPost, "/api/ai/inline-polish", tc.body, teacherToken)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("expected 400 for %s, got %d body=%s", tc.name, rec.Code, rec.Body.String())
+			}
+			if got := decodeAIErrorCode(t, rec); got != tc.wantCode {
+				t.Fatalf("expected error code %q, got %q", tc.wantCode, got)
+			}
+		})
+	}
+
+	// 3. All 6 whitelisted scenarios succeed with 0 client_system_stripped audit alerts,
+	//    and batch_message explicitly enforces preserving {{parentName}}, {{studentName}}, {{className}}.
+	auditCapture := &auditCaptureHandler{}
+	prevLogger := slog.Default()
+	slog.SetDefault(slog.New(auditCapture))
+	defer slog.SetDefault(prevLogger)
+
+	scenarios := []struct {
+		scenario    string
+		wantSnippet string
+	}{
+		{"lesson_plan", "教案与备课"},
+		{"announcement", "班级或家校公告"},
+		{"grading_feedback", "作业批改评语"},
+		{"return_reason", "作业退回重做"},
+		{"direct_message", "一对一私信"},
+		{"batch_message", "{{parentName}}"},
+	}
+
+	for _, sc := range scenarios {
+		t.Run("scenario_"+sc.scenario, func(t *testing.T) {
+			rec := doAISecurityRequest(engine, http.MethodPost, "/api/ai/inline-polish", map[string]any{
+				"provider": "openai",
+				"action":   "parent_tone",
+				"scenario": sc.scenario,
+				"language": "zh",
+				"text":     "请{{parentName}}提醒{{studentName}}完成{{className}}作业。",
+			}, teacherToken)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("expected 200 OK for scenario=%s, got %d body=%s", sc.scenario, rec.Code, rec.Body.String())
+			}
+
+			mu.Lock()
+			msgs := append([]struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			}(nil), capturedPayload.Messages...)
+			mu.Unlock()
+
+			found := false
+			for _, m := range msgs {
+				if m.Role == "system" && strings.Contains(m.Content, sc.wantSnippet) {
+					if sc.scenario == "batch_message" {
+						if !strings.Contains(m.Content, "{{studentName}}") || !strings.Contains(m.Content, "{{className}}") {
+							t.Fatalf("batch_message prompt missing required placeholders: %s", m.Content)
+						}
+					}
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Fatalf("expected server-constructed system prompt containing %q for scenario=%s, got %+v", sc.wantSnippet, sc.scenario, msgs)
+			}
+		})
+	}
+
+	// 4. SSE streaming mode emits delta and done events
+	sseRec := doAISecurityRequest(engine, http.MethodPost, "/api/ai/inline-polish", map[string]any{
+		"provider": "openai",
+		"action":   "polish",
+		"scenario": "batch_message",
+		"language": "zh",
+		"stream":   true,
+		"text":     "尊敬的{{parentName}}，{{studentName}}表现很好。",
+	}, teacherToken)
+	if sseRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK for SSE inline-polish, got %d body=%s", sseRec.Code, sseRec.Body.String())
+	}
+	if !strings.Contains(sseRec.Header().Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("expected text/event-stream header, got %q", sseRec.Header().Get("Content-Type"))
+	}
+	sseBody := sseRec.Body.String()
+	if !strings.Contains(sseBody, "event: delta") || !strings.Contains(sseBody, "event: done") {
+		t.Fatalf("expected SSE delta and done events, got: %s", sseBody)
+	}
+
+	if stripped := auditCapture.countCategory(string(service.SafetyCategorySystemStrip)); stripped != 0 {
+		t.Fatalf("expected 0 client_system_stripped audit alerts on /api/ai/inline-polish, got %d", stripped)
+	}
+}

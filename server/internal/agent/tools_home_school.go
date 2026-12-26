@@ -2,8 +2,11 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -17,6 +20,7 @@ func HomeSchoolTools() []*ToolDefinition {
 		getChildBehaviorPraiseTool(),
 		listClassStudentsAndParentsTool(),
 		sendHomeSchoolMessageTool(),
+		sendBatchParentMessagesTool(),
 		listAndAckNotificationsTool(),
 	}
 }
@@ -880,6 +884,434 @@ func getChildBehaviorPraiseTool() *ToolDefinition {
 					"positiveCount":  resp.PositiveCount,
 					"needsWorkCount": resp.NeedsWorkCount,
 					"logs":           resp.Logs,
+				},
+			}, nil
+		},
+	}
+}
+
+type resolvedBatchRecipient struct {
+	StudentID   string
+	StudentName string
+	ParentID    string
+	ParentName  string
+	ClassID     string
+	ClassName   string
+}
+
+func resolveBatchParentRecipients(
+	ctx context.Context,
+	args map[string]any,
+	execCtx *ToolExecutionContext,
+) ([]resolvedBatchRecipient, error) {
+	classID := strArg(args, "classId")
+	className := classID
+	if execCtx.Services != nil && execCtx.Services.Pool != nil && classID != "" {
+		var cname string
+		if err := execCtx.Services.Pool.QueryRow(ctx, `SELECT class_name FROM grades_classes WHERE id = $1 LIMIT 1`, classID).Scan(&cname); err == nil && strings.TrimSpace(cname) != "" {
+			className = strings.TrimSpace(cname)
+		}
+	}
+
+	rawRecips, hasExplicit := toAnySlice(args["recipients"])
+	if hasExplicit && len(rawRecips) > 0 {
+		out := make([]resolvedBatchRecipient, 0, len(rawRecips))
+		seen := make(map[string]struct{}, len(rawRecips))
+		for _, item := range rawRecips {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			sid := strings.TrimSpace(mapStr(m, "studentId"))
+			pid := strings.TrimSpace(mapStr(m, "parentId"))
+			cid := strings.TrimSpace(mapStr(m, "classId"))
+			if cid == "" {
+				cid = classID
+			}
+			if sid == "" || pid == "" {
+				continue
+			}
+			key := sid + ":" + pid
+			if _, dup := seen[key]; dup {
+				continue
+			}
+			seen[key] = struct{}{}
+			out = append(out, resolvedBatchRecipient{
+				StudentID:   sid,
+				StudentName: strings.TrimSpace(mapStr(m, "studentName")),
+				ParentID:    pid,
+				ParentName:  strings.TrimSpace(mapStr(m, "parentName")),
+				ClassID:     cid,
+				ClassName:   className,
+			})
+		}
+		// Enrich missing names from DB when pool is available
+		if execCtx.Services != nil && execCtx.Services.Pool != nil && len(out) > 0 {
+			userIDs := make([]string, 0, len(out)*2)
+			for _, r := range out {
+				if r.StudentName == "" {
+					userIDs = append(userIDs, r.StudentID)
+				}
+				if r.ParentName == "" {
+					userIDs = append(userIDs, r.ParentID)
+				}
+			}
+			if len(userIDs) > 0 {
+				nameByID := map[string]string{}
+				if rows, err := execCtx.Services.Pool.Query(ctx, `SELECT id, display_name FROM users WHERE id = ANY($1)`, userIDs); err == nil {
+					for rows.Next() {
+						var uid, dn string
+						if rows.Scan(&uid, &dn) == nil {
+							nameByID[uid] = dn
+						}
+					}
+					rows.Close()
+				}
+				for i := range out {
+					if out[i].StudentName == "" {
+						out[i].StudentName = fallbackText(nameByID[out[i].StudentID], out[i].StudentID)
+					}
+					if out[i].ParentName == "" {
+						out[i].ParentName = fallbackText(nameByID[out[i].ParentID], out[i].ParentID)
+					}
+				}
+			}
+		}
+		return out, nil
+	}
+
+	if execCtx.Services == nil || execCtx.Services.ClassSvc == nil {
+		return nil, NewGuardError(http.StatusBadRequest, "VALIDATION_ERROR", "recipients is required when class student lookup is unavailable")
+	}
+	students, err := execCtx.Services.ClassSvc.ListClassStudents(ctx, execCtx.User, classID)
+	if err != nil {
+		return nil, err
+	}
+	filterStudentIDs := strSliceArg(args, "studentIds")
+	filterSet := make(map[string]struct{}, len(filterStudentIDs))
+	for _, sid := range filterStudentIDs {
+		filterSet[sid] = struct{}{}
+	}
+	targetStudents := make([]repository.ClassStudentSummary, 0, len(students))
+	studentIDs := make([]string, 0, len(students))
+	studentNameByID := make(map[string]string, len(students))
+	for _, stu := range students {
+		if len(filterSet) > 0 {
+			if _, ok := filterSet[stu.StudentID]; !ok {
+				continue
+			}
+		}
+		targetStudents = append(targetStudents, stu)
+		studentIDs = append(studentIDs, stu.StudentID)
+		studentNameByID[stu.StudentID] = stu.DisplayName
+	}
+	if len(studentIDs) == 0 || execCtx.Services.Pool == nil {
+		return nil, nil
+	}
+
+	rows, err := execCtx.Services.Pool.Query(
+		ctx,
+		`SELECT psl.student_user_id, u.id, u.display_name
+		 FROM parent_student_links psl
+		 JOIN users u ON u.id = psl.parent_user_id
+		 WHERE psl.student_user_id = ANY($1)
+		 ORDER BY psl.student_user_id ASC, u.display_name ASC`,
+		studentIDs,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]resolvedBatchRecipient, 0, len(targetStudents))
+	seen := map[string]struct{}{}
+	for rows.Next() {
+		var sid, pid, pname string
+		if rows.Scan(&sid, &pid, &pname) == nil {
+			key := sid + ":" + pid
+			if _, dup := seen[key]; dup {
+				continue
+			}
+			seen[key] = struct{}{}
+			out = append(out, resolvedBatchRecipient{
+				StudentID:   sid,
+				StudentName: fallbackText(studentNameByID[sid], sid),
+				ParentID:    pid,
+				ParentName:  fallbackText(pname, pid),
+				ClassID:     classID,
+				ClassName:   className,
+			})
+		}
+	}
+	return out, nil
+}
+
+func buildBatchMessageIdempotencyKey(
+	confirmationToken string,
+	userID string,
+	classID string,
+	recipients []service.BatchTeacherMessageRecipient,
+	subjectTemplate string,
+	bodyTemplate string,
+) string {
+	token := strings.TrimSpace(confirmationToken)
+	if token != "" {
+		key := "agent_batch_" + token
+		if len(key) <= 128 {
+			return key
+		}
+		sum := sha256.Sum256([]byte(key))
+		return "agent_batch_" + hex.EncodeToString(sum[:24])
+	}
+	pairs := make([]string, 0, len(recipients))
+	for _, r := range recipients {
+		pairs = append(pairs, r.StudentID+":"+r.ParentID)
+	}
+	sort.Strings(pairs)
+	raw := strings.Join([]string{userID, classID, strings.Join(pairs, ","), subjectTemplate, bodyTemplate}, "|")
+	sum := sha256.Sum256([]byte(raw))
+	return "agent_batch_" + hex.EncodeToString(sum[:24])
+}
+
+func sendBatchParentMessagesTool() *ToolDefinition {
+	return &ToolDefinition{
+		Name:                 "send_batch_parent_messages",
+		Description:          "【高风险】教师向本班多位学生家长批量群发个性化私信（支持 {{parentName}}、{{studentName}}、{{className}} 模板变量）。首次调用返回人工确认预览，确认后按确认令牌绑定幂等键安全群发。",
+		Category:             CategoryHomeSchool,
+		AllowedRoles:         []string{"teacher", "admin"},
+		RiskLevel:            RiskHighRisk,
+		RequiresConfirmation: true,
+		InputSchema: JSONSchema{
+			Type:                 "object",
+			AdditionalProperties: new(false),
+			Required:             []string{"classId", "bodyTemplate"},
+			Properties: map[string]*JSONSchema{
+				"classId":         {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "目标班级 ID"},
+				"subjectTemplate": {Type: "string", MaxLength: new(120), Description: "可选，私信主题模板（支持 {{parentName}}、{{studentName}}、{{className}}）"},
+				"bodyTemplate":    {Type: "string", MinLength: new(1), MaxLength: new(2000), Description: "私信正文模板（支持 {{parentName}}、{{studentName}}、{{className}}）"},
+				"locale":          {Type: "string", Enum: []any{"zh-CN", "en"}, Description: "可选，模板渲染语言，默认跟随当前用户语言"},
+				"studentIds":      {Type: "array", MaxItems: new(service.MaxBatchMessageRecipients), Items: &JSONSchema{Type: "string", MinLength: new(1), MaxLength: new(64)}, Description: "可选，仅向指定学生已绑定的家长发送（省略 recipients 与 studentIds 时面向全班已绑定家长）"},
+				"recipients": {
+					Type:        "array",
+					MaxItems:    new(service.MaxBatchMessageRecipients),
+					Description: "可选，显式指定收件人列表（每项包含 studentId 与 parentId）",
+					Items: &JSONSchema{
+						Type:                 "object",
+						AdditionalProperties: new(false),
+						Required:             []string{"studentId", "parentId"},
+						Properties: map[string]*JSONSchema{
+							"studentId":   {Type: "string", MinLength: new(1), MaxLength: new(64)},
+							"parentId":    {Type: "string", MinLength: new(1), MaxLength: new(64)},
+							"classId":     {Type: "string", MinLength: new(1), MaxLength: new(64)},
+							"studentName": {Type: "string", MaxLength: new(80)},
+							"parentName":  {Type: "string", MaxLength: new(80)},
+						},
+					},
+				},
+			},
+		},
+		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {
+			classID := strArg(args, "classId")
+			if err := AssertTeacherOwnsClass(ctx, execCtx, classID); err != nil {
+				return err
+			}
+			if rawRecips, ok := toAnySlice(args["recipients"]); ok {
+				if len(rawRecips) > service.MaxBatchMessageRecipients {
+					return NewGuardError(
+						http.StatusBadRequest,
+						"BATCH_RECIPIENT_LIMIT_EXCEEDED",
+						fmt.Sprintf("A single batch cannot exceed %d recipients", service.MaxBatchMessageRecipients),
+					)
+				}
+				seenClass := map[string]bool{classID: true}
+				for _, item := range rawRecips {
+					if m, ok := item.(map[string]any); ok {
+						if cid := strings.TrimSpace(mapStr(m, "classId")); cid != "" && !seenClass[cid] {
+							seenClass[cid] = true
+							if err := AssertTeacherOwnsClass(ctx, execCtx, cid); err != nil {
+								return err
+							}
+						}
+					}
+				}
+			}
+			return nil
+		},
+		BuildConfirmationPreview: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ConfirmationPreview, error) {
+			classID := strArg(args, "classId")
+			subjectTpl := strArg(args, "subjectTemplate")
+			bodyTpl := strArg(args, "bodyTemplate")
+			locale := strArg(args, "locale")
+			if locale == "" {
+				locale = execCtx.Locale
+			}
+
+			resolved, _ := resolveBatchParentRecipients(ctx, args, execCtx)
+			recipientCount := len(resolved)
+
+			sampleValues := service.BatchTemplateValues{
+				ParentName:  "示例家长",
+				StudentName: "示例学生",
+				ClassName:   classID,
+			}
+			if recipientCount > 0 {
+				sampleValues = service.BatchTemplateValues{
+					ParentName:  resolved[0].ParentName,
+					StudentName: resolved[0].StudentName,
+					ClassName:   resolved[0].ClassName,
+				}
+			}
+			renderedSample := service.RenderBatchMessageTemplate(bodyTpl, locale, sampleValues)
+
+			items := make([]ResultCardItem, 0, min(recipientCount, 5)+2)
+			items = append(items, ResultCardItem{
+				ID:       "batch_template",
+				Title:    fmt.Sprintf("模板正文%s", func() string { if subjectTpl != "" { return " · " + subjectTpl }; return "" }()),
+				Subtitle: truncateRunes(bodyTpl, 160),
+				Badge:    "模板",
+			})
+			items = append(items, ResultCardItem{
+				ID:       "batch_rendered_sample",
+				Title:    fmt.Sprintf("渲染样例（致 %s / %s家长）", sampleValues.ParentName, sampleValues.StudentName),
+				Subtitle: truncateRunes(renderedSample, 180),
+				Badge:    "样例",
+			})
+			repLimit := min(recipientCount, 5)
+			for i := 0; i < repLimit; i++ {
+				r := resolved[i]
+				items = append(items, ResultCardItem{
+					ID:       r.StudentID + ":" + r.ParentID,
+					Title:    fmt.Sprintf("%s（%s家长）", fallbackText(r.ParentName, r.ParentID), fallbackText(r.StudentName, r.StudentID)),
+					Subtitle: fmt.Sprintf("studentId=%s · parentId=%s", r.StudentID, r.ParentID),
+					Badge:    "收件人",
+				})
+			}
+
+			summary := fmt.Sprintf("即将向班级 %s 的 %d 位家长群发私信。确认后将按确认令牌生成稳定幂等键投递，重复确认不会重复发送。", classID, recipientCount)
+			if recipientCount == 0 {
+				summary = fmt.Sprintf("即将向班级 %s 发送批量家长私信（当前未解析到具体收件人，请在确认前核对收件人列表）。", classID)
+			}
+
+			return ConfirmationPreview{
+				Title:   fmt.Sprintf("待确认：批量发送家长私信（%d 位家长）", recipientCount),
+				Summary: summary,
+				Metrics: []ResultCardMetric{
+					{Label: "目标班级", Value: classID},
+					{Label: "收件人数", Value: recipientCount, Unit: "位", Tone: "warning"},
+					{Label: "单批上限", Value: service.MaxBatchMessageRecipients, Unit: "位"},
+				},
+				Items: items,
+			}, nil
+		},
+		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
+			if execCtx.Services == nil || execCtx.Services.CommSvc == nil {
+				return ToolHandlerResult{}, NewGuardError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "家校批量私信服务暂不可用")
+			}
+			classID := strArg(args, "classId")
+			subjectTpl := strArg(args, "subjectTemplate")
+			bodyTpl := strArg(args, "bodyTemplate")
+			locale := strArg(args, "locale")
+			if locale == "" {
+				locale = execCtx.Locale
+			}
+
+			resolved, err := resolveBatchParentRecipients(ctx, args, execCtx)
+			if err != nil {
+				return ToolHandlerResult{}, err
+			}
+			if len(resolved) == 0 {
+				return ToolHandlerResult{}, NewGuardError(http.StatusBadRequest, "VALIDATION_ERROR", "未找到可发送的已绑定家长收件人，请检查班级或收件人列表")
+			}
+			if len(resolved) > service.MaxBatchMessageRecipients {
+				return ToolHandlerResult{}, NewGuardError(
+					http.StatusBadRequest,
+					"BATCH_RECIPIENT_LIMIT_EXCEEDED",
+					fmt.Sprintf("A single batch cannot exceed %d recipients", service.MaxBatchMessageRecipients),
+				)
+			}
+
+			recipients := make([]service.BatchTeacherMessageRecipient, 0, len(resolved))
+			piiStudents := make([]string, 0, len(resolved))
+			piiParents := make([]string, 0, len(resolved))
+			for _, r := range resolved {
+				cid := r.ClassID
+				var cidPtr *string
+				if cid != "" {
+					cidPtr = &cid
+				}
+				recipients = append(recipients, service.BatchTeacherMessageRecipient{
+					StudentID: r.StudentID,
+					ParentID:  r.ParentID,
+					ClassID:   cidPtr,
+				})
+				piiStudents = appendNonEmpty(piiStudents, r.StudentName)
+				piiParents = appendNonEmpty(piiParents, r.ParentName)
+			}
+
+			idemKey := buildBatchMessageIdempotencyKey(
+				execCtx.ConfirmationToken,
+				execCtx.User.ID,
+				classID,
+				recipients,
+				subjectTpl,
+				bodyTpl,
+			)
+
+			resp, err := execCtx.Services.CommSvc.SendTeacherBatchMessages(ctx, execCtx.User, service.BatchTeacherMessageInput{
+				IdempotencyKey:  idemKey,
+				Recipients:      recipients,
+				SubjectTemplate: subjectTpl,
+				BodyTemplate:    bodyTpl,
+				Locale:          locale,
+			})
+			if err != nil {
+				return ToolHandlerResult{}, err
+			}
+
+			mapped := make([]ResultCardItem, 0, len(resp.Results))
+			for _, r := range resp.Results {
+				badge := "已发送"
+				sub := fmt.Sprintf("studentId=%s · parentId=%s", r.StudentID, r.ParentID)
+				if r.Status != "sent" {
+					badge = "失败"
+					if strings.TrimSpace(r.ErrorMessage) != "" {
+						sub = r.ErrorMessage
+					}
+				}
+				mapped = append(mapped, ResultCardItem{
+					ID:       r.StudentID + ":" + r.ParentID,
+					Title:    fmt.Sprintf("家长 %s（学生 %s）", r.ParentID, r.StudentID),
+					Subtitle: sub,
+					Badge:    badge,
+					Meta:     map[string]any{"status": r.Status, "messageId": r.MessageID},
+				})
+			}
+			items, total, truncated := TruncateItems(mapped, execCtx.MaxListItems)
+			tCopy := total
+			replayNote := ""
+			if resp.IdempotentReplay {
+				replayNote = "（命中幂等键，已复用原批次结果，未重复投递）"
+			}
+			tone := "success"
+			if resp.FailedCount > 0 {
+				tone = "warning"
+			}
+			return ToolHandlerResult{
+				CardType: "batch_message",
+				Title:    fmt.Sprintf("批量家长私信已完成（成功 %d/%d）", resp.SentCount, resp.TotalCount),
+				Summary:  fmt.Sprintf("批次 %s 共处理 %d 位家长：成功 %d 位，失败 %d 位%s。", resp.BatchID, resp.TotalCount, resp.SentCount, resp.FailedCount, replayNote),
+				Metrics: []ResultCardMetric{
+					{Label: "批次 ID", Value: resp.BatchID},
+					{Label: "发送成功", Value: resp.SentCount, Unit: "位", Tone: tone},
+					{Label: "发送失败", Value: resp.FailedCount, Unit: "位"},
+				},
+				Items:      items,
+				TotalCount: &tCopy,
+				Truncated:  truncated,
+				Data:       resp,
+				PIIEntities: &ToolPIIEntities{
+					StudentNames: piiStudents,
+					ParentNames:  piiParents,
 				},
 			}, nil
 		},

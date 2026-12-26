@@ -356,6 +356,7 @@ func NewDefaultToolRegistry() *ToolRegistry {
 	reg := NewToolRegistry()
 	reg.RegisterMany(AssignmentGradingTools())
 	reg.RegisterMany(AttendanceLeaveTools())
+	reg.RegisterMany(BehaviorTools())
 	reg.RegisterMany(HomeSchoolTools())
 	reg.RegisterMany(KnowledgeCoursewareTools())
 	reg.RegisterMany(StudentLearningTools())

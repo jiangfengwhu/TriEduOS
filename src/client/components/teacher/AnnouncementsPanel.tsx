@@ -428,6 +428,7 @@ export function AnnouncementsPanel({
               aiSettings={aiSettings}
               userId={currentUserId}
               placeholder={t.teacher.announcementBodyPlaceholder}
+              polishScenario="announcement"
               contextHint={locale === "en" ? "School/Class Announcement Body" : "家校公告正文"}
               testId="announcement-create-body-polish"
               className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3.5 py-2 text-sm focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
@@ -912,6 +913,7 @@ export function AnnouncementsPanel({
                   onValueChange={setEditBody}
                   aiSettings={aiSettings}
                   userId={currentUserId}
+                  polishScenario="announcement"
                   contextHint={locale === "en" ? "Edit School/Class Announcement Body" : "编辑家校公告正文"}
                   testId="announcement-edit-body-polish"
                   className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 text-sm focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"

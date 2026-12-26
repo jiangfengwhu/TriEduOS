@@ -182,8 +182,14 @@ func createClassAssignmentTool() *ToolDefinition {
 				"assignmentType":   {Type: "string", Enum: []any{"homework", "quiz"}},
 				"status":           {Type: "string", Enum: []any{"draft", "published", "closed"}},
 				"maxScore":         {Type: "number", Minimum: new(1.0), Maximum: new(1000.0)},
-				"timeLimitMinutes": {Type: "integer", Minimum: new(1.0), Maximum: new(300.0)},
-				"knowledgePoints":  {Type: "array", MaxItems: new(15), Items: &JSONSchema{Type: "string", MinLength: new(1), MaxLength: new(80)}},
+				"timeLimitMinutes":        {Type: "integer", Minimum: new(1.0), Maximum: new(300.0)},
+				"knowledgePoints":         {Type: "array", MaxItems: new(15), Items: &JSONSchema{Type: "string", MinLength: new(1), MaxLength: new(80)}},
+				"targetStudentIds":        {Type: "array", MaxItems: new(100), Items: &JSONSchema{Type: "string", MinLength: new(1), MaxLength: new(64)}, Description: "可选，分层定向布置给指定学生 ID 列表"},
+				"targetGroupIds":          {Type: "array", MaxItems: new(30), Items: &JSONSchema{Type: "string", MinLength: new(1), MaxLength: new(64)}, Description: "可选，按班级学习小组 ID 定向布置"},
+				"latePolicy":              {Type: "string", Enum: []any{"allow", "block", "window", "deduct"}, Description: "可选，逾期补交策略：allow（允许补交）、block（截止后禁止）、window（宽限窗口内可补交）、deduct（逾期按比例扣分）"},
+				"lateWindowMinutes":       {Type: "integer", Minimum: new(0.0), Maximum: new(43200.0), Description: "可选，逾期宽限窗口（分钟，latePolicy=window 时 1~43200）"},
+				"lateDeductPercent":       {Type: "integer", Minimum: new(0.0), Maximum: new(100.0), Description: "可选，逾期扣分百分比（latePolicy=deduct 时 1~100）"},
+				"autoRemindBeforeMinutes": {Type: "integer", Minimum: new(5.0), Maximum: new(20160.0), Description: "可选，截止前自动提醒未交学生的提前分钟数（5~20160）"},
 			},
 		},
 		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {
@@ -220,20 +226,31 @@ func createClassAssignmentTool() *ToolDefinition {
 				v := int(tl)
 				timeLimit = &v
 			}
+			var autoRemind *int
+			if ar, ok := floatArg(args, "autoRemindBeforeMinutes"); ok && ar > 0 {
+				v := int(ar)
+				autoRemind = &v
+			}
 
 			primary, all, err := execCtx.Services.AssignmentSvc.CreateClassAssignment(ctx, execCtx.User, classID, service.CreateAssignmentInput{
-				TitleZh:          strArg(args, "titleZh"),
-				TitleEn:          strArg(args, "titleEn"),
-				DescriptionZh:    strArg(args, "descriptionZh"),
-				DescriptionEn:    strArg(args, "descriptionEn"),
-				DueAt:            strArg(args, "dueAt"),
-				PublishAt:        pubAt,
-				AssignmentType:   asgType,
-				Status:           status,
-				MaxScore:         maxScore,
-				TimeLimitMinutes: timeLimit,
-				KnowledgePoints:  strSliceArg(args, "knowledgePoints"),
-				TargetClassIDs:   strSliceArg(args, "targetClassIds"),
+				TitleZh:                 strArg(args, "titleZh"),
+				TitleEn:                 strArg(args, "titleEn"),
+				DescriptionZh:           strArg(args, "descriptionZh"),
+				DescriptionEn:           strArg(args, "descriptionEn"),
+				DueAt:                   strArg(args, "dueAt"),
+				PublishAt:               pubAt,
+				AssignmentType:          asgType,
+				Status:                  status,
+				MaxScore:                maxScore,
+				TimeLimitMinutes:        timeLimit,
+				KnowledgePoints:         strSliceArg(args, "knowledgePoints"),
+				TargetClassIDs:          strSliceArg(args, "targetClassIds"),
+				TargetStudentIDs:        strSliceArg(args, "targetStudentIds"),
+				TargetGroupIDs:          strSliceArg(args, "targetGroupIds"),
+				LatePolicy:              strArg(args, "latePolicy"),
+				LateWindowMinutes:       intArg(args, "lateWindowMinutes", 0),
+				LateDeductPercent:       intArg(args, "lateDeductPercent", 0),
+				AutoRemindBeforeMinutes: autoRemind,
 			})
 			if err != nil {
 				return ToolHandlerResult{}, err

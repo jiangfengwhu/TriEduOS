@@ -23,6 +23,7 @@ import type {
 import { useWorkspaceDraftConsumer } from "../../agent/useWorkspaceDraftConsumer";
 import { AiPrefillBanner } from "../agent/AiPrefillBanner";
 import { InlineContextualAgentBar } from "../agent/InlineContextualAgentBar";
+import { InlineAIPolishTextarea } from "../common/InlineAIPolishTextarea";
 import {
   applyHomeSchoolDraftFields,
   useHomeSchoolMessaging,
@@ -1028,15 +1029,25 @@ export function TeacherMessagesPanel({
             className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-1.5 text-xs text-[var(--ink-primary)] focus:bg-[var(--surface-input-focus)] focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
           />
 
-          <textarea
-            ref={batchBodyTextareaRef}
+          <InlineAIPolishTextarea
+            textareaRef={batchBodyTextareaRef}
             rows={4}
             disabled={batchSending}
             value={batchBody}
-            onChange={(e) => {
-              setBatchBody(e.target.value);
+            onValueChange={(nextValue) => {
+              setBatchBody(nextValue);
               resetBatchDraftIdempotency();
             }}
+            aiSettings={aiSettings}
+            userId={currentUserId}
+            role="teacher"
+            polishScenario="batch_message"
+            contextHint={
+              locale === "en"
+                ? "Batch Parent Message Template (preserve {{parentName}}, {{studentName}}, {{className}})"
+                : "批量群发家长私信正文（必须保留 {{parentName}}、{{studentName}}、{{className}} 模板变量）"
+            }
+            testId="batch-message-body-polish"
             placeholder={
               locale === "en"
                 ? "Message body (supports {{parentName}}, {{studentName}}, {{className}})"

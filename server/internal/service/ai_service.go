@@ -222,6 +222,63 @@ func (s *AIService) PrepareChat(ctx context.Context, authUser *auth.AuthUser, re
 	return s.PrepareChatWithOptions(ctx, authUser, req, nil)
 }
 
+// PrepareInlinePolish validates the dedicated POST /api/ai/inline-polish request against
+// strict server-side action/scenario/language whitelists and delegates to PrepareChatWithOptions
+// so minor safety short-circuiting, PII pseudonymization, exam AI lock, and authoritative
+// server prompts are enforced consistently with zero client_system_stripped alerts.
+func (s *AIService) PrepareInlinePolish(ctx context.Context, authUser *auth.AuthUser, req InlinePolishRequest) (*PreparedChat, error) {
+	action, ok := NormalizeInlinePolishAction(req.Action)
+	if !ok {
+		return nil, apierror.BadRequest(
+			"INVALID_INLINE_POLISH_ACTION",
+			fmt.Sprintf("Unsupported inline polish action: %q (allowed: polish, concise, expand, parent_tone)", req.Action),
+		)
+	}
+	scenario, ok := NormalizeInlinePolishScenario(req.Scenario)
+	if !ok {
+		return nil, apierror.BadRequest(
+			"INVALID_INLINE_POLISH_SCENARIO",
+			fmt.Sprintf("Unsupported inline polish scenario: %q (allowed: lesson_plan, announcement, grading_feedback, return_reason, direct_message, batch_message)", req.Scenario),
+		)
+	}
+	locale, ok := NormalizeInlinePolishLocale(req.Language, req.Locale)
+	if !ok {
+		return nil, apierror.BadRequest(
+			"INVALID_INLINE_POLISH_LANGUAGE",
+			fmt.Sprintf("Unsupported inline polish language/locale: %q (allowed: zh, en)", strings.TrimSpace(req.Language+req.Locale)),
+		)
+	}
+	text := strings.TrimSpace(req.Text)
+	if text == "" {
+		return nil, apierror.BadRequest("INVALID_INLINE_POLISH_TEXT", "text must be a non-empty string")
+	}
+
+	userPrompt := "请按要求处理以下文本，仅输出改写后的纯文本结果：\n\n" + text
+	if locale == "en" {
+		userPrompt = "Please rewrite the following text according to the instructions and return ONLY the plain rewritten text:\n\n" + text
+	}
+
+	chatReq := ai.ChatRequest{
+		Provider:      req.Provider,
+		Model:         req.Model,
+		APIKey:        req.APIKey,
+		BaseURL:       req.BaseURL,
+		Locale:        locale,
+		Temperature:   req.Temperature,
+		MaxTokens:     req.MaxTokens,
+		AllowFallback: req.AllowFallback,
+		Stream:        req.Stream,
+		Messages: []ai.Message{
+			{Role: "user", Content: userPrompt},
+		},
+	}
+	return s.PrepareChatWithOptions(ctx, authUser, chatReq, &InlinePolishOptions{
+		Action:      action,
+		Scenario:    scenario,
+		ContextHint: req.ContextHint,
+	})
+}
+
 func (s *AIService) PrepareChatWithOptions(ctx context.Context, authUser *auth.AuthUser, req ai.ChatRequest, inlinePolish *InlinePolishOptions) (*PreparedChat, error) {
 	if len(req.Messages) == 0 {
 		return nil, apierror.BadRequest("INVALID_MESSAGES", "messages must be a non-empty array")

@@ -8,11 +8,13 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 )
 
-func TestNewDefaultToolRegistry_HasAll38Tools(t *testing.T) {
+func TestNewDefaultToolRegistry_HasAll43Tools(t *testing.T) {
 	reg := NewDefaultToolRegistry()
 	all := reg.ListAll()
 	expected := []string{
 		"get_timetable",
+		"list_timetable_overrides",
+		"create_timetable_date_override",
 		"get_child_timetable_overrides",
 		"acknowledge_parent_announcement",
 		"list_pending_leaves_and_announcements",
@@ -35,8 +37,11 @@ func TestNewDefaultToolRegistry_HasAll38Tools(t *testing.T) {
 		"add_student_mistake",
 		"get_child_companion_overview",
 		"get_child_behavior_praise",
+		"get_class_behavior_summary",
+		"award_class_behavior",
 		"list_class_students_and_parents",
 		"send_home_school_message",
+		"send_batch_parent_messages",
 		"list_and_ack_notifications",
 		"query_student_knowledge_graph",
 		"search_textbook_curriculum",
@@ -52,8 +57,8 @@ func TestNewDefaultToolRegistry_HasAll38Tools(t *testing.T) {
 		"update_class_gradebook_weights",
 	}
 
-	if len(all) != 38 {
-		t.Fatalf("expected 38 registered tools, got %d", len(all))
+	if len(all) != 43 {
+		t.Fatalf("expected 43 registered tools, got %d", len(all))
 	}
 	for _, name := range expected {
 		if reg.Get(name) == nil {
