@@ -504,115 +504,103 @@ func (r *AttendanceRepository) ReviewLeaveRequestTx(
 	slotsByDate map[string][]LeaveSyncSlot,
 	now time.Time,
 ) (syncedDays int, overwrittenPresentDays int, err error) {
-	if err := RequirePool(r.pool); err != nil {
-		return 0, 0, err
-	}
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return 0, 0, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	_, err = tx.Exec(
-		ctx,
-		`UPDATE leave_requests
-		 SET status = $1, reviewer_id = $2, review_note = $3, reviewed_at = $4, updated_at = $5
-		 WHERE id = $6`,
-		decision, reviewer.ID, reviewNote, now.UTC(), now.UTC(), existing.ID,
-	)
-	if err != nil {
-		return 0, 0, err
-	}
-
-	if decision == "approved" && len(syncDates) > 0 {
-		noteZh := "事假审批自动回写"
-		noteEn := "Auto-synced from approved personal leave"
-		if existing.LeaveType == "sick" {
-			noteZh = "病假审批自动回写"
-			noteEn = "Auto-synced from approved sick leave"
+	err = WithTx(ctx, r.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(
+			ctx,
+			`UPDATE leave_requests
+			 SET status = $1, reviewer_id = $2, review_note = $3, reviewed_at = $4, updated_at = $5
+			 WHERE id = $6`,
+			decision, reviewer.ID, reviewNote, now.UTC(), now.UTC(), existing.ID,
+		); err != nil {
+			return err
 		}
 
-		for _, dateStr := range syncDates {
-			targets := slotsByDate[dateStr]
-			if len(targets) == 0 {
-				targets = []LeaveSyncSlot{{TimetableSlotID: "", PeriodLabel: ""}}
+		if decision == "approved" && len(syncDates) > 0 {
+			noteZh := "事假审批自动回写"
+			noteEn := "Auto-synced from approved personal leave"
+			if existing.LeaveType == "sick" {
+				noteZh = "病假审批自动回写"
+				noteEn = "Auto-synced from approved sick leave"
 			}
 
-			dateOverwritten := false
-			for _, target := range targets {
-				var prevStatus string
-				scanErr := tx.QueryRow(
-					ctx,
-					`SELECT status FROM attendance_records
-					 WHERE class_id = $1 AND student_user_id = $2 AND record_date = $3 AND timetable_slot_id = $4
-					 LIMIT 1`,
-					existing.ClassID, existing.StudentID, dateStr, target.TimetableSlotID,
-				).Scan(&prevStatus)
-				if scanErr == nil && prevStatus == "present" {
-					dateOverwritten = true
-				} else if scanErr != nil && !errors.Is(scanErr, pgx.ErrNoRows) {
-					return 0, 0, scanErr
+			for _, dateStr := range syncDates {
+				targets := slotsByDate[dateStr]
+				if len(targets) == 0 {
+					targets = []LeaveSyncSlot{{TimetableSlotID: "", PeriodLabel: ""}}
 				}
 
-				_, err = tx.Exec(
-					ctx,
-					`INSERT INTO attendance_records (id, class_id, student_user_id, recorded_by, record_date, timetable_slot_id, period_label, status, note_zh, note_en)
-					 VALUES ($1, $2, $3, $4, $5, $6, $7, 'excused', $8, $9)
-					 ON CONFLICT (class_id, student_user_id, record_date, timetable_slot_id) DO UPDATE SET
-					   recorded_by = EXCLUDED.recorded_by,
-					   period_label = CASE WHEN EXCLUDED.period_label <> '' THEN EXCLUDED.period_label ELSE attendance_records.period_label END,
-					   status = 'excused',
-					   note_zh = EXCLUDED.note_zh,
-					   note_en = EXCLUDED.note_en`,
-					auth.NewID("att", 10), existing.ClassID, existing.StudentID, reviewer.ID, dateStr,
-					target.TimetableSlotID, target.PeriodLabel, noteZh, noteEn,
-				)
-				if err != nil {
-					return 0, 0, err
-				}
-			}
+				dateOverwritten := false
+				for _, target := range targets {
+					var prevStatus string
+					scanErr := tx.QueryRow(
+						ctx,
+						`SELECT status FROM attendance_records
+						 WHERE class_id = $1 AND student_user_id = $2 AND record_date = $3 AND timetable_slot_id = $4
+						 LIMIT 1`,
+						existing.ClassID, existing.StudentID, dateStr, target.TimetableSlotID,
+					).Scan(&prevStatus)
+					if scanErr == nil && prevStatus == "present" {
+						dateOverwritten = true
+					} else if scanErr != nil && !errors.Is(scanErr, pgx.ErrNoRows) {
+						return scanErr
+					}
 
-			if dateOverwritten {
-				overwrittenPresentDays++
+					if _, err := tx.Exec(
+						ctx,
+						`INSERT INTO attendance_records (id, class_id, student_user_id, recorded_by, record_date, timetable_slot_id, period_label, status, note_zh, note_en)
+						 VALUES ($1, $2, $3, $4, $5, $6, $7, 'excused', $8, $9)
+						 ON CONFLICT (class_id, student_user_id, record_date, timetable_slot_id) DO UPDATE SET
+						   recorded_by = EXCLUDED.recorded_by,
+						   period_label = CASE WHEN EXCLUDED.period_label <> '' THEN EXCLUDED.period_label ELSE attendance_records.period_label END,
+						   status = 'excused',
+						   note_zh = EXCLUDED.note_zh,
+						   note_en = EXCLUDED.note_en`,
+						auth.NewID("att", 10), existing.ClassID, existing.StudentID, reviewer.ID, dateStr,
+						target.TimetableSlotID, target.PeriodLabel, noteZh, noteEn,
+					); err != nil {
+						return err
+					}
+				}
+
+				if dateOverwritten {
+					overwrittenPresentDays++
+				}
+				syncedDays++
 			}
-			syncedDays++
 		}
-	}
 
-	decisionZh := "已驳回"
-	decisionEn := "Rejected"
-	syncLine := ""
-	if decision == "approved" {
-		decisionZh = "已批准"
-		decisionEn = "Approved"
-		syncLine = fmt.Sprintf(" 已自动同步 %d 天考勤为「已请假」。", syncedDays)
-	}
-	noteLine := ""
-	if reviewNote != "" {
-		noteLine = " 审批备注：" + reviewNote
-	}
+		decisionZh := "已驳回"
+		decisionEn := "Rejected"
+		syncLine := ""
+		if decision == "approved" {
+			decisionZh = "已批准"
+			decisionEn = "Approved"
+			syncLine = fmt.Sprintf(" 已自动同步 %d 天考勤为「已请假」。", syncedDays)
+		}
+		noteLine := ""
+		if reviewNote != "" {
+			noteLine = " 审批备注：" + reviewNote
+		}
 
-	_, err = tx.Exec(
-		ctx,
-		`INSERT INTO home_school_messages (
-			id, school_id, class_id, sender_user_id, recipient_user_id,
-			student_user_id, subject, body, read_at, created_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULL, $9)`,
-		auth.NewID("msg", 12),
-		existing.SchoolID,
-		existing.ClassID,
-		reviewer.ID,
-		existing.ParentID,
-		existing.StudentID,
-		fmt.Sprintf("请假审批结果 / Leave Request %s", decisionEn),
-		fmt.Sprintf("%s（%s 至 %s）的请假申请%s。%s%s", existing.StudentName, existing.StartDate, existing.EndDate, decisionZh, syncLine, noteLine),
-		now.UTC(),
-	)
+		_, err := tx.Exec(
+			ctx,
+			`INSERT INTO home_school_messages (
+				id, school_id, class_id, sender_user_id, recipient_user_id,
+				student_user_id, subject, body, read_at, created_at
+			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULL, $9)`,
+			auth.NewID("msg", 12),
+			existing.SchoolID,
+			existing.ClassID,
+			reviewer.ID,
+			existing.ParentID,
+			existing.StudentID,
+			fmt.Sprintf("请假审批结果 / Leave Request %s", decisionEn),
+			fmt.Sprintf("%s（%s 至 %s）的请假申请%s。%s%s", existing.StudentName, existing.StartDate, existing.EndDate, decisionZh, syncLine, noteLine),
+			now.UTC(),
+		)
+		return err
+	})
 	if err != nil {
-		return 0, 0, err
-	}
-
-	if err := tx.Commit(ctx); err != nil {
 		return 0, 0, err
 	}
 	return syncedDays, overwrittenPresentDays, nil

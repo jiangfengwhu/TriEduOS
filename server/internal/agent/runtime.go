@@ -674,68 +674,63 @@ func (s *RuntimeService) markRunTerminalError(ctx context.Context, runID string,
 	if targetStatus != "timed_out" {
 		targetStatus = "failed"
 	}
-	tx, err := s.repo.pool.Begin(ctx)
-	if err != nil {
-		return false
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	var curStatus string
-	var curSeq int
-	var curFinalOutput string
-	var curCardsJSON string
-	if err := tx.QueryRow(ctx, `SELECT status, last_seq, final_output, result_cards_json FROM agent_runs WHERE id = $1 FOR UPDATE`, runID).Scan(&curStatus, &curSeq, &curFinalOutput, &curCardsJSON); err != nil {
-		return false
-	}
-	switch curStatus {
-	case "cancelled", "completed", "failed", "timed_out":
-		return false
-	}
-
-	collectedDelta := ""
-	if strings.TrimSpace(curFinalOutput) == "" {
-		collectedDelta = collectAssistantDeltaFromStepsTx(ctx, tx, runID)
-	}
-	nextFinalOutput, partialSaved := resolvePartialFinalOutput(curFinalOutput, collectedDelta)
-
-	now := time.Now().UTC()
-	stepTitle := "执行失败"
-	notifTitle := "AI 助手任务执行失败"
-	if targetStatus == "timed_out" {
-		stepTitle = "任务执行超时"
-		notifTitle = "AI 助手任务已超时"
-	}
-	if _, err := s.repo.appendStepTx(ctx, tx, runID, &curSeq, "error", stepTitle, map[string]any{
-		"code":         errCode,
-		"message":      errMsg,
-		"partialSaved": partialSaved,
-	}, now); err != nil {
-		return false
-	}
-	if targetStatus == "timed_out" {
-		if _, err := s.repo.appendStepTx(ctx, tx, runID, &curSeq, "status_change", "任务已超时", map[string]any{
-			"status": "timed_out",
-		}, now); err != nil {
-			return false
+	committed, err := runTx(ctx, s.repo.pool, func(tx pgx.Tx) error {
+		var curStatus string
+		var curSeq int
+		var curFinalOutput string
+		var curCardsJSON string
+		if err := tx.QueryRow(ctx, `SELECT status, last_seq, final_output, result_cards_json FROM agent_runs WHERE id = $1 FOR UPDATE`, runID).Scan(&curStatus, &curSeq, &curFinalOutput, &curCardsJSON); err != nil {
+			return err
 		}
-	}
-	if err := s.repo.dispatchAgentNotificationWith(
-		ctx, tx, user.SchoolID, user.ID, user.Role, studentID,
-		"warning", notifTitle, truncateRunes(errMsg, 140), runID,
-	); err != nil {
-		return false
-	}
-	mergedCardsJSON := collectResultCardsFromStepsTx(ctx, tx, runID, curCardsJSON)
-	if _, err := tx.Exec(ctx, `
-		UPDATE agent_runs
-		SET status = $1, error_code = $2, error_message = $3, final_output = $4,
-		    result_cards_json = $5, last_seq = $6, completed_at = $7, heartbeat_at = $7, updated_at = $7
-		WHERE id = $8`,
-		targetStatus, errCode, errMsg, nextFinalOutput, mergedCardsJSON, curSeq, now, runID,
-	); err != nil {
-		return false
-	}
-	if err := tx.Commit(ctx); err != nil {
+		switch curStatus {
+		case "cancelled", "completed", "failed", "timed_out":
+			return errTxAbort
+		}
+
+		collectedDelta := ""
+		if strings.TrimSpace(curFinalOutput) == "" {
+			collectedDelta = collectAssistantDeltaFromStepsTx(ctx, tx, runID)
+		}
+		nextFinalOutput, partialSaved := resolvePartialFinalOutput(curFinalOutput, collectedDelta)
+
+		now := time.Now().UTC()
+		stepTitle := "执行失败"
+		notifTitle := "AI 助手任务执行失败"
+		if targetStatus == "timed_out" {
+			stepTitle = "任务执行超时"
+			notifTitle = "AI 助手任务已超时"
+		}
+		if _, err := s.repo.appendStepTx(ctx, tx, runID, &curSeq, "error", stepTitle, map[string]any{
+			"code":         errCode,
+			"message":      errMsg,
+			"partialSaved": partialSaved,
+		}, now); err != nil {
+			return err
+		}
+		if targetStatus == "timed_out" {
+			if _, err := s.repo.appendStepTx(ctx, tx, runID, &curSeq, "status_change", "任务已超时", map[string]any{
+				"status": "timed_out",
+			}, now); err != nil {
+				return err
+			}
+		}
+		if err := s.repo.dispatchAgentNotificationWith(
+			ctx, tx, user.SchoolID, user.ID, user.Role, studentID,
+			"warning", notifTitle, truncateRunes(errMsg, 140), runID,
+		); err != nil {
+			return err
+		}
+		mergedCardsJSON := collectResultCardsFromStepsTx(ctx, tx, runID, curCardsJSON)
+		_, err := tx.Exec(ctx, `
+			UPDATE agent_runs
+			SET status = $1, error_code = $2, error_message = $3, final_output = $4,
+			    result_cards_json = $5, last_seq = $6, completed_at = $7, heartbeat_at = $7, updated_at = $7
+			WHERE id = $8`,
+			targetStatus, errCode, errMsg, nextFinalOutput, mergedCardsJSON, curSeq, now, runID,
+		)
+		return err
+	})
+	if err != nil || !committed {
 		return false
 	}
 	s.cleanupEphemeralOpts(runID)
@@ -1755,58 +1750,45 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 				RunID: runID,
 				Delta: safeReply,
 			})
-			if tx, txErr := repo.pool.Begin(ctx); txErr == nil {
-				committed := false
-				func() {
-					defer func() {
-						if !committed {
-							_ = tx.Rollback(ctx)
-						}
-					}()
-					var curStatus string
-					var curSeq int
-					if err := tx.QueryRow(ctx, `SELECT status, last_seq FROM agent_runs WHERE id = $1 FOR UPDATE`, runID).Scan(&curStatus, &curSeq); err != nil {
-						return
-					}
-					switch curStatus {
-					case "cancelled", "completed", "failed", "timed_out":
-						return
-					}
-					if _, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "assistant_message", "安全守护回复", map[string]any{
-						"content":      safeReply,
-						"finishReason": "safety_short_circuit",
-						"guardrail":    inSafety.RuleName,
-					}, completedNow); err != nil {
-						return
-					}
-					if _, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "status_change", "任务已完成", map[string]any{
-						"status": "completed",
-					}, completedNow); err != nil {
-						return
-					}
-					if _, err := tx.Exec(ctx, `
-						UPDATE agent_runs
-						SET status = 'completed',
-						    messages_json = $1,
-						    final_output = $2,
-						    result_cards_json = $3,
-						    last_seq = $4,
-						    completed_at = $5,
-						    heartbeat_at = $5,
-						    updated_at = $5
-						WHERE id = $6`,
-						string(wmBytes), safeReply, string(cardsBytes), curSeq, completedNow, runID,
-					); err != nil {
-						return
-					}
-					if err := tx.Commit(ctx); err == nil {
-						committed = true
-					}
-				}()
-				if committed {
-					s.cleanupEphemeralOpts(runID)
-					s.notifyRun(runID)
+			if committed, _ := runTx(ctx, repo.pool, func(tx pgx.Tx) error {
+				var curStatus string
+				var curSeq int
+				if err := tx.QueryRow(ctx, `SELECT status, last_seq FROM agent_runs WHERE id = $1 FOR UPDATE`, runID).Scan(&curStatus, &curSeq); err != nil {
+					return err
 				}
+				switch curStatus {
+				case "cancelled", "completed", "failed", "timed_out":
+					return errTxAbort
+				}
+				if _, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "assistant_message", "安全守护回复", map[string]any{
+					"content":      safeReply,
+					"finishReason": "safety_short_circuit",
+					"guardrail":    inSafety.RuleName,
+				}, completedNow); err != nil {
+					return err
+				}
+				if _, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "status_change", "任务已完成", map[string]any{
+					"status": "completed",
+				}, completedNow); err != nil {
+					return err
+				}
+				_, err := tx.Exec(ctx, `
+					UPDATE agent_runs
+					SET status = 'completed',
+					    messages_json = $1,
+					    final_output = $2,
+					    result_cards_json = $3,
+					    last_seq = $4,
+					    completed_at = $5,
+					    heartbeat_at = $5,
+					    updated_at = $5
+					WHERE id = $6`,
+					string(wmBytes), safeReply, string(cardsBytes), curSeq, completedNow, runID,
+				)
+				return err
+			}); committed {
+				s.cleanupEphemeralOpts(runID)
+				s.notifyRun(runID)
 			}
 			readCtx, readCancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer readCancel()
@@ -2063,102 +2045,93 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 				sev = "warning"
 			}
 
-			tx, txErr := repo.pool.Begin(stepCtx)
+			committed, txErr := runTx(stepCtx, repo.pool, func(tx pgx.Tx) error {
+				var curStatus string
+				var curSeq int
+				if err := tx.QueryRow(stepCtx, `SELECT status, last_seq FROM agent_runs WHERE id = $1 FOR UPDATE`, runID).Scan(&curStatus, &curSeq); err != nil {
+					return err
+				}
+				if curStatus == "cancelled" || curStatus == "completed" || curStatus == "failed" || curStatus == "timed_out" {
+					if curStatus == "cancelled" {
+						cancelledDuringLoop.Store(true)
+					}
+					return errTxAbort
+				}
+
+				confirmStep, err := repo.appendStepTx(stepCtx, tx, runID, &curSeq, "confirmation_required", preview.Title, map[string]any{
+					"actionId":       actionID,
+					"toolName":       toolDef.Name,
+					"toolCallId":     tc.ID,
+					"riskLevel":      policy.EffectiveRiskLevel,
+					"summary":        preview.Summary,
+					"impactSummary":  policy.ImpactSummary,
+					"paramsSnapshot": validation.Value,
+					"editableFields": policy.EditableFields,
+					"idempotencyKey": idemKey,
+					"expiresAt":      formatTime(expiresAt),
+				}, createdNow)
+				if err != nil {
+					return err
+				}
+
+				if _, err := tx.Exec(stepCtx, `
+					INSERT INTO agent_pending_actions (
+						id, run_id, session_id, step_seq, school_id, actor_user_id, actor_role,
+						tool_name, tool_call_id, risk_level, title, summary, impact_summary,
+						params_snapshot_json, editable_fields_json, edited_params_json,
+						idempotency_key, status, expires_at, created_at, updated_at
+					) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,NULL,$16,'pending',$17,$18,$18)`,
+					actionID, runID, initialRow.SessionID, confirmStep.Seq, user.SchoolID, user.ID, user.Role,
+					toolDef.Name, tc.ID, string(policy.EffectiveRiskLevel), preview.Title, preview.Summary, policy.ImpactSummary,
+					string(paramsBytes), string(editableBytes), idemKey, expiresAt, createdNow,
+				); err != nil {
+					return err
+				}
+
+				if _, err := repo.writeAuditLogWith(stepCtx, tx, newRunAuditInput(
+					user, initialRow.SessionID, runID, toolDef.Name, policy.EffectiveRiskLevel,
+					"pending_created", "pending", validation.Value,
+				).withPendingAction(actionID, idemKey)); err != nil {
+					return err
+				}
+
+				if _, err := repo.appendStepTx(stepCtx, tx, runID, &curSeq, "status_change", "等待人工确认", map[string]any{
+					"status":   "awaiting_confirmation",
+					"actionId": actionID,
+				}, createdNow); err != nil {
+					return err
+				}
+
+				if err := repo.dispatchAgentNotificationWith(
+					stepCtx, tx, user.SchoolID, user.ID, user.Role, initialRow.StudentID,
+					sev, "AI 助手操作待确认", fmt.Sprintf("%s：%s", preview.Title, policy.ImpactSummary), runID,
+				); err != nil {
+					return err
+				}
+
+				_, err = tx.Exec(stepCtx, `
+					UPDATE agent_runs
+					SET status = 'awaiting_confirmation',
+					    messages_json = $1,
+					    result_cards_json = $2,
+					    last_seq = $3,
+					    heartbeat_at = $4,
+					    updated_at = $4
+					WHERE id = $5`,
+					string(wmBytes), string(cardsBytes), curSeq, createdNow, runID,
+				)
+				return err
+			})
 			if txErr != nil {
 				return ai.ToolExecutionOutcome{}, txErr
 			}
-			committed := false
-			defer func() {
-				if !committed {
-					_ = tx.Rollback(stepCtx)
-				}
-			}()
-
-			var curStatus string
-			var curSeq int
-			if err := tx.QueryRow(stepCtx, `SELECT status, last_seq FROM agent_runs WHERE id = $1 FOR UPDATE`, runID).Scan(&curStatus, &curSeq); err != nil {
-				return ai.ToolExecutionOutcome{}, err
-			}
-			if curStatus == "cancelled" || curStatus == "completed" || curStatus == "failed" || curStatus == "timed_out" {
-				if curStatus == "cancelled" {
-					cancelledDuringLoop.Store(true)
-				}
+			if !committed {
 				return ai.ToolExecutionOutcome{
 					Output:   `{"ok":false,"error":"RUN_CANCELLED","message":"任务已被用户取消"}`,
 					IsError:  true,
 					StopLoop: true,
 				}, nil
 			}
-
-			confirmStep, err := repo.appendStepTx(stepCtx, tx, runID, &curSeq, "confirmation_required", preview.Title, map[string]any{
-				"actionId":       actionID,
-				"toolName":       toolDef.Name,
-				"toolCallId":     tc.ID,
-				"riskLevel":      policy.EffectiveRiskLevel,
-				"summary":        preview.Summary,
-				"impactSummary":  policy.ImpactSummary,
-				"paramsSnapshot": validation.Value,
-				"editableFields": policy.EditableFields,
-				"idempotencyKey": idemKey,
-				"expiresAt":      formatTime(expiresAt),
-			}, createdNow)
-			if err != nil {
-				return ai.ToolExecutionOutcome{}, err
-			}
-
-			if _, err := tx.Exec(stepCtx, `
-				INSERT INTO agent_pending_actions (
-					id, run_id, session_id, step_seq, school_id, actor_user_id, actor_role,
-					tool_name, tool_call_id, risk_level, title, summary, impact_summary,
-					params_snapshot_json, editable_fields_json, edited_params_json,
-					idempotency_key, status, expires_at, created_at, updated_at
-				) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,NULL,$16,'pending',$17,$18,$18)`,
-				actionID, runID, initialRow.SessionID, confirmStep.Seq, user.SchoolID, user.ID, user.Role,
-				toolDef.Name, tc.ID, string(policy.EffectiveRiskLevel), preview.Title, preview.Summary, policy.ImpactSummary,
-				string(paramsBytes), string(editableBytes), idemKey, expiresAt, createdNow,
-			); err != nil {
-				return ai.ToolExecutionOutcome{}, err
-			}
-
-			if _, err := repo.writeAuditLogWith(stepCtx, tx, newRunAuditInput(
-				user, initialRow.SessionID, runID, toolDef.Name, policy.EffectiveRiskLevel,
-				"pending_created", "pending", validation.Value,
-			).withPendingAction(actionID, idemKey)); err != nil {
-				return ai.ToolExecutionOutcome{}, err
-			}
-
-			if _, err := repo.appendStepTx(stepCtx, tx, runID, &curSeq, "status_change", "等待人工确认", map[string]any{
-				"status":   "awaiting_confirmation",
-				"actionId": actionID,
-			}, createdNow); err != nil {
-				return ai.ToolExecutionOutcome{}, err
-			}
-
-			if err := repo.dispatchAgentNotificationWith(
-				stepCtx, tx, user.SchoolID, user.ID, user.Role, initialRow.StudentID,
-				sev, "AI 助手操作待确认", fmt.Sprintf("%s：%s", preview.Title, policy.ImpactSummary), runID,
-			); err != nil {
-				return ai.ToolExecutionOutcome{}, err
-			}
-
-			if _, err := tx.Exec(stepCtx, `
-				UPDATE agent_runs
-				SET status = 'awaiting_confirmation',
-				    messages_json = $1,
-				    result_cards_json = $2,
-				    last_seq = $3,
-				    heartbeat_at = $4,
-				    updated_at = $4
-				WHERE id = $5`,
-				string(wmBytes), string(cardsBytes), curSeq, createdNow, runID,
-			); err != nil {
-				return ai.ToolExecutionOutcome{}, err
-			}
-
-			if err := tx.Commit(stepCtx); err != nil {
-				return ai.ToolExecutionOutcome{}, err
-			}
-			committed = true
 			s.notifyRun(runID)
 
 			pausedForConfirmation.Store(true)
@@ -2357,88 +2330,75 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 		notifBody = "您的后台 AI 助手任务已完成，点击查看结果。"
 	}
 
-	if tx, txErr := repo.pool.Begin(ctx); txErr == nil {
-		committed := false
-		func() {
-			defer func() {
-				if !committed {
-					_ = tx.Rollback(ctx)
-				}
-			}()
-			var curStatus string
-			var curSeq int
-			if err := tx.QueryRow(ctx, `SELECT status, last_seq FROM agent_runs WHERE id = $1 FOR UPDATE`, runID).Scan(&curStatus, &curSeq); err != nil {
-				return
-			}
-			switch curStatus {
-			case "cancelled", "awaiting_confirmation", "completed", "failed", "timed_out":
-				return
-			}
-
-			assistantPayload := map[string]any{
-				"content":      finalReply,
-				"provider":     chatResp.Provider,
-				"model":        chatResp.Model,
-				"finishReason": finishReason,
-				"usedFallback": chatResp.UsedFallback,
-			}
-			if strings.TrimSpace(chatResp.FallbackReason) != "" {
-				assistantPayload["fallbackReason"] = strings.TrimSpace(chatResp.FallbackReason)
-			}
-			if _, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "assistant_message", "生成最终回复", assistantPayload, completedNow); err != nil {
-				return
-			}
-			statusPayload := map[string]any{
-				"status":       "completed",
-				"usedFallback": chatResp.UsedFallback,
-			}
-			if strings.TrimSpace(chatResp.FallbackReason) != "" {
-				statusPayload["fallbackReason"] = strings.TrimSpace(chatResp.FallbackReason)
-			}
-			if _, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "status_change", "任务已完成", statusPayload, completedNow); err != nil {
-				return
-			}
-			if err := repo.dispatchAgentNotificationWith(
-				ctx, tx, user.SchoolID, user.ID, user.Role, initialRow.StudentID,
-				"info", "AI 助手任务已完成", notifBody, runID,
-			); err != nil {
-				return
-			}
-			runLatencyMs := max(time.Since(runStartedAt).Milliseconds(), 1)
-			if _, err := tx.Exec(ctx, `
-				UPDATE agent_runs
-				SET status = 'completed',
-				    provider = $1,
-				    model = $2,
-				    messages_json = $3,
-				    final_output = $4,
-				    result_cards_json = $5,
-				    last_seq = $6,
-				    prompt_tokens = prompt_tokens + $7,
-				    completion_tokens = completion_tokens + $8,
-				    total_tokens = total_tokens + $9,
-				    ttft_ms = CASE WHEN ttft_ms = 0 AND $10 > 0 THEN $10 ELSE ttft_ms END,
-				    latency_ms = latency_ms + $11,
-				    llm_calls_count = llm_calls_count + $12,
-				    completed_at = $13,
-				    heartbeat_at = $13,
-				    updated_at = $13
-				WHERE id = $14`,
-				string(chatResp.Provider), chatResp.Model, string(wmBytes), finalReply, string(cardsBytes), curSeq,
-				chatResp.Usage.PromptTokens, chatResp.Usage.CompletionTokens, chatResp.Usage.TotalTokens,
-				chatResp.Usage.TTFTMs, runLatencyMs, max(chatResp.Usage.LLMCallsCount, 1),
-				completedNow, runID,
-			); err != nil {
-				return
-			}
-			if err := tx.Commit(ctx); err == nil {
-				committed = true
-			}
-		}()
-		if committed {
-			s.cleanupEphemeralOpts(runID)
-			s.notifyRun(runID)
+	if committed, _ := runTx(ctx, repo.pool, func(tx pgx.Tx) error {
+		var curStatus string
+		var curSeq int
+		if err := tx.QueryRow(ctx, `SELECT status, last_seq FROM agent_runs WHERE id = $1 FOR UPDATE`, runID).Scan(&curStatus, &curSeq); err != nil {
+			return err
 		}
+		switch curStatus {
+		case "cancelled", "awaiting_confirmation", "completed", "failed", "timed_out":
+			return errTxAbort
+		}
+
+		assistantPayload := map[string]any{
+			"content":      finalReply,
+			"provider":     chatResp.Provider,
+			"model":        chatResp.Model,
+			"finishReason": finishReason,
+			"usedFallback": chatResp.UsedFallback,
+		}
+		if strings.TrimSpace(chatResp.FallbackReason) != "" {
+			assistantPayload["fallbackReason"] = strings.TrimSpace(chatResp.FallbackReason)
+		}
+		if _, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "assistant_message", "生成最终回复", assistantPayload, completedNow); err != nil {
+			return err
+		}
+		statusPayload := map[string]any{
+			"status":       "completed",
+			"usedFallback": chatResp.UsedFallback,
+		}
+		if strings.TrimSpace(chatResp.FallbackReason) != "" {
+			statusPayload["fallbackReason"] = strings.TrimSpace(chatResp.FallbackReason)
+		}
+		if _, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "status_change", "任务已完成", statusPayload, completedNow); err != nil {
+			return err
+		}
+		if err := repo.dispatchAgentNotificationWith(
+			ctx, tx, user.SchoolID, user.ID, user.Role, initialRow.StudentID,
+			"info", "AI 助手任务已完成", notifBody, runID,
+		); err != nil {
+			return err
+		}
+		runLatencyMs := max(time.Since(runStartedAt).Milliseconds(), 1)
+		_, err := tx.Exec(ctx, `
+			UPDATE agent_runs
+			SET status = 'completed',
+			    provider = $1,
+			    model = $2,
+			    messages_json = $3,
+			    final_output = $4,
+			    result_cards_json = $5,
+			    last_seq = $6,
+			    prompt_tokens = prompt_tokens + $7,
+			    completion_tokens = completion_tokens + $8,
+			    total_tokens = total_tokens + $9,
+			    ttft_ms = CASE WHEN ttft_ms = 0 AND $10 > 0 THEN $10 ELSE ttft_ms END,
+			    latency_ms = latency_ms + $11,
+			    llm_calls_count = llm_calls_count + $12,
+			    completed_at = $13,
+			    heartbeat_at = $13,
+			    updated_at = $13
+			WHERE id = $14`,
+			string(chatResp.Provider), chatResp.Model, string(wmBytes), finalReply, string(cardsBytes), curSeq,
+			chatResp.Usage.PromptTokens, chatResp.Usage.CompletionTokens, chatResp.Usage.TotalTokens,
+			chatResp.Usage.TTFTMs, runLatencyMs, max(chatResp.Usage.LLMCallsCount, 1),
+			completedNow, runID,
+		)
+		return err
+	}); committed {
+		s.cleanupEphemeralOpts(runID)
+		s.notifyRun(runID)
 	}
 
 	readCtx, readCancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -2485,60 +2445,47 @@ func (s *RuntimeService) reconcileRunTimeout(ctx context.Context, row runRow) ru
 	if isPastTimeout {
 		reason = "后台任务超过最大执行时限，已自动标记为超时，可重试继续。"
 	}
-	if tx, err := s.repo.pool.Begin(ctx); err == nil {
-		committed := false
-		func() {
-			defer func() {
-				if !committed {
-					_ = tx.Rollback(ctx)
-				}
-			}()
-			var curStatus string
-			var curSeq int
-			var curFinalOutput string
-			var curCardsJSON string
-			if err := tx.QueryRow(ctx, `SELECT status, last_seq, final_output, result_cards_json FROM agent_runs WHERE id = $1 FOR UPDATE`, row.ID).Scan(&curStatus, &curSeq, &curFinalOutput, &curCardsJSON); err != nil {
-				return
-			}
-			if curStatus != "queued" && curStatus != "running" {
-				return
-			}
-			collectedDelta := ""
-			if strings.TrimSpace(curFinalOutput) == "" {
-				collectedDelta = collectAssistantDeltaFromStepsTx(ctx, tx, row.ID)
-			}
-			nextFinalOutput, partialSaved := resolvePartialFinalOutput(curFinalOutput, collectedDelta)
-			if _, err := s.repo.appendStepTx(ctx, tx, row.ID, &curSeq, "error", "任务执行超时", map[string]any{
-				"code":         "RUN_TIMEOUT",
-				"message":      reason,
-				"partialSaved": partialSaved,
-			}, now); err != nil {
-				return
-			}
-			if _, err := s.repo.appendStepTx(ctx, tx, row.ID, &curSeq, "status_change", "任务已超时", map[string]any{"status": "timed_out"}, now); err != nil {
-				return
-			}
-			if err := s.repo.dispatchAgentNotificationWith(ctx, tx, row.SchoolID, row.UserID, row.Role, row.StudentID, "warning", "AI 助手任务已超时", reason, row.ID); err != nil {
-				return
-			}
-			mergedCardsJSON := collectResultCardsFromStepsTx(ctx, tx, row.ID, curCardsJSON)
-			if _, err := tx.Exec(ctx, `
-				UPDATE agent_runs
-				SET status = 'timed_out', error_code = 'RUN_TIMEOUT', error_message = $1, final_output = $2,
-				    result_cards_json = $3, last_seq = $4, completed_at = $5, updated_at = $5
-				WHERE id = $6`,
-				reason, nextFinalOutput, mergedCardsJSON, curSeq, now, row.ID,
-			); err != nil {
-				return
-			}
-			if err := tx.Commit(ctx); err == nil {
-				committed = true
-			}
-		}()
-		if committed {
-			s.cleanupEphemeralOpts(row.ID)
-			s.notifyRun(row.ID)
+	if committed, _ := runTx(ctx, s.repo.pool, func(tx pgx.Tx) error {
+		var curStatus string
+		var curSeq int
+		var curFinalOutput string
+		var curCardsJSON string
+		if err := tx.QueryRow(ctx, `SELECT status, last_seq, final_output, result_cards_json FROM agent_runs WHERE id = $1 FOR UPDATE`, row.ID).Scan(&curStatus, &curSeq, &curFinalOutput, &curCardsJSON); err != nil {
+			return err
 		}
+		if curStatus != "queued" && curStatus != "running" {
+			return errTxAbort
+		}
+		collectedDelta := ""
+		if strings.TrimSpace(curFinalOutput) == "" {
+			collectedDelta = collectAssistantDeltaFromStepsTx(ctx, tx, row.ID)
+		}
+		nextFinalOutput, partialSaved := resolvePartialFinalOutput(curFinalOutput, collectedDelta)
+		if _, err := s.repo.appendStepTx(ctx, tx, row.ID, &curSeq, "error", "任务执行超时", map[string]any{
+			"code":         "RUN_TIMEOUT",
+			"message":      reason,
+			"partialSaved": partialSaved,
+		}, now); err != nil {
+			return err
+		}
+		if _, err := s.repo.appendStepTx(ctx, tx, row.ID, &curSeq, "status_change", "任务已超时", map[string]any{"status": "timed_out"}, now); err != nil {
+			return err
+		}
+		if err := s.repo.dispatchAgentNotificationWith(ctx, tx, row.SchoolID, row.UserID, row.Role, row.StudentID, "warning", "AI 助手任务已超时", reason, row.ID); err != nil {
+			return err
+		}
+		mergedCardsJSON := collectResultCardsFromStepsTx(ctx, tx, row.ID, curCardsJSON)
+		_, err := tx.Exec(ctx, `
+			UPDATE agent_runs
+			SET status = 'timed_out', error_code = 'RUN_TIMEOUT', error_message = $1, final_output = $2,
+			    result_cards_json = $3, last_seq = $4, completed_at = $5, updated_at = $5
+			WHERE id = $6`,
+			reason, nextFinalOutput, mergedCardsJSON, curSeq, now, row.ID,
+		)
+		return err
+	}); committed {
+		s.cleanupEphemeralOpts(row.ID)
+		s.notifyRun(row.ID)
 	}
 	if refreshed, err := s.repo.getRunByID(ctx, row.ID); err == nil && refreshed != nil {
 		return *refreshed
@@ -2554,67 +2501,53 @@ func (s *RuntimeService) expireSinglePendingActionIfNeeded(ctx context.Context, 
 	if row.ExpiresAt.After(now) {
 		return row
 	}
-	if tx, err := s.repo.pool.Begin(ctx); err == nil {
-		committed := false
-		expired := false
-		func() {
-			defer func() {
-				if !committed {
-					_ = tx.Rollback(ctx)
-				}
-			}()
-			var runStatus string
-			var curSeq int
-			if err := tx.QueryRow(ctx, `SELECT status, last_seq FROM agent_runs WHERE id = $1 FOR UPDATE`, row.RunID).Scan(&runStatus, &curSeq); err != nil {
-				return
-			}
-			tag, err := tx.Exec(ctx, `
-				UPDATE agent_pending_actions
-				SET status = 'expired', error_message = '待确认动作已超过有效期限，禁止执行。', updated_at = $1
-				WHERE id = $2 AND status = 'pending' AND expires_at <= $1`,
-				now, row.ID,
-			)
-			if err != nil || tag.RowsAffected() == 0 {
-				return
-			}
-			if _, err := s.repo.writeAuditLogWith(ctx, tx, newActionAuditInput(
-				row, nil, nil, "expired", "expired",
-			).withError("ACTION_EXPIRED", "待确认动作已超期失效")); err != nil {
-				return
-			}
-			if _, err := s.repo.appendStepTx(ctx, tx, row.RunID, &curSeq, "error", "待确认操作已过期", map[string]any{
-				"actionId": row.ID,
-				"code":     "ACTION_EXPIRED",
-			}, now); err != nil {
-				return
-			}
-			if runStatus == "awaiting_confirmation" {
-				if _, err := tx.Exec(ctx, `
-					UPDATE agent_runs
-					SET status = 'failed', error_code = 'ACTION_EXPIRED',
-					    error_message = '待确认操作已过期，任务已终止。', last_seq = $1, completed_at = $2, updated_at = $2
-					WHERE id = $3`,
-					curSeq, now, row.RunID,
-				); err != nil {
-					return
-				}
-			} else {
-				if _, err := tx.Exec(ctx, `
-					UPDATE agent_runs SET last_seq = $1, heartbeat_at = $2, updated_at = $2 WHERE id = $3`,
-					curSeq, now, row.RunID,
-				); err != nil {
-					return
-				}
-			}
-			if err := tx.Commit(ctx); err == nil {
-				committed = true
-				expired = true
-			}
-		}()
-		if expired {
-			s.cleanupEphemeralOpts(row.RunID)
-			s.notifyRun(row.RunID)
+	if committed, _ := runTx(ctx, s.repo.pool, func(tx pgx.Tx) error {
+		var runStatus string
+		var curSeq int
+		if err := tx.QueryRow(ctx, `SELECT status, last_seq FROM agent_runs WHERE id = $1 FOR UPDATE`, row.RunID).Scan(&runStatus, &curSeq); err != nil {
+			return err
 		}
+		tag, err := tx.Exec(ctx, `
+			UPDATE agent_pending_actions
+			SET status = 'expired', error_message = '待确认动作已超过有效期限，禁止执行。', updated_at = $1
+			WHERE id = $2 AND status = 'pending' AND expires_at <= $1`,
+			now, row.ID,
+		)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return errTxAbort
+		}
+		if _, err := s.repo.writeAuditLogWith(ctx, tx, newActionAuditInput(
+			row, nil, nil, "expired", "expired",
+		).withError("ACTION_EXPIRED", "待确认动作已超期失效")); err != nil {
+			return err
+		}
+		if _, err := s.repo.appendStepTx(ctx, tx, row.RunID, &curSeq, "error", "待确认操作已过期", map[string]any{
+			"actionId": row.ID,
+			"code":     "ACTION_EXPIRED",
+		}, now); err != nil {
+			return err
+		}
+		if runStatus == "awaiting_confirmation" {
+			_, err = tx.Exec(ctx, `
+				UPDATE agent_runs
+				SET status = 'failed', error_code = 'ACTION_EXPIRED',
+				    error_message = '待确认操作已过期，任务已终止。', last_seq = $1, completed_at = $2, updated_at = $2
+				WHERE id = $3`,
+				curSeq, now, row.RunID,
+			)
+			return err
+		}
+		_, err = tx.Exec(ctx, `
+			UPDATE agent_runs SET last_seq = $1, heartbeat_at = $2, updated_at = $2 WHERE id = $3`,
+			curSeq, now, row.RunID,
+		)
+		return err
+	}); committed {
+		s.cleanupEphemeralOpts(row.RunID)
+		s.notifyRun(row.RunID)
 	}
 	if refreshed, err := s.repo.getActionByID(ctx, row.ID); err == nil && refreshed != nil {
 		return *refreshed
@@ -2986,86 +2919,77 @@ func (s *RuntimeService) CancelRun(ctx context.Context, user *auth.AuthUser, run
 	}
 
 	now := time.Now().UTC()
-	tx, err := repo.pool.Begin(ctx)
+	committed, err := runTx(ctx, repo.pool, func(tx pgx.Tx) error {
+		var curStatus string
+		var curSeq int
+		var curCardsJSON string
+		if err := tx.QueryRow(ctx, `
+			SELECT status, last_seq, result_cards_json FROM agent_runs
+			WHERE id = $1 AND user_id = $2 AND school_id = $3 FOR UPDATE`,
+			runID, user.ID, user.SchoolID,
+		).Scan(&curStatus, &curSeq, &curCardsJSON); err != nil {
+			return err
+		}
+
+		switch curStatus {
+		case "completed", "failed", "cancelled", "timed_out":
+			return errTxAbort
+		}
+
+		aRows, err := tx.Query(ctx, `
+			SELECT `+actionSelectCols+` FROM agent_pending_actions
+			WHERE run_id = $1 AND actor_user_id = $2 AND status = 'pending'`,
+			runID, user.ID,
+		)
+		if err == nil {
+			var pending []pendingActionRow
+			for aRows.Next() {
+				if ar, sErr := scanPendingAction(aRows); sErr == nil {
+					pending = append(pending, ar)
+				}
+			}
+			aRows.Close()
+			reason := "所属运行已被用户取消"
+			for _, ar := range pending {
+				tag, uErr := tx.Exec(ctx, `
+					UPDATE agent_pending_actions
+					SET status = 'rejected', decided_by = $1, decided_at = $2,
+					    error_message = $3, updated_at = $2
+					WHERE id = $4 AND status = 'pending'`,
+					user.ID, now, reason, ar.ID,
+				)
+				if uErr == nil && tag.RowsAffected() > 0 {
+					if _, err := repo.writeAuditLogWith(ctx, tx, newActionAuditInput(
+						ar, user, nil, "rejected", "rejected",
+					).withErrorMessage(reason)); err != nil {
+						return err
+					}
+				}
+			}
+		}
+
+		if _, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "status_change", "任务已取消", map[string]any{"status": "cancelled"}, now); err != nil {
+			return err
+		}
+		mergedCardsJSON := collectResultCardsFromStepsTx(ctx, tx, runID, curCardsJSON)
+		_, err = tx.Exec(ctx, `
+			UPDATE agent_runs
+			SET status = 'cancelled', result_cards_json = $1, last_seq = $2, completed_at = $3, updated_at = $3
+			WHERE id = $4 AND user_id = $5 AND school_id = $6`,
+			mergedCardsJSON, curSeq, now, runID, user.ID, user.SchoolID,
+		)
+		return err
+	})
 	if err != nil {
 		return RunItem{}, err
 	}
-	committed := false
-	defer func() {
-		if !committed {
-			_ = tx.Rollback(ctx)
-		}
-	}()
-
-	var curStatus string
-	var curSeq int
-	var curCardsJSON string
-	if err := tx.QueryRow(ctx, `
-		SELECT status, last_seq, result_cards_json FROM agent_runs
-		WHERE id = $1 AND user_id = $2 AND school_id = $3 FOR UPDATE`,
-		runID, user.ID, user.SchoolID,
-	).Scan(&curStatus, &curSeq, &curCardsJSON); err != nil {
-		return RunItem{}, err
-	}
-
-	switch curStatus {
-	case "completed", "failed", "cancelled", "timed_out":
-		_ = tx.Rollback(ctx)
+	if !committed {
 		latest, qErr := repo.getRunByID(ctx, runID)
 		if qErr != nil || latest == nil {
 			return RunItem{}, qErr
 		}
 		return mapRunRow(*latest), nil
 	}
-
-	aRows, err := tx.Query(ctx, `
-		SELECT `+actionSelectCols+` FROM agent_pending_actions
-		WHERE run_id = $1 AND actor_user_id = $2 AND status = 'pending'`,
-		runID, user.ID,
-	)
-	if err == nil {
-		var pending []pendingActionRow
-		for aRows.Next() {
-			if ar, sErr := scanPendingAction(aRows); sErr == nil {
-				pending = append(pending, ar)
-			}
-		}
-		aRows.Close()
-		reason := "所属运行已被用户取消"
-		for _, ar := range pending {
-			tag, uErr := tx.Exec(ctx, `
-				UPDATE agent_pending_actions
-				SET status = 'rejected', decided_by = $1, decided_at = $2,
-				    error_message = $3, updated_at = $2
-				WHERE id = $4 AND status = 'pending'`,
-				user.ID, now, reason, ar.ID,
-			)
-			if uErr == nil && tag.RowsAffected() > 0 {
-				if _, err := repo.writeAuditLogWith(ctx, tx, newActionAuditInput(
-					ar, user, nil, "rejected", "rejected",
-				).withErrorMessage(reason)); err != nil {
-					return RunItem{}, err
-				}
-			}
-		}
-	}
-
-	if _, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "status_change", "任务已取消", map[string]any{"status": "cancelled"}, now); err != nil {
-		return RunItem{}, err
-	}
-	mergedCardsJSON := collectResultCardsFromStepsTx(ctx, tx, runID, curCardsJSON)
-	if _, err := tx.Exec(ctx, `
-		UPDATE agent_runs
-		SET status = 'cancelled', result_cards_json = $1, last_seq = $2, completed_at = $3, updated_at = $3
-		WHERE id = $4 AND user_id = $5 AND school_id = $6`,
-		mergedCardsJSON, curSeq, now, runID, user.ID, user.SchoolID,
-	); err != nil {
-		return RunItem{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return RunItem{}, err
-	}
-	committed = true
 
 	// Cancel active goroutine context AFTER committing status='cancelled' so ExecuteRun sees cancelled in DB.
 	s.markRunCancelledInMemory(runID)
@@ -3332,50 +3256,38 @@ func (s *RuntimeService) ConfirmAction(ctx context.Context, user *auth.AuthUser,
 			errCode = "TOOL_EXECUTION_FAILED"
 		}
 		errMsg := execRes.Card.Summary
-		if tx, txErr := repo.pool.Begin(ctx); txErr == nil {
-			committed := false
-			func() {
-				defer func() {
-					if !committed {
-						_ = tx.Rollback(ctx)
-					}
-				}()
-				var curSeq int
-				if err := tx.QueryRow(ctx, `SELECT last_seq FROM agent_runs WHERE id = $1 FOR UPDATE`, actionRow.RunID).Scan(&curSeq); err != nil {
-					return
-				}
-				if _, err := tx.Exec(ctx, `
-					UPDATE agent_pending_actions
-					SET status = 'failed', error_message = $1, result_json = $2, updated_at = $3
-					WHERE id = $4`,
-					errMsg, string(cardBytes), finishedNow, actionID,
-				); err != nil {
-					return
-				}
-				if _, err := repo.writeAuditLogWith(ctx, tx, newActionAuditInput(
-					actionRow, user, paramsSnap, "execution_failed", "error",
-				).withParamsAfter(schemaCheck.Value).withError(errCode, errMsg)); err != nil {
-					return
-				}
-				if _, err := repo.appendStepTx(ctx, tx, actionRow.RunID, &curSeq, "error", "确认后执行失败："+toolDef.Name, map[string]any{
-					"actionId": actionID, "errorCode": errCode, "message": errMsg,
-				}, finishedNow); err != nil {
-					return
-				}
-				if _, err := tx.Exec(ctx, `
-					UPDATE agent_runs
-					SET status = 'failed', error_code = $1, error_message = $2,
-					    last_seq = $3, completed_at = $4, heartbeat_at = $4, updated_at = $4
-					WHERE id = $5`,
-					errCode, errMsg, curSeq, finishedNow, actionRow.RunID,
-				); err != nil {
-					return
-				}
-				if err := tx.Commit(ctx); err == nil {
-					committed = true
-				}
-			}()
-		}
+		_, _ = runTx(ctx, repo.pool, func(tx pgx.Tx) error {
+			var curSeq int
+			if err := tx.QueryRow(ctx, `SELECT last_seq FROM agent_runs WHERE id = $1 FOR UPDATE`, actionRow.RunID).Scan(&curSeq); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `
+				UPDATE agent_pending_actions
+				SET status = 'failed', error_message = $1, result_json = $2, updated_at = $3
+				WHERE id = $4`,
+				errMsg, string(cardBytes), finishedNow, actionID,
+			); err != nil {
+				return err
+			}
+			if _, err := repo.writeAuditLogWith(ctx, tx, newActionAuditInput(
+				actionRow, user, paramsSnap, "execution_failed", "error",
+			).withParamsAfter(schemaCheck.Value).withError(errCode, errMsg)); err != nil {
+				return err
+			}
+			if _, err := repo.appendStepTx(ctx, tx, actionRow.RunID, &curSeq, "error", "确认后执行失败："+toolDef.Name, map[string]any{
+				"actionId": actionID, "errorCode": errCode, "message": errMsg,
+			}, finishedNow); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `
+				UPDATE agent_runs
+				SET status = 'failed', error_code = $1, error_message = $2,
+				    last_seq = $3, completed_at = $4, heartbeat_at = $4, updated_at = $4
+				WHERE id = $5`,
+				errCode, errMsg, curSeq, finishedNow, actionRow.RunID,
+			)
+			return err
+		})
 		s.cleanupEphemeralOpts(actionRow.RunID)
 		s.notifyRun(actionRow.RunID)
 		statusCode := http.StatusUnprocessableEntity
@@ -3387,126 +3299,112 @@ func (s *RuntimeService) ConfirmAction(ctx context.Context, user *auth.AuthUser,
 
 	// Success: merge action update, audit log, steps, and run state transition into a single transaction.
 	isDeterministicCardRun := false
-	if tx, txErr := repo.pool.Begin(ctx); txErr == nil {
-		committed := false
-		func() {
-			defer func() {
-				if !committed {
-					_ = tx.Rollback(ctx)
-				}
-			}()
-			var curSeq int
-			var messagesJSON, resultCardsJSON string
-			var runProvider, runModel *string
-			if err := tx.QueryRow(ctx, `
-				SELECT last_seq, messages_json, result_cards_json, provider, model FROM agent_runs WHERE id = $1 FOR UPDATE`,
-				actionRow.RunID,
-			).Scan(&curSeq, &messagesJSON, &resultCardsJSON, &runProvider, &runModel); err != nil {
-				return
-			}
-			isDeterministicCardRun = isDeterministicCardActionRun(actionRow.ToolCallID, runProvider, runModel)
-			if _, err := tx.Exec(ctx, `
-				UPDATE agent_pending_actions
-				SET status = 'executed', executed_at = $1, result_json = $2, updated_at = $1
-				WHERE id = $3`,
-				finishedNow, string(cardBytes), actionID,
-			); err != nil {
-				return
-			}
-			if _, err := repo.writeAuditLogWith(ctx, tx, newActionAuditInput(
-				actionRow, user, paramsSnap, "confirmed", "ok",
-			).withParamsAfter(schemaCheck.Value)); err != nil {
-				return
-			}
-			if _, err := repo.appendStepTx(ctx, tx, actionRow.RunID, &curSeq, "action_confirmed", "已确认并执行："+toolDef.Name, map[string]any{
-				"actionId":       actionID,
-				"toolName":       toolDef.Name,
-				"changedFields":  mergeRes.ChangedFields,
-				"idempotencyKey": actionRow.IdempotencyKey,
-			}, finishedNow); err != nil {
-				return
-			}
-			if _, err := repo.appendStepTx(ctx, tx, actionRow.RunID, &curSeq, "tool_result", execRes.Card.Title, map[string]any{
-				"toolCallId": actionRow.ToolCallID,
-				"toolName":   toolDef.Name,
-				"ok":         true,
-				"summary":    execRes.Card.Summary,
-			}, finishedNow); err != nil {
-				return
-			}
-			if _, err := repo.appendStepTx(ctx, tx, actionRow.RunID, &curSeq, "result_card", execRes.Card.Title, map[string]any{
-				"card": execRes.Card,
-			}, finishedNow); err != nil {
-				return
-			}
+	_, _ = runTx(ctx, repo.pool, func(tx pgx.Tx) error {
+		var curSeq int
+		var messagesJSON, resultCardsJSON string
+		var runProvider, runModel *string
+		if err := tx.QueryRow(ctx, `
+			SELECT last_seq, messages_json, result_cards_json, provider, model FROM agent_runs WHERE id = $1 FOR UPDATE`,
+			actionRow.RunID,
+		).Scan(&curSeq, &messagesJSON, &resultCardsJSON, &runProvider, &runModel); err != nil {
+			return err
+		}
+		isDeterministicCardRun = isDeterministicCardActionRun(actionRow.ToolCallID, runProvider, runModel)
+		if _, err := tx.Exec(ctx, `
+			UPDATE agent_pending_actions
+			SET status = 'executed', executed_at = $1, result_json = $2, updated_at = $1
+			WHERE id = $3`,
+			finishedNow, string(cardBytes), actionID,
+		); err != nil {
+			return err
+		}
+		if _, err := repo.writeAuditLogWith(ctx, tx, newActionAuditInput(
+			actionRow, user, paramsSnap, "confirmed", "ok",
+		).withParamsAfter(schemaCheck.Value)); err != nil {
+			return err
+		}
+		if _, err := repo.appendStepTx(ctx, tx, actionRow.RunID, &curSeq, "action_confirmed", "已确认并执行："+toolDef.Name, map[string]any{
+			"actionId":       actionID,
+			"toolName":       toolDef.Name,
+			"changedFields":  mergeRes.ChangedFields,
+			"idempotencyKey": actionRow.IdempotencyKey,
+		}, finishedNow); err != nil {
+			return err
+		}
+		if _, err := repo.appendStepTx(ctx, tx, actionRow.RunID, &curSeq, "tool_result", execRes.Card.Title, map[string]any{
+			"toolCallId": actionRow.ToolCallID,
+			"toolName":   toolDef.Name,
+			"ok":         true,
+			"summary":    execRes.Card.Summary,
+		}, finishedNow); err != nil {
+			return err
+		}
+		if _, err := repo.appendStepTx(ctx, tx, actionRow.RunID, &curSeq, "result_card", execRes.Card.Title, map[string]any{
+			"card": execRes.Card,
+		}, finishedNow); err != nil {
+			return err
+		}
 
-			msgs := safeJSONUnmarshal(messagesJSON, []ai.Message{})
-			cards := safeJSONUnmarshal(resultCardsJSON, []map[string]any{})
-			var savedAgentCtx *ai.AgentContextPayload
-			s.mu.Lock()
-			if savedOpts, ok := s.ephemeralOpts[actionRow.RunID]; ok {
-				savedAgentCtx = savedOpts.AgentContext
-			}
-			s.mu.Unlock()
-			pii := s.getOrInitRunPIISanitizer(actionRow.RunID, user, savedAgentCtx, cards)
-			maskedToolSummary := maskToolExecutionSummary(pii, execRes)
+		msgs := safeJSONUnmarshal(messagesJSON, []ai.Message{})
+		cards := safeJSONUnmarshal(resultCardsJSON, []map[string]any{})
+		var savedAgentCtx *ai.AgentContextPayload
+		s.mu.Lock()
+		if savedOpts, ok := s.ephemeralOpts[actionRow.RunID]; ok {
+			savedAgentCtx = savedOpts.AgentContext
+		}
+		s.mu.Unlock()
+		pii := s.getOrInitRunPIISanitizer(actionRow.RunID, user, savedAgentCtx, cards)
+		maskedToolSummary := maskToolExecutionSummary(pii, execRes)
 
-			tcID := actionRow.ToolCallID
-			if tcID == "" {
-				tcID = actionID
-			}
-			msgs = append(msgs, ai.Message{
-				Role:       "tool",
-				ToolCallID: tcID,
-				ToolName:   toolDef.Name,
-				Content:    maskedToolSummary,
-			})
-			cards = append(cards, cardToMap(execRes.Card))
-			cardsBytes, _ := json.Marshal(cards)
+		tcID := actionRow.ToolCallID
+		if tcID == "" {
+			tcID = actionID
+		}
+		msgs = append(msgs, ai.Message{
+			Role:       "tool",
+			ToolCallID: tcID,
+			ToolName:   toolDef.Name,
+			Content:    maskedToolSummary,
+		})
+		cards = append(cards, cardToMap(execRes.Card))
+		cardsBytes, _ := json.Marshal(cards)
 
-			if isDeterministicCardRun {
-				finalOutput := strings.TrimSpace(execRes.Card.Summary)
-				if finalOutput == "" {
-					finalOutput = strings.TrimSpace(execRes.Card.Title)
-				}
-				if finalOutput != "" {
-					msgs = append(msgs, ai.Message{
-						Role:    "assistant",
-						Content: finalOutput,
-					})
-				}
-				msgsBytes, _ := json.Marshal(msgs)
-				if _, err := repo.appendStepTx(ctx, tx, actionRow.RunID, &curSeq, "status_change", "任务已完成", map[string]any{
-					"status": "completed",
-				}, finishedNow); err != nil {
-					return
-				}
-				if _, err := tx.Exec(ctx, `
-					UPDATE agent_runs
-					SET status = 'completed', messages_json = $1, final_output = $2, result_cards_json = $3,
-					    last_seq = $4, completed_at = $5, heartbeat_at = $5, updated_at = $5
-					WHERE id = $6`,
-					string(msgsBytes), finalOutput, string(cardsBytes), curSeq, finishedNow, actionRow.RunID,
-				); err != nil {
-					return
-				}
-			} else {
-				msgsBytes, _ := json.Marshal(msgs)
-				if _, err := tx.Exec(ctx, `
-					UPDATE agent_runs
-					SET status = 'running', messages_json = $1, result_cards_json = $2,
-					    last_seq = $3, heartbeat_at = $4, updated_at = $4
-					WHERE id = $5`,
-					string(msgsBytes), string(cardsBytes), curSeq, finishedNow, actionRow.RunID,
-				); err != nil {
-					return
-				}
+		if isDeterministicCardRun {
+			finalOutput := strings.TrimSpace(execRes.Card.Summary)
+			if finalOutput == "" {
+				finalOutput = strings.TrimSpace(execRes.Card.Title)
 			}
-			if err := tx.Commit(ctx); err == nil {
-				committed = true
+			if finalOutput != "" {
+				msgs = append(msgs, ai.Message{
+					Role:    "assistant",
+					Content: finalOutput,
+				})
 			}
-		}()
-	}
+			msgsBytes, _ := json.Marshal(msgs)
+			if _, err := repo.appendStepTx(ctx, tx, actionRow.RunID, &curSeq, "status_change", "任务已完成", map[string]any{
+				"status": "completed",
+			}, finishedNow); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `
+				UPDATE agent_runs
+				SET status = 'completed', messages_json = $1, final_output = $2, result_cards_json = $3,
+				    last_seq = $4, completed_at = $5, heartbeat_at = $5, updated_at = $5
+				WHERE id = $6`,
+				string(msgsBytes), finalOutput, string(cardsBytes), curSeq, finishedNow, actionRow.RunID,
+			)
+			return err
+		}
+		msgsBytes, _ := json.Marshal(msgs)
+		_, err := tx.Exec(ctx, `
+			UPDATE agent_runs
+			SET status = 'running', messages_json = $1, result_cards_json = $2,
+			    last_seq = $3, heartbeat_at = $4, updated_at = $4
+			WHERE id = $5`,
+			string(msgsBytes), string(cardsBytes), curSeq, finishedNow, actionRow.RunID,
+		)
+		return err
+	})
 	if isDeterministicCardRun {
 		s.cleanupEphemeralOpts(actionRow.RunID)
 	}
@@ -3555,75 +3453,61 @@ func (s *RuntimeService) CancelAction(ctx context.Context, user *auth.AuthUser, 
 		reason = "用户主动取消了该高风险操作。"
 	}
 
-	tx, err := repo.pool.Begin(ctx)
-	if err != nil {
-		return CancelActionOutcome{}, err
-	}
-	committed := false
-	defer func() {
-		if !committed {
-			_ = tx.Rollback(ctx)
+	if _, err := runTx(ctx, repo.pool, func(tx pgx.Tx) error {
+		var runStatus string
+		var curSeq int
+		if err := tx.QueryRow(ctx, `SELECT status, last_seq FROM agent_runs WHERE id = $1 FOR UPDATE`, actionRow.RunID).Scan(&runStatus, &curSeq); err != nil {
+			return err
 		}
-	}()
 
-	var runStatus string
-	var curSeq int
-	if err := tx.QueryRow(ctx, `SELECT status, last_seq FROM agent_runs WHERE id = $1 FOR UPDATE`, actionRow.RunID).Scan(&runStatus, &curSeq); err != nil {
-		return CancelActionOutcome{}, err
-	}
+		tag, err := tx.Exec(ctx, `
+			UPDATE agent_pending_actions
+			SET status = 'rejected', decided_by = $1, decided_at = $2, error_message = $3, updated_at = $2
+			WHERE id = $4 AND actor_user_id = $1 AND school_id = $5 AND status = 'pending'`,
+			user.ID, now, reason, actionID, user.SchoolID,
+		)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return apierror.Conflict("ACTION_STATE_CONFLICT", "操作状态已变更，无法取消。")
+		}
 
-	tag, err := tx.Exec(ctx, `
-		UPDATE agent_pending_actions
-		SET status = 'rejected', decided_by = $1, decided_at = $2, error_message = $3, updated_at = $2
-		WHERE id = $4 AND actor_user_id = $1 AND school_id = $5 AND status = 'pending'`,
-		user.ID, now, reason, actionID, user.SchoolID,
-	)
-	if err != nil {
-		return CancelActionOutcome{}, err
-	}
-	if tag.RowsAffected() == 0 {
-		return CancelActionOutcome{}, apierror.Conflict("ACTION_STATE_CONFLICT", "操作状态已变更，无法取消。")
-	}
-
-	if _, err := repo.writeAuditLogWith(ctx, tx, newActionAuditInput(
-		actionRow, user, nil, "rejected", "rejected",
-	).withErrorMessage(reason)); err != nil {
-		return CancelActionOutcome{}, err
-	}
-	if _, err := repo.appendStepTx(ctx, tx, actionRow.RunID, &curSeq, "action_cancelled", "已取消操作："+actionRow.ToolName, map[string]any{
-		"actionId": actionID,
-		"toolName": actionRow.ToolName,
-		"reason":   reason,
-	}, now); err != nil {
-		return CancelActionOutcome{}, err
-	}
-	if runStatus == "awaiting_confirmation" {
-		if _, err := repo.appendStepTx(ctx, tx, actionRow.RunID, &curSeq, "status_change", "任务已终止", map[string]any{
-			"status": "cancelled",
-			"reason": reason,
+		if _, err := repo.writeAuditLogWith(ctx, tx, newActionAuditInput(
+			actionRow, user, nil, "rejected", "rejected",
+		).withErrorMessage(reason)); err != nil {
+			return err
+		}
+		if _, err := repo.appendStepTx(ctx, tx, actionRow.RunID, &curSeq, "action_cancelled", "已取消操作："+actionRow.ToolName, map[string]any{
+			"actionId": actionID,
+			"toolName": actionRow.ToolName,
+			"reason":   reason,
 		}, now); err != nil {
-			return CancelActionOutcome{}, err
+			return err
 		}
-		if _, err := tx.Exec(ctx, `
-			UPDATE agent_runs
-			SET status = 'cancelled', final_output = $1, last_seq = $2, completed_at = $3, heartbeat_at = $3, updated_at = $3
-			WHERE id = $4`,
-			fmt.Sprintf("已根据您的指示取消操作（%s），未对业务数据进行任何修改。", reason), curSeq, now, actionRow.RunID,
-		); err != nil {
-			return CancelActionOutcome{}, err
+		if runStatus == "awaiting_confirmation" {
+			if _, err := repo.appendStepTx(ctx, tx, actionRow.RunID, &curSeq, "status_change", "任务已终止", map[string]any{
+				"status": "cancelled",
+				"reason": reason,
+			}, now); err != nil {
+				return err
+			}
+			_, err = tx.Exec(ctx, `
+				UPDATE agent_runs
+				SET status = 'cancelled', final_output = $1, last_seq = $2, completed_at = $3, heartbeat_at = $3, updated_at = $3
+				WHERE id = $4`,
+				fmt.Sprintf("已根据您的指示取消操作（%s），未对业务数据进行任何修改。", reason), curSeq, now, actionRow.RunID,
+			)
+			return err
 		}
-	} else {
-		if _, err := tx.Exec(ctx, `
+		_, err = tx.Exec(ctx, `
 			UPDATE agent_runs SET last_seq = $1, heartbeat_at = $2, updated_at = $2 WHERE id = $3`,
 			curSeq, now, actionRow.RunID,
-		); err != nil {
-			return CancelActionOutcome{}, err
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
+		)
+		return err
+	}); err != nil {
 		return CancelActionOutcome{}, err
 	}
-	committed = true
 
 	s.cleanupEphemeralOpts(actionRow.RunID)
 	s.notifyRun(actionRow.RunID)
@@ -3815,111 +3699,97 @@ func (s *RuntimeService) InvokeCardTool(
 			sev = "warning"
 		}
 
-		tx, txErr := repo.pool.Begin(ctx)
-		if txErr != nil {
-			return InvokeCardToolResponse{}, txErr
-		}
-		committed := false
-		defer func() {
-			if !committed {
-				_ = tx.Rollback(ctx)
-			}
-		}()
-
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO agent_runs (
-				id, session_id, school_id, user_id, role, student_id, status,
-				provider, model, locale, input_message, messages_json,
-				final_output, result_cards_json, error_code, error_message,
-				last_seq, heartbeat_at, timeout_at, started_at, completed_at, created_at, updated_at,
-				llm_calls_count
-			) VALUES ($1,$2,$3,$4,$5,$6,'awaiting_confirmation',NULL,NULL,$7,$8,$9,'','[]',NULL,NULL,0,$10,$11,$10,NULL,$10,$10,0)`,
-			runID, sessRow.ID, user.SchoolID, user.ID, user.Role, sessRow.StudentID,
-			locale, userInput, string(wmBytes), now, timeoutAt,
-		); err != nil {
-			return InvokeCardToolResponse{}, err
-		}
-
-		curSeq := 0
 		steps := make([]RunStepItem, 0, 3)
+		if _, err := runTx(ctx, repo.pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO agent_runs (
+					id, session_id, school_id, user_id, role, student_id, status,
+					provider, model, locale, input_message, messages_json,
+					final_output, result_cards_json, error_code, error_message,
+					last_seq, heartbeat_at, timeout_at, started_at, completed_at, created_at, updated_at,
+					llm_calls_count
+				) VALUES ($1,$2,$3,$4,$5,$6,'awaiting_confirmation',NULL,NULL,$7,$8,$9,'','[]',NULL,NULL,0,$10,$11,$10,NULL,$10,$10,0)`,
+				runID, sessRow.ID, user.SchoolID, user.ID, user.Role, sessRow.StudentID,
+				locale, userInput, string(wmBytes), now, timeoutAt,
+			); err != nil {
+				return err
+			}
 
-		callStep, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "tool_call", "卡片调用工具："+toolDef.Name, map[string]any{
-			"source":     "card_action",
-			"toolCallId": toolCallID,
-			"toolName":   toolDef.Name,
-			"arguments":  validation.Value,
-		}, now)
-		if err != nil {
-			return InvokeCardToolResponse{}, err
-		}
-		steps = append(steps, callStep)
+			curSeq := 0
+			callStep, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "tool_call", "卡片调用工具："+toolDef.Name, map[string]any{
+				"source":     "card_action",
+				"toolCallId": toolCallID,
+				"toolName":   toolDef.Name,
+				"arguments":  validation.Value,
+			}, now)
+			if err != nil {
+				return err
+			}
+			steps = append(steps, callStep)
 
-		confirmStep, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "confirmation_required", preview.Title, map[string]any{
-			"source":         "card_action",
-			"actionId":       actionID,
-			"toolName":       toolDef.Name,
-			"toolCallId":     toolCallID,
-			"riskLevel":      policy.EffectiveRiskLevel,
-			"summary":        preview.Summary,
-			"impactSummary":  policy.ImpactSummary,
-			"paramsSnapshot": validation.Value,
-			"editableFields": policy.EditableFields,
-			"idempotencyKey": idemKey,
-			"expiresAt":      formatTime(expiresAt),
-		}, now)
-		if err != nil {
-			return InvokeCardToolResponse{}, err
-		}
-		steps = append(steps, confirmStep)
+			confirmStep, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "confirmation_required", preview.Title, map[string]any{
+				"source":         "card_action",
+				"actionId":       actionID,
+				"toolName":       toolDef.Name,
+				"toolCallId":     toolCallID,
+				"riskLevel":      policy.EffectiveRiskLevel,
+				"summary":        preview.Summary,
+				"impactSummary":  policy.ImpactSummary,
+				"paramsSnapshot": validation.Value,
+				"editableFields": policy.EditableFields,
+				"idempotencyKey": idemKey,
+				"expiresAt":      formatTime(expiresAt),
+			}, now)
+			if err != nil {
+				return err
+			}
+			steps = append(steps, confirmStep)
 
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO agent_pending_actions (
-				id, run_id, session_id, step_seq, school_id, actor_user_id, actor_role,
-				tool_name, tool_call_id, risk_level, title, summary, impact_summary,
-				params_snapshot_json, editable_fields_json, edited_params_json,
-				idempotency_key, status, expires_at, created_at, updated_at
-			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,NULL,$16,'pending',$17,$18,$18)`,
-			actionID, runID, sessRow.ID, confirmStep.Seq, user.SchoolID, user.ID, user.Role,
-			toolDef.Name, toolCallID, string(policy.EffectiveRiskLevel), preview.Title, preview.Summary, policy.ImpactSummary,
-			string(paramsBytes), string(editableBytes), idemKey, expiresAt, now,
-		); err != nil {
-			return InvokeCardToolResponse{}, err
-		}
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO agent_pending_actions (
+					id, run_id, session_id, step_seq, school_id, actor_user_id, actor_role,
+					tool_name, tool_call_id, risk_level, title, summary, impact_summary,
+					params_snapshot_json, editable_fields_json, edited_params_json,
+					idempotency_key, status, expires_at, created_at, updated_at
+				) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,NULL,$16,'pending',$17,$18,$18)`,
+				actionID, runID, sessRow.ID, confirmStep.Seq, user.SchoolID, user.ID, user.Role,
+				toolDef.Name, toolCallID, string(policy.EffectiveRiskLevel), preview.Title, preview.Summary, policy.ImpactSummary,
+				string(paramsBytes), string(editableBytes), idemKey, expiresAt, now,
+			); err != nil {
+				return err
+			}
 
-		if _, err := repo.writeAuditLogWith(ctx, tx, newRunAuditInput(
-			user, sessRow.ID, runID, toolDef.Name, policy.EffectiveRiskLevel,
-			"pending_created", "pending", validation.Value,
-		).withPendingAction(actionID, idemKey)); err != nil {
-			return InvokeCardToolResponse{}, err
-		}
+			if _, err := repo.writeAuditLogWith(ctx, tx, newRunAuditInput(
+				user, sessRow.ID, runID, toolDef.Name, policy.EffectiveRiskLevel,
+				"pending_created", "pending", validation.Value,
+			).withPendingAction(actionID, idemKey)); err != nil {
+				return err
+			}
 
-		statusStep, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "status_change", "等待人工确认", map[string]any{
-			"status":   "awaiting_confirmation",
-			"actionId": actionID,
-		}, now)
-		if err != nil {
-			return InvokeCardToolResponse{}, err
-		}
-		steps = append(steps, statusStep)
+			statusStep, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "status_change", "等待人工确认", map[string]any{
+				"status":   "awaiting_confirmation",
+				"actionId": actionID,
+			}, now)
+			if err != nil {
+				return err
+			}
+			steps = append(steps, statusStep)
 
-		if err := repo.dispatchAgentNotificationWith(
-			ctx, tx, user.SchoolID, user.ID, user.Role, sessRow.StudentID,
-			sev, "AI 助手操作待确认", fmt.Sprintf("%s：%s", preview.Title, policy.ImpactSummary), runID,
-		); err != nil {
-			return InvokeCardToolResponse{}, err
-		}
+			if err := repo.dispatchAgentNotificationWith(
+				ctx, tx, user.SchoolID, user.ID, user.Role, sessRow.StudentID,
+				sev, "AI 助手操作待确认", fmt.Sprintf("%s：%s", preview.Title, policy.ImpactSummary), runID,
+			); err != nil {
+				return err
+			}
 
-		if _, err := tx.Exec(ctx, `UPDATE agent_runs SET last_seq = $1 WHERE id = $2`, curSeq, runID); err != nil {
+			if _, err := tx.Exec(ctx, `UPDATE agent_runs SET last_seq = $1 WHERE id = $2`, curSeq, runID); err != nil {
+				return err
+			}
+			_, err = tx.Exec(ctx, `UPDATE agent_sessions SET last_run_id = $1, updated_at = $2 WHERE id = $3`, runID, now, sessRow.ID)
+			return err
+		}); err != nil {
 			return InvokeCardToolResponse{}, err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE agent_sessions SET last_run_id = $1, updated_at = $2 WHERE id = $3`, runID, now, sessRow.ID); err != nil {
-			return InvokeCardToolResponse{}, err
-		}
-
-		if err := tx.Commit(ctx); err != nil {
-			return InvokeCardToolResponse{}, err
-		}
-		committed = true
 		s.notifyRun(runID)
 
 		rRow, _ := repo.getRunByID(ctx, runID)
@@ -3984,84 +3854,70 @@ func (s *RuntimeService) InvokeCardTool(
 	}
 	wmBytes, _ := json.Marshal(syntheticMessages)
 
-	tx, txErr := repo.pool.Begin(ctx)
-	if txErr != nil {
-		return InvokeCardToolResponse{}, txErr
-	}
-	committed := false
-	defer func() {
-		if !committed {
-			_ = tx.Rollback(ctx)
-		}
-	}()
-
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO agent_runs (
-			id, session_id, school_id, user_id, role, student_id, status,
-			provider, model, locale, input_message, messages_json,
-			final_output, result_cards_json, error_code, error_message,
-			last_seq, heartbeat_at, timeout_at, started_at, completed_at, created_at, updated_at,
-			llm_calls_count
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,NULL,NULL,$8,$9,$10,$11,$12,$13,$14,0,$15,$16,$17,$15,$17,$15,0)`,
-		runID, sessRow.ID, user.SchoolID, user.ID, user.Role, sessRow.StudentID, runStatus,
-		locale, userInput, string(wmBytes), finalOutput, string(cardsBytes), errCodePtr, errMsgPtr, finishedNow, timeoutAt, now,
-	); err != nil {
-		return InvokeCardToolResponse{}, err
-	}
-
-	curSeq := 0
 	steps := make([]RunStepItem, 0, 3)
+	if _, err := runTx(ctx, repo.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO agent_runs (
+				id, session_id, school_id, user_id, role, student_id, status,
+				provider, model, locale, input_message, messages_json,
+				final_output, result_cards_json, error_code, error_message,
+				last_seq, heartbeat_at, timeout_at, started_at, completed_at, created_at, updated_at,
+				llm_calls_count
+			) VALUES ($1,$2,$3,$4,$5,$6,$7,NULL,NULL,$8,$9,$10,$11,$12,$13,$14,0,$15,$16,$17,$15,$17,$15,0)`,
+			runID, sessRow.ID, user.SchoolID, user.ID, user.Role, sessRow.StudentID, runStatus,
+			locale, userInput, string(wmBytes), finalOutput, string(cardsBytes), errCodePtr, errMsgPtr, finishedNow, timeoutAt, now,
+		); err != nil {
+			return err
+		}
 
-	callStep, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "tool_call", "卡片调用工具："+toolDef.Name, map[string]any{
-		"source":     "card_action",
-		"toolCallId": toolCallID,
-		"toolName":   toolDef.Name,
-		"arguments":  validation.Value,
-	}, now)
-	if err != nil {
-		return InvokeCardToolResponse{}, err
-	}
-	steps = append(steps, callStep)
+		curSeq := 0
+		callStep, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "tool_call", "卡片调用工具："+toolDef.Name, map[string]any{
+			"source":     "card_action",
+			"toolCallId": toolCallID,
+			"toolName":   toolDef.Name,
+			"arguments":  validation.Value,
+		}, now)
+		if err != nil {
+			return err
+		}
+		steps = append(steps, callStep)
 
-	resStep, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "tool_result", toolRes.Card.Title, map[string]any{
-		"source":     "card_action",
-		"toolCallId": toolCallID,
-		"toolName":   toolDef.Name,
-		"ok":         toolRes.OK,
-		"summary":    toolRes.Card.Summary,
-		"auditId":    toolRes.Audit.AuditID,
-	}, finishedNow)
-	if err != nil {
-		return InvokeCardToolResponse{}, err
-	}
-	steps = append(steps, resStep)
+		resStep, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "tool_result", toolRes.Card.Title, map[string]any{
+			"source":     "card_action",
+			"toolCallId": toolCallID,
+			"toolName":   toolDef.Name,
+			"ok":         toolRes.OK,
+			"summary":    toolRes.Card.Summary,
+			"auditId":    toolRes.Audit.AuditID,
+		}, finishedNow)
+		if err != nil {
+			return err
+		}
+		steps = append(steps, resStep)
 
-	cardStep, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "result_card", toolRes.Card.Title, map[string]any{
-		"card": toolRes.Card,
-	}, finishedNow)
-	if err != nil {
-		return InvokeCardToolResponse{}, err
-	}
-	steps = append(steps, cardStep)
+		cardStep, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "result_card", toolRes.Card.Title, map[string]any{
+			"card": toolRes.Card,
+		}, finishedNow)
+		if err != nil {
+			return err
+		}
+		steps = append(steps, cardStep)
 
-	if _, err := repo.writeAuditLogWith(ctx, tx, newRunAuditInput(
-		user, sessRow.ID, runID, toolDef.Name, toolDef.RiskLevel,
-		"auto_executed", outcomeStatus, validation.Value,
-	).withParamsAfter(validation.Value).withErrorPtrs(errCodePtr, errMsgPtr)); err != nil {
-		return InvokeCardToolResponse{}, err
-	}
+		if _, err := repo.writeAuditLogWith(ctx, tx, newRunAuditInput(
+			user, sessRow.ID, runID, toolDef.Name, toolDef.RiskLevel,
+			"auto_executed", outcomeStatus, validation.Value,
+		).withParamsAfter(validation.Value).withErrorPtrs(errCodePtr, errMsgPtr)); err != nil {
+			return err
+		}
 
-	if _, err := tx.Exec(ctx, `UPDATE agent_runs SET last_seq = $1 WHERE id = $2`, curSeq, runID); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE agent_runs SET last_seq = $1 WHERE id = $2`, curSeq, runID); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE agent_sessions SET last_run_id = $1, updated_at = $2 WHERE id = $3`, runID, finishedNow, sessRow.ID)
+		return err
+	}); err != nil {
 		return InvokeCardToolResponse{}, err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE agent_sessions SET last_run_id = $1, updated_at = $2 WHERE id = $3`, runID, finishedNow, sessRow.ID); err != nil {
-		return InvokeCardToolResponse{}, err
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return InvokeCardToolResponse{}, err
-	}
-	committed = true
 	s.notifyRun(runID)
 
 	rRow, _ := repo.getRunByID(ctx, runID)

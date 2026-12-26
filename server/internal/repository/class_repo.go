@@ -512,49 +512,35 @@ func (r *ClassRepository) CreateClassWithInvite(
 	gradeLevel int,
 	className, classNameEn, subject, academicYear, teacherID, inviteID, code string,
 ) (*SchoolClassSummary, *ClassInviteCodeInfo, error) {
-	if err := RequirePool(r.pool); err != nil {
-		return nil, nil, err
-	}
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	_, err = tx.Exec(
-		ctx,
-		`INSERT INTO grades_classes (id, school_id, stage, grade_level, class_name, class_name_en, subject, academic_year, homeroom_teacher_id)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-		classID, schoolID, stage, gradeLevel, className, classNameEn, subject, academicYear, teacherID,
-	)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	_, err = tx.Exec(
-		ctx,
-		`INSERT INTO class_teachers (id, class_id, teacher_user_id, role, subject_label, added_by)
-		 VALUES ($1, $2, $3, 'homeroom', $4, $5)
-		 ON CONFLICT (class_id, teacher_user_id) DO NOTHING`,
-		auth.NewID("ct", 10), classID, teacherID, subject, teacherID,
-	)
-	if err != nil {
-		return nil, nil, err
-	}
-
 	var createdAt time.Time
-	err = tx.QueryRow(
-		ctx,
-		`INSERT INTO class_invite_codes (id, class_id, code, created_by, is_active)
-		 VALUES ($1, $2, $3, $4, 1)
-		 RETURNING created_at`,
-		inviteID, classID, code, teacherID,
-	).Scan(&createdAt)
-	if err != nil {
-		return nil, nil, err
-	}
+	if err := WithTx(ctx, r.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(
+			ctx,
+			`INSERT INTO grades_classes (id, school_id, stage, grade_level, class_name, class_name_en, subject, academic_year, homeroom_teacher_id)
+			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+			classID, schoolID, stage, gradeLevel, className, classNameEn, subject, academicYear, teacherID,
+		); err != nil {
+			return err
+		}
 
-	if err := tx.Commit(ctx); err != nil {
+		if _, err := tx.Exec(
+			ctx,
+			`INSERT INTO class_teachers (id, class_id, teacher_user_id, role, subject_label, added_by)
+			 VALUES ($1, $2, $3, 'homeroom', $4, $5)
+			 ON CONFLICT (class_id, teacher_user_id) DO NOTHING`,
+			auth.NewID("ct", 10), classID, teacherID, subject, teacherID,
+		); err != nil {
+			return err
+		}
+
+		return tx.QueryRow(
+			ctx,
+			`INSERT INTO class_invite_codes (id, class_id, code, created_by, is_active)
+			 VALUES ($1, $2, $3, $4, 1)
+			 RETURNING created_at`,
+			inviteID, classID, code, teacherID,
+		).Scan(&createdAt)
+	}); err != nil {
 		return nil, nil, err
 	}
 
@@ -613,32 +599,20 @@ func (r *ClassRepository) FindLatestInviteCode(ctx context.Context, classID stri
 }
 
 func (r *ClassRepository) RotateInviteCode(ctx context.Context, classID, inviteID, code, createdBy string) (*ClassInviteCodeInfo, error) {
-	if err := RequirePool(r.pool); err != nil {
-		return nil, err
-	}
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	if _, err := tx.Exec(ctx, `UPDATE class_invite_codes SET is_active = 0 WHERE class_id = $1`, classID); err != nil {
-		return nil, err
-	}
-
 	var createdAt time.Time
-	err = tx.QueryRow(
-		ctx,
-		`INSERT INTO class_invite_codes (id, class_id, code, created_by, is_active)
-		 VALUES ($1, $2, $3, $4, 1)
-		 RETURNING created_at`,
-		inviteID, classID, code, createdBy,
-	).Scan(&createdAt)
-	if err != nil {
-		return nil, err
-	}
+	if err := WithTx(ctx, r.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE class_invite_codes SET is_active = 0 WHERE class_id = $1`, classID); err != nil {
+			return err
+		}
 
-	if err := tx.Commit(ctx); err != nil {
+		return tx.QueryRow(
+			ctx,
+			`INSERT INTO class_invite_codes (id, class_id, code, created_by, is_active)
+			 VALUES ($1, $2, $3, $4, 1)
+			 RETURNING created_at`,
+			inviteID, classID, code, createdBy,
+		).Scan(&createdAt)
+	}); err != nil {
 		return nil, err
 	}
 	return &ClassInviteCodeInfo{
@@ -728,76 +702,68 @@ func (r *ClassRepository) EnrollStudentByInvite(
 	ctx context.Context,
 	enrollmentID, classID, studentID, inviteID, code string,
 ) (alreadyEnrolled bool, err error) {
-	if err := RequirePool(r.pool); err != nil {
-		return false, err
-	}
-	tx, err := r.pool.Begin(ctx)
+	err = WithTx(ctx, r.pool, func(tx pgx.Tx) error {
+		var sameSchool int
+		err := tx.QueryRow(
+			ctx,
+			`SELECT 1
+			 FROM grades_classes gc
+			 JOIN users u ON u.id = $2
+			 WHERE gc.id = $1
+			   AND COALESCE(gc.school_id, '') <> ''
+			   AND gc.school_id = u.school_id
+			 LIMIT 1`,
+			classID, studentID,
+		).Scan(&sameSchool)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrCrossSchoolEnrollment
+		}
+		if err != nil {
+			return err
+		}
+
+		var existingID string
+		err = tx.QueryRow(
+			ctx,
+			`SELECT id FROM class_enrollments WHERE class_id = $1 AND student_user_id = $2 LIMIT 1`,
+			classID, studentID,
+		).Scan(&existingID)
+		if err == nil {
+			alreadyEnrolled = true
+			return nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+
+		if _, err := tx.Exec(
+			ctx,
+			`INSERT INTO class_enrollments (id, class_id, student_user_id, enrolled_via_code)
+			 VALUES ($1, $2, $3, $4)`,
+			enrollmentID, classID, studentID, code,
+		); err != nil {
+			return err
+		}
+
+		if _, err := tx.Exec(
+			ctx,
+			`UPDATE class_invite_codes SET use_count = use_count + 1 WHERE id = $1`,
+			inviteID,
+		); err != nil {
+			return err
+		}
+
+		_, err = tx.Exec(
+			ctx,
+			`UPDATE role_profiles SET class_id = COALESCE(class_id, $1) WHERE user_id = $2`,
+			classID, studentID,
+		)
+		return err
+	})
 	if err != nil {
 		return false, err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	var sameSchool int
-	err = tx.QueryRow(
-		ctx,
-		`SELECT 1
-		 FROM grades_classes gc
-		 JOIN users u ON u.id = $2
-		 WHERE gc.id = $1
-		   AND COALESCE(gc.school_id, '') <> ''
-		   AND gc.school_id = u.school_id
-		 LIMIT 1`,
-		classID, studentID,
-	).Scan(&sameSchool)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, ErrCrossSchoolEnrollment
-	}
-	if err != nil {
-		return false, err
-	}
-
-	var existingID string
-	err = tx.QueryRow(
-		ctx,
-		`SELECT id FROM class_enrollments WHERE class_id = $1 AND student_user_id = $2 LIMIT 1`,
-		classID, studentID,
-	).Scan(&existingID)
-	if err == nil {
-		return true, nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return false, err
-	}
-
-	_, err = tx.Exec(
-		ctx,
-		`INSERT INTO class_enrollments (id, class_id, student_user_id, enrolled_via_code)
-		 VALUES ($1, $2, $3, $4)`,
-		enrollmentID, classID, studentID, code,
-	)
-	if err != nil {
-		return false, err
-	}
-
-	_, err = tx.Exec(
-		ctx,
-		`UPDATE class_invite_codes SET use_count = use_count + 1 WHERE id = $1`,
-		inviteID,
-	)
-	if err != nil {
-		return false, err
-	}
-
-	_, err = tx.Exec(
-		ctx,
-		`UPDATE role_profiles SET class_id = COALESCE(class_id, $1) WHERE user_id = $2`,
-		classID, studentID,
-	)
-	if err != nil {
-		return false, err
-	}
-
-	return false, tx.Commit(ctx)
+	return alreadyEnrolled, nil
 }
 
 func (r *ClassRepository) GetClassSummaryByID(ctx context.Context, classID string) (*SchoolClassSummary, error) {
@@ -868,53 +834,50 @@ func (r *ClassRepository) ListClassStudents(ctx context.Context, classID string)
 }
 
 func (r *ClassRepository) RemoveStudentFromClass(ctx context.Context, classID, studentID string) (found bool, fallbackClassID *string, err error) {
-	if err := RequirePool(r.pool); err != nil {
-		return false, nil, err
-	}
-	tx, err := r.pool.Begin(ctx)
+	err = WithTx(ctx, r.pool, func(tx pgx.Tx) error {
+		var existingID string
+		err := tx.QueryRow(
+			ctx,
+			`SELECT id FROM class_enrollments WHERE class_id = $1 AND student_user_id = $2 LIMIT 1`,
+			classID, studentID,
+		).Scan(&existingID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+
+		if _, err := tx.Exec(ctx, `DELETE FROM class_enrollments WHERE class_id = $1 AND student_user_id = $2`, classID, studentID); err != nil {
+			return err
+		}
+
+		var remClass string
+		err = tx.QueryRow(
+			ctx,
+			`SELECT class_id FROM class_enrollments WHERE student_user_id = $1 ORDER BY created_at DESC LIMIT 1`,
+			studentID,
+		).Scan(&remClass)
+		if err == nil {
+			fallbackClassID = &remClass
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+
+		if _, err := tx.Exec(
+			ctx,
+			`UPDATE role_profiles SET class_id = $1 WHERE user_id = $2 AND class_id = $3`,
+			fallbackClassID, studentID, classID,
+		); err != nil {
+			return err
+		}
+		found = true
+		return nil
+	})
 	if err != nil {
 		return false, nil, err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	var existingID string
-	err = tx.QueryRow(
-		ctx,
-		`SELECT id FROM class_enrollments WHERE class_id = $1 AND student_user_id = $2 LIMIT 1`,
-		classID, studentID,
-	).Scan(&existingID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil, nil
-	}
-	if err != nil {
-		return false, nil, err
-	}
-
-	if _, err := tx.Exec(ctx, `DELETE FROM class_enrollments WHERE class_id = $1 AND student_user_id = $2`, classID, studentID); err != nil {
-		return false, nil, err
-	}
-
-	var remClass string
-	err = tx.QueryRow(
-		ctx,
-		`SELECT class_id FROM class_enrollments WHERE student_user_id = $1 ORDER BY created_at DESC LIMIT 1`,
-		studentID,
-	).Scan(&remClass)
-	if err == nil {
-		fallbackClassID = &remClass
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return false, nil, err
-	}
-
-	if _, err := tx.Exec(
-		ctx,
-		`UPDATE role_profiles SET class_id = $1 WHERE user_id = $2 AND class_id = $3`,
-		fallbackClassID, studentID, classID,
-	); err != nil {
-		return false, nil, err
-	}
-
-	return true, fallbackClassID, tx.Commit(ctx)
+	return found, fallbackClassID, nil
 }
 
 func (r *ClassRepository) FindSchoolStudentsByEmails(ctx context.Context, schoolID string, lowerEmails []string) ([]MatchedStudentRow, error) {
@@ -993,32 +956,25 @@ func (r *ClassRepository) BatchEnrollStudents(ctx context.Context, classID strin
 		enrIDs[i] = auth.NewID("enr", 10)
 	}
 
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	return WithTx(ctx, r.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(
+			ctx,
+			`INSERT INTO class_enrollments (id, class_id, student_user_id, enrolled_via_code)
+			 SELECT id, $1, student_user_id, 'CSV_IMPORT'
+			 FROM UNNEST($2::text[], $3::text[]) AS t(id, student_user_id)
+			 ON CONFLICT (class_id, student_user_id) DO NOTHING`,
+			classID, enrIDs, uniqueIDs,
+		); err != nil {
+			return err
+		}
 
-	if _, err := tx.Exec(
-		ctx,
-		`INSERT INTO class_enrollments (id, class_id, student_user_id, enrolled_via_code)
-		 SELECT id, $1, student_user_id, 'CSV_IMPORT'
-		 FROM UNNEST($2::text[], $3::text[]) AS t(id, student_user_id)
-		 ON CONFLICT (class_id, student_user_id) DO NOTHING`,
-		classID, enrIDs, uniqueIDs,
-	); err != nil {
+		_, err := tx.Exec(
+			ctx,
+			`UPDATE role_profiles SET class_id = COALESCE(class_id, $1) WHERE user_id = ANY($2)`,
+			classID, uniqueIDs,
+		)
 		return err
-	}
-
-	if _, err := tx.Exec(
-		ctx,
-		`UPDATE role_profiles SET class_id = COALESCE(class_id, $1) WHERE user_id = ANY($2)`,
-		classID, uniqueIDs,
-	); err != nil {
-		return err
-	}
-
-	return tx.Commit(ctx)
+	})
 }
 
 func (r *ClassRepository) InsertRosterAuditLog(
@@ -1067,52 +1023,43 @@ func (r *ClassRepository) UpsertClassPreInvites(
 	if len(items) == 0 {
 		return []ClassStudentPreInvite{}, nil
 	}
-	if err := RequirePool(r.pool); err != nil {
-		return nil, err
-	}
-
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
 	out := make([]ClassStudentPreInvite, 0, len(items))
-	for _, item := range items {
-		var (
-			row        ClassStudentPreInvite
-			redeemedAt *time.Time
-			createdAt  time.Time
-			updatedAt  time.Time
-		)
-		err := tx.QueryRow(
-			ctx,
-			`INSERT INTO class_student_pre_invites (id, school_id, class_id, email, display_name, created_by, status)
-			 VALUES ($1, $2, $3, $4, $5, $6, 'pending')
-			 ON CONFLICT (class_id, email) DO UPDATE
-			 SET display_name = CASE WHEN EXCLUDED.display_name <> '' THEN EXCLUDED.display_name ELSE class_student_pre_invites.display_name END,
-			     status = CASE WHEN class_student_pre_invites.status = 'revoked' THEN 'pending' ELSE class_student_pre_invites.status END,
-			     updated_at = NOW()
-			 RETURNING id, school_id, class_id, email, display_name, created_by, status, redeemed_by_student_id, redeemed_at, created_at, updated_at`,
-			auth.NewID("cpi", 10), schoolID, classID, item.Email, item.DisplayName, createdBy,
-		).Scan(
-			&row.ID, &row.SchoolID, &row.ClassID, &row.Email, &row.DisplayName,
-			&row.CreatedBy, &row.Status, &row.RedeemedByStudentID, &redeemedAt,
-			&createdAt, &updatedAt,
-		)
-		if err != nil {
-			return nil, err
+	if err := WithTx(ctx, r.pool, func(tx pgx.Tx) error {
+		for _, item := range items {
+			var (
+				row        ClassStudentPreInvite
+				redeemedAt *time.Time
+				createdAt  time.Time
+				updatedAt  time.Time
+			)
+			err := tx.QueryRow(
+				ctx,
+				`INSERT INTO class_student_pre_invites (id, school_id, class_id, email, display_name, created_by, status)
+				 VALUES ($1, $2, $3, $4, $5, $6, 'pending')
+				 ON CONFLICT (class_id, email) DO UPDATE
+				 SET display_name = CASE WHEN EXCLUDED.display_name <> '' THEN EXCLUDED.display_name ELSE class_student_pre_invites.display_name END,
+				     status = CASE WHEN class_student_pre_invites.status = 'revoked' THEN 'pending' ELSE class_student_pre_invites.status END,
+				     updated_at = NOW()
+				 RETURNING id, school_id, class_id, email, display_name, created_by, status, redeemed_by_student_id, redeemed_at, created_at, updated_at`,
+				auth.NewID("cpi", 10), schoolID, classID, item.Email, item.DisplayName, createdBy,
+			).Scan(
+				&row.ID, &row.SchoolID, &row.ClassID, &row.Email, &row.DisplayName,
+				&row.CreatedBy, &row.Status, &row.RedeemedByStudentID, &redeemedAt,
+				&createdAt, &updatedAt,
+			)
+			if err != nil {
+				return err
+			}
+			if redeemedAt != nil {
+				s := FormatISO(*redeemedAt)
+				row.RedeemedAt = &s
+			}
+			row.CreatedAt = FormatISO(createdAt)
+			row.UpdatedAt = FormatISO(updatedAt)
+			out = append(out, row)
 		}
-		if redeemedAt != nil {
-			s := FormatISO(*redeemedAt)
-			row.RedeemedAt = &s
-		}
-		row.CreatedAt = FormatISO(createdAt)
-		row.UpdatedAt = FormatISO(updatedAt)
-		out = append(out, row)
-	}
-
-	if err := tx.Commit(ctx); err != nil {
+		return nil
+	}); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -1184,84 +1131,80 @@ func (r *ClassRepository) RedeemPreInvitesForStudent(ctx context.Context, studen
 	if r.pool == nil || studentUserID == "" || lowerEmail == "" {
 		return nil, nil
 	}
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	rows, err := tx.Query(
-		ctx,
-		`SELECT id, class_id
-		 FROM class_student_pre_invites
-		 WHERE LOWER(email) = $1 AND status = 'pending'
-		 ORDER BY created_at ASC
-		 FOR UPDATE`,
-		lowerEmail,
-	)
-	if err != nil {
-		return nil, err
-	}
-	type pendingItem struct {
-		id      string
-		classID string
-	}
-	var pending []pendingItem
-	for rows.Next() {
-		var p pendingItem
-		if scanErr := rows.Scan(&p.id, &p.classID); scanErr != nil {
+	var enrolledClassIDs []string
+	if err := WithTx(ctx, r.pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(
+			ctx,
+			`SELECT id, class_id
+			 FROM class_student_pre_invites
+			 WHERE LOWER(email) = $1 AND status = 'pending'
+			 ORDER BY created_at ASC
+			 FOR UPDATE`,
+			lowerEmail,
+		)
+		if err != nil {
+			return err
+		}
+		type pendingItem struct {
+			id      string
+			classID string
+		}
+		var pending []pendingItem
+		for rows.Next() {
+			var p pendingItem
+			if scanErr := rows.Scan(&p.id, &p.classID); scanErr != nil {
+				rows.Close()
+				return scanErr
+			}
+			pending = append(pending, p)
+		}
+		if err := rows.Err(); err != nil {
 			rows.Close()
-			return nil, scanErr
+			return err
 		}
-		pending = append(pending, p)
-	}
-	if err := rows.Err(); err != nil {
 		rows.Close()
-		return nil, err
-	}
-	rows.Close()
 
-	if len(pending) == 0 {
-		return nil, tx.Commit(ctx)
-	}
-
-	enrolledClassIDs := make([]string, 0, len(pending))
-	for _, p := range pending {
-		if _, err := tx.Exec(
-			ctx,
-			`INSERT INTO class_enrollments (id, class_id, student_user_id, enrolled_via_code)
-			 VALUES ($1, $2, $3, 'PRE_INVITE')
-			 ON CONFLICT (class_id, student_user_id) DO NOTHING`,
-			auth.NewID("enr", 10), p.classID, studentUserID,
-		); err != nil {
-			return nil, err
+		if len(pending) == 0 {
+			return nil
 		}
-		if _, err := tx.Exec(
-			ctx,
-			`UPDATE class_student_pre_invites
-			 SET status = 'redeemed',
-			     redeemed_by_student_id = $1,
-			     redeemed_at = NOW(),
-			     updated_at = NOW()
-			 WHERE id = $2`,
-			studentUserID, p.id,
-		); err != nil {
-			return nil, err
-		}
-		enrolledClassIDs = append(enrolledClassIDs, p.classID)
-	}
 
-	if len(enrolledClassIDs) > 0 {
-		if _, err := tx.Exec(
-			ctx,
-			`UPDATE role_profiles SET class_id = COALESCE(class_id, $1) WHERE user_id = $2`,
-			enrolledClassIDs[0], studentUserID,
-		); err != nil {
-			return nil, err
+		enrolledClassIDs = make([]string, 0, len(pending))
+		for _, p := range pending {
+			if _, err := tx.Exec(
+				ctx,
+				`INSERT INTO class_enrollments (id, class_id, student_user_id, enrolled_via_code)
+				 VALUES ($1, $2, $3, 'PRE_INVITE')
+				 ON CONFLICT (class_id, student_user_id) DO NOTHING`,
+				auth.NewID("enr", 10), p.classID, studentUserID,
+			); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(
+				ctx,
+				`UPDATE class_student_pre_invites
+				 SET status = 'redeemed',
+				     redeemed_by_student_id = $1,
+				     redeemed_at = NOW(),
+				     updated_at = NOW()
+				 WHERE id = $2`,
+				studentUserID, p.id,
+			); err != nil {
+				return err
+			}
+			enrolledClassIDs = append(enrolledClassIDs, p.classID)
 		}
-	}
 
-	if err := tx.Commit(ctx); err != nil {
+		if len(enrolledClassIDs) > 0 {
+			if _, err := tx.Exec(
+				ctx,
+				`UPDATE role_profiles SET class_id = COALESCE(class_id, $1) WHERE user_id = $2`,
+				enrolledClassIDs[0], studentUserID,
+			); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
 		return nil, err
 	}
 	return enrolledClassIDs, nil
@@ -1503,40 +1446,37 @@ func (r *ClassRepository) UpdateClass(
 }
 
 func (r *ClassRepository) ArchiveClass(ctx context.Context, schoolID, classID, archivedBy string) (*SchoolClassSummary, error) {
-	if err := RequirePool(r.pool); err != nil {
-		return nil, err
-	}
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	archived := false
+	if err := WithTx(ctx, r.pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(
+			ctx,
+			`UPDATE grades_classes
+			 SET archived_at = COALESCE(archived_at, NOW()),
+			     archived_by = COALESCE(archived_by, $1)
+			 WHERE id = $2 AND school_id = $3`,
+			archivedBy, classID, schoolID,
+		)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return nil
+		}
 
-	tag, err := tx.Exec(
-		ctx,
-		`UPDATE grades_classes
-		 SET archived_at = COALESCE(archived_at, NOW()),
-		     archived_by = COALESCE(archived_by, $1)
-		 WHERE id = $2 AND school_id = $3`,
-		archivedBy, classID, schoolID,
-	)
-	if err != nil {
+		if _, err := tx.Exec(
+			ctx,
+			`UPDATE class_invite_codes SET is_active = 0 WHERE class_id = $1 AND is_active = 1`,
+			classID,
+		); err != nil {
+			return err
+		}
+		archived = true
+		return nil
+	}); err != nil {
 		return nil, err
 	}
-	if tag.RowsAffected() == 0 {
+	if !archived {
 		return nil, nil
-	}
-
-	if _, err := tx.Exec(
-		ctx,
-		`UPDATE class_invite_codes SET is_active = 0 WHERE class_id = $1 AND is_active = 1`,
-		classID,
-	); err != nil {
-		return nil, err
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return nil, err
 	}
 	return r.GetClassSummaryByID(ctx, classID)
 }
@@ -1562,188 +1502,190 @@ func (r *ClassRepository) RestoreClass(ctx context.Context, schoolID, classID st
 }
 
 func (r *ClassRepository) PromoteClass(ctx context.Context, params PromoteClassRepoParams) (*PromoteClassRepoResult, error) {
-	if err := RequirePool(r.pool); err != nil {
-		return nil, err
-	}
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	var sourceHomeroom string
-	err = tx.QueryRow(
-		ctx,
-		`SELECT COALESCE(homeroom_teacher_id, '')
-		 FROM grades_classes
-		 WHERE id = $1 AND school_id = $2
-		 FOR UPDATE`,
-		params.SourceClassID, params.SchoolID,
-	).Scan(&sourceHomeroom)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	homeroomID := sourceHomeroom
-	if homeroomID == "" {
-		homeroomID = params.ActorID
-	}
-
-	if _, err := tx.Exec(
-		ctx,
-		`INSERT INTO grades_classes (
-		   id, school_id, stage, grade_level, class_name, class_name_en,
-		   subject, academic_year, homeroom_teacher_id, promoted_from_class_id
-		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-		params.NewClassID, params.SchoolID, params.Stage, params.GradeLevel,
-		params.ClassName, params.ClassNameEn, params.Subject, params.AcademicYear,
-		homeroomID, params.SourceClassID,
-	); err != nil {
-		return nil, err
-	}
-
-	if _, err := tx.Exec(
-		ctx,
-		`INSERT INTO class_teachers (id, class_id, teacher_user_id, role, subject_label, added_by)
-		 VALUES ($1, $2, $3, 'homeroom', $4, $5)
-		 ON CONFLICT (class_id, teacher_user_id) DO NOTHING`,
-		auth.NewID("ct", 10), params.NewClassID, homeroomID, params.Subject, params.ActorID,
-	); err != nil {
-		return nil, err
-	}
-
-	var inviteCreatedAt time.Time
-	if err := tx.QueryRow(
-		ctx,
-		`INSERT INTO class_invite_codes (id, class_id, code, created_by, is_active)
-		 VALUES ($1, $2, $3, $4, 1)
-		 RETURNING created_at`,
-		params.NewInviteID, params.NewClassID, params.NewInviteCode, params.ActorID,
-	).Scan(&inviteCreatedAt); err != nil {
-		return nil, err
-	}
-
-	// Copy active enrolled students from source class.
-	stuRows, err := tx.Query(
-		ctx,
-		`SELECT ce.student_user_id
-		 FROM class_enrollments ce
-		 JOIN users u ON u.id = ce.student_user_id
-		 WHERE ce.class_id = $1 AND u.status = 'active'`,
-		params.SourceClassID,
+	var (
+		found           bool
+		homeroomID      string
+		inviteCreatedAt time.Time
+		studentIDs      []string
+		copiedGroups    int
+		sourceArchived  bool
 	)
-	if err != nil {
-		return nil, err
-	}
-	studentIDs := make([]string, 0)
-	for stuRows.Next() {
-		var sid string
-		if scanErr := stuRows.Scan(&sid); scanErr != nil {
-			stuRows.Close()
-			return nil, scanErr
+	if err := WithTx(ctx, r.pool, func(tx pgx.Tx) error {
+		var sourceHomeroom string
+		err := tx.QueryRow(
+			ctx,
+			`SELECT COALESCE(homeroom_teacher_id, '')
+			 FROM grades_classes
+			 WHERE id = $1 AND school_id = $2
+			 FOR UPDATE`,
+			params.SourceClassID, params.SchoolID,
+		).Scan(&sourceHomeroom)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
 		}
-		studentIDs = append(studentIDs, sid)
-	}
-	if err := stuRows.Err(); err != nil {
-		stuRows.Close()
-		return nil, err
-	}
-	stuRows.Close()
+		if err != nil {
+			return err
+		}
+		homeroomID = sourceHomeroom
+		if homeroomID == "" {
+			homeroomID = params.ActorID
+		}
 
-	if len(studentIDs) > 0 {
-		enrIDs := make([]string, len(studentIDs))
-		for i := range studentIDs {
-			enrIDs[i] = auth.NewID("enr", 10)
-		}
 		if _, err := tx.Exec(
 			ctx,
-			`INSERT INTO class_enrollments (id, class_id, student_user_id, enrolled_via_code)
-			 SELECT id, $1, student_user_id, 'PROMOTED'
-			 FROM UNNEST($2::text[], $3::text[]) AS t(id, student_user_id)
-			 ON CONFLICT (class_id, student_user_id) DO NOTHING`,
-			params.NewClassID, enrIDs, studentIDs,
+			`INSERT INTO grades_classes (
+			   id, school_id, stage, grade_level, class_name, class_name_en,
+			   subject, academic_year, homeroom_teacher_id, promoted_from_class_id
+			 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+			params.NewClassID, params.SchoolID, params.Stage, params.GradeLevel,
+			params.ClassName, params.ClassNameEn, params.Subject, params.AcademicYear,
+			homeroomID, params.SourceClassID,
 		); err != nil {
-			return nil, err
+			return err
 		}
+
 		if _, err := tx.Exec(
 			ctx,
-			`UPDATE role_profiles SET class_id = $1 WHERE user_id = ANY($2)`,
-			params.NewClassID, studentIDs,
+			`INSERT INTO class_teachers (id, class_id, teacher_user_id, role, subject_label, added_by)
+			 VALUES ($1, $2, $3, 'homeroom', $4, $5)
+			 ON CONFLICT (class_id, teacher_user_id) DO NOTHING`,
+			auth.NewID("ct", 10), params.NewClassID, homeroomID, params.Subject, params.ActorID,
 		); err != nil {
-			return nil, err
+			return err
 		}
-	}
 
-	copiedGroups := 0
-	if params.CopyStudyGroups {
-		grpRows, err := tx.Query(
+		if err := tx.QueryRow(
 			ctx,
-			`SELECT name, tier, description, student_ids_json
-			 FROM class_study_groups
-			 WHERE school_id = $1 AND class_id = $2`,
-			params.SchoolID, params.SourceClassID,
+			`INSERT INTO class_invite_codes (id, class_id, code, created_by, is_active)
+			 VALUES ($1, $2, $3, $4, 1)
+			 RETURNING created_at`,
+			params.NewInviteID, params.NewClassID, params.NewInviteCode, params.ActorID,
+		).Scan(&inviteCreatedAt); err != nil {
+			return err
+		}
+
+		// Copy active enrolled students from source class.
+		stuRows, err := tx.Query(
+			ctx,
+			`SELECT ce.student_user_id
+			 FROM class_enrollments ce
+			 JOIN users u ON u.id = ce.student_user_id
+			 WHERE ce.class_id = $1 AND u.status = 'active'`,
+			params.SourceClassID,
 		)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		type groupClone struct {
-			name, tier, desc, studentJSON string
-		}
-		toClone := make([]groupClone, 0)
-		for grpRows.Next() {
-			var g groupClone
-			if scanErr := grpRows.Scan(&g.name, &g.tier, &g.desc, &g.studentJSON); scanErr != nil {
-				grpRows.Close()
-				return nil, scanErr
+		studentIDs = make([]string, 0)
+		for stuRows.Next() {
+			var sid string
+			if scanErr := stuRows.Scan(&sid); scanErr != nil {
+				stuRows.Close()
+				return scanErr
 			}
-			toClone = append(toClone, g)
+			studentIDs = append(studentIDs, sid)
 		}
-		if err := grpRows.Err(); err != nil {
-			grpRows.Close()
-			return nil, err
+		if err := stuRows.Err(); err != nil {
+			stuRows.Close()
+			return err
 		}
-		grpRows.Close()
+		stuRows.Close()
 
-		for _, g := range toClone {
+		if len(studentIDs) > 0 {
+			enrIDs := make([]string, len(studentIDs))
+			for i := range studentIDs {
+				enrIDs[i] = auth.NewID("enr", 10)
+			}
 			if _, err := tx.Exec(
 				ctx,
-				`INSERT INTO class_study_groups (
-				   id, school_id, class_id, name, tier, description, student_ids_json, created_by, created_at, updated_at
-				 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW())`,
-				auth.NewID("grp", 10), params.SchoolID, params.NewClassID, g.name, g.tier, g.desc, g.studentJSON, params.ActorID,
+				`INSERT INTO class_enrollments (id, class_id, student_user_id, enrolled_via_code)
+				 SELECT id, $1, student_user_id, 'PROMOTED'
+				 FROM UNNEST($2::text[], $3::text[]) AS t(id, student_user_id)
+				 ON CONFLICT (class_id, student_user_id) DO NOTHING`,
+				params.NewClassID, enrIDs, studentIDs,
 			); err != nil {
-				return nil, err
+				return err
 			}
-			copiedGroups++
+			if _, err := tx.Exec(
+				ctx,
+				`UPDATE role_profiles SET class_id = $1 WHERE user_id = ANY($2)`,
+				params.NewClassID, studentIDs,
+			); err != nil {
+				return err
+			}
 		}
-	}
 
-	sourceArchived := false
-	if params.ArchiveSourceClass {
-		if _, err := tx.Exec(
-			ctx,
-			`UPDATE grades_classes
-			 SET archived_at = COALESCE(archived_at, NOW()),
-			     archived_by = COALESCE(archived_by, $1)
-			 WHERE id = $2 AND school_id = $3`,
-			params.ActorID, params.SourceClassID, params.SchoolID,
-		); err != nil {
-			return nil, err
-		}
-		if _, err := tx.Exec(
-			ctx,
-			`UPDATE class_invite_codes SET is_active = 0 WHERE class_id = $1 AND is_active = 1`,
-			params.SourceClassID,
-		); err != nil {
-			return nil, err
-		}
-		sourceArchived = true
-	}
+		if params.CopyStudyGroups {
+			grpRows, err := tx.Query(
+				ctx,
+				`SELECT name, tier, description, student_ids_json
+				 FROM class_study_groups
+				 WHERE school_id = $1 AND class_id = $2`,
+				params.SchoolID, params.SourceClassID,
+			)
+			if err != nil {
+				return err
+			}
+			type groupClone struct {
+				name, tier, desc, studentJSON string
+			}
+			toClone := make([]groupClone, 0)
+			for grpRows.Next() {
+				var g groupClone
+				if scanErr := grpRows.Scan(&g.name, &g.tier, &g.desc, &g.studentJSON); scanErr != nil {
+					grpRows.Close()
+					return scanErr
+				}
+				toClone = append(toClone, g)
+			}
+			if err := grpRows.Err(); err != nil {
+				grpRows.Close()
+				return err
+			}
+			grpRows.Close()
 
-	if err := tx.Commit(ctx); err != nil {
+			for _, g := range toClone {
+				if _, err := tx.Exec(
+					ctx,
+					`INSERT INTO class_study_groups (
+					   id, school_id, class_id, name, tier, description, student_ids_json, created_by, created_at, updated_at
+					 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW())`,
+					auth.NewID("grp", 10), params.SchoolID, params.NewClassID, g.name, g.tier, g.desc, g.studentJSON, params.ActorID,
+				); err != nil {
+					return err
+				}
+				copiedGroups++
+			}
+		}
+
+		if params.ArchiveSourceClass {
+			if _, err := tx.Exec(
+				ctx,
+				`UPDATE grades_classes
+				 SET archived_at = COALESCE(archived_at, NOW()),
+				     archived_by = COALESCE(archived_by, $1)
+				 WHERE id = $2 AND school_id = $3`,
+				params.ActorID, params.SourceClassID, params.SchoolID,
+			); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(
+				ctx,
+				`UPDATE class_invite_codes SET is_active = 0 WHERE class_id = $1 AND is_active = 1`,
+				params.SourceClassID,
+			); err != nil {
+				return err
+			}
+			sourceArchived = true
+		}
+
+		found = true
+		return nil
+	}); err != nil {
 		return nil, err
+	}
+	if !found {
+		return nil, nil
 	}
 
 	return &PromoteClassRepoResult{

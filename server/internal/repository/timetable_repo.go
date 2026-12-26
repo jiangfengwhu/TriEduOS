@@ -415,82 +415,77 @@ func (r *TimetableRepository) BulkReplaceAndInsert(
 		return make([]string, 0), nil
 	}
 
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	if len(replaceClassIDs) > 0 {
-		if _, err := tx.Exec(
-			ctx,
-			`DELETE FROM class_timetable_slots WHERE school_id = $1 AND class_id = ANY($2)`,
-			schoolID, replaceClassIDs,
-		); err != nil {
-			return nil, err
-		}
-	}
-
 	insertedIDs := make([]string, 0, len(slots))
-	if len(slots) > 0 {
-		ts := now.UTC()
-		const batchSize = 500
-		for start := 0; start < len(slots); start += batchSize {
-			end := min(start+batchSize, len(slots))
-			chunk := slots[start:end]
-			n := len(chunk)
-
-			ids := make([]string, n)
-			classIDs := make([]string, n)
-			teacherIDs := make([]string, n)
-			days := make([]string, n)
-			periods := make([]string, n)
-			starts := make([]string, n)
-			ends := make([]string, n)
-			subjects := make([]string, n)
-			rooms := make([]string, n)
-			notes := make([]string, n)
-
-			for i, s := range chunk {
-				id := s.ID
-				if id == "" {
-					id = auth.NewID("tt", 10)
-				}
-				ids[i] = id
-				insertedIDs = append(insertedIDs, id)
-				classIDs[i] = s.ClassID
-				teacherIDs[i] = s.TeacherUserID
-				days[i] = s.DayOfWeek
-				periods[i] = s.PeriodLabel
-				starts[i] = s.StartTime
-				ends[i] = s.EndTime
-				subjects[i] = s.Subject
-				rooms[i] = s.Room
-				notes[i] = s.Note
-			}
-
+	if err := WithTx(ctx, r.pool, func(tx pgx.Tx) error {
+		if len(replaceClassIDs) > 0 {
 			if _, err := tx.Exec(
 				ctx,
-				`INSERT INTO class_timetable_slots (
-					id, school_id, class_id, teacher_user_id, day_of_week, period_label,
-					start_time, end_time, subject, room, note, created_at, updated_at
-				)
-				SELECT id, $1, class_id, teacher_user_id, day_of_week, period_label,
-				       start_time, end_time, subject, room, note, $2, $2
-				FROM UNNEST(
-					$3::text[], $4::text[], $5::text[], $6::text[], $7::text[],
-					$8::text[], $9::text[], $10::text[], $11::text[], $12::text[]
-				) AS t(id, class_id, teacher_user_id, day_of_week, period_label, start_time, end_time, subject, room, note)`,
-				schoolID, ts,
-				ids, classIDs, teacherIDs, days, periods,
-				starts, ends, subjects, rooms, notes,
+				`DELETE FROM class_timetable_slots WHERE school_id = $1 AND class_id = ANY($2)`,
+				schoolID, replaceClassIDs,
 			); err != nil {
-				return nil, err
+				return err
 			}
 		}
-	}
 
-	if err := tx.Commit(ctx); err != nil {
+		if len(slots) > 0 {
+			ts := now.UTC()
+			const batchSize = 500
+			for start := 0; start < len(slots); start += batchSize {
+				end := min(start+batchSize, len(slots))
+				chunk := slots[start:end]
+				n := len(chunk)
+
+				ids := make([]string, n)
+				classIDs := make([]string, n)
+				teacherIDs := make([]string, n)
+				days := make([]string, n)
+				periods := make([]string, n)
+				starts := make([]string, n)
+				ends := make([]string, n)
+				subjects := make([]string, n)
+				rooms := make([]string, n)
+				notes := make([]string, n)
+
+				for i, s := range chunk {
+					id := s.ID
+					if id == "" {
+						id = auth.NewID("tt", 10)
+					}
+					ids[i] = id
+					insertedIDs = append(insertedIDs, id)
+					classIDs[i] = s.ClassID
+					teacherIDs[i] = s.TeacherUserID
+					days[i] = s.DayOfWeek
+					periods[i] = s.PeriodLabel
+					starts[i] = s.StartTime
+					ends[i] = s.EndTime
+					subjects[i] = s.Subject
+					rooms[i] = s.Room
+					notes[i] = s.Note
+				}
+
+				if _, err := tx.Exec(
+					ctx,
+					`INSERT INTO class_timetable_slots (
+						id, school_id, class_id, teacher_user_id, day_of_week, period_label,
+						start_time, end_time, subject, room, note, created_at, updated_at
+					)
+					SELECT id, $1, class_id, teacher_user_id, day_of_week, period_label,
+					       start_time, end_time, subject, room, note, $2, $2
+					FROM UNNEST(
+						$3::text[], $4::text[], $5::text[], $6::text[], $7::text[],
+						$8::text[], $9::text[], $10::text[], $11::text[], $12::text[]
+					) AS t(id, class_id, teacher_user_id, day_of_week, period_label, start_time, end_time, subject, room, note)`,
+					schoolID, ts,
+					ids, classIDs, teacherIDs, days, periods,
+					starts, ends, subjects, rooms, notes,
+				); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}); err != nil {
 		return nil, err
 	}
 	return insertedIDs, nil

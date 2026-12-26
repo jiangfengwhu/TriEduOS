@@ -417,45 +417,43 @@ func (s *AssignmentService) DeleteLessonPlan(ctx context.Context, user *auth.Aut
 		return apierror.Forbidden("FORBIDDEN", "Not authorized to delete this lesson plan")
 	}
 
-	tx, err := s.repo.Pool().Begin(ctx)
-	if err != nil {
-		return apierror.Internal("Failed to start transaction for lesson plan deletion")
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	return repository.WithTxInternal(
+		ctx,
+		s.repo.Pool(),
+		"Failed to start transaction for lesson plan deletion",
+		"Failed to commit lesson plan deletion",
+		func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `DELETE FROM lesson_plans WHERE id = $1`, id); err != nil {
+				return apierror.Internal("Failed to delete lesson plan")
+			}
 
-	_, err = tx.Exec(ctx, `DELETE FROM lesson_plans WHERE id = $1`, id)
-	if err != nil {
-		return apierror.Internal("Failed to delete lesson plan")
-	}
+			if s.auditSvc != nil {
+				if err := s.auditSvc.RecordTx(ctx, tx, AuditRecordInput{
+					SchoolID:     user.SchoolID,
+					ActorID:      user.ID,
+					ActorRole:    user.Role,
+					Action:       "lesson_plan.delete",
+					ResourceType: "lesson_plan",
+					ResourceID:   id,
+					BeforeSnapshot: map[string]any{
+						"id":            existing.ID,
+						"schoolId":      existing.SchoolID,
+						"teacherUserId": existing.TeacherUserID,
+						"subject":       existing.Subject,
+						"topic":         existing.Topic,
+						"gradeLevel":    existing.GradeLevel,
+					},
+					AfterSnapshot: map[string]any{
+						"deleted": true,
+					},
+				}); err != nil {
+					return err
+				}
+			}
 
-	if s.auditSvc != nil {
-		if err := s.auditSvc.RecordTx(ctx, tx, AuditRecordInput{
-			SchoolID:     user.SchoolID,
-			ActorID:      user.ID,
-			ActorRole:    user.Role,
-			Action:       "lesson_plan.delete",
-			ResourceType: "lesson_plan",
-			ResourceID:   id,
-			BeforeSnapshot: map[string]any{
-				"id":            existing.ID,
-				"schoolId":      existing.SchoolID,
-				"teacherUserId": existing.TeacherUserID,
-				"subject":       existing.Subject,
-				"topic":         existing.Topic,
-				"gradeLevel":    existing.GradeLevel,
-			},
-			AfterSnapshot: map[string]any{
-				"deleted": true,
-			},
-		}); err != nil {
-			return err
-		}
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return apierror.Internal("Failed to commit lesson plan deletion")
-	}
-	return nil
+			return nil
+		},
+	)
 }
 
 // ==================== Assignments CRUD & Distribution ====================
@@ -1079,46 +1077,44 @@ func (s *AssignmentService) DeleteAssignment(ctx context.Context, user *auth.Aut
 		return apierror.Forbidden("FORBIDDEN", "You do not manage this assignment")
 	}
 
-	tx, err := s.repo.Pool().Begin(ctx)
-	if err != nil {
-		return apierror.Internal("Failed to start transaction for assignment deletion")
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	return repository.WithTxInternal(
+		ctx,
+		s.repo.Pool(),
+		"Failed to start transaction for assignment deletion",
+		"Failed to commit assignment deletion",
+		func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `DELETE FROM assignments WHERE id = $1`, assignmentID); err != nil {
+				return apierror.Internal("Failed to delete assignment")
+			}
 
-	_, err = tx.Exec(ctx, `DELETE FROM assignments WHERE id = $1`, assignmentID)
-	if err != nil {
-		return apierror.Internal("Failed to delete assignment")
-	}
+			if s.auditSvc != nil {
+				if err := s.auditSvc.RecordTx(ctx, tx, AuditRecordInput{
+					SchoolID:     user.SchoolID,
+					ActorID:      user.ID,
+					ActorRole:    user.Role,
+					Action:       "assignment.delete",
+					ResourceType: "assignment",
+					ResourceID:   assignmentID,
+					BeforeSnapshot: map[string]any{
+						"id":             rec.ID,
+						"classId":        rec.ClassID,
+						"titleZh":        rec.TitleZh,
+						"titleEn":        rec.TitleEn,
+						"status":         rec.Status,
+						"assignmentType": rec.AssignmentType,
+						"maxScore":       rec.MaxScore,
+					},
+					AfterSnapshot: map[string]any{
+						"deleted": true,
+					},
+				}); err != nil {
+					return err
+				}
+			}
 
-	if s.auditSvc != nil {
-		if err := s.auditSvc.RecordTx(ctx, tx, AuditRecordInput{
-			SchoolID:     user.SchoolID,
-			ActorID:      user.ID,
-			ActorRole:    user.Role,
-			Action:       "assignment.delete",
-			ResourceType: "assignment",
-			ResourceID:   assignmentID,
-			BeforeSnapshot: map[string]any{
-				"id":             rec.ID,
-				"classId":        rec.ClassID,
-				"titleZh":        rec.TitleZh,
-				"titleEn":        rec.TitleEn,
-				"status":         rec.Status,
-				"assignmentType": rec.AssignmentType,
-				"maxScore":       rec.MaxScore,
-			},
-			AfterSnapshot: map[string]any{
-				"deleted": true,
-			},
-		}); err != nil {
-			return err
-		}
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return apierror.Internal("Failed to commit assignment deletion")
-	}
-	return nil
+			return nil
+		},
+	)
 }
 
 func (s *AssignmentService) CloneAssignment(ctx context.Context, user *auth.AuthUser, assignmentID string, targetClassIDs []string, dueAtStr string, publishAtStr *string) ([]map[string]any, error) {
@@ -1985,87 +1981,88 @@ func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.A
 	}
 
 	now := time.Now().UTC()
-	tx, err := s.repo.Pool().Begin(ctx)
-	if err != nil {
-		return nil, apierror.Internal("Failed to start transaction for grading submission")
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	_, err = tx.Exec(
+	if err := repository.WithTxInternal(
 		ctx,
-		`UPDATE submissions
-		 SET score = $1,
-		     feedback = COALESCE($2, feedback),
-		     rubric_scores_json = COALESCE($3, rubric_scores_json),
-		     question_scores_json = COALESCE($4, question_scores_json),
-		     status = 'graded',
-		     graded_at = $5
-		 WHERE id = $6`,
-		finalScore, fbPtr, rubJSON, qScoresJSON, now, submissionID,
-	)
-	if err != nil {
-		return nil, apierror.Internal("Failed to grade submission")
-	}
+		s.repo.Pool(),
+		"Failed to start transaction for grading submission",
+		"Failed to commit submission grade",
+		func(tx pgx.Tx) error {
+			if _, err := tx.Exec(
+				ctx,
+				`UPDATE submissions
+				 SET score = $1,
+				     feedback = COALESCE($2, feedback),
+				     rubric_scores_json = COALESCE($3, rubric_scores_json),
+				     question_scores_json = COALESCE($4, question_scores_json),
+				     status = 'graded',
+				     graded_at = $5
+				 WHERE id = $6`,
+				finalScore, fbPtr, rubJSON, qScoresJSON, now, submissionID,
+			); err != nil {
+				return apierror.Internal("Failed to grade submission")
+			}
 
-	if s.auditSvc != nil {
-		var prevRubric any
-		if prevRubricJSON != nil && strings.TrimSpace(*prevRubricJSON) != "" {
-			_ = json.Unmarshal([]byte(*prevRubricJSON), &prevRubric)
-		}
-		var prevQScores any
-		if prevQuestionScoresJSON != nil && strings.TrimSpace(*prevQuestionScoresJSON) != "" {
-			_ = json.Unmarshal([]byte(*prevQuestionScoresJSON), &prevQScores)
-		}
-		afterFeedback := prevFeedback
-		if fbPtr != nil {
-			afterFeedback = fbPtr
-		}
-		afterRubric := prevRubric
-		if in.RubricScores != nil {
-			afterRubric = in.RubricScores
-		}
-		afterQScores := prevQScores
-		if in.QuestionScores != nil {
-			afterQScores = normQScores
-		}
-		auditSchoolID := teacher.SchoolID
-		if auditSchoolID == "" {
-			auditSchoolID = studentSchoolID
-		}
-		if err := s.auditSvc.RecordTx(ctx, tx, AuditRecordInput{
-			SchoolID:     auditSchoolID,
-			ActorID:      teacher.ID,
-			ActorRole:    teacher.Role,
-			Action:       "assignment.grade_submission",
-			ResourceType: "submission",
-			ResourceID:   submissionID,
-			BeforeSnapshot: map[string]any{
-				"assignmentId":   assignmentID,
-				"classId":        classID,
-				"studentUserId":  studentID,
-				"status":         prevStatus,
-				"score":          prevScore,
-				"feedback":       prevFeedback,
-				"rubricScores":   prevRubric,
-				"questionScores": prevQScores,
-			},
-			AfterSnapshot: map[string]any{
-				"assignmentId":   assignmentID,
-				"classId":        classID,
-				"studentUserId":  studentID,
-				"status":         "graded",
-				"score":          finalScore,
-				"feedback":       afterFeedback,
-				"rubricScores":   afterRubric,
-				"questionScores": afterQScores,
-			},
-		}); err != nil {
-			return nil, err
-		}
-	}
+			if s.auditSvc != nil {
+				var prevRubric any
+				if prevRubricJSON != nil && strings.TrimSpace(*prevRubricJSON) != "" {
+					_ = json.Unmarshal([]byte(*prevRubricJSON), &prevRubric)
+				}
+				var prevQScores any
+				if prevQuestionScoresJSON != nil && strings.TrimSpace(*prevQuestionScoresJSON) != "" {
+					_ = json.Unmarshal([]byte(*prevQuestionScoresJSON), &prevQScores)
+				}
+				afterFeedback := prevFeedback
+				if fbPtr != nil {
+					afterFeedback = fbPtr
+				}
+				afterRubric := prevRubric
+				if in.RubricScores != nil {
+					afterRubric = in.RubricScores
+				}
+				afterQScores := prevQScores
+				if in.QuestionScores != nil {
+					afterQScores = normQScores
+				}
+				auditSchoolID := teacher.SchoolID
+				if auditSchoolID == "" {
+					auditSchoolID = studentSchoolID
+				}
+				if err := s.auditSvc.RecordTx(ctx, tx, AuditRecordInput{
+					SchoolID:     auditSchoolID,
+					ActorID:      teacher.ID,
+					ActorRole:    teacher.Role,
+					Action:       "assignment.grade_submission",
+					ResourceType: "submission",
+					ResourceID:   submissionID,
+					BeforeSnapshot: map[string]any{
+						"assignmentId":   assignmentID,
+						"classId":        classID,
+						"studentUserId":  studentID,
+						"status":         prevStatus,
+						"score":          prevScore,
+						"feedback":       prevFeedback,
+						"rubricScores":   prevRubric,
+						"questionScores": prevQScores,
+					},
+					AfterSnapshot: map[string]any{
+						"assignmentId":   assignmentID,
+						"classId":        classID,
+						"studentUserId":  studentID,
+						"status":         "graded",
+						"score":          finalScore,
+						"feedback":       afterFeedback,
+						"rubricScores":   afterRubric,
+						"questionScores": afterQScores,
+					},
+				}); err != nil {
+					return err
+				}
+			}
 
-	if err := tx.Commit(ctx); err != nil {
-		return nil, apierror.Internal("Failed to commit submission grade")
+			return nil
+		},
+	); err != nil {
+		return nil, err
 	}
 
 	// Idempotent, non-blocking BKT mastery write-back for the submitting student (never the grading teacher).

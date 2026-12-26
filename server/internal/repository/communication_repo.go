@@ -1048,35 +1048,30 @@ func (r *CommunicationRepository) InsertRemindMessages(
 	if len(parentIDs) == 0 && !updateLastReminded {
 		return FormatISO(now), nil
 	}
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return "", apierror.Internal("Failed to begin remind transaction")
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	for start := 0; start < len(parentIDs); start += communicationBulkBatchSize {
-		end := min(start+communicationBulkBatchSize, len(parentIDs))
-		cols := buildRemindMessageColumns(parentIDs[start:end])
-		_, err := tx.Exec(
-			ctx,
-			`INSERT INTO home_school_messages
-			   (id, school_id, class_id, sender_user_id, recipient_user_id, student_user_id, subject, body, created_at)
-			 SELECT
-			   t.id, $1::text, $2::text, $3::text, t.recipient_user_id, NULL, $4::text, $5::text, $6::timestamptz
-			 FROM UNNEST($7::text[], $8::text[]) AS t(id, recipient_user_id)`,
-			schoolID, classID, senderID, subject, body, now, cols.ids, cols.recipientIDs,
-		)
-		if err != nil {
-			return "", apierror.Internal("Failed to insert remind message")
+	if err := WithTxInternal(ctx, r.pool, "Failed to begin remind transaction", "Failed to commit remind transaction", func(tx pgx.Tx) error {
+		for start := 0; start < len(parentIDs); start += communicationBulkBatchSize {
+			end := min(start+communicationBulkBatchSize, len(parentIDs))
+			cols := buildRemindMessageColumns(parentIDs[start:end])
+			if _, err := tx.Exec(
+				ctx,
+				`INSERT INTO home_school_messages
+				   (id, school_id, class_id, sender_user_id, recipient_user_id, student_user_id, subject, body, created_at)
+				 SELECT
+				   t.id, $1::text, $2::text, $3::text, t.recipient_user_id, NULL, $4::text, $5::text, $6::timestamptz
+				 FROM UNNEST($7::text[], $8::text[]) AS t(id, recipient_user_id)`,
+				schoolID, classID, senderID, subject, body, now, cols.ids, cols.recipientIDs,
+			); err != nil {
+				return apierror.Internal("Failed to insert remind message")
+			}
 		}
-	}
-	if updateLastReminded {
-		if _, err := tx.Exec(ctx, `UPDATE announcements SET last_reminded_at = $1 WHERE id = $2`, now, announcementID); err != nil {
-			return "", apierror.Internal("Failed to update last_reminded_at")
+		if updateLastReminded {
+			if _, err := tx.Exec(ctx, `UPDATE announcements SET last_reminded_at = $1 WHERE id = $2`, now, announcementID); err != nil {
+				return apierror.Internal("Failed to update last_reminded_at")
+			}
 		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return "", apierror.Internal("Failed to commit remind transaction")
+		return nil
+	}); err != nil {
+		return "", err
 	}
 	return FormatISO(now), nil
 }
@@ -2385,53 +2380,49 @@ func (r *CommunicationRepository) FinalizeMessageBatch(
 	if err := RequirePool(r.pool); err != nil {
 		return "", err
 	}
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return "", apierror.Internal("Failed to begin batch finalization transaction")
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	var now time.Time
+	if err := WithTxInternal(ctx, r.pool, "Failed to begin batch finalization transaction", "Failed to commit message batch finalization", func(tx pgx.Tx) error {
+		now = time.Now().UTC()
+		for start := 0; start < len(items); start += communicationBulkBatchSize {
+			end := min(start+communicationBulkBatchSize, len(items))
+			cols := buildBatchItemColumns(items[start:end])
+			if _, err := tx.Exec(
+				ctx,
+				`INSERT INTO teacher_message_batch_items (
+				   id, batch_id, seq, student_user_id, parent_user_id, class_id,
+				   status, message_id, error_code, error_message, created_at
+				 )
+				 SELECT
+				   t.id, $1::text, t.seq, t.student_user_id, t.parent_user_id, t.class_id,
+				   t.status, t.message_id, t.error_code, t.error_message, $2::timestamptz
+				 FROM UNNEST(
+				   $3::text[], $4::integer[], $5::text[], $6::text[], $7::text[],
+				   $8::text[], $9::text[], $10::text[], $11::text[]
+				 ) AS t(
+				   id, seq, student_user_id, parent_user_id, class_id,
+				   status, message_id, error_code, error_message
+				 )
+				 ON CONFLICT (batch_id, seq) DO NOTHING`,
+				batchID, now,
+				cols.ids, cols.seqs, cols.studentIDs, cols.parentIDs, cols.classIDs,
+				cols.statuses, cols.messageIDs, cols.errorCodes, cols.errorMessages,
+			); err != nil {
+				return apierror.Internal("Failed to persist batch delivery item")
+			}
+		}
 
-	now := time.Now().UTC()
-	for start := 0; start < len(items); start += communicationBulkBatchSize {
-		end := min(start+communicationBulkBatchSize, len(items))
-		cols := buildBatchItemColumns(items[start:end])
 		if _, err := tx.Exec(
 			ctx,
-			`INSERT INTO teacher_message_batch_items (
-			   id, batch_id, seq, student_user_id, parent_user_id, class_id,
-			   status, message_id, error_code, error_message, created_at
-			 )
-			 SELECT
-			   t.id, $1::text, t.seq, t.student_user_id, t.parent_user_id, t.class_id,
-			   t.status, t.message_id, t.error_code, t.error_message, $2::timestamptz
-			 FROM UNNEST(
-			   $3::text[], $4::integer[], $5::text[], $6::text[], $7::text[],
-			   $8::text[], $9::text[], $10::text[], $11::text[]
-			 ) AS t(
-			   id, seq, student_user_id, parent_user_id, class_id,
-			   status, message_id, error_code, error_message
-			 )
-			 ON CONFLICT (batch_id, seq) DO NOTHING`,
-			batchID, now,
-			cols.ids, cols.seqs, cols.studentIDs, cols.parentIDs, cols.classIDs,
-			cols.statuses, cols.messageIDs, cols.errorCodes, cols.errorMessages,
+			`UPDATE teacher_message_batches
+			 SET status = $1, sent_count = $2, failed_count = $3, completed_at = $4
+			 WHERE id = $5`,
+			status, sentCount, failedCount, now, batchID,
 		); err != nil {
-			return "", apierror.Internal("Failed to persist batch delivery item")
+			return apierror.Internal("Failed to update message batch status")
 		}
-	}
-
-	if _, err := tx.Exec(
-		ctx,
-		`UPDATE teacher_message_batches
-		 SET status = $1, sent_count = $2, failed_count = $3, completed_at = $4
-		 WHERE id = $5`,
-		status, sentCount, failedCount, now, batchID,
-	); err != nil {
-		return "", apierror.Internal("Failed to update message batch status")
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return "", apierror.Internal("Failed to commit message batch finalization")
+		return nil
+	}); err != nil {
+		return "", err
 	}
 	return FormatISO(now), nil
 }

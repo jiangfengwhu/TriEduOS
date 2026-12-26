@@ -1526,31 +1526,25 @@ func (r *TextbookRepository) UpsertUserShelfTextbooks(ctx context.Context, user 
 		return nil, apierror.NotFound("NOT_FOUND", "One or more textbooks not found")
 	}
 
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return nil, apierror.Internal("Failed to begin workbench shelf transaction")
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	now := time.Now().UTC()
-	trimmedNote := strings.TrimSpace(note)
-	for _, tid := range cleanIDs {
-		_, err = tx.Exec(
-			ctx,
-			`INSERT INTO user_textbook_shelf (id, school_id, user_id, textbook_id, note, created_at, updated_at)
-			 VALUES ($1, $2, $3, $4, $5, $6, $6)
-			 ON CONFLICT (user_id, textbook_id) DO UPDATE SET
-			   note = CASE WHEN EXCLUDED.note <> '' THEN EXCLUDED.note ELSE user_textbook_shelf.note END,
-			   updated_at = EXCLUDED.updated_at`,
-			auth.NewID("uts", 10), user.SchoolID, user.ID, tid, trimmedNote, now,
-		)
-		if err != nil {
-			return nil, apierror.Internal("Failed to add textbook to workbench shelf")
+	if err := WithTxInternal(ctx, r.pool, "Failed to begin workbench shelf transaction", "Failed to commit workbench shelf updates", func(tx pgx.Tx) error {
+		now := time.Now().UTC()
+		trimmedNote := strings.TrimSpace(note)
+		for _, tid := range cleanIDs {
+			if _, err := tx.Exec(
+				ctx,
+				`INSERT INTO user_textbook_shelf (id, school_id, user_id, textbook_id, note, created_at, updated_at)
+				 VALUES ($1, $2, $3, $4, $5, $6, $6)
+				 ON CONFLICT (user_id, textbook_id) DO UPDATE SET
+				   note = CASE WHEN EXCLUDED.note <> '' THEN EXCLUDED.note ELSE user_textbook_shelf.note END,
+				   updated_at = EXCLUDED.updated_at`,
+				auth.NewID("uts", 10), user.SchoolID, user.ID, tid, trimmedNote, now,
+			); err != nil {
+				return apierror.Internal("Failed to add textbook to workbench shelf")
+			}
 		}
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return nil, apierror.Internal("Failed to commit workbench shelf updates")
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 
 	all, err := r.ListUserShelfTextbooks(ctx, user.SchoolID, []string{user.ID})
