@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/storage"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -65,6 +66,37 @@ type TextbookItem struct {
 	CurriculumStandardZh string `json:"curriculumStandardZh"`
 	CurriculumStandardEn string `json:"curriculumStandardEn"`
 	ChapterCount         int    `json:"chapterCount,omitempty"`
+	PDFSourceType        string `json:"-"`
+	PDFSourceID          string `json:"-"`
+	HasPDF               bool   `json:"hasPdf"`
+	PDFFilename          string `json:"pdfFilename,omitempty"`
+	PDFFileSize          int64  `json:"pdfFileSize,omitempty"`
+	CoverAccent          string `json:"coverAccent,omitempty"`
+	RevisionLabel        string `json:"revisionLabel,omitempty"`
+	PDFURL               string `json:"pdfUrl,omitempty"`
+}
+
+// TextbookPDFSource holds minimal fields required by the streaming PDF proxy.
+type TextbookPDFSource struct {
+	ID            string
+	TitleZh       string
+	PDFSourceType string
+	PDFSourceID   string
+	PDFFilename   string
+	PDFFileSize   int64
+}
+
+func hydrateTextbookPDFFields(it *TextbookItem) {
+	if it == nil {
+		return
+	}
+	if strings.TrimSpace(it.PDFSourceID) != "" {
+		it.HasPDF = true
+		it.PDFURL = "/api/textbooks/" + it.ID + "/pdf"
+	} else {
+		it.HasPDF = false
+		it.PDFURL = ""
+	}
 }
 
 type TextbookChapter struct {
@@ -147,6 +179,7 @@ type TextbookFilter struct {
 	Subject      string
 	Publisher    string
 	Q            string
+	HasPDF       *bool
 }
 
 func (r *TextbookRepository) ListTextbooks(ctx context.Context, f TextbookFilter) ([]TextbookItem, map[string]any, error) {
@@ -190,13 +223,22 @@ func (r *TextbookRepository) ListTextbooks(ctx context.Context, f TextbookFilter
 		args = append(args, like)
 		idx++
 	}
+	if f.HasPDF != nil {
+		if *f.HasPDF {
+			conds = append(conds, "t.pdf_source_id <> ''")
+		} else {
+			conds = append(conds, "t.pdf_source_id = ''")
+		}
+	}
 
 	query := `
 		SELECT t.id, t.region_code, cr.name_zh, cr.name_en, t.stage, t.school_system,
 		       t.grade_level, t.semester, t.semester_en, t.subject_code, t.subject_zh, t.subject_en,
 		       t.title_zh, t.title_en, t.edition_name, t.publisher, t.revision_year,
 		       t.curriculum_standard_zh, t.curriculum_standard_en,
-		       (SELECT COUNT(*) FROM textbook_chapters tc WHERE tc.textbook_id = t.id)
+		       (SELECT COUNT(*) FROM textbook_chapters tc WHERE tc.textbook_id = t.id),
+		       t.pdf_source_type, t.pdf_source_id, t.pdf_filename, t.pdf_file_size,
+		       t.cover_accent, t.revision_label
 		FROM textbooks t
 		JOIN curriculum_regions cr ON cr.code = t.region_code
 		WHERE ` + strings.Join(conds, " AND ") + `
@@ -223,7 +265,10 @@ func (r *TextbookRepository) ListTextbooks(ctx context.Context, f TextbookFilter
 			&it.GradeLevel, &it.Semester, &it.SemesterEn, &it.SubjectCode, &it.SubjectZh, &it.SubjectEn,
 			&it.TitleZh, &it.TitleEn, &it.EditionName, &it.Publisher, &it.RevisionYear,
 			&it.CurriculumStandardZh, &it.CurriculumStandardEn, &it.ChapterCount,
+			&it.PDFSourceType, &it.PDFSourceID, &it.PDFFilename, &it.PDFFileSize,
+			&it.CoverAccent, &it.RevisionLabel,
 		) == nil {
+			hydrateTextbookPDFFields(&it)
 			items = append(items, it)
 			subjectsSet[it.SubjectCode] = struct{}{}
 			publishersSet[it.Publisher] = struct{}{}
@@ -271,7 +316,9 @@ func (r *TextbookRepository) GetTextbookDetail(ctx context.Context, textbookID s
 		`SELECT t.id, t.region_code, cr.name_zh, cr.name_en, t.stage, t.school_system,
 		        t.grade_level, t.semester, t.semester_en, t.subject_code, t.subject_zh, t.subject_en,
 		        t.title_zh, t.title_en, t.edition_name, t.publisher, t.revision_year,
-		        t.curriculum_standard_zh, t.curriculum_standard_en
+		        t.curriculum_standard_zh, t.curriculum_standard_en,
+		        t.pdf_source_type, t.pdf_source_id, t.pdf_filename, t.pdf_file_size,
+		        t.cover_accent, t.revision_label
 		 FROM textbooks t
 		 JOIN curriculum_regions cr ON cr.code = t.region_code
 		 WHERE t.id = $1 LIMIT 1`,
@@ -281,6 +328,8 @@ func (r *TextbookRepository) GetTextbookDetail(ctx context.Context, textbookID s
 		&tb.GradeLevel, &tb.Semester, &tb.SemesterEn, &tb.SubjectCode, &tb.SubjectZh, &tb.SubjectEn,
 		&tb.TitleZh, &tb.TitleEn, &tb.EditionName, &tb.Publisher, &tb.RevisionYear,
 		&tb.CurriculumStandardZh, &tb.CurriculumStandardEn,
+		&tb.PDFSourceType, &tb.PDFSourceID, &tb.PDFFilename, &tb.PDFFileSize,
+		&tb.CoverAccent, &tb.RevisionLabel,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -288,6 +337,7 @@ func (r *TextbookRepository) GetTextbookDetail(ctx context.Context, textbookID s
 		}
 		return nil, nil, nil, apierror.Internal("Failed to load textbook")
 	}
+	hydrateTextbookPDFFields(&tb)
 
 	rows, err := r.pool.Query(
 		ctx,
@@ -334,6 +384,28 @@ func (r *TextbookRepository) GetTextbookDetail(ctx context.Context, textbookID s
 	return &tb, roots, flat, nil
 }
 
+func (r *TextbookRepository) GetTextbookPDFSource(ctx context.Context, textbookID string) (*TextbookPDFSource, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	var src TextbookPDFSource
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT id, title_zh, pdf_source_type, pdf_source_id, pdf_filename, pdf_file_size
+		 FROM textbooks
+		 WHERE id = $1
+		 LIMIT 1`,
+		textbookID,
+	).Scan(&src.ID, &src.TitleZh, &src.PDFSourceType, &src.PDFSourceID, &src.PDFFilename, &src.PDFFileSize)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, apierror.NotFound("NOT_FOUND", "Textbook not found")
+		}
+		return nil, apierror.Internal("Failed to load textbook PDF source")
+	}
+	return &src, nil
+}
+
 func (r *TextbookRepository) ListBindings(ctx context.Context, schoolID string, classIDs []string) ([]TextbookBinding, error) {
 	if err := RequirePool(r.pool); err != nil {
 		return nil, err
@@ -351,6 +423,8 @@ func (r *TextbookRepository) ListBindings(ctx context.Context, schoolID string, 
 		       t.title_zh, t.title_en, t.edition_name, t.publisher, t.revision_year,
 		       t.curriculum_standard_zh, t.curriculum_standard_en,
 		       (SELECT COUNT(*) FROM textbook_chapters tc WHERE tc.textbook_id = t.id),
+		       t.pdf_source_type, t.pdf_source_id, t.pdf_filename, t.pdf_file_size,
+		       t.cover_accent, t.revision_label,
 		       ct.bound_by_user_id, ct.note, ct.created_at, ct.updated_at
 		FROM class_textbooks ct
 		JOIN grades_classes gc ON gc.id = ct.class_id
@@ -380,8 +454,11 @@ func (r *TextbookRepository) ListBindings(ctx context.Context, schoolID string, 
 			&tb.SubjectCode, &tb.SubjectZh, &tb.SubjectEn,
 			&tb.TitleZh, &tb.TitleEn, &tb.EditionName, &tb.Publisher, &tb.RevisionYear,
 			&tb.CurriculumStandardZh, &tb.CurriculumStandardEn, &tb.ChapterCount,
+			&tb.PDFSourceType, &tb.PDFSourceID, &tb.PDFFilename, &tb.PDFFileSize,
+			&tb.CoverAccent, &tb.RevisionLabel,
 			&b.BoundByID, &b.Note, &createdAt, &updatedAt,
 		) == nil {
+			hydrateTextbookPDFFields(&tb)
 			b.Textbook = tb
 			b.TitleZh = tb.TitleZh
 			b.TitleEn = tb.TitleEn
@@ -1052,6 +1129,7 @@ type TextbookDocumentItem struct {
 	SummaryText  string           `json:"summaryText"`
 	WordCount    int              `json:"wordCount"`
 	ParseError   *string          `json:"parseError"`
+	PDFURL       string           `json:"pdfUrl,omitempty"`
 	CreatedAt    string           `json:"createdAt"`
 	UpdatedAt    string           `json:"updatedAt"`
 }
@@ -1104,6 +1182,17 @@ func scanTextbookDoc(row pgx.Row) (*TextbookDocumentItem, error) {
 	_ = json.Unmarshal([]byte(scannedJSON), &d.ScannedPages)
 	d.Outline = make([]map[string]any, 0)
 	_ = json.Unmarshal([]byte(outJSON), &d.Outline)
+	if storage.IsBuiltinTextbookKey(d.R2Key) {
+		if d.TextbookID != nil && strings.TrimSpace(*d.TextbookID) != "" {
+			d.PDFURL = "/api/textbooks/" + strings.TrimSpace(*d.TextbookID) + "/pdf"
+		} else {
+			trimmed := strings.TrimPrefix(d.R2Key, storage.BuiltinTextbookPrefix)
+			trimmed = strings.TrimSuffix(trimmed, ".pdf")
+			if trimmed != "" {
+				d.PDFURL = "/api/textbooks/" + trimmed + "/pdf"
+			}
+		}
+	}
 	d.CreatedAt = FormatISO(ca)
 	d.UpdatedAt = FormatISO(ua)
 	return &d, nil

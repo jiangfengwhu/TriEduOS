@@ -584,87 +584,89 @@ func (s *StorageService) Download(ctx context.Context, user *auth.AuthUser, key,
 		return nil, apierror.Unauthorized("UNAUTHORIZED", "Authentication required")
 	}
 
-	parsed, ok := parseCanonicalStorageKey(key)
-	if !ok {
-		return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to access this object")
-	}
-	if parsed.SchoolID != user.SchoolID {
-		return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to access this object")
-	}
-
-	switch parsed.Category {
-	case storage.CategoryMistakePhotos:
-		if user.Role != "admin" && parsed.ScopeID != user.ID {
-			return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to access another student's mistake photo")
+	if !storage.IsBuiltinTextbookKey(key) {
+		parsed, ok := parseCanonicalStorageKey(key)
+		if !ok {
+			return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to access this object")
+		}
+		if parsed.SchoolID != user.SchoolID {
+			return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to access this object")
 		}
 
-	case storage.CategoryLeaveAttachments:
-		if user.Role != "admin" {
-			allowed, err := s.canUserAccessLeaveAttachment(ctx, user, key, parsed)
+		switch parsed.Category {
+		case storage.CategoryMistakePhotos:
+			if user.Role != "admin" && parsed.ScopeID != user.ID {
+				return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to access another student's mistake photo")
+			}
+
+		case storage.CategoryLeaveAttachments:
+			if user.Role != "admin" {
+				allowed, err := s.canUserAccessLeaveAttachment(ctx, user, key, parsed)
+				if err != nil {
+					return nil, err
+				}
+				if !allowed {
+					return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to access this leave attachment")
+				}
+			}
+
+		case storage.CategoryMessages:
+			allowed, err := s.canUserAccessMessageAttachment(ctx, user, key, parsed)
 			if err != nil {
 				return nil, err
 			}
 			if !allowed {
-				return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to access this leave attachment")
+				return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to access this message attachment")
 			}
-		}
 
-	case storage.CategoryMessages:
-		allowed, err := s.canUserAccessMessageAttachment(ctx, user, key, parsed)
-		if err != nil {
-			return nil, err
-		}
-		if !allowed {
-			return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to access this message attachment")
-		}
-
-	case storage.CategoryTextbookDocs:
-		allowed, err := s.canUserAccessTextbookDoc(ctx, user, key, parsed)
-		if err != nil {
-			return nil, err
-		}
-		if !allowed {
-			return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to access this textbook document")
-		}
-
-	case storage.CategoryHomework:
-		if user.Role != "admin" {
-			allowed, err := s.canUserAccessHomework(ctx, user, key, parsed)
+		case storage.CategoryTextbookDocs:
+			allowed, err := s.canUserAccessTextbookDoc(ctx, user, key, parsed)
 			if err != nil {
 				return nil, err
 			}
 			if !allowed {
-				return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to access this homework attachment")
+				return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to access this textbook document")
 			}
+
+		case storage.CategoryHomework:
+			if user.Role != "admin" {
+				allowed, err := s.canUserAccessHomework(ctx, user, key, parsed)
+				if err != nil {
+					return nil, err
+				}
+				if !allowed {
+					return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to access this homework attachment")
+				}
+			}
+
+		case storage.CategoryLessonMaterials:
+			if user.Role != "admin" {
+				allowed, err := s.canUserAccessLessonMaterial(ctx, user, key, parsed)
+				if err != nil {
+					return nil, err
+				}
+				if !allowed {
+					return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to access this lesson material")
+				}
+			}
+
+		case storage.CategoryAnnouncements:
+			if user.Role != "admin" {
+				allowed, err := s.canUserAccessAnnouncement(ctx, user, key, parsed)
+				if err != nil {
+					return nil, err
+				}
+				if !allowed {
+					return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to access this announcement attachment")
+				}
+			}
+
+		case storage.CategoryAvatars:
+			// Authenticated users within the same school (verified above) may read avatars.
+
+		default:
+			return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to access this object")
 		}
-
-	case storage.CategoryLessonMaterials:
-		if user.Role != "admin" {
-			allowed, err := s.canUserAccessLessonMaterial(ctx, user, key, parsed)
-			if err != nil {
-				return nil, err
-			}
-			if !allowed {
-				return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to access this lesson material")
-			}
-		}
-
-	case storage.CategoryAnnouncements:
-		if user.Role != "admin" {
-			allowed, err := s.canUserAccessAnnouncement(ctx, user, key, parsed)
-			if err != nil {
-				return nil, err
-			}
-			if !allowed {
-				return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to access this announcement attachment")
-			}
-		}
-
-	case storage.CategoryAvatars:
-		// Authenticated users within the same school (verified above) may read avatars.
-
-	default:
-		return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to access this object")
 	}
 
 	body, summary, err := s.store.Open(ctx, key)

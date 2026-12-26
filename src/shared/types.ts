@@ -2087,6 +2087,12 @@ export interface TextbookSummary {
   curriculumStandardZh: string;
   curriculumStandardEn: string;
   chapterCount: number;
+  hasPdf?: boolean;
+  pdfFilename?: string;
+  pdfFileSize?: number;
+  coverAccent?: string;
+  revisionLabel?: string;
+  pdfUrl?: string;
 }
 
 export interface TextbookChapterNode {
@@ -2485,6 +2491,7 @@ export interface TextbookDocumentItem {
   summaryText: string;
   wordCount: number;
   parseError: string | null;
+  pdfUrl?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -2493,6 +2500,7 @@ export interface TextbookDocumentDetailResponse {
   document: TextbookDocumentItem;
   chunks: DocumentChunkItem[];
   annotations: TextbookAnnotationItem[];
+  pdfUrl?: string;
 }
 
 export interface PreparsedChunkInput {
