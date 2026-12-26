@@ -2,16 +2,24 @@ import "react-pdf/dist/Page/AnnotationLayer.css";
 import "react-pdf/dist/Page/TextLayer.css";
 import {
   AlertTriangle,
+  BookmarkPlus,
   BookOpen,
   ChevronLeft,
   ChevronRight,
+  Download,
   Eye,
   FileText,
   Highlighter,
   List,
   Loader2,
+  Maximize2,
   MessageSquarePlus,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PanelRightClose,
+  PanelRightOpen,
   ScanEye,
+  Search,
   Sparkles,
   Trash2,
   X,
@@ -20,80 +28,105 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type SubmitEvent } from "react";
 import { Document, Page, pdfjs } from "react-pdf";
+import { toast } from "sonner";
 import type {
   AnnotationColor,
   ClientAISettings,
   DocumentAnnotationRect,
   DocumentAnnotationRectBox,
+  DocumentOutlineItem,
   TextbookAnnotationItem,
   TextbookDocumentDetailResponse,
+  WorkspaceRole,
 } from "../../../shared/types";
 import { useOptionalGlobalAgentActions } from "../../agent/GlobalAgentProvider";
 import { useAgentContextBridge } from "../../agent/useAgentContextBridge";
-import { safeScrollIntoView, useOverlayA11y } from "../../lib/motion";
 import { getActiveProviderRequestConfig } from "../../lib/ai-settings";
 import {
   buildStorageDownloadUrl,
   createDocumentAnnotationApi,
+  createStudentMistake,
   deleteDocumentAnnotationApi,
   fetchDocumentDetailApi,
   submitDocumentOcrPageApi,
 } from "../../lib/api";
 import { renderPdfPageToImageDataUrl } from "../../lib/client-doc-parser";
+import { safeScrollIntoView, useOverlayA11y } from "../../lib/motion";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { Dialog } from "../ui/Dialog";
 import { EmptyState } from "../ui/EmptyState";
 
-// Configure self-hosted PDF.js worker (bundled by Vite as a separate worker chunk)
-if (!pdfjs.GlobalWorkerOptions.workerSrc) {
+// Configure self-hosted PDF.js worker (bundled by Vite as a separate worker chunk).
+// Note: pdfjs-dist v5 initializes workerSrc to the bare specifier "pdf.worker.mjs",
+// which fails to resolve in browsers unless replaced with the bundled asset URL.
+if (
+  !pdfjs.GlobalWorkerOptions.workerSrc ||
+  pdfjs.GlobalWorkerOptions.workerSrc === "pdf.worker.mjs" ||
+  !pdfjs.GlobalWorkerOptions.workerSrc.includes("/")
+) {
   pdfjs.GlobalWorkerOptions.workerSrc = new URL(
     "pdfjs-dist/build/pdf.worker.min.mjs",
     import.meta.url,
   ).toString();
 }
 
-const PDF_OPTIONS = {
+export const PDF_OPTIONS = {
   cMapUrl: "/pdfjs/cmaps/",
   cMapPacked: true,
   standardFontDataUrl: "/pdfjs/standard_fonts/",
   withCredentials: true,
+  rangeChunkSize: 262144, // 256 KiB on-demand Range chunks for 6-33 MB textbooks
+  disableAutoFetch: true,
+  disableStream: false,
 };
 
 const COLOR_STYLES: Record<
   AnnotationColor,
-  { bg: string; border: string; overlay: string; dot: string; labelZh: string; labelEn: string }
+  {
+    bg: string;
+    border: string;
+    stripe: string;
+    overlay: string;
+    dot: string;
+    labelZh: string;
+    labelEn: string;
+  }
 > = {
   yellow: {
-    bg: "bg-amber-100",
-    border: "border-amber-300",
-    overlay: "rgba(250, 204, 21, 0.36)",
+    bg: "bg-amber-50/70",
+    border: "border-amber-200/80",
+    stripe: "bg-amber-400",
+    overlay: "rgba(250, 204, 21, 0.34)",
     dot: "bg-amber-400",
     labelZh: "重点黄",
-    labelEn: "Yellow",
+    labelEn: "Key",
   },
   green: {
-    bg: "bg-emerald-100",
-    border: "border-emerald-300",
-    overlay: "rgba(52, 211, 153, 0.34)",
-    dot: "bg-emerald-400",
+    bg: "bg-emerald-50/70",
+    border: "border-emerald-200/80",
+    stripe: "bg-emerald-500",
+    overlay: "rgba(52, 211, 153, 0.32)",
+    dot: "bg-emerald-500",
     labelZh: "掌握绿",
-    labelEn: "Green",
+    labelEn: "Mastered",
   },
   blue: {
-    bg: "bg-sky-100",
-    border: "border-sky-300",
-    overlay: "rgba(56, 189, 248, 0.34)",
-    dot: "bg-sky-400",
+    bg: "bg-sky-50/70",
+    border: "border-sky-200/80",
+    stripe: "bg-sky-500",
+    overlay: "rgba(56, 189, 248, 0.32)",
+    dot: "bg-sky-500",
     labelZh: "思路蓝",
-    labelEn: "Blue",
+    labelEn: "Insight",
   },
   pink: {
-    bg: "bg-rose-100",
-    border: "border-rose-300",
-    overlay: "rgba(251, 113, 133, 0.34)",
+    bg: "bg-rose-50/70",
+    border: "border-rose-200/80",
+    stripe: "bg-rose-400",
+    overlay: "rgba(251, 113, 133, 0.32)",
     dot: "bg-rose-400",
     labelZh: "疑问粉",
-    labelEn: "Pink",
+    labelEn: "Question",
   },
 };
 
@@ -102,6 +135,19 @@ interface PendingTextSelection {
   rect: DocumentAnnotationRect;
   toolbarTopPct: number;
   toolbarLeftPct: number;
+}
+
+interface PdfOutlineRawNode {
+  title?: string;
+  dest?: string | unknown[] | null;
+  items?: PdfOutlineRawNode[];
+}
+
+interface PdfDocumentProxyLike {
+  numPages: number;
+  getOutline?: () => Promise<PdfOutlineRawNode[] | null>;
+  getDestination?: (id: string) => Promise<unknown[] | null>;
+  getPageIndex?: (ref: unknown) => Promise<number>;
 }
 
 export function extractAnnotationBoxes(
@@ -132,13 +178,123 @@ export function extractAnnotationBoxes(
   return [];
 }
 
+export function formatAnnotationsAsMarkdown(params: {
+  title: string;
+  annotations: TextbookAnnotationItem[];
+  locale?: "zh-CN" | "en";
+}): string {
+  const isEn = params.locale === "en";
+  const sorted = [...params.annotations].sort((a, b) => {
+    if (a.pageNumber !== b.pageNumber) return a.pageNumber - b.pageNumber;
+    return (a.createdAt || "").localeCompare(b.createdAt || "");
+  });
+
+  const lines: string[] = [
+    `# ${params.title}`,
+    "",
+    isEn
+      ? `> Exported ${sorted.length} reading annotations from TriEduOS Study Workbench`
+      : `> 共导出 ${sorted.length} 条研读批注（TriEduOS 教材研读工作台）`,
+    "",
+  ];
+
+  if (sorted.length === 0) {
+    lines.push(isEn ? "_No annotations yet._" : "_暂无批注记录。_");
+    return lines.join("\n");
+  }
+
+  let currentPage = -1;
+  for (const ann of sorted) {
+    if (ann.pageNumber !== currentPage) {
+      currentPage = ann.pageNumber;
+      lines.push(isEn ? `## Page ${currentPage}` : `## 第 ${currentPage} 页`, "");
+    }
+    const style = COLOR_STYLES[ann.color] ?? COLOR_STYLES.yellow;
+    const tag = isEn ? style.labelEn : style.labelZh;
+    const author = ann.authorName || ann.userName || "";
+    const meta = author ? `\`[${tag}]\` · ${author}` : `\`[${tag}]\``;
+    lines.push(`- ${meta}`);
+    if (ann.highlightText?.trim()) {
+      lines.push(`  > ${ann.highlightText.trim().replace(/\n+/g, "\n  > ")}`);
+    }
+    if (ann.noteContent?.trim()) {
+      lines.push(`  ${ann.noteContent.trim()}`);
+    }
+    lines.push("");
+  }
+
+  return lines.join("\n").trim();
+}
+
 function clamp01(val: number): number {
   if (!Number.isFinite(val)) return 0;
   return Math.max(0, Math.min(1, Number(val.toFixed(5))));
 }
 
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!target || typeof HTMLElement === "undefined" || !(target instanceof HTMLElement)) {
+    return false;
+  }
+  const tag = target.tagName.toLowerCase();
+  if (tag === "input" || tag === "textarea" || tag === "select") return true;
+  return target.isContentEditable;
+}
+
+async function resolvePdfOutlineNodes(
+  pdf: PdfDocumentProxyLike,
+  nodes: PdfOutlineRawNode[],
+  level = 0,
+  acc: DocumentOutlineItem[] = [],
+  maxItems = 350,
+): Promise<DocumentOutlineItem[]> {
+  if (level > 4 || acc.length >= maxItems) return acc;
+  for (const node of nodes) {
+    if (acc.length >= maxItems) break;
+    const title = (node.title ?? "").replace(/\s+/g, " ").trim();
+    let pageNumber = 1;
+    try {
+      let destArray: unknown[] | null = null;
+      if (typeof node.dest === "string" && pdf.getDestination) {
+        destArray = await pdf.getDestination(node.dest);
+      } else if (Array.isArray(node.dest)) {
+        destArray = node.dest;
+      }
+      if (destArray && destArray.length > 0) {
+        const ref = destArray[0];
+        if (typeof ref === "number" && Number.isFinite(ref)) {
+          pageNumber = Math.max(1, Math.min(pdf.numPages, Math.floor(ref) + 1));
+        } else if (ref && pdf.getPageIndex) {
+          const idx = await pdf.getPageIndex(ref);
+          if (Number.isFinite(idx)) {
+            pageNumber = Math.max(1, Math.min(pdf.numPages, idx + 1));
+          }
+        }
+      }
+    } catch {
+      // Fall back to page 1 if a malformed bookmark destination fails to resolve
+    }
+    if (title) {
+      acc.push({ title, pageNumber, level });
+    }
+    if (Array.isArray(node.items) && node.items.length > 0) {
+      await resolvePdfOutlineNodes(pdf, node.items, level + 1, acc, maxItems);
+    }
+  }
+  return acc;
+}
+
+export interface PdfAnnotatorTextbookMeta {
+  id?: string;
+  title?: string;
+  subject?: string;
+  subjectCode?: string;
+}
+
 export interface PdfAnnotatorViewerProps {
   documentId: string;
+  initialDetail?: TextbookDocumentDetailResponse | null;
+  role?: WorkspaceRole;
+  textbookMeta?: PdfAnnotatorTextbookMeta;
   currentUserId?: string;
   canRunOcr?: boolean;
   aiSettings?: ClientAISettings;
@@ -149,6 +305,9 @@ export interface PdfAnnotatorViewerProps {
 
 export default function PdfAnnotatorViewer({
   documentId,
+  initialDetail = null,
+  role,
+  textbookMeta,
   currentUserId,
   canRunOcr = false,
   aiSettings,
@@ -160,16 +319,35 @@ export default function PdfAnnotatorViewer({
   const agent = useOptionalGlobalAgentActions();
   const confirm = useConfirm();
 
-  const [detail, setDetail] = useState<TextbookDocumentDetailResponse | null>(null);
-  const [loading, setLoading] = useState(true);
+  const matchesInitial = Boolean(initialDetail && initialDetail.document.id === documentId);
+  const [detail, setDetail] = useState<TextbookDocumentDetailResponse | null>(
+    matchesInitial ? initialDetail : null,
+  );
+  const [loading, setLoading] = useState(!matchesInitial);
   const [error, setError] = useState<string | null>(null);
 
-  const [numPages, setNumPages] = useState(1);
+  const [numPages, setNumPages] = useState(() =>
+    matchesInitial && initialDetail
+      ? Math.max(1, initialDetail.document.pageCount || initialDetail.chunks.length || 1)
+      : 1,
+  );
   const [pageNumber, setPageNumber] = useState(1);
+  const [pageInput, setPageInput] = useState("1");
   const [scale, setScale] = useState(1.1);
   const [pdfLoadError, setPdfLoadError] = useState<string | null>(null);
 
+  // Desktop collapsible sidebars (Sioyek focus mode)
+  const [leftSidebarOpen, setLeftSidebarOpen] = useState(true);
+  const [rightSidebarOpen, setRightSidebarOpen] = useState(true);
+
+  // Outline: embedded PDF bookmarks + DB outline + live search
+  const [pdfBookmarks, setPdfBookmarks] = useState<DocumentOutlineItem[]>([]);
+  const [outlineSource, setOutlineSource] = useState<"pdf" | "db">("pdf");
+  const [outlineQuery, setOutlineQuery] = useState("");
+
   // Selection & highlight state
+  const mainScrollRef = useRef<HTMLElement | null>(null);
+  const basePageWidthRef = useRef<number>(595);
   const pageContainerRef = useRef<HTMLDivElement | null>(null);
   const cardRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const noteInputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -180,18 +358,20 @@ export default function PdfAnnotatorViewer({
   // Annotation sidebar filters
   const [pageScope, setPageScope] = useState<"page" | "all">("page");
   const [authorScope, setAuthorScope] = useState<"all" | "mine">("all");
+  const [colorFilter, setColorFilter] = useState<"all" | AnnotationColor>("all");
 
-  // Annotation form
+  // Annotation form & mistake capture
   const [highlightText, setHighlightText] = useState("");
   const [noteContent, setNoteContent] = useState("");
   const [color, setColor] = useState<AnnotationColor>("yellow");
   const [savingNote, setSavingNote] = useState(false);
+  const [savingMistake, setSavingMistake] = useState(false);
 
   // OCR state
   const [runningOcr, setRunningOcr] = useState(false);
   const [ocrNotice, setOcrNotice] = useState<string | null>(null);
 
-  // Mobile TOC drawer & PDF page filter mode (supports light / eye-care / dark reading)
+  // Mobile TOC drawer & PDF page filter mode (supports auto theme / original / eye-care / night)
   const [tocDrawerOpen, setTocDrawerOpen] = useState(false);
   const tocDrawerRef = useRef<HTMLDivElement | null>(null);
   useOverlayA11y({
@@ -202,6 +382,27 @@ export default function PdfAnnotatorViewer({
   const [pageFilterMode, setPageFilterMode] = useState<"auto" | "original" | "eyecare" | "night">(
     "auto",
   );
+  const [isDarkTheme, setIsDarkTheme] = useState<boolean>(() => {
+    if (typeof document === "undefined") return false;
+    return document.documentElement.dataset.theme === "dark";
+  });
+
+  // Track document theme changes for "auto" eye-care dark paper filter (SSR-safe, no ThemeProvider required)
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const root = document.documentElement;
+    const sync = () => setIsDarkTheme(root.dataset.theme === "dark");
+    sync();
+    if (typeof MutationObserver === "undefined") return;
+    const observer = new MutationObserver(sync);
+    observer.observe(root, { attributes: true, attributeFilter: ["data-theme"] });
+    return () => observer.disconnect();
+  }, []);
+
+  // Sync direct page input when pageNumber changes
+  useEffect(() => {
+    setPageInput(String(pageNumber));
+  }, [pageNumber]);
 
   const loadDetail = useCallback(async () => {
     setLoading(true);
@@ -218,8 +419,21 @@ export default function PdfAnnotatorViewer({
   }, [documentId, isEn]);
 
   useEffect(() => {
+    if (initialDetail && initialDetail.document.id === documentId) {
+      setDetail(initialDetail);
+      setNumPages(Math.max(1, initialDetail.document.pageCount || initialDetail.chunks.length || 1));
+      setLoading(false);
+      setError(null);
+      setPdfBookmarks([]);
+      setPageNumber(1);
+      setPdfLoadError(null);
+      return;
+    }
+    setPdfBookmarks([]);
+    setPageNumber(1);
+    setPdfLoadError(null);
     void loadDetail();
-  }, [loadDetail]);
+  }, [documentId, initialDetail, loadDetail]);
 
   // Clear pending selection when changing page or scale
   useEffect(() => {
@@ -230,14 +444,40 @@ export default function PdfAnnotatorViewer({
     if (!detail) return false;
     return (
       detail.document.mimeType === "application/pdf" ||
-      detail.document.filename.toLowerCase().endsWith(".pdf")
+      detail.document.filename.toLowerCase().endsWith(".pdf") ||
+      Boolean(detail.pdfUrl || detail.document.pdfUrl)
     );
   }, [detail]);
 
   const pdfFileUrl = useMemo(() => {
     if (!detail) return "";
-    return buildStorageDownloadUrl(detail.document.r2Key, "inline");
+    return (
+      detail.pdfUrl ||
+      detail.document.pdfUrl ||
+      buildStorageDownloadUrl(detail.document.r2Key, "inline")
+    );
   }, [detail]);
+
+  const displayTitle = useMemo(() => {
+    if (textbookMeta?.title) return textbookMeta.title;
+    return detail?.document.filename || (isEn ? "Loading document..." : "正在加载文档…");
+  }, [detail?.document.filename, isEn, textbookMeta?.title]);
+
+  const dbOutline = useMemo(() => detail?.document.outline ?? [], [detail?.document.outline]);
+  const hasBothOutlines = pdfBookmarks.length > 0 && dbOutline.length > 0;
+  const activeOutlineItems = useMemo(() => {
+    const raw =
+      hasBothOutlines
+        ? outlineSource === "pdf"
+          ? pdfBookmarks
+          : dbOutline
+        : pdfBookmarks.length > 0
+          ? pdfBookmarks
+          : dbOutline;
+    const q = outlineQuery.trim().toLowerCase();
+    if (!q) return raw;
+    return raw.filter((item) => item.title.toLowerCase().includes(q));
+  }, [dbOutline, hasBothOutlines, outlineQuery, outlineSource, pdfBookmarks]);
 
   const pageAnnotations = useMemo(() => {
     if (!detail) return [];
@@ -249,9 +489,10 @@ export default function PdfAnnotatorViewer({
     return detail.annotations.filter((a) => {
       if (pageScope === "page" && a.pageNumber !== pageNumber) return false;
       if (authorScope === "mine" && currentUserId && a.userId !== currentUserId) return false;
+      if (colorFilter !== "all" && a.color !== colorFilter) return false;
       return true;
     });
-  }, [authorScope, currentUserId, detail, pageNumber, pageScope]);
+  }, [authorScope, colorFilter, currentUserId, detail, pageNumber, pageScope]);
 
   const currentChunk = useMemo(() => {
     if (!detail) return null;
@@ -264,7 +505,6 @@ export default function PdfAnnotatorViewer({
 
   const pdfBridgeLayer = useMemo(() => {
     if (!detail) return null;
-    const docTitle = detail.document.filename;
     const excerpt =
       pendingSelection?.text?.slice(0, 180) ||
       (currentChunk?.content ? currentChunk.content.trim().slice(0, 160) : "");
@@ -273,7 +513,7 @@ export default function PdfAnnotatorViewer({
         {
           type: "document" as const,
           id: detail.document.id,
-          label: docTitle,
+          label: displayTitle,
           sublabel: isEn ? `Page ${pageNumber}/${numPages}` : `第 ${pageNumber}/${numPages} 页`,
           metadata: {
             pageNumber,
@@ -283,11 +523,12 @@ export default function PdfAnnotatorViewer({
           },
         },
       ],
-      summary: `PDF 阅读：《${docTitle}》第 ${pageNumber}/${numPages} 页（本页批注 ${pageAnnotations.length} 条）${excerpt ? `｜摘录：${excerpt}` : ""}`,
+      summary: `PDF 阅读：《${displayTitle}》第 ${pageNumber}/${numPages} 页（本页批注 ${pageAnnotations.length} 条）${excerpt ? `｜摘录：${excerpt}` : ""}`,
     };
   }, [
     currentChunk?.content,
     detail,
+    displayTitle,
     isEn,
     numPages,
     pageAnnotations.length,
@@ -296,6 +537,59 @@ export default function PdfAnnotatorViewer({
   ]);
 
   useAgentContextBridge("pdf-annotator", pdfBridgeLayer);
+
+  const handleFitWidth = useCallback(() => {
+    const container = mainScrollRef.current;
+    if (!container) return;
+    const availableWidth = Math.max(300, container.clientWidth - 48);
+    const baseWidth = Math.max(300, basePageWidthRef.current || 595);
+    const computed = Number((availableWidth / baseWidth).toFixed(2));
+    setScale(Math.max(0.55, Math.min(2.4, computed)));
+  }, []);
+
+  const commitPageInput = useCallback(() => {
+    const parsed = Number.parseInt(pageInput.trim(), 10);
+    if (!Number.isFinite(parsed)) {
+      setPageInput(String(pageNumber));
+      return;
+    }
+    const clamped = Math.max(1, Math.min(numPages, parsed));
+    setPageNumber(clamped);
+    setPageInput(String(clamped));
+  }, [numPages, pageInput, pageNumber]);
+
+  // Sioyek-style keyboard shortcuts (ignored when focused inside inputs/textareas/selects)
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleKeyDown = (ev: KeyboardEvent) => {
+      if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
+      if (isEditableElement(ev.target)) return;
+
+      if (ev.key === "ArrowLeft") {
+        ev.preventDefault();
+        setPageNumber((p) => Math.max(1, p - 1));
+      } else if (ev.key === "ArrowRight") {
+        ev.preventDefault();
+        setPageNumber((p) => Math.min(numPages, p + 1));
+      } else if (ev.key === "+" || ev.key === "=") {
+        if (!isPdf) return;
+        ev.preventDefault();
+        setScale((s) => Math.min(2.4, Number((s + 0.15).toFixed(2))));
+      } else if (ev.key === "-") {
+        if (!isPdf) return;
+        ev.preventDefault();
+        setScale((s) => Math.max(0.55, Number((s - 0.15).toFixed(2))));
+      } else if (ev.key === "[") {
+        ev.preventDefault();
+        setLeftSidebarOpen((v) => !v);
+      } else if (ev.key === "]") {
+        ev.preventDefault();
+        setRightSidebarOpen((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isPdf, numPages]);
 
   const captureTextSelection = useCallback(() => {
     if (typeof window === "undefined") return;
@@ -380,15 +674,22 @@ export default function PdfAnnotatorViewer({
     };
   }, [captureTextSelection]);
 
-  const pdfCanvasFilterClass = useMemo(() => {
-    if (pageFilterMode === "night") {
-      return "invert hue-rotate-180 brightness-95 contrast-95";
+  const effectivePaperMode = useMemo<"original" | "eyecare" | "night">(() => {
+    if (pageFilterMode === "auto") {
+      return isDarkTheme ? "night" : "original";
     }
-    if (pageFilterMode === "eyecare") {
-      return "sepia-[0.22] brightness-95 contrast-95";
+    return pageFilterMode;
+  }, [isDarkTheme, pageFilterMode]);
+
+  const pdfCanvasFilterClass = useMemo(() => {
+    if (effectivePaperMode === "night") {
+      return "invert hue-rotate-180 brightness-90 contrast-95";
+    }
+    if (effectivePaperMode === "eyecare") {
+      return "sepia-[0.2] brightness-95 contrast-95";
     }
     return "";
-  }, [pageFilterMode]);
+  }, [effectivePaperMode]);
 
   function clearBrowserSelection() {
     if (typeof window !== "undefined") {
@@ -419,6 +720,7 @@ export default function PdfAnnotatorViewer({
       );
       setActiveAnnotationId(res.annotation.id);
       clearBrowserSelection();
+      toast.success(isEn ? "Highlight saved" : "已保存高亮摘录");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save highlight");
     } finally {
@@ -430,49 +732,111 @@ export default function PdfAnnotatorViewer({
     if (!pendingSelection) return;
     setHighlightText(pendingSelection.text);
     setFormRect(pendingSelection.rect);
+    setRightSidebarOpen(true);
     clearBrowserSelection();
     requestAnimationFrame(() => {
       noteInputRef.current?.focus();
     });
   }
 
-  function handleAskAIFromSelection() {
-    if (!detail || !pendingSelection) return;
-    const docTitle = detail.document.filename;
-    const excerpt = pendingSelection.text;
+  function launchSocraticAI(excerpt: string, targetPage: number) {
+    if (!detail || !agent) return;
     const prompt = isEn
-      ? `I'm reading "${docTitle}" (Page ${pageNumber}). Please explain this excerpt and guide me step by step:\n\n"${excerpt}"`
-      : `我正在阅读《${docTitle}》第 ${pageNumber} 页，对下面这段内容有疑问，请结合知识点一步步帮我讲解：\n\n“${excerpt}”`;
+      ? `I'm reading "${displayTitle}" (Page ${targetPage}). Please guide me step by step using Socratic questions without giving away direct answers:\n\n"${excerpt}"`
+      : `我正在研读《${displayTitle}》第 ${targetPage} 页，对下面这段内容有疑问，请用苏格拉底启发式提问一步步引导我理解：\n\n“${excerpt}”`;
 
-    if (agent) {
-      agent.openDrawer({
-        mode: "socratic",
-        prompt,
-        autoSend: false,
-        socraticContext: {
-          title: docTitle,
-          textbookId: detail.document.id,
-          initialPrompt: prompt,
+    agent.openDrawer({
+      mode: "socratic",
+      prompt,
+      autoSend: false,
+      socraticContext: {
+        title: displayTitle,
+        textbookId: textbookMeta?.id || detail.document.textbookId || detail.document.id,
+        initialPrompt: prompt,
+      },
+      transientEntity: {
+        type: "document",
+        id: detail.document.id,
+        label: displayTitle,
+        sublabel: isEn ? `Page ${targetPage}/${numPages}` : `第 ${targetPage}/${numPages} 页`,
+        metadata: {
+          pageNumber: targetPage,
+          selectedText: excerpt,
         },
-        transientEntity: {
-          type: "document",
-          id: detail.document.id,
-          label: docTitle,
-          sublabel: isEn ? `Page ${pageNumber}/${numPages}` : `第 ${pageNumber}/${numPages} 页`,
-          metadata: {
-            pageNumber,
-            selectedText: excerpt,
-          },
-        },
-      });
-    }
+      },
+    });
+  }
+
+  function handleAskAIFromSelection() {
+    if (!pendingSelection) return;
+    launchSocraticAI(pendingSelection.text, pageNumber);
     clearBrowserSelection();
+  }
+
+  async function handleSaveToMistakeNotebook() {
+    if (!detail || !pendingSelection || role !== "student") return;
+    setSavingMistake(true);
+    try {
+      await createStudentMistake({
+        textbookId: textbookMeta?.id ?? detail.document.textbookId ?? null,
+        subject: textbookMeta?.subject || (isEn ? "Textbook Study" : "教材研读"),
+        knowledgePoint: isEn
+          ? `${displayTitle} · Page ${pageNumber}`
+          : `《${displayTitle}》第 ${pageNumber} 页`,
+        questionText: pendingSelection.text,
+        notes: isEn
+          ? `Collected from PDF reader (Page ${pageNumber}/${numPages})`
+          : `来自电子教材研读工作台第 ${pageNumber}/${numPages} 页摘录`,
+        difficulty: "medium",
+        masteryStatus: "reviewing",
+      });
+      toast.success(
+        isEn ? "Saved to Mistake Notebook" : "已收录到错题本，便于后续复习巩固",
+      );
+      clearBrowserSelection();
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : isEn
+            ? "Could not save to Mistake Notebook"
+            : "收录错题本失败，请稍后重试",
+      );
+    } finally {
+      setSavingMistake(false);
+    }
+  }
+
+  async function handleExportMarkdown() {
+    if (!detail) return;
+    const md = formatAnnotationsAsMarkdown({
+      title: displayTitle,
+      annotations: detail.annotations,
+      locale,
+    });
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(md);
+        toast.success(
+          isEn
+            ? `Copied ${detail.annotations.length} annotations as Markdown`
+            : `已将 ${detail.annotations.length} 条批注复制为 Markdown`,
+        );
+        return;
+      }
+      toast.error(isEn ? "Clipboard API unavailable" : "当前浏览器不支持剪贴板写入");
+    } catch {
+      toast.error(isEn ? "Failed to copy Markdown" : "复制 Markdown 失败，请检查剪贴板权限");
+    }
   }
 
   function handleFocusAnnotationCard(ann: TextbookAnnotationItem) {
     setActiveAnnotationId(ann.id);
     if (ann.pageNumber !== pageNumber) {
       setPageNumber(ann.pageNumber);
+    }
+    if (!rightSidebarOpen) {
+      setRightSidebarOpen(true);
     }
     requestAnimationFrame(() => {
       safeScrollIntoView(cardRefs.current[ann.id], { behavior: "smooth", block: "nearest" });
@@ -503,6 +867,7 @@ export default function PdfAnnotatorViewer({
       setNoteContent("");
       setFormRect(null);
       setActiveAnnotationId(res.annotation.id);
+      toast.success(isEn ? "Annotation saved" : "批注已保存");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save annotation");
     } finally {
@@ -534,6 +899,7 @@ export default function PdfAnnotatorViewer({
       if (activeAnnotationId === ann.id) {
         setActiveAnnotationId(null);
       }
+      toast.success(isEn ? "Annotation deleted" : "已删除批注");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to delete annotation");
     }
@@ -559,8 +925,8 @@ export default function PdfAnnotatorViewer({
       setDetail(updated);
       setOcrNotice(
         isEn
-          ? `Page ${targetPage} recognized via Vision LLM and cached to database.`
-          : `第 ${targetPage} 页已完成视觉模型识别并回写缓存。`,
+          ? `Page ${targetPage} recognized via Vision LLM and cached.`
+          : `第 ${targetPage} 页已完成视觉识别并缓存。`,
       );
       onUpdated?.();
     } catch (err) {
@@ -597,462 +963,648 @@ export default function PdfAnnotatorViewer({
 
   const totalAnnotationsCount = detail?.annotations.length ?? 0;
 
+  // Dynamic center column span based on collapsed sidebars
+  const centerColSpanClass =
+    leftSidebarOpen && rightSidebarOpen
+      ? "lg:col-span-6"
+      : leftSidebarOpen || rightSidebarOpen
+        ? "lg:col-span-9"
+        : "lg:col-span-12";
+
+  const paperModeLabel =
+    pageFilterMode === "auto"
+      ? isEn
+        ? isDarkTheme
+          ? "Auto (Night)"
+          : "Auto"
+        : isDarkTheme
+          ? "自动·暗夜"
+          : "自动纸张"
+      : pageFilterMode === "night"
+        ? isEn
+          ? "Night Paper"
+          : "暗夜反色"
+        : pageFilterMode === "eyecare"
+          ? isEn
+            ? "Warm Paper"
+            : "护眼暖纸"
+          : isEn
+            ? "Original"
+            : "原色纸张";
+
+  function renderOutlineContent(isMobile: boolean) {
+    return (
+      <div className="flex h-full flex-col">
+        {hasBothOutlines && (
+          <div className="mb-2 inline-flex rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] p-0.5 text-[11px]">
+            <button
+              type="button"
+              onClick={() => setOutlineSource("pdf")}
+              className={`flex-1 rounded-md px-2 py-1 font-medium transition ${
+                outlineSource === "pdf"
+                  ? "bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
+                  : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+              }`}
+            >
+              {isEn ? "PDF Bookmarks" : "PDF 书签"} ({pdfBookmarks.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setOutlineSource("db")}
+              className={`flex-1 rounded-md px-2 py-1 font-medium transition ${
+                outlineSource === "db"
+                  ? "bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
+                  : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+              }`}
+            >
+              {isEn ? "Textbook TOC" : "教材目录"} ({dbOutline.length})
+            </button>
+          </div>
+        )}
+
+        <div className="relative mb-2.5">
+          <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-[var(--ink-muted)]" />
+          <input
+            type="text"
+            value={outlineQuery}
+            onChange={(e) => setOutlineQuery(e.target.value)}
+            placeholder={isEn ? "Filter outline..." : "搜索目录章节…"}
+            className="w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] py-1.5 pl-8 pr-2.5 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+          />
+        </div>
+
+        <div className="flex-1 overflow-y-auto pr-0.5">
+          {activeOutlineItems.length === 0 ? (
+            <p className="px-1 py-3 text-xs leading-relaxed text-[var(--ink-muted)]">
+              {outlineQuery.trim()
+                ? isEn
+                  ? "No outline entries match your filter."
+                  : "未找到匹配的目录条目。"
+                : isEn
+                  ? "No embedded bookmarks found. Use the page jump bar above to navigate."
+                  : "当前文档未检测到书签目录，可使用顶部页码直达跳转。"}
+            </p>
+          ) : (
+            <ul className="space-y-0.5">
+              {activeOutlineItems.map((item, idx) => (
+                <li key={`${isMobile ? "m-" : ""}${item.title}-${item.pageNumber}-${idx}`}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPageNumber(Math.max(1, Math.min(numPages, item.pageNumber)));
+                      if (isMobile) setTocDrawerOpen(false);
+                    }}
+                    style={{ paddingLeft: `${8 + Math.min(3, item.level) * 12}px` }}
+                    className={`flex w-full items-center justify-between gap-2 rounded-lg py-1.5 pr-2 text-left text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                      pageNumber === item.pageNumber
+                        ? "bg-[var(--role-soft)] font-semibold text-[var(--role-soft-ink)]"
+                        : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                    }`}
+                  >
+                    <span className="truncate">{item.title}</span>
+                    <span className="shrink-0 font-mono text-[10px] text-[var(--ink-muted)] tabular-nums">
+                      P{item.pageNumber}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <Dialog
       open
       onClose={() => void handleRequestClose()}
-      ariaLabel={detail?.document.filename || (isEn ? "Document Reader" : "教材讲义在线阅读与批注")}
+      ariaLabel={displayTitle}
       closeOnBackdropClick={!runningOcr}
       closeOnEscape={!runningOcr}
-      maxWidthClassName="max-w-6xl"
-      backdropClassName="k12-backdrop-enter flex items-center justify-center bg-slate-900/60 p-2 backdrop-blur-xs sm:p-5"
-      panelClassName="k12-modal-enter relative flex h-[92vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-primary)] shadow-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2"
+      maxWidthClassName="max-w-[96vw]"
+      backdropClassName="k12-backdrop-enter flex items-center justify-center bg-slate-950/65 p-1.5 backdrop-blur-xs sm:p-3"
+      panelClassName="k12-modal-enter relative flex h-[94vh] w-full max-w-[1440px] flex-col overflow-hidden rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-primary)] shadow-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2"
     >
-        {/* Top Toolbar */}
-        <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2.5 sm:px-4 sm:py-3">
-          <div className="flex min-w-0 items-center gap-2">
+      {/* Top Matte Study Toolbar */}
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 sm:px-4">
+        <div className="flex min-w-0 items-center gap-2">
+          {/* Mobile TOC button */}
+          <button
+            type="button"
+            data-testid="pdf-mobile-toc-button"
+            onClick={() => setTocDrawerOpen(true)}
+            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1.5 text-xs font-semibold text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] lg:hidden"
+            aria-label={isEn ? "Open document outline" : "打开目录大纲"}
+          >
+            <List className="h-4 w-4" />
+            <span>{isEn ? "Outline" : "目录"}</span>
+          </button>
+
+          {/* Desktop left outline collapse toggle */}
+          <button
+            type="button"
+            data-testid="pdf-toggle-left-sidebar"
+            onClick={() => setLeftSidebarOpen((v) => !v)}
+            title={isEn ? "Toggle outline panel ([)" : "折叠/展开左侧目录 ([)"}
+            aria-label={isEn ? "Toggle outline panel" : "折叠/展开左侧目录"}
+            className="hidden shrink-0 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] p-1.5 text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] lg:inline-flex"
+          >
+            {leftSidebarOpen ? (
+              <PanelLeftClose className="h-4 w-4" />
+            ) : (
+              <PanelLeftOpen className="h-4 w-4" />
+            )}
+          </button>
+
+          <BookOpen className="hidden h-4 w-4 shrink-0 text-[var(--role-primary)] sm:block" />
+          <div className="min-w-0">
+            <h3 className="truncate text-sm font-bold tracking-tight text-[var(--ink-primary)]">
+              {displayTitle}
+            </h3>
+            {detail && (
+              <p className="flex items-center gap-1.5 text-[11px] text-[var(--ink-muted)] tabular-nums">
+                <span>
+                  {numPages} {isEn ? "pages" : "页"}
+                </span>
+                {detail.document.wordCount > 0 && (
+                  <span>
+                    · {detail.document.wordCount} {isEn ? "words" : "字"}
+                  </span>
+                )}
+                {detail.document.isScanned && (
+                  <span className="inline-flex items-center gap-1 rounded bg-[var(--tone-warning-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--tone-warning-ink)]">
+                    <AlertTriangle className="h-3 w-3" />
+                    {isEn ? "Scanned" : "扫描页"}
+                  </span>
+                )}
+              </p>
+            )}
+          </div>
+        </div>
+
+        {/* Center/Right Controls */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {/* Page navigation with direct jump input */}
+          <div className="flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-1.5 py-1 text-xs text-[var(--ink-primary)]">
             <button
               type="button"
-              data-testid="pdf-mobile-toc-button"
-              onClick={() => setTocDrawerOpen(true)}
-              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1.5 text-xs font-semibold text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] lg:hidden"
-              aria-label={isEn ? "Open document outline" : "打开目录大纲"}
+              disabled={pageNumber <= 1}
+              onClick={() => setPageNumber((p) => Math.max(1, p - 1))}
+              className="rounded p-0.5 text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              title={isEn ? "Previous page (←)" : "上一页 (←)"}
+              aria-label={isEn ? "Previous page" : "上一页"}
             >
-              <List className="h-4 w-4" />
-              <span>{isEn ? "Outline" : "目录"}</span>
+              <ChevronLeft className="h-4 w-4" />
             </button>
-            <BookOpen className="hidden h-5 w-5 shrink-0 text-[var(--role-primary)] sm:block" />
-            <div className="min-w-0">
-              <h3 className="truncate text-sm font-bold text-[var(--ink-primary)]">
-                {detail?.document.filename || (isEn ? "Loading document..." : "正在加载文档…")}
-              </h3>
-              {detail && (
-                <p className="text-[11px] text-[var(--ink-muted)]">
-                  {detail.document.pageCount || numPages} {isEn ? "pages" : "页"} ·{" "}
-                  {detail.document.wordCount} {isEn ? "words extracted" : "字已提取"}
-                  {detail.document.isScanned && (
-                    <span className="ml-2 inline-flex items-center gap-1 rounded bg-[var(--tone-warning-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--tone-warning-ink)]">
-                      <AlertTriangle className="h-3 w-3" />
-                      {isEn ? "Scanned pages detected" : "检测到扫描页"}
-                    </span>
-                  )}
-                </p>
-              )}
-            </div>
+            <input
+              type="text"
+              inputMode="numeric"
+              aria-label={isEn ? "Jump to page" : "页码直达"}
+              data-testid="pdf-page-jump-input"
+              value={pageInput}
+              onChange={(e) => setPageInput(e.target.value.replace(/[^\d]/g, ""))}
+              onBlur={commitPageInput}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  commitPageInput();
+                  e.currentTarget.blur();
+                }
+              }}
+              className="w-10 rounded border border-[var(--surface-border)] bg-[var(--surface-input)] px-1 py-0.5 text-center font-mono text-xs text-[var(--ink-primary)] tabular-nums focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+            />
+            <span className="pr-1 font-mono text-[11px] text-[var(--ink-muted)] tabular-nums">
+              / {numPages}
+            </span>
+            <button
+              type="button"
+              disabled={pageNumber >= numPages}
+              onClick={() => setPageNumber((p) => Math.min(numPages, p + 1))}
+              className="rounded p-0.5 text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              title={isEn ? "Next page (→)" : "下一页 (→)"}
+              aria-label={isEn ? "Next page" : "下一页"}
+            >
+              <ChevronRight className="h-4 w-4" />
+            </button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-            {/* Pagination */}
-            <div className="flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-xs text-[var(--ink-primary)]">
+          {/* Zoom + Fit Width */}
+          {isPdf && (
+            <div className="flex items-center gap-0.5 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-1.5 py-1 text-[var(--ink-primary)]">
               <button
                 type="button"
-                disabled={pageNumber <= 1}
-                onClick={() => setPageNumber((p) => Math.max(1, p - 1))}
-                className="rounded p-0.5 text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] disabled:opacity-40"
-                title={isEn ? "Previous page" : "上一页"}
+                onClick={() => setScale((s) => Math.max(0.55, Number((s - 0.15).toFixed(2))))}
+                className="rounded p-0.5 text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                title={isEn ? "Zoom out (-)" : "缩小 (-)"}
+                aria-label={isEn ? "Zoom out" : "缩小"}
               >
-                <ChevronLeft className="h-4 w-4" />
+                <ZoomOut className="h-3.5 w-3.5" />
               </button>
-              <span className="px-1.5 font-mono text-xs tabular-nums">
-                {pageNumber} / {numPages}
+              <span className="w-10 text-center font-mono text-[11px] tabular-nums">
+                {Math.round(scale * 100)}%
               </span>
               <button
                 type="button"
-                disabled={pageNumber >= numPages}
-                onClick={() => setPageNumber((p) => Math.min(numPages, p + 1))}
-                className="rounded p-0.5 text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] disabled:opacity-40"
-                title={isEn ? "Next page" : "下一页"}
+                onClick={() => setScale((s) => Math.min(2.4, Number((s + 0.15).toFixed(2))))}
+                className="rounded p-0.5 text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                title={isEn ? "Zoom in (+)" : "放大 (+)"}
+                aria-label={isEn ? "Zoom in" : "放大"}
               >
-                <ChevronRight className="h-4 w-4" />
+                <ZoomIn className="h-3.5 w-3.5" />
               </button>
-            </div>
-
-            {isPdf && (
-              <div className="flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-1.5 py-1 text-[var(--ink-primary)]">
-                <button
-                  type="button"
-                  onClick={() => setScale((s) => Math.max(0.6, Number((s - 0.15).toFixed(2))))}
-                  className="rounded p-0.5 text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
-                  title={isEn ? "Zoom out" : "缩小"}
-                >
-                  <ZoomOut className="h-3.5 w-3.5" />
-                </button>
-                <span className="w-10 text-center font-mono text-[11px] tabular-nums">
-                  {Math.round(scale * 100)}%
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setScale((s) => Math.min(2.2, Number((s + 0.15).toFixed(2))))}
-                  className="rounded p-0.5 text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
-                  title={isEn ? "Zoom in" : "放大"}
-                >
-                  <ZoomIn className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            )}
-
-            {isPdf && (
+              <span className="mx-0.5 h-3.5 w-px bg-[var(--surface-border)]" />
               <button
                 type="button"
-                data-testid="pdf-filter-toggle"
-                onClick={() =>
-                  setPageFilterMode((prev) =>
-                    prev === "auto"
+                data-testid="pdf-fit-width-button"
+                onClick={handleFitWidth}
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                title={isEn ? "Fit page width" : "适合页宽"}
+              >
+                <Maximize2 className="h-3 w-3" />
+                <span className="hidden sm:inline">{isEn ? "Fit" : "适宽"}</span>
+              </button>
+            </div>
+          )}
+
+          {/* Paper Eye-Care Filter */}
+          {isPdf && (
+            <button
+              type="button"
+              data-testid="pdf-filter-toggle"
+              onClick={() =>
+                setPageFilterMode((prev) =>
+                  prev === "auto"
+                    ? "original"
+                    : prev === "original"
                       ? "eyecare"
                       : prev === "eyecare"
                         ? "night"
-                        : prev === "night"
-                          ? "original"
-                          : "auto",
-                  )
-                }
-                className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-[11px] font-semibold text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
-                title={isEn ? "Switch page color filter" : "切换页面护眼/夜间滤镜"}
-              >
-                <Eye className="h-3.5 w-3.5" />
-                <span>
-                  {pageFilterMode === "night"
-                    ? isEn
-                      ? "Night"
-                      : "夜间纸张"
-                    : pageFilterMode === "eyecare"
-                      ? isEn
-                        ? "Eye-Care"
-                        : "护眼纸张"
-                      : isEn
-                        ? "Original"
-                        : "原色纸张"}
-                </span>
-              </button>
-            )}
+                        : "auto",
+                )
+              }
+              className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-[11px] font-semibold text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              title={isEn ? "Switch paper eye-care filter" : "切换纸张护眼/暗夜滤镜"}
+            >
+              <Eye className="h-3.5 w-3.5 text-[var(--role-primary)]" />
+              <span>{paperModeLabel}</span>
+            </button>
+          )}
 
-            {canRunOcr && isPdf && (
-              <button
-                type="button"
-                disabled={runningOcr}
-                onClick={() => void handleRunScannedPageOcr(pageNumber)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2.5 py-1.5 text-xs font-semibold text-[var(--tone-warning-ink)] hover:opacity-90 disabled:opacity-50"
-              >
-                {runningOcr ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <ScanEye className="h-3.5 w-3.5" />
-                )}
-                <span>{isEn ? "Vision OCR Page" : "视觉识别本页"}</span>
-              </button>
-            )}
-
+          {/* Vision OCR */}
+          {canRunOcr && isPdf && (
             <button
               type="button"
-              onClick={() => void handleRequestClose()}
-              className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] p-1.5 text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
-              aria-label={isEn ? "Close" : "关闭"}
+              disabled={runningOcr}
+              onClick={() => void handleRunScannedPageOcr(pageNumber)}
+              className="inline-flex items-center gap-1 rounded-lg border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2 py-1 text-[11px] font-semibold text-[var(--tone-warning-ink)] hover:opacity-90 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
             >
-              <X className="h-4 w-4" />
+              {runningOcr ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <ScanEye className="h-3.5 w-3.5" />
+              )}
+              <span>{isEn ? "OCR" : "视觉识别"}</span>
             </button>
-          </div>
-        </header>
+          )}
 
-        {error && (
-          <div className="border-b border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-4 py-2 text-xs font-medium text-[var(--tone-danger-ink)]">
-            {error}
-          </div>
-        )}
-        {ocrNotice && (
-          <div className="border-b border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-4 py-2 text-xs font-medium text-[var(--tone-success-ink)]">
-            {ocrNotice}
-          </div>
-        )}
+          {/* Desktop right study panel toggle */}
+          <button
+            type="button"
+            data-testid="pdf-toggle-right-sidebar"
+            onClick={() => setRightSidebarOpen((v) => !v)}
+            title={isEn ? "Toggle notes panel (])" : "折叠/展开右侧研读栏 (])"}
+            aria-label={isEn ? "Toggle notes panel" : "折叠/展开右侧研读栏"}
+            className="hidden shrink-0 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] p-1.5 text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] lg:inline-flex"
+          >
+            {rightSidebarOpen ? (
+              <PanelRightClose className="h-4 w-4" />
+            ) : (
+              <PanelRightOpen className="h-4 w-4" />
+            )}
+          </button>
 
-        {loading ? (
-          <div className="flex flex-1 items-center justify-center gap-2 text-sm text-[var(--ink-muted)]">
-            <Loader2 className="h-5 w-5 animate-spin text-[var(--role-primary)]" />
-            <span>{isEn ? "Loading document..." : "正在加载教材讲义…"}</span>
-          </div>
-        ) : !detail ? null : (
-          <div className="relative grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-12">
-            {/* Mobile / Narrow-Screen Slide-out TOC Drawer */}
-            {tocDrawerOpen && (
+          <button
+            type="button"
+            onClick={() => void handleRequestClose()}
+            className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] p-1.5 text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+            aria-label={isEn ? "Close" : "关闭"}
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      </header>
+
+      {error && (
+        <div className="border-b border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-4 py-2 text-xs font-medium text-[var(--tone-danger-ink)]">
+          {error}
+        </div>
+      )}
+      {ocrNotice && (
+        <div className="border-b border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-4 py-2 text-xs font-medium text-[var(--tone-success-ink)]">
+          {ocrNotice}
+        </div>
+      )}
+
+      {loading ? (
+        <div className="flex flex-1 items-center justify-center gap-2 text-sm text-[var(--ink-muted)]">
+          <Loader2 className="h-5 w-5 animate-spin text-[var(--role-primary)]" />
+          <span>{isEn ? "Loading document..." : "正在按需加载电子教材…"}</span>
+        </div>
+      ) : !detail ? null : (
+        <div className="relative grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-12">
+          {/* Mobile / Narrow-Screen Slide-out TOC Drawer */}
+          {tocDrawerOpen && (
+            <div
+              ref={tocDrawerRef}
+              role="dialog"
+              aria-modal="true"
+              aria-label={isEn ? "Document Outline" : "目录大纲"}
+              data-testid="pdf-mobile-toc-drawer"
+              className="absolute inset-0 z-30 flex lg:hidden"
+            >
+              <div className="flex h-full w-72 max-w-[82vw] flex-col border-r border-[var(--surface-border)] bg-[var(--surface-card)] p-3 shadow-2xl">
+                <div className="mb-2 flex items-center justify-between border-b border-[var(--surface-border)] pb-2">
+                  <p className="text-xs font-bold uppercase tracking-wider text-[var(--ink-secondary)]">
+                    {isEn ? "Document Outline" : "目录大纲"}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setTocDrawerOpen(false)}
+                    className="rounded-lg p-1 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                    aria-label={isEn ? "Close outline" : "收起目录"}
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+                <div className="min-h-0 flex-1">{renderOutlineContent(true)}</div>
+              </div>
+              <button
+                type="button"
+                aria-label={isEn ? "Close outline backdrop" : "关闭目录遮罩"}
+                onClick={() => setTocDrawerOpen(false)}
+                className="flex-1 bg-slate-950/45 backdrop-blur-[1px]"
+              />
+            </div>
+          )}
+
+          {/* Left Sidebar: PDF Bookmarks & Textbook Outline (Desktop, Collapsible) */}
+          {leftSidebarOpen && (
+            <aside className="hidden min-h-0 flex-col border-r border-[var(--surface-border)] bg-[var(--surface-muted)] p-3 lg:col-span-3 lg:flex">
+              <div className="mb-2 flex items-center justify-between">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
+                  {isEn ? "Outline & Bookmarks" : "目录与书签"}
+                </p>
+                <span className="font-mono text-[10px] text-[var(--ink-muted)] tabular-nums">
+                  {activeOutlineItems.length}
+                </span>
+              </div>
+              <div className="min-h-0 flex-1">{renderOutlineContent(false)}</div>
+            </aside>
+          )}
+
+          {/* Center: Paginated PDF Reader OR Parsed Text/Slide Reader */}
+          <main
+            ref={mainScrollRef}
+            className={`flex min-h-0 flex-col items-center overflow-auto bg-[var(--surface-canvas)] p-3 sm:p-5 ${centerColSpanClass}`}
+          >
+            {isPdf && !pdfLoadError ? (
               <div
-                ref={tocDrawerRef}
-                role="dialog"
-                aria-modal="true"
-                aria-label={isEn ? "Document Outline" : "目录大纲"}
-                data-testid="pdf-mobile-toc-drawer"
-                className="absolute inset-0 z-30 flex lg:hidden"
+                ref={pageContainerRef}
+                data-testid="pdf-page-container"
+                onMouseUp={captureTextSelection}
+                onTouchEnd={captureTextSelection}
+                className="relative inline-block max-w-full"
               >
-                <div className="flex h-full w-72 max-w-[82vw] flex-col border-r border-[var(--surface-border)] bg-[var(--surface-card)] p-3 shadow-2xl">
-                  <div className="mb-2 flex items-center justify-between border-b border-[var(--surface-border)] pb-2">
-                    <p className="text-xs font-bold uppercase tracking-wider text-[var(--ink-secondary)]">
-                      {isEn ? "Document Outline" : "目录大纲"}
-                    </p>
+                <Document
+                  file={pdfFileUrl}
+                  options={PDF_OPTIONS}
+                  onLoadSuccess={async (pdf) => {
+                    const loadedPages = Math.max(1, pdf.numPages || 1);
+                    setNumPages(loadedPages);
+                    setPdfLoadError(null);
+                    try {
+                      const proxy = pdf as unknown as PdfDocumentProxyLike;
+                      if (proxy.getOutline) {
+                        const rawOutline = await proxy.getOutline();
+                        if (Array.isArray(rawOutline) && rawOutline.length > 0) {
+                          const parsed = await resolvePdfOutlineNodes(proxy, rawOutline);
+                          setPdfBookmarks(parsed);
+                          setOutlineSource("pdf");
+                        }
+                      }
+                    } catch {
+                      // Gracefully ignore malformed embedded bookmarks
+                    }
+                  }}
+                  onLoadError={(err) => {
+                    setPdfLoadError(err?.message || "PDF render failed");
+                  }}
+                  loading={
+                    <div className="flex items-center gap-2 py-16 text-xs text-[var(--ink-muted)]">
+                      <Loader2 className="h-4 w-4 animate-spin text-[var(--role-primary)]" />
+                      <span>{isEn ? "Streaming PDF page..." : "正在分片流式加载 PDF 页面…"}</span>
+                    </div>
+                  }
+                >
+                  <Page
+                    pageNumber={pageNumber}
+                    scale={scale}
+                    onLoadSuccess={(page) => {
+                      const originalWidth = (page as unknown as { originalWidth?: number })
+                        ?.originalWidth;
+                      if (originalWidth && originalWidth > 100) {
+                        basePageWidthRef.current = originalWidth;
+                      }
+                    }}
+                    className={`overflow-hidden rounded-lg border border-[var(--surface-border)] bg-white shadow-sm transition ${pdfCanvasFilterClass}`}
+                  />
+                </Document>
+
+                {/* Coordinate Highlight Overlay Layer (viewport-independent normalized rects) */}
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 z-10 overflow-hidden rounded-lg"
+                >
+                  {pageAnnotations.map((ann) => {
+                    const boxes = extractAnnotationBoxes(ann.rect);
+                    if (boxes.length === 0) return null;
+                    const style = COLOR_STYLES[ann.color] ?? COLOR_STYLES.yellow;
+                    const isActive = activeAnnotationId === ann.id;
+                    return boxes.map((box, idx) => (
+                      <button
+                        key={`${ann.id}-${idx}`}
+                        type="button"
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          handleFocusAnnotationCard(ann);
+                        }}
+                        title={
+                          ann.noteContent || ann.highlightText || (isEn ? "Highlight" : "高亮批注")
+                        }
+                        className={`pointer-events-auto absolute cursor-pointer rounded-xs transition ${
+                          isActive ? "ring-2 ring-[var(--role-primary)]" : "hover:brightness-95"
+                        }`}
+                        style={{
+                          left: `${box.x * 100}%`,
+                          top: `${box.y * 100}%`,
+                          width: `${box.width * 100}%`,
+                          height: `${box.height * 100}%`,
+                          backgroundColor: style.overlay,
+                        }}
+                      />
+                    ));
+                  })}
+                </div>
+
+                {/* MarginNote / LiquidText Matte Floating Selection Toolbar */}
+                {pendingSelection && (
+                  <div
+                    data-testid="pdf-selection-toolbar"
+                    onMouseDown={(ev) => ev.preventDefault()}
+                    style={{
+                      top:
+                        pendingSelection.toolbarTopPct < 12
+                          ? `calc(${pendingSelection.toolbarTopPct}% + 24px)`
+                          : `calc(${pendingSelection.toolbarTopPct}% - 48px)`,
+                      left: `${Math.min(84, Math.max(16, pendingSelection.toolbarLeftPct))}%`,
+                    }}
+                    className="absolute z-20 flex max-w-[92vw] -translate-x-1/2 flex-wrap items-center gap-1 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1.5 shadow-lg"
+                  >
+                    {(Object.keys(COLOR_STYLES) as AnnotationColor[]).map((c) => (
+                      <button
+                        key={c}
+                        type="button"
+                        disabled={savingNote}
+                        onClick={() => void handleQuickHighlight(c)}
+                        title={
+                          isEn
+                            ? `Highlight (${COLOR_STYLES[c].labelEn})`
+                            : `快速高亮：${COLOR_STYLES[c].labelZh}`
+                        }
+                        className={`h-5 w-5 rounded-full border border-[var(--surface-border)] transition hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${COLOR_STYLES[c].dot}`}
+                      />
+                    ))}
+                    <span className="mx-0.5 h-4 w-px bg-[var(--surface-border)]" />
                     <button
                       type="button"
-                      onClick={() => setTocDrawerOpen(false)}
-                      className="rounded-lg p-1 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)]"
-                      aria-label={isEn ? "Close outline" : "收起目录"}
+                      onClick={handleFillNoteFromSelection}
+                      className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                     >
-                      <X className="h-4 w-4" />
+                      <MessageSquarePlus className="h-3.5 w-3.5 text-[var(--role-primary)]" />
+                      <span>{isEn ? "Note" : "写批注"}</span>
+                    </button>
+                    {agent && (
+                      <button
+                        type="button"
+                        onClick={handleAskAIFromSelection}
+                        className="inline-flex items-center gap-1 rounded-lg bg-[var(--role-primary)] px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                      >
+                        <Sparkles className="h-3.5 w-3.5" />
+                        <span>{isEn ? "Socratic AI" : "AI 苏格拉底导学"}</span>
+                      </button>
+                    )}
+                    {role === "student" && (
+                      <button
+                        type="button"
+                        disabled={savingMistake}
+                        onClick={() => void handleSaveToMistakeNotebook()}
+                        className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-1 text-[11px] font-semibold text-[var(--role-soft-ink)] hover:opacity-90 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                      >
+                        {savingMistake ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <BookmarkPlus className="h-3.5 w-3.5" />
+                        )}
+                        <span>{isEn ? "Mistake Book" : "收录错题本"}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={clearBrowserSelection}
+                      className="rounded p-0.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                      aria-label={isEn ? "Dismiss selection" : "关闭划词菜单"}
+                    >
+                      <X className="h-3.5 w-3.5" />
                     </button>
                   </div>
-                  <div className="flex-1 overflow-y-auto">
-                    {detail.document.outline.length === 0 ? (
-                      <p className="text-xs text-[var(--ink-muted)]">
-                        {isEn
-                          ? "No embedded bookmarks found."
-                          : "文档未包含书签目录，可使用上方翻页器浏览。"}
-                      </p>
-                    ) : (
-                      <ul className="space-y-1">
-                        {detail.document.outline.map((item, idx) => (
-                          <li key={`mobile-${item.title}-${idx}`}>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setPageNumber(Math.max(1, item.pageNumber));
-                                setTocDrawerOpen(false);
-                              }}
-                              style={{ paddingLeft: `${8 + Math.min(3, item.level) * 12}px` }}
-                              className={`flex w-full items-center justify-between gap-2 rounded-lg py-2 pr-2 text-left text-xs transition ${
-                                pageNumber === item.pageNumber
-                                  ? "bg-[var(--role-soft)] font-semibold text-[var(--role-soft-ink)]"
-                                  : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
-                              }`}
-                            >
-                              <span className="truncate">{item.title}</span>
-                              <span className="shrink-0 font-mono text-[10px] text-[var(--ink-muted)]">
-                                P{item.pageNumber}
-                              </span>
-                            </button>
-                          </li>
-                        ))}
-                      </ul>
+                )}
+              </div>
+            ) : (
+              <div className="w-full max-w-2xl rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-6 shadow-xs">
+                <div className="mb-3 flex items-center gap-2 border-b border-[var(--surface-border)] pb-2">
+                  <FileText className="h-4 w-4 text-[var(--role-primary)]" />
+                  <h4 className="text-sm font-bold text-[var(--ink-primary)]">
+                    {currentChunk?.heading ||
+                      `${isEn ? "Page" : "第"} ${pageNumber} ${isEn ? "" : "页"}`}
+                  </h4>
+                </div>
+                {pdfLoadError && (
+                  <p className="mb-3 rounded-lg border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-3 py-2 text-xs text-[var(--tone-warning-ink)]">
+                    {isEn
+                      ? `PDF stream preview unavailable (${pdfLoadError}). Showing extracted text below.`
+                      : `PDF 流式预览暂不可用（${pdfLoadError}），下方为您展示已提取文本。`}
+                  </p>
+                )}
+                {currentChunk ? (
+                  <div className="space-y-4">
+                    <div className="whitespace-pre-wrap text-sm leading-relaxed text-[var(--ink-primary)]">
+                      {currentChunk.content}
+                    </div>
+                    {currentChunk.notesText && (
+                      <div className="rounded-xl border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] p-3 text-xs text-[var(--tone-warning-ink)]">
+                        <p className="mb-1 font-bold">
+                          {isEn ? "Speaker Notes" : "教师讲稿备注"}
+                        </p>
+                        <p className="whitespace-pre-wrap leading-relaxed">
+                          {currentChunk.notesText}
+                        </p>
+                      </div>
                     )}
                   </div>
-                </div>
-                <button
-                  type="button"
-                  aria-label={isEn ? "Close outline backdrop" : "关闭目录遮罩"}
-                  onClick={() => setTocDrawerOpen(false)}
-                  className="flex-1 bg-slate-900/40 backdrop-blur-[1px]"
-                />
+                ) : (
+                  <p className="text-xs text-[var(--ink-muted)]">
+                    {isEn
+                      ? "No extracted text on this page yet."
+                      : "本页暂无提取文本；如为扫描件，可点击顶部「视觉识别」。"}
+                  </p>
+                )}
               </div>
             )}
+          </main>
 
-            {/* Left Sidebar: Extracted TOC Outline (Desktop) */}
-            <aside className="hidden overflow-y-auto border-r border-[var(--surface-border)] bg-[var(--surface-muted)] p-3 lg:col-span-3 lg:block">
-              <p className="mb-2 text-xs font-bold uppercase tracking-wider text-[var(--ink-muted)]">
-                {isEn ? "Document Outline" : "目录大纲"}
-              </p>
-              {detail.document.outline.length === 0 ? (
-                <p className="text-xs text-[var(--ink-muted)]">
-                  {isEn ? "No embedded bookmarks found." : "文档未包含书签目录，可使用上方翻页器浏览。"}
-                </p>
-              ) : (
-                <ul className="space-y-1">
-                  {detail.document.outline.map((item, idx) => (
-                    <li key={`${item.title}-${idx}`}>
-                      <button
-                        type="button"
-                        onClick={() => setPageNumber(Math.max(1, item.pageNumber))}
-                        style={{ paddingLeft: `${8 + Math.min(3, item.level) * 12}px` }}
-                        className={`flex w-full items-center justify-between gap-2 rounded-lg py-1.5 pr-2 text-left text-xs transition ${
-                          pageNumber === item.pageNumber
-                            ? "bg-[var(--role-soft)] font-semibold text-[var(--role-soft-ink)]"
-                            : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
-                        }`}
-                      >
-                        <span className="truncate">{item.title}</span>
-                        <span className="shrink-0 font-mono text-[10px] text-[var(--ink-muted)]">
-                          P{item.pageNumber}
-                        </span>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </aside>
-
-            {/* Center: Paginated PDF Reader OR Parsed Text/Slide Reader */}
-            <main className="flex min-h-0 flex-col items-center overflow-auto bg-[var(--surface-elevated)] p-3 sm:p-4 lg:col-span-6">
-              {isPdf && !pdfLoadError ? (
-                <div
-                  ref={pageContainerRef}
-                  data-testid="pdf-page-container"
-                  onMouseUp={captureTextSelection}
-                  onTouchEnd={captureTextSelection}
-                  className="relative inline-block max-w-full"
-                >
-                  <Document
-                    file={pdfFileUrl}
-                    options={PDF_OPTIONS}
-                    onLoadSuccess={({ numPages: loadedPages }) => {
-                      setNumPages(Math.max(1, loadedPages));
-                      setPdfLoadError(null);
-                    }}
-                    onLoadError={(err) => {
-                      setPdfLoadError(err?.message || "PDF render failed");
-                    }}
-                    loading={
-                      <div className="flex items-center gap-2 py-12 text-xs text-[var(--ink-muted)]">
-                        <Loader2 className="h-4 w-4 animate-spin text-[var(--role-primary)]" />
-                        <span>{isEn ? "Rendering PDF page..." : "正在渲染 PDF 页面…"}</span>
-                      </div>
-                    }
-                  >
-                    <Page
-                      pageNumber={pageNumber}
-                      scale={scale}
-                      className={`overflow-hidden rounded-lg border border-[var(--surface-border)] bg-white shadow-md transition ${pdfCanvasFilterClass}`}
-                    />
-                  </Document>
-
-                  {/* Coordinate Highlight Overlay Layer (pointer-events-none container, clickable highlight boxes) */}
-                  <div
-                    aria-hidden="true"
-                    className="pointer-events-none absolute inset-0 z-10 overflow-hidden rounded-lg"
-                  >
-                    {pageAnnotations.map((ann) => {
-                      const boxes = extractAnnotationBoxes(ann.rect);
-                      if (boxes.length === 0) return null;
-                      const style = COLOR_STYLES[ann.color] ?? COLOR_STYLES.yellow;
-                      const isActive = activeAnnotationId === ann.id;
-                      return boxes.map((box, idx) => (
-                        <button
-                          key={`${ann.id}-${idx}`}
-                          type="button"
-                          onClick={(ev) => {
-                            ev.stopPropagation();
-                            handleFocusAnnotationCard(ann);
-                          }}
-                          title={ann.noteContent || ann.highlightText || (isEn ? "Highlight" : "高亮批注")}
-                          className={`pointer-events-auto absolute cursor-pointer rounded-xs transition ${
-                            isActive ? "ring-2 ring-[var(--role-primary)]" : "hover:brightness-95"
-                          }`}
-                          style={{
-                            left: `${box.x * 100}%`,
-                            top: `${box.y * 100}%`,
-                            width: `${box.width * 100}%`,
-                            height: `${box.height * 100}%`,
-                            backgroundColor: style.overlay,
-                          }}
-                        />
-                      ));
-                    })}
-                  </div>
-
-                  {/* Floating Selection Toolbar */}
-                  {pendingSelection && (
-                    <div
-                      data-testid="pdf-selection-toolbar"
-                      onMouseDown={(ev) => ev.preventDefault()}
-                      style={{
-                        top:
-                          pendingSelection.toolbarTopPct < 12
-                            ? `calc(${pendingSelection.toolbarTopPct}% + 24px)`
-                            : `calc(${pendingSelection.toolbarTopPct}% - 44px)`,
-                        left: `${Math.min(84, Math.max(16, pendingSelection.toolbarLeftPct))}%`,
-                      }}
-                      className="absolute z-20 flex max-w-[92vw] -translate-x-1/2 flex-wrap items-center gap-1 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1.5 shadow-lg backdrop-blur-xs"
-                    >
-                      {(Object.keys(COLOR_STYLES) as AnnotationColor[]).map((c) => (
-                        <button
-                          key={c}
-                          type="button"
-                          disabled={savingNote}
-                          onClick={() => void handleQuickHighlight(c)}
-                          title={isEn ? `Highlight ${COLOR_STYLES[c].labelEn}` : `一键高亮：${COLOR_STYLES[c].labelZh}`}
-                          className={`h-5 w-5 rounded-full border border-[var(--surface-border)] transition hover:scale-110 ${COLOR_STYLES[c].dot}`}
-                        />
-                      ))}
-                      <span className="mx-0.5 h-4 w-px bg-[var(--surface-border)]" />
-                      <button
-                        type="button"
-                        onClick={handleFillNoteFromSelection}
-                        className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
-                      >
-                        <MessageSquarePlus className="h-3.5 w-3.5 text-[var(--role-primary)]" />
-                        <span>{isEn ? "Note" : "写笔记"}</span>
-                      </button>
-                      {agent && (
-                        <button
-                          type="button"
-                          onClick={handleAskAIFromSelection}
-                          className="inline-flex items-center gap-1 rounded-lg bg-[var(--role-primary)] px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-90"
-                        >
-                          <Sparkles className="h-3.5 w-3.5" />
-                          <span>{isEn ? "Ask AI" : "问 AI"}</span>
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={clearBrowserSelection}
-                        className="rounded p-0.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                        aria-label={isEn ? "Dismiss selection" : "关闭划词菜单"}
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <div className="w-full max-w-2xl rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-6 shadow-xs">
-                  <div className="mb-3 flex items-center gap-2 border-b border-[var(--surface-border)] pb-2">
-                    <FileText className="h-4 w-4 text-[var(--role-primary)]" />
-                    <h4 className="text-sm font-bold text-[var(--ink-primary)]">
-                      {currentChunk?.heading || `${isEn ? "Page" : "第"} ${pageNumber} ${isEn ? "" : "页"}`}
-                    </h4>
-                  </div>
-                  {currentChunk ? (
-                    <div className="space-y-4">
-                      <div className="whitespace-pre-wrap text-sm leading-relaxed text-[var(--ink-primary)]">
-                        {currentChunk.content}
-                      </div>
-                      {currentChunk.notesText && (
-                        <div className="rounded-xl border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] p-3 text-xs text-[var(--tone-warning-ink)]">
-                          <p className="mb-1 font-bold">
-                            {isEn ? "Speaker Notes" : "教师讲稿备注"}
-                          </p>
-                          <p className="whitespace-pre-wrap leading-relaxed">
-                            {currentChunk.notesText}
-                          </p>
-                        </div>
-                      )}
-                    </div>
-                  ) : (
-                    <p className="text-xs text-[var(--ink-muted)]">
-                      {isEn
-                        ? "No extracted text on this page yet."
-                        : "本页暂无提取文本；如为扫描件，可点击右上角「视觉识别本页」。"}
-                    </p>
-                  )}
-                </div>
-              )}
-            </main>
-
-            {/* Right Sidebar: Online Reading Highlights & Annotations */}
+          {/* Right Sidebar: Study Notes, Color Filter, Markdown Export & Annotation Form */}
+          {rightSidebarOpen && (
             <aside className="flex min-h-0 flex-col border-t border-[var(--surface-border)] bg-[var(--surface-card)] lg:col-span-3 lg:border-l lg:border-t-0">
               <div className="space-y-2 border-b border-[var(--surface-border)] px-3.5 py-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 text-xs font-bold text-[var(--ink-primary)]">
-                    <Highlighter className="h-3.5 w-3.5 text-amber-500" />
+                    <Highlighter className="h-3.5 w-3.5 text-[var(--role-primary)]" />
                     <span>
                       {pageScope === "page"
                         ? isEn
                           ? `Page ${pageNumber} Notes`
                           : `第 ${pageNumber} 页批注`
                         : isEn
-                          ? "All Document Notes"
-                          : "整本批注"}{" "}
+                          ? "All Notes"
+                          : "全书批注"}{" "}
                       ({visibleSidebarAnnotations.length})
                     </span>
                   </div>
-                  <span className="text-[10px] text-[var(--ink-muted)]">
-                    {isEn ? `${totalAnnotationsCount} total` : `共 ${totalAnnotationsCount} 条`}
-                  </span>
+                  <button
+                    type="button"
+                    data-testid="pdf-export-markdown-button"
+                    disabled={totalAnnotationsCount === 0}
+                    onClick={() => void handleExportMarkdown()}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-1 text-[10px] font-semibold text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                    title={isEn ? "Copy all annotations as Markdown" : "导出批注为 Markdown 并复制"}
+                  >
+                    <Download className="h-3 w-3" />
+                    <span>{isEn ? "Export MD" : "导出笔记"}</span>
+                  </button>
                 </div>
 
-                {/* Page scope & author filters */}
+                {/* Scope & Author Filters */}
                 <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
                   <div className="inline-flex rounded-lg bg-[var(--surface-muted)] p-0.5">
                     <button
@@ -1064,7 +1616,7 @@ export default function PdfAnnotatorViewer({
                           : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                       }`}
                     >
-                      {isEn ? "This Page" : "仅看当前页"}
+                      {isEn ? "This Page" : "本页"}
                     </button>
                     <button
                       type="button"
@@ -1075,7 +1627,7 @@ export default function PdfAnnotatorViewer({
                           : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                       }`}
                     >
-                      {isEn ? "All Pages" : "整本批注"}
+                      {isEn ? "All" : "全书"} ({totalAnnotationsCount})
                     </button>
                   </div>
 
@@ -1106,22 +1658,49 @@ export default function PdfAnnotatorViewer({
                     </div>
                   )}
                 </div>
+
+                {/* Color Tag Filter */}
+                <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setColorFilter("all")}
+                    className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold transition ${
+                      colorFilter === "all"
+                        ? "border-[var(--role-primary)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
+                        : "border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                    }`}
+                  >
+                    {isEn ? "All Colors" : "全部颜色"}
+                  </button>
+                  {(Object.keys(COLOR_STYLES) as AnnotationColor[]).map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      onClick={() => setColorFilter((prev) => (prev === c ? "all" : c))}
+                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold transition ${
+                        colorFilter === c
+                          ? "border-[var(--role-primary)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
+                          : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
+                      }`}
+                    >
+                      <span className={`h-2 w-2 rounded-full ${COLOR_STYLES[c].dot}`} />
+                      <span>{isEn ? COLOR_STYLES[c].labelEn : COLOR_STYLES[c].labelZh}</span>
+                    </button>
+                  ))}
+                </div>
               </div>
 
+              {/* Annotation Cards */}
               <div className="flex-1 space-y-2.5 overflow-y-auto p-3">
                 {visibleSidebarAnnotations.length === 0 ? (
                   <EmptyState
                     illustration="assignments"
                     compact
-                    title={
-                      isEn
-                        ? "No matching annotations yet"
-                        : "暂无符合条件的批注"
-                    }
+                    title={isEn ? "No matching annotations yet" : "暂无符合条件的批注"}
                     description={
                       isEn
-                        ? "Select text on the PDF or add a note below."
-                        : "可在左侧划词高亮或直接在下方添加笔记。"
+                        ? "Select text on the PDF or add a study note below."
+                        : "在左侧教材划词即可高亮、提问 AI 或在下方记录批注。"
                     }
                   />
                 ) : (
@@ -1129,7 +1708,9 @@ export default function PdfAnnotatorViewer({
                     const style = COLOR_STYLES[ann.color] ?? COLOR_STYLES.yellow;
                     const canDelete = Boolean(currentUserId) && ann.userId === currentUserId;
                     const isActive = activeAnnotationId === ann.id;
-                    const authorDisplay = ann.authorName || ann.userName || (isEn ? "Note" : "批注");
+                    const authorDisplay =
+                      ann.authorName || ann.userName || (isEn ? "Note" : "批注");
+                    const aiExcerpt = ann.highlightText || ann.noteContent;
                     return (
                       <div
                         key={ann.id}
@@ -1137,17 +1718,28 @@ export default function PdfAnnotatorViewer({
                           cardRefs.current[ann.id] = el;
                         }}
                         onClick={() => handleFocusAnnotationCard(ann)}
-                        className={`cursor-pointer rounded-xl border p-2.5 text-xs transition ${style.border} ${style.bg}/45 ${
-                          isActive ? "ring-2 ring-[var(--role-primary)]" : "hover:brightness-98"
+                        className={`relative cursor-pointer overflow-hidden rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-2.5 pl-3.5 text-xs transition ${
+                          isActive
+                            ? "ring-2 ring-[var(--role-primary)]"
+                            : "hover:bg-[var(--surface-muted)]/60"
                         }`}
                       >
+                        <span
+                          aria-hidden="true"
+                          className={`absolute inset-y-0 left-0 w-1 ${style.stripe}`}
+                        />
                         <div className="mb-1 flex items-center justify-between gap-2 text-[10px] text-[var(--ink-muted)]">
-                          <span className="rounded bg-[var(--surface-card)] px-1.5 py-0.5 font-mono font-semibold text-[var(--ink-secondary)]">
-                            P{ann.pageNumber}
-                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <span className="rounded bg-[var(--surface-muted)] px-1.5 py-0.5 font-mono font-semibold text-[var(--ink-secondary)] tabular-nums">
+                              P{ann.pageNumber}
+                            </span>
+                            <span className="font-medium text-[var(--ink-muted)]">
+                              {isEn ? style.labelEn : style.labelZh}
+                            </span>
+                          </div>
                           {ann.rect && (
                             <span className="text-[10px] text-[var(--role-soft-ink)]">
-                              {isEn ? "Pinned highlight" : "坐标高亮"}
+                              {isEn ? "Pinned" : "坐标定位"}
                             </span>
                           )}
                         </div>
@@ -1157,23 +1749,41 @@ export default function PdfAnnotatorViewer({
                           </blockquote>
                         )}
                         {ann.noteContent && (
-                          <p className="whitespace-pre-wrap text-[var(--ink-primary)]">{ann.noteContent}</p>
+                          <p className="whitespace-pre-wrap text-[var(--ink-primary)]">
+                            {ann.noteContent}
+                          </p>
                         )}
-                        <div className="mt-2 flex items-center justify-between text-[10px] text-[var(--ink-muted)]">
-                          <span>{authorDisplay}</span>
-                          {canDelete && (
-                            <button
-                              type="button"
-                              onClick={(ev) => {
-                                ev.stopPropagation();
-                                void handleDeleteAnnotation(ann);
-                              }}
-                              className="rounded p-0.5 text-[var(--ink-muted)] hover:bg-[var(--tone-danger-bg)] hover:text-[var(--tone-danger-ink)]"
-                              title={isEn ? "Delete annotation" : "删除批注"}
-                            >
-                              <Trash2 className="h-3 w-3" />
-                            </button>
-                          )}
+                        <div className="mt-2 flex items-center justify-between gap-2 text-[10px] text-[var(--ink-muted)]">
+                          <span className="truncate">{authorDisplay}</span>
+                          <div className="flex shrink-0 items-center gap-1">
+                            {agent && aiExcerpt && (
+                              <button
+                                type="button"
+                                onClick={(ev) => {
+                                  ev.stopPropagation();
+                                  launchSocraticAI(aiExcerpt, ann.pageNumber);
+                                }}
+                                className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 font-medium text-[var(--role-primary)] hover:bg-[var(--role-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                                title={isEn ? "Ask Socratic AI about this note" : "追问 AI 导学"}
+                              >
+                                <Sparkles className="h-3 w-3" />
+                                <span>{isEn ? "Ask AI" : "追问"}</span>
+                              </button>
+                            )}
+                            {canDelete && (
+                              <button
+                                type="button"
+                                onClick={(ev) => {
+                                  ev.stopPropagation();
+                                  void handleDeleteAnnotation(ann);
+                                }}
+                                className="rounded p-0.5 text-[var(--ink-muted)] hover:bg-[var(--tone-danger-bg)] hover:text-[var(--tone-danger-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                                title={isEn ? "Delete annotation" : "删除批注"}
+                              >
+                                <Trash2 className="h-3 w-3" />
+                              </button>
+                            )}
+                          </div>
                         </div>
                       </div>
                     );
@@ -1182,28 +1792,32 @@ export default function PdfAnnotatorViewer({
               </div>
 
               {/* New Annotation Form */}
-              <form onSubmit={handleAddAnnotation} className="space-y-2 border-t border-[var(--surface-border)] bg-[var(--surface-muted)] p-3">
+              <form
+                onSubmit={handleAddAnnotation}
+                className="space-y-2 border-t border-[var(--surface-border)] bg-[var(--surface-muted)] p-3"
+              >
                 <div className="flex flex-wrap items-center gap-1.5">
                   {(Object.keys(COLOR_STYLES) as AnnotationColor[]).map((c) => (
                     <button
                       key={c}
                       type="button"
                       onClick={() => setColor(c)}
-                      className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold text-[var(--ink-primary)] transition ${
-                        COLOR_STYLES[c].bg
-                      } ${
+                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold transition ${
                         color === c
-                          ? "border-[var(--ink-primary)] ring-1 ring-[var(--ink-primary)]"
-                          : COLOR_STYLES[c].border
+                          ? "border-[var(--role-primary)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
+                          : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                       }`}
                     >
-                      {isEn ? COLOR_STYLES[c].labelEn : COLOR_STYLES[c].labelZh}
+                      <span className={`h-2 w-2 rounded-full ${COLOR_STYLES[c].dot}`} />
+                      <span>{isEn ? COLOR_STYLES[c].labelEn : COLOR_STYLES[c].labelZh}</span>
                     </button>
                   ))}
                 </div>
                 {formRect && (
                   <div className="flex items-center justify-between rounded-lg bg-[var(--role-soft)] px-2 py-1 text-[10px] font-medium text-[var(--role-soft-ink)]">
-                    <span>{isEn ? "Text selection coordinates attached" : "已关联划词选区坐标"}</span>
+                    <span>
+                      {isEn ? "Text selection coordinates attached" : "已关联划词选区坐标"}
+                    </span>
                     <button
                       type="button"
                       onClick={() => setFormRect(null)}
@@ -1218,7 +1832,7 @@ export default function PdfAnnotatorViewer({
                   value={highlightText}
                   onChange={(e) => setHighlightText(e.target.value)}
                   placeholder={isEn ? "Quoted / highlighted phrase (optional)" : "摘录/高亮原句（可选）"}
-                  className="w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                  className="w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                 />
                 <textarea
                   ref={noteInputRef}
@@ -1226,12 +1840,12 @@ export default function PdfAnnotatorViewer({
                   value={noteContent}
                   onChange={(e) => setNoteContent(e.target.value)}
                   placeholder={isEn ? "Write your study note..." : "输入本页批注、疑问或知识点总结…"}
-                  className="w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                  className="w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                 />
                 <button
                   type="submit"
                   disabled={savingNote || (!noteContent.trim() && !highlightText.trim())}
-                  className="w-full rounded-lg bg-[var(--role-primary)] px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50"
+                  className="w-full rounded-lg bg-[var(--role-primary)] px-3 py-1.5 text-xs font-semibold text-white transition hover:opacity-90 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                 >
                   {savingNote
                     ? isEn
@@ -1243,8 +1857,9 @@ export default function PdfAnnotatorViewer({
                 </button>
               </form>
             </aside>
-          </div>
-        )}
+          )}
+        </div>
+      )}
     </Dialog>
   );
 }

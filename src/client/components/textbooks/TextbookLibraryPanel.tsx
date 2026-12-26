@@ -8,8 +8,11 @@ import {
   ClipboardCheck,
   Compass,
   Eye,
+  FileCheck2,
   FileText,
+  LayoutGrid,
   Link2,
+  List,
   Loader2,
   MapPin,
   MessageSquare,
@@ -22,7 +25,7 @@ import {
   X,
 } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { safeScrollIntoView } from "../../lib/motion";
+import { toast } from "sonner";
 import type {
   ChapterProgressStatus,
   ClassTextbookBindingItem,
@@ -35,6 +38,7 @@ import type {
   TextbookCatalogFacets,
   TextbookChapterNode,
   TextbookDetailResponse,
+  TextbookDocumentDetailResponse,
   TextbookDocumentItem,
   TextbookProgressResponse,
   TextbookSummary,
@@ -52,6 +56,7 @@ import {
   fetchTextbookDetail,
   fetchTextbooks,
   generateChapterPractice,
+  openBuiltinTextbookReaderApi,
   registerAndParseDocumentApi,
   submitPracticeAnswers,
   updateStudentChapterProgress,
@@ -59,6 +64,7 @@ import {
 } from "../../lib/api";
 import { maybePreparseFileInBrowser } from "../../lib/client-doc-parser";
 import { getLocalizedErrorMessage } from "../../lib/errors";
+import { safeScrollIntoView } from "../../lib/motion";
 import { isAbortError } from "../../lib/useAsyncResource";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { Dialog } from "../ui/Dialog";
@@ -68,6 +74,41 @@ import { InlineErrorAlert } from "../ui/InlineErrorAlert";
 import { CardListSkeleton, ContentFadeIn } from "../ui/Skeleton";
 
 const LazyPdfAnnotatorViewer = lazy(() => import("./PdfAnnotatorViewer"));
+
+export function formatPdfFileSize(bytes?: number | null): string {
+  if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return "";
+  const mb = bytes / (1024 * 1024);
+  if (mb >= 1) return `${mb.toFixed(1)} MB`;
+  const kb = bytes / 1024;
+  return `${Math.max(1, Math.round(kb))} KB`;
+}
+
+// Low-saturation mineral matte spine accents (strictly no candy gradients or arbitrary hex classes)
+const COVER_ACCENT_STYLES: Record<string, { spine: string }> = {
+  chinese: { spine: "bg-rose-700/80" },
+  math: { spine: "bg-sky-700/80" },
+  english: { spine: "bg-teal-700/80" },
+  physics: { spine: "bg-slate-600/85" },
+  chemistry: { spine: "bg-emerald-700/80" },
+  biology: { spine: "bg-emerald-800/75" },
+  history: { spine: "bg-amber-700/80" },
+  geography: { spine: "bg-cyan-700/80" },
+  morality: { spine: "bg-orange-700/75" },
+  morality_politics: { spine: "bg-orange-700/75" },
+  politics: { spine: "bg-orange-700/75" },
+  language: { spine: "bg-stone-600/85" },
+  japanese: { spine: "bg-stone-600/85" },
+  russian: { spine: "bg-stone-600/85" },
+  art: { spine: "bg-amber-800/75" },
+  music: { spine: "bg-teal-800/75" },
+  art_performing: { spine: "bg-zinc-600/85" },
+  science: { spine: "bg-cyan-800/75" },
+};
+
+function getCoverAccentStyle(accent?: string, subjectCode?: string) {
+  const key = (accent || subjectCode || "").trim().toLowerCase();
+  return COVER_ACCENT_STYLES[key] ?? { spine: "bg-[var(--role-primary)]" };
+}
 
 function HighlightText({ text, query }: { text: string; query: string }) {
   const trimmed = query.trim();
@@ -134,19 +175,35 @@ interface TextbookLibraryPanelProps {
   onParentContactTeacher?: (payload: ParentTextbookTeacherLaunchPayload) => void;
 }
 
-const SUBJECT_OPTIONS: Array<{ code: string; zh: string; en: string }> = [
+export const SUBJECT_OPTIONS: Array<{ code: string; zh: string; en: string }> = [
   { code: "chinese", zh: "语文", en: "Chinese" },
   { code: "math", zh: "数学", en: "Mathematics" },
   { code: "english", zh: "英语", en: "English" },
   { code: "physics", zh: "物理", en: "Physics" },
   { code: "chemistry", zh: "化学", en: "Chemistry" },
-  { code: "biology", zh: "生物学", en: "Biology" },
   { code: "history", zh: "历史", en: "History" },
+  { code: "morality_politics", zh: "道德与法治", en: "Morality & Law" },
+  { code: "biology", zh: "生物", en: "Biology" },
   { code: "geography", zh: "地理", en: "Geography" },
-  { code: "morality_politics", zh: "道德与法治", en: "Morality & Politics" },
+  { code: "japanese", zh: "日语", en: "Japanese" },
+  { code: "russian", zh: "俄语", en: "Russian" },
+  { code: "art", zh: "美术", en: "Fine Art" },
+  { code: "music", zh: "音乐", en: "Music" },
+  { code: "art_performing", zh: "艺术·影视戏剧舞蹈", en: "Performing Arts" },
   { code: "politics", zh: "思想政治", en: "Politics" },
   { code: "science", zh: "科学", en: "Science" },
 ];
+
+interface ActiveReaderSession {
+  documentId: string;
+  initialDetail?: TextbookDocumentDetailResponse | null;
+  textbookMeta?: {
+    id?: string;
+    title?: string;
+    subject?: string;
+    subjectCode?: string;
+  };
+}
 
 export function TextbookLibraryPanel({
   role,
@@ -190,12 +247,14 @@ export function TextbookLibraryPanel({
   const [practiceSubmitting, setPracticeSubmitting] = useState(false);
   const [practiceError, setPracticeError] = useState<string | null>(null);
 
-  // Filters
+  // Filters & bookshelf view mode
   const [regionFilter, setRegionFilter] = useState<string>("");
   const [stageFilter, setStageFilter] = useState<"" | K12Stage>("");
   const [schoolSystemFilter, setSchoolSystemFilter] = useState<"" | SchoolSystem>("");
   const [gradeFilter, setGradeFilter] = useState<string>("");
   const [subjectFilter, setSubjectFilter] = useState<string>("");
+  const [hasPdfOnly, setHasPdfOnly] = useState<boolean>(false);
+  const [viewMode, setViewMode] = useState<"shelf" | "list">("shelf");
   const [searchQuery, setSearchQuery] = useState<string>("");
 
   // Teacher binding controls
@@ -203,16 +262,25 @@ export function TextbookLibraryPanel({
   const [bindingBusy, setBindingBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null);
 
-  // BYOD textbook documents & online reader/annotator state
+  // BYOD textbook documents & built-in PDF reader state
   const [tbDocs, setTbDocs] = useState<TextbookDocumentItem[]>([]);
   const [loadingDocs, setLoadingDocs] = useState(false);
   const [uploadingDoc, setUploadingDoc] = useState(false);
-  const [activeReaderDocId, setActiveReaderDocId] = useState<string | null>(null);
+  const [openingReaderId, setOpeningReaderId] = useState<string | null>(null);
+  const [activeReader, setActiveReader] = useState<ActiveReaderSession | null>(null);
 
   const [loadingCatalog, setLoadingCatalog] = useState(true);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
+
+  const sortedRegions = useMemo(() => {
+    return [...regions].sort((a, b) => {
+      if (a.code === "national_pep") return -1;
+      if (b.code === "national_pep") return 1;
+      return 0;
+    });
+  }, [regions]);
 
   const textbookBridgeLayer = useMemo(() => {
     if (!detail?.textbook) return null;
@@ -243,21 +311,19 @@ export function TextbookLibraryPanel({
         sublabel: focusChapter.keyPoints?.slice(0, 2).join(" / ") || undefined,
       });
     }
-    if (activeReaderDocId) {
-      const doc = tbDocs.find((d) => d.id === activeReaderDocId);
-      if (doc) {
-        entities.push({
-          type: "document",
-          id: doc.id,
-          label: doc.filename,
-        });
-      }
+    if (activeReader?.documentId) {
+      const doc = tbDocs.find((d) => d.id === activeReader.documentId);
+      entities.push({
+        type: "document",
+        id: activeReader.documentId,
+        label: doc?.filename || activeReader.textbookMeta?.title || tbTitle,
+      });
     }
     return {
       entities,
       summary: `电子教材：${tbTitle}（${tbSubject}）${focusChapter ? `｜当前章节：${focusChapter.titleZh}` : ""}`,
     };
-  }, [activeReaderDocId, detail, expandedUnitIds, locale, tbDocs]);
+  }, [activeReader, detail, expandedUnitIds, locale, tbDocs]);
 
   useAgentContextBridge("textbook-library", textbookBridgeLayer);
 
@@ -332,6 +398,35 @@ export function TextbookLibraryPanel({
     void loadTextbookDocs(selectedTextbookId, controller.signal);
     return () => controller.abort();
   }, [selectedTextbookId, loadTextbookDocs]);
+
+  async function handleOpenBuiltinReader(tb: TextbookSummary) {
+    if (!tb.hasPdf) return;
+    setOpeningReaderId(tb.id);
+    setSelectedTextbookId(tb.id);
+    try {
+      const readerDetail = await openBuiltinTextbookReaderApi(tb.id);
+      setActiveReader({
+        documentId: readerDetail.document.id,
+        initialDetail: readerDetail,
+        textbookMeta: {
+          id: tb.id,
+          title: pick(tb.titleZh, tb.titleEn),
+          subject: pick(tb.subjectZh, tb.subjectEn),
+          subjectCode: tb.subjectCode,
+        },
+      });
+    } catch (err) {
+      const msg = getLocalizedErrorMessage(
+        err,
+        t,
+        isEn ? "Failed to open textbook PDF reader" : "打开内置教材阅读器失败，请稍后重试",
+      );
+      toast.error(msg);
+      setFeedback({ type: "err", text: msg });
+    } finally {
+      setOpeningReaderId(null);
+    }
+  }
 
   async function handleByodDocUploaded(uploaded: {
     object: { key: string; filename: string; contentType: string; size: number };
@@ -419,6 +514,7 @@ export function TextbookLibraryPanel({
             schoolSystem: schoolSystemFilter || undefined,
             grade: gradeFilter ? Number(gradeFilter) : undefined,
             subject: subjectFilter || undefined,
+            hasPdf: hasPdfOnly ? true : undefined,
             q: searchQuery.trim() || undefined,
           },
           signal,
@@ -438,7 +534,16 @@ export function TextbookLibraryPanel({
         if (!signal?.aborted) setLoadingCatalog(false);
       }
     },
-    [regionFilter, stageFilter, schoolSystemFilter, gradeFilter, subjectFilter, searchQuery, t],
+    [
+      regionFilter,
+      stageFilter,
+      schoolSystemFilter,
+      gradeFilter,
+      subjectFilter,
+      hasPdfOnly,
+      searchQuery,
+      t,
+    ],
   );
 
   const hasLoadedCatalogOnceRef = useRef(false);
@@ -593,9 +698,7 @@ export function TextbookLibraryPanel({
 
   async function handleUnbind(binding: ClassTextbookBindingItem) {
     const tb = binding.textbook;
-    const title = tb
-      ? pick(tb.titleZh, tb.titleEn)
-      : binding.subjectZh || binding.textbookId;
+    const title = tb ? pick(tb.titleZh, tb.titleEn) : binding.subjectZh || binding.textbookId;
     const ok = await confirm({
       title: t.textbooks.unbindConfirmTitle,
       description: t.textbooks.unbindConfirmDesc.replace("{title}", title),
@@ -615,7 +718,10 @@ export function TextbookLibraryPanel({
     }
   }
 
-  function buildParentChapterPrompt(textbook: TextbookSummary, chapter: TextbookChapterNode): string {
+  function buildParentChapterPrompt(
+    textbook: TextbookSummary,
+    chapter: TextbookChapterNode,
+  ): string {
     const tbTitle = pick(textbook.titleZh, textbook.titleEn);
     const chTitle = pick(chapter.titleZh, chapter.titleEn);
     const kps = chapter.keyPoints.join("、");
@@ -761,17 +867,17 @@ export function TextbookLibraryPanel({
             : "未学";
     const statusCls =
       status === "mastered"
-        ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+        ? "border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
         : status === "in_progress"
-          ? "border-amber-200 bg-amber-50 text-amber-800"
-          : "border-slate-200 bg-white text-slate-500";
+          ? "border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]"
+          : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-muted)]";
     return (
       <div className="flex flex-wrap items-center gap-1.5">
         <button
           type="button"
           disabled={busy}
           onClick={() => void handleCycleChapterStatus(textbookId, chapterId)}
-          className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition hover:opacity-85 disabled:opacity-50 ${statusCls}`}
+          className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition hover:opacity-85 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${statusCls}`}
           title={isEn ? "Click to cycle chapter status" : "点击切换章节学习状态"}
         >
           <CheckCircle2 className="h-3 w-3" />
@@ -782,21 +888,21 @@ export function TextbookLibraryPanel({
           disabled={busy}
           onClick={() => void handleToggleChapterBookmark(textbookId, chapterId)}
           aria-label={isEn ? "Toggle bookmark" : "收藏章节"}
-          className={`rounded-lg border p-1 transition disabled:opacity-50 ${
+          className={`rounded-lg border p-1 transition disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
             bookmarked
-              ? "border-amber-300 bg-amber-50 text-amber-500"
-              : "border-slate-200 bg-white text-slate-400 hover:text-amber-500"
+              ? "border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] text-amber-500"
+              : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-muted)] hover:text-amber-500"
           }`}
         >
           <Star className={`h-3.5 w-3.5 ${bookmarked ? "fill-amber-400" : ""}`} />
         </button>
         {(item?.mistakeCount ?? 0) > 0 && (
-          <span className="rounded-md bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 tabular-nums">
+          <span className="rounded-md bg-[var(--tone-danger-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--tone-danger-ink)] tabular-nums">
             {isEn ? `Mistakes ${item!.mistakeCount}` : `错题 ${item!.mistakeCount}`}
           </span>
         )}
         {(item?.assignmentCount ?? 0) > 0 && (
-          <span className="rounded-md bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 tabular-nums">
+          <span className="rounded-md bg-[var(--role-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--role-soft-ink)] tabular-nums">
             {isEn ? `Tasks ${item!.assignmentCount}` : `作业 ${item!.assignmentCount}`}
           </span>
         )}
@@ -812,7 +918,7 @@ export function TextbookLibraryPanel({
           <button
             type="button"
             onClick={() => void handleStartChapterPractice(textbook, chapter)}
-            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-100"
+            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-2.5 py-1 text-xs font-semibold text-[var(--tone-success-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
           >
             <PenLine className="h-3 w-3" />
             <span>{isEn ? "Practice" : "同步练习"}</span>
@@ -905,7 +1011,7 @@ export function TextbookLibraryPanel({
 
   return (
     <div className="space-y-5">
-      {/* Compact Role-Aware Header Card */}
+      {/* Compact Role-Aware Matte Header Card */}
       <div className={`${surfaceClass} p-5`}>
         <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
           <div>
@@ -913,14 +1019,14 @@ export function TextbookLibraryPanel({
               <BookMarked className="h-3.5 w-3.5 text-[var(--role-primary)]" />
               <span>{t.textbooks.curriculumBannerBadge}</span>
             </div>
-            <h2 className="mt-2 text-xl font-bold tracking-tight text-slate-900">
+            <h2 className="mt-2 text-xl font-bold tracking-tight text-[var(--ink-primary)]">
               {t.textbooks.title}
             </h2>
-            <p className="mt-1 max-w-3xl text-xs leading-relaxed text-slate-600 sm:text-sm">
+            <p className="mt-1 max-w-3xl text-xs leading-relaxed text-[var(--ink-secondary)] sm:text-sm">
               {t.textbooks.subtitle}
             </p>
           </div>
-          <div className="flex items-start gap-2 rounded-xl border border-[var(--role-border)] bg-[var(--role-soft)]/50 px-3 py-2 text-[11px] leading-relaxed text-slate-600 md:max-w-sm">
+          <div className="flex items-start gap-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 text-[11px] leading-relaxed text-[var(--ink-secondary)] md:max-w-sm">
             <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[var(--role-primary)]" />
             <span>{t.textbooks.copyrightNotice}</span>
           </div>
@@ -931,8 +1037,8 @@ export function TextbookLibraryPanel({
         <div
           className={`rounded-xl border px-4 py-2.5 text-sm font-medium ${
             feedback.type === "ok"
-              ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-              : "border-rose-200 bg-rose-50 text-rose-700"
+              ? "border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
+              : "border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)]"
           }`}
         >
           {feedback.text}
@@ -940,11 +1046,11 @@ export function TextbookLibraryPanel({
       )}
 
       {/* Bound Class Textbooks Banner */}
-      <div className={`${surfaceClass} p-5`}>
+      <div className={`${surfaceClass} p-4 sm:p-5`}>
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Link2 className="h-4 w-4 text-[var(--role-primary)]" />
-            <h3 className="text-sm font-semibold text-slate-900">{boundBannerTitle}</h3>
+            <h3 className="text-sm font-semibold text-[var(--ink-primary)]">{boundBannerTitle}</h3>
           </div>
           <span className="rounded-full bg-[var(--role-soft)] px-2.5 py-0.5 text-xs font-semibold text-[var(--role-soft-ink)] tabular-nums">
             {bindings.length}
@@ -952,7 +1058,7 @@ export function TextbookLibraryPanel({
         </div>
 
         {bindings.length === 0 ? (
-          <p className="mt-2 text-xs text-slate-500">{boundBannerEmptyCopy}</p>
+          <p className="mt-2 text-xs text-[var(--ink-muted)]">{boundBannerEmptyCopy}</p>
         ) : (
           <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {bindings.map((binding) => {
@@ -975,7 +1081,10 @@ export function TextbookLibraryPanel({
                 ? pick(tb.titleZh, tb.titleEn)
                 : pick(
                     fallbackFlat.titleZh || binding.subjectZh || binding.textbookId,
-                    fallbackFlat.titleEn || fallbackFlat.titleZh || binding.subjectZh || binding.textbookId,
+                    fallbackFlat.titleEn ||
+                      fallbackFlat.titleZh ||
+                      binding.subjectZh ||
+                      binding.textbookId,
                   );
               const editionLine = [
                 tb?.editionName || fallbackFlat.editionName || "",
@@ -987,44 +1096,59 @@ export function TextbookLibraryPanel({
               return (
                 <div
                   key={binding.id}
-                  className="flex flex-col justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 transition hover:border-[var(--role-primary)]"
+                  className="flex flex-col justify-between gap-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-3.5 transition hover:border-[var(--role-primary)]"
                 >
                   <button
                     type="button"
                     onClick={() => handleSelectTextbookCard(binding.textbookId)}
-                    className="text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] rounded-lg"
+                    className="rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="rounded-md bg-[var(--role-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--role-soft-ink)]">
                         {pick(binding.className, binding.classNameEn)}
                       </span>
                       {metaRight && (
-                        <span className="text-[11px] font-medium text-slate-500">
+                        <span className="text-[11px] font-medium text-[var(--ink-muted)]">
                           {metaRight}
                         </span>
                       )}
                     </div>
-                    <p className="mt-1.5 text-sm font-semibold text-slate-900">
+                    <p className="mt-1.5 text-sm font-semibold text-[var(--ink-primary)]">
                       {titleText}
                     </p>
                     {editionLine && (
-                      <p className="mt-0.5 text-xs text-slate-500">
-                        {editionLine}
-                      </p>
+                      <p className="mt-0.5 text-xs text-[var(--ink-muted)]">{editionLine}</p>
                     )}
                   </button>
-                  {role === "teacher" && (
-                    <div className="flex justify-end">
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    {tb?.hasPdf ? (
+                      <button
+                        type="button"
+                        disabled={openingReaderId === tb.id}
+                        onClick={() => void handleOpenBuiltinReader(tb)}
+                        className="inline-flex items-center gap-1 rounded-lg bg-[var(--role-primary)] px-2.5 py-1 text-[11px] font-semibold text-white transition hover:opacity-90 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                      >
+                        {openingReaderId === tb.id ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <BookOpen className="h-3 w-3" />
+                        )}
+                        <span>{isEn ? "Read PDF" : "开始阅读"}</span>
+                      </button>
+                    ) : (
+                      <span />
+                    )}
+                    {role === "teacher" && (
                       <button
                         type="button"
                         onClick={() => void handleUnbind(binding)}
-                        className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-rose-600 hover:bg-rose-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
+                        className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-[var(--tone-danger-ink)] hover:bg-[var(--tone-danger-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                         {t.textbooks.unbindBtn}
                       </button>
-                    </div>
-                  )}
+                    )}
+                  </div>
                 </div>
               );
             })}
@@ -1032,84 +1156,121 @@ export function TextbookLibraryPanel({
         )}
       </div>
 
-      {/* Priority Regions Matrix */}
-      <div className="space-y-2.5">
-        <div className="flex items-center justify-between">
-          <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-800">
-            <MapPin className="h-4 w-4 text-[var(--role-primary)]" />
-            {t.textbooks.regionsTitle}
-          </h3>
-          {regionFilter && (
-            <button
-              type="button"
-              onClick={() => setRegionFilter("")}
-              className="text-xs font-medium text-[var(--role-primary)] hover:underline"
-            >
-              {t.textbooks.allRegions}
-            </button>
-          )}
-        </div>
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          {regions.map((region) => {
+      {/* Compact Matte Bookshelf Filter Bar: Regions + Subjects + PDF Toggle + View Switch + Search */}
+      <div className={`${surfaceClass} space-y-3.5 p-4`}>
+        {/* Row 1: Curriculum Region Switcher (national_pep first) */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="mr-1 inline-flex items-center gap-1 text-xs font-semibold text-[var(--ink-secondary)]">
+            <MapPin className="h-3.5 w-3.5 text-[var(--role-primary)]" />
+            <span>{isEn ? "Edition Zone:" : "教材专区："}</span>
+          </span>
+          <button
+            type="button"
+            aria-pressed={regionFilter === ""}
+            onClick={() => setRegionFilter("")}
+            className={`rounded-full border px-3 py-1 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+              regionFilter === ""
+                ? "border-[var(--role-primary)] bg-[var(--role-primary)] text-white"
+                : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+            }`}
+          >
+            {t.textbooks.allRegions}
+          </button>
+          {sortedRegions.map((region) => {
             const active = regionFilter === region.code;
+            const isPep = region.code === "national_pep";
             return (
               <button
                 key={region.code}
                 type="button"
                 aria-pressed={active}
                 onClick={() => setRegionFilter(active ? "" : region.code)}
-                className={`rounded-2xl border p-4 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1 ${
+                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                   active
-                    ? "border-[var(--role-primary)] bg-[var(--role-soft)]/70 ring-1 ring-[var(--role-primary)]/30"
-                    : "border-slate-200 bg-white hover:border-[var(--role-border)]"
+                    ? "border-[var(--role-primary)] bg-[var(--role-primary)] text-white"
+                    : isPep
+                      ? "border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)] hover:opacity-90"
+                      : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                 }`}
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-base font-bold text-slate-900">
-                    {pick(region.nameZh, region.nameEn)}
-                  </span>
-                  <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
-                    {formatSchoolSystem(region.defaultSchoolSystem)}
-                  </span>
-                </div>
-                <p className="mt-1 text-xs font-medium text-[var(--role-soft-ink)]">
-                  {pick(region.stageNoteZh, region.stageNoteEn)}
-                </p>
-                <p className="mt-1.5 line-clamp-2 text-xs text-slate-500">
-                  {pick(region.descriptionZh, region.descriptionEn)}
-                </p>
-                <div className="mt-2.5 flex flex-wrap items-center gap-2 text-[11px] font-semibold text-slate-600 tabular-nums">
-                  <span className="rounded-md bg-slate-100 px-2 py-0.5">
-                    {t.textbooks.catalogCount.replace(
-                      "{count}",
-                      String(region.textbookCount ?? 0),
-                    )}
-                  </span>
-                  <span className="rounded-md bg-slate-100 px-2 py-0.5">
-                    {locale === "en"
-                      ? `${region.subjectCount ?? 0} subjects`
-                      : `${region.subjectCount ?? 0} 门学科`}
-                  </span>
-                </div>
+                <span>{pick(region.nameZh, region.nameEn)}</span>
+                <span
+                  className={`rounded-full px-1.5 py-0.2 text-[10px] tabular-nums ${
+                    active ? "bg-white/20 text-white" : "bg-[var(--surface-muted)] text-[var(--ink-muted)]"
+                  }`}
+                >
+                  {region.textbookCount ?? 0}
+                </span>
               </button>
             );
           })}
         </div>
-      </div>
 
-      {/* Cascading Filter Bar */}
-      <div className={`${surfaceClass} p-4`}>
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
-          <div className="relative lg:col-span-2">
-            <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+        {/* Row 2: Subject Quick-Filter Chips (100% aligned with migration 0040 subject_code) */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            aria-pressed={subjectFilter === ""}
+            onClick={() => setSubjectFilter("")}
+            className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+              subjectFilter === ""
+                ? "border-[var(--role-primary)] bg-[var(--role-soft)] font-semibold text-[var(--role-soft-ink)]"
+                : "border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+            }`}
+          >
+            {t.textbooks.allSubjects}
+          </button>
+          {SUBJECT_OPTIONS.map((subj) => {
+            const active = subjectFilter === subj.code;
+            const count = facets?.bySubject?.[subj.code];
+            return (
+              <button
+                key={subj.code}
+                type="button"
+                aria-pressed={active}
+                onClick={() => setSubjectFilter(active ? "" : subj.code)}
+                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                  active
+                    ? "border-[var(--role-primary)] bg-[var(--role-soft)] font-semibold text-[var(--role-soft-ink)]"
+                    : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                }`}
+              >
+                <span>{isEn ? subj.en : subj.zh}</span>
+                {count !== undefined && count > 0 && (
+                  <span className="text-[10px] text-[var(--ink-muted)] tabular-nums">{count}</span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Row 3: Search + PDF Filter Chip + Stage/System/Grade Selects + View Mode Toggle */}
+        <div className="flex flex-wrap items-center gap-2.5 pt-0.5">
+          <div className="relative min-w-[200px] flex-1">
+            <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-[var(--ink-muted)]" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={t.textbooks.searchPlaceholder}
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pl-9 pr-3 text-sm text-slate-800 placeholder:text-slate-400 focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+              className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] py-2 pl-9 pr-3 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
             />
           </div>
+
+          <button
+            type="button"
+            data-testid="textbook-has-pdf-toggle"
+            aria-pressed={hasPdfOnly}
+            onClick={() => setHasPdfOnly((v) => !v)}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+              hasPdfOnly
+                ? "border-[var(--role-primary)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
+                : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
+            }`}
+          >
+            <FileCheck2 className="h-3.5 w-3.5 text-[var(--role-primary)]" />
+            <span>{isEn ? "Readable PDF Only" : "仅看可在线阅读（含 PDF）"}</span>
+          </button>
 
           <select
             aria-label={t.textbooks.stageLabel}
@@ -1118,7 +1279,7 @@ export function TextbookLibraryPanel({
               setStageFilter(e.target.value as "" | K12Stage);
               setGradeFilter("");
             }}
-            className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+            className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-2 text-xs text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
           >
             <option value="">{t.textbooks.allStages}</option>
             <option value="elementary">{t.stages.elementary}</option>
@@ -1130,7 +1291,7 @@ export function TextbookLibraryPanel({
             aria-label={t.textbooks.schoolSystemLabel}
             value={schoolSystemFilter}
             onChange={(e) => setSchoolSystemFilter(e.target.value as "" | SchoolSystem)}
-            className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+            className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-2 text-xs text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
           >
             <option value="">{t.textbooks.allSchoolSystems}</option>
             <option value="6-3">
@@ -1151,7 +1312,7 @@ export function TextbookLibraryPanel({
             aria-label={t.textbooks.gradeLabel}
             value={gradeFilter}
             onChange={(e) => setGradeFilter(e.target.value)}
-            className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+            className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-2 text-xs text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
           >
             <option value="">{t.textbooks.allGrades}</option>
             {stageGrades.map((g) => {
@@ -1165,33 +1326,51 @@ export function TextbookLibraryPanel({
             })}
           </select>
 
-          <select
-            aria-label={t.textbooks.subjectLabel}
-            value={subjectFilter}
-            onChange={(e) => setSubjectFilter(e.target.value)}
-            className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
-          >
-            <option value="">{t.textbooks.allSubjects}</option>
-            {SUBJECT_OPTIONS.map((subj) => {
-              const count = facets?.bySubject?.[subj.code];
-              return (
-                <option key={subj.code} value={subj.code}>
-                  {locale === "en" ? subj.en : subj.zh}
-                  {count !== undefined ? ` (${count})` : ""}
-                </option>
-              );
-            })}
-          </select>
+          {/* Bookshelf / Compact List View Toggle */}
+          <div className="inline-flex rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-0.5">
+            <button
+              type="button"
+              data-testid="textbook-view-shelf"
+              aria-pressed={viewMode === "shelf"}
+              onClick={() => setViewMode("shelf")}
+              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                viewMode === "shelf"
+                  ? "bg-[var(--surface-card)] text-[var(--ink-primary)] shadow-2xs"
+                  : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+              }`}
+              title={isEn ? "Bookshelf card view" : "书架卡片视图"}
+            >
+              <LayoutGrid className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">{isEn ? "Bookshelf" : "书架"}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="textbook-view-list"
+              aria-pressed={viewMode === "list"}
+              onClick={() => setViewMode("list")}
+              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                viewMode === "list"
+                  ? "bg-[var(--surface-card)] text-[var(--ink-primary)] shadow-2xs"
+                  : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+              }`}
+              title={isEn ? "Compact list view" : "紧凑列表视图"}
+            >
+              <List className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">{isEn ? "List" : "列表"}</span>
+            </button>
+          </div>
         </div>
       </div>
 
-      {/* Main Split: Catalog List + Textbook Detail & Chapter Tree */}
+      {/* Main Split: Apple Books Matte Bookshelf + Detail & Chapter Workflow Panel */}
       <div className="grid gap-6 lg:grid-cols-12">
-        {/* Left: Textbook List */}
-        <div className={`${surfaceClass} p-4 lg:col-span-5`}>
+        {/* Left: Bookshelf Grid or Compact List */}
+        <div className={`${surfaceClass} p-4 lg:col-span-6`}>
           <div className="mb-3 flex items-center justify-between">
-            <h3 className="text-sm font-semibold text-slate-900">{t.textbooks.catalogTitle}</h3>
-            <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-600 tabular-nums">
+            <h3 className="text-sm font-semibold text-[var(--ink-primary)]">
+              {t.textbooks.catalogTitle}
+            </h3>
+            <span className="rounded-full bg-[var(--surface-muted)] px-2.5 py-0.5 text-xs font-medium text-[var(--ink-secondary)] tabular-nums">
               {t.textbooks.catalogCount.replace("{count}", String(textbooks.length))}
             </span>
           </div>
@@ -1216,54 +1395,212 @@ export function TextbookLibraryPanel({
             />
           ) : (
             <ContentFadeIn>
-            <div className="max-h-[640px] space-y-2.5 overflow-y-auto pr-1">
-              {textbooks.map((tb) => {
-                const selected = tb.id === selectedTextbookId;
-                const isBound = boundTextbookIds.has(tb.id);
-                return (
-                  <button
-                    key={tb.id}
-                    type="button"
-                    onClick={() => handleSelectTextbookCard(tb.id)}
-                    className={`w-full rounded-xl border p-3.5 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1 ${
-                      selected
-                        ? "border-[var(--role-primary)] bg-[var(--role-soft)]/60 shadow-2xs"
-                        : "border-slate-200 bg-white hover:border-[var(--role-border)] hover:bg-slate-50/60"
-                    }`}
-                  >
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="rounded-md bg-[var(--role-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--role-soft-ink)]">
-                        {pick(tb.regionNameZh, tb.regionNameEn)}
-                      </span>
-                      <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
-                        {formatSchoolSystem(tb.schoolSystem)}
-                      </span>
-                      <span className="rounded-md bg-sky-50 px-2 py-0.5 text-[11px] font-semibold text-sky-700">
-                        {formatGrade(tb.gradeLevel)} · {pick(tb.subjectZh, tb.subjectEn)}
-                      </span>
-                      {isBound && (
-                        <span className="inline-flex items-center gap-1 rounded-md bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
-                          <CheckCircle2 className="h-3 w-3" />
-                          {t.textbooks.alreadyBoundBadge}
-                        </span>
-                      )}
-                    </div>
-                    <p className="mt-2 text-sm font-semibold text-slate-900">
-                      <HighlightText text={pick(tb.titleZh, tb.titleEn)} query={searchQuery} />
-                    </p>
-                    <p className="mt-1 text-xs text-slate-500">
-                      {tb.editionName} · {tb.publisher} · {tb.revisionYear}
-                    </p>
-                  </button>
-                );
-              })}
-            </div>
+              {viewMode === "shelf" ? (
+                <div
+                  data-testid="textbook-bookshelf-grid"
+                  className="grid max-h-[760px] grid-cols-1 gap-3.5 overflow-y-auto pr-1 sm:grid-cols-2"
+                >
+                  {textbooks.map((tb) => {
+                    const selected = tb.id === selectedTextbookId;
+                    const isBound = boundTextbookIds.has(tb.id);
+                    const accent = getCoverAccentStyle(tb.coverAccent, tb.subjectCode);
+                    const pdfSizeLabel = formatPdfFileSize(tb.pdfFileSize);
+                    const isOpeningThis = openingReaderId === tb.id;
+
+                    return (
+                      <article
+                        key={tb.id}
+                        className={`group relative flex flex-col justify-between overflow-hidden rounded-xl border bg-[var(--surface-card)] transition ${
+                          selected
+                            ? "border-[var(--role-primary)] ring-1 ring-[var(--role-primary)]/40"
+                            : "border-[var(--surface-border)] hover:border-[var(--role-border)]"
+                        }`}
+                      >
+                        {/* Subtle matte left book spine */}
+                        <span
+                          aria-hidden="true"
+                          className={`absolute inset-y-0 left-0 w-1.5 ${accent.spine}`}
+                        />
+
+                        {/* Book cover clickable body -> opens outline & workflow detail */}
+                        <button
+                          type="button"
+                          onClick={() => handleSelectTextbookCard(tb.id)}
+                          className="flex flex-1 flex-col justify-between p-3.5 pl-4 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--role-primary)]"
+                        >
+                          <div>
+                            <div className="flex flex-wrap items-center justify-between gap-1.5">
+                              <span className="inline-flex items-center gap-1.5 rounded-md border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-0.5 text-[11px] font-semibold text-[var(--ink-primary)]">
+                                <span
+                                  aria-hidden="true"
+                                  className={`h-1.5 w-1.5 rounded-full ${accent.spine}`}
+                                />
+                                {pick(tb.subjectZh, tb.subjectEn)}
+                              </span>
+                              <span className="rounded-md bg-[var(--surface-muted)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--ink-secondary)]">
+                                {formatGrade(tb.gradeLevel)} · {pick(tb.semester, tb.semesterEn)}
+                              </span>
+                            </div>
+
+                            <h4 className="mt-2.5 line-clamp-2 text-sm font-bold leading-snug text-[var(--ink-primary)]">
+                              <HighlightText
+                                text={pick(tb.titleZh, tb.titleEn)}
+                                query={searchQuery}
+                              />
+                            </h4>
+
+                            <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[10px]">
+                              <span className="rounded border border-[var(--surface-border)] bg-[var(--surface-muted)] px-1.5 py-0.5 font-medium text-[var(--ink-secondary)]">
+                                {tb.revisionLabel || tb.editionName}
+                              </span>
+                              {tb.hasPdf && (
+                                <span className="inline-flex items-center gap-0.5 rounded border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-1.5 py-0.5 font-semibold text-[var(--tone-success-ink)]">
+                                  <FileCheck2 className="h-2.5 w-2.5" />
+                                  {isEn ? "HD PDF" : "内置高清 PDF"}
+                                </span>
+                              )}
+                              {isBound && (
+                                <span className="inline-flex items-center gap-0.5 rounded bg-[var(--role-soft)] px-1.5 py-0.5 font-semibold text-[var(--role-soft-ink)]">
+                                  <CheckCircle2 className="h-2.5 w-2.5" />
+                                  {t.textbooks.alreadyBoundBadge}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          <p className="mt-3 text-[11px] text-[var(--ink-muted)]">
+                            {tb.publisher} · {tb.revisionYear}
+                            {pdfSizeLabel ? ` · ${pdfSizeLabel}` : ""}
+                          </p>
+                        </button>
+
+                        {/* Bottom Book Footer with Direct One-Click Reader CTA */}
+                        <div className="flex items-center justify-between gap-2 border-t border-[var(--surface-border)] bg-[var(--surface-muted)]/60 px-3.5 py-2 pl-4">
+                          <span className="truncate text-[10px] font-medium text-[var(--ink-muted)]">
+                            {pick(tb.regionNameZh, tb.regionNameEn)} ·{" "}
+                            {formatSchoolSystem(tb.schoolSystem)}
+                          </span>
+                          {tb.hasPdf ? (
+                            <button
+                              type="button"
+                              data-testid={`textbook-read-btn-${tb.id}`}
+                              disabled={isOpeningThis}
+                              onClick={() => void handleOpenBuiltinReader(tb)}
+                              className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[var(--role-primary)] px-2.5 py-1 text-[11px] font-semibold text-white transition hover:opacity-90 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                            >
+                              {isOpeningThis ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : (
+                                <BookOpen className="h-3 w-3" />
+                              )}
+                              <span>{isEn ? "Start Reading" : "开始阅读"}</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => handleSelectTextbookCard(tb.id)}
+                              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-[11px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                            >
+                              <span>{isEn ? "Outline" : "查看目录"}</span>
+                            </button>
+                          )}
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div
+                  data-testid="textbook-compact-list"
+                  className="max-h-[760px] space-y-2 overflow-y-auto pr-1"
+                >
+                  {textbooks.map((tb) => {
+                    const selected = tb.id === selectedTextbookId;
+                    const isBound = boundTextbookIds.has(tb.id);
+                    const accent = getCoverAccentStyle(tb.coverAccent, tb.subjectCode);
+                    const pdfSizeLabel = formatPdfFileSize(tb.pdfFileSize);
+                    const isOpeningThis = openingReaderId === tb.id;
+
+                    return (
+                      <div
+                        key={tb.id}
+                        className={`relative flex items-center justify-between gap-3 overflow-hidden rounded-xl border p-3 pl-4 transition ${
+                          selected
+                            ? "border-[var(--role-primary)] bg-[var(--role-soft)]/50"
+                            : "border-[var(--surface-border)] bg-[var(--surface-card)] hover:bg-[var(--surface-muted)]/60"
+                        }`}
+                      >
+                        <span
+                          aria-hidden="true"
+                          className={`absolute inset-y-0 left-0 w-1 ${accent.spine}`}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleSelectTextbookCard(tb.id)}
+                          className="min-w-0 flex-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] rounded-lg"
+                        >
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="inline-flex items-center gap-1 rounded border border-[var(--surface-border)] bg-[var(--surface-muted)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--ink-primary)]">
+                              <span
+                                aria-hidden="true"
+                                className={`h-1.5 w-1.5 rounded-full ${accent.spine}`}
+                              />
+                              {pick(tb.subjectZh, tb.subjectEn)}
+                            </span>
+                            <span className="rounded bg-[var(--surface-muted)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)]">
+                              {formatGrade(tb.gradeLevel)} · {pick(tb.semester, tb.semesterEn)}
+                            </span>
+                            {tb.hasPdf && (
+                              <span className="rounded bg-[var(--tone-success-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--tone-success-ink)]">
+                                {isEn ? "PDF" : "内置 PDF"}
+                                {pdfSizeLabel ? ` · ${pdfSizeLabel}` : ""}
+                              </span>
+                            )}
+                            {isBound && (
+                              <span className="inline-flex items-center gap-0.5 rounded bg-[var(--role-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--role-soft-ink)]">
+                                <CheckCircle2 className="h-2.5 w-2.5" />
+                                {t.textbooks.alreadyBoundBadge}
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-1 truncate text-sm font-semibold text-[var(--ink-primary)]">
+                            <HighlightText
+                              text={pick(tb.titleZh, tb.titleEn)}
+                              query={searchQuery}
+                            />
+                          </p>
+                          <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+                            {tb.revisionLabel || tb.editionName} · {tb.publisher} ·{" "}
+                            {tb.revisionYear}
+                          </p>
+                        </button>
+
+                        {tb.hasPdf && (
+                          <button
+                            type="button"
+                            disabled={isOpeningThis}
+                            onClick={() => void handleOpenBuiltinReader(tb)}
+                            className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[var(--role-primary)] px-2.5 py-1.5 text-xs font-semibold text-white transition hover:opacity-90 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                          >
+                            {isOpeningThis ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <BookOpen className="h-3.5 w-3.5" />
+                            )}
+                            <span>{isEn ? "Read" : "开始阅读"}</span>
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </ContentFadeIn>
           )}
         </div>
 
         {/* Right: Detail & Hierarchical Chapter Tree */}
-        <div ref={detailRef} className={`${surfaceClass} p-5 lg:col-span-7`}>
+        <div ref={detailRef} className={`${surfaceClass} p-5 lg:col-span-6`}>
           {detailError && (
             <div className="mb-4">
               <InlineErrorAlert
@@ -1279,50 +1616,76 @@ export function TextbookLibraryPanel({
           {loadingDetail ? (
             <CardListSkeleton count={3} className="py-4" />
           ) : !detail ? (
-            <div className="flex min-h-[300px] flex-col items-center justify-center gap-2 text-center text-sm text-slate-500">
-              <BookOpen className="h-8 w-8 text-slate-300" />
+            <div className="flex min-h-[300px] flex-col items-center justify-center gap-2 text-center text-sm text-[var(--ink-muted)]">
+              <BookOpen className="h-8 w-8 text-[var(--ink-muted)]/60" />
               <p>{t.textbooks.selectTextbookPrompt}</p>
             </div>
           ) : (
             <ContentFadeIn className="space-y-5">
               {/* Metadata Header */}
-              <div className="border-b border-slate-100 pb-4">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="rounded-full bg-[var(--role-soft)] px-2.5 py-0.5 text-xs font-semibold text-[var(--role-soft-ink)]">
-                    {pick(detail.textbook.regionNameZh, detail.textbook.regionNameEn)}
-                  </span>
-                  <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-700">
-                    {formatSchoolSystem(detail.textbook.schoolSystem)}
-                  </span>
-                  <span className="rounded-full bg-sky-50 px-2.5 py-0.5 text-xs font-semibold text-sky-700">
-                    {t.stages[detail.textbook.stage]} · {formatGrade(detail.textbook.gradeLevel)} ·{" "}
-                    {pick(detail.textbook.semester, detail.textbook.semesterEn)}
-                  </span>
+              <div className="border-b border-[var(--surface-border)] pb-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="rounded-full bg-[var(--role-soft)] px-2.5 py-0.5 text-xs font-semibold text-[var(--role-soft-ink)]">
+                      {pick(detail.textbook.regionNameZh, detail.textbook.regionNameEn)}
+                    </span>
+                    <span className="rounded-full bg-[var(--surface-muted)] px-2.5 py-0.5 text-xs font-semibold text-[var(--ink-secondary)]">
+                      {formatSchoolSystem(detail.textbook.schoolSystem)}
+                    </span>
+                    <span className="rounded-full bg-[var(--tone-info-bg)] px-2.5 py-0.5 text-xs font-semibold text-[var(--tone-info-ink)]">
+                      {t.stages[detail.textbook.stage]} · {formatGrade(detail.textbook.gradeLevel)}{" "}
+                      · {pick(detail.textbook.semester, detail.textbook.semesterEn)}
+                    </span>
+                  </div>
+
+                  {detail.textbook.hasPdf && (
+                    <button
+                      type="button"
+                      disabled={openingReaderId === detail.textbook.id}
+                      onClick={() => void handleOpenBuiltinReader(detail.textbook)}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-3.5 py-1.5 text-xs font-semibold text-white transition hover:opacity-90 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                    >
+                      {openingReaderId === detail.textbook.id ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <BookOpen className="h-3.5 w-3.5" />
+                      )}
+                      <span>
+                        {isEn ? "Open Built-in PDF Workbench" : "打开三栏 PDF 研读工作台"}
+                      </span>
+                    </button>
+                  )}
                 </div>
 
-                <h3 className="mt-2.5 text-lg font-bold text-slate-900">
+                <h3 className="mt-2.5 text-lg font-bold text-[var(--ink-primary)]">
                   {pick(detail.textbook.titleZh, detail.textbook.titleEn)}
                 </h3>
 
-                <div className="mt-2 grid gap-2 text-xs text-slate-600 sm:grid-cols-2">
+                <div className="mt-2 grid gap-2 text-xs text-[var(--ink-secondary)] sm:grid-cols-2">
                   <div>
-                    <span className="font-semibold text-slate-700">{t.textbooks.editionLabel}: </span>
-                    {detail.textbook.editionName} ({detail.textbook.revisionYear})
+                    <span className="font-semibold text-[var(--ink-primary)]">
+                      {t.textbooks.editionLabel}:{" "}
+                    </span>
+                    {detail.textbook.revisionLabel || detail.textbook.editionName} (
+                    {detail.textbook.revisionYear})
                   </div>
                   <div>
-                    <span className="font-semibold text-slate-700">
+                    <span className="font-semibold text-[var(--ink-primary)]">
                       {t.textbooks.publisherLabel}:{" "}
                     </span>
                     {detail.textbook.publisher}
+                    {detail.textbook.pdfFileSize
+                      ? ` · ${formatPdfFileSize(detail.textbook.pdfFileSize)}`
+                      : ""}
                   </div>
                 </div>
 
-                <div className="mt-3 rounded-xl border border-[var(--role-border)] bg-[var(--role-soft)]/50 p-3 text-xs text-slate-800">
+                <div className="mt-3 rounded-xl border border-[var(--role-border)] bg-[var(--role-soft)]/50 p-3 text-xs text-[var(--ink-primary)]">
                   <div className="flex items-center gap-1.5 font-semibold text-[var(--role-soft-ink)]">
                     <Compass className="h-3.5 w-3.5 text-[var(--role-primary)]" />
                     <span>{t.textbooks.curriculumStandardLabel}</span>
                   </div>
-                  <p className="mt-1 leading-relaxed text-slate-700">
+                  <p className="mt-1 leading-relaxed text-[var(--ink-secondary)]">
                     {pick(
                       detail.textbook.curriculumStandardZh,
                       detail.textbook.curriculumStandardEn,
@@ -1332,16 +1695,16 @@ export function TextbookLibraryPanel({
 
                 {/* Teacher Class Binding Control */}
                 {role === "teacher" && classes.length > 0 && (
-                  <div className="mt-4 space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3">
+                  <div className="mt-4 space-y-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-3">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-xs font-semibold text-slate-700">
+                      <span className="text-xs font-semibold text-[var(--ink-primary)]">
                         {t.textbooks.bindToClassTitle}:
                       </span>
                       <select
                         aria-label={t.textbooks.selectClassToBind}
                         value={targetClassId}
                         onChange={(e) => setTargetClassId(e.target.value)}
-                        className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700"
+                        className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                       >
                         {classes.map((cls) => (
                           <option key={cls.id} value={cls.id}>
@@ -1353,22 +1716,24 @@ export function TextbookLibraryPanel({
                         type="button"
                         disabled={bindingBusy || !targetClassId}
                         onClick={() => void handleBindToClass()}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--role-primary)] px-3 py-1.5 text-xs font-semibold text-white transition hover:opacity-90 disabled:opacity-60"
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--role-primary)] px-3 py-1.5 text-xs font-semibold text-white transition hover:opacity-90 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                       >
                         <Link2 className="h-3.5 w-3.5" />
                         {bindingBusy ? t.textbooks.bindingBtn : t.textbooks.bindBtn}
                       </button>
                     </div>
                     {existingSameSubjectBinding && (
-                      <p className="flex items-start gap-1.5 text-[11px] font-medium text-amber-800">
-                        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
+                      <p className="flex items-start gap-1.5 text-[11px] font-medium text-[var(--tone-warning-ink)]">
+                        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                         <span>
                           {t.textbooks.bindOverwriteWarning.replace(
                             "{title}",
-                            pick(
-                              existingSameSubjectBinding.textbook.titleZh,
-                              existingSameSubjectBinding.textbook.titleEn,
-                            ),
+                            existingSameSubjectBinding.textbook
+                              ? pick(
+                                  existingSameSubjectBinding.textbook.titleZh,
+                                  existingSameSubjectBinding.textbook.titleEn,
+                                )
+                              : existingSameSubjectBinding.textbookId,
                           )}
                         </span>
                       </p>
@@ -1377,7 +1742,7 @@ export function TextbookLibraryPanel({
                 )}
 
                 {/* School-Owned & Custom Handouts Reader / Annotator */}
-                <div className="mt-4 rounded-xl border border-[var(--role-border)] bg-[var(--role-soft)]/45 p-3.5">
+                <div className="mt-4 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-3.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 text-xs font-bold text-[var(--ink-primary)]">
                       <FileText className="h-4 w-4 text-[var(--role-primary)]" />
@@ -1388,7 +1753,7 @@ export function TextbookLibraryPanel({
                       </span>
                     </div>
                     {role === "teacher" && (
-                      <div className="w-full sm:w-auto sm:min-w-[280px]">
+                      <div className="w-full sm:w-auto sm:min-w-[260px]">
                         <FileUploadDropzone
                           category="textbook-docs"
                           scopeId={detail.textbook.id}
@@ -1411,15 +1776,15 @@ export function TextbookLibraryPanel({
                   </div>
 
                   {loadingDocs ? (
-                    <p className="mt-2 text-xs text-slate-500">
+                    <p className="mt-2 text-xs text-[var(--ink-muted)]">
                       {isEn ? "Loading attached handouts..." : "正在加载已挂载讲义…"}
                     </p>
                   ) : tbDocs.length === 0 ? (
-                    <p className="mt-2 text-[11px] text-slate-600">
+                    <p className="mt-2 text-[11px] text-[var(--ink-secondary)]">
                       {role === "teacher"
                         ? isEn
                           ? "Upload school-owned PDF, DOCX, or PPTX handouts (up to 25 MB) for automatic TOC extraction, online reading, and AI lesson prep context."
-                          : "仅支持教师上传自有合规 PDF / DOCX / PPTX 校本讲义（上限 25 MB），系统自动提取目录与正文并支持师生在线阅读与批注。"
+                          : "支持教师上传自有合规 PDF / DOCX / PPTX 校本讲义（上限 25 MB），系统自动提取目录与正文并支持师生在线阅读与批注。"
                         : isEn
                           ? "No school handouts attached to this textbook yet."
                           : "教师尚未为本册教材挂载校本讲义。"}
@@ -1433,18 +1798,18 @@ export function TextbookLibraryPanel({
                         >
                           <div className="min-w-0 flex-1">
                             <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="truncate font-semibold text-slate-900">
+                              <span className="truncate font-semibold text-[var(--ink-primary)]">
                                 {doc.filename}
                               </span>
                               <span
                                 className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
                                   doc.parseStatus === "ready"
-                                    ? "bg-emerald-100 text-emerald-800"
+                                    ? "bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
                                     : doc.parseStatus === "needs_ocr"
-                                      ? "bg-amber-100 text-amber-800"
+                                      ? "bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]"
                                       : doc.parseStatus === "failed"
-                                        ? "bg-rose-100 text-rose-700"
-                                        : "bg-slate-100 text-slate-600"
+                                        ? "bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)]"
+                                        : "bg-[var(--surface-muted)] text-[var(--ink-secondary)]"
                                 }`}
                               >
                                 {doc.parseStatus === "ready"
@@ -1464,13 +1829,13 @@ export function TextbookLibraryPanel({
                                         : "解析中"}
                               </span>
                               {doc.pageCount > 0 && (
-                                <span className="text-[10px] text-slate-400">
+                                <span className="text-[10px] text-[var(--ink-muted)] tabular-nums">
                                   {doc.pageCount} {isEn ? "pages" : "页"}
                                 </span>
                               )}
                             </div>
                             {doc.summaryText && (
-                              <p className="mt-0.5 line-clamp-1 text-[11px] text-slate-500">
+                              <p className="mt-0.5 line-clamp-1 text-[11px] text-[var(--ink-muted)]">
                                 {doc.summaryText}
                               </p>
                             )}
@@ -1478,8 +1843,22 @@ export function TextbookLibraryPanel({
                           <div className="flex shrink-0 items-center gap-1.5">
                             <button
                               type="button"
-                              onClick={() => setActiveReaderDocId(doc.id)}
-                              className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--role-soft-ink)] hover:opacity-90"
+                              onClick={() =>
+                                setActiveReader({
+                                  documentId: doc.id,
+                                  initialDetail: null,
+                                  textbookMeta: {
+                                    id: detail.textbook.id,
+                                    title: doc.filename,
+                                    subject: pick(
+                                      detail.textbook.subjectZh,
+                                      detail.textbook.subjectEn,
+                                    ),
+                                    subjectCode: detail.textbook.subjectCode,
+                                  },
+                                })
+                              }
+                              className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--role-soft-ink)] hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                             >
                               <Eye className="h-3.5 w-3.5" />
                               <span>{isEn ? "Read & Annotate" : "在线阅读与批注"}</span>
@@ -1489,7 +1868,7 @@ export function TextbookLibraryPanel({
                                 type="button"
                                 onClick={() => void handleDeleteByodDoc(doc.id)}
                                 title={isEn ? "Delete document" : "删除讲义"}
-                                className="rounded-lg border border-slate-200 bg-white p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                                className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] p-1 text-[var(--ink-muted)] hover:bg-[var(--tone-danger-bg)] hover:text-[var(--tone-danger-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
                               </button>
@@ -1504,36 +1883,39 @@ export function TextbookLibraryPanel({
 
               {/* Student Textbook Progress Summary & Bookmark Filter */}
               {role === "student" && textbookProgress && (
-                <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3.5">
+                <div className="rounded-xl border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)]/60 p-3.5">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <div className="flex items-center gap-2 font-semibold text-emerald-900">
+                    <div className="flex items-center gap-2 font-semibold text-[var(--tone-success-ink)]">
                       <span>
                         {isEn ? "Chapter Mastery Progress" : "本册学习进度"}:{" "}
                         <span className="tabular-nums">
-                          {textbookProgress.summary.masteredCount}/{textbookProgress.summary.totalChapters}
+                          {textbookProgress.summary.masteredCount}/
+                          {textbookProgress.summary.totalChapters}
                         </span>{" "}
                         ({textbookProgress.summary.completionPercent}%)
                       </span>
-                      <span className="rounded-full bg-white px-2 py-0.5 text-[11px] text-amber-700 tabular-nums">
+                      <span className="rounded-full bg-[var(--surface-card)] px-2 py-0.5 text-[11px] text-[var(--tone-warning-ink)] tabular-nums">
                         ★ {textbookProgress.summary.bookmarkedCount}
                       </span>
                     </div>
                     <button
                       type="button"
                       onClick={() => setBookmarkedOnly((v) => !v)}
-                      className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition ${
+                      className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                         bookmarkedOnly
-                          ? "border-amber-400 bg-amber-100 text-amber-900"
-                          : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                          ? "border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]"
+                          : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
                       }`}
                     >
-                      <Star className={`h-3 w-3 ${bookmarkedOnly ? "fill-amber-400 text-amber-500" : ""}`} />
+                      <Star
+                        className={`h-3 w-3 ${bookmarkedOnly ? "fill-amber-400 text-amber-500" : ""}`}
+                      />
                       <span>{isEn ? "Bookmarked Only" : "仅看收藏章节"}</span>
                     </button>
                   </div>
-                  <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-emerald-100">
+                  <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-[var(--surface-card)]">
                     <div
-                      className="h-full rounded-full bg-emerald-600 transition-all"
+                      className="h-full rounded-full bg-[var(--role-primary)] transition-all"
                       style={{ width: `${textbookProgress.summary.completionPercent}%` }}
                     />
                   </div>
@@ -1542,7 +1924,7 @@ export function TextbookLibraryPanel({
 
               {/* Hierarchical Chapters Tree */}
               <div>
-                <h4 className="mb-3 text-sm font-semibold text-slate-900">
+                <h4 className="mb-3 text-sm font-semibold text-[var(--ink-primary)]">
                   {t.textbooks.chaptersTitle}
                 </h4>
 
@@ -1557,212 +1939,222 @@ export function TextbookLibraryPanel({
                     {detail.chapters
                       .filter((unit) => {
                         if (!bookmarkedOnly || role !== "student") return true;
-                        const unitBookmarked = Boolean(textbookProgress?.chapters[unit.id]?.isBookmarked);
+                        const unitBookmarked = Boolean(
+                          textbookProgress?.chapters[unit.id]?.isBookmarked,
+                        );
                         const childBookmarked = unit.children.some((s) =>
                           Boolean(textbookProgress?.chapters[s.id]?.isBookmarked),
                         );
                         return unitBookmarked || childBookmarked;
                       })
                       .map((unit) => {
-                      const isExpanded = expandedUnitIds[unit.id] ?? true;
-                      return (
-                        <div
-                          key={unit.id}
-                          className="overflow-hidden rounded-xl border border-slate-200 bg-white"
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50/80 px-4 py-3">
-                            <button
-                              type="button"
-                              aria-expanded={isExpanded}
-                              onClick={() =>
-                                setExpandedUnitIds((prev) => ({
-                                  ...prev,
-                                  [unit.id]: !isExpanded,
-                                }))
-                              }
-                              className="flex min-w-[200px] flex-1 items-center gap-2 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
-                            >
-                              {isExpanded ? (
-                                <ChevronDown className="h-4 w-4 shrink-0 text-slate-500" />
-                              ) : (
-                                <ChevronRight className="h-4 w-4 shrink-0 text-slate-500" />
-                              )}
-                              <div>
-                                <div className="text-sm font-semibold text-slate-900">
-                                  {unit.code ? `${unit.code} ` : ""}
-                                  <HighlightText
-                                    text={pick(unit.titleZh, unit.titleEn)}
-                                    query={searchQuery}
-                                  />
-                                </div>
-                                {unit.learningObjectives && (
-                                  <p className="mt-0.5 text-xs text-slate-500">
-                                    {unit.learningObjectives}
-                                  </p>
+                        const isExpanded = expandedUnitIds[unit.id] ?? true;
+                        return (
+                          <div
+                            key={unit.id}
+                            className="overflow-hidden rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)]"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2 bg-[var(--surface-muted)] px-4 py-3">
+                              <button
+                                type="button"
+                                aria-expanded={isExpanded}
+                                onClick={() =>
+                                  setExpandedUnitIds((prev) => ({
+                                    ...prev,
+                                    [unit.id]: !isExpanded,
+                                  }))
+                                }
+                                className="flex min-w-[200px] flex-1 items-center gap-2 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                              >
+                                {isExpanded ? (
+                                  <ChevronDown className="h-4 w-4 shrink-0 text-[var(--ink-muted)]" />
+                                ) : (
+                                  <ChevronRight className="h-4 w-4 shrink-0 text-[var(--ink-muted)]" />
                                 )}
-                              </div>
-                            </button>
-
-                            {renderChapterActions(detail.textbook, unit)}
-                          </div>
-
-                          {isExpanded && (
-                            <div className="divide-y divide-slate-100">
-                              {(unit.keyPoints.length > 0 || unit.curriculumStandard) && (
-                                <div className="space-y-2 bg-slate-50/30 px-4 py-3">
-                                  {unit.curriculumStandard && (
-                                    <p className="text-xs text-slate-600">
-                                      <span className="font-semibold text-slate-700">
-                                        {t.textbooks.chapterCurriculumLabel}:{" "}
-                                      </span>
-                                      {unit.curriculumStandard}
+                                <div>
+                                  <div className="text-sm font-semibold text-[var(--ink-primary)]">
+                                    {unit.code ? `${unit.code} ` : ""}
+                                    <HighlightText
+                                      text={pick(unit.titleZh, unit.titleEn)}
+                                      query={searchQuery}
+                                    />
+                                  </div>
+                                  {unit.learningObjectives && (
+                                    <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
+                                      {unit.learningObjectives}
                                     </p>
                                   )}
-                                  {unit.keyPoints.length > 0 && (
-                                    <div className="flex flex-wrap items-center gap-1.5">
-                                      <span className="text-[11px] font-semibold text-slate-500">
-                                        {t.textbooks.keyPointsLabel}:
-                                      </span>
-                                      {unit.keyPoints.map((kp) => {
-                                        const weak = role === "parent" && isWeakKnowledgePoint(kp);
-                                        if (role === "student") {
-                                          return (
-                                            <button
-                                              key={kp}
-                                              type="button"
-                                              onClick={() =>
-                                                void handleStartChapterPractice(detail.textbook, unit, kp)
-                                              }
-                                              title={
-                                                isEn
-                                                  ? "Click to practice this knowledge point"
-                                                  : "点击直接生成该知识点同步练习"
-                                              }
-                                              className="inline-flex items-center gap-1 rounded-full bg-[var(--role-soft)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--role-soft-ink)] transition hover:ring-1 hover:ring-[var(--role-primary)]"
-                                            >
-                                              <HighlightText text={kp} query={searchQuery} />
-                                              <PenLine className="h-2.5 w-2.5 opacity-70" />
-                                            </button>
-                                          );
-                                        }
-                                        return (
-                                          <span
-                                            key={kp}
-                                            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
-                                              weak
-                                                ? "border border-rose-200 bg-rose-50 text-rose-700"
-                                                : "bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
-                                            }`}
-                                          >
-                                            <HighlightText text={kp} query={searchQuery} />
-                                            {weak && (
-                                              <span className="rounded bg-rose-600 px-1 text-[9px] font-bold text-white">
-                                                {t.parent.textbookWeakPointBadge}
-                                              </span>
-                                            )}
-                                          </span>
-                                        );
-                                      })}
-                                    </div>
-                                  )}
                                 </div>
-                              )}
+                              </button>
 
-                              {unit.children
-                                .filter((section) => {
-                                  if (!bookmarkedOnly || role !== "student") return true;
-                                  return Boolean(textbookProgress?.chapters[section.id]?.isBookmarked);
-                                })
-                                .map((section) => (
-                                <div key={section.id} className="space-y-2 px-4 py-3">
-                                  <div className="flex flex-wrap items-start justify-between gap-2">
-                                    <div className="min-w-[200px] flex-1">
-                                      <p className="text-sm font-medium text-slate-900">
-                                        {section.code ? `${section.code} ` : ""}
-                                        <HighlightText
-                                          text={pick(section.titleZh, section.titleEn)}
-                                          query={searchQuery}
-                                        />
-                                      </p>
-                                      {section.learningObjectives && (
-                                        <p className="mt-1 text-xs text-slate-600">
-                                          <span className="font-semibold text-slate-700">
-                                            {t.textbooks.learningObjectivesLabel}:{" "}
-                                          </span>
-                                          {section.learningObjectives}
-                                        </p>
-                                      )}
-                                      {section.curriculumStandard && (
-                                        <p className="mt-1 text-xs text-slate-600">
-                                          <span className="font-semibold text-slate-700">
-                                            {t.textbooks.chapterCurriculumLabel}:{" "}
-                                          </span>
-                                          {section.curriculumStandard}
-                                        </p>
-                                      )}
-                                    </div>
-
-                                    {renderChapterActions(detail.textbook, section)}
-                                  </div>
-
-                                  {section.keyPoints.length > 0 && (
-                                    <div className="flex flex-wrap items-center gap-1.5">
-                                      <span className="text-[11px] font-semibold text-slate-500">
-                                        {t.textbooks.keyPointsLabel}:
-                                      </span>
-                                      {section.keyPoints.map((kp) => {
-                                        const weak = role === "parent" && isWeakKnowledgePoint(kp);
-                                        if (role === "student") {
-                                          return (
-                                            <button
-                                              key={kp}
-                                              type="button"
-                                              onClick={() =>
-                                                void handleStartChapterPractice(
-                                                  detail.textbook,
-                                                  section,
-                                                  kp,
-                                                )
-                                              }
-                                              title={
-                                                isEn
-                                                  ? "Click to practice this knowledge point"
-                                                  : "点击直接生成该知识点同步练习"
-                                              }
-                                              className="inline-flex items-center gap-1 rounded-full bg-sky-50 px-2.5 py-0.5 text-[11px] font-medium text-sky-700 transition hover:bg-sky-100 hover:ring-1 hover:ring-sky-300"
-                                            >
-                                              <HighlightText text={kp} query={searchQuery} />
-                                              <PenLine className="h-2.5 w-2.5 opacity-70" />
-                                            </button>
-                                          );
-                                        }
-                                        return (
-                                          <span
-                                            key={kp}
-                                            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
-                                              weak
-                                                ? "border border-rose-200 bg-rose-50 text-rose-700"
-                                                : "bg-sky-50 text-sky-700"
-                                            }`}
-                                          >
-                                            <HighlightText text={kp} query={searchQuery} />
-                                            {weak && (
-                                              <span className="rounded bg-rose-600 px-1 text-[9px] font-bold text-white">
-                                                {t.parent.textbookWeakPointBadge}
-                                              </span>
-                                            )}
-                                          </span>
-                                        );
-                                      })}
-                                    </div>
-                                  )}
-                                </div>
-                              ))}
+                              {renderChapterActions(detail.textbook, unit)}
                             </div>
-                          )}
-                        </div>
-                      );
-                    })}
+
+                            {isExpanded && (
+                              <div className="divide-y divide-[var(--surface-border)]">
+                                {(unit.keyPoints.length > 0 || unit.curriculumStandard) && (
+                                  <div className="space-y-2 bg-[var(--surface-muted)]/35 px-4 py-3">
+                                    {unit.curriculumStandard && (
+                                      <p className="text-xs text-[var(--ink-secondary)]">
+                                        <span className="font-semibold text-[var(--ink-primary)]">
+                                          {t.textbooks.chapterCurriculumLabel}:{" "}
+                                        </span>
+                                        {unit.curriculumStandard}
+                                      </p>
+                                    )}
+                                    {unit.keyPoints.length > 0 && (
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <span className="text-[11px] font-semibold text-[var(--ink-muted)]">
+                                          {t.textbooks.keyPointsLabel}:
+                                        </span>
+                                        {unit.keyPoints.map((kp) => {
+                                          const weak =
+                                            role === "parent" && isWeakKnowledgePoint(kp);
+                                          if (role === "student") {
+                                            return (
+                                              <button
+                                                key={kp}
+                                                type="button"
+                                                onClick={() =>
+                                                  void handleStartChapterPractice(
+                                                    detail.textbook,
+                                                    unit,
+                                                    kp,
+                                                  )
+                                                }
+                                                title={
+                                                  isEn
+                                                    ? "Click to practice this knowledge point"
+                                                    : "点击直接生成该知识点同步练习"
+                                                }
+                                                className="inline-flex items-center gap-1 rounded-full bg-[var(--role-soft)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--role-soft-ink)] transition hover:ring-1 hover:ring-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                                              >
+                                                <HighlightText text={kp} query={searchQuery} />
+                                                <PenLine className="h-2.5 w-2.5 opacity-70" />
+                                              </button>
+                                            );
+                                          }
+                                          return (
+                                            <span
+                                              key={kp}
+                                              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
+                                                weak
+                                                  ? "border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]"
+                                                  : "bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
+                                              }`}
+                                            >
+                                              <HighlightText text={kp} query={searchQuery} />
+                                              {weak && (
+                                                <span className="rounded bg-[var(--tone-warning-ink)] px-1 text-[9px] font-bold text-white">
+                                                  {t.parent.textbookWeakPointBadge}
+                                                </span>
+                                              )}
+                                            </span>
+                                          );
+                                        })}
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+
+                                {unit.children
+                                  .filter((section) => {
+                                    if (!bookmarkedOnly || role !== "student") return true;
+                                    return Boolean(
+                                      textbookProgress?.chapters[section.id]?.isBookmarked,
+                                    );
+                                  })
+                                  .map((section) => (
+                                    <div key={section.id} className="space-y-2 px-4 py-3">
+                                      <div className="flex flex-wrap items-start justify-between gap-2">
+                                        <div className="min-w-[200px] flex-1">
+                                          <p className="text-sm font-medium text-[var(--ink-primary)]">
+                                            {section.code ? `${section.code} ` : ""}
+                                            <HighlightText
+                                              text={pick(section.titleZh, section.titleEn)}
+                                              query={searchQuery}
+                                            />
+                                          </p>
+                                          {section.learningObjectives && (
+                                            <p className="mt-1 text-xs text-[var(--ink-secondary)]">
+                                              <span className="font-semibold text-[var(--ink-primary)]">
+                                                {t.textbooks.learningObjectivesLabel}:{" "}
+                                              </span>
+                                              {section.learningObjectives}
+                                            </p>
+                                          )}
+                                          {section.curriculumStandard && (
+                                            <p className="mt-1 text-xs text-[var(--ink-secondary)]">
+                                              <span className="font-semibold text-[var(--ink-primary)]">
+                                                {t.textbooks.chapterCurriculumLabel}:{" "}
+                                              </span>
+                                              {section.curriculumStandard}
+                                            </p>
+                                          )}
+                                        </div>
+
+                                        {renderChapterActions(detail.textbook, section)}
+                                      </div>
+
+                                      {section.keyPoints.length > 0 && (
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                          <span className="text-[11px] font-semibold text-[var(--ink-muted)]">
+                                            {t.textbooks.keyPointsLabel}:
+                                          </span>
+                                          {section.keyPoints.map((kp) => {
+                                            const weak =
+                                              role === "parent" && isWeakKnowledgePoint(kp);
+                                            if (role === "student") {
+                                              return (
+                                                <button
+                                                  key={kp}
+                                                  type="button"
+                                                  onClick={() =>
+                                                    void handleStartChapterPractice(
+                                                      detail.textbook,
+                                                      section,
+                                                      kp,
+                                                    )
+                                                  }
+                                                  title={
+                                                    isEn
+                                                      ? "Click to practice this knowledge point"
+                                                      : "点击直接生成该知识点同步练习"
+                                                  }
+                                                  className="inline-flex items-center gap-1 rounded-full bg-[var(--tone-info-bg)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--tone-info-ink)] transition hover:ring-1 hover:ring-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                                                >
+                                                  <HighlightText text={kp} query={searchQuery} />
+                                                  <PenLine className="h-2.5 w-2.5 opacity-70" />
+                                                </button>
+                                              );
+                                            }
+                                            return (
+                                              <span
+                                                key={kp}
+                                                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
+                                                  weak
+                                                    ? "border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]"
+                                                    : "bg-[var(--tone-info-bg)] text-[var(--tone-info-ink)]"
+                                                }`}
+                                              >
+                                                <HighlightText text={kp} query={searchQuery} />
+                                                {weak && (
+                                                  <span className="rounded bg-[var(--tone-warning-ink)] px-1 text-[9px] font-bold text-white">
+                                                    {t.parent.textbookWeakPointBadge}
+                                                  </span>
+                                                )}
+                                              </span>
+                                            );
+                                          })}
+                                        </div>
+                                      )}
+                                    </div>
+                                  ))}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
                   </div>
                 )}
               </div>
@@ -1779,18 +2171,21 @@ export function TextbookLibraryPanel({
         maxWidthClassName="max-w-2xl"
       >
         <div className="p-5">
-          <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-3">
+          <div className="flex items-start justify-between gap-2 border-b border-[var(--surface-border)] pb-3">
             <div>
-              <h3 id={practiceModalTitleId} className="text-base font-bold text-slate-900">
+              <h3
+                id={practiceModalTitleId}
+                className="text-base font-bold text-[var(--ink-primary)]"
+              >
                 {isEn ? "Chapter Sync Practice" : "章节知识点同步练习"}
               </h3>
-              <p className="mt-0.5 text-xs text-slate-500">{practiceContextLabel}</p>
+              <p className="mt-0.5 text-xs text-[var(--ink-muted)]">{practiceContextLabel}</p>
             </div>
             <button
               type="button"
               onClick={() => setPracticeOpen(false)}
               aria-label={t.common.closeDialog}
-              className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+              className="rounded-lg p-1 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
             >
               <X className="h-4 w-4" />
             </button>
@@ -1798,16 +2193,18 @@ export function TextbookLibraryPanel({
 
           <div className="mt-4 max-h-[65vh] space-y-4 overflow-y-auto pr-1">
             {practiceLoading ? (
-              <div className="flex items-center justify-center gap-2 py-10 text-sm text-slate-500">
-                <Loader2 className="h-4 w-4 animate-spin text-emerald-600" />
-                <span>{isEn ? "Generating targeted questions..." : "正在生成章节同步巩固题..."}</span>
+              <div className="flex items-center justify-center gap-2 py-10 text-sm text-[var(--ink-muted)]">
+                <Loader2 className="h-4 w-4 animate-spin text-[var(--role-primary)]" />
+                <span>
+                  {isEn ? "Generating targeted questions..." : "正在生成章节同步巩固题..."}
+                </span>
               </div>
             ) : practiceError ? (
               <InlineErrorAlert message={practiceError} />
             ) : practiceSession ? (
               <>
                 {practiceSession.status === "completed" && practiceSession.score !== null && (
-                  <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-800">
+                  <div className="rounded-xl border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-4 py-3 text-sm font-semibold text-[var(--tone-success-ink)]">
                     {isEn
                       ? `Completed! Score: ${practiceSession.score}/${practiceSession.maxScore} (${Math.round((practiceSession.score / Math.max(1, practiceSession.maxScore)) * 100)}%)`
                       : `已完成批改！本次得分：${practiceSession.score}/${practiceSession.maxScore}（${Math.round((practiceSession.score / Math.max(1, practiceSession.maxScore)) * 100)}%）`}
@@ -1819,9 +2216,9 @@ export function TextbookLibraryPanel({
                   return (
                     <div
                       key={q.id}
-                      className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/60 p-3.5 text-xs"
+                      className="space-y-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-3.5 text-xs"
                     >
-                      <p className="font-semibold text-slate-900">
+                      <p className="font-semibold text-[var(--ink-primary)]">
                         {idx + 1}. {q.prompt}
                       </p>
                       {q.options && q.options.length > 0 ? (
@@ -1829,7 +2226,7 @@ export function TextbookLibraryPanel({
                           {q.options.map((opt) => (
                             <label
                               key={opt}
-                              className="flex cursor-pointer items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-slate-700 hover:border-emerald-300"
+                              className="flex cursor-pointer items-center gap-2 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-[var(--ink-secondary)] hover:border-[var(--role-primary)]"
                             >
                               <input
                                 type="radio"
@@ -1854,7 +2251,7 @@ export function TextbookLibraryPanel({
                             setPracticeAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))
                           }
                           placeholder={isEn ? "Type your answer..." : "请输入你的解答..."}
-                          className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-800"
+                          className="w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-1.5 text-xs text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                         />
                       )}
 
@@ -1862,8 +2259,8 @@ export function TextbookLibraryPanel({
                         <div
                           className={`rounded-lg px-2.5 py-1.5 text-[11px] ${
                             ansRecord?.isCorrect
-                              ? "bg-emerald-50 text-emerald-800"
-                              : "bg-rose-50 text-rose-800"
+                              ? "bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
+                              : "bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)]"
                           }`}
                         >
                           <p className="font-semibold">
@@ -1875,7 +2272,9 @@ export function TextbookLibraryPanel({
                                 ? `Reference Answer: ${q.referenceAnswer}`
                                 : `参考答案：${q.referenceAnswer}`}
                           </p>
-                          {q.explanation && <p className="mt-0.5 text-slate-600">{q.explanation}</p>}
+                          {q.explanation && (
+                            <p className="mt-0.5 text-[var(--ink-secondary)]">{q.explanation}</p>
+                          )}
                         </div>
                       )}
                     </div>
@@ -1888,7 +2287,7 @@ export function TextbookLibraryPanel({
                       type="button"
                       disabled={practiceSubmitting}
                       onClick={() => void handleSubmitChapterPractice()}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-60"
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-4 py-2 text-xs font-semibold text-white transition hover:opacity-90 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                     >
                       {practiceSubmitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                       <span>{isEn ? "Submit & Grade" : "提交并批改"}</span>
@@ -1901,23 +2300,26 @@ export function TextbookLibraryPanel({
         </div>
       </Dialog>
 
-      {/* Lazy-Loaded Online PDF / Handout Reader & Annotator Modal */}
-      {activeReaderDocId && (
+      {/* Lazy-Loaded Online PDF / Handout Reader & Three-Column Study Workbench */}
+      {activeReader && (
         <Suspense
           fallback={
-            <div className="k12-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 text-sm text-white">
+            <div className="k12-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 text-sm text-white">
               <Loader2 className="mr-2 h-5 w-5 animate-spin" />
-              {isEn ? "Loading PDF Reader..." : "正在按需加载在线阅读器…"}
+              {isEn ? "Loading PDF Study Workbench..." : "正在按需加载 PDF 研读工作台…"}
             </div>
           }
         >
           <LazyPdfAnnotatorViewer
-            documentId={activeReaderDocId}
+            documentId={activeReader.documentId}
+            initialDetail={activeReader.initialDetail}
+            role={role}
+            textbookMeta={activeReader.textbookMeta}
             currentUserId={currentUserId}
             canRunOcr={role === "teacher"}
             aiSettings={aiSettings}
             locale={locale}
-            onClose={() => setActiveReaderDocId(null)}
+            onClose={() => setActiveReader(null)}
             onUpdated={() => {
               if (selectedTextbookId) void loadTextbookDocs(selectedTextbookId);
             }}
