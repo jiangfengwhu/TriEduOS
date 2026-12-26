@@ -221,6 +221,7 @@ export interface SchoolClassSummary {
   homeroomTeacherId?: string;
   inviteCode?: string;
   studentCount: number;
+  archivedAt?: string | null;
 }
 
 export interface AuthUser {
@@ -1253,9 +1254,11 @@ export interface WorkspaceDashboardResponse {
     displayName: string;
     displayNameEn: string;
     role: UserRole;
+    classId?: string;
     className?: string;
     classNameEn?: string;
   };
+  defaultClassId?: string;
   stats: {
     primaryCount: number;
     secondaryCount: number;

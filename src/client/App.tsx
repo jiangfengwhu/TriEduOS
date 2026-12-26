@@ -28,6 +28,7 @@ import {
   subscribeAccountSync,
 } from "./lib/account-sync";
 import { clearSensitiveClientStorage } from "./lib/logout-cleanup";
+import { clearAllStoredTeacherClassIds } from "./components/teacher/useSelectedClassId";
 import {
   ApiError,
   fetchAIProviders,
@@ -671,6 +672,7 @@ function TriEduOSAppInner() {
       syncedChildIdRef.current = null;
       if (options?.clearStorage !== false) {
         clearSensitiveClientStorage();
+        clearAllStoredTeacherClassIds();
       }
       setAISettings(createDefaultAISettings());
       if (options?.preserveInviteCodes) {
@@ -730,6 +732,9 @@ function TriEduOSAppInner() {
       clearInFlightRequests();
       clearWorkspacePrefetch();
       syncedChildIdRef.current = null;
+      if (authUserRef.current && authUserRef.current.id !== user.id) {
+        clearAllStoredTeacherClassIds();
+      }
       const targetRole = toWorkspaceRole(user.role);
       void preloadAuthenticatedShellChunks();
       void preloadWorkspaceChunk(targetRole);

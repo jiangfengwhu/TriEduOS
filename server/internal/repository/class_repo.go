@@ -325,12 +325,22 @@ func (r *ClassRepository) ListClassesForUserByStatus(ctx context.Context, user *
 				`SELECT gc.id, gc.stage, gc.grade_level, gc.class_name, gc.class_name_en,
 				        COALESCE(gc.subject, ''), gc.academic_year, COALESCE(gc.homeroom_teacher_id, ''),
 				        COALESCE((SELECT code FROM class_invite_codes ic WHERE ic.class_id = gc.id AND ic.is_active = 1 ORDER BY ic.created_at DESC LIMIT 1), ''),
-				        (SELECT COUNT(DISTINCT student_user_id) FROM class_enrollments ce WHERE ce.class_id = gc.id),
+				        COALESCE(sc.student_count, 0),
 				        gc.archived_at, COALESCE(gc.archived_by, ''), COALESCE(gc.promoted_from_class_id, ''),
 				        'admin'
 				 FROM grades_classes gc
+				 LEFT JOIN LATERAL (
+				   SELECT COUNT(DISTINCT student_user_id) AS student_count
+				   FROM class_enrollments ce
+				   WHERE ce.class_id = gc.id
+				 ) sc ON TRUE
 				 WHERE gc.school_id = $1`+filterClause+`
-				 ORDER BY gc.created_at DESC`,
+				 ORDER BY
+				   CASE WHEN gc.archived_at IS NULL THEN 0 ELSE 1 END ASC,
+				   gc.academic_year DESC,
+				   CASE WHEN COALESCE(sc.student_count, 0) > 0 THEN 0 ELSE 1 END ASC,
+				   gc.created_at DESC,
+				   gc.id ASC`,
 				user.SchoolID,
 			)
 		} else {
@@ -339,13 +349,18 @@ func (r *ClassRepository) ListClassesForUserByStatus(ctx context.Context, user *
 				`SELECT gc.id, gc.stage, gc.grade_level, gc.class_name, gc.class_name_en,
 				        COALESCE(gc.subject, ''), gc.academic_year, COALESCE(gc.homeroom_teacher_id, ''),
 				        COALESCE((SELECT code FROM class_invite_codes ic WHERE ic.class_id = gc.id AND ic.is_active = 1 ORDER BY ic.created_at DESC LIMIT 1), ''),
-				        (SELECT COUNT(DISTINCT student_user_id) FROM class_enrollments ce WHERE ce.class_id = gc.id),
+				        COALESCE(sc.student_count, 0),
 				        gc.archived_at, COALESCE(gc.archived_by, ''), COALESCE(gc.promoted_from_class_id, ''),
 				        CASE
 				          WHEN gc.homeroom_teacher_id = $2 THEN 'homeroom'
 				          ELSE COALESCE((SELECT ct.role FROM class_teachers ct WHERE ct.class_id = gc.id AND ct.teacher_user_id = $2 LIMIT 1), 'subject_teacher')
 				        END
 				 FROM grades_classes gc
+				 LEFT JOIN LATERAL (
+				   SELECT COUNT(DISTINCT student_user_id) AS student_count
+				   FROM class_enrollments ce
+				   WHERE ce.class_id = gc.id
+				 ) sc ON TRUE
 				 WHERE gc.school_id = $1
 				   AND (
 				     gc.homeroom_teacher_id = $2
@@ -354,7 +369,13 @@ func (r *ClassRepository) ListClassesForUserByStatus(ctx context.Context, user *
 				       WHERE ct.class_id = gc.id AND ct.teacher_user_id = $2
 				     )
 				   )`+filterClause+`
-				 ORDER BY gc.created_at DESC`,
+				 ORDER BY
+				   CASE WHEN gc.archived_at IS NULL THEN 0 ELSE 1 END ASC,
+				   gc.academic_year DESC,
+				   CASE WHEN COALESCE(sc.student_count, 0) > 0 THEN 0 ELSE 1 END ASC,
+				   CASE WHEN gc.homeroom_teacher_id = $2 THEN 0 ELSE 1 END ASC,
+				   gc.created_at DESC,
+				   gc.id ASC`,
 				user.SchoolID, user.ID,
 			)
 		}
