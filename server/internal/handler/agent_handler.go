@@ -544,6 +544,10 @@ func (h *AgentHandler) cancelRun(c *gin.Context) {
 
 func (h *AgentHandler) invokeCardTool(c *gin.Context) {
 	user := h.currentUser(c)
+	if err := h.runtime.CheckExamAILock(c.Request.Context(), user); err != nil {
+		h.writeError(c, err)
+		return
+	}
 	sessionID := strings.TrimSpace(c.Param("sessionId"))
 	var in agent.InvokeCardToolRequest
 	if !h.bindJSON(c, &in, false) {

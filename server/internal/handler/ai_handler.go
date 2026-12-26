@@ -741,6 +741,10 @@ func (h *AIHandler) aiGradeSubmission(c *gin.Context) {
 
 func (h *AIHandler) recognizeMistakePhoto(c *gin.Context) {
 	user := h.currentUser(c)
+	if err := h.svc.CheckExamAILock(c.Request.Context(), user); err != nil {
+		h.writeError(c, err)
+		return
+	}
 	var in ai.RecognizeMistakePhotoInput
 	if !h.bindJSONWithLimit(c, &in, false, apierror.LargePayloadMaxJSONBodyBytes) {
 		return

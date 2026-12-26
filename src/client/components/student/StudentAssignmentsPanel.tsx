@@ -32,6 +32,7 @@ import {
   useState,
 } from "react";
 import type { QuizAnswerItem, StudentAssignmentDetail } from "../../../shared/types";
+import { useOptionalGlobalAgentActions } from "../../agent/GlobalAgentProvider";
 import { useI18n } from "../../i18n/context";
 import { formatLocalDateTime } from "../../lib/datetime";
 import { safeScrollIntoView } from "../../lib/motion";
@@ -159,6 +160,7 @@ export function StudentAssignmentsPanel({
 }: StudentAssignmentsPanelProps) {
   const { locale, t, pick } = useI18n();
   const confirm = useConfirm();
+  const agentActions = useOptionalGlobalAgentActions();
   const [filter, setFilter] = useState<StatusFilter>("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
@@ -722,6 +724,27 @@ export function StudentAssignmentsPanel({
       effectiveSelected.submissionStatus !== "late",
   );
   const quizLockedBeforeStart = Boolean(isTimedQuiz && !activeStartedAt);
+  // 限时测验已开考且尚未提交时，激活前后端双端考中 AI 锁定
+  const isTimedQuizInProgress = Boolean(isTimedQuiz && Boolean(activeStartedAt));
+
+  useEffect(() => {
+    if (!agentActions) return;
+    if (isTimedQuizInProgress && effectiveSelected) {
+      agentActions.setExamLockState({
+        locked: true,
+        assignmentId: effectiveSelected.id,
+        assignmentTitle: pick(effectiveSelected.titleZh, effectiveSelected.titleEn),
+      });
+    } else {
+      agentActions.setExamLockState({ locked: false });
+    }
+  }, [agentActions, effectiveSelected, isTimedQuizInProgress, pick]);
+
+  useEffect(() => {
+    return () => {
+      agentActions?.setExamLockState({ locked: false });
+    };
+  }, [agentActions]);
 
   const executeAutoSubmit = useCallback(
     async (assignmentId: string, options?: { manualRetry?: boolean }) => {
@@ -1261,21 +1284,34 @@ export function StudentAssignmentsPanel({
                     />
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onStartTutor({
-                      subject: pick(effectiveSelected.courseNameZh, effectiveSelected.courseNameEn),
-                      assignmentId: effectiveSelected.id,
-                      textbookId: effectiveSelected.textbookId ?? undefined,
-                      chapterId: effectiveSelected.chapterId ?? undefined,
-                    })
-                  }
-                  className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
-                >
-                  <Sparkles className="h-3.5 w-3.5" />
-                  {t.student.askTutorBtn}
-                </button>
+                {isTimedQuizInProgress ? (
+                  <span
+                    data-testid="timed-quiz-ai-locked-banner"
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800"
+                  >
+                    <Lock className="h-3.5 w-3.5 shrink-0" />
+                    {locale === "en"
+                      ? "Timed quiz in progress — AI locked"
+                      : "限时测验进行中，AI 助手已锁定"}
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    data-testid="assignment-ask-tutor-btn"
+                    onClick={() =>
+                      onStartTutor({
+                        subject: pick(effectiveSelected.courseNameZh, effectiveSelected.courseNameEn),
+                        assignmentId: effectiveSelected.id,
+                        textbookId: effectiveSelected.textbookId ?? undefined,
+                        chapterId: effectiveSelected.chapterId ?? undefined,
+                      })
+                    }
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    {t.student.askTutorBtn}
+                  </button>
+                )}
               </div>
 
               {effectiveSelected.attachmentKey && (
@@ -1646,6 +1682,9 @@ export function StudentAssignmentsPanel({
                       .filter(Boolean);
 
                     const launchSingleQuestionTutor = () => {
+                      if (isTimedQuizInProgress) {
+                        return;
+                      }
                       const promptLines = [
                         locale === "en"
                           ? `Please help me understand Question ${idx + 1} from "${pick(effectiveSelected.titleZh, effectiveSelected.titleEn)}":`
@@ -1792,14 +1831,17 @@ export function StudentAssignmentsPanel({
                                 ? `${qGrade.earnedPoints}/${qGrade.maxPoints} ${t.teacher.asgPointsUnit}`
                                 : `${q.points} ${t.teacher.asgPointsUnit}`}
                             </span>
-                            <button
-                              type="button"
-                              onClick={launchSingleQuestionTutor}
-                              className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 transition hover:bg-emerald-100"
-                            >
-                              <Sparkles className="h-3 w-3" />
-                              <span>{locale === "en" ? "Ask AI" : "问 AI 这道题"}</span>
-                            </button>
+                            {!isTimedQuizInProgress && (
+                              <button
+                                type="button"
+                                data-testid={`question-ask-ai-btn-${q.id}`}
+                                onClick={launchSingleQuestionTutor}
+                                className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 transition hover:bg-emerald-100"
+                              >
+                                <Sparkles className="h-3 w-3" />
+                                <span>{locale === "en" ? "Ask AI" : "问 AI 这道题"}</span>
+                              </button>
+                            )}
                             {effectiveSelected.submissionStatus === "graded" &&
                               effectiveSelected.submissionId && (
                                 <button

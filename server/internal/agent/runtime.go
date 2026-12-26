@@ -13,10 +13,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
 )
 
@@ -56,6 +58,9 @@ type RuntimeService struct {
 	maxUserRuns      int
 	activeGlobalRuns int
 	activeUserRuns   map[string]int
+
+	// 仅用于无 PostgreSQL 依赖的单测覆盖考中锁定校验。
+	examLockChecker func(ctx context.Context, user *auth.AuthUser) error
 }
 
 func NewRuntimeService(
@@ -936,7 +941,104 @@ func (s *RuntimeService) ArchiveSession(ctx context.Context, user *auth.AuthUser
 
 // -------------------- Run Creation & Execution --------------------
 
+// CheckExamAILock 校验学生是否处于已开考且仍在倒计时内的限时测验；命中时返回 403 EXAM_IN_PROGRESS_AI_LOCKED。
+func (s *RuntimeService) CheckExamAILock(ctx context.Context, user *auth.AuthUser) error {
+	if s == nil {
+		return nil
+	}
+	if s.examLockChecker != nil {
+		return s.examLockChecker(ctx, user)
+	}
+	var pool *pgxpool.Pool
+	if s.repo != nil && s.repo.pool != nil {
+		pool = s.repo.pool
+	} else if s.services != nil {
+		pool = s.services.Pool
+	}
+	return service.CheckStudentActiveTimedQuizLock(ctx, pool, user)
+}
+
+// prepareSanitizedAgentContext 统一执行服务端角色覆写、上下文消毒与学生班级/作业访问权限过滤。
+func (s *RuntimeService) prepareSanitizedAgentContext(
+	ctx context.Context,
+	user *auth.AuthUser,
+	raw *ai.AgentContextPayload,
+) (string, *ai.AgentContextPayload) {
+	requestedRole := ""
+	if raw != nil {
+		requestedRole = raw.Role
+	}
+	authRole, spoofed := service.ResolveAuthoritativeChatRole(user, requestedRole)
+	if spoofed {
+		uid := ""
+		if user != nil {
+			uid = user.ID
+		}
+		service.LogGuardrailAudit(ctx, uid, authRole, service.SafetyCategoryRoleSpoof, "override_agent_context_role", "client_role_ignored")
+	}
+	if raw == nil {
+		return authRole, nil
+	}
+	var pool *pgxpool.Pool
+	var classRepo *repository.ClassRepository
+	if s != nil {
+		if s.repo != nil && s.repo.pool != nil {
+			pool = s.repo.pool
+		} else if s.services != nil {
+			pool = s.services.Pool
+		}
+		if s.services != nil {
+			classRepo = s.services.ClassRepo
+		}
+	}
+	safeCtx := service.PrepareSanitizedAgentContext(ctx, pool, classRepo, user, authRole, raw)
+	return authRole, safeCtx
+}
+
+// initRunPIISanitizer 初始化请求级 PII 脱敏器，注册已验证的用户姓名、邮箱、电话及工作台上下文实体。
+func initRunPIISanitizer(user *auth.AuthUser, safeAgentCtx *ai.AgentContextPayload) *service.PIISanitizer {
+	pii := service.NewPIISanitizer()
+	if user != nil {
+		switch user.Role {
+		case "parent":
+			pii.RegisterParentName(user.DisplayName, user.DisplayNameEn)
+		case "student":
+			pii.RegisterStudentName(user.DisplayName, user.DisplayNameEn)
+		}
+		pii.RegisterEmail(user.Email)
+		pii.RegisterPhone(user.Phone)
+	}
+	if safeAgentCtx != nil {
+		pii.RegisterStudentName(safeAgentCtx.StudentName)
+		pii.RegisterClassName(safeAgentCtx.ClassName)
+	}
+	return pii
+}
+
+// maskAgentContextForLLM 返回脱敏后的 AgentContext 副本，确保发往外部大模型或 Mock 规划器的结构化上下文不含明文 PII。
+func maskAgentContextForLLM(pii *service.PIISanitizer, safeCtx *ai.AgentContextPayload) *ai.AgentContextPayload {
+	if safeCtx == nil || pii == nil {
+		return safeCtx
+	}
+	cp := *safeCtx
+	cp.ClassName = pii.Mask(cp.ClassName)
+	cp.StudentName = pii.Mask(cp.StudentName)
+	cp.Summary = pii.Mask(cp.Summary)
+	if len(safeCtx.Entities) > 0 {
+		cp.Entities = make([]ai.AgentFocusedEntity, len(safeCtx.Entities))
+		for i, e := range safeCtx.Entities {
+			e.Label = pii.Mask(e.Label)
+			e.Sublabel = pii.Mask(e.Sublabel)
+			cp.Entities[i] = e
+		}
+	}
+	return &cp
+}
+
 func (s *RuntimeService) CreateRun(ctx context.Context, user *auth.AuthUser, in CreateRunRequest) (CreateRunResponse, error) {
+	if err := s.CheckExamAILock(ctx, user); err != nil {
+		return CreateRunResponse{}, err
+	}
 	imageDataURL, imgErr := ai.ResolveEffectiveImageDataURL(in.ImageDataURL, in.Attachments)
 	if imgErr != nil {
 		return CreateRunResponse{}, imgErr
@@ -1030,47 +1132,13 @@ func (s *RuntimeService) CreateRun(ctx context.Context, user *auth.AuthUser, in 
 
 	historyMessages := make([]ai.Message, 0, 12)
 	if in.AgentContext != nil {
-		var ctxLines []string
-		tab := in.AgentContext.TabLabel
-		if tab == "" {
-			tab = in.AgentContext.ActiveTab
+		authRole, safeAgentCtx := s.prepareSanitizedAgentContext(ctx, user, in.AgentContext)
+		if ctxContent := service.BuildSanitizedAgentContextMessage(authRole, locale, safeAgentCtx); ctxContent != "" {
+			historyMessages = append(historyMessages, ai.Message{
+				Role:    "system",
+				Content: ctxContent,
+			})
 		}
-		ctxLines = append(ctxLines, fmt.Sprintf("角色: %s | 页面: %s", in.AgentContext.Role, tab))
-		if in.AgentContext.ClassID != "" {
-			if in.AgentContext.ClassName != "" {
-				ctxLines = append(ctxLines, fmt.Sprintf("当前班级: %s (%s)", in.AgentContext.ClassName, in.AgentContext.ClassID))
-			} else {
-				ctxLines = append(ctxLines, "当前班级: "+in.AgentContext.ClassID)
-			}
-		}
-		if in.AgentContext.StudentID != "" {
-			if in.AgentContext.StudentName != "" {
-				ctxLines = append(ctxLines, fmt.Sprintf("当前关联学生: %s (%s)", in.AgentContext.StudentName, in.AgentContext.StudentID))
-			} else {
-				ctxLines = append(ctxLines, "当前关联学生: "+in.AgentContext.StudentID)
-			}
-		}
-		if len(in.AgentContext.Entities) > 0 {
-			limit := min(len(in.AgentContext.Entities), 6)
-			parts := make([]string, 0, limit)
-			for _, e := range in.AgentContext.Entities[:limit] {
-				sub := ""
-				if e.Sublabel != "" {
-					sub = " - " + e.Sublabel
-				}
-				parts = append(parts, fmt.Sprintf("[%s] %s (%s)%s", e.Type, e.Label, e.ID, sub))
-			}
-			ctxLines = append(ctxLines, "聚焦业务对象: "+strings.Join(parts, "；"))
-		}
-		if in.AgentContext.Summary != "" {
-			ctxLines = append(ctxLines, "页面摘要: "+truncateRunes(in.AgentContext.Summary, 400))
-		}
-		ctxContent := "[TriEduOS 实时工作台上下文]\n" + strings.Join(ctxLines, "\n")
-		ctxContent = truncateRunes(ctxContent, 1200)
-		historyMessages = append(historyMessages, ai.Message{
-			Role:    "system",
-			Content: ctxContent,
-		})
 	}
 
 	if session.LastRunID != nil && *session.LastRunID != "" {
@@ -1330,7 +1398,13 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 		Locale:     locale,
 	})
 
+	_, safeAgentCtx := s.prepareSanitizedAgentContext(ctx, user, opts.AgentContext)
+	pii := initRunPIISanitizer(user, safeAgentCtx)
+	outboundMessages := pii.MaskMessages(workingMessages)
+	outboundAgentCtx := maskAgentContextForLLM(pii, safeAgentCtx)
+
 	var studentStreamGuard *service.StudentStreamGuard
+	var nonStudentPIIRestorer *service.PIIStreamRestorer
 	var studentSocraticOpts service.SocraticGuardOptions
 	emitGuardedDelta := func(chunk string, providerName string) {
 		if chunk == "" || pausedForConfirmation.Load() || cancelledDuringLoop.Load() || ctx.Err() != nil {
@@ -1345,15 +1419,20 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 		deltaWriter.Append(chunk, providerName)
 	}
 	if user.Role == "student" {
+		// 仅在服务端内存中加载关联作业与错题的参考答案用于护栏事后比对，严禁写入提示词或日志。
+		refAnswers := service.LoadAgentContextReferenceAnswers(ctx, repo.pool, user.ID, safeAgentCtx)
 		studentSocraticOpts = service.SocraticGuardOptions{
-			Ctx:    ctx,
-			Role:   user.Role,
-			Locale: locale,
-			UserID: user.ID,
+			Ctx:              ctx,
+			Role:             user.Role,
+			Locale:           locale,
+			UserID:           user.ID,
+			ReferenceAnswers: refAnswers,
 		}
-		studentStreamGuard = service.NewStudentStreamGuard(studentSocraticOpts, nil, func(safeChunk string) {
+		studentStreamGuard = service.NewStudentStreamGuard(studentSocraticOpts, pii, func(safeChunk string) {
 			emitGuardedDelta(safeChunk, deltaWriter.Provider())
 		})
+	} else {
+		nonStudentPIIRestorer = service.NewPIIStreamRestorer(pii)
 	}
 
 	chatResp, chatErr := s.aiRegistry.ChatWithToolsStream(aiCallCtx, ai.ChatRequest{
@@ -1365,8 +1444,8 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 		SessionID:     initialRow.SessionID,
 		Role:          aiRole,
 		Locale:        locale,
-		AgentContext:  opts.AgentContext,
-		Messages:      workingMessages,
+		AgentContext:  outboundAgentCtx,
+		Messages:      outboundMessages,
 		Tools:         aiTools,
 		MaxSteps:      maxSteps,
 	}, func(stepCtx context.Context, tc ai.ToolCall, step int, _ string) (ai.ToolExecutionOutcome, error) {
@@ -1417,7 +1496,7 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 		}
 
 		// 1. Enrich context-aware arguments BEFORE evaluating HITL policy so risk level matches actual scope.
-		enrichedArgs := enrichToolArgsFromContext(toolDef, tc.Arguments, opts.AgentContext, user)
+		enrichedArgs := enrichToolArgsFromContext(toolDef, tc.Arguments, safeAgentCtx, user)
 		enrichedMap, _ := enrichedArgs.(map[string]any)
 		if enrichedMap == nil {
 			enrichedMap = map[string]any{}
@@ -1455,7 +1534,7 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 				Locale:       locale,
 				RequestID:    reqID,
 				MaxListItems: DefaultMaxListItems,
-				AgentContext: opts.AgentContext,
+				AgentContext: safeAgentCtx,
 			}
 			if toolDef.Guard != nil {
 				if gErr := toolDef.Guard(stepCtx, validation.Value, execCtx); gErr != nil {
@@ -1612,7 +1691,7 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 			Services:     s.services,
 			Confirmed:    false,
 			Locale:       locale,
-			AgentContext: opts.AgentContext,
+			AgentContext: safeAgentCtx,
 		})
 
 		outcomeStatus := "ok"
@@ -1658,8 +1737,10 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 		})
 		s.notifyRun(runID)
 
+		// 回填给大模型的工具执行结果统一执行 PII 脱敏，防止工具查询返回的真实姓名/联系方式外泄。
+		maskedToolOutput := pii.Mask(toolRes.LLMSummary)
 		return ai.ToolExecutionOutcome{
-			Output:  toolRes.LLMSummary,
+			Output:  maskedToolOutput,
 			IsError: !toolRes.OK,
 		}, nil
 	}, func(delta string, meta ai.StreamDeltaMeta) {
@@ -1677,11 +1758,26 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 			studentStreamGuard.Push(safeDelta)
 			return
 		}
+		if nonStudentPIIRestorer != nil {
+			safeDelta = nonStudentPIIRestorer.Push(safeDelta)
+			if safeDelta == "" {
+				return
+			}
+		}
 		emitGuardedDelta(safeDelta, string(meta.Provider))
 	})
 
-	if studentStreamGuard != nil && chatErr == nil && !pausedForConfirmation.Load() && !cancelledDuringLoop.Load() && !isRunCancelled() {
-		studentStreamGuard.Finalize(ai.SanitizeSecret(chatResp.Reply, opts.APIKey))
+	var guardedStreamFinalReply string
+	hasGuardedStreamFinal := false
+	if chatErr == nil && !pausedForConfirmation.Load() && !cancelledDuringLoop.Load() && !isRunCancelled() {
+		if studentStreamGuard != nil {
+			guardedStreamFinalReply = studentStreamGuard.Finalize(ai.SanitizeSecret(chatResp.Reply, opts.APIKey))
+			hasGuardedStreamFinal = true
+		} else if nonStudentPIIRestorer != nil {
+			if tail := nonStudentPIIRestorer.Flush(); tail != "" {
+				emitGuardedDelta(tail, deltaWriter.Provider())
+			}
+		}
 	}
 	closeDeltaWriter()
 
@@ -1743,15 +1839,20 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 
 	finalReply := ai.SanitizeSecret(chatResp.Reply, opts.APIKey)
 	if user.Role == "student" {
-		if studentStreamGuard != nil && studentStreamGuard.Triggered() {
-			finalReply = studentStreamGuard.SafeFinish()
+		if hasGuardedStreamFinal {
+			// 与流式收尾校验结果保持严格一致，确保学生端 SSE 流出内容与持久化落库内容一致。
+			finalReply = guardedStreamFinalReply
+		} else {
+			finalReply = pii.Restore(finalReply)
+			if outSafety := service.EvaluateMinorSafetyOutput(finalReply, user.Role, locale); outSafety.Blocked {
+				service.LogGuardrailAudit(ctx, user.ID, user.Role, outSafety.Category, "block_agent_output", outSafety.RuleName)
+				finalReply = outSafety.SafeResponse
+			} else if socRes := service.GuardSocraticOutput(finalReply, studentSocraticOpts); socRes.Leaked {
+				finalReply = socRes.Reply
+			}
 		}
-		if outSafety := service.EvaluateMinorSafetyOutput(finalReply, user.Role, locale); outSafety.Blocked {
-			service.LogGuardrailAudit(ctx, user.ID, user.Role, outSafety.Category, "block_agent_output", outSafety.RuleName)
-			finalReply = outSafety.SafeResponse
-		} else if socRes := service.GuardSocraticOutput(finalReply, studentSocraticOpts); socRes.Leaked {
-			finalReply = socRes.Reply
-		}
+	} else {
+		finalReply = pii.Restore(finalReply)
 	}
 	workingMessages = append(workingMessages, ai.Message{Role: "assistant", Content: finalReply})
 	completedNow := time.Now().UTC()

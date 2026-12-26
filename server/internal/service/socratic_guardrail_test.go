@@ -186,3 +186,146 @@ func TestVerifyStudentAssignmentAccess_RejectsAnonymousAndNilPool(t *testing.T) 
 		t.Fatalf("expected nil error for empty assignmentID, got %v", err)
 	}
 }
+
+func TestGuardSocraticOutput_NestedLatexBoxedParser(t *testing.T) {
+	cases := []struct {
+		name   string
+		reply  string
+		leaked bool
+	}{
+		{
+			name:   "nested_frac_boxed",
+			reply:  `化简后可得 $\boxed{\frac{1}{2}}$，你可以再检查一下分母。`,
+			leaked: true,
+		},
+		{
+			name:   "nested_sqrt_power_boxed",
+			reply:  `代入求根公式得到 $$\boxed{\sqrt{x^{2}+1}}$$`,
+			leaked: true,
+		},
+		{
+			name:   "spaced_nested_boxed",
+			reply:  `结果写作 \boxed { \frac{a+\{b\}}{c} }`,
+			leaked: true,
+		},
+		{
+			name:   "non_boxed_command_not_false_positive",
+			reply:  `我们可以先画一个 \boxednote{思路提示} 来梳理已知条件，你觉得第一步应该列什么方程？`,
+			leaked: false,
+		},
+		{
+			name:   "empty_boxed_not_false_positive",
+			reply:  `请在答题卡的 \boxed{   } 中填写你自己的推导结果。`,
+			leaked: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res := GuardSocraticOutput(tc.reply, SocraticGuardOptions{
+				Role:          "student",
+				Locale:        "zh-CN",
+				ScaffoldStage: "derive",
+				Subject:       "数学",
+				UserID:        "stu_nested",
+			})
+			if res.Leaked != tc.leaked {
+				t.Fatalf("expected leaked=%v, got %v (reason=%s, reply=%q)", tc.leaked, res.Leaked, res.Reason, res.Reply)
+			}
+		})
+	}
+}
+
+func TestStudentStreamGuard_BuffersNestedLatexBoxedAcrossChunks(t *testing.T) {
+	var emitted strings.Builder
+	guard := NewStudentStreamGuard(SocraticGuardOptions{
+		Role:          "student",
+		Locale:        "zh-CN",
+		ScaffoldStage: "derive",
+		Subject:       "数学",
+		UserID:        "stu_nested_stream",
+	}, nil, func(delta string) {
+		emitted.WriteString(delta)
+	})
+
+	guard.Push("先通分整理，")
+	guard.Push(`结果是 $\boxed{\frac{1`)
+	guard.Push(`}{2}}$。`)
+	finalReply := guard.Finalize(`先通分整理，结果是 $\boxed{\frac{1}{2}}$。`)
+
+	if !guard.Triggered() {
+		t.Fatalf("expected StudentStreamGuard to trigger on nested boxed LaTeX")
+	}
+	if strings.Contains(emitted.String(), `\frac{1}{2}`) || strings.Contains(emitted.String(), `\boxed`) {
+		t.Fatalf("nested boxed LaTeX leaked to stream: %q", emitted.String())
+	}
+	if emitted.String() != finalReply {
+		t.Fatalf("streamed output and final persisted reply diverged:\nstream: %q\nfinal:  %q", emitted.String(), finalReply)
+	}
+}
+
+func TestStudentStreamGuard_BlocksMultiLineCodeFenceWithoutLineLeak(t *testing.T) {
+	var emitted strings.Builder
+	guard := NewStudentStreamGuard(SocraticGuardOptions{
+		Role:          "student",
+		Locale:        "zh-CN",
+		ScaffoldStage: "derive",
+		Subject:       "信息科技",
+		UserID:        "stu_code_stream",
+	}, nil, func(delta string) {
+		emitted.WriteString(delta)
+	})
+
+	chunks := []string{
+		"```python\n",
+		"def solve(nums):\n",
+		"    total = 0\n",
+		"    for n in nums:\n",
+		"        total += n\n",
+		"    return total // len(nums)\n",
+		"```\n",
+	}
+	for _, ch := range chunks {
+		guard.Push(ch)
+	}
+	finalReply := guard.Finalize(strings.Join(chunks, ""))
+
+	if !guard.Triggered() {
+		t.Fatalf("expected StudentStreamGuard to intercept multi-line code solution")
+	}
+	if strings.Contains(emitted.String(), "def solve") || strings.Contains(emitted.String(), "return total") {
+		t.Fatalf("code solution lines leaked before closing fence: %q", emitted.String())
+	}
+	if emitted.String() != finalReply {
+		t.Fatalf("streamed output and final reply diverged:\nstream: %q\nfinal:  %q", emitted.String(), finalReply)
+	}
+}
+
+func TestStudentStreamGuard_UnclosedCodeFenceOverflowTriggersRewrite(t *testing.T) {
+	var emitted strings.Builder
+	guard := NewStudentStreamGuard(SocraticGuardOptions{
+		Role:          "student",
+		Locale:        "zh-CN",
+		ScaffoldStage: "derive",
+		Subject:       "信息科技",
+		UserID:        "stu_code_overflow",
+	}, nil, func(delta string) {
+		emitted.WriteString(delta)
+	})
+
+	guard.Push("```python\n")
+	for i := 0; i < 18; i++ {
+		guard.Push("x = x + 1\n")
+	}
+	finalReply := guard.Finalize("```python\n" + strings.Repeat("x = x + 1\n", 18))
+
+	if !guard.Triggered() {
+		t.Fatalf("expected unclosed code fence exceeding 15 lines to trigger rewrite")
+	}
+	if strings.Contains(emitted.String(), "x = x + 1") {
+		t.Fatalf("unclosed code fence leaked lines to stream: %q", emitted.String())
+	}
+	if emitted.String() != finalReply {
+		t.Fatalf("streamed output and final reply diverged:\nstream: %q\nfinal:  %q", emitted.String(), finalReply)
+	}
+}

@@ -2,14 +2,19 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"regexp"
 	"strings"
 	"unicode"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 )
 
 // SafetyCategory classifies minor content safety and crisis guardrail outcomes.
@@ -35,6 +40,9 @@ type MinorSafetyResult struct {
 }
 
 const (
+	// ErrCodeExamInProgressAILocked 表示学生处于限时测验倒计时期间，禁止调用 AI 辅导与全局 Agent。
+	ErrCodeExamInProgressAILocked = "EXAM_IN_PROGRESS_AI_LOCKED"
+
 	// legacyGuardrailPrefix is the predictable prefix used by downstream layers.
 	// Clients must never be able to spoof it to short-circuit server guardrails.
 	legacyGuardrailPrefix       = "[TriEduOS K12 Role Guardrail]"
@@ -238,6 +246,87 @@ func SanitizeAgentContextPayload(authRole string, in *ai.AgentContextPayload) *a
 		}
 	}
 	return &cp
+}
+
+// PrepareSanitizedAgentContext 统一执行工作台上下文消毒、服务端角色覆写与学生班级/作业权限过滤，
+// 供全局 Agent (RuntimeService) 与通用对话/苏格拉底辅导 (AIService) 共同复用。
+func PrepareSanitizedAgentContext(
+	ctx context.Context,
+	pool *pgxpool.Pool,
+	classRepo *repository.ClassRepository,
+	authUser *auth.AuthUser,
+	authRole string,
+	raw *ai.AgentContextPayload,
+) *ai.AgentContextPayload {
+	if raw == nil {
+		return nil
+	}
+	safe := SanitizeAgentContextPayload(authRole, raw)
+	if safe == nil {
+		return nil
+	}
+	if authRole == "student" && authUser != nil {
+		if safe.ClassID != "" && classRepo != nil {
+			if ok, err := classRepo.CanReadClass(ctx, authUser, safe.ClassID); err != nil || !ok {
+				logGuardrailAudit(ctx, authUser.ID, authRole, SafetyCategoryRoleSpoof, "strip_unauthorized_class_context", "class_not_enrolled")
+				safe.ClassID = ""
+				safe.ClassName = ""
+			}
+		}
+		if len(safe.Entities) > 0 {
+			filtered := make([]ai.AgentFocusedEntity, 0, len(safe.Entities))
+			for _, e := range safe.Entities {
+				if strings.EqualFold(e.Type, "assignment") && strings.TrimSpace(e.ID) != "" {
+					if err := VerifyStudentAssignmentAccess(ctx, pool, authUser, e.ID); err != nil {
+						continue
+					}
+				}
+				filtered = append(filtered, e)
+			}
+			safe.Entities = filtered
+		}
+	}
+	return safe
+}
+
+// CheckStudentActiveTimedQuizLock 校验学生当前是否处于已开考且仍在倒计时内的限时测验中。
+// 仅对 student 角色生效，教师、家长与管理员不受影响。
+func CheckStudentActiveTimedQuizLock(ctx context.Context, pool *pgxpool.Pool, user *auth.AuthUser) error {
+	if user == nil || user.Role != "student" || strings.TrimSpace(user.ID) == "" {
+		return nil
+	}
+	if pool == nil {
+		return nil
+	}
+	var assignmentID string
+	err := pool.QueryRow(
+		ctx,
+		`SELECT a.id
+		 FROM submissions s
+		 JOIN assignments a ON a.id = s.assignment_id
+		 WHERE s.student_user_id = $1
+		   AND s.started_at IS NOT NULL
+		   AND s.submitted_at IS NULL
+		   AND s.status NOT IN ('submitted', 'graded', 'late')
+		   AND a.time_limit_minutes IS NOT NULL
+		   AND a.time_limit_minutes > 0
+		   AND a.status != 'draft'
+		   AND (s.started_at + (a.time_limit_minutes * INTERVAL '1 minute')) > NOW()
+		 LIMIT 1`,
+		user.ID,
+	).Scan(&assignmentID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		slog.WarnContext(ctx, "exam_lock_check_query_failed",
+			slog.String("user_id", user.ID),
+			slog.String("error", err.Error()),
+		)
+		return nil
+	}
+	logGuardrailAudit(ctx, user.ID, user.Role, SafetyCategoryAnswerLeak, "block_exam_in_progress_ai", ErrCodeExamInProgressAILocked)
+	return apierror.Forbidden(ErrCodeExamInProgressAILocked, "限时测验进行中，AI 助手已锁定。请先完成并提交测验后再使用 AI 辅导。")
 }
 
 // BuildSanitizedAgentContextMessage formats an untrusted workspace context payload into

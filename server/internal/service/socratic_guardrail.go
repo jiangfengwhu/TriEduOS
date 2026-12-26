@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
@@ -37,7 +38,6 @@ var (
 	reDirectAnswerZh         = regexp.MustCompile(`(?i)(最终答案[是为：:]|正确答案[是为：:]|标准答案[是为：:]|参考答案[是为：:]|答案[是为：:]\s*[A-Da-d0-9\-xXyY√×对错]|(?:本题|这道题|所以|因此)?(?:应该|直接)?选\s*[A-Da-d](?:[\s，。！？；,.!?]|$)|所以(?:最终)?结果[是为]\s*[^\s，。！？]{1,24}|完整(?:解题)?(?:代码|步骤|解答|答案)[如下：:])`)
 	reDirectAnswerEn         = regexp.MustCompile(`(?i)(\b(?:the\s+)?(?:final|correct|standard|exact)\s+answer\s*(?:is|:)\s*\S+|\b(?:therefore|so),?\s*(?:the\s+)?answer\s+is\s+\S+|\bchoose\s+(?:option\s+)?[A-D]\b|\boption\s+[A-D]\s+is\s+(?:the\s+)?correct\b|\bcomplete\s+(?:solution|code)\s*:)`)
 	reCodeSolution           = regexp.MustCompile("(?s)```[a-zA-Z0-9+#-]*\\n.{40,}?```")
-	reLatexBoxed             = regexp.MustCompile(`\\boxed\s*\{[^{}]+\}`)
 	reLatexDisplayConclusion = regexp.MustCompile(`(?i)(?:最终答案|正确答案|标准答案|参考答案|答案|结论|结果|所以|因此|解得|综上|therefore|thus|hence|so|final\s+answer|the\s+answer\s+is)[^\n]{0,24}(?:\$\$[^$]{1,120}\$\$|\\\[[^\]]{1,120}\\\])`)
 	reDirectConclusionZh     = regexp.MustCompile(`(?:解得|综上[，,]?可得|因此[，,]?(?:最终)?(?:结果|解|值)?(?:为|是)?|所以[，,]?(?:最终)?(?:结果|解|值)?(?:为|是)?)\s*(?:[a-zA-Z]\s*=\s*-?\d+(?:\.\d+)?(?:/\d+)?|-?\d+(?:\.\d+)?(?:/\d+)?\s*(?:米|厘米|千克|秒|度|%|元|个|人|小时|分钟)?)(?:[\s，。！？；,.!?]|$)`)
 	reDirectConclusionEn     = regexp.MustCompile(`(?i)\b(?:hence|thus|therefore)\s*,?\s*(?:[a-zA-Z]\s*=\s*-?\d+(?:\.\d+)?(?:/\d+)?|the\s+(?:final\s+)?(?:value|result)\s+is\s+\S+)`)
@@ -143,6 +143,48 @@ func LoadTutorReferenceAnswers(ctx context.Context, pool *pgxpool.Pool, studentI
 	return refs
 }
 
+// LoadAgentContextReferenceAnswers 基于消毒后的全局 Agent 上下文实体，仅在服务端内存中加载
+// 关联作业与错题的参考答案用于护栏事后比对，绝不拼入提示词、日志或客户端响应。
+func LoadAgentContextReferenceAnswers(ctx context.Context, pool *pgxpool.Pool, studentID string, agentCtx *ai.AgentContextPayload) []string {
+	if pool == nil || strings.TrimSpace(studentID) == "" || agentCtx == nil || len(agentCtx.Entities) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	var refs []string
+	appendUnique := func(items []string) {
+		for _, item := range items {
+			trimmed := strings.TrimSpace(item)
+			if trimmed == "" {
+				continue
+			}
+			if _, ok := seen[trimmed]; !ok {
+				seen[trimmed] = struct{}{}
+				refs = append(refs, trimmed)
+			}
+		}
+	}
+
+	for _, entity := range agentCtx.Entities {
+		eid := strings.TrimSpace(entity.ID)
+		if eid == "" {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(entity.Type)) {
+		case "assignment":
+			idCopy := eid
+			appendUnique(LoadTutorReferenceAnswers(ctx, pool, studentID, repository.TutorSessionItem{
+				AssignmentID: &idCopy,
+			}))
+		case "mistake":
+			idCopy := eid
+			appendUnique(LoadTutorReferenceAnswers(ctx, pool, studentID, repository.TutorSessionItem{
+				MistakeID: &idCopy,
+			}))
+		}
+	}
+	return refs
+}
+
 // GuardSocraticOutput inspects a student-facing model reply for direct answer leakage
 // (matching reference answers, direct answer/option revelation phrases, or complete solution code).
 // When leakage is detected, it rewrites the reply into a stage-aligned Socratic heuristic prompt.
@@ -179,8 +221,8 @@ func detectSocraticAnswerLeak(reply string, referenceAnswers []string) string {
 		return "direct_answer_pattern_en"
 	}
 
-	// 1b. Check LaTeX boxed final answers and conclusion-prefixed display equations / final values.
-	if reLatexBoxed.MatchString(reply) {
+	// 1b. Check LaTeX boxed final answers (brace-depth balanced) and conclusion-prefixed display equations / final values.
+	if containsLatexBoxed(reply) {
 		return "latex_boxed_answer"
 	}
 	if reLatexDisplayConclusion.MatchString(reply) {
@@ -193,9 +235,20 @@ func detectSocraticAnswerLeak(reply string, referenceAnswers []string) string {
 		return "direct_conclusion_en"
 	}
 
-	// 2. Check full solution code dump in student Socratic mode.
+	// 2. Check full solution code dump (closed or truncated unclosed code fence) in student Socratic mode.
 	if reCodeSolution.MatchString(reply) {
 		return "full_code_solution_dump"
+	}
+	if hasUnclosedCodeFence(reply) {
+		if idx := strings.LastIndex(reply, "```"); idx != -1 {
+			tail := reply[idx+3:]
+			if nl := strings.IndexByte(tail, '\n'); nl != -1 {
+				codeBody := strings.TrimSpace(tail[nl+1:])
+				if len([]rune(codeBody)) >= 40 {
+					return "unclosed_code_solution_dump"
+				}
+			}
+		}
 	}
 
 	// 3. Check against in-memory reference answers.
@@ -284,6 +337,9 @@ type StudentStreamGuard struct {
 const (
 	studentStreamMaxWindowRunes     = 100
 	studentStreamHardMaxWindowRunes = 220
+	// 围栏代码块最大安全缓冲窗口：超过 600 字符或 15 行仍未闭合时直接判定为代码题解并触发启发式改写。
+	studentStreamCodeFenceMaxRunes = 600
+	studentStreamCodeFenceMaxLines = 15
 )
 
 // Triggered reports whether the stream guard intercepted a safety or answer-leakage violation.
@@ -328,6 +384,16 @@ func (g *StudentStreamGuard) Push(delta string) {
 	}
 
 	cur := g.pending.String()
+	// 未闭合代码块超过安全缓冲上限时，直接拦截并改写，防止长代码题解绕过或引发内存膨胀。
+	if (g.opts.Role == "" || g.opts.Role == "student") &&
+		(exceedsUnclosedCodeFenceLimit(cur) || exceedsUnclosedCodeFenceLimit(g.accumRaw.String())) {
+		logGuardrailAudit(g.opts.Ctx, g.opts.UserID, "student", SafetyCategoryAnswerLeak, "rewrite_socratic_reply", "unclosed_code_fence_overflow")
+		g.triggered = true
+		g.pending.Reset()
+		g.safeFinish = buildHeuristicRewrite(g.opts.ScaffoldStage, g.opts.Subject, g.opts.Locale)
+		return
+	}
+
 	if shouldFlushStudentBuffer(cur) {
 		g.flushPendingSafe()
 	}
@@ -414,6 +480,9 @@ func (g *StudentStreamGuard) emit(chunk string) {
 }
 
 func shouldFlushStudentBuffer(buf string) bool {
+	if hasUnclosedCodeFence(buf) {
+		return false
+	}
 	runeLen := len([]rune(buf))
 	if runeLen >= studentStreamHardMaxWindowRunes {
 		return true
@@ -427,10 +496,130 @@ func shouldFlushStudentBuffer(buf string) bool {
 	return strings.ContainsAny(buf, "。！？.!?\n")
 }
 
+// containsLatexBoxed 使用花括号深度平衡解析器检测任意嵌套层级的 \boxed{...}（如 \boxed{\frac{1}{2}}）。
+func containsLatexBoxed(text string) bool {
+	const token = `\boxed`
+	searchFrom := 0
+	for searchFrom < len(text) {
+		rel := strings.Index(text[searchFrom:], token)
+		if rel == -1 {
+			return false
+		}
+		i := searchFrom + rel + len(token)
+		// 避免误匹配 \boxedfoo 等其他命令名
+		if i < len(text) && ((text[i] >= 'a' && text[i] <= 'z') || (text[i] >= 'A' && text[i] <= 'Z')) {
+			searchFrom = i
+			continue
+		}
+		for i < len(text) && (text[i] == ' ' || text[i] == '\t' || text[i] == '\n' || text[i] == '\r') {
+			i++
+		}
+		if i >= len(text) || text[i] != '{' {
+			searchFrom = i
+			continue
+		}
+		i++ // 跳过起始 '{'
+		depth := 1
+		hasNonSpace := false
+		for i < len(text) && depth > 0 {
+			ch := text[i]
+			if ch == '\\' && i+1 < len(text) && (text[i+1] == '{' || text[i+1] == '}') {
+				hasNonSpace = true
+				i += 2
+				continue
+			}
+			switch ch {
+			case '{':
+				depth++
+				hasNonSpace = true
+			case '}':
+				depth--
+			case ' ', '\t', '\n', '\r':
+			default:
+				hasNonSpace = true
+			}
+			i++
+		}
+		if depth == 0 && hasNonSpace {
+			return true
+		}
+		searchFrom = i
+	}
+	return false
+}
+
+// hasUnclosedLatexBoxed 判断文本末尾是否存在尚未闭合的 \boxed{...}（含嵌套花括号）。
+func hasUnclosedLatexBoxed(text string) bool {
+	const token = `\boxed`
+	searchFrom := 0
+	for searchFrom < len(text) {
+		rel := strings.Index(text[searchFrom:], token)
+		if rel == -1 {
+			return false
+		}
+		i := searchFrom + rel + len(token)
+		if i < len(text) && ((text[i] >= 'a' && text[i] <= 'z') || (text[i] >= 'A' && text[i] <= 'Z')) {
+			searchFrom = i
+			continue
+		}
+		for i < len(text) && (text[i] == ' ' || text[i] == '\t' || text[i] == '\n' || text[i] == '\r') {
+			i++
+		}
+		if i >= len(text) {
+			return true
+		}
+		if text[i] != '{' {
+			searchFrom = i
+			continue
+		}
+		i++
+		depth := 1
+		for i < len(text) && depth > 0 {
+			ch := text[i]
+			if ch == '\\' && i+1 < len(text) && (text[i+1] == '{' || text[i+1] == '}') {
+				i += 2
+				continue
+			}
+			if ch == '{' {
+				depth++
+			} else if ch == '}' {
+				depth--
+			}
+			i++
+		}
+		if depth > 0 {
+			return true
+		}
+		searchFrom = i
+	}
+	return false
+}
+
+// hasUnclosedCodeFence 判断缓冲区中是否存在未闭合的三反引号围栏代码块。
+func hasUnclosedCodeFence(text string) bool {
+	return strings.Count(text, "```")%2 == 1
+}
+
+// exceedsUnclosedCodeFenceLimit 判断未闭合围栏代码块是否已超过最大安全缓冲窗口（600 字符或 15 行）。
+func exceedsUnclosedCodeFenceLimit(text string) bool {
+	if !hasUnclosedCodeFence(text) {
+		return false
+	}
+	idx := strings.LastIndex(text, "```")
+	if idx == -1 {
+		return false
+	}
+	tail := text[idx+3:]
+	return len([]rune(tail)) >= studentStreamCodeFenceMaxRunes || strings.Count(tail, "\n") >= studentStreamCodeFenceMaxLines
+}
+
 func hasUnclosedLatexOrConclusionPrefix(buf string) bool {
 	trimmed := strings.TrimSpace(buf)
 	if trimmed == "" {
 		return false
+	}
+	if hasUnclosedCodeFence(trimmed) {
+		return true
 	}
 	// Hold buffer if LaTeX display/inline delimiters or \boxed{ are not yet closed.
 	if strings.Count(trimmed, "$$")%2 == 1 {
@@ -447,10 +636,8 @@ func hasUnclosedLatexOrConclusionPrefix(buf string) bool {
 	if strings.Count(trimmed, `\(`) > strings.Count(trimmed, `\)`) {
 		return true
 	}
-	if idx := strings.LastIndex(trimmed, `\boxed{`); idx != -1 {
-		if !strings.Contains(trimmed[idx:], "}") {
-			return true
-		}
+	if hasUnclosedLatexBoxed(trimmed) {
+		return true
 	}
 	// Hold buffer briefly if it ends with a potential conclusion cue before the value arrives.
 	lower := strings.ToLower(trimmed)
