@@ -2,6 +2,11 @@ import type { AIProviderId, ClientAIProviderConfig, ClientAISettings } from "../
 
 const STORAGE_KEY = "trieduos_ai_settings_v1";
 
+export function buildAISettingsStorageKey(userId?: string | null): string {
+  const normalized = userId?.trim();
+  return normalized ? `${STORAGE_KEY}:${normalized}` : STORAGE_KEY;
+}
+
 const VALID_PROVIDERS: ReadonlySet<AIProviderId> = new Set([
   "openai",
   "gemini",
@@ -29,11 +34,12 @@ export function createDefaultAISettings(): ClientAISettings {
   };
 }
 
-export function loadClientAISettings(): ClientAISettings {
+export function loadClientAISettings(userId?: string | null): ClientAISettings {
   const defaults = createDefaultAISettings();
   if (typeof window === "undefined") return defaults;
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
+    const scopedKey = buildAISettingsStorageKey(userId);
+    const raw = window.localStorage.getItem(scopedKey);
     if (!raw) return defaults;
     const parsed = JSON.parse(raw) as Partial<ClientAISettings>;
     const providers = { ...defaults.providers };
@@ -62,10 +68,10 @@ export function loadClientAISettings(): ClientAISettings {
   }
 }
 
-export function saveClientAISettings(settings: ClientAISettings): void {
+export function saveClientAISettings(settings: ClientAISettings, userId?: string | null): void {
   if (typeof window === "undefined") return;
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+    window.localStorage.setItem(buildAISettingsStorageKey(userId), JSON.stringify(settings));
   } catch {
     // Ignore storage quota errors
   }

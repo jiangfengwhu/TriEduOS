@@ -1,15 +1,17 @@
 import { AlertTriangle, CheckCircle2, Wifi, WifiOff, X } from "lucide-react";
 import { MotionConfig } from "motion/react";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
 import type {
   AIProvidersResponse,
   AuthUser,
   ClientAISettings,
   NotificationItem,
+  SavedAccountItem,
   WorkspaceDashboardResponse,
   WorkspaceRole,
 } from "../shared/types";
-import { ConfirmProvider } from "./components/ui/ConfirmDialog";
+import { ConfirmProvider, useConfirm } from "./components/ui/ConfirmDialog";
 import { ErrorBoundary } from "./components/ui/ErrorBoundary";
 import { InlineErrorAlert } from "./components/ui/InlineErrorAlert";
 import { ContentFadeIn, WorkspaceSkeleton } from "./components/ui/Skeleton";
@@ -21,18 +23,27 @@ import {
   loadClientAISettings,
   saveClientAISettings,
 } from "./lib/ai-settings";
+import {
+  broadcastAccountSyncEvent,
+  subscribeAccountSync,
+} from "./lib/account-sync";
 import { clearSensitiveClientStorage } from "./lib/logout-cleanup";
 import {
+  ApiError,
   fetchAIProviders,
   fetchNotificationsApi,
   fetchOptionalSession,
   fetchParentUnreadSummary,
+  fetchSavedAccounts,
   fetchTeacherMessageThreads,
   fetchWorkspace,
   listAnnouncements,
   loginDemoAccount,
   logoutAccount,
+  logoutAllAccounts,
+  removeSavedAccount,
   setUnauthorizedHandler,
+  switchSavedAccount,
 } from "./lib/api";
 import {
   getLocalizedErrorInfo,
@@ -116,6 +127,9 @@ const LazyChangePasswordModal = lazy(() =>
 const LazyReAuthModal = lazy(() =>
   import("./components/ReAuthModal").then((m) => ({ default: m.ReAuthModal })),
 );
+const LazyAddAccountModal = lazy(() =>
+  import("./components/AddAccountModal").then((m) => ({ default: m.AddAccountModal })),
+);
 const LazyParentLinkChildCard = lazy(() =>
   import("./components/parent/ParentLinkChildCard").then((m) => ({
     default: m.ParentLinkChildCard,
@@ -128,11 +142,18 @@ function toWorkspaceRole(role: AuthUser["role"]): WorkspaceRole {
 }
 
 function TriEduOSAppInner() {
-  const { locale, t } = useI18n();
+  const { locale, t, pick } = useI18n();
+  const confirm = useConfirm();
   const tRef = useRef(t);
   tRef.current = t;
+  const pickRef = useRef(pick);
+  pickRef.current = pick;
 
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [savedAccounts, setSavedAccounts] = useState<SavedAccountItem[]>([]);
+  const [switchingUserId, setSwitchingUserId] = useState<string | null>(null);
+  const [addAccountOpen, setAddAccountOpen] = useState<boolean>(false);
+  const [reauthTargetAccount, setReauthTargetAccount] = useState<SavedAccountItem | null>(null);
   const [authChecking, setAuthChecking] = useState<boolean>(true);
   const [sessionExpired, setSessionExpired] = useState<boolean>(false);
   const [reauthRequired, setReauthRequired] = useState<boolean>(false);
@@ -379,6 +400,15 @@ function TriEduOSAppInner() {
     }
   }, []);
 
+  const refreshSavedAccounts = useCallback(async () => {
+    try {
+      const res = await fetchSavedAccounts();
+      setSavedAccounts(res.accounts ?? []);
+    } catch {
+      // Non-fatal: fallback renders current authUser
+    }
+  }, []);
+
   // Bootstrap session on initial load without triggering 401 console errors when unauthenticated
   useEffect(() => {
     void fetchOptionalSession()
@@ -422,18 +452,22 @@ function TriEduOSAppInner() {
               // Handled when StudentWorkspace consumes or retries loadHub
             });
           }
+          setAISettings(loadClientAISettings(res.user.id));
           setAuthUser(res.user);
+          void refreshSavedAccounts();
         } else {
           setAuthUser(null);
+          setSavedAccounts([]);
         }
       })
       .catch(() => {
         setAuthUser(null);
+        setSavedAccounts([]);
       })
       .finally(() => {
         setAuthChecking(false);
       });
-  }, []);
+  }, [refreshSavedAccounts]);
 
   // Load workspace whenever authenticated user ID or selected child changes
   const authUserId = authUser?.id ?? null;
@@ -611,71 +645,204 @@ function TriEduOSAppInner() {
 
   function handleSaveAISettings(next: ClientAISettings) {
     setAISettings(next);
-    saveClientAISettings(next);
+    saveClientAISettings(next, authUser?.id);
   }
 
-  function handleAuthenticated(user: AuthUser, options?: { resetUrl?: boolean }) {
-    clearInFlightRequests();
-    clearWorkspacePrefetch();
-    syncedChildIdRef.current = null;
-    const targetRole = toWorkspaceRole(user.role);
-    void preloadAuthenticatedShellChunks();
-    void preloadWorkspaceChunk(targetRole);
-    if (targetRole === "student") {
-      void prefetchStudentHub(user.id).catch(() => {
-        // Handled when StudentWorkspace consumes or retries loadHub
-      });
-    }
-    setSessionExpired(false);
-    setReauthRequired(false);
-    setError(null);
-    setAuthUser(user);
+  const resetLocalSignOutState = useCallback(
+    (options?: {
+      preserveInviteCodes?: boolean;
+      savedJoinCode?: string | null;
+      savedLinkCode?: string | null;
+      clearStorage?: boolean;
+    }) => {
+      workspaceAbortRef.current?.abort();
+      unreadAbortRef.current?.abort();
+      clearInFlightRequests();
+      clearWorkspacePrefetch();
+      syncedChildIdRef.current = null;
+      if (options?.clearStorage !== false) {
+        clearSensitiveClientStorage();
+      }
+      setAISettings(createDefaultAISettings());
+      if (options?.preserveInviteCodes) {
+        try {
+          if (options.savedJoinCode) {
+            window.sessionStorage.setItem(PENDING_JOIN_CODE_KEY, options.savedJoinCode);
+          }
+          if (options.savedLinkCode) {
+            window.sessionStorage.setItem(PENDING_LINK_CODE_KEY, options.savedLinkCode);
+          }
+        } catch {
+          // ignore storage errors
+        }
+        setPendingJoinCode(options.savedJoinCode ?? null);
+        setPendingLinkCode(options.savedLinkCode ?? null);
+      } else {
+        clearPendingJoinCode();
+        clearPendingLinkCode();
+      }
+      setAuthUser(null);
+      setSavedAccounts([]);
+      setDashboard(null);
+      setProvidersData(null);
+      setSelectedChildId(undefined);
+      setActiveTab("overview");
+      setActiveEntityContext(null);
+      setSessionExpired(false);
+      setReauthRequired(false);
+      setSessionRestoredNotice(false);
+      setAIModalOpen(false);
+      setChangePasswordOpen(false);
+      setAddAccountOpen(false);
+      setReauthTargetAccount(null);
+      setUnreadMessageCount(0);
+      setUnreadAttendanceCount(0);
+      setUnreadNotificationCount(0);
+      setNotificationFocus(null);
+      unreadByChildRef.current = {};
+      setUnreadByChild({});
+      setError(null);
+    },
+    [clearPendingJoinCode, clearPendingLinkCode],
+  );
 
-    // 登录后恢复未登录拦截前的深链（若角色匹配）；切换演示角色时重置回总览
-    const parsedUrl = options?.resetUrl ? {} : readCurrentWorkspaceUrl();
-    const roleMatchesUrl =
-      !options?.resetUrl && (!parsedUrl.roleHint || parsedUrl.roleHint === targetRole);
-    const nextTab = roleMatchesUrl
-      ? normalizeTabForRole(targetRole, parsedUrl.tab)
-      : "overview";
-    skipNextUrlPushRef.current = true;
-    setActiveTab(nextTab);
-    setSelectedChildId(
-      targetRole === "parent" && roleMatchesUrl ? parsedUrl.childId : undefined,
-    );
-    if (roleMatchesUrl && (parsedUrl.entityId || parsedUrl.classId)) {
-      setActiveEntityContext({
-        entityType: parsedUrl.entityType,
-        entityId: parsedUrl.entityId,
-        classId: parsedUrl.classId,
-      });
-      if (parsedUrl.entityId) {
-        setNotificationFocus({
-          tab: nextTab,
-          targetEntityId: parsedUrl.entityId,
-          childStudentId: targetRole === "parent" ? (parsedUrl.childId ?? null) : null,
-          category: null,
-          seq: Date.now(),
+  const handleAuthenticated = useCallback(
+    (
+      user: AuthUser,
+      options?: {
+        resetUrl?: boolean;
+        fromSync?: boolean;
+        accounts?: SavedAccountItem[];
+        broadcastType?: "ACCOUNT_SWITCHED" | "ACCOUNT_ADDED";
+      },
+    ) => {
+      workspaceAbortRef.current?.abort();
+      unreadAbortRef.current?.abort();
+      clearInFlightRequests();
+      clearWorkspacePrefetch();
+      syncedChildIdRef.current = null;
+      const targetRole = toWorkspaceRole(user.role);
+      void preloadAuthenticatedShellChunks();
+      void preloadWorkspaceChunk(targetRole);
+      if (targetRole === "student") {
+        void prefetchStudentHub(user.id).catch(() => {
+          // Handled when StudentWorkspace consumes or retries loadHub
         });
       }
-    } else {
-      setActiveEntityContext(null);
-    }
-    setDashboard(null);
-  }
+      setAISettings(loadClientAISettings(user.id));
+      setSessionExpired(false);
+      setReauthRequired(false);
+      setSessionRestoredNotice(false);
+      setAIModalOpen(false);
+      setChangePasswordOpen(false);
+      setAddAccountOpen(false);
+      setReauthTargetAccount(null);
+      setProvidersData(null);
+      setUnreadMessageCount(0);
+      setUnreadAttendanceCount(0);
+      setUnreadNotificationCount(0);
+      unreadByChildRef.current = {};
+      setUnreadByChild({});
+      setError(null);
+      setAuthUser(user);
+
+      if (options?.accounts) {
+        setSavedAccounts(options.accounts);
+      } else {
+        void refreshSavedAccounts();
+      }
+
+      if (!options?.fromSync) {
+        broadcastAccountSyncEvent({
+          type: options?.broadcastType ?? "ACCOUNT_SWITCHED",
+          activeUserId: user.id,
+        });
+      }
+
+      // 登录后恢复未登录拦截前的深链（若角色匹配）；切换账号/演示角色时重置回目标角色默认总览
+      const parsedUrl = options?.resetUrl ? {} : readCurrentWorkspaceUrl();
+      const roleMatchesUrl =
+        !options?.resetUrl && (!parsedUrl.roleHint || parsedUrl.roleHint === targetRole);
+      const nextTab = roleMatchesUrl
+        ? normalizeTabForRole(targetRole, parsedUrl.tab)
+        : "overview";
+      skipNextUrlPushRef.current = true;
+      setActiveTab(nextTab);
+      setSelectedChildId(
+        targetRole === "parent" && roleMatchesUrl ? parsedUrl.childId : undefined,
+      );
+      if (roleMatchesUrl && (parsedUrl.entityId || parsedUrl.classId)) {
+        setActiveEntityContext({
+          entityType: parsedUrl.entityType,
+          entityId: parsedUrl.entityId,
+          classId: parsedUrl.classId,
+        });
+        if (parsedUrl.entityId) {
+          setNotificationFocus({
+            tab: nextTab,
+            targetEntityId: parsedUrl.entityId,
+            childStudentId: targetRole === "parent" ? (parsedUrl.childId ?? null) : null,
+            category: null,
+            seq: Date.now(),
+          });
+        }
+      } else {
+        setActiveEntityContext(null);
+        setNotificationFocus(null);
+      }
+      setDashboard(null);
+    },
+    [refreshSavedAccounts],
+  );
+
+  // Cross-tab account synchronization: keep all same-origin tabs aligned on switch/add/remove/logout
+  useEffect(() => {
+    return subscribeAccountSync((msg) => {
+      void fetchOptionalSession()
+        .then((sessionRes) => {
+          if (!sessionRes.authenticated || !sessionRes.user) {
+            if (authUserRef.current) {
+              resetLocalSignOutState({ clearStorage: false });
+              toast.info(tRef.current.auth.signedOutFromOtherTabToast);
+            } else {
+              setSavedAccounts([]);
+            }
+            return;
+          }
+          const serverUser = sessionRes.user;
+          if (!authUserRef.current || authUserRef.current.id !== serverUser.id) {
+            handleAuthenticated(serverUser, { resetUrl: true, fromSync: true });
+            const nextName =
+              pickRef.current(serverUser.displayName, serverUser.displayNameEn) ||
+              serverUser.email;
+            toast.info(
+              tRef.current.auth.switchedFromOtherTabToast.replace("{name}", nextName),
+            );
+            return;
+          }
+          if (msg.type === "ACCOUNT_REMOVED" || msg.type === "ACCOUNT_ADDED") {
+            void refreshSavedAccounts();
+          }
+        })
+        .catch(() => {
+          // Ignore transient network errors during background tab sync
+        });
+    });
+  }, [handleAuthenticated, refreshSavedAccounts, resetLocalSignOutState]);
 
   function handleReauthenticated(user: AuthUser) {
     clearInFlightRequests();
     setReauthRequired(false);
     setSessionExpired(false);
     setError(null);
+    void refreshSavedAccounts();
     // Keep same-account workspace mounted without clearing dashboard or activeTab
     if (authUser && user.id === authUser.id) {
       setSessionRestoredNotice(true);
       return;
     }
     setSessionRestoredNotice(false);
-    handleAuthenticated(user);
+    handleAuthenticated(user, { resetUrl: true });
   }
 
   useEffect(() => {
@@ -696,10 +863,103 @@ function TriEduOSAppInner() {
     }
   }
 
+  async function handleSwitchSavedAccount(account: SavedAccountItem) {
+    if (account.isCurrent || switchingUserId) return;
+    if (account.status === "expired") {
+      setReauthTargetAccount(account);
+      setAddAccountOpen(true);
+      return;
+    }
+    setSwitchingUserId(account.userId);
+    setError(null);
+    try {
+      const res = await switchSavedAccount(account.userId);
+      handleAuthenticated(res.user, {
+        resetUrl: true,
+        accounts: res.accounts,
+        broadcastType: "ACCOUNT_SWITCHED",
+      });
+      const nextName = pick(res.user.displayName, res.user.displayNameEn) || res.user.email;
+      toast.success(t.auth.switchedAccountToast.replace("{name}", nextName));
+    } catch (err) {
+      if (err instanceof ApiError && err.code === "ACCOUNT_SESSION_EXPIRED") {
+        void refreshSavedAccounts();
+        const details = err.details ?? {};
+        setReauthTargetAccount({
+          ...account,
+          email: typeof details.email === "string" ? details.email : account.email,
+          displayName:
+            typeof details.displayName === "string"
+              ? details.displayName
+              : account.displayName,
+          displayNameEn:
+            typeof details.displayNameEn === "string"
+              ? details.displayNameEn
+              : account.displayNameEn,
+          status: "expired",
+        });
+        setAddAccountOpen(true);
+      } else {
+        setError(getLocalizedErrorInfo(err, t, t.common.actionFailed));
+      }
+    } finally {
+      setSwitchingUserId(null);
+    }
+  }
+
+  async function handleRemoveSavedAccount(account: SavedAccountItem) {
+    if (switchingUserId) return;
+    setSwitchingUserId(account.userId);
+    try {
+      const res = await removeSavedAccount(account.userId);
+      const removedName = pick(account.displayName, account.displayNameEn) || account.email;
+      if (account.isCurrent) {
+        if (res.switchedToUser) {
+          handleAuthenticated(res.switchedToUser, {
+            resetUrl: true,
+            accounts: res.accounts,
+            broadcastType: "ACCOUNT_SWITCHED",
+          });
+        } else {
+          resetLocalSignOutState();
+          broadcastAccountSyncEvent({ type: "SIGNED_OUT", activeUserId: null });
+        }
+      } else {
+        if (res.accounts) {
+          setSavedAccounts(res.accounts);
+        } else {
+          void refreshSavedAccounts();
+        }
+        broadcastAccountSyncEvent({
+          type: "ACCOUNT_REMOVED",
+          activeUserId: authUserRef.current?.id ?? null,
+          removedUserId: account.userId,
+        });
+      }
+      toast.success(t.auth.removedAccountToast.replace("{name}", removedName));
+    } catch (err) {
+      setError(getLocalizedErrorInfo(err, t, t.common.actionFailed));
+    } finally {
+      setSwitchingUserId(null);
+    }
+  }
+
+  function handleOpenAddAccount() {
+    setReauthTargetAccount(null);
+    setAddAccountOpen(true);
+  }
+
+  function handleAccountAdded(user: AuthUser) {
+    handleAuthenticated(user, { resetUrl: true, broadcastType: "ACCOUNT_ADDED" });
+    const nextName = pick(user.displayName, user.displayNameEn) || user.email;
+    toast.success(t.auth.switchedAccountToast.replace("{name}", nextName));
+  }
+
   async function handleSignOut(options?: { preserveInviteCodes?: boolean }) {
     const preserveInviteCodes = Boolean(options?.preserveInviteCodes);
     const savedJoinCode = preserveInviteCodes ? pendingJoinCode : null;
     const savedLinkCode = preserveInviteCodes ? pendingLinkCode : null;
+    const shouldAutoSwitch = !preserveInviteCodes && savedAccounts.length > 1;
 
     workspaceAbortRef.current?.abort();
     unreadAbortRef.current?.abort();
@@ -707,48 +967,46 @@ function TriEduOSAppInner() {
     clearWorkspacePrefetch();
     syncedChildIdRef.current = null;
     try {
-      await logoutAccount();
+      const res = await logoutAccount({ autoSwitch: shouldAutoSwitch });
+      if (shouldAutoSwitch && res.nextUser) {
+        handleAuthenticated(res.nextUser, {
+          resetUrl: true,
+          accounts: res.accounts,
+          broadcastType: "ACCOUNT_SWITCHED",
+        });
+        const nextName =
+          pick(res.nextUser.displayName, res.nextUser.displayNameEn) || res.nextUser.email;
+        toast.success(t.auth.switchedAccountToast.replace("{name}", nextName));
+        return;
+      }
     } catch {
       // Ignore network errors on logout
-    } finally {
-      clearSensitiveClientStorage();
-      setAISettings(createDefaultAISettings());
-      if (preserveInviteCodes) {
-        try {
-          if (savedJoinCode) {
-            window.sessionStorage.setItem(PENDING_JOIN_CODE_KEY, savedJoinCode);
-          }
-          if (savedLinkCode) {
-            window.sessionStorage.setItem(PENDING_LINK_CODE_KEY, savedLinkCode);
-          }
-        } catch {
-          // ignore storage errors
-        }
-        setPendingJoinCode(savedJoinCode);
-        setPendingLinkCode(savedLinkCode);
-      } else {
-        clearPendingJoinCode();
-        clearPendingLinkCode();
-      }
-      setAuthUser(null);
-      setDashboard(null);
-      setProvidersData(null);
-      setSelectedChildId(undefined);
-      setActiveTab("overview");
-      setActiveEntityContext(null);
-      setSessionExpired(false);
-      setReauthRequired(false);
-      setSessionRestoredNotice(false);
-      setAIModalOpen(false);
-      setChangePasswordOpen(false);
-      setUnreadMessageCount(0);
-      setUnreadAttendanceCount(0);
-      setUnreadNotificationCount(0);
-      setNotificationFocus(null);
-      unreadByChildRef.current = {};
-      setUnreadByChild({});
-      setError(null);
     }
+    resetLocalSignOutState({
+      preserveInviteCodes,
+      savedJoinCode,
+      savedLinkCode,
+      clearStorage: true,
+    });
+    broadcastAccountSyncEvent({ type: "SIGNED_OUT", activeUserId: null });
+  }
+
+  async function handleSignOutAll() {
+    const confirmed = await confirm({
+      title: t.auth.signOutAllConfirmTitle,
+      description: t.auth.signOutAllConfirmDesc,
+      confirmLabel: t.auth.signOutAllAccounts,
+      cancelLabel: t.auth.addAccountCancel,
+      variant: "danger",
+    });
+    if (!confirmed) return;
+    try {
+      await logoutAllAccounts();
+    } catch {
+      // Ignore network errors on logout-all
+    }
+    resetLocalSignOutState({ clearStorage: true });
+    broadcastAccountSyncEvent({ type: "SIGNED_OUT", activeUserId: null });
   }
 
   const handleChangeTab = useCallback((nextTab: string) => {
@@ -903,6 +1161,12 @@ function TriEduOSAppInner() {
         role={role}
         onSwitchDemoRole={(nextRole) => void handleSwitchDemoRole(nextRole)}
         onSignOut={() => void handleSignOut()}
+        onSignOutAll={() => void handleSignOutAll()}
+        savedAccounts={savedAccounts}
+        switchingUserId={switchingUserId}
+        onSwitchAccount={(acc) => void handleSwitchSavedAccount(acc)}
+        onAddAccount={handleOpenAddAccount}
+        onRemoveAccount={(acc) => void handleRemoveSavedAccount(acc)}
         activeTab={activeTab}
         onChangeTab={handleChangeTab}
         dashboard={dashboard}
@@ -1139,6 +1403,35 @@ function TriEduOSAppInner() {
                 void loadWorkspace(role, selectedChildId);
               }}
               onSignOut={() => void handleSignOut()}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      )}
+
+      {addAccountOpen && (
+        <ErrorBoundary
+          resetKeys={[addAccountOpen, reauthTargetAccount?.userId ?? "", locale]}
+          title={locale === "en" ? "Add account dialog failed to load" : "添加账号弹窗加载失败"}
+          description={
+            locale === "en"
+              ? "This dialog encountered an error and was safely isolated. Your current account remains active."
+              : "已隔离本次弹窗异常，当前账号会话不受影响。"
+          }
+          retryLabel={locale === "en" ? "Close Dialog" : "关闭弹窗"}
+          onReset={() => {
+            setAddAccountOpen(false);
+            setReauthTargetAccount(null);
+          }}
+        >
+          <Suspense fallback={null}>
+            <LazyAddAccountModal
+              open={addAccountOpen}
+              reauthTarget={reauthTargetAccount}
+              onClose={() => {
+                setAddAccountOpen(false);
+                setReauthTargetAccount(null);
+              }}
+              onAccountAdded={handleAccountAdded}
             />
           </Suspense>
         </ErrorBoundary>

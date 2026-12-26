@@ -67,6 +67,10 @@ type preInviteRedeemer interface {
 	RedeemPreInvitesForStudent(ctx context.Context, studentUserID, lowerEmail string) ([]string, error)
 }
 
+type VaultSessionStore interface {
+	ResolveVaultSessionsByHashes(ctx context.Context, tokenHashes []string) ([]repository.VaultSessionRow, error)
+}
+
 type classRosterLookupStore interface {
 	IsTeacherOfClass(ctx context.Context, user *auth.AuthUser, classID string) (bool, error)
 	ListClassStudents(ctx context.Context, classID string) ([]repository.ClassStudentSummary, error)
@@ -167,6 +171,27 @@ type UserSessionSummary struct {
 type ActiveSessionsResponse struct {
 	Sessions []UserSessionSummary `json:"sessions"`
 	IsDemo   bool                 `json:"isDemo"`
+}
+
+type SavedAccountSummary struct {
+	UserID        string `json:"userId"`
+	Email         string `json:"email"`
+	DisplayName   string `json:"displayName"`
+	DisplayNameEn string `json:"displayNameEn"`
+	Role          string `json:"role"`
+	SchoolID      string `json:"schoolId"`
+	SchoolName    string `json:"schoolName"`
+	SchoolNameEn  string `json:"schoolNameEn"`
+	AvatarKey     string `json:"avatarKey,omitempty"`
+	IsDemo        bool   `json:"isDemo,omitempty"`
+	IsCurrent     bool   `json:"isCurrent"`
+	Status        string `json:"status"` // "active" | "expired"
+	ExpiresAt     string `json:"expiresAt,omitempty"`
+}
+
+type SavedAccountsResponse struct {
+	Accounts     []SavedAccountSummary `json:"accounts"`
+	ActiveUserID string                `json:"activeUserId,omitempty"`
 }
 
 type PasswordResetRequestResult struct {
@@ -329,6 +354,214 @@ func (s *AuthService) RevokeSession(ctx context.Context, rawToken string) error 
 		return nil
 	}
 	return s.authRepo.RevokeSessionByHash(ctx, auth.HashSessionToken(rawToken), s.now())
+}
+
+func (s *AuthService) RevokeSessionsByTokens(ctx context.Context, rawTokens []string) error {
+	now := s.now()
+	seen := make(map[string]struct{}, len(rawTokens))
+	for _, raw := range rawTokens {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		hash := auth.HashSessionToken(trimmed)
+		if _, dup := seen[hash]; dup {
+			continue
+		}
+		seen[hash] = struct{}{}
+		if err := s.authRepo.RevokeSessionByHash(ctx, hash, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *AuthService) resolveVaultRowsByHash(ctx context.Context, entries []auth.VaultEntry) (map[string]repository.VaultSessionRow, error) {
+	result := make(map[string]repository.VaultSessionRow, len(entries))
+	if len(entries) == 0 {
+		return result, nil
+	}
+	store, ok := s.authRepo.(VaultSessionStore)
+	if !ok {
+		return result, nil
+	}
+	hashes := make([]string, 0, len(entries))
+	seen := make(map[string]struct{}, len(entries))
+	for _, entry := range entries {
+		tok := strings.TrimSpace(entry.Token)
+		if tok == "" {
+			continue
+		}
+		h := auth.HashSessionToken(tok)
+		if _, dup := seen[h]; dup {
+			continue
+		}
+		seen[h] = struct{}{}
+		hashes = append(hashes, h)
+	}
+	if len(hashes) == 0 {
+		return result, nil
+	}
+	rows, err := store.ResolveVaultSessionsByHashes(ctx, hashes)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		result[row.TokenHash] = row
+	}
+	return result, nil
+}
+
+func isVaultRowActive(row repository.VaultSessionRow, now time.Time) bool {
+	return row.RevokedAt == nil && row.ExpiresAt.After(now) && row.UserStatus == "active"
+}
+
+func toSavedAccountSummary(row repository.VaultSessionRow, activeHash string, now time.Time) SavedAccountSummary {
+	active := isVaultRowActive(row, now)
+	status := "expired"
+	if active {
+		status = "active"
+	}
+	isCurrent := active && activeHash != "" && row.TokenHash == activeHash
+	return SavedAccountSummary{
+		UserID:        row.User.ID,
+		Email:         row.User.Email,
+		DisplayName:   row.User.DisplayName,
+		DisplayNameEn: row.User.DisplayNameEn,
+		Role:          row.User.Role,
+		SchoolID:      row.User.SchoolID,
+		SchoolName:    row.SchoolName,
+		SchoolNameEn:  row.SchoolNameEn,
+		AvatarKey:     row.User.AvatarKey,
+		IsDemo:        row.User.IsDemo,
+		IsCurrent:     isCurrent,
+		Status:        status,
+		ExpiresAt:     repository.FormatISO(row.ExpiresAt),
+	}
+}
+
+func (s *AuthService) ListSavedAccounts(
+	ctx context.Context,
+	entries []auth.VaultEntry,
+	activeToken string,
+) (*SavedAccountsResponse, error) {
+	now := s.now()
+	activeHash := ""
+	if strings.TrimSpace(activeToken) != "" {
+		activeHash = auth.HashSessionToken(strings.TrimSpace(activeToken))
+	}
+
+	rowsByHash, err := s.resolveVaultRowsByHash(ctx, entries)
+	if err != nil {
+		return nil, err
+	}
+
+	currentAccounts := make([]SavedAccountSummary, 0, 1)
+	otherAccounts := make([]SavedAccountSummary, 0, len(entries))
+	seenUsers := make(map[string]struct{}, len(entries))
+	activeUserID := ""
+
+	for _, entry := range entries {
+		h := auth.HashSessionToken(strings.TrimSpace(entry.Token))
+		row, ok := rowsByHash[h]
+		if !ok {
+			continue
+		}
+		if _, dup := seenUsers[row.User.ID]; dup {
+			continue
+		}
+		seenUsers[row.User.ID] = struct{}{}
+		summary := toSavedAccountSummary(row, activeHash, now)
+		if summary.IsCurrent {
+			activeUserID = summary.UserID
+			currentAccounts = append(currentAccounts, summary)
+		} else {
+			otherAccounts = append(otherAccounts, summary)
+		}
+	}
+
+	accounts := make([]SavedAccountSummary, 0, len(currentAccounts)+len(otherAccounts))
+	accounts = append(accounts, currentAccounts...)
+	accounts = append(accounts, otherAccounts...)
+
+	return &SavedAccountsResponse{
+		Accounts:     accounts,
+		ActiveUserID: activeUserID,
+	}, nil
+}
+
+func (s *AuthService) ResolveSwitchAccount(
+	ctx context.Context,
+	entries []auth.VaultEntry,
+	targetUserID string,
+) (*auth.AuthUser, string, error) {
+	uid := strings.TrimSpace(targetUserID)
+	if uid == "" {
+		return nil, "", apierror.BadRequest("VALIDATION_ERROR", "Target userId is required")
+	}
+	entry, found := auth.FindVaultEntry(entries, uid)
+	if !found {
+		return nil, "", apierror.NotFound("ACCOUNT_NOT_FOUND", "Target account is not saved in this browser")
+	}
+
+	rowsByHash, err := s.resolveVaultRowsByHash(ctx, []auth.VaultEntry{*entry})
+	if err != nil {
+		return nil, "", err
+	}
+	h := auth.HashSessionToken(entry.Token)
+	row, ok := rowsByHash[h]
+	if !ok {
+		return nil, "", apierror.Unauthorized("ACCOUNT_SESSION_EXPIRED", "Target account session has expired. Please sign in again.")
+	}
+
+	now := s.now()
+	if !isVaultRowActive(row, now) {
+		return nil, "", apierror.WithDetails(
+			http.StatusUnauthorized,
+			"ACCOUNT_SESSION_EXPIRED",
+			"Target account session has expired or was revoked. Please sign in again.",
+			map[string]any{
+				"userId":        row.User.ID,
+				"email":         row.User.Email,
+				"displayName":   row.User.DisplayName,
+				"displayNameEn": row.User.DisplayNameEn,
+				"role":          row.User.Role,
+				"schoolId":      row.User.SchoolID,
+				"schoolName":    row.SchoolName,
+				"schoolNameEn":  row.SchoolNameEn,
+				"isDemo":        row.User.IsDemo,
+			},
+		)
+	}
+
+	user := row.User
+	return &user, entry.Token, nil
+}
+
+func (s *AuthService) ResolveFirstActiveAccount(
+	ctx context.Context,
+	entries []auth.VaultEntry,
+) (*auth.AuthUser, string, error) {
+	if len(entries) == 0 {
+		return nil, "", nil
+	}
+	rowsByHash, err := s.resolveVaultRowsByHash(ctx, entries)
+	if err != nil {
+		return nil, "", err
+	}
+	now := s.now()
+	for _, entry := range entries {
+		h := auth.HashSessionToken(strings.TrimSpace(entry.Token))
+		row, ok := rowsByHash[h]
+		if !ok {
+			continue
+		}
+		if isVaultRowActive(row, now) {
+			u := row.User
+			return &u, entry.Token, nil
+		}
+	}
+	return nil, "", nil
 }
 
 func (s *AuthService) UpdateUserProfile(ctx context.Context, user *auth.AuthUser, input UpdateProfileInput) (*auth.AuthUser, error) {
