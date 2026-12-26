@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"math"
 	"slices"
 	"strings"
@@ -15,11 +16,16 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 )
 
+type studentClassBehaviorProvider interface {
+	GetStudentClassBehaviorProfile(ctx context.Context, classID, studentUserID string, limit int) (*repository.StudentClassBehaviorProfile, error)
+}
+
 type TeacherWorkflowService struct {
-	repo        *repository.TeacherWorkflowRepository
-	asgRepo     *repository.AssignmentRepository
-	classRepo   *repository.ClassRepository
-	textbookSvc *TextbookService
+	repo         *repository.TeacherWorkflowRepository
+	asgRepo      *repository.AssignmentRepository
+	classRepo    *repository.ClassRepository
+	textbookSvc  *TextbookService
+	behaviorRepo studentClassBehaviorProvider
 }
 
 func NewTeacherWorkflowService(
@@ -33,6 +39,64 @@ func NewTeacherWorkflowService(
 		asgRepo:     asgRepo,
 		classRepo:   classRepo,
 		textbookSvc: textbookSvc,
+	}
+}
+
+func (s *TeacherWorkflowService) SetBehaviorRepository(behaviorRepo *repository.BehaviorRepository) {
+	if behaviorRepo == nil {
+		s.behaviorRepo = nil
+		return
+	}
+	s.behaviorRepo = behaviorRepo
+}
+
+// AggregateStudentProfile360Behavior aggregates classroom behavior points & recent logs
+// for a student within a class, degrading gracefully to an empty summary on query error.
+func AggregateStudentProfile360Behavior(
+	ctx context.Context,
+	provider studentClassBehaviorProvider,
+	classID, studentID string,
+) map[string]any {
+	empty := map[string]any{
+		"totalPoints":    0,
+		"positiveCount":  0,
+		"needsWorkCount": 0,
+		"recentLogs":     make([]map[string]any, 0),
+	}
+	if provider == nil {
+		return empty
+	}
+	profile, err := provider.GetStudentClassBehaviorProfile(ctx, classID, studentID, 10)
+	if err != nil {
+		slog.Default().LogAttrs(ctx, slog.LevelWarn, "student_profile360_behavior_lookup_failed",
+			slog.String("class_id", classID),
+			slog.String("student_id", studentID),
+			slog.String("error", err.Error()),
+		)
+		return empty
+	}
+	if profile == nil {
+		return empty
+	}
+	recentLogs := make([]map[string]any, 0, len(profile.RecentLogs))
+	for _, item := range profile.RecentLogs {
+		recentLogs = append(recentLogs, map[string]any{
+			"id":            item.ID,
+			"labelZh":       item.LabelZh,
+			"labelEn":       item.LabelEn,
+			"category":      item.Category,
+			"delta":         item.Delta,
+			"comment":       item.Comment,
+			"teacherName":   item.TeacherName,
+			"teacherNameEn": item.TeacherNameEn,
+			"createdAt":     item.CreatedAt,
+		})
+	}
+	return map[string]any{
+		"totalPoints":    profile.TotalPoints,
+		"positiveCount":  profile.PositiveCount,
+		"needsWorkCount": profile.NeedsWorkCount,
+		"recentLogs":     recentLogs,
 	}
 }
 
@@ -971,11 +1035,14 @@ func (s *TeacherWorkflowService) GetStudentProfile360(ctx context.Context, user 
 		pRows.Close()
 	}
 
+	// 7. Classroom behavior points summary & recent 10 logs (graceful local degradation on error)
+	behaviorSummary := AggregateStudentProfile360Behavior(ctx, s.behaviorRepo, classID, studentID)
+
 	return map[string]any{
-		"classId":       classID,
-		"className":     className,
-		"classNameEn":   classNameEn,
-		"classSubject":  classSubject,
+		"classId":      classID,
+		"className":    className,
+		"classNameEn":  classNameEn,
+		"classSubject": classSubject,
 		"student": map[string]any{
 			"studentId":     studentID,
 			"displayName":   stuName,
@@ -987,12 +1054,13 @@ func (s *TeacherWorkflowService) GetStudentProfile360(ctx context.Context, user 
 			"summary": attSummary,
 			"recent":  attRecent,
 		},
-		"mistakes":      mistakes,
+		"behavior": behaviorSummary,
+		"mistakes": mistakes,
 		"knowledgeGraph": map[string]any{
 			"summary":   kgSummary,
 			"weakNodes": weakNodes,
 		},
-		"linkedParents": linkedParents,
+		"linkedParents":   linkedParents,
 		"hasLinkedParent": len(linkedParents) > 0,
 	}, nil
 }

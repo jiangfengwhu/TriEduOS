@@ -3537,6 +3537,25 @@ export interface StudentProfile360LinkedParent {
   relationship: string;
 }
 
+export interface StudentProfile360BehaviorLog {
+  id: string;
+  labelZh: string;
+  labelEn?: string;
+  category: BehaviorCategory;
+  delta: number;
+  comment?: string;
+  teacherName?: string;
+  teacherNameEn?: string;
+  createdAt: string;
+}
+
+export interface StudentProfile360Behavior {
+  totalPoints: number;
+  positiveCount: number;
+  needsWorkCount: number;
+  recentLogs: StudentProfile360BehaviorLog[];
+}
+
 export interface StudentProfile360Response {
   classId: string;
   className: string;
@@ -3561,6 +3580,7 @@ export interface StudentProfile360Response {
       noteZh?: string;
     }>;
   };
+  behavior?: StudentProfile360Behavior;
   mistakes: StudentProfile360MistakeItem[];
   weakKnowledgeNodes: StudentProfile360WeakNode[];
   knowledgeGraphSummary?: {

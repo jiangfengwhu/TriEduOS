@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   AlertCircle,
+  Award,
   BookOpen,
   CalendarCheck,
   FilePlus2,
@@ -12,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { fetchStudentProfile360Api, sendTeacherThreadMessageApi } from "../../lib/api";
+import { formatLocalDateTime } from "../../lib/datetime";
 import { TutorReviewSection } from "../tutor/TutorReviewSection";
 import { Sheet } from "../ui/Sheet";
 import type {
@@ -28,6 +30,7 @@ interface StudentProfile360DrawerProps {
   onClose: () => void;
   onGoToParentLinkCode?: (studentId: string) => void;
   onCreateRemediationAssignment?: (draft: LessonPlanToAssignmentDraft) => void;
+  initialProfile?: StudentProfile360Response | null;
 }
 
 export function StudentProfile360Drawer({
@@ -38,12 +41,13 @@ export function StudentProfile360Drawer({
   onClose,
   onGoToParentLinkCode,
   onCreateRemediationAssignment,
+  initialProfile = null,
 }: StudentProfile360DrawerProps) {
   const zh = locale === "zh-CN";
   const isDrawerOpen = Boolean(open && classId && studentId);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [profile, setProfile] = useState<StudentProfile360Response | null>(null);
+  const [profile, setProfile] = useState<StudentProfile360Response | null>(initialProfile);
 
   // Quick parent contact state
   const [showContactBox, setShowContactBox] = useState(false);
@@ -54,6 +58,16 @@ export function StudentProfile360Drawer({
 
   useEffect(() => {
     if (!open || !classId || !studentId) return;
+    if (
+      initialProfile &&
+      initialProfile.classId === classId &&
+      initialProfile.student.studentId === studentId
+    ) {
+      setProfile(initialProfile);
+      setLoading(false);
+      setErrorMsg(null);
+      return;
+    }
     const controller = new AbortController();
     setLoading(true);
     setErrorMsg(null);
@@ -92,7 +106,7 @@ export function StudentProfile360Drawer({
       .finally(() => setLoading(false));
 
     return () => controller.abort();
-  }, [open, classId, studentId, zh]);
+  }, [open, classId, studentId, zh, initialProfile]);
 
   if (!open || !classId || !studentId) return null;
 
@@ -242,6 +256,111 @@ export function StudentProfile360Drawer({
                   </div>
                 </div>
               </section>
+
+              {/* 1.5 Classroom Behavior Performance */}
+              {(() => {
+                const behavior = profile.behavior ?? {
+                  totalPoints: 0,
+                  positiveCount: 0,
+                  needsWorkCount: 0,
+                  recentLogs: [],
+                };
+                const totalLabel =
+                  behavior.totalPoints > 0
+                    ? `+${behavior.totalPoints}`
+                    : String(behavior.totalPoints);
+                return (
+                  <section
+                    data-testid="profile360-behavior-section"
+                    className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-4"
+                  >
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2 text-sm font-semibold text-[var(--ink-primary)]">
+                        <Award className="h-4 w-4 text-[var(--role-soft-ink)]" />
+                        {zh ? "课堂行为表现" : "Classroom Behavior"}
+                      </div>
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 text-xs font-semibold tabular-nums ${
+                          behavior.totalPoints >= 0
+                            ? "bg-emerald-50 text-emerald-700"
+                            : "bg-amber-50 text-amber-800"
+                        }`}
+                      >
+                        {zh ? `累计 ${totalLabel} 分` : `Total ${totalLabel} pts`}
+                      </span>
+                    </div>
+
+                    <div className="mt-3 grid grid-cols-3 gap-2 text-center tabular-nums">
+                      <div className="rounded-lg bg-[var(--surface-muted)] p-2">
+                        <div className="text-lg font-bold text-[var(--ink-primary)]">{totalLabel}</div>
+                        <div className="text-[11px] text-[var(--ink-muted)]">
+                          {zh ? "课堂总分" : "Total Points"}
+                        </div>
+                      </div>
+                      <div className="rounded-lg bg-[var(--surface-muted)] p-2">
+                        <div className="text-lg font-bold text-emerald-700">{behavior.positiveCount}</div>
+                        <div className="text-[11px] text-[var(--ink-muted)]">
+                          {zh ? "正向激励" : "Positive"}
+                        </div>
+                      </div>
+                      <div className="rounded-lg bg-[var(--surface-muted)] p-2">
+                        <div className="text-lg font-bold text-amber-600">{behavior.needsWorkCount}</div>
+                        <div className="text-[11px] text-[var(--ink-muted)]">
+                          {zh ? "成长提醒" : "Growth Notes"}
+                        </div>
+                      </div>
+                    </div>
+
+                    {behavior.recentLogs.length === 0 ? (
+                      <div className="mt-3 rounded-lg border border-[var(--surface-border-subtle)] bg-[var(--surface-muted)]/60 px-3 py-3 text-center text-xs text-[var(--ink-muted)]">
+                        {zh
+                          ? "该生在本班暂无课堂行为积分记录，可在课堂互动工具箱中快速加分或记录成长提醒。"
+                          : "No classroom behavior records yet for this student in this class."}
+                      </div>
+                    ) : (
+                      <ul className="mt-3 max-h-56 space-y-1.5 overflow-y-auto">
+                        {behavior.recentLogs.slice(0, 10).map((log) => {
+                          const isPositive = log.category === "positive";
+                          const deltaText = log.delta > 0 ? `+${log.delta}` : String(log.delta);
+                          const teacherLabel = zh
+                            ? log.teacherName || ""
+                            : log.teacherNameEn || log.teacherName || "";
+                          return (
+                            <li
+                              key={log.id}
+                              className="flex items-start justify-between gap-2 rounded-lg border border-[var(--surface-border-subtle)] bg-[var(--surface-muted)] px-2.5 py-2 text-xs"
+                            >
+                              <div className="min-w-0">
+                                <div className="font-medium text-[var(--ink-primary)]">
+                                  {zh ? log.labelZh : log.labelEn || log.labelZh}
+                                </div>
+                                {log.comment && (
+                                  <p className="mt-0.5 text-[11px] text-[var(--ink-secondary)]">
+                                    {log.comment}
+                                  </p>
+                                )}
+                                <p className="mt-0.5 text-[10px] text-[var(--ink-muted)] tabular-nums">
+                                  {teacherLabel ? `${teacherLabel} · ` : ""}
+                                  {formatLocalDateTime(log.createdAt, locale)}
+                                </p>
+                              </div>
+                              <span
+                                className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-bold tabular-nums ${
+                                  isPositive
+                                    ? "bg-emerald-100 text-emerald-700"
+                                    : "bg-amber-100 text-amber-800"
+                                }`}
+                              >
+                                {deltaText}
+                              </span>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+                  </section>
+                );
+              })()}
 
               {/* 2. Recent Scores vs Class Avg */}
               <section className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-4">
