@@ -2,7 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
 import { ErrorBoundary } from "./components/ui/ErrorBoundary";
-import { initErrorReporter, reportError } from "./lib/errorReporter";
+import { initErrorReporter, isErrorReportedByBoundary, reportError } from "./lib/errorReporter";
 import "./index.css";
 
 initErrorReporter();
@@ -32,6 +32,7 @@ createRoot(document.getElementById("root")!, {
     reportReactRootError("ReactUncaughtError", error, errorInfo.componentStack);
   },
   onCaughtError: (error, errorInfo) => {
+    if (isErrorReportedByBoundary(error)) return;
     reportReactRootError("ReactCaughtError", error, errorInfo.componentStack);
   },
   onRecoverableError: (error, errorInfo) => {

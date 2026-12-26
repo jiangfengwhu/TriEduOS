@@ -1191,7 +1191,17 @@ export async function uploadStorageFile(
   } catch (err) {
     cleanup();
     if (timedOut && !payload.signal?.aborted) {
-      throw new ApiError(408, "File upload timed out", "REQUEST_TIMEOUT");
+      const timeoutErr = new ApiError(408, "File upload timed out", "REQUEST_TIMEOUT");
+      reportApiError({
+        path: `${API_BASE}/storage/upload`,
+        method: "POST",
+        status: 408,
+        code: "REQUEST_TIMEOUT",
+        message: timeoutErr.message,
+        durationMs: Date.now() - startedAt,
+        error: timeoutErr,
+      });
+      throw timeoutErr;
     }
     if (payload.signal?.aborted || isAbortLikeError(err)) {
       throw err;

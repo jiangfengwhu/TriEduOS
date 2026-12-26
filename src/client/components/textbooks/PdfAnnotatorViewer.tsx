@@ -65,6 +65,7 @@ import {
   submitDocumentOcrPageApi,
 } from "../../lib/api";
 import { renderPdfPageToImageDataUrl } from "../../lib/client-doc-parser";
+import { reportError } from "../../lib/errorReporter";
 import { safeScrollIntoView, useOverlayA11y } from "../../lib/motion";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { Dialog } from "../ui/Dialog";
@@ -532,6 +533,17 @@ export const DoubleBufferedPdfCanvas = memo(function DoubleBufferedPdfCanvas({
       })
       .catch((err) => {
         if (cancelled || isPdfRenderCancelError(err)) return;
+        const errObj = err instanceof Error ? err : undefined;
+        reportError({
+          error: err,
+          errorType: "PdfPageRenderError",
+          message: errObj?.message || "PDF page render failed",
+          stack: errObj?.stack,
+          metadata: {
+            pageNumber,
+            scale,
+          },
+        });
       })
       .finally(() => {
         // 立即释放离屏画布显存，避免双倍内存驻留
@@ -647,6 +659,22 @@ const PdfPageSlot = memo(function PdfPageSlot({
     [onPageMeasured, p],
   );
 
+  const handleRenderError = useCallback(
+    (err: Error) => {
+      reportError({
+        error: err,
+        errorType: "PdfPageRenderError",
+        message: err?.message || "PDF page render failed",
+        stack: err?.stack,
+        metadata: {
+          pageNumber: p,
+          scale,
+        },
+      });
+    },
+    [p, scale],
+  );
+
   return (
     <div
       ref={handleSlotRef}
@@ -678,6 +706,7 @@ const PdfPageSlot = memo(function PdfPageSlot({
               renderMode="none"
               loading={null}
               onLoadSuccess={handleLoadSuccess}
+              onRenderError={handleRenderError}
               className={`overflow-hidden rounded-lg border border-[var(--surface-border)] bg-white shadow-sm ${pdfCanvasFilterClass}`}
             >
               {(pageCtx) => (
@@ -1961,9 +1990,21 @@ export default function PdfAnnotatorViewer({
     [],
   );
 
-  const handleDocumentLoadError = useCallback((err: Error) => {
-    setPdfLoadError(err?.message || "PDF render failed");
-  }, []);
+  const handleDocumentLoadError = useCallback(
+    (err: Error) => {
+      setPdfLoadError(err?.message || "PDF render failed");
+      reportError({
+        error: err,
+        errorType: "PdfLoadError",
+        message: err?.message || "PDF load failed",
+        stack: err?.stack,
+        metadata: {
+          documentId,
+        },
+      });
+    },
+    [documentId],
+  );
 
   const documentLoadingNode = useMemo(
     () => (
