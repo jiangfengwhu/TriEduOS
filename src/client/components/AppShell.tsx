@@ -40,6 +40,7 @@ import {
 } from "../agent/GlobalAgentProvider";
 import { useI18n } from "../i18n/context";
 import { isBrowserConfigured } from "../lib/ai-settings";
+import { OVERLAY_FOCUSABLE_SELECTOR, useFocusTrap } from "../lib/motion";
 import { isEditableShortcutTarget } from "../lib/shortcut-utils";
 import type { GlobalSearchItem } from "../lib/search-api";
 import { useTheme, type AppearanceTheme } from "../theme/context";
@@ -102,15 +103,6 @@ interface AppShellProps {
   onSelectSearchResult?: (item: GlobalSearchItem) => void;
   children: ReactNode;
 }
-
-const DRAWER_FOCUSABLE_SELECTOR = [
-  "a[href]",
-  "button:not([disabled])",
-  "input:not([disabled]):not([type='hidden'])",
-  "select:not([disabled])",
-  "textarea:not([disabled])",
-  "[tabindex]:not([tabindex='-1'])",
-].join(", ");
 
 const THEME_CYCLE: readonly AppearanceTheme[] = ["light", "dark"];
 
@@ -354,7 +346,12 @@ export function AppShell({
     [onUnreadNotificationCountChange],
   );
 
-  // Escape key, focus trap, focus restoration, body scroll lock & resize close for mobile drawer
+  useFocusTrap({
+    enabled: mobileMenuOpen,
+    containerRef: drawerRef,
+  });
+
+  // Escape key, focus restoration, body scroll lock & resize close for mobile drawer
   useEffect(() => {
     if (!mobileMenuOpen) return;
 
@@ -364,7 +361,7 @@ export function AppShell({
     const focusTimer = window.setTimeout(() => {
       const drawer = drawerRef.current;
       if (!drawer) return;
-      const focusables = drawer.querySelectorAll<HTMLElement>(DRAWER_FOCUSABLE_SELECTOR);
+      const focusables = drawer.querySelectorAll<HTMLElement>(OVERLAY_FOCUSABLE_SELECTOR);
       if (focusables.length > 0) {
         focusables[0].focus();
       } else {
@@ -376,33 +373,6 @@ export function AppShell({
       if (e.key === "Escape") {
         e.preventDefault();
         setMobileMenuOpen(false);
-        return;
-      }
-      if (e.key === "Tab" && drawerRef.current) {
-        const focusables = Array.from(
-          drawerRef.current.querySelectorAll<HTMLElement>(DRAWER_FOCUSABLE_SELECTOR),
-        ).filter((el) => el.offsetParent !== null);
-        if (focusables.length === 0) {
-          e.preventDefault();
-          return;
-        }
-        const first = focusables[0];
-        const last = focusables[focusables.length - 1];
-        if (e.shiftKey) {
-          if (
-            document.activeElement === first ||
-            !drawerRef.current.contains(document.activeElement)
-          ) {
-            e.preventDefault();
-            last.focus();
-          }
-        } else if (
-          document.activeElement === last ||
-          !drawerRef.current.contains(document.activeElement)
-        ) {
-          e.preventDefault();
-          first.focus();
-        }
       }
     }
 

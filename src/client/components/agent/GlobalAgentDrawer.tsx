@@ -77,7 +77,7 @@ import {
   type SlashCommandItem,
 } from "../../lib/composer-commands";
 import { toAttachmentPayloads, type ChatImageAttachment } from "../../lib/chat-attachments";
-import { safeScrollIntoView } from "../../lib/motion";
+import { handleFocusTrapTabKey, safeScrollIntoView, useFocusTrap } from "../../lib/motion";
 import {
   searchGlobalEntities,
   type GlobalSearchGroup,
@@ -114,15 +114,6 @@ import {
 const LazySocraticTutorPanel = lazy(() =>
   import("../student/SocraticTutorPanel").then((m) => ({ default: m.SocraticTutorPanel })),
 );
-
-const FOCUSABLE_SELECTOR = [
-  "a[href]",
-  "button:not([disabled])",
-  "input:not([disabled]):not([type='hidden'])",
-  "select:not([disabled])",
-  "textarea:not([disabled])",
-  "[tabindex]:not([tabindex='-1'])",
-].join(", ");
 
 // 全局 AI 伴读抽屉层级需严格高于全屏 PDF 研读弹窗（z-[50]），避免在 PDF 研读工作台中唤起 AI 时被遮挡
 export const GLOBAL_AGENT_BACKDROP_Z_INDEX_CLASS = "z-[60]";
@@ -1033,6 +1024,13 @@ function GlobalAgentDrawerContent({
     return () => mql.removeListener(onChange);
   }, []);
 
+  useFocusTrap({
+    enabled: true,
+    containerRef: drawerRef,
+    shouldTrap: () => typeof window !== "undefined" && window.innerWidth < 1024,
+    preventDefaultWhenEmpty: false,
+  });
+
   // 焦点管理、移动端滚动锁、Tab 焦点隔离与顶层 Escape 优先关闭（仅在抽屉挂载打开时生效）
   useEffect(() => {
     const isMobile = typeof window !== "undefined" && window.innerWidth < 1024;
@@ -1052,31 +1050,14 @@ function GlobalAgentDrawerContent({
       }
     }, 30);
 
-    function trapMobileTab(e: KeyboardEvent, container: HTMLElement) {
-      const focusables = Array.from(
-        container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
-      ).filter((node) => node.offsetParent !== null);
-      if (focusables.length === 0) return;
-      const first = focusables[0];
-      const last = focusables[focusables.length - 1];
-      if (e.shiftKey) {
-        if (document.activeElement === first || !container.contains(document.activeElement)) {
-          e.preventDefault();
-          last.focus();
-        }
-      } else if (document.activeElement === last || !container.contains(document.activeElement)) {
-        e.preventDefault();
-        first.focus();
-      }
-    }
-
     // 在抽屉容器内部拦截 Tab 冒泡，防止底层全屏弹窗（如 PDF 研读工作台）的 document 级焦点陷阱抢夺焦点
     function handleDrawerKeyDown(e: KeyboardEvent) {
       const container = drawerRef.current;
       if (!container || e.key !== "Tab") return;
-      if (isMobile) {
-        trapMobileTab(e, container);
-      }
+      handleFocusTrapTabKey(e, container, {
+        shouldTrap: () => typeof window !== "undefined" && window.innerWidth < 1024,
+        preventDefaultWhenEmpty: false,
+      });
       e.stopPropagation();
     }
 
@@ -1091,11 +1072,6 @@ function GlobalAgentDrawerContent({
         e.preventDefault();
         e.stopImmediatePropagation();
         closeDrawerRef.current();
-        return;
-      }
-
-      if (e.key === "Tab" && isMobile && drawerRef.current) {
-        trapMobileTab(e, drawerRef.current);
       }
     }
 

@@ -1,15 +1,18 @@
 import fs from "node:fs";
 import path from "node:path";
-import { createElement } from "react";
+import { createElement, useRef } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  OVERLAY_FOCUSABLE_SELECTOR,
+  handleFocusTrapTabKey,
   prefersReducedMotion,
   resolveChartOptionForMotion,
   resolveScrollBehavior,
   safeScrollIntoView,
   safeScrollTo,
   subscribePrefersReducedMotion,
+  useFocusTrap,
   usePrefersReducedMotion,
 } from "../src/client/lib/motion";
 
@@ -197,6 +200,212 @@ describe("Accessible Motion & Smooth Scroll Guards (src/client/lib/motion.ts)", 
     expect(reduced.animationDurationUpdate).toBe(0);
     expect(reduced.title).toEqual(baseOption.title);
     expect("animation" in baseOption).toBe(false);
+  });
+});
+
+describe("Shared Focus Trap Primitives (OVERLAY_FOCUSABLE_SELECTOR, handleFocusTrapTabKey, useFocusTrap)", () => {
+  interface MockFocusable {
+    id: string;
+    offsetParent: object | null;
+    focus: ReturnType<typeof vi.fn>;
+  }
+
+  function createMockFocusEnv(nodes: MockFocusable[], activeElement: MockFocusable | null) {
+    const doc = { activeElement };
+    vi.stubGlobal("document", doc);
+
+    const container = {
+      querySelectorAll: vi.fn((selector: string) => {
+        expect(selector).toBe(OVERLAY_FOCUSABLE_SELECTOR);
+        return nodes;
+      }),
+      contains: vi.fn((target: unknown) => nodes.includes(target as MockFocusable)),
+    } as unknown as HTMLElement;
+
+    return {
+      container,
+      setActive(el: MockFocusable | null) {
+        doc.activeElement = el;
+      },
+    };
+  }
+
+  function makeTabEvent(shiftKey = false) {
+    return {
+      key: "Tab",
+      shiftKey,
+      preventDefault: vi.fn(),
+    };
+  }
+
+  it("exports the canonical 6-part OVERLAY_FOCUSABLE_SELECTOR constant", () => {
+    const parts = OVERLAY_FOCUSABLE_SELECTOR.split(",").map((part) => part.trim());
+    expect(parts).toEqual([
+      "a[href]",
+      "button:not([disabled])",
+      "input:not([disabled]):not([type='hidden'])",
+      "select:not([disabled])",
+      "textarea:not([disabled])",
+      "[tabindex]:not([tabindex='-1'])",
+    ]);
+  });
+
+  it("wraps Tab from last to first and Shift+Tab from first to last while ignoring middle elements", () => {
+    const first: MockFocusable = { id: "first", offsetParent: {}, focus: vi.fn() };
+    const middle: MockFocusable = { id: "middle", offsetParent: {}, focus: vi.fn() };
+    const last: MockFocusable = { id: "last", offsetParent: {}, focus: vi.fn() };
+    const { container, setActive } = createMockFocusEnv([first, middle, last], last);
+
+    // Tab on last -> wraps to first
+    const tabFromLast = makeTabEvent(false);
+    expect(handleFocusTrapTabKey(tabFromLast, container)).toBe(true);
+    expect(tabFromLast.preventDefault).toHaveBeenCalledTimes(1);
+    expect(first.focus).toHaveBeenCalledTimes(1);
+
+    // Shift+Tab on first -> wraps to last
+    setActive(first);
+    const shiftTabFromFirst = makeTabEvent(true);
+    expect(handleFocusTrapTabKey(shiftTabFromFirst, container)).toBe(true);
+    expect(shiftTabFromFirst.preventDefault).toHaveBeenCalledTimes(1);
+    expect(last.focus).toHaveBeenCalledTimes(1);
+
+    // Middle element -> does not intercept Tab or Shift+Tab
+    setActive(middle);
+    const tabFromMiddle = makeTabEvent(false);
+    const shiftTabFromMiddle = makeTabEvent(true);
+    expect(handleFocusTrapTabKey(tabFromMiddle, container)).toBe(false);
+    expect(handleFocusTrapTabKey(shiftTabFromMiddle, container)).toBe(false);
+    expect(tabFromMiddle.preventDefault).not.toHaveBeenCalled();
+    expect(shiftTabFromMiddle.preventDefault).not.toHaveBeenCalled();
+  });
+
+  it("pulls focus into container when activeElement is outside", () => {
+    const first: MockFocusable = { id: "first", offsetParent: {}, focus: vi.fn() };
+    const last: MockFocusable = { id: "last", offsetParent: {}, focus: vi.fn() };
+    const outside: MockFocusable = { id: "outside", offsetParent: {}, focus: vi.fn() };
+    const { container } = createMockFocusEnv([first, last], outside);
+
+    const tabEvt = makeTabEvent(false);
+    expect(handleFocusTrapTabKey(tabEvt, container)).toBe(true);
+    expect(tabEvt.preventDefault).toHaveBeenCalledTimes(1);
+    expect(first.focus).toHaveBeenCalledTimes(1);
+
+    const shiftTabEvt = makeTabEvent(true);
+    expect(handleFocusTrapTabKey(shiftTabEvt, container)).toBe(true);
+    expect(shiftTabEvt.preventDefault).toHaveBeenCalledTimes(1);
+    expect(last.focus).toHaveBeenCalledTimes(1);
+  });
+
+  it("filters out hidden elements with offsetParent === null", () => {
+    const hiddenFirst: MockFocusable = { id: "hidden-first", offsetParent: null, focus: vi.fn() };
+    const visibleFirst: MockFocusable = { id: "visible-first", offsetParent: {}, focus: vi.fn() };
+    const visibleLast: MockFocusable = { id: "visible-last", offsetParent: {}, focus: vi.fn() };
+    const hiddenLast: MockFocusable = { id: "hidden-last", offsetParent: null, focus: vi.fn() };
+    const { container, setActive } = createMockFocusEnv(
+      [hiddenFirst, visibleFirst, visibleLast, hiddenLast],
+      visibleLast,
+    );
+
+    const tabEvt = makeTabEvent(false);
+    expect(handleFocusTrapTabKey(tabEvt, container)).toBe(true);
+    expect(visibleFirst.focus).toHaveBeenCalledTimes(1);
+    expect(hiddenFirst.focus).not.toHaveBeenCalled();
+
+    setActive(visibleFirst);
+    const shiftTabEvt = makeTabEvent(true);
+    expect(handleFocusTrapTabKey(shiftTabEvt, container)).toBe(true);
+    expect(visibleLast.focus).toHaveBeenCalledTimes(1);
+    expect(hiddenLast.focus).not.toHaveBeenCalled();
+  });
+
+  it("respects dynamic shouldTrap guard before trapping focus", () => {
+    const first: MockFocusable = { id: "first", offsetParent: {}, focus: vi.fn() };
+    const last: MockFocusable = { id: "last", offsetParent: {}, focus: vi.fn() };
+    const { container } = createMockFocusEnv([first, last], last);
+
+    let active = false;
+    const blockedEvt = makeTabEvent(false);
+    expect(
+      handleFocusTrapTabKey(blockedEvt, container, { shouldTrap: () => active }),
+    ).toBe(false);
+    expect(blockedEvt.preventDefault).not.toHaveBeenCalled();
+    expect(first.focus).not.toHaveBeenCalled();
+
+    active = true;
+    const allowedEvt = makeTabEvent(false);
+    expect(
+      handleFocusTrapTabKey(allowedEvt, container, { shouldTrap: () => active }),
+    ).toBe(true);
+    expect(allowedEvt.preventDefault).toHaveBeenCalledTimes(1);
+    expect(first.focus).toHaveBeenCalledTimes(1);
+  });
+
+  it("handles empty visible focusables according to preventDefaultWhenEmpty option", () => {
+    const hiddenOnly: MockFocusable = { id: "hidden", offsetParent: null, focus: vi.fn() };
+    const { container } = createMockFocusEnv([hiddenOnly], null);
+
+    // Default (preventDefaultWhenEmpty: true)
+    const defaultEvt = makeTabEvent(false);
+    expect(handleFocusTrapTabKey(defaultEvt, container)).toBe(true);
+    expect(defaultEvt.preventDefault).toHaveBeenCalledTimes(1);
+
+    // Opt-out (preventDefaultWhenEmpty: false, used by GlobalAgentDrawer)
+    const nonPreventEvt = makeTabEvent(false);
+    expect(
+      handleFocusTrapTabKey(nonPreventEvt, container, { preventDefaultWhenEmpty: false }),
+    ).toBe(false);
+    expect(nonPreventEvt.preventDefault).not.toHaveBeenCalled();
+  });
+
+  it("degrades safely for non-Tab keys, null containers, and SSR environments", () => {
+    // No document (SSR)
+    const ssrEvt = makeTabEvent(false);
+    expect(handleFocusTrapTabKey(ssrEvt, {} as HTMLElement)).toBe(false);
+    expect(ssrEvt.preventDefault).not.toHaveBeenCalled();
+
+    // Non-Tab key & null container with document present
+    const first: MockFocusable = { id: "first", offsetParent: {}, focus: vi.fn() };
+    const { container } = createMockFocusEnv([first], first);
+    const escEvt = { key: "Escape", shiftKey: false, preventDefault: vi.fn() };
+    expect(handleFocusTrapTabKey(escEvt, container)).toBe(false);
+    expect(escEvt.preventDefault).not.toHaveBeenCalled();
+    expect(handleFocusTrapTabKey(makeTabEvent(false), null)).toBe(false);
+
+    // useFocusTrap renders cleanly in SSR without document/window
+    vi.unstubAllGlobals();
+    function TrapProbe() {
+      const ref = useRef<HTMLDivElement | null>(null);
+      useFocusTrap({ enabled: true, containerRef: ref, shouldTrap: () => true });
+      return createElement("div", { ref, "data-trap": "ok" }, "ok");
+    }
+    expect(renderToStaticMarkup(createElement(TrapProbe))).toContain('data-trap="ok"');
+  });
+
+  it("keeps OVERLAY_FOCUSABLE_SELECTOR single-sourced and wired into Dialog, AppShell, and GlobalAgentDrawer", () => {
+    const dialogSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/client/components/ui/Dialog.tsx"),
+      "utf8",
+    );
+    const appShellSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/client/components/AppShell.tsx"),
+      "utf8",
+    );
+    const agentDrawerSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/client/components/agent/GlobalAgentDrawer.tsx"),
+      "utf8",
+    );
+
+    expect(dialogSrc).not.toContain("const FOCUSABLE_SELECTOR");
+    expect(dialogSrc).toContain("OVERLAY_FOCUSABLE_SELECTOR");
+    expect(dialogSrc).toContain("useFocusTrap");
+
+    expect(appShellSrc).not.toContain("const DRAWER_FOCUSABLE_SELECTOR");
+    expect(appShellSrc).toContain("OVERLAY_FOCUSABLE_SELECTOR");
+    expect(appShellSrc).toContain("useFocusTrap");
+
+    expect(agentDrawerSrc).not.toContain("const FOCUSABLE_SELECTOR");
+    expect(agentDrawerSrc).toContain("useFocusTrap");
+    expect(agentDrawerSrc).toContain("handleFocusTrapTabKey");
   });
 });
 

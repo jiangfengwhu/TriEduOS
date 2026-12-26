@@ -7,7 +7,7 @@ import { useEffect, useRef, useState, type RefObject } from "react";
 
 export const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
 
-const OVERLAY_FOCUSABLE_SELECTOR = [
+export const OVERLAY_FOCUSABLE_SELECTOR = [
   "a[href]",
   "button:not([disabled])",
   "input:not([disabled]):not([type='hidden'])",
@@ -83,6 +83,101 @@ export function resolveChartOptionForMotion<T extends Record<string, unknown>>(
   };
 }
 
+export interface FocusTrapTabKeyOptions {
+  shouldTrap?: () => boolean;
+  preventDefaultWhenEmpty?: boolean;
+}
+
+/**
+ * Handles `Tab` / `Shift+Tab` focus cycling within a container element,
+ * filtering out hidden elements (`offsetParent === null`).
+ * Safe in SSR and Node test environments without `document`.
+ * Returns `true` when focus wrapping or empty-trap prevention was performed.
+ */
+export function handleFocusTrapTabKey(
+  event: Pick<KeyboardEvent, "key" | "shiftKey" | "preventDefault">,
+  container: HTMLElement | null | undefined,
+  options?: FocusTrapTabKeyOptions,
+): boolean {
+  if (event.key !== "Tab" || !container || typeof document === "undefined") {
+    return false;
+  }
+  if (options?.shouldTrap && !options.shouldTrap()) {
+    return false;
+  }
+
+  const focusables = Array.from(
+    container.querySelectorAll<HTMLElement>(OVERLAY_FOCUSABLE_SELECTOR),
+  ).filter((el) => el.offsetParent !== null);
+
+  if (focusables.length === 0) {
+    if (options?.preventDefaultWhenEmpty ?? true) {
+      event.preventDefault();
+      return true;
+    }
+    return false;
+  }
+
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  const activeElement = document.activeElement;
+
+  if (event.shiftKey) {
+    if (activeElement === first || !container.contains(activeElement)) {
+      event.preventDefault();
+      last.focus();
+      return true;
+    }
+  } else if (activeElement === last || !container.contains(activeElement)) {
+    event.preventDefault();
+    first.focus();
+    return true;
+  }
+
+  return false;
+}
+
+export interface UseFocusTrapOptions {
+  enabled: boolean;
+  containerRef: RefObject<HTMLElement | null>;
+  shouldTrap?: () => boolean;
+  preventDefaultWhenEmpty?: boolean;
+}
+
+/**
+ * Low-level document `Tab` / `Shift+Tab` focus-trap hook for dialogs and drawers.
+ * Supports dynamic `shouldTrap` guards and SSR-safe degradation.
+ */
+export function useFocusTrap({
+  enabled,
+  containerRef,
+  shouldTrap,
+  preventDefaultWhenEmpty = true,
+}: UseFocusTrapOptions): void {
+  const shouldTrapRef = useRef(shouldTrap);
+  const preventDefaultWhenEmptyRef = useRef(preventDefaultWhenEmpty);
+  shouldTrapRef.current = shouldTrap;
+  preventDefaultWhenEmptyRef.current = preventDefaultWhenEmpty;
+
+  useEffect(() => {
+    if (!enabled || typeof document === "undefined") {
+      return;
+    }
+
+    function handleKeyDown(event: KeyboardEvent) {
+      handleFocusTrapTabKey(event, containerRef.current, {
+        shouldTrap: shouldTrapRef.current,
+        preventDefaultWhenEmpty: preventDefaultWhenEmptyRef.current,
+      });
+    }
+
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [enabled, containerRef]);
+}
+
 export interface OverlayA11yOptions {
   open: boolean;
   onClose: () => void;
@@ -106,6 +201,11 @@ export function useOverlayA11y({
   const closeOnEscapeRef = useRef(closeOnEscape);
   onCloseRef.current = onClose;
   closeOnEscapeRef.current = closeOnEscape;
+
+  useFocusTrap({
+    enabled: open,
+    containerRef: panelRef,
+  });
 
   useEffect(() => {
     if (!open || typeof document === "undefined" || typeof window === "undefined") {
@@ -132,34 +232,6 @@ export function useOverlayA11y({
         event.preventDefault();
         event.stopPropagation();
         onCloseRef.current();
-        return;
-      }
-
-      if (event.key === "Tab" && panelRef.current) {
-        const focusables = Array.from(
-          panelRef.current.querySelectorAll<HTMLElement>(OVERLAY_FOCUSABLE_SELECTOR),
-        ).filter((el) => el.offsetParent !== null);
-        if (focusables.length === 0) {
-          event.preventDefault();
-          return;
-        }
-        const first = focusables[0];
-        const last = focusables[focusables.length - 1];
-        if (event.shiftKey) {
-          if (
-            document.activeElement === first ||
-            !panelRef.current.contains(document.activeElement)
-          ) {
-            event.preventDefault();
-            last.focus();
-          }
-        } else if (
-          document.activeElement === last ||
-          !panelRef.current.contains(document.activeElement)
-        ) {
-          event.preventDefault();
-          first.focus();
-        }
       }
     }
 

@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { OVERLAY_FOCUSABLE_SELECTOR, useFocusTrap } from "../../lib/motion";
 
 export type DialogVariant = "modal" | "drawer" | "lightbox";
 
@@ -18,15 +19,6 @@ interface DialogProps {
   closeOnEscape?: boolean;
   children: ReactNode;
 }
-
-const FOCUSABLE_SELECTOR = [
-  "a[href]",
-  "button:not([disabled])",
-  "input:not([disabled]):not([type='hidden'])",
-  "select:not([disabled])",
-  "textarea:not([disabled])",
-  "[tabindex]:not([tabindex='-1'])",
-].join(", ");
 
 // Module-level open dialog stack & body scroll-lock ref count
 const openDialogStack: string[] = [];
@@ -75,6 +67,12 @@ export function Dialog({
   onCloseRef.current = onClose;
   closeOnEscapeRef.current = closeOnEscape;
 
+  useFocusTrap({
+    enabled: open,
+    containerRef: panelRef,
+    shouldTrap: () => openDialogStack[openDialogStack.length - 1] === dialogId,
+  });
+
   useEffect(() => {
     if (!open) return;
 
@@ -89,7 +87,7 @@ export function Dialog({
       const panel = panelRef.current;
       if (!panel) return;
       if (panel.contains(document.activeElement)) return;
-      const focusables = panel.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR);
+      const focusables = panel.querySelectorAll<HTMLElement>(OVERLAY_FOCUSABLE_SELECTOR);
       if (focusables.length > 0) {
         focusables[0].focus();
       } else {
@@ -98,41 +96,13 @@ export function Dialog({
     }, 0);
 
     function handleKeyDown(event: KeyboardEvent) {
-      // Only top-most dialog in the stack responds to Escape & Tab
+      // Only top-most dialog in the stack responds to Escape
       if (openDialogStack[openDialogStack.length - 1] !== dialogId) return;
 
       if (event.key === "Escape" && closeOnEscapeRef.current) {
         event.preventDefault();
         event.stopPropagation();
         onCloseRef.current();
-        return;
-      }
-
-      if (event.key === "Tab" && panelRef.current) {
-        const focusables = Array.from(
-          panelRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
-        ).filter((el) => el.offsetParent !== null);
-        if (focusables.length === 0) {
-          event.preventDefault();
-          return;
-        }
-        const first = focusables[0];
-        const last = focusables[focusables.length - 1];
-        if (event.shiftKey) {
-          if (
-            document.activeElement === first ||
-            !panelRef.current.contains(document.activeElement)
-          ) {
-            event.preventDefault();
-            last.focus();
-          }
-        } else if (
-          document.activeElement === last ||
-          !panelRef.current.contains(document.activeElement)
-        ) {
-          event.preventDefault();
-          first.focus();
-        }
       }
     }
 
