@@ -146,3 +146,85 @@ func TestRuntimeSecurity_CreateRunBlocksStudentDuringActiveTimedQuiz(t *testing.
 		t.Fatalf("expected teacher not to be blocked by exam lock, got: %v", lockErr)
 	}
 }
+
+func TestRuntimeSecurity_ExamAILockBlocksConfirmInvokeAndExecuteRun(t *testing.T) {
+	rt := NewRuntimeService(nil, NewDefaultToolRegistry(), nil)
+	rt.examLockChecker = func(_ context.Context, user *auth.AuthUser) error {
+		if user != nil && user.Role == "student" {
+			return apierror.Forbidden(service.ErrCodeExamInProgressAILocked, "限时测验进行中，AI 助手已锁定。")
+		}
+		return nil
+	}
+
+	student := &auth.AuthUser{ID: "stu_exam_2", Role: "student", SchoolID: "sch_1"}
+
+	assertExamLocked := func(name string, err error) {
+		t.Helper()
+		if err == nil {
+			t.Fatalf("%s: expected 403 %s error, got nil", name, service.ErrCodeExamInProgressAILocked)
+		}
+		var apiErr *apierror.AppError
+		if !errors.As(err, &apiErr) {
+			t.Fatalf("%s: expected *apierror.AppError, got %T: %v", name, err, err)
+		}
+		if apiErr.Status != 403 || apiErr.Code != service.ErrCodeExamInProgressAILocked {
+			t.Fatalf("%s: expected 403 %s, got %d %s", name, service.ErrCodeExamInProgressAILocked, apiErr.Status, apiErr.Code)
+		}
+	}
+
+	// 1. ConfirmAction must reject locked student before DB access
+	_, err := rt.ConfirmAction(context.Background(), student, "agact_locked_1", ConfirmActionRequest{})
+	assertExamLocked("ConfirmAction", err)
+
+	// 2. InvokeCardTool must reject locked student before DB access
+	_, err = rt.InvokeCardTool(context.Background(), student, "agsess_locked_1", InvokeCardToolRequest{
+		ToolName: "get_timetable",
+	}, "req_locked_1")
+	assertExamLocked("InvokeCardTool", err)
+
+	// 3. ExecuteRun must reject locked student, clean up ephemeralOpts, and notify subscribers
+	runID := "agrun_exam_locked_1"
+	rt.mu.Lock()
+	rt.ephemeralOpts[runID] = RunExecutionOptions{APIKey: "sk-must-clean"}
+	rt.mu.Unlock()
+	notifyCh, unsub := rt.SubscribeRun(runID)
+	defer unsub()
+
+	_, err = rt.ExecuteRun(context.Background(), runID, student, RunExecutionOptions{})
+	assertExamLocked("ExecuteRun", err)
+
+	rt.mu.Lock()
+	_, stillPresent := rt.ephemeralOpts[runID]
+	rt.mu.Unlock()
+	if stillPresent {
+		t.Fatalf("expected ExecuteRun to clean up ephemeralOpts when blocked by exam AI lock")
+	}
+	select {
+	case <-notifyCh:
+	default:
+		t.Fatalf("expected ExecuteRun to notify run subscribers when blocked by exam AI lock")
+	}
+}
+
+func TestRuntimeSecurity_IsDeterministicCardActionRun(t *testing.T) {
+	prov := "openai"
+	model := "gpt-4o-mini"
+	empty := "   "
+
+	if !isDeterministicCardActionRun("cardcall_abc123", nil, nil) {
+		t.Fatalf("expected cardcall_ with nil provider/model to be deterministic card run")
+	}
+	if !isDeterministicCardActionRun("cardcall_abc123", &empty, nil) {
+		t.Fatalf("expected cardcall_ with blank provider and nil model to be deterministic card run")
+	}
+	if isDeterministicCardActionRun("cardcall_abc123", &prov, nil) {
+		t.Fatalf("expected run with non-empty provider not to be treated as deterministic card run")
+	}
+	if isDeterministicCardActionRun("cardcall_abc123", nil, &model) {
+		t.Fatalf("expected run with non-empty model not to be treated as deterministic card run")
+	}
+	if isDeterministicCardActionRun("call_llm_1", nil, nil) {
+		t.Fatalf("expected non-cardcall toolCallID not to be treated as deterministic card run")
+	}
+}
+

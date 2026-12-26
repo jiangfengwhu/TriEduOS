@@ -1341,6 +1341,31 @@ func (s *RuntimeService) CreateRun(ctx context.Context, user *auth.AuthUser, in 
 }
 
 func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *auth.AuthUser, opts RunExecutionOptions) (RunItem, error) {
+	if lockErr := s.CheckExamAILock(ctx, user); lockErr != nil {
+		_, errCode, errMsg := ExtractErrorInfo(lockErr)
+		if errCode == "" {
+			errCode = service.ErrCodeExamInProgressAILocked
+		}
+		if errMsg == "" {
+			errMsg = lockErr.Error()
+		}
+		if s.repo != nil && s.repo.pool != nil {
+			if initialRow, qErr := s.repo.getRunByID(ctx, runID); qErr == nil && initialRow != nil && user != nil && initialRow.UserID == user.ID && initialRow.SchoolID == user.SchoolID {
+				marked := s.markRunFailed(ctx, runID, user, initialRow.StudentID, errCode, errMsg)
+				if !marked {
+					s.cleanupEphemeralOpts(runID)
+					s.notifyRun(runID)
+				}
+				if updatedRow, rErr := s.repo.getRunByID(ctx, runID); rErr == nil && updatedRow != nil {
+					return mapRunRow(*updatedRow), lockErr
+				}
+				return RunItem{}, lockErr
+			}
+		}
+		s.cleanupEphemeralOpts(runID)
+		s.notifyRun(runID)
+		return RunItem{}, lockErr
+	}
 	repo, err := s.requireRepo()
 	if err != nil {
 		return RunItem{}, err
@@ -2801,7 +2826,19 @@ func (s *RuntimeService) GetPendingAction(ctx context.Context, user *auth.AuthUs
 	return mapPendingActionRow(upd), nil
 }
 
+func isDeterministicCardActionRun(toolCallID string, provider, model *string) bool {
+	if !strings.HasPrefix(strings.TrimSpace(toolCallID), "cardcall_") {
+		return false
+	}
+	hasProvider := provider != nil && strings.TrimSpace(*provider) != ""
+	hasModel := model != nil && strings.TrimSpace(*model) != ""
+	return !hasProvider && !hasModel
+}
+
 func (s *RuntimeService) ConfirmAction(ctx context.Context, user *auth.AuthUser, actionID string, in ConfirmActionRequest) (ConfirmActionOutcome, error) {
+	if err := s.CheckExamAILock(ctx, user); err != nil {
+		return ConfirmActionOutcome{}, err
+	}
 	repo, err := s.requireRepo()
 	if err != nil {
 		return ConfirmActionOutcome{}, err
@@ -3029,7 +3066,8 @@ func (s *RuntimeService) ConfirmAction(ctx context.Context, user *auth.AuthUser,
 		return ConfirmActionOutcome{}, apierror.New(statusCode, errCode, errMsg)
 	}
 
-	// Success: merge action update, audit log, 3 steps, and run resumption state into a single transaction.
+	// Success: merge action update, audit log, steps, and run state transition into a single transaction.
+	isDeterministicCardRun := false
 	if tx, txErr := repo.pool.Begin(ctx); txErr == nil {
 		committed := false
 		func() {
@@ -3040,12 +3078,14 @@ func (s *RuntimeService) ConfirmAction(ctx context.Context, user *auth.AuthUser,
 			}()
 			var curSeq int
 			var messagesJSON, resultCardsJSON string
+			var runProvider, runModel *string
 			if err := tx.QueryRow(ctx, `
-				SELECT last_seq, messages_json, result_cards_json FROM agent_runs WHERE id = $1 FOR UPDATE`,
+				SELECT last_seq, messages_json, result_cards_json, provider, model FROM agent_runs WHERE id = $1 FOR UPDATE`,
 				actionRow.RunID,
-			).Scan(&curSeq, &messagesJSON, &resultCardsJSON); err != nil {
+			).Scan(&curSeq, &messagesJSON, &resultCardsJSON, &runProvider, &runModel); err != nil {
 				return
 			}
+			isDeterministicCardRun = isDeterministicCardActionRun(actionRow.ToolCallID, runProvider, runModel)
 			if _, err := tx.Exec(ctx, `
 				UPDATE agent_pending_actions
 				SET status = 'executed', executed_at = $1, result_json = $2, updated_at = $1
@@ -3094,22 +3134,53 @@ func (s *RuntimeService) ConfirmAction(ctx context.Context, user *auth.AuthUser,
 			})
 			cards := safeJSONUnmarshal(resultCardsJSON, []map[string]any{})
 			cards = append(cards, cardToMap(execRes.Card))
-			msgsBytes, _ := json.Marshal(msgs)
 			cardsBytes, _ := json.Marshal(cards)
 
-			if _, err := tx.Exec(ctx, `
-				UPDATE agent_runs
-				SET status = 'running', messages_json = $1, result_cards_json = $2,
-				    last_seq = $3, heartbeat_at = $4, updated_at = $4
-				WHERE id = $5`,
-				string(msgsBytes), string(cardsBytes), curSeq, finishedNow, actionRow.RunID,
-			); err != nil {
-				return
+			if isDeterministicCardRun {
+				finalOutput := strings.TrimSpace(execRes.Card.Summary)
+				if finalOutput == "" {
+					finalOutput = strings.TrimSpace(execRes.Card.Title)
+				}
+				if finalOutput != "" {
+					msgs = append(msgs, ai.Message{
+						Role:    "assistant",
+						Content: finalOutput,
+					})
+				}
+				msgsBytes, _ := json.Marshal(msgs)
+				if _, err := repo.appendStepTx(ctx, tx, actionRow.RunID, &curSeq, "status_change", "任务已完成", map[string]any{
+					"status": "completed",
+				}, finishedNow); err != nil {
+					return
+				}
+				if _, err := tx.Exec(ctx, `
+					UPDATE agent_runs
+					SET status = 'completed', messages_json = $1, final_output = $2, result_cards_json = $3,
+					    last_seq = $4, completed_at = $5, heartbeat_at = $5, updated_at = $5
+					WHERE id = $6`,
+					string(msgsBytes), finalOutput, string(cardsBytes), curSeq, finishedNow, actionRow.RunID,
+				); err != nil {
+					return
+				}
+			} else {
+				msgsBytes, _ := json.Marshal(msgs)
+				if _, err := tx.Exec(ctx, `
+					UPDATE agent_runs
+					SET status = 'running', messages_json = $1, result_cards_json = $2,
+					    last_seq = $3, heartbeat_at = $4, updated_at = $4
+					WHERE id = $5`,
+					string(msgsBytes), string(cardsBytes), curSeq, finishedNow, actionRow.RunID,
+				); err != nil {
+					return
+				}
 			}
 			if err := tx.Commit(ctx); err == nil {
 				committed = true
 			}
 		}()
+	}
+	if isDeterministicCardRun {
+		s.cleanupEphemeralOpts(actionRow.RunID)
 	}
 	s.notifyRun(actionRow.RunID)
 
@@ -3120,7 +3191,7 @@ func (s *RuntimeService) ConfirmAction(ctx context.Context, user *auth.AuthUser,
 		Action:           mapPendingActionRow(*updAction),
 		Result:           cardToMap(execRes.Card),
 		Run:              mapRunRow(*updRun),
-		ShouldResumeRun:  true,
+		ShouldResumeRun:  !isDeterministicCardRun,
 	}, nil
 }
 
@@ -3299,6 +3370,9 @@ func (s *RuntimeService) InvokeCardTool(
 	in InvokeCardToolRequest,
 	requestID string,
 ) (InvokeCardToolResponse, error) {
+	if err := s.CheckExamAILock(ctx, user); err != nil {
+		return InvokeCardToolResponse{}, err
+	}
 	repo, err := s.requireRepo()
 	if err != nil {
 		return InvokeCardToolResponse{}, err
@@ -3327,8 +3401,11 @@ func (s *RuntimeService) InvokeCardTool(
 		rawArgs = map[string]any{}
 	}
 
-	// 1. Enrich arguments from context BEFORE evaluating HITL policy.
-	enrichedArgs := enrichToolArgsFromContext(toolDef, rawArgs, in.AgentContext, user)
+	// 0. Sanitize client-supplied AgentContext with authoritative role & tenant/class access checks.
+	_, safeAgentCtx := s.prepareSanitizedAgentContext(ctx, user, in.AgentContext)
+
+	// 1. Enrich arguments from sanitized context BEFORE evaluating HITL policy.
+	enrichedArgs := enrichToolArgsFromContext(toolDef, rawArgs, safeAgentCtx, user)
 	enrichedMap, _ := enrichedArgs.(map[string]any)
 	if enrichedMap == nil {
 		enrichedMap = map[string]any{}
@@ -3358,7 +3435,7 @@ func (s *RuntimeService) InvokeCardTool(
 		Locale:       locale,
 		RequestID:    requestID,
 		MaxListItems: DefaultMaxListItems,
-		AgentContext: in.AgentContext,
+		AgentContext: safeAgentCtx,
 	}
 	if toolDef.Guard != nil {
 		if gErr := toolDef.Guard(ctx, validation.Value, execCtx); gErr != nil {
@@ -3544,16 +3621,27 @@ func (s *RuntimeService) InvokeCardTool(
 		Confirmed:    false,
 		Locale:       locale,
 		RequestID:    requestID,
-		AgentContext: in.AgentContext,
+		AgentContext: safeAgentCtx,
 	})
 	finishedNow := time.Now().UTC()
 
 	outcomeStatus := "ok"
+	runStatus := "completed"
 	var errCodePtr, errMsgPtr *string
+	var respErrCode, respErrMsg string
 	if !toolRes.OK {
 		outcomeStatus = "error"
-		errCodePtr = strPtr(toolRes.Card.ErrorCode)
-		errMsgPtr = strPtr(toolRes.Card.Summary)
+		runStatus = "failed"
+		respErrCode = strings.TrimSpace(toolRes.Card.ErrorCode)
+		if respErrCode == "" {
+			respErrCode = "TOOL_EXECUTION_FAILED"
+		}
+		respErrMsg = strings.TrimSpace(toolRes.Card.Summary)
+		if respErrMsg == "" {
+			respErrMsg = strings.TrimSpace(toolRes.Card.Title)
+		}
+		errCodePtr = strPtr(respErrCode)
+		errMsgPtr = strPtr(respErrMsg)
 	}
 
 	cards := []map[string]any{cardToMap(toolRes.Card)}
@@ -3586,9 +3674,9 @@ func (s *RuntimeService) InvokeCardTool(
 			final_output, result_cards_json, error_code, error_message,
 			last_seq, heartbeat_at, timeout_at, started_at, completed_at, created_at, updated_at,
 			llm_calls_count
-		) VALUES ($1,$2,$3,$4,$5,$6,'completed',NULL,NULL,$7,$8,$9,$10,$11,NULL,NULL,0,$12,$13,$14,$12,$14,$12,0)`,
-		runID, sessRow.ID, user.SchoolID, user.ID, user.Role, sessRow.StudentID,
-		locale, userInput, string(wmBytes), finalOutput, string(cardsBytes), finishedNow, timeoutAt, now,
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,NULL,NULL,$8,$9,$10,$11,$12,$13,$14,0,$15,$16,$17,$15,$17,$15,0)`,
+		runID, sessRow.ID, user.SchoolID, user.ID, user.Role, sessRow.StudentID, runStatus,
+		locale, userInput, string(wmBytes), finalOutput, string(cardsBytes), errCodePtr, errMsgPtr, finishedNow, timeoutAt, now,
 	); err != nil {
 		return InvokeCardToolResponse{}, err
 	}
@@ -3654,15 +3742,8 @@ func (s *RuntimeService) InvokeCardTool(
 		runItem = mapRunRow(*rRow)
 	}
 	cardCopy := toolRes.Card
-	respStatus := "completed"
-	var respErrCode, respErrMsg string
-	if !toolRes.OK {
-		respStatus = "failed"
-		respErrCode = toolRes.Card.ErrorCode
-		respErrMsg = toolRes.Card.Summary
-	}
 	return InvokeCardToolResponse{
-		Status:       respStatus,
+		Status:       runStatus,
 		Session:      mapSessionRow(*sessRow),
 		Run:          runItem,
 		Steps:        steps,

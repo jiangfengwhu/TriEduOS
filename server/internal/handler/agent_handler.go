@@ -28,6 +28,13 @@ type agentStreamRuntime interface {
 	GetRunStreamUpdate(ctx context.Context, user *auth.AuthUser, runID string, afterSeq int) (agent.RunDetailResponse, error)
 }
 
+type agentConfirmRuntime interface {
+	CheckExamAILock(ctx context.Context, user *auth.AuthUser) error
+	TryReserveRunSlot(userID string) (func(), error)
+	ConfirmAction(ctx context.Context, user *auth.AuthUser, actionID string, in agent.ConfirmActionRequest) (agent.ConfirmActionOutcome, error)
+	ScheduleRunWithSlot(runID string, user *auth.AuthUser, opts agent.RunExecutionOptions, releaseSlot func())
+}
+
 type agentSSEWriter struct {
 	mu  sync.Mutex
 	sse *sseWriter
@@ -67,6 +74,7 @@ type AgentHandler struct {
 	baseHandler
 	runtime              *agent.RuntimeService
 	streamRuntime        agentStreamRuntime
+	confirmRuntime       agentConfirmRuntime
 	governor             *middleware.AIGovernor
 	sseKeepAliveInterval time.Duration
 	sseReconcileInterval time.Duration
@@ -77,6 +85,7 @@ func NewAgentHandler(runtime *agent.RuntimeService, authenticator *auth.Authenti
 		baseHandler:          newBaseHandler(authenticator, isProd),
 		runtime:              runtime,
 		streamRuntime:        runtime,
+		confirmRuntime:       runtime,
 		sseKeepAliveInterval: defaultAgentSSEKeepAliveInterval,
 		sseReconcileInterval: defaultAgentSSEReconcileInterval,
 	}
@@ -126,6 +135,13 @@ func combineSlotReleases(fns ...func()) func() {
 func (h *AgentHandler) getStreamRuntime() agentStreamRuntime {
 	if h.streamRuntime != nil {
 		return h.streamRuntime
+	}
+	return h.runtime
+}
+
+func (h *AgentHandler) getConfirmRuntime() agentConfirmRuntime {
+	if h.confirmRuntime != nil {
+		return h.confirmRuntime
 	}
 	return h.runtime
 }
@@ -577,26 +593,43 @@ func (h *AgentHandler) getAction(c *gin.Context) {
 
 func (h *AgentHandler) confirmAction(c *gin.Context) {
 	user := h.currentUser(c)
+	cr := h.getConfirmRuntime()
+	if err := cr.CheckExamAILock(c.Request.Context(), user); err != nil {
+		h.writeError(c, err)
+		return
+	}
 	actionID := strings.TrimSpace(c.Param("actionId"))
 	var in agent.ConfirmActionRequest
 	if !h.bindJSON(c, &in, true) {
 		return
 	}
-	outcome, err := h.runtime.ConfirmAction(c.Request.Context(), user, actionID, in)
+	userID := ""
+	if user != nil {
+		userID = user.ID
+	}
+	releaseSlot, slotErr := cr.TryReserveRunSlot(userID)
+	if slotErr != nil {
+		c.Header("Retry-After", "5")
+		h.writeError(c, slotErr)
+		return
+	}
+	slotHandedOff := false
+	defer func() {
+		if !slotHandedOff && releaseSlot != nil {
+			releaseSlot()
+		}
+	}()
+
+	outcome, err := cr.ConfirmAction(c.Request.Context(), user, actionID, in)
 	if err != nil {
 		h.writeError(c, err)
 		return
 	}
 	if outcome.ShouldResumeRun && outcome.Run.ID != "" {
-		releaseSlot, slotErr := h.runtime.TryReserveRunSlot(user.ID)
-		if slotErr != nil {
-			c.Header("Retry-After", "5")
-			h.writeError(c, slotErr)
-			return
-		}
 		releaseGovSlot := middleware.TakeAIGovernorRelease(c)
 		combinedRelease := combineSlotReleases(releaseSlot, releaseGovSlot)
-		h.runtime.ScheduleRunWithSlot(outcome.Run.ID, user, agent.RunExecutionOptions{
+		slotHandedOff = true
+		cr.ScheduleRunWithSlot(outcome.Run.ID, user, agent.RunExecutionOptions{
 			RequestID:   observability.RequestIDFromGin(c),
 			RequireBYOK: ai.IsRequireBYOK(c.Request.Context()),
 		}, combinedRelease)

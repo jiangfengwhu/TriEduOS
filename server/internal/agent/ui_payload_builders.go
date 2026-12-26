@@ -114,7 +114,15 @@ func SanitizeUIPayload(payload map[string]any) map[string]any {
 	if len(payload) == 0 {
 		return nil
 	}
-	cleaned, _ := sanitizeValue(payload, 0).(map[string]any)
+	rawBytes, err := json.Marshal(payload)
+	if err != nil {
+		return nil
+	}
+	var normalized map[string]any
+	if err := json.Unmarshal(rawBytes, &normalized); err != nil || len(normalized) == 0 {
+		return nil
+	}
+	cleaned, _ := sanitizeValue(normalized, 0).(map[string]any)
 	if len(cleaned) == 0 {
 		return nil
 	}
@@ -1121,7 +1129,7 @@ func BuildPracticeAndMistakePayload(
 	return GenerativeUIArtifact{
 		SchemaVersion: DefaultResultCardSchemaVersion,
 		UIComponent:   UIComponentPracticeAndMistake,
-		UIPayload:     SanitizeUIPayload(payload),
+		UIPayload:     payload,
 		Actions:       actions,
 		FollowUpChips: chips,
 	}
@@ -1296,7 +1304,7 @@ func BuildAssignmentGradingPayload(
 	return GenerativeUIArtifact{
 		SchemaVersion: DefaultResultCardSchemaVersion,
 		UIComponent:   UIComponentAssignmentGrading,
-		UIPayload:     SanitizeUIPayload(payload),
+		UIPayload:     payload,
 		Actions:       actions,
 		FollowUpChips: chips,
 	}

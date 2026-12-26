@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -9,9 +10,11 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/config"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/db"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
 )
 
 func openAgentTestDB(t *testing.T) *pgxpool.Pool {
@@ -160,5 +163,180 @@ func TestRuntimeRepo_BatchTx_Audit_ExpiryCleanup_And_StreamUpdate(t *testing.T) 
 	rt.mu.Unlock()
 	if stillPresent {
 		t.Fatal("expected ephemeralOpts to be cleaned up after expireSinglePendingActionIfNeeded")
+	}
+}
+
+func TestRuntimePG_SecurityHardening_CardPathAContextSanitizePathBFailAndExamLock(t *testing.T) {
+	pool := openAgentTestDB(t)
+	ctx := context.Background()
+
+	var teacher auth.AuthUser
+	if err := pool.QueryRow(ctx, `SELECT id, school_id, role, email FROM users WHERE role = 'teacher' LIMIT 1`).
+		Scan(&teacher.ID, &teacher.SchoolID, &teacher.Role, &teacher.Email); err != nil {
+		t.Fatalf("failed to load seeded teacher user: %v", err)
+	}
+	var student auth.AuthUser
+	if err := pool.QueryRow(ctx, `SELECT id, school_id, role, email FROM users WHERE role = 'student' LIMIT 1`).
+		Scan(&student.ID, &student.SchoolID, &student.Role, &student.Email); err != nil {
+		t.Fatalf("failed to load seeded student user: %v", err)
+	}
+
+	var capturedCtx *ai.AgentContextPayload
+	reg := NewToolRegistry()
+	reg.Register(&ToolDefinition{
+		Name:         "test_card_write_tool",
+		Description:  "test mutating tool for deterministic card Path A",
+		Category:     CategoryAssignmentGrading,
+		AllowedRoles: []string{"teacher"},
+		RiskLevel:    RiskWrite,
+		InputSchema:  JSONSchema{Type: "object"},
+		Execute: func(_ context.Context, _ map[string]any, _ *ToolExecutionContext) (ToolHandlerResult, error) {
+			return ToolHandlerResult{
+				CardType: "test_write",
+				Title:    "写操作完成",
+				Summary:  "已确定性完成写操作。",
+			}, nil
+		},
+	})
+	reg.Register(&ToolDefinition{
+		Name:         "test_card_read_sanitize_tool",
+		Description:  "test read-only tool capturing sanitized AgentContext",
+		Category:     CategoryStudentLearning,
+		AllowedRoles: []string{"student", "teacher"},
+		RiskLevel:    RiskRead,
+		InputSchema:  JSONSchema{Type: "object"},
+		Execute: func(_ context.Context, _ map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
+			capturedCtx = execCtx.AgentContext
+			return ToolHandlerResult{
+				CardType: "test_read",
+				Title:    "查询成功",
+				Summary:  "ok",
+			}, nil
+		},
+	})
+	reg.Register(&ToolDefinition{
+		Name:         "test_card_read_fail_tool",
+		Description:  "test read-only tool returning failure",
+		Category:     CategoryStudentLearning,
+		AllowedRoles: []string{"teacher"},
+		RiskLevel:    RiskRead,
+		InputSchema:  JSONSchema{Type: "object"},
+		Execute: func(_ context.Context, _ map[string]any, _ *ToolExecutionContext) (ToolHandlerResult, error) {
+			return ToolHandlerResult{}, apierror.BadRequest("CARD_TOOL_ERR", "模拟工具执行失败")
+		},
+	})
+
+	aiReg := ai.NewRegistry(config.AIConfig{DefaultProvider: "mock"}, nil)
+	rt := NewRuntimeService(aiReg, reg, &ServiceBundle{Pool: pool})
+	t.Cleanup(func() {
+		shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = rt.Shutdown(shutCtx)
+	})
+
+	// 1. Deterministic card Path A -> ConfirmAction completes directly without LLM resumption (llm_calls_count = 0).
+	teacherSess, err := rt.CreateSession(ctx, &teacher, CreateSessionRequest{Title: "card-path-a-test"})
+	if err != nil {
+		t.Fatalf("CreateSession failed: %v", err)
+	}
+	invRes, err := rt.InvokeCardTool(ctx, &teacher, teacherSess.ID, InvokeCardToolRequest{
+		ToolName: "test_card_write_tool",
+		Label:    "执行卡片写操作",
+	}, "req_card_a")
+	if err != nil {
+		t.Fatalf("InvokeCardTool Path A failed: %v", err)
+	}
+	if invRes.PendingAction == nil {
+		t.Fatalf("expected pending action for Path A, got %+v", invRes)
+	}
+	outcome, err := rt.ConfirmAction(ctx, &teacher, invRes.PendingAction.ID, ConfirmActionRequest{
+		IdempotencyKey: invRes.PendingAction.IdempotencyKey,
+	})
+	if err != nil {
+		t.Fatalf("ConfirmAction on Path A failed: %v", err)
+	}
+	if outcome.ShouldResumeRun {
+		t.Fatalf("expected ShouldResumeRun=false for deterministic card Path A")
+	}
+	if outcome.Run.Status != "completed" {
+		t.Fatalf("expected run status=completed after Path A confirm, got %q", outcome.Run.Status)
+	}
+	if outcome.Run.FinalOutput != "已确定性完成写操作。" {
+		t.Fatalf("expected final_output populated, got %q", outcome.Run.FinalOutput)
+	}
+	if outcome.Run.CompletedAt == nil || outcome.Run.LLMCallsCount != 0 {
+		t.Fatalf("expected completed_at non-nil and llm_calls_count=0, got completedAt=%v llmCalls=%d", outcome.Run.CompletedAt, outcome.Run.LLMCallsCount)
+	}
+
+	// 2. InvokeCardTool Path B sanitizes spoofed role & unauthorized class/assignment context.
+	studentSess, err := rt.CreateSession(ctx, &student, CreateSessionRequest{Title: "card-sanitize-test"})
+	if err != nil {
+		t.Fatalf("CreateSession for student failed: %v", err)
+	}
+	_, err = rt.InvokeCardTool(ctx, &student, studentSess.ID, InvokeCardToolRequest{
+		ToolName: "test_card_read_sanitize_tool",
+		AgentContext: &ai.AgentContextPayload{
+			Role:    "teacher",
+			ClassID: "cls_unauthorized_999",
+		},
+	}, "req_card_san")
+	if err != nil {
+		t.Fatalf("InvokeCardTool sanitize test failed: %v", err)
+	}
+	if capturedCtx == nil || capturedCtx.Role != "student" {
+		t.Fatalf("expected sanitized AgentContext.Role=student, got %+v", capturedCtx)
+	}
+	if capturedCtx.ClassID != "" {
+		t.Fatalf("expected unauthorized ClassID stripped for student, got %q", capturedCtx.ClassID)
+	}
+
+	// 3. InvokeCardTool Path B failure persists status='failed', error_code, error_message consistent with HTTP response.
+	failRes, err := rt.InvokeCardTool(ctx, &teacher, teacherSess.ID, InvokeCardToolRequest{
+		ToolName: "test_card_read_fail_tool",
+	}, "req_card_fail")
+	if err != nil {
+		t.Fatalf("InvokeCardTool Path B fail tool returned unexpected error: %v", err)
+	}
+	if failRes.Status != "failed" || failRes.Run.Status != "failed" {
+		t.Fatalf("expected both response and persisted run status=failed, got resp=%q run=%q", failRes.Status, failRes.Run.Status)
+	}
+	if failRes.ErrorCode != "CARD_TOOL_ERR" || failRes.Run.ErrorCode == nil || *failRes.Run.ErrorCode != "CARD_TOOL_ERR" {
+		t.Fatalf("expected consistent error_code=CARD_TOOL_ERR, got resp=%q run=%v", failRes.ErrorCode, failRes.Run.ErrorCode)
+	}
+	if failRes.ErrorMessage == "" || failRes.Run.ErrorMessage == nil || *failRes.Run.ErrorMessage != failRes.ErrorMessage {
+		t.Fatalf("expected consistent error_message, got resp=%q run=%v", failRes.ErrorMessage, failRes.Run.ErrorMessage)
+	}
+
+	// 4. ExecuteRun exam AI lock transitions run to failed with EXAM_IN_PROGRESS_AI_LOCKED and cleans ephemeralOpts.
+	stuRun, err := rt.CreateRun(ctx, &student, CreateRunRequest{
+		SessionID: studentSess.ID,
+		Message:   "考前创建的任务",
+	})
+	if err != nil {
+		t.Fatalf("CreateRun for student before exam failed: %v", err)
+	}
+	rt.mu.Lock()
+	rt.ephemeralOpts[stuRun.Run.ID] = RunExecutionOptions{APIKey: "sk-exam-lock-clean"}
+	rt.mu.Unlock()
+	rt.examLockChecker = func(_ context.Context, u *auth.AuthUser) error {
+		if u != nil && u.Role == "student" {
+			return apierror.Forbidden(service.ErrCodeExamInProgressAILocked, "限时测验进行中，AI 助手已锁定。")
+		}
+		return nil
+	}
+
+	execItem, execErr := rt.ExecuteRun(ctx, stuRun.Run.ID, &student, RunExecutionOptions{})
+	var apiErr *apierror.AppError
+	if !errors.As(execErr, &apiErr) || apiErr.Code != service.ErrCodeExamInProgressAILocked {
+		t.Fatalf("expected ExecuteRun to return EXAM_IN_PROGRESS_AI_LOCKED, got %v", execErr)
+	}
+	if execItem.Status != "failed" || execItem.ErrorCode == nil || *execItem.ErrorCode != service.ErrCodeExamInProgressAILocked {
+		t.Fatalf("expected persisted run status=failed error_code=EXAM_IN_PROGRESS_AI_LOCKED, got status=%q errorCode=%v", execItem.Status, execItem.ErrorCode)
+	}
+	rt.mu.Lock()
+	_, optStillThere := rt.ephemeralOpts[stuRun.Run.ID]
+	rt.mu.Unlock()
+	if optStillThere {
+		t.Fatalf("expected ephemeralOpts cleaned after ExecuteRun exam lock failure")
 	}
 }
