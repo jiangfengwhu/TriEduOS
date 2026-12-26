@@ -9,6 +9,7 @@ import {
   KeyRound,
   LayoutDashboard,
   Library,
+  Lock,
   LogOut,
   Megaphone,
   Menu,
@@ -146,7 +147,10 @@ export function AppShell({
   const { theme, setTheme } = useTheme();
   const agentActions = useOptionalGlobalAgentActions();
   const agentShell = useOptionalGlobalAgentShell();
-  const drawerOpen = Boolean(agentShell?.drawerOpen);
+  const isExamAILocked = Boolean(agentShell?.examLockState?.locked);
+  const examAILockedRef = useRef(isExamAILocked);
+  examAILockedRef.current = isExamAILocked;
+  const drawerOpen = Boolean(agentShell?.drawerOpen) && !isExamAILocked;
   const drawerOpenRef = useRef(drawerOpen);
   drawerOpenRef.current = drawerOpen;
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -264,6 +268,9 @@ export function AppShell({
 
       if ((e.metaKey || e.ctrlKey) && keyLower === "j" && agentActions) {
         e.preventDefault();
+        if (examAILockedRef.current) {
+          return;
+        }
         setMobileMenuOpen(false);
         setAccountMenuOpen(false);
         setCommandCenterOpen(false);
@@ -856,10 +863,27 @@ export function AppShell({
             </button>
 
             {agentActions && agentShell && (
-              <GlobalAgentFloatingTrigger
-                buttonRef={agentTriggerRef}
-                isOnAiTutorPage={role === "student" && activeTab === "ai-tutor"}
-              />
+              isExamAILocked ? (
+                <span
+                  data-testid="exam-ai-locked-badge"
+                  title={
+                    locale === "en"
+                      ? "Timed quiz in progress — AI assistant locked"
+                      : "限时测验进行中，AI 助手已锁定"
+                  }
+                  className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-2.5 text-xs font-semibold whitespace-nowrap text-amber-800"
+                >
+                  <Lock className="h-3.5 w-3.5 shrink-0" />
+                  <span className="hidden sm:inline">
+                    {locale === "en" ? "AI Locked (Exam)" : "考中已锁定 AI"}
+                  </span>
+                </span>
+              ) : (
+                <GlobalAgentFloatingTrigger
+                  buttonRef={agentTriggerRef}
+                  isOnAiTutorPage={role === "student" && activeTab === "ai-tutor"}
+                />
+              )
             )}
 
             <button
@@ -1274,7 +1298,7 @@ export function AppShell({
       )}
 
       {/* Lazy Global Agent Drawer (Triggered from Top Bar, Command Center, or Cmd/Ctrl+J) */}
-      {agentActions && drawerOpen && (
+      {agentActions && drawerOpen && !isExamAILocked && (
         <ErrorBoundary
           resetKeys={[drawerOpen, locale]}
           title={locale === "en" ? "AI Assistant drawer failed to load" : "AI 助手抽屉加载异常"}

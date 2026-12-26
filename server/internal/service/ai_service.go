@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
@@ -24,6 +25,22 @@ type AIService struct {
 	persistTutorMessagesFn func(ctx context.Context, studentID, sessionID, userContent, assistantContent string, hintLevel int, provider, model string) (repository.TutorSessionItem, repository.TutorMessageItem, repository.TutorMessageItem, error)
 	saveOCRPageFn          func(ctx context.Context, docID string, chapterID *string, pageNumber int, ocrText string) error
 	getDocDetailFn         func(ctx context.Context, user *auth.AuthUser, docID string) (map[string]any, error)
+	examLockChecker        func(ctx context.Context, user *auth.AuthUser) error
+}
+
+// CheckExamAILock 校验学生是否处于活跃限时测验倒计时中；命中时返回 403 EXAM_IN_PROGRESS_AI_LOCKED。
+func (s *AIService) CheckExamAILock(ctx context.Context, user *auth.AuthUser) error {
+	if s == nil {
+		return nil
+	}
+	if s.examLockChecker != nil {
+		return s.examLockChecker(ctx, user)
+	}
+	var pool *pgxpool.Pool
+	if s.aiRepo != nil {
+		pool = s.aiRepo.Pool()
+	}
+	return CheckStudentActiveTimedQuizLock(ctx, pool, user)
 }
 
 func (s *AIService) appendTutorMessages(
@@ -157,6 +174,11 @@ func (s *AIService) PrepareChat(ctx context.Context, authUser *auth.AuthUser, re
 	if spoofed {
 		logGuardrailAudit(ctx, uidStr, role, SafetyCategoryRoleSpoof, "override_role", "client_role_ignored")
 	}
+	if authUser != nil && authUser.Role == "student" {
+		if err := s.CheckExamAILock(ctx, authUser); err != nil {
+			return nil, err
+		}
+	}
 
 	locale := "zh-CN"
 	if req.Locale == "en" {
@@ -242,30 +264,14 @@ func (s *AIService) PrepareChat(ctx context.Context, authUser *auth.AuthUser, re
 		parentPrompt := ai.BuildParentAdvisorSystemPrompt(locale, childSummary, effectiveParentCtx)
 		systemMsgs = append(systemMsgs, ai.Message{Role: "system", Content: parentPrompt})
 	} else if req.AgentContext != nil {
-		safeAgentCtx := SanitizeAgentContextPayload(role, req.AgentContext)
+		var pool *pgxpool.Pool
+		if s.aiRepo != nil {
+			pool = s.aiRepo.Pool()
+		}
+		safeAgentCtx := PrepareSanitizedAgentContext(ctx, pool, s.classRepo, authUser, role, req.AgentContext)
 		if safeAgentCtx != nil {
 			pii.RegisterStudentName(safeAgentCtx.StudentName)
 			pii.RegisterClassName(safeAgentCtx.ClassName)
-			if role == "student" && authUser != nil {
-				if safeAgentCtx.ClassID != "" && s.classRepo != nil {
-					if ok, err := s.classRepo.CanReadClass(ctx, authUser, safeAgentCtx.ClassID); err != nil || !ok {
-						safeAgentCtx.ClassID = ""
-						safeAgentCtx.ClassName = ""
-					}
-				}
-				if len(safeAgentCtx.Entities) > 0 && s.aiRepo != nil && s.aiRepo.Pool() != nil {
-					filtered := make([]ai.AgentFocusedEntity, 0, len(safeAgentCtx.Entities))
-					for _, e := range safeAgentCtx.Entities {
-						if strings.EqualFold(e.Type, "assignment") && strings.TrimSpace(e.ID) != "" {
-							if err := VerifyStudentAssignmentAccess(ctx, s.aiRepo.Pool(), authUser, e.ID); err != nil {
-								continue
-							}
-						}
-						filtered = append(filtered, e)
-					}
-					safeAgentCtx.Entities = filtered
-				}
-			}
 			if ctxMsg := BuildSanitizedAgentContextMessage(role, locale, safeAgentCtx); ctxMsg != "" {
 				systemMsgs = append(systemMsgs, ai.Message{Role: "system", Content: ctxMsg})
 			}
@@ -565,6 +571,9 @@ type GeneratePracticeResponse struct {
 
 func (s *AIService) GenerateMistakePractice(ctx context.Context, student *auth.AuthUser, mistakeID string, in GeneratePracticeRequest) (GeneratePracticeResponse, error) {
 	ctx = withUserCallMeta(ctx, student, "student.mistake_practice")
+	if err := s.CheckExamAILock(ctx, student); err != nil {
+		return GeneratePracticeResponse{}, err
+	}
 	if _, err := validateOptionalProvider(in.Provider); err != nil {
 		return GeneratePracticeResponse{}, err
 	}
@@ -633,6 +642,9 @@ func (s *AIService) GenerateMistakePractice(ctx context.Context, student *auth.A
 
 func (s *AIService) GenerateChapterPractice(ctx context.Context, student *auth.AuthUser, textbookID, chapterID string, in GeneratePracticeRequest) (GeneratePracticeResponse, error) {
 	ctx = withUserCallMeta(ctx, student, "student.chapter_practice")
+	if err := s.CheckExamAILock(ctx, student); err != nil {
+		return GeneratePracticeResponse{}, err
+	}
 	if _, err := validateOptionalProvider(in.Provider); err != nil {
 		return GeneratePracticeResponse{}, err
 	}
@@ -811,6 +823,9 @@ func decorateTutorDetail(detail *repository.TutorSessionDetail) *repository.Tuto
 }
 
 func (s *AIService) CreateTutorSession(ctx context.Context, student *auth.AuthUser, in CreateTutorSessionInput) (*repository.TutorSessionDetail, error) {
+	if err := s.CheckExamAILock(ctx, student); err != nil {
+		return nil, err
+	}
 	if in.ClassID != nil && strings.TrimSpace(*in.ClassID) != "" && s.classRepo != nil {
 		ok, err := s.classRepo.CanReadClass(ctx, student, strings.TrimSpace(*in.ClassID))
 		if err != nil {
@@ -980,6 +995,9 @@ type PreparedTutorTurn struct {
 }
 
 func (s *AIService) PrepareTutorTurn(ctx context.Context, student *auth.AuthUser, sessionID string, in SendTutorMessageInput) (*PreparedTutorTurn, error) {
+	if err := s.CheckExamAILock(ctx, student); err != nil {
+		return nil, err
+	}
 	imageDataURL, imgErr := ai.ResolveEffectiveImageDataURL(in.ImageDataURL, in.Attachments)
 	if imgErr != nil {
 		return nil, imgErr
@@ -1044,27 +1062,11 @@ func (s *AIService) PrepareTutorTurn(ctx context.Context, student *auth.AuthUser
 	}
 
 	// Sanitize live AgentContext and enforce student class/assignment access boundaries.
-	safeAgentCtx := SanitizeAgentContextPayload("student", in.AgentContext)
-	if safeAgentCtx != nil {
-		if safeAgentCtx.ClassID != "" && s.classRepo != nil {
-			if ok, err := s.classRepo.CanReadClass(ctx, student, safeAgentCtx.ClassID); err != nil || !ok {
-				safeAgentCtx.ClassID = ""
-				safeAgentCtx.ClassName = ""
-			}
-		}
-		if len(safeAgentCtx.Entities) > 0 && s.aiRepo.Pool() != nil {
-			filtered := make([]ai.AgentFocusedEntity, 0, len(safeAgentCtx.Entities))
-			for _, e := range safeAgentCtx.Entities {
-				if strings.EqualFold(e.Type, "assignment") && strings.TrimSpace(e.ID) != "" {
-					if err := VerifyStudentAssignmentAccess(ctx, s.aiRepo.Pool(), student, e.ID); err != nil {
-						continue
-					}
-				}
-				filtered = append(filtered, e)
-			}
-			safeAgentCtx.Entities = filtered
-		}
+	var pool *pgxpool.Pool
+	if s.aiRepo != nil {
+		pool = s.aiRepo.Pool()
 	}
+	safeAgentCtx := PrepareSanitizedAgentContext(ctx, pool, s.classRepo, student, "student", in.AgentContext)
 
 	rawCtxSummary := s.aiRepo.BuildTutorContextSummaryWithOptions(ctx, student.ID, student.SchoolID, detail.Session, safeAgentCtx)
 	ctxSummary := WrapUntrustedTutorContext(rawCtxSummary, locale)
@@ -1304,6 +1306,9 @@ func (s *AIService) GenerateTutorMasteryCheck(
 	in TutorMasteryCheckRequest,
 ) (TutorMasteryCheckResponse, error) {
 	ctx = withUserCallMeta(ctx, student, "student.tutor.mastery_check")
+	if err := s.CheckExamAILock(ctx, student); err != nil {
+		return TutorMasteryCheckResponse{}, err
+	}
 	if _, err := validateOptionalProvider(in.Provider); err != nil {
 		return TutorMasteryCheckResponse{}, err
 	}

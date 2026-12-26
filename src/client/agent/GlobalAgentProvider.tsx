@@ -72,10 +72,27 @@ import {
   streamAgentRunEventsApi,
 } from "../lib/api";
 import { getLocalizedErrorMessage } from "../lib/errors";
+import {
+  EXAM_LOCK_ERROR_MESSAGES,
+  isExamInProgressAILockedError,
+} from "../../shared/error-codes";
 import { createKeyedDeltaBatcher, type KeyedDeltaBatcher } from "../lib/rafBatcher";
 import { isAbortError } from "../lib/useAsyncResource";
 
 export type GlobalAgentDrawerMode = "agent" | "socratic";
+
+/**
+ * 限时测验考中全局 AI 锁定状态。
+ * 当学生处于限时测验倒计时作答态时为 locked=true，自动关闭抽屉并屏蔽所有 AI 唤起入口。
+ */
+export interface ExamLockState {
+  locked: boolean;
+  assignmentId?: string;
+  assignmentTitle?: string;
+  reason?: string;
+}
+
+export const INITIAL_EXAM_LOCK_STATE: ExamLockState = { locked: false };
 export type AgentConnectionState =
   | "idle"
   | "connecting"
@@ -287,6 +304,7 @@ export interface GlobalAgentActionsContextValue {
   notifyTutorSessionsUpdated: () => void;
   consumeSocraticLaunchContext: () => void;
   expandToFocusMode: () => void;
+  setExamLockState: (state: ExamLockState) => void;
 }
 
 export interface GlobalAgentShellContextValue {
@@ -296,6 +314,7 @@ export interface GlobalAgentShellContextValue {
   activeTab: string;
   drawerOpen: boolean;
   drawerMode: GlobalAgentDrawerMode;
+  examLockState: ExamLockState;
   runningCount: number;
   pendingActionCount: number;
   sharedTutorSessionId: string | null;
@@ -406,6 +425,9 @@ export function GlobalAgentProvider({
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerMode, setDrawerMode] = useState<GlobalAgentDrawerMode>("agent");
+  const [examLockState, setExamLockStateInternal] = useState<ExamLockState>(INITIAL_EXAM_LOCK_STATE);
+  const examLockStateRef = useRef<ExamLockState>(examLockState);
+  examLockStateRef.current = examLockState;
   const [sessions, setSessions] = useState<AgentSessionItem[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [runs, setRuns] = useState<AgentRunItem[]>([]);
@@ -1419,6 +1441,14 @@ export function GlobalAgentProvider({
 
   const sendMessage = useCallback(
     async (overrideText?: string, options?: SendAgentMessageOptions): Promise<boolean> => {
+      if (examLockStateRef.current.locked) {
+        const msg =
+          localeRef.current === "en"
+            ? EXAM_LOCK_ERROR_MESSAGES.en
+            : EXAM_LOCK_ERROR_MESSAGES["zh-CN"];
+        setError(msg);
+        return false;
+      }
       const rawText = overrideText ?? draftInputRef.current;
       const trimmedText = rawText.trim();
       const effectiveImageDataUrl =
@@ -1471,7 +1501,15 @@ export function GlobalAgentProvider({
         return true;
       } catch (err) {
         if (scopeKeyRef.current !== capturedScope) return false;
-        setError(getLocalizedErrorMessage(err, tRef.current, tRef.current.ai.errorMessage));
+        if (isExamInProgressAILockedError(err)) {
+          setError(
+            localeRef.current === "en"
+              ? EXAM_LOCK_ERROR_MESSAGES.en
+              : EXAM_LOCK_ERROR_MESSAGES["zh-CN"],
+          );
+        } else {
+          setError(getLocalizedErrorMessage(err, tRef.current, tRef.current.ai.errorMessage));
+        }
         if (overrideText === undefined) {
           draftInputRef.current = rawText;
           setDraftInput(rawText);
@@ -2020,8 +2058,38 @@ export function GlobalAgentProvider({
     [cancelAction, confirmAction, dispatchWorkspaceAction, sendMessage],
   );
 
+  const setExamLockState = useCallback((next: ExamLockState) => {
+    const normalized: ExamLockState = next.locked
+      ? {
+          locked: true,
+          assignmentId: next.assignmentId,
+          assignmentTitle: next.assignmentTitle,
+          reason: next.reason,
+        }
+      : INITIAL_EXAM_LOCK_STATE;
+    const prev = examLockStateRef.current;
+    if (
+      prev.locked === normalized.locked &&
+      prev.assignmentId === normalized.assignmentId &&
+      prev.assignmentTitle === normalized.assignmentTitle &&
+      prev.reason === normalized.reason
+    ) {
+      return;
+    }
+    examLockStateRef.current = normalized;
+    setExamLockStateInternal(normalized);
+    if (normalized.locked) {
+      // 考中锁定激活时立即自动关闭全局 Agent 抽屉
+      drawerOpenRef.current = false;
+      setDrawerOpen(false);
+    }
+  }, []);
+
   const openDrawer = useCallback(
     (options?: OpenAgentDrawerOptions) => {
+      if (examLockStateRef.current.locked) {
+        return;
+      }
       drawerOpenRef.current = true;
       setDrawerOpen(true);
       if (options?.mode) {
@@ -2067,6 +2135,11 @@ export function GlobalAgentProvider({
   }, []);
 
   const toggleDrawer = useCallback(() => {
+    if (examLockStateRef.current.locked) {
+      drawerOpenRef.current = false;
+      setDrawerOpen(false);
+      return;
+    }
     setDrawerOpen((prev) => {
       const next = !prev;
       drawerOpenRef.current = next;
@@ -2076,6 +2149,9 @@ export function GlobalAgentProvider({
 
   const openFromNotification = useCallback(
     async (item: NotificationItem) => {
+      if (examLockStateRef.current.locked) {
+        return;
+      }
       const target = resolveAgentNotificationTarget(item);
       if (!target.isAgentNotification) return;
 
@@ -2123,6 +2199,9 @@ export function GlobalAgentProvider({
   const expandToFocusMode = useCallback(() => {
     drawerOpenRef.current = false;
     setDrawerOpen(false);
+    if (examLockStateRef.current.locked) {
+      return;
+    }
     onChangeTabRef.current("ai-tutor");
   }, []);
 
@@ -2214,6 +2293,7 @@ export function GlobalAgentProvider({
       notifyTutorSessionsUpdated,
       consumeSocraticLaunchContext,
       expandToFocusMode,
+      setExamLockState,
     }),
     [
       setDraftInputStable,
@@ -2254,6 +2334,7 @@ export function GlobalAgentProvider({
       notifyTutorSessionsUpdated,
       consumeSocraticLaunchContext,
       expandToFocusMode,
+      setExamLockState,
     ],
   );
 
@@ -2265,6 +2346,7 @@ export function GlobalAgentProvider({
       activeTab,
       drawerOpen,
       drawerMode,
+      examLockState,
       runningCount,
       pendingActionCount,
       sharedTutorSessionId,
@@ -2278,6 +2360,7 @@ export function GlobalAgentProvider({
       activeTab,
       drawerOpen,
       drawerMode,
+      examLockState,
       runningCount,
       pendingActionCount,
       sharedTutorSessionId,

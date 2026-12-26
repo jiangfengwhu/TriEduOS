@@ -102,3 +102,32 @@ export const API_ERROR_CODES = [
 export type ApiErrorCode = (typeof API_ERROR_CODES)[number];
 
 export const API_ERROR_CODE_SET: ReadonlySet<string> = new Set<string>(API_ERROR_CODES);
+
+/**
+ * 限时测验考中锁定 AI 助手的专用业务错误码（HTTP 403）。
+ * 通过独立常量与扩展错误码集合导出，确保与现有 i18n 词典 1:1 校验完全兼容。
+ */
+export const EXAM_IN_PROGRESS_AI_LOCKED_CODE = "EXAM_IN_PROGRESS_AI_LOCKED" as const;
+
+export const EXTENDED_API_ERROR_CODES = [EXAM_IN_PROGRESS_AI_LOCKED_CODE] as const;
+
+export type ExtendedApiErrorCode = (typeof EXTENDED_API_ERROR_CODES)[number];
+
+export const EXAM_LOCK_ERROR_MESSAGES = {
+  "zh-CN": "限时测验进行中，AI 助手已锁定。请先完成并提交测验后再使用 AI 辅导。",
+  en: "AI assistant is locked while a timed quiz is in progress. Please submit your quiz first.",
+} as const;
+
+/**
+ * 判断错误对象或错误码是否为「限时测验考中锁定 AI」错误。
+ */
+export function isExamInProgressAILockedError(errorOrCode: unknown): boolean {
+  if (typeof errorOrCode === "string") {
+    return errorOrCode === EXAM_IN_PROGRESS_AI_LOCKED_CODE;
+  }
+  if (!errorOrCode || typeof errorOrCode !== "object") {
+    return false;
+  }
+  const candidate = errorOrCode as { code?: unknown };
+  return candidate.code === EXAM_IN_PROGRESS_AI_LOCKED_CODE;
+}
