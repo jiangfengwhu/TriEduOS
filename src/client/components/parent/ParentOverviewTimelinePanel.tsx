@@ -83,6 +83,7 @@ export function ParentOverviewTimelinePanel({
     "all" | "attendance" | "grade" | "announcement"
   >("all");
   const [expandedSubjects, setExpandedSubjects] = useState<Record<string, boolean>>({});
+  const [mistakesDetailsExpanded, setMistakesDetailsExpanded] = useState(false);
   const [selectedHomeworkSubject, setSelectedHomeworkSubject] = useState<string>("all");
   const [expandedHomeworkGroups, setExpandedHomeworkGroups] = useState<{
     pending: boolean;
@@ -807,29 +808,48 @@ export function ParentOverviewTimelinePanel({
               </section>
             )}
 
-            {/* Mistake Mastery Card with Subject Localization & Drill-Down */}
+            {/* Mistake Mastery Card with Subject Localization & Progressive Disclosure */}
             <section id="parent-mistakes-section" className="parent-editorial-card rounded-2xl p-5">
-              <div className="mb-3 flex items-center justify-between gap-2">
+              <button
+                type="button"
+                data-testid="parent-mistakes-toggle"
+                onClick={() => setMistakesDetailsExpanded((prev) => !prev)}
+                aria-expanded={mistakesDetailsExpanded}
+                className="flex w-full items-center justify-between gap-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              >
                 <div className="flex items-center gap-2">
                   <BookOpen className="h-5 w-5 text-[var(--role-primary)]" />
                   <div>
                     <h2 className="text-base font-bold text-[var(--ink-primary)]">
                       {t.parent.mistakesSummaryTitle}
                     </h2>
-                    {hub.mistakesSummary.bySubject.length > 0 && (
-                      <p className="text-[11px] text-[var(--ink-muted)]">{t.parent.mistakesExpandHint}</p>
+                    {hub.mistakesSummary.total > 0 && (
+                      <p className="text-[11px] text-[var(--ink-muted)] tabular-nums">
+                        {t.parent.mistakesMasteredLabel} {hub.mistakesSummary.mastered} ·{" "}
+                        {t.parent.mistakesReviewingLabel} {hub.mistakesSummary.reviewing} ·{" "}
+                        {t.parent.mistakesUnmasteredLabel} {hub.mistakesSummary.unmastered}
+                      </p>
                     )}
                   </div>
                 </div>
-                <span className="rounded-full bg-[var(--parent-soft-pill)] px-2.5 py-0.5 text-xs font-bold text-[var(--parent-soft-pill-ink)] tabular-nums">
-                  {hub.mistakesSummary.masteryRate}%
-                </span>
-              </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <span className="rounded-full bg-[var(--parent-soft-pill)] px-2.5 py-0.5 text-xs font-bold text-[var(--parent-soft-pill-ink)] tabular-nums">
+                    {hub.mistakesSummary.masteryRate}%
+                  </span>
+                  {mistakesDetailsExpanded ? (
+                    <ChevronUp className="h-4 w-4 text-[var(--ink-muted)]" />
+                  ) : (
+                    <ChevronDown className="h-4 w-4 text-[var(--ink-muted)]" />
+                  )}
+                </div>
+              </button>
 
-              {hub.mistakesSummary.total === 0 ? (
-                <EmptyState illustration="mistakes" title={t.parent.mistakesEmpty} compact />
-              ) : (
-                <div className="space-y-3">
+              {mistakesDetailsExpanded && (
+                <div className="mt-3 border-t border-[var(--surface-border)] pt-3">
+                  {hub.mistakesSummary.total === 0 ? (
+                    <EmptyState illustration="mistakes" title={t.parent.mistakesEmpty} compact />
+                  ) : (
+                    <div className="space-y-3">
                   <div className="grid grid-cols-3 gap-2 text-center">
                     <div className="rounded-xl border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] p-2.5">
                       <p className="text-[11px] text-[var(--tone-success-ink)]">
@@ -959,6 +979,8 @@ export function ParentOverviewTimelinePanel({
                       );
                     })}
                   </div>
+                </div>
+              )}
                 </div>
               )}
             </section>

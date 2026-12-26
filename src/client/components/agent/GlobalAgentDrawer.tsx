@@ -13,6 +13,7 @@ import {
   Loader2,
   Maximize2,
   MessageSquarePlus,
+  Minimize2,
   Pencil,
   RefreshCw,
   RotateCcw,
@@ -899,6 +900,27 @@ function GlobalAgentDrawerContent({
   const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
     typeof window !== "undefined" ? window.innerWidth < 1024 : false,
   );
+  const [workspaceSize, setWorkspaceSize] = useState<"compact" | "expanded">(() => {
+    if (typeof window === "undefined") return "compact";
+    try {
+      return window.localStorage.getItem("trieduos.agent.workspaceSize") === "expanded"
+        ? "expanded"
+        : "compact";
+    } catch {
+      return "compact";
+    }
+  });
+  const toggleWorkspaceSize = useCallback(() => {
+    setWorkspaceSize((prev) => {
+      const next = prev === "compact" ? "expanded" : "compact";
+      try {
+        window.localStorage.setItem("trieduos.agent.workspaceSize", next);
+      } catch {
+        // ignore storage restrictions
+      }
+      return next;
+    });
+  }, []);
   const drawerRef = useRef<HTMLElement | null>(null);
   const chipToolbarRef = useRef<HTMLDivElement | null>(null);
   const closeDrawerRef = useRef(closeDrawer);
@@ -1380,12 +1402,14 @@ function GlobalAgentDrawerContent({
         ? t.ai.chatPlaceholderStudent
         : t.ai.chatPlaceholderParent;
 
+  const isExpandedWorkspace = workspaceSize === "expanded";
+
   return (
     <AssistantRuntimeProvider runtime={assistantRuntime}>
-      {/* 移动端/平板端半透明遮罩层（z-[60] 高于 PDF 全屏研读弹窗） */}
+      {/* 全端居中 AI 命令工作区半透明遮罩层（z-[60] 高于 PDF 全屏研读弹窗） */}
       <div
         data-testid="global-agent-drawer-backdrop"
-        className={`print-hidden fixed inset-0 ${GLOBAL_AGENT_BACKDROP_Z_INDEX_CLASS} bg-black/45 backdrop-blur-xs lg:hidden`}
+        className={`print-hidden fixed inset-0 ${GLOBAL_AGENT_BACKDROP_Z_INDEX_CLASS} bg-black/35 backdrop-blur-[2px] transition-opacity duration-200 motion-reduce:transition-none`}
         aria-hidden="true"
         onClick={closeDrawer}
       />
@@ -1394,22 +1418,33 @@ function GlobalAgentDrawerContent({
         ref={drawerRef}
         id="global-agent-drawer"
         data-testid="global-agent-drawer"
+        data-workspace-layout="centered"
+        data-workspace-size={workspaceSize}
         data-assistant-runtime="external-store"
         role="dialog"
         aria-modal={isMobileViewport}
         aria-label={t.agent.drawerTitle}
         tabIndex={-1}
-        className={`print-hidden fixed inset-0 ${GLOBAL_AGENT_DRAWER_Z_INDEX_CLASS} flex flex-col bg-[var(--surface-card)] shadow-[var(--shadow-elevated)] outline-none lg:inset-y-0 lg:right-0 lg:left-auto lg:w-[460px] lg:max-w-[92vw] lg:border-l lg:border-[var(--surface-border)]`}
+        className={`print-hidden fixed inset-x-0 bottom-0 top-auto ${GLOBAL_AGENT_DRAWER_Z_INDEX_CLASS} flex h-[90dvh] max-h-[92dvh] flex-col overflow-hidden rounded-t-3xl border-t border-[var(--surface-border)] bg-[var(--surface-card)] shadow-[var(--shadow-elevated)] outline-none transition-[width,height] duration-200 ease-out motion-reduce:transition-none lg:inset-auto lg:top-1/2 lg:left-1/2 lg:-translate-x-1/2 lg:-translate-y-1/2 lg:rounded-2xl lg:border ${
+          isExpandedWorkspace
+            ? "lg:h-[min(90vh,900px)] lg:w-[min(1140px,calc(100vw-48px))]"
+            : "lg:h-[min(78vh,740px)] lg:w-[min(820px,calc(100vw-48px))]"
+        }`}
       >
-        {/* Drawer Header */}
-        <div className="flex items-start justify-between gap-2 border-b border-[var(--surface-border)] px-4 py-3.5">
-          <div className="flex min-w-0 items-start gap-2.5">
-            <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[var(--role-primary-hover)] bg-[var(--role-primary)] text-[var(--role-primary-ink)]">
+        {/* 移动端底部抽屉拖拽指示条 */}
+        <div className="flex justify-center pt-2 pb-0.5 lg:hidden" aria-hidden="true">
+          <span className="h-1 w-10 rounded-full bg-[var(--surface-border-strong)]" />
+        </div>
+
+        {/* Centered AI Workspace Header */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--surface-border)] px-4 py-3 lg:px-5">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[var(--role-primary)] text-[var(--role-primary-ink)]">
               <Sparkles className="h-4 w-4" aria-hidden="true" />
             </div>
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-1.5">
-                <h2 className="truncate text-sm font-bold text-[var(--ink-primary)]">
+                <h2 className="truncate text-sm font-semibold text-[var(--ink-primary)]">
                   {t.agent.drawerTitle}
                 </h2>
                 <span className="rounded-full bg-[var(--role-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--role-soft-ink)]">
@@ -1438,6 +1473,85 @@ function GlobalAgentDrawerContent({
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
+            {/* 内联子视图切换（桌面端合并至顶栏减少纵向堆叠） */}
+            {drawerMode === "agent" && (
+              <div
+                role="tablist"
+                aria-label={t.agent.drawerTitle}
+                className="mr-1 hidden items-center gap-0.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/60 p-0.5 lg:inline-flex"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={agentSubView === "chat"}
+                  data-testid="agent-subview-tab-chat"
+                  onClick={() => setAgentSubView("chat")}
+                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                    agentSubView === "chat"
+                      ? "bg-[var(--surface-card)] text-[var(--ink-primary)] shadow-[var(--shadow-card)]"
+                      : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                  }`}
+                >
+                  <Bot className="h-3 w-3" aria-hidden="true" />
+                  <span>{t.agent.viewTabChat}</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={agentSubView === "tasks"}
+                  data-testid="agent-subview-tab-tasks"
+                  onClick={() => setAgentSubView("tasks")}
+                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                    agentSubView === "tasks"
+                      ? "bg-[var(--surface-card)] text-[var(--ink-primary)] shadow-[var(--shadow-card)]"
+                      : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                  }`}
+                >
+                  <ListTodo className="h-3 w-3" aria-hidden="true" />
+                  <span>{t.agent.viewTabTasks}</span>
+                  {runningCount > 0 && (
+                    <span
+                      data-testid="agent-tasks-tab-running-badge"
+                      className="rounded-full bg-[var(--tone-info-bg)] px-1.5 py-0.2 text-[10px] font-bold text-[var(--tone-info-ink)] tabular-nums"
+                    >
+                      {runningCount}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={agentSubView === "audit"}
+                  data-testid="agent-subview-tab-audit"
+                  onClick={() => setAgentSubView("audit")}
+                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                    agentSubView === "audit"
+                      ? "bg-[var(--surface-card)] text-[var(--ink-primary)] shadow-[var(--shadow-card)]"
+                      : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                  }`}
+                >
+                  <FileText className="h-3 w-3" aria-hidden="true" />
+                  <span>{t.agent.viewTabAudit}</span>
+                </button>
+              </div>
+            )}
+
+            <button
+              type="button"
+              data-testid="agent-workspace-size-toggle"
+              onClick={toggleWorkspaceSize}
+              title={isExpandedWorkspace ? t.agent.compactWorkspace : t.agent.expandWorkspace}
+              aria-label={isExpandedWorkspace ? t.agent.compactWorkspace : t.agent.expandWorkspace}
+              aria-pressed={isExpandedWorkspace}
+              className="hidden rounded-lg p-1.5 text-[var(--ink-muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] lg:inline-flex"
+            >
+              {isExpandedWorkspace ? (
+                <Minimize2 className="h-4 w-4" aria-hidden="true" />
+              ) : (
+                <Maximize2 className="h-4 w-4" aria-hidden="true" />
+              )}
+            </button>
+
             {openAISettings && (
               <button
                 type="button"
@@ -1494,7 +1608,7 @@ function GlobalAgentDrawerContent({
 
         {/* Student Mode Switcher (Agent vs Socratic Tutor + Expand to Focus Mode) */}
         {isStudent && (
-          <div className="flex items-center justify-between gap-2 border-b border-[var(--surface-border)] bg-[var(--surface-muted)]/40 px-4 py-2">
+          <div className="flex items-center justify-between gap-2 border-b border-[var(--surface-border)] bg-[var(--surface-muted)]/40 px-4 py-2 lg:px-5">
             <div
               role="tablist"
               aria-label={isEn ? "Assistant mode" : "助手模式"}
@@ -1548,18 +1662,17 @@ function GlobalAgentDrawerContent({
           </div>
         )}
 
-        {/* Agent Sub-view Switcher (Chat / Background Tasks / Audit Logs) */}
+        {/* 移动端 Agent Sub-view Switcher（桌面端已内联至顶栏） */}
         {drawerMode === "agent" && (
           <div
             role="tablist"
             aria-label={t.agent.drawerTitle}
-            className="flex items-center gap-1 border-b border-[var(--surface-border)] bg-[var(--surface-muted)]/30 px-4 py-1.5"
+            className="flex items-center gap-1 border-b border-[var(--surface-border)] bg-[var(--surface-muted)]/30 px-4 py-1.5 lg:hidden"
           >
             <button
               type="button"
               role="tab"
               aria-selected={agentSubView === "chat"}
-              data-testid="agent-subview-tab-chat"
               onClick={() => setAgentSubView("chat")}
               className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                 agentSubView === "chat"
@@ -1574,7 +1687,6 @@ function GlobalAgentDrawerContent({
               type="button"
               role="tab"
               aria-selected={agentSubView === "tasks"}
-              data-testid="agent-subview-tab-tasks"
               onClick={() => setAgentSubView("tasks")}
               className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                 agentSubView === "tasks"
@@ -1586,7 +1698,6 @@ function GlobalAgentDrawerContent({
               <span>{t.agent.viewTabTasks}</span>
               {runningCount > 0 && (
                 <span
-                  data-testid="agent-tasks-tab-running-badge"
                   className={`rounded-full px-1.5 py-0.2 text-[10px] font-bold tabular-nums ${
                     agentSubView === "tasks"
                       ? "bg-[var(--role-primary-ink)]/20 text-[var(--role-primary-ink)]"
@@ -1601,7 +1712,6 @@ function GlobalAgentDrawerContent({
               type="button"
               role="tab"
               aria-selected={agentSubView === "audit"}
-              data-testid="agent-subview-tab-audit"
               onClick={() => setAgentSubView("audit")}
               className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                 agentSubView === "audit"

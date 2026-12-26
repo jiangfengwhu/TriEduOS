@@ -43,6 +43,7 @@ import type { GlobalSearchItem } from "../../lib/search-api";
 import { isEditableShortcutTarget } from "../../lib/shortcut-utils";
 import { useTheme, type AppearanceTheme } from "../../theme/context";
 import { AccountSwitcherSection } from "../AccountSwitcherSection";
+import { GlobalAgentDock } from "../agent/GlobalAgentDock";
 import { GlobalAgentFloatingTrigger } from "../agent/GlobalAgentFloatingTrigger";
 import type { NavItem } from "../AppShell";
 import { NotificationCenterPopover } from "../NotificationCenterPopover";
@@ -1014,7 +1015,7 @@ export function ParentWorkbenchShell({
       <main
         id="main-content"
         tabIndex={-1}
-        className="parent-main-safe-bottom mx-auto w-full max-w-5xl px-4 pt-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface-canvas)] sm:px-6 sm:pt-6 lg:max-w-6xl lg:px-8"
+        className="parent-main-safe-bottom mx-auto w-full max-w-5xl px-4 pt-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface-canvas)] sm:px-6 sm:pt-6 lg:max-w-6xl lg:px-8 lg:pb-24"
       >
         {(activeEntityLabel || activeTab !== "overview") && (
           <div className="hidden lg:block">
@@ -1075,6 +1076,19 @@ export function ParentWorkbenchShell({
           })}
         </ul>
       </nav>
+
+      {/* Floating Bottom-Center AI Command Dock (mobile clears bottom tabbar) */}
+      {agentActions && agentShell && (
+        <GlobalAgentDock
+          hasMobileBottomNav
+          contextLabel={
+            activeEntityLabel ??
+            activeChildName ??
+            desktopNavItems.find((item) => item.id === activeTab)?.label ??
+            t.roles.parent
+          }
+        />
+      )}
 
       {/* Global ⌘K Command Center Dialog */}
       {commandCenterOpen && (
