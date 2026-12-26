@@ -1,5 +1,8 @@
 import {
+  Archive,
+  ArchiveRestore,
   ArrowRight,
+  ArrowUpRight,
   BarChart3,
   Calendar,
   CalendarClock,
@@ -15,6 +18,7 @@ import {
   KeyRound,
   Link2,
   Loader2,
+  Pencil,
   Plus,
   PlusCircle,
   Printer,
@@ -27,6 +31,7 @@ import {
   Trash2,
   Upload,
   User,
+  UserCog,
   UserMinus,
   Users,
   X,
@@ -47,6 +52,12 @@ import type {
 } from "../../shared/types";
 import { useAgentContextBridge } from "../agent/useAgentContextBridge";
 import { AgentQuickLaunchCard } from "../components/agent/AgentQuickLaunchCard";
+import {
+  ClassCollaboratorsDrawer,
+  EditClassModal,
+  PromoteClassModal,
+  roleBadgeLabel,
+} from "../components/teacher/ClassLifecycleModals";
 import {
   StudentPasswordResetModal,
   type StudentPasswordResetTarget,
@@ -120,6 +131,16 @@ import {
   rotateClassInviteCode,
   updateClassInviteCode,
 } from "../lib/api";
+import {
+  archiveClass,
+  canManageClassLifecycle,
+  exportClassStudentsCsv,
+  listClassesByStatus,
+  restoreClass,
+  triggerCsvDownload,
+  type ClassLifecycleSummary,
+  type ClassStatusFilter,
+} from "../lib/class-lifecycle-api";
 import { formatGradeLevel, formatLocalDateTime } from "../lib/datetime";
 import { getLocalizedErrorMessage } from "../lib/errors";
 import type { NotificationNavigationTarget } from "../lib/notification-router";
@@ -194,6 +215,110 @@ export function TeacherWorkspace({
   const [resetPasswordTarget, setResetPasswordTarget] =
     useState<StudentPasswordResetTarget | null>(null);
 
+  // Class lifecycle & collaborators state
+  const [classStatusFilter, setClassStatusFilter] = useState<ClassStatusFilter>("active");
+  const [archivedClasses, setArchivedClasses] = useState<ClassLifecycleSummary[]>([]);
+  const [loadingArchivedClasses, setLoadingArchivedClasses] = useState(false);
+  const [editClassTarget, setEditClassTarget] = useState<ClassLifecycleSummary | null>(null);
+  const [collabClassTarget, setCollabClassTarget] = useState<ClassLifecycleSummary | null>(null);
+  const [promoteClassTarget, setPromoteClassTarget] = useState<ClassLifecycleSummary | null>(null);
+  const [archivingClassId, setArchivingClassId] = useState<string | null>(null);
+  const [restoringClassId, setRestoringClassId] = useState<string | null>(null);
+  const [exportingClassId, setExportingClassId] = useState<string | null>(null);
+  const [lifecycleNotice, setLifecycleNotice] = useState<string | null>(null);
+  const [lifecycleError, setLifecycleError] = useState<string | null>(null);
+
+  const loadArchivedClasses = useCallback(async () => {
+    setLoadingArchivedClasses(true);
+    setLifecycleError(null);
+    try {
+      const res = await listClassesByStatus("archived");
+      setArchivedClasses(res.classes ?? []);
+    } catch (err) {
+      setLifecycleError(getLocalizedErrorMessage(err, t));
+    } finally {
+      setLoadingArchivedClasses(false);
+    }
+  }, [t]);
+
+  const handleArchiveClass = useCallback(
+    async (cls: ClassLifecycleSummary) => {
+      const classLabel = pick(cls.className, cls.classNameEn);
+      const ok = await confirm({
+        title: locale === "zh-CN" ? "归档班级" : "Archive Class",
+        description:
+          locale === "zh-CN"
+            ? `确定要归档「${classLabel}」吗？归档后将自动停用邀请码并从活跃列表隐藏，历史作业、成绩与考勤记录保持只读完整可查。`
+            : `Archive "${classLabel}"? Active invite codes will be deactivated and the class will move to the Archived view (read-only).`,
+        confirmLabel: locale === "zh-CN" ? "确认归档" : "Archive",
+        cancelLabel: t.confirm.cancel,
+        variant: "danger",
+      });
+      if (!ok) return;
+      setArchivingClassId(cls.id);
+      setLifecycleError(null);
+      setLifecycleNotice(null);
+      try {
+        await archiveClass(cls.id);
+        setLifecycleNotice(
+          locale === "zh-CN" ? `已归档班级「${classLabel}」。` : `Archived "${classLabel}".`,
+        );
+        await onRefresh();
+        if (classStatusFilter === "archived") {
+          await loadArchivedClasses();
+        }
+      } catch (err) {
+        setLifecycleError(getLocalizedErrorMessage(err, t));
+      } finally {
+        setArchivingClassId(null);
+      }
+    },
+    [classStatusFilter, confirm, loadArchivedClasses, locale, onRefresh, pick, t],
+  );
+
+  const handleRestoreClass = useCallback(
+    async (cls: ClassLifecycleSummary) => {
+      const classLabel = pick(cls.className, cls.classNameEn);
+      setRestoringClassId(cls.id);
+      setLifecycleError(null);
+      setLifecycleNotice(null);
+      try {
+        await restoreClass(cls.id);
+        setLifecycleNotice(
+          locale === "zh-CN" ? `已恢复班级「${classLabel}」到活跃列表。` : `Restored "${classLabel}" to active classes.`,
+        );
+        await Promise.all([onRefresh(), loadArchivedClasses()]);
+      } catch (err) {
+        setLifecycleError(getLocalizedErrorMessage(err, t));
+      } finally {
+        setRestoringClassId(null);
+      }
+    },
+    [loadArchivedClasses, locale, onRefresh, pick, t],
+  );
+
+  const handleExportRosterCsv = useCallback(
+    async (cls: ClassLifecycleSummary) => {
+      setExportingClassId(cls.id);
+      setLifecycleError(null);
+      try {
+        const fallback = `${cls.className || cls.id}-roster.csv`;
+        const { blob, filename } = await exportClassStudentsCsv(cls.id, fallback);
+        triggerCsvDownload(blob, filename);
+      } catch (err) {
+        setLifecycleError(getLocalizedErrorMessage(err, t));
+      } finally {
+        setExportingClassId(null);
+      }
+    },
+    [t],
+  );
+
+  const displayedClasses: ClassLifecycleSummary[] =
+    classStatusFilter === "archived"
+      ? archivedClasses
+      : (dashboard.classes as ClassLifecycleSummary[]);
+
   // Collapsible header metrics state
   const [overviewStatsExpanded, setOverviewStatsExpanded] = useState<boolean>(true);
   const [subtabStatsExpanded, setSubtabStatsExpanded] = useState<boolean>(false);
@@ -202,6 +327,12 @@ export function TeacherWorkspace({
   const [classesSubtab, setClassesSubtab] = useState<"roster" | "attendance" | "timetable">(
     "roster",
   );
+
+  useEffect(() => {
+    if (activeTab === "classes" && classesSubtab === "roster" && classStatusFilter === "archived") {
+      void loadArchivedClasses();
+    }
+  }, [activeTab, classesSubtab, classStatusFilter, loadArchivedClasses]);
   const [attendanceQuickTarget, setAttendanceQuickTarget] = useState<{
     date: string;
     slotId: string;
@@ -1306,14 +1437,77 @@ export function TeacherWorkspace({
 
               {/* Managed Classes Grid with Expandable Student Roster & Parent Link Codes */}
               <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
-                <h2 className="mb-4 text-base font-semibold text-slate-900">
-                  {t.teacher.classesTitle}
-                </h2>
-                {dashboard.classes.length === 0 ? (
-                  <p className="text-sm text-slate-500">{t.teacher.noClassesYet}</p>
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-base font-semibold text-slate-900">
+                      {t.teacher.classesTitle}
+                    </h2>
+                    {lifecycleNotice && (
+                      <p className="mt-1 inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        <span>{lifecycleNotice}</span>
+                      </p>
+                    )}
+                    {lifecycleError && (
+                      <p className="mt-1 text-xs font-medium text-rose-600">{lifecycleError}</p>
+                    )}
+                  </div>
+                  <div
+                    role="tablist"
+                    aria-label={locale === "zh-CN" ? "班级状态筛选" : "Class status filter"}
+                    className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-1 text-xs"
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={classStatusFilter === "active"}
+                      onClick={() => setClassStatusFilter("active")}
+                      className={`rounded-lg px-3 py-1.5 font-medium transition ${
+                        classStatusFilter === "active"
+                          ? "bg-white text-slate-900 shadow-2xs"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      {locale === "zh-CN" ? `活跃班级 (${dashboard.classes.length})` : `Active (${dashboard.classes.length})`}
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={classStatusFilter === "archived"}
+                      onClick={() => setClassStatusFilter("archived")}
+                      className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 font-medium transition ${
+                        classStatusFilter === "archived"
+                          ? "bg-white text-slate-900 shadow-2xs"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      <Archive className="h-3.5 w-3.5" />
+                      <span>
+                        {locale === "zh-CN" ? "已归档班级" : "Archived"}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+                {classStatusFilter === "archived" && loadingArchivedClasses ? (
+                  <CardListSkeleton count={2} className="py-2" />
+                ) : displayedClasses.length === 0 ? (
+                  <p className="text-sm text-slate-500">
+                    {classStatusFilter === "archived"
+                      ? locale === "zh-CN"
+                        ? "暂无已归档班级。"
+                        : "No archived classes."
+                      : t.teacher.noClassesYet}
+                  </p>
                 ) : (
                   <div className="grid gap-4 lg:grid-cols-2">
-                    {dashboard.classes.map((cls) => {
+                    {displayedClasses.map((cls) => {
+                      const isArchived = Boolean(cls.archivedAt);
+                      const canManage = canManageClassLifecycle(
+                        cls,
+                        dashboard.currentUser.id,
+                        isAdmin,
+                      );
+                      const collabCount = cls.teachers?.length ?? 0;
                       const isRosterOpen = Boolean(expandedRosterClassIds[cls.id]);
                       const roster = rosterByClass[cls.id] ?? [];
                       const isRosterLoading = Boolean(rosterLoadingByClass[cls.id]);
@@ -1332,17 +1526,31 @@ export function TeacherWorkspace({
                       return (
                         <div
                           key={cls.id}
-                          className="space-y-2.5 rounded-xl border border-slate-200/80 bg-slate-50/70 p-4"
+                          className={`space-y-2.5 rounded-xl border p-4 ${
+                            isArchived
+                              ? "border-amber-200/80 bg-amber-50/30"
+                              : "border-slate-200/80 bg-slate-50/70"
+                          }`}
                         >
                           <div className="flex items-start justify-between gap-2">
                             <div>
-                              <div className="flex flex-wrap items-center gap-2">
+                              <div className="flex flex-wrap items-center gap-1.5">
                                 <span className="rounded-full bg-[var(--role-soft)] px-2.5 py-0.5 text-xs font-medium text-[var(--role-soft-ink)]">
                                   {stageLabel(cls.stage)} · {formatGradeLevel(cls.gradeLevel, locale)}
                                 </span>
                                 {cls.subject && (
                                   <span className="rounded-full bg-slate-200/80 px-2 py-0.5 text-xs text-slate-700">
                                     {cls.subject}
+                                  </span>
+                                )}
+                                {cls.myRole && (
+                                  <span className="rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600">
+                                    {roleBadgeLabel(cls.myRole, locale)}
+                                  </span>
+                                )}
+                                {collabCount > 1 && (
+                                  <span className="rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--role-soft-ink)] tabular-nums">
+                                    {locale === "zh-CN" ? `${collabCount} 位协同教师` : `${collabCount} teachers`}
                                   </span>
                                 )}
                               </div>
@@ -1356,7 +1564,91 @@ export function TeacherWorkspace({
                             </span>
                           </div>
 
-                          {cls.inviteCode && (
+                          {isArchived && (
+                            <div
+                              role="status"
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900"
+                            >
+                              <span className="inline-flex items-center gap-1.5 font-medium">
+                                <Archive className="h-3.5 w-3.5 shrink-0 text-amber-700" />
+                                <span>
+                                  {locale === "zh-CN"
+                                    ? "已归档 · 历史数据只读保留，已停用邀请码入班"
+                                    : "Archived · Read-only history; invite enrollment disabled"}
+                                </span>
+                              </span>
+                              {canManage && (
+                                <button
+                                  type="button"
+                                  disabled={restoringClassId === cls.id}
+                                  onClick={() => void handleRestoreClass(cls)}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-xs font-medium text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+                                >
+                                  <ArchiveRestore className="h-3.5 w-3.5" />
+                                  <span>
+                                    {restoringClassId === cls.id
+                                      ? locale === "zh-CN"
+                                        ? "恢复中..."
+                                        : "Restoring..."
+                                      : locale === "zh-CN"
+                                        ? "恢复班级"
+                                        : "Restore"}
+                                  </span>
+                                </button>
+                              )}
+                            </div>
+                          )}
+
+                          {/* Class Lifecycle & Collaborator Action Toolbar */}
+                          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                            <button
+                              type="button"
+                              onClick={() => setCollabClassTarget(cls)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-50"
+                            >
+                              <UserCog className="h-3.5 w-3.5 text-slate-500" />
+                              <span>{locale === "zh-CN" ? "协作者" : "Collaborators"}</span>
+                            </button>
+                            {!isArchived && canManage && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditClassTarget(cls)}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-50"
+                                >
+                                  <Pencil className="h-3.5 w-3.5 text-slate-500" />
+                                  <span>{locale === "zh-CN" ? "编辑" : "Edit"}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setPromoteClassTarget(cls)}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-1 font-medium text-[var(--role-soft-ink)] hover:opacity-90"
+                                >
+                                  <ArrowUpRight className="h-3.5 w-3.5" />
+                                  <span>{locale === "zh-CN" ? "一键升班" : "Promote"}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={archivingClassId === cls.id}
+                                  onClick={() => void handleArchiveClass(cls)}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-600 hover:border-amber-300 hover:bg-amber-50 hover:text-amber-800 disabled:opacity-50"
+                                >
+                                  <Archive className="h-3.5 w-3.5" />
+                                  <span>
+                                    {archivingClassId === cls.id
+                                      ? locale === "zh-CN"
+                                        ? "归档中..."
+                                        : "Archiving..."
+                                      : locale === "zh-CN"
+                                        ? "归档"
+                                        : "Archive"}
+                                  </span>
+                                </button>
+                              </>
+                            )}
+                          </div>
+
+                          {!isArchived && cls.inviteCode && (
                             <div className="space-y-2 rounded-lg border border-[var(--role-border)] bg-[var(--surface-card)] px-3 py-2 text-xs">
                               <div className="flex flex-wrap items-center justify-between gap-2">
                                 <div className="flex items-center gap-2">
@@ -1554,6 +1846,7 @@ export function TeacherWorkspace({
                                   </div>
                                   <button
                                     type="button"
+                                    disabled={isArchived}
                                     onClick={() => {
                                       setCsvModalClassId(cls.id);
                                       setCsvText("");
@@ -1563,10 +1856,27 @@ export function TeacherWorkspace({
                                       setCsvError(null);
                                       setCsvErrorExpanded(false);
                                     }}
-                                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-1.5 text-xs font-medium text-[var(--role-soft-ink)] hover:opacity-90"
+                                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-1.5 text-xs font-medium text-[var(--role-soft-ink)] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
                                   >
                                     <Upload className="h-3.5 w-3.5" />
                                     <span>{t.loop7.csvImportBtn}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={exportingClassId === cls.id}
+                                    onClick={() => void handleExportRosterCsv(cls)}
+                                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                                  >
+                                    <Download className="h-3.5 w-3.5" />
+                                    <span>
+                                      {exportingClassId === cls.id
+                                        ? locale === "zh-CN"
+                                          ? "导出中..."
+                                          : "Exporting..."
+                                        : locale === "zh-CN"
+                                          ? "导出 CSV"
+                                          : "Export CSV"}
+                                    </span>
                                   </button>
                                   <button
                                     type="button"
@@ -1664,8 +1974,9 @@ export function TeacherWorkspace({
                                               <button
                                                 type="button"
                                                 disabled={
+                                                  isArchived ||
                                                   removingStudentKey ===
-                                                  `${cls.id}:${stu.studentId}`
+                                                    `${cls.id}:${stu.studentId}`
                                                 }
                                                 onClick={() =>
                                                   void handleRemoveStudent(
@@ -1674,7 +1985,7 @@ export function TeacherWorkspace({
                                                     studentName,
                                                   )
                                                 }
-                                                className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-white px-2 py-1 text-[11px] font-medium text-rose-600 hover:bg-rose-50 disabled:opacity-50"
+                                                className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-white px-2 py-1 text-[11px] font-medium text-rose-600 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-45"
                                               >
                                                 <UserMinus className="h-3 w-3" />
                                                 <span>{t.loop7.removeStudentBtn}</span>
@@ -2565,6 +2876,56 @@ export function TeacherWorkspace({
         open={Boolean(resetPasswordTarget)}
         student={resetPasswordTarget}
         onClose={() => setResetPasswordTarget(null)}
+      />
+
+      {/* Class Lifecycle & Collaborator Governance Modals/Drawer */}
+      <EditClassModal
+        open={Boolean(editClassTarget)}
+        locale={locale}
+        target={editClassTarget}
+        onClose={() => setEditClassTarget(null)}
+        onSaved={async () => {
+          setLifecycleNotice(
+            locale === "zh-CN" ? "班级信息已更新。" : "Class details updated.",
+          );
+          await onRefresh();
+        }}
+      />
+
+      <ClassCollaboratorsDrawer
+        open={Boolean(collabClassTarget)}
+        locale={locale}
+        target={collabClassTarget}
+        canManage={
+          collabClassTarget
+            ? canManageClassLifecycle(collabClassTarget, dashboard.currentUser.id, isAdmin)
+            : false
+        }
+        onClose={() => setCollabClassTarget(null)}
+        onChanged={async () => {
+          await onRefresh();
+          if (classStatusFilter === "archived") {
+            await loadArchivedClasses();
+          }
+        }}
+      />
+
+      <PromoteClassModal
+        open={Boolean(promoteClassTarget)}
+        locale={locale}
+        target={promoteClassTarget}
+        onClose={() => setPromoteClassTarget(null)}
+        onPromoted={async (result) => {
+          setLifecycleNotice(
+            locale === "zh-CN"
+              ? `升班成功：已创建「${result.class.className}」，复制 ${result.copiedStudents} 名学生与 ${result.copiedStudyGroups} 个学习小组。`
+              : `Promoted into "${result.class.className}" with ${result.copiedStudents} students and ${result.copiedStudyGroups} study groups.`,
+          );
+          await onRefresh();
+          if (classStatusFilter === "archived") {
+            await loadArchivedClasses();
+          }
+        }}
       />
     </div>
   );

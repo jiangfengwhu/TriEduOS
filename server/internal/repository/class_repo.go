@@ -21,17 +21,79 @@ func NewClassRepository(pool *pgxpool.Pool) *ClassRepository {
 	return &ClassRepository{pool: pool}
 }
 
+type ClassTeacherSummary struct {
+	ID            string `json:"id"`
+	ClassID       string `json:"classId"`
+	TeacherUserID string `json:"teacherUserId"`
+	DisplayName   string `json:"displayName"`
+	DisplayNameEn string `json:"displayNameEn"`
+	Email         string `json:"email"`
+	Role          string `json:"role"`
+	SubjectLabel  string `json:"subjectLabel"`
+	AddedBy       string `json:"addedBy,omitempty"`
+	CreatedAt     string `json:"createdAt"`
+}
+
 type SchoolClassSummary struct {
-	ID                string `json:"id"`
-	Stage             string `json:"stage"`
-	GradeLevel        int    `json:"gradeLevel"`
-	ClassName         string `json:"className"`
-	ClassNameEn       string `json:"classNameEn"`
-	Subject           string `json:"subject,omitempty"`
-	AcademicYear      string `json:"academicYear"`
-	HomeroomTeacherID string `json:"homeroomTeacherId,omitempty"`
-	InviteCode        string `json:"inviteCode,omitempty"`
-	StudentCount      int    `json:"studentCount"`
+	ID                  string                `json:"id"`
+	Stage               string                `json:"stage"`
+	GradeLevel          int                   `json:"gradeLevel"`
+	ClassName           string                `json:"className"`
+	ClassNameEn         string                `json:"classNameEn"`
+	Subject             string                `json:"subject,omitempty"`
+	AcademicYear        string                `json:"academicYear"`
+	HomeroomTeacherID   string                `json:"homeroomTeacherId,omitempty"`
+	InviteCode          string                `json:"inviteCode,omitempty"`
+	StudentCount        int                   `json:"studentCount"`
+	ArchivedAt          *string               `json:"archivedAt,omitempty"`
+	ArchivedBy          string                `json:"archivedBy,omitempty"`
+	PromotedFromClassID string                `json:"promotedFromClassId,omitempty"`
+	MyRole              string                `json:"myRole,omitempty"`
+	Teachers            []ClassTeacherSummary `json:"teachers,omitempty"`
+}
+
+type ClassStudentExportRow struct {
+	StudentID         string
+	DisplayName       string
+	DisplayNameEn     string
+	Email             string
+	EnrolledAt        string
+	ParentLinkedCount int
+}
+
+type MatchedTeacherRow struct {
+	ID            string
+	SchoolID      string
+	Email         string
+	DisplayName   string
+	DisplayNameEn string
+	Role          string
+	Status        string
+}
+
+type PromoteClassRepoParams struct {
+	SchoolID           string
+	SourceClassID      string
+	NewClassID         string
+	NewInviteID        string
+	NewInviteCode      string
+	Stage              string
+	GradeLevel         int
+	ClassName          string
+	ClassNameEn        string
+	Subject            string
+	AcademicYear       string
+	ActorID            string
+	CopyStudyGroups    bool
+	ArchiveSourceClass bool
+}
+
+type PromoteClassRepoResult struct {
+	NewClass          *SchoolClassSummary
+	InviteCode        *ClassInviteCodeInfo
+	CopiedStudents    int
+	CopiedStudyGroups int
+	SourceArchived    bool
 }
 
 type ClassInviteCodeInfo struct {
@@ -54,11 +116,12 @@ type ClassStudentSummary struct {
 }
 
 type ActiveInviteRecord struct {
-	ID        string
-	ClassID   string
-	MaxUses   *int
-	UseCount  int
-	ExpiresAt *time.Time
+	ID            string
+	ClassID       string
+	MaxUses       *int
+	UseCount      int
+	ExpiresAt     *time.Time
+	ClassArchived bool
 }
 
 type MatchedStudentRow struct {
@@ -68,16 +131,16 @@ type MatchedStudentRow struct {
 	DisplayNameEn string
 }
 
-func (r *ClassRepository) IsTeacherOfClass(ctx context.Context, user *auth.AuthUser, classID string) (bool, error) {
-	if user == nil {
-		return false, nil
+func (r *ClassRepository) GetUserClassRole(ctx context.Context, user *auth.AuthUser, classID string) (string, error) {
+	if user == nil || classID == "" {
+		return "", nil
 	}
 	if user.Role == "admin" {
 		if user.SchoolID == "" {
-			return false, nil
+			return "", nil
 		}
 		if err := RequirePool(r.pool); err != nil {
-			return false, err
+			return "", err
 		}
 		var id string
 		err := r.pool.QueryRow(
@@ -86,32 +149,53 @@ func (r *ClassRepository) IsTeacherOfClass(ctx context.Context, user *auth.AuthU
 			classID, user.SchoolID,
 		).Scan(&id)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return false, nil
+			return "", nil
 		}
 		if err != nil {
-			return false, err
+			return "", err
 		}
-		return true, nil
+		return "admin", nil
 	}
 	if user.Role != "teacher" {
-		return false, nil
+		return "", nil
+	}
+	if user.SchoolID == "" {
+		return "", nil
 	}
 	if err := RequirePool(r.pool); err != nil {
-		return false, err
+		return "", err
 	}
-	var id string
+	var (
+		homeroomID string
+		collabRole string
+	)
 	err := r.pool.QueryRow(
 		ctx,
-		`SELECT id FROM grades_classes WHERE id = $1 AND homeroom_teacher_id = $2 LIMIT 1`,
-		classID, user.ID,
-	).Scan(&id)
+		`SELECT COALESCE(gc.homeroom_teacher_id, ''),
+		        COALESCE((SELECT ct.role FROM class_teachers ct WHERE ct.class_id = gc.id AND ct.teacher_user_id = $2 LIMIT 1), '')
+		 FROM grades_classes gc
+		 WHERE gc.id = $1 AND gc.school_id = $3
+		 LIMIT 1`,
+		classID, user.ID, user.SchoolID,
+	).Scan(&homeroomID, &collabRole)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
+		return "", nil
 	}
+	if err != nil {
+		return "", err
+	}
+	if homeroomID == user.ID || collabRole == "homeroom" {
+		return "homeroom", nil
+	}
+	return collabRole, nil
+}
+
+func (r *ClassRepository) IsTeacherOfClass(ctx context.Context, user *auth.AuthUser, classID string) (bool, error) {
+	role, err := r.GetUserClassRole(ctx, user, classID)
 	if err != nil {
 		return false, err
 	}
-	return true, nil
+	return role != "", nil
 }
 
 func (r *ClassRepository) IsTeacherOfStudent(ctx context.Context, user *auth.AuthUser, studentID string) (bool, error) {
@@ -142,6 +226,9 @@ func (r *ClassRepository) IsTeacherOfStudent(ctx context.Context, user *auth.Aut
 	if user.Role != "teacher" {
 		return false, nil
 	}
+	if user.SchoolID == "" {
+		return false, nil
+	}
 	if err := RequirePool(r.pool); err != nil {
 		return false, err
 	}
@@ -151,9 +238,17 @@ func (r *ClassRepository) IsTeacherOfStudent(ctx context.Context, user *auth.Aut
 		`SELECT ce.id
 		 FROM class_enrollments ce
 		 JOIN grades_classes gc ON gc.id = ce.class_id
-		 WHERE ce.student_user_id = $1 AND gc.homeroom_teacher_id = $2
+		 WHERE ce.student_user_id = $1
+		   AND gc.school_id = $3
+		   AND (
+		     gc.homeroom_teacher_id = $2
+		     OR EXISTS (
+		       SELECT 1 FROM class_teachers ct
+		       WHERE ct.class_id = gc.id AND ct.teacher_user_id = $2
+		     )
+		   )
 		 LIMIT 1`,
-		studentID, user.ID,
+		studentID, user.ID, user.SchoolID,
 	).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
@@ -214,9 +309,26 @@ func (r *ClassRepository) CanReadClass(ctx context.Context, user *auth.AuthUser,
 }
 
 func (r *ClassRepository) ListClassesForUser(ctx context.Context, user *auth.AuthUser) ([]SchoolClassSummary, error) {
+	return r.ListClassesForUserByStatus(ctx, user, "active")
+}
+
+func archiveFilterSQL(status string) string {
+	switch status {
+	case "archived":
+		return " AND gc.archived_at IS NOT NULL"
+	case "all":
+		return ""
+	default:
+		return " AND gc.archived_at IS NULL"
+	}
+}
+
+func (r *ClassRepository) ListClassesForUserByStatus(ctx context.Context, user *auth.AuthUser, status string) ([]SchoolClassSummary, error) {
 	if err := RequirePool(r.pool); err != nil {
 		return nil, err
 	}
+	filterClause := archiveFilterSQL(status)
+
 	if user.Role == "admin" || user.Role == "teacher" {
 		var (
 			rows pgx.Rows
@@ -228,9 +340,11 @@ func (r *ClassRepository) ListClassesForUser(ctx context.Context, user *auth.Aut
 				`SELECT gc.id, gc.stage, gc.grade_level, gc.class_name, gc.class_name_en,
 				        COALESCE(gc.subject, ''), gc.academic_year, COALESCE(gc.homeroom_teacher_id, ''),
 				        COALESCE((SELECT code FROM class_invite_codes ic WHERE ic.class_id = gc.id AND ic.is_active = 1 ORDER BY ic.created_at DESC LIMIT 1), ''),
-				        (SELECT COUNT(DISTINCT student_user_id) FROM class_enrollments ce WHERE ce.class_id = gc.id)
+				        (SELECT COUNT(DISTINCT student_user_id) FROM class_enrollments ce WHERE ce.class_id = gc.id),
+				        gc.archived_at, COALESCE(gc.archived_by, ''), COALESCE(gc.promoted_from_class_id, ''),
+				        'admin'
 				 FROM grades_classes gc
-				 WHERE gc.school_id = $1
+				 WHERE gc.school_id = $1`+filterClause+`
 				 ORDER BY gc.created_at DESC`,
 				user.SchoolID,
 			)
@@ -240,11 +354,23 @@ func (r *ClassRepository) ListClassesForUser(ctx context.Context, user *auth.Aut
 				`SELECT gc.id, gc.stage, gc.grade_level, gc.class_name, gc.class_name_en,
 				        COALESCE(gc.subject, ''), gc.academic_year, COALESCE(gc.homeroom_teacher_id, ''),
 				        COALESCE((SELECT code FROM class_invite_codes ic WHERE ic.class_id = gc.id AND ic.is_active = 1 ORDER BY ic.created_at DESC LIMIT 1), ''),
-				        (SELECT COUNT(DISTINCT student_user_id) FROM class_enrollments ce WHERE ce.class_id = gc.id)
+				        (SELECT COUNT(DISTINCT student_user_id) FROM class_enrollments ce WHERE ce.class_id = gc.id),
+				        gc.archived_at, COALESCE(gc.archived_by, ''), COALESCE(gc.promoted_from_class_id, ''),
+				        CASE
+				          WHEN gc.homeroom_teacher_id = $2 THEN 'homeroom'
+				          ELSE COALESCE((SELECT ct.role FROM class_teachers ct WHERE ct.class_id = gc.id AND ct.teacher_user_id = $2 LIMIT 1), 'subject_teacher')
+				        END
 				 FROM grades_classes gc
-				 WHERE gc.homeroom_teacher_id = $1
+				 WHERE gc.school_id = $1
+				   AND (
+				     gc.homeroom_teacher_id = $2
+				     OR EXISTS (
+				       SELECT 1 FROM class_teachers ct
+				       WHERE ct.class_id = gc.id AND ct.teacher_user_id = $2
+				     )
+				   )`+filterClause+`
 				 ORDER BY gc.created_at DESC`,
-				user.ID,
+				user.SchoolID, user.ID,
 			)
 		}
 		if err != nil {
@@ -253,17 +379,41 @@ func (r *ClassRepository) ListClassesForUser(ctx context.Context, user *auth.Aut
 		defer rows.Close()
 
 		classes := make([]SchoolClassSummary, 0)
+		classIDs := make([]string, 0)
 		for rows.Next() {
-			var c SchoolClassSummary
+			var (
+				c          SchoolClassSummary
+				archivedAt *time.Time
+			)
 			if err := rows.Scan(
 				&c.ID, &c.Stage, &c.GradeLevel, &c.ClassName, &c.ClassNameEn,
 				&c.Subject, &c.AcademicYear, &c.HomeroomTeacherID, &c.InviteCode, &c.StudentCount,
+				&archivedAt, &c.ArchivedBy, &c.PromotedFromClassID, &c.MyRole,
 			); err != nil {
 				return nil, err
 			}
+			c.ArchivedAt = FormatISOPtr(archivedAt)
 			classes = append(classes, c)
+			classIDs = append(classIDs, c.ID)
 		}
-		return classes, rows.Err()
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+
+		if len(classIDs) > 0 {
+			teachersMap, err := r.listTeachersByClassIDs(ctx, classIDs)
+			if err != nil {
+				return nil, err
+			}
+			for i := range classes {
+				if list, ok := teachersMap[classes[i].ID]; ok {
+					classes[i].Teachers = list
+				} else {
+					classes[i].Teachers = []ClassTeacherSummary{}
+				}
+			}
+		}
+		return classes, nil
 	}
 
 	if user.Role == "student" {
@@ -271,10 +421,11 @@ func (r *ClassRepository) ListClassesForUser(ctx context.Context, user *auth.Aut
 			ctx,
 			`SELECT gc.id, gc.stage, gc.grade_level, gc.class_name, gc.class_name_en,
 			        COALESCE(gc.subject, ''), gc.academic_year, COALESCE(gc.homeroom_teacher_id, ''),
-			        (SELECT COUNT(DISTINCT ce2.student_user_id) FROM class_enrollments ce2 WHERE ce2.class_id = gc.id)
+			        (SELECT COUNT(DISTINCT ce2.student_user_id) FROM class_enrollments ce2 WHERE ce2.class_id = gc.id),
+			        gc.archived_at, COALESCE(gc.archived_by, ''), COALESCE(gc.promoted_from_class_id, '')
 			 FROM class_enrollments ce
 			 JOIN grades_classes gc ON gc.id = ce.class_id
-			 WHERE ce.student_user_id = $1
+			 WHERE ce.student_user_id = $1`+filterClause+`
 			 ORDER BY ce.created_at DESC`,
 			user.ID,
 		)
@@ -285,19 +436,63 @@ func (r *ClassRepository) ListClassesForUser(ctx context.Context, user *auth.Aut
 
 		classes := make([]SchoolClassSummary, 0)
 		for rows.Next() {
-			var c SchoolClassSummary
+			var (
+				c          SchoolClassSummary
+				archivedAt *time.Time
+			)
 			if err := rows.Scan(
 				&c.ID, &c.Stage, &c.GradeLevel, &c.ClassName, &c.ClassNameEn,
 				&c.Subject, &c.AcademicYear, &c.HomeroomTeacherID, &c.StudentCount,
+				&archivedAt, &c.ArchivedBy, &c.PromotedFromClassID,
 			); err != nil {
 				return nil, err
 			}
+			c.ArchivedAt = FormatISOPtr(archivedAt)
 			classes = append(classes, c)
 		}
 		return classes, rows.Err()
 	}
 
 	return []SchoolClassSummary{}, nil
+}
+
+func (r *ClassRepository) listTeachersByClassIDs(ctx context.Context, classIDs []string) (map[string][]ClassTeacherSummary, error) {
+	result := make(map[string][]ClassTeacherSummary, len(classIDs))
+	if len(classIDs) == 0 {
+		return result, nil
+	}
+	rows, err := r.pool.Query(
+		ctx,
+		`SELECT ct.id, ct.class_id, ct.teacher_user_id, u.display_name, u.display_name_en, u.email,
+		        ct.role, COALESCE(ct.subject_label, ''), COALESCE(ct.added_by, ''), ct.created_at
+		 FROM class_teachers ct
+		 JOIN users u ON u.id = ct.teacher_user_id
+		 WHERE ct.class_id = ANY($1)
+		 ORDER BY
+		   CASE ct.role WHEN 'homeroom' THEN 1 WHEN 'subject_teacher' THEN 2 ELSE 3 END ASC,
+		   ct.created_at ASC`,
+		classIDs,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var (
+			t         ClassTeacherSummary
+			createdAt time.Time
+		)
+		if err := rows.Scan(
+			&t.ID, &t.ClassID, &t.TeacherUserID, &t.DisplayName, &t.DisplayNameEn, &t.Email,
+			&t.Role, &t.SubjectLabel, &t.AddedBy, &createdAt,
+		); err != nil {
+			return nil, err
+		}
+		t.CreatedAt = FormatISO(createdAt)
+		result[t.ClassID] = append(result[t.ClassID], t)
+	}
+	return result, rows.Err()
 }
 
 func (r *ClassRepository) CreateClassWithInvite(
@@ -320,6 +515,17 @@ func (r *ClassRepository) CreateClassWithInvite(
 		`INSERT INTO grades_classes (id, school_id, stage, grade_level, class_name, class_name_en, subject, academic_year, homeroom_teacher_id)
 		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
 		classID, schoolID, stage, gradeLevel, className, classNameEn, subject, academicYear, teacherID,
+	)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	_, err = tx.Exec(
+		ctx,
+		`INSERT INTO class_teachers (id, class_id, teacher_user_id, role, subject_label, added_by)
+		 VALUES ($1, $2, $3, 'homeroom', $4, $5)
+		 ON CONFLICT (class_id, teacher_user_id) DO NOTHING`,
+		auth.NewID("ct", 10), classID, teacherID, subject, teacherID,
 	)
 	if err != nil {
 		return nil, nil, err
@@ -467,12 +673,13 @@ func (r *ClassRepository) FindActiveInviteByCode(ctx context.Context, upperCode 
 	var rec ActiveInviteRecord
 	err := r.pool.QueryRow(
 		ctx,
-		`SELECT id, class_id, max_uses, use_count, expires_at
-		 FROM class_invite_codes
-		 WHERE UPPER(code) = $1 AND is_active = 1
+		`SELECT ic.id, ic.class_id, ic.max_uses, ic.use_count, ic.expires_at, (gc.archived_at IS NOT NULL)
+		 FROM class_invite_codes ic
+		 JOIN grades_classes gc ON gc.id = ic.class_id
+		 WHERE UPPER(ic.code) = $1 AND ic.is_active = 1
 		 LIMIT 1`,
 		upperCode,
-	).Scan(&rec.ID, &rec.ClassID, &rec.MaxUses, &rec.UseCount, &rec.ExpiresAt)
+	).Scan(&rec.ID, &rec.ClassID, &rec.MaxUses, &rec.UseCount, &rec.ExpiresAt, &rec.ClassArchived)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -480,6 +687,27 @@ func (r *ClassRepository) FindActiveInviteByCode(ctx context.Context, upperCode 
 		return nil, err
 	}
 	return &rec, nil
+}
+
+func (r *ClassRepository) IsInviteCodeForArchivedClass(ctx context.Context, upperCode string) (bool, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return false, err
+	}
+	var archived bool
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT (gc.archived_at IS NOT NULL)
+		 FROM class_invite_codes ic
+		 JOIN grades_classes gc ON gc.id = ic.class_id
+		 WHERE UPPER(ic.code) = $1
+		 ORDER BY ic.created_at DESC
+		 LIMIT 1`,
+		upperCode,
+	).Scan(&archived)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return archived, err
 }
 
 func (r *ClassRepository) EnrollStudentByInvite(
@@ -543,19 +771,25 @@ func (r *ClassRepository) GetClassSummaryByID(ctx context.Context, classID strin
 	if err := RequirePool(r.pool); err != nil {
 		return nil, err
 	}
-	var c SchoolClassSummary
+	var (
+		c          SchoolClassSummary
+		archivedAt *time.Time
+	)
 	err := r.pool.QueryRow(
 		ctx,
 		`SELECT gc.id, gc.stage, gc.grade_level, gc.class_name, gc.class_name_en,
 		        COALESCE(gc.subject, ''), gc.academic_year, COALESCE(gc.homeroom_teacher_id, ''),
-		        (SELECT COUNT(DISTINCT ce.student_user_id) FROM class_enrollments ce WHERE ce.class_id = gc.id)
+		        COALESCE((SELECT code FROM class_invite_codes ic WHERE ic.class_id = gc.id AND ic.is_active = 1 ORDER BY ic.created_at DESC LIMIT 1), ''),
+		        (SELECT COUNT(DISTINCT ce.student_user_id) FROM class_enrollments ce WHERE ce.class_id = gc.id),
+		        gc.archived_at, COALESCE(gc.archived_by, ''), COALESCE(gc.promoted_from_class_id, '')
 		 FROM grades_classes gc
 		 WHERE gc.id = $1
 		 LIMIT 1`,
 		classID,
 	).Scan(
 		&c.ID, &c.Stage, &c.GradeLevel, &c.ClassName, &c.ClassNameEn,
-		&c.Subject, &c.AcademicYear, &c.HomeroomTeacherID, &c.StudentCount,
+		&c.Subject, &c.AcademicYear, &c.HomeroomTeacherID, &c.InviteCode, &c.StudentCount,
+		&archivedAt, &c.ArchivedBy, &c.PromotedFromClassID,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -563,6 +797,7 @@ func (r *ClassRepository) GetClassSummaryByID(ctx context.Context, classID strin
 	if err != nil {
 		return nil, err
 	}
+	c.ArchivedAt = FormatISOPtr(archivedAt)
 	return &c, nil
 }
 
@@ -1205,5 +1440,444 @@ func (r *ClassRepository) FindInvalidClassStudentIDs(ctx context.Context, classI
 		}
 	}
 	return invalid, nil
+}
+
+// ==================== Class Lifecycle & Collaborators ====================
+
+func (r *ClassRepository) UpdateClass(
+	ctx context.Context,
+	schoolID, classID, stage string,
+	gradeLevel int,
+	className, classNameEn, subject, academicYear string,
+) (*SchoolClassSummary, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	tag, err := r.pool.Exec(
+		ctx,
+		`UPDATE grades_classes
+		 SET stage = $1, grade_level = $2, class_name = $3, class_name_en = $4, subject = $5, academic_year = $6
+		 WHERE id = $7 AND school_id = $8`,
+		stage, gradeLevel, className, classNameEn, subject, academicYear, classID, schoolID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, nil
+	}
+	return r.GetClassSummaryByID(ctx, classID)
+}
+
+func (r *ClassRepository) ArchiveClass(ctx context.Context, schoolID, classID, archivedBy string) (*SchoolClassSummary, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	tag, err := tx.Exec(
+		ctx,
+		`UPDATE grades_classes
+		 SET archived_at = COALESCE(archived_at, NOW()),
+		     archived_by = COALESCE(archived_by, $1)
+		 WHERE id = $2 AND school_id = $3`,
+		archivedBy, classID, schoolID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, nil
+	}
+
+	if _, err := tx.Exec(
+		ctx,
+		`UPDATE class_invite_codes SET is_active = 0 WHERE class_id = $1 AND is_active = 1`,
+		classID,
+	); err != nil {
+		return nil, err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return r.GetClassSummaryByID(ctx, classID)
+}
+
+func (r *ClassRepository) RestoreClass(ctx context.Context, schoolID, classID string) (*SchoolClassSummary, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	tag, err := r.pool.Exec(
+		ctx,
+		`UPDATE grades_classes
+		 SET archived_at = NULL, archived_by = NULL
+		 WHERE id = $1 AND school_id = $2`,
+		classID, schoolID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, nil
+	}
+	return r.GetClassSummaryByID(ctx, classID)
+}
+
+func (r *ClassRepository) PromoteClass(ctx context.Context, params PromoteClassRepoParams) (*PromoteClassRepoResult, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var sourceHomeroom string
+	err = tx.QueryRow(
+		ctx,
+		`SELECT COALESCE(homeroom_teacher_id, '')
+		 FROM grades_classes
+		 WHERE id = $1 AND school_id = $2
+		 FOR UPDATE`,
+		params.SourceClassID, params.SchoolID,
+	).Scan(&sourceHomeroom)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	homeroomID := sourceHomeroom
+	if homeroomID == "" {
+		homeroomID = params.ActorID
+	}
+
+	if _, err := tx.Exec(
+		ctx,
+		`INSERT INTO grades_classes (
+		   id, school_id, stage, grade_level, class_name, class_name_en,
+		   subject, academic_year, homeroom_teacher_id, promoted_from_class_id
+		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+		params.NewClassID, params.SchoolID, params.Stage, params.GradeLevel,
+		params.ClassName, params.ClassNameEn, params.Subject, params.AcademicYear,
+		homeroomID, params.SourceClassID,
+	); err != nil {
+		return nil, err
+	}
+
+	if _, err := tx.Exec(
+		ctx,
+		`INSERT INTO class_teachers (id, class_id, teacher_user_id, role, subject_label, added_by)
+		 VALUES ($1, $2, $3, 'homeroom', $4, $5)
+		 ON CONFLICT (class_id, teacher_user_id) DO NOTHING`,
+		auth.NewID("ct", 10), params.NewClassID, homeroomID, params.Subject, params.ActorID,
+	); err != nil {
+		return nil, err
+	}
+
+	var inviteCreatedAt time.Time
+	if err := tx.QueryRow(
+		ctx,
+		`INSERT INTO class_invite_codes (id, class_id, code, created_by, is_active)
+		 VALUES ($1, $2, $3, $4, 1)
+		 RETURNING created_at`,
+		params.NewInviteID, params.NewClassID, params.NewInviteCode, params.ActorID,
+	).Scan(&inviteCreatedAt); err != nil {
+		return nil, err
+	}
+
+	// Copy active enrolled students from source class.
+	stuRows, err := tx.Query(
+		ctx,
+		`SELECT ce.student_user_id
+		 FROM class_enrollments ce
+		 JOIN users u ON u.id = ce.student_user_id
+		 WHERE ce.class_id = $1 AND u.status = 'active'`,
+		params.SourceClassID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	studentIDs := make([]string, 0)
+	for stuRows.Next() {
+		var sid string
+		if scanErr := stuRows.Scan(&sid); scanErr != nil {
+			stuRows.Close()
+			return nil, scanErr
+		}
+		studentIDs = append(studentIDs, sid)
+	}
+	if err := stuRows.Err(); err != nil {
+		stuRows.Close()
+		return nil, err
+	}
+	stuRows.Close()
+
+	if len(studentIDs) > 0 {
+		enrIDs := make([]string, len(studentIDs))
+		for i := range studentIDs {
+			enrIDs[i] = auth.NewID("enr", 10)
+		}
+		if _, err := tx.Exec(
+			ctx,
+			`INSERT INTO class_enrollments (id, class_id, student_user_id, enrolled_via_code)
+			 SELECT id, $1, student_user_id, 'PROMOTED'
+			 FROM UNNEST($2::text[], $3::text[]) AS t(id, student_user_id)
+			 ON CONFLICT (class_id, student_user_id) DO NOTHING`,
+			params.NewClassID, enrIDs, studentIDs,
+		); err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(
+			ctx,
+			`UPDATE role_profiles SET class_id = $1 WHERE user_id = ANY($2)`,
+			params.NewClassID, studentIDs,
+		); err != nil {
+			return nil, err
+		}
+	}
+
+	copiedGroups := 0
+	if params.CopyStudyGroups {
+		grpRows, err := tx.Query(
+			ctx,
+			`SELECT name, tier, description, student_ids_json
+			 FROM class_study_groups
+			 WHERE school_id = $1 AND class_id = $2`,
+			params.SchoolID, params.SourceClassID,
+		)
+		if err != nil {
+			return nil, err
+		}
+		type groupClone struct {
+			name, tier, desc, studentJSON string
+		}
+		toClone := make([]groupClone, 0)
+		for grpRows.Next() {
+			var g groupClone
+			if scanErr := grpRows.Scan(&g.name, &g.tier, &g.desc, &g.studentJSON); scanErr != nil {
+				grpRows.Close()
+				return nil, scanErr
+			}
+			toClone = append(toClone, g)
+		}
+		if err := grpRows.Err(); err != nil {
+			grpRows.Close()
+			return nil, err
+		}
+		grpRows.Close()
+
+		for _, g := range toClone {
+			if _, err := tx.Exec(
+				ctx,
+				`INSERT INTO class_study_groups (
+				   id, school_id, class_id, name, tier, description, student_ids_json, created_by, created_at, updated_at
+				 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW())`,
+				auth.NewID("grp", 10), params.SchoolID, params.NewClassID, g.name, g.tier, g.desc, g.studentJSON, params.ActorID,
+			); err != nil {
+				return nil, err
+			}
+			copiedGroups++
+		}
+	}
+
+	sourceArchived := false
+	if params.ArchiveSourceClass {
+		if _, err := tx.Exec(
+			ctx,
+			`UPDATE grades_classes
+			 SET archived_at = COALESCE(archived_at, NOW()),
+			     archived_by = COALESCE(archived_by, $1)
+			 WHERE id = $2 AND school_id = $3`,
+			params.ActorID, params.SourceClassID, params.SchoolID,
+		); err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(
+			ctx,
+			`UPDATE class_invite_codes SET is_active = 0 WHERE class_id = $1 AND is_active = 1`,
+			params.SourceClassID,
+		); err != nil {
+			return nil, err
+		}
+		sourceArchived = true
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+
+	return &PromoteClassRepoResult{
+		NewClass: &SchoolClassSummary{
+			ID:                  params.NewClassID,
+			Stage:               params.Stage,
+			GradeLevel:          params.GradeLevel,
+			ClassName:           params.ClassName,
+			ClassNameEn:         params.ClassNameEn,
+			Subject:             params.Subject,
+			AcademicYear:        params.AcademicYear,
+			HomeroomTeacherID:   homeroomID,
+			InviteCode:          params.NewInviteCode,
+			StudentCount:        len(studentIDs),
+			PromotedFromClassID: params.SourceClassID,
+			MyRole:              "homeroom",
+		},
+		InviteCode: &ClassInviteCodeInfo{
+			ID:        params.NewInviteID,
+			ClassID:   params.NewClassID,
+			Code:      params.NewInviteCode,
+			IsActive:  true,
+			UseCount:  0,
+			CreatedAt: FormatISO(inviteCreatedAt),
+		},
+		CopiedStudents:    len(studentIDs),
+		CopiedStudyGroups: copiedGroups,
+		SourceArchived:    sourceArchived,
+	}, nil
+}
+
+func (r *ClassRepository) ListClassTeachers(ctx context.Context, classID string) ([]ClassTeacherSummary, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	teachersMap, err := r.listTeachersByClassIDs(ctx, []string{classID})
+	if err != nil {
+		return nil, err
+	}
+	teachers := teachersMap[classID]
+	if teachers == nil {
+		teachers = []ClassTeacherSummary{}
+	}
+	return teachers, nil
+}
+
+func (r *ClassRepository) FindTeacherByIDOrEmail(ctx context.Context, teacherUserID, lowerEmail string) (*MatchedTeacherRow, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	var row MatchedTeacherRow
+	var err error
+	if teacherUserID != "" {
+		err = r.pool.QueryRow(
+			ctx,
+			`SELECT id, school_id, email, display_name, display_name_en, role, status
+			 FROM users
+			 WHERE id = $1
+			 LIMIT 1`,
+			teacherUserID,
+		).Scan(&row.ID, &row.SchoolID, &row.Email, &row.DisplayName, &row.DisplayNameEn, &row.Role, &row.Status)
+	} else {
+		err = r.pool.QueryRow(
+			ctx,
+			`SELECT id, school_id, email, display_name, display_name_en, role, status
+			 FROM users
+			 WHERE LOWER(email) = $1
+			 LIMIT 1`,
+			lowerEmail,
+		).Scan(&row.ID, &row.SchoolID, &row.Email, &row.DisplayName, &row.DisplayNameEn, &row.Role, &row.Status)
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &row, nil
+}
+
+func (r *ClassRepository) AddClassTeacher(
+	ctx context.Context,
+	classID, teacherUserID, role, subjectLabel, addedBy string,
+) (*ClassTeacherSummary, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	var (
+		t         ClassTeacherSummary
+		createdAt time.Time
+	)
+	err := r.pool.QueryRow(
+		ctx,
+		`INSERT INTO class_teachers (id, class_id, teacher_user_id, role, subject_label, added_by)
+		 VALUES ($1, $2, $3, $4, $5, $6)
+		 ON CONFLICT (class_id, teacher_user_id) DO UPDATE
+		 SET role = EXCLUDED.role,
+		     subject_label = EXCLUDED.subject_label,
+		     added_by = EXCLUDED.added_by
+		 RETURNING id, class_id, teacher_user_id, role, COALESCE(subject_label, ''), COALESCE(added_by, ''), created_at`,
+		auth.NewID("ct", 10), classID, teacherUserID, role, subjectLabel, addedBy,
+	).Scan(&t.ID, &t.ClassID, &t.TeacherUserID, &t.Role, &t.SubjectLabel, &t.AddedBy, &createdAt)
+	if err != nil {
+		return nil, err
+	}
+	t.CreatedAt = FormatISO(createdAt)
+
+	if err := r.pool.QueryRow(
+		ctx,
+		`SELECT display_name, display_name_en, email FROM users WHERE id = $1 LIMIT 1`,
+		teacherUserID,
+	).Scan(&t.DisplayName, &t.DisplayNameEn, &t.Email); err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
+
+func (r *ClassRepository) RemoveClassTeacher(ctx context.Context, classID, teacherUserID string) (bool, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return false, err
+	}
+	tag, err := r.pool.Exec(
+		ctx,
+		`DELETE FROM class_teachers
+		 WHERE class_id = $1 AND teacher_user_id = $2 AND role <> 'homeroom'`,
+		classID, teacherUserID,
+	)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+func (r *ClassRepository) ListClassStudentsForExport(ctx context.Context, classID string) ([]ClassStudentExportRow, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	rows, err := r.pool.Query(
+		ctx,
+		`SELECT ce.student_user_id, u.display_name, u.display_name_en, u.email, ce.created_at,
+		        (SELECT COUNT(DISTINCT psl.parent_user_id) FROM parent_student_links psl WHERE psl.student_user_id = ce.student_user_id)
+		 FROM class_enrollments ce
+		 JOIN users u ON u.id = ce.student_user_id
+		 WHERE ce.class_id = $1
+		 ORDER BY u.display_name ASC`,
+		classID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]ClassStudentExportRow, 0)
+	for rows.Next() {
+		var (
+			row        ClassStudentExportRow
+			enrolledAt time.Time
+		)
+		if err := rows.Scan(
+			&row.StudentID, &row.DisplayName, &row.DisplayNameEn, &row.Email,
+			&enrolledAt, &row.ParentLinkedCount,
+		); err != nil {
+			return nil, err
+		}
+		row.EnrolledAt = FormatISO(enrolledAt)
+		out = append(out, row)
+	}
+	return out, rows.Err()
 }
 

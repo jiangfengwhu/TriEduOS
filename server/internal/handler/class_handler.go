@@ -1,7 +1,9 @@
 package handler
 
 import (
+	"fmt"
 	"net/http"
+	"net/url"
 
 	"github.com/gin-gonic/gin"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
@@ -38,13 +40,23 @@ func (h *ClassHandler) RegisterRoutes(api *gin.RouterGroup) {
 	}
 	api.GET("/classes", h.authenticator.RequireAuth("teacher", "student", "admin"), h.ListClasses)
 	api.POST("/classes", h.authenticator.RequireAuth("teacher", "admin"), h.CreateClass)
+	api.PATCH("/classes/:classId", h.authenticator.RequireAuth("teacher", "admin"), h.UpdateClass)
+	api.POST("/classes/:classId/archive", h.authenticator.RequireAuth("teacher", "admin"), h.ArchiveClass)
+	api.POST("/classes/:classId/restore", h.authenticator.RequireAuth("teacher", "admin"), h.RestoreClass)
+	api.POST("/classes/:classId/promote", h.authenticator.RequireAuth("teacher", "admin"), h.PromoteClass)
 	api.POST("/classes/join", h.authenticator.RequireAuth("student"), joinLimiter, h.JoinClass)
 	api.GET("/classes/:classId/invite-code", h.authenticator.RequireAuth("teacher", "admin"), h.GetInviteCode)
 	api.POST("/classes/:classId/invite-code/rotate", h.authenticator.RequireAuth("teacher", "admin"), h.RotateInviteCode)
 	api.PATCH("/classes/:classId/invite-code", h.authenticator.RequireAuth("teacher", "admin"), h.UpdateInviteCode)
 
+	// Class Collaborators
+	api.GET("/classes/:classId/teachers", h.authenticator.RequireAuth("teacher", "admin"), h.ListClassTeachers)
+	api.POST("/classes/:classId/teachers", h.authenticator.RequireAuth("teacher", "admin"), h.AddClassTeacher)
+	api.DELETE("/classes/:classId/teachers/:teacherId", h.authenticator.RequireAuth("teacher", "admin"), h.RemoveClassTeacher)
+
 	// Class Roster
 	api.GET("/classes/:classId/students", h.authenticator.RequireAuth("teacher", "admin"), h.ListClassStudents)
+	api.GET("/classes/:classId/students/export", h.authenticator.RequireAuth("teacher", "admin"), h.ExportClassStudentsCSV)
 	api.DELETE("/classes/:classId/students/:studentId", h.authenticator.RequireAuth("teacher", "admin"), h.RemoveStudentFromClass)
 	api.POST("/classes/:classId/students/import", h.authenticator.RequireAuth("teacher", "admin"), h.BatchImportStudents)
 	api.GET("/classes/:classId/pre-invites", h.authenticator.RequireAuth("teacher", "admin"), h.ListClassPreInvites)
@@ -59,8 +71,78 @@ func (h *ClassHandler) RegisterRoutes(api *gin.RouterGroup) {
 
 func (h *ClassHandler) ListClasses(c *gin.Context) {
 	user := h.currentUser(c)
-	classes, err := h.classSvc.ListClassesForUser(c.Request.Context(), user)
+	status := c.Query("status")
+	classes, err := h.classSvc.ListClassesForUserWithStatus(c.Request.Context(), user, status)
 	h.writeJSON(c, http.StatusOK, gin.H{"classes": classes}, err)
+}
+
+func (h *ClassHandler) UpdateClass(c *gin.Context) {
+	user := h.currentUser(c)
+	var body service.UpdateClassInput
+	if !h.bindJSON(c, &body, false) {
+		return
+	}
+	updated, err := h.classSvc.UpdateClass(c.Request.Context(), user, c.Param("classId"), body)
+	h.writeJSON(c, http.StatusOK, gin.H{"class": updated}, err)
+}
+
+func (h *ClassHandler) ArchiveClass(c *gin.Context) {
+	user := h.currentUser(c)
+	archived, err := h.classSvc.ArchiveClass(c.Request.Context(), user, c.Param("classId"))
+	h.writeJSON(c, http.StatusOK, gin.H{"class": archived}, err)
+}
+
+func (h *ClassHandler) RestoreClass(c *gin.Context) {
+	user := h.currentUser(c)
+	restored, err := h.classSvc.RestoreClass(c.Request.Context(), user, c.Param("classId"))
+	h.writeJSON(c, http.StatusOK, gin.H{"class": restored}, err)
+}
+
+func (h *ClassHandler) PromoteClass(c *gin.Context) {
+	user := h.currentUser(c)
+	var body service.PromoteClassInput
+	if !h.bindJSON(c, &body, false) {
+		return
+	}
+	res, err := h.classSvc.PromoteClass(c.Request.Context(), user, c.Param("classId"), body)
+	h.writeJSON(c, http.StatusCreated, res, err)
+}
+
+func (h *ClassHandler) ListClassTeachers(c *gin.Context) {
+	user := h.currentUser(c)
+	teachers, err := h.classSvc.ListClassTeachers(c.Request.Context(), user, c.Param("classId"))
+	h.writeJSON(c, http.StatusOK, gin.H{"teachers": teachers}, err)
+}
+
+func (h *ClassHandler) AddClassTeacher(c *gin.Context) {
+	user := h.currentUser(c)
+	var body service.AddClassTeacherInput
+	if !h.bindJSON(c, &body, false) {
+		return
+	}
+	teacher, err := h.classSvc.AddClassTeacher(c.Request.Context(), user, c.Param("classId"), body)
+	h.writeJSON(c, http.StatusCreated, gin.H{"teacher": teacher}, err)
+}
+
+func (h *ClassHandler) RemoveClassTeacher(c *gin.Context) {
+	user := h.currentUser(c)
+	classID := c.Param("classId")
+	teacherID := c.Param("teacherId")
+	err := h.classSvc.RemoveClassTeacher(c.Request.Context(), user, classID, teacherID)
+	h.writeJSON(c, http.StatusOK, gin.H{"removed": true, "classId": classID, "teacherId": teacherID}, err)
+}
+
+func (h *ClassHandler) ExportClassStudentsCSV(c *gin.Context) {
+	user := h.currentUser(c)
+	filename, data, err := h.classSvc.ExportClassStudentsCSV(c.Request.Context(), user, c.Param("classId"))
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+	c.Header("Content-Type", "text/csv; charset=utf-8")
+	c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="class-roster.csv"; filename*=UTF-8''%s`, url.PathEscape(filename)))
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Data(http.StatusOK, "text/csv; charset=utf-8", data)
 }
 
 func (h *ClassHandler) CreateClass(c *gin.Context) {
