@@ -51,6 +51,7 @@ import type {
 } from "../../../shared/types";
 import { useWorkspaceDraftConsumer } from "../../agent/useWorkspaceDraftConsumer";
 import { AiPrefillBanner } from "../agent/AiPrefillBanner";
+import { InlineContextualAgentBar } from "../agent/InlineContextualAgentBar";
 import { useI18n } from "../../i18n/context";
 import { EmptyState } from "../ui/EmptyState";
 import { getActiveProviderRequestConfig, saveClientAISettings } from "../../lib/ai-settings";
@@ -1801,6 +1802,90 @@ export function AssignmentsGradingPanel({
         canUndo={asgDraftConsumer.canUndo}
         onUndo={asgDraftConsumer.undoDraft}
         onDismiss={asgDraftConsumer.dismissBanner}
+      />
+      {/* In-Place Contextual AI Bar for Assignment Design, Grading Rubric & Class Summary */}
+      <InlineContextualAgentBar
+        slotId="teacher-grading-ai"
+        role="teacher"
+        compact
+        title={
+          locale === "en"
+            ? "In-Place Assignment & Grading AI"
+            : "作业布置与批改 · 原位 AI 协作"
+        }
+        subtitle={
+          activeAssignment
+            ? locale === "en"
+              ? `Current focus: ${pick(activeAssignment.titleZh, activeAssignment.titleEn)}`
+              : `当前聚焦作业：${pick(activeAssignment.titleZh, activeAssignment.titleEn)}`
+            : locale === "en"
+              ? "Generate questions, rubric suggestions, or class summaries right here"
+              : "就地生成分层出题思路、评分建议与班级作业学情总结，支持一键采纳"
+        }
+        transientEntity={
+          activeAssignment
+            ? {
+                type: "assignment",
+                id: activeAssignment.id,
+                label: pick(activeAssignment.titleZh, activeAssignment.titleEn),
+                sublabel: activeAssignment.dueAt || undefined,
+              }
+            : undefined
+        }
+        actions={[
+          {
+            id: "ai-question-ideas",
+            label: locale === "en" ? "AI Question Ideas" : "一键 AI 出题思路",
+            prompt: activeAssignment
+              ? locale === "en"
+                ? `Design 3 tiered follow-up practice questions (basic, standard, challenge) aligned with "${pick(activeAssignment.titleZh, activeAssignment.titleEn)}".`
+                : `请结合当前作业《${pick(activeAssignment.titleZh, activeAssignment.titleEn)}》的知识点，设计 3 道分层巩固题（基础/提升/拓展）及评分要点。`
+              : locale === "en"
+                ? "Design 3 tiered homework questions with scoring criteria for the current class."
+                : "请为当前班级设计 3 道分层作业题（基础/巩固/拓展）并附简明评分要点。",
+          },
+          {
+            id: "ai-grading-rubric",
+            label: locale === "en" ? "Scoring & Feedback Tips" : "生成评分建议与评语",
+            prompt: activeAssignment
+              ? locale === "en"
+                ? `Provide concise scoring rubric suggestions and 3 encouraging tiered feedback templates for "${pick(activeAssignment.titleZh, activeAssignment.titleEn)}".`
+                : `请为作业《${pick(activeAssignment.titleZh, activeAssignment.titleEn)}》生成简明评分建议及 3 条鼓励式分层评语（优秀/巩固/待订正）。`
+              : locale === "en"
+                ? "Generate concise grading criteria and encouraging feedback templates for this class."
+                : "请生成简明的作业评分标准与 3 条鼓励式批改评语模板。",
+          },
+          {
+            id: "ai-class-summary",
+            label: locale === "en" ? "Class Submission Summary" : "班级作业学情总结",
+            prompt: activeAssignment
+              ? locale === "en"
+                ? `Summarize class performance, submission status, and key remediation focus for "${pick(activeAssignment.titleZh, activeAssignment.titleEn)}".`
+                : `请总结当前班级在作业《${pick(activeAssignment.titleZh, activeAssignment.titleEn)}》上的提交与作答情况，并提炼讲评重点。`
+              : locale === "en"
+                ? "Summarize recent assignment completion trends and key teaching focus areas for this class."
+                : "请总结当前班级近期作业整体完成情况与共性薄弱点，给出讲评建议。",
+          },
+        ]}
+        onApplyResult={(text) => {
+          if (drawerOpen) {
+            setDescriptionZh((prev) => (prev ? `${prev}\n\n${text}` : text));
+          } else {
+            setEditingId(null);
+            setDescriptionZh(text);
+            setDrawerOpen(true);
+          }
+        }}
+        applyLabel={
+          drawerOpen
+            ? locale === "en"
+              ? "Append to Assignment"
+              : "采纳到作业说明"
+            : locale === "en"
+              ? "Use in New Assignment"
+              : "采纳并新建作业"
+        }
+        testId="teacher-grading-inline-ai"
       />
       {/* Compact Command Bar: Class Selector + Batch AI + New Assignment */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-2.5 shadow-2xs">

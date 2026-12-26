@@ -12,7 +12,6 @@ import {
   Library,
   Loader2,
   Megaphone,
-  MessageSquarePlus,
   Moon,
   SlidersHorizontal,
   Sparkles,
@@ -21,7 +20,10 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { WorkspaceRole } from "../../shared/types";
-import { useOptionalGlobalAgentActions } from "../agent/GlobalAgentProvider";
+import {
+  useOptionalGlobalAgentActions,
+  useOptionalGlobalAgentShell,
+} from "../agent/GlobalAgentProvider";
 import { useI18n } from "../i18n/context";
 import {
   searchGlobalEntities,
@@ -132,6 +134,8 @@ export function CommandCenterDialog({
   const { locale, setLocale, t, pick } = useI18n();
   const { theme, setTheme } = useTheme();
   const agentActions = useOptionalGlobalAgentActions();
+  const agentShell = useOptionalGlobalAgentShell();
+  const isExamAILocked = Boolean(agentShell?.examLockState?.locked);
   const [search, setSearch] = useState("");
   const [searchGroups, setSearchGroups] = useState<GlobalSearchGroup[]>([]);
   const [searchLoading, setSearchLoading] = useState(false);
@@ -220,28 +224,101 @@ export function CommandCenterDialog({
     closeAndReset();
   }
 
-  function handleOpenAgent() {
-    closeAndReset();
-    agentActions?.openDrawer();
-  }
-
-  function handleNewAgentChat() {
-    closeAndReset();
-    agentActions?.openDrawer();
-    agentActions?.startNewSession();
-  }
-
-  function handleAskAgentDirectly(prompt: string) {
+  function handleTriggerInlineAction(prompt: string, autoSend = true) {
     const trimmed = prompt.trim();
-    if (!trimmed) return;
+    if (!trimmed || isExamAILocked) return;
     closeAndReset();
-    if (agentActions) {
-      agentActions.openDrawer({
-        prompt: trimmed,
-        autoSend: true,
-      });
-    }
+    agentActions?.triggerInlinePrompt({
+      prompt: trimmed,
+      autoSend,
+    });
   }
+
+  const contextualAiActions = (() => {
+    const isEn = locale === "en";
+    if (role === "teacher") {
+      if (activeTab === "grading") {
+        return [
+          {
+            id: "grading-summary",
+            label: isEn ? "AI Class Assignment Summary (Inline)" : "原位生成班级作业学情总结",
+            prompt: isEn
+              ? "Summarize submission progress, common mistakes, and grading priorities for the current class assignments."
+              : "请总结当前班级作业的提交情况、高频薄弱点与批改重点建议。",
+          },
+          {
+            id: "grading-rubric",
+            label: isEn ? "AI Draft Grading Rubric & Comments (Inline)" : "原位生成评分建议与分层评语",
+            prompt: isEn
+              ? "Draft concise scoring criteria and encouraging feedback templates for the current assignment."
+              : "请结合当前作业生成简明评分建议与鼓励式分层评语模板。",
+          },
+        ];
+      }
+      if (activeTab === "messages") {
+        return [
+          {
+            id: "msg-draft",
+            label: isEn ? "AI Draft Parent Notice (Inline)" : "原位 AI 起草家校沟通通知",
+            prompt: isEn
+              ? "Draft a warm, clear home-school notice about recent class learning progress and homework reminders."
+              : "请帮我起草一条温和清晰的家校沟通通知，说明近期班级学习进展与作业提醒。",
+          },
+        ];
+      }
+      return [
+        {
+          id: "teacher-diagnose",
+          label: isEn ? "AI Class Diagnosis & Action Plan (Inline)" : "原位 AI 班级学情诊断与行动建议",
+          prompt: isEn
+            ? "Diagnose current class learning status and propose 3 actionable teaching priorities for today."
+            : "请结合当前班级数据诊断学情薄弱点，并给出今天最优先的 3 条教学行动建议。",
+        },
+      ];
+    }
+    if (role === "student") {
+      if (activeTab === "homework") {
+        return [
+          {
+            id: "student-hints",
+            label: isEn ? "Socratic Step-by-Step Hints (Inline)" : "原位获取苏格拉底分步解题提示",
+            prompt: isEn
+              ? "Help me break down the current assignment problem step by step using Socratic hints without giving the final answer."
+              : "请用苏格拉底启发式提问帮我拆解当前作业题目的解题思路，不要直接给出答案。",
+          },
+        ];
+      }
+      if (activeTab === "mistakes") {
+        return [
+          {
+            id: "student-mistake-diag",
+            label: isEn ? "AI Mistake Diagnosis & Practice (Inline)" : "原位 AI 错因诊断与变式练习",
+            prompt: isEn
+              ? "Diagnose the root cause of my recent mistakes and generate a targeted variation practice question."
+              : "请帮我诊断近期错题的根因，并生成 1 道针对性的变式巩固题。",
+          },
+        ];
+      }
+      return [
+        {
+          id: "student-plan",
+          label: isEn ? "AI Today's Study Plan (Inline)" : "原位生成今日学习规划与薄弱点建议",
+          prompt: isEn
+            ? "Create a focused 30-minute study plan for today based on my pending homework and due mistakes."
+            : "请结合我当前的待交作业与待复习错题，生成一份今日 30 分钟高效学习规划。",
+        },
+      ];
+    }
+    return [
+      {
+        id: "parent-companion",
+        label: isEn ? "AI Interpret Progress & Tips (Inline)" : "原位 AI 解读学情与家校沟通建议",
+        prompt: isEn
+          ? "Summarize my child's recent progress and give 2 gentle, actionable home companion tips."
+          : "请结合孩子近期学情动态，给出 2 条轻松可落地的家庭伴学建议与温和沟通话术。",
+      },
+    ];
+  })();
 
   function handleToggleTheme() {
     setTheme(theme === "dark" ? "light" : "dark");
@@ -407,58 +484,45 @@ export function CommandCenterDialog({
 
         <CommandSeparator />
 
-        {/* Group 2: Global AI Assistant & Engine */}
+        {/* Group 2: Current-Page Contextual AI Actions & Engine Settings */}
         <CommandGroup heading={t.commandCenter.groupAgent}>
-          {agentActions && (
-            <CommandItem
-              value={`${t.commandCenter.openAgentAction} ai agent assistant 助手 智能体 对话`}
-              keywords={["ai", "agent", "assistant", "chat", "助手", "对话", "提问"]}
-              data-testid="command-open-agent"
-              onSelect={handleOpenAgent}
-            >
-              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]">
-                <Sparkles className="h-3.5 w-3.5" />
-              </span>
-              <div className="min-w-0 flex-1">
-                <span className="block truncate font-medium">
-                  {t.commandCenter.openAgentAction}
+          {agentActions &&
+            !isExamAILocked &&
+            contextualAiActions.map((act) => (
+              <CommandItem
+                key={act.id}
+                value={`${act.label} ai inline context 助手 智能 建议 诊断`}
+                keywords={["ai", "inline", "context", "助手", "诊断", "建议"]}
+                data-testid={`command-inline-ai-${act.id}`}
+                onSelect={() => handleTriggerInlineAction(act.prompt, true)}
+              >
+                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]">
+                  <Sparkles className="h-3.5 w-3.5" />
                 </span>
-                <span className="block truncate text-[11px] text-[var(--ink-muted)]">
-                  {t.commandCenter.openAgentWithContextHint}
-                </span>
-              </div>
-              <CommandShortcut>⌘J</CommandShortcut>
-            </CommandItem>
-          )}
+                <div className="min-w-0 flex-1">
+                  <span className="block truncate font-medium">{act.label}</span>
+                  <span className="block truncate text-[11px] text-[var(--ink-muted)]">
+                    {locale === "en"
+                      ? "Runs in-place inside the current module"
+                      : "直接在当前页面视觉重心原位展开"}
+                  </span>
+                </div>
+                <CommandShortcut>⌘J</CommandShortcut>
+              </CommandItem>
+            ))}
 
-          {agentActions && (
+          {agentActions && !isExamAILocked && trimmedSearch.length > 0 && (
             <CommandItem
-              value={`${t.commandCenter.newAgentSessionAction} new chat session 新对话 新建`}
-              keywords={["new", "chat", "session", "ai", "新对话", "新建"]}
-              data-testid="command-new-agent-chat"
-              onSelect={handleNewAgentChat}
-            >
-              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)]">
-                <MessageSquarePlus className="h-3.5 w-3.5" />
-              </span>
-              <span className="min-w-0 flex-1 truncate font-medium">
-                {t.commandCenter.newAgentSessionAction}
-              </span>
-            </CommandItem>
-          )}
-
-          {agentActions && trimmedSearch.length > 0 && (
-            <CommandItem
-              value={`${trimmedSearch} ask ai prompt`}
+              value={`${trimmedSearch} ask ai inline prompt`}
               forceMount
-              data-testid="command-ask-agent-direct"
-              onSelect={() => handleAskAgentDirectly(trimmedSearch)}
+              data-testid="command-inline-ai-custom"
+              onSelect={() => handleTriggerInlineAction(trimmedSearch, true)}
             >
               <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]">
                 <CornerDownLeft className="h-3.5 w-3.5" />
               </span>
               <span className="min-w-0 flex-1 truncate font-medium">
-                {t.commandCenter.askAgentDirectPrefix}
+                {locale === "en" ? "Run inline AI for: " : "在当前模块原位执行 AI："}
                 <span className="text-[var(--role-soft-ink)]">“{trimmedSearch}”</span>
               </span>
             </CommandItem>

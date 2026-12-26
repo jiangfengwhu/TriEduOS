@@ -38,6 +38,7 @@ import {
 } from "../../lib/parent-hub";
 import { localizeSubjectName } from "../../lib/subject";
 import { EmptyState } from "../ui/EmptyState";
+import { InlineContextualAgentBar } from "../agent/InlineContextualAgentBar";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
 import { ContentFadeIn, TimelineSkeleton } from "../ui/Skeleton";
 import { ParentUnlinkedGuard } from "./ParentUnlinkedGuard";
@@ -620,6 +621,51 @@ export function ParentOverviewTimelinePanel({
               </div>
             </section>
           )}
+
+          <InlineContextualAgentBar
+            role="parent"
+            slotId="parent-timeline-ai"
+            testId="parent-timeline-inline-ai"
+            title={
+              locale === "en"
+                ? "AI Family Companion Brief"
+                : "AI 伴学动态解读与温和建议"
+            }
+            subtitle={
+              locale === "en"
+                ? "Interpret today's attendance, homework & school notices right inside your timeline — confirm any to-dos before creating them."
+                : "在成长动态流原地解读考勤、作业与校园通知，生成低焦虑家庭沟通建议，并支持确认后创建待办。"
+            }
+            placeholder={
+              locale === "en"
+                ? "Ask how to follow up on today's updates gently..."
+                : "输入想了解的动态或沟通场景，例如：怎么温和提醒今晚待办作业…"
+            }
+            quickPrompts={[
+              locale === "en"
+                ? "Summarize today's key updates and give 2 gentle encouragement openers"
+                : "帮我解读孩子近期动态，并给 2 句温和不施压的晚间鼓励开场白",
+              locale === "en"
+                ? "Turn pending homework and weak topics into a 15-minute home companion checklist"
+                : "把待完成作业和薄弱错题整理成今晚 15 分钟家庭伴学清单",
+              locale === "en"
+                ? "Draft a polite note to the teacher about recent progress"
+                : "基于近期学情帮我起草一条发给任课老师的礼貌沟通留言",
+            ]}
+            transientEntity={
+              hub
+                ? {
+                    type: "student",
+                    id: hub.child.studentId,
+                    label: pick(hub.child.displayName, hub.child.displayNameEn),
+                    sublabel:
+                      locale === "en"
+                        ? `${todaySummary?.dueTodayCount ?? 0} due today`
+                        : `今日待办 ${todaySummary?.dueTodayCount ?? 0} 项`,
+                  }
+                : undefined
+            }
+          />
 
           <div className="grid gap-5 xl:grid-cols-12">
           {/* Left Column (7/12): Grouped Growth Timeline with Vertical Rail */}

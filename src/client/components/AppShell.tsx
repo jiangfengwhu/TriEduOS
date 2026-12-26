@@ -40,23 +40,17 @@ import {
 } from "../agent/GlobalAgentProvider";
 import { useI18n } from "../i18n/context";
 import { isBrowserConfigured } from "../lib/ai-settings";
-import { OVERLAY_FOCUSABLE_SELECTOR, useFocusTrap } from "../lib/motion";
+import { OVERLAY_FOCUSABLE_SELECTOR, safeScrollIntoView, useFocusTrap } from "../lib/motion";
 import { isEditableShortcutTarget } from "../lib/shortcut-utils";
 import type { GlobalSearchItem } from "../lib/search-api";
 import { useTheme, type AppearanceTheme } from "../theme/context";
 import { AccountSwitcherSection } from "./AccountSwitcherSection";
-import { GlobalAgentDock } from "./agent/GlobalAgentDock";
-import { GlobalAgentFloatingTrigger } from "./agent/GlobalAgentFloatingTrigger";
 import { NotificationCenterPopover } from "./NotificationCenterPopover";
 import { Avatar, AvatarFallback } from "./ui/Avatar";
 import { Badge } from "./ui/Badge";
-import { ErrorBoundary } from "./ui/ErrorBoundary";
 import { Separator } from "./ui/Separator";
 import { WorkspaceBreadcrumbs } from "./WorkspaceBreadcrumbs";
 
-const LazyGlobalAgentDrawer = lazy(() =>
-  import("./agent/GlobalAgentDrawer").then((m) => ({ default: m.GlobalAgentDrawer })),
-);
 const LazyCommandCenterDialog = lazy(() =>
   import("./CommandCenterDialog").then((m) => ({ default: m.CommandCenterDialog })),
 );
@@ -143,9 +137,6 @@ export function AppShell({
   const isExamAILocked = Boolean(agentShell?.examLockState?.locked);
   const examAILockedRef = useRef(isExamAILocked);
   examAILockedRef.current = isExamAILocked;
-  const drawerOpen = Boolean(agentShell?.drawerOpen) && !isExamAILocked;
-  const drawerOpenRef = useRef(drawerOpen);
-  drawerOpenRef.current = drawerOpen;
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [commandCenterOpen, setCommandCenterOpen] = useState(false);
@@ -156,27 +147,10 @@ export function AppShell({
   shortcutHelpOpenRef.current = shortcutHelpOpen;
   const menuButtonRef = useRef<HTMLButtonElement | null>(null);
   const drawerRef = useRef<HTMLElement | null>(null);
-  const agentTriggerRef = useRef<HTMLButtonElement | null>(null);
   const accountMenuWrapperRef = useRef<HTMLDivElement | null>(null);
   const accountTriggerRef = useRef<HTMLButtonElement | null>(null);
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
   const selectedProvider = aiSettings.activeProvider;
-
-  // Mutual exclusion between mobile nav drawer, account dropdown, command center, and global agent drawer
-  useEffect(() => {
-    if (drawerOpen && mobileMenuOpen) {
-      setMobileMenuOpen(false);
-    }
-    if (drawerOpen && accountMenuOpen) {
-      setAccountMenuOpen(false);
-    }
-    if (drawerOpen && commandCenterOpen) {
-      setCommandCenterOpen(false);
-    }
-    if (drawerOpen && shortcutHelpOpen) {
-      setShortcutHelpOpen(false);
-    }
-  }, [drawerOpen, mobileMenuOpen, accountMenuOpen, commandCenterOpen, shortcutHelpOpen]);
 
   // Close all menus & overlays when switching accounts or roles
   useEffect(() => {
@@ -259,7 +233,7 @@ export function AppShell({
         return;
       }
 
-      if ((e.metaKey || e.ctrlKey) && keyLower === "j" && agentActions) {
+      if ((e.metaKey || e.ctrlKey) && keyLower === "j") {
         e.preventDefault();
         if (examAILockedRef.current) {
           return;
@@ -268,13 +242,22 @@ export function AppShell({
         setAccountMenuOpen(false);
         setCommandCenterOpen(false);
         setShortcutHelpOpen(false);
-        if (drawerOpenRef.current) {
-          const textarea = document.querySelector<HTMLTextAreaElement>(
-            "#global-agent-drawer textarea:not([disabled])",
+        const inlineTarget = document.querySelector<HTMLElement>(
+          "[data-inline-ai-focus-target='true']",
+        );
+        if (inlineTarget) {
+          safeScrollIntoView(inlineTarget, { behavior: "smooth", block: "nearest" });
+          const askToggle = inlineTarget.querySelector<HTMLButtonElement>(
+            "[data-testid$='-ask-toggle']",
           );
-          textarea?.focus();
-        } else {
-          agentActions.openDrawer();
+          const inlineInput = inlineTarget.querySelector<HTMLInputElement>(
+            "input:not([disabled])",
+          );
+          if (inlineInput) {
+            inlineInput.focus();
+          } else {
+            askToggle?.click();
+          }
         }
         return;
       }
@@ -294,32 +277,13 @@ export function AppShell({
         setShortcutHelpOpen((open) => !open);
         return;
       }
-
-      if (
-        e.key === "Escape" &&
-        drawerOpenRef.current &&
-        !commandCenterOpenRef.current &&
-        !shortcutHelpOpenRef.current
-      ) {
-        // Respect any higher modal dialog (e.g. ConfirmDialog, AIProviderModal, NotificationPopover)
-        const modalDialogs = Array.from(
-          document.querySelectorAll<HTMLElement>(
-            "[role='dialog'][aria-modal='true'], [data-testid='notification-popover']",
-          ),
-        ).filter((el) => el.id !== "mobile-nav-drawer" && el.id !== "global-agent-drawer");
-        if (modalDialogs.length > 0) return;
-
-        e.preventDefault();
-        e.stopPropagation();
-        agentActions?.closeDrawer();
-      }
     }
 
     document.addEventListener("keydown", handleGlobalShortcut);
     return () => {
       document.removeEventListener("keydown", handleGlobalShortcut);
     };
-  }, [agentActions]);
+  }, []);
 
   function handleNotificationNavigate(
     targetView: string | null,
@@ -820,28 +784,21 @@ export function AppShell({
               <HelpCircle className="h-3.5 w-3.5" />
             </button>
 
-            {agentActions && agentShell && (
-              isExamAILocked ? (
-                <span
-                  data-testid="exam-ai-locked-badge"
-                  title={
-                    locale === "en"
-                      ? "Timed quiz in progress — AI assistant locked"
-                      : "限时测验进行中，AI 助手已锁定"
-                  }
-                  className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2.5 text-xs font-semibold whitespace-nowrap text-[var(--tone-warning-ink)]"
-                >
-                  <Lock className="h-3.5 w-3.5 shrink-0" />
-                  <span className="hidden sm:inline">
-                    {locale === "en" ? "AI Locked (Exam)" : "考中已锁定 AI"}
-                  </span>
+            {isExamAILocked && (
+              <span
+                data-testid="exam-ai-locked-badge"
+                title={
+                  locale === "en"
+                    ? "Timed quiz in progress — AI assistant locked"
+                    : "限时测验进行中，AI 助手已锁定"
+                }
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2.5 text-xs font-semibold whitespace-nowrap text-[var(--tone-warning-ink)]"
+              >
+                <Lock className="h-3.5 w-3.5 shrink-0" />
+                <span className="hidden sm:inline">
+                  {locale === "en" ? "AI Locked (Exam)" : "考中已锁定 AI"}
                 </span>
-              ) : (
-                <GlobalAgentFloatingTrigger
-                  buttonRef={agentTriggerRef}
-                  isOnAiTutorPage={role === "student" && activeTab === "ai-tutor"}
-                />
-              )
+              </span>
             )}
 
             <button
@@ -1226,17 +1183,6 @@ export function AppShell({
         </main>
       </div>
 
-      {/* Floating Bottom-Center AI Command Dock */}
-      {agentActions && agentShell && (
-        <GlobalAgentDock
-          contextLabel={
-            activeEntityLabel ??
-            navItems.find((item) => item.id === activeTab)?.label ??
-            t.roles[role]
-          }
-        />
-      )}
-
       {/* Global ⌘K Command Center Dialog (Lazy-loaded on open) */}
       {commandCenterOpen && (
         <Suspense fallback={null}>
@@ -1264,28 +1210,6 @@ export function AppShell({
             role={role}
           />
         </Suspense>
-      )}
-
-      {/* Lazy Global Agent Drawer (Triggered from Top Bar, Command Center, or Cmd/Ctrl+J) */}
-      {agentActions && drawerOpen && !isExamAILocked && (
-        <ErrorBoundary
-          resetKeys={[drawerOpen, locale]}
-          title={locale === "en" ? "AI Assistant drawer failed to load" : "AI 助手抽屉加载异常"}
-          description={
-            locale === "en"
-              ? "The AI drawer error was safely isolated. Your workspace remains active."
-              : "已隔离 AI 助手抽屉异常，主工作台不受影响。您可以关闭抽屉后重试。"
-          }
-          retryLabel={locale === "en" ? "Close Drawer" : "关闭抽屉"}
-          onReset={() => agentActions.closeDrawer()}
-        >
-          <Suspense fallback={null}>
-            <LazyGlobalAgentDrawer
-              triggerRef={agentTriggerRef}
-              studentCourses={dashboard?.courses ?? []}
-            />
-          </Suspense>
-        </ErrorBoundary>
       )}
     </div>
   );

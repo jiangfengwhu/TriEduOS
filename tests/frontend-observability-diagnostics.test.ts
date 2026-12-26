@@ -415,7 +415,7 @@ describe("Wave 13: Frontend observability, byte-chunking, boundaries & admin dia
     expect(appSrc).toMatch(/<ErrorBoundary[\s\S]*?<LazyChangePasswordModal/);
     expect(appSrc).toMatch(/<ErrorBoundary[\s\S]*?<LazyReAuthModal/);
 
-    // Verify LazyGlobalAgentDrawer in AppShell.tsx has an independent ErrorBoundary wrapper
-    expect(shellSrc).toMatch(/<ErrorBoundary[\s\S]*?<LazyGlobalAgentDrawer/);
+    // Verify AppShell no longer mounts detached LazyGlobalAgentDrawer
+    expect(shellSrc).not.toContain("<LazyGlobalAgentDrawer");
   });
 });

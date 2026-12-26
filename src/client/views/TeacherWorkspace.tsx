@@ -52,6 +52,7 @@ import type {
 } from "../../shared/types";
 import { useAgentContextBridge } from "../agent/useAgentContextBridge";
 import { AgentQuickLaunchCard } from "../components/agent/AgentQuickLaunchCard";
+import { InlineContextualAgentBar } from "../components/agent/InlineContextualAgentBar";
 import {
   ClassCollaboratorsDrawer,
   EditClassModal,
@@ -1185,6 +1186,49 @@ export function TeacherWorkspace({
       {/* Overview */}
       {activeTab === "overview" && (
         <div className="space-y-6">
+          {/* In-Place Contextual AI Diagnosis & Action Strip at Overview Visual Focal Point */}
+          <InlineContextualAgentBar
+            slotId="teacher-overview-ai"
+            role="teacher"
+            title={
+              locale === "en"
+                ? "AI Class Diagnosis & Action Suggestions"
+                : "原位 AI 学情诊断与教学行动建议"
+            }
+            subtitle={
+              locale === "en"
+                ? "Expand generative diagnostic cards and confirm HITL teaching actions right here"
+                : "紧贴学情概览视觉重心，点击直接就地展开诊断卡片与一键确认待办"
+            }
+            actions={[
+              {
+                id: "diagnose-class",
+                label: locale === "en" ? "Diagnose Weak Points" : "诊断班级薄弱点",
+                prompt:
+                  locale === "en"
+                    ? "Analyze recent assignment submissions and attendance for my active class, highlight key weak points, and propose 3 actionable next steps."
+                    : "请结合当前班级的作业提交与考勤数据，诊断学情薄弱点并给出 3 条今天最优先的教学行动建议。",
+              },
+              {
+                id: "grading-priority",
+                label: locale === "en" ? "Today's Grading Priorities" : "生成今日批改与催交待办",
+                prompt:
+                  locale === "en"
+                    ? "List which pending assignments need immediate grading or gentle submission reminders today."
+                    : "请梳理当前待批改与待提交作业清单，并给出温和的催交提醒与批改优先级建议。",
+              },
+              {
+                id: "weekly-brief",
+                label: locale === "en" ? "Draft Class Brief" : "生成班级学情简报",
+                prompt:
+                  locale === "en"
+                    ? "Draft a concise weekly class learning summary suitable for sharing with parents."
+                    : "请结合当前班级近期作业与出勤情况，生成一份适合发给家长的简洁班级学情简报。",
+              },
+            ]}
+            testId="teacher-overview-inline-ai"
+          />
+
           {dashboard.classes.length === 0 && (
             <section className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[var(--role-border)] bg-[var(--role-soft)]/70 p-5 shadow-2xs">
               <div className="flex items-start gap-3">
@@ -1321,16 +1365,6 @@ export function TeacherWorkspace({
                 </div>
               )}
             </section>
-
-            <div className="xl:col-span-2">
-              <AgentQuickLaunchCard
-                role="teacher"
-                title={t.teacher.lessonPrepTitle}
-                subtitle={t.teacher.lessonPrepSubtitle}
-                quickPrompts={[t.ai.quickPromptTeacher1, t.ai.quickPromptTeacher2]}
-                testId="teacher-overview-agent-quick-launch"
-              />
-            </div>
           </div>
         </div>
       )}
@@ -1390,6 +1424,41 @@ export function TeacherWorkspace({
       {/* Classes, Attendance & Timetable */}
       {activeTab === "classes" && (
         <div className="space-y-3">
+          <InlineContextualAgentBar
+            slotId="teacher-classes-ai"
+            role="teacher"
+            compact
+            title={
+              locale === "en"
+                ? "Class Management AI Assistant"
+                : "班级管理原位 AI 助手"
+            }
+            subtitle={
+              locale === "en"
+                ? "Draft class notices, summarize attendance trends, or plan parent outreach in place"
+                : "就地起草班级通知、总结考勤与花名册状态，并支持一键确认执行"
+            }
+            actions={[
+              {
+                id: "class-notice",
+                label: locale === "en" ? "Draft Class Notice" : "AI 起草班级通知",
+                prompt:
+                  locale === "en"
+                    ? "Draft a clear, warm class announcement for parents covering upcoming schedule and study reminders."
+                    : "请为当前班级起草一条清晰温和的班级通知，涵盖近期安排与家校配合提醒。",
+              },
+              {
+                id: "attendance-review",
+                label: locale === "en" ? "Attendance & Care Summary" : "考勤与关注学生简报",
+                prompt:
+                  locale === "en"
+                    ? "Summarize recent class attendance and highlight students who may need a supportive check-in."
+                    : "请汇总当前班级近期考勤情况，并指出需要温和关注跟进的学生与建议。",
+              },
+            ]}
+            testId="teacher-classes-inline-ai"
+          />
+
           {/* Sub-tab Switcher */}
           <div className="inline-flex flex-wrap gap-1 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-1 shadow-2xs">
             <button

@@ -29,20 +29,20 @@ describe("AI-Native Centered Workspace & Site-Wide UI Simplification", () => {
     expect(drawerSrc).toContain("max-h-[92dvh]");
   });
 
-  it("provides a floating bottom-center GlobalAgentDock mounted in AppShell and ParentWorkbenchShell", () => {
-    const dockSrc = readSrc("src/client/components/agent/GlobalAgentDock.tsx");
+  it("removes floating GlobalAgentDock and GlobalAgentFloatingTrigger from AppShell and ParentWorkbenchShell in favor of InlineContextualAgentBar", () => {
     const appShellSrc = readSrc("src/client/components/AppShell.tsx");
     const parentShellSrc = readSrc("src/client/components/parent/ParentWorkbenchShell.tsx");
+    const inlineBarSrc = readSrc("src/client/components/agent/InlineContextualAgentBar.tsx");
 
-    expect(dockSrc).toContain('data-testid="global-agent-dock"');
-    expect(dockSrc).toContain('data-testid="global-agent-dock-context"');
-    expect(dockSrc).toContain("⌘J");
-    expect(dockSrc).toContain("if (drawerOpen || isExamAILocked || isOnAiTutorPage)");
-    expect(dockSrc).toContain("motion-reduce:animate-none");
+    expect(appShellSrc).not.toContain("<GlobalAgentDock");
+    expect(appShellSrc).not.toContain("<GlobalAgentFloatingTrigger");
+    expect(appShellSrc).not.toContain("LazyGlobalAgentDrawer");
+    expect(parentShellSrc).not.toContain("<GlobalAgentDock");
+    expect(parentShellSrc).not.toContain("<GlobalAgentFloatingTrigger");
+    expect(parentShellSrc).not.toContain("LazyGlobalAgentDrawer");
 
-    expect(appShellSrc).toContain("<GlobalAgentDock");
-    expect(parentShellSrc).toContain("<GlobalAgentDock");
-    expect(parentShellSrc).toContain("hasMobileBottomNav");
+    expect(inlineBarSrc).toContain('data-inline-contextual-ai="true"');
+    expect(inlineBarSrc).toContain("motion-reduce:animate-none");
   });
 
   it("uses matte dual-theme tokens and progressive disclosure on Teacher, Student, and Parent overviews", () => {

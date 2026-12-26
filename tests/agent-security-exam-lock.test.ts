@@ -159,14 +159,19 @@ describe("Wave 22 Track A: GlobalAgentProvider & AppShell Exam Lock Wiring", () 
     expect(providerSrc).toContain("isExamInProgressAILockedError(err)");
   });
 
-  it("disables Cmd/Ctrl+J, hides floating trigger, and blocks LazyGlobalAgentDrawer in AppShell when exam locked", () => {
+  it("disables Cmd/Ctrl+J, shows exam-locked badge, and keeps detached global drawer unmounted in AppShell", () => {
     const shellSrc = readFileSync(
       resolve(__dirname, "../src/client/components/AppShell.tsx"),
+      "utf-8",
+    );
+    const inlineBarSrc = readFileSync(
+      resolve(__dirname, "../src/client/components/agent/InlineContextualAgentBar.tsx"),
       "utf-8",
     );
     expect(shellSrc).toContain("const isExamAILocked = Boolean(agentShell?.examLockState?.locked);");
     expect(shellSrc).toContain("if (examAILockedRef.current)");
     expect(shellSrc).toContain('data-testid="exam-ai-locked-badge"');
-    expect(shellSrc).toContain("{agentActions && drawerOpen && !isExamAILocked && (");
+    expect(shellSrc).not.toContain("LazyGlobalAgentDrawer");
+    expect(inlineBarSrc).toContain("const isExamAILocked = Boolean(agentShell?.examLockState?.locked);");
   });
 });

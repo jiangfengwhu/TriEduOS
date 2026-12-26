@@ -47,6 +47,7 @@ import type {
   WorkspaceRole,
 } from "../../../shared/types";
 import { useAgentContextBridge } from "../../agent/useAgentContextBridge";
+import { InlineReadingCompanionOverlay } from "./InlineReadingCompanionOverlay";
 import { useI18n } from "../../i18n/context";
 import {
   addWorkbenchTextbooks,
@@ -2921,29 +2922,36 @@ export function TextbookLibraryPanel({
 
       {/* Lazy-Loaded Online PDF / Handout Reader & Three-Column Study Workbench */}
       {activeReader && (
-        <Suspense
-          fallback={
-            <div className="k12-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 text-sm text-white">
-              <Loader2 className="mr-2 h-5 w-5 animate-spin" />
-              {isEn ? "Loading PDF Study Workbench..." : "正在按需加载 PDF 研读工作台…"}
-            </div>
-          }
-        >
-          <LazyPdfAnnotatorViewer
-            documentId={activeReader.documentId}
-            initialDetail={activeReader.initialDetail}
+        <>
+          <Suspense
+            fallback={
+              <div className="k12-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 text-sm text-white">
+                <Loader2 className="mr-2 h-5 w-5 animate-spin" />
+                {isEn ? "Loading PDF Study Workbench..." : "正在按需加载 PDF 研读工作台…"}
+              </div>
+            }
+          >
+            <LazyPdfAnnotatorViewer
+              documentId={activeReader.documentId}
+              initialDetail={activeReader.initialDetail}
+              role={role}
+              textbookMeta={activeReader.textbookMeta}
+              currentUserId={currentUserId}
+              canRunOcr={role === "teacher"}
+              aiSettings={aiSettings}
+              locale={locale}
+              onClose={() => setActiveReader(null)}
+              onUpdated={() => {
+                if (selectedTextbookId) void loadTextbookDocs(selectedTextbookId);
+              }}
+            />
+          </Suspense>
+          <InlineReadingCompanionOverlay
+            active={Boolean(activeReader)}
             role={role}
-            textbookMeta={activeReader.textbookMeta}
-            currentUserId={currentUserId}
-            canRunOcr={role === "teacher"}
             aiSettings={aiSettings}
-            locale={locale}
-            onClose={() => setActiveReader(null)}
-            onUpdated={() => {
-              if (selectedTextbookId) void loadTextbookDocs(selectedTextbookId);
-            }}
           />
-        </Suspense>
+        </>
       )}
     </div>
   );

@@ -326,10 +326,10 @@ describe("Agent Context splitting, memoization, on-demand bootstrap & visibility
     expect(appShellSrc).toContain("useOptionalGlobalAgentActions()");
     expect(appShellSrc).toContain("useOptionalGlobalAgentShell()");
     expect(appShellSrc).not.toContain("useOptionalGlobalAgent()");
-    expect(appShellSrc).toContain("drawerOpenRef");
-    // Keydown listener effect should depend only on agentActions, not drawerOpen
+    expect(appShellSrc).toContain("examAILockedRef");
+    // Keydown listener effect should bind once with empty deps (not transient shell state)
     expect(appShellSrc).toMatch(
-      /document\.addEventListener\("keydown",\s*handleGlobalShortcut\)[\s\S]*?\}, \[agentActions\]\);/,
+      /document\.addEventListener\("keydown",\s*handleGlobalShortcut\)[\s\S]*?\}, \[\]\);/,
     );
 
     expect(bridgeSrc).toContain("useOptionalGlobalAgentActions()");
