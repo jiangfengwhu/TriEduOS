@@ -79,6 +79,7 @@ type AttendanceService struct {
 	attRepo   *repository.AttendanceRepository
 	classRepo *repository.ClassRepository
 	authRepo  *repository.AuthRepository
+	ttRepo    *repository.TimetableRepository
 	now       func() time.Time
 }
 
@@ -95,12 +96,17 @@ func NewAttendanceService(
 	}
 }
 
+func (s *AttendanceService) SetTimetableRepository(ttRepo *repository.TimetableRepository) {
+	s.ttRepo = ttRepo
+}
+
 type AttendanceQueryOptions struct {
-	Date     string
-	FromDate string
-	ToDate   string
-	Limit    int
-	Offset   int
+	Date            string
+	FromDate        string
+	ToDate          string
+	TimetableSlotID *string
+	Limit           int
+	Offset          int
 }
 
 type ClassAttendanceResponse struct {
@@ -202,7 +208,7 @@ func (s *AttendanceService) GetClassAttendance(ctx context.Context, user *auth.A
 	}
 	offset := max(opts.Offset, 0)
 
-	records, err := s.attRepo.ListAttendanceRecords(ctx, classID, opts.Date, fromDate, toDate, limit, offset)
+	records, err := s.attRepo.ListAttendanceRecords(ctx, classID, opts.Date, fromDate, toDate, limit, offset, opts.TimetableSlotID)
 	if err != nil {
 		return nil, err
 	}
@@ -222,6 +228,16 @@ func (s *AttendanceService) BulkUpsertAttendance(
 	entries []BulkAttendanceEntry,
 	notifyGuardiansOnAnomaly bool,
 ) (*ClassAttendanceResponse, error) {
+	return s.BulkUpsertAttendanceForSlot(ctx, user, classID, recordDate, "", "", entries, notifyGuardiansOnAnomaly)
+}
+
+func (s *AttendanceService) BulkUpsertAttendanceForSlot(
+	ctx context.Context,
+	user *auth.AuthUser,
+	classID, recordDate, timetableSlotID, periodLabel string,
+	entries []BulkAttendanceEntry,
+	notifyGuardiansOnAnomaly bool,
+) (*ClassAttendanceResponse, error) {
 	if err := s.ensureTeacherOwnsClass(ctx, user, classID); err != nil {
 		return nil, err
 	}
@@ -230,6 +246,18 @@ func (s *AttendanceService) BulkUpsertAttendance(
 	}
 	if len(entries) == 0 {
 		return nil, apierror.BadRequest("VALIDATION_ERROR", "records must be a non-empty array")
+	}
+
+	slotID := strings.TrimSpace(timetableSlotID)
+	resolvedPeriodLabel := strings.TrimSpace(periodLabel)
+	if slotID != "" && resolvedPeriodLabel == "" && s.ttRepo != nil {
+		if slot, err := s.ttRepo.FindSlotByID(ctx, slotID); err == nil && slot != nil {
+			if strings.TrimSpace(slot.PeriodLabel) != "" {
+				resolvedPeriodLabel = strings.TrimSpace(slot.PeriodLabel)
+			} else {
+				resolvedPeriodLabel = strings.TrimSpace(slot.Subject)
+			}
+		}
 	}
 
 	enrolledStudents, err := s.classRepo.ListClassStudents(ctx, classID)
@@ -259,11 +287,13 @@ func (s *AttendanceService) BulkUpsertAttendance(
 			noteEn = noteZh
 		}
 		upsertRows = append(upsertRows, repository.AttendanceUpsertRow{
-			ID:            auth.NewID("att", 10),
-			StudentUserID: entry.StudentUserID,
-			Status:        entry.Status,
-			NoteZh:        noteZh,
-			NoteEn:        noteEn,
+			ID:              auth.NewID("att", 10),
+			StudentUserID:   entry.StudentUserID,
+			TimetableSlotID: slotID,
+			PeriodLabel:     resolvedPeriodLabel,
+			Status:          entry.Status,
+			NoteZh:          noteZh,
+			NoteEn:          noteEn,
 		})
 	}
 
@@ -412,7 +442,10 @@ func (s *AttendanceService) BulkUpsertAttendance(
 		repository.DispatchNotifications(ctx, s.attRepo.Pool(), notifs)
 	}
 
-	res, err := s.GetClassAttendance(ctx, user, classID, AttendanceQueryOptions{Date: recordDate})
+	res, err := s.GetClassAttendance(ctx, user, classID, AttendanceQueryOptions{
+		Date:            recordDate,
+		TimetableSlotID: &slotID,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -463,12 +496,14 @@ func (s *AttendanceService) ReviewClassLeaveRequest(
 	}
 
 	var syncDates []string
+	var slotsByDate map[string][]repository.LeaveSyncSlot
 	if input.Decision == "approved" {
 		syncDates = enumerateISODateRange(existing.StartDate, existing.EndDate)
+		slotsByDate = s.resolveLeaveSyncSlots(ctx, existing.ClassID, existing.DurationSlot, syncDates)
 	}
 
 	now := s.now()
-	syncedDays, overwrittenDays, err := s.attRepo.ReviewLeaveRequestTx(ctx, existing, user, input.Decision, reviewNote, syncDates, now)
+	syncedDays, overwrittenDays, err := s.attRepo.ReviewLeaveRequestTx(ctx, existing, user, input.Decision, reviewNote, syncDates, slotsByDate, now)
 	if err != nil {
 		return nil, err
 	}
@@ -698,6 +733,109 @@ func (s *AttendanceService) CancelParentLeaveRequest(ctx context.Context, parent
 	}
 
 	return s.attRepo.CancelLeaveRequest(ctx, requestID, s.now())
+}
+
+// resolveLeaveSyncSlots maps each date in syncDates to the effective timetable slots matching durationSlot
+// (split at 12:00 for morning vs afternoon). Dates without matching slots are omitted so ReviewLeaveRequestTx
+// falls back to full-day timetable_slot_id = "".
+func (s *AttendanceService) resolveLeaveSyncSlots(
+	ctx context.Context,
+	classID, durationSlot string,
+	syncDates []string,
+) map[string][]repository.LeaveSyncSlot {
+	result := make(map[string][]repository.LeaveSyncSlot)
+	if s.ttRepo == nil || len(syncDates) == 0 {
+		return result
+	}
+
+	baseSlots, err := s.ttRepo.ListClassTimetable(ctx, classID)
+	if err != nil {
+		return result
+	}
+	overrides, err := s.ttRepo.ListDateOverridesByRange(ctx, "", classID, syncDates[0], syncDates[len(syncDates)-1])
+	if err != nil {
+		overrides = nil
+	}
+
+	overridesByDate := make(map[string][]repository.TimetableDateOverride)
+	for _, ov := range overrides {
+		overridesByDate[ov.OverrideDate] = append(overridesByDate[ov.OverrideDate], ov)
+	}
+
+	slotMatchesDuration := func(startTime string) bool {
+		switch durationSlot {
+		case "morning":
+			mins := ParseTimeToMinutes(startTime)
+			return mins >= 0 && mins < 12*60
+		case "afternoon":
+			mins := ParseTimeToMinutes(startTime)
+			return mins >= 12*60
+		default:
+			return true
+		}
+	}
+
+	for _, dateStr := range syncDates {
+		dayOfWeek, ok := isoDateToDayOfWeek(dateStr)
+		if !ok {
+			continue
+		}
+		dayOverrides := overridesByDate[dateStr]
+		overriddenBaseIDs := make(map[string]struct{}, len(dayOverrides))
+		for _, ov := range dayOverrides {
+			if ov.BaseSlotID != nil && *ov.BaseSlotID != "" {
+				overriddenBaseIDs[*ov.BaseSlotID] = struct{}{}
+			}
+		}
+
+		matched := make([]repository.LeaveSyncSlot, 0)
+		for _, bs := range baseSlots {
+			if bs.DayOfWeek != dayOfWeek {
+				continue
+			}
+			if _, replaced := overriddenBaseIDs[bs.ID]; replaced {
+				continue
+			}
+			if !slotMatchesDuration(bs.StartTime) {
+				continue
+			}
+			label := strings.TrimSpace(bs.PeriodLabel)
+			if label == "" {
+				label = strings.TrimSpace(bs.Subject)
+			}
+			matched = append(matched, repository.LeaveSyncSlot{
+				TimetableSlotID: bs.ID,
+				PeriodLabel:     label,
+			})
+		}
+
+		for _, ov := range dayOverrides {
+			if ov.OverrideType == "cancelled" {
+				continue
+			}
+			if !slotMatchesDuration(ov.StartTime) {
+				continue
+			}
+			slotID := ov.ID
+			if ov.BaseSlotID != nil && *ov.BaseSlotID != "" {
+				slotID = *ov.BaseSlotID
+			}
+			label := strings.TrimSpace(ov.PeriodLabel)
+			if label == "" {
+				label = strings.TrimSpace(ov.Subject)
+			}
+			matched = append(matched, repository.LeaveSyncSlot{
+				TimetableSlotID: slotID,
+				PeriodLabel:     label,
+			})
+		}
+
+		if len(matched) > 0 {
+			result[dateStr] = matched
+		}
+	}
+
+	return result
 }
 
 func enumerateISODateRange(startDate, endDate string) []string {

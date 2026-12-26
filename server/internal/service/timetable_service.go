@@ -497,3 +497,254 @@ func (s *TimetableService) BulkSaveTimetableSlots(ctx context.Context, user *aut
 		Slots:      savedSlots,
 	}, nil
 }
+
+// -------------------- School Teachers & Temporary Date Overrides --------------------
+
+func (s *TimetableService) ListSchoolTeachers(ctx context.Context, user *auth.AuthUser) ([]repository.SchoolTeacherOption, error) {
+	if user == nil || (user.Role != "teacher" && user.Role != "admin") {
+		return nil, apierror.Forbidden("FORBIDDEN", "Only teachers and admins can list school teachers")
+	}
+	return s.ttRepo.ListSchoolTeachers(ctx, user.SchoolID)
+}
+
+type CreateTimetableDateOverrideInput struct {
+	BaseSlotID    string `json:"baseSlotId"`
+	OverrideDate  string `json:"overrideDate"`
+	OverrideType  string `json:"overrideType"` // substitute | reschedule | cancelled
+	TeacherUserID string `json:"teacherUserId"`
+	PeriodLabel   string `json:"periodLabel"`
+	StartTime     string `json:"startTime"`
+	EndTime       string `json:"endTime"`
+	Subject       string `json:"subject"`
+	Room          string `json:"room"`
+	Reason        string `json:"reason"`
+}
+
+func isoDateToDayOfWeek(dateStr string) (string, bool) {
+	parsed, err := time.Parse("2006-01-02", dateStr)
+	if err != nil {
+		return "", false
+	}
+	switch parsed.Weekday() {
+	case time.Monday:
+		return "Mon", true
+	case time.Tuesday:
+		return "Tue", true
+	case time.Wednesday:
+		return "Wed", true
+	case time.Thursday:
+		return "Thu", true
+	case time.Friday:
+		return "Fri", true
+	case time.Saturday:
+		return "Sat", true
+	case time.Sunday:
+		return "Sun", true
+	default:
+		return "", false
+	}
+}
+
+func (s *TimetableService) ListClassTimetableOverrides(
+	ctx context.Context,
+	user *auth.AuthUser,
+	classID, fromDate, toDate string,
+) ([]repository.TimetableDateOverride, error) {
+	allowed, err := s.classRepo.CanReadClass(ctx, user, classID)
+	if err != nil {
+		return nil, err
+	}
+	if !allowed {
+		return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to view this class timetable overrides")
+	}
+	return s.ttRepo.ListDateOverridesByRange(ctx, "", classID, strings.TrimSpace(fromDate), strings.TrimSpace(toDate))
+}
+
+func (s *TimetableService) ListSchoolTimetableOverrides(
+	ctx context.Context,
+	user *auth.AuthUser,
+	classID, fromDate, toDate string,
+) ([]repository.TimetableDateOverride, error) {
+	if user == nil || (user.Role != "teacher" && user.Role != "admin") {
+		return nil, apierror.Forbidden("FORBIDDEN", "Only teachers and admins can view school timetable overrides")
+	}
+	return s.ttRepo.ListDateOverridesByRange(ctx, user.SchoolID, strings.TrimSpace(classID), strings.TrimSpace(fromDate), strings.TrimSpace(toDate))
+}
+
+func (s *TimetableService) CreateTimetableDateOverride(
+	ctx context.Context,
+	user *auth.AuthUser,
+	classID string,
+	input CreateTimetableDateOverrideInput,
+) (*repository.TimetableDateOverride, error) {
+	if err := s.ensureTeacherOwnsClass(ctx, user, classID); err != nil {
+		return nil, err
+	}
+	overrideDate := strings.TrimSpace(input.OverrideDate)
+	dayOfWeek, okDate := isoDateToDayOfWeek(overrideDate)
+	if !okDate {
+		return nil, apierror.BadRequest("INVALID_DATE", "overrideDate must be in YYYY-MM-DD format")
+	}
+
+	overrideType := strings.TrimSpace(input.OverrideType)
+	if overrideType != "substitute" && overrideType != "reschedule" && overrideType != "cancelled" {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "overrideType must be 'substitute', 'reschedule', or 'cancelled'")
+	}
+
+	var baseSlot *repository.TimetableSlot
+	var baseSlotIDPtr *string
+	if trimmedBase := strings.TrimSpace(input.BaseSlotID); trimmedBase != "" {
+		found, err := s.ttRepo.FindSlotByID(ctx, trimmedBase)
+		if err != nil {
+			return nil, err
+		}
+		if found == nil || found.ClassID != classID {
+			return nil, apierror.NotFound("NOT_FOUND", "Base timetable slot not found in this class")
+		}
+		baseSlot = found
+		baseSlotIDPtr = &trimmedBase
+	}
+
+	startTime := strings.TrimSpace(input.StartTime)
+	endTime := strings.TrimSpace(input.EndTime)
+	subject := strings.TrimSpace(input.Subject)
+	room := strings.TrimSpace(input.Room)
+	periodLabel := strings.TrimSpace(input.PeriodLabel)
+	teacherUserID := strings.TrimSpace(input.TeacherUserID)
+
+	if baseSlot != nil {
+		if startTime == "" {
+			startTime = baseSlot.StartTime
+		}
+		if endTime == "" {
+			endTime = baseSlot.EndTime
+		}
+		if subject == "" {
+			subject = baseSlot.Subject
+		}
+		if room == "" {
+			room = baseSlot.Room
+		}
+		if periodLabel == "" {
+			periodLabel = baseSlot.PeriodLabel
+		}
+		if teacherUserID == "" {
+			teacherUserID = baseSlot.TeacherUserID
+		}
+	}
+
+	if overrideType != "cancelled" {
+		if startTime == "" || endTime == "" || subject == "" {
+			return nil, apierror.BadRequest("VALIDATION_ERROR", "startTime, endTime, and subject are required for substitute/reschedule overrides")
+		}
+		if startTime >= endTime {
+			return nil, apierror.BadRequest("INVALID_TIME_RANGE", "endTime must be later than startTime")
+		}
+		if teacherUserID == "" {
+			teacherUserID = user.ID
+		}
+
+		// Build effective school schedule on overrideDate:
+		// 1) Base weekly slots for that dayOfWeek, excluding any base slot already overridden/cancelled on overrideDate
+		//    and excluding the base slot currently being overridden.
+		// 2) All existing non-cancelled overrides on overrideDate.
+		baseSlots, err := s.ttRepo.ListSchoolDaySlots(ctx, user.SchoolID, dayOfWeek)
+		if err != nil {
+			return nil, err
+		}
+		existingOverrides, err := s.ttRepo.ListSchoolDateOverrides(ctx, user.SchoolID, overrideDate)
+		if err != nil {
+			return nil, err
+		}
+
+		overriddenBaseIDs := make(map[string]struct{}, len(existingOverrides)+1)
+		if baseSlotIDPtr != nil {
+			overriddenBaseIDs[*baseSlotIDPtr] = struct{}{}
+		}
+		for _, ov := range existingOverrides {
+			if ov.BaseSlotID != nil && *ov.BaseSlotID != "" {
+				overriddenBaseIDs[*ov.BaseSlotID] = struct{}{}
+			}
+		}
+
+		effectiveSlots := make([]TimetableSlotLike, 0, len(baseSlots)+len(existingOverrides))
+		for _, bs := range baseSlots {
+			if _, replaced := overriddenBaseIDs[bs.ID]; replaced {
+				continue
+			}
+			effectiveSlots = append(effectiveSlots, toSlotLike(bs))
+		}
+		for _, ov := range existingOverrides {
+			if ov.OverrideType == "cancelled" {
+				continue
+			}
+			// If this existing override targets the exact same baseSlotID, ignore it as replaced
+			if baseSlotIDPtr != nil && ov.BaseSlotID != nil && *ov.BaseSlotID == *baseSlotIDPtr {
+				continue
+			}
+			effectiveSlots = append(effectiveSlots, TimetableSlotLike{
+				ID:            ov.ID,
+				ClassID:       ov.ClassID,
+				ClassName:     ov.ClassName,
+				TeacherUserID: ov.TeacherUserID,
+				TeacherName:   ov.TeacherName,
+				DayOfWeek:     dayOfWeek,
+				StartTime:     ov.StartTime,
+				EndTime:       ov.EndTime,
+				Subject:       ov.Subject,
+				Room:          ov.Room,
+			})
+		}
+
+		conflicts := DetectTimetableSlotConflicts(TimetableSlotLike{
+			ClassID:       classID,
+			TeacherUserID: teacherUserID,
+			DayOfWeek:     dayOfWeek,
+			StartTime:     startTime,
+			EndTime:       endTime,
+			Subject:       subject,
+			Room:          room,
+		}, effectiveSlots, "")
+		if len(conflicts) > 0 {
+			return nil, apierror.WithDetails(409, "TIMETABLE_CONFLICT", conflicts[0].Message, map[string]any{
+				"conflicts": conflicts,
+			})
+		}
+	}
+
+	var teacherPtr *string
+	if teacherUserID != "" {
+		teacherPtr = &teacherUserID
+	}
+
+	return s.ttRepo.CreateDateOverride(ctx, repository.TimetableDateOverrideInsert{
+		ID:            auth.NewID("tov", 10),
+		SchoolID:      user.SchoolID,
+		ClassID:       classID,
+		BaseSlotID:    baseSlotIDPtr,
+		OverrideDate:  overrideDate,
+		OverrideType:  overrideType,
+		TeacherUserID: teacherPtr,
+		PeriodLabel:   periodLabel,
+		StartTime:     startTime,
+		EndTime:       endTime,
+		Subject:       subject,
+		Room:          room,
+		Reason:        strings.TrimSpace(input.Reason),
+		CreatedBy:     user.ID,
+	}, s.now())
+}
+
+func (s *TimetableService) DeleteTimetableDateOverride(ctx context.Context, user *auth.AuthUser, overrideID string) error {
+	existing, err := s.ttRepo.FindDateOverrideByID(ctx, overrideID)
+	if err != nil {
+		return err
+	}
+	if existing == nil {
+		return apierror.NotFound("NOT_FOUND", "Timetable override not found")
+	}
+	if err := s.ensureTeacherOwnsClass(ctx, user, existing.ClassID); err != nil {
+		return err
+	}
+	return s.ttRepo.DeleteDateOverride(ctx, overrideID)
+}

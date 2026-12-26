@@ -25,6 +25,10 @@ func NewTimetableHandler(ttSvc *service.TimetableService, authenticator *auth.Au
 func (h *TimetableHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.GET("/classes/:classId/timetable", h.authenticator.RequireAuth(), h.ListClassTimetable)
 	api.POST("/classes/:classId/timetable", h.authenticator.RequireAuth("teacher", "admin"), h.CreateTimetableSlot)
+	api.GET("/classes/:classId/timetable/overrides", h.authenticator.RequireAuth(), h.ListClassTimetableOverrides)
+	api.POST("/classes/:classId/timetable/overrides", h.authenticator.RequireAuth("teacher", "admin"), h.CreateTimetableDateOverride)
+	api.DELETE("/timetable/overrides/:overrideId", h.authenticator.RequireAuth("teacher", "admin"), h.DeleteTimetableDateOverride)
+	api.GET("/school/teachers", h.authenticator.RequireAuth("teacher", "admin"), h.ListSchoolTeachers)
 	api.GET("/school/timetable", h.authenticator.RequireAuth("teacher", "admin"), h.ListSchoolTimetable)
 	api.POST("/school/timetable/bulk", h.authenticator.RequireAuth("teacher", "admin"), h.BulkSaveTimetable)
 	api.POST("/school/timetable/allocate-quotas", h.authenticator.RequireAuth("teacher", "admin"), h.AllocateQuotas)
@@ -34,8 +38,58 @@ func (h *TimetableHandler) RegisterRoutes(api *gin.RouterGroup) {
 
 func (h *TimetableHandler) ListClassTimetable(c *gin.Context) {
 	user := h.currentUser(c)
-	slots, err := h.ttSvc.ListClassTimetable(c.Request.Context(), user, c.Param("classId"))
-	h.writeJSON(c, http.StatusOK, gin.H{"slots": slots}, err)
+	classID := c.Param("classId")
+	slots, err := h.ttSvc.ListClassTimetable(c.Request.Context(), user, classID)
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+	weekStart := c.Query("weekStart")
+	weekEnd := c.Query("weekEnd")
+	if weekStart != "" || weekEnd != "" {
+		overrides, ovErr := h.ttSvc.ListClassTimetableOverrides(c.Request.Context(), user, classID, weekStart, weekEnd)
+		if ovErr != nil {
+			h.writeError(c, ovErr)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"slots": slots, "overrides": overrides})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"slots": slots})
+}
+
+func (h *TimetableHandler) ListSchoolTeachers(c *gin.Context) {
+	user := h.currentUser(c)
+	teachers, err := h.ttSvc.ListSchoolTeachers(c.Request.Context(), user)
+	h.writeJSON(c, http.StatusOK, gin.H{"teachers": teachers}, err)
+}
+
+func (h *TimetableHandler) ListClassTimetableOverrides(c *gin.Context) {
+	user := h.currentUser(c)
+	overrides, err := h.ttSvc.ListClassTimetableOverrides(
+		c.Request.Context(),
+		user,
+		c.Param("classId"),
+		c.Query("fromDate"),
+		c.Query("toDate"),
+	)
+	h.writeJSON(c, http.StatusOK, gin.H{"overrides": overrides}, err)
+}
+
+func (h *TimetableHandler) CreateTimetableDateOverride(c *gin.Context) {
+	user := h.currentUser(c)
+	var body service.CreateTimetableDateOverrideInput
+	if !h.bindJSON(c, &body, false) {
+		return
+	}
+	ov, err := h.ttSvc.CreateTimetableDateOverride(c.Request.Context(), user, c.Param("classId"), body)
+	h.writeJSON(c, http.StatusCreated, gin.H{"override": ov}, err)
+}
+
+func (h *TimetableHandler) DeleteTimetableDateOverride(c *gin.Context) {
+	user := h.currentUser(c)
+	err := h.ttSvc.DeleteTimetableDateOverride(c.Request.Context(), user, c.Param("overrideId"))
+	h.writeJSON(c, http.StatusOK, gin.H{"deleted": true}, err)
 }
 
 func (h *TimetableHandler) ListSchoolTimetable(c *gin.Context) {

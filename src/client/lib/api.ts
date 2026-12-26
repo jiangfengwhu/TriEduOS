@@ -27,20 +27,28 @@ import type {
   AuthRecoveryStatusResponse,
   AuthSessionResponse,
   AuthUser,
+  AwardBehaviorRequest,
   BatchImportClassStudentsRequest,
   BatchImportClassStudentsResponse,
   BatchParentLinksResponse,
+  BehaviorLog,
+  BehaviorRule,
   BulkAttendanceRequest,
   CancelAgentActionRequest,
   CancelAgentActionResponse,
   ChapterProgressStatus,
   ClassAttendanceResponse,
+  ClassBehaviorSummaryResponse,
   ClassInviteCodeInfo,
   ClassStudentPreInvite,
   ClassStudentSummary,
   ClassStudyGroup,
   ClassTextbookBindingItem,
   CloneAssignmentRequest,
+  CreateTimetableOverrideRequest,
+  ParentChildBehaviorResponse,
+  SchoolTeacherOption,
+  TimetableDateOverride,
   StudyGroupUpsertRequest,
   ConfirmAgentActionRequest,
   ConfirmAgentActionResponse,
@@ -1446,6 +1454,7 @@ export function fetchClassAttendance(
         date?: string;
         fromDate?: string;
         toDate?: string;
+        timetableSlotId?: string;
         limit?: number;
         offset?: number;
       },
@@ -1457,6 +1466,9 @@ export function fetchClassAttendance(
     if (dateOrOptions.date) params.set("date", dateOrOptions.date);
     if (dateOrOptions.fromDate) params.set("fromDate", dateOrOptions.fromDate);
     if (dateOrOptions.toDate) params.set("toDate", dateOrOptions.toDate);
+    if (dateOrOptions.timetableSlotId !== undefined) {
+      params.set("timetableSlotId", dateOrOptions.timetableSlotId);
+    }
     if (dateOrOptions.limit !== undefined) params.set("limit", String(dateOrOptions.limit));
     if (dateOrOptions.offset !== undefined) params.set("offset", String(dateOrOptions.offset));
   }
@@ -1479,9 +1491,117 @@ export function bulkMarkAttendance(
   );
 }
 
-export function listClassTimetable(classId: string): Promise<{ slots: TimetableSlot[] }> {
-  return requestJson<{ slots: TimetableSlot[] }>(
-    `/classes/${encodeURIComponent(classId)}/timetable`,
+export function listClassTimetable(
+  classId: string,
+  range?: { weekStart?: string; weekEnd?: string },
+): Promise<{ slots: TimetableSlot[]; overrides?: TimetableDateOverride[] }> {
+  const qs = new URLSearchParams();
+  if (range?.weekStart) qs.set("weekStart", range.weekStart);
+  if (range?.weekEnd) qs.set("weekEnd", range.weekEnd);
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJson<{ slots: TimetableSlot[]; overrides?: TimetableDateOverride[] }>(
+    `/classes/${encodeURIComponent(classId)}/timetable${suffix}`,
+  );
+}
+
+export function listSchoolTeachers(): Promise<{ teachers: SchoolTeacherOption[] }> {
+  return requestJson<{ teachers: SchoolTeacherOption[] }>("/school/teachers");
+}
+
+export function listClassTimetableOverrides(
+  classId: string,
+  params?: { fromDate?: string; toDate?: string },
+): Promise<{ overrides: TimetableDateOverride[] }> {
+  const qs = new URLSearchParams();
+  if (params?.fromDate) qs.set("fromDate", params.fromDate);
+  if (params?.toDate) qs.set("toDate", params.toDate);
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJson<{ overrides: TimetableDateOverride[] }>(
+    `/classes/${encodeURIComponent(classId)}/timetable/overrides${suffix}`,
+  );
+}
+
+export function createTimetableOverride(
+  classId: string,
+  payload: CreateTimetableOverrideRequest,
+): Promise<{ override: TimetableDateOverride }> {
+  return requestJson<{ override: TimetableDateOverride }>(
+    `/classes/${encodeURIComponent(classId)}/timetable/overrides`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function deleteTimetableOverride(overrideId: string): Promise<{ deleted: boolean }> {
+  return requestJson<{ deleted: boolean }>(
+    `/timetable/overrides/${encodeURIComponent(overrideId)}`,
+    { method: "DELETE" },
+  );
+}
+
+export function listBehaviorRules(classId: string): Promise<{ rules: BehaviorRule[] }> {
+  return requestJson<{ rules: BehaviorRule[] }>(
+    `/classes/${encodeURIComponent(classId)}/behavior/rules`,
+  );
+}
+
+export function createBehaviorRule(
+  classId: string,
+  payload: {
+    labelZh: string;
+    labelEn?: string;
+    category: "positive" | "needs_work";
+    defaultDelta: number;
+    icon?: string;
+    scope?: "class" | "school";
+  },
+): Promise<{ rule: BehaviorRule }> {
+  return requestJson<{ rule: BehaviorRule }>(
+    `/classes/${encodeURIComponent(classId)}/behavior/rules`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function deleteBehaviorRule(classId: string, ruleId: string): Promise<{ deleted: boolean }> {
+  return requestJson<{ deleted: boolean }>(
+    `/classes/${encodeURIComponent(classId)}/behavior/rules/${encodeURIComponent(ruleId)}`,
+    { method: "DELETE" },
+  );
+}
+
+export function fetchClassBehaviorSummary(
+  classId: string,
+  limit = 50,
+): Promise<ClassBehaviorSummaryResponse> {
+  return requestJson<ClassBehaviorSummaryResponse>(
+    `/classes/${encodeURIComponent(classId)}/behavior/summary?limit=${encodeURIComponent(String(limit))}`,
+  );
+}
+
+export function awardClassroomBehavior(
+  classId: string,
+  payload: AwardBehaviorRequest,
+): Promise<{ logs: BehaviorLog[] }> {
+  return requestJson<{ logs: BehaviorLog[] }>(
+    `/classes/${encodeURIComponent(classId)}/behavior/award`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function fetchParentChildBehavior(
+  studentId: string,
+  limit = 30,
+): Promise<ParentChildBehaviorResponse> {
+  return requestJson<ParentChildBehaviorResponse>(
+    `/parent/children/${encodeURIComponent(studentId)}/behavior?limit=${encodeURIComponent(String(limit))}`,
   );
 }
 

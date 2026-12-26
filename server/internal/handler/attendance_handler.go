@@ -41,12 +41,18 @@ func (h *AttendanceHandler) GetClassAttendance(c *gin.Context) {
 	limit := parseIntQuery(c, "limit", 0)
 	offset := parseIntQuery(c, "offset", 0)
 
+	var slotPtr *string
+	if rawSlot, ok := c.GetQuery("timetableSlotId"); ok {
+		slotPtr = &rawSlot
+	}
+
 	res, err := h.attSvc.GetClassAttendance(c.Request.Context(), user, c.Param("classId"), service.AttendanceQueryOptions{
-		Date:     c.Query("date"),
-		FromDate: c.Query("fromDate"),
-		ToDate:   c.Query("toDate"),
-		Limit:    limit,
-		Offset:   offset,
+		Date:            c.Query("date"),
+		FromDate:        c.Query("fromDate"),
+		ToDate:          c.Query("toDate"),
+		TimetableSlotID: slotPtr,
+		Limit:           limit,
+		Offset:          offset,
 	})
 	h.writeJSON(c, http.StatusOK, res, err)
 }
@@ -55,6 +61,8 @@ func (h *AttendanceHandler) BulkUpsertAttendance(c *gin.Context) {
 	user := h.currentUser(c)
 	var body struct {
 		RecordDate               string                        `json:"recordDate"`
+		TimetableSlotID          string                        `json:"timetableSlotId"`
+		PeriodLabel              string                        `json:"periodLabel"`
 		Records                  []service.BulkAttendanceEntry `json:"records"`
 		NotifyGuardiansOnAnomaly bool                          `json:"notifyGuardiansOnAnomaly"`
 	}
@@ -62,11 +70,13 @@ func (h *AttendanceHandler) BulkUpsertAttendance(c *gin.Context) {
 		return
 	}
 
-	res, err := h.attSvc.BulkUpsertAttendance(
+	res, err := h.attSvc.BulkUpsertAttendanceForSlot(
 		c.Request.Context(),
 		user,
 		c.Param("classId"),
 		body.RecordDate,
+		body.TimetableSlotID,
+		body.PeriodLabel,
 		body.Records,
 		body.NotifyGuardiansOnAnomaly,
 	)

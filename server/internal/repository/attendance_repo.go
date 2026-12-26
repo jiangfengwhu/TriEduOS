@@ -23,23 +23,32 @@ func NewAttendanceRepository(pool *pgxpool.Pool) *AttendanceRepository {
 }
 
 type AttendanceItem struct {
-	ID            string `json:"id"`
-	ClassID       string `json:"classId"`
-	StudentID     string `json:"studentId"`
-	StudentName   string `json:"studentName"`
-	StudentNameEn string `json:"studentNameEn"`
-	RecordDate    string `json:"recordDate"`
-	Status        string `json:"status"`
-	NoteZh        string `json:"noteZh"`
-	NoteEn        string `json:"noteEn"`
+	ID              string `json:"id"`
+	ClassID         string `json:"classId"`
+	StudentID       string `json:"studentId"`
+	StudentName     string `json:"studentName"`
+	StudentNameEn   string `json:"studentNameEn"`
+	RecordDate      string `json:"recordDate"`
+	TimetableSlotID string `json:"timetableSlotId"`
+	PeriodLabel     string `json:"periodLabel"`
+	Status          string `json:"status"`
+	NoteZh          string `json:"noteZh"`
+	NoteEn          string `json:"noteEn"`
 }
 
 type AttendanceUpsertRow struct {
-	ID            string
-	StudentUserID string
-	Status        string
-	NoteZh        string
-	NoteEn        string
+	ID              string
+	StudentUserID   string
+	TimetableSlotID string
+	PeriodLabel     string
+	Status          string
+	NoteZh          string
+	NoteEn          string
+}
+
+type LeaveSyncSlot struct {
+	TimetableSlotID string
+	PeriodLabel     string
 }
 
 type HomeSchoolMessageInsert struct {
@@ -97,6 +106,7 @@ func (r *AttendanceRepository) ListAttendanceRecords(
 	ctx context.Context,
 	classID, date, fromDate, toDate string,
 	limit, offset int,
+	timetableSlotID *string,
 ) ([]AttendanceItem, error) {
 	if err := RequirePool(r.pool); err != nil {
 		return nil, err
@@ -121,14 +131,21 @@ func (r *AttendanceRepository) ListAttendanceRecords(
 			argIdx++
 		}
 	}
+	if timetableSlotID != nil {
+		conditions = append(conditions, fmt.Sprintf("ar.timetable_slot_id = $%d", argIdx))
+		args = append(args, *timetableSlotID)
+		argIdx++
+	}
 
 	sql := fmt.Sprintf(`
-SELECT ar.id, ar.class_id, ar.student_user_id, ar.record_date, ar.status, ar.note_zh, ar.note_en,
+SELECT ar.id, ar.class_id, ar.student_user_id, ar.record_date,
+       COALESCE(ar.timetable_slot_id, ''), COALESCE(ar.period_label, ''),
+       ar.status, ar.note_zh, ar.note_en,
        u.display_name, u.display_name_en
 FROM attendance_records ar
 JOIN users u ON u.id = ar.student_user_id
 WHERE %s
-ORDER BY ar.record_date DESC, u.display_name ASC
+ORDER BY ar.record_date DESC, ar.timetable_slot_id ASC, u.display_name ASC
 LIMIT $%d OFFSET $%d`,
 		strings.Join(conditions, " AND "), argIdx, argIdx+1,
 	)
@@ -144,8 +161,9 @@ LIMIT $%d OFFSET $%d`,
 	for rows.Next() {
 		var rec AttendanceItem
 		if err := rows.Scan(
-			&rec.ID, &rec.ClassID, &rec.StudentID, &rec.RecordDate, &rec.Status,
-			&rec.NoteZh, &rec.NoteEn, &rec.StudentName, &rec.StudentNameEn,
+			&rec.ID, &rec.ClassID, &rec.StudentID, &rec.RecordDate,
+			&rec.TimetableSlotID, &rec.PeriodLabel,
+			&rec.Status, &rec.NoteZh, &rec.NoteEn, &rec.StudentName, &rec.StudentNameEn,
 		); err != nil {
 			return nil, err
 		}
@@ -166,27 +184,36 @@ func (r *AttendanceRepository) BulkUpsertAttendance(
 		return nil
 	}
 
-	// Deduplicate by StudentUserID keeping the last entry so PostgreSQL
+	// Deduplicate by (StudentUserID, TimetableSlotID) keeping the last entry so PostgreSQL
 	// ON CONFLICT DO UPDATE does not fail with "cannot affect row a second time".
+	type dedupeKey struct {
+		studentID string
+		slotID    string
+	}
 	deduped := make([]AttendanceUpsertRow, 0, len(entries))
-	idxByStudent := make(map[string]int, len(entries))
+	idxByKey := make(map[dedupeKey]int, len(entries))
 	for _, e := range entries {
-		if idx, exists := idxByStudent[e.StudentUserID]; exists {
+		k := dedupeKey{studentID: e.StudentUserID, slotID: e.TimetableSlotID}
+		if idx, exists := idxByKey[k]; exists {
 			deduped[idx] = e
 		} else {
-			idxByStudent[e.StudentUserID] = len(deduped)
+			idxByKey[k] = len(deduped)
 			deduped = append(deduped, e)
 		}
 	}
 
 	ids := make([]string, len(deduped))
 	studentIDs := make([]string, len(deduped))
+	slotIDs := make([]string, len(deduped))
+	periodLabels := make([]string, len(deduped))
 	statuses := make([]string, len(deduped))
 	notesZh := make([]string, len(deduped))
 	notesEn := make([]string, len(deduped))
 	for i, e := range deduped {
 		ids[i] = e.ID
 		studentIDs[i] = e.StudentUserID
+		slotIDs[i] = e.TimetableSlotID
+		periodLabels[i] = e.PeriodLabel
 		statuses[i] = e.Status
 		notesZh[i] = e.NoteZh
 		notesEn[i] = e.NoteEn
@@ -194,16 +221,17 @@ func (r *AttendanceRepository) BulkUpsertAttendance(
 
 	_, err := r.pool.Exec(
 		ctx,
-		`INSERT INTO attendance_records (id, class_id, student_user_id, recorded_by, record_date, status, note_zh, note_en)
-		 SELECT id, $1, student_user_id, $2, $3, status, note_zh, note_en
-		 FROM UNNEST($4::text[], $5::text[], $6::text[], $7::text[], $8::text[])
-		   AS t(id, student_user_id, status, note_zh, note_en)
-		 ON CONFLICT (class_id, student_user_id, record_date) DO UPDATE SET
+		`INSERT INTO attendance_records (id, class_id, student_user_id, recorded_by, record_date, timetable_slot_id, period_label, status, note_zh, note_en)
+		 SELECT id, $1, student_user_id, $2, $3, timetable_slot_id, period_label, status, note_zh, note_en
+		 FROM UNNEST($4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[], $10::text[])
+		   AS t(id, student_user_id, timetable_slot_id, period_label, status, note_zh, note_en)
+		 ON CONFLICT (class_id, student_user_id, record_date, timetable_slot_id) DO UPDATE SET
 		   recorded_by = EXCLUDED.recorded_by,
+		   period_label = CASE WHEN EXCLUDED.period_label <> '' THEN EXCLUDED.period_label ELSE attendance_records.period_label END,
 		   status = EXCLUDED.status,
 		   note_zh = EXCLUDED.note_zh,
 		   note_en = EXCLUDED.note_en`,
-		classID, recordedBy, recordDate, ids, studentIDs, statuses, notesZh, notesEn,
+		classID, recordedBy, recordDate, ids, studentIDs, slotIDs, periodLabels, statuses, notesZh, notesEn,
 	)
 	return err
 }
@@ -473,6 +501,7 @@ func (r *AttendanceRepository) ReviewLeaveRequestTx(
 	reviewer *auth.AuthUser,
 	decision, reviewNote string,
 	syncDates []string,
+	slotsByDate map[string][]LeaveSyncSlot,
 	now time.Time,
 ) (syncedDays int, overwrittenPresentDays int, err error) {
 	if err := RequirePool(r.pool); err != nil {
@@ -504,33 +533,47 @@ func (r *AttendanceRepository) ReviewLeaveRequestTx(
 		}
 
 		for _, dateStr := range syncDates {
-			var prevStatus string
-			scanErr := tx.QueryRow(
-				ctx,
-				`SELECT status FROM attendance_records
-				 WHERE class_id = $1 AND student_user_id = $2 AND record_date = $3
-				 LIMIT 1`,
-				existing.ClassID, existing.StudentID, dateStr,
-			).Scan(&prevStatus)
-			if scanErr == nil && prevStatus == "present" {
-				overwrittenPresentDays++
-			} else if scanErr != nil && !errors.Is(scanErr, pgx.ErrNoRows) {
-				return 0, 0, scanErr
+			targets := slotsByDate[dateStr]
+			if len(targets) == 0 {
+				targets = []LeaveSyncSlot{{TimetableSlotID: "", PeriodLabel: ""}}
 			}
 
-			_, err = tx.Exec(
-				ctx,
-				`INSERT INTO attendance_records (id, class_id, student_user_id, recorded_by, record_date, status, note_zh, note_en)
-				 VALUES ($1, $2, $3, $4, $5, 'excused', $6, $7)
-				 ON CONFLICT (class_id, student_user_id, record_date) DO UPDATE SET
-				   recorded_by = EXCLUDED.recorded_by,
-				   status = 'excused',
-				   note_zh = EXCLUDED.note_zh,
-				   note_en = EXCLUDED.note_en`,
-				auth.NewID("att", 10), existing.ClassID, existing.StudentID, reviewer.ID, dateStr, noteZh, noteEn,
-			)
-			if err != nil {
-				return 0, 0, err
+			dateOverwritten := false
+			for _, target := range targets {
+				var prevStatus string
+				scanErr := tx.QueryRow(
+					ctx,
+					`SELECT status FROM attendance_records
+					 WHERE class_id = $1 AND student_user_id = $2 AND record_date = $3 AND timetable_slot_id = $4
+					 LIMIT 1`,
+					existing.ClassID, existing.StudentID, dateStr, target.TimetableSlotID,
+				).Scan(&prevStatus)
+				if scanErr == nil && prevStatus == "present" {
+					dateOverwritten = true
+				} else if scanErr != nil && !errors.Is(scanErr, pgx.ErrNoRows) {
+					return 0, 0, scanErr
+				}
+
+				_, err = tx.Exec(
+					ctx,
+					`INSERT INTO attendance_records (id, class_id, student_user_id, recorded_by, record_date, timetable_slot_id, period_label, status, note_zh, note_en)
+					 VALUES ($1, $2, $3, $4, $5, $6, $7, 'excused', $8, $9)
+					 ON CONFLICT (class_id, student_user_id, record_date, timetable_slot_id) DO UPDATE SET
+					   recorded_by = EXCLUDED.recorded_by,
+					   period_label = CASE WHEN EXCLUDED.period_label <> '' THEN EXCLUDED.period_label ELSE attendance_records.period_label END,
+					   status = 'excused',
+					   note_zh = EXCLUDED.note_zh,
+					   note_en = EXCLUDED.note_en`,
+					auth.NewID("att", 10), existing.ClassID, existing.StudentID, reviewer.ID, dateStr,
+					target.TimetableSlotID, target.PeriodLabel, noteZh, noteEn,
+				)
+				if err != nil {
+					return 0, 0, err
+				}
+			}
+
+			if dateOverwritten {
+				overwrittenPresentDays++
 			}
 			syncedDays++
 		}

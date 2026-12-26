@@ -196,6 +196,10 @@ export function TeacherWorkspace({
   const [classesSubtab, setClassesSubtab] = useState<"roster" | "attendance" | "timetable">(
     "roster",
   );
+  const [attendanceQuickTarget, setAttendanceQuickTarget] = useState<{
+    date: string;
+    slotId: string;
+  } | null>(null);
   const [gradingSubtab, setGradingSubtab] = useState<"assignments" | "gradebook">("assignments");
   const [adminSubtab, setAdminSubtab] = useState<"announcements" | "diagnostics">("announcements");
 
@@ -1885,6 +1889,9 @@ export function TeacherWorkspace({
                     : null
                 }
                 onConsumeFocusLeaveRequest={onConsumeNotificationFocus}
+                initialAttendanceDate={attendanceQuickTarget?.date ?? null}
+                initialTimetableSlotId={attendanceQuickTarget?.slotId ?? null}
+                onConsumeAttendanceTarget={() => setAttendanceQuickTarget(null)}
               />
             </Suspense>
           )}
@@ -1897,6 +1904,16 @@ export function TeacherWorkspace({
                 onRefreshDashboard={onRefresh}
                 selectedClassId={selectedClassId}
                 onSelectClassId={setSelectedClassId}
+                onOpenAttendanceForSlot={({ classId, date, slotId }) => {
+                  setSelectedClassId(classId);
+                  setAttendanceQuickTarget({ date, slotId });
+                  setClassesSubtab("attendance");
+                }}
+                onOpenLessonPrepForSlot={({ classId, subject }) => {
+                  setSelectedClassId(classId);
+                  setRemediationContext({ topic: subject, classId });
+                  onChangeTab?.("lesson-prep");
+                }}
               />
             </Suspense>
           )}
