@@ -2526,6 +2526,7 @@ type gradebookAssignmentCol struct {
 	AverageScore       *float64         `json:"averageScore"`
 	GradedCount        int              `json:"gradedCount"`
 	SubmittedCount     int              `json:"submittedCount"`
+	ExcusedCount       int              `json:"excusedCount"`
 	TargetStudentCount int              `json:"targetStudentCount"`
 	CompletionRate     float64          `json:"completionRate"`
 	KnowledgePts       []string         `json:"-"`
@@ -2537,6 +2538,8 @@ type gradebookCellData struct {
 	Status          string   `json:"status"`
 	Score           *float64 `json:"score"`
 	Feedback        *string  `json:"feedback,omitempty"`
+	GradeNote       *string  `json:"gradeNote,omitempty"`
+	IsOfflineEntry  bool     `json:"isOfflineEntry,omitempty"`
 	HasRubricScores bool     `json:"hasRubricScores,omitempty"`
 	KnowledgeGaps   []string `json:"-"`
 }
@@ -2558,6 +2561,18 @@ func computeGradebookTargetedMatrix(
 	weightsMap map[string]float64,
 	missingPolicy string,
 ) gradebookMatrixResult {
+	return computeGradebookTargetedMatrixWithRules(students, asgList, subMatrix, hasCustomWeights, weightsMap, missingPolicy, nil)
+}
+
+func computeGradebookTargetedMatrixWithRules(
+	students []repository.ClassStudentSummary,
+	asgList []gradebookAssignmentCol,
+	subMatrix map[string]map[string]gradebookCellData,
+	hasCustomWeights bool,
+	weightsMap map[string]float64,
+	missingPolicy string,
+	dropLowestRules map[string]int,
+) gradebookMatrixResult {
 	totalExpectedCells := 0
 	totalSubmittedCells := 0
 	weakPoints := make([]map[string]any, 0)
@@ -2567,6 +2582,7 @@ func computeGradebookTargetedMatrix(
 		scoreSum := 0.0
 		gradedCnt := 0
 		subCnt := 0
+		excusedCnt := 0
 		targetCnt := 0
 		below60Cnt := 0
 		gapSet := make(map[string]struct{})
@@ -2579,8 +2595,14 @@ func computeGradebookTargetedMatrix(
 			if !a.TargetSet.Contains(st.StudentID) {
 				continue
 			}
+			c, hasSub := subMatrix[st.StudentID][a.ID]
+			if hasSub && c.Status == "excused" {
+				// Excused cells are excluded from both assignment completion and average denominators.
+				excusedCnt++
+				continue
+			}
 			targetCnt++
-			if c, ok := subMatrix[st.StudentID][a.ID]; ok {
+			if hasSub {
 				if c.Status == "submitted" || c.Status == "graded" || c.Status == "late" {
 					subCnt++
 				}
@@ -2600,6 +2622,7 @@ func computeGradebookTargetedMatrix(
 		}
 		a.GradedCount = gradedCnt
 		a.SubmittedCount = subCnt
+		a.ExcusedCount = excusedCnt
 		a.TargetStudentCount = targetCnt
 		totalExpectedCells += targetCnt
 		totalSubmittedCells += subCnt
@@ -2638,19 +2661,24 @@ func computeGradebookTargetedMatrix(
 	for idx, st := range students {
 		cells := make(map[string]any)
 		percents := make([]float64, 0)
-		catSum := make(map[string]float64)
-		catCnt := make(map[string]int)
+		catPercents := make(map[string][]float64)
 		assignedCount := 0
 		submittedCount := 0
 		gradedCount := 0
+		excusedCount := 0
 		for _, a := range asgList {
 			if !a.TargetSet.Contains(st.StudentID) {
 				cells[a.ID] = map[string]any{"status": "not_assigned", "score": nil}
 				continue
 			}
-			assignedCount++
 			if c, ok := subMatrix[st.StudentID][a.ID]; ok {
 				cells[a.ID] = c
+				if c.Status == "excused" {
+					// Excused cells are completely excluded from student completion & score denominators.
+					excusedCount++
+					continue
+				}
+				assignedCount++
 				if c.Status == "submitted" || c.Status == "graded" || c.Status == "late" {
 					submittedCount++
 				}
@@ -2658,27 +2686,37 @@ func computeGradebookTargetedMatrix(
 					gradedCount++
 					pct := (*c.Score / float64(a.MaxScore)) * 100.0
 					percents = append(percents, pct)
-					catSum[a.Type] += pct
-					catCnt[a.Type]++
+					catPercents[a.Type] = append(catPercents[a.Type], pct)
 				}
 			} else {
+				assignedCount++
 				cells[a.ID] = map[string]any{"status": "pending", "score": nil}
 			}
 		}
+
+		catAvgs := make(map[string]float64, len(catPercents))
+		keptPercents := make([]float64, 0, len(percents))
+		for cat, vals := range catPercents {
+			if len(vals) == 0 {
+				continue
+			}
+			dropN := 0
+			if dropLowestRules != nil {
+				dropN = dropLowestRules[cat]
+			}
+			avg, kept, _ := ComputeCategoryAverageWithDropLowest(vals, dropN)
+			catAvgs[cat] = avg
+			keptPercents = append(keptPercents, kept...)
+		}
+
 		var equalAvg *float64
-		if len(percents) > 0 {
+		if len(keptPercents) > 0 {
 			sum := 0.0
-			for _, p := range percents {
+			for _, p := range keptPercents {
 				sum += p
 			}
-			v := round2(sum / float64(len(percents)))
+			v := round2(sum / float64(len(keptPercents)))
 			equalAvg = &v
-		}
-		catAvgs := make(map[string]float64, len(catSum))
-		for cat, sum := range catSum {
-			if catCnt[cat] > 0 {
-				catAvgs[cat] = round2(sum / float64(catCnt[cat]))
-			}
 		}
 		var weightedAvg *float64
 		var effectiveWeights map[string]float64
@@ -2714,6 +2752,7 @@ func computeGradebookTargetedMatrix(
 			"effectiveWeights":     effectiveWeights,
 			"completionRate":       compRate,
 			"gradedCount":          gradedCount,
+			"excusedCount":         excusedCount,
 			"totalAssignments":     assignedCount,
 			"submittedCount":       submittedCount,
 			"masteryLevel":         classifyMasteryLevel(primaryAvg),
@@ -2742,6 +2781,7 @@ func (s *AssignmentService) GetClassGradebook(ctx context.Context, user *auth.Au
 		classNameEn      string
 		hasCustomWeights bool
 		weightsMap       map[string]float64
+		dropLowestRules  = make(map[string]int)
 		missingPolicy    = "normalize"
 		weightsUpdatedAt *time.Time
 		students         []repository.ClassStudentSummary
@@ -2767,12 +2807,13 @@ func (s *AssignmentService) GetClassGradebook(ctx context.Context, user *auth.Au
 	g.Go(func() error {
 		var weightsJSON string
 		var localPolicy string
+		var dropLowestJSON string
 		var localUpdatedAt *time.Time
 		if err := s.repo.Pool().QueryRow(
 			gctx,
-			`SELECT weights_json, missing_category_policy, updated_at FROM class_gradebook_weights WHERE class_id = $1 LIMIT 1`,
+			`SELECT weights_json, missing_category_policy, COALESCE(drop_lowest_rules_json, '{}'), updated_at FROM class_gradebook_weights WHERE class_id = $1 LIMIT 1`,
 			classID,
-		).Scan(&weightsJSON, &localPolicy, &localUpdatedAt); err == nil && weightsJSON != "" {
+		).Scan(&weightsJSON, &localPolicy, &dropLowestJSON, &localUpdatedAt); err == nil && weightsJSON != "" {
 			if localPolicy != "" {
 				missingPolicy = localPolicy
 			}
@@ -2781,6 +2822,10 @@ func (s *AssignmentService) GetClassGradebook(ctx context.Context, user *auth.Au
 			if json.Unmarshal([]byte(weightsJSON), &parsed) == nil && len(parsed) > 0 {
 				weightsMap = parsed
 				hasCustomWeights = true
+			}
+			var parsedDrop map[string]int
+			if strings.TrimSpace(dropLowestJSON) != "" && json.Unmarshal([]byte(dropLowestJSON), &parsedDrop) == nil {
+				dropLowestRules = parsedDrop
 			}
 		}
 		return nil
@@ -2836,7 +2881,7 @@ func (s *AssignmentService) GetClassGradebook(ctx context.Context, user *auth.Au
 	if len(asgIDs) > 0 {
 		sRows, err := s.repo.Pool().Query(
 			ctx,
-			`SELECT id, assignment_id, student_user_id, status, score, feedback, rubric_scores_json, ai_feedback_json
+			`SELECT id, assignment_id, student_user_id, status, score, feedback, grade_note, COALESCE(is_offline_entry, FALSE), rubric_scores_json, ai_feedback_json
 			 FROM submissions WHERE assignment_id = ANY($1)`,
 			asgIDs,
 		)
@@ -2844,8 +2889,9 @@ func (s *AssignmentService) GetClassGradebook(ctx context.Context, user *auth.Au
 			for sRows.Next() {
 				var sid, aid, uid, st string
 				var sc *float64
-				var fb, rubJSON, aiFBJSON *string
-				if sRows.Scan(&sid, &aid, &uid, &st, &sc, &fb, &rubJSON, &aiFBJSON) == nil {
+				var fb, gradeNote, rubJSON, aiFBJSON *string
+				var isOffline bool
+				if sRows.Scan(&sid, &aid, &uid, &st, &sc, &fb, &gradeNote, &isOffline, &rubJSON, &aiFBJSON) == nil {
 					if subMatrix[uid] == nil {
 						subMatrix[uid] = make(map[string]gradebookCellData)
 					}
@@ -2864,6 +2910,8 @@ func (s *AssignmentService) GetClassGradebook(ctx context.Context, user *auth.Au
 						Status:          st,
 						Score:           sc,
 						Feedback:        fb,
+						GradeNote:       gradeNote,
+						IsOfflineEntry:  isOffline,
 						HasRubricScores: hasRub,
 						KnowledgeGaps:   gaps,
 					}
@@ -2873,10 +2921,10 @@ func (s *AssignmentService) GetClassGradebook(ctx context.Context, user *auth.Au
 		}
 	}
 
-	// Compute per-assignment stats, weak points, and per-student rows (respecting targeted assignments)
+	// Compute per-assignment stats, weak points, and per-student rows (respecting targeted assignments, excused exclusion & drop-lowest rules)
 	totalStudents := len(students)
 	totalAssignments := len(asgList)
-	matrix := computeGradebookTargetedMatrix(students, asgList, subMatrix, hasCustomWeights, weightsMap, missingPolicy)
+	matrix := computeGradebookTargetedMatrixWithRules(students, asgList, subMatrix, hasCustomWeights, weightsMap, missingPolicy, dropLowestRules)
 	totalExpectedCells := matrix.totalExpectedCells
 	totalSubmittedCells := matrix.totalSubmittedCell
 	weakPoints := matrix.weakPoints
@@ -2913,6 +2961,7 @@ func (s *AssignmentService) GetClassGradebook(ctx context.Context, user *auth.Au
 		"configured":            hasCustomWeights,
 		"weights":               weightsMap,
 		"missingCategoryPolicy": missingPolicy,
+		"dropLowestRules":       dropLowestRules,
 		"updatedAt":             repository.FormatISOPtr(weightsUpdatedAt),
 	}
 

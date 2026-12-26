@@ -274,6 +274,43 @@ func (e *WeightValidationError) Error() string {
 	return e.Message
 }
 
+// ValidateDropLowestRules verifies per-category drop-lowest counts are non-negative integers
+// for supported assessment categories.
+func ValidateDropLowestRules(rules map[string]int) error {
+	for k, v := range rules {
+		if !IsValidAssessmentCategory(k) {
+			return &WeightValidationError{Message: "unsupported assessment category in dropLowestRules: " + k}
+		}
+		if v < 0 {
+			return &WeightValidationError{Message: "dropLowestRules count must be a non-negative integer"}
+		}
+	}
+	return nil
+}
+
+// ComputeCategoryAverageWithDropLowest drops the lowest dropCount scores from percents ONLY when
+// len(percents) > dropCount. When len(percents) <= dropCount, all scores are kept intact to prevent
+// zero-division or dropping every grade.
+func ComputeCategoryAverageWithDropLowest(percents []float64, dropCount int) (float64, []float64, int) {
+	if len(percents) == 0 {
+		return 0, nil, 0
+	}
+	sorted := make([]float64, len(percents))
+	copy(sorted, percents)
+	slices.Sort(sorted)
+
+	effectiveDrop := 0
+	if dropCount > 0 && len(sorted) > dropCount {
+		effectiveDrop = dropCount
+	}
+	kept := sorted[effectiveDrop:]
+	sum := 0.0
+	for _, p := range kept {
+		sum += p
+	}
+	return round2(sum / float64(len(kept))), kept, effectiveDrop
+}
+
 // ComputeWeightedGrade calculates a student's weighted grade percentage and effective weights.
 // - policy == "normalize" (default): redistributes weights proportionally across categories that have data.
 // - policy == "zero": treats missing categories with weight > 0 as 0%.

@@ -83,9 +83,16 @@ import type {
   GenerateLessonPlanResponse,
   GenerateParentWeeklyReportRequest,
   GeneratePracticeRequest,
+  BatchGradeColumnPayload,
+  BatchGradeColumnResponse,
+  GradebookCsvImportCommitResponse,
+  GradebookCsvImportPayload,
+  GradebookCsvImportPreview,
   GradebookResponse,
   GradebookWeightConfig,
   GradebookWeightMissingPolicy,
+  UpsertGradebookCellPayload,
+  UpsertGradebookCellResponse,
   HomeSchoolThreadMessage,
   ImportMistakeFromSubmissionRequest,
   ImportMistakeResponse,
@@ -3426,12 +3433,68 @@ export function updateGradebookWeightsApi(
   payload: {
     weights: Record<string, number>;
     missingCategoryPolicy: GradebookWeightMissingPolicy;
+    dropLowestRules?: Record<string, number>;
   },
 ): Promise<{ weightConfig: GradebookWeightConfig }> {
   return requestJson<{ weightConfig: GradebookWeightConfig }>(
     `/classes/${encodeURIComponent(classId)}/gradebook/weights`,
     {
       method: "PUT",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function upsertGradebookCellApi(
+  classId: string,
+  assignmentId: string,
+  studentId: string,
+  payload: UpsertGradebookCellPayload,
+): Promise<UpsertGradebookCellResponse> {
+  return requestJson<UpsertGradebookCellResponse>(
+    `/classes/${encodeURIComponent(classId)}/assignments/${encodeURIComponent(assignmentId)}/students/${encodeURIComponent(studentId)}/grade`,
+    {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function batchGradeAssignmentColumnApi(
+  classId: string,
+  assignmentId: string,
+  payload: BatchGradeColumnPayload,
+): Promise<BatchGradeColumnResponse> {
+  return requestJson<BatchGradeColumnResponse>(
+    `/classes/${encodeURIComponent(classId)}/assignments/${encodeURIComponent(assignmentId)}/batch-grade`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function previewGradebookCsvImportApi(
+  classId: string,
+  payload: GradebookCsvImportPayload,
+): Promise<GradebookCsvImportPreview> {
+  return requestJson<GradebookCsvImportPreview>(
+    `/classes/${encodeURIComponent(classId)}/gradebook/import/preview`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function commitGradebookCsvImportApi(
+  classId: string,
+  payload: GradebookCsvImportPayload,
+): Promise<GradebookCsvImportCommitResponse> {
+  return requestJson<GradebookCsvImportCommitResponse>(
+    `/classes/${encodeURIComponent(classId)}/gradebook/import/commit`,
+    {
+      method: "POST",
       body: JSON.stringify(payload),
     },
   );

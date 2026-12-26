@@ -320,12 +320,13 @@ export function ParentOverviewTimelinePanel({
   };
 
   const submissionStatusLabel = (
-    status: "pending" | "submitted" | "graded" | "late" | "returned",
+    status: "pending" | "submitted" | "graded" | "late" | "returned" | "excused",
   ) => {
     if (status === "graded") return t.common.submissionGraded;
     if (status === "submitted") return t.common.submissionSubmitted;
     if (status === "late") return t.common.submissionLate;
     if (status === "returned") return t.loop7.submissionReturned;
+    if (status === "excused") return locale === "en" ? "Excused (EX)" : "免评 (EX)";
     return t.common.submissionPending;
   };
 

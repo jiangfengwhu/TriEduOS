@@ -379,6 +379,7 @@ func (s *TeacherWorkflowService) DeleteCommentTemplate(ctx context.Context, user
 type UpdateGradebookWeightsInput struct {
 	Weights               map[string]float64 `json:"weights"`
 	MissingCategoryPolicy string             `json:"missingCategoryPolicy"`
+	DropLowestRules       map[string]int     `json:"dropLowestRules"`
 }
 
 func (s *TeacherWorkflowService) GetClassGradebookWeights(ctx context.Context, user *auth.AuthUser, classID string) (*repository.ClassGradebookWeightRecord, error) {
@@ -401,7 +402,16 @@ func (s *TeacherWorkflowService) UpdateClassGradebookWeights(ctx context.Context
 	if err := ValidateGradebookWeights(in.Weights, policy); err != nil {
 		return nil, apierror.BadRequest("VALIDATION_ERROR", err.Error())
 	}
-	return s.repo.UpsertClassGradebookWeights(ctx, classID, user.SchoolID, user.ID, in.Weights, policy)
+	if err := ValidateDropLowestRules(in.DropLowestRules); err != nil {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", err.Error())
+	}
+	cleanDropRules := make(map[string]int, len(in.DropLowestRules))
+	for k, v := range in.DropLowestRules {
+		if v > 0 {
+			cleanDropRules[k] = v
+		}
+	}
+	return s.repo.UpsertClassGradebookWeights(ctx, classID, user.SchoolID, user.ID, in.Weights, policy, cleanDropRules)
 }
 
 // ==================== Assignment Per-Question Analytics ====================

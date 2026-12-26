@@ -57,6 +57,10 @@ func (h *AssignmentHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.PUT("/submissions/:submissionId/grade", teacherOrAdmin, h.gradeSubmission)
 	api.POST("/submissions/:submissionId/return", teacherOrAdmin, h.returnSubmission)
 	api.GET("/classes/:classId/gradebook", teacherOrAdmin, h.getClassGradebook)
+	api.PUT("/classes/:classId/assignments/:assignmentId/students/:studentId/grade", teacherOrAdmin, h.upsertGradebookCell)
+	api.POST("/classes/:classId/assignments/:assignmentId/batch-grade", teacherOrAdmin, h.batchGradeAssignmentColumn)
+	api.POST("/classes/:classId/gradebook/import/preview", teacherOrAdmin, h.previewGradebookCSVImport)
+	api.POST("/classes/:classId/gradebook/import/commit", teacherOrAdmin, h.commitGradebookCSVImport)
 
 	// Student Hub, Assignments & Progress
 	api.GET("/student/hub", studentOnly, h.getStudentHub)
@@ -257,6 +261,59 @@ func (h *AssignmentHandler) returnSubmission(c *gin.Context) {
 func (h *AssignmentHandler) getClassGradebook(c *gin.Context) {
 	user := h.currentUser(c)
 	res, err := h.svc.GetClassGradebook(c.Request.Context(), user, c.Param("classId"))
+	h.writeJSON(c, http.StatusOK, res, err)
+}
+
+func (h *AssignmentHandler) upsertGradebookCell(c *gin.Context) {
+	user := h.currentUser(c)
+	var in service.UpsertGradebookCellInput
+	if !h.bindJSON(c, &in, false) {
+		return
+	}
+	res, err := h.svc.UpsertGradebookCell(
+		c.Request.Context(),
+		user,
+		c.Param("classId"),
+		c.Param("assignmentId"),
+		c.Param("studentId"),
+		in,
+	)
+	h.writeJSON(c, http.StatusOK, gin.H{"cell": res}, err)
+}
+
+func (h *AssignmentHandler) batchGradeAssignmentColumn(c *gin.Context) {
+	user := h.currentUser(c)
+	var in service.BatchGradeAssignmentInput
+	if !h.bindJSON(c, &in, false) {
+		return
+	}
+	res, err := h.svc.BatchGradeAssignmentColumn(
+		c.Request.Context(),
+		user,
+		c.Param("classId"),
+		c.Param("assignmentId"),
+		in,
+	)
+	h.writeJSON(c, http.StatusOK, res, err)
+}
+
+func (h *AssignmentHandler) previewGradebookCSVImport(c *gin.Context) {
+	user := h.currentUser(c)
+	var in service.GradebookCSVImportInput
+	if !h.bindJSON(c, &in, false) {
+		return
+	}
+	res, err := h.svc.PreviewGradebookCSVImport(c.Request.Context(), user, c.Param("classId"), in)
+	h.writeJSON(c, http.StatusOK, res, err)
+}
+
+func (h *AssignmentHandler) commitGradebookCSVImport(c *gin.Context) {
+	user := h.currentUser(c)
+	var in service.GradebookCSVImportInput
+	if !h.bindJSON(c, &in, false) {
+		return
+	}
+	res, err := h.svc.CommitGradebookCSVImport(c.Request.Context(), user, c.Param("classId"), in)
 	h.writeJSON(c, http.StatusOK, res, err)
 }
 
