@@ -462,7 +462,7 @@ export function ParentWorkbenchShell({
       >
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-3.5 py-2.5 sm:px-6 lg:gap-4 lg:px-8 lg:py-3">
           {/* Left: Desktop Brand Mark + Compact Multi-Child Switcher Capsule */}
-          <div className="flex min-w-0 items-center gap-2 lg:gap-3">
+          <div className="flex min-w-0 flex-1 items-center gap-2 lg:gap-3">
             {/* Brand Mark (Desktop >= lg) */}
             <div className="hidden shrink-0 items-center gap-2 lg:flex">
               <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[var(--role-primary)] text-[var(--role-primary-ink)] shadow-2xs">
@@ -479,7 +479,10 @@ export function ParentWorkbenchShell({
             <div className="hidden h-4 w-px bg-[var(--surface-border)] lg:block" />
 
             {/* Multi-Child Quick-Switch Capsule */}
-            <div ref={childMenuWrapperRef} className="relative flex min-w-0 items-center gap-1.5">
+            <div
+              ref={childMenuWrapperRef}
+              className="relative flex min-w-0 max-w-full flex-1 items-center gap-1.5 sm:flex-initial"
+            >
               {activeChildName ? (
                 <button
                   ref={childTriggerRef}
@@ -491,7 +494,9 @@ export function ParentWorkbenchShell({
                     setAccountMenuOpen(false);
                     setChildMenuOpen((open) => !open);
                   }}
-                  className="inline-flex max-w-[200px] items-center gap-1.5 rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] py-1.5 pr-2.5 pl-3 text-xs font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] sm:max-w-[260px]"
+                  className={`inline-flex min-w-0 items-center gap-1.5 rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] py-1.5 pr-2.5 pl-3 text-xs font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] sm:max-w-[260px] ${
+                    onRequestBindChild ? "max-w-[calc(100%-2.25rem)]" : "max-w-full"
+                  }`}
                 >
                   <span className="truncate">
                     {activeChildName}
@@ -516,10 +521,10 @@ export function ParentWorkbenchShell({
                   type="button"
                   data-testid="parent-header-bind-empty-btn"
                   onClick={() => onRequestBindChild?.()}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                  className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                 >
                   <UserPlus className="h-3.5 w-3.5 shrink-0" />
-                  <span>{t.parent.bindAnotherChildBtn}</span>
+                  <span className="truncate">{t.parent.bindAnotherChildBtn}</span>
                 </button>
               )}
 

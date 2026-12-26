@@ -48,6 +48,14 @@ export const MOBILE_CONTRAST_TABS_BY_ROLE = {
   parent: new Set(["overview", "weekly-reports"]),
 };
 
+export const MOBILE_LAYOUT_VIEWPORT = { width: 390, height: 844 };
+
+export const MOBILE_GUARDRAIL_TABS_BY_ROLE = {
+  teacher: new Set(["textbooks"]),
+  student: new Set(["overview"]),
+  parent: new Set(["overview", "weekly-reports"]),
+};
+
 export const DETACHED_GLOBAL_AGENT_SELECTORS = [
   "[data-testid='global-agent-trigger']",
   "[data-testid='global-agent-dock']",
@@ -562,6 +570,171 @@ async function auditInlineContextualAI(page, role, tabId) {
       expectedInline,
       passed: true,
     }));
+}
+
+export function computeBoundingBoxOverlap(a, b) {
+  if (!a || !b) {
+    return { overlapWidth: 0, overlapHeight: 0, overlaps: false };
+  }
+  const overlapWidth = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left));
+  const overlapHeight = Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+  return {
+    overlapWidth: Number(overlapWidth.toFixed(2)),
+    overlapHeight: Number(overlapHeight.toFixed(2)),
+    overlaps: overlapWidth > 0.5 && overlapHeight > 0.5,
+  };
+}
+
+export function parseRgbChannels(raw) {
+  if (!raw) return null;
+  const match = String(raw)
+    .trim()
+    .match(/^rgba?\(\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)(?:\s*,\s*([0-9.]+))?\s*\)$/i);
+  if (!match) return null;
+  return {
+    r: Math.max(0, Math.min(255, Number(match[1]))),
+    g: Math.max(0, Math.min(255, Number(match[2]))),
+    b: Math.max(0, Math.min(255, Number(match[3]))),
+    a: match[4] !== undefined ? Math.max(0, Math.min(1, Number(match[4]))) : 1,
+  };
+}
+
+export function computeRelativeLuminance(rgb) {
+  if (!rgb) return 0;
+  const toLinear = (channel) => {
+    const c = channel / 255;
+    return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * toLinear(rgb.r) + 0.7152 * toLinear(rgb.g) + 0.0722 * toLinear(rgb.b);
+}
+
+export function isHighBrightnessDarkSvgFill(rawFill, tagName = "") {
+  const rgb = parseRgbChannels(rawFill);
+  if (!rgb || rgb.a < 0.05) return false;
+  const lum = computeRelativeLuminance(rgb);
+  if (String(tagName).toLowerCase() === "rect") {
+    return lum >= 0.25;
+  }
+  return lum >= 0.78;
+}
+
+export async function auditMobileLayoutGuardrails(page, role, tabId) {
+  const targetTabs = MOBILE_GUARDRAIL_TABS_BY_ROLE[role];
+  if (!targetTabs || !targetTabs.has(tabId)) {
+    return { checked: false, passed: true, violations: [] };
+  }
+
+  const violations = [];
+  const themesToCheck = role === "student" && tabId === "overview" ? ["dark"] : ["light", "dark"];
+
+  await page.setViewportSize(MOBILE_LAYOUT_VIEWPORT);
+  await page.waitForTimeout(140);
+
+  try {
+    for (const theme of themesToCheck) {
+      await applyPageTheme(page, theme);
+
+      if (role === "teacher" && tabId === "textbooks") {
+        const overflow = await page.evaluate(() => ({
+          scrollWidth: document.documentElement.scrollWidth,
+          innerWidth: window.innerWidth,
+        }));
+        if (overflow.scrollWidth > overflow.innerWidth) {
+          violations.push(
+            `390px horizontal overflow on teacher/textbooks (${theme}): scrollWidth=${overflow.scrollWidth} > innerWidth=${overflow.innerWidth}`,
+          );
+        }
+      }
+
+      if (role === "parent" && (tabId === "overview" || tabId === "weekly-reports")) {
+        const headerAudit = await page.evaluate(() => {
+          const scrollWidth = document.documentElement.scrollWidth;
+          const innerWidth = window.innerWidth;
+          const header = document.querySelector("header[data-testid='parent-workbench-header']");
+          if (!header) {
+            return { scrollWidth, innerWidth, headerFound: false, buttons: [] };
+          }
+          const buttons = [];
+          for (const btn of header.querySelectorAll("button")) {
+            const st = window.getComputedStyle(btn);
+            if (st.display === "none" || st.visibility === "hidden" || Number(st.opacity) < 0.05) {
+              continue;
+            }
+            const rect = btn.getBoundingClientRect();
+            if (rect.width <= 1 || rect.height <= 1) continue;
+            buttons.push({
+              id: btn.getAttribute("data-testid") || btn.getAttribute("aria-label") || "button",
+              left: rect.left,
+              top: rect.top,
+              right: rect.right,
+              bottom: rect.bottom,
+            });
+          }
+          return { scrollWidth, innerWidth, headerFound: true, buttons };
+        });
+
+        if (headerAudit.scrollWidth > headerAudit.innerWidth) {
+          violations.push(
+            `390px horizontal overflow on parent/${tabId} (${theme}): scrollWidth=${headerAudit.scrollWidth} > innerWidth=${headerAudit.innerWidth}`,
+          );
+        }
+        if (headerAudit.headerFound) {
+          for (let i = 0; i < headerAudit.buttons.length; i += 1) {
+            for (let j = i + 1; j < headerAudit.buttons.length; j += 1) {
+              const a = headerAudit.buttons[i];
+              const b = headerAudit.buttons[j];
+              const box = computeBoundingBoxOverlap(a, b);
+              if (box.overlaps) {
+                violations.push(
+                  `390px header button overlap on parent/${tabId} (${theme}): ${a.id} overlaps ${b.id} by ${box.overlapWidth}x${box.overlapHeight}px`,
+                );
+              }
+            }
+          }
+        }
+      }
+
+      if (role === "student" && tabId === "overview" && theme === "dark") {
+        const svgFills = await page.evaluate(() => {
+          const svg = document.querySelector("svg[data-subject-theme]");
+          if (!svg) return { found: false, subjectTheme: null, shapes: [] };
+          const shapes = [];
+          for (const el of svg.querySelectorAll("rect, path, circle, polygon")) {
+            const fill = window.getComputedStyle(el).fill;
+            if (!fill || fill === "none" || fill === "transparent") continue;
+            shapes.push({
+              tag: el.tagName.toLowerCase(),
+              fill,
+            });
+          }
+          return {
+            found: true,
+            subjectTheme: svg.getAttribute("data-subject-theme"),
+            shapes,
+          };
+        });
+
+        if (svgFills.found) {
+          for (const shape of svgFills.shapes) {
+            if (isHighBrightnessDarkSvgFill(shape.fill, shape.tag)) {
+              violations.push(
+                `Dark mode glare fill in StudentHeroMathVisual (${svgFills.subjectTheme}): <${shape.tag}> fill=${shape.fill}`,
+              );
+            }
+          }
+        }
+      }
+    }
+  } finally {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await applyPageTheme(page, "light");
+  }
+
+  return {
+    checked: true,
+    passed: violations.length === 0,
+    violations,
+  };
 }
 
 async function waitForSettle(page, settleMs) {
@@ -1090,6 +1263,13 @@ async function inspectSingleEntry({
         navigationError = `Detached global AI elements still mounted: ${inlineAiAudit.detachedSelectorsFound.join(", ")}`;
       } else {
         navigationError = `Expected inline contextual AI bar on ${roleSpec.role}/${item.id} but found 0`;
+      }
+    }
+
+    if (!errorBoundary.triggered && navigationError === null) {
+      const mobileGuardrail = await auditMobileLayoutGuardrails(page, roleSpec.role, item.id);
+      if (!mobileGuardrail.passed) {
+        navigationError = mobileGuardrail.violations.join("; ");
       }
     }
 
