@@ -179,84 +179,165 @@ func TestWave25_StartAttemptAndUnsubmitLatePolicyIntegration(t *testing.T) {
 		t.Fatalf("enroll student: %v", err)
 	}
 
-	// Lookup a valid course ID for the class
-	var courseID string
-	if err := pool.QueryRow(ctx, `SELECT id FROM courses LIMIT 1`).Scan(&courseID); err != nil {
-		t.Fatalf("load course id: %v", err)
-	}
-
 	now := time.Now().UTC()
-	insertAsg := func(id, status, latePolicy string, dueAt time.Time, windowMin, deductPct int, timeLimit *int) {
+	createAsg := func(title, status, latePolicy string, dueAt time.Time, windowMin, deductPct int, timeLimit *int) string {
 		t.Helper()
-		_, err := pool.Exec(ctx,
-			`INSERT INTO assignments (
-			   id, course_id, class_id, teacher_user_id, title_zh, title_en,
-			   description_zh, description_en, due_at, max_score, status,
-			   assignment_type, late_policy, late_window_minutes, late_deduct_percent, time_limit_minutes
-			 ) VALUES ($1, $2, $3, $4, $5, $5, '', '', $6, 100, $7, 'quiz', $8, $9, $10, $11)`,
-			id, courseID, cls.ID, teacher.ID, "Test "+id, dueAt, status, latePolicy, windowMin, deductPct, timeLimit,
-		)
+		asg, _, err := asgSvc.CreateClassAssignment(ctx, teacher, cls.ID, CreateAssignmentInput{
+			TitleZh:           title,
+			DueAt:             dueAt.Format(time.RFC3339),
+			MaxScore:          100,
+			Status:            status,
+			AssignmentType:    "quiz",
+			LatePolicy:        latePolicy,
+			LateWindowMinutes: windowMin,
+			LateDeductPercent: deductPct,
+			TimeLimitMinutes:  timeLimit,
+		})
 		if err != nil {
-			t.Fatalf("insert assignment %s: %v", id, err)
+			t.Fatalf("CreateClassAssignment %s: %v", title, err)
+		}
+		return asg["id"].(string)
+	}
+	assertNoSubmissionRow := func(asgID string) {
+		t.Helper()
+		var cnt int
+		if err := pool.QueryRow(ctx,
+			`SELECT COUNT(*) FROM submissions WHERE assignment_id = $1 AND student_user_id = $2`,
+			asgID, student.ID,
+		).Scan(&cnt); err != nil {
+			t.Fatalf("count submissions for %s: %v", asgID, err)
+		}
+		if cnt != 0 {
+			t.Fatalf("expected 0 submission rows for %s, got %d", asgID, cnt)
 		}
 	}
 
 	limit15 := 15
-	// 1. Closed assignment blocks StartAssignmentAttempt
-	insertAsg("asg_w25_closed", "closed", "allow", now.Add(time.Hour), 0, 0, &limit15)
-	_, err = asgSvc.StartAssignmentAttempt(ctx, student, "asg_w25_closed")
+	// 1. Closed assignment blocks StartAssignmentAttempt without creating a submission row
+	closedAsgID := createAsg("Wave25 Closed", "closed", "allow", now.Add(time.Hour), 0, 0, &limit15)
+	_, err = asgSvc.StartAssignmentAttempt(ctx, student, closedAsgID)
 	assertAPIErrorCode(t, err, http.StatusBadRequest, "ASSIGNMENT_CLOSED")
+	assertNoSubmissionRow(closedAsgID)
 
-	// 2. Overdue block assignment blocks StartAssignmentAttempt
-	insertAsg("asg_w25_block", "published", "block", now.Add(-10*time.Minute), 0, 0, &limit15)
-	_, err = asgSvc.StartAssignmentAttempt(ctx, student, "asg_w25_block")
+	// 2. Overdue block assignment blocks StartAssignmentAttempt without creating a submission row
+	blockAsgID := createAsg("Wave25 Block", "published", "block", now.Add(-10*time.Minute), 0, 0, &limit15)
+	_, err = asgSvc.StartAssignmentAttempt(ctx, student, blockAsgID)
 	assertAPIErrorCode(t, err, http.StatusBadRequest, "LATE_SUBMISSION_BLOCKED")
+	assertNoSubmissionRow(blockAsgID)
 
-	// 3. Overdue expired window blocks StartAssignmentAttempt
-	insertAsg("asg_w25_win_exp", "published", "window", now.Add(-40*time.Minute), 15, 0, &limit15)
-	_, err = asgSvc.StartAssignmentAttempt(ctx, student, "asg_w25_win_exp")
+	// 3. Overdue expired window blocks StartAssignmentAttempt without creating a submission row
+	winExpAsgID := createAsg("Wave25 Window Expired", "published", "window", now.Add(-40*time.Minute), 15, 0, &limit15)
+	_, err = asgSvc.StartAssignmentAttempt(ctx, student, winExpAsgID)
 	assertAPIErrorCode(t, err, http.StatusBadRequest, "LATE_WINDOW_EXPIRED")
+	assertNoSubmissionRow(winExpAsgID)
 
-	// 4. Deduct assignment allows StartAssignmentAttempt even past due
-	insertAsg("asg_w25_deduct", "published", "deduct", now.Add(-10*time.Minute), 0, 15, &limit15)
-	if _, err := asgSvc.StartAssignmentAttempt(ctx, student, "asg_w25_deduct"); err != nil {
+	// 4. Overdue active window allows StartAssignmentAttempt and creates a pending submission
+	winActiveAsgID := createAsg("Wave25 Window Active", "published", "window", now.Add(-10*time.Minute), 30, 0, &limit15)
+	winStartRes, err := asgSvc.StartAssignmentAttempt(ctx, student, winActiveAsgID)
+	if err != nil {
+		t.Fatalf("active window assignment should allow StartAssignmentAttempt, got %v", err)
+	}
+	if winStartRes["status"] != "pending" {
+		t.Fatalf("expected active window attempt status 'pending', got %v", winStartRes["status"])
+	}
+
+	// 5. Deduct assignment allows StartAssignmentAttempt even past due
+	deductAsgID := createAsg("Wave25 Deduct", "published", "deduct", now.Add(-10*time.Minute), 0, 15, &limit15)
+	if _, err := asgSvc.StartAssignmentAttempt(ctx, student, deductAsgID); err != nil {
 		t.Fatalf("deduct assignment should allow StartAssignmentAttempt, got %v", err)
 	}
 
-	// 5. Overdue block assignment rejects UnsubmitAssignment and preserves submitted record
+	// 6. Overdue block assignment rejects UnsubmitAssignment and preserves submitted record
 	if _, err := pool.Exec(ctx,
 		`INSERT INTO submissions (id, assignment_id, student_user_id, content, status, submitted_at)
-		 VALUES ('sub_w25_block', 'asg_w25_block', $1, 'my work', 'submitted', $2)`,
-		student.ID, now.Add(-20*time.Minute),
+		 VALUES ($1, $2, $3, 'my work', 'submitted', $4)`,
+		auth.NewID("sub", 8), blockAsgID, student.ID, now.Add(-20*time.Minute),
 	); err != nil {
 		t.Fatalf("insert submission for block test: %v", err)
 	}
-	_, err = asgSvc.UnsubmitAssignment(ctx, student, "asg_w25_block")
+	_, err = asgSvc.UnsubmitAssignment(ctx, student, blockAsgID)
 	assertAPIErrorCode(t, err, http.StatusBadRequest, "LATE_SUBMISSION_BLOCKED")
 	var blockStatus string
-	if err := pool.QueryRow(ctx, `SELECT status FROM submissions WHERE id = 'sub_w25_block'`).Scan(&blockStatus); err != nil {
+	var blockSubmittedAt *time.Time
+	if err := pool.QueryRow(ctx,
+		`SELECT status, submitted_at FROM submissions WHERE assignment_id = $1 AND student_user_id = $2`,
+		blockAsgID, student.ID,
+	).Scan(&blockStatus, &blockSubmittedAt); err != nil {
 		t.Fatalf("query block submission: %v", err)
 	}
-	if blockStatus != "submitted" {
-		t.Fatalf("expected submission status to remain 'submitted', got %q", blockStatus)
+	if blockStatus != "submitted" || blockSubmittedAt == nil {
+		t.Fatalf("expected block submission to remain 'submitted' with submitted_at set, got status=%q submitted_at=%v", blockStatus, blockSubmittedAt)
 	}
 
-	// 6. Expired timed quiz rejects UnsubmitAssignment and preserves submitted record
-	insertAsg("asg_w25_timed", "published", "allow", now.Add(2*time.Hour), 0, 0, &limit15)
+	// 7. Overdue expired window rejects UnsubmitAssignment and preserves late record
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO submissions (id, assignment_id, student_user_id, content, status, submitted_at)
+		 VALUES ($1, $2, $3, 'late work', 'late', $4)`,
+		auth.NewID("sub", 8), winExpAsgID, student.ID, now.Add(-30*time.Minute),
+	); err != nil {
+		t.Fatalf("insert submission for expired window test: %v", err)
+	}
+	_, err = asgSvc.UnsubmitAssignment(ctx, student, winExpAsgID)
+	assertAPIErrorCode(t, err, http.StatusBadRequest, "LATE_WINDOW_EXPIRED")
+	var winExpStatus string
+	var winExpSubmittedAt *time.Time
+	if err := pool.QueryRow(ctx,
+		`SELECT status, submitted_at FROM submissions WHERE assignment_id = $1 AND student_user_id = $2`,
+		winExpAsgID, student.ID,
+	).Scan(&winExpStatus, &winExpSubmittedAt); err != nil {
+		t.Fatalf("query expired window submission: %v", err)
+	}
+	if winExpStatus != "late" || winExpSubmittedAt == nil {
+		t.Fatalf("expected expired window submission to remain 'late' with submitted_at set, got status=%q submitted_at=%v", winExpStatus, winExpSubmittedAt)
+	}
+
+	// 8. Overdue active window allows UnsubmitAssignment and resets submission to pending
+	if _, err := pool.Exec(ctx,
+		`UPDATE submissions SET content = 'within grace', status = 'late', submitted_at = $1
+		 WHERE assignment_id = $2 AND student_user_id = $3`,
+		now.Add(-5*time.Minute), winActiveAsgID, student.ID,
+	); err != nil {
+		t.Fatalf("update submission for active window unsubmit test: %v", err)
+	}
+	unsubRes, err := asgSvc.UnsubmitAssignment(ctx, student, winActiveAsgID)
+	if err != nil {
+		t.Fatalf("active window assignment should allow UnsubmitAssignment, got %v", err)
+	}
+	if unsubRes["status"] != "pending" {
+		t.Fatalf("expected unsubmit response status 'pending', got %v", unsubRes["status"])
+	}
+	var winActiveStatus string
+	var winActiveSubmittedAt *time.Time
+	if err := pool.QueryRow(ctx,
+		`SELECT status, submitted_at FROM submissions WHERE assignment_id = $1 AND student_user_id = $2`,
+		winActiveAsgID, student.ID,
+	).Scan(&winActiveStatus, &winActiveSubmittedAt); err != nil {
+		t.Fatalf("query active window submission: %v", err)
+	}
+	if winActiveStatus != "pending" || winActiveSubmittedAt != nil {
+		t.Fatalf("expected active window submission reset to 'pending' with NULL submitted_at, got status=%q submitted_at=%v", winActiveStatus, winActiveSubmittedAt)
+	}
+
+	// 9. Expired timed quiz rejects UnsubmitAssignment and preserves submitted record
+	timedAsgID := createAsg("Wave25 Timed", "published", "allow", now.Add(2*time.Hour), 0, 0, &limit15)
 	if _, err := pool.Exec(ctx,
 		`INSERT INTO submissions (id, assignment_id, student_user_id, content, status, started_at, submitted_at)
-		 VALUES ('sub_w25_timed', 'asg_w25_timed', $1, 'timed work', 'submitted', $2, $3)`,
-		student.ID, now.Add(-20*time.Minute), now.Add(-6*time.Minute),
+		 VALUES ($1, $2, $3, 'timed work', 'submitted', $4, $5)`,
+		auth.NewID("sub", 8), timedAsgID, student.ID, now.Add(-20*time.Minute), now.Add(-6*time.Minute),
 	); err != nil {
 		t.Fatalf("insert timed submission: %v", err)
 	}
-	_, err = asgSvc.UnsubmitAssignment(ctx, student, "asg_w25_timed")
+	_, err = asgSvc.UnsubmitAssignment(ctx, student, timedAsgID)
 	assertAPIErrorCode(t, err, http.StatusBadRequest, "TIMED_QUIZ_EXPIRED")
 	var timedStatus string
-	if err := pool.QueryRow(ctx, `SELECT status FROM submissions WHERE id = 'sub_w25_timed'`).Scan(&timedStatus); err != nil {
+	var timedSubmittedAt *time.Time
+	if err := pool.QueryRow(ctx,
+		`SELECT status, submitted_at FROM submissions WHERE assignment_id = $1 AND student_user_id = $2`,
+		timedAsgID, student.ID,
+	).Scan(&timedStatus, &timedSubmittedAt); err != nil {
 		t.Fatalf("query timed submission: %v", err)
 	}
-	if timedStatus != "submitted" {
-		t.Fatalf("expected timed submission status to remain 'submitted', got %q", timedStatus)
+	if timedStatus != "submitted" || timedSubmittedAt == nil {
+		t.Fatalf("expected timed submission status to remain 'submitted' with submitted_at set, got status=%q submitted_at=%v", timedStatus, timedSubmittedAt)
 	}
 }
