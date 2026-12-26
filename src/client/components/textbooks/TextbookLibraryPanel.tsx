@@ -2297,7 +2297,7 @@ export function TextbookLibraryPanel({
                                             >
                                               <HighlightText text={kp} query={searchQuery} />
                                               {weak && (
-                                                <span className="rounded bg-[var(--tone-warning-ink)] px-1 text-[9px] font-bold text-white">
+                                                <span className="rounded bg-[var(--tone-warning-ink)] px-1 text-[9px] font-bold text-[var(--ink-inverse)]">
                                                   {t.parent.textbookWeakPointBadge}
                                                 </span>
                                               )}
@@ -2393,7 +2393,7 @@ export function TextbookLibraryPanel({
                                               >
                                                 <HighlightText text={kp} query={searchQuery} />
                                                 {weak && (
-                                                  <span className="rounded bg-[var(--tone-warning-ink)] px-1 text-[9px] font-bold text-white">
+                                                  <span className="rounded bg-[var(--tone-warning-ink)] px-1 text-[9px] font-bold text-[var(--ink-inverse)]">
                                                     {t.parent.textbookWeakPointBadge}
                                                   </span>
                                                 )}

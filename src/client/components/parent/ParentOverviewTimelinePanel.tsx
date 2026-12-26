@@ -728,7 +728,7 @@ export function ParentOverviewTimelinePanel({
                               {pick(event.detailZh, event.detailEn)}
                             </p>
                             <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-                              <p className="text-[11px] text-[var(--ink-muted)] tabular-nums">
+                              <p className="text-[11px] text-[var(--ink-secondary)] tabular-nums">
                                 {formatLocalDate(event.timestamp, locale)}
                               </p>
                               <div className="flex flex-wrap items-center gap-1.5">
@@ -824,7 +824,7 @@ export function ParentOverviewTimelinePanel({
                       {t.parent.mistakesSummaryTitle}
                     </h2>
                     {hub.mistakesSummary.total > 0 && (
-                      <p className="text-[11px] text-[var(--ink-muted)] tabular-nums">
+                      <p className="text-[11px] text-[var(--ink-secondary)] tabular-nums">
                         {t.parent.mistakesMasteredLabel} {hub.mistakesSummary.mastered} ·{" "}
                         {t.parent.mistakesReviewingLabel} {hub.mistakesSummary.reviewing} ·{" "}
                         {t.parent.mistakesUnmasteredLabel} {hub.mistakesSummary.unmastered}
@@ -1012,7 +1012,7 @@ export function ParentOverviewTimelinePanel({
                         className={`rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
                           selectedHomeworkSubject === "all"
                             ? "bg-[var(--parent-accent-bg)] text-[var(--parent-accent-ink)] shadow-2xs"
-                            : "bg-[var(--parent-soft-pill)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
+                            : "bg-[var(--parent-soft-pill)] text-[var(--parent-soft-pill-ink)] hover:bg-[var(--surface-hover)]"
                         }`}
                       >
                         {t.parent.homeworkFilterAllSubjects} ({hub.assignments.length})
@@ -1027,7 +1027,7 @@ export function ParentOverviewTimelinePanel({
                             className={`rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
                               active
                                 ? "bg-[var(--parent-accent-bg)] text-[var(--parent-accent-ink)] shadow-2xs"
-                                : "bg-[var(--parent-soft-pill)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
+                                : "bg-[var(--parent-soft-pill)] text-[var(--parent-soft-pill-ink)] hover:bg-[var(--surface-hover)]"
                             }`}
                           >
                             {pick(sub.labelZh, sub.labelEn)} ({sub.count})
