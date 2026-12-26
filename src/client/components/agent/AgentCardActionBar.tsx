@@ -17,6 +17,7 @@ import type {
   AgentResultCardAction,
   AgentResultCardFollowUpChip,
 } from "../../../shared/types";
+import { useI18n } from "../../i18n/context";
 
 export interface CardActionFeedback {
   ok: boolean;
@@ -132,6 +133,7 @@ export function AgentCardActionBar({
   onFollowUp,
   compact = false,
 }: AgentCardActionBarProps) {
+  const { t } = useI18n();
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [liveStatus, setLiveStatus] = useState<ActionBarLiveStatus | null>(null);
 
@@ -156,29 +158,37 @@ export function AgentCardActionBar({
       if (action.disabled || busyKey !== null) return;
       const key = `action:${action.id}`;
       setBusyKey(key);
-      setLiveStatus({ text: `正在执行：${action.label}`, tone: "pending" });
+      setLiveStatus({
+        text: t.agent.cardActionRunning.replace("{label}", action.label),
+        tone: "pending",
+      });
       try {
         if (onAction) {
           const res = await onAction(action, card);
           if (res && typeof res === "object" && "ok" in res) {
             if (!res.ok || res.status === "failed") {
               setLiveStatus({
-                text: `执行失败：${res.message || action.label}`,
+                text: t.agent.cardActionFailed.replace("{label}", res.message || action.label),
                 tone: "error",
               });
             } else if (res.status === "awaiting_confirmation") {
               setLiveStatus({
-                text: res.message || `已提交待确认：${action.label}`,
+                text:
+                  res.message ||
+                  t.agent.cardActionAwaiting.replace("{label}", action.label),
                 tone: "awaiting",
               });
             } else {
               setLiveStatus({
-                text: `已触发：${res.message || action.label}`,
+                text: t.agent.cardActionTriggered.replace("{label}", res.message || action.label),
                 tone: "success",
               });
             }
           } else {
-            setLiveStatus({ text: `已触发：${action.label}`, tone: "success" });
+            setLiveStatus({
+              text: t.agent.cardActionTriggered.replace("{label}", action.label),
+              tone: "success",
+            });
           }
         } else if (action.kind === "prompt" && onFollowUp) {
           const prompt =
@@ -186,15 +196,21 @@ export function AgentCardActionBar({
               ? action.payload.prompt.trim()
               : action.label;
           await onFollowUp(prompt);
-          setLiveStatus({ text: `已发送追问：${action.label}`, tone: "success" });
+          setLiveStatus({
+            text: t.agent.cardActionFollowUpSent.replace("{label}", action.label),
+            tone: "success",
+          });
         }
       } catch {
-        setLiveStatus({ text: `执行失败：${action.label}`, tone: "error" });
+        setLiveStatus({
+          text: t.agent.cardActionFailed.replace("{label}", action.label),
+          tone: "error",
+        });
       } finally {
         setBusyKey(null);
       }
     },
-    [busyKey, card, onAction, onFollowUp],
+    [busyKey, card, onAction, onFollowUp, t.agent],
   );
 
   const handleChipClick = useCallback(
@@ -203,7 +219,10 @@ export function AgentCardActionBar({
       const chipKey = resolveChipKey(chip, idx);
       const key = `chip:${chipKey}`;
       setBusyKey(key);
-      setLiveStatus({ text: `正在追问：${chip.label}`, tone: "pending" });
+      setLiveStatus({
+        text: t.agent.cardActionFollowUpSending.replace("{label}", chip.label),
+        tone: "pending",
+      });
       try {
         if (onFollowUp) {
           await onFollowUp(chip.prompt.trim());
@@ -218,14 +237,20 @@ export function AgentCardActionBar({
             card,
           );
         }
-        setLiveStatus({ text: `已发送追问：${chip.label}`, tone: "success" });
+        setLiveStatus({
+          text: t.agent.cardActionFollowUpSent.replace("{label}", chip.label),
+          tone: "success",
+        });
       } catch {
-        setLiveStatus({ text: `发送失败：${chip.label}`, tone: "error" });
+        setLiveStatus({
+          text: t.agent.cardActionFollowUpFailed.replace("{label}", chip.label),
+          tone: "error",
+        });
       } finally {
         setBusyKey(null);
       }
     },
-    [busyKey, card, onAction, onFollowUp],
+    [busyKey, card, onAction, onFollowUp, t.agent],
   );
 
   if (resolvedActions.length === 0 && resolvedChips.length === 0) {
@@ -304,7 +329,7 @@ export function AgentCardActionBar({
           {liveStatus.tone !== "pending" && (
             <button
               type="button"
-              aria-label="关闭状态提示"
+              aria-label={t.agent.cardActionDismissStatus}
               onClick={() => setLiveStatus(null)}
               className="shrink-0 rounded p-0.5 opacity-75 transition hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
             >

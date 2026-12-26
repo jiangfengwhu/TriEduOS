@@ -2,6 +2,7 @@ import { BellRing, ChevronDown, ChevronUp, ClipboardCheck } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { AgentResultCardAction } from "../../../../shared/types";
 import { useOptionalGlobalAgentStream } from "../../../agent/GlobalAgentProvider";
+import { useI18n } from "../../../i18n/context";
 import type { AgentActionTerminalEvent } from "../../../lib/agent-store";
 import { AgentCardActionBar } from "../AgentCardActionBar";
 import type { SpecializedCardProps } from "./TimetableConflictPreviewCard";
@@ -114,24 +115,24 @@ export function deriveApprovalCardOverlay(
   return { leaves: nextLeaves, announcements: nextAnnouncements };
 }
 
-const LEAVE_TYPE_LABELS: Record<string, string> = {
-  sick: "病假",
-  personal: "事假",
-  other: "其他",
-};
-
-const LEAVE_STATUS_LABELS: Record<string, string> = {
-  pending: "待审批",
-  approved: "已批准",
-  rejected: "已驳回",
-  cancelled: "已取消",
-};
-
 export default function ApprovalAndReminderCard({
   card,
   onAction,
   onFollowUp,
 }: SpecializedCardProps) {
+  const { t, locale } = useI18n();
+  const isEn = locale === "en";
+  const leaveTypeLabels: Record<string, string> = {
+    sick: t.agent.cardApprovalLeaveTypeSick,
+    personal: t.agent.cardApprovalLeaveTypePersonal,
+    other: t.agent.cardApprovalLeaveTypeOther,
+  };
+  const leaveStatusLabels: Record<string, string> = {
+    pending: t.agent.cardApprovalStatusPending,
+    approved: t.agent.cardApprovalStatusApproved,
+    rejected: t.agent.cardApprovalStatusRejected,
+    cancelled: t.agent.cardApprovalStatusCancelled,
+  };
   const payload = (card.uiPayload ?? {}) as Record<string, unknown>;
   const rawLeaves = useMemo(
     () => (Array.isArray(payload.leaves) ? (payload.leaves as LeavePayloadItem[]) : []),
@@ -169,11 +170,13 @@ export default function ApprovalAndReminderCard({
         <div className="flex min-w-0 items-center gap-1.5">
           <ClipboardCheck className="h-3.5 w-3.5 shrink-0 text-[var(--role-primary)]" />
           <h4 className="truncate text-xs font-semibold text-[var(--ink-primary)]">
-            {card.title || "请假审批与公告回执"}
+            {card.title || t.agent.cardApprovalTitle}
           </h4>
         </div>
         <span className="shrink-0 rounded-full bg-[var(--role-soft)] px-2 py-0.5 text-[10px] font-medium text-[var(--role-soft-ink)]">
-          {leaves.length} 请假 · {announcements.length} 公告
+          {t.agent.cardApprovalSummaryBadge
+            .replace("{leaves}", String(leaves.length))
+            .replace("{announcements}", String(announcements.length))}
         </span>
       </div>
 
@@ -183,13 +186,19 @@ export default function ApprovalAndReminderCard({
 
       {leaves.length > 0 && (
         <div className="mt-2 space-y-1.5 border-t border-[var(--surface-border)] pt-2">
-          <p className="text-[10px] font-semibold text-[var(--ink-muted)]">请假申请</p>
+          <p className="text-[10px] font-semibold text-[var(--ink-muted)]">
+            {t.agent.cardApprovalLeavesHeading}
+          </p>
           {visibleLeaves.map((lv) => {
             const isPending = lv.status === "pending";
             const leaveTypeLabel =
-              LEAVE_TYPE_LABELS[lv.leaveType ?? ""] || lv.leaveType || "请假";
+              leaveTypeLabels[lv.leaveType ?? ""] ||
+              lv.leaveType ||
+              t.agent.cardApprovalLeaveTypeDefault;
             const statusLabel =
-              LEAVE_STATUS_LABELS[lv.status ?? ""] || lv.status || "待审批";
+              leaveStatusLabels[lv.status ?? ""] ||
+              lv.status ||
+              t.agent.cardApprovalStatusPending;
             return (
               <div
                 key={lv.requestId}
@@ -197,7 +206,9 @@ export default function ApprovalAndReminderCard({
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="min-w-0 truncate font-semibold text-[var(--ink-primary)]">
-                    {lv.studentName || lv.requestId}（{leaveTypeLabel}）
+                    {isEn
+                      ? `${lv.studentName || lv.requestId} (${leaveTypeLabel})`
+                      : `${lv.studentName || lv.requestId}（${leaveTypeLabel}）`}
                   </span>
                   <span
                     className={`shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${
@@ -237,12 +248,14 @@ export default function ApprovalAndReminderCard({
               {showAllLeaves ? (
                 <>
                   <ChevronUp className="h-3 w-3" />
-                  <span>收起部分请假单</span>
+                  <span>{t.agent.cardApprovalCollapseLeaves}</span>
                 </>
               ) : (
                 <>
                   <ChevronDown className="h-3 w-3" />
-                  <span>展开全部 {leaves.length} 条请假单</span>
+                  <span>
+                    {t.agent.cardApprovalExpandLeaves.replace("{count}", String(leaves.length))}
+                  </span>
                 </>
               )}
             </button>
@@ -254,7 +267,7 @@ export default function ApprovalAndReminderCard({
         <div className="mt-2 space-y-1.5 border-t border-[var(--surface-border)] pt-2">
           <p className="inline-flex items-center gap-1 text-[10px] font-semibold text-[var(--ink-muted)]">
             <BellRing className="h-3 w-3" aria-hidden="true" />
-            <span>公告回执</span>
+            <span>{t.agent.cardApprovalAnnouncementsHeading}</span>
           </p>
           {visibleAnns.map((ann) => {
             const total = ann.totalParents ?? 0;
@@ -273,7 +286,7 @@ export default function ApprovalAndReminderCard({
                   <div className="flex shrink-0 items-center gap-1">
                     {ann.reminded && (
                       <span className="rounded-full border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--tone-info-ink)]">
-                        已催读
+                        {t.agent.cardApprovalRemindedBadge}
                       </span>
                     )}
                     <span
@@ -283,7 +296,9 @@ export default function ApprovalAndReminderCard({
                           : "border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
                       }`}
                     >
-                      已读 {ack}/{total}
+                      {t.agent.cardApprovalReadCount
+                        .replace("{ack}", String(ack))
+                        .replace("{total}", String(total))}
                     </span>
                   </div>
                 </div>
@@ -315,12 +330,17 @@ export default function ApprovalAndReminderCard({
               {showAllAnns ? (
                 <>
                   <ChevronUp className="h-3 w-3" />
-                  <span>收起部分公告</span>
+                  <span>{t.agent.cardApprovalCollapseAnnouncements}</span>
                 </>
               ) : (
                 <>
                   <ChevronDown className="h-3 w-3" />
-                  <span>展开全部 {announcements.length} 条公告</span>
+                  <span>
+                    {t.agent.cardApprovalExpandAnnouncements.replace(
+                      "{count}",
+                      String(announcements.length),
+                    )}
+                  </span>
                 </>
               )}
             </button>
@@ -330,7 +350,7 @@ export default function ApprovalAndReminderCard({
 
       {truncated && (
         <p className="mt-2 text-[10px] text-[var(--ink-muted)]">
-          列表已按上限截断，可前往班级事务工作区查看完整记录。
+          {t.agent.cardApprovalTruncatedHint}
         </p>
       )}
 

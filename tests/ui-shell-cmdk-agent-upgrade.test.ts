@@ -254,13 +254,14 @@ describe("@assistant-ui/react ExternalStoreRuntime Bridge & AI Elements", () => 
     expect(html).toContain("初二(1)班错题分布统计");
   });
 
-  it("wraps GlobalAgentDrawer in AssistantRuntimeProvider", () => {
+  it("does not mount unconsumed AssistantRuntimeProvider in GlobalAgentDrawer and uses pure agentRunSteps helpers", () => {
     const drawerSrc = fs.readFileSync(
       path.resolve(process.cwd(), "src/client/components/agent/GlobalAgentDrawer.tsx"),
       "utf-8",
     );
-    expect(drawerSrc).toContain("AssistantRuntimeProvider");
-    expect(drawerSrc).toContain("useAgentExternalStoreRuntime");
-    expect(drawerSrc).toContain('data-assistant-runtime="external-store"');
+    expect(drawerSrc).not.toContain("AssistantRuntimeProvider");
+    expect(drawerSrc).not.toContain("useAgentExternalStoreRuntime");
+    expect(drawerSrc).not.toContain('data-assistant-runtime="external-store"');
+    expect(drawerSrc).toContain('from "./agentRunSteps"');
   });
 });

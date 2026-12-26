@@ -37,7 +37,15 @@ interface I18nContextValue {
   pick: (zh?: string | null, enText?: string | null) => string;
 }
 
-const I18nContext = createContext<I18nContextValue | null>(null);
+const DEFAULT_I18N_VALUE: I18nContextValue = {
+  locale: "zh-CN",
+  setLocale: () => {},
+  t: zhCN,
+  pick: (zh?: string | null, enText?: string | null) =>
+    pickLocalizedText("zh-CN", zh, enText),
+};
+
+const I18nContext = createContext<I18nContextValue>(DEFAULT_I18N_VALUE);
 
 function detectInitialLocale(): Locale {
   if (typeof window === "undefined") return "zh-CN";
@@ -49,17 +57,28 @@ function detectInitialLocale(): Locale {
   return browserLang.startsWith("zh") ? "zh-CN" : "en";
 }
 
-export function I18nProvider({ children }: { children: ReactNode }) {
-  const [locale, setLocaleState] = useState<Locale>(detectInitialLocale);
-  const [dictionary, setDictionary] = useState<TranslationDictionary>(
-    () => dictionaryCache[locale] ?? zhCN,
-  );
+export function I18nProvider({
+  children,
+  initialLocale,
+  initialDictionary,
+}: {
+  children: ReactNode;
+  initialLocale?: Locale;
+  initialDictionary?: TranslationDictionary;
+}) {
+  const [locale, setLocaleState] = useState<Locale>(() => initialLocale ?? detectInitialLocale());
+  const [dictionary, setDictionary] = useState<TranslationDictionary>(() => {
+    if (initialDictionary) return initialDictionary;
+    return dictionaryCache[initialLocale ?? detectInitialLocale()] ?? zhCN;
+  });
 
   useEffect(() => {
     let active = true;
     const cached = dictionaryCache[locale];
     if (cached) {
       setDictionary(cached);
+    } else if (initialDictionary && locale === initialLocale) {
+      setDictionary(initialDictionary);
     } else {
       void loadLocaleDictionary(locale).then((loaded) => {
         if (active) {
@@ -70,7 +89,7 @@ export function I18nProvider({ children }: { children: ReactNode }) {
     return () => {
       active = false;
     };
-  }, [locale]);
+  }, [locale, initialDictionary, initialLocale]);
 
   useEffect(() => {
     if (typeof window !== "undefined") {
@@ -95,9 +114,5 @@ export function I18nProvider({ children }: { children: ReactNode }) {
 }
 
 export function useI18n(): I18nContextValue {
-  const ctx = useContext(I18nContext);
-  if (!ctx) {
-    throw new Error("useI18n must be used within an I18nProvider");
-  }
-  return ctx;
+  return useContext(I18nContext);
 }

@@ -1,4 +1,5 @@
 import { GraduationCap } from "lucide-react";
+import { useI18n } from "../../../i18n/context";
 import { AgentCardActionBar } from "../AgentCardActionBar";
 import type { SpecializedCardProps } from "./TimetableConflictPreviewCard";
 
@@ -7,6 +8,7 @@ export default function SocraticTutorEntryCard({
   onAction,
   onFollowUp,
 }: SpecializedCardProps) {
+  const { t } = useI18n();
   const firstItem =
     Array.isArray(card.items) && card.items.length > 0 && typeof card.items[0] === "object" && card.items[0] !== null
       ? (card.items[0] as Record<string, unknown>)
@@ -21,11 +23,11 @@ export default function SocraticTutorEntryCard({
         <div className="flex min-w-0 items-center gap-1.5">
           <GraduationCap className="h-3.5 w-3.5 shrink-0 text-[var(--role-primary)]" />
           <h4 className="truncate text-xs font-semibold text-[var(--ink-primary)]">
-            {card.title || "苏格拉底启发式辅导"}
+            {card.title || t.agent.cardSocraticTitle}
           </h4>
         </div>
         <span className="shrink-0 rounded-full border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-2 py-0.5 text-[10px] font-medium text-[var(--tone-success-ink)]">
-          已就绪
+          {t.agent.cardSocraticReadyBadge}
         </span>
       </div>
 

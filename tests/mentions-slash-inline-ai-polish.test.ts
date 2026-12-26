@@ -327,8 +327,8 @@ describe("Wave 19-B: @ 跨实体引用、/ 斜杠指令与 IME 防误触", () =>
       path.resolve(process.cwd(), "src/client/components/agent/AgentComposerPopovers.tsx"),
       "utf8",
     );
-    // AgentMentionPopover 与 AgentSlashCommandPopover 均实现 activeIndex 滚入可视区与外部 pointerdown 关闭
-    expect((popoversSrc.match(/scrollIntoView\(\{\s*block:\s*"nearest"\s*\}\)/g) ?? []).length).toBeGreaterThanOrEqual(2);
+    // AgentMentionPopover、AgentSlashCommandPopover 与 AgentManualEntityPicker 均通过 safeScrollIntoView 实现 activeIndex 滚入可视区与外部 pointerdown 关闭
+    expect((popoversSrc.match(/safeScrollIntoView\([^,]+,\s*\{\s*block:\s*"nearest"\s*\}\)/g) ?? []).length).toBeGreaterThanOrEqual(2);
     expect((popoversSrc.match(/document\.addEventListener\("pointerdown",\s*handlePointerDown\)/g) ?? []).length).toBeGreaterThanOrEqual(2);
     expect(popoversSrc).toContain('popoverEl.closest("[data-agent-popover-scope]")');
     expect(popoversSrc).toContain('data-agent-popover-scope="true"');

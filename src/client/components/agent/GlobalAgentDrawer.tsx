@@ -1,4 +1,3 @@
-import { AssistantRuntimeProvider } from "@assistant-ui/react";
 import {
   AlertTriangle,
   Archive,
@@ -33,6 +32,7 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -97,20 +97,22 @@ import {
   AgentManualEntityPicker,
   AgentMentionPopover,
   AgentSlashCommandPopover,
+  getMentionOptionId,
+  getSlashOptionId,
 } from "./AgentComposerPopovers";
 import { AgentContextCapsule } from "./AgentContextCapsule";
 import { AgentExecutionTrace } from "./AgentExecutionTrace";
 import { AgentHitlActionCard } from "./AgentHitlActionCard";
 import { AgentResultCardView } from "./AgentResultCardView";
-import { AgentReasoningBlock } from "./elements/AgentReasoningBlock";
-import { AgentSourcesBar } from "./elements/AgentSourcesBar";
-import { AgentToolCallCard } from "./elements/AgentToolCallCard";
 import {
   extractRunReasoning,
   extractRunSources,
   extractRunToolCalls,
-  useAgentExternalStoreRuntime,
-} from "./useAgentExternalStoreRuntime";
+  filterResidualTraceSteps,
+} from "./agentRunSteps";
+import { AgentReasoningBlock } from "./elements/AgentReasoningBlock";
+import { AgentSourcesBar } from "./elements/AgentSourcesBar";
+import { AgentToolCallCard } from "./elements/AgentToolCallCard";
 
 const LazySocraticTutorPanel = lazy(() =>
   import("../student/SocraticTutorPanel").then((m) => ({ default: m.SocraticTutorPanel })),
@@ -124,6 +126,7 @@ const EMPTY_STEPS: AgentRunStepItem[] = [];
 const EMPTY_ACTIONS: AgentPendingActionItem[] = [];
 
 type AgentDrawerSubView = "chat" | "tasks" | "audit";
+const AGENT_SUB_VIEWS: readonly AgentDrawerSubView[] = ["chat", "tasks", "audit"];
 
 function isRetryableRunStatus(status: AgentRunItem["status"]): boolean {
   return status === "failed" || status === "timed_out" || status === "cancelled";
@@ -211,6 +214,7 @@ export const AgentRunRow = memo(function AgentRunRow({
 
   const reasoningText = useMemo(() => extractRunReasoning(steps), [steps]);
   const toolCalls = useMemo(() => extractRunToolCalls(steps), [steps]);
+  const residualTraceSteps = useMemo(() => filterResidualTraceSteps(steps), [steps]);
   const sources = useMemo(
     () => extractRunSources(run, agentContext),
     [run, agentContext],
@@ -265,8 +269,14 @@ export const AgentRunRow = memo(function AgentRunRow({
             </div>
           )}
 
-          {/* Multi-step execution trace */}
-          <AgentExecutionTrace status={run.status} steps={steps} />
+          {/* Multi-step execution trace (only rendered for residual steps like error / confirmation_required) */}
+          {residualTraceSteps.length > 0 && (
+            <AgentExecutionTrace
+              status={run.status}
+              steps={residualTraceSteps}
+              excludeCoveredSteps
+            />
+          )}
 
           {/* Pending / Resolved HITL Action Cards */}
           {actions.map((action) => (
@@ -719,6 +729,20 @@ const AgentDrawerComposer = memo(function AgentDrawerComposer({
     [cancelRun, latestActiveRunId],
   );
 
+  const composerPopupId = useId();
+  const activeListboxId = activeTrigger
+    ? `${composerPopupId}-${activeTrigger.kind}-listbox`
+    : undefined;
+  const activeOptionId = useMemo(() => {
+    if (!activeTrigger || !activeListboxId) return undefined;
+    if (activeTrigger.kind === "mention") {
+      const item = mentionFlatItems[activeIndex];
+      return item ? getMentionOptionId(activeListboxId, item) : undefined;
+    }
+    const cmd = slashCommands[activeIndex];
+    return cmd ? getSlashOptionId(activeListboxId, cmd) : undefined;
+  }, [activeIndex, activeListboxId, activeTrigger, mentionFlatItems, slashCommands]);
+
   const popupSlot = activeTrigger ? (
     activeTrigger.kind === "mention" ? (
       <AgentMentionPopover
@@ -730,6 +754,8 @@ const AgentDrawerComposer = memo(function AgentDrawerComposer({
         error={mentionError}
         attachedEntityKeys={attachedEntityKeys}
         locale={locale}
+        listboxId={activeListboxId}
+        optionIdPrefix={activeListboxId}
         onSelect={handleSelectMention}
         onHighlight={setActiveIndex}
         onClose={handleClosePopover}
@@ -740,6 +766,8 @@ const AgentDrawerComposer = memo(function AgentDrawerComposer({
         commands={slashCommands}
         activeIndex={activeIndex}
         locale={locale}
+        listboxId={activeListboxId}
+        optionIdPrefix={activeListboxId}
         onSelect={handleSelectSlash}
         onHighlight={setActiveIndex}
         onClose={handleClosePopover}
@@ -766,6 +794,9 @@ const AgentDrawerComposer = memo(function AgentDrawerComposer({
       accent={accent}
       textareaRef={textareaRef}
       popupSlot={popupSlot}
+      ariaExpanded={Boolean(activeTrigger)}
+      ariaControls={activeListboxId}
+      ariaActiveDescendant={activeOptionId}
       onKeyDownIntercept={handleKeyDownIntercept}
       onSelectionOrValueChange={handleSelectionOrValueChange}
       onCompositionStateChange={setIsComposing}
@@ -930,6 +961,20 @@ function GlobalAgentDrawerContent({
   }, []);
   const drawerRef = useRef<HTMLElement | null>(null);
   const chipToolbarRef = useRef<HTMLDivElement | null>(null);
+  const desktopSubViewTabRefs = useRef<Record<AgentDrawerSubView, HTMLButtonElement | null>>({
+    chat: null,
+    tasks: null,
+    audit: null,
+  });
+  const mobileSubViewTabRefs = useRef<Record<AgentDrawerSubView, HTMLButtonElement | null>>({
+    chat: null,
+    tasks: null,
+    audit: null,
+  });
+  const studentModeTabRefs = useRef<Record<"agent" | "socratic", HTMLButtonElement | null>>({
+    agent: null,
+    socratic: null,
+  });
   const closeDrawerRef = useRef(closeDrawer);
   closeDrawerRef.current = closeDrawer;
   const lastMilestoneSigRef = useRef("");
@@ -954,30 +999,28 @@ function GlobalAgentDrawerContent({
     [runs],
   );
 
-  const handleRuntimeSendMessage = useCallback(
-    async (overrideInput?: string) => {
-      await sendMessage(overrideInput);
+  const handleSubViewTabKeyDown = useCallback(
+    (e: ReactKeyboardEvent<HTMLDivElement>, variant: "desktop" | "mobile") => {
+      const currentIdx = AGENT_SUB_VIEWS.indexOf(agentSubView);
+      let nextIdx = -1;
+      if (e.key === "ArrowRight") {
+        nextIdx = (currentIdx + 1) % AGENT_SUB_VIEWS.length;
+      } else if (e.key === "ArrowLeft") {
+        nextIdx = (currentIdx - 1 + AGENT_SUB_VIEWS.length) % AGENT_SUB_VIEWS.length;
+      } else if (e.key === "Home") {
+        nextIdx = 0;
+      } else if (e.key === "End") {
+        nextIdx = AGENT_SUB_VIEWS.length - 1;
+      }
+      if (nextIdx < 0) return;
+      e.preventDefault();
+      const nextView = AGENT_SUB_VIEWS[nextIdx];
+      setAgentSubView(nextView);
+      const refMap = variant === "desktop" ? desktopSubViewTabRefs.current : mobileSubViewTabRefs.current;
+      refMap[nextView]?.focus();
     },
-    [sendMessage],
+    [agentSubView],
   );
-
-  // Bridge TriEduOS Go /api/agent/* SSE state machine to @assistant-ui/react ExternalStoreRuntime
-  const assistantRuntime = useAgentExternalStoreRuntime({
-    runs,
-    stepsByRunId,
-    streamingDraftByRunId,
-    sessions,
-    activeSessionId,
-    sending,
-    loadingSession,
-    latestActiveRunId: latestActiveRun?.id ?? null,
-    agentContext,
-    sendMessage: handleRuntimeSendMessage,
-    cancelRun,
-    selectSession,
-    startNewSession,
-    archiveSession,
-  });
 
   const latestResultCards = useMemo(() => {
     for (let i = runs.length - 1; i >= 0; i--) {
@@ -1411,8 +1454,12 @@ function GlobalAgentDrawerContent({
 
   const isExpandedWorkspace = workspaceSize === "expanded";
 
+  const activeSubViewTabPrefix = isMobileViewport
+    ? "agent-subview-tab-mobile"
+    : "agent-subview-tab-desktop";
+
   return (
-    <AssistantRuntimeProvider runtime={assistantRuntime}>
+    <>
       {/* 全端居中 AI 命令工作区半透明遮罩层（z-[60] 高于 PDF 全屏研读弹窗） */}
       <div
         data-testid="global-agent-drawer-backdrop"
@@ -1427,7 +1474,6 @@ function GlobalAgentDrawerContent({
         data-testid="global-agent-drawer"
         data-workspace-layout="centered"
         data-workspace-size={workspaceSize}
-        data-assistant-runtime="external-store"
         role="dialog"
         aria-modal={isMobileViewport}
         aria-label={t.agent.drawerTitle}
@@ -1485,12 +1531,19 @@ function GlobalAgentDrawerContent({
               <div
                 role="tablist"
                 aria-label={t.agent.drawerTitle}
+                onKeyDown={(e) => handleSubViewTabKeyDown(e, "desktop")}
                 className="mr-1 hidden items-center gap-0.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/60 p-0.5 lg:inline-flex"
               >
                 <button
+                  ref={(el) => {
+                    desktopSubViewTabRefs.current.chat = el;
+                  }}
+                  id="agent-subview-tab-desktop-chat"
                   type="button"
                   role="tab"
+                  tabIndex={agentSubView === "chat" ? 0 : -1}
                   aria-selected={agentSubView === "chat"}
+                  aria-controls="agent-subview-panel-chat"
                   data-testid="agent-subview-tab-chat"
                   onClick={() => setAgentSubView("chat")}
                   className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
@@ -1503,9 +1556,15 @@ function GlobalAgentDrawerContent({
                   <span>{t.agent.viewTabChat}</span>
                 </button>
                 <button
+                  ref={(el) => {
+                    desktopSubViewTabRefs.current.tasks = el;
+                  }}
+                  id="agent-subview-tab-desktop-tasks"
                   type="button"
                   role="tab"
+                  tabIndex={agentSubView === "tasks" ? 0 : -1}
                   aria-selected={agentSubView === "tasks"}
+                  aria-controls="agent-subview-panel-tasks"
                   data-testid="agent-subview-tab-tasks"
                   onClick={() => setAgentSubView("tasks")}
                   className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
@@ -1526,9 +1585,15 @@ function GlobalAgentDrawerContent({
                   )}
                 </button>
                 <button
+                  ref={(el) => {
+                    desktopSubViewTabRefs.current.audit = el;
+                  }}
+                  id="agent-subview-tab-desktop-audit"
                   type="button"
                   role="tab"
+                  tabIndex={agentSubView === "audit" ? 0 : -1}
                   aria-selected={agentSubView === "audit"}
+                  aria-controls="agent-subview-panel-audit"
                   data-testid="agent-subview-tab-audit"
                   onClick={() => setAgentSubView("audit")}
                   className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
@@ -1622,14 +1687,28 @@ function GlobalAgentDrawerContent({
               onKeyDown={(e) => {
                 if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
                   e.preventDefault();
-                  setDrawerMode(drawerMode === "agent" ? "socratic" : "agent");
+                  const nextMode = drawerMode === "agent" ? "socratic" : "agent";
+                  setDrawerMode(nextMode);
+                  studentModeTabRefs.current[nextMode]?.focus();
+                } else if (e.key === "Home") {
+                  e.preventDefault();
+                  setDrawerMode("agent");
+                  studentModeTabRefs.current.agent?.focus();
+                } else if (e.key === "End") {
+                  e.preventDefault();
+                  setDrawerMode("socratic");
+                  studentModeTabRefs.current.socratic?.focus();
                 }
               }}
               className="inline-flex rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-0.5 text-xs font-medium"
             >
               <button
+                ref={(el) => {
+                  studentModeTabRefs.current.agent = el;
+                }}
                 type="button"
                 role="tab"
+                tabIndex={drawerMode === "agent" ? 0 : -1}
                 aria-selected={drawerMode === "agent"}
                 data-testid="agent-mode-tab-agent"
                 onClick={() => setDrawerMode("agent")}
@@ -1642,8 +1721,12 @@ function GlobalAgentDrawerContent({
                 {t.agent.modeAgentTab}
               </button>
               <button
+                ref={(el) => {
+                  studentModeTabRefs.current.socratic = el;
+                }}
                 type="button"
                 role="tab"
+                tabIndex={drawerMode === "socratic" ? 0 : -1}
                 aria-selected={drawerMode === "socratic"}
                 data-testid="agent-mode-tab-socratic"
                 onClick={() => setDrawerMode("socratic")}
@@ -1674,12 +1757,19 @@ function GlobalAgentDrawerContent({
           <div
             role="tablist"
             aria-label={t.agent.drawerTitle}
+            onKeyDown={(e) => handleSubViewTabKeyDown(e, "mobile")}
             className="flex items-center gap-1 border-b border-[var(--surface-border)] bg-[var(--surface-muted)]/30 px-4 py-1.5 lg:hidden"
           >
             <button
+              ref={(el) => {
+                mobileSubViewTabRefs.current.chat = el;
+              }}
+              id="agent-subview-tab-mobile-chat"
               type="button"
               role="tab"
+              tabIndex={agentSubView === "chat" ? 0 : -1}
               aria-selected={agentSubView === "chat"}
+              aria-controls="agent-subview-panel-chat"
               onClick={() => setAgentSubView("chat")}
               className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                 agentSubView === "chat"
@@ -1691,9 +1781,15 @@ function GlobalAgentDrawerContent({
               <span>{t.agent.viewTabChat}</span>
             </button>
             <button
+              ref={(el) => {
+                mobileSubViewTabRefs.current.tasks = el;
+              }}
+              id="agent-subview-tab-mobile-tasks"
               type="button"
               role="tab"
+              tabIndex={agentSubView === "tasks" ? 0 : -1}
               aria-selected={agentSubView === "tasks"}
+              aria-controls="agent-subview-panel-tasks"
               onClick={() => setAgentSubView("tasks")}
               className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                 agentSubView === "tasks"
@@ -1716,9 +1812,15 @@ function GlobalAgentDrawerContent({
               )}
             </button>
             <button
+              ref={(el) => {
+                mobileSubViewTabRefs.current.audit = el;
+              }}
+              id="agent-subview-tab-mobile-audit"
               type="button"
               role="tab"
+              tabIndex={agentSubView === "audit" ? 0 : -1}
               aria-selected={agentSubView === "audit"}
+              aria-controls="agent-subview-panel-audit"
               onClick={() => setAgentSubView("audit")}
               className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                 agentSubView === "audit"
@@ -2008,6 +2110,9 @@ function GlobalAgentDrawerContent({
           </div>
         ) : agentSubView === "tasks" ? (
           <div
+            id="agent-subview-panel-tasks"
+            role="tabpanel"
+            aria-labelledby={`${activeSubViewTabPrefix}-tasks`}
             data-testid="agent-background-tasks-panel"
             className="flex flex-1 flex-col overflow-y-auto p-4"
           >
@@ -2123,6 +2228,9 @@ function GlobalAgentDrawerContent({
           </div>
         ) : agentSubView === "audit" ? (
           <div
+            id="agent-subview-panel-audit"
+            role="tabpanel"
+            aria-labelledby={`${activeSubViewTabPrefix}-audit`}
             data-testid="agent-audit-logs-panel"
             className="flex flex-1 flex-col overflow-y-auto p-4"
           >
@@ -2250,7 +2358,12 @@ function GlobalAgentDrawerContent({
             )}
           </div>
         ) : (
-          <>
+          <div
+            id="agent-subview-panel-chat"
+            role="tabpanel"
+            aria-labelledby={`${activeSubViewTabPrefix}-chat`}
+            className="flex min-h-0 flex-1 flex-col"
+          >
             <div
               ref={containerRef}
               onScroll={handleScroll}
@@ -2406,9 +2519,9 @@ function GlobalAgentDrawerContent({
                 onSubmitted={handleComposerSubmitted}
               />
             </div>
-          </>
+          </div>
         )}
       </aside>
-    </AssistantRuntimeProvider>
+    </>
   );
 }

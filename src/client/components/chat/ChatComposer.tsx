@@ -77,6 +77,12 @@ interface ChatComposerProps {
   maxImageBytes?: number;
   /** 语言（用于附件校验与无障碍提示文案） */
   locale?: Locale;
+  /** 联想浮层展开状态，透传至 textarea 的 aria-expanded */
+  ariaExpanded?: boolean;
+  /** 联想浮层 listbox 的 id，透传至 textarea 的 aria-controls */
+  ariaControls?: string;
+  /** 当前高亮选项的 id，透传至 textarea 的 aria-activedescendant */
+  ariaActiveDescendant?: string;
 }
 
 export function ChatComposer({
@@ -109,6 +115,9 @@ export function ChatComposer({
   maxImageAttachments = DEFAULT_MAX_CHAT_IMAGE_COUNT,
   maxImageBytes = DEFAULT_MAX_CHAT_IMAGE_BYTES,
   locale = "zh-CN",
+  ariaExpanded,
+  ariaControls,
+  ariaActiveDescendant,
 }: ChatComposerProps) {
   const internalTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const textareaRef = externalTextareaRef ?? internalTextareaRef;
@@ -406,6 +415,9 @@ export function ChatComposer({
           ref={textareaRef}
           rows={1}
           value={value}
+          aria-expanded={ariaExpanded}
+          aria-controls={ariaControls}
+          aria-activedescendant={ariaActiveDescendant}
           onChange={(e) => {
             const nextVal = e.target.value;
             const caret = e.target.selectionStart ?? nextVal.length;

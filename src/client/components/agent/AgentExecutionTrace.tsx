@@ -11,11 +11,18 @@ import {
 import { useId, useState } from "react";
 import type { AgentRunStatus, AgentRunStepItem } from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
+import { filterResidualTraceSteps } from "./agentRunSteps";
 
 interface AgentExecutionTraceProps {
   status: AgentRunStatus;
   steps: AgentRunStepItem[];
   defaultExpanded?: boolean;
+  /**
+   * When true, omits steps already covered by AgentReasoningBlock and AgentToolCallCard
+   * (`thinking`, `plan`, `tool_call`, `tool_result`), rendering only residual steps such as
+   * `error`, `confirmation_required`, or uncategorized system steps.
+   */
+  excludeCoveredSteps?: boolean;
 }
 
 export function formatStepPayloadPreview(payload: Record<string, unknown>): string {
@@ -32,6 +39,7 @@ export function AgentExecutionTrace({
   status,
   steps,
   defaultExpanded = false,
+  excludeCoveredSteps = false,
 }: AgentExecutionTraceProps) {
   const { t } = useI18n();
   const stepsListId = useId();
@@ -52,10 +60,13 @@ export function AgentExecutionTrace({
     });
   }
 
-  const visibleSteps = steps.filter(
+  const baseVisibleSteps = steps.filter(
     (s) => s.stepType !== "assistant_delta" && s.stepType !== "result_card",
   );
-  if (visibleSteps.length === 0 && status === "completed") return null;
+  const visibleSteps = excludeCoveredSteps
+    ? filterResidualTraceSteps(baseVisibleSteps)
+    : baseVisibleSteps;
+  if (visibleSteps.length === 0 && (excludeCoveredSteps || status === "completed")) return null;
 
   const statusMeta = (() => {
     switch (status) {

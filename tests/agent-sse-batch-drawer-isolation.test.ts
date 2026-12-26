@@ -257,8 +257,8 @@ describe("GlobalAgentDrawer closed-state mount isolation & external runtime cach
 
     const innerBody = drawerSrc.slice(innerStart);
     expect(innerBody).toContain("useGlobalAgentStream()");
-    expect(innerBody).toContain("useAgentExternalStoreRuntime(");
-    expect(innerBody).toContain("AssistantRuntimeProvider");
+    expect(innerBody).not.toContain("useAgentExternalStoreRuntime(");
+    expect(innerBody).not.toContain("AssistantRuntimeProvider");
   });
 
   it("reuses unchanged historical run messages and memoizes tool args JSON.stringify across streaming frames", () => {
