@@ -77,6 +77,7 @@ import {
   streamAgentRunEventsApi,
 } from "../lib/api";
 import { getLocalizedErrorInfo, getLocalizedErrorMessage } from "../lib/errors";
+import { reportError } from "../lib/errorReporter";
 import {
   EXAM_LOCK_ERROR_MESSAGES,
   isExamInProgressAILockedError,
@@ -805,7 +806,20 @@ export function GlobalAgentProvider({
               }, 600) as unknown as number;
               pollTimersRef.current.set(runId, timerId);
             } else {
-              setConnState(shouldStreamBeActive() ? "disconnected" : "idle");
+              const streamActive = shouldStreamBeActive();
+              setConnState(streamActive ? "disconnected" : "idle");
+              if (streamActive) {
+                reportError({
+                  errorType: "AgentStreamDisconnected",
+                  message: "Agent SSE stream disconnected after reaching reconnect limit",
+                  metadata: {
+                    runId,
+                    attempt,
+                    cursorSeq: nextSeq,
+                    reason: "stream_reconnect_exhausted",
+                  },
+                });
+              }
               runAbortControllersRef.current.delete(runId);
             }
           } else {
@@ -853,9 +867,24 @@ export function GlobalAgentProvider({
                   setConnState("idle");
                   runAbortControllersRef.current.delete(runId);
                 }
-              } catch {
-                if (!controller.signal.aborted && shouldStreamBeActive()) {
+              } catch (fallbackErr) {
+                if (!controller.signal.aborted && !isAbortError(fallbackErr) && shouldStreamBeActive()) {
                   setConnState("disconnected");
+                  reportError({
+                    error: fallbackErr,
+                    errorType: "AgentStreamDisconnected",
+                    message:
+                      fallbackErr instanceof Error
+                        ? fallbackErr.message
+                        : "Agent SSE fallback run detail fetch failed",
+                    stack: fallbackErr instanceof Error ? fallbackErr.stack : undefined,
+                    metadata: {
+                      runId,
+                      attempt,
+                      cursorSeq: Math.max(cursorSeq, lastSeqRef.current[runId] ?? 0),
+                      reason: "fallback_fetch_failed",
+                    },
+                  });
                 }
                 runAbortControllersRef.current.delete(runId);
               }
@@ -863,6 +892,21 @@ export function GlobalAgentProvider({
             pollTimersRef.current.set(runId, timerId);
           } else {
             setConnState("disconnected");
+            reportError({
+              error: err,
+              errorType: "AgentStreamDisconnected",
+              message:
+                err instanceof Error
+                  ? err.message
+                  : "Agent SSE stream disconnected after max retries",
+              stack: err instanceof Error ? err.stack : undefined,
+              metadata: {
+                runId,
+                attempt,
+                cursorSeq: Math.max(cursorSeq, lastSeqRef.current[runId] ?? 0),
+                reason: "max_retries_exhausted",
+              },
+            });
             runAbortControllersRef.current.delete(runId);
           }
         }

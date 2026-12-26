@@ -50,6 +50,10 @@ export interface ErrorReporterOptions {
   maxEventsPerMinute?: number;
   maxBatchSize?: number;
   maxBatchBytes?: number;
+  maxQueueSize?: number;
+  retryBaseDelayMs?: number;
+  retryMaxDelayMs?: number;
+  maxRetryAttempts?: number;
   dedupWindowMs?: number;
   preloadReloadCooldownMs?: number;
   onPreloadReload?: () => void;
@@ -67,6 +71,10 @@ const DEFAULT_FLUSH_INTERVAL_MS = 2000;
 const DEFAULT_MAX_EVENTS_PER_MINUTE = 10;
 const DEFAULT_MAX_BATCH_SIZE = 20;
 export const MAX_TELEMETRY_BATCH_BYTES = 28 * 1024; // 28 KiB (< 32 KiB backend limit)
+export const DEFAULT_MAX_QUEUE_SIZE = 50;
+const DEFAULT_RETRY_BASE_DELAY_MS = 2000;
+const DEFAULT_RETRY_MAX_DELAY_MS = 30_000;
+const DEFAULT_MAX_RETRY_ATTEMPTS = 3;
 const DEFAULT_DEDUP_WINDOW_MS = 10_000;
 const DEFAULT_PRELOAD_RELOAD_COOLDOWN_MS = 60_000;
 const PRELOAD_RELOAD_STORAGE_KEY = "triedu:preload-reload-ts";
@@ -96,6 +104,10 @@ interface ResolvedErrorReporterConfig {
   maxEventsPerMinute: number;
   maxBatchSize: number;
   maxBatchBytes: number;
+  maxQueueSize: number;
+  retryBaseDelayMs: number;
+  retryMaxDelayMs: number;
+  maxRetryAttempts: number;
   dedupWindowMs: number;
   preloadReloadCooldownMs: number;
   onPreloadReload?: () => void;
@@ -107,6 +119,10 @@ let config: ResolvedErrorReporterConfig = {
   maxEventsPerMinute: DEFAULT_MAX_EVENTS_PER_MINUTE,
   maxBatchSize: DEFAULT_MAX_BATCH_SIZE,
   maxBatchBytes: MAX_TELEMETRY_BATCH_BYTES,
+  maxQueueSize: DEFAULT_MAX_QUEUE_SIZE,
+  retryBaseDelayMs: DEFAULT_RETRY_BASE_DELAY_MS,
+  retryMaxDelayMs: DEFAULT_RETRY_MAX_DELAY_MS,
+  maxRetryAttempts: DEFAULT_MAX_RETRY_ATTEMPTS,
   dedupWindowMs: DEFAULT_DEDUP_WINDOW_MS,
   preloadReloadCooldownMs: DEFAULT_PRELOAD_RELOAD_COOLDOWN_MS,
 };
@@ -119,10 +135,26 @@ let currentContext: ErrorReporterContext = {
 
 let queue: ClientErrorEvent[] = [];
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
+let retryTimer: ReturnType<typeof setTimeout> | null = null;
+let retryAttempts = 0;
 let recentTimestamps: number[] = [];
 const recentFingerprints = new Map<string, number>();
+let reportedBoundaryErrors = new WeakSet<object>();
 let initialized = false;
 let teardownListeners: (() => void) | null = null;
+
+export function markErrorReportedByBoundary(error: unknown): void {
+  if (error !== null && (typeof error === "object" || typeof error === "function")) {
+    reportedBoundaryErrors.add(error as object);
+  }
+}
+
+export function isErrorReportedByBoundary(error: unknown): boolean {
+  if (error !== null && (typeof error === "object" || typeof error === "function")) {
+    return reportedBoundaryErrors.has(error as object);
+  }
+  return false;
+}
 
 export function getAppRelease(): string {
   try {
@@ -279,12 +311,43 @@ function shouldDropByDedupOrRateLimit(fingerprint: string, now: number): boolean
   return false;
 }
 
+function enqueueEvents(events: ClientErrorEvent[], prepend = false): void {
+  if (events.length === 0) return;
+  const maxQueueSize = Math.max(1, config.maxQueueSize);
+  const combined = prepend ? [...events, ...queue] : [...queue, ...events];
+  if (combined.length > maxQueueSize) {
+    queue = combined.slice(combined.length - maxQueueSize);
+  } else {
+    queue = combined;
+  }
+}
+
 function scheduleFlush(): void {
-  if (flushTimer !== null) return;
+  if (flushTimer !== null || retryTimer !== null) return;
   flushTimer = setTimeout(() => {
     flushTimer = null;
     flushErrorReports(false);
   }, config.flushIntervalMs);
+}
+
+function scheduleRetryFlush(): void {
+  if (retryTimer !== null) return;
+  if (retryAttempts >= config.maxRetryAttempts) return;
+  const delay = Math.min(
+    config.retryMaxDelayMs,
+    config.retryBaseDelayMs * 2 ** retryAttempts,
+  );
+  retryAttempts += 1;
+  retryTimer = setTimeout(() => {
+    retryTimer = null;
+    flushErrorReports(false);
+  }, delay);
+}
+
+function requeueFailedEvents(events: ClientErrorEvent[]): void {
+  if (events.length === 0) return;
+  enqueueEvents(events, true);
+  scheduleRetryFlush();
 }
 
 export function setErrorReporterContext(partial: Partial<ErrorReporterContext>): void {
@@ -357,8 +420,8 @@ export function reportError(input: ReportErrorInput): string {
       metadata: sanitizeMetadata(mergedMeta),
     };
 
-    queue.push(event);
-    if (queue.length >= config.maxBatchSize) {
+    enqueueEvents([event], false);
+    if (queue.length >= config.maxBatchSize && retryTimer === null) {
       flushErrorReports(false);
     } else {
       scheduleFlush();
@@ -471,14 +534,19 @@ function clampEventToByteBudget(event: ClientErrorEvent, maxBytes: number): Clie
   };
 }
 
-export function splitEventsIntoByteChunks(
+interface TelemetryByteChunk {
+  events: ClientErrorEvent[];
+  payload: string;
+}
+
+function splitEventsIntoByteChunkEntries(
   events: ClientErrorEvent[],
   maxBytes = MAX_TELEMETRY_BATCH_BYTES,
   maxBatchSize = DEFAULT_MAX_BATCH_SIZE,
-): string[] {
+): TelemetryByteChunk[] {
   const effectiveMaxBytes = Math.max(512, maxBytes);
   const effectiveMaxBatch = Math.max(1, maxBatchSize);
-  const payloads: string[] = [];
+  const chunks: TelemetryByteChunk[] = [];
   let currentBatch: ClientErrorEvent[] = [];
 
   for (const rawEvent of events) {
@@ -490,7 +558,10 @@ export function splitEventsIntoByteChunks(
         candidateBatch.length > effectiveMaxBatch ||
         getUtf8ByteLength(candidatePayload) > effectiveMaxBytes
       ) {
-        payloads.push(JSON.stringify({ events: currentBatch }));
+        chunks.push({
+          events: currentBatch,
+          payload: JSON.stringify({ events: currentBatch }),
+        });
         currentBatch = [safeEvent];
         continue;
       }
@@ -501,13 +572,28 @@ export function splitEventsIntoByteChunks(
   }
 
   if (currentBatch.length > 0) {
-    payloads.push(JSON.stringify({ events: currentBatch }));
+    chunks.push({
+      events: currentBatch,
+      payload: JSON.stringify({ events: currentBatch }),
+    });
   }
 
-  return payloads;
+  return chunks;
 }
 
-function sendTelemetryPayload(payload: string, preferBeacon: boolean): void {
+export function splitEventsIntoByteChunks(
+  events: ClientErrorEvent[],
+  maxBytes = MAX_TELEMETRY_BATCH_BYTES,
+  maxBatchSize = DEFAULT_MAX_BATCH_SIZE,
+): string[] {
+  return splitEventsIntoByteChunkEntries(events, maxBytes, maxBatchSize).map((chunk) => chunk.payload);
+}
+
+function sendTelemetryPayload(
+  payload: string,
+  chunkEvents: ClientErrorEvent[],
+  preferBeacon: boolean,
+): void {
   if (
     preferBeacon &&
     typeof navigator !== "undefined" &&
@@ -525,17 +611,32 @@ function sendTelemetryPayload(payload: string, preferBeacon: boolean): void {
   }
 
   if (typeof fetch === "function") {
-    void fetch(config.endpoint, {
-      method: "POST",
-      credentials: "include",
-      keepalive: true,
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: payload,
-    }).catch(() => {
-      // Silent drop on network/backend unavailability
-    });
+    try {
+      void fetch(config.endpoint, {
+        method: "POST",
+        credentials: "include",
+        keepalive: true,
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: payload,
+      })
+        .then((res) => {
+          if (res && res.ok) {
+            retryAttempts = 0;
+            return;
+          }
+          const status = res?.status ?? 0;
+          if (status === 429 || status >= 500) {
+            requeueFailedEvents(chunkEvents);
+          }
+        })
+        .catch(() => {
+          requeueFailedEvents(chunkEvents);
+        });
+    } catch {
+      requeueFailedEvents(chunkEvents);
+    }
   }
 }
 
@@ -545,12 +646,16 @@ export function flushErrorReports(preferBeacon = false): void {
       clearTimeout(flushTimer);
       flushTimer = null;
     }
+    if (retryTimer !== null) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
     if (queue.length === 0) return;
 
     const pending = queue.splice(0, queue.length);
-    const chunks = splitEventsIntoByteChunks(pending, config.maxBatchBytes, config.maxBatchSize);
-    for (const payload of chunks) {
-      sendTelemetryPayload(payload, preferBeacon);
+    const chunks = splitEventsIntoByteChunkEntries(pending, config.maxBatchBytes, config.maxBatchSize);
+    for (const chunk of chunks) {
+      sendTelemetryPayload(chunk.payload, chunk.events, preferBeacon);
     }
   } catch {
     // Never throw from telemetry flush
@@ -694,10 +799,20 @@ export function initErrorReporter(options?: ErrorReporterOptions): () => void {
     flushErrorReports(true);
   };
 
+  const handleOnline = () => {
+    retryAttempts = 0;
+    if (retryTimer !== null) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+    flushErrorReports(false);
+  };
+
   window.addEventListener("error", handleWindowError, true);
   window.addEventListener("unhandledrejection", handleUnhandledRejection);
   window.addEventListener("vite:preloadError", handleVitePreloadError);
   window.addEventListener("pagehide", handlePageHide);
+  window.addEventListener("online", handleOnline);
   if (typeof document !== "undefined") {
     document.addEventListener("visibilitychange", handleVisibilityChange);
   }
@@ -708,6 +823,7 @@ export function initErrorReporter(options?: ErrorReporterOptions): () => void {
     window.removeEventListener("unhandledrejection", handleUnhandledRejection);
     window.removeEventListener("vite:preloadError", handleVitePreloadError);
     window.removeEventListener("pagehide", handlePageHide);
+    window.removeEventListener("online", handleOnline);
     if (typeof document !== "undefined") {
       document.removeEventListener("visibilitychange", handleVisibilityChange);
     }
@@ -726,9 +842,15 @@ export function __resetErrorReporterForTests(): void {
     clearTimeout(flushTimer);
     flushTimer = null;
   }
+  if (retryTimer !== null) {
+    clearTimeout(retryTimer);
+    retryTimer = null;
+  }
+  retryAttempts = 0;
   queue = [];
   recentTimestamps = [];
   recentFingerprints.clear();
+  reportedBoundaryErrors = new WeakSet<object>();
   currentContext = { role: "anonymous", route: "/", authenticated: false };
   config = {
     endpoint: resolveDefaultEndpoint(),
@@ -736,6 +858,10 @@ export function __resetErrorReporterForTests(): void {
     maxEventsPerMinute: DEFAULT_MAX_EVENTS_PER_MINUTE,
     maxBatchSize: DEFAULT_MAX_BATCH_SIZE,
     maxBatchBytes: MAX_TELEMETRY_BATCH_BYTES,
+    maxQueueSize: DEFAULT_MAX_QUEUE_SIZE,
+    retryBaseDelayMs: DEFAULT_RETRY_BASE_DELAY_MS,
+    retryMaxDelayMs: DEFAULT_RETRY_MAX_DELAY_MS,
+    maxRetryAttempts: DEFAULT_MAX_RETRY_ATTEMPTS,
     dedupWindowMs: DEFAULT_DEDUP_WINDOW_MS,
     preloadReloadCooldownMs: DEFAULT_PRELOAD_RELOAD_COOLDOWN_MS,
   };

@@ -1,16 +1,23 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ErrorBoundary } from "../src/client/components/ui/ErrorBoundary";
 import {
   ApiError,
   fetchCurrentUser,
   streamAgentRunEventsApi,
   uploadStorageFile,
 } from "../src/client/lib/api";
+import { exportClassStudentsCsv } from "../src/client/lib/class-lifecycle-api";
 import {
   __resetErrorReporterForTests,
   computeErrorFingerprint,
   flushErrorReports,
   initErrorReporter,
+  isErrorReportedByBoundary,
   isTelemetrySelfPath,
+  markErrorReportedByBoundary,
   reportApiError,
   reportError,
   sanitizeErrorText,
@@ -232,5 +239,339 @@ describe("Frontend errorReporter SDK & API observability loop", () => {
     expect(allEvents.length).toBeGreaterThanOrEqual(1);
     expect(allEvents[0]?.requestId).toBe("req-hdr-500");
     expect(allEvents[0]?.httpStatus).toBe(500);
+  });
+
+  it("prevents React 19 onCaughtError double-reporting for ErrorBoundary errors while preserving standalone fallback and primitive safety", () => {
+    const sentBodies: Array<{ events: Array<{ eventId: string; errorType: string; message: string }> }> = [];
+    globalThis.fetch = vi.fn().mockImplementation(async (_url: unknown, init?: RequestInit) => {
+      sentBodies.push(JSON.parse(String(init?.body ?? "{}")));
+      return new Response(null, { status: 202 });
+    }) as unknown as typeof fetch;
+
+    const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    // 1. Simulate React 19 order: getDerivedStateFromError -> onCaughtError -> componentDidCatch
+    const sharedErr = new Error("Render crash inside dashboard");
+    const boundary = new ErrorBoundary({
+      children: createElement("div", null, "content"),
+    });
+    const setStateSpy = vi.spyOn(boundary, "setState").mockImplementation(() => {});
+
+    boundary.state = ErrorBoundary.getDerivedStateFromError(sharedErr);
+
+    // React 19 onCaughtError runs before componentDidCatch
+    if (!isErrorReportedByBoundary(sharedErr)) {
+      reportError({
+        error: sharedErr,
+        errorType: "ReactCaughtError",
+        message: sharedErr.message,
+      });
+    }
+
+    boundary.componentDidCatch(sharedErr, { componentStack: "\n  at Dashboard" });
+    expect(setStateSpy).toHaveBeenCalledTimes(1);
+
+    // Even if onCaughtError runs after componentDidCatch, it must still be skipped
+    if (!isErrorReportedByBoundary(sharedErr)) {
+      reportError({
+        error: sharedErr,
+        errorType: "ReactCaughtError",
+        message: sharedErr.message,
+      });
+    }
+
+    // 2. Standalone error not caught by our ErrorBoundary still reports via onCaughtError fallback
+    const standaloneErr = new Error("Third-party boundary error");
+    expect(isErrorReportedByBoundary(standaloneErr)).toBe(false);
+    if (!isErrorReportedByBoundary(standaloneErr)) {
+      reportError({
+        error: standaloneErr,
+        errorType: "ReactCaughtError",
+        message: standaloneErr.message,
+      });
+    }
+
+    // 3. Non-object primitive thrown values must not throw in WeakSet helpers
+    expect(() => markErrorReportedByBoundary("boom")).not.toThrow();
+    expect(() => markErrorReportedByBoundary(null)).not.toThrow();
+    expect(() => markErrorReportedByBoundary(42)).not.toThrow();
+    expect(isErrorReportedByBoundary("boom")).toBe(false);
+    expect(isErrorReportedByBoundary(null)).toBe(false);
+
+    flushErrorReports(false);
+    const events = sentBodies.flatMap((b) => b.events);
+    expect(events).toHaveLength(2);
+    expect(events[0]?.errorType).toBe("ReactErrorBoundary");
+    expect(events[0]?.message).toContain("Render crash inside dashboard");
+    expect(events[1]?.errorType).toBe("ReactCaughtError");
+    expect(events[1]?.message).toContain("Third-party boundary error");
+
+    consoleErrorSpy.mockRestore();
+  });
+
+  it("re-queues events on network/503/429 failures with exponential backoff up to maxRetryAttempts and does not retry 400", async () => {
+    let callCount = 0;
+    const fetchMock = vi.fn().mockImplementation(async () => {
+      callCount += 1;
+      if (callCount === 1) {
+        throw new TypeError("offline");
+      }
+      if (callCount === 2) {
+        return new Response(null, { status: 503 });
+      }
+      if (callCount === 3) {
+        return new Response(null, { status: 429 });
+      }
+      return new Response(null, { status: 503 });
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    initErrorReporter({
+      flushIntervalMs: 1000,
+      retryBaseDelayMs: 2000,
+      retryMaxDelayMs: 30_000,
+      maxRetryAttempts: 3,
+      maxQueueSize: 50,
+    });
+
+    reportError({ errorType: "OfflineBoom", message: "transient failure" });
+    flushErrorReports(false);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // Retry 1 after 2000ms
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    // Retry 2 after 4000ms
+    await vi.advanceTimersByTimeAsync(3999);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+
+    // Retry 3 after 8000ms
+    await vi.advanceTimersByTimeAsync(7999);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+
+    // Max retries (3) reached -> no further automatic retries
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+
+    // 4xx (other than 429) must NOT be re-queued or retried
+    __resetErrorReporterForTests();
+    const badRequestFetch = vi.fn().mockResolvedValue(new Response(null, { status: 400 }));
+    globalThis.fetch = badRequestFetch as unknown as typeof fetch;
+
+    initErrorReporter({
+      retryBaseDelayMs: 1000,
+      maxRetryAttempts: 3,
+    });
+    reportError({ errorType: "BadPayload", message: "client rejected" });
+    flushErrorReports(false);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(badRequestFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("enforces bounded FIFO queue capacity and flushes queued events when window fires online", async () => {
+    const listeners = new Map<string, Set<() => void>>();
+    const fakeWindow = {
+      location: { origin: "https://trieduos.local", pathname: "/teacher" },
+      addEventListener: (type: string, fn: () => void) => {
+        if (!listeners.has(type)) listeners.set(type, new Set());
+        listeners.get(type)!.add(fn);
+      },
+      removeEventListener: (type: string, fn: () => void) => {
+        listeners.get(type)?.delete(fn);
+      },
+    };
+    const prevWindow = globalThis.window;
+    Object.defineProperty(globalThis, "window", { value: fakeWindow, configurable: true });
+
+    let online = false;
+    const deliveredMessages: string[] = [];
+    const fetchMock = vi.fn().mockImplementation(async (_url: unknown, init?: RequestInit) => {
+      if (!online) {
+        throw new TypeError("NetworkError when attempting to fetch resource");
+      }
+      const parsed = JSON.parse(String(init?.body ?? "{}")) as {
+        events: Array<{ message: string }>;
+      };
+      for (const ev of parsed.events) {
+        deliveredMessages.push(ev.message);
+      }
+      return new Response(null, { status: 202 });
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    try {
+      const teardown = initErrorReporter({
+        maxEventsPerMinute: 100,
+        maxBatchSize: 20,
+        maxQueueSize: 5,
+        retryBaseDelayMs: 2000,
+        maxRetryAttempts: 1,
+        dedupWindowMs: 100,
+      });
+
+      // Report 8 distinct errors while offline; bounded queue (maxQueueSize=5) keeps only the 5 newest
+      for (let i = 1; i <= 8; i++) {
+        reportError({
+          errorType: `QueueCapErr_${i}`,
+          message: `offline_event_${i}`,
+        });
+      }
+      flushErrorReports(false);
+      // Exhaust the single retry while still offline
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(deliveredMessages).toHaveLength(0);
+
+      // Network recovers -> dispatch online event -> resets backoff and flushes the 5 newest events
+      online = true;
+      for (const fn of listeners.get("online") ?? []) {
+        fn();
+      }
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(deliveredMessages).toEqual([
+        "offline_event_4",
+        "offline_event_5",
+        "offline_event_6",
+        "offline_event_7",
+        "offline_event_8",
+      ]);
+
+      teardown();
+      expect(listeners.get("online")?.size ?? 0).toBe(0);
+    } finally {
+      Object.defineProperty(globalThis, "window", { value: prevWindow, configurable: true });
+    }
+  });
+
+  it("reports ApiError 408 REQUEST_TIMEOUT in uploadStorageFile fetch fallback timeout branch", async () => {
+    const telemetryBodies: Array<{
+      events: Array<{ errorType: string; httpStatus?: number; route?: string; metadata?: Record<string, unknown> }>;
+    }> = [];
+
+    globalThis.fetch = vi.fn().mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/telemetry/client-errors")) {
+        telemetryBodies.push(JSON.parse(String(init?.body ?? "{}")));
+        return Promise.resolve(new Response(null, { status: 202 }));
+      }
+      // Hang until aborted by timeout controller
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          const abortErr = new Error("The operation was aborted");
+          abortErr.name = "AbortError";
+          reject(abortErr);
+        });
+      });
+    }) as unknown as typeof fetch;
+
+    const file = new File(["hello"], "slow.pdf", { type: "application/pdf" });
+    const uploadPromise = uploadStorageFile({
+      file,
+      category: "homework",
+      scopeId: "cls_timeout",
+      timeoutMs: 500,
+    });
+    // Attach rejection handler before advancing fake timers
+    const caughtPromise = uploadPromise.catch((err: unknown) => err);
+
+    await vi.advanceTimersByTimeAsync(600);
+    const err = await caughtPromise;
+    expect(err).toBeInstanceOf(ApiError);
+    expect((err as ApiError).status).toBe(408);
+    expect((err as ApiError).code).toBe("REQUEST_TIMEOUT");
+
+    flushErrorReports(false);
+    const events = telemetryBodies.flatMap((b) => b.events);
+    expect(events).toHaveLength(1);
+    expect(events[0]?.httpStatus).toBe(408);
+    expect(events[0]?.route).toContain("/storage/upload");
+    expect(events[0]?.metadata?.code).toBe("REQUEST_TIMEOUT");
+  });
+
+  it("extracts X-Request-ID and reports 500 and network errors in exportClassStudentsCsv", async () => {
+    const telemetryBodies: Array<{
+      events: Array<{
+        errorType: string;
+        requestId?: string;
+        httpStatus?: number;
+        route?: string;
+        metadata?: Record<string, unknown>;
+      }>;
+    }> = [];
+
+    let mode: "server500" | "network" = "server500";
+    globalThis.fetch = vi.fn().mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/telemetry/client-errors")) {
+        telemetryBodies.push(JSON.parse(String(init?.body ?? "{}")));
+        return new Response(null, { status: 202 });
+      }
+      if (mode === "network") {
+        throw new TypeError("Failed to fetch CSV");
+      }
+      return new Response(
+        JSON.stringify({ error: { code: "EXPORT_FAILED", message: "CSV generation failed" } }),
+        {
+          status: 500,
+          headers: {
+            "Content-Type": "application/json",
+            "X-Request-ID": "req-csv-500",
+          },
+        },
+      );
+    }) as unknown as typeof fetch;
+
+    // 1. Server 500 failure
+    try {
+      await exportClassStudentsCsv("cls_42");
+      expect.unreachable("should throw ApiError");
+    } catch (err) {
+      expect(err).toBeInstanceOf(ApiError);
+      expect((err as ApiError).status).toBe(500);
+      expect((err as ApiError).requestId).toBe("req-csv-500");
+    }
+
+    // 2. Network failure
+    mode = "network";
+    await expect(exportClassStudentsCsv("cls_42")).rejects.toThrow("Failed to fetch CSV");
+
+    flushErrorReports(false);
+    const events = telemetryBodies.flatMap((b) => b.events);
+    expect(events).toHaveLength(2);
+    expect(events[0]?.errorType).toBe("ApiServerError");
+    expect(events[0]?.requestId).toBe("req-csv-500");
+    expect(events[0]?.httpStatus).toBe(500);
+    expect(events[0]?.route).toContain("/classes/cls_42/students/export");
+    expect(events[1]?.errorType).toBe("ApiNetworkError");
+    expect(events[1]?.route).toContain("/classes/cls_42/students/export");
+  });
+
+  it("verifies React 19 dedup, PDF load/render error reporting, and Agent SSE disconnect reporting wiring", () => {
+    const rootDir = path.resolve(__dirname, "..");
+    const mainSrc = readFileSync(path.join(rootDir, "src/client/main.tsx"), "utf8");
+    const pdfSrc = readFileSync(
+      path.join(rootDir, "src/client/components/textbooks/PdfAnnotatorViewer.tsx"),
+      "utf8",
+    );
+    const agentSrc = readFileSync(
+      path.join(rootDir, "src/client/agent/GlobalAgentProvider.tsx"),
+      "utf8",
+    );
+
+    expect(mainSrc).toContain("isErrorReportedByBoundary");
+    expect(pdfSrc).toContain("PdfLoadError");
+    expect(pdfSrc).toContain("PdfPageRenderError");
+    expect(pdfSrc).toContain("onRenderError={handleRenderError}");
+    expect(agentSrc).toContain("AgentStreamDisconnected");
   });
 });

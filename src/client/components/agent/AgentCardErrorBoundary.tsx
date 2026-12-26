@@ -1,5 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
-import { reportError } from "../../lib/errorReporter";
+import { markErrorReportedByBoundary, reportError } from "../../lib/errorReporter";
 
 interface AgentCardErrorBoundaryProps {
   fallback: ReactNode;
@@ -25,11 +25,13 @@ export class AgentCardErrorBoundary extends Component<
 > {
   state: AgentCardErrorBoundaryState = { hasError: false };
 
-  static getDerivedStateFromError(): AgentCardErrorBoundaryState {
+  static getDerivedStateFromError(error?: Error): AgentCardErrorBoundaryState {
+    markErrorReportedByBoundary(error);
     return { hasError: true };
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
+    markErrorReportedByBoundary(error);
     try {
       reportError({
         error,

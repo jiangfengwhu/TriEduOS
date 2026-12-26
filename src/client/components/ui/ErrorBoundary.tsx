@@ -1,6 +1,11 @@
 import { AlertTriangle, Check, Copy, RotateCcw } from "lucide-react";
 import { Component, type ErrorInfo, type ReactNode } from "react";
-import { reportError, sanitizeErrorText, sanitizeUrl } from "../../lib/errorReporter";
+import {
+  markErrorReportedByBoundary,
+  reportError,
+  sanitizeErrorText,
+  sanitizeUrl,
+} from "../../lib/errorReporter";
 
 const MAX_DIAGNOSTIC_STACK_LENGTH = 800;
 
@@ -122,6 +127,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
   override state: ErrorBoundaryState = { hasError: false };
 
   static getDerivedStateFromError(error?: Error): ErrorBoundaryState {
+    markErrorReportedByBoundary(error);
     const occurredAt = new Date().toISOString();
     const route =
       typeof window !== "undefined"
@@ -144,6 +150,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
   override componentDidCatch(error: Error, info: ErrorInfo) {
     console.error("[TriEduOS ErrorBoundary]", error, info.componentStack);
+    markErrorReportedByBoundary(error);
     const requestId = extractRequestId(error);
     const eventId = reportError({
       error,
