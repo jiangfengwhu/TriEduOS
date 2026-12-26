@@ -59,6 +59,79 @@ function getTodayDayOfWeek(): DayOfWeek {
   return jsDay === 0 ? "Sun" : ORDERED_DAYS[jsDay - 1];
 }
 
+export interface ParentLeavesLoaderDeps {
+  fetcher: (studentId: string, signal?: AbortSignal) => Promise<{ leaveRequests: LeaveRequest[] }>;
+  getActiveStudentId: () => string | undefined;
+  onLoadingChange: (loading: boolean) => void;
+  onSuccess: (leaveRequests: LeaveRequest[]) => void;
+  onError: (err: unknown) => void;
+}
+
+export interface ParentLeavesLoader {
+  load: (targetStudentId?: string) => Promise<void>;
+  abort: () => void;
+}
+
+/**
+ * 家长端请假记录请求控制器：
+ * 统一创建并托管 AbortController，先创建并记录新控制器再中止旧控制器，
+ * 避免确定性自中止；在 finally 中依据最新序号与当前选中学生可靠复位加载态。
+ */
+export function createParentLeavesLoader(deps: ParentLeavesLoaderDeps): ParentLeavesLoader {
+  let seqCounter = 0;
+  let activeController: AbortController | null = null;
+
+  const abort = () => {
+    const prev = activeController;
+    activeController = null;
+    prev?.abort();
+  };
+
+  const load = async (targetStudentId?: string) => {
+    const targetId = targetStudentId ?? deps.getActiveStudentId();
+    if (!targetId) return;
+
+    // 先保存旧控制器，再赋值新控制器并仅中止旧请求，杜绝自中止
+    const previousController = activeController;
+    const controller = new AbortController();
+    activeController = controller;
+    previousController?.abort();
+
+    const seq = ++seqCounter;
+    deps.onLoadingChange(true);
+    try {
+      const res = await deps.fetcher(targetId, controller.signal);
+      if (
+        controller.signal.aborted ||
+        seq !== seqCounter ||
+        deps.getActiveStudentId() !== targetId
+      ) {
+        return;
+      }
+      deps.onSuccess(res.leaveRequests);
+    } catch (err) {
+      if (
+        isAbortError(err) ||
+        controller.signal.aborted ||
+        seq !== seqCounter ||
+        deps.getActiveStudentId() !== targetId
+      ) {
+        return;
+      }
+      deps.onError(err);
+    } finally {
+      if (activeController === controller) {
+        activeController = null;
+      }
+      if (seq === seqCounter && deps.getActiveStudentId() === targetId) {
+        deps.onLoadingChange(false);
+      }
+    }
+  };
+
+  return { load, abort };
+}
+
 export function ParentTimetableNoticesPanel({
   hub,
   currentUserId,
@@ -78,8 +151,9 @@ export function ParentTimetableNoticesPanel({
   const l9 = t.loop9;
   const leaveModalTitleId = useId();
   const leaveSectionRef = useRef<HTMLElement | null>(null);
-  const leavesSeqRef = useRef(0);
-  const leavesAbortRef = useRef<AbortController | null>(null);
+  const leavesLoaderRef = useRef<ParentLeavesLoader | null>(null);
+  const tRef = useRef(t);
+  tRef.current = t;
   const todayDay = useMemo(() => getTodayDayOfWeek(), []);
   const [selectedMobileDay, setSelectedMobileDay] = useState<DayOfWeek>(todayDay);
   const [ackingId, setAckingId] = useState<string | null>(null);
@@ -172,51 +246,20 @@ export function ParentTimetableNoticesPanel({
     onConsumeFocusEntity?.();
   }, [focusEntityId, hub?.announcements, leaveRequests, onConsumeFocusEntity]);
 
-  const loadLeaves = useCallback(
-    async (targetStudentId?: string, externalSignal?: AbortSignal) => {
-      const targetId = targetStudentId ?? activeStudentIdRef.current;
-      if (!targetId) return;
-      leavesAbortRef.current?.abort();
-      const localController = externalSignal ? null : new AbortController();
-      const signal = externalSignal ?? localController?.signal;
-      if (localController) {
-        leavesAbortRef.current = localController;
-      }
-      const seq = ++leavesSeqRef.current;
-      setLoadingLeaves(true);
-      setLeaveError(null);
-      try {
-        const res = await fetchParentLeaveRequests(targetId, signal);
-        if (
-          signal?.aborted ||
-          seq !== leavesSeqRef.current ||
-          activeStudentIdRef.current !== targetId
-        ) {
-          return;
-        }
-        setLeaveRequests(res.leaveRequests);
-      } catch (err) {
-        if (
-          isAbortError(err) ||
-          signal?.aborted ||
-          seq !== leavesSeqRef.current ||
-          activeStudentIdRef.current !== targetId
-        ) {
-          return;
-        }
-        setLeaveError(getLocalizedErrorMessage(err, t));
-      } finally {
-        if (
-          !signal?.aborted &&
-          seq === leavesSeqRef.current &&
-          activeStudentIdRef.current === targetId
-        ) {
-          setLoadingLeaves(false);
-        }
-      }
-    },
-    [t],
-  );
+  if (!leavesLoaderRef.current) {
+    leavesLoaderRef.current = createParentLeavesLoader({
+      fetcher: fetchParentLeaveRequests,
+      getActiveStudentId: () => activeStudentIdRef.current,
+      onLoadingChange: (isLoading) => setLoadingLeaves(isLoading),
+      onSuccess: (items) => setLeaveRequests(items),
+      onError: (err) => setLeaveError(getLocalizedErrorMessage(err, tRef.current)),
+    });
+  }
+
+  const loadLeaves = useCallback(async (targetStudentId?: string) => {
+    setLeaveError(null);
+    await leavesLoaderRef.current?.load(targetStudentId);
+  }, []);
 
   useEffect(() => {
     setLocalAckMap({});
@@ -228,15 +271,14 @@ export function ParentTimetableNoticesPanel({
     setAttachmentKey(null);
     setAttachmentName(null);
     setLeaveRequests([]);
-    if (!studentId) return;
-    const controller = new AbortController();
-    leavesAbortRef.current = controller;
-    void loadLeaves(studentId, controller.signal);
+    if (!studentId) {
+      leavesLoaderRef.current?.abort();
+      setLoadingLeaves(false);
+      return;
+    }
+    void loadLeaves(studentId);
     return () => {
-      controller.abort();
-      if (leavesAbortRef.current === controller) {
-        leavesAbortRef.current = null;
-      }
+      leavesLoaderRef.current?.abort();
     };
   }, [studentId, loadLeaves]);
 
@@ -402,7 +444,7 @@ export function ParentTimetableNoticesPanel({
             setLeaveError(null);
             setLeaveModalOpen(true);
           }}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-[var(--role-primary-hover)]"
+          className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-3.5 py-1.5 text-xs font-semibold text-[var(--role-primary-ink)] transition hover:bg-[var(--role-primary-hover)]"
         >
           <FilePlus2 className="h-3.5 w-3.5" />
           <span>{l9.leaveRequestBtn}</span>
@@ -588,7 +630,7 @@ export function ParentTimetableNoticesPanel({
                       onClick={() => setSelectedMobileDay(group.day)}
                       className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
                         isSelected
-                          ? "border-[var(--role-primary)] bg-[var(--role-primary)] text-white"
+                          ? "border-[var(--role-primary)] bg-[var(--role-primary)] text-[var(--role-primary-ink)]"
                           : "border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)]"
                       }`}
                     >
@@ -597,7 +639,7 @@ export function ParentTimetableNoticesPanel({
                         <span
                           className={`rounded-full px-1.5 py-0.5 text-[10px] ${
                             isSelected
-                              ? "bg-white/20 text-white"
+                              ? "bg-[var(--role-primary-ink)]/20 text-[var(--role-primary-ink)]"
                               : "bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]"
                           }`}
                         >
@@ -879,7 +921,7 @@ export function ParentTimetableNoticesPanel({
             <button
               type="submit"
               disabled={submittingLeave || !reason.trim()}
-              className="rounded-xl bg-[var(--role-primary)] px-4 py-2 text-xs font-semibold text-white hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
+              className="rounded-xl bg-[var(--role-primary)] px-4 py-2 text-xs font-semibold text-[var(--role-primary-ink)] hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
             >
               {submittingLeave ? l9.leaveSubmitting : l9.leaveSubmitBtn}
             </button>
@@ -1032,7 +1074,7 @@ export function ParentTimetableNoticesPanel({
                           type="button"
                           disabled={ackingId === ann.id}
                           onClick={() => void handleConfirmReceipt(ann.id)}
-                          className="inline-flex items-center gap-1 rounded-lg bg-[var(--role-primary)] px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
+                          className="inline-flex items-center gap-1 rounded-lg bg-[var(--role-primary)] px-2.5 py-1 text-[11px] font-semibold text-[var(--role-primary-ink)] transition hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
                         >
                           <CheckCircle2 className="h-3 w-3" />
                           <span>

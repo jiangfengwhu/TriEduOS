@@ -35,6 +35,7 @@ import { generateParentWeeklyReportApi, listParentWeeklyReports } from "../../li
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import { formatIsoDateOnly, getWeeklyPresetMatch } from "../../lib/ui-semantics";
 import { isAbortError } from "../../lib/useAsyncResource";
+import { useTheme } from "../../theme/context";
 import { AgentQuickLaunchCard } from "../agent/AgentQuickLaunchCard";
 import { EChartsBox } from "../charts/EChartsBox";
 import { RichContentRenderer } from "../ui/RichContentRenderer";
@@ -311,6 +312,7 @@ export function ParentWeeklyReportPanel({
   onConsumeInitialPrompt,
 }: ParentWeeklyReportPanelProps) {
   const { locale, t } = useI18n();
+  const { theme } = useTheme();
   const agent = useOptionalGlobalAgentActions();
   const defaults = useMemo(() => getThisWeekRange(), []);
   const isEn = locale === "en";
@@ -490,17 +492,18 @@ export function ParentWeeklyReportPanel({
 
     const visibleSeries =
       trendFocus === "all" ? seriesDefs : seriesDefs.filter((s) => s.key === trendFocus);
+    const isDark = theme === "dark";
 
     return {
       tooltip: {
         trigger: "axis",
-        backgroundColor: "rgba(255, 252, 247, 0.96)",
-        borderColor: "#e7ddd1",
-        textStyle: { color: "#292524", fontSize: 12 },
+        backgroundColor: isDark ? "rgba(20, 20, 24, 0.96)" : "rgba(255, 252, 247, 0.96)",
+        borderColor: isDark ? "rgba(255, 255, 255, 0.12)" : "#e7ddd1",
+        textStyle: { color: isDark ? "#f4f4f5" : "#292524", fontSize: 12 },
       },
       legend: {
         bottom: 0,
-        textStyle: { color: "#57534e", fontSize: 11 },
+        textStyle: { color: isDark ? "#a1a1aa" : "#57534e", fontSize: 11 },
         itemWidth: 12,
         itemHeight: 8,
       },
@@ -515,16 +518,21 @@ export function ParentWeeklyReportPanel({
         type: "category",
         boundaryGap: false,
         data: labels,
-        axisLine: { lineStyle: { color: "#d6d3d1" } },
-        axisLabel: { color: "#57534e", fontSize: 11 },
+        axisLine: { lineStyle: { color: isDark ? "rgba(255, 255, 255, 0.14)" : "#d6d3d1" } },
+        axisLabel: { color: isDark ? "#a1a1aa" : "#57534e", fontSize: 11 },
       },
       yAxis: {
         type: "value",
         min: 0,
         max: 100,
         splitNumber: 4,
-        axisLabel: { color: "#78716c", fontSize: 11, formatter: "{value}%" },
-        splitLine: { lineStyle: { color: "#ede7df", type: "dashed" } },
+        axisLabel: { color: isDark ? "#a1a1aa" : "#78716c", fontSize: 11, formatter: "{value}%" },
+        splitLine: {
+          lineStyle: {
+            color: isDark ? "rgba(255, 255, 255, 0.08)" : "#ede7df",
+            type: "dashed",
+          },
+        },
       },
       series: visibleSeries.map((s) => ({
         name: s.name,
@@ -546,6 +554,7 @@ export function ParentWeeklyReportPanel({
       })),
     };
   }, [
+    theme,
     trendPoints,
     trendFocus,
     t.parent.statAttendanceRate,
@@ -746,7 +755,7 @@ export function ParentWeeklyReportPanel({
                 }}
                 className={`whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-medium transition ${
                   activePreset === "thisWeek"
-                    ? "bg-[var(--role-primary)] text-white shadow-2xs"
+                    ? "bg-[var(--role-primary)] text-[var(--role-primary-ink)] shadow-2xs"
                     : "text-[var(--parent-soft-pill-ink)] hover:bg-[var(--surface-card)]"
                 }`}
               >
@@ -762,7 +771,7 @@ export function ParentWeeklyReportPanel({
                 }}
                 className={`whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-medium transition ${
                   activePreset === "lastWeek"
-                    ? "bg-[var(--role-primary)] text-white shadow-2xs"
+                    ? "bg-[var(--role-primary)] text-[var(--role-primary-ink)] shadow-2xs"
                     : "text-[var(--parent-soft-pill-ink)] hover:bg-[var(--surface-card)]"
                 }`}
               >
@@ -798,7 +807,7 @@ export function ParentWeeklyReportPanel({
               type="button"
               disabled={generating || isDateRangeInvalid}
               onClick={() => void handleGenerateReport()}
-              className="inline-flex items-center gap-2 rounded-xl bg-[var(--role-primary)] px-4 py-2 text-xs font-semibold text-white shadow-2xs transition hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
+              className="inline-flex items-center gap-2 rounded-xl bg-[var(--role-primary)] px-4 py-2 text-xs font-semibold text-[var(--role-primary-ink)] shadow-2xs transition hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
             >
               {generating ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -813,15 +822,15 @@ export function ParentWeeklyReportPanel({
         </div>
 
         {isDateRangeInvalid && (
-          <p className="mt-3 text-xs font-medium text-amber-700">{t.parent.weeklyInvalidDateRange}</p>
+          <p className="mt-3 text-xs font-medium text-[var(--tone-warning-ink)]">{t.parent.weeklyInvalidDateRange}</p>
         )}
         {notice && (
-          <p className="mt-3 inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
+          <p className="mt-3 inline-flex items-center gap-1.5 text-xs font-medium text-[var(--tone-success-ink)]">
             <CheckCircle2 className="h-4 w-4" />
             {notice}
           </p>
         )}
-        {error && <p className="mt-3 text-xs font-medium text-amber-700">{error}</p>}
+        {error && <p className="mt-3 text-xs font-medium text-[var(--tone-warning-ink)]">{error}</p>}
       </section>
 
       {/* Main Report Grid */}
@@ -912,7 +921,7 @@ export function ParentWeeklyReportPanel({
                       className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-3 py-1.5 text-xs font-semibold text-[var(--ink-primary)] transition hover:bg-[var(--surface-hover)]"
                     >
                       {copied ? (
-                        <Check className="h-3.5 w-3.5 text-emerald-600" />
+                        <Check className="h-3.5 w-3.5 text-[var(--tone-success-ink)]" />
                       ) : (
                         <Copy className="h-3.5 w-3.5 text-[var(--role-primary)]" />
                       )}
@@ -927,7 +936,7 @@ export function ParentWeeklyReportPanel({
                     <button
                       type="button"
                       onClick={handlePrintReport}
-                      className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--parent-accent-bg)] bg-[var(--parent-accent-bg)] px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-[var(--parent-accent-hover)]"
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--parent-accent-bg)] bg-[var(--parent-accent-bg)] px-3 py-1.5 text-xs font-semibold text-[var(--parent-accent-ink)] transition hover:bg-[var(--parent-accent-hover)]"
                     >
                       <Printer className="h-3.5 w-3.5" />
                       <span>{t.parent.weeklyPrintBtn}</span>
@@ -1022,7 +1031,7 @@ export function ParentWeeklyReportPanel({
                             onClick={() => setTrendFocus(tab.id)}
                             className={`whitespace-nowrap rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
                               active
-                                ? "bg-[var(--role-primary)] text-white shadow-2xs"
+                                ? "bg-[var(--role-primary)] text-[var(--role-primary-ink)] shadow-2xs"
                                 : "text-[var(--ink-secondary)] hover:bg-[var(--parent-card-sub)] hover:text-[var(--ink-primary)]"
                             }`}
                           >
@@ -1090,7 +1099,7 @@ export function ParentWeeklyReportPanel({
                                 {subName}
                               </span>
                               {sub.averageScore !== null && (
-                                <span className="shrink-0 rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 tabular-nums">
+                                <span className="shrink-0 rounded-full bg-[var(--tone-warning-bg)] px-2 py-0.5 text-[11px] font-semibold text-[var(--tone-warning-ink)] tabular-nums">
                                   {isEn ? `Avg ${sub.averageScore}` : `均分 ${sub.averageScore}`}
                                 </span>
                               )}
@@ -1147,29 +1156,29 @@ export function ParentWeeklyReportPanel({
               <div className="grid gap-4 md:grid-cols-3">
                 <InsightListCard
                   title={t.parent.weeklyReportHighlightsTitle}
-                  icon={<TrendingUp className="h-4 w-4 text-emerald-700" />}
+                  icon={<TrendingUp className="h-4 w-4 text-[var(--tone-success-ink)]" />}
                   items={activeReport.highlights}
-                  accent="border-emerald-200/70 bg-emerald-50/40"
+                  accent="border-[var(--tone-success-border)] bg-[var(--tone-success-bg)]"
                 />
                 <InsightListCard
                   title={t.parent.weeklyGrowthOpportunitiesTitle}
                   subtitle={t.parent.weeklyGrowthOpportunitiesHint}
-                  icon={<Compass className="h-4 w-4 text-amber-700" />}
+                  icon={<Compass className="h-4 w-4 text-[var(--tone-warning-ink)]" />}
                   items={activeReport.weakPoints}
-                  accent="border-amber-200/80 bg-amber-50/40"
+                  accent="border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)]"
                 />
                 <InsightListCard
                   title={t.parent.weeklyReportHabitsTitle}
-                  icon={<HeartHandshake className="h-4 w-4 text-teal-700" />}
+                  icon={<HeartHandshake className="h-4 w-4 text-[var(--tone-info-ink)]" />}
                   items={activeReport.studyHabits}
-                  accent="border-teal-200/70 bg-teal-50/40"
+                  accent="border-[var(--tone-info-border)] bg-[var(--tone-info-bg)]"
                 />
               </div>
 
               {/* Actionable Family Companion Micro-Action Checklist */}
               <div
                 data-testid="parent-weekly-action-checklist"
-                className="rounded-2xl border border-amber-200/80 bg-amber-50/35 p-4 sm:p-5"
+                className="rounded-2xl border border-[var(--role-border)] bg-[var(--role-soft)] p-4 sm:p-5"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
@@ -1179,8 +1188,8 @@ export function ParentWeeklyReportPanel({
                     </h4>
                   </div>
                   {actionItems.length > 0 && (
-                    <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-white/80 px-2.5 py-0.5 text-[11px] font-semibold text-[var(--parent-soft-pill-ink)] tabular-nums">
-                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--role-border)] bg-[var(--surface-card)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--parent-soft-pill-ink)] tabular-nums">
+                      <CheckCircle2 className="h-3.5 w-3.5 text-[var(--tone-success-ink)]" />
                       {isEn
                         ? `${completedActionsCount}/${actionItems.length} Checked`
                         : `本周伴学打卡 ${completedActionsCount}/${actionItems.length}`}
@@ -1189,9 +1198,9 @@ export function ParentWeeklyReportPanel({
                 </div>
 
                 {actionItems.length > 0 && (
-                  <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-amber-100">
+                  <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-[var(--surface-border)]">
                     <div
-                      className="h-full rounded-full bg-emerald-600 transition-all duration-300"
+                      className="h-full rounded-full bg-[var(--tone-success-ink)] transition-all duration-300"
                       style={{
                         width: `${Math.round((completedActionsCount / actionItems.length) * 100)}%`,
                       }}
@@ -1200,8 +1209,8 @@ export function ParentWeeklyReportPanel({
                 )}
 
                 {allActionsCompleted ? (
-                  <div className="mt-3 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/80 px-3.5 py-2.5 text-xs font-medium text-emerald-800">
-                    <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+                  <div className="mt-3 flex items-center gap-2 rounded-xl border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-3.5 py-2.5 text-xs font-medium text-[var(--tone-success-ink)]">
+                    <CheckCircle2 className="h-4 w-4 shrink-0 text-[var(--tone-success-ink)]" />
                     <span>
                       {isEn
                         ? "Wonderful! Every micro-action for this week is complete — warm 10-minute check-ins build lasting confidence."
@@ -1209,7 +1218,7 @@ export function ParentWeeklyReportPanel({
                     </span>
                   </div>
                 ) : completedActionsCount > 0 ? (
-                  <p className="mt-2.5 text-xs font-medium text-emerald-700">
+                  <p className="mt-2.5 text-xs font-medium text-[var(--tone-success-ink)]">
                     {isEn
                       ? `Great start — ${completedActionsCount} completed! Small, calm daily moments matter most.`
                       : `已打卡 ${completedActionsCount} 项，稳稳的日常陪伴最有力量，继续保持这份轻松节奏。`}
@@ -1242,7 +1251,7 @@ export function ParentWeeklyReportPanel({
                           key={action.id}
                           className={`rounded-xl border p-3.5 transition ${
                             isChecked
-                              ? "border-emerald-200/90 bg-emerald-50/50"
+                              ? "border-[var(--tone-success-border)] bg-[var(--tone-success-bg)]"
                               : "border-[var(--surface-border)] bg-[var(--surface-card)]"
                           }`}
                         >
@@ -1259,7 +1268,7 @@ export function ParentWeeklyReportPanel({
                               onClick={() => handleToggleAction(action.id)}
                               className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition ${
                                 isChecked
-                                  ? "border-emerald-600 bg-emerald-600 text-white"
+                                  ? "border-[var(--tone-success-ink)] bg-[var(--tone-success-ink)] text-[var(--ink-inverse)]"
                                   : "border-[var(--surface-border)] bg-[var(--parent-card-sub)] text-transparent hover:border-[var(--role-primary)]"
                               }`}
                             >
@@ -1271,7 +1280,7 @@ export function ParentWeeklyReportPanel({
                                 <p
                                   className={`text-xs font-semibold leading-5 ${
                                     isChecked
-                                      ? "text-emerald-900 line-through decoration-emerald-400/70"
+                                      ? "text-[var(--tone-success-ink)] line-through opacity-80"
                                       : "text-[var(--ink-primary)]"
                                   }`}
                                 >
@@ -1303,7 +1312,7 @@ export function ParentWeeklyReportPanel({
 
                               <div className="print-hidden mt-2.5 flex flex-wrap items-center justify-between gap-2">
                                 {isChecked ? (
-                                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700">
+                                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--tone-success-ink)]">
                                     <CheckCircle2 className="h-3.5 w-3.5" />
                                     {isEn ? "Checked off — nicely done!" : "已打卡完成，给今晚的陪伴点个赞"}
                                   </span>
@@ -1316,7 +1325,7 @@ export function ParentWeeklyReportPanel({
                                 <button
                                   type="button"
                                   onClick={() => handleExpandActionWithAI(action)}
-                                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--role-soft-ink)] transition hover:bg-[var(--role-primary)] hover:text-white"
+                                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--role-soft-ink)] transition hover:bg-[var(--role-primary)] hover:text-[var(--role-primary-ink)]"
                                 >
                                   <Sparkles className="h-3 w-3" />
                                   <span>{isEn ? "Ask AI for Steps" : "问 AI 展开步骤"}</span>
@@ -1383,9 +1392,9 @@ function MetricBadge({
     delta === null
       ? ""
       : delta > 0
-        ? "text-emerald-700"
+        ? "text-[var(--tone-success-ink)]"
         : delta < 0
-          ? "text-amber-700"
+          ? "text-[var(--tone-warning-ink)]"
           : "text-[var(--ink-secondary)]";
 
   return (
