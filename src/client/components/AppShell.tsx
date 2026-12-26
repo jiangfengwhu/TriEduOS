@@ -1185,7 +1185,7 @@ export function AppShell({
                   role="tab"
                   aria-selected={active}
                   onClick={() => onSwitchDemoRole(item)}
-                  className={`flex-1 rounded-lg px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition ${
+                  className={`inline-flex min-h-[44px] flex-1 items-center justify-center rounded-lg px-2.5 py-2 text-xs font-medium whitespace-nowrap transition ${
                     active ? roleAccent[item] : "bg-[var(--surface-card)] text-[var(--ink-secondary)]"
                   }`}
                 >

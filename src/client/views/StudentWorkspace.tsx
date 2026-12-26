@@ -113,14 +113,36 @@ export function StudentWorkspace({
   const [joiningByLink, setJoiningByLink] = useState(false);
   const [joinLinkNotice, setJoinLinkNotice] = useState<string | null>(null);
   const [joinLinkError, setJoinLinkError] = useState<string | null>(null);
-  const [focusMode, setFocusMode] = useState<boolean>(readStudentFocusModePreference);
+  const [persistedFocusMode, setPersistedFocusMode] = useState<boolean>(
+    readStudentFocusModePreference,
+  );
+  const [transientFocusActive, setTransientFocusActive] = useState<boolean>(false);
+  const focusMode = persistedFocusMode || transientFocusActive;
 
   const toggleFocusMode = useCallback(() => {
-    setFocusMode((prev) => !prev);
+    setPersistedFocusMode((prev) => {
+      const next = !prev;
+      if (!next) {
+        setTransientFocusActive(false);
+      }
+      return next;
+    });
+  }, []);
+
+  const exitFocusMode = useCallback(() => {
+    setPersistedFocusMode(false);
+    setTransientFocusActive(false);
   }, []);
 
   useEffect(() => {
-    writeStudentFocusModePreference(focusMode);
+    writeStudentFocusModePreference(persistedFocusMode);
+  }, [persistedFocusMode]);
+
+  useEffect(() => {
+    setTransientFocusActive(false);
+  }, [activeTab]);
+
+  useEffect(() => {
     if (typeof document === "undefined") return;
     if (focusMode) {
       document.documentElement.dataset.studentFocusMode = "true";
@@ -147,11 +169,11 @@ export function StudentWorkspace({
       );
       if (blockingLayer) return;
       e.preventDefault();
-      setFocusMode(false);
+      exitFocusMode();
     }
     window.addEventListener("keydown", handleFocusEscape);
     return () => window.removeEventListener("keydown", handleFocusEscape);
-  }, [focusMode]);
+  }, [exitFocusMode, focusMode]);
 
   useEffect(() => {
     if (pendingJoinCode) {
@@ -444,8 +466,8 @@ export function StudentWorkspace({
             <button
               type="button"
               data-testid="student-focus-exit-btn"
-              onClick={() => setFocusMode(false)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-1 text-xs font-semibold text-[var(--ink-primary)] transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] hover:text-[var(--role-soft-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              onClick={exitFocusMode}
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-1.5 text-xs font-semibold text-[var(--ink-primary)] transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] hover:text-[var(--role-soft-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] sm:min-h-0 sm:px-2.5 sm:py-1"
             >
               <Minimize2 className="h-3.5 w-3.5" />
               <span>{locale === "en" ? "Exit Focus" : "退出专注模式"}</span>
@@ -700,7 +722,7 @@ export function StudentWorkspace({
               aria-pressed={focusMode}
               onClick={toggleFocusMode}
               title={locale === "en" ? "Enter Focus Mode (Esc to exit)" : "开启专注模式（按 Esc 退出）"}
-              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-3.5 py-2 text-xs font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] sm:min-h-0 sm:px-3 sm:py-1.5"
             >
               <Focus className="h-3.5 w-3.5" />
               <span>{locale === "en" ? "Focus Mode" : "专注模式"}</span>
@@ -733,7 +755,7 @@ export function StudentWorkspace({
               aria-pressed={focusMode}
               onClick={toggleFocusMode}
               title={locale === "en" ? "Enter Focus Mode (Esc to exit)" : "开启专注模式（按 Esc 退出）"}
-              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-0.5 text-xs font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] sm:min-h-0 sm:px-2.5 sm:py-0.5"
             >
               <Focus className="h-3.5 w-3.5" />
               <span>{locale === "en" ? "Focus Mode" : "专注模式"}</span>
@@ -826,7 +848,7 @@ export function StudentWorkspace({
               onRefresh={handleRefreshAll}
               onStartTutor={handleStartTutor}
               focusMode={focusMode}
-              onSetFocusMode={setFocusMode}
+              onSetTransientFocusMode={setTransientFocusActive}
             />
           </ContentFadeIn>
         </Suspense>
@@ -863,23 +885,6 @@ export function StudentWorkspace({
       )}
       </div>
       </ErrorBoundary>
-
-      {/* Floating Quick-Exit Button when Focus Mode is active */}
-      {focusMode && (
-        <button
-          type="button"
-          data-testid="student-focus-floating-exit"
-          onClick={() => setFocusMode(false)}
-          className="print-hidden fixed right-5 bottom-5 z-40 inline-flex items-center gap-1.5 rounded-full border border-[var(--role-border)] bg-[var(--surface-elevated)] px-3.5 py-2 text-xs font-semibold text-[var(--role-soft-ink)] shadow-lg transition hover:bg-[var(--role-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
-          aria-label={locale === "en" ? "Exit Focus Mode" : "退出专注模式"}
-        >
-          <Minimize2 className="h-3.5 w-3.5" />
-          <span>{locale === "en" ? "Exit Focus" : "退出专注模式"}</span>
-          <kbd className="hidden rounded border border-[var(--surface-border)] bg-[var(--surface-muted)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-muted)] sm:inline">
-            Esc
-          </kbd>
-        </button>
-      )}
     </div>
   );
 }

@@ -113,7 +113,7 @@ describe("Wave 13: Student Global Focus Mode, 1280x800 Panel Convergence & Dark 
     expect(readStudentFocusModePreference()).toBe(false);
   });
 
-  it("renders focus mode toggle in normal mode and slim focus strip + floating exit when persisted", () => {
+  it("renders focus mode toggle in normal mode and slim focus strip without floating exit when persisted", () => {
     const storage = createMemoryStorage();
     // @ts-expect-error minimal window mock for SSR render
     globalThis.window = { localStorage: storage, navigator: { language: "zh-CN" } };
@@ -158,7 +158,7 @@ describe("Wave 13: Student Global Focus Mode, 1280x800 Panel Convergence & Dark 
     );
     expect(focusHtml).toContain('data-testid="student-focus-strip"');
     expect(focusHtml).toContain('data-testid="student-focus-exit-btn"');
-    expect(focusHtml).toContain('data-testid="student-focus-floating-exit"');
+    expect(focusHtml).not.toContain('data-testid="student-focus-floating-exit"');
     expect(focusHtml).not.toContain('data-testid="student-subpage-header"');
   });
 
@@ -298,5 +298,71 @@ describe("Wave 13: Student Global Focus Mode, 1280x800 Panel Convergence & Dark 
     expect(medianLabel?.formatter).toBe("班级中位数 84%");
     expect(medianLabel?.color).toBe(darkPalette.medianLabelColor);
     expect(medianLabel?.backgroundColor).toBe(darkPalette.medianLabelBg);
+  });
+});
+
+describe("Wave 24-2: Student Focus Isolation, Dark Contrast & Mobile Socratic Layout", () => {
+  it("removes redundant bottom-right floating exit focus button and isolates transient immersive focus from localStorage", () => {
+    const workspaceSrc = readSource("src/client/views/StudentWorkspace.tsx");
+    expect(workspaceSrc).not.toContain("student-focus-floating-exit");
+    expect(workspaceSrc).toContain("persistedFocusMode");
+    expect(workspaceSrc).toContain("transientFocusActive");
+    expect(workspaceSrc).toContain("writeStudentFocusModePreference(persistedFocusMode)");
+    expect(workspaceSrc).toContain("onSetTransientFocusMode={setTransientFocusActive}");
+    expect(workspaceSrc).toContain("setTransientFocusActive(false)");
+
+    const mistakeSrc = readSource("src/client/components/student/MistakeNotebookPanel.tsx");
+    expect(mistakeSrc).toContain("onSetTransientFocusMode?: (enabled: boolean) => void");
+    expect(mistakeSrc).toContain("const applyTransientFocus = onSetTransientFocusMode ?? onSetFocusMode");
+    expect(mistakeSrc).toContain("applyTransientFocus?.(false)");
+  });
+
+  it("maintains WCAG AA >= 4.5:1 contrast for dark-mode student --role-primary (#047857) vs --role-primary-ink (#ffffff) while preserving dark --ink-inverse (#09090b)", () => {
+    const css = readSource("src/client/index.css");
+    const darkRoot = css.match(/\[data-theme="dark"\]\s*\{([\s\S]*?)\n\}/)?.[1] ?? "";
+    const studentDark =
+      css.match(/\[data-theme="dark"\]\[data-role="student"\][^{]*\{([\s\S]*?)\n\}/)?.[1] ?? "";
+
+    expect(darkRoot).toContain("--ink-inverse: #09090b;");
+    expect(darkRoot).toContain("--role-primary-ink: #ffffff;");
+    expect(studentDark).toContain("--role-primary: #047857;");
+
+    const toLinear = (channel: number) => {
+      const c = channel / 255;
+      return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+    };
+    const luminance = (hex: string) => {
+      const r = parseInt(hex.slice(1, 3), 16);
+      const g = parseInt(hex.slice(3, 5), 16);
+      const b = parseInt(hex.slice(5, 7), 16);
+      return 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+    };
+    const ratio = (luminance("#ffffff") + 0.05) / (luminance("#047857") + 0.05);
+    expect(ratio).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it("compresses mobile SocraticTutorPanel header/composer without pb-20 while preserving all 1-click scaffolding tools", () => {
+    const tutorSrc = readSource("src/client/components/student/SocraticTutorPanel.tsx");
+    expect(tutorSrc).not.toContain("pb-20");
+    expect(tutorSrc).toContain("pb-2 sm:p-4 sm:pb-4");
+    expect(tutorSrc).toContain('data-testid="socratic-mobile-stage-indicator"');
+    expect(tutorSrc).toContain('data-testid="socratic-mobile-context-toggle"');
+    expect(tutorSrc).toContain('data-testid="socratic-quick-prompts-strip"');
+    expect(tutorSrc).toContain('data-testid="socratic-scaffold-toolbar"');
+    expect(tutorSrc).toContain("flex-nowrap items-center gap-1.5 overflow-x-auto");
+    expect(tutorSrc).toContain('data-testid="socratic-mastered-check-btn"');
+    expect(tutorSrc).toContain("t.student.tutorNeedHintBtn");
+  });
+
+  it("upgrades mobile core navigation and focus buttons to >= 44px touch targets", () => {
+    const appShellSrc = readSource("src/client/components/AppShell.tsx");
+    const breadcrumbsSrc = readSource("src/client/components/WorkspaceBreadcrumbs.tsx");
+    const workspaceSrc = readSource("src/client/views/StudentWorkspace.tsx");
+
+    expect(appShellSrc).toMatch(/role="tab"[\s\S]*?min-h-\[44px\]/);
+    expect(breadcrumbsSrc).toContain('data-testid="breadcrumb-home-btn"');
+    expect(breadcrumbsSrc).toMatch(/data-testid="breadcrumb-home-btn"[\s\S]*?min-h-\[44px\]/);
+    expect(workspaceSrc).toMatch(/data-testid="student-focus-exit-btn"[\s\S]*?min-h-\[44px\]/);
+    expect(workspaceSrc).toMatch(/data-testid="student-focus-mode-toggle"[\s\S]*?min-h-\[44px\]/);
   });
 });
