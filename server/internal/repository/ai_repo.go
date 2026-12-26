@@ -195,15 +195,21 @@ func (r *AIRepository) BuildCoursewareContext(
 	}
 
 	if textbookID != "" || chapterID != "" {
+		resolvedTBID := strings.TrimSpace(textbookID)
+		resolvedChID := strings.TrimSpace(chapterID)
+		if resolvedTBID == "" && resolvedChID != "" {
+			_ = r.pool.QueryRow(ctx, `SELECT textbook_id FROM textbook_chapters WHERE id = $1 LIMIT 1`, resolvedChID).Scan(&resolvedTBID)
+		}
+		// 1) School-scoped documents (private teacher courseware + school's built-in textbook row)
 		rows, err := r.pool.Query(ctx,
 			`SELECT id, filename FROM textbook_documents
 			 WHERE school_id = $1 AND parse_status = 'ready'
 			   AND (($2 <> '' AND chapter_id = $2) OR ($3 <> '' AND textbook_id = $3))
-			 ORDER BY updated_at DESC LIMIT 3`,
-			schoolID, chapterID, textbookID,
+			 ORDER BY CASE WHEN chapter_id = $2 THEN 0 ELSE 1 END, word_count DESC, updated_at DESC
+			 LIMIT 3`,
+			schoolID, resolvedChID, resolvedTBID,
 		)
 		if err == nil {
-			defer rows.Close()
 			for rows.Next() {
 				var id, name string
 				if err := rows.Scan(&id, &name); err == nil {
@@ -214,6 +220,31 @@ func (r *AIRepository) BuildCoursewareContext(
 					}
 				}
 			}
+			rows.Close()
+		}
+
+		// 2) Built-in shared read-only textbook fallback (strictly restricted to builtin-textbooks/% keys;
+		//    never exposes another school's private teacher courseware under schools/<otherSchool>/...).
+		if len(docIDs) == 0 && resolvedTBID != "" {
+			var id, name string
+			err := r.pool.QueryRow(ctx,
+				`SELECT id, filename FROM textbook_documents
+				 WHERE textbook_id = $1
+				   AND source_type = 'textbook'
+				   AND r2_key LIKE 'builtin-textbooks/%'
+				   AND parse_status = 'ready'
+				   AND word_count > 0
+				 ORDER BY word_count DESC, updated_at DESC
+				 LIMIT 1`,
+				resolvedTBID,
+			).Scan(&id, &name)
+			if err == nil && id != "" {
+				if _, ok := seenDoc[id]; !ok {
+					seenDoc[id] = struct{}{}
+					docIDs = append(docIDs, id)
+					docNames[id] = name
+				}
+			}
 		}
 	}
 
@@ -221,38 +252,94 @@ func (r *AIRepository) BuildCoursewareContext(
 		return "", nil
 	}
 
+	resolvedChID := strings.TrimSpace(chapterID)
 	var sb strings.Builder
 	for _, docID := range docIDs {
-		rows, err := r.pool.Query(ctx,
-			`SELECT page_number, heading, content, notes_text
-			 FROM textbook_document_chunks
-			 WHERE document_id = $1
-			 ORDER BY chunk_index ASC LIMIT 12`,
-			docID,
-		)
-		if err != nil {
-			continue
+		var rows pgx.Rows
+		var err error
+		if resolvedChID != "" {
+			// Prioritize chunks explicitly bound to this chapter (or its child sections) or matching its page range
+			rows, err = r.pool.Query(ctx,
+				`SELECT c.page_number, c.heading, c.content, c.notes_text
+				 FROM textbook_document_chunks c
+				 LEFT JOIN textbook_chapters tc ON tc.id = $2
+				 WHERE c.document_id = $1
+				   AND (
+				     c.chapter_id = $2
+				     OR c.chapter_id IN (SELECT id FROM textbook_chapters WHERE parent_id = $2)
+				     OR (c.chapter_id IS NULL AND tc.start_page IS NOT NULL AND tc.start_page > 0
+				         AND c.page_number >= tc.start_page
+				         AND (tc.end_page IS NULL OR c.page_number <= tc.end_page))
+				   )
+				 ORDER BY c.chunk_index ASC
+				 LIMIT 12`,
+				docID, resolvedChID,
+			)
 		}
-		sb.WriteString(fmt.Sprintf("[Document: %s]\n", docNames[docID]))
-		for rows.Next() {
-			var page int
-			var heading, content, notes string
-			if err := rows.Scan(&page, &heading, &content, &notes); err == nil {
-				if heading != "" {
-					sb.WriteString(fmt.Sprintf("## %s (p.%d)\n", heading, page))
+
+		wroteAny := false
+		if err == nil && rows != nil {
+			for rows.Next() {
+				var page int
+				var heading, content, notes string
+				if err := rows.Scan(&page, &heading, &content, &notes); err == nil {
+					if !wroteAny {
+						sb.WriteString(fmt.Sprintf("[Document: %s]\n", docNames[docID]))
+						wroteAny = true
+					}
+					if heading != "" {
+						sb.WriteString(fmt.Sprintf("## %s (p.%d)\n", heading, page))
+					}
+					if content != "" {
+						sb.WriteString(content + "\n")
+					}
+					if notes != "" {
+						sb.WriteString("Notes: " + notes + "\n")
+					}
 				}
-				if content != "" {
-					sb.WriteString(content + "\n")
-				}
-				if notes != "" {
-					sb.WriteString("Notes: " + notes + "\n")
+				if sb.Len() >= maxChars {
+					break
 				}
 			}
-			if sb.Len() >= maxChars {
-				break
+			rows.Close()
+		}
+
+		// Fallback to general sequential chunks only if chapter-scoped query yielded nothing
+		if !wroteAny && sb.Len() < maxChars {
+			fallbackRows, fbErr := r.pool.Query(ctx,
+				`SELECT page_number, heading, content, notes_text
+				 FROM textbook_document_chunks
+				 WHERE document_id = $1
+				 ORDER BY chunk_index ASC LIMIT 12`,
+				docID,
+			)
+			if fbErr == nil {
+				for fallbackRows.Next() {
+					var page int
+					var heading, content, notes string
+					if err := fallbackRows.Scan(&page, &heading, &content, &notes); err == nil {
+						if !wroteAny {
+							sb.WriteString(fmt.Sprintf("[Document: %s]\n", docNames[docID]))
+							wroteAny = true
+						}
+						if heading != "" {
+							sb.WriteString(fmt.Sprintf("## %s (p.%d)\n", heading, page))
+						}
+						if content != "" {
+							sb.WriteString(content + "\n")
+						}
+						if notes != "" {
+							sb.WriteString("Notes: " + notes + "\n")
+						}
+					}
+					if sb.Len() >= maxChars {
+						break
+					}
+				}
+				fallbackRows.Close()
 			}
 		}
-		rows.Close()
+
 		if sb.Len() >= maxChars {
 			break
 		}
@@ -810,7 +897,7 @@ func (r *AIRepository) BuildTutorContextSummaryWithOptions(
 		}
 		var cwText string
 		if len(docIDsFromLive) > 0 {
-			cwText = r.buildDocumentExcerptByIDs(ctx, schoolID, docIDsFromLive, tutorCoursewareSectionLimit)
+			cwText = r.buildDocumentExcerptByIDs(ctx, schoolID, docIDsFromLive, chID, tutorCoursewareSectionLimit)
 		}
 		if cwText == "" && (tbID != "" || chID != "") {
 			cwText, _ = r.BuildCoursewareContext(ctx, schoolID, nil, tbID, chID, tutorCoursewareSectionLimit)
@@ -828,23 +915,37 @@ func (r *AIRepository) BuildTutorContextSummaryWithOptions(
 	}, MaxTutorContextRunes)
 }
 
-func (r *AIRepository) buildDocumentExcerptByIDs(ctx context.Context, schoolID string, docIDs []string, maxChars int) string {
+func (r *AIRepository) buildDocumentExcerptByIDs(ctx context.Context, schoolID string, docIDs []string, chapterID string, maxChars int) string {
 	if r.pool == nil || len(docIDs) == 0 {
 		return ""
 	}
 	if maxChars <= 0 {
 		maxChars = tutorCoursewareSectionLimit
 	}
+	resolvedChID := strings.TrimSpace(chapterID)
 	var sb strings.Builder
 	for _, docID := range docIDs {
 		var filename string
 		if err := r.pool.QueryRow(ctx, `SELECT filename FROM textbook_documents WHERE id = $1 AND ($2 = '' OR school_id = $2) LIMIT 1`, docID, schoolID).Scan(&filename); err != nil {
 			continue
 		}
-		rows, err := r.pool.Query(ctx,
-			`SELECT page_number, heading, content FROM textbook_document_chunks WHERE document_id = $1 ORDER BY chunk_index ASC LIMIT 6`,
-			docID,
-		)
+		var rows pgx.Rows
+		var err error
+		if resolvedChID != "" {
+			rows, err = r.pool.Query(ctx,
+				`SELECT page_number, heading, content
+				 FROM textbook_document_chunks
+				 WHERE document_id = $1
+				   AND (chapter_id = $2 OR chapter_id IN (SELECT id FROM textbook_chapters WHERE parent_id = $2))
+				 ORDER BY chunk_index ASC LIMIT 6`,
+				docID, resolvedChID,
+			)
+		} else {
+			rows, err = r.pool.Query(ctx,
+				`SELECT page_number, heading, content FROM textbook_document_chunks WHERE document_id = $1 ORDER BY chunk_index ASC LIMIT 6`,
+				docID,
+			)
+		}
 		if err != nil {
 			continue
 		}

@@ -47,6 +47,7 @@ type MistakeRow struct {
 	LastPracticedAt   *time.Time
 	TextbookID        *string
 	ChapterID         *string
+	SourcePage        *int
 	TextbookTitle     *string
 	TextbookTitleEn   *string
 	ChapterTitle      *string
@@ -69,7 +70,7 @@ const mistakeSelectCols = `
 	m.id, m.school_id, m.student_user_id, m.class_id, m.course_id, m.assignment_id, m.submission_id,
 	m.subject, m.knowledge_point, m.question_text, m.student_answer, m.correct_answer, m.error_reason,
 	m.difficulty, m.mastery_status, m.notes, m.source_type, m.practice_count, m.last_practiced_at,
-	m.textbook_id, m.chapter_id, tb.title_zh, tb.title_en, tc.title_zh, tc.title_en, m.image_key, m.due_at,
+	m.textbook_id, m.chapter_id, m.source_page, tb.title_zh, tb.title_en, tc.title_zh, tc.title_en, m.image_key, m.due_at,
 	m.fsrs_state, m.fsrs_stability, m.fsrs_difficulty, m.fsrs_reps, m.fsrs_lapses,
 	m.fsrs_scheduled_days, m.fsrs_learning_steps, m.fsrs_last_review_at,
 	m.created_at, m.updated_at
@@ -87,7 +88,7 @@ func scanMistakeRow(row pgx.Row) (*MistakeRow, error) {
 		&m.ID, &m.SchoolID, &m.StudentUserID, &m.ClassID, &m.CourseID, &m.AssignmentID, &m.SubmissionID,
 		&m.Subject, &m.KnowledgePoint, &m.QuestionText, &m.StudentAnswer, &m.CorrectAnswer, &m.ErrorReason,
 		&m.Difficulty, &m.MasteryStatus, &m.Notes, &m.SourceType, &m.PracticeCount, &m.LastPracticedAt,
-		&m.TextbookID, &m.ChapterID, &m.TextbookTitle, &m.TextbookTitleEn, &m.ChapterTitle, &m.ChapterTitleEn, &m.ImageKey, &m.DueAt,
+		&m.TextbookID, &m.ChapterID, &m.SourcePage, &m.TextbookTitle, &m.TextbookTitleEn, &m.ChapterTitle, &m.ChapterTitleEn, &m.ImageKey, &m.DueAt,
 		&m.FSRSState, &m.FSRSStability, &m.FSRSDifficulty, &m.FSRSReps, &m.FSRSLapses,
 		&m.FSRSScheduledDays, &m.FSRSLearningSteps, &m.FSRSLastReviewAt,
 		&m.CreatedAt, &m.UpdatedAt,

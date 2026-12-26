@@ -128,7 +128,10 @@ export function StudentWorkspace({
   const [targetAssignmentId, setTargetAssignmentId] = useState<string | null>(null);
   const [targetTextbookSelection, setTargetTextbookSelection] = useState<{
     textbookId?: string | null;
+    chapterId?: string | null;
+    pageNumber?: number | null;
     subjectCode?: string | null;
+    autoOpenReader?: boolean;
   } | null>(null);
   const [targetMistakeViewMode, setTargetMistakeViewMode] = useState<"all" | "due" | undefined>(
     undefined,
@@ -1251,7 +1254,10 @@ export function StudentWorkspace({
             role="student"
             currentUserId={dashboard.currentUser.id}
             initialTextbookId={targetTextbookSelection?.textbookId}
+            initialChapterId={targetTextbookSelection?.chapterId}
+            initialPageNumber={targetTextbookSelection?.pageNumber}
             initialSubjectCode={targetTextbookSelection?.subjectCode}
+            autoOpenReader={targetTextbookSelection?.autoOpenReader}
             onConsumeInitialSelection={() => setTargetTextbookSelection(null)}
             onStartTutor={({ textbook, chapter, knowledgePoint }) => {
               const tbTitle = pick(textbook.titleZh, textbook.titleEn);
@@ -1330,6 +1336,16 @@ export function StudentWorkspace({
               onConsumeInitialViewMode={() => setTargetMistakeViewMode(undefined)}
               onRefresh={handleRefreshAll}
               onStartTutor={handleStartTutor}
+              onOpenTextbookPage={({ textbookId, chapterId, pageNumber, subjectCode }) => {
+                setTargetTextbookSelection({
+                  textbookId,
+                  chapterId: chapterId ?? null,
+                  pageNumber: pageNumber ?? null,
+                  subjectCode: subjectCode ?? null,
+                  autoOpenReader: true,
+                });
+                onChangeTab?.("textbooks");
+              }}
               focusMode={focusMode}
               onSetTransientFocusMode={setTransientFocusActive}
             />
@@ -1357,8 +1373,13 @@ export function StudentWorkspace({
         <Suspense fallback={<CardListSkeleton count={3} />}>
           <ContentFadeIn>
             <StudentProgressPanel
-              onOpenTextbookChapter={({ textbookId, subjectCode }) => {
-                setTargetTextbookSelection({ textbookId, subjectCode });
+              onOpenTextbookChapter={({ textbookId, chapterId, subjectCode }) => {
+                setTargetTextbookSelection({
+                  textbookId: textbookId ?? null,
+                  chapterId: chapterId ?? null,
+                  subjectCode: subjectCode ?? null,
+                  autoOpenReader: Boolean(textbookId),
+                });
                 onChangeTab?.("textbooks");
               }}
               onStartTutor={handleStartTutor}

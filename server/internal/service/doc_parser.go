@@ -413,21 +413,32 @@ func ParseDocumentBytes(data []byte, filename, mimeType string) (ParsedDocumentO
 		return ParsePlainTextBytes(data, filename), nil
 	}
 	if lowerMime == "application/pdf" || strings.HasSuffix(lowerName, ".pdf") {
-		// Lightweight PDF page count detection (client-side pdf.js typically supplies preparsedChunks)
-		pageCount := max(bytes.Count(data, []byte("/Type /Page"))-bytes.Count(data, []byte("/Type /Pages")), 1)
-		scanned := make([]int, 0, pageCount)
-		limit := min(pageCount, MaxPDFParsePages)
-		for i := 1; i <= limit; i++ {
-			scanned = append(scanned, i)
+		extracted := ExtractPDFTextPages(data, MaxPDFParsePages)
+		chunks := make([]PreparsedChunkInput, 0, len(extracted.Pages))
+		outline := make([]DocumentOutlineItem, 0)
+		for _, pg := range extracted.Pages {
+			if pg.IsScanned || strings.TrimSpace(pg.Text) == "" {
+				continue
+			}
+			heading := fmt.Sprintf("%s · 第 %d 页", filename, pg.PageNumber)
+			chunks = append(chunks, PreparsedChunkInput{
+				PageNumber: pg.PageNumber,
+				Heading:    heading,
+				Content:    pg.Text,
+			})
+		}
+		scanned := extracted.ScannedPages
+		if scanned == nil {
+			scanned = []int{}
 		}
 		return ParsedDocumentOutput{
-			PageCount:    pageCount,
-			IsScanned:    true,
+			PageCount:    max(extracted.PageCount, 1),
+			IsScanned:    extracted.IsScanned,
 			ScannedPages: scanned,
-			Outline:      []DocumentOutlineItem{},
-			Chunks:       []PreparsedChunkInput{},
-			SummaryText:  "",
-			WordCount:    0,
+			Outline:      outline,
+			Chunks:       chunks,
+			SummaryText:  BuildSummaryFromChunks(chunks, 280),
+			WordCount:    extracted.WordCount,
 		}, nil
 	}
 

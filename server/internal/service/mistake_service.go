@@ -82,6 +82,7 @@ func formatMistakeItem(m repository.MistakeRow, now time.Time) map[string]any {
 		"lastPracticedAt": repository.FormatISOPtr(m.LastPracticedAt),
 		"textbookId":      m.TextbookID,
 		"chapterId":       m.ChapterID,
+		"sourcePage":      m.SourcePage,
 		"textbookTitle":   m.TextbookTitle,
 		"textbookTitleEn": m.TextbookTitleEn,
 		"chapterTitle":    m.ChapterTitle,
@@ -182,6 +183,7 @@ type MistakeInput struct {
 	Notes          string  `json:"notes"`
 	TextbookID     *string `json:"textbookId"`
 	ChapterID      *string `json:"chapterId"`
+	SourcePage     *int    `json:"sourcePage"`
 	ImageKey       *string `json:"imageKey"`
 }
 
@@ -200,6 +202,11 @@ func (s *MistakeService) CreateMistake(ctx context.Context, student *auth.AuthUs
 	if mastery != "unmastered" && mastery != "reviewing" && mastery != "mastered" {
 		mastery = "unmastered"
 	}
+	var sourcePage *int
+	if in.SourcePage != nil && *in.SourcePage > 0 {
+		p := *in.SourcePage
+		sourcePage = &p
+	}
 
 	id := auth.NewID("mst", 10)
 	now := time.Now().UTC()
@@ -209,18 +216,18 @@ func (s *MistakeService) CreateMistake(ctx context.Context, student *auth.AuthUs
 		   id, school_id, student_user_id, class_id, course_id, assignment_id, submission_id,
 		   subject, knowledge_point, question_text, student_answer, correct_answer, error_reason,
 		   difficulty, mastery_status, notes, source_type, practice_count,
-		   textbook_id, chapter_id, image_key, due_at, created_at, updated_at
-		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, 'manual', 0, $17, $18, $19, $20, $20, $20)`,
+		   textbook_id, chapter_id, source_page, image_key, due_at, created_at, updated_at
+		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, 'manual', 0, $17, $18, $19, $20, $21, $21, $21)`,
 		id, student.SchoolID, student.ID, in.ClassID, in.CourseID, in.AssignmentID, in.SubmissionID,
 		subj, kp, qText, strings.TrimSpace(in.StudentAnswer), strings.TrimSpace(in.CorrectAnswer),
 		strings.TrimSpace(in.ErrorReason), diff, mastery, strings.TrimSpace(in.Notes),
-		in.TextbookID, in.ChapterID, in.ImageKey, now,
+		in.TextbookID, in.ChapterID, sourcePage, in.ImageKey, now,
 	)
 	if err != nil {
 		return nil, apierror.Internal("Failed to create mistake entry")
 	}
 	// Non-blocking negative BKT observation when student logs a new mistake
-	s.updateBKTForKnowledgePoint(ctx, student, "", kp, subj, false)
+	s.updateBKTForKnowledgePoint(ctx, student, "", kp, subj, derefStr(in.TextbookID), derefStr(in.ChapterID), false)
 
 	row, err := s.repo.GetMistakeByID(ctx, id)
 	if err != nil {
@@ -545,8 +552,8 @@ func (s *MistakeService) ReviewMistake(ctx context.Context, student *auth.AuthUs
 		return nil, err
 	}
 
-	// Best-effort BKT mastery update if a knowledge_node matches this mistake's knowledgePoint
-	s.updateBKTForKnowledgePoint(ctx, student, "", existing.KnowledgePoint, existing.Subject, rating >= FSRSRatingGood)
+	// Best-effort BKT mastery update if a knowledge_node matches this mistake's knowledgePoint or chapter
+	s.updateBKTForKnowledgePoint(ctx, student, "", existing.KnowledgePoint, existing.Subject, derefStr(existing.TextbookID), derefStr(existing.ChapterID), rating >= FSRSRatingGood)
 
 	updated, err := s.repo.GetMistakeByID(ctx, mistakeID)
 	if err != nil {
@@ -662,8 +669,8 @@ func (s *MistakeService) UndoReviewMistake(ctx context.Context, student *auth.Au
 	}, nil
 }
 
-func (s *MistakeService) updateBKTForKnowledgePoint(ctx context.Context, student *auth.AuthUser, nodeID, kp, subject string, isCorrect bool) {
-	if strings.TrimSpace(nodeID) == "" && strings.TrimSpace(kp) == "" {
+func (s *MistakeService) updateBKTForKnowledgePoint(ctx context.Context, student *auth.AuthUser, nodeID, kp, subject, textbookID, chapterID string, isCorrect bool) {
+	if strings.TrimSpace(nodeID) == "" && strings.TrimSpace(kp) == "" && strings.TrimSpace(chapterID) == "" {
 		return
 	}
 	RecordKnowledgeObservationsBestEffort(ctx, s.repo.Pool(), []KnowledgeObservationInput{{
@@ -672,6 +679,8 @@ func (s *MistakeService) updateBKTForKnowledgePoint(ctx context.Context, student
 		NodeID:             nodeID,
 		KnowledgePointName: kp,
 		Subject:            subject,
+		TextbookID:         textbookID,
+		ChapterID:          chapterID,
 		Source:             "mistake",
 		IsCorrect:          isCorrect,
 	}}, "mistake")
@@ -1381,12 +1390,14 @@ func (s *MistakeService) SubmitPracticeSession(ctx context.Context, student *aut
 					kp = strings.TrimSpace(chapterTitle)
 				}
 			}
-			if kp != "" {
+			if kp != "" || (sess.ChapterID != nil && strings.TrimSpace(*sess.ChapterID) != "") {
 				if obs, obsErr := RecordKnowledgeObservation(ctx, s.repo.Pool(), KnowledgeObservationInput{
 					StudentID:          student.ID,
 					SchoolID:           student.SchoolID,
 					KnowledgePointName: kp,
 					Subject:            sess.Subject,
+					TextbookID:         derefStr(sess.TextbookID),
+					ChapterID:          derefStr(sess.ChapterID),
 					IdempotencyKey:     "practice_session:" + sessionID,
 					Source:             "practice_session",
 					IsCorrect:          ratio >= PracticeSessionCorrectThreshold,

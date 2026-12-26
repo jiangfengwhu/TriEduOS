@@ -7,6 +7,7 @@ set -euo pipefail
 
 STORAGE_DIR="${TRIEDUOS_STORAGE_DIR:-data/storage}"
 TARGET_DIR="${STORAGE_DIR%/}/builtin-textbooks"
+MIRROR_BASE_URL="${TEXTBOOK_PDF_MIRROR_BASE_URL:-}"
 GDRIVE_BASE_URL="${TEXTBOOK_GDRIVE_BASE_URL:-https://drive.usercontent.google.com/download}"
 FORCE_SYNC=0
 
@@ -122,7 +123,11 @@ for entry in "${BOOKS[@]}"; do
   fi
 
   tmp_file="$(mktemp "${TARGET_DIR}/.sync-${tb_id}.XXXXXX")"
-  url="${GDRIVE_BASE_URL}?id=${gdrive_id}&export=download&confirm=t"
+  if [ -n "${MIRROR_BASE_URL}" ]; then
+    url="${MIRROR_BASE_URL%/}/${tb_id}.pdf"
+  else
+    url="${GDRIVE_BASE_URL}?id=${gdrive_id}&export=download&confirm=t"
+  fi
   echo "[DOWN] ${tb_id} -> ${filename} (expected ${expected_size} bytes)"
 
   if curl -fsSL --retry 3 --retry-delay 2 --max-time 300 -o "${tmp_file}" "${url}"; then

@@ -111,6 +111,8 @@ type TextbookChapter struct {
 	LearningObjectives string            `json:"learningObjectives"`
 	KeyPoints          []string          `json:"keyPoints"`
 	CurriculumStandard string            `json:"curriculumStandard"`
+	StartPage          *int              `json:"startPage,omitempty"`
+	EndPage            *int              `json:"endPage,omitempty"`
 	Children           []TextbookChapter `json:"children"`
 }
 
@@ -342,7 +344,7 @@ func (r *TextbookRepository) GetTextbookDetail(ctx context.Context, textbookID s
 	rows, err := r.pool.Query(
 		ctx,
 		`SELECT id, textbook_id, parent_id, sort_order, node_type, code, title_zh, title_en,
-		        learning_objectives, key_points_json, curriculum_standard
+		        learning_objectives, key_points_json, curriculum_standard, start_page, end_page
 		 FROM textbook_chapters
 		 WHERE textbook_id = $1
 		 ORDER BY sort_order ASC, id ASC`,
@@ -362,6 +364,7 @@ func (r *TextbookRepository) GetTextbookDetail(ctx context.Context, textbookID s
 		if rows.Scan(
 			&ch.ID, &ch.TextbookID, &ch.ParentID, &ch.SortOrder, &ch.NodeType, &ch.Code,
 			&ch.TitleZh, &ch.TitleEn, &ch.LearningObjectives, &kpJSON, &ch.CurriculumStandard,
+			&ch.StartPage, &ch.EndPage,
 		) == nil {
 			ch.KeyPoints = make([]string, 0)
 			_ = json.Unmarshal([]byte(kpJSON), &ch.KeyPoints)

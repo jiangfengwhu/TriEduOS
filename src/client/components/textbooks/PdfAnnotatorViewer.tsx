@@ -47,9 +47,14 @@ import type {
   DocumentAnnotationRectBox,
   DocumentOutlineItem,
   TextbookAnnotationItem,
+  TextbookChapterNode,
   TextbookDocumentDetailResponse,
   WorkspaceRole,
 } from "../../../shared/types";
+import {
+  flattenTextbookChapters,
+  resolveChapterForPage,
+} from "../../../shared/textbook-chapter-utils";
 import {
   useOptionalGlobalAgentActions,
   useOptionalGlobalAgentShell,
@@ -1078,9 +1083,14 @@ export interface PdfAnnotatorTextbookMeta {
   subjectCode?: string;
 }
 
+export { flattenTextbookChapters, resolveChapterForPage };
+
 export interface PdfAnnotatorViewerProps {
   documentId: string;
   initialDetail?: TextbookDocumentDetailResponse | null;
+  initialPage?: number | null;
+  initialChapterId?: string | null;
+  chapters?: TextbookChapterNode[];
   role?: WorkspaceRole;
   textbookMeta?: PdfAnnotatorTextbookMeta;
   currentUserId?: string;
@@ -1094,6 +1104,9 @@ export interface PdfAnnotatorViewerProps {
 export default function PdfAnnotatorViewer({
   documentId,
   initialDetail = null,
+  initialPage = null,
+  initialChapterId = null,
+  chapters,
   role,
   textbookMeta,
   currentUserId,
@@ -1130,6 +1143,24 @@ export default function PdfAnnotatorViewer({
     Record<number, { width: number; height: number }>
   >({});
   const [mountedPages, setMountedPages] = useState<Set<number>>(() => new Set([1, 2, 3, 4]));
+  const flatChapters = useMemo(() => flattenTextbookChapters(chapters), [chapters]);
+  const initialTargetPage = useMemo(() => {
+    if (typeof initialPage === "number" && initialPage > 0) return Math.floor(initialPage);
+    if (initialChapterId) {
+      const found = flatChapters.find((ch) => ch.id === initialChapterId);
+      if (found && typeof found.startPage === "number" && found.startPage > 0) {
+        return Math.floor(found.startPage);
+      }
+    }
+    return null;
+  }, [flatChapters, initialChapterId, initialPage]);
+  const appliedInitialPageRef = useRef<string | null>(null);
+  const [mistakeModalDraft, setMistakeModalDraft] = useState<{
+    pageNumber: number;
+    questionText: string;
+    chapterId: string;
+    knowledgePoint: string;
+  } | null>(null);
   const lastDocumentIdRef = useRef<string>(documentId);
   const pageNumberRef = useRef<number>(1);
   const intersectingPagesRef = useRef<Set<number>>(new Set([1, 2, 3]));
@@ -1456,6 +1487,25 @@ export default function PdfAnnotatorViewer({
   );
 
   // Sync current page indicator while user continuously scrolls vertically across pages
+  useEffect(() => {
+    if (!initialTargetPage || initialTargetPage <= 1 || !pdfNumPages || pdfNumPages < 1) return;
+    const key = `${documentId}:${initialTargetPage}:${initialChapterId ?? ""}`;
+    if (appliedInitialPageRef.current === key) return;
+    appliedInitialPageRef.current = key;
+    const clamped = Math.max(1, Math.min(pdfNumPages, initialTargetPage));
+    setMountedPages((prev) => {
+      const next = new Set(prev);
+      for (let p = Math.max(1, clamped - 1); p <= Math.min(pdfNumPages, clamped + 2); p += 1) {
+        next.add(p);
+      }
+      return next;
+    });
+    const timer = window.setTimeout(() => {
+      scrollToPage(clamped, "auto");
+    }, 80);
+    return () => window.clearTimeout(timer);
+  }, [documentId, initialChapterId, initialTargetPage, pdfNumPages, scrollToPage]);
+
   useEffect(() => {
     const container = mainScrollRef.current;
     if (!container || !isPdf || pdfLoadError || numPages <= 1) return;
@@ -1865,6 +1915,8 @@ export default function PdfAnnotatorViewer({
 
   function launchSocraticAI(excerpt: string, targetPage: number) {
     if (!detail || !agent) return;
+    const matchedChapter = resolveChapterForPage(flatChapters, targetPage);
+    const resolvedChapterId = matchedChapter?.id ?? initialChapterId ?? undefined;
     const prompt = isEn
       ? `I'm reading "${displayTitle}" (Page ${targetPage}). Please guide me step by step using Socratic questions without giving away direct answers:\n\n"${excerpt}"`
       : `我正在研读《${displayTitle}》第 ${targetPage} 页，对下面这段内容有疑问，请用苏格拉底启发式提问一步步引导我理解：\n\n“${excerpt}”`;
@@ -1875,6 +1927,7 @@ export default function PdfAnnotatorViewer({
       socraticContext: {
         title: displayTitle,
         textbookId: textbookMeta?.id || detail.document.textbookId || detail.document.id,
+        chapterId: resolvedChapterId,
         initialPrompt: prompt,
       },
       transientEntity: {
@@ -1884,6 +1937,7 @@ export default function PdfAnnotatorViewer({
         sublabel: isEn ? `Page ${targetPage}/${numPages}` : `第 ${targetPage}/${numPages} 页`,
         metadata: {
           pageNumber: targetPage,
+          chapterId: resolvedChapterId,
           selectedText: excerpt,
         },
       },
@@ -1896,18 +1950,46 @@ export default function PdfAnnotatorViewer({
     clearBrowserSelection();
   }
 
-  async function handleSaveToMistakeNotebook() {
+  function handleSaveToMistakeNotebook() {
     if (!detail || !pendingSelection || role !== "student") return;
     const targetPage = pendingSelection.pageNumber;
+    const matchedChapter = resolveChapterForPage(flatChapters, targetPage);
+    const defaultChapterId = matchedChapter?.id ?? initialChapterId ?? "";
+    const defaultKnowledgePoint =
+      matchedChapter?.keyPoints?.[0]?.trim() ||
+      (matchedChapter
+        ? isEn
+          ? matchedChapter.titleEn || matchedChapter.titleZh
+          : matchedChapter.titleZh || matchedChapter.titleEn
+        : "") ||
+      (isEn ? `${displayTitle} · Page ${targetPage}` : `《${displayTitle}》第 ${targetPage} 页`);
+
+    setMistakeModalDraft({
+      pageNumber: targetPage,
+      questionText: pendingSelection.text,
+      chapterId: defaultChapterId,
+      knowledgePoint: defaultKnowledgePoint,
+    });
+  }
+
+  async function handleConfirmSaveMistake(e?: SubmitEvent<HTMLFormElement>) {
+    e?.preventDefault();
+    if (!detail || !mistakeModalDraft || role !== "student") return;
+    const targetPage = mistakeModalDraft.pageNumber;
+    const trimmedKp = mistakeModalDraft.knowledgePoint.trim();
+    if (!trimmedKp) {
+      toast.error(isEn ? "Please enter a knowledge point" : "请填写知识点名称");
+      return;
+    }
     setSavingMistake(true);
     try {
       await createStudentMistake({
         textbookId: textbookMeta?.id ?? detail.document.textbookId ?? null,
+        chapterId: mistakeModalDraft.chapterId || null,
+        sourcePage: targetPage,
         subject: textbookMeta?.subject || (isEn ? "Textbook Study" : "教材研读"),
-        knowledgePoint: isEn
-          ? `${displayTitle} · Page ${targetPage}`
-          : `《${displayTitle}》第 ${targetPage} 页`,
-        questionText: pendingSelection.text,
+        knowledgePoint: trimmedKp,
+        questionText: mistakeModalDraft.questionText,
         notes: isEn
           ? `Collected from PDF reader (Page ${targetPage}/${numPages})`
           : `来自电子教材研读工作台第 ${targetPage}/${numPages} 页摘录`,
@@ -1917,6 +1999,7 @@ export default function PdfAnnotatorViewer({
       toast.success(
         isEn ? "Saved to Mistake Notebook" : "已收录到错题本，便于后续复习巩固",
       );
+      setMistakeModalDraft(null);
       clearBrowserSelection();
     } catch (err) {
       toast.error(
@@ -3057,6 +3140,152 @@ export default function PdfAnnotatorViewer({
             </div>
           )}
         </div>
+      )}
+
+      {mistakeModalDraft && (
+        <Dialog
+          open={Boolean(mistakeModalDraft)}
+          onClose={() => {
+            if (!savingMistake) setMistakeModalDraft(null);
+          }}
+          aria-label={isEn ? "Save to Mistake Notebook" : "收录到错题本"}
+          panelClassName="w-full max-w-md rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-5 shadow-xl"
+        >
+          <form onSubmit={(e) => void handleConfirmSaveMistake(e)} className="space-y-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <BookmarkPlus className="h-4 w-4 text-[var(--role-primary)]" />
+                <h3 className="text-sm font-semibold text-[var(--ink-primary)]">
+                  {isEn ? "Save Selection to Mistake Notebook" : "收录摘录到错题本"}
+                </h3>
+              </div>
+              <span className="rounded-full bg-[var(--role-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--role-soft-ink)]">
+                {isEn
+                  ? `Page ${mistakeModalDraft.pageNumber}`
+                  : `第 ${mistakeModalDraft.pageNumber} 页`}
+              </span>
+            </div>
+
+            <div className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-2.5 text-xs text-[var(--ink-secondary)] line-clamp-3">
+              {mistakeModalDraft.questionText}
+            </div>
+
+            {flatChapters.length > 0 && (
+              <div className="space-y-1">
+                <label
+                  htmlFor="pdf-mistake-chapter-select"
+                  className="block text-xs font-medium text-[var(--ink-secondary)]"
+                >
+                  {isEn ? "Textbook Chapter (Auto-matched)" : "所属教材章节（已按页码自动匹配，可调整）"}
+                </label>
+                <select
+                  id="pdf-mistake-chapter-select"
+                  value={mistakeModalDraft.chapterId}
+                  onChange={(e) => {
+                    const nextChapterId = e.target.value;
+                    const chosen = flatChapters.find((c) => c.id === nextChapterId);
+                    setMistakeModalDraft((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            chapterId: nextChapterId,
+                            knowledgePoint:
+                              chosen?.keyPoints?.[0]?.trim() ||
+                              (chosen
+                                ? isEn
+                                  ? chosen.titleEn || chosen.titleZh
+                                  : chosen.titleZh || chosen.titleEn
+                                : prev.knowledgePoint),
+                          }
+                        : null,
+                    );
+                  }}
+                  className="w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                >
+                  <option value="">{isEn ? "Unassigned chapter" : "暂不指定章节"}</option>
+                  {flatChapters.map((ch) => (
+                    <option key={ch.id} value={ch.id}>
+                      {ch.nodeType === "section" ? "  └ " : ""}
+                      {ch.code ? `${ch.code} ` : ""}
+                      {isEn ? ch.titleEn || ch.titleZh : ch.titleZh || ch.titleEn}
+                      {typeof ch.startPage === "number" && ch.startPage > 0
+                        ? ` (p.${ch.startPage})`
+                        : ""}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="pdf-mistake-kp-input"
+                className="block text-xs font-medium text-[var(--ink-secondary)]"
+              >
+                {isEn ? "Knowledge Point" : "核心知识点（可编辑）"}
+              </label>
+              <input
+                id="pdf-mistake-kp-input"
+                type="text"
+                value={mistakeModalDraft.knowledgePoint}
+                onChange={(e) =>
+                  setMistakeModalDraft((prev) =>
+                    prev ? { ...prev, knowledgePoint: e.target.value } : null,
+                  )
+                }
+                placeholder={isEn ? "Enter knowledge point..." : "输入知识点名称…"}
+                className="w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+              />
+              {(() => {
+                const selectedChapter = flatChapters.find(
+                  (c) => c.id === mistakeModalDraft.chapterId,
+                );
+                if (!selectedChapter?.keyPoints?.length) return null;
+                return (
+                  <div className="flex flex-wrap gap-1.5 pt-0.5">
+                    {selectedChapter.keyPoints.slice(0, 6).map((kp) => (
+                      <button
+                        key={kp}
+                        type="button"
+                        onClick={() =>
+                          setMistakeModalDraft((prev) =>
+                            prev ? { ...prev, knowledgePoint: kp } : null,
+                          )
+                        }
+                        className={`rounded-full px-2 py-0.5 text-[11px] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                          mistakeModalDraft.knowledgePoint === kp
+                            ? "bg-[var(--role-primary)] text-white"
+                            : "bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:bg-[var(--role-soft)] hover:text-[var(--role-soft-ink)]"
+                        }`}
+                      >
+                        {kp}
+                      </button>
+                    ))}
+                  </div>
+                );
+              })()}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={savingMistake}
+                onClick={() => setMistakeModalDraft(null)}
+                className="rounded-lg border border-[var(--surface-border)] px-3 py-1.5 text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              >
+                {isEn ? "Cancel" : "取消"}
+              </button>
+              <button
+                type="submit"
+                disabled={savingMistake || !mistakeModalDraft.knowledgePoint.trim()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--role-primary)] px-3.5 py-1.5 text-xs font-semibold text-white transition hover:opacity-90 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              >
+                {savingMistake && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {isEn ? "Save to Notebook" : "确认收录错题"}
+              </button>
+            </div>
+          </form>
+        </Dialog>
       )}
     </Dialog>
   );

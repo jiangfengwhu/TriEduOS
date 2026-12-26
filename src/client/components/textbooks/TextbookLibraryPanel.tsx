@@ -177,7 +177,10 @@ interface TextbookLibraryPanelProps {
   studentId?: string;
   weakKnowledgePoints?: string[];
   initialTextbookId?: string | null;
+  initialChapterId?: string | null;
+  initialPageNumber?: number | null;
   initialSubjectCode?: string | null;
+  autoOpenReader?: boolean;
   onConsumeInitialSelection?: () => void;
   onPrepLesson?: (payload: TextbookPrepLaunchPayload) => void;
   onAssignFromChapter?: (payload: TextbookPrepLaunchPayload) => void;
@@ -209,6 +212,9 @@ export const SUBJECT_OPTIONS: Array<{ code: string; zh: string; en: string }> = 
 interface ActiveReaderSession {
   documentId: string;
   initialDetail?: TextbookDocumentDetailResponse | null;
+  initialPage?: number | null;
+  initialChapterId?: string | null;
+  chapters?: TextbookChapterNode[];
   textbookMeta?: {
     id?: string;
     title?: string;
@@ -225,7 +231,10 @@ export function TextbookLibraryPanel({
   studentId,
   weakKnowledgePoints = [],
   initialTextbookId,
+  initialChapterId,
+  initialPageNumber,
   initialSubjectCode,
+  autoOpenReader = false,
   onConsumeInitialSelection,
   onPrepLesson,
   onAssignFromChapter,
@@ -238,6 +247,11 @@ export function TextbookLibraryPanel({
   const isEn = locale === "en";
   const confirm = useConfirm();
   const detailRef = useRef<HTMLDivElement | null>(null);
+  const pendingAutoOpenRef = useRef<{
+    textbookId: string;
+    chapterId?: string | null;
+    pageNumber?: number | null;
+  } | null>(null);
   const practiceModalTitleId = useId();
   const catalogModalTitleId = useId();
 
@@ -463,15 +477,27 @@ export function TextbookLibraryPanel({
     return () => controller.abort();
   }, [selectedTextbookId, loadTextbookDocs]);
 
-  async function handleOpenBuiltinReader(tb: TextbookSummary) {
+  async function handleOpenBuiltinReader(
+    tb: TextbookSummary,
+    opts?: {
+      initialPage?: number | null;
+      initialChapterId?: string | null;
+      chapters?: TextbookChapterNode[];
+    },
+  ) {
     if (!tb.hasPdf) return;
     setOpeningReaderId(tb.id);
     setSelectedTextbookId(tb.id);
     try {
       const readerDetail = await openBuiltinTextbookReaderApi(tb.id);
+      const resolvedChapters =
+        opts?.chapters ?? (detail && detail.textbook.id === tb.id ? detail.chapters : undefined);
       setActiveReader({
         documentId: readerDetail.document.id,
         initialDetail: readerDetail,
+        initialPage: opts?.initialPage ?? null,
+        initialChapterId: opts?.initialChapterId ?? null,
+        chapters: resolvedChapters,
         textbookMeta: {
           id: tb.id,
           title: pick(tb.titleZh, tb.titleEn),
@@ -856,9 +882,36 @@ export function TextbookLibraryPanel({
     }
     if (initialTextbookId) {
       setSelectedTextbookId(initialTextbookId);
+      if (autoOpenReader) {
+        pendingAutoOpenRef.current = {
+          textbookId: initialTextbookId,
+          chapterId: initialChapterId ?? null,
+          pageNumber: initialPageNumber ?? null,
+        };
+      }
     }
     onConsumeInitialSelection?.();
-  }, [initialTextbookId, initialSubjectCode, onConsumeInitialSelection]);
+  }, [
+    autoOpenReader,
+    initialChapterId,
+    initialPageNumber,
+    initialSubjectCode,
+    initialTextbookId,
+    onConsumeInitialSelection,
+  ]);
+
+  useEffect(() => {
+    const pending = pendingAutoOpenRef.current;
+    if (!pending || !detail || detail.textbook.id !== pending.textbookId) return;
+    pendingAutoOpenRef.current = null;
+    if (detail.textbook.hasPdf) {
+      void handleOpenBuiltinReader(detail.textbook, {
+        initialPage: pending.pageNumber,
+        initialChapterId: pending.chapterId,
+        chapters: detail.chapters,
+      });
+    }
+  }, [detail]);
 
   function handleSelectTextbookCard(tbId: string) {
     setSelectedTextbookId(tbId);
@@ -2934,6 +2987,9 @@ export function TextbookLibraryPanel({
             <LazyPdfAnnotatorViewer
               documentId={activeReader.documentId}
               initialDetail={activeReader.initialDetail}
+              initialPage={activeReader.initialPage}
+              initialChapterId={activeReader.initialChapterId}
+              chapters={activeReader.chapters}
               role={role}
               textbookMeta={activeReader.textbookMeta}
               currentUserId={currentUserId}

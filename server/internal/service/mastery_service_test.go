@@ -390,3 +390,105 @@ func TestBKTIntegrityAndStudentHubOverrides_PG16(t *testing.T) {
 	}
 }
 
+func TestGrade9KnowledgeNodeResolutionAndAutoCreate_PG16(t *testing.T) {
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL not set; skipping PostgreSQL 16 Grade 9 BKT integration test")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatalf("connect db: %v", err)
+	}
+	defer pool.Close()
+
+	if _, err := db.RunMigrations(ctx, pool, "../../migrations"); err != nil {
+		t.Fatalf("run migrations: %v", err)
+	}
+
+	var schoolID, studentID string
+	if err := pool.QueryRow(ctx, `SELECT id, school_id FROM users WHERE role = 'student' LIMIT 1`).Scan(&studentID, &schoolID); err != nil {
+		t.Fatalf("load demo student: %v", err)
+	}
+
+	// 1. Seeded Grade 9 chapter (ch_pep_g9_m1_u22) must resolve to a valid knowledge_node and update mastery
+	var g9ChapterID, g9TextbookID string
+	if err := pool.QueryRow(ctx,
+		`SELECT id, textbook_id FROM textbook_chapters WHERE textbook_id = 'tb_pep_g9_math_1' AND id = 'ch_pep_g9_m1_u22' LIMIT 1`,
+	).Scan(&g9ChapterID, &g9TextbookID); err != nil {
+		t.Fatalf("load seeded Grade 9 chapter: %v", err)
+	}
+
+	res, err := RecordKnowledgeObservation(ctx, pool, KnowledgeObservationInput{
+		StudentID:          studentID,
+		SchoolID:           schoolID,
+		Subject:            "math",
+		TextbookID:         g9TextbookID,
+		ChapterID:          g9ChapterID,
+		KnowledgePointName: "二次函数顶点式应用题（非精确命名兜底测试）",
+		IsCorrect:          true,
+		Source:             "mistake_review",
+	})
+	if err != nil {
+		t.Fatalf("RecordKnowledgeObservation Grade 9 chapter: %v", err)
+	}
+	if res == nil || res.NodeID == "" {
+		t.Fatalf("expected non-nil MasteryUpdateResult for Grade 9 chapter %s, got %+v", g9ChapterID, res)
+	}
+	if res.Attempts < 1 {
+		t.Fatalf("expected attempts >= 1 after BKT update, got %+v", res)
+	}
+
+	// 2. Unmapped chapter without pre-existing knowledge_nodes row should idempotently auto-create 'kn_' || chapter_id
+	tempChapterID := "ch_test_autocreate_" + auth.NewID("g9", 6)
+	_, err = pool.Exec(ctx,
+		`INSERT INTO textbook_chapters (id, textbook_id, parent_id, code, title_zh, title_en, node_type, sort_order)
+		 VALUES ($1, $2, NULL, '测试章', '测试自动补建知识点', 'Auto-created KP Test', 'unit', 999)`,
+		tempChapterID, g9TextbookID,
+	)
+	if err != nil {
+		t.Fatalf("insert temp chapter: %v", err)
+	}
+	expectedAutoNodeID := "kn_" + tempChapterID
+	defer func() {
+		_, _ = pool.Exec(ctx, `DELETE FROM student_knowledge_mastery WHERE node_id = $1`, expectedAutoNodeID)
+		_, _ = pool.Exec(ctx, `DELETE FROM knowledge_nodes WHERE id = $1`, expectedAutoNodeID)
+		_, _ = pool.Exec(ctx, `DELETE FROM textbook_chapters WHERE id = $1`, tempChapterID)
+	}()
+
+	autoRes1, err := RecordKnowledgeObservation(ctx, pool, KnowledgeObservationInput{
+		StudentID:          studentID,
+		SchoolID:           schoolID,
+		Subject:            "math",
+		TextbookID:         g9TextbookID,
+		ChapterID:          tempChapterID,
+		KnowledgePointName: "完全未知的自定义错题标签",
+		IsCorrect:          false,
+		Source:             "mistake_create",
+	})
+	if err != nil {
+		t.Fatalf("first auto-create RecordKnowledgeObservation: %v", err)
+	}
+	if autoRes1 == nil || autoRes1.NodeID != expectedAutoNodeID {
+		t.Fatalf("expected auto-created node %s, got %+v", expectedAutoNodeID, autoRes1)
+	}
+
+	autoRes2, err := RecordKnowledgeObservation(ctx, pool, KnowledgeObservationInput{
+		StudentID:          studentID,
+		SchoolID:           schoolID,
+		Subject:            "math",
+		TextbookID:         g9TextbookID,
+		ChapterID:          tempChapterID,
+		KnowledgePointName: "完全未知的自定义错题标签",
+		IsCorrect:          true,
+		Source:             "mistake_review",
+	})
+	if err != nil {
+		t.Fatalf("second idempotent RecordKnowledgeObservation: %v", err)
+	}
+	if autoRes2 == nil || autoRes2.NodeID != expectedAutoNodeID || autoRes2.Attempts != 2 {
+		t.Fatalf("expected idempotent update on %s with attempts=2, got %+v", expectedAutoNodeID, autoRes2)
+	}
+}
+
+

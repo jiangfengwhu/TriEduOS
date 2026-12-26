@@ -323,8 +323,23 @@ func TestPEPGrade9Textbooks_PDFProxy_Cache_SSRF_And_MultiTenantReader(t *testing
 	if openA1.Document.ID == "" || openA1.Document.R2Key != cacheKey || openA1.Document.ParseStatus != "ready" {
 		t.Fatalf("unexpected open-reader document: %+v", openA1.Document)
 	}
-	if openA1.Document.Outline == nil || len(openA1.Document.Outline) != 0 {
-		t.Fatalf("expected non-nil empty outline (PDF.js extracts real bookmarks without forged pages), got %#v", openA1.Document.Outline)
+	if openA1.Document.Outline == nil {
+		t.Fatalf("expected non-nil outline, got nil")
+	}
+	// Migration 0051 seeds real chapter start_page mappings for Grade 9 textbooks;
+	// verify outline uses non-forged real page numbers (not sequential 1, 2, 3...).
+	for idx, item := range openA1.Document.Outline {
+		pg, _ := item["pageNumber"].(float64)
+		if pg <= 0 {
+			t.Fatalf("expected positive real pageNumber in outline[%d], got %#v", idx, item)
+		}
+	}
+	if len(openA1.Document.Outline) >= 2 {
+		p0, _ := openA1.Document.Outline[0]["pageNumber"].(float64)
+		p1, _ := openA1.Document.Outline[1]["pageNumber"].(float64)
+		if p0 == 1 && p1 == 2 {
+			t.Fatalf("expected real chapter start pages, not forged 1,2,... sequence: %#v", openA1.Document.Outline)
+		}
 	}
 	if openA1.PDFURL != "/api/textbooks/"+targetID+"/pdf" || openA1.Document.PDFURL != "/api/textbooks/"+targetID+"/pdf" {
 		t.Fatalf("expected pdfUrl=/api/textbooks/%s/pdf, got top=%q doc=%q", targetID, openA1.PDFURL, openA1.Document.PDFURL)
