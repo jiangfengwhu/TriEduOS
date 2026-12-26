@@ -657,7 +657,7 @@ func (r *TextbookRepository) GetStudentTextbookProgress(ctx context.Context, stu
 			gctx,
 			`SELECT a.chapter_id, COUNT(*) FROM assignments a
 			 JOIN class_enrollments ce ON ce.class_id = a.class_id AND ce.student_user_id = $1
-			 WHERE a.textbook_id = $2 AND a.chapter_id IS NOT NULL AND a.status != 'draft'
+			 WHERE a.textbook_id = $2 AND a.chapter_id IS NOT NULL AND a.status != 'draft' AND a.deleted_at IS NULL
 			 GROUP BY a.chapter_id`,
 			studentID, textbookID,
 		)
@@ -1206,7 +1206,7 @@ func scanTextbookDoc(row pgx.Row) (*TextbookDocumentItem, error) {
 }
 
 func buildListDocumentsQuery(schoolID, textbookID, chapterID, sourceType string, r2Keys []string) (string, []any) {
-	conds := []string{"school_id = $1"}
+	conds := []string{"school_id = $1", "deleted_at IS NULL"}
 	args := []any{schoolID}
 	idx := 2
 	if textbookID != "" {
@@ -1274,7 +1274,7 @@ func (r *TextbookRepository) GetDocumentByID(ctx context.Context, docID string) 
 		        r2_key, filename, mime_type, file_size, source_type, parse_status,
 		        page_count, is_scanned, scanned_pages_json, outline_json, summary_text, word_count,
 		        parse_error, created_at, updated_at
-		 FROM textbook_documents WHERE id = $1 LIMIT 1`,
+		 FROM textbook_documents WHERE id = $1 AND deleted_at IS NULL LIMIT 1`,
 		docID,
 	))
 	if err != nil {
@@ -1462,6 +1462,7 @@ func (r *TextbookRepository) ListUploadedDocTextbooks(ctx context.Context, schoo
 		 LEFT JOIN curriculum_regions cr ON cr.code = t.region_code
 		 WHERE td.school_id = $1
 		   AND td.uploader_user_id = $2
+		   AND td.deleted_at IS NULL
 		   AND td.textbook_id IS NOT NULL
 		   AND td.textbook_id <> ''
 		   AND td.r2_key NOT LIKE 'builtin-textbooks/%'

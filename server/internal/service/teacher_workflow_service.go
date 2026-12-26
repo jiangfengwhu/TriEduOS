@@ -803,7 +803,7 @@ func (s *TeacherWorkflowService) GetStudentProfile360(ctx context.Context, user 
 		        (SELECT AVG(s2.score) FROM submissions s2 WHERE s2.assignment_id = a.id AND s2.score IS NOT NULL) AS class_avg
 		 FROM assignments a
 		 LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_user_id = $2
-		 WHERE a.class_id = $1 AND a.status != 'draft'
+		 WHERE a.class_id = $1 AND a.deleted_at IS NULL AND a.status != 'draft'
 		   AND (a.target_student_ids_json = '[]' OR a.target_student_ids_json::jsonb ? $2)
 		 ORDER BY a.due_at DESC
 		 LIMIT 10`,

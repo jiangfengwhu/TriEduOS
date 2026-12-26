@@ -63,8 +63,12 @@ import {
   uploadStorageMaterial,
 } from "../../lib/api";
 import { maybePreparseFileInBrowser } from "../../lib/client-doc-parser";
-import { formatGradeLevel } from "../../lib/datetime";
+import { formatGradeLevel, formatLocalDateTime } from "../../lib/datetime";
 import { getLocalizedErrorInfo, getLocalizedErrorMessage, type LocalizedErrorInfo } from "../../lib/errors";
+import { restoreRecycleBinItem } from "../../lib/recycle-bin-api";
+import { useTeacherDraftGuard } from "../../hooks/useTeacherDraftGuard";
+import { DraftRecoveryBanner } from "./DraftRecoveryBanner";
+import { toast } from "sonner";
 import { isAbortError } from "../../lib/useAsyncResource";
 import { TextbookChapterSelector } from "../textbooks/TextbookChapterSelector";
 import type { TextbookPrepLaunchPayload } from "../textbooks/TextbookLibraryPanel";
@@ -170,6 +174,7 @@ interface LessonPrepStudioProps {
   aiSettings: ClientAISettings;
   onSaveAISettings?: (next: ClientAISettings) => void;
   currentUserId?: string;
+  schoolId?: string;
   onRefreshDashboard: () => Promise<void>;
   selectedClassId?: string;
   onSelectClassId?: (classId: string) => void;
@@ -192,6 +197,7 @@ export function LessonPrepStudio({
   aiSettings,
   onSaveAISettings,
   currentUserId,
+  schoolId,
   onRefreshDashboard,
   selectedClassId: controlledClassId,
   onSelectClassId,
@@ -463,6 +469,77 @@ export function LessonPrepStudio({
     if (!baselineSnapshotRef.current) return false;
     return serializeEditorState() !== baselineSnapshotRef.current;
   }, [serializeEditorState]);
+
+  const lessonDraftData = useMemo(
+    () => ({
+      classId,
+      subject,
+      topic,
+      durationMinutes,
+      gradeLevel,
+      notes,
+      richDocMarkdown,
+      objectivesText,
+      keyPointsText,
+      difficultPointsText,
+      teachingFlow,
+      exercises,
+      attachmentKeys,
+      textbookId,
+      chapterId,
+    }),
+    [
+      classId,
+      subject,
+      topic,
+      durationMinutes,
+      gradeLevel,
+      notes,
+      richDocMarkdown,
+      objectivesText,
+      keyPointsText,
+      difficultPointsText,
+      teachingFlow,
+      exercises,
+      attachmentKeys,
+      textbookId,
+      chapterId,
+    ],
+  );
+
+  const isLessonDirty = hasUnsavedChanges();
+  const lessonDraftGuard = useTeacherDraftGuard({
+    enabled: true,
+    userId: currentUserId ?? "",
+    schoolId: schoolId ?? "default",
+    entityType: "lesson_plan",
+    entityId: editingId ?? "new",
+    data: lessonDraftData,
+    isDirty: isLessonDirty,
+    onRestore: (draft) => {
+      if (typeof draft.classId === "string") setClassId(draft.classId);
+      if (typeof draft.subject === "string") setSubject(draft.subject);
+      if (typeof draft.topic === "string") setTopic(draft.topic);
+      if (typeof draft.durationMinutes === "number") setDurationMinutes(draft.durationMinutes);
+      if (typeof draft.gradeLevel === "number") setGradeLevel(draft.gradeLevel);
+      if (typeof draft.notes === "string") setNotes(draft.notes);
+      if (typeof draft.richDocMarkdown === "string") {
+        setRichDocMarkdown(draft.richDocMarkdown);
+        setRichDocSyncKey((k) => k + 1);
+      }
+      if (typeof draft.objectivesText === "string") setObjectivesText(draft.objectivesText);
+      if (typeof draft.keyPointsText === "string") setKeyPointsText(draft.keyPointsText);
+      if (typeof draft.difficultPointsText === "string") {
+        setDifficultPointsText(draft.difficultPointsText);
+      }
+      if (Array.isArray(draft.teachingFlow)) setTeachingFlow(draft.teachingFlow);
+      if (Array.isArray(draft.exercises)) setExercises(draft.exercises);
+      if (Array.isArray(draft.attachmentKeys)) setAttachmentKeys(draft.attachmentKeys);
+      if (draft.textbookId !== undefined) setTextbookId(draft.textbookId);
+      if (draft.chapterId !== undefined) setChapterId(draft.chapterId);
+      toast.success(t.draftGuard.restoredToast);
+    },
+  });
 
   // Material Upload State
   const [uploadMode, setUploadMode] = useState<"file" | "text">("file");
@@ -921,6 +998,7 @@ export function LessonPrepStudio({
       setKeyPointsText(syncedStructured.keyPoints.join("\n"));
       setDifficultPointsText(syncedStructured.difficultPoints.join("\n"));
       setTeachingFlow(syncedStructured.teachingFlow);
+      lessonDraftGuard.clearDraft();
       setNotice(t.teacher.lpSavedSuccess);
       baselineSnapshotRef.current = serializeEditorState({
         notes: persistedNotes,
@@ -952,6 +1030,23 @@ export function LessonPrepStudio({
         resetToBlank();
       }
       setNotice(t.teacher.lpDeletedSuccess);
+      toast.success(t.recycleBin.deletedToBinToast, {
+        action: {
+          label: t.recycleBin.undoBtn,
+          onClick: () => {
+            void (async () => {
+              try {
+                await restoreRecycleBinItem("lesson_plan", id);
+                toast.success(t.recycleBin.restoredToast);
+                await loadPlans();
+                await onRefreshDashboard();
+              } catch (restoreErr) {
+                toast.error(getLocalizedErrorMessage(restoreErr, t));
+              }
+            })();
+          },
+        },
+      });
       await loadPlans();
     } catch (err) {
       const info = getLocalizedErrorInfo(err, t);
@@ -1360,6 +1455,25 @@ export function LessonPrepStudio({
           </div>
 
           <form onSubmit={handleSavePlan} className="space-y-3">
+            {lessonDraftGuard.pendingDraft && (
+              <DraftRecoveryBanner
+                savedAt={lessonDraftGuard.pendingDraft.savedAt}
+                onRestore={lessonDraftGuard.restorePendingDraft}
+                onDiscard={() => {
+                  lessonDraftGuard.discardPendingDraft();
+                  toast.info(t.draftGuard.discardedToast);
+                }}
+                testIdPrefix="lesson-prep-draft"
+              />
+            )}
+            {lessonDraftGuard.draftSavedAt && isLessonDirty && (
+              <p className="text-[11px] text-[var(--ink-muted)]" data-testid="lesson-prep-draft-hint">
+                {t.draftGuard.savedAtHint.replace(
+                  "{time}",
+                  formatLocalDateTime(lessonDraftGuard.draftSavedAt, locale),
+                )}
+              </p>
+            )}
             {/* 班级学情与补救错题依据摘要条 */}
             {(appliedRemediation || aiClassContextSummary) && (
               <div

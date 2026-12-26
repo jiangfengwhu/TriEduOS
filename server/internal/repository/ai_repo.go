@@ -182,7 +182,7 @@ func (r *AIRepository) BuildCoursewareContext(
 		}
 		var id, name string
 		err := r.pool.QueryRow(ctx,
-			`SELECT id, filename FROM textbook_documents WHERE r2_key = $1 AND school_id = $2 LIMIT 1`,
+			`SELECT id, filename FROM textbook_documents WHERE r2_key = $1 AND school_id = $2 AND deleted_at IS NULL LIMIT 1`,
 			k, schoolID,
 		).Scan(&id, &name)
 		if err == nil {
@@ -203,7 +203,7 @@ func (r *AIRepository) BuildCoursewareContext(
 		// 1) School-scoped documents (private teacher courseware + school's built-in textbook row)
 		rows, err := r.pool.Query(ctx,
 			`SELECT id, filename FROM textbook_documents
-			 WHERE school_id = $1 AND parse_status = 'ready'
+			 WHERE school_id = $1 AND deleted_at IS NULL AND parse_status = 'ready'
 			   AND (($2 <> '' AND chapter_id = $2) OR ($3 <> '' AND textbook_id = $3))
 			 ORDER BY CASE WHEN chapter_id = $2 THEN 0 ELSE 1 END, word_count DESC, updated_at DESC
 			 LIMIT 3`,
@@ -230,6 +230,7 @@ func (r *AIRepository) BuildCoursewareContext(
 			err := r.pool.QueryRow(ctx,
 				`SELECT id, filename FROM textbook_documents
 				 WHERE textbook_id = $1
+				   AND deleted_at IS NULL
 				   AND source_type = 'textbook'
 				   AND r2_key LIKE 'builtin-textbooks/%'
 				   AND parse_status = 'ready'
@@ -1222,7 +1223,7 @@ func (r *AIRepository) GetChildAIContextSummary(ctx context.Context, user *auth.
 			`SELECT COALESCE(s.status, 'pending'), s.score, a.max_score
 			 FROM assignments a
 			 LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_user_id = $1
-			 WHERE a.class_id = ANY($2) AND a.status != 'draft'
+			 WHERE a.class_id = ANY($2) AND a.deleted_at IS NULL AND a.status != 'draft'
 			   `+parentVisibleAssignmentFilterSQL,
 			studentID, classIDs,
 		)
@@ -1426,7 +1427,7 @@ func (r *AIRepository) AggregateWeeklyPeriodData(ctx context.Context, studentID 
 			 FROM assignments a
 			 LEFT JOIN subjects_courses c ON c.id = a.course_id
 			 LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_user_id = $1
-			 WHERE a.class_id = ANY($2) AND a.status != 'draft'
+			 WHERE a.class_id = ANY($2) AND a.deleted_at IS NULL AND a.status != 'draft'
 			   `+parentVisibleAssignmentFilterSQL+`
 			   AND ((a.due_at >= $3::timestamptz AND a.due_at <= $4::timestamptz)
 			        OR (s.submitted_at >= $3::timestamptz AND s.submitted_at <= $4::timestamptz)

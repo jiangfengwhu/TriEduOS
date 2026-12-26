@@ -116,6 +116,7 @@ func (r *CommunicationRepository) GetBadgeSummary(
 				LEFT JOIN announcement_receipts ar
 				  ON ar.announcement_id = a.id AND ar.user_id = $1
 				WHERE a.school_id = $2
+				  AND a.deleted_at IS NULL
 				  AND a.audience IN ('all', 'parents')
 				  AND (
 				    a.class_id IS NULL
@@ -517,7 +518,7 @@ func (r *CommunicationRepository) GetAnnouncementByID(ctx context.Context, id st
 		`SELECT id, school_id, class_id, author_user_id, title_zh, title_en, body_zh, body_en,
 		        audience, priority, is_pinned, attachment_key, attachment_name, attachment_mime,
 		        published_at, updated_at, last_reminded_at
-		 FROM announcements WHERE id = $1 LIMIT 1`,
+		 FROM announcements WHERE id = $1 AND deleted_at IS NULL LIMIT 1`,
 		id,
 	).Scan(
 		&rec.ID, &rec.SchoolID, &rec.ClassID, &rec.AuthorUserID,
@@ -558,7 +559,7 @@ func (r *CommunicationRepository) ListAnnouncements(ctx context.Context, user *a
 
 	if classID != "" {
 		query = baseSelect + `
-			WHERE a.school_id = $2 AND (a.class_id = $3 OR a.class_id IS NULL)
+			WHERE a.school_id = $2 AND a.deleted_at IS NULL AND (a.class_id = $3 OR a.class_id IS NULL)
 			ORDER BY a.is_pinned DESC, a.published_at DESC
 			LIMIT 80`
 		args = []any{user.ID, user.SchoolID, classID}
@@ -566,13 +567,13 @@ func (r *CommunicationRepository) ListAnnouncements(ctx context.Context, user *a
 		switch user.Role {
 		case "admin":
 			query = baseSelect + `
-				WHERE a.school_id = $2
+				WHERE a.school_id = $2 AND a.deleted_at IS NULL
 				ORDER BY a.is_pinned DESC, a.published_at DESC
 				LIMIT 80`
 			args = []any{user.ID, user.SchoolID}
 		case "teacher":
 			query = baseSelect + `
-				WHERE a.school_id = $2 AND (
+				WHERE a.school_id = $2 AND a.deleted_at IS NULL AND (
 				  a.class_id IS NULL
 				  OR a.author_user_id = $1
 				  OR ` + TeacherClassIDExistsPredicate("a.class_id", "$1", "$2", false) + `
@@ -583,6 +584,7 @@ func (r *CommunicationRepository) ListAnnouncements(ctx context.Context, user *a
 		case "student":
 			query = baseSelect + `
 				WHERE a.school_id = $2
+				  AND a.deleted_at IS NULL
 				  AND a.audience IN ('all', 'students')
 				  AND (
 				    a.class_id IS NULL
@@ -594,6 +596,7 @@ func (r *CommunicationRepository) ListAnnouncements(ctx context.Context, user *a
 		default: // parent
 			query = baseSelect + `
 				WHERE a.school_id = $2
+				  AND a.deleted_at IS NULL
 				  AND a.audience IN ('all', 'parents')
 				  AND (
 				    a.class_id IS NULL
@@ -703,6 +706,7 @@ func (r *CommunicationRepository) ListAnnouncementsForClasses(ctx context.Contex
 	if len(classIDs) > 0 {
 		query = baseSelect + `
 			WHERE a.school_id = $2
+			  AND a.deleted_at IS NULL
 			  AND a.audience IN ('all', 'parents')
 			  AND (a.class_id IS NULL OR a.class_id = ANY($3))
 			ORDER BY a.is_pinned DESC, a.published_at DESC
@@ -711,6 +715,7 @@ func (r *CommunicationRepository) ListAnnouncementsForClasses(ctx context.Contex
 	} else {
 		query = baseSelect + `
 			WHERE a.school_id = $2
+			  AND a.deleted_at IS NULL
 			  AND a.audience IN ('all', 'parents')
 			  AND a.class_id IS NULL
 			ORDER BY a.is_pinned DESC, a.published_at DESC
@@ -819,7 +824,7 @@ func (r *CommunicationRepository) UpdateAnnouncement(
 		     audience = $5, priority = $6,
 		     attachment_key = $7, attachment_name = $8, attachment_mime = $9,
 		     updated_at = $10
-		 WHERE id = $11`,
+		 WHERE id = $11 AND deleted_at IS NULL`,
 		titleZh, titleEn, bodyZh, bodyEn, audience, priority,
 		attachmentKey, attachmentName, attachmentMime, now, id,
 	)
@@ -844,7 +849,7 @@ func (r *CommunicationRepository) UpdateAnnouncement(
 		 FROM announcements a
 		 JOIN users u ON u.id = a.author_user_id
 		 LEFT JOIN grades_classes gc ON gc.id = a.class_id
-		 WHERE a.id = $1 LIMIT 1`,
+		 WHERE a.id = $1 AND a.deleted_at IS NULL LIMIT 1`,
 		id,
 	).Scan(
 		&it.ID, &it.ClassID, &it.ClassName, &it.ClassNameEn, &authorID,
@@ -871,18 +876,22 @@ func (r *CommunicationRepository) SetAnnouncementPinned(ctx context.Context, id 
 	if isPinned {
 		v = 1
 	}
-	_, err := r.pool.Exec(ctx, `UPDATE announcements SET is_pinned = $1 WHERE id = $2`, v, id)
+	_, err := r.pool.Exec(ctx, `UPDATE announcements SET is_pinned = $1 WHERE id = $2 AND deleted_at IS NULL`, v, id)
 	if err != nil {
 		return apierror.Internal("Failed to update pin status")
 	}
 	return nil
 }
 
-func (r *CommunicationRepository) DeleteAnnouncement(ctx context.Context, id string) error {
+func (r *CommunicationRepository) DeleteAnnouncement(ctx context.Context, id, deletedBy string) error {
 	if err := RequirePool(r.pool); err != nil {
 		return err
 	}
-	_, err := r.pool.Exec(ctx, `DELETE FROM announcements WHERE id = $1`, id)
+	var deletedByParam any
+	if strings.TrimSpace(deletedBy) != "" {
+		deletedByParam = strings.TrimSpace(deletedBy)
+	}
+	_, err := r.pool.Exec(ctx, `UPDATE announcements SET deleted_at = NOW(), deleted_by = $2 WHERE id = $1 AND deleted_at IS NULL`, id, deletedByParam)
 	if err != nil {
 		return apierror.Internal("Failed to delete announcement")
 	}

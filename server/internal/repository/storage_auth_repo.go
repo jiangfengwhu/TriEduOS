@@ -140,7 +140,7 @@ func (r *StorageAuthRepository) FindTextbookDocumentByKey(ctx context.Context, k
 		ctx,
 		`SELECT school_id, uploader_user_id, class_id, source_type
 		 FROM textbook_documents
-		 WHERE r2_key = $1
+		 WHERE r2_key = $1 AND deleted_at IS NULL
 		 ORDER BY created_at ASC, id ASC
 		 LIMIT 1`,
 		key,
@@ -165,7 +165,7 @@ func (r *StorageAuthRepository) FindHomeworkSubmissionByAttachmentKey(ctx contex
 		 FROM submissions sub
 		 JOIN assignments a ON a.id = sub.assignment_id
 		 JOIN subjects_courses sc ON sc.id = a.course_id
-		 WHERE sub.attachment_key = $1
+		 WHERE sub.attachment_key = $1 AND a.deleted_at IS NULL
 		 ORDER BY sub.submitted_at ASC NULLS LAST, sub.id ASC
 		 LIMIT 1`,
 		key,
@@ -189,7 +189,7 @@ func (r *StorageAuthRepository) FindAssignmentByAttachmentKey(ctx context.Contex
 		`SELECT sc.school_id, a.class_id, a.teacher_user_id, a.status, COALESCE(a.target_student_ids_json, '[]')
 		 FROM assignments a
 		 JOIN subjects_courses sc ON sc.id = a.course_id
-		 WHERE a.attachment_key = $1
+		 WHERE a.attachment_key = $1 AND a.deleted_at IS NULL
 		 ORDER BY a.created_at ASC, a.id ASC
 		 LIMIT 1`,
 		key,
@@ -212,7 +212,7 @@ func (r *StorageAuthRepository) FindAssignmentsByAttachmentKey(ctx context.Conte
 		`SELECT sc.school_id, a.class_id, a.teacher_user_id, a.status, COALESCE(a.target_student_ids_json, '[]')
 		 FROM assignments a
 		 JOIN subjects_courses sc ON sc.id = a.course_id
-		 WHERE a.attachment_key = $1
+		 WHERE a.attachment_key = $1 AND a.deleted_at IS NULL
 		 ORDER BY a.created_at ASC, a.id ASC`,
 		key,
 	)
@@ -244,7 +244,8 @@ func (r *StorageAuthRepository) FindLessonPlanByAttachmentKey(ctx context.Contex
 		ctx,
 		`SELECT school_id, class_id, teacher_user_id
 		 FROM lesson_plans
-		 WHERE attachment_keys_json LIKE '%' || $1 || '%'
+		 WHERE deleted_at IS NULL
+		   AND attachment_keys_json LIKE '%' || $1 || '%'
 		   AND EXISTS (
 		     SELECT 1
 		     FROM jsonb_array_elements_text(
@@ -274,7 +275,7 @@ func (r *StorageAuthRepository) FindAnnouncementByAttachmentKey(ctx context.Cont
 		ctx,
 		`SELECT school_id, class_id, author_user_id, audience
 		 FROM announcements
-		 WHERE attachment_key = $1
+		 WHERE attachment_key = $1 AND deleted_at IS NULL
 		 ORDER BY created_at ASC, id ASC
 		 LIMIT 1`,
 		key,

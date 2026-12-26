@@ -116,6 +116,10 @@ const loadAdminAIGovernancePanel = () =>
   import("../components/teacher/AdminAIGovernancePanel").then((m) => ({
     default: m.AdminAIGovernancePanel,
   }));
+const loadRecycleBinPanel = () =>
+  import("../components/teacher/RecycleBinPanel").then((m) => ({
+    default: m.RecycleBinPanel,
+  }));
 
 const AnnouncementsPanel = lazy(loadAnnouncementsPanel);
 const AssignmentsGradingPanel = lazy(loadAssignmentsGradingPanel);
@@ -126,6 +130,7 @@ const TeacherMessagesPanel = lazy(loadTeacherMessagesPanel);
 const TextbookLibraryPanel = lazy(loadTextbookLibraryPanel);
 const AdminErrorDiagnosticsPanel = lazy(loadAdminErrorDiagnosticsPanel);
 const AdminAIGovernancePanel = lazy(loadAdminAIGovernancePanel);
+const RecycleBinPanel = lazy(loadRecycleBinPanel);
 import { useI18n } from "../i18n/context";
 import {
   batchGenerateClassParentLinks,
@@ -1153,7 +1158,9 @@ export function TeacherWorkspace({
               ? t.nav.teacher.admin
               : activeTab === "messages"
                 ? t.nav.teacher.messages
-                : t.teacher.welcomeTitle;
+                : activeTab === "recycle-bin"
+                  ? t.nav.teacher.recycleBin
+                  : t.teacher.welcomeTitle;
 
   return (
     <div className="space-y-4">
@@ -1630,6 +1637,7 @@ export function TeacherWorkspace({
               aiSettings={aiSettings}
               onSaveAISettings={onSaveAISettings}
               currentUserId={dashboard.currentUser.id}
+              schoolId={dashboard.school.id}
               onRefreshDashboard={onRefresh}
               launchContext={lessonPrepLaunchContext}
               onConsumeLaunchContext={() => setLessonPrepLaunchContext(null)}
@@ -2716,6 +2724,7 @@ export function TeacherWorkspace({
                 lessonPlanDraft={lessonPlanAssignmentDraft}
                 onConsumeLessonPlanDraft={() => setLessonPlanAssignmentDraft(null)}
                 currentUserId={dashboard.currentUser.id}
+                schoolId={dashboard.school.id}
                 currentUserRole={dashboard.currentUser.role}
               />
             </Suspense>
@@ -2800,6 +2809,7 @@ export function TeacherWorkspace({
                 onRefreshDashboard={onRefresh}
                 aiSettings={aiSettings}
                 currentUserId={dashboard.currentUser.id}
+                schoolId={dashboard.school.id}
               />
             </Suspense>
           )}
@@ -2829,6 +2839,13 @@ export function TeacherWorkspace({
             onSelectClassId={setSelectedClassId}
             onUnreadChange={onUnreadChange}
           />
+        </Suspense>
+      )}
+
+      {/* Teaching Asset Recycle Bin */}
+      {activeTab === "recycle-bin" && (
+        <Suspense fallback={<CardListSkeleton count={3} />}>
+          <RecycleBinPanel isAdmin={isAdmin} onDataChanged={onRefresh} />
         </Suspense>
       )}
       </div>
