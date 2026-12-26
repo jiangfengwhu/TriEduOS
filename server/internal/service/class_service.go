@@ -1,7 +1,11 @@
 package service
 
 import (
+	"bytes"
 	"context"
+	"encoding/csv"
+	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -91,8 +95,32 @@ func (s *ClassService) EnsureTeacherOwnsClass(ctx context.Context, user *auth.Au
 	return nil
 }
 
+func (s *ClassService) EnsureCanManageClassLifecycle(ctx context.Context, user *auth.AuthUser, classID string) error {
+	role, err := s.classRepo.GetUserClassRole(ctx, user, classID)
+	if err != nil {
+		return err
+	}
+	if role != "homeroom" && role != "admin" {
+		return apierror.Forbidden("FORBIDDEN", "Only the homeroom teacher or school admin can perform this class management action")
+	}
+	return nil
+}
+
 func (s *ClassService) ListClassesForUser(ctx context.Context, user *auth.AuthUser) ([]repository.SchoolClassSummary, error) {
-	return s.classRepo.ListClassesForUser(ctx, user)
+	return s.classRepo.ListClassesForUserByStatus(ctx, user, "active")
+}
+
+func (s *ClassService) ListClassesForUserWithStatus(ctx context.Context, user *auth.AuthUser, rawStatus string) ([]repository.SchoolClassSummary, error) {
+	status := strings.ToLower(strings.TrimSpace(rawStatus))
+	if status == "" {
+		status = "active"
+	}
+	switch status {
+	case "active", "archived", "all":
+		return s.classRepo.ListClassesForUserByStatus(ctx, user, status)
+	default:
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "status must be one of active, archived, or all")
+	}
 }
 
 func (s *ClassService) CreateClass(ctx context.Context, teacher *auth.AuthUser, input CreateClassInput) (*repository.SchoolClassSummary, *repository.ClassInviteCodeInfo, error) {
@@ -157,6 +185,11 @@ func (s *ClassService) RotateClassInviteCode(ctx context.Context, teacher *auth.
 	if err := s.EnsureTeacherOwnsClass(ctx, teacher, classID); err != nil {
 		return nil, err
 	}
+	if cls, err := s.classRepo.GetClassSummaryByID(ctx, classID); err != nil {
+		return nil, err
+	} else if cls != nil && cls.ArchivedAt != nil {
+		return nil, apierror.BadRequest("CLASS_ARCHIVED", "Archived classes cannot rotate invite codes")
+	}
 	prevInvite, _ := s.classRepo.FindLatestInviteCode(ctx, classID)
 	code, err := auth.GenerateShareCode("CLS", 6)
 	if err != nil {
@@ -197,6 +230,11 @@ func (s *ClassService) RotateClassInviteCode(ctx context.Context, teacher *auth.
 func (s *ClassService) UpdateClassInviteCode(ctx context.Context, teacher *auth.AuthUser, classID string, input UpdateInviteCodeInput) (*repository.ClassInviteCodeInfo, error) {
 	if err := s.EnsureTeacherOwnsClass(ctx, teacher, classID); err != nil {
 		return nil, err
+	}
+	if cls, err := s.classRepo.GetClassSummaryByID(ctx, classID); err != nil {
+		return nil, err
+	} else if cls != nil && cls.ArchivedAt != nil {
+		return nil, apierror.BadRequest("CLASS_ARCHIVED", "Archived classes cannot update invite codes")
 	}
 
 	if input.MaxUses.Set && !input.MaxUses.Null {
@@ -306,7 +344,13 @@ func (s *ClassService) JoinClassByCode(ctx context.Context, student *auth.AuthUs
 		return nil, err
 	}
 	if invite == nil {
+		if archived, aErr := s.classRepo.IsInviteCodeForArchivedClass(ctx, code); aErr == nil && archived {
+			return nil, apierror.BadRequest("CLASS_ARCHIVED", "This class has been archived and is no longer accepting new enrollments")
+		}
 		return nil, apierror.NotFound("INVALID_INVITE_CODE", "Invite code is invalid or expired")
+	}
+	if invite.ClassArchived {
+		return nil, apierror.BadRequest("CLASS_ARCHIVED", "This class has been archived and is no longer accepting new enrollments")
 	}
 	if invite.ExpiresAt != nil && !invite.ExpiresAt.After(s.now()) {
 		return nil, apierror.BadRequest("INVITE_EXPIRED", "Invite code has expired")
@@ -719,5 +763,607 @@ func (s *ClassService) DeleteClassStudyGroup(ctx context.Context, user *auth.Aut
 		return apierror.NotFound("NOT_FOUND", "Study group not found")
 	}
 	return nil
+}
+
+// ==================== Class Lifecycle & Collaborators ====================
+
+type UpdateClassInput struct {
+	ClassName    string `json:"className"`
+	ClassNameEn  string `json:"classNameEn"`
+	GradeLevel   int    `json:"gradeLevel"`
+	Stage        string `json:"stage"`
+	Subject      string `json:"subject"`
+	AcademicYear string `json:"academicYear"`
+}
+
+type PromoteClassInput struct {
+	ClassName          string `json:"className"`
+	ClassNameEn        string `json:"classNameEn"`
+	GradeLevel         int    `json:"gradeLevel"`
+	Stage              string `json:"stage"`
+	Subject            string `json:"subject"`
+	AcademicYear       string `json:"academicYear"`
+	CopyStudyGroups    *bool  `json:"copyStudyGroups"`
+	ArchiveSourceClass *bool  `json:"archiveSourceClass"`
+}
+
+type PromoteClassResult struct {
+	NewClass          *repository.SchoolClassSummary  `json:"class"`
+	InviteCode        *repository.ClassInviteCodeInfo `json:"inviteCode"`
+	CopiedStudents    int                             `json:"copiedStudents"`
+	CopiedStudyGroups int                             `json:"copiedStudyGroups"`
+	SourceArchived    bool                            `json:"sourceArchived"`
+}
+
+type AddClassTeacherInput struct {
+	TeacherUserID string `json:"teacherUserId"`
+	Email         string `json:"email"`
+	Role          string `json:"role"`
+	SubjectLabel  string `json:"subjectLabel"`
+}
+
+func IncrementAcademicYear(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	parts := strings.Split(trimmed, "-")
+	if len(parts) == 2 {
+		startYear, err1 := strconv.Atoi(strings.TrimSpace(parts[0]))
+		endYear, err2 := strconv.Atoi(strings.TrimSpace(parts[1]))
+		if err1 == nil && err2 == nil && startYear >= 2000 && endYear == startYear+1 {
+			return fmt.Sprintf("%d-%d", startYear+1, endYear+1)
+		}
+	}
+	nowYear := time.Now().UTC().Year()
+	return fmt.Sprintf("%d-%d", nowYear, nowYear+1)
+}
+
+func (s *ClassService) UpdateClass(ctx context.Context, user *auth.AuthUser, classID string, input UpdateClassInput) (*repository.SchoolClassSummary, error) {
+	if err := s.EnsureCanManageClassLifecycle(ctx, user, classID); err != nil {
+		return nil, err
+	}
+	before, err := s.classRepo.GetClassSummaryByID(ctx, classID)
+	if err != nil {
+		return nil, err
+	}
+	if before == nil {
+		return nil, apierror.NotFound("CLASS_NOT_FOUND", "Class not found")
+	}
+
+	className := strings.TrimSpace(input.ClassName)
+	if className == "" {
+		return nil, apierror.BadRequest("INVALID_CLASS_NAME", "Class name is required")
+	}
+	gradeLevel := input.GradeLevel
+	if gradeLevel == 0 {
+		gradeLevel = before.GradeLevel
+	}
+	if gradeLevel < 1 || gradeLevel > 12 {
+		return nil, apierror.BadRequest("INVALID_GRADE", "Grade level must be an integer between 1 and 12")
+	}
+	stage := strings.TrimSpace(input.Stage)
+	if stage != "elementary" && stage != "middle" && stage != "high" {
+		stage = inferStageFromGrade(gradeLevel)
+	}
+	classNameEn := strings.TrimSpace(input.ClassNameEn)
+	if classNameEn == "" {
+		classNameEn = className
+	}
+	subject := strings.TrimSpace(input.Subject)
+	academicYear := strings.TrimSpace(input.AcademicYear)
+	if academicYear == "" {
+		academicYear = before.AcademicYear
+	}
+
+	updated, err := s.classRepo.UpdateClass(ctx, user.SchoolID, classID, stage, gradeLevel, className, classNameEn, subject, academicYear)
+	if err != nil {
+		return nil, err
+	}
+	if updated == nil {
+		return nil, apierror.NotFound("CLASS_NOT_FOUND", "Class not found")
+	}
+
+	s.classRepo.InsertRosterAuditLog(ctx, user.SchoolID, classID, user.ID, nil, "class_updated", map[string]any{
+		"className":    updated.ClassName,
+		"gradeLevel":   updated.GradeLevel,
+		"academicYear": updated.AcademicYear,
+	})
+	if s.auditSvc != nil {
+		if err := s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:     user.SchoolID,
+			ActorID:      user.ID,
+			ActorRole:    user.Role,
+			Action:       "class.updated",
+			ResourceType: "class",
+			ResourceID:   classID,
+			BeforeSnapshot: map[string]any{
+				"className":    before.ClassName,
+				"classNameEn":  before.ClassNameEn,
+				"gradeLevel":   before.GradeLevel,
+				"stage":        before.Stage,
+				"subject":      before.Subject,
+				"academicYear": before.AcademicYear,
+			},
+			AfterSnapshot: map[string]any{
+				"className":    updated.ClassName,
+				"classNameEn":  updated.ClassNameEn,
+				"gradeLevel":   updated.GradeLevel,
+				"stage":        updated.Stage,
+				"subject":      updated.Subject,
+				"academicYear": updated.AcademicYear,
+			},
+		}); err != nil {
+			return nil, err
+		}
+	}
+	return updated, nil
+}
+
+func (s *ClassService) ArchiveClass(ctx context.Context, user *auth.AuthUser, classID string) (*repository.SchoolClassSummary, error) {
+	if err := s.EnsureCanManageClassLifecycle(ctx, user, classID); err != nil {
+		return nil, err
+	}
+	before, err := s.classRepo.GetClassSummaryByID(ctx, classID)
+	if err != nil {
+		return nil, err
+	}
+	if before == nil {
+		return nil, apierror.NotFound("CLASS_NOT_FOUND", "Class not found")
+	}
+
+	archived, err := s.classRepo.ArchiveClass(ctx, user.SchoolID, classID, user.ID)
+	if err != nil {
+		return nil, err
+	}
+	if archived == nil {
+		return nil, apierror.NotFound("CLASS_NOT_FOUND", "Class not found")
+	}
+
+	s.classRepo.InsertRosterAuditLog(ctx, user.SchoolID, classID, user.ID, nil, "class_archived", map[string]any{
+		"archivedAt": archived.ArchivedAt,
+	})
+	if s.auditSvc != nil {
+		if err := s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:     user.SchoolID,
+			ActorID:      user.ID,
+			ActorRole:    user.Role,
+			Action:       "class.archived",
+			ResourceType: "class",
+			ResourceID:   classID,
+			BeforeSnapshot: map[string]any{
+				"classId":    classID,
+				"archivedAt": before.ArchivedAt,
+				"inviteCode": before.InviteCode,
+			},
+			AfterSnapshot: map[string]any{
+				"classId":    classID,
+				"archivedAt": archived.ArchivedAt,
+				"archivedBy": archived.ArchivedBy,
+				"inviteCode": archived.InviteCode,
+			},
+		}); err != nil {
+			return nil, err
+		}
+	}
+	return archived, nil
+}
+
+func (s *ClassService) RestoreClass(ctx context.Context, user *auth.AuthUser, classID string) (*repository.SchoolClassSummary, error) {
+	if err := s.EnsureCanManageClassLifecycle(ctx, user, classID); err != nil {
+		return nil, err
+	}
+	before, err := s.classRepo.GetClassSummaryByID(ctx, classID)
+	if err != nil {
+		return nil, err
+	}
+	if before == nil {
+		return nil, apierror.NotFound("CLASS_NOT_FOUND", "Class not found")
+	}
+
+	restored, err := s.classRepo.RestoreClass(ctx, user.SchoolID, classID)
+	if err != nil {
+		return nil, err
+	}
+	if restored == nil {
+		return nil, apierror.NotFound("CLASS_NOT_FOUND", "Class not found")
+	}
+
+	s.classRepo.InsertRosterAuditLog(ctx, user.SchoolID, classID, user.ID, nil, "class_restored", map[string]any{
+		"restored": true,
+	})
+	if s.auditSvc != nil {
+		if err := s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:     user.SchoolID,
+			ActorID:      user.ID,
+			ActorRole:    user.Role,
+			Action:       "class.restored",
+			ResourceType: "class",
+			ResourceID:   classID,
+			BeforeSnapshot: map[string]any{
+				"classId":    classID,
+				"archivedAt": before.ArchivedAt,
+				"archivedBy": before.ArchivedBy,
+			},
+			AfterSnapshot: map[string]any{
+				"classId":    classID,
+				"archivedAt": restored.ArchivedAt,
+			},
+		}); err != nil {
+			return nil, err
+		}
+	}
+	return restored, nil
+}
+
+func (s *ClassService) PromoteClass(ctx context.Context, user *auth.AuthUser, classID string, input PromoteClassInput) (*PromoteClassResult, error) {
+	if err := s.EnsureCanManageClassLifecycle(ctx, user, classID); err != nil {
+		return nil, err
+	}
+	source, err := s.classRepo.GetClassSummaryByID(ctx, classID)
+	if err != nil {
+		return nil, err
+	}
+	if source == nil {
+		return nil, apierror.NotFound("CLASS_NOT_FOUND", "Class not found")
+	}
+
+	gradeLevel := input.GradeLevel
+	if gradeLevel == 0 {
+		gradeLevel = source.GradeLevel + 1
+		if gradeLevel > 12 {
+			gradeLevel = 12
+		}
+	}
+	if gradeLevel < 1 || gradeLevel > 12 {
+		return nil, apierror.BadRequest("INVALID_GRADE", "Grade level must be an integer between 1 and 12")
+	}
+
+	stage := strings.TrimSpace(input.Stage)
+	if stage != "elementary" && stage != "middle" && stage != "high" {
+		stage = inferStageFromGrade(gradeLevel)
+	}
+
+	className := strings.TrimSpace(input.ClassName)
+	if className == "" {
+		return nil, apierror.BadRequest("INVALID_CLASS_NAME", "New class name is required")
+	}
+	classNameEn := strings.TrimSpace(input.ClassNameEn)
+	if classNameEn == "" {
+		classNameEn = className
+	}
+	subject := strings.TrimSpace(input.Subject)
+	if subject == "" {
+		subject = source.Subject
+	}
+	academicYear := strings.TrimSpace(input.AcademicYear)
+	if academicYear == "" {
+		academicYear = IncrementAcademicYear(source.AcademicYear)
+	}
+
+	copyStudyGroups := true
+	if input.CopyStudyGroups != nil {
+		copyStudyGroups = *input.CopyStudyGroups
+	}
+	archiveSource := true
+	if input.ArchiveSourceClass != nil {
+		archiveSource = *input.ArchiveSourceClass
+	}
+
+	code, err := auth.GenerateShareCode("CLS", 6)
+	if err != nil {
+		return nil, err
+	}
+
+	repoRes, err := s.classRepo.PromoteClass(ctx, repository.PromoteClassRepoParams{
+		SchoolID:           user.SchoolID,
+		SourceClassID:      classID,
+		NewClassID:         auth.NewID("cls", 8),
+		NewInviteID:        auth.NewID("inv", 10),
+		NewInviteCode:      code,
+		Stage:              stage,
+		GradeLevel:         gradeLevel,
+		ClassName:          className,
+		ClassNameEn:        classNameEn,
+		Subject:            subject,
+		AcademicYear:       academicYear,
+		ActorID:            user.ID,
+		CopyStudyGroups:    copyStudyGroups,
+		ArchiveSourceClass: archiveSource,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if repoRes == nil {
+		return nil, apierror.NotFound("CLASS_NOT_FOUND", "Class not found")
+	}
+
+	s.classRepo.InsertRosterAuditLog(ctx, user.SchoolID, classID, user.ID, nil, "class_promoted", map[string]any{
+		"newClassId":        repoRes.NewClass.ID,
+		"copiedStudents":    repoRes.CopiedStudents,
+		"copiedStudyGroups": repoRes.CopiedStudyGroups,
+		"sourceArchived":    repoRes.SourceArchived,
+	})
+	if s.auditSvc != nil {
+		if err := s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:     user.SchoolID,
+			ActorID:      user.ID,
+			ActorRole:    user.Role,
+			Action:       "class.promoted",
+			ResourceType: "class",
+			ResourceID:   classID,
+			BeforeSnapshot: map[string]any{
+				"sourceClassId": classID,
+				"className":     source.ClassName,
+				"gradeLevel":    source.GradeLevel,
+				"academicYear":  source.AcademicYear,
+				"studentCount":  source.StudentCount,
+			},
+			AfterSnapshot: map[string]any{
+				"newClassId":        repoRes.NewClass.ID,
+				"className":         repoRes.NewClass.ClassName,
+				"gradeLevel":        repoRes.NewClass.GradeLevel,
+				"academicYear":      repoRes.NewClass.AcademicYear,
+				"copiedStudents":    repoRes.CopiedStudents,
+				"copiedStudyGroups": repoRes.CopiedStudyGroups,
+				"sourceArchived":    repoRes.SourceArchived,
+			},
+		}); err != nil {
+			return nil, err
+		}
+	}
+
+	return &PromoteClassResult{
+		NewClass:          repoRes.NewClass,
+		InviteCode:        repoRes.InviteCode,
+		CopiedStudents:    repoRes.CopiedStudents,
+		CopiedStudyGroups: repoRes.CopiedStudyGroups,
+		SourceArchived:    repoRes.SourceArchived,
+	}, nil
+}
+
+func (s *ClassService) ListClassTeachers(ctx context.Context, user *auth.AuthUser, classID string) ([]repository.ClassTeacherSummary, error) {
+	if err := s.EnsureTeacherOwnsClass(ctx, user, classID); err != nil {
+		return nil, err
+	}
+	return s.classRepo.ListClassTeachers(ctx, classID)
+}
+
+func (s *ClassService) AddClassTeacher(ctx context.Context, user *auth.AuthUser, classID string, input AddClassTeacherInput) (*repository.ClassTeacherSummary, error) {
+	if err := s.EnsureCanManageClassLifecycle(ctx, user, classID); err != nil {
+		return nil, err
+	}
+
+	teacherUserID := strings.TrimSpace(input.TeacherUserID)
+	lowerEmail := strings.ToLower(strings.TrimSpace(input.Email))
+	if teacherUserID == "" && lowerEmail == "" {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "teacherUserId or email is required")
+	}
+
+	role := strings.ToLower(strings.TrimSpace(input.Role))
+	if role == "" {
+		role = "subject_teacher"
+	}
+	if role != "subject_teacher" && role != "assistant" {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "Collaborator role must be subject_teacher or assistant")
+	}
+
+	subjectLabel := strings.TrimSpace(input.SubjectLabel)
+	if len([]rune(subjectLabel)) > 40 {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "subjectLabel must be at most 40 characters")
+	}
+
+	cls, err := s.classRepo.GetClassSummaryByID(ctx, classID)
+	if err != nil {
+		return nil, err
+	}
+	if cls == nil {
+		return nil, apierror.NotFound("CLASS_NOT_FOUND", "Class not found")
+	}
+
+	target, err := s.classRepo.FindTeacherByIDOrEmail(ctx, teacherUserID, lowerEmail)
+	if err != nil {
+		return nil, err
+	}
+	if target == nil {
+		return nil, apierror.NotFound("TEACHER_NOT_FOUND", "Teacher account not found")
+	}
+	if target.SchoolID != user.SchoolID {
+		return nil, apierror.Forbidden("FORBIDDEN", "Cannot add a teacher from another school")
+	}
+	if target.Role != "teacher" && target.Role != "admin" {
+		return nil, apierror.BadRequest("INVALID_TEACHER_ROLE", "Target user must be a teacher or school admin")
+	}
+	if target.Status != "active" {
+		return nil, apierror.BadRequest("TEACHER_INACTIVE", "Target teacher account is not active")
+	}
+	if target.ID == cls.HomeroomTeacherID {
+		return nil, apierror.BadRequest("CANNOT_MODIFY_HOMEROOM", "Homeroom teacher role cannot be overwritten as a collaborator")
+	}
+
+	added, err := s.classRepo.AddClassTeacher(ctx, classID, target.ID, role, subjectLabel, user.ID)
+	if err != nil {
+		return nil, err
+	}
+
+	s.classRepo.InsertRosterAuditLog(ctx, user.SchoolID, classID, user.ID, nil, "teacher_added", map[string]any{
+		"teacherUserId": added.TeacherUserID,
+		"role":          added.Role,
+		"subjectLabel":  added.SubjectLabel,
+	})
+	if s.auditSvc != nil {
+		if err := s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:     user.SchoolID,
+			ActorID:      user.ID,
+			ActorRole:    user.Role,
+			Action:       "class.teacher_added",
+			ResourceType: "class_teacher",
+			ResourceID:   classID + ":" + added.TeacherUserID,
+			BeforeSnapshot: map[string]any{
+				"classId":       classID,
+				"teacherUserId": added.TeacherUserID,
+			},
+			AfterSnapshot: map[string]any{
+				"classId":       classID,
+				"teacherUserId": added.TeacherUserID,
+				"role":          added.Role,
+				"subjectLabel":  added.SubjectLabel,
+			},
+		}); err != nil {
+			return nil, err
+		}
+	}
+	return added, nil
+}
+
+func (s *ClassService) RemoveClassTeacher(ctx context.Context, user *auth.AuthUser, classID, teacherID string) error {
+	if err := s.EnsureCanManageClassLifecycle(ctx, user, classID); err != nil {
+		return err
+	}
+	cls, err := s.classRepo.GetClassSummaryByID(ctx, classID)
+	if err != nil {
+		return err
+	}
+	if cls == nil {
+		return apierror.NotFound("CLASS_NOT_FOUND", "Class not found")
+	}
+	if teacherID == cls.HomeroomTeacherID {
+		return apierror.Forbidden("FORBIDDEN", "Homeroom teacher cannot be removed from the class")
+	}
+
+	removed, err := s.classRepo.RemoveClassTeacher(ctx, classID, teacherID)
+	if err != nil {
+		return err
+	}
+	if !removed {
+		return apierror.NotFound("TEACHER_NOT_IN_CLASS", "Collaborator teacher not found in this class")
+	}
+
+	s.classRepo.InsertRosterAuditLog(ctx, user.SchoolID, classID, user.ID, nil, "teacher_removed", map[string]any{
+		"teacherUserId": teacherID,
+	})
+	if s.auditSvc != nil {
+		if err := s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:     user.SchoolID,
+			ActorID:      user.ID,
+			ActorRole:    user.Role,
+			Action:       "class.teacher_removed",
+			ResourceType: "class_teacher",
+			ResourceID:   classID + ":" + teacherID,
+			BeforeSnapshot: map[string]any{
+				"classId":       classID,
+				"teacherUserId": teacherID,
+			},
+			AfterSnapshot: map[string]any{
+				"classId":       classID,
+				"teacherUserId": teacherID,
+				"removed":       true,
+			},
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SanitizeCSVCell neutralizes CSV formula injection payloads (=, +, -, @, tab, CR)
+// even when preceded by leading spaces, so Excel/Sheets opens exported rosters safely.
+func SanitizeCSVCell(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	if raw[0] == '\t' || raw[0] == '\r' || raw[0] == '\n' {
+		return "'" + raw
+	}
+	trimmed := strings.TrimLeft(raw, " ")
+	if len(trimmed) > 0 {
+		switch trimmed[0] {
+		case '=', '+', '-', '@', '\t', '\r':
+			return "'" + raw
+		}
+	}
+	return raw
+}
+
+// BuildRosterCSV renders a UTF-8 BOM CSV with formula-injection protection.
+func BuildRosterCSV(rows []repository.ClassStudentExportRow) ([]byte, error) {
+	var buf bytes.Buffer
+	// Write UTF-8 BOM for Excel Chinese character compatibility.
+	buf.Write([]byte{0xEF, 0xBB, 0xBF})
+
+	w := csv.NewWriter(&buf)
+	header := []string{"中文姓名", "英文姓名", "邮箱", "入班时间", "家长绑定状态", "已绑定家长数"}
+	if err := w.Write(header); err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		parentStatus := "未绑定"
+		if r.ParentLinkedCount > 0 {
+			parentStatus = "已绑定"
+		}
+		record := []string{
+			SanitizeCSVCell(r.DisplayName),
+			SanitizeCSVCell(r.DisplayNameEn),
+			SanitizeCSVCell(r.Email),
+			SanitizeCSVCell(r.EnrolledAt),
+			parentStatus,
+			strconv.Itoa(r.ParentLinkedCount),
+		}
+		if err := w.Write(record); err != nil {
+			return nil, err
+		}
+	}
+	w.Flush()
+	if err := w.Error(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func (s *ClassService) ExportClassStudentsCSV(ctx context.Context, user *auth.AuthUser, classID string) (string, []byte, error) {
+	if err := s.EnsureTeacherOwnsClass(ctx, user, classID); err != nil {
+		return "", nil, err
+	}
+	cls, err := s.classRepo.GetClassSummaryByID(ctx, classID)
+	if err != nil {
+		return "", nil, err
+	}
+	if cls == nil {
+		return "", nil, apierror.NotFound("CLASS_NOT_FOUND", "Class not found")
+	}
+	rows, err := s.classRepo.ListClassStudentsForExport(ctx, classID)
+	if err != nil {
+		return "", nil, err
+	}
+	data, err := BuildRosterCSV(rows)
+	if err != nil {
+		return "", nil, err
+	}
+
+	s.classRepo.InsertRosterAuditLog(ctx, user.SchoolID, classID, user.ID, nil, "roster_exported", map[string]any{
+		"studentCount": len(rows),
+		"format":       "csv",
+	})
+	if s.auditSvc != nil {
+		if err := s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:     user.SchoolID,
+			ActorID:      user.ID,
+			ActorRole:    user.Role,
+			Action:       "class_roster.exported",
+			ResourceType: "class_roster",
+			ResourceID:   classID,
+			AfterSnapshot: map[string]any{
+				"classId":      classID,
+				"studentCount": len(rows),
+				"format":       "csv",
+			},
+		}); err != nil {
+			return "", nil, err
+		}
+	}
+
+	safeName := strings.NewReplacer("/", "_", "\\", "_", "\"", "", "\r", "", "\n", "").Replace(strings.TrimSpace(cls.ClassName))
+	if safeName == "" {
+		safeName = classID
+	}
+	filename := fmt.Sprintf("%s-roster.csv", safeName)
+	return filename, data, nil
 }
 
