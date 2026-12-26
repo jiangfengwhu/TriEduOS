@@ -13,7 +13,9 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/agent"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
 )
 
 type stubAgentStreamRuntime struct {
@@ -293,5 +295,208 @@ func TestStreamRunEvents_NoRaceOnGinContextReuse(t *testing.T) {
 	time.Sleep(20 * time.Millisecond)
 	if goroutinesAfter := runtime.NumGoroutine(); goroutinesAfter > goroutinesBefore+1 {
 		t.Fatalf("goroutine leak after repeated SSE streams: before=%d after=%d", goroutinesBefore, goroutinesAfter)
+	}
+}
+
+type stubAgentConfirmRuntime struct {
+	examLockErr       error
+	maxSlots          int
+	activeSlots       atomic.Int32
+	reserveCalls      atomic.Int32
+	confirmCalls      atomic.Int32
+	scheduleCalls     atomic.Int32
+	confirmOutcome    agent.ConfirmActionOutcome
+	confirmErr        error
+	capturedReleaseFn func()
+	mu                sync.Mutex
+}
+
+func (s *stubAgentConfirmRuntime) CheckExamAILock(_ context.Context, _ *auth.AuthUser) error {
+	return s.examLockErr
+}
+
+func (s *stubAgentConfirmRuntime) TryReserveRunSlot(_ string) (func(), error) {
+	s.reserveCalls.Add(1)
+	if s.maxSlots > 0 && int(s.activeSlots.Load()) >= s.maxSlots {
+		return nil, apierror.TooManyRequests("AGENT_USER_CONCURRENCY_LIMITED", "您当前同时执行的 AI 助手任务过多，请等待完成后再试。")
+	}
+	s.activeSlots.Add(1)
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.activeSlots.Add(-1)
+		})
+	}, nil
+}
+
+func (s *stubAgentConfirmRuntime) ConfirmAction(_ context.Context, _ *auth.AuthUser, _ string, _ agent.ConfirmActionRequest) (agent.ConfirmActionOutcome, error) {
+	s.confirmCalls.Add(1)
+	return s.confirmOutcome, s.confirmErr
+}
+
+func (s *stubAgentConfirmRuntime) ScheduleRunWithSlot(_ string, _ *auth.AuthUser, _ agent.RunExecutionOptions, releaseSlot func()) {
+	s.scheduleCalls.Add(1)
+	s.mu.Lock()
+	s.capturedReleaseFn = releaseSlot
+	s.mu.Unlock()
+}
+
+func newConfirmTestRouter(h *AgentHandler, user *auth.AuthUser) *gin.Engine {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.POST("/api/agent/actions/:actionId/confirm", func(c *gin.Context) {
+		if user != nil {
+			c.Set(auth.ContextUserKey, user)
+		}
+		h.confirmAction(c)
+	})
+	return r
+}
+
+func TestConfirmAction_ExamLockBlocksBeforeSlotAndConfirm(t *testing.T) {
+	stub := &stubAgentConfirmRuntime{
+		examLockErr: apierror.Forbidden(service.ErrCodeExamInProgressAILocked, "限时测验进行中，AI 助手已锁定。"),
+		maxSlots:    1,
+	}
+	h := &AgentHandler{confirmRuntime: stub}
+	router := newConfirmTestRouter(h, &auth.AuthUser{ID: "stu_1", Role: "student", SchoolID: "sch_1"})
+
+	req := httptest.NewRequest(http.MethodPost, "/api/agent/actions/agact_1/confirm", strings.NewReader(`{}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), service.ErrCodeExamInProgressAILocked) {
+		t.Fatalf("expected %s in response body, got: %s", service.ErrCodeExamInProgressAILocked, rec.Body.String())
+	}
+	if stub.reserveCalls.Load() != 0 || stub.confirmCalls.Load() != 0 || stub.scheduleCalls.Load() != 0 {
+		t.Fatalf("expected zero slot/confirm/schedule calls when exam locked, got reserve=%d confirm=%d schedule=%d",
+			stub.reserveCalls.Load(), stub.confirmCalls.Load(), stub.scheduleCalls.Load())
+	}
+}
+
+func TestConfirmAction_ConcurrencyLimitReturns429BeforeConfirm(t *testing.T) {
+	stub := &stubAgentConfirmRuntime{maxSlots: 1}
+	stub.activeSlots.Store(1) // Already full
+
+	h := &AgentHandler{confirmRuntime: stub}
+	router := newConfirmTestRouter(h, &auth.AuthUser{ID: "tch_1", Role: "teacher", SchoolID: "sch_1"})
+
+	req := httptest.NewRequest(http.MethodPost, "/api/agent/actions/agact_2/confirm", strings.NewReader(`{}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get("Retry-After") != "5" {
+		t.Fatalf("expected Retry-After: 5 header, got %q", rec.Header().Get("Retry-After"))
+	}
+	if stub.confirmCalls.Load() != 0 {
+		t.Fatalf("expected ConfirmAction NOT to be called when concurrency slot is full, got %d calls", stub.confirmCalls.Load())
+	}
+	if stub.scheduleCalls.Load() != 0 {
+		t.Fatalf("expected ScheduleRunWithSlot NOT to be called, got %d calls", stub.scheduleCalls.Load())
+	}
+}
+
+func TestConfirmAction_ReleasesSlotOnErrorIdempotentReplayAndCardAction(t *testing.T) {
+	cases := []struct {
+		name           string
+		outcome        agent.ConfirmActionOutcome
+		err            error
+		expectedStatus int
+	}{
+		{
+			name:           "confirm_error_releases_slot",
+			err:            apierror.Conflict("ACTION_ALREADY_REJECTED", "已取消"),
+			expectedStatus: http.StatusConflict,
+		},
+		{
+			name: "idempotent_replay_releases_slot",
+			outcome: agent.ConfirmActionOutcome{
+				IdempotentReplay: true,
+				Run:              agent.RunItem{ID: "agrun_replay", Status: "completed"},
+				ShouldResumeRun:  false,
+			},
+			expectedStatus: http.StatusOK,
+		},
+		{
+			name: "deterministic_card_path_a_releases_slot",
+			outcome: agent.ConfirmActionOutcome{
+				IdempotentReplay: false,
+				Run:              agent.RunItem{ID: "agrun_card", Status: "completed"},
+				ShouldResumeRun:  false,
+			},
+			expectedStatus: http.StatusOK,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &stubAgentConfirmRuntime{
+				maxSlots:       1,
+				confirmOutcome: tc.outcome,
+				confirmErr:     tc.err,
+			}
+			h := &AgentHandler{confirmRuntime: stub}
+			router := newConfirmTestRouter(h, &auth.AuthUser{ID: "tch_1", Role: "teacher", SchoolID: "sch_1"})
+
+			req := httptest.NewRequest(http.MethodPost, "/api/agent/actions/agact_3/confirm", strings.NewReader(`{}`))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+
+			if rec.Code != tc.expectedStatus {
+				t.Fatalf("expected HTTP %d, got %d: %s", tc.expectedStatus, rec.Code, rec.Body.String())
+			}
+			if stub.activeSlots.Load() != 0 {
+				t.Fatalf("expected reserved slot to be released immediately (activeSlots=0), got %d", stub.activeSlots.Load())
+			}
+			if stub.scheduleCalls.Load() != 0 {
+				t.Fatalf("expected ScheduleRunWithSlot not called, got %d", stub.scheduleCalls.Load())
+			}
+		})
+	}
+}
+
+func TestConfirmAction_HandsOffSlotToScheduleRunWhenResuming(t *testing.T) {
+	stub := &stubAgentConfirmRuntime{
+		maxSlots: 1,
+		confirmOutcome: agent.ConfirmActionOutcome{
+			Run:             agent.RunItem{ID: "agrun_resume_1", Status: "running"},
+			ShouldResumeRun: true,
+		},
+	}
+	h := &AgentHandler{confirmRuntime: stub}
+	router := newConfirmTestRouter(h, &auth.AuthUser{ID: "tch_1", Role: "teacher", SchoolID: "sch_1"})
+
+	req := httptest.NewRequest(http.MethodPost, "/api/agent/actions/agact_4/confirm", strings.NewReader(`{}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if stub.scheduleCalls.Load() != 1 {
+		t.Fatalf("expected ScheduleRunWithSlot called once, got %d", stub.scheduleCalls.Load())
+	}
+	if stub.activeSlots.Load() != 1 {
+		t.Fatalf("expected slot to remain reserved until background run releases it, got activeSlots=%d", stub.activeSlots.Load())
+	}
+	stub.mu.Lock()
+	rel := stub.capturedReleaseFn
+	stub.mu.Unlock()
+	if rel == nil {
+		t.Fatalf("expected non-nil releaseSlot callback handed to ScheduleRunWithSlot")
+	}
+	rel()
+	if stub.activeSlots.Load() != 0 {
+		t.Fatalf("expected activeSlots=0 after background run invokes releaseSlot, got %d", stub.activeSlots.Load())
 	}
 }

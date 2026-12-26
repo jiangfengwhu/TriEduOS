@@ -433,3 +433,105 @@ func TestBuildAssignmentGradingPayload_CountsAIFieldsAndActions(t *testing.T) {
 		t.Fatalf("expected remind_missing_submissions action when pending > 0, got %+v", art.Actions)
 	}
 }
+
+func TestSanitizeUIPayload_TypedStructSliceRedactsAndTruncatesSmoothly(t *testing.T) {
+	type nestedCredential struct {
+		Password string `json:"password"`
+		Hint     string `json:"hint"`
+	}
+	type typedItem struct {
+		ID          string           `json:"id"`
+		Title       string           `json:"title"`
+		APIKey      string           `json:"apiKey"`
+		AccessToken string           `json:"access_token"`
+		Nested      nestedCredential `json:"nested"`
+	}
+
+	cleaned := SanitizeUIPayload(map[string]any{
+		"items": []typedItem{
+			{
+				ID:          "q1",
+				Title:       "二次函数",
+				APIKey:      "sk-leaked-1",
+				AccessToken: "tok-leaked-2",
+				Nested: nestedCredential{
+					Password: "secret-password",
+					Hint:     "safe-hint",
+				},
+			},
+		},
+	})
+	if cleaned == nil {
+		t.Fatalf("expected non-nil sanitized payload for typed slice")
+	}
+	items, ok := cleaned["items"].([]any)
+	if !ok || len(items) != 1 {
+		t.Fatalf("expected items normalized to []any of len 1, got %T %+v", cleaned["items"], cleaned["items"])
+	}
+	first, ok := items[0].(map[string]any)
+	if !ok {
+		t.Fatalf("expected normalized item map[string]any, got %T", items[0])
+	}
+	if first["id"] != "q1" || first["title"] != "二次函数" {
+		t.Fatalf("expected safe fields preserved, got %+v", first)
+	}
+	for _, forbidden := range []string{"apiKey", "access_token"} {
+		if _, exists := first[forbidden]; exists {
+			t.Fatalf("expected sensitive key %q stripped from typed struct item, got %+v", forbidden, first)
+		}
+	}
+	nested, _ := first["nested"].(map[string]any)
+	if _, exists := nested["password"]; exists {
+		t.Fatalf("expected nested password stripped, got %+v", nested)
+	}
+	if nested["hint"] != "safe-hint" {
+		t.Fatalf("expected nested safe hint preserved, got %+v", nested)
+	}
+
+	// Oversized typed []repository.SchoolQuestionItem (> 64 KiB) should smoothly truncate to 8 items instead of clearing card.
+	questions := make([]repository.SchoolQuestionItem, 20)
+	longPrompt := strings.Repeat("函数图像与单调性分析题干内容", 120)
+	for i := range questions {
+		questions[i] = repository.SchoolQuestionItem{
+			ID:           fmt.Sprintf("sq_%02d", i+1),
+			SubjectCode:  "math",
+			QuestionType: "short_answer",
+			Difficulty:   "medium",
+			Prompt:       fmt.Sprintf("校本题库第 %d 题：%s", i+1, longPrompt),
+			Explanation:  "标准解析过程",
+		}
+	}
+	capped := SanitizeUIPayload(map[string]any{
+		"questions": questions,
+	})
+	if capped == nil {
+		t.Fatalf("expected non-nil truncated payload for oversized []repository.SchoolQuestion")
+	}
+	if capped["truncated"] != true {
+		t.Fatalf("expected truncated=true, got %+v", capped["truncated"])
+	}
+	if _, hasReason := capped["reason"]; hasReason {
+		t.Fatalf("expected smooth 8-item truncation rather than empty fallback payload, got %+v", capped)
+	}
+	truncQuestions, ok := capped["questions"].([]any)
+	if !ok || len(truncQuestions) != 8 {
+		t.Fatalf("expected questions truncated to 8 items, got %T len=%d", capped["questions"], len(truncQuestions))
+	}
+	encoded, err := json.Marshal(capped)
+	if err != nil {
+		t.Fatalf("marshal truncated payload failed: %v", err)
+	}
+	if len(encoded) > MaxUIPayloadBytes {
+		t.Fatalf("expected truncated payload <= %d bytes, got %d", MaxUIPayloadBytes, len(encoded))
+	}
+
+	// Unmarshalable payload must degrade safely to nil instead of returning unsanitized raw map.
+	degraded := SanitizeUIPayload(map[string]any{
+		"bad":    func() {},
+		"apiKey": "must-not-leak",
+	})
+	if degraded != nil {
+		t.Fatalf("expected nil on unmarshalable payload, got %+v", degraded)
+	}
+}
+
