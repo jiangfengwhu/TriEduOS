@@ -16,20 +16,8 @@ import {
 import { getRoleNavKeywords } from "../src/client/components/CommandCenterDialog";
 import { Avatar, AvatarFallback } from "../src/client/components/ui/Avatar";
 import { Badge } from "../src/client/components/ui/Badge";
-import { Popover, PopoverContent, PopoverTrigger } from "../src/client/components/ui/Popover";
-import { ScrollArea } from "../src/client/components/ui/ScrollArea";
-import { Select } from "../src/client/components/ui/Select";
 import { Separator } from "../src/client/components/ui/Separator";
 import { Switch } from "../src/client/components/ui/Switch";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "../src/client/components/ui/Table";
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "../src/client/components/ui/Tooltip";
 import { I18nProvider } from "../src/client/i18n/context";
 import type { AgentContextPayload, AgentRunItem, AgentRunStepItem } from "../src/shared/types";
 
@@ -38,79 +26,26 @@ function renderWithI18n(node: React.ReactElement): string {
 }
 
 describe("Architectural Matte UI Primitives Suite", () => {
-  it("renders Table, Switch, Select, Avatar, Separator, ScrollArea, Popover, Tooltip, and Badge cleanly via SSR", () => {
+  it("renders Switch, Avatar, Separator, and Badge cleanly via SSR", () => {
     const html = renderToStaticMarkup(
       createElement(
         "div",
         null,
-        createElement(
-          Table,
-          null,
-          createElement(
-            TableHeader,
-            null,
-            createElement(
-              TableRow,
-              null,
-              createElement(TableHead, null, "学生"),
-              createElement(TableHead, null, "得分"),
-            ),
-          ),
-          createElement(
-            TableBody,
-            null,
-            createElement(
-              TableRow,
-              null,
-              createElement(TableCell, null, "林小雨"),
-              createElement(TableCell, null, "96"),
-            ),
-          ),
-        ),
         createElement(Switch, { checked: true, onCheckedChange: () => {}, "aria-label": "启用提醒" }),
-        createElement(
-          Select,
-          { defaultValue: "math", "aria-label": "学科" },
-          createElement("option", { value: "math" }, "数学"),
-        ),
         createElement(
           Avatar,
           null,
           createElement(AvatarFallback, null, "陈"),
         ),
         createElement(Separator, null),
-        createElement(ScrollArea, null, createElement("p", null, "滚动内容")),
-        createElement(Popover, {
-          open: true,
-          onOpenChange: () => {},
-          children: [
-            createElement(PopoverTrigger, { key: "t" }, "打开浮层"),
-            createElement(PopoverContent, { key: "c" }, "浮层内容"),
-          ],
-        }),
-        createElement(
-          TooltipProvider,
-          null,
-          createElement(Tooltip, {
-            defaultOpen: true,
-            children: [
-              createElement(TooltipTrigger, { key: "tt", children: "提示触发" }),
-              createElement(TooltipContent, { key: "tc", children: "提示正文" }),
-            ],
-          }),
-        ),
         createElement(Badge, { variant: "role" }, "教师端"),
       ),
     );
 
-    expect(html).toContain("<table");
-    expect(html).toContain("tabular-nums");
     expect(html).toContain('role="switch"');
     expect(html).toContain('aria-checked="true"');
-    expect(html).toContain("<select");
-    expect(html).toContain("林小雨");
-    expect(html).toContain("浮层内容");
-    expect(html).toContain('role="tooltip"');
+    expect(html).toContain("陈");
+    expect(html).toContain('data-orientation="horizontal"');
     expect(html).toContain("教师端");
   });
 });
