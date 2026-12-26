@@ -17,7 +17,10 @@ import type {
   ParentChildHubResponse,
   TimetableOverrideType,
 } from "../../../shared/types";
-import { useWorkspaceDraftConsumer } from "../../agent/useWorkspaceDraftConsumer";
+import {
+  useAgentWorkspaceRefresh,
+  useWorkspaceDraftConsumer,
+} from "../../agent/useWorkspaceDraftConsumer";
 import { AiPrefillBanner } from "../agent/AiPrefillBanner";
 import { useI18n } from "../../i18n/context";
 import {
@@ -195,7 +198,11 @@ export function ParentTimetableNoticesPanel({
   activeStudentIdRef.current = studentId;
 
   useEffect(() => {
-    setSelectedLeaveClassId(enrolledClasses[0]?.id ?? "");
+    setSelectedLeaveClassId((prev) =>
+      prev && enrolledClasses.some((cls) => cls.id === prev)
+        ? prev
+        : (enrolledClasses[0]?.id ?? ""),
+    );
   }, [enrolledClasses]);
 
   const leaveDraftConsumer = useWorkspaceDraftConsumer({
@@ -288,6 +295,30 @@ export function ParentTimetableNoticesPanel({
       leavesLoaderRef.current?.abort();
     };
   }, [studentId, loadLeaves]);
+
+  useAgentWorkspaceRefresh(
+    ["leaves", "announcements"],
+    (detail) => {
+      if (detail.toolName === "acknowledge_parent_announcement") {
+        const annId =
+          typeof detail.paramsSnapshot?.announcementId === "string"
+            ? detail.paramsSnapshot.announcementId.trim()
+            : "";
+        if (annId) {
+          const ackAt =
+            typeof detail.result?.acknowledgedAt === "string" && detail.result.acknowledgedAt.trim()
+              ? detail.result.acknowledgedAt.trim()
+              : new Date().toISOString();
+          setLocalAckMap((prev) => ({ ...prev, [annId]: ackAt }));
+          onAnnouncementAcknowledged?.(annId, ackAt);
+        }
+      }
+      if (detail.domains.includes("leaves") && studentId) {
+        void loadLeaves(studentId);
+      }
+    },
+    Boolean(studentId),
+  );
 
   useEffect(() => {
     if (!autoOpenLeaveModal || !studentId) return;

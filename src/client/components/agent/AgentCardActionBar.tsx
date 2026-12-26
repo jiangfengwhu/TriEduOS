@@ -1,6 +1,9 @@
 import {
+  AlertCircle,
   ArrowUpRight,
   Check,
+  CheckCircle2,
+  Clock,
   Loader2,
   MessageSquarePlus,
   Play,
@@ -8,7 +11,7 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type {
   AgentResultCard,
   AgentResultCardAction,
@@ -17,6 +20,8 @@ import type {
 
 export interface CardActionFeedback {
   ok: boolean;
+  status?: "completed" | "awaiting_confirmation" | "failed";
+  pendingActionId?: string;
   message?: string;
 }
 
@@ -24,6 +29,21 @@ export type CardActionHandler = (
   action: AgentResultCardAction,
   card?: AgentResultCard,
 ) => Promise<CardActionFeedback | void> | CardActionFeedback | void;
+
+/**
+ * 统一解析追问标签键名，确保点击态记录与渲染层加载态匹配完全一致。
+ */
+export function resolveChipKey(chip: AgentResultCardFollowUpChip, idx: number): string {
+  const id = typeof chip.id === "string" ? chip.id.trim() : "";
+  return id || `chip-${idx}`;
+}
+
+type ActionBarStatusTone = "pending" | "awaiting" | "success" | "error";
+
+interface ActionBarLiveStatus {
+  text: string;
+  tone: ActionBarStatusTone;
+}
 
 interface AgentCardActionBarProps {
   card: AgentResultCard;
@@ -43,6 +63,39 @@ function getActionButtonClasses(action: AgentResultCardAction): string {
     return "border border-transparent bg-[var(--role-primary)] text-[var(--role-primary-ink)] hover:opacity-90";
   }
   return "border border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]";
+}
+
+function getLiveStatusClasses(tone: ActionBarStatusTone): string {
+  switch (tone) {
+    case "success":
+      return "border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]";
+    case "awaiting":
+      return "border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]";
+    case "error":
+      return "border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)]";
+    case "pending":
+    default:
+      return "border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] text-[var(--tone-info-ink)]";
+  }
+}
+
+function renderStatusIcon(tone: ActionBarStatusTone) {
+  switch (tone) {
+    case "success":
+      return <CheckCircle2 className="h-3 w-3 shrink-0" aria-hidden="true" />;
+    case "awaiting":
+      return <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />;
+    case "error":
+      return <AlertCircle className="h-3 w-3 shrink-0" aria-hidden="true" />;
+    case "pending":
+    default:
+      return (
+        <Loader2
+          className="h-3 w-3 shrink-0 animate-spin motion-reduce:animate-none"
+          aria-hidden="true"
+        />
+      );
+  }
 }
 
 function renderActionIcon(kind: string, loading: boolean) {
@@ -80,28 +133,52 @@ export function AgentCardActionBar({
   compact = false,
 }: AgentCardActionBarProps) {
   const [busyKey, setBusyKey] = useState<string | null>(null);
-  const [liveStatus, setLiveStatus] = useState<string>("");
+  const [liveStatus, setLiveStatus] = useState<ActionBarLiveStatus | null>(null);
 
   const resolvedActions = Array.isArray(actions) ? actions : (card.actions ?? []);
   const resolvedChips = Array.isArray(followUpChips)
     ? followUpChips
     : (card.followUpChips ?? []);
 
+  // 成功或待确认提示自动淡出清除，错误提示保持可见直到用户关闭或重试
+  useEffect(() => {
+    if (!liveStatus || (liveStatus.tone !== "success" && liveStatus.tone !== "awaiting")) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      setLiveStatus((curr) => (curr === liveStatus ? null : curr));
+    }, 5000);
+    return () => clearTimeout(timer);
+  }, [liveStatus]);
+
   const handleActionClick = useCallback(
     async (action: AgentResultCardAction) => {
       if (action.disabled || busyKey !== null) return;
       const key = `action:${action.id}`;
       setBusyKey(key);
-      setLiveStatus(`正在执行：${action.label}`);
+      setLiveStatus({ text: `正在执行：${action.label}`, tone: "pending" });
       try {
         if (onAction) {
           const res = await onAction(action, card);
           if (res && typeof res === "object" && "ok" in res) {
-            setLiveStatus(
-              res.ok ? `已触发：${res.message || action.label}` : `执行失败：${res.message || action.label}`,
-            );
+            if (!res.ok || res.status === "failed") {
+              setLiveStatus({
+                text: `执行失败：${res.message || action.label}`,
+                tone: "error",
+              });
+            } else if (res.status === "awaiting_confirmation") {
+              setLiveStatus({
+                text: res.message || `已提交待确认：${action.label}`,
+                tone: "awaiting",
+              });
+            } else {
+              setLiveStatus({
+                text: `已触发：${res.message || action.label}`,
+                tone: "success",
+              });
+            }
           } else {
-            setLiveStatus(`已触发：${action.label}`);
+            setLiveStatus({ text: `已触发：${action.label}`, tone: "success" });
           }
         } else if (action.kind === "prompt" && onFollowUp) {
           const prompt =
@@ -109,10 +186,10 @@ export function AgentCardActionBar({
               ? action.payload.prompt.trim()
               : action.label;
           await onFollowUp(prompt);
-          setLiveStatus(`已发送追问：${action.label}`);
+          setLiveStatus({ text: `已发送追问：${action.label}`, tone: "success" });
         }
       } catch {
-        setLiveStatus(`执行失败：${action.label}`);
+        setLiveStatus({ text: `执行失败：${action.label}`, tone: "error" });
       } finally {
         setBusyKey(null);
       }
@@ -123,9 +200,10 @@ export function AgentCardActionBar({
   const handleChipClick = useCallback(
     async (chip: AgentResultCardFollowUpChip, idx: number) => {
       if (busyKey !== null || !chip.prompt?.trim()) return;
-      const key = `chip:${chip.id || idx}`;
+      const chipKey = resolveChipKey(chip, idx);
+      const key = `chip:${chipKey}`;
       setBusyKey(key);
-      setLiveStatus(`正在追问：${chip.label}`);
+      setLiveStatus({ text: `正在追问：${chip.label}`, tone: "pending" });
       try {
         if (onFollowUp) {
           await onFollowUp(chip.prompt.trim());
@@ -140,9 +218,9 @@ export function AgentCardActionBar({
             card,
           );
         }
-        setLiveStatus(`已发送追问：${chip.label}`);
+        setLiveStatus({ text: `已发送追问：${chip.label}`, tone: "success" });
       } catch {
-        setLiveStatus(`发送失败：${chip.label}`);
+        setLiveStatus({ text: `发送失败：${chip.label}`, tone: "error" });
       } finally {
         setBusyKey(null);
       }
@@ -185,7 +263,7 @@ export function AgentCardActionBar({
       {resolvedChips.length > 0 && (
         <div data-testid="agent-card-followup-chips" className="flex flex-wrap items-center gap-1.5">
           {resolvedChips.map((chip, idx) => {
-            const chipKey = chip.id || `chip-${idx}`;
+            const chipKey = resolveChipKey(chip, idx);
             const isLoading = busyKey === `chip:${chipKey}`;
             return (
               <button
@@ -211,9 +289,32 @@ export function AgentCardActionBar({
         </div>
       )}
 
-      <span className="sr-only" role="status" aria-live="polite" data-testid="agent-card-live-status">
-        {liveStatus}
-      </span>
+      {liveStatus ? (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="agent-card-live-status"
+          data-status-tone={liveStatus.tone}
+          className={`flex items-center justify-between gap-2 rounded-lg border px-2 py-1 text-[10px] font-medium transition-opacity ${getLiveStatusClasses(liveStatus.tone)}`}
+        >
+          <span className="flex min-w-0 items-center gap-1.5">
+            {renderStatusIcon(liveStatus.tone)}
+            <span className="break-words">{liveStatus.text}</span>
+          </span>
+          {liveStatus.tone !== "pending" && (
+            <button
+              type="button"
+              aria-label="关闭状态提示"
+              onClick={() => setLiveStatus(null)}
+              className="shrink-0 rounded p-0.5 opacity-75 transition hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+            >
+              <X className="h-2.5 w-2.5" aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      ) : (
+        <span className="sr-only" role="status" aria-live="polite" data-testid="agent-card-live-status" />
+      )}
     </div>
   );
 }

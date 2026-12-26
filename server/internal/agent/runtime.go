@@ -2000,6 +2000,18 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 				}
 			}
 
+			// 4.5 家长 HITL 上下文闭环：自动回填会话 studentId 并校验亲子绑定关系
+			snapshotParams, ctxErr := s.ensureParentPendingActionStudentContext(
+				stepCtx, user, initialRow.StudentID, toolDef, validation.Value, execCtx,
+			)
+			if ctxErr != nil {
+				_, code, msg := ExtractErrorInfo(ctxErr)
+				recordValidationFailure(toolDef.Name, policy.EffectiveRiskLevel, validation.Value, "家长子女上下文校验未通过："+toolDef.Name, code, msg, true)
+				outBytes, _ := json.Marshal(map[string]any{"ok": false, "error": code, "message": msg})
+				return ai.ToolExecutionOutcome{Output: string(outBytes), IsError: true}, nil
+			}
+			validation.Value = snapshotParams
+
 			// 5. Build confirmation preview & persist pending action (ZERO business writes! No duplicate confirmation result_card)
 			preview := ConfirmationPreview{
 				Title:   "待确认操作：" + toolDef.Name,
@@ -3661,6 +3673,60 @@ func (s *RuntimeService) ListAuditLogs(ctx context.Context, user *auth.AuthUser,
 
 // InvokeCardTool deterministically executes a read-only tool or creates a HITL pending action
 // for a mutating tool directly from a structured card button click, bypassing LLM prompt generation.
+// ensureParentPendingActionStudentContext 在为家长角色创建待确认动作快照前，
+// 若 paramsSnapshot 缺失 studentId，则自动从当前会话绑定的 student_id 回填（当工具 Schema 允许时），
+// 并对显式传入或回填得到的 studentId 统一执行 AssertParentLinkedToChild 校验，防止跨子女越权。
+func (s *RuntimeService) ensureParentPendingActionStudentContext(
+	ctx context.Context,
+	user *auth.AuthUser,
+	sessionStudentID *string,
+	toolDef *ToolDefinition,
+	params map[string]any,
+	execCtx *ToolExecutionContext,
+) (map[string]any, error) {
+	return ensureParentPendingActionStudentContextWith(
+		ctx, user, sessionStudentID, toolDef, params, execCtx, AssertParentLinkedToChild,
+	)
+}
+
+func ensureParentPendingActionStudentContextWith(
+	ctx context.Context,
+	user *auth.AuthUser,
+	sessionStudentID *string,
+	toolDef *ToolDefinition,
+	params map[string]any,
+	execCtx *ToolExecutionContext,
+	checkLinked func(context.Context, *ToolExecutionContext, string) error,
+) (map[string]any, error) {
+	cloned := make(map[string]any, len(params)+1)
+	for k, v := range params {
+		cloned[k] = v
+	}
+	if user == nil || user.Role != "parent" {
+		return cloned, nil
+	}
+	sid := strArg(cloned, "studentId")
+	if sid == "" && sessionStudentID != nil {
+		if trimmed := strings.TrimSpace(*sessionStudentID); trimmed != "" {
+			sid = trimmed
+			canStoreStudentID := toolDef == nil ||
+				len(toolDef.InputSchema.Properties) == 0 ||
+				toolDef.InputSchema.Properties["studentId"] != nil ||
+				toolDef.InputSchema.AdditionalProperties == nil ||
+				*toolDef.InputSchema.AdditionalProperties
+			if canStoreStudentID {
+				cloned["studentId"] = sid
+			}
+		}
+	}
+	if sid != "" {
+		if err := checkLinked(ctx, execCtx, sid); err != nil {
+			return nil, err
+		}
+	}
+	return cloned, nil
+}
+
 func (s *RuntimeService) InvokeCardTool(
 	ctx context.Context,
 	user *auth.AuthUser,
@@ -3752,6 +3818,15 @@ func (s *RuntimeService) InvokeCardTool(
 
 	// Path A: Mutating / high-risk tool -> create HITL pending action without executing business writes.
 	if policy.RequiresConfirmation {
+		// 家长 HITL 上下文闭环：自动回填会话 studentId 并校验亲子绑定关系
+		snapshotParams, ctxErr := s.ensureParentPendingActionStudentContext(
+			ctx, user, sessRow.StudentID, toolDef, validation.Value, execCtx,
+		)
+		if ctxErr != nil {
+			return InvokeCardToolResponse{}, ctxErr
+		}
+		validation.Value = snapshotParams
+
 		preview := ConfirmationPreview{
 			Title:   "待确认操作：" + toolDef.Name,
 			Summary: policy.ImpactSummary,

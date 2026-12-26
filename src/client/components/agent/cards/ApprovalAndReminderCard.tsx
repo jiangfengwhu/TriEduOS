@@ -1,6 +1,8 @@
 import { BellRing, ChevronDown, ChevronUp, ClipboardCheck } from "lucide-react";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type { AgentResultCardAction } from "../../../../shared/types";
+import { useOptionalGlobalAgentStream } from "../../../agent/GlobalAgentProvider";
+import type { AgentActionTerminalEvent } from "../../../lib/agent-store";
 import { AgentCardActionBar } from "../AgentCardActionBar";
 import type { SpecializedCardProps } from "./TimetableConflictPreviewCard";
 
@@ -22,7 +24,94 @@ interface AnnouncementPayloadItem {
   acknowledgedCount?: number;
   totalParents?: number;
   unreadParents?: number;
+  reminded?: boolean;
   actions?: AgentResultCardAction[];
+}
+
+/**
+ * 根据已落库的终态 HITL 动作，原地派生更新请假单状态与公告回执/催读状态。
+ */
+export function deriveApprovalCardOverlay(
+  leaves: readonly LeavePayloadItem[],
+  announcements: readonly AnnouncementPayloadItem[],
+  terminalActionsById?: Record<string, AgentActionTerminalEvent>,
+): {
+  leaves: LeavePayloadItem[];
+  announcements: AnnouncementPayloadItem[];
+} {
+  if (!terminalActionsById || Object.keys(terminalActionsById).length === 0) {
+    return {
+      leaves: [...leaves],
+      announcements: [...announcements],
+    };
+  }
+
+  const leaveStatusOverrides = new Map<string, string>();
+  const remindedAnnouncements = new Set<string>();
+  const ackedAnnouncements = new Set<string>();
+
+  for (const ev of Object.values(terminalActionsById)) {
+    if (ev.status !== "executed") continue;
+    const mergedParams = {
+      ...(ev.paramsSnapshot ?? {}),
+      ...(ev.editedParams ?? {}),
+    };
+    if (ev.toolName === "review_leave_request") {
+      const reqId =
+        typeof mergedParams.requestId === "string" ? mergedParams.requestId.trim() : "";
+      const decision =
+        typeof mergedParams.decision === "string"
+          ? mergedParams.decision.trim()
+          : typeof ev.result?.decision === "string"
+            ? ev.result.decision.trim()
+            : "";
+      if (reqId && (decision === "approved" || decision === "rejected")) {
+        leaveStatusOverrides.set(reqId, decision);
+      }
+    } else if (ev.toolName === "remind_unread_parents") {
+      const annId =
+        typeof mergedParams.announcementId === "string" ? mergedParams.announcementId.trim() : "";
+      if (annId) {
+        remindedAnnouncements.add(annId);
+      }
+    } else if (ev.toolName === "acknowledge_parent_announcement") {
+      const annId =
+        typeof mergedParams.announcementId === "string" ? mergedParams.announcementId.trim() : "";
+      if (annId) {
+        ackedAnnouncements.add(annId);
+      }
+    }
+  }
+
+  const nextLeaves = leaves.map((lv) => {
+    const overrideStatus = leaveStatusOverrides.get(lv.requestId);
+    if (!overrideStatus) return lv;
+    return {
+      ...lv,
+      status: overrideStatus,
+      actions: [],
+    };
+  });
+
+  const nextAnnouncements = announcements.map((ann) => {
+    const isReminded = remindedAnnouncements.has(ann.announcementId);
+    const isAcked = ackedAnnouncements.has(ann.announcementId);
+    if (!isReminded && !isAcked) return ann;
+    const total = ann.totalParents ?? 0;
+    const prevAck = ann.acknowledgedCount ?? 0;
+    const nextAck = isAcked ? (total > 0 ? Math.min(total, prevAck + 1) : prevAck + 1) : prevAck;
+    const prevUnread = ann.unreadParents ?? Math.max(total - prevAck, 0);
+    const nextUnread = isAcked ? Math.max(0, prevUnread - 1) : prevUnread;
+    return {
+      ...ann,
+      acknowledgedCount: nextAck,
+      unreadParents: nextUnread,
+      reminded: isReminded || ann.reminded,
+      actions: isAcked && nextUnread === 0 ? [] : ann.actions,
+    };
+  });
+
+  return { leaves: nextLeaves, announcements: nextAnnouncements };
 }
 
 const LEAVE_TYPE_LABELS: Record<string, string> = {
@@ -44,11 +133,26 @@ export default function ApprovalAndReminderCard({
   onFollowUp,
 }: SpecializedCardProps) {
   const payload = (card.uiPayload ?? {}) as Record<string, unknown>;
-  const leaves = Array.isArray(payload.leaves) ? (payload.leaves as LeavePayloadItem[]) : [];
-  const announcements = Array.isArray(payload.announcements)
-    ? (payload.announcements as AnnouncementPayloadItem[])
-    : [];
+  const rawLeaves = useMemo(
+    () => (Array.isArray(payload.leaves) ? (payload.leaves as LeavePayloadItem[]) : []),
+    [payload.leaves],
+  );
+  const rawAnnouncements = useMemo(
+    () =>
+      Array.isArray(payload.announcements)
+        ? (payload.announcements as AnnouncementPayloadItem[])
+        : [],
+    [payload.announcements],
+  );
   const truncated = payload.truncated === true;
+
+  const agentStream = useOptionalGlobalAgentStream();
+  const terminalActionsById = agentStream?.terminalActionsById;
+
+  const { leaves, announcements } = useMemo(
+    () => deriveApprovalCardOverlay(rawLeaves, rawAnnouncements, terminalActionsById),
+    [rawLeaves, rawAnnouncements, terminalActionsById],
+  );
 
   const [showAllLeaves, setShowAllLeaves] = useState(false);
   const [showAllAnns, setShowAllAnns] = useState(false);
@@ -166,15 +270,22 @@ export default function ApprovalAndReminderCard({
                   <span className="min-w-0 truncate font-semibold text-[var(--ink-primary)]">
                     {ann.titleZh || ann.announcementId}
                   </span>
-                  <span
-                    className={`shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] font-medium tabular-nums ${
-                      unread > 0
-                        ? "border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]"
-                        : "border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
-                    }`}
-                  >
-                    已读 {ack}/{total}
-                  </span>
+                  <div className="flex shrink-0 items-center gap-1">
+                    {ann.reminded && (
+                      <span className="rounded-full border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--tone-info-ink)]">
+                        已催读
+                      </span>
+                    )}
+                    <span
+                      className={`rounded-full border px-1.5 py-0.5 text-[10px] font-medium tabular-nums ${
+                        unread > 0
+                          ? "border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]"
+                          : "border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
+                      }`}
+                    >
+                      已读 {ack}/{total}
+                    </span>
+                  </div>
                 </div>
                 <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-border)]">
                   <div

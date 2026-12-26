@@ -1,6 +1,8 @@
 import { ChevronDown, ChevronUp, ClipboardList, Sparkles } from "lucide-react";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type { AgentResultCardAction } from "../../../../shared/types";
+import { useOptionalGlobalAgentStream } from "../../../agent/GlobalAgentProvider";
+import type { AgentActionTerminalEvent } from "../../../lib/agent-store";
 import { AgentCardActionBar } from "../AgentCardActionBar";
 import type { SpecializedCardProps } from "./TimetableConflictPreviewCard";
 
@@ -16,6 +18,103 @@ interface SubmissionPayloadItem {
   revisionCount?: number;
   submittedAt?: string | null;
   actions?: AgentResultCardAction[];
+}
+
+export interface DerivedGradingCounts {
+  submitted: number;
+  returned: number;
+  graded: number;
+  pending: number;
+}
+
+/**
+ * 根据已落库的作业批改终态动作，原地派生更新提交行状态、分数与筛选计数。
+ */
+export function deriveGradingCardOverlay(
+  rawSubmissions: readonly SubmissionPayloadItem[],
+  rawCounts: Record<string, unknown>,
+  terminalActionsById?: Record<string, AgentActionTerminalEvent>,
+): {
+  submissions: SubmissionPayloadItem[];
+  counts: DerivedGradingCounts;
+} {
+  const baseCounts: DerivedGradingCounts = {
+    submitted:
+      typeof rawCounts.submitted === "number"
+        ? rawCounts.submitted
+        : rawSubmissions.filter((s) => s.status === "submitted").length,
+    returned:
+      typeof rawCounts.returned === "number"
+        ? rawCounts.returned
+        : rawSubmissions.filter((s) => s.status === "returned").length,
+    graded:
+      typeof rawCounts.graded === "number"
+        ? rawCounts.graded
+        : rawSubmissions.filter((s) => s.status === "graded").length,
+    pending:
+      typeof rawCounts.pending === "number"
+        ? rawCounts.pending
+        : rawSubmissions.filter((s) => !s.status || s.status === "pending").length,
+  };
+
+  if (!terminalActionsById || Object.keys(terminalActionsById).length === 0) {
+    return { submissions: [...rawSubmissions], counts: baseCounts };
+  }
+
+  const overrides = new Map<
+    string,
+    { status: "graded" | "returned"; score?: number; returnReason?: string }
+  >();
+
+  for (const ev of Object.values(terminalActionsById)) {
+    if (ev.status !== "executed" || ev.toolName !== "grade_assignment_submission") continue;
+    const mergedParams = {
+      ...(ev.paramsSnapshot ?? {}),
+      ...(ev.editedParams ?? {}),
+    };
+    const subId =
+      typeof mergedParams.submissionId === "string" ? mergedParams.submissionId.trim() : "";
+    if (!subId) continue;
+    const actionKind =
+      typeof mergedParams.action === "string" ? mergedParams.action.trim().toLowerCase() : "grade";
+    const nextStatus = actionKind === "return" ? "returned" : "graded";
+    const score =
+      typeof mergedParams.score === "number" && Number.isFinite(mergedParams.score)
+        ? mergedParams.score
+        : undefined;
+    const returnReason =
+      typeof mergedParams.reason === "string" && mergedParams.reason.trim()
+        ? mergedParams.reason.trim()
+        : undefined;
+    overrides.set(subId, { status: nextStatus, score, returnReason });
+  }
+
+  if (overrides.size === 0) {
+    return { submissions: [...rawSubmissions], counts: baseCounts };
+  }
+
+  const nextCounts = { ...baseCounts };
+  const nextSubmissions = rawSubmissions.map((sub) => {
+    const subId = sub.submissionId?.trim() || "";
+    const ov = subId ? overrides.get(subId) : undefined;
+    if (!ov) return sub;
+    const prevStatus = (sub.status || "pending") as keyof DerivedGradingCounts;
+    if (prevStatus !== ov.status) {
+      if (prevStatus in nextCounts) {
+        nextCounts[prevStatus] = Math.max(0, nextCounts[prevStatus] - 1);
+      }
+      nextCounts[ov.status] = nextCounts[ov.status] + 1;
+    }
+    return {
+      ...sub,
+      status: ov.status,
+      score: ov.status === "graded" && ov.score !== undefined ? ov.score : sub.score,
+      returnReason: ov.returnReason ?? sub.returnReason,
+      actions: ov.status === "graded" ? [] : sub.actions,
+    };
+  });
+
+  return { submissions: nextSubmissions, counts: nextCounts };
 }
 
 type StatusFilter = "all" | "submitted" | "returned" | "graded" | "pending";
@@ -49,13 +148,18 @@ export default function AssignmentGradingCard({
   onFollowUp,
 }: SpecializedCardProps) {
   const payload = (card.uiPayload ?? {}) as Record<string, unknown>;
-  const submissions = Array.isArray(payload.submissions)
-    ? (payload.submissions as SubmissionPayloadItem[])
-    : [];
-  const counts =
-    payload.counts && typeof payload.counts === "object"
-      ? (payload.counts as Record<string, unknown>)
-      : {};
+  const rawSubmissions = useMemo(
+    () =>
+      Array.isArray(payload.submissions) ? (payload.submissions as SubmissionPayloadItem[]) : [],
+    [payload.submissions],
+  );
+  const rawCounts = useMemo(
+    () =>
+      payload.counts && typeof payload.counts === "object"
+        ? (payload.counts as Record<string, unknown>)
+        : {},
+    [payload.counts],
+  );
   const assignment =
     payload.assignment && typeof payload.assignment === "object" && !Array.isArray(payload.assignment)
       ? (payload.assignment as Record<string, unknown>)
@@ -69,25 +173,21 @@ export default function AssignmentGradingCard({
         : 100;
   const truncated = payload.truncated === true;
 
+  const agentStream = useOptionalGlobalAgentStream();
+  const terminalActionsById = agentStream?.terminalActionsById;
+
+  const { submissions, counts: derivedCounts } = useMemo(
+    () => deriveGradingCardOverlay(rawSubmissions, rawCounts, terminalActionsById),
+    [rawSubmissions, rawCounts, terminalActionsById],
+  );
+
   const [filter, setFilter] = useState<StatusFilter>("all");
   const [showAll, setShowAll] = useState(false);
 
-  const countSubmitted =
-    typeof counts.submitted === "number"
-      ? counts.submitted
-      : submissions.filter((s) => s.status === "submitted").length;
-  const countReturned =
-    typeof counts.returned === "number"
-      ? counts.returned
-      : submissions.filter((s) => s.status === "returned").length;
-  const countGraded =
-    typeof counts.graded === "number"
-      ? counts.graded
-      : submissions.filter((s) => s.status === "graded").length;
-  const countPending =
-    typeof counts.pending === "number"
-      ? counts.pending
-      : submissions.filter((s) => !s.status || s.status === "pending").length;
+  const countSubmitted = derivedCounts.submitted;
+  const countReturned = derivedCounts.returned;
+  const countGraded = derivedCounts.graded;
+  const countPending = derivedCounts.pending;
 
   const filtered =
     filter === "all"

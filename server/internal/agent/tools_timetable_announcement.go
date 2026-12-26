@@ -719,7 +719,7 @@ func getChildTimetableOverridesTool() *ToolDefinition {
 func acknowledgeParentAnnouncementTool() *ToolDefinition {
 	return &ToolDefinition{
 		Name:                 "acknowledge_parent_announcement",
-		Description:          "经家长确认后提交指定学校或班级公告的正式已读回执，并返回回执确认时间。",
+		Description:          "经家长确认后提交指定学校或班级公告的正式已读回执，并返回回执确认时间。支持显式传入 studentId 或由当前家长会话上下文自动补齐已绑定子女 ID。",
 		Category:             CategoryTimetableAnnouncement,
 		AllowedRoles:         []string{"parent"},
 		RiskLevel:            RiskWrite,
@@ -730,11 +730,15 @@ func acknowledgeParentAnnouncementTool() *ToolDefinition {
 			Required:             []string{"announcementId"},
 			Properties: map[string]*JSONSchema{
 				"announcementId": {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "待确认已读回执的学校公告 ID"},
-				"studentId":      {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "可选，关联的已绑定子女学生 ID"},
+				"studentId":      {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "可选，关联的已绑定子女学生 ID；未传时将优先从当前家长会话上下文自动回填"},
 			},
 		},
 		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {
-			if sid := strArg(args, "studentId"); sid != "" {
+			sid := strArg(args, "studentId")
+			if sid == "" && execCtx != nil && execCtx.AgentContext != nil {
+				sid = strings.TrimSpace(execCtx.AgentContext.StudentID)
+			}
+			if sid != "" {
 				if err := AssertParentLinkedToChild(ctx, execCtx, sid); err != nil {
 					return err
 				}
@@ -765,7 +769,11 @@ func acknowledgeParentAnnouncementTool() *ToolDefinition {
 			if execCtx.Services == nil || execCtx.Services.CommSvc == nil {
 				return ToolHandlerResult{}, NewGuardError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "公告回执服务暂不可用")
 			}
-			if sid := strArg(args, "studentId"); sid != "" {
+			sid := strArg(args, "studentId")
+			if sid == "" && execCtx != nil && execCtx.AgentContext != nil {
+				sid = strings.TrimSpace(execCtx.AgentContext.StudentID)
+			}
+			if sid != "" {
 				if err := AssertParentLinkedToChild(ctx, execCtx, sid); err != nil {
 					return ToolHandlerResult{}, err
 				}
@@ -775,10 +783,25 @@ func acknowledgeParentAnnouncementTool() *ToolDefinition {
 			if err != nil {
 				return ToolHandlerResult{}, err
 			}
+			data := make(map[string]any, len(res)+1)
+			for k, v := range res {
+				data[k] = v
+			}
+			if sid != "" {
+				data["studentId"] = sid
+			}
 			ackAt, _ := res["acknowledgedAt"].(string)
 			summary := fmt.Sprintf("已完成学校公告 %s 的家长已读回执确认。", annID)
 			if strings.TrimSpace(ackAt) != "" {
 				summary = fmt.Sprintf("已完成学校公告 %s 的家长已读回执确认（确认时间：%s）。", annID, ackAt)
+			}
+			itemMeta := map[string]any{
+				"announcementId": annID,
+				"acknowledged":   true,
+				"acknowledgedAt": ackAt,
+			}
+			if sid != "" {
+				itemMeta["studentId"] = sid
 			}
 			return ToolHandlerResult{
 				CardType: "announcement_receipt",
@@ -793,11 +816,7 @@ func acknowledgeParentAnnouncementTool() *ToolDefinition {
 						Title:    fmt.Sprintf("公告 %s 已读回执", annID),
 						Subtitle: fmt.Sprintf("确认时间：%s", ackAt),
 						Badge:    "已确认",
-						Meta: map[string]any{
-							"announcementId": annID,
-							"acknowledged":   true,
-							"acknowledgedAt": ackAt,
-						},
+						Meta:     itemMeta,
 					},
 				},
 				FollowUpChips: []ResultCardFollowUpChip{
@@ -812,7 +831,7 @@ func acknowledgeParentAnnouncementTool() *ToolDefinition {
 						Prompt: "帮我核对孩子本周是否有临时调课、代课或停课安排",
 					},
 				},
-				Data: res,
+				Data: data,
 			}, nil
 		},
 	}

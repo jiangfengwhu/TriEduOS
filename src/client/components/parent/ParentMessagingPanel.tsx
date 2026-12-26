@@ -58,6 +58,7 @@ export function ParentMessagingPanel({
   const [selectedTeacherId, setSelectedTeacherId] = useState<string | null>(null);
   const [mobileThreadOpen, setMobileThreadOpen] = useState(false);
   const [loadingThreads, setLoadingThreads] = useState(false);
+  const [threadsLoaded, setThreadsLoaded] = useState(false);
   const [fallbackNotice, setFallbackNotice] = useState(false);
 
   const teachersRef = useRef<HomeSchoolContactTeacher[]>([]);
@@ -108,8 +109,11 @@ export function ParentMessagingPanel({
           setMessagingErrorRef.current(getLocalizedErrorMessage(err, t));
         }
       } finally {
-        if (!silent && !options?.signal?.aborted && seq === threadsSeqRef.current) {
-          setLoadingThreads(false);
+        if (!options?.signal?.aborted && seq === threadsSeqRef.current) {
+          setThreadsLoaded(true);
+          if (!silent) {
+            setLoadingThreads(false);
+          }
         }
       }
     },
@@ -180,6 +184,7 @@ export function ParentMessagingPanel({
     setSelectedTeacherId(null);
     setMobileThreadOpen(false);
     setTeachers([]);
+    setThreadsLoaded(false);
     setFallbackNotice(false);
     resetThreadState();
     if (!studentId) return;
@@ -251,6 +256,7 @@ export function ParentMessagingPanel({
     contextLayer: null,
     targetTab: "communication",
     formKeys: ["home_school_message"],
+    isReady: Boolean(studentId) && threadsLoaded && !loadingThreads,
     captureSnapshot: () => ({
       selectedTeacherId,
       subject: messaging.subject,

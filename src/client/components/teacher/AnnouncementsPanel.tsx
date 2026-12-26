@@ -20,7 +20,10 @@ import type {
   ClientAISettings,
   SchoolClassSummary,
 } from "../../../shared/types";
-import { useWorkspaceDraftConsumer } from "../../agent/useWorkspaceDraftConsumer";
+import {
+  useAgentWorkspaceRefresh,
+  useWorkspaceDraftConsumer,
+} from "../../agent/useWorkspaceDraftConsumer";
 import { AiPrefillBanner } from "../agent/AiPrefillBanner";
 import { useI18n } from "../../i18n/context";
 import {
@@ -195,6 +198,10 @@ export function AnnouncementsPanel({
   useEffect(() => {
     void loadAnnouncements();
   }, [loadAnnouncements]);
+
+  useAgentWorkspaceRefresh(["announcements"], () => {
+    void loadAnnouncements();
+  });
 
   async function handlePublish(e: SubmitEvent<HTMLFormElement>) {
     e.preventDefault();
