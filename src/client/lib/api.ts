@@ -3037,14 +3037,16 @@ export async function streamAgentRunEventsApi(
       const { value, done } = await reader.read();
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
-      const parts = buffer.split("\n\n");
+      const parts = buffer.split(/\r?\n\r?\n/);
       buffer = parts.pop() ?? "";
       for (const part of parts) {
         if (part.trim()) processBlock(part);
       }
     }
-    if (buffer.trim()) {
-      processBlock(buffer);
+    buffer += decoder.decode();
+    const trailingParts = buffer.split(/\r?\n\r?\n/);
+    for (const part of trailingParts) {
+      if (part.trim()) processBlock(part);
     }
   } catch (err) {
     reportApiError({

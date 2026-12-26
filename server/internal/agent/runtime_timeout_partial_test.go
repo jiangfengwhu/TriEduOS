@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/config"
@@ -448,5 +451,330 @@ func TestRuntimePG_TimeoutAlignment_And_PartialOutputBackfill(t *testing.T) {
 			t.Fatalf("unexpected panic row: status=%q finalOutput=%q", rowPanic.Status, rowPanic.FinalOutput)
 		}
 		assertLastErrorStepPartialSaved(t, runPanic, "INTERNAL_PANIC", true)
+	})
+
+	t.Run("commitCompletedRun persists final_output, completed status, notification and notifies subscribers even when parent ctx is cancelled", func(t *testing.T) {
+		created, err := rt.CreateRun(ctx, &user, CreateRunRequest{Message: "临近超时完成落库测试"})
+		if err != nil {
+			t.Fatalf("CreateRun failed: %v", err)
+		}
+		runID := created.Run.ID
+		subCh, unsub := rt.SubscribeRun(runID)
+		defer unsub()
+
+		cancelledCtx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		completedNow := time.Now().UTC()
+		committed, commitErr := rt.commitCompletedRun(
+			cancelledCtx,
+			rt.repo,
+			runID,
+			&user,
+			nil,
+			RunExecutionOptions{RequestID: "req_commit_cancelled_parent"},
+			ai.ChatResponse{
+				Reply:        "最终完整回复内容",
+				Provider:     ai.ProviderMock,
+				Model:        "mock-model",
+				FinishReason: "stop",
+			},
+			"最终完整回复内容",
+			"stop",
+			[]byte(`[{"role":"assistant","content":"最终完整回复内容"}]`),
+			[]byte(`[]`),
+			"最终完整回复内容",
+			completedNow.Add(-2*time.Second),
+			completedNow,
+		)
+		if commitErr != nil {
+			t.Fatalf("expected commitCompletedRun to succeed under cancelled parent ctx, got error: %v", commitErr)
+		}
+		if !committed {
+			t.Fatalf("expected committed=true")
+		}
+		rt.notifyRun(runID)
+
+		select {
+		case <-subCh:
+		case <-time.After(1 * time.Second):
+			t.Fatalf("expected subscriber to be notified after commit")
+		}
+
+		row, err := rt.repo.getRunByID(ctx, runID)
+		if err != nil || row == nil {
+			t.Fatalf("getRunByID failed: %v", err)
+		}
+		if row.Status != "completed" {
+			t.Fatalf("expected status=completed, got %q", row.Status)
+		}
+		if row.FinalOutput != "最终完整回复内容" {
+			t.Fatalf("expected final_output persisted, got %q", row.FinalOutput)
+		}
+
+		var notifCount int
+		if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM notifications WHERE target_entity_id = $1`, runID).Scan(&notifCount); err != nil {
+			t.Fatalf("query notifications failed: %v", err)
+		}
+		if notifCount == 0 {
+			t.Fatalf("expected at least 1 notification row for completed run %s", runID)
+		}
+	})
+}
+
+type fakeScanRow struct {
+	status string
+	seq    int
+	err    error
+}
+
+func (r fakeScanRow) Scan(dest ...any) error {
+	if r.err != nil {
+		return r.err
+	}
+	if len(dest) == 2 {
+		if sPtr, ok := dest[0].(*string); ok {
+			*sPtr = r.status
+		}
+		if iPtr, ok := dest[1].(*int); ok {
+			*iPtr = r.seq
+		}
+	}
+	return nil
+}
+
+type recordingCommitTx struct {
+	fakeAgentTx
+	status            string
+	seq               int
+	sawCancelledCtx   bool
+	execCalls         int
+	queryRowCalls     int
+	lastBeginHasLimit bool
+}
+
+func (t *recordingCommitTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	t.queryRowCalls++
+	if ctx.Err() != nil {
+		t.sawCancelledCtx = true
+	}
+	return fakeScanRow{status: t.status, seq: t.seq}
+}
+
+func (t *recordingCommitTx) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
+	t.execCalls++
+	if ctx.Err() != nil {
+		t.sawCancelledCtx = true
+	}
+	return pgconn.CommandTag{}, nil
+}
+
+type recordingCommitBeginner struct {
+	tx          *recordingCommitTx
+	beginErr    error
+	beginCtxErr error
+	beginCalls  int
+}
+
+func (b *recordingCommitBeginner) Begin(ctx context.Context) (pgx.Tx, error) {
+	b.beginCalls++
+	b.beginCtxErr = ctx.Err()
+	if b.beginErr != nil {
+		return nil, b.beginErr
+	}
+	if _, ok := ctx.Deadline(); ok {
+		b.tx.lastBeginHasLimit = true
+	}
+	return b.tx, nil
+}
+
+func TestCommitCompletedRun_IndependentCommitCtxAndErrorRecording(t *testing.T) {
+	user := &auth.AuthUser{
+		ID:       "usr_teacher_commit",
+		Role:     "teacher",
+		SchoolID: "sch_alpha",
+	}
+	chatResp := ai.ChatResponse{
+		Reply:        "最终回复",
+		Provider:     ai.ProviderOpenAI,
+		Model:        "gpt-4o-mini",
+		FinishReason: "stop",
+	}
+
+	t.Run("uses independent non-cancelled commitCtx with timeout when parent ctx is cancelled", func(t *testing.T) {
+		rt := NewRuntimeService(nil, nil, nil)
+		t.Cleanup(func() { _ = rt.Shutdown(context.Background()) })
+
+		tx := &recordingCommitTx{status: "running", seq: 3}
+		beginner := &recordingCommitBeginner{tx: tx}
+		rt.completionTxBeginner = beginner
+
+		spy := &spyErrorRecorder{}
+		rt.SetErrorRecorder(spy)
+
+		parentCtx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		committed, err := rt.commitCompletedRun(
+			parentCtx,
+			&runtimeRepo{},
+			"agrun_commit_ok",
+			user,
+			nil,
+			RunExecutionOptions{RequestID: "req_commit_ok"},
+			chatResp,
+			"最终回复",
+			"stop",
+			[]byte(`[]`),
+			[]byte(`[]`),
+			"最终回复",
+			time.Now().UTC().Add(-time.Second),
+			time.Now().UTC(),
+		)
+		if err != nil {
+			t.Fatalf("expected nil error, got %v", err)
+		}
+		if !committed {
+			t.Fatalf("expected committed=true")
+		}
+		if beginner.beginCalls != 1 || beginner.beginCtxErr != nil {
+			t.Fatalf("expected Begin to receive non-cancelled commitCtx, calls=%d err=%v", beginner.beginCalls, beginner.beginCtxErr)
+		}
+		if !tx.lastBeginHasLimit {
+			t.Fatalf("expected commitCtx to carry a timeout deadline")
+		}
+		if tx.sawCancelledCtx {
+			t.Fatalf("tx queries/execs unexpectedly saw a cancelled ctx")
+		}
+		if tx.commitCalls != 1 {
+			t.Fatalf("expected 1 Commit call, got %d", tx.commitCalls)
+		}
+		if len(spy.snapshot()) != 0 {
+			t.Fatalf("expected 0 error records on success, got %d", len(spy.snapshot()))
+		}
+	})
+
+	t.Run("records structured error and returns error when Begin fails", func(t *testing.T) {
+		rt := NewRuntimeService(nil, nil, nil)
+		t.Cleanup(func() { _ = rt.Shutdown(context.Background()) })
+
+		beginErr := errors.New("pg pool saturated")
+		rt.completionTxBeginner = &recordingCommitBeginner{beginErr: beginErr}
+
+		spy := &spyErrorRecorder{}
+		rt.SetErrorRecorder(spy)
+
+		committed, err := rt.commitCompletedRun(
+			context.Background(),
+			&runtimeRepo{},
+			"agrun_begin_fail",
+			user,
+			nil,
+			RunExecutionOptions{RequestID: "req_begin_fail"},
+			chatResp,
+			"最终回复",
+			"stop",
+			[]byte(`[]`),
+			[]byte(`[]`),
+			"最终回复",
+			time.Now().UTC().Add(-time.Second),
+			time.Now().UTC(),
+		)
+		if committed {
+			t.Fatalf("expected committed=false when Begin fails")
+		}
+		if !errors.Is(err, beginErr) {
+			t.Fatalf("expected returned error to wrap beginErr, got %v", err)
+		}
+		recs := spy.snapshot()
+		if len(recs) != 1 {
+			t.Fatalf("expected 1 recorded error, got %d", len(recs))
+		}
+		if recs[0].ErrorType != "AgentRunCommitFailed" || !strings.Contains(recs[0].Message, "pg pool saturated") {
+			t.Fatalf("unexpected error record: %+v", recs[0])
+		}
+		if recs[0].Metadata["run_id"] != "agrun_begin_fail" || recs[0].RequestID != "req_begin_fail" {
+			t.Fatalf("unexpected error metadata: %+v", recs[0])
+		}
+	})
+
+	t.Run("records structured error and returns error when Commit fails", func(t *testing.T) {
+		rt := NewRuntimeService(nil, nil, nil)
+		t.Cleanup(func() { _ = rt.Shutdown(context.Background()) })
+
+		commitErr := errors.New("serialization failure on commit")
+		tx := &recordingCommitTx{
+			fakeAgentTx: fakeAgentTx{commitErr: commitErr},
+			status:      "running",
+			seq:         5,
+		}
+		rt.completionTxBeginner = &recordingCommitBeginner{tx: tx}
+
+		spy := &spyErrorRecorder{}
+		rt.SetErrorRecorder(spy)
+
+		committed, err := rt.commitCompletedRun(
+			context.Background(),
+			&runtimeRepo{},
+			"agrun_commit_fail",
+			user,
+			nil,
+			RunExecutionOptions{RequestID: "req_commit_fail"},
+			chatResp,
+			"最终回复",
+			"stop",
+			[]byte(`[]`),
+			[]byte(`[]`),
+			"最终回复",
+			time.Now().UTC().Add(-time.Second),
+			time.Now().UTC(),
+		)
+		if committed {
+			t.Fatalf("expected committed=false when Commit fails")
+		}
+		if !errors.Is(err, commitErr) {
+			t.Fatalf("expected returned error to wrap commitErr, got %v", err)
+		}
+		recs := spy.snapshot()
+		if len(recs) != 1 {
+			t.Fatalf("expected 1 recorded error, got %d", len(recs))
+		}
+		if recs[0].ErrorType != "AgentRunCommitFailed" || !strings.Contains(recs[0].Message, "serialization failure on commit") {
+			t.Fatalf("unexpected error record: %+v", recs[0])
+		}
+	})
+
+	t.Run("terminal status aborts cleanly without error or recording", func(t *testing.T) {
+		rt := NewRuntimeService(nil, nil, nil)
+		t.Cleanup(func() { _ = rt.Shutdown(context.Background()) })
+
+		tx := &recordingCommitTx{status: "cancelled", seq: 4}
+		rt.completionTxBeginner = &recordingCommitBeginner{tx: tx}
+
+		spy := &spyErrorRecorder{}
+		rt.SetErrorRecorder(spy)
+
+		committed, err := rt.commitCompletedRun(
+			context.Background(),
+			&runtimeRepo{},
+			"agrun_already_cancelled",
+			user,
+			nil,
+			RunExecutionOptions{RequestID: "req_cancelled"},
+			chatResp,
+			"最终回复",
+			"stop",
+			[]byte(`[]`),
+			[]byte(`[]`),
+			"最终回复",
+			time.Now().UTC().Add(-time.Second),
+			time.Now().UTC(),
+		)
+		if err != nil || committed {
+			t.Fatalf("expected (false, nil) for already-cancelled run, got (%v, %v)", committed, err)
+		}
+		if len(spy.snapshot()) != 0 {
+			t.Fatalf("expected 0 recorded errors on errTxAbort, got %d", len(spy.snapshot()))
+		}
 	})
 }

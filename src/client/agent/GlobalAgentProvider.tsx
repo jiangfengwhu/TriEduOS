@@ -38,6 +38,8 @@ import {
   isRunActiveStatus,
   mergePendingActions,
   mergeRunStepsBySeq,
+  rebuildStreamingDraftFromSteps,
+  reconcileStreamingDraft,
   removeTransientContextLayer,
   resolveAgentNotificationTarget,
   shouldClearTransientOnTabChange,
@@ -132,6 +134,7 @@ interface ScopeSnapshot {
   backgroundRuns: AgentRunItem[];
   globalRunningCount: number;
   stepsByRunId: Record<string, AgentRunStepItem[]>;
+  streamingDraftByRunId: Record<string, string>;
   lastSeqByRunId: Record<string, number>;
   pendingActions: AgentPendingActionItem[];
   draftInput: string;
@@ -145,10 +148,29 @@ function createEmptyScopeSnapshot(): ScopeSnapshot {
     backgroundRuns: [],
     globalRunningCount: 0,
     stepsByRunId: {},
+    streamingDraftByRunId: {},
     lastSeqByRunId: {},
     pendingActions: [],
     draftInput: "",
   };
+}
+
+export function buildHydratedStreamingDrafts(
+  runs: readonly AgentRunItem[],
+  stepsByRunId: Readonly<Record<string, readonly AgentRunStepItem[]>>,
+  existingDrafts?: Readonly<Record<string, string>>,
+): Record<string, string> {
+  const next: Record<string, string> = {};
+  for (const run of runs) {
+    if (!isRunActiveStatus(run.status) || run.finalOutput) continue;
+    const persisted = rebuildStreamingDraftFromSteps(stepsByRunId[run.id] ?? []);
+    const live = existingDrafts?.[run.id] ?? "";
+    const reconciled = reconcileStreamingDraft(persisted, live);
+    if (reconciled) {
+      next[run.id] = reconciled;
+    }
+  }
+  return next;
 }
 
 export interface CardActionExecutionResult {
@@ -475,6 +497,8 @@ export function GlobalAgentProvider({
   const sessionsRef = useRef<AgentSessionItem[]>(sessions);
   sessionsRef.current = sessions;
   const [stepsByRunId, setStepsByRunId] = useState<Record<string, AgentRunStepItem[]>>({});
+  const stepsByRunIdRef = useRef<Record<string, AgentRunStepItem[]>>(stepsByRunId);
+  stepsByRunIdRef.current = stepsByRunId;
   const [streamingDraftByRunId, setStreamingDraftByRunId] = useState<Record<string, string>>({});
   if (!deltaBatcherRef.current) {
     deltaBatcherRef.current = createKeyedDeltaBatcher((deltasByRunId) => {
@@ -664,21 +688,22 @@ export function GlobalAgentProvider({
   }, []);
 
   const mergeSteps = useCallback(
-    (runId: string, incomingSteps: AgentRunStepItem[]) => {
-      if (incomingSteps.length === 0) return;
-      let maxIncomingSeq = 0;
-      for (const step of incomingSteps) {
-        if (step.seq > maxIncomingSeq) {
-          maxIncomingSeq = step.seq;
-        }
-      }
+    (runId: string, incomingSteps: AgentRunStepItem[]): AgentRunStepItem[] => {
+      if (incomingSteps.length === 0) return stepsByRunIdRef.current[runId] ?? [];
+      const mergedImmediate = mergeRunStepsBySeq(
+        stepsByRunIdRef.current[runId] ?? [],
+        incomingSteps,
+      );
+      stepsByRunIdRef.current = { ...stepsByRunIdRef.current, [runId]: mergedImmediate.steps };
       setStepsByRunId((prev) => {
         const merged = mergeRunStepsBySeq(prev[runId] ?? [], incomingSteps);
         return { ...prev, [runId]: merged.steps };
       });
+      const maxIncomingSeq = mergedImmediate.lastSeq;
       if (maxIncomingSeq > 0) {
         updateLastSeq(runId, maxIncomingSeq);
       }
+      return mergedImmediate.steps;
     },
     [updateLastSeq],
   );
@@ -759,7 +784,25 @@ export function GlobalAgentProvider({
             onStep: (step) => {
               if (scopeKeyRef.current !== capturedScope) return;
               setConnState("streaming");
-              mergeSteps(runId, [step]);
+              const mergedSteps = mergeSteps(runId, [step]);
+              if (step.stepType === "assistant_delta") {
+                deltaBatcherRef.current?.flush(runId);
+                const persistedDraft = rebuildStreamingDraftFromSteps(mergedSteps);
+                if (persistedDraft) {
+                  setStreamingDraftByRunId((prev) => {
+                    const currentRun = runsRef.current.find((r) => r.id === runId);
+                    if (
+                      currentRun &&
+                      (currentRun.finalOutput || !isRunActiveStatus(currentRun.status))
+                    ) {
+                      return prev;
+                    }
+                    const nextDraft = reconcileStreamingDraft(persistedDraft, prev[runId] ?? "");
+                    if (prev[runId] === nextDraft) return prev;
+                    return { ...prev, [runId]: nextDraft };
+                  });
+                }
+              }
               if (step.stepType === "result_card") {
                 setRuns((prev) => {
                   const next = prev.map((r) =>
@@ -772,7 +815,10 @@ export function GlobalAgentProvider({
             },
             onSync: (sync) => {
               if (scopeKeyRef.current !== capturedScope) return;
-              if (sync.run && (sync.run.finalOutput || !isRunActiveStatus(sync.run.status))) {
+              const isTerminalOrFinal = Boolean(
+                sync.run && (sync.run.finalOutput || !isRunActiveStatus(sync.run.status)),
+              );
+              if (isTerminalOrFinal) {
                 deltaBatcherRef.current?.cancel(runId);
               } else {
                 deltaBatcherRef.current?.flush(runId);
@@ -781,6 +827,18 @@ export function GlobalAgentProvider({
                 upsertRun(sync.run);
                 if (!isRunActiveStatus(sync.run.status)) {
                   setConnState("idle");
+                }
+              }
+              if (!isTerminalOrFinal) {
+                const persistedDraft = rebuildStreamingDraftFromSteps(
+                  stepsByRunIdRef.current[runId] ?? [],
+                );
+                if (persistedDraft) {
+                  setStreamingDraftByRunId((prev) => {
+                    const nextDraft = reconcileStreamingDraft(persistedDraft, prev[runId] ?? "");
+                    if (prev[runId] === nextDraft) return prev;
+                    return { ...prev, [runId]: nextDraft };
+                  });
                 }
               }
               if (sync.pendingActions?.length) mergeActions(sync.pendingActions);
@@ -879,8 +937,20 @@ export function GlobalAgentProvider({
                 const effectiveCursor = Math.max(cursorSeq, lastSeqRef.current[runId] ?? 0);
                 const detail = await fetchAgentRunDetailApi(runId, effectiveCursor, controller.signal);
                 if (scopeKeyRef.current !== capturedScope || controller.signal.aborted) return;
-                upsertRun(hydrateRunCards(detail.run, detail.steps));
-                mergeSteps(runId, detail.steps);
+                const hydratedRun = hydrateRunCards(detail.run, detail.steps);
+                upsertRun(hydratedRun);
+                const mergedSteps = mergeSteps(runId, detail.steps);
+                if (isRunActiveStatus(hydratedRun.status) && !hydratedRun.finalOutput) {
+                  deltaBatcherRef.current?.flush(runId);
+                  const persistedDraft = rebuildStreamingDraftFromSteps(mergedSteps);
+                  if (persistedDraft) {
+                    setStreamingDraftByRunId((prev) => {
+                      const nextDraft = reconcileStreamingDraft(persistedDraft, prev[runId] ?? "");
+                      if (prev[runId] === nextDraft) return prev;
+                      return { ...prev, [runId]: nextDraft };
+                    });
+                  }
+                }
                 mergeActions(detail.pendingActions);
                 updateLastSeq(runId, detail.lastSeq);
                 if (isRunActiveStatus(detail.run.status) && shouldStreamBeActive()) {
@@ -942,8 +1012,25 @@ export function GlobalAgentProvider({
 
   const resumeActiveRunStreams = useCallback(() => {
     if (!shouldStreamBeActive()) return;
-    for (const run of runsRef.current) {
-      if (!isRunActiveStatus(run.status)) continue;
+    const activeRuns = runsRef.current.filter((run) => isRunActiveStatus(run.status));
+    if (activeRuns.length > 0) {
+      setStreamingDraftByRunId((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const run of activeRuns) {
+          if (run.finalOutput) continue;
+          const persisted = rebuildStreamingDraftFromSteps(stepsByRunIdRef.current[run.id] ?? []);
+          if (!persisted) continue;
+          const reconciled = reconcileStreamingDraft(persisted, prev[run.id] ?? "");
+          if (reconciled !== (prev[run.id] ?? "")) {
+            next[run.id] = reconciled;
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    }
+    for (const run of activeRuns) {
       if (runAbortControllersRef.current.has(run.id)) continue;
       trackRun(run.id, lastSeqRef.current[run.id] ?? run.lastSeq ?? 0);
     }
@@ -1034,7 +1121,11 @@ export function GlobalAgentProvider({
               seqMap[run.id] = Math.max(seqMap[run.id] ?? 0, run.lastSeq);
             }
           }
+          stepsByRunIdRef.current = grouped;
           setStepsByRunId(grouped);
+          setStreamingDraftByRunId((prev) =>
+            buildHydratedStreamingDrafts(hydratedRuns, grouped, prev),
+          );
           lastSeqRef.current = seqMap;
           setLastSeqByRunId(seqMap);
           mergeActions(detail.pendingActions);
@@ -1070,6 +1161,7 @@ export function GlobalAgentProvider({
       backgroundRuns,
       globalRunningCount,
       stepsByRunId,
+      streamingDraftByRunId,
       lastSeqByRunId,
       pendingActions,
       draftInput,
@@ -1085,6 +1177,7 @@ export function GlobalAgentProvider({
     backgroundRuns,
     globalRunningCount,
     stepsByRunId,
+    streamingDraftByRunId,
     lastSeqByRunId,
     pendingActions,
     draftInput,
@@ -1187,8 +1280,15 @@ export function GlobalAgentProvider({
     setRetryingRunIds({});
     retryingRunIdsRef.current = {};
     setSessionSearchQuery("");
+    stepsByRunIdRef.current = cached.stepsByRunId;
     setStepsByRunId(cached.stepsByRunId);
-    setStreamingDraftByRunId({});
+    setStreamingDraftByRunId(
+      buildHydratedStreamingDrafts(
+        cached.runs,
+        cached.stepsByRunId,
+        cached.streamingDraftByRunId,
+      ),
+    );
     setConnectionStateByRunId({});
     lastSeqRef.current = cached.lastSeqByRunId;
     setLastSeqByRunId(cached.lastSeqByRunId);
@@ -1428,7 +1528,11 @@ export function GlobalAgentProvider({
             seqMap[run.id] = Math.max(seqMap[run.id] ?? 0, run.lastSeq);
           }
         }
+        stepsByRunIdRef.current = grouped;
         setStepsByRunId(grouped);
+        setStreamingDraftByRunId((prev) =>
+          buildHydratedStreamingDrafts(hydratedRuns, grouped, prev),
+        );
         lastSeqRef.current = seqMap;
         setLastSeqByRunId(seqMap);
         mergeActions(detail.pendingActions);

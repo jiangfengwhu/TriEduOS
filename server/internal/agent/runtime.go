@@ -69,8 +69,9 @@ type RuntimeService struct {
 	// 仅用于无 PostgreSQL 依赖的单测覆盖考中锁定校验。
 	examLockChecker func(ctx context.Context, user *auth.AuthUser) error
 	// 仅用于无 PostgreSQL 依赖的单测覆盖后台调度超时读取与执行钩子。
-	runTimeoutLoader func(ctx context.Context, runID string) (time.Time, error)
-	executeRunHook   func(ctx context.Context, runID string, user *auth.AuthUser, opts RunExecutionOptions) (RunItem, error)
+	runTimeoutLoader     func(ctx context.Context, runID string) (time.Time, error)
+	executeRunHook       func(ctx context.Context, runID string, user *auth.AuthUser, opts RunExecutionOptions) (RunItem, error)
+	completionTxBeginner agentTxBeginner
 }
 
 func NewRuntimeService(
@@ -2330,78 +2331,31 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 		notifBody = "您的后台 AI 助手任务已完成，点击查看结果。"
 	}
 
-	if committed, _ := runTx(ctx, repo.pool, func(tx pgx.Tx) error {
-		var curStatus string
-		var curSeq int
-		if err := tx.QueryRow(ctx, `SELECT status, last_seq FROM agent_runs WHERE id = $1 FOR UPDATE`, runID).Scan(&curStatus, &curSeq); err != nil {
-			return err
-		}
-		switch curStatus {
-		case "cancelled", "awaiting_confirmation", "completed", "failed", "timed_out":
-			return errTxAbort
-		}
-
-		assistantPayload := map[string]any{
-			"content":      finalReply,
-			"provider":     chatResp.Provider,
-			"model":        chatResp.Model,
-			"finishReason": finishReason,
-			"usedFallback": chatResp.UsedFallback,
-		}
-		if strings.TrimSpace(chatResp.FallbackReason) != "" {
-			assistantPayload["fallbackReason"] = strings.TrimSpace(chatResp.FallbackReason)
-		}
-		if _, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "assistant_message", "生成最终回复", assistantPayload, completedNow); err != nil {
-			return err
-		}
-		statusPayload := map[string]any{
-			"status":       "completed",
-			"usedFallback": chatResp.UsedFallback,
-		}
-		if strings.TrimSpace(chatResp.FallbackReason) != "" {
-			statusPayload["fallbackReason"] = strings.TrimSpace(chatResp.FallbackReason)
-		}
-		if _, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "status_change", "任务已完成", statusPayload, completedNow); err != nil {
-			return err
-		}
-		if err := repo.dispatchAgentNotificationWith(
-			ctx, tx, user.SchoolID, user.ID, user.Role, initialRow.StudentID,
-			"info", "AI 助手任务已完成", notifBody, runID,
-		); err != nil {
-			return err
-		}
-		runLatencyMs := max(time.Since(runStartedAt).Milliseconds(), 1)
-		_, err := tx.Exec(ctx, `
-			UPDATE agent_runs
-			SET status = 'completed',
-			    provider = $1,
-			    model = $2,
-			    messages_json = $3,
-			    final_output = $4,
-			    result_cards_json = $5,
-			    last_seq = $6,
-			    prompt_tokens = prompt_tokens + $7,
-			    completion_tokens = completion_tokens + $8,
-			    total_tokens = total_tokens + $9,
-			    ttft_ms = CASE WHEN ttft_ms = 0 AND $10 > 0 THEN $10 ELSE ttft_ms END,
-			    latency_ms = latency_ms + $11,
-			    llm_calls_count = llm_calls_count + $12,
-			    completed_at = $13,
-			    heartbeat_at = $13,
-			    updated_at = $13
-			WHERE id = $14`,
-			string(chatResp.Provider), chatResp.Model, string(wmBytes), finalReply, string(cardsBytes), curSeq,
-			chatResp.Usage.PromptTokens, chatResp.Usage.CompletionTokens, chatResp.Usage.TotalTokens,
-			chatResp.Usage.TTFTMs, runLatencyMs, max(chatResp.Usage.LLMCallsCount, 1),
-			completedNow, runID,
-		)
-		return err
-	}); committed {
+	committed, commitErr := s.commitCompletedRun(
+		ctx,
+		repo,
+		runID,
+		user,
+		initialRow.StudentID,
+		opts,
+		chatResp,
+		finalReply,
+		finishReason,
+		wmBytes,
+		cardsBytes,
+		notifBody,
+		runStartedAt,
+		completedNow,
+	)
+	if commitErr != nil {
+		return RunItem{}, commitErr
+	}
+	if committed {
 		s.cleanupEphemeralOpts(runID)
 		s.notifyRun(runID)
 	}
 
-	readCtx, readCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	readCtx, readCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer readCancel()
 	finalRow, err := repo.getRunByID(readCtx, runID)
 	if err != nil || finalRow == nil {
@@ -2411,6 +2365,152 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 	item.UsedFallback = chatResp.UsedFallback
 	item.FallbackReason = strings.TrimSpace(chatResp.FallbackReason)
 	return item, nil
+}
+
+func (s *RuntimeService) commitCompletedRun(
+	ctx context.Context,
+	repo *runtimeRepo,
+	runID string,
+	user *auth.AuthUser,
+	studentID *string,
+	opts RunExecutionOptions,
+	chatResp ai.ChatResponse,
+	finalReply string,
+	finishReason string,
+	wmBytes []byte,
+	cardsBytes []byte,
+	notifBody string,
+	runStartedAt time.Time,
+	completedNow time.Time,
+) (bool, error) {
+	commitCtx, commitCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer commitCancel()
+
+	var txBeginner agentTxBeginner
+	if s.completionTxBeginner != nil {
+		txBeginner = s.completionTxBeginner
+	} else if repo != nil && repo.pool != nil {
+		txBeginner = repo.pool
+	}
+
+	var committed bool
+	var commitErr error
+	if txBeginner == nil {
+		committed, commitErr = runTx(commitCtx, nil, func(pgx.Tx) error { return nil })
+	} else {
+		committed, commitErr = runTxWith(commitCtx, txBeginner, func(tx pgx.Tx) error {
+			var curStatus string
+			var curSeq int
+			if err := tx.QueryRow(commitCtx, `SELECT status, last_seq FROM agent_runs WHERE id = $1 FOR UPDATE`, runID).Scan(&curStatus, &curSeq); err != nil {
+				return err
+			}
+			switch curStatus {
+			case "cancelled", "awaiting_confirmation", "completed", "failed", "timed_out":
+				return errTxAbort
+			}
+
+			assistantPayload := map[string]any{
+				"content":      finalReply,
+				"provider":     chatResp.Provider,
+				"model":        chatResp.Model,
+				"finishReason": finishReason,
+				"usedFallback": chatResp.UsedFallback,
+			}
+			if strings.TrimSpace(chatResp.FallbackReason) != "" {
+				assistantPayload["fallbackReason"] = strings.TrimSpace(chatResp.FallbackReason)
+			}
+			if _, err := repo.appendStepTx(commitCtx, tx, runID, &curSeq, "assistant_message", "生成最终回复", assistantPayload, completedNow); err != nil {
+				return err
+			}
+			statusPayload := map[string]any{
+				"status":       "completed",
+				"usedFallback": chatResp.UsedFallback,
+			}
+			if strings.TrimSpace(chatResp.FallbackReason) != "" {
+				statusPayload["fallbackReason"] = strings.TrimSpace(chatResp.FallbackReason)
+			}
+			if _, err := repo.appendStepTx(commitCtx, tx, runID, &curSeq, "status_change", "任务已完成", statusPayload, completedNow); err != nil {
+				return err
+			}
+			if err := repo.dispatchAgentNotificationWith(
+				commitCtx, tx, user.SchoolID, user.ID, user.Role, studentID,
+				"info", "AI 助手任务已完成", notifBody, runID,
+			); err != nil {
+				return err
+			}
+			runLatencyMs := max(time.Since(runStartedAt).Milliseconds(), 1)
+			_, err := tx.Exec(commitCtx, `
+				UPDATE agent_runs
+				SET status = 'completed',
+				    provider = $1,
+				    model = $2,
+				    messages_json = $3,
+				    final_output = $4,
+				    result_cards_json = $5,
+				    last_seq = $6,
+				    prompt_tokens = prompt_tokens + $7,
+				    completion_tokens = completion_tokens + $8,
+				    total_tokens = total_tokens + $9,
+				    ttft_ms = CASE WHEN ttft_ms = 0 AND $10 > 0 THEN $10 ELSE ttft_ms END,
+				    latency_ms = latency_ms + $11,
+				    llm_calls_count = llm_calls_count + $12,
+				    completed_at = $13,
+				    heartbeat_at = $13,
+				    updated_at = $13
+				WHERE id = $14`,
+				string(chatResp.Provider), chatResp.Model, string(wmBytes), finalReply, string(cardsBytes), curSeq,
+				chatResp.Usage.PromptTokens, chatResp.Usage.CompletionTokens, chatResp.Usage.TotalTokens,
+				chatResp.Usage.TTFTMs, runLatencyMs, max(chatResp.Usage.LLMCallsCount, 1),
+				completedNow, runID,
+			)
+			return err
+		})
+	}
+
+	if commitErr != nil {
+		reqID := opts.RequestID
+		if reqID == "" {
+			reqID = observability.RequestIDFromContext(commitCtx)
+		}
+		redactedErr := observability.RedactString(
+			ai.SanitizeSecret(commitErr.Error(), opts.APIKey),
+			observability.DefaultMaxMsgBytes,
+		)
+		schoolID := ""
+		userRole := ""
+		if user != nil {
+			schoolID = user.SchoolID
+			userRole = user.Role
+		}
+		slog.Default().LogAttrs(commitCtx, slog.LevelError, "agent_run_completion_commit_failed",
+			slog.String("request_id", reqID),
+			slog.String("trace_id", reqID),
+			slog.String("run_id", runID),
+			slog.String("user_role", userRole),
+			slog.String("school_id", schoolID),
+			slog.String("provider", string(chatResp.Provider)),
+			slog.String("error", redactedErr),
+		)
+		if recorder := s.getErrorRecorder(); recorder != nil {
+			recorder.RecordBackendError(commitCtx, observability.ServerErrorRecord{
+				SchoolID:       schoolID,
+				RequestID:      reqID,
+				ErrorType:      "AgentRunCommitFailed",
+				Message:        redactedErr,
+				Route:          "/api/agent/runs",
+				Role:           userRole,
+				ReleaseVersion: observability.CurrentReleaseVersion(),
+				Metadata: map[string]any{
+					"run_id":    runID,
+					"school_id": schoolID,
+					"provider":  string(chatResp.Provider),
+				},
+			})
+		}
+		return false, fmt.Errorf("commit completed agent run %s: %w", runID, commitErr)
+	}
+
+	return committed, nil
 }
 
 func (s *RuntimeService) cleanupEphemeralOpts(runID string) {
