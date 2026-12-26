@@ -15,7 +15,7 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type {
   BehaviorLog,
   BehaviorRule,
@@ -30,6 +30,9 @@ import {
   fetchClassBehaviorSummary,
 } from "../../lib/api";
 import { getLocalizedErrorMessage } from "../../lib/errors";
+import { useOverlayA11y } from "../../lib/motion";
+import { useConfirm } from "../ui/ConfirmDialog";
+import { EmptyState } from "../ui/EmptyState";
 
 interface ClassroomToolkitDrawerProps {
   open: boolean;
@@ -66,6 +69,12 @@ function playGentleChime() {
   }
 }
 
+export function computeRemainingTimerSeconds(endAtMs: number, nowMs: number): number {
+  const remainingMs = endAtMs - nowMs;
+  if (remainingMs <= 0) return 0;
+  return Math.ceil(remainingMs / 1000);
+}
+
 export function ClassroomToolkitDrawer({
   open,
   onClose,
@@ -77,6 +86,12 @@ export function ClassroomToolkitDrawer({
   initialTab = "random",
 }: ClassroomToolkitDrawerProps) {
   const { t, pick } = useI18n();
+  const confirm = useConfirm();
+  const titleId = useId();
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const [confirmingRuleDelete, setConfirmingRuleDelete] = useState(false);
+  useOverlayA11y({ open, onClose, panelRef, closeOnEscape: !confirmingRuleDelete });
+
   const [activeTab, setActiveTab] = useState<"random" | "groups" | "timer" | "behavior">(initialTab);
   const [fullscreen, setFullscreen] = useState(false);
 
@@ -85,6 +100,15 @@ export function ClassroomToolkitDrawer({
   const [pickedIds, setPickedIds] = useState<string[]>([]);
   const [currentPickedId, setCurrentPickedId] = useState<string | null>(null);
   const [isRolling, setIsRolling] = useState(false);
+  const rollTimerRef = useRef<number | null>(null);
+
+  const clearRandomRollTimer = useCallback(() => {
+    if (rollTimerRef.current !== null && typeof window !== "undefined") {
+      window.clearInterval(rollTimerRef.current);
+      rollTimerRef.current = null;
+    }
+    setIsRolling(false);
+  }, []);
 
   const eligibleStudents = useMemo(() => {
     if (!excludeAbsent || !attendanceStatuses) return students;
@@ -106,6 +130,7 @@ export function ClassroomToolkitDrawer({
 
   function handlePickRandom() {
     if (eligibleStudents.length === 0) return;
+    clearRandomRollTimer();
     let pool = remainingStudents;
     let nextPicked = [...pickedIds];
     if (pool.length === 0) {
@@ -114,12 +139,15 @@ export function ClassroomToolkitDrawer({
     }
     setIsRolling(true);
     let ticks = 0;
-    const interval = window.setInterval(() => {
+    rollTimerRef.current = window.setInterval(() => {
       const preview = pool[Math.floor(Math.random() * pool.length)];
       if (preview) setCurrentPickedId(preview.studentId);
       ticks++;
       if (ticks >= 8) {
-        window.clearInterval(interval);
+        if (rollTimerRef.current !== null) {
+          window.clearInterval(rollTimerRef.current);
+          rollTimerRef.current = null;
+        }
         const winner = pool[Math.floor(Math.random() * pool.length)];
         if (winner) {
           setCurrentPickedId(winner.studentId);
@@ -176,31 +204,117 @@ export function ClassroomToolkitDrawer({
   const [timerRunning, setTimerRunning] = useState<boolean>(false);
   const [customMinInput, setCustomMinInput] = useState<string>("5");
   const timerDoneRef = useRef(false);
+  const timerEndAtRef = useRef<number | null>(null);
+  const timerIntervalRef = useRef<number | null>(null);
+  const timerRemainSecRef = useRef(timerRemainSec);
+  timerRemainSecRef.current = timerRemainSec;
+
+  const clearCountdownTimer = useCallback(() => {
+    if (timerIntervalRef.current !== null && typeof window !== "undefined") {
+      window.clearInterval(timerIntervalRef.current);
+      timerIntervalRef.current = null;
+    }
+  }, []);
+
+  const syncTimerRemaining = useCallback(() => {
+    const endAt = timerEndAtRef.current;
+    if (endAt === null) return;
+    const remain = computeRemainingTimerSeconds(endAt, Date.now());
+    setTimerRemainSec(remain);
+    if (remain <= 0) {
+      timerEndAtRef.current = null;
+      clearCountdownTimer();
+      setTimerRunning(false);
+      if (!timerDoneRef.current) {
+        timerDoneRef.current = true;
+        playGentleChime();
+      }
+    }
+  }, [clearCountdownTimer]);
 
   useEffect(() => {
-    if (!timerRunning) return;
-    const id = window.setInterval(() => {
-      setTimerRemainSec((prev) => {
-        if (prev <= 1) {
-          setTimerRunning(false);
-          if (!timerDoneRef.current) {
-            timerDoneRef.current = true;
-            playGentleChime();
-          }
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-    return () => window.clearInterval(id);
-  }, [timerRunning]);
+    if (!open || !timerRunning || typeof window === "undefined") {
+      clearCountdownTimer();
+      return;
+    }
+
+    if (timerEndAtRef.current === null) {
+      timerEndAtRef.current = Date.now() + timerRemainSecRef.current * 1000;
+    }
+
+    syncTimerRemaining();
+    timerIntervalRef.current = window.setInterval(syncTimerRemaining, 250);
+
+    const handleVisibilityChange = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "visible") {
+        syncTimerRemaining();
+      }
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", handleVisibilityChange);
+    }
+
+    return () => {
+      clearCountdownTimer();
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", handleVisibilityChange);
+      }
+    };
+  }, [open, timerRunning, syncTimerRemaining, clearCountdownTimer]);
+
+  useEffect(() => {
+    if (!open) {
+      clearRandomRollTimer();
+      if (timerEndAtRef.current !== null) {
+        syncTimerRemaining();
+        timerEndAtRef.current = null;
+      }
+      clearCountdownTimer();
+      setTimerRunning(false);
+    }
+  }, [open, clearRandomRollTimer, clearCountdownTimer, syncTimerRemaining]);
+
+  useEffect(() => {
+    return () => {
+      clearRandomRollTimer();
+      clearCountdownTimer();
+      timerEndAtRef.current = null;
+    };
+  }, [clearRandomRollTimer, clearCountdownTimer]);
 
   function applyTimerMinutes(mins: number) {
     const safe = Math.max(1, Math.min(120, Math.round(mins)));
+    clearCountdownTimer();
+    timerEndAtRef.current = null;
     setTimerRunning(false);
     timerDoneRef.current = false;
     setTimerTotalSec(safe * 60);
     setTimerRemainSec(safe * 60);
+  }
+
+  function handleToggleTimer() {
+    if (timerRunning) {
+      syncTimerRemaining();
+      timerEndAtRef.current = null;
+      clearCountdownTimer();
+      setTimerRunning(false);
+      return;
+    }
+    const baseSec = timerRemainSec === 0 ? timerTotalSec : timerRemainSec;
+    if (timerRemainSec === 0) {
+      setTimerRemainSec(timerTotalSec);
+    }
+    timerDoneRef.current = false;
+    timerEndAtRef.current = Date.now() + baseSec * 1000;
+    setTimerRunning(true);
+  }
+
+  function handleResetTimer() {
+    clearCountdownTimer();
+    timerEndAtRef.current = null;
+    setTimerRunning(false);
+    timerDoneRef.current = false;
+    setTimerRemainSec(timerTotalSec);
   }
 
   const formattedTimer = useMemo(() => {
@@ -228,19 +342,62 @@ export function ClassroomToolkitDrawer({
   const [newRuleDelta, setNewRuleDelta] = useState<number>(1);
   const [creatingRule, setCreatingRule] = useState(false);
 
+  const latestClassIdRef = useRef(classId);
+  latestClassIdRef.current = classId;
+  const behaviorRequestSeqRef = useRef(0);
+
+  // Reset all class-scoped interactive state immediately when switching classes
+  useEffect(() => {
+    clearRandomRollTimer();
+    behaviorRequestSeqRef.current += 1;
+    setPickedIds([]);
+    setCurrentPickedId(null);
+    setGroups([]);
+    setSelectedStudentIds([]);
+    setBehaviorNotice(null);
+    setBehaviorError(null);
+    setBehaviorComment("");
+    setNewRuleZh("");
+    setNewRuleEn("");
+    setNewRuleDelta(1);
+    setRules([]);
+    setStudentTotals([]);
+    setRecentLogs([]);
+    setLoadingBehavior(false);
+  }, [classId, clearRandomRollTimer]);
+
   const loadBehaviorSummary = useCallback(async () => {
-    if (!classId) return;
+    const targetClassId = classId;
+    if (!targetClassId) return;
+    const requestSeq = ++behaviorRequestSeqRef.current;
     setLoadingBehavior(true);
     setBehaviorError(null);
     try {
-      const res = await fetchClassBehaviorSummary(classId, 30);
+      const res = await fetchClassBehaviorSummary(targetClassId, 30);
+      if (
+        requestSeq !== behaviorRequestSeqRef.current ||
+        latestClassIdRef.current !== targetClassId
+      ) {
+        return;
+      }
       setRules(res.rules);
       setStudentTotals(res.students);
       setRecentLogs(res.recentLogs);
     } catch (err) {
+      if (
+        requestSeq !== behaviorRequestSeqRef.current ||
+        latestClassIdRef.current !== targetClassId
+      ) {
+        return;
+      }
       setBehaviorError(getLocalizedErrorMessage(err, t));
     } finally {
-      setLoadingBehavior(false);
+      if (
+        requestSeq === behaviorRequestSeqRef.current &&
+        latestClassIdRef.current === targetClassId
+      ) {
+        setLoadingBehavior(false);
+      }
     }
   }, [classId, t]);
 
@@ -264,31 +421,38 @@ export function ClassroomToolkitDrawer({
   );
 
   async function handleAward(rule: BehaviorRule, targetIds?: string[]) {
-    const ids = targetIds ?? selectedStudentIds;
-    if (!classId || ids.length === 0) return;
+    const targetClassId = classId;
+    const validStudentSet = new Set(students.map((s) => s.studentId));
+    const ids = (targetIds ?? selectedStudentIds).filter((id) => validStudentSet.has(id));
+    if (!targetClassId || ids.length === 0) return;
     setAwarding(true);
     setBehaviorError(null);
     setBehaviorNotice(null);
     try {
-      await awardClassroomBehavior(classId, {
+      await awardClassroomBehavior(targetClassId, {
         studentUserIds: ids,
         ruleId: rule.id,
         comment: behaviorComment.trim() || undefined,
         timetableSlotId: timetableSlotId || undefined,
         notifyParents: true,
       });
+      if (latestClassIdRef.current !== targetClassId) return;
       setBehaviorComment("");
       setBehaviorNotice(t.classroomOps.behaviorAwardSuccess);
       await loadBehaviorSummary();
     } catch (err) {
+      if (latestClassIdRef.current !== targetClassId) return;
       setBehaviorError(getLocalizedErrorMessage(err, t));
     } finally {
-      setAwarding(false);
+      if (latestClassIdRef.current === targetClassId) {
+        setAwarding(false);
+      }
     }
   }
 
   async function handleCreateRule() {
-    if (!classId || !newRuleZh.trim()) return;
+    const targetClassId = classId;
+    if (!targetClassId || !newRuleZh.trim()) return;
     setCreatingRule(true);
     setBehaviorError(null);
     try {
@@ -296,29 +460,51 @@ export function ClassroomToolkitDrawer({
         behaviorCategoryTab === "positive"
           ? Math.abs(newRuleDelta || 1)
           : -Math.abs(newRuleDelta || 1);
-      await createBehaviorRule(classId, {
+      await createBehaviorRule(targetClassId, {
         labelZh: newRuleZh.trim(),
         labelEn: newRuleEn.trim() || newRuleZh.trim(),
         category: behaviorCategoryTab,
         defaultDelta: signedDelta,
         scope: "class",
       });
+      if (latestClassIdRef.current !== targetClassId) return;
       setNewRuleZh("");
       setNewRuleEn("");
       await loadBehaviorSummary();
     } catch (err) {
+      if (latestClassIdRef.current !== targetClassId) return;
       setBehaviorError(getLocalizedErrorMessage(err, t));
     } finally {
-      setCreatingRule(false);
+      if (latestClassIdRef.current === targetClassId) {
+        setCreatingRule(false);
+      }
     }
   }
 
-  async function handleDeleteRule(ruleId: string) {
-    if (!classId) return;
+  async function handleDeleteRule(rule: BehaviorRule) {
+    const targetClassId = classId;
+    if (!targetClassId) return;
+    setConfirmingRuleDelete(true);
+    let confirmed = false;
     try {
-      await deleteBehaviorRule(classId, ruleId);
+      confirmed = await confirm({
+        title: t.classroomOps.behaviorRuleDeleteConfirmTitle,
+        description: t.classroomOps.behaviorRuleDeleteConfirmDesc.replace(
+          "{name}",
+          pick(rule.labelZh, rule.labelEn || rule.labelZh),
+        ),
+        variant: "danger",
+      });
+    } finally {
+      setConfirmingRuleDelete(false);
+    }
+    if (!confirmed || latestClassIdRef.current !== targetClassId) return;
+    try {
+      await deleteBehaviorRule(targetClassId, rule.id);
+      if (latestClassIdRef.current !== targetClassId) return;
       await loadBehaviorSummary();
     } catch (err) {
+      if (latestClassIdRef.current !== targetClassId) return;
       setBehaviorError(getLocalizedErrorMessage(err, t));
     }
   }
@@ -328,10 +514,18 @@ export function ClassroomToolkitDrawer({
   return (
     <div
       data-testid="classroom-toolkit-drawer"
-      className="fixed inset-0 z-50 flex justify-end bg-slate-900/40 backdrop-blur-[1px]"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby={titleId}
+      className="k12-backdrop-enter fixed inset-0 z-50 flex justify-end bg-slate-900/40 backdrop-blur-[1px]"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
       <div
-        className={`flex h-full flex-col bg-white shadow-2xl transition-all ${
+        ref={panelRef}
+        tabIndex={-1}
+        className={`k12-drawer-enter-right flex h-full flex-col bg-white shadow-2xl transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-inset ${
           fullscreen ? "w-full" : "w-full max-w-2xl"
         }`}
       >
@@ -342,7 +536,9 @@ export function ClassroomToolkitDrawer({
               <Sparkles className="h-4 w-4" />
             </div>
             <div>
-              <h2 className="text-sm font-semibold text-slate-900">{t.classroomOps.toolkitTitle}</h2>
+              <h2 id={titleId} className="text-sm font-semibold text-slate-900">
+                {t.classroomOps.toolkitTitle}
+              </h2>
               <p className="text-xs text-slate-500">{classNameLabel}</p>
             </div>
           </div>
@@ -506,6 +702,7 @@ export function ClassroomToolkitDrawer({
                 <button
                   type="button"
                   onClick={() => {
+                    clearRandomRollTimer();
                     setPickedIds([]);
                     setCurrentPickedId(null);
                   }}
@@ -552,7 +749,25 @@ export function ClassroomToolkitDrawer({
                 </button>
               </div>
 
-              {groups.length > 0 && (
+              {groups.length === 0 ? (
+                <EmptyState
+                  illustration="assignments"
+                  title={t.classroomOps.groupsEmptyTitle}
+                  description={t.classroomOps.groupsEmptyDesc}
+                  compact
+                  action={
+                    <button
+                      type="button"
+                      disabled={eligibleStudents.length === 0}
+                      onClick={generateGroups}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-3.5 py-1.5 text-xs font-semibold text-white shadow-2xs transition hover:bg-[var(--role-primary-hover)] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                    >
+                      <Shuffle className="h-3.5 w-3.5" />
+                      <span>{t.classroomOps.groupsGenerateBtn}</span>
+                    </button>
+                  }
+                />
+              ) : (
                 <div className={`grid gap-3 ${fullscreen ? "sm:grid-cols-3 lg:grid-cols-4" : "sm:grid-cols-2"}`}>
                   {groups.map((grp, gIdx) => (
                     <div
@@ -578,7 +793,7 @@ export function ClassroomToolkitDrawer({
                             </span>
                             {groups.length > 1 && (
                               <select
-                                aria-label="Move student group"
+                                aria-label={t.classroomOps.groupsMoveStudentAria}
                                 value={gIdx}
                                 onChange={(e) =>
                                   moveStudentToGroup(stu.studentId, gIdx, Number(e.target.value))
@@ -638,7 +853,7 @@ export function ClassroomToolkitDrawer({
                     onClick={() => applyTimerMinutes(m)}
                     className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 tabular-nums"
                   >
-                    {m} min
+                    {t.classroomOps.timerMinutesShort.replace("{minutes}", String(m))}
                   </button>
                 ))}
                 <div className="inline-flex items-center gap-1">
@@ -664,13 +879,7 @@ export function ClassroomToolkitDrawer({
               <div className="flex items-center justify-center gap-2.5">
                 <button
                   type="button"
-                  onClick={() => {
-                    if (timerRemainSec === 0) {
-                      setTimerRemainSec(timerTotalSec);
-                      timerDoneRef.current = false;
-                    }
-                    setTimerRunning((r) => !r);
-                  }}
+                  onClick={handleToggleTimer}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[var(--role-primary-hover)]"
                 >
                   {timerRunning ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
@@ -678,11 +887,7 @@ export function ClassroomToolkitDrawer({
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    setTimerRunning(false);
-                    timerDoneRef.current = false;
-                    setTimerRemainSec(timerTotalSec);
-                  }}
+                  onClick={handleResetTimer}
                   className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-4 py-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
@@ -816,9 +1021,9 @@ export function ClassroomToolkitDrawer({
                       {rule.classId && (
                         <button
                           type="button"
-                          onClick={() => void handleDeleteRule(rule.id)}
-                          aria-label={t.teacher.annDeleteBtn}
-                          className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-rose-600"
+                          onClick={() => void handleDeleteRule(rule)}
+                          aria-label={t.classroomOps.behaviorRuleDeleteBtn}
+                          className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-rose-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                         >
                           <Trash2 className="h-3 w-3" />
                         </button>
