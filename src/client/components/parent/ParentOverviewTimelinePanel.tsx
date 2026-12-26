@@ -526,15 +526,15 @@ export function ParentOverviewTimelinePanel({
                 )}
               </div>
 
-              <div className="mt-2.5 grid gap-2.5 md:grid-cols-2">
+              <div className="mt-2.5 grid gap-3 border-t border-[var(--surface-border)] pt-2.5 md:grid-cols-2 md:divide-x md:divide-[var(--surface-border)]">
                 {/* Today's Timetable Preview */}
-                <div className="rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-3 py-2.5">
+                <div className="min-w-0">
                   <div className="flex items-center justify-between gap-2 text-[11px]">
                     <span className="font-semibold text-[var(--ink-secondary)]">
                       {t.parent.todayTimetableLabel}
                     </span>
                     {todaySummary.schoolEndTime && (
-                      <span className="rounded-full border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-0.5 font-medium text-[var(--ink-secondary)] tabular-nums">
+                      <span className="rounded-full border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-2 py-0.5 font-medium text-[var(--ink-secondary)] tabular-nums">
                         {t.parent.todaySchoolEndLabel} {todaySummary.schoolEndTime}
                       </span>
                     )}
@@ -557,8 +557,8 @@ export function ParentOverviewTimelinePanel({
                               slot.isCancelled
                                 ? "border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-muted)] opacity-75"
                                 : slot.overrideType
-                                  ? "border-[var(--tone-warning-border)] bg-[var(--surface-card)] text-[var(--ink-primary)]"
-                                  : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-primary)]"
+                                  ? "border-[var(--tone-warning-border)] bg-[var(--parent-card-sub)] text-[var(--ink-primary)]"
+                                  : "border-[var(--surface-border)] bg-[var(--parent-card-sub)] text-[var(--ink-primary)]"
                             }`}
                           >
                             <span className={slot.isCancelled ? "line-through" : undefined}>
@@ -587,7 +587,7 @@ export function ParentOverviewTimelinePanel({
                 </div>
 
                 {/* Today's Homework & Action Counters */}
-                <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-3 py-2.5 text-xs">
+                <div className="flex flex-wrap items-center gap-2 text-xs md:pl-3">
                   {todaySummary.dueTodayCount === 0 &&
                   todaySummary.overdueCount === 0 &&
                   todaySummary.returnedCount === 0 ? (
@@ -670,13 +670,10 @@ export function ParentOverviewTimelinePanel({
           <div className="grid gap-5 xl:grid-cols-12">
           {/* Left Column (7/12): Grouped Growth Timeline with Vertical Rail */}
           <section className="parent-editorial-card min-w-0 rounded-2xl p-5 xl:col-span-7">
-            <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <div className="flex items-center gap-2">
-                  <Clock className="h-5 w-5 text-[var(--role-primary)]" />
-                  <h2 className="text-base font-bold text-[var(--ink-primary)]">{t.parent.timelineTitle}</h2>
-                </div>
-                <p className="mt-0.5 text-xs text-[var(--ink-secondary)]">{t.parent.timelineSubtitle}</p>
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <Clock className="h-4 w-4 text-[var(--role-primary)]" />
+                <h2 className="text-base font-bold text-[var(--ink-primary)]">{t.parent.timelineTitle}</h2>
               </div>
 
               <div className="flex flex-wrap gap-1 rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] p-1">

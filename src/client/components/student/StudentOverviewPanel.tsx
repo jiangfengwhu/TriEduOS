@@ -143,6 +143,7 @@ export function StudentOverviewPanel({
   // Minute-level live clock for today's schedule status & countdown (cleaned up on unmount)
   const [scheduleNow, setScheduleNow] = useState<Date>(() => new Date());
   const [showAllTodaySlots, setShowAllTodaySlots] = useState(false);
+  const [showAllMasteryNodes, setShowAllMasteryNodes] = useState(false);
   const [weeklyTimetableExpanded, setWeeklyTimetableExpanded] = useState(false);
   const [classMaterialsExpanded, setClassMaterialsExpanded] = useState(false);
 
@@ -251,33 +252,24 @@ export function StudentOverviewPanel({
         </section>
       )}
 
-      {/* Loop 8: FSRS Spaced Repetition Due Review Reminder */}
+      {/* Loop 8: FSRS Spaced Repetition Due Review Reminder (slim single-row strip) */}
       {dueMistakeCount > 0 && (
         <section
           data-testid="student-fsrs-due-banner"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] px-5 py-3.5 shadow-2xs"
+          className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] px-4 py-2.5 shadow-2xs"
         >
-          <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--role-primary)] text-white">
-              <Sparkles className="h-4 w-4" />
-            </div>
-            <div>
-              <p className="text-sm font-bold text-[var(--ink-primary)]">
-                {locale === "en"
-                  ? `${dueMistakeCount} mistake(s) due for smart spaced review today`
-                  : `今日有 ${dueMistakeCount} 道到期错题待智能间隔复习`}
-              </p>
-              <p className="text-xs text-[var(--ink-secondary)]">
-                {locale === "en"
-                  ? "Reviewing right before forgetting maximizes long-term retention."
-                  : "在遗忘临界点完成 4 级自评复习，可显著提升长期记忆保持率。"}
-              </p>
-            </div>
+          <div className="flex items-center gap-2.5">
+            <Sparkles className="h-4 w-4 shrink-0 text-[var(--role-primary)]" />
+            <p className="text-xs font-semibold text-[var(--ink-primary)] sm:text-sm">
+              {locale === "en"
+                ? `${dueMistakeCount} mistake(s) due for smart spaced review today`
+                : `今日有 ${dueMistakeCount} 道到期错题待智能间隔复习`}
+            </p>
           </div>
           <button
             type="button"
             onClick={() => (onOpenDueMistakes ? onOpenDueMistakes() : onOpenTab("mistakes"))}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-[var(--role-primary-hover)]"
+            className="inline-flex items-center gap-1 rounded-lg bg-[var(--role-primary)] px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-[var(--role-primary-hover)]"
           >
             {locale === "en" ? "Start Review" : "立即去复习"}
             <ArrowRight className="h-3.5 w-3.5" />
@@ -476,8 +468,9 @@ export function StudentOverviewPanel({
             </button>
           </div>
         ) : (
-          <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-            {masteryPathNodes.map((node) => {
+          <div className="space-y-3">
+            <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+              {(showAllMasteryNodes ? masteryPathNodes : masteryPathNodes.slice(0, 3)).map((node) => {
               const badge =
                 node.status === "mastered"
                   ? {
@@ -536,6 +529,25 @@ export function StudentOverviewPanel({
                 </div>
               );
             })}
+            </div>
+            {masteryPathNodes.length > 3 && (
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  data-testid="toggle-all-mastery-nodes"
+                  onClick={() => setShowAllMasteryNodes((v) => !v)}
+                  className="text-xs font-semibold text-[var(--ink-secondary)] transition hover:text-[var(--ink-primary)]"
+                >
+                  {showAllMasteryNodes
+                    ? locale === "en"
+                      ? "Show fewer"
+                      : "收起部分节点"
+                    : locale === "en"
+                      ? `Show all ${masteryPathNodes.length} nodes`
+                      : `展开全部 ${masteryPathNodes.length} 个知识点`}
+                </button>
+              </div>
+            )}
           </div>
         )}
       </section>
@@ -995,48 +1007,6 @@ export function StudentOverviewPanel({
               </div>
             )}
 
-            {/* Socratic Quick Prompt Chips */}
-            <div className="mt-3.5 border-t border-[var(--student-soft-border)] pt-3">
-              <p className="mb-2 text-[11px] font-medium text-slate-500">
-                {t.student.socraticQuickPromptsTitle}
-              </p>
-              <div className="flex flex-col gap-2">
-                <button
-                  type="button"
-                  onClick={() =>
-                    onStartTutor({
-                      subject: todayTasks[0]
-                        ? pick(todayTasks[0].courseNameZh, todayTasks[0].courseNameEn)
-                        : undefined,
-                      assignmentId: todayTasks[0]?.id,
-                      initialPrompt: t.student.socraticQuickPrompt1,
-                    })
-                  }
-                  className="flex items-center justify-between rounded-lg border border-emerald-200/80 bg-emerald-50/50 px-3 py-2 text-left text-xs font-medium text-emerald-800 transition hover:bg-emerald-100/70"
-                >
-                  <span className="inline-flex items-center gap-1.5">
-                    <Sparkles className="h-3.5 w-3.5 text-emerald-600" />
-                    {t.student.socraticQuickPrompt1}
-                  </span>
-                  <ArrowRight className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onStartTutor({
-                      initialPrompt: t.student.socraticQuickPrompt2,
-                    })
-                  }
-                  className="flex items-center justify-between rounded-lg border border-emerald-200/80 bg-emerald-50/50 px-3 py-2 text-left text-xs font-medium text-emerald-800 transition hover:bg-emerald-100/70"
-                >
-                  <span className="inline-flex items-center gap-1.5">
-                    <Sparkles className="h-3.5 w-3.5 text-emerald-600" />
-                    {t.student.socraticQuickPrompt2}
-                  </span>
-                  <ArrowRight className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
-                </button>
-              </div>
-            </div>
           </section>
         </div>
       </div>
