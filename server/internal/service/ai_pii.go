@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
 )
@@ -21,10 +22,21 @@ var (
 	reLabeledStudentID = regexp.MustCompile(`(?i)((?:学号|学生编号|考号|student\s*id|stu\s*id)\s*[:：#]?\s*)([A-Za-z0-9][A-Za-z0-9\-_]{4,23})`)
 )
 
+// PIIEntityBatch groups structured PII entities for atomic batch registration.
+type PIIEntityBatch struct {
+	StudentNames []string
+	ParentNames  []string
+	ClassNames   []string
+	StudentIDs   []string
+	Emails       []string
+	Phones       []string
+}
+
 // PIISanitizer provides request-scoped deterministic, reversible pseudonymization
 // so minor PII (real names, phone numbers, ID cards, emails, student IDs, class names)
 // is never sent in plaintext to third-party LLM providers.
 type PIISanitizer struct {
+	mu        sync.RWMutex
 	forward   map[string]string // original -> placeholder
 	reverse   map[string]string // placeholder -> original
 	counters  map[string]int
@@ -41,7 +53,7 @@ func NewPIISanitizer() *PIISanitizer {
 	}
 }
 
-func (p *PIISanitizer) register(prefix, raw string) string {
+func (p *PIISanitizer) registerLocked(prefix, raw string) string {
 	val := strings.TrimSpace(raw)
 	if len([]rune(val)) < 2 {
 		return ""
@@ -62,49 +74,106 @@ func (p *PIISanitizer) register(prefix, raw string) string {
 	return token
 }
 
+// RegisterBatch atomically registers multiple categories of PII entities in one lock acquisition.
+func (p *PIISanitizer) RegisterBatch(batch PIIEntityBatch) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, n := range batch.StudentNames {
+		p.registerLocked("STUDENT", n)
+	}
+	for _, n := range batch.ParentNames {
+		p.registerLocked("PARENT", n)
+	}
+	for _, n := range batch.ClassNames {
+		p.registerLocked("CLASS", n)
+	}
+	for _, id := range batch.StudentIDs {
+		p.registerLocked("STUDENT_ID", id)
+	}
+	for _, e := range batch.Emails {
+		p.registerLocked("EMAIL", e)
+	}
+	for _, ph := range batch.Phones {
+		p.registerLocked("PHONE", ph)
+	}
+}
+
 // RegisterStudentName registers one or more student real names (Chinese or English).
 func (p *PIISanitizer) RegisterStudentName(names ...string) {
+	if p == nil || len(names) == 0 {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	for _, n := range names {
-		p.register("STUDENT", n)
+		p.registerLocked("STUDENT", n)
 	}
 }
 
 // RegisterParentName registers one or more parent/guardian real names.
 func (p *PIISanitizer) RegisterParentName(names ...string) {
+	if p == nil || len(names) == 0 {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	for _, n := range names {
-		p.register("PARENT", n)
+		p.registerLocked("PARENT", n)
 	}
 }
 
 // RegisterClassName registers one or more class names.
 func (p *PIISanitizer) RegisterClassName(names ...string) {
+	if p == nil || len(names) == 0 {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	for _, n := range names {
-		p.register("CLASS", n)
+		p.registerLocked("CLASS", n)
 	}
 }
 
 // RegisterStudentID registers one or more student IDs.
 func (p *PIISanitizer) RegisterStudentID(ids ...string) {
+	if p == nil || len(ids) == 0 {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	for _, id := range ids {
-		p.register("STUDENT_ID", id)
+		p.registerLocked("STUDENT_ID", id)
 	}
 }
 
 // RegisterEmail registers one or more email addresses.
 func (p *PIISanitizer) RegisterEmail(emails ...string) {
+	if p == nil || len(emails) == 0 {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	for _, e := range emails {
-		p.register("EMAIL", e)
+		p.registerLocked("EMAIL", e)
 	}
 }
 
 // RegisterPhone registers one or more phone numbers.
 func (p *PIISanitizer) RegisterPhone(phones ...string) {
+	if p == nil || len(phones) == 0 {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	for _, ph := range phones {
-		p.register("PHONE", ph)
+		p.registerLocked("PHONE", ph)
 	}
 }
 
-func (p *PIISanitizer) ensureSorted() {
+func (p *PIISanitizer) ensureSortedLocked() {
 	if !p.dirty {
 		return
 	}
@@ -116,7 +185,12 @@ func (p *PIISanitizer) ensureSorted() {
 
 // HasMappings reports whether any PII entries have been registered or masked.
 func (p *PIISanitizer) HasMappings() bool {
-	return p != nil && len(p.reverse) > 0
+	if p == nil {
+		return false
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return len(p.reverse) > 0
 }
 
 // Mask replaces all registered entities and regex-detected PII (ID card, phone, email,
@@ -125,10 +199,12 @@ func (p *PIISanitizer) Mask(text string) string {
 	if p == nil || text == "" {
 		return text
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	out := text
 
 	// 1. Replace registered structured entities (longest first to avoid partial overlaps).
-	p.ensureSorted()
+	p.ensureSortedLocked()
 	for _, orig := range p.knownList {
 		if strings.Contains(out, orig) {
 			out = strings.ReplaceAll(out, orig, p.forward[orig])
@@ -137,12 +213,12 @@ func (p *PIISanitizer) Mask(text string) string {
 
 	// 2. Mask 18-digit CN Resident ID cards first (before phone regex to avoid sub-matches).
 	out = reCNIDCard.ReplaceAllStringFunc(out, func(match string) string {
-		return p.register("ID_CARD", match)
+		return p.registerLocked("ID_CARD", match)
 	})
 
 	// 3. Mask emails.
 	out = reEmailAddr.ReplaceAllStringFunc(out, func(match string) string {
-		return p.register("EMAIL", match)
+		return p.registerLocked("EMAIL", match)
 	})
 
 	// 4. Mask labeled student IDs (preserve the label prefix, mask the identifier).
@@ -151,7 +227,7 @@ func (p *PIISanitizer) Mask(text string) string {
 		if len(subs) < 3 {
 			return match
 		}
-		tok := p.register("STUDENT_ID", subs[2])
+		tok := p.registerLocked("STUDENT_ID", subs[2])
 		if tok == "" {
 			return match
 		}
@@ -165,7 +241,7 @@ func (p *PIISanitizer) Mask(text string) string {
 			return match
 		}
 		phone := subs[1]
-		tok := p.register("PHONE", phone)
+		tok := p.registerLocked("PHONE", phone)
 		if tok == "" {
 			return match
 		}
@@ -202,7 +278,12 @@ func (p *PIISanitizer) MaskMessages(msgs []ai.Message) []ai.Message {
 
 // Restore substitutes placeholders back to their original values for authorized responses.
 func (p *PIISanitizer) Restore(text string) string {
-	if p == nil || text == "" || len(p.reverse) == 0 {
+	if p == nil || text == "" {
+		return text
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if len(p.reverse) == 0 {
 		return text
 	}
 	out := text
@@ -216,12 +297,23 @@ func (p *PIISanitizer) Restore(text string) string {
 
 // RestoreSlice returns a copy of a string slice with placeholders restored.
 func (p *PIISanitizer) RestoreSlice(items []string) []string {
-	if p == nil || len(items) == 0 || len(p.reverse) == 0 {
+	if p == nil || len(items) == 0 {
+		return items
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if len(p.reverse) == 0 {
 		return items
 	}
 	out := make([]string, len(items))
 	for i, s := range items {
-		out[i] = p.Restore(s)
+		restored := s
+		for tok, orig := range p.reverse {
+			if strings.Contains(restored, tok) {
+				restored = strings.ReplaceAll(restored, tok, orig)
+			}
+		}
+		out[i] = restored
 	}
 	return out
 }

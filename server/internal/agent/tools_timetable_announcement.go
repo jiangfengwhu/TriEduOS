@@ -414,7 +414,13 @@ func listPendingLeavesAndAnnouncementsTool() *ToolDefinition {
 
 			mapped := make([]ResultCardItem, 0, len(leaves)+len(announcements))
 			leaveData := make([]map[string]any, 0, len(leaves))
+			piiStudentNames := make([]string, 0, len(leaves)*2)
+			piiParentNames := make([]string, 0, len(leaves)*2)
+			piiClassNames := make([]string, 0, len(leaves))
 			for _, lv := range leaves {
+				piiStudentNames = appendNonEmpty(piiStudentNames, lv.StudentName, lv.StudentNameEn)
+				piiParentNames = appendNonEmpty(piiParentNames, lv.ParentName, lv.ParentNameEn)
+				piiClassNames = appendNonEmpty(piiClassNames, lv.ClassName, lv.ClassNameEn)
 				leaveData = append(leaveData, map[string]any{
 					"requestId":   lv.ID,
 					"studentId":   lv.StudentID,
@@ -499,6 +505,11 @@ func listPendingLeavesAndAnnouncementsTool() *ToolDefinition {
 					"classId":       classID,
 					"leaveRequests": leaveData,
 					"announcements": annData,
+				},
+				PIIEntities: &ToolPIIEntities{
+					StudentNames: piiStudentNames,
+					ParentNames:  piiParentNames,
+					ClassNames:   piiClassNames,
 				},
 			}, nil
 		},

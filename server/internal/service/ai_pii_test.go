@@ -2,7 +2,9 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
@@ -123,4 +125,54 @@ func TestPrepareChat_MasksOutboundPII(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestPIISanitizer_RegisterBatchAndConcurrentRace(t *testing.T) {
+	pii := NewPIISanitizer()
+	pii.RegisterBatch(PIIEntityBatch{
+		StudentNames: []string{"张宇涵", "李思哲"},
+		ParentNames:  []string{"张伟", "李梅"},
+		ClassNames:   []string{"八年级(1)班"},
+	})
+
+	const workers = 8
+	const iters = 50
+	var wg sync.WaitGroup
+	wg.Add(workers * 2)
+
+	for w := 0; w < workers; w++ {
+		workerID := w
+		go func() {
+			defer wg.Done()
+			for i := 0; i < iters; i++ {
+				stu := fmt.Sprintf("学生_%d_%d", workerID, i)
+				par := fmt.Sprintf("家长_%d_%d", workerID, i)
+				pii.RegisterBatch(PIIEntityBatch{
+					StudentNames: []string{stu},
+					ParentNames:  []string{par},
+				})
+				raw := fmt.Sprintf("%s 的家长是 %s，在八年级(1)班，电话 13800138000", stu, par)
+				masked := pii.Mask(raw)
+				if strings.Contains(masked, stu) || strings.Contains(masked, par) || strings.Contains(masked, "13800138000") {
+					t.Errorf("PII leaked under concurrent Mask: %s", masked)
+				}
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for i := 0; i < iters; i++ {
+				restorer := NewPIIStreamRestorer(pii)
+				var b strings.Builder
+				b.WriteString(restorer.Push("通知 [STU"))
+				b.WriteString(restorer.Push("DENT_1] 与家长 [PARENT_1]"))
+				b.WriteString(restorer.Flush())
+				got := b.String()
+				if !strings.Contains(got, "张宇涵") || !strings.Contains(got, "张伟") {
+					t.Errorf("concurrent stream restore failed: %s", got)
+				}
+				_ = pii.RestoreSlice([]string{"[STUDENT_2]", "[CLASS_1]"})
+			}
+		}()
+	}
+	wg.Wait()
 }

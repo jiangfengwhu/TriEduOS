@@ -343,9 +343,10 @@ func listClassStudentsAndParentsTool() *ToolDefinition {
 			}
 
 			type parentInfo struct {
-				ParentID     string `json:"parentId"`
-				DisplayName  string `json:"displayName"`
-				Relationship string `json:"relationship"`
+				ParentID      string `json:"parentId"`
+				DisplayName   string `json:"displayName"`
+				DisplayNameEn string `json:"displayNameEn,omitempty"`
+				Relationship  string `json:"relationship"`
 			}
 			parentsByStudent := make(map[string][]parentInfo)
 			if execCtx.Services != nil && execCtx.Services.Pool != nil && len(students) > 0 {
@@ -355,7 +356,7 @@ func listClassStudentsAndParentsTool() *ToolDefinition {
 				}
 				pRows, pErr := execCtx.Services.Pool.Query(
 					ctx,
-					`SELECT psl.student_user_id, u.id, u.display_name, psl.relationship
+					`SELECT psl.student_user_id, u.id, u.display_name, COALESCE(u.display_name_en, ''), psl.relationship
 					 FROM parent_student_links psl
 					 JOIN users u ON u.id = psl.parent_user_id
 					 WHERE psl.student_user_id = ANY($1)
@@ -364,12 +365,13 @@ func listClassStudentsAndParentsTool() *ToolDefinition {
 				)
 				if pErr == nil {
 					for pRows.Next() {
-						var sid, pid, pname, rel string
-						if pRows.Scan(&sid, &pid, &pname, &rel) == nil {
+						var sid, pid, pname, pnameEn, rel string
+						if pRows.Scan(&sid, &pid, &pname, &pnameEn, &rel) == nil {
 							parentsByStudent[sid] = append(parentsByStudent[sid], parentInfo{
-								ParentID:     pid,
-								DisplayName:  pname,
-								Relationship: rel,
+								ParentID:      pid,
+								DisplayName:   pname,
+								DisplayNameEn: pnameEn,
+								Relationship:  rel,
 							})
 						}
 					}
@@ -379,6 +381,8 @@ func listClassStudentsAndParentsTool() *ToolDefinition {
 
 			roster := make([]map[string]any, 0, len(students))
 			mapped := make([]ResultCardItem, 0, len(students))
+			piiStudentNames := make([]string, 0, len(students)*2)
+			piiParentNames := make([]string, 0, len(students)*2)
 			linkedParentCount := 0
 			for _, stu := range students {
 				parents := parentsByStudent[stu.StudentID]
@@ -387,7 +391,8 @@ func listClassStudentsAndParentsTool() *ToolDefinition {
 						strings.Contains(strings.ToLower(stu.DisplayNameEn), search)
 					if !matched {
 						for _, p := range parents {
-							if strings.Contains(strings.ToLower(p.DisplayName), search) {
+							if strings.Contains(strings.ToLower(p.DisplayName), search) ||
+								strings.Contains(strings.ToLower(p.DisplayNameEn), search) {
 								matched = true
 								break
 							}
@@ -397,6 +402,12 @@ func listClassStudentsAndParentsTool() *ToolDefinition {
 						continue
 					}
 				}
+				if stu.DisplayName != "" {
+					piiStudentNames = append(piiStudentNames, stu.DisplayName)
+				}
+				if stu.DisplayNameEn != "" {
+					piiStudentNames = append(piiStudentNames, stu.DisplayNameEn)
+				}
 				linkedParentCount += len(parents)
 				parentSummary := "暂无已绑定家长"
 				var primaryParentID string
@@ -404,6 +415,12 @@ func listClassStudentsAndParentsTool() *ToolDefinition {
 					primaryParentID = parents[0].ParentID
 					parts := make([]string, 0, len(parents))
 					for _, p := range parents {
+						if p.DisplayName != "" {
+							piiParentNames = append(piiParentNames, p.DisplayName)
+						}
+						if p.DisplayNameEn != "" {
+							piiParentNames = append(piiParentNames, p.DisplayNameEn)
+						}
 						parts = append(parts, fmt.Sprintf("%s(%s)", p.DisplayName, p.Relationship))
 					}
 					parentSummary = "家长：" + strings.Join(parts, "、")
@@ -449,6 +466,10 @@ func listClassStudentsAndParentsTool() *ToolDefinition {
 				Data: map[string]any{
 					"classId":  classID,
 					"students": sliceRoster,
+				},
+				PIIEntities: &ToolPIIEntities{
+					StudentNames: piiStudentNames,
+					ParentNames:  piiParentNames,
 				},
 			}, nil
 		},

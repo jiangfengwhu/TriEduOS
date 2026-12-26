@@ -110,7 +110,7 @@ func (r *ToolRegistry) Execute(ctx context.Context, toolName string, rawArgs any
 	auditID := CreateAuditID()
 	ts := startedAt.UTC().Format(time.RFC3339)
 
-	finalize := func(status string, card ResultCard, category ToolCategory, risk RiskLevel, errCode, llmSummary string, data any) ToolExecutionResult {
+	finalize := func(status string, card ResultCard, category ToolCategory, risk RiskLevel, errCode, llmSummary string, data any, piiEntities *ToolPIIEntities) ToolExecutionResult {
 		uid, urole, sid := "anonymous", "anonymous", "unknown"
 		if opts.User != nil {
 			uid = opts.User.ID
@@ -139,13 +139,14 @@ func (r *ToolRegistry) Execute(ctx context.Context, toolName string, rawArgs any
 			llmSummary = BuildCompactLLMSummary(card)
 		}
 		return ToolExecutionResult{
-			OK:         status == "ok",
-			ToolName:   toolName,
-			Status:     status,
-			Card:       card,
-			LLMSummary: llmSummary,
-			Data:       data,
-			Audit:      audit,
+			OK:          status == "ok",
+			ToolName:    toolName,
+			Status:      status,
+			Card:        card,
+			LLMSummary:  llmSummary,
+			Data:        data,
+			Audit:       audit,
+			PIIEntities: piiEntities,
 		}
 	}
 
@@ -162,7 +163,7 @@ func (r *ToolRegistry) Execute(ctx context.Context, toolName string, rawArgs any
 			ErrorCode: "TOOL_NOT_FOUND",
 			AuditID:   auditID,
 		}
-		return finalize("error", card, "unknown", RiskRead, "TOOL_NOT_FOUND", "", nil)
+		return finalize("error", card, "unknown", RiskRead, "TOOL_NOT_FOUND", "", nil, nil)
 	}
 
 	// 2. RBAC
@@ -179,7 +180,7 @@ func (r *ToolRegistry) Execute(ctx context.Context, toolName string, rawArgs any
 			ErrorCode: code,
 			AuditID:   auditID,
 		}
-		return finalize("error", card, tool.Category, tool.RiskLevel, code, "", nil)
+		return finalize("error", card, tool.Category, tool.RiskLevel, code, "", nil, nil)
 	}
 
 	// 3. Context-aware parameter completion + JSON Schema validation
@@ -197,7 +198,7 @@ func (r *ToolRegistry) Execute(ctx context.Context, toolName string, rawArgs any
 			ValidationErrors: validation.Errors,
 			AuditID:          auditID,
 		}
-		return finalize("error", card, tool.Category, tool.RiskLevel, "VALIDATION_ERROR", "", nil)
+		return finalize("error", card, tool.Category, tool.RiskLevel, "VALIDATION_ERROR", "", nil, nil)
 	}
 
 	locale := opts.Locale
@@ -237,7 +238,7 @@ func (r *ToolRegistry) Execute(ctx context.Context, toolName string, rawArgs any
 				ErrorCode: code,
 				AuditID:   auditID,
 			}
-			return finalize("error", card, tool.Category, tool.RiskLevel, code, "", nil)
+			return finalize("error", card, tool.Category, tool.RiskLevel, code, "", nil, nil)
 		}
 	}
 
@@ -286,7 +287,7 @@ func (r *ToolRegistry) Execute(ctx context.Context, toolName string, rawArgs any
 			},
 			AuditID: auditID,
 		}
-		return finalize("pending_confirmation", card, tool.Category, tool.RiskLevel, "", "", nil)
+		return finalize("pending_confirmation", card, tool.Category, tool.RiskLevel, "", "", nil, nil)
 	}
 
 	// 6. Domain service execution
@@ -303,7 +304,7 @@ func (r *ToolRegistry) Execute(ctx context.Context, toolName string, rawArgs any
 			ErrorCode: code,
 			AuditID:   auditID,
 		}
-		return finalize("error", card, tool.Category, tool.RiskLevel, code, "", nil)
+		return finalize("error", card, tool.Category, tool.RiskLevel, code, "", nil, nil)
 	}
 
 	// 7. Truncation & card assembly
@@ -347,7 +348,7 @@ func (r *ToolRegistry) Execute(ctx context.Context, toolName string, rawArgs any
 		AuditID:       auditID,
 	}
 
-	return finalize("ok", card, tool.Category, tool.RiskLevel, "", res.LLMSummary, res.Data)
+	return finalize("ok", card, tool.Category, tool.RiskLevel, "", res.LLMSummary, res.Data, res.PIIEntities)
 }
 
 // NewDefaultToolRegistry creates a ToolRegistry pre-loaded with all core education Agent tools.

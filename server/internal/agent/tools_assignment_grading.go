@@ -545,6 +545,7 @@ func listAssignmentSubmissionsTool() *ToolDefinition {
 			pendingCount, submittedCount, gradedCount, returnedCount := 0, 0, 0, 0
 			filtered := make([]map[string]any, 0, len(rawSubs))
 			mapped := make([]ResultCardItem, 0, len(rawSubs))
+			piiStudentNames := make([]string, 0, len(rawSubs))
 			for _, item := range rawSubs {
 				m, ok := item.(map[string]any)
 				if !ok {
@@ -566,7 +567,17 @@ func listAssignmentSubmissionsTool() *ToolDefinition {
 				}
 				subID := mapStr(m, "id")
 				stuID := mapStr(m, "studentId")
-				stuName := mapStr(m, "studentName")
+				rawStuName := mapStr(m, "studentName")
+				if rawStuName != "" {
+					piiStudentNames = append(piiStudentNames, rawStuName)
+				}
+				if rawStuNameEn := mapStr(m, "studentNameEn"); rawStuNameEn != "" {
+					piiStudentNames = append(piiStudentNames, rawStuNameEn)
+				}
+				if rawDispEn := mapStr(m, "displayNameEn"); rawDispEn != "" {
+					piiStudentNames = append(piiStudentNames, rawDispEn)
+				}
+				stuName := rawStuName
 				if stuName == "" {
 					stuName = stuID
 				}
@@ -644,6 +655,10 @@ func listAssignmentSubmissionsTool() *ToolDefinition {
 						"returned":  returnedCount,
 					},
 				},
+				PIIEntities: &ToolPIIEntities{
+					StudentNames: piiStudentNames,
+					ClassNames:   nonEmptyStrings(mapStr(asgMeta, "className")),
+				},
 			}, nil
 		},
 	}
@@ -680,7 +695,8 @@ func getClassGradebookAnalyticsTool() *ToolDefinition {
 				return ToolHandlerResult{}, err
 			}
 
-			className := mapStr(gb, "className")
+			rawClassName := mapStr(gb, "className")
+			className := rawClassName
 			if className == "" {
 				className = classID
 			}
@@ -692,11 +708,21 @@ func getClassGradebookAnalyticsTool() *ToolDefinition {
 			band90, band80, band60, bandLow := 0, 0, 0, 0
 			atRiskItems := make([]ResultCardItem, 0)
 			atRiskData := make([]map[string]any, 0)
+			piiStudentNames := make([]string, 0, len(rawStudents))
 
 			for _, rs := range rawStudents {
 				m, ok := rs.(map[string]any)
 				if !ok {
 					continue
+				}
+				if rawDisp := mapStr(m, "displayName"); rawDisp != "" {
+					piiStudentNames = append(piiStudentNames, rawDisp)
+				}
+				if rawDispEn := mapStr(m, "displayNameEn"); rawDispEn != "" {
+					piiStudentNames = append(piiStudentNames, rawDispEn)
+				}
+				if rawStuName := mapStr(m, "studentName"); rawStuName != "" {
+					piiStudentNames = append(piiStudentNames, rawStuName)
 				}
 				var avg float64
 				var hasScore bool
@@ -834,6 +860,10 @@ func getClassGradebookAnalyticsTool() *ToolDefinition {
 					"atRiskStudents":   atRiskData,
 					"weakPoints":       gb["weakPoints"],
 					"warningThreshold": warningThreshold,
+				},
+				PIIEntities: &ToolPIIEntities{
+					StudentNames: piiStudentNames,
+					ClassNames:   nonEmptyStrings(rawClassName),
 				},
 			}, nil
 		},
