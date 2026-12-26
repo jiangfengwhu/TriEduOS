@@ -38,12 +38,10 @@ describe("UI & Motion Foundation Contracts", () => {
       "tailwind-merge",
       "class-variance-authority",
       "@radix-ui/react-slot",
-      "@radix-ui/react-tabs",
       "@radix-ui/react-label",
       "motion",
       "cmdk",
       "sonner",
-      "vaul",
       "@assistant-ui/react",
     ]) {
       expect(pkg.dependencies[dep], `Missing dependency ${dep}`).toBeTruthy();

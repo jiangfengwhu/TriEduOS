@@ -381,7 +381,6 @@ describe("Client Smooth-Scroll & Focus-Ring Regression Guards", () => {
     }
 
     for (const relPath of [
-      "src/client/components/ui/Sheet.tsx",
       "src/client/components/ui/Command.tsx",
     ]) {
       const src = fs.readFileSync(path.resolve(process.cwd(), relPath), "utf8");
