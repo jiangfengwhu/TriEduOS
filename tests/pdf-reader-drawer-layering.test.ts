@@ -17,6 +17,7 @@ import {
   GLOBAL_AGENT_DRAWER_Z_INDEX_CLASS,
 } from "../src/client/components/agent/GlobalAgentDrawer";
 import PdfAnnotatorViewer, {
+  computePdfSelectionToolbarPosition,
   getDefaultRightSidebarOpen,
   PDF_DESKTOP_BREAKPOINT_PX,
   PDF_VIEWER_DIALOG_Z_INDEX_CLASS,
@@ -227,5 +228,117 @@ describe("Wave 22 Track E：PDF 研读工作台层级、Esc 关闭优先级与�
     expect(desktopToggleTag).toBeTruthy();
     expect(desktopToggleTag).toContain('aria-expanded="true"');
     expect(desktopToggleTag).not.toMatch(/\bhidden\b/);
+  });
+
+  it("PDF 划词工具栏依据显式 placeBelow 下置避免遮挡顶部多行选区，并在高倍缩放横向滚动下钳制于可视视口内", () => {
+    // 1. 顶部跨 3 行选区：minY = 0.03 < 0.09 -> placeBelow = true，maxY = 0.16 -> toolbarTopPct = 16 (>= 12)
+    // 旧逻辑因 toolbarTopPct < 12 冲突会反向拉回 -48px 遮挡原文；新逻辑必须严格下置（topPx > maxY * pageHeight）
+    const topMultilinePos = computePdfSelectionToolbarPosition({
+      toolbarTopPct: 16,
+      toolbarLeftPct: 50,
+      placeBelow: true,
+      pageWidth: 800,
+      pageHeight: 1000,
+      scrollViewport: {
+        scrollLeft: 0,
+        scrollTop: 0,
+        clientWidth: 900,
+        clientHeight: 800,
+        pageOffsetLeft: 50,
+        pageOffsetTop: 20,
+      },
+      toolbarWidth: 340,
+      toolbarHeight: 44,
+    });
+    expect(topMultilinePos.placeBelow).toBe(true);
+    expect(topMultilinePos.topPx).toBe(170); // 160px (maxY) + 10px gap，完全位于选区下方不遮挡
+    expect(topMultilinePos.topCss).toBe("170px");
+
+    // 无 scrollViewport 兜底路径同样遵循 placeBelow，不误入 -48px 分支
+    const topMultilineFallback = computePdfSelectionToolbarPosition({
+      toolbarTopPct: 16,
+      toolbarLeftPct: 50,
+      placeBelow: true,
+    });
+    expect(topMultilineFallback.topCss).toBe("calc(16% + 10px)");
+
+    // 2. 页面中部常规选区：placeBelow = false -> 位于选区上方
+    const midPagePos = computePdfSelectionToolbarPosition({
+      toolbarTopPct: 45,
+      toolbarLeftPct: 50,
+      placeBelow: false,
+      pageWidth: 800,
+      pageHeight: 1000,
+      scrollViewport: {
+        scrollLeft: 0,
+        scrollTop: 0,
+        clientWidth: 900,
+        clientHeight: 800,
+        pageOffsetLeft: 50,
+        pageOffsetTop: 20,
+      },
+      toolbarWidth: 340,
+      toolbarHeight: 44,
+    });
+    expect(midPagePos.placeBelow).toBe(false);
+    expect(midPagePos.topPx).toBe(396); // 450 - 44 - 10
+
+    // 3. 150% 高倍缩放 + 横向滚动（pageWidth = 1200px, clientWidth = 700px, scrollLeft = 400px）
+    // 选区靠近最右侧（toolbarLeftPct = 95 -> rawLeftPx = 1140），工具栏左右边缘必须被钳制在可视区域内
+    const zoomedRightEdge = computePdfSelectionToolbarPosition({
+      toolbarTopPct: 30,
+      toolbarLeftPct: 95,
+      placeBelow: false,
+      pageWidth: 1200,
+      pageHeight: 1600,
+      scrollViewport: {
+        scrollLeft: 400,
+        scrollTop: 200,
+        clientWidth: 700,
+        clientHeight: 600,
+        pageOffsetLeft: 20,
+        pageOffsetTop: 20,
+      },
+      toolbarWidth: 340,
+      toolbarHeight: 44,
+      paddingPx: 12,
+    });
+    const viewportRightOfToolbar = zoomedRightEdge.leftPx! + 20 + 170 - 400;
+    const viewportLeftOfToolbar = zoomedRightEdge.leftPx! + 20 - 170 - 400;
+    expect(viewportRightOfToolbar).toBeLessThanOrEqual(700 - 12);
+    expect(viewportLeftOfToolbar).toBeGreaterThanOrEqual(12);
+
+    // 选区靠近最左侧但在滚动后偏左（toolbarLeftPct = 10 -> rawLeftPx = 120），工具栏左边缘必须被拉回可视区
+    const zoomedLeftEdge = computePdfSelectionToolbarPosition({
+      toolbarTopPct: 80,
+      toolbarLeftPct: 10,
+      placeBelow: true,
+      pageWidth: 1200,
+      pageHeight: 1600,
+      scrollViewport: {
+        scrollLeft: 400,
+        scrollTop: 200,
+        clientWidth: 700,
+        clientHeight: 600,
+        pageOffsetLeft: 20,
+        pageOffsetTop: 20,
+      },
+      toolbarWidth: 340,
+      toolbarHeight: 44,
+      paddingPx: 12,
+    });
+    const leftEdgeInViewport = zoomedLeftEdge.leftPx! + 20 - 170 - 400;
+    const bottomEdgeInViewport = zoomedLeftEdge.topPx! + 20 + 44 - 200;
+    expect(leftEdgeInViewport).toBeGreaterThanOrEqual(12);
+    expect(bottomEdgeInViewport).toBeLessThanOrEqual(600 - 12);
+
+    // 4. 源码守卫：确认 PendingTextSelection 含有 placeBelow 字段且已移除 toolbarTopPct < 12 冲突判断
+    const pdfSrc = readFileSync(
+      resolve(ROOT, "src/client/components/textbooks/PdfAnnotatorViewer.tsx"),
+      "utf8",
+    );
+    expect(pdfSrc).toContain("placeBelow: boolean;");
+    expect(pdfSrc).toContain('data-place-below={pendingSelection.placeBelow ? "true" : "false"}');
+    expect(pdfSrc).not.toContain("toolbarTopPct < 12");
   });
 });

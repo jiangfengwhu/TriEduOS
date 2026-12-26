@@ -267,6 +267,7 @@ export function ChatComposer({
 
   return (
     <form
+      data-agent-popover-scope="true"
       onSubmit={handleFormSubmit}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
@@ -275,7 +276,14 @@ export function ChatComposer({
         isDragOver ? "ring-2 ring-inset ring-[var(--role-primary)] bg-[var(--role-soft)]/25" : ""
       } ${containerClassName ?? ""}`}
     >
-      {popupSlot && <div className="mb-2">{popupSlot}</div>}
+      {popupSlot && (
+        <div
+          data-testid="chat-composer-popup-slot"
+          className="absolute bottom-full left-3 right-3 z-30 mb-2 sm:left-4 sm:right-4"
+        >
+          {popupSlot}
+        </div>
+      )}
 
       {scaffoldChips && scaffoldChips.length > 0 && onSelectScaffold && (
         <div className="mb-2 flex flex-wrap gap-1.5">

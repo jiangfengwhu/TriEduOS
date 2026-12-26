@@ -135,12 +135,124 @@ const COLOR_STYLES: Record<
   },
 };
 
-interface PendingTextSelection {
+export interface PendingTextSelection {
   pageNumber: number;
   text: string;
   rect: DocumentAnnotationRect;
   toolbarTopPct: number;
   toolbarLeftPct: number;
+  placeBelow: boolean;
+}
+
+export interface PdfSelectionScrollViewport {
+  scrollLeft: number;
+  scrollTop: number;
+  clientWidth: number;
+  clientHeight: number;
+  pageOffsetLeft: number;
+  pageOffsetTop: number;
+}
+
+export interface PdfSelectionToolbarPositionResult {
+  topCss: string;
+  leftCss: string;
+  topPx?: number;
+  leftPx?: number;
+  placeBelow: boolean;
+}
+
+const DEFAULT_PDF_TOOLBAR_WIDTH_PX = 340;
+const DEFAULT_PDF_TOOLBAR_HEIGHT_PX = 44;
+const PDF_TOOLBAR_GAP_PX = 10;
+const PDF_TOOLBAR_VIEWPORT_PADDING_PX = 12;
+
+/**
+ * 基于显式 `placeBelow` 方向标记与当前滚动容器可视视口（scrollLeft/scrollTop/clientWidth/clientHeight），
+ * 计算并钳制 PDF 划词工具栏的页面内定位坐标，确保：
+ * 1) 页面顶部单行/多行选区时工具栏稳定位于选区下方且不遮挡选中正文；
+ * 2) 120%–200% 高倍缩放及横向/纵向滚动时工具栏始终完整处于可视区内。
+ */
+export function computePdfSelectionToolbarPosition(params: {
+  toolbarTopPct: number;
+  toolbarLeftPct: number;
+  placeBelow: boolean;
+  pageWidth?: number;
+  pageHeight?: number;
+  scrollViewport?: PdfSelectionScrollViewport | null;
+  toolbarWidth?: number;
+  toolbarHeight?: number;
+  gapPx?: number;
+  paddingPx?: number;
+}): PdfSelectionToolbarPositionResult {
+  const {
+    toolbarTopPct,
+    toolbarLeftPct,
+    placeBelow,
+    pageWidth = 0,
+    pageHeight = 0,
+    scrollViewport = null,
+    toolbarWidth = DEFAULT_PDF_TOOLBAR_WIDTH_PX,
+    toolbarHeight = DEFAULT_PDF_TOOLBAR_HEIGHT_PX,
+    gapPx = PDF_TOOLBAR_GAP_PX,
+    paddingPx = PDF_TOOLBAR_VIEWPORT_PADDING_PX,
+  } = params;
+
+  if (
+    scrollViewport &&
+    pageWidth > 0 &&
+    pageHeight > 0 &&
+    scrollViewport.clientWidth > 0 &&
+    scrollViewport.clientHeight > 0
+  ) {
+    const rawLeftPx = (toolbarLeftPct / 100) * pageWidth;
+    const rawTopPx = placeBelow
+      ? (toolbarTopPct / 100) * pageHeight + gapPx
+      : (toolbarTopPct / 100) * pageHeight - toolbarHeight - gapPx;
+
+    const effectiveToolbarWidth = Math.min(
+      Math.max(120, toolbarWidth),
+      Math.max(120, scrollViewport.clientWidth - paddingPx * 2),
+    );
+    const halfW = effectiveToolbarWidth / 2;
+
+    const visibleMinLeft = scrollViewport.scrollLeft - scrollViewport.pageOffsetLeft + paddingPx + halfW;
+    const visibleMaxLeft =
+      scrollViewport.scrollLeft + scrollViewport.clientWidth - scrollViewport.pageOffsetLeft - paddingPx - halfW;
+    const clampedLeftPx =
+      visibleMinLeft <= visibleMaxLeft
+        ? Math.min(visibleMaxLeft, Math.max(visibleMinLeft, rawLeftPx))
+        : (visibleMinLeft + visibleMaxLeft) / 2;
+
+    const visibleMinTop = scrollViewport.scrollTop - scrollViewport.pageOffsetTop + paddingPx;
+    const visibleMaxTop =
+      scrollViewport.scrollTop +
+      scrollViewport.clientHeight -
+      scrollViewport.pageOffsetTop -
+      paddingPx -
+      toolbarHeight;
+    const clampedTopPx =
+      visibleMinTop <= visibleMaxTop
+        ? Math.min(visibleMaxTop, Math.max(visibleMinTop, rawTopPx))
+        : visibleMinTop;
+
+    const roundedTop = Math.round(clampedTopPx);
+    const roundedLeft = Math.round(clampedLeftPx);
+    return {
+      topCss: `${roundedTop}px`,
+      leftCss: `${roundedLeft}px`,
+      topPx: roundedTop,
+      leftPx: roundedLeft,
+      placeBelow,
+    };
+  }
+
+  return {
+    topCss: placeBelow
+      ? `calc(${toolbarTopPct}% + ${gapPx}px)`
+      : `calc(${toolbarTopPct}% - ${toolbarHeight + gapPx}px)`,
+    leftCss: `${Math.min(84, Math.max(16, toolbarLeftPct))}%`,
+    placeBelow,
+  };
 }
 
 export const PDF_FULL_RENDER_THRESHOLD = 12;
@@ -546,6 +658,8 @@ export default function PdfAnnotatorViewer({
   const cardRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const noteInputRef = useRef<HTMLTextAreaElement | null>(null);
   const [pendingSelection, setPendingSelection] = useState<PendingTextSelection | null>(null);
+  const [toolbarScrollTick, setToolbarScrollTick] = useState(0);
+  const selectionToolbarRef = useRef<HTMLDivElement | null>(null);
   const [formRect, setFormRect] = useState<DocumentAnnotationRect | null>(null);
   const [activeAnnotationId, setActiveAnnotationId] = useState<string | null>(null);
 
@@ -1064,10 +1178,32 @@ export default function PdfAnnotatorViewer({
       pageNumber: selectionPage,
       text: text.slice(0, 600),
       rect,
-      toolbarTopPct: placeBelow ? Math.min(0.92, maxY + 0.02) * 100 : Math.max(0.04, minY) * 100,
-      toolbarLeftPct: Math.min(0.82, Math.max(0.18, centerX)) * 100,
+      toolbarTopPct: (placeBelow ? Math.min(0.96, maxY) : Math.max(0.02, minY)) * 100,
+      toolbarLeftPct: Math.min(0.95, Math.max(0.05, centerX)) * 100,
+      placeBelow,
     });
   }, [pageNumber]);
+
+  // 划词工具栏展开期间监听滚动与窗口缩放，实时刷新视口边界钳制坐标
+  useEffect(() => {
+    if (!pendingSelection) return;
+    const scrollEl = mainScrollRef.current;
+    let rafId = 0;
+    const scheduleSync = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        setToolbarScrollTick((prev) => prev + 1);
+      });
+    };
+    scrollEl?.addEventListener("scroll", scheduleSync, { passive: true });
+    window.addEventListener("resize", scheduleSync, { passive: true });
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      scrollEl?.removeEventListener("scroll", scheduleSync);
+      window.removeEventListener("resize", scheduleSync);
+    };
+  }, [pendingSelection]);
 
   // Debounced document-level selectionchange listener to support mobile touch handle dragging
   useEffect(() => {
@@ -1935,77 +2071,114 @@ export default function PdfAnnotatorViewer({
                                 </div>
 
                                 {/* MarginNote / LiquidText Matte Floating Selection Toolbar */}
-                                {pendingSelection && pendingSelection.pageNumber === p && (
-                                  <div
-                                    data-testid="pdf-selection-toolbar"
-                                    onMouseDown={(ev) => ev.preventDefault()}
-                                    style={{
-                                      top:
-                                        pendingSelection.toolbarTopPct < 12
-                                          ? `calc(${pendingSelection.toolbarTopPct}% + 24px)`
-                                          : `calc(${pendingSelection.toolbarTopPct}% - 48px)`,
-                                      left: `${Math.min(84, Math.max(16, pendingSelection.toolbarLeftPct))}%`,
-                                    }}
-                                    className="absolute z-20 flex max-w-[92vw] -translate-x-1/2 flex-wrap items-center gap-1 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1.5 shadow-lg"
-                                  >
-                                    {(Object.keys(COLOR_STYLES) as AnnotationColor[]).map((c) => (
-                                      <button
-                                        key={c}
-                                        type="button"
-                                        disabled={savingNote}
-                                        onClick={() => void handleQuickHighlight(c)}
-                                        title={
-                                          isEn
-                                            ? `Highlight (${COLOR_STYLES[c].labelEn})`
-                                            : `快速高亮：${COLOR_STYLES[c].labelZh}`
-                                        }
-                                        className={`h-5 w-5 rounded-full border border-[var(--surface-border)] transition hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${COLOR_STYLES[c].dot}`}
-                                      />
-                                    ))}
-                                    <span className="mx-0.5 h-4 w-px bg-[var(--surface-border)]" />
-                                    <button
-                                      type="button"
-                                      onClick={handleFillNoteFromSelection}
-                                      className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                                {pendingSelection && pendingSelection.pageNumber === p && (() => {
+                                  void toolbarScrollTick;
+                                  const scrollEl = mainScrollRef.current;
+                                  const surfaceEl = pageSlotRefs.current[p]?.querySelector<HTMLElement>(
+                                    "[data-page-surface]",
+                                  );
+                                  let pageWidth = 0;
+                                  let pageHeight = 0;
+                                  let scrollViewport: PdfSelectionScrollViewport | null = null;
+                                  if (scrollEl && surfaceEl) {
+                                    const scrollRect = scrollEl.getBoundingClientRect();
+                                    const pageRect = surfaceEl.getBoundingClientRect();
+                                    pageWidth = pageRect.width;
+                                    pageHeight = pageRect.height;
+                                    scrollViewport = {
+                                      scrollLeft: scrollEl.scrollLeft,
+                                      scrollTop: scrollEl.scrollTop,
+                                      clientWidth: scrollEl.clientWidth,
+                                      clientHeight: scrollEl.clientHeight,
+                                      pageOffsetLeft: pageRect.left - scrollRect.left + scrollEl.scrollLeft,
+                                      pageOffsetTop: pageRect.top - scrollRect.top + scrollEl.scrollTop,
+                                    };
+                                  }
+                                  const toolbarPos = computePdfSelectionToolbarPosition({
+                                    toolbarTopPct: pendingSelection.toolbarTopPct,
+                                    toolbarLeftPct: pendingSelection.toolbarLeftPct,
+                                    placeBelow: pendingSelection.placeBelow,
+                                    pageWidth,
+                                    pageHeight,
+                                    scrollViewport,
+                                    toolbarWidth:
+                                      selectionToolbarRef.current?.offsetWidth ||
+                                      DEFAULT_PDF_TOOLBAR_WIDTH_PX,
+                                    toolbarHeight:
+                                      selectionToolbarRef.current?.offsetHeight ||
+                                      DEFAULT_PDF_TOOLBAR_HEIGHT_PX,
+                                  });
+                                  return (
+                                    <div
+                                      ref={selectionToolbarRef}
+                                      data-testid="pdf-selection-toolbar"
+                                      data-place-below={pendingSelection.placeBelow ? "true" : "false"}
+                                      onMouseDown={(ev) => ev.preventDefault()}
+                                      style={{
+                                        top: toolbarPos.topCss,
+                                        left: toolbarPos.leftCss,
+                                      }}
+                                      className="absolute z-20 flex max-w-[92vw] -translate-x-1/2 flex-wrap items-center gap-1 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1.5 shadow-lg"
                                     >
-                                      <MessageSquarePlus className="h-3.5 w-3.5 text-[var(--role-primary)]" />
-                                      <span>{isEn ? "Note" : "写批注"}</span>
-                                    </button>
-                                    {agent && (
+                                      {(Object.keys(COLOR_STYLES) as AnnotationColor[]).map((c) => (
+                                        <button
+                                          key={c}
+                                          type="button"
+                                          disabled={savingNote}
+                                          onClick={() => void handleQuickHighlight(c)}
+                                          title={
+                                            isEn
+                                              ? `Highlight (${COLOR_STYLES[c].labelEn})`
+                                              : `快速高亮：${COLOR_STYLES[c].labelZh}`
+                                          }
+                                          className={`h-5 w-5 rounded-full border border-[var(--surface-border)] transition hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${COLOR_STYLES[c].dot}`}
+                                        />
+                                      ))}
+                                      <span className="mx-0.5 h-4 w-px bg-[var(--surface-border)]" />
                                       <button
                                         type="button"
-                                        onClick={handleAskAIFromSelection}
-                                        className="inline-flex items-center gap-1 rounded-lg bg-[var(--role-primary)] px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                                        onClick={handleFillNoteFromSelection}
+                                        className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                                       >
-                                        <Sparkles className="h-3.5 w-3.5" />
-                                        <span>{isEn ? "Socratic AI" : "AI 苏格拉底导学"}</span>
+                                        <MessageSquarePlus className="h-3.5 w-3.5 text-[var(--role-primary)]" />
+                                        <span>{isEn ? "Note" : "写批注"}</span>
                                       </button>
-                                    )}
-                                    {role === "student" && (
+                                      {agent && (
+                                        <button
+                                          type="button"
+                                          onClick={handleAskAIFromSelection}
+                                          className="inline-flex items-center gap-1 rounded-lg bg-[var(--role-primary)] px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                                        >
+                                          <Sparkles className="h-3.5 w-3.5" />
+                                          <span>{isEn ? "Socratic AI" : "AI 苏格拉底导学"}</span>
+                                        </button>
+                                      )}
+                                      {role === "student" && (
+                                        <button
+                                          type="button"
+                                          disabled={savingMistake}
+                                          onClick={() => void handleSaveToMistakeNotebook()}
+                                          className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-1 text-[11px] font-semibold text-[var(--role-soft-ink)] hover:opacity-90 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                                        >
+                                          {savingMistake ? (
+                                            <Loader2 className="h-3 w-3 animate-spin" />
+                                          ) : (
+                                            <BookmarkPlus className="h-3.5 w-3.5" />
+                                          )}
+                                          <span>{isEn ? "Mistake Book" : "收录错题本"}</span>
+                                        </button>
+                                      )}
                                       <button
                                         type="button"
-                                        disabled={savingMistake}
-                                        onClick={() => void handleSaveToMistakeNotebook()}
-                                        className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-1 text-[11px] font-semibold text-[var(--role-soft-ink)] hover:opacity-90 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                                        onClick={clearBrowserSelection}
+                                        className="rounded p-0.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                                        aria-label={isEn ? "Dismiss selection" : "关闭划词菜单"}
                                       >
-                                        {savingMistake ? (
-                                          <Loader2 className="h-3 w-3 animate-spin" />
-                                        ) : (
-                                          <BookmarkPlus className="h-3.5 w-3.5" />
-                                        )}
-                                        <span>{isEn ? "Mistake Book" : "收录错题本"}</span>
+                                        <X className="h-3.5 w-3.5" />
                                       </button>
-                                    )}
-                                    <button
-                                      type="button"
-                                      onClick={clearBrowserSelection}
-                                      className="rounded p-0.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
-                                      aria-label={isEn ? "Dismiss selection" : "关闭划词菜单"}
-                                    >
-                                      <X className="h-3.5 w-3.5" />
-                                    </button>
-                                  </div>
-                                )}
+                                    </div>
+                                  );
+                                })()}
                               </>
                             ) : (
                               <div className="flex h-full w-full items-center justify-center rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] text-xs text-[var(--ink-muted)] shadow-xs">

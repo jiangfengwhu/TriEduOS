@@ -86,6 +86,10 @@ export function AgentMentionPopover({
 }: AgentMentionPopoverProps) {
   const isEn = locale === "en";
   const trimmed = query.trim();
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const optionRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   // 计算每条 item 在扁平列表中的全局下标，用于键盘上下键高亮同步
   const itemIndexMap = useMemo(() => {
@@ -96,8 +100,40 @@ export function AgentMentionPopover({
     return map;
   }, [flatItems]);
 
+  // 键盘上下切换时，确保当前高亮项自动滚入可视区
+  useEffect(() => {
+    const activeEl = optionRefs.current.get(activeIndex);
+    if (activeEl && typeof activeEl.scrollIntoView === "function") {
+      activeEl.scrollIntoView({ block: "nearest" });
+    }
+  }, [activeIndex, flatItems.length]);
+
+  // 点击浮层及所属输入区之外的区域时自动收起浮层
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      const popoverEl = popoverRef.current;
+      if (!target || !popoverEl) return;
+      if (popoverEl.contains(target)) return;
+      const scopeEl = popoverEl.closest("[data-agent-popover-scope]");
+      if (scopeEl && scopeEl.contains(target)) return;
+      if (
+        typeof Element !== "undefined" &&
+        target instanceof Element &&
+        target.closest('[data-testid="agent-context-add-entity-btn"]')
+      ) {
+        return;
+      }
+      onCloseRef.current();
+    };
+    document.addEventListener("pointerdown", handlePointerDown);
+    return () => document.removeEventListener("pointerdown", handlePointerDown);
+  }, []);
+
   return (
     <div
+      ref={popoverRef}
       role="listbox"
       aria-label={isEn ? "Mention context entity" : "引用跨页面实体"}
       data-testid="agent-mention-popover"
@@ -182,6 +218,13 @@ export function AgentMentionPopover({
                     return (
                       <button
                         key={`${item.entityType}:${item.id}`}
+                        ref={(el) => {
+                          if (el) {
+                            optionRefs.current.set(flatIdx, el);
+                          } else {
+                            optionRefs.current.delete(flatIdx);
+                          }
+                        }}
                         type="button"
                         role="option"
                         aria-selected={isActive}
@@ -241,7 +284,7 @@ export function AgentMentionPopover({
 
       <div className="flex items-center justify-between border-t border-[var(--surface-border)] bg-[var(--surface-muted)]/40 px-3 py-1 text-[10px] text-[var(--ink-muted)]">
         <span>{isEn ? "↑↓ Navigate · Enter Attach" : "↑↓ 切换 · 回车挂载"}</span>
-        <span>{isEn ? "Esc Close" : "Esc 关闭"}</span>
+        <span>{isEn ? "Esc Close · Click outside" : "Esc 关闭 · 点击外部收起"}</span>
       </div>
     </div>
   );
@@ -270,9 +313,38 @@ export function AgentSlashCommandPopover({
   onClose,
 }: AgentSlashCommandPopoverProps) {
   const isEn = locale === "en";
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const optionRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  // 键盘上下切换时，确保当前高亮指令自动滚入可视区
+  useEffect(() => {
+    const activeEl = optionRefs.current.get(activeIndex);
+    if (activeEl && typeof activeEl.scrollIntoView === "function") {
+      activeEl.scrollIntoView({ block: "nearest" });
+    }
+  }, [activeIndex, commands.length]);
+
+  // 点击浮层及所属输入区之外的区域时自动收起指令浮层
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      const popoverEl = popoverRef.current;
+      if (!target || !popoverEl) return;
+      if (popoverEl.contains(target)) return;
+      const scopeEl = popoverEl.closest("[data-agent-popover-scope]");
+      if (scopeEl && scopeEl.contains(target)) return;
+      onCloseRef.current();
+    };
+    document.addEventListener("pointerdown", handlePointerDown);
+    return () => document.removeEventListener("pointerdown", handlePointerDown);
+  }, []);
 
   return (
     <div
+      ref={popoverRef}
       role="listbox"
       aria-label={isEn ? "Slash commands" : "斜杠快捷指令"}
       data-testid="agent-slash-popover"
@@ -313,6 +385,13 @@ export function AgentSlashCommandPopover({
               return (
                 <button
                   key={cmd.id}
+                  ref={(el) => {
+                    if (el) {
+                      optionRefs.current.set(idx, el);
+                    } else {
+                      optionRefs.current.delete(idx);
+                    }
+                  }}
                   type="button"
                   role="option"
                   aria-selected={isActive}
@@ -354,7 +433,7 @@ export function AgentSlashCommandPopover({
 
       <div className="flex items-center justify-between border-t border-[var(--surface-border)] bg-[var(--surface-muted)]/40 px-3 py-1 text-[10px] text-[var(--ink-muted)]">
         <span>{isEn ? "↑↓ Navigate · Enter Apply" : "↑↓ 切换 · 回车应用"}</span>
-        <span>{isEn ? "Esc Close" : "Esc 关闭"}</span>
+        <span>{isEn ? "Esc Close · Click outside" : "Esc 关闭 · 点击外部收起"}</span>
       </div>
     </div>
   );
@@ -481,6 +560,7 @@ export function AgentManualEntityPicker({
   return (
     <div
       data-testid="agent-manual-entity-picker"
+      data-agent-popover-scope="true"
       className="border-b border-[var(--surface-border)] bg-[var(--surface-card)] px-4 py-2.5"
     >
       <div className="relative mb-2">
