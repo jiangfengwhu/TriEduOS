@@ -319,8 +319,8 @@ func TestPEPGrade9Textbooks_PDFProxy_Cache_SSRF_And_MultiTenantReader(t *testing
 	if openA1.Document.ID == "" || openA1.Document.R2Key != cacheKey || openA1.Document.ParseStatus != "ready" {
 		t.Fatalf("unexpected open-reader document: %+v", openA1.Document)
 	}
-	if len(openA1.Document.Outline) == 0 {
-		t.Fatalf("expected non-empty outline converted from textbook_chapters")
+	if openA1.Document.Outline == nil || len(openA1.Document.Outline) != 0 {
+		t.Fatalf("expected non-nil empty outline (PDF.js extracts real bookmarks without forged pages), got %#v", openA1.Document.Outline)
 	}
 	if openA1.PDFURL != "/api/textbooks/"+targetID+"/pdf" || openA1.Document.PDFURL != "/api/textbooks/"+targetID+"/pdf" {
 		t.Fatalf("expected pdfUrl=/api/textbooks/%s/pdf, got top=%q doc=%q", targetID, openA1.PDFURL, openA1.Document.PDFURL)
