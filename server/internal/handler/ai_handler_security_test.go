@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -297,4 +300,182 @@ func TestAIHandler_BaseURLValidationAndKeyIsolation(t *testing.T) {
 	if recChat.Code != http.StatusBadRequest || decodeAIErrorCode(t, recChat) != ai.ErrCodeCustomEndpointRequiresAPIKey {
 		t.Fatalf("POST /api/ai/chat custom baseUrl without apiKey expected 400 CUSTOM_ENDPOINT_REQUIRES_API_KEY, got %d %s", recChat.Code, recChat.Body.String())
 	}
+}
+
+func TestAIHandler_SetRateLimitsDynamicReconfigureAfterRegisterRoutes(t *testing.T) {
+	engine, h := newAISecurityTestEngine(t, false, config.AIConfig{DefaultProvider: "mock"})
+	teacherToken := signTestRoleToken(t, "tch-reconf-1", "teacher")
+	studentToken := signTestRoleToken(t, "stu-reconf-1", "student")
+	chatPayload := map[string]any{
+		"provider": "mock",
+		"messages": []map[string]any{{"role": "user", "content": "hello"}},
+	}
+
+	// RegisterRoutes has already been called; overriding limits afterwards must take effect immediately.
+	h.SetRateLimits(1, 1, time.Minute)
+	if rec := doAISecurityRequest(engine, http.MethodPost, "/api/ai/test", map[string]any{"provider": "mock"}, teacherToken); rec.Code != http.StatusOK {
+		t.Fatalf("1st /api/ai/test expected 200, got %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := doAISecurityRequest(engine, http.MethodPost, "/api/ai/test", map[string]any{"provider": "mock"}, teacherToken); rec.Code != http.StatusTooManyRequests || decodeAIErrorCode(t, rec) != "RATE_LIMITED" {
+		t.Fatalf("2nd /api/ai/test expected 429 RATE_LIMITED, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Reconfiguring again must reset window counters and apply the new quotas immediately.
+	h.SetRateLimits(2, 3, time.Minute)
+	for i := range 2 {
+		rec := doAISecurityRequest(engine, http.MethodPost, "/api/ai/test", map[string]any{"provider": "mock"}, teacherToken)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("post-reconfig /api/ai/test request %d expected 200, got %d %s", i+1, rec.Code, rec.Body.String())
+		}
+	}
+	if rec := doAISecurityRequest(engine, http.MethodPost, "/api/ai/test", map[string]any{"provider": "mock"}, teacherToken); rec.Code != http.StatusTooManyRequests || decodeAIErrorCode(t, rec) != "RATE_LIMITED" {
+		t.Fatalf("post-reconfig 3rd /api/ai/test expected 429 RATE_LIMITED, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	for i := range 3 {
+		rec := doAISecurityRequest(engine, http.MethodPost, "/api/ai/chat", chatPayload, studentToken)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("post-reconfig /api/ai/chat request %d expected 200, got %d %s", i+1, rec.Code, rec.Body.String())
+		}
+	}
+	if rec := doAISecurityRequest(engine, http.MethodPost, "/api/ai/chat", chatPayload, studentToken); rec.Code != http.StatusTooManyRequests || decodeAIErrorCode(t, rec) != "RATE_LIMITED" {
+		t.Fatalf("post-reconfig 4th /api/ai/chat expected 429 RATE_LIMITED, got %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestAIHandler_RateLimitPreciseRetryAfter(t *testing.T) {
+	engine, h := newAISecurityTestEngine(t, false, config.AIConfig{DefaultProvider: "mock"})
+	window := 30 * time.Second
+	h.SetRateLimits(1, 1, window)
+
+	var clockMu sync.Mutex
+	now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	h.testLimiter.Load().SetClock(func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	})
+
+	teacherToken := signTestRoleToken(t, "tch-retry-1", "teacher")
+
+	// First request succeeds at t0.
+	if rec := doAISecurityRequest(engine, http.MethodPost, "/api/ai/test", map[string]any{"provider": "mock"}, teacherToken); rec.Code != http.StatusOK {
+		t.Fatalf("1st request expected 200, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Advance 12.5s -> 17.5s remaining -> Retry-After must be ceil(17.5) = 18s (not full 30s window).
+	clockMu.Lock()
+	now = now.Add(12500 * time.Millisecond)
+	clockMu.Unlock()
+
+	rec2 := doAISecurityRequest(engine, http.MethodPost, "/api/ai/test", map[string]any{"provider": "mock"}, teacherToken)
+	if rec2.Code != http.StatusTooManyRequests || decodeAIErrorCode(t, rec2) != "RATE_LIMITED" {
+		t.Fatalf("2nd request expected 429 RATE_LIMITED, got %d %s", rec2.Code, rec2.Body.String())
+	}
+	retryAfter2, err := strconv.Atoi(rec2.Header().Get("Retry-After"))
+	if err != nil {
+		t.Fatalf("expected integer Retry-After header, got %q: %v", rec2.Header().Get("Retry-After"), err)
+	}
+	if retryAfter2 != 18 || retryAfter2 < 1 || retryAfter2 > int(window.Seconds()) {
+		t.Fatalf("expected precise Retry-After=18 (in [1,%d]), got %d", int(window.Seconds()), retryAfter2)
+	}
+
+	// Advance to 29.5s elapsed -> 0.5s remaining -> Retry-After must be clamped to minimum 1s.
+	clockMu.Lock()
+	now = now.Add(17 * time.Second)
+	clockMu.Unlock()
+
+	rec3 := doAISecurityRequest(engine, http.MethodPost, "/api/ai/test", map[string]any{"provider": "mock"}, teacherToken)
+	if rec3.Code != http.StatusTooManyRequests || decodeAIErrorCode(t, rec3) != "RATE_LIMITED" {
+		t.Fatalf("3rd request expected 429 RATE_LIMITED, got %d %s", rec3.Code, rec3.Body.String())
+	}
+	if got := rec3.Header().Get("Retry-After"); got != "1" {
+		t.Fatalf("expected minimum Retry-After=1, got %q", got)
+	}
+
+	// Advance past window expiry -> request is allowed again.
+	clockMu.Lock()
+	now = now.Add(1 * time.Second)
+	clockMu.Unlock()
+
+	if rec4 := doAISecurityRequest(engine, http.MethodPost, "/api/ai/test", map[string]any{"provider": "mock"}, teacherToken); rec4.Code != http.StatusOK {
+		t.Fatalf("request after window expiry expected 200, got %d %s", rec4.Code, rec4.Body.String())
+	}
+}
+
+func TestAIHandler_RateLimitConcurrentUserIsolationAndReconfigure(t *testing.T) {
+	engine, h := newAISecurityTestEngine(t, false, config.AIConfig{DefaultProvider: "mock"})
+	h.SetRateLimits(3, 3, time.Minute)
+
+	// Verify independent per-user quotas under concurrent requests from the same client IP.
+	const numUsers = 8
+	const reqsPerUser = 5
+	var wg sync.WaitGroup
+	okCounts := make([]int, numUsers)
+	rlCounts := make([]int, numUsers)
+
+	for u := range numUsers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			tok := signTestRoleToken(t, fmt.Sprintf("tch-conc-%d", idx), "teacher")
+			for range reqsPerUser {
+				rec := doAISecurityRequest(engine, http.MethodPost, "/api/ai/test", map[string]any{"provider": "mock"}, tok)
+				switch rec.Code {
+				case http.StatusOK:
+					okCounts[idx]++
+				case http.StatusTooManyRequests:
+					rlCounts[idx]++
+				default:
+					t.Errorf("user %d unexpected status %d: %s", idx, rec.Code, rec.Body.String())
+				}
+			}
+		}(u)
+	}
+	wg.Wait()
+
+	for u := range numUsers {
+		if okCounts[u] != 3 || rlCounts[u] != 2 {
+			t.Fatalf("user %d expected 3 OK and 2 rate-limited, got %d OK and %d rate-limited", u, okCounts[u], rlCounts[u])
+		}
+	}
+
+	// Verify concurrent SetRateLimits calls alongside live requests do not race or panic.
+	done := make(chan struct{})
+	var reconfWG sync.WaitGroup
+	reconfWG.Add(1)
+	go func() {
+		defer reconfWG.Done()
+		for i := range 20 {
+			h.SetRateLimits((i%3)+1, (i%3)+1, time.Minute)
+		}
+		close(done)
+	}()
+
+	var reqWG sync.WaitGroup
+	for u := range 4 {
+		reqWG.Add(1)
+		go func(idx int) {
+			defer reqWG.Done()
+			tok := signTestRoleToken(t, fmt.Sprintf("stu-race-%d", idx), "student")
+			chatPayload := map[string]any{
+				"provider": "mock",
+				"messages": []map[string]any{{"role": "user", "content": "hi"}},
+			}
+			for {
+				select {
+				case <-done:
+					return
+				default:
+					rec := doAISecurityRequest(engine, http.MethodPost, "/api/ai/chat", chatPayload, tok)
+					if rec.Code != http.StatusOK && rec.Code != http.StatusTooManyRequests {
+						t.Errorf("unexpected status during concurrent reconfigure: %d %s", rec.Code, rec.Body.String())
+						return
+					}
+				}
+			}
+		}(u)
+	}
+	reconfWG.Wait()
+	reqWG.Wait()
 }
