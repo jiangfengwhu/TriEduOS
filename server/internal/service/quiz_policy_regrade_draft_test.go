@@ -392,7 +392,7 @@ func TestQuizPolicyRegradeDraftPostgresIntegration(t *testing.T) {
 	dueFuture := time.Now().UTC().Add(24 * time.Hour).Format(time.RFC3339)
 
 	// 1. Create quiz with manual release, shuffle, time limit, and all_or_nothing initially
-	created, _, err := svc.CreateClassAssignment(ctx, teacher, "cls_01", CreateAssignmentInput{
+	created, _, err := svc.CreateClassAssignment(ctx, teacher, "cls_mid_8a", CreateAssignmentInput{
 		TitleZh:               "防作弊随堂测验",
 		AssignmentType:        "quiz",
 		DueAt:                 dueFuture,

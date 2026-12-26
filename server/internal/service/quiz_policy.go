@@ -642,7 +642,7 @@ func (s *AssignmentService) ExecuteRegradeAssignment(ctx context.Context, teache
 					     auto_objective_score = $3,
 					     auto_objective_summary_json = $4,
 					     question_scores_json = COALESCE($5, question_scores_json),
-					     late_penalty_applied = CASE WHEN $1 IS NOT NULL THEN $6 ELSE late_penalty_applied END
+					     late_penalty_applied = CASE WHEN $1::double precision IS NOT NULL THEN $6 ELSE late_penalty_applied END
 					 WHERE id = $7`,
 					item.NextScore,
 					item.NextFeedback,
