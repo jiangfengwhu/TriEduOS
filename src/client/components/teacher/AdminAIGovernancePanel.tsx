@@ -19,7 +19,7 @@ import {
   Trash2,
   Zap,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, type SubmitEvent } from "react";
 import { useI18n } from "../../i18n/context";
 import {
   AI_QUOTA_ROLES,
@@ -260,7 +260,7 @@ export function AdminAIGovernancePanel({ isAdmin }: AdminAIGovernancePanelProps)
     });
   }
 
-  async function handleSavePolicy(e: FormEvent) {
+  async function handleSavePolicy(e: SubmitEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!editingForm) return;
     setFormValidationError(null);
