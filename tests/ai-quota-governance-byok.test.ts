@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   AdminAIGovernancePanel,
   computeGovernanceDateRange,
+  formatCostMicros,
 } from "../src/client/components/teacher/AdminAIGovernancePanel";
 import { ConfirmProvider } from "../src/client/components/ui/ConfirmDialog";
 import { InlineErrorAlert } from "../src/client/components/ui/InlineErrorAlert";
@@ -216,6 +217,34 @@ describe("Wave 19 Track 19-A: AI quota console, error codes & BYOK recovery", ()
     );
     expect(governanceSource).not.toMatch(/\bindigo-\d+/);
     expect(governanceSource).not.toContain("schoolId");
+  });
+
+  it("formats micro-USD costs accurately and provides zh-CN/en i18n keys for cost, cache, and reasoning telemetry", () => {
+    expect(formatCostMicros(0)).toBe("$0.00");
+    expect(formatCostMicros(-100)).toBe("$0.00");
+    expect(formatCostMicros(450)).toBe("$0.0004");
+    expect(formatCostMicros(23_456)).toBe("$0.023");
+    expect(formatCostMicros(1_250_000)).toBe("$1.25");
+    expect(formatCostMicros(12_500_000)).toBe("$12.50");
+
+    const requiredKeys = [
+      "kpiEstimatedCost",
+      "kpiCostPlatformByokSub",
+      "kpiCostNoDataHint",
+      "kpiCacheReasoning",
+      "kpiCacheShareSub",
+      "kpiReasoningShareSub",
+      "unpricedModelsNotice",
+      "colCachedTokens",
+      "colReasoningTokens",
+      "colEstimatedCost",
+      "unpricedModelBadge",
+    ] as const;
+
+    for (const key of requiredKeys) {
+      expect(zhCN.aiGovernance[key]).toBeTruthy();
+      expect(en.aiGovernance[key]).toBeTruthy();
+    }
   });
 });
 

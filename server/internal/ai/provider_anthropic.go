@@ -281,8 +281,10 @@ func (p *AnthropicProvider) Chat(ctx context.Context, req ChatRequest) (Invocati
 			Input any    `json:"input"`
 		} `json:"content"`
 		Usage struct {
-			InputTokens  int `json:"input_tokens"`
-			OutputTokens int `json:"output_tokens"`
+			InputTokens              int `json:"input_tokens"`
+			OutputTokens             int `json:"output_tokens"`
+			CacheReadInputTokens     int `json:"cache_read_input_tokens"`
+			CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
 		} `json:"usage"`
 	}
 	if err := doAIJSONRequest(ctx, aiHTTPRequest{
@@ -333,7 +335,7 @@ func (p *AnthropicProvider) Chat(ctx context.Context, req ChatRequest) (Invocati
 
 	finishReason := mapAnthropicStopReason(data.StopReason, len(toolCalls) > 0)
 
-	return buildInvocationResult(
+	res := buildInvocationResult(
 		reply,
 		model,
 		req.Messages,
@@ -342,7 +344,10 @@ func (p *AnthropicProvider) Chat(ctx context.Context, req ChatRequest) (Invocati
 		data.Usage.InputTokens+data.Usage.OutputTokens,
 		toolCalls,
 		finishReason,
-	), nil
+	)
+	res.CachedTokens = data.Usage.CacheReadInputTokens
+	res.CacheCreationTokens = data.Usage.CacheCreationInputTokens
+	return res, nil
 }
 
 func (p *AnthropicProvider) ChatStream(ctx context.Context, req ChatRequest, onDelta DeltaCallback) (InvocationResult, error) {
@@ -373,6 +378,7 @@ func (p *AnthropicProvider) ChatStream(ctx context.Context, req ChatRequest, onD
 	secrets := collectRequestSecrets(apiKey, []string{p.apiKey})
 	var sb strings.Builder
 	var inputTokens, outputTokens int
+	var cachedTokens, cacheCreationTokens int
 	var ttftMs int64
 	finishReason := "stop"
 	err = consumeSSEStream(ctx, resp.Body, "Anthropic stream error", func(eventType, dataStr string) error {
@@ -389,11 +395,16 @@ func (p *AnthropicProvider) ChatStream(ctx context.Context, req ChatRequest, onD
 			} `json:"delta"`
 			Message *struct {
 				Usage *struct {
-					InputTokens int `json:"input_tokens"`
+					InputTokens              int `json:"input_tokens"`
+					CacheReadInputTokens     int `json:"cache_read_input_tokens"`
+					CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
 				} `json:"usage"`
 			} `json:"message"`
 			Usage *struct {
-				OutputTokens int `json:"output_tokens"`
+				InputTokens              int `json:"input_tokens"`
+				OutputTokens             int `json:"output_tokens"`
+				CacheReadInputTokens     int `json:"cache_read_input_tokens"`
+				CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
 			} `json:"usage"`
 		}
 		if err := json.Unmarshal([]byte(dataStr), &evt); err != nil {
@@ -417,6 +428,12 @@ func (p *AnthropicProvider) ChatStream(ctx context.Context, req ChatRequest, onD
 		case "message_start":
 			if evt.Message != nil && evt.Message.Usage != nil {
 				inputTokens = evt.Message.Usage.InputTokens
+				if evt.Message.Usage.CacheReadInputTokens > 0 {
+					cachedTokens = evt.Message.Usage.CacheReadInputTokens
+				}
+				if evt.Message.Usage.CacheCreationInputTokens > 0 {
+					cacheCreationTokens = evt.Message.Usage.CacheCreationInputTokens
+				}
 			}
 		case "content_block_delta":
 			if evt.Delta != nil && evt.Delta.Text != "" {
@@ -433,12 +450,33 @@ func (p *AnthropicProvider) ChatStream(ctx context.Context, req ChatRequest, onD
 				finishReason = mapAnthropicStopReason(evt.Delta.StopReason, false)
 			}
 			if evt.Usage != nil {
+				if evt.Usage.InputTokens > 0 {
+					inputTokens = evt.Usage.InputTokens
+				}
 				outputTokens = evt.Usage.OutputTokens
+				if evt.Usage.CacheReadInputTokens > 0 {
+					cachedTokens = evt.Usage.CacheReadInputTokens
+				}
+				if evt.Usage.CacheCreationInputTokens > 0 {
+					cacheCreationTokens = evt.Usage.CacheCreationInputTokens
+				}
 			}
 		}
 		return nil
 	})
 	if err != nil {
+		partialReply := strings.TrimSpace(sb.String())
+		if partialReply != "" || inputTokens > 0 || outputTokens > 0 || cachedTokens > 0 || cacheCreationTokens > 0 || ttftMs > 0 {
+			effectiveTotal := inputTokens + outputTokens
+			if outputTokens <= 0 && partialReply != "" {
+				effectiveTotal = 0
+			}
+			partial := buildInvocationResult(partialReply, model, req.Messages, inputTokens, outputTokens, effectiveTotal, nil, "")
+			partial.TTFTMs = ttftMs
+			partial.CachedTokens = cachedTokens
+			partial.CacheCreationTokens = cacheCreationTokens
+			return partial, err
+		}
 		return InvocationResult{}, err
 	}
 
@@ -448,6 +486,8 @@ func (p *AnthropicProvider) ChatStream(ctx context.Context, req ChatRequest, onD
 	}
 	res := buildInvocationResult(reply, model, req.Messages, inputTokens, outputTokens, inputTokens+outputTokens, nil, finishReason)
 	res.TTFTMs = ttftMs
+	res.CachedTokens = cachedTokens
+	res.CacheCreationTokens = cacheCreationTokens
 	return res, nil
 }
 

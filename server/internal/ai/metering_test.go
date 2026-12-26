@@ -394,3 +394,385 @@ func TestUsageEventSanitizesAPIKeyOnError(t *testing.T) {
 		t.Fatalf("unexpected error event metadata: status=%q code=%q", captured.Status, captured.ErrorCode)
 	}
 }
+
+func TestEstimatePromptTokens_IncludesSharedImageTokenConstant(t *testing.T) {
+	const sampleImg = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+	textOnly := Message{Role: "user", Content: "请帮我讲解这道几何题"}
+	withImg := Message{Role: "user", Content: "请帮我讲解这道几何题", ImageDataURL: sampleImg}
+
+	baseTokens := EstimatePromptTokens([]Message{textOnly})
+	imgTokens := EstimatePromptTokens([]Message{withImg})
+	if imgTokens-baseTokens != EstimatedImageTokens {
+		t.Fatalf("expected EstimatePromptTokens to add %d tokens for ImageDataURL, got diff=%d (base=%d img=%d)",
+			EstimatedImageTokens, imgTokens-baseTokens, baseTokens, imgTokens)
+	}
+
+	budgetBase := estimateSingleMessageTokens(textOnly)
+	budgetImg := estimateSingleMessageTokens(withImg)
+	if budgetImg-budgetBase != EstimatedImageTokens {
+		t.Fatalf("expected estimateSingleMessageTokens to share EstimatedImageTokens (%d), got diff=%d",
+			EstimatedImageTokens, budgetImg-budgetBase)
+	}
+}
+
+func TestStreamingInterruptAndCancelPartialMeteringNoFailover(t *testing.T) {
+	type tc struct {
+		name           string
+		provider       ProviderID
+		model          string
+		cancelOnDelta  bool
+		expectedCode   string
+		expectedPrompt int // 0 means estimated (>0)
+		handler        func(w http.ResponseWriter, r *http.Request)
+	}
+
+	cases := []tc{
+		{
+			name:          "OpenAI stream canceled by client after partial delta",
+			provider:      ProviderOpenAI,
+			model:         "gpt-4o-mini",
+			cancelOnDelta: true,
+			expectedCode:  "CONTEXT_CANCELED",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				flusher, _ := w.(http.Flusher)
+				time.Sleep(10 * time.Millisecond)
+				_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"第一步：先移项整理方程，\"}}]}\n\n")
+				if flusher != nil {
+					flusher.Flush()
+				}
+				<-r.Context().Done()
+			},
+		},
+		{
+			name:          "OpenAI mid-stream error after partial delta",
+			provider:      ProviderOpenAI,
+			model:         "gpt-4o-mini",
+			cancelOnDelta: false,
+			expectedCode:  "AI_UPSTREAM_ERROR",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				flusher, _ := w.(http.Flusher)
+				time.Sleep(10 * time.Millisecond)
+				_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"这是一段中途断开的回复内容\"}}]}\n\n")
+				if flusher != nil {
+					flusher.Flush()
+				}
+				_, _ = fmt.Fprint(w, "event: error\ndata: {\"error\":{\"message\":\"upstream stream aborted\"}}\n\n")
+			},
+		},
+		{
+			name:           "Anthropic stream canceled after message_start and partial delta",
+			provider:       ProviderAnthropic,
+			model:          "claude-3-5-sonnet-20241022",
+			cancelOnDelta:  true,
+			expectedCode:   "CONTEXT_CANCELED",
+			expectedPrompt: 88,
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				flusher, _ := w.(http.Flusher)
+				time.Sleep(10 * time.Millisecond)
+				_, _ = fmt.Fprint(w, "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":88,\"cache_read_input_tokens\":40,\"cache_creation_input_tokens\":10}}}\n\n")
+				_, _ = fmt.Fprint(w, "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"勾股定理指出直角三角形\"}}\n\n")
+				if flusher != nil {
+					flusher.Flush()
+				}
+				<-r.Context().Done()
+			},
+		},
+		{
+			name:           "Anthropic mid-stream error preserves input_tokens and partial output",
+			provider:       ProviderAnthropic,
+			model:          "claude-3-5-sonnet-20241022",
+			cancelOnDelta:  false,
+			expectedCode:   "AI_UPSTREAM_ERROR",
+			expectedPrompt: 64,
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				flusher, _ := w.(http.Flusher)
+				time.Sleep(10 * time.Millisecond)
+				_, _ = fmt.Fprint(w, "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":64}}}\n\n")
+				_, _ = fmt.Fprint(w, "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"部分生成的解答内容\"}}\n\n")
+				if flusher != nil {
+					flusher.Flush()
+				}
+				_, _ = fmt.Fprint(w, "data: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"stream interrupted\"}}\n\n")
+			},
+		},
+		{
+			name:           "Gemini stream canceled after partial chunk and usageMetadata",
+			provider:       ProviderGemini,
+			model:          "gemini-2.5-flash",
+			cancelOnDelta:  true,
+			expectedCode:   "CONTEXT_CANCELED",
+			expectedPrompt: 52,
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				flusher, _ := w.(http.Flusher)
+				time.Sleep(10 * time.Millisecond)
+				_, _ = fmt.Fprint(w, "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"解方程第一步是将常数项移到右边\"}]}}],\"usageMetadata\":{\"promptTokenCount\":52,\"candidatesTokenCount\":0,\"totalTokenCount\":52,\"cachedContentTokenCount\":16,\"thoughtsTokenCount\":12}}\n\n")
+				if flusher != nil {
+					flusher.Flush()
+				}
+				<-r.Context().Done()
+			},
+		},
+		{
+			name:           "Gemini mid-stream error preserves partial tokens and TTFT",
+			provider:       ProviderGemini,
+			model:          "gemini-2.5-flash",
+			cancelOnDelta:  false,
+			expectedCode:   "AI_UPSTREAM_ERROR",
+			expectedPrompt: 45,
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				flusher, _ := w.(http.Flusher)
+				time.Sleep(10 * time.Millisecond)
+				_, _ = fmt.Fprint(w, "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"二次函数顶点坐标公式为\"}]}}],\"usageMetadata\":{\"promptTokenCount\":45,\"candidatesTokenCount\":11,\"totalTokenCount\":56}}\n\n")
+				if flusher != nil {
+					flusher.Flush()
+				}
+				_, _ = fmt.Fprint(w, "data: {\"error\":{\"code\":503,\"status\":\"UNAVAILABLE\",\"message\":\"connection reset\"}}\n\n")
+			},
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var primaryHits atomic.Int32
+			primarySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				primaryHits.Add(1)
+				c.handler(w, r)
+			}))
+			defer primarySrv.Close()
+
+			// Backup server to verify NO cross-provider failover occurs after partial delta / cancel.
+			var backupHits atomic.Int32
+			backupSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				backupHits.Add(1)
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"SHOULD_NOT_FAILOVER\"}}]}\n\n")
+				_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+			}))
+			defer backupSrv.Close()
+
+			cfg := config.AIConfig{
+				DefaultProvider:  string(c.provider),
+				OpenAIBaseURL:    backupSrv.URL,
+				OpenAIAPIKey:     "sk-backup-openai",
+				OpenAIModel:      "gpt-4o-mini",
+				AnthropicBaseURL: backupSrv.URL,
+				AnthropicAPIKey:  "sk-backup-anthropic",
+				AnthropicModel:   "claude-3-5-sonnet-20241022",
+				GeminiBaseURL:    backupSrv.URL,
+				GeminiAPIKey:     "AIza-backup-gemini",
+				GeminiModel:      "gemini-2.5-flash",
+			}
+			switch c.provider {
+			case ProviderOpenAI:
+				cfg.OpenAIBaseURL = primarySrv.URL
+				cfg.OpenAIAPIKey = "sk-primary-openai"
+				cfg.OpenAIModel = c.model
+			case ProviderAnthropic:
+				cfg.AnthropicBaseURL = primarySrv.URL
+				cfg.AnthropicAPIKey = "sk-primary-anthropic"
+				cfg.AnthropicModel = c.model
+			case ProviderGemini:
+				cfg.GeminiBaseURL = primarySrv.URL
+				cfg.GeminiAPIKey = "AIza-primary-gemini"
+				cfg.GeminiModel = c.model
+			}
+
+			var captured UsageEvent
+			var eventCount atomic.Int32
+			reg := NewRegistryWithOptions(cfg, primarySrv.Client(), RegistryOptions{
+				RetryPolicy: &RetryPolicy{MaxRetries: 2, BaseBackoff: time.Millisecond, MaxBackoff: 5 * time.Millisecond},
+				UsageHook: func(_ context.Context, ev UsageEvent) {
+					captured = ev
+					eventCount.Add(1)
+				},
+			})
+
+			ctx, cancel := context.WithCancel(WithCallMeta(context.Background(), CallMeta{
+				SchoolID: "sch_stream_test",
+				UserID:   "stu_01",
+				Role:     "student",
+				Endpoint: "ai.chat.stream",
+			}))
+			defer cancel()
+
+			_, err := reg.ChatStream(ctx, ChatRequest{
+				Provider:      c.provider,
+				Model:         c.model,
+				AllowFallback: new(true),
+				Messages:      []Message{{Role: "user", Content: "请详细讲解这道数学题的解题步骤"}},
+			}, func(delta string, _ StreamDeltaMeta) {
+				if c.cancelOnDelta && delta != "" {
+					cancel()
+				}
+			})
+			if err == nil {
+				t.Fatalf("expected ChatStream to return error on cancel/interrupt")
+			}
+			if primaryHits.Load() != 1 {
+				t.Fatalf("expected exactly 1 primary attempt (no retry after partial delta), got %d", primaryHits.Load())
+			}
+			if backupHits.Load() != 0 {
+				t.Fatalf("expected 0 backup failover hits after partial delta/cancel, got %d", backupHits.Load())
+			}
+			if eventCount.Load() != 1 {
+				t.Fatalf("expected 1 UsageEvent emitted, got %d", eventCount.Load())
+			}
+			if captured.Status != "error" || captured.ErrorCode != c.expectedCode {
+				t.Fatalf("expected status=error code=%q, got status=%q code=%q", c.expectedCode, captured.Status, captured.ErrorCode)
+			}
+			if captured.PromptTokens <= 0 || captured.CompletionTokens <= 0 || captured.TotalTokens <= 0 {
+				t.Fatalf("expected positive partial tokens, got prompt=%d completion=%d total=%d",
+					captured.PromptTokens, captured.CompletionTokens, captured.TotalTokens)
+			}
+			if c.expectedPrompt > 0 && captured.PromptTokens != c.expectedPrompt {
+				t.Fatalf("expected upstream prompt tokens %d, got %d", c.expectedPrompt, captured.PromptTokens)
+			}
+			if captured.TTFTMs <= 0 {
+				t.Fatalf("expected positive TTFTMs on partial stream, got %d", captured.TTFTMs)
+			}
+			if captured.KeySource != KeySourcePlatform {
+				t.Fatalf("expected KeySource=platform so daily quota ledger counts it, got %q", captured.KeySource)
+			}
+		})
+	}
+}
+
+func TestCacheAndReasoningTokenDetailsAcrossAllThreeProviders(t *testing.T) {
+	// 1. OpenAI (non-stream + stream)
+	openaiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(raw), `"stream":true`) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"OpenAI流式\"}}]}\n\n")
+			_, _ = fmt.Fprint(w, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":1000,\"completion_tokens\":400,\"total_tokens\":1400,\"prompt_tokens_details\":{\"cached_tokens\":600},\"completion_tokens_details\":{\"reasoning_tokens\":150}}}\n\n")
+			_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": "OpenAI非流式"}}],
+			"usage": {
+				"prompt_tokens": 1000,
+				"completion_tokens": 400,
+				"total_tokens": 1400,
+				"prompt_tokens_details": {"cached_tokens": 600},
+				"completion_tokens_details": {"reasoning_tokens": 150}
+			}
+		}`))
+	}))
+	defer openaiSrv.Close()
+
+	// 2. Anthropic (non-stream + stream)
+	anthropicSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(raw), `"stream":true`) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = fmt.Fprint(w, "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":200,\"cache_read_input_tokens\":500,\"cache_creation_input_tokens\":100}}}\n\n")
+			_, _ = fmt.Fprint(w, "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Claude流式\"}}\n\n")
+			_, _ = fmt.Fprint(w, "data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":80}}\n\n")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"stop_reason": "end_turn",
+			"content": [{"type": "text", "text": "Claude非流式"}],
+			"usage": {"input_tokens": 200, "output_tokens": 80, "cache_read_input_tokens": 500, "cache_creation_input_tokens": 100}
+		}`))
+	}))
+	defer anthropicSrv.Close()
+
+	// 3. Gemini (non-stream + stream)
+	geminiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "streamGenerateContent") {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = fmt.Fprint(w, "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Gemini流式\"}]}}],\"usageMetadata\":{\"promptTokenCount\":800,\"candidatesTokenCount\":200,\"totalTokenCount\":1250,\"cachedContentTokenCount\":300,\"thoughtsTokenCount\":250}}\n\n")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": "Gemini非流式"}]}}],
+			"usageMetadata": {"promptTokenCount": 800, "candidatesTokenCount": 200, "totalTokenCount": 1250, "cachedContentTokenCount": 300, "thoughtsTokenCount": 250}
+		}`))
+	}))
+	defer geminiSrv.Close()
+
+	var events []UsageEvent
+	reg := NewRegistryWithOptions(config.AIConfig{
+		DefaultProvider:  "mock",
+		OpenAIBaseURL:    openaiSrv.URL,
+		OpenAIAPIKey:     "sk-oai-test",
+		OpenAIModel:      "gpt-4o",
+		AnthropicBaseURL: anthropicSrv.URL,
+		AnthropicAPIKey:  "sk-ant-test",
+		AnthropicModel:   "claude-3-5-sonnet-20241022",
+		GeminiBaseURL:    geminiSrv.URL,
+		GeminiAPIKey:     "AIza-gem-test",
+		GeminiModel:      "gemini-2.5-flash",
+	}, openaiSrv.Client(), RegistryOptions{
+		UsageHook: func(_ context.Context, ev UsageEvent) { events = append(events, ev) },
+	})
+
+	// OpenAI non-stream & stream
+	oaiResp, err := reg.Chat(context.Background(), ChatRequest{Provider: ProviderOpenAI, AllowFallback: new(false), Messages: []Message{{Role: "user", Content: "hi"}}})
+	if err != nil {
+		t.Fatalf("OpenAI Chat failed: %v", err)
+	}
+	if oaiResp.Usage.CachedTokens != 600 || oaiResp.Usage.ReasoningTokens != 150 || oaiResp.Usage.EstimatedCostMicros <= 0 {
+		t.Fatalf("unexpected OpenAI Chat usage: %+v", oaiResp.Usage)
+	}
+	oaiStreamResp, err := reg.ChatStream(context.Background(), ChatRequest{Provider: ProviderOpenAI, AllowFallback: new(false), Messages: []Message{{Role: "user", Content: "hi"}}}, func(string, StreamDeltaMeta) {})
+	if err != nil {
+		t.Fatalf("OpenAI ChatStream failed: %v", err)
+	}
+	if oaiStreamResp.Usage.CachedTokens != 600 || oaiStreamResp.Usage.ReasoningTokens != 150 || oaiStreamResp.Usage.EstimatedCostMicros <= 0 {
+		t.Fatalf("unexpected OpenAI ChatStream usage: %+v", oaiStreamResp.Usage)
+	}
+
+	// Anthropic non-stream & stream
+	antResp, err := reg.Chat(context.Background(), ChatRequest{Provider: ProviderAnthropic, AllowFallback: new(false), Messages: []Message{{Role: "user", Content: "hi"}}})
+	if err != nil {
+		t.Fatalf("Anthropic Chat failed: %v", err)
+	}
+	if antResp.Usage.CachedTokens != 500 || antResp.Usage.CacheCreationTokens != 100 || antResp.Usage.EstimatedCostMicros <= 0 {
+		t.Fatalf("unexpected Anthropic Chat usage: %+v", antResp.Usage)
+	}
+	antStreamResp, err := reg.ChatStream(context.Background(), ChatRequest{Provider: ProviderAnthropic, AllowFallback: new(false), Messages: []Message{{Role: "user", Content: "hi"}}}, func(string, StreamDeltaMeta) {})
+	if err != nil {
+		t.Fatalf("Anthropic ChatStream failed: %v", err)
+	}
+	if antStreamResp.Usage.CachedTokens != 500 || antStreamResp.Usage.CacheCreationTokens != 100 || antStreamResp.Usage.EstimatedCostMicros <= 0 {
+		t.Fatalf("unexpected Anthropic ChatStream usage: %+v", antStreamResp.Usage)
+	}
+
+	// Gemini non-stream & stream
+	gemResp, err := reg.Chat(context.Background(), ChatRequest{Provider: ProviderGemini, AllowFallback: new(false), Messages: []Message{{Role: "user", Content: "hi"}}})
+	if err != nil {
+		t.Fatalf("Gemini Chat failed: %v", err)
+	}
+	if gemResp.Usage.CachedTokens != 300 || gemResp.Usage.ReasoningTokens != 250 || gemResp.Usage.EstimatedCostMicros <= 0 {
+		t.Fatalf("unexpected Gemini Chat usage: %+v", gemResp.Usage)
+	}
+	gemStreamResp, err := reg.ChatStream(context.Background(), ChatRequest{Provider: ProviderGemini, AllowFallback: new(false), Messages: []Message{{Role: "user", Content: "hi"}}}, func(string, StreamDeltaMeta) {})
+	if err != nil {
+		t.Fatalf("Gemini ChatStream failed: %v", err)
+	}
+	if gemStreamResp.Usage.CachedTokens != 300 || gemStreamResp.Usage.ReasoningTokens != 250 || gemStreamResp.Usage.EstimatedCostMicros <= 0 {
+		t.Fatalf("unexpected Gemini ChatStream usage: %+v", gemStreamResp.Usage)
+	}
+
+	if len(events) != 6 {
+		t.Fatalf("expected 6 UsageEvents, got %d", len(events))
+	}
+	for i, ev := range events {
+		if ev.EstimatedCostMicros <= 0 {
+			t.Fatalf("event[%d] (%s) expected positive EstimatedCostMicros, got %+v", i, ev.Provider, ev)
+		}
+	}
+}
+

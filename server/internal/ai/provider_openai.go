@@ -190,6 +190,28 @@ func isUpstreamBadRequest(err error) bool {
 	return errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusBadRequest
 }
 
+type openAIUsagePayload struct {
+	PromptTokens        int `json:"prompt_tokens"`
+	CompletionTokens    int `json:"completion_tokens"`
+	TotalTokens         int `json:"total_tokens"`
+	PromptTokensDetails *struct {
+		CachedTokens int `json:"cached_tokens"`
+	} `json:"prompt_tokens_details"`
+	CompletionTokensDetails *struct {
+		ReasoningTokens int `json:"reasoning_tokens"`
+	} `json:"completion_tokens_details"`
+}
+
+func (u openAIUsagePayload) details() (cachedTokens, reasoningTokens int) {
+	if u.PromptTokensDetails != nil && u.PromptTokensDetails.CachedTokens > 0 {
+		cachedTokens = u.PromptTokensDetails.CachedTokens
+	}
+	if u.CompletionTokensDetails != nil && u.CompletionTokensDetails.ReasoningTokens > 0 {
+		reasoningTokens = u.CompletionTokensDetails.ReasoningTokens
+	}
+	return cachedTokens, reasoningTokens
+}
+
 func invokeOpenAICompatibleChat(ctx context.Context, p openAICompatParams) (InvocationResult, error) {
 	endpoint := p.BaseURL
 	if !strings.HasSuffix(endpoint, "/chat/completions") {
@@ -232,11 +254,7 @@ func invokeOpenAICompatibleChat(ctx context.Context, p openAICompatParams) (Invo
 				} `json:"tool_calls"`
 			} `json:"message"`
 		} `json:"choices"`
-		Usage struct {
-			PromptTokens     int `json:"prompt_tokens"`
-			CompletionTokens int `json:"completion_tokens"`
-			TotalTokens      int `json:"total_tokens"`
-		} `json:"usage"`
+		Usage openAIUsagePayload `json:"usage"`
 	}
 	reqCfg := aiHTTPRequest{
 		Client:       p.Client,
@@ -291,7 +309,8 @@ func invokeOpenAICompatibleChat(ctx context.Context, p openAICompatParams) (Invo
 		return InvocationResult{}, fmt.Errorf("%s", p.EmptyReplyMessage)
 	}
 
-	return buildInvocationResult(
+	cachedTokens, reasoningTokens := parsed.Usage.details()
+	res := buildInvocationResult(
 		reply,
 		p.Model,
 		p.Messages,
@@ -300,7 +319,10 @@ func invokeOpenAICompatibleChat(ctx context.Context, p openAICompatParams) (Invo
 		parsed.Usage.TotalTokens,
 		toolCalls,
 		mapOpenAIFinishReason(finishReason, len(toolCalls) > 0),
-	), nil
+	)
+	res.CachedTokens = cachedTokens
+	res.ReasoningTokens = reasoningTokens
+	return res, nil
 }
 
 func invokeOpenAICompatibleChatStream(ctx context.Context, p openAICompatParams, onDelta DeltaCallback) (InvocationResult, error) {
@@ -396,11 +418,7 @@ func invokeOpenAICompatibleChatStream(ctx context.Context, p openAICompatParams,
 					} `json:"tool_calls"`
 				} `json:"message"`
 			} `json:"choices"`
-			Usage struct {
-				PromptTokens     int `json:"prompt_tokens"`
-				CompletionTokens int `json:"completion_tokens"`
-				TotalTokens      int `json:"total_tokens"`
-			} `json:"usage"`
+			Usage openAIUsagePayload `json:"usage"`
 		}
 		if err := json.Unmarshal(rawBody, &parsed); err == nil {
 			if parsed.Error != nil && strings.TrimSpace(parsed.Error.Message) != "" {
@@ -433,6 +451,7 @@ func invokeOpenAICompatibleChatStream(ctx context.Context, p openAICompatParams,
 						ttftMs = elapsedTTFTMs(streamStartedAt)
 						EmitTextInChunks(ctx, reply, 24, onDelta)
 					}
+					cachedTokens, reasoningTokens := parsed.Usage.details()
 					res := buildInvocationResult(
 						reply,
 						p.Model,
@@ -444,6 +463,8 @@ func invokeOpenAICompatibleChatStream(ctx context.Context, p openAICompatParams,
 						mapOpenAIFinishReason(ch.FinishReason, len(toolCalls) > 0),
 					)
 					res.TTFTMs = ttftMs
+					res.CachedTokens = cachedTokens
+					res.ReasoningTokens = reasoningTokens
 					if streamOptionsDegraded {
 						res.IsEstimated = true
 					}
@@ -463,6 +484,7 @@ func invokeOpenAICompatibleChatStream(ctx context.Context, p openAICompatParams,
 
 	var sb strings.Builder
 	var promptTokens, completionTokens, totalTokens int
+	var cachedTokens, reasoningTokens int
 	var ttftMs int64
 	rawFinishReason := ""
 	err = consumeSSEStream(ctx, resp.Body, p.ErrorLabel+" stream error", func(eventType, data string) error {
@@ -486,11 +508,7 @@ func invokeOpenAICompatibleChatStream(ctx context.Context, p openAICompatParams,
 					} `json:"tool_calls"`
 				} `json:"delta"`
 			} `json:"choices"`
-			Usage *struct {
-				PromptTokens     int `json:"prompt_tokens"`
-				CompletionTokens int `json:"completion_tokens"`
-				TotalTokens      int `json:"total_tokens"`
-			} `json:"usage"`
+			Usage *openAIUsagePayload `json:"usage"`
 		}
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
 			if strings.EqualFold(eventType, "error") {
@@ -512,6 +530,13 @@ func invokeOpenAICompatibleChatStream(ctx context.Context, p openAICompatParams,
 			promptTokens = chunk.Usage.PromptTokens
 			completionTokens = chunk.Usage.CompletionTokens
 			totalTokens = chunk.Usage.TotalTokens
+			cTok, rTok := chunk.Usage.details()
+			if cTok > 0 {
+				cachedTokens = cTok
+			}
+			if rTok > 0 {
+				reasoningTokens = rTok
+			}
 		}
 		if len(chunk.Choices) > 0 {
 			ch := chunk.Choices[0]
@@ -548,6 +573,21 @@ func invokeOpenAICompatibleChatStream(ctx context.Context, p openAICompatParams,
 		return nil
 	})
 	if err != nil {
+		partialReply := strings.TrimSpace(sb.String())
+		if partialReply != "" || promptTokens > 0 || completionTokens > 0 || totalTokens > 0 || cachedTokens > 0 || reasoningTokens > 0 || ttftMs > 0 || len(streamedToolCalls) > 0 {
+			effectiveTotal := totalTokens
+			if completionTokens <= 0 && partialReply != "" {
+				effectiveTotal = 0
+			}
+			partial := buildInvocationResult(partialReply, p.Model, p.Messages, promptTokens, completionTokens, effectiveTotal, nil, "")
+			partial.TTFTMs = ttftMs
+			partial.CachedTokens = cachedTokens
+			partial.ReasoningTokens = reasoningTokens
+			if streamOptionsDegraded {
+				partial.IsEstimated = true
+			}
+			return partial, err
+		}
 		return InvocationResult{}, err
 	}
 
@@ -585,6 +625,8 @@ func invokeOpenAICompatibleChatStream(ctx context.Context, p openAICompatParams,
 	finishReason := mapOpenAIFinishReason(rawFinishReason, len(toolCalls) > 0)
 	res := buildInvocationResult(reply, p.Model, p.Messages, promptTokens, completionTokens, totalTokens, toolCalls, finishReason)
 	res.TTFTMs = ttftMs
+	res.CachedTokens = cachedTokens
+	res.ReasoningTokens = reasoningTokens
 	if streamOptionsDegraded {
 		res.IsEstimated = true
 	}

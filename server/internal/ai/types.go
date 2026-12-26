@@ -195,13 +195,17 @@ type ChatRequest struct {
 }
 
 type UsageMetrics struct {
-	PromptTokens     int   `json:"promptTokens"`
-	CompletionTokens int   `json:"completionTokens"`
-	TotalTokens      int   `json:"totalTokens"`
-	TTFTMs           int64 `json:"ttftMs,omitempty"`
-	LatencyMs        int64 `json:"latencyMs"`
-	IsEstimated      bool  `json:"isEstimated,omitempty"`
-	LLMCallsCount    int   `json:"llmCallsCount,omitempty"`
+	PromptTokens        int   `json:"promptTokens"`
+	CompletionTokens    int   `json:"completionTokens"`
+	TotalTokens         int   `json:"totalTokens"`
+	CachedTokens        int   `json:"cachedTokens,omitempty"`
+	CacheCreationTokens int   `json:"cacheCreationTokens,omitempty"`
+	ReasoningTokens     int   `json:"reasoningTokens,omitempty"`
+	EstimatedCostMicros int64 `json:"estimatedCostMicros,omitempty"`
+	TTFTMs              int64 `json:"ttftMs,omitempty"`
+	LatencyMs           int64 `json:"latencyMs"`
+	IsEstimated         bool  `json:"isEstimated,omitempty"`
+	LLMCallsCount       int   `json:"llmCallsCount,omitempty"`
 }
 
 type ChatResponse struct {
@@ -241,16 +245,19 @@ type TestConnectionResponse struct {
 
 // InvocationResult is the normalized output returned by a single ProviderAdapter call.
 type InvocationResult struct {
-	Reply             string
-	Model             string
-	PromptTokens      int
-	CompletionTokens  int
-	TotalTokens       int
-	TTFTMs            int64
-	IsEstimated       bool
-	ToolCalls         []ToolCall
-	FinishReason      string
-	UsedReactFallback bool
+	Reply               string
+	Model               string
+	PromptTokens        int
+	CompletionTokens    int
+	TotalTokens         int
+	CachedTokens        int
+	CacheCreationTokens int
+	ReasoningTokens     int
+	TTFTMs              int64
+	IsEstimated         bool
+	ToolCalls           []ToolCall
+	FinishReason        string
+	UsedReactFallback   bool
 }
 
 // DeltaCallback receives streamed text chunks from a provider.
@@ -347,6 +354,10 @@ func ParseImageDataURL(dataURL string) (mimeType, base64Data string, ok bool) {
 	return mime, payload, true
 }
 
+// EstimatedImageTokens is the shared fixed token estimate reserved for each attached image
+// when falling back to local prompt token estimation or computing context budgets.
+const EstimatedImageTokens = 512
+
 func EstimateTokens(text string) int {
 	if text == "" {
 		return 0
@@ -358,6 +369,9 @@ func EstimatePromptTokens(messages []Message) int {
 	sum := 0
 	for _, m := range messages {
 		sum += EstimateTokens(m.Content)
+		if strings.TrimSpace(m.ImageDataURL) != "" {
+			sum += EstimatedImageTokens
+		}
 		if len(m.ToolCalls) > 0 {
 			if b, err := json.Marshal(m.ToolCalls); err == nil {
 				sum += EstimateTokens(string(b))
@@ -384,7 +398,7 @@ func buildInvocationResult(reply, model string, messages []Message, promptTokens
 			}
 		}
 	}
-	if totalTokens <= 0 {
+	if totalTokens <= 0 || totalTokens < promptTokens+completionTokens {
 		totalTokens = promptTokens + completionTokens
 	}
 	return InvocationResult{

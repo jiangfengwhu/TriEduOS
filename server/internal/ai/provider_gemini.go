@@ -267,9 +267,11 @@ type geminiResponsePayload struct {
 		} `json:"content"`
 	} `json:"candidates"`
 	UsageMetadata *struct {
-		PromptTokenCount     int `json:"promptTokenCount"`
-		CandidatesTokenCount int `json:"candidatesTokenCount"`
-		TotalTokenCount      int `json:"totalTokenCount"`
+		PromptTokenCount        int `json:"promptTokenCount"`
+		CandidatesTokenCount    int `json:"candidatesTokenCount"`
+		TotalTokenCount         int `json:"totalTokenCount"`
+		CachedContentTokenCount int `json:"cachedContentTokenCount"`
+		ThoughtsTokenCount      int `json:"thoughtsTokenCount"`
 	} `json:"usageMetadata"`
 }
 
@@ -364,13 +366,18 @@ func (p *GeminiProvider) Chat(ctx context.Context, req ChatRequest) (InvocationR
 		return InvocationResult{}, fmt.Errorf("Gemini returned an empty response")
 	}
 
-	var pt, ct, tt int
+	var pt, ct, tt, cachedTokens, reasoningTokens int
 	if data.UsageMetadata != nil {
 		pt = data.UsageMetadata.PromptTokenCount
 		ct = data.UsageMetadata.CandidatesTokenCount
 		tt = data.UsageMetadata.TotalTokenCount
+		cachedTokens = data.UsageMetadata.CachedContentTokenCount
+		reasoningTokens = data.UsageMetadata.ThoughtsTokenCount
 	}
-	return buildInvocationResult(reply, model, req.Messages, pt, ct, tt, toolCalls, finishReason), nil
+	res := buildInvocationResult(reply, model, req.Messages, pt, ct, tt, toolCalls, finishReason)
+	res.CachedTokens = cachedTokens
+	res.ReasoningTokens = reasoningTokens
+	return res, nil
 }
 
 func (p *GeminiProvider) ChatStream(ctx context.Context, req ChatRequest, onDelta DeltaCallback) (InvocationResult, error) {
@@ -397,7 +404,7 @@ func (p *GeminiProvider) ChatStream(ctx context.Context, req ChatRequest, onDelt
 
 	secrets := collectRequestSecrets(apiKey, []string{p.apiKey})
 	var sb strings.Builder
-	var pt, ct, tt int
+	var pt, ct, tt, cachedTokens, reasoningTokens int
 	var ttftMs int64
 	finishReason := "stop"
 	err = consumeSSEStream(ctx, resp.Body, "Gemini stream error", func(eventType, dataStr string) error {
@@ -422,9 +429,21 @@ func (p *GeminiProvider) ChatStream(ctx context.Context, req ChatRequest, onDelt
 			return fmt.Errorf("Gemini stream error: %s", SanitizeSecrets(dataStr, secrets...))
 		}
 		if chunk.UsageMetadata != nil {
-			pt = chunk.UsageMetadata.PromptTokenCount
-			ct = chunk.UsageMetadata.CandidatesTokenCount
-			tt = chunk.UsageMetadata.TotalTokenCount
+			if chunk.UsageMetadata.PromptTokenCount > 0 {
+				pt = chunk.UsageMetadata.PromptTokenCount
+			}
+			if chunk.UsageMetadata.CandidatesTokenCount > 0 {
+				ct = chunk.UsageMetadata.CandidatesTokenCount
+			}
+			if chunk.UsageMetadata.TotalTokenCount > 0 {
+				tt = chunk.UsageMetadata.TotalTokenCount
+			}
+			if chunk.UsageMetadata.CachedContentTokenCount > 0 {
+				cachedTokens = chunk.UsageMetadata.CachedContentTokenCount
+			}
+			if chunk.UsageMetadata.ThoughtsTokenCount > 0 {
+				reasoningTokens = chunk.UsageMetadata.ThoughtsTokenCount
+			}
 		}
 		if len(chunk.Candidates) > 0 {
 			if chunk.Candidates[0].FinishReason != "" {
@@ -445,6 +464,18 @@ func (p *GeminiProvider) ChatStream(ctx context.Context, req ChatRequest, onDelt
 		return nil
 	})
 	if err != nil {
+		partialReply := strings.TrimSpace(sb.String())
+		if partialReply != "" || pt > 0 || ct > 0 || tt > 0 || cachedTokens > 0 || reasoningTokens > 0 || ttftMs > 0 {
+			effectiveTT := tt
+			if ct <= 0 && partialReply != "" {
+				effectiveTT = 0
+			}
+			partial := buildInvocationResult(partialReply, model, req.Messages, pt, ct, effectiveTT, nil, "")
+			partial.TTFTMs = ttftMs
+			partial.CachedTokens = cachedTokens
+			partial.ReasoningTokens = reasoningTokens
+			return partial, err
+		}
 		return InvocationResult{}, err
 	}
 
@@ -454,6 +485,8 @@ func (p *GeminiProvider) ChatStream(ctx context.Context, req ChatRequest, onDelt
 	}
 	res := buildInvocationResult(reply, model, req.Messages, pt, ct, tt, nil, finishReason)
 	res.TTFTMs = ttftMs
+	res.CachedTokens = cachedTokens
+	res.ReasoningTokens = reasoningTokens
 	return res, nil
 }
 

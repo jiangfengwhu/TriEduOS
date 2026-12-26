@@ -1797,6 +1797,13 @@ export interface TranslationDictionary {
     kpiPromptCompletionSub: string;
     kpiByokShareLabel: string;
     kpiAvgLatencyTtftSub: string;
+    kpiEstimatedCost: string;
+    kpiCostPlatformByokSub: string;
+    kpiCostNoDataHint: string;
+    kpiCacheReasoning: string;
+    kpiCacheShareSub: string;
+    kpiReasoningShareSub: string;
+    unpricedModelsNotice: string;
     dailyTrendTitle: string;
     dailyTrendEmpty: string;
     dailyTrendPlatformLegend: string;
@@ -1812,6 +1819,10 @@ export interface TranslationDictionary {
     colRequests: string;
     colErrors: string;
     colTokens: string;
+    colCachedTokens: string;
+    colReasoningTokens: string;
+    colEstimatedCost: string;
+    unpricedModelBadge: string;
     colAvgLatency: string;
     quotasSectionTitle: string;
     quotasSectionDesc: string;

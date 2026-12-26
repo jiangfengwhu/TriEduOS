@@ -100,9 +100,9 @@ func estimateSingleMessageTokens(m Message) int {
 	if len(m.ToolCalls) > 0 {
 		tokens += EstimatePromptTokens([]Message{{ToolCalls: m.ToolCalls}})
 	}
-	if m.ImageDataURL != "" {
+	if strings.TrimSpace(m.ImageDataURL) != "" {
 		// Reserve a modest fixed token estimate for an attached image rather than counting raw base64 chars.
-		tokens += 512
+		tokens += EstimatedImageTokens
 	}
 	return tokens
 }

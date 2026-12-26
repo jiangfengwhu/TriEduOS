@@ -254,23 +254,33 @@ type AIUsageFilter struct {
 }
 
 type AIUsageSummary struct {
-	TotalRequests    int64   `json:"totalRequests"`
-	SuccessCount     int64   `json:"successCount"`
-	FallbackCount    int64   `json:"fallbackCount"`
-	ErrorCount       int64   `json:"errorCount"`
-	ErrorRate        float64 `json:"errorRate"`
-	FallbackRate     float64 `json:"fallbackRate"`
-	PromptTokens     int64   `json:"promptTokens"`
-	CompletionTokens int64   `json:"completionTokens"`
-	TotalTokens      int64   `json:"totalTokens"`
-	PlatformTokens   int64   `json:"platformTokens"`
-	BYOKTokens       int64   `json:"byokTokens"`
-	BYOKRatio        float64 `json:"byokRatio"`
-	EstimatedCount   int64   `json:"estimatedCount"`
-	AvgLatencyMs     float64 `json:"avgLatencyMs"`
-	P95LatencyMs     float64 `json:"p95LatencyMs"`
-	AvgTTFTMs        float64 `json:"avgTtftMs"`
-	P95TTFTMs        float64 `json:"p95TtftMs"`
+	TotalRequests               int64    `json:"totalRequests"`
+	SuccessCount                int64    `json:"successCount"`
+	FallbackCount               int64    `json:"fallbackCount"`
+	ErrorCount                  int64    `json:"errorCount"`
+	ErrorRate                   float64  `json:"errorRate"`
+	FallbackRate                float64  `json:"fallbackRate"`
+	PromptTokens                int64    `json:"promptTokens"`
+	CompletionTokens            int64    `json:"completionTokens"`
+	TotalTokens                 int64    `json:"totalTokens"`
+	CachedTokens                int64    `json:"cachedTokens"`
+	CacheCreationTokens         int64    `json:"cacheCreationTokens"`
+	ReasoningTokens             int64    `json:"reasoningTokens"`
+	CachedTokenRatio            float64  `json:"cachedTokenRatio"`
+	ReasoningTokenRatio         float64  `json:"reasoningTokenRatio"`
+	PlatformTokens              int64    `json:"platformTokens"`
+	BYOKTokens                  int64    `json:"byokTokens"`
+	BYOKRatio                   float64  `json:"byokRatio"`
+	EstimatedCostMicros         int64    `json:"estimatedCostMicros"`
+	PlatformEstimatedCostMicros int64    `json:"platformEstimatedCostMicros"`
+	BYOKEstimatedCostMicros     int64    `json:"byokEstimatedCostMicros"`
+	UnpricedRequests            int64    `json:"unpricedRequests"`
+	UnpricedModels              []string `json:"unpricedModels"`
+	EstimatedCount              int64    `json:"estimatedCount"`
+	AvgLatencyMs                float64  `json:"avgLatencyMs"`
+	P95LatencyMs                float64  `json:"p95LatencyMs"`
+	AvgTTFTMs                   float64  `json:"avgTtftMs"`
+	P95TTFTMs                   float64  `json:"p95TtftMs"`
 }
 
 type AIUsageEndpointBreakdown struct {
@@ -283,11 +293,18 @@ type AIUsageEndpointBreakdown struct {
 }
 
 type AIUsageModelBreakdown struct {
-	Provider    string `json:"provider"`
-	Model       string `json:"model"`
-	Requests    int64  `json:"requests"`
-	ErrorCount  int64  `json:"errorCount"`
-	TotalTokens int64  `json:"totalTokens"`
+	Provider            string `json:"provider"`
+	Model               string `json:"model"`
+	Requests            int64  `json:"requests"`
+	ErrorCount          int64  `json:"errorCount"`
+	PromptTokens        int64  `json:"promptTokens"`
+	CompletionTokens    int64  `json:"completionTokens"`
+	TotalTokens         int64  `json:"totalTokens"`
+	CachedTokens        int64  `json:"cachedTokens"`
+	CacheCreationTokens int64  `json:"cacheCreationTokens"`
+	ReasoningTokens     int64  `json:"reasoningTokens"`
+	EstimatedCostMicros int64  `json:"estimatedCostMicros"`
+	PricingConfigured   bool   `json:"pricingConfigured"`
 }
 
 type AIUsageRoleBreakdown struct {
@@ -304,12 +321,18 @@ type AIUsageKeySourceBreakdown struct {
 }
 
 type AIUsageDailyPoint struct {
-	Date           string `json:"date"`
-	Requests       int64  `json:"requests"`
-	ErrorCount     int64  `json:"errorCount"`
-	TotalTokens    int64  `json:"totalTokens"`
-	PlatformTokens int64  `json:"platformTokens"`
-	BYOKTokens     int64  `json:"byokTokens"`
+	Date                        string `json:"date"`
+	Requests                    int64  `json:"requests"`
+	ErrorCount                  int64  `json:"errorCount"`
+	TotalTokens                 int64  `json:"totalTokens"`
+	CachedTokens                int64  `json:"cachedTokens"`
+	CacheCreationTokens         int64  `json:"cacheCreationTokens"`
+	ReasoningTokens             int64  `json:"reasoningTokens"`
+	PlatformTokens              int64  `json:"platformTokens"`
+	BYOKTokens                  int64  `json:"byokTokens"`
+	EstimatedCostMicros         int64  `json:"estimatedCostMicros"`
+	PlatformEstimatedCostMicros int64  `json:"platformEstimatedCostMicros"`
+	BYOKEstimatedCostMicros     int64  `json:"byokEstimatedCostMicros"`
 }
 
 type AIUsageReport struct {
@@ -435,24 +458,41 @@ func (r *AIRepository) RecordUsageEvent(ctx context.Context, ev ai.UsageEvent) e
 		agentRunIDPtr = &rid
 	}
 
+	costMicros := ev.EstimatedCostMicros
+	if costMicros <= 0 && ev.Provider != ai.ProviderMock &&
+		(ev.TotalTokens > 0 || ev.CachedTokens > 0 || ev.CacheCreationTokens > 0 || ev.ReasoningTokens > 0) {
+		costMicros, _ = ai.EstimateUsageCostMicros(
+			ev.Provider,
+			ev.Model,
+			ev.PromptTokens,
+			ev.CompletionTokens,
+			ev.CachedTokens,
+			ev.CacheCreationTokens,
+			ev.ReasoningTokens,
+		)
+	}
+
 	logID := "ail_" + ai.RandomHex(6)
 	_, err := r.pool.Exec(ctx,
 		`INSERT INTO ai_usage_logs (
 			id, session_id, user_id, school_id, role, endpoint,
 			provider_id, model, key_source,
 			prompt_tokens, completion_tokens, total_tokens,
+			cached_tokens, cache_creation_tokens, reasoning_tokens, estimated_cost_micros,
 			ttft_ms, latency_ms, is_estimated,
 			used_fallback, status, error_code, agent_run_id, created_at
 		) VALUES (
 			$1, $2, $3, $4, $5, $6,
 			$7, $8, $9,
 			$10, $11, $12,
-			$13, $14, $15,
-			$16, $17, $18, $19, $20
+			$13, $14, $15, $16,
+			$17, $18, $19,
+			$20, $21, $22, $23, $24
 		)`,
 		logID, sessionIDPtr, userIDPtr, strings.TrimSpace(ev.SchoolID), role, strings.TrimSpace(ev.Endpoint),
 		string(ev.Provider), ev.Model, keySource,
 		ev.PromptTokens, ev.CompletionTokens, ev.TotalTokens,
+		ev.CachedTokens, ev.CacheCreationTokens, ev.ReasoningTokens, costMicros,
 		ev.TTFTMs, ev.LatencyMs, ev.IsEstimated,
 		usedFb, status, strings.TrimSpace(ev.ErrorCode), agentRunIDPtr, now,
 	)
@@ -540,6 +580,7 @@ func buildUsageWhereClause(filter AIUsageFilter) (string, []any) {
 func (r *AIRepository) QueryUsageReport(ctx context.Context, filter AIUsageFilter) (*AIUsageReport, error) {
 	if r == nil || r.pool == nil {
 		return &AIUsageReport{
+			Summary:     AIUsageSummary{UnpricedModels: []string{}},
 			ByEndpoint:  []AIUsageEndpointBreakdown{},
 			ByModel:     []AIUsageModelBreakdown{},
 			ByRole:      []AIUsageRoleBreakdown{},
@@ -550,6 +591,7 @@ func (r *AIRepository) QueryUsageReport(ctx context.Context, filter AIUsageFilte
 
 	whereSQL, args := buildUsageWhereClause(filter)
 	report := &AIUsageReport{
+		Summary:     AIUsageSummary{UnpricedModels: []string{}},
 		ByEndpoint:  []AIUsageEndpointBreakdown{},
 		ByModel:     []AIUsageModelBreakdown{},
 		ByRole:      []AIUsageRoleBreakdown{},
@@ -566,6 +608,10 @@ func (r *AIRepository) QueryUsageReport(ctx context.Context, filter AIUsageFilte
 				prompt_tokens,
 				completion_tokens,
 				total_tokens,
+				cached_tokens,
+				cache_creation_tokens,
+				reasoning_tokens,
+				estimated_cost_micros,
 				key_source,
 				is_estimated,
 				latency_ms,
@@ -587,8 +633,14 @@ func (r *AIRepository) QueryUsageReport(ctx context.Context, filter AIUsageFilte
 				COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
 				COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
 				COALESCE(SUM(total_tokens), 0) AS total_tokens,
+				COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
+				COALESCE(SUM(cache_creation_tokens), 0) AS cache_creation_tokens,
+				COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
 				COALESCE(SUM(CASE WHEN key_source = 'platform' THEN total_tokens ELSE 0 END), 0) AS platform_tokens,
 				COALESCE(SUM(CASE WHEN key_source = 'byok' THEN total_tokens ELSE 0 END), 0) AS byok_tokens,
+				COALESCE(SUM(estimated_cost_micros), 0) AS estimated_cost_micros,
+				COALESCE(SUM(CASE WHEN key_source = 'platform' THEN estimated_cost_micros ELSE 0 END), 0) AS platform_estimated_cost_micros,
+				COALESCE(SUM(CASE WHEN key_source = 'byok' THEN estimated_cost_micros ELSE 0 END), 0) AS byok_estimated_cost_micros,
 				COUNT(*) FILTER (WHERE is_estimated = TRUE) AS estimated_count,
 				COALESCE(AVG(latency_ms), 0)::double precision AS avg_latency_ms,
 				COALESCE(PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY latency_ms), 0)::double precision AS p95_latency_ms,
@@ -617,7 +669,7 @@ func (r *AIRepository) QueryUsageReport(ctx context.Context, filter AIUsageFilte
 			) t
 		),
 		model_agg AS (
-			SELECT COALESCE(jsonb_agg(row_data ORDER BY total_tokens DESC, requests DESC), '[]'::jsonb) AS data
+			SELECT COALESCE(jsonb_agg(row_data ORDER BY estimated_cost_micros DESC, total_tokens DESC, requests DESC), '[]'::jsonb) AS data
 			FROM (
 				SELECT
 					jsonb_build_object(
@@ -625,13 +677,20 @@ func (r *AIRepository) QueryUsageReport(ctx context.Context, filter AIUsageFilte
 						'model', model,
 						'requests', COUNT(*),
 						'errorCount', COUNT(*) FILTER (WHERE status = 'error'),
-						'totalTokens', COALESCE(SUM(total_tokens), 0)
+						'promptTokens', COALESCE(SUM(prompt_tokens), 0),
+						'completionTokens', COALESCE(SUM(completion_tokens), 0),
+						'totalTokens', COALESCE(SUM(total_tokens), 0),
+						'cachedTokens', COALESCE(SUM(cached_tokens), 0),
+						'cacheCreationTokens', COALESCE(SUM(cache_creation_tokens), 0),
+						'reasoningTokens', COALESCE(SUM(reasoning_tokens), 0),
+						'estimatedCostMicros', COALESCE(SUM(estimated_cost_micros), 0)
 					) AS row_data,
+					COALESCE(SUM(estimated_cost_micros), 0) AS estimated_cost_micros,
 					COALESCE(SUM(total_tokens), 0) AS total_tokens,
 					COUNT(*) AS requests
 				FROM filtered
 				GROUP BY provider_id, model
-				ORDER BY SUM(total_tokens) DESC, COUNT(*) DESC
+				ORDER BY SUM(estimated_cost_micros) DESC, SUM(total_tokens) DESC, COUNT(*) DESC
 				LIMIT 50
 			) t
 		),
@@ -675,8 +734,14 @@ func (r *AIRepository) QueryUsageReport(ctx context.Context, filter AIUsageFilte
 						'requests', COUNT(*),
 						'errorCount', COUNT(*) FILTER (WHERE status = 'error'),
 						'totalTokens', COALESCE(SUM(total_tokens), 0),
+						'cachedTokens', COALESCE(SUM(cached_tokens), 0),
+						'cacheCreationTokens', COALESCE(SUM(cache_creation_tokens), 0),
+						'reasoningTokens', COALESCE(SUM(reasoning_tokens), 0),
 						'platformTokens', COALESCE(SUM(CASE WHEN key_source = 'platform' THEN total_tokens ELSE 0 END), 0),
-						'byokTokens', COALESCE(SUM(CASE WHEN key_source = 'byok' THEN total_tokens ELSE 0 END), 0)
+						'byokTokens', COALESCE(SUM(CASE WHEN key_source = 'byok' THEN total_tokens ELSE 0 END), 0),
+						'estimatedCostMicros', COALESCE(SUM(estimated_cost_micros), 0),
+						'platformEstimatedCostMicros', COALESCE(SUM(CASE WHEN key_source = 'platform' THEN estimated_cost_micros ELSE 0 END), 0),
+						'byokEstimatedCostMicros', COALESCE(SUM(CASE WHEN key_source = 'byok' THEN estimated_cost_micros ELSE 0 END), 0)
 					) AS row_data,
 					day
 				FROM filtered
@@ -688,7 +753,10 @@ func (r *AIRepository) QueryUsageReport(ctx context.Context, filter AIUsageFilte
 		SELECT
 			s.total_requests, s.success_count, s.fallback_count, s.error_count,
 			s.prompt_tokens, s.completion_tokens, s.total_tokens,
-			s.platform_tokens, s.byok_tokens, s.estimated_count,
+			s.cached_tokens, s.cache_creation_tokens, s.reasoning_tokens,
+			s.platform_tokens, s.byok_tokens,
+			s.estimated_cost_micros, s.platform_estimated_cost_micros, s.byok_estimated_cost_micros,
+			s.estimated_count,
 			s.avg_latency_ms, s.p95_latency_ms, s.avg_ttft_ms, s.p95_ttft_ms,
 			ep.data, m.data, rl.data, ks.data, d.data
 		FROM summary_agg s
@@ -704,7 +772,10 @@ func (r *AIRepository) QueryUsageReport(ctx context.Context, filter AIUsageFilte
 	err := r.pool.QueryRow(ctx, query, args...).Scan(
 		&s.TotalRequests, &s.SuccessCount, &s.FallbackCount, &s.ErrorCount,
 		&s.PromptTokens, &s.CompletionTokens, &s.TotalTokens,
-		&s.PlatformTokens, &s.BYOKTokens, &s.EstimatedCount,
+		&s.CachedTokens, &s.CacheCreationTokens, &s.ReasoningTokens,
+		&s.PlatformTokens, &s.BYOKTokens,
+		&s.EstimatedCostMicros, &s.PlatformEstimatedCostMicros, &s.BYOKEstimatedCostMicros,
+		&s.EstimatedCount,
 		&s.AvgLatencyMs, &s.P95LatencyMs, &s.AvgTTFTMs, &s.P95TTFTMs,
 		&epRaw, &modelRaw, &roleRaw, &ksRaw, &dailyRaw,
 	)
@@ -715,11 +786,13 @@ func (r *AIRepository) QueryUsageReport(ctx context.Context, filter AIUsageFilte
 	s.ErrorRate = roundRate(s.ErrorCount, s.TotalRequests)
 	s.FallbackRate = roundRate(s.FallbackCount, s.TotalRequests)
 	s.BYOKRatio = roundRate(s.BYOKTokens, s.PlatformTokens+s.BYOKTokens)
+	s.CachedTokenRatio = min(roundRate(s.CachedTokens, max(s.TotalTokens, s.CachedTokens)), 1)
+	s.ReasoningTokenRatio = min(roundRate(s.ReasoningTokens, max(s.TotalTokens, s.ReasoningTokens)), 1)
 	s.AvgLatencyMs = round1(s.AvgLatencyMs)
 	s.P95LatencyMs = round1(s.P95LatencyMs)
 	s.AvgTTFTMs = round1(s.AvgTTFTMs)
 	s.P95TTFTMs = round1(s.P95TTFTMs)
-	report.Summary = s
+	s.UnpricedModels = []string{}
 
 	if len(epRaw) > 0 && json.Unmarshal(epRaw, &report.ByEndpoint) == nil {
 		for i := range report.ByEndpoint {
@@ -736,6 +809,20 @@ func (r *AIRepository) QueryUsageReport(ctx context.Context, filter AIUsageFilte
 	if report.ByModel == nil {
 		report.ByModel = []AIUsageModelBreakdown{}
 	}
+	for i := range report.ByModel {
+		m := &report.ByModel[i]
+		prov := ai.ProviderID(strings.TrimSpace(m.Provider))
+		m.PricingConfigured = ai.HasModelPricing(prov, m.Model)
+		if !m.PricingConfigured && prov != ai.ProviderMock {
+			s.UnpricedRequests += m.Requests
+			label := m.Model
+			if m.Provider != "" {
+				label = m.Provider + "/" + m.Model
+			}
+			s.UnpricedModels = append(s.UnpricedModels, label)
+		}
+	}
+	report.Summary = s
 	if len(roleRaw) > 0 {
 		_ = json.Unmarshal(roleRaw, &report.ByRole)
 	}
