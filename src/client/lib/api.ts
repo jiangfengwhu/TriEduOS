@@ -3339,6 +3339,9 @@ export function fetchStudentProfile360Api(
 // Admin Observability Diagnostics APIs (GET /api/v1/observability/errors/*)
 // ============================================================================
 
+export type ObservabilityErrorScope = "school" | "system" | "all";
+export type ObservabilityErrorGroupStatus = "open" | "resolved" | "ignored";
+
 export interface ObservabilityErrorGroup {
   id: string;
   schoolId?: string;
@@ -3353,8 +3356,20 @@ export interface ObservabilityErrorGroup {
   statusCode?: number;
   affectedRoles: string[];
   occurrenceCount: number;
+  status?: ObservabilityErrorGroupStatus;
+  resolvedAt?: string;
+  resolvedBy?: string;
+  resolvedInRelease?: string;
   firstSeenAt: string;
   lastSeenAt: string;
+}
+
+export interface ObservabilityErrorGroupsSummary {
+  totalGroups: number;
+  totalOccurrences: number;
+  frontendGroups: number;
+  backendGroups: number;
+  latestRelease: string;
 }
 
 export interface ObservabilityErrorEvent {
@@ -3376,6 +3391,8 @@ export interface ObservabilityErrorEvent {
 }
 
 export interface ObservabilityErrorGroupsQuery {
+  scope?: ObservabilityErrorScope;
+  status?: ObservabilityErrorGroupStatus | "all";
   source?: string;
   releaseVersion?: string;
   route?: string;
@@ -3392,14 +3409,21 @@ export interface ObservabilityErrorGroupsResponse {
   total: number;
   limit: number;
   offset: number;
+  summary?: ObservabilityErrorGroupsSummary;
+  canAccessSystemScope?: boolean;
 }
 
 export interface ObservabilityErrorGroupDetailResponse {
   group: ObservabilityErrorGroup;
   events: ObservabilityErrorEvent[];
+  eventsTotal?: number;
+  eventsLimit?: number;
+  eventsOffset?: number;
 }
 
 export interface ObservabilityErrorEventsQuery {
+  scope?: ObservabilityErrorScope;
+  eventId?: string;
   requestId?: string;
   groupId?: string;
   source?: string;
@@ -3448,11 +3472,25 @@ export function fetchObservabilityErrorGroupDetailApi(
   groupId: string,
   limit = 20,
   signal?: AbortSignal,
+  offset = 0,
 ): Promise<ObservabilityErrorGroupDetailResponse> {
-  const qs = buildObservabilityQueryString({ limit });
+  const qs = buildObservabilityQueryString({ limit, offset: offset > 0 ? offset : undefined });
   return requestJson<ObservabilityErrorGroupDetailResponse>(
     `/v1/observability/errors/groups/${encodeURIComponent(groupId)}${qs}`,
     { signal },
+  );
+}
+
+export function updateObservabilityErrorGroupStatusApi(
+  groupId: string,
+  payload: { status: ObservabilityErrorGroupStatus; resolvedInRelease?: string },
+): Promise<{ group: ObservabilityErrorGroup }> {
+  return requestJson<{ group: ObservabilityErrorGroup }>(
+    `/v1/observability/errors/groups/${encodeURIComponent(groupId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    },
   );
 }
 

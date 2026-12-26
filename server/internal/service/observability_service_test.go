@@ -54,6 +54,7 @@ func (m *memObservabilityStore) RecordError(_ context.Context, in repository.Rec
 			StatusCode:        in.HTTPStatus,
 			AffectedRoles:     []string{in.Role},
 			OccurrenceCount:   1,
+			Status:            repository.ErrorGroupStatusOpen,
 			FirstSeenAt:       repository.FormatISO(in.OccurredAt),
 			LastSeenAt:        repository.FormatISO(in.OccurredAt),
 		}
@@ -89,12 +90,42 @@ func (m *memObservabilityStore) ListErrorGroups(_ context.Context, filter reposi
 	defer m.mu.Unlock()
 	out := make([]repository.ObservabilityErrorGroup, 0, len(m.groups))
 	for _, g := range m.groups {
-		if filter.SchoolID != "" && g.SchoolID != filter.SchoolID {
+		if filter.Scope == repository.ErrorScopeSystem && g.SchoolID != "" {
+			continue
+		} else if filter.Scope == repository.ErrorScopeAll {
+			if g.SchoolID != filter.SchoolID && g.SchoolID != "" {
+				continue
+			}
+		} else if filter.SchoolID != "" && g.SchoolID != filter.SchoolID {
+			continue
+		}
+		if filter.Status != "" && filter.Status != "all" && g.Status != filter.Status {
 			continue
 		}
 		out = append(out, *g)
 	}
 	return out, int64(len(out)), nil
+}
+
+func (m *memObservabilityStore) SummarizeErrorGroups(ctx context.Context, filter repository.ErrorGroupFilter) (repository.ErrorGroupSummary, error) {
+	groups, _, err := m.ListErrorGroups(ctx, filter)
+	if err != nil {
+		return repository.ErrorGroupSummary{}, err
+	}
+	var summary repository.ErrorGroupSummary
+	for _, g := range groups {
+		summary.TotalGroups++
+		summary.TotalOccurrences += g.OccurrenceCount
+		if strings.EqualFold(g.Source, "frontend") || strings.EqualFold(g.Source, "client") {
+			summary.FrontendGroups++
+		} else if g.Source != "" {
+			summary.BackendGroups++
+		}
+		if g.ReleaseVersion != "" && summary.LatestRelease == "" {
+			summary.LatestRelease = g.ReleaseVersion
+		}
+	}
+	return summary, nil
 }
 
 func (m *memObservabilityStore) GetErrorGroupByID(_ context.Context, groupID string) (*repository.ObservabilityErrorGroup, error) {
@@ -109,12 +140,41 @@ func (m *memObservabilityStore) GetErrorGroupByID(_ context.Context, groupID str
 	return nil, nil
 }
 
+func (m *memObservabilityStore) UpdateErrorGroupStatus(_ context.Context, groupID, status, resolvedBy, resolvedInRelease string, resolvedAt *time.Time) (*repository.ObservabilityErrorGroup, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, g := range m.groups {
+		if g.ID == groupID {
+			g.Status = status
+			g.ResolvedBy = resolvedBy
+			g.ResolvedInRelease = resolvedInRelease
+			if resolvedAt != nil {
+				g.ResolvedAt = repository.FormatISO(*resolvedAt)
+			} else {
+				g.ResolvedAt = ""
+			}
+			cp := *g
+			return &cp, nil
+		}
+	}
+	return nil, nil
+}
+
 func (m *memObservabilityStore) ListErrorEvents(_ context.Context, filter repository.ErrorEventFilter) ([]repository.ObservabilityErrorEvent, int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := make([]repository.ObservabilityErrorEvent, 0, len(m.events))
 	for _, ev := range m.events {
-		if filter.SchoolID != "" && ev.SchoolID != filter.SchoolID {
+		if filter.Scope == repository.ErrorScopeSystem && ev.SchoolID != "" {
+			continue
+		} else if filter.Scope == repository.ErrorScopeAll {
+			if ev.SchoolID != filter.SchoolID && ev.SchoolID != "" {
+				continue
+			}
+		} else if filter.SchoolID != "" && ev.SchoolID != filter.SchoolID {
+			continue
+		}
+		if filter.EventID != "" && ev.EventID != filter.EventID {
 			continue
 		}
 		if filter.RequestID != "" && ev.RequestID != filter.RequestID {
@@ -175,11 +235,14 @@ func TestObservabilityServiceFingerprintAndRedaction(t *testing.T) {
 		t.Fatalf("expected accepted=1 dropped=0, got %+v", res)
 	}
 
-	events, total, err := svc.ListErrorEvents(context.Background(), repository.ErrorEventFilter{SchoolID: "sch_1", RequestID: "req-abc-123"})
+	events, total, err := svc.ListErrorEvents(context.Background(), repository.ErrorEventFilter{SchoolID: "sch_1", EventID: "evt_1"})
 	if err != nil || total != 1 || len(events) != 1 {
-		t.Fatalf("expected 1 stored event for sch_1/req-abc-123, got total=%d len=%d err=%v", total, len(events), err)
+		t.Fatalf("expected 1 stored event for sch_1/evt_1, got total=%d len=%d err=%v", total, len(events), err)
 	}
 	ev := events[0]
+	if ev.RequestID != "" {
+		t.Fatalf("expected empty requestId when client payload omitted requestId, got %q", ev.RequestID)
+	}
 	for _, leaked := range []string{"alice@school.edu", "13800138000", "secret_jwt_token", "sk-secretkey1234567890", "abc123", "plain-password", "json-secret", "20260108", "张小明"} {
 		if strings.Contains(ev.Message, leaked) || strings.Contains(ev.Stack, leaked) || strings.Contains(ev.Route, leaked) {
 			t.Fatalf("sensitive string %q leaked in stored event: %+v", leaked, ev)

@@ -32,7 +32,7 @@ function stripVendorSourcemaps(): Plugin {
 function resolveAppRelease(): string {
   const fromEnv =
     process.env.VITE_APP_RELEASE?.trim() ||
-    process.env.GITHUB_SHA?.trim().slice(0, 7);
+    process.env.GITHUB_SHA?.trim().slice(0, 12);
   if (fromEnv) {
     return fromEnv;
   }

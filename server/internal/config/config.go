@@ -121,6 +121,9 @@ type Config struct {
 	ObsCleanupInterval    time.Duration
 	ObsCleanupBatchSize          int
 	ObsCleanupBudget             time.Duration
+	ObsAllowSystemScope          bool
+	ObsSystemAdminEmails         []string
+	ObsSystemAdminUserIDs        []string
 	AssignmentAutoRemindInterval time.Duration
 	AI                           AIConfig
 	Mail                  MailConfig
@@ -204,6 +207,9 @@ func Load() Config {
 	obsCleanupInterval := parsePositiveDuration(os.Getenv("OBS_CLEANUP_INTERVAL"), DefaultObsCleanupInterval)
 	obsCleanupBatchSize := int(parsePositiveInt32(os.Getenv("OBS_CLEANUP_BATCH_SIZE"), int32(DefaultObsCleanupBatchSize)))
 	obsCleanupBudget := parsePositiveDuration(os.Getenv("OBS_CLEANUP_BUDGET"), DefaultObsCleanupBudget)
+	obsAllowSystemScope := parseBool(os.Getenv("OBS_ALLOW_SYSTEM_SCOPE"), false)
+	obsSystemAdminEmails := parseCSV(os.Getenv("OBS_SYSTEM_ADMIN_EMAILS"))
+	obsSystemAdminUserIDs := parseCSV(os.Getenv("OBS_SYSTEM_ADMIN_USER_IDS"))
 	assignmentAutoRemindInterval := parsePositiveDuration(os.Getenv("ASSIGNMENT_AUTO_REMIND_INTERVAL"), DefaultAssignmentAutoRemindInterval)
 
 	return Config{
@@ -231,6 +237,9 @@ func Load() Config {
 		ObsCleanupInterval:    obsCleanupInterval,
 		ObsCleanupBatchSize:          obsCleanupBatchSize,
 		ObsCleanupBudget:             obsCleanupBudget,
+		ObsAllowSystemScope:          obsAllowSystemScope,
+		ObsSystemAdminEmails:         obsSystemAdminEmails,
+		ObsSystemAdminUserIDs:        obsSystemAdminUserIDs,
 		AssignmentAutoRemindInterval: assignmentAutoRemindInterval,
 		AI:                           aiCfg,
 		Mail:                  mailCfg,

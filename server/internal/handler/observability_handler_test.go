@@ -35,14 +35,29 @@ func (s *stubObsStore) RecordError(_ context.Context, in repository.RecordErrorI
 			Fingerprint:     in.Fingerprint,
 			Source:          in.Source,
 			ErrorType:       in.ErrorType,
+			ReleaseVersion:  in.ReleaseVersion,
 			OccurrenceCount: 1,
+			Status:          repository.ErrorGroupStatusOpen,
+			FirstSeenAt:     repository.FormatISO(in.OccurredAt),
+			LastSeenAt:      repository.FormatISO(in.OccurredAt),
 		}
 	} else {
 		g.OccurrenceCount++
+		if in.ReleaseVersion != "" {
+			g.ReleaseVersion = in.ReleaseVersion
+		}
+		g.LastSeenAt = repository.FormatISO(in.OccurredAt)
+		if g.Status == repository.ErrorGroupStatusResolved &&
+			(g.ResolvedInRelease == "" || in.ReleaseVersion == "" || in.ReleaseVersion != g.ResolvedInRelease) {
+			g.Status = repository.ErrorGroupStatusOpen
+			g.ResolvedAt = ""
+			g.ResolvedBy = ""
+			g.ResolvedInRelease = ""
+		}
 	}
 	s.groups[gid] = g
 	s.events = append(s.events, repository.ObservabilityErrorEvent{
-		ID:             "eevt_1",
+		ID:             "eevt_" + string(rune('a'+len(s.events))),
 		SchoolID:       in.SchoolID,
 		GroupID:        gid,
 		EventID:        in.EventID,
@@ -53,20 +68,64 @@ func (s *stubObsStore) RecordError(_ context.Context, in repository.RecordErrorI
 		Route:          in.Route,
 		ReleaseVersion: in.ReleaseVersion,
 		Role:           in.Role,
+		Metadata:       in.Metadata,
 		CreatedAt:      repository.FormatISO(in.OccurredAt),
 	})
 	return gid, nil
 }
 
+func matchesStubScope(recordSchoolID, filterSchoolID, scope string) bool {
+	switch strings.ToLower(strings.TrimSpace(scope)) {
+	case repository.ErrorScopeSystem:
+		return recordSchoolID == ""
+	case repository.ErrorScopeAll:
+		if filterSchoolID != "" {
+			return recordSchoolID == filterSchoolID || recordSchoolID == ""
+		}
+		return recordSchoolID == ""
+	default:
+		if filterSchoolID != "" {
+			return recordSchoolID == filterSchoolID
+		}
+		return true
+	}
+}
+
 func (s *stubObsStore) ListErrorGroups(_ context.Context, filter repository.ErrorGroupFilter) ([]repository.ObservabilityErrorGroup, int64, error) {
 	out := make([]repository.ObservabilityErrorGroup, 0, len(s.groups))
 	for _, g := range s.groups {
-		if filter.SchoolID != "" && g.SchoolID != filter.SchoolID {
+		if !matchesStubScope(g.SchoolID, filter.SchoolID, filter.Scope) {
+			continue
+		}
+		if filter.Status != "" && filter.Status != "all" && g.Status != filter.Status {
 			continue
 		}
 		out = append(out, g)
 	}
 	return out, int64(len(out)), nil
+}
+
+func (s *stubObsStore) SummarizeErrorGroups(_ context.Context, filter repository.ErrorGroupFilter) (repository.ErrorGroupSummary, error) {
+	var summary repository.ErrorGroupSummary
+	for _, g := range s.groups {
+		if !matchesStubScope(g.SchoolID, filter.SchoolID, filter.Scope) {
+			continue
+		}
+		if filter.Status != "" && filter.Status != "all" && g.Status != filter.Status {
+			continue
+		}
+		summary.TotalGroups++
+		summary.TotalOccurrences += g.OccurrenceCount
+		if strings.EqualFold(g.Source, "frontend") || strings.EqualFold(g.Source, "client") {
+			summary.FrontendGroups++
+		} else if g.Source != "" {
+			summary.BackendGroups++
+		}
+		if g.ReleaseVersion != "" && summary.LatestRelease == "" {
+			summary.LatestRelease = g.ReleaseVersion
+		}
+	}
+	return summary, nil
 }
 
 func (s *stubObsStore) GetErrorGroupByID(_ context.Context, groupID string) (*repository.ObservabilityErrorGroup, error) {
@@ -78,13 +137,34 @@ func (s *stubObsStore) GetErrorGroupByID(_ context.Context, groupID string) (*re
 	return &cp, nil
 }
 
+func (s *stubObsStore) UpdateErrorGroupStatus(_ context.Context, groupID, status, resolvedBy, resolvedInRelease string, resolvedAt *time.Time) (*repository.ObservabilityErrorGroup, error) {
+	g, ok := s.groups[groupID]
+	if !ok {
+		return nil, nil
+	}
+	g.Status = status
+	g.ResolvedBy = resolvedBy
+	g.ResolvedInRelease = resolvedInRelease
+	if resolvedAt != nil {
+		g.ResolvedAt = repository.FormatISO(*resolvedAt)
+	} else {
+		g.ResolvedAt = ""
+	}
+	s.groups[groupID] = g
+	cp := g
+	return &cp, nil
+}
+
 func (s *stubObsStore) ListErrorEvents(_ context.Context, filter repository.ErrorEventFilter) ([]repository.ObservabilityErrorEvent, int64, error) {
 	out := make([]repository.ObservabilityErrorEvent, 0, len(s.events))
 	for _, ev := range s.events {
-		if filter.SchoolID != "" && ev.SchoolID != filter.SchoolID {
+		if !matchesStubScope(ev.SchoolID, filter.SchoolID, filter.Scope) {
 			continue
 		}
 		if filter.GroupID != "" && ev.GroupID != filter.GroupID {
+			continue
+		}
+		if filter.EventID != "" && ev.EventID != filter.EventID {
 			continue
 		}
 		if filter.RequestID != "" && ev.RequestID != filter.RequestID {
@@ -129,7 +209,8 @@ func TestObservabilityHandlerIngestAndAdminRBAC(t *testing.T) {
 	h.RegisterRoutes(api)
 
 	// 1. Valid client error ingestion (authenticated teacher in sch_1 via loopback proxy with X-Forwarded-For) -> 202
-	payload := `{"events":[{"eventId":"evt_1","errorType":"TypeError","message":"boom","route":"/dashboard","releaseVersion":"abc1234"}]}`
+	// Event omits requestId intentionally to verify it is NOT mis-filled with X-Request-ID.
+	payload := `{"events":[{"eventId":"evt_1","errorType":"TypeError","message":"boom","route":"/dashboard","releaseVersion":"abc123456789"}]}`
 	req1 := httptest.NewRequest(http.MethodPost, "/api/v1/telemetry/client-errors", strings.NewReader(payload))
 	req1.RemoteAddr = "127.0.0.1:54321"
 	req1.Header.Set("X-Forwarded-For", "203.0.113.10")
@@ -203,8 +284,8 @@ func TestObservabilityHandlerIngestAndAdminRBAC(t *testing.T) {
 		t.Fatalf("expected 403 for admin without school_id, got %d", wNoSch.Code)
 	}
 
-	// 6. Admin of sch_1 -> 200 and only sees sch_1 events/groups (never sch_2)
-	reqAdmin := httptest.NewRequest(http.MethodGet, "/api/v1/observability/errors/events?requestId=client-trace-001", nil)
+	// 6. Admin of sch_1 -> 200 and finds sch_1 event via eventId (requestId must stay empty, not filled with ingest X-Request-ID)
+	reqAdmin := httptest.NewRequest(http.MethodGet, "/api/v1/observability/errors/events?eventId=evt_1", nil)
 	reqAdmin.Header.Set("Authorization", "Bearer obs-admin-tok")
 	wAdmin := httptest.NewRecorder()
 	r.ServeHTTP(wAdmin, reqAdmin)
@@ -218,11 +299,24 @@ func TestObservabilityHandlerIngestAndAdminRBAC(t *testing.T) {
 	if err := json.Unmarshal(wAdmin.Body.Bytes(), &evResp); err != nil {
 		t.Fatalf("unmarshal admin response: %v", err)
 	}
-	if evResp.Total != 1 || len(evResp.Events) != 1 || evResp.Events[0].RequestID != "client-trace-001" {
-		t.Fatalf("expected 1 matching sch_1 event for client-trace-001, got %+v", evResp)
+	if evResp.Total != 1 || len(evResp.Events) != 1 || evResp.Events[0].EventID != "evt_1" || evResp.Events[0].RequestID != "" {
+		t.Fatalf("expected 1 matching sch_1 event for evt_1 with empty requestId, got %+v", evResp)
 	}
 
-	// 7. Admin of sch_1 querying sch_2's requestId sees 0 events
+	// 6b. Querying by ingest X-Request-ID must NOT falsely match the render error event
+	reqMisFill := httptest.NewRequest(http.MethodGet, "/api/v1/observability/errors/events?requestId=client-trace-001", nil)
+	reqMisFill.Header.Set("Authorization", "Bearer obs-admin-tok")
+	wMisFill := httptest.NewRecorder()
+	r.ServeHTTP(wMisFill, reqMisFill)
+	var misFillResp struct {
+		Total int64 `json:"total"`
+	}
+	_ = json.Unmarshal(wMisFill.Body.Bytes(), &misFillResp)
+	if misFillResp.Total != 0 {
+		t.Fatalf("expected 0 events matching ingest X-Request-ID when client payload omitted requestId, got %+v", misFillResp)
+	}
+
+	// 7. Admin of sch_1 querying sch_2's eventId sees only sch_1 (never sch_2)
 	reqCrossEv := httptest.NewRequest(http.MethodGet, "/api/v1/observability/errors/events?requestId=client-trace-002", nil)
 	reqCrossEv.Header.Set("Authorization", "Bearer obs-admin-tok")
 	wCrossEv := httptest.NewRecorder()
@@ -255,5 +349,162 @@ func TestObservabilityHandlerIngestAndAdminRBAC(t *testing.T) {
 	r.ServeHTTP(wCrossDetail, reqCrossDetail)
 	if wCrossDetail.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 for cross-school group detail, got %d body=%s", wCrossDetail.Code, wCrossDetail.Body.String())
+	}
+}
+
+func TestObservabilityHandlerSystemScopeAuthorizationAndTriageLifecycle(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	store := &stubObsStore{}
+	svc := service.NewObservabilityService(store, service.ObservabilityOptions{
+		IPPerMinute: 100,
+		FPPerMinute: 100,
+	})
+	t.Cleanup(func() { _ = svc.Shutdown(context.Background()) })
+
+	obsSessions := &handlerTestSessionStore{
+		users: map[string]*auth.AuthUser{
+			auth.HashSessionToken("sys-admin-tok"): {
+				ID:       "usr_sys_admin",
+				Email:    "ops@eduos.example.com",
+				Role:     "admin",
+				SchoolID: "sch_1",
+			},
+			auth.HashSessionToken("regular-admin-tok"): {
+				ID:       "usr_regular_admin",
+				Email:    "admin@sch1.example.com",
+				Role:     "admin",
+				SchoolID: "sch_1",
+			},
+			auth.HashSessionToken("sch2-admin-tok"): {
+				ID:       "usr_sch2_admin",
+				Email:    "admin@sch2.example.com",
+				Role:     "admin",
+				SchoolID: "sch_2",
+			},
+		},
+	}
+	authenticator := auth.NewAuthenticator(auth.DefaultSessionCookieName, obsSessions)
+	h := NewObservabilityHandler(svc, authenticator, true)
+	h.SetSystemScopeAccess(false, []string{"ops@eduos.example.com"}, nil)
+
+	r := gin.New()
+	r.Use(observability.RequestIDMiddleware())
+	h.RegisterRoutes(r.Group("/api"))
+
+	// Seed 3 groups: system (school_id=""), sch_1, sch_2
+	sysGroupID, _ := store.RecordError(context.Background(), repository.RecordErrorInput{
+		SchoolID: "", Fingerprint: "fp_sys_login_001", Source: "frontend", ErrorType: "LoginRenderError",
+		Message: "login crash", Route: "/login", ReleaseVersion: "rel_100", Role: "anonymous",
+		EventID: "evt_login_crash", SampleEvent: true, OccurredAt: time.Now().UTC(),
+	})
+	sch1GroupID, _ := store.RecordError(context.Background(), repository.RecordErrorInput{
+		SchoolID: "sch_1", Fingerprint: "fp_sch1_001", Source: "backend", ErrorType: "DBError",
+		Message: "db error", Route: "/api/classes", ReleaseVersion: "rel_100", Role: "teacher",
+		RequestID: "req_sch1_500", SampleEvent: true, OccurredAt: time.Now().UTC(),
+	})
+	sch2GroupID, _ := store.RecordError(context.Background(), repository.RecordErrorInput{
+		SchoolID: "sch_2", Fingerprint: "fp_sch2_001", Source: "backend", ErrorType: "OtherSchoolError",
+		Message: "other school error", Route: "/api/classes", ReleaseVersion: "rel_100", Role: "teacher",
+		RequestID: "req_sch2_500", SampleEvent: true, OccurredAt: time.Now().UTC(),
+	})
+
+	// 1. Unauthorized admin requesting scope=system or scope=all -> 403
+	for _, scope := range []string{"system", "all"} {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/observability/errors/groups?scope="+scope, nil)
+		req.Header.Set("Authorization", "Bearer regular-admin-tok")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for unauthorized admin scope=%s, got %d body=%s", scope, w.Code, w.Body.String())
+		}
+	}
+
+	// 2. Unauthorized admin requesting system group detail or PATCH -> 403
+	reqUnauthDetail := httptest.NewRequest(http.MethodGet, "/api/v1/observability/errors/groups/"+sysGroupID, nil)
+	reqUnauthDetail.Header.Set("Authorization", "Bearer regular-admin-tok")
+	wUnauthDetail := httptest.NewRecorder()
+	r.ServeHTTP(wUnauthDetail, reqUnauthDetail)
+	if wUnauthDetail.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for unauthorized admin accessing system group detail, got %d", wUnauthDetail.Code)
+	}
+
+	// 3. Authorized admin requesting scope=all -> sees sch_1 + system, NEVER sch_2, with full summary
+	reqAll := httptest.NewRequest(http.MethodGet, "/api/v1/observability/errors/groups?scope=all", nil)
+	reqAll.Header.Set("Authorization", "Bearer sys-admin-tok")
+	wAll := httptest.NewRecorder()
+	r.ServeHTTP(wAll, reqAll)
+	if wAll.Code != http.StatusOK {
+		t.Fatalf("expected 200 for authorized admin scope=all, got %d body=%s", wAll.Code, wAll.Body.String())
+	}
+	var listResp struct {
+		Groups               []repository.ObservabilityErrorGroup `json:"groups"`
+		Total                int64                                `json:"total"`
+		Summary              repository.ErrorGroupSummary         `json:"summary"`
+		CanAccessSystemScope bool                                 `json:"canAccessSystemScope"`
+	}
+	if err := json.Unmarshal(wAll.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("unmarshal scope=all response: %v", err)
+	}
+	if listResp.Total != 2 || !listResp.CanAccessSystemScope || listResp.Summary.TotalGroups != 2 || listResp.Summary.FrontendGroups != 1 || listResp.Summary.BackendGroups != 1 {
+		t.Fatalf("unexpected scope=all response: %+v", listResp)
+	}
+	for _, g := range listResp.Groups {
+		if g.SchoolID == "sch_2" {
+			t.Fatalf("cross-school data leaked into scope=all: %+v", g)
+		}
+	}
+
+	// 4. Authorized admin can search system event by eventId with scope=system
+	reqSysEv := httptest.NewRequest(http.MethodGet, "/api/v1/observability/errors/events?scope=system&eventId=evt_login_crash", nil)
+	reqSysEv.Header.Set("Authorization", "Bearer sys-admin-tok")
+	wSysEv := httptest.NewRecorder()
+	r.ServeHTTP(wSysEv, reqSysEv)
+	if wSysEv.Code != http.StatusOK {
+		t.Fatalf("expected 200 for scope=system eventId query, got %d body=%s", wSysEv.Code, wSysEv.Body.String())
+	}
+	var sysEvResp struct {
+		Events []repository.ObservabilityErrorEvent `json:"events"`
+		Total  int64                                `json:"total"`
+	}
+	_ = json.Unmarshal(wSysEv.Body.Bytes(), &sysEvResp)
+	if sysEvResp.Total != 1 || len(sysEvResp.Events) != 1 || sysEvResp.Events[0].EventID != "evt_login_crash" {
+		t.Fatalf("expected evt_login_crash in scope=system, got %+v", sysEvResp)
+	}
+
+	// 5. PATCH status lifecycle: resolve sch_1 group -> disappears from status=open -> cross-school PATCH returns 404
+	reqPatch := httptest.NewRequest(http.MethodPatch, "/api/v1/observability/errors/groups/"+sch1GroupID, strings.NewReader(`{"status":"resolved"}`))
+	reqPatch.Header.Set("Content-Type", "application/json")
+	reqPatch.Header.Set("Authorization", "Bearer regular-admin-tok")
+	wPatch := httptest.NewRecorder()
+	r.ServeHTTP(wPatch, reqPatch)
+	if wPatch.Code != http.StatusOK {
+		t.Fatalf("expected 200 for PATCH resolve, got %d body=%s", wPatch.Code, wPatch.Body.String())
+	}
+	var patchResp struct {
+		Group repository.ObservabilityErrorGroup `json:"group"`
+	}
+	_ = json.Unmarshal(wPatch.Body.Bytes(), &patchResp)
+	if patchResp.Group.Status != repository.ErrorGroupStatusResolved || patchResp.Group.ResolvedBy != "usr_regular_admin" || patchResp.Group.ResolvedInRelease != "rel_100" {
+		t.Fatalf("unexpected patched group: %+v", patchResp.Group)
+	}
+
+	// Cross-school PATCH must return 404
+	reqCrossPatch := httptest.NewRequest(http.MethodPatch, "/api/v1/observability/errors/groups/"+sch2GroupID, strings.NewReader(`{"status":"ignored"}`))
+	reqCrossPatch.Header.Set("Content-Type", "application/json")
+	reqCrossPatch.Header.Set("Authorization", "Bearer sys-admin-tok")
+	wCrossPatch := httptest.NewRecorder()
+	r.ServeHTTP(wCrossPatch, reqCrossPatch)
+	if wCrossPatch.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for cross-school PATCH, got %d body=%s", wCrossPatch.Code, wCrossPatch.Body.String())
+	}
+
+	// Authorized admin can ignore system group
+	reqSysPatch := httptest.NewRequest(http.MethodPatch, "/api/v1/observability/errors/groups/"+sysGroupID, strings.NewReader(`{"status":"ignored"}`))
+	reqSysPatch.Header.Set("Content-Type", "application/json")
+	reqSysPatch.Header.Set("Authorization", "Bearer sys-admin-tok")
+	wSysPatch := httptest.NewRecorder()
+	r.ServeHTTP(wSysPatch, reqSysPatch)
+	if wSysPatch.Code != http.StatusOK {
+		t.Fatalf("expected 200 for authorized PATCH on system group, got %d body=%s", wSysPatch.Code, wSysPatch.Body.String())
 	}
 }

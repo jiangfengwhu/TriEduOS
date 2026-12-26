@@ -13,6 +13,16 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 )
 
+const (
+	ErrorScopeSchool = "school"
+	ErrorScopeSystem = "system"
+	ErrorScopeAll    = "all"
+
+	ErrorGroupStatusOpen     = "open"
+	ErrorGroupStatusResolved = "resolved"
+	ErrorGroupStatusIgnored  = "ignored"
+)
+
 // ObservabilityErrorGroup represents an aggregated error group keyed by (school_id, fingerprint).
 type ObservabilityErrorGroup struct {
 	ID                string   `json:"id"`
@@ -28,8 +38,21 @@ type ObservabilityErrorGroup struct {
 	StatusCode        *int     `json:"statusCode,omitempty"`
 	AffectedRoles     []string `json:"affectedRoles"`
 	OccurrenceCount   int64    `json:"occurrenceCount"`
+	Status            string   `json:"status"`
+	ResolvedAt        string   `json:"resolvedAt,omitempty"`
+	ResolvedBy        string   `json:"resolvedBy,omitempty"`
+	ResolvedInRelease string   `json:"resolvedInRelease,omitempty"`
 	FirstSeenAt       string   `json:"firstSeenAt"`
 	LastSeenAt        string   `json:"lastSeenAt"`
+}
+
+// ErrorGroupSummary contains full aggregate KPI metrics across all matching error groups (not limited to current page).
+type ErrorGroupSummary struct {
+	TotalGroups      int64  `json:"totalGroups"`
+	TotalOccurrences int64  `json:"totalOccurrences"`
+	FrontendGroups   int64  `json:"frontendGroups"`
+	BackendGroups    int64  `json:"backendGroups"`
+	LatestRelease    string `json:"latestRelease"`
 }
 
 // ObservabilityErrorEvent represents a single sampled occurrence of an error.
@@ -71,9 +94,11 @@ type RecordErrorInput struct {
 	OccurredAt        time.Time
 }
 
-// ErrorGroupFilter controls admin read-only queries over observability_error_groups.
+// ErrorGroupFilter controls admin queries over observability_error_groups.
 type ErrorGroupFilter struct {
 	SchoolID       string
+	Scope          string // "school" (default) | "system" | "all"
+	Status         string // "open" | "resolved" | "ignored" | "all" | ""
 	Source         string
 	ReleaseVersion string
 	Route          string
@@ -85,9 +110,11 @@ type ErrorGroupFilter struct {
 	Offset         int
 }
 
-// ErrorEventFilter controls admin read-only queries over observability_error_events.
+// ErrorEventFilter controls admin queries over observability_error_events.
 type ErrorEventFilter struct {
 	SchoolID       string
+	Scope          string // "school" (default) | "system" | "all"
+	EventID        string
 	RequestID      string
 	GroupID        string
 	Source         string
@@ -110,7 +137,9 @@ type CleanupResult struct {
 type ObservabilityStore interface {
 	RecordError(ctx context.Context, in RecordErrorInput) (groupID string, err error)
 	ListErrorGroups(ctx context.Context, filter ErrorGroupFilter) ([]ObservabilityErrorGroup, int64, error)
+	SummarizeErrorGroups(ctx context.Context, filter ErrorGroupFilter) (ErrorGroupSummary, error)
 	GetErrorGroupByID(ctx context.Context, groupID string) (*ObservabilityErrorGroup, error)
+	UpdateErrorGroupStatus(ctx context.Context, groupID, status, resolvedBy, resolvedInRelease string, resolvedAt *time.Time) (*ObservabilityErrorGroup, error)
 	ListErrorEvents(ctx context.Context, filter ErrorEventFilter) ([]ObservabilityErrorEvent, int64, error)
 	CleanupExpired(ctx context.Context, eventBefore, groupBefore time.Time, batchSize int) (CleanupResult, error)
 }
@@ -173,6 +202,46 @@ func (r *ObservabilityRepository) RecordError(ctx context.Context, in RecordErro
 			affected_roles = CASE
 				WHEN $12 = ANY(observability_error_groups.affected_roles) THEN observability_error_groups.affected_roles
 				ELSE array_append(observability_error_groups.affected_roles, $12)
+			END,
+			status = CASE
+				WHEN observability_error_groups.status = 'resolved'
+				 AND (
+					observability_error_groups.resolved_in_release = ''
+					OR EXCLUDED.release_version = ''
+					OR EXCLUDED.release_version <> observability_error_groups.resolved_in_release
+				 )
+				THEN 'open'
+				ELSE observability_error_groups.status
+			END,
+			resolved_at = CASE
+				WHEN observability_error_groups.status = 'resolved'
+				 AND (
+					observability_error_groups.resolved_in_release = ''
+					OR EXCLUDED.release_version = ''
+					OR EXCLUDED.release_version <> observability_error_groups.resolved_in_release
+				 )
+				THEN NULL
+				ELSE observability_error_groups.resolved_at
+			END,
+			resolved_by = CASE
+				WHEN observability_error_groups.status = 'resolved'
+				 AND (
+					observability_error_groups.resolved_in_release = ''
+					OR EXCLUDED.release_version = ''
+					OR EXCLUDED.release_version <> observability_error_groups.resolved_in_release
+				 )
+				THEN ''
+				ELSE observability_error_groups.resolved_by
+			END,
+			resolved_in_release = CASE
+				WHEN observability_error_groups.status = 'resolved'
+				 AND (
+					observability_error_groups.resolved_in_release = ''
+					OR EXCLUDED.release_version = ''
+					OR EXCLUDED.release_version <> observability_error_groups.resolved_in_release
+				 )
+				THEN ''
+				ELSE observability_error_groups.resolved_in_release
 			END
 		RETURNING id
 	`,
@@ -398,7 +467,47 @@ func (r *ObservabilityRepository) RecordErrorBatch(ctx context.Context, inputs [
 			affected_roles = ARRAY(
 				SELECT DISTINCT r
 				FROM unnest(observability_error_groups.affected_roles || EXCLUDED.affected_roles) AS r
-			)
+			),
+			status = CASE
+				WHEN observability_error_groups.status = 'resolved'
+				 AND (
+					observability_error_groups.resolved_in_release = ''
+					OR EXCLUDED.release_version = ''
+					OR EXCLUDED.release_version <> observability_error_groups.resolved_in_release
+				 )
+				THEN 'open'
+				ELSE observability_error_groups.status
+			END,
+			resolved_at = CASE
+				WHEN observability_error_groups.status = 'resolved'
+				 AND (
+					observability_error_groups.resolved_in_release = ''
+					OR EXCLUDED.release_version = ''
+					OR EXCLUDED.release_version <> observability_error_groups.resolved_in_release
+				 )
+				THEN NULL
+				ELSE observability_error_groups.resolved_at
+			END,
+			resolved_by = CASE
+				WHEN observability_error_groups.status = 'resolved'
+				 AND (
+					observability_error_groups.resolved_in_release = ''
+					OR EXCLUDED.release_version = ''
+					OR EXCLUDED.release_version <> observability_error_groups.resolved_in_release
+				 )
+				THEN ''
+				ELSE observability_error_groups.resolved_by
+			END,
+			resolved_in_release = CASE
+				WHEN observability_error_groups.status = 'resolved'
+				 AND (
+					observability_error_groups.resolved_in_release = ''
+					OR EXCLUDED.release_version = ''
+					OR EXCLUDED.release_version <> observability_error_groups.resolved_in_release
+				 )
+				THEN ''
+				ELSE observability_error_groups.resolved_in_release
+			END
 		RETURNING school_id, fingerprint, id`
 
 	rows, err := r.pool.Query(ctx, groupQuery, groupArgs...)
@@ -481,25 +590,33 @@ func (r *ObservabilityRepository) RecordErrorBatch(ctx context.Context, inputs [
 	return outGroupIDs, nil
 }
 
-func (r *ObservabilityRepository) ListErrorGroups(ctx context.Context, filter ErrorGroupFilter) ([]ObservabilityErrorGroup, int64, error) {
-	if r == nil || r.pool == nil {
-		return []ObservabilityErrorGroup{}, 0, nil
-	}
-	limit := filter.Limit
-	if limit <= 0 || limit > 100 {
-		limit = 20
-	}
-	offset := max(filter.Offset, 0)
-
-	where := make([]string, 0, 6)
-	args := make([]any, 0, 8)
+func buildErrorGroupWhere(filter ErrorGroupFilter) (string, []any) {
+	where := make([]string, 0, 8)
+	args := make([]any, 0, 10)
 	addArg := func(v any) string {
 		args = append(args, v)
 		return fmt.Sprintf("$%d", len(args))
 	}
 
-	if sid := strings.TrimSpace(filter.SchoolID); sid != "" {
-		where = append(where, "school_id = "+addArg(sid))
+	scope := strings.ToLower(strings.TrimSpace(filter.Scope))
+	sid := strings.TrimSpace(filter.SchoolID)
+	switch scope {
+	case ErrorScopeSystem:
+		where = append(where, "school_id = ''")
+	case ErrorScopeAll:
+		if sid != "" {
+			where = append(where, "(school_id = "+addArg(sid)+" OR school_id = '')")
+		} else {
+			where = append(where, "school_id = ''")
+		}
+	default:
+		if sid != "" {
+			where = append(where, "school_id = "+addArg(sid))
+		}
+	}
+
+	if st := strings.ToLower(strings.TrimSpace(filter.Status)); st != "" && st != "all" {
+		where = append(where, "status = "+addArg(st))
 	}
 	if s := strings.TrimSpace(filter.Source); s != "" {
 		where = append(where, "source = "+addArg(s))
@@ -520,82 +637,17 @@ func (r *ObservabilityRepository) ListErrorGroups(ctx context.Context, filter Er
 		where = append(where, "last_seen_at <= "+addArg(*filter.To))
 	}
 
-	whereSQL := ""
-	if len(where) > 0 {
-		whereSQL = " WHERE " + strings.Join(where, " AND ")
+	if len(where) == 0 {
+		return "", args
 	}
-
-	var total int64
-	if err := r.pool.QueryRow(ctx, "SELECT COUNT(*) FROM observability_error_groups"+whereSQL, args...).Scan(&total); err != nil {
-		return nil, 0, err
-	}
-
-	orderSQL := " ORDER BY last_seen_at DESC"
-	if strings.EqualFold(strings.TrimSpace(filter.SortBy), "count") {
-		orderSQL = " ORDER BY occurrence_count DESC, last_seen_at DESC"
-	}
-
-	limitPlaceholder := addArg(limit)
-	offsetPlaceholder := addArg(offset)
-	query := `
-		SELECT id, school_id, fingerprint, source, error_type, normalized_message,
-		       sample_message, sample_stack, route, release_version, status_code,
-		       affected_roles, occurrence_count, first_seen_at, last_seen_at
-		FROM observability_error_groups` + whereSQL + orderSQL +
-		" LIMIT " + limitPlaceholder + " OFFSET " + offsetPlaceholder
-
-	rows, err := r.pool.Query(ctx, query, args...)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer rows.Close()
-
-	groups := make([]ObservabilityErrorGroup, 0, limit)
-	for rows.Next() {
-		var g ObservabilityErrorGroup
-		var firstSeen, lastSeen time.Time
-		if err := rows.Scan(
-			&g.ID,
-			&g.SchoolID,
-			&g.Fingerprint,
-			&g.Source,
-			&g.ErrorType,
-			&g.NormalizedMessage,
-			&g.SampleMessage,
-			&g.SampleStack,
-			&g.Route,
-			&g.ReleaseVersion,
-			&g.StatusCode,
-			&g.AffectedRoles,
-			&g.OccurrenceCount,
-			&firstSeen,
-			&lastSeen,
-		); err != nil {
-			return nil, 0, err
-		}
-		if g.AffectedRoles == nil {
-			g.AffectedRoles = []string{}
-		}
-		g.FirstSeenAt = FormatISO(firstSeen)
-		g.LastSeenAt = FormatISO(lastSeen)
-		groups = append(groups, g)
-	}
-	return groups, total, rows.Err()
+	return " WHERE " + strings.Join(where, " AND "), args
 }
 
-func (r *ObservabilityRepository) GetErrorGroupByID(ctx context.Context, groupID string) (*ObservabilityErrorGroup, error) {
-	if r == nil || r.pool == nil {
-		return nil, nil
-	}
+func scanErrorGroupRow(scanner interface{ Scan(dest ...any) error }) (ObservabilityErrorGroup, error) {
 	var g ObservabilityErrorGroup
 	var firstSeen, lastSeen time.Time
-	err := r.pool.QueryRow(ctx, `
-		SELECT id, school_id, fingerprint, source, error_type, normalized_message,
-		       sample_message, sample_stack, route, release_version, status_code,
-		       affected_roles, occurrence_count, first_seen_at, last_seen_at
-		FROM observability_error_groups
-		WHERE id = $1
-	`, groupID).Scan(
+	var resolvedAt *time.Time
+	if err := scanner.Scan(
 		&g.ID,
 		&g.SchoolID,
 		&g.Fingerprint,
@@ -609,20 +661,164 @@ func (r *ObservabilityRepository) GetErrorGroupByID(ctx context.Context, groupID
 		&g.StatusCode,
 		&g.AffectedRoles,
 		&g.OccurrenceCount,
+		&g.Status,
+		&resolvedAt,
+		&g.ResolvedBy,
+		&g.ResolvedInRelease,
 		&firstSeen,
 		&lastSeen,
-	)
+	); err != nil {
+		return ObservabilityErrorGroup{}, err
+	}
+	if g.AffectedRoles == nil {
+		g.AffectedRoles = []string{}
+	}
+	if strings.TrimSpace(g.Status) == "" {
+		g.Status = ErrorGroupStatusOpen
+	}
+	if resolvedAt != nil {
+		g.ResolvedAt = FormatISO(*resolvedAt)
+	}
+	g.FirstSeenAt = FormatISO(firstSeen)
+	g.LastSeenAt = FormatISO(lastSeen)
+	return g, nil
+}
+
+func (r *ObservabilityRepository) ListErrorGroups(ctx context.Context, filter ErrorGroupFilter) ([]ObservabilityErrorGroup, int64, error) {
+	if r == nil || r.pool == nil {
+		return []ObservabilityErrorGroup{}, 0, nil
+	}
+	limit := filter.Limit
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	offset := max(filter.Offset, 0)
+
+	whereSQL, args := buildErrorGroupWhere(filter)
+
+	var total int64
+	if err := r.pool.QueryRow(ctx, "SELECT COUNT(*) FROM observability_error_groups"+whereSQL, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+
+	orderSQL := " ORDER BY last_seen_at DESC"
+	if strings.EqualFold(strings.TrimSpace(filter.SortBy), "count") {
+		orderSQL = " ORDER BY occurrence_count DESC, last_seen_at DESC"
+	}
+
+	args = append(args, limit, offset)
+	limitPlaceholder := fmt.Sprintf("$%d", len(args)-1)
+	offsetPlaceholder := fmt.Sprintf("$%d", len(args))
+	query := `
+		SELECT id, school_id, fingerprint, source, error_type, normalized_message,
+		       sample_message, sample_stack, route, release_version, status_code,
+		       affected_roles, occurrence_count, status, resolved_at, resolved_by,
+		       resolved_in_release, first_seen_at, last_seen_at
+		FROM observability_error_groups` + whereSQL + orderSQL +
+		" LIMIT " + limitPlaceholder + " OFFSET " + offsetPlaceholder
+
+	rows, err := r.pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+
+	groups := make([]ObservabilityErrorGroup, 0, limit)
+	for rows.Next() {
+		g, err := scanErrorGroupRow(rows)
+		if err != nil {
+			return nil, 0, err
+		}
+		groups = append(groups, g)
+	}
+	return groups, total, rows.Err()
+}
+
+func (r *ObservabilityRepository) SummarizeErrorGroups(ctx context.Context, filter ErrorGroupFilter) (ErrorGroupSummary, error) {
+	if r == nil || r.pool == nil {
+		return ErrorGroupSummary{}, nil
+	}
+	whereSQL, args := buildErrorGroupWhere(filter)
+	latestWhereSQL := " WHERE release_version <> ''"
+	if whereSQL != "" {
+		latestWhereSQL = whereSQL + " AND release_version <> ''"
+	}
+	query := `
+		SELECT
+			COUNT(*)::bigint AS total_groups,
+			COALESCE(SUM(occurrence_count), 0)::bigint AS total_occurrences,
+			COUNT(*) FILTER (WHERE LOWER(source) IN ('frontend', 'client'))::bigint AS frontend_groups,
+			COUNT(*) FILTER (WHERE source <> '' AND LOWER(source) NOT IN ('frontend', 'client'))::bigint AS backend_groups,
+			COALESCE(
+				(SELECT release_version FROM observability_error_groups` + latestWhereSQL + ` ORDER BY last_seen_at DESC LIMIT 1),
+				''
+			) AS latest_release
+		FROM observability_error_groups` + whereSQL
+
+	var summary ErrorGroupSummary
+	if err := r.pool.QueryRow(ctx, query, args...).Scan(
+		&summary.TotalGroups,
+		&summary.TotalOccurrences,
+		&summary.FrontendGroups,
+		&summary.BackendGroups,
+		&summary.LatestRelease,
+	); err != nil {
+		return ErrorGroupSummary{}, err
+	}
+	return summary, nil
+}
+
+func (r *ObservabilityRepository) GetErrorGroupByID(ctx context.Context, groupID string) (*ObservabilityErrorGroup, error) {
+	if r == nil || r.pool == nil {
+		return nil, nil
+	}
+	row := r.pool.QueryRow(ctx, `
+		SELECT id, school_id, fingerprint, source, error_type, normalized_message,
+		       sample_message, sample_stack, route, release_version, status_code,
+		       affected_roles, occurrence_count, status, resolved_at, resolved_by,
+		       resolved_in_release, first_seen_at, last_seen_at
+		FROM observability_error_groups
+		WHERE id = $1
+	`, groupID)
+	g, err := scanErrorGroupRow(row)
 	if err != nil {
 		if err == pgx.ErrNoRows {
 			return nil, nil
 		}
 		return nil, err
 	}
-	if g.AffectedRoles == nil {
-		g.AffectedRoles = []string{}
+	return &g, nil
+}
+
+func (r *ObservabilityRepository) UpdateErrorGroupStatus(
+	ctx context.Context,
+	groupID, status, resolvedBy, resolvedInRelease string,
+	resolvedAt *time.Time,
+) (*ObservabilityErrorGroup, error) {
+	if r == nil || r.pool == nil {
+		return nil, nil
 	}
-	g.FirstSeenAt = FormatISO(firstSeen)
-	g.LastSeenAt = FormatISO(lastSeen)
+	now := time.Now().UTC()
+	row := r.pool.QueryRow(ctx, `
+		UPDATE observability_error_groups
+		SET status = $2,
+		    resolved_at = $3,
+		    resolved_by = $4,
+		    resolved_in_release = $5,
+		    updated_at = $6
+		WHERE id = $1
+		RETURNING id, school_id, fingerprint, source, error_type, normalized_message,
+		          sample_message, sample_stack, route, release_version, status_code,
+		          affected_roles, occurrence_count, status, resolved_at, resolved_by,
+		          resolved_in_release, first_seen_at, last_seen_at
+	`, groupID, status, resolvedAt, strings.TrimSpace(resolvedBy), strings.TrimSpace(resolvedInRelease), now)
+	g, err := scanErrorGroupRow(row)
+	if err != nil {
+		if err == pgx.ErrNoRows {
+			return nil, nil
+		}
+		return nil, err
+	}
 	return &g, nil
 }
 
@@ -636,15 +832,32 @@ func (r *ObservabilityRepository) ListErrorEvents(ctx context.Context, filter Er
 	}
 	offset := max(filter.Offset, 0)
 
-	where := make([]string, 0, 8)
-	args := make([]any, 0, 10)
+	where := make([]string, 0, 10)
+	args := make([]any, 0, 12)
 	addArg := func(v any) string {
 		args = append(args, v)
 		return fmt.Sprintf("$%d", len(args))
 	}
 
-	if sid := strings.TrimSpace(filter.SchoolID); sid != "" {
-		where = append(where, "school_id = "+addArg(sid))
+	scope := strings.ToLower(strings.TrimSpace(filter.Scope))
+	sid := strings.TrimSpace(filter.SchoolID)
+	switch scope {
+	case ErrorScopeSystem:
+		where = append(where, "school_id = ''")
+	case ErrorScopeAll:
+		if sid != "" {
+			where = append(where, "(school_id = "+addArg(sid)+" OR school_id = '')")
+		} else {
+			where = append(where, "school_id = ''")
+		}
+	default:
+		if sid != "" {
+			where = append(where, "school_id = "+addArg(sid))
+		}
+	}
+
+	if evID := strings.TrimSpace(filter.EventID); evID != "" {
+		where = append(where, "event_id = "+addArg(evID))
 	}
 	if reqID := strings.TrimSpace(filter.RequestID); reqID != "" {
 		where = append(where, "request_id = "+addArg(reqID))

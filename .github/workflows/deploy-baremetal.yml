@@ -45,10 +45,43 @@ jobs:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
 
-      - name: Install frontend dependencies & build dist/client
+      - name: Resolve unified release version
+        id: release
         run: |
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "${GITHUB_REF_NAME:-}" ]; then
+            RELEASE_VERSION="${GITHUB_REF_NAME}"
+          else
+            RELEASE_VERSION="${GITHUB_SHA:-dev}"
+            RELEASE_VERSION="${RELEASE_VERSION:0:12}"
+          fi
+          echo "RELEASE_VERSION=${RELEASE_VERSION}" >> "${GITHUB_ENV}"
+          echo "version=${RELEASE_VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "Resolved unified RELEASE_VERSION=${RELEASE_VERSION}"
+
+      - name: Install frontend dependencies & build dist/client (with hidden SourceMaps archived separately)
+        env:
+          VITE_APP_RELEASE: ${{ steps.release.outputs.version }}
+          VITE_BUILD_SOURCEMAP: hidden
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: |
+          set -euo pipefail
           npm ci
           npm run build
+          SOURCEMAP_ARCHIVE_DIR="dist/sourcemaps/${RELEASE_VERSION}"
+          mkdir -p "${SOURCEMAP_ARCHIVE_DIR}"
+          (
+            cd dist/client
+            while IFS= read -r -d '' map_file; do
+              rel_path="${map_file#./}"
+              mkdir -p "../../${SOURCEMAP_ARCHIVE_DIR}/$(dirname "${rel_path}")"
+              mv "${map_file}" "../../${SOURCEMAP_ARCHIVE_DIR}/${rel_path}"
+            done < <(find . -type f -name '*.map' -print0)
+          )
+          if find dist/client -type f -name '*.map' | grep -q .; then
+            echo "::error::dist/client still contains .map files after sourcemap extraction!"
+            exit 1
+          fi
+          echo "Archived $(find "${SOURCEMAP_ARCHIVE_DIR}" -type f -name '*.map' | wc -l) hidden .map files to ${SOURCEMAP_ARCHIVE_DIR}"
 
       - name: Run Go vet & tests against PostgreSQL 16
         env:
@@ -59,20 +92,24 @@ jobs:
           go test -v -race ./...
 
       - name: Cross-compile static Linux amd64 Go binary
+        env:
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
         run: |
           mkdir -p dist
-          if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "${GITHUB_REF_NAME:-}" ]; then
-            RELEASE_VERSION="${GITHUB_REF_NAME}"
-          else
-            RELEASE_VERSION="${GITHUB_SHA:-dev}"
-            RELEASE_VERSION="${RELEASE_VERSION:0:12}"
-          fi
           echo "Building trieduos-server with ReleaseVersion=${RELEASE_VERSION}"
           cd server
           GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath \
             -ldflags="-s -w -X github.com/jiangfengwhu/TriEduOS/server/internal/observability.BuildVersion=${RELEASE_VERSION}" \
             -o ../dist/trieduos-server ./cmd/server
           ls -lh ../dist/trieduos-server
+
+      - name: Upload restricted frontend SourceMaps (never deployed to public static dir)
+        uses: actions/upload-artifact@v4
+        with:
+          name: trieduos-sourcemaps-${{ steps.release.outputs.version }}
+          retention-days: 30
+          if-no-files-found: error
+          path: dist/sourcemaps
 
       - name: Upload bare-metal release bundle
         uses: actions/upload-artifact@v4
