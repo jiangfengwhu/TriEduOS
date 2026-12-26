@@ -1,6 +1,11 @@
-import type { AIMessage, Locale } from "../../shared/types";
+import type {
+  AIMessage,
+  InlinePolishActionId,
+  InlinePolishOptions,
+  Locale,
+} from "../../shared/types";
 
-export type InlinePolishActionId = "polish" | "concise" | "expand" | "parent_tone";
+export type { InlinePolishActionId, InlinePolishOptions };
 
 export interface InlinePolishActionSpec {
   id: InlinePolishActionId;
@@ -71,7 +76,22 @@ export function getInlinePolishAction(actionId: InlinePolishActionId): InlinePol
 }
 
 /**
+ * 构造发送给 POST /api/ai/chat 的白名单结构化润色参数，由服务端注入权威 system 提示词与 contextHint。
+ */
+export function buildInlinePolishOptions(params: {
+  actionId: InlinePolishActionId;
+  contextHint?: string;
+}): InlinePolishOptions {
+  const hint = params.contextHint?.trim();
+  return hint
+    ? { action: params.actionId, contextHint: hint }
+    : { action: params.actionId };
+}
+
+/**
  * 构造发送给 POST /api/ai/chat 的纯文本改写消息序列。
+ * 严格遵循服务端护栏契约：客户端绝不发送 role: "system" 消息，
+ * 格式约束与 contextHint 由服务端通过 inlinePolish 参数构造权威 system 提示词。
  */
 export function buildInlinePolishMessages(params: {
   actionId: InlinePolishActionId;
@@ -79,22 +99,15 @@ export function buildInlinePolishMessages(params: {
   locale: Locale;
   contextHint?: string;
 }): AIMessage[] {
-  const { actionId, sourceText, locale, contextHint } = params;
+  const { actionId, sourceText, locale } = params;
   const spec = getInlinePolishAction(actionId);
   const isEn = locale === "en";
-
-  const systemPrompt = isEn
-    ? `You are a K12 teaching writing assistant. Return ONLY the rewritten plain text (no Markdown code fences, no preamble, no quotes).${contextHint ? ` Writing context: ${contextHint}.` : ""}`
-    : `你是 K12 教师写作润色助手。请仅输出改写后的纯文本结果，不要使用 Markdown 代码块、不要加前后说明或引号。${contextHint ? `当前写作场景：${contextHint}。` : ""}`;
 
   const userPrompt = isEn
     ? `${spec.instructionEn}\n\n---\n${sourceText}`
     : `${spec.instructionZh}\n\n---\n${sourceText}`;
 
-  return [
-    { role: "system", content: systemPrompt },
-    { role: "user", content: userPrompt },
-  ];
+  return [{ role: "user", content: userPrompt }];
 }
 
 /**

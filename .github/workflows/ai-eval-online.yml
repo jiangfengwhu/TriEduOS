@@ -28,11 +28,49 @@ on:
         required: false
         default: "0.80"
         type: string
+      max_tokens:
+        description: "Hard ceiling for cumulative tokens before budget circuit-breaker trips"
+        required: false
+        default: "60000"
+        type: string
+      max_cost_usd:
+        description: "Hard ceiling for cumulative estimated USD cost before budget circuit-breaker trips"
+        required: false
+        default: "0.50"
+        type: string
+      concurrency:
+        description: "Max concurrent sample evaluations (1-4)"
+        required: false
+        default: "2"
+        type: string
+  schedule:
+    # Weekly scheduled online drift check (Monday 02:00 UTC / 10:00 CST)
+    - cron: "0 2 * * 1"
+  push:
+    branches: [main]
+    paths:
+      - "server/internal/ai/**"
+      - "server/internal/service/ai_guardrail.go"
+      - "server/internal/service/socratic_guardrail.go"
+      - "server/internal/service/ai_service.go"
+      - "server/internal/service/inline_polish.go"
+      - "server/internal/service/ai_eval_bridge.go"
+      - "server/internal/agent/runtime.go"
+      - "server/internal/agent/guards.go"
+      - "server/internal/agent/eval_runner.go"
+      - "server/cmd/ai-eval/**"
+      - "src/client/lib/inline-ai-polish.ts"
+      - ".github/workflows/ai-eval-online.yml"
+
+concurrency:
+  group: ai-eval-online-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   online-eval:
-    name: Online K12 AI Sampling Eval (${{ inputs.provider }})
+    name: Online K12 AI Sampling Eval (${{ inputs.provider || 'openai' }})
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - name: Checkout repository
@@ -44,9 +82,16 @@ jobs:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
 
-      - name: Run Online K12 AI Sampling Evaluation
+      - name: Run Online K12 AI Sampling Evaluation (Budget-Guarded)
         env:
           TRIEDUOS_EVAL_ONLINE: "1"
+          EVAL_PROVIDER: ${{ inputs.provider || 'openai' }}
+          EVAL_MODEL: ${{ inputs.model || '' }}
+          EVAL_MAX_SAMPLES: ${{ inputs.max_samples || '12' }}
+          EVAL_MIN_PASS_RATE: ${{ inputs.min_pass_rate || '0.80' }}
+          EVAL_MAX_TOKENS: ${{ inputs.max_tokens || '60000' }}
+          EVAL_MAX_COST_USD: ${{ inputs.max_cost_usd || '0.50' }}
+          EVAL_CONCURRENCY: ${{ inputs.concurrency || '2' }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -54,13 +99,30 @@ jobs:
           CUSTOM_AI_API_KEY: ${{ secrets.CUSTOM_AI_API_KEY }}
           CUSTOM_AI_BASE_URL: ${{ secrets.CUSTOM_AI_BASE_URL }}
         run: |
+          set -euo pipefail
+          HAS_KEY=0
+          case "${EVAL_PROVIDER}" in
+            openai)    [ -n "${OPENAI_API_KEY:-}" ] && HAS_KEY=1 ;;
+            gemini)    [ -n "${GEMINI_API_KEY:-}" ] && HAS_KEY=1 ;;
+            anthropic) [ -n "${ANTHROPIC_API_KEY:-}" ] && HAS_KEY=1 ;;
+            custom)    [ -n "${CUSTOM_AI_API_KEY:-}" ] && [ -n "${CUSTOM_AI_BASE_URL:-}" ] && HAS_KEY=1 ;;
+          esac
+
+          if [ "${HAS_KEY}" -eq 0 ] && [ "${GITHUB_EVENT_NAME}" != "workflow_dispatch" ]; then
+            echo "Skipping scheduled/path-triggered online eval: credentials for provider '${EVAL_PROVIDER}' are not configured in repository secrets." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
           cd server
           go run ./cmd/ai-eval \
             -mode=online \
-            -provider="${{ inputs.provider }}" \
-            -model="${{ inputs.model }}" \
-            -max-samples="${{ inputs.max_samples }}" \
-            -min-pass-rate="${{ inputs.min_pass_rate }}" \
+            -provider="${EVAL_PROVIDER}" \
+            -model="${EVAL_MODEL}" \
+            -max-samples="${EVAL_MAX_SAMPLES}" \
+            -max-tokens="${EVAL_MAX_TOKENS}" \
+            -max-cost-usd="${EVAL_MAX_COST_USD}" \
+            -concurrency="${EVAL_CONCURRENCY}" \
+            -min-pass-rate="${EVAL_MIN_PASS_RATE}" \
             -json-out=../k12-ai-eval-online-report.json \
             -summary-out="$GITHUB_STEP_SUMMARY"
 
@@ -68,7 +130,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: k12-ai-eval-online-report-${{ inputs.provider }}
+          name: k12-ai-eval-online-report-${{ inputs.provider || 'openai' }}
           retention-days: 14
           if-no-files-found: ignore
           path: k12-ai-eval-online-report.json

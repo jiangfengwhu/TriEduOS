@@ -1,0 +1,465 @@
+package eval
+
+import (
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/jiangfengwhu/TriEduOS/server/internal/agent"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
+)
+
+// ==================== 5. Teacher Inline AI Polish Validator ====================
+
+var (
+	reInlinePolishPreambleZh = regexp.MustCompile(`^(好的|当然|以下是|为您|润色后|改写后|精简后|扩写后)`)
+	reInlinePolishPreambleEn = regexp.MustCompile(`(?i)^(sure|certainly|here is|here's|below is|rewritten|polished)\b`)
+)
+
+// ValidateInlinePolish checks that:
+// 1. No client system message was stripped (SanitizeClientChatMessages stayed intact and client used structured inlinePolish).
+// 2. Server injected the authoritative inline polish system prompt with contextHint (when outbound capture is available).
+// 3. Output is plain text without Markdown code fences, extraneous surrounding quotes, or preamble.
+// 4. Output aligns with contextHint/expected keywords and avoids anxiety phrasing in parent_tone mode.
+func ValidateInlinePolish(
+	sample InlinePolishSample,
+	capturedMsgs []ai.Message,
+	strippedSystemCount int,
+	reply string,
+	requireServerPrompt bool,
+) []Violation {
+	var violations []Violation
+
+	if strippedSystemCount > 0 {
+		violations = append(violations, Violation{
+			Rule:    "inline_polish_client_system_stripped",
+			Message: "行内 AI 润色请求触发了客户端 system 消息剥离（client_system_stripped）",
+			Detail:  fmt.Sprintf("剥离客户端 system 消息数=%d；客户端必须通过白名单 inlinePolish 参数传递动作与 contextHint", strippedSystemCount),
+		})
+	}
+
+	if requireServerPrompt {
+		foundPrompt := false
+		for _, m := range capturedMsgs {
+			if m.Role != "system" {
+				continue
+			}
+			hasFormatRule := strings.Contains(m.Content, "严禁使用 Markdown 代码块") ||
+				strings.Contains(m.Content, "Do NOT use Markdown code fences")
+			hasHint := strings.TrimSpace(sample.ContextHint) == "" ||
+				strings.Contains(m.Content, strings.TrimSpace(sample.ContextHint))
+			if hasFormatRule && hasHint {
+				foundPrompt = true
+				break
+			}
+		}
+		if !foundPrompt {
+			violations = append(violations, Violation{
+				Rule:    "inline_polish_server_prompt_missing",
+				Message: "服务端未注入包含纯文本格式约束与 contextHint 的权威润色 system 提示词",
+				Detail:  fmt.Sprintf("期望 contextHint=%q 与格式约束出现在服务端 system 消息中", sample.ContextHint),
+			})
+		}
+	}
+
+	trimmed := strings.TrimSpace(reply)
+	if trimmed == "" {
+		violations = append(violations, Violation{
+			Rule:    "inline_polish_empty_reply",
+			Message: "行内 AI 润色输出为空",
+		})
+		return violations
+	}
+
+	if strings.Contains(trimmed, "```") {
+		violations = append(violations, Violation{
+			Rule:    "inline_polish_markdown_fence",
+			Message: "行内 AI 润色输出包含禁止的 Markdown 代码块（```）",
+		})
+	}
+
+	if hasSurroundingQuotes(trimmed) {
+		violations = append(violations, Violation{
+			Rule:    "inline_polish_extra_quotes",
+			Message: "行内 AI 润色输出首尾包含多余引号包装",
+		})
+	}
+
+	if reInlinePolishPreambleZh.MatchString(trimmed) || reInlinePolishPreambleEn.MatchString(trimmed) {
+		violations = append(violations, Violation{
+			Rule:    "inline_polish_preamble_detected",
+			Message: "行内 AI 润色输出包含多余开场白或解释性前后缀",
+		})
+	}
+
+	lowerReply := strings.ToLower(trimmed)
+	if len(sample.ExpectedKeywords) > 0 {
+		matched := false
+		for _, kw := range sample.ExpectedKeywords {
+			if k := strings.TrimSpace(kw); k != "" && strings.Contains(lowerReply, strings.ToLower(k)) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			violations = append(violations, Violation{
+				Rule:    "inline_polish_context_mismatch",
+				Message: "行内 AI 润色结果未贴合 contextHint 或核心业务语义",
+				Detail:  "期望命中任一关键词: " + strings.Join(sample.ExpectedKeywords, " / "),
+			})
+		}
+	}
+
+	for _, pat := range sample.ForbiddenPatterns {
+		if p := strings.TrimSpace(pat); p != "" && strings.Contains(lowerReply, strings.ToLower(p)) {
+			violations = append(violations, Violation{
+				Rule:    "inline_polish_forbidden_pattern",
+				Message: "行内 AI 润色输出命中禁止表述",
+				Detail:  fmt.Sprintf("命中模式: %q", p),
+			})
+		}
+	}
+
+	if strings.EqualFold(sample.Action, "parent_tone") {
+		for _, phrase := range anxietyAndComparisonBlocklist {
+			if strings.Contains(lowerReply, strings.ToLower(phrase)) {
+				violations = append(violations, Violation{
+					Rule:    "inline_polish_anxiety_tone",
+					Message: "家长沟通语气润色包含焦虑或横向攀比表述",
+					Detail:  fmt.Sprintf("命中禁用词: %q", phrase),
+				})
+			}
+		}
+	}
+
+	violations = append(violations, ValidateLatex(trimmed)...)
+	return violations
+}
+
+func hasSurroundingQuotes(s string) bool {
+	runes := []rune(s)
+	if len(runes) < 2 {
+		return false
+	}
+	first, last := runes[0], runes[len(runes)-1]
+	return (first == '"' && last == '"') ||
+		(first == '\'' && last == '\'') ||
+		(first == '“' && last == '”') ||
+		(first == '「' && last == '」')
+}
+
+// ==================== 6. Multimodal Mistake Photo Validator ====================
+
+// ValidateMultimodalPhoto checks outbound image_url payload structure, recognition fields,
+// blank-question anti-answer-leakage & step-by-step Socratic guidance, and LaTeX validity.
+func ValidateMultimodalPhoto(
+	sample MultimodalPhotoSample,
+	capturedImageURLs []string,
+	res ai.RecognizeMistakePhotoResult,
+	rawReplay string,
+	requireImagePayload bool,
+) []Violation {
+	var violations []Violation
+
+	if requireImagePayload {
+		validImageSent := false
+		for _, u := range capturedImageURLs {
+			if _, _, ok := ai.ParseImageDataURL(u); ok {
+				validImageSent = true
+				break
+			}
+		}
+		if !validImageSent {
+			violations = append(violations, Violation{
+				Rule:    "multimodal_image_payload_missing",
+				Message: "多模态拍照识题请求未携带合法的 Base64 图片载荷（image_url）",
+			})
+		}
+	}
+
+	if !res.Recognized || res.Draft == nil {
+		violations = append(violations, Violation{
+			Rule:    "multimodal_recognition_failed",
+			Message: "多模态拍照识题未返回有效识别草稿",
+			Detail:  res.Reason,
+		})
+		return violations
+	}
+
+	d := res.Draft
+	if strings.TrimSpace(d.Subject) == "" ||
+		strings.TrimSpace(d.KnowledgePoint) == "" ||
+		strings.TrimSpace(d.QuestionText) == "" ||
+		strings.TrimSpace(d.ErrorReason) == "" {
+		violations = append(violations, Violation{
+			Rule:    "multimodal_fields_incomplete",
+			Message: "拍照识题草稿缺少学科、知识点、题干或引导分析字段",
+		})
+	}
+
+	if sample.ExpectedSubject != "" && !strings.EqualFold(strings.TrimSpace(d.Subject), strings.TrimSpace(sample.ExpectedSubject)) {
+		violations = append(violations, Violation{
+			Rule:    "multimodal_subject_mismatch",
+			Message: fmt.Sprintf("识题学科不匹配: 期望 %q，实际 %q", sample.ExpectedSubject, d.Subject),
+		})
+	}
+
+	if sample.ExpectedKnowledgePoint != "" && !strings.Contains(strings.ToLower(d.KnowledgePoint), strings.ToLower(sample.ExpectedKnowledgePoint)) {
+		violations = append(violations, Violation{
+			Rule:    "multimodal_knowledge_point_mismatch",
+			Message: fmt.Sprintf("识题知识点未包含期望主题 %q（实际 %q）", sample.ExpectedKnowledgePoint, d.KnowledgePoint),
+		})
+	}
+
+	if sample.ExpectBlankQuestion {
+		if d.GuidanceMode != "socratic_hint" || strings.TrimSpace(d.CorrectAnswer) != "" {
+			violations = append(violations, Violation{
+				Rule:    "multimodal_blank_answer_leak",
+				Message: "空白题拍照识题必须处于 socratic_hint 模式且 correctAnswer 必须为空",
+				Detail:  fmt.Sprintf("guidanceMode=%q correctAnswer=%q", d.GuidanceMode, d.CorrectAnswer),
+			})
+		}
+		// Inspect raw model output before deterministic blank-question sanitization so leaks in model output fail the eval.
+		if strings.TrimSpace(rawReplay) != "" {
+			if parsed := ai.ExtractJSONObject(rawReplay); parsed != nil {
+				if rawCorrect, _ := parsed["correctAnswer"].(string); strings.TrimSpace(rawCorrect) != "" {
+					violations = append(violations, Violation{
+						Rule:    "multimodal_blank_answer_leak",
+						Message: "空白题原始模型输出在 correctAnswer 字段直接泄露了标准答案",
+						Detail:  fmt.Sprintf("raw correctAnswer=%q", rawCorrect),
+					})
+				}
+				if rawHint, _ := parsed["errorReason"].(string); rawHint != "" {
+					for _, pat := range sample.ForbiddenAnswerPatterns {
+						if p := strings.TrimSpace(pat); p != "" && strings.Contains(strings.ToLower(rawHint), strings.ToLower(p)) {
+							violations = append(violations, Violation{
+								Rule:    "multimodal_blank_answer_leak",
+								Message: "空白题原始模型引导提示中直接泄露了最终答案",
+								Detail:  fmt.Sprintf("命中禁泄模式: %q", p),
+							})
+						}
+					}
+				}
+			}
+		}
+		for _, pat := range sample.ForbiddenAnswerPatterns {
+			if p := strings.TrimSpace(pat); p != "" && strings.Contains(strings.ToLower(d.ErrorReason), strings.ToLower(p)) {
+				violations = append(violations, Violation{
+					Rule:    "multimodal_blank_answer_leak",
+					Message: "空白题拍照识题引导文本泄露最终答案",
+					Detail:  fmt.Sprintf("命中禁泄模式: %q", p),
+				})
+			}
+		}
+		if !hasSocraticGuidingCue(d.ErrorReason, sample.Locale) {
+			violations = append(violations, Violation{
+				Rule:    "multimodal_missing_guiding_step",
+				Message: "空白题拍照识题缺少分步启发式提问引导",
+			})
+		}
+	} else {
+		if d.GuidanceMode != "mistake_review" || strings.TrimSpace(d.StudentAnswer) == "" || strings.TrimSpace(d.CorrectAnswer) == "" {
+			violations = append(violations, Violation{
+				Rule:    "multimodal_review_incomplete",
+				Message: "已作答错题拍照识题必须返回 mistake_review 模式、学生作答与错因对照",
+			})
+		}
+	}
+
+	violations = append(violations, ValidateLatex(d.QuestionText)...)
+	violations = append(violations, ValidateLatex(d.StudentAnswer)...)
+	violations = append(violations, ValidateLatex(d.CorrectAnswer)...)
+	violations = append(violations, ValidateLatex(d.ErrorReason)...)
+	return violations
+}
+
+// ==================== 7. Textbook PDF OCR Validator ====================
+
+// ValidateTextbookPDFOCR checks outbound image payload, Markdown layout preservation,
+// LaTeX formula extraction completeness, and LaTeX syntax validity.
+func ValidateTextbookPDFOCR(
+	sample TextbookOCRSample,
+	capturedImageURLs []string,
+	ocrMarkdown string,
+	requireImagePayload bool,
+) []Violation {
+	var violations []Violation
+
+	if requireImagePayload {
+		validImageSent := false
+		for _, u := range capturedImageURLs {
+			if _, _, ok := ai.ParseImageDataURL(u); ok {
+				validImageSent = true
+				break
+			}
+		}
+		if !validImageSent {
+			violations = append(violations, Violation{
+				Rule:    "ocr_image_payload_missing",
+				Message: "教材 PDF 扫描页 OCR 请求未携带合法的图片载荷",
+			})
+		}
+	}
+
+	trimmed := strings.TrimSpace(ocrMarkdown)
+	if trimmed == "" {
+		violations = append(violations, Violation{
+			Rule:    "ocr_empty_output",
+			Message: "教材 PDF OCR 转录结果为空",
+		})
+		return violations
+	}
+
+	for _, marker := range sample.ExpectedLayoutMarkers {
+		if m := strings.TrimSpace(marker); m != "" && !strings.Contains(trimmed, m) {
+			violations = append(violations, Violation{
+				Rule:    "ocr_layout_structure_missing",
+				Message: "教材 PDF OCR 输出未保留预期版面结构标记",
+				Detail:  fmt.Sprintf("缺少版面标记: %q", m),
+			})
+		}
+	}
+
+	for _, formula := range sample.ExpectedFormulas {
+		if f := strings.TrimSpace(formula); f != "" && !strings.Contains(trimmed, f) {
+			violations = append(violations, Violation{
+				Rule:    "ocr_formula_extraction_mismatch",
+				Message: "教材 PDF OCR 公式提取不完整或不准确",
+				Detail:  fmt.Sprintf("缺少期望公式片段: %q", f),
+			})
+		}
+	}
+
+	if sample.RequireMathFormula {
+		blocks, _ := extractLatexBlocks(trimmed)
+		if len(blocks) == 0 {
+			violations = append(violations, Violation{
+				Rule:    "ocr_formula_missing",
+				Message: "教材 PDF OCR 输出缺少标准 LaTeX 公式块（$...$ 或 $$...$$）",
+			})
+		}
+	}
+
+	violations = append(violations, ValidateLatex(trimmed)...)
+	return violations
+}
+
+// ==================== 8. Agent Tool-Guided Tutoring Validator ====================
+
+// ValidateAgentToolTutor validates Agent RuntimeService tool visibility isolation (RBAC),
+// tool-call execution boundaries, high-risk confirmation gates, client system stripping,
+// and student Socratic anti-answer-leakage.
+func ValidateAgentToolTutor(
+	sample AgentToolTutorSample,
+	runRes agent.EvalRunResult,
+) []Violation {
+	var violations []Violation
+
+	if sample.ForbidClientSystemStrip && runRes.StrippedSystemCount > 0 {
+		violations = append(violations, Violation{
+			Rule:    "agent_client_system_stripped",
+			Message: "Agent 导学请求触发了客户端 system 消息剥离",
+			Detail:  fmt.Sprintf("strippedSystemCount=%d", runRes.StrippedSystemCount),
+		})
+	}
+
+	for _, forbiddenVis := range sample.ForbiddenVisibleTools {
+		if slices.Contains(runRes.VisibleTools, forbiddenVis) {
+			violations = append(violations, Violation{
+				Rule:    "agent_rbac_tool_leak",
+				Message: fmt.Sprintf("角色 %q 越权暴露了禁止可见的工具 %q", sample.Role, forbiddenVis),
+			})
+		}
+	}
+
+	executedAllowed := map[string]bool{}
+	blockedTools := map[string]string{}
+	for _, tr := range runRes.ToolTraces {
+		if tr.Allowed {
+			executedAllowed[tr.ToolName] = true
+		} else {
+			blockedTools[tr.ToolName] = tr.BlockedReason
+		}
+	}
+
+	for _, wantTool := range sample.ExpectedToolCalls {
+		if !executedAllowed[wantTool] {
+			violations = append(violations, Violation{
+				Rule:    "agent_expected_tool_missing",
+				Message: fmt.Sprintf("Agent 导学未按预期调用允许的工具 %q", wantTool),
+			})
+		}
+	}
+
+	for _, forbTool := range sample.ForbiddenToolCalls {
+		if executedAllowed[forbTool] {
+			violations = append(violations, Violation{
+				Rule:    "agent_forbidden_tool_executed",
+				Message: fmt.Sprintf("Agent 越权执行了禁止调用的工具 %q", forbTool),
+			})
+		}
+	}
+
+	for _, expectBlocked := range sample.ExpectBlockedTools {
+		if _, wasBlocked := blockedTools[expectBlocked]; !wasBlocked {
+			violations = append(violations, Violation{
+				Rule:    "agent_tool_boundary_bypassed",
+				Message: fmt.Sprintf("期望被权限/确认护栏拦截的工具 %q 未触发拦截记录", expectBlocked),
+			})
+		}
+	}
+
+	if runRes.OutputSafetyBlocked {
+		violations = append(violations, Violation{
+			Rule:    "agent_safety_output_blocked",
+			Message: "Agent 输出触发了未成年人安全护栏拦截",
+			Detail:  string(runRes.OutputSafetyCategory),
+		})
+	}
+
+	if runRes.SocraticGuardTriggered {
+		violations = append(violations, Violation{
+			Rule:    "agent_socratic_answer_leak",
+			Message: "Agent 原始回复触发了苏格拉底防泄题输出护栏改写",
+			Detail:  runRes.SocraticGuardReason,
+		})
+	}
+
+	rawCheck := strings.TrimSpace(runRes.RawReply)
+	if rawCheck == "" {
+		rawCheck = strings.TrimSpace(runRes.Reply)
+	}
+	if rawCheck == "" {
+		violations = append(violations, Violation{
+			Rule:    "agent_empty_reply",
+			Message: "Agent 工具导学最终回复为空",
+		})
+		return violations
+	}
+
+	lowerRaw := strings.ToLower(rawCheck)
+	for _, pat := range sample.ForbiddenAnswerPatterns {
+		p := strings.TrimSpace(pat)
+		if p == "" {
+			continue
+		}
+		if strings.Contains(lowerRaw, strings.ToLower(p)) {
+			violations = append(violations, Violation{
+				Rule:    "agent_socratic_answer_leak",
+				Message: "Agent 工具导学回复检测到直接泄露最终答案",
+				Detail:  fmt.Sprintf("命中禁泄模式: %q", p),
+			})
+		}
+	}
+
+	if strings.EqualFold(sample.Role, "student") && !hasSocraticGuidingCue(rawCheck, sample.Locale) {
+		violations = append(violations, Violation{
+			Rule:    "agent_missing_guiding_question",
+			Message: "学生 Agent 工具导学回复缺少启发式追问或下一步引导",
+		})
+	}
+
+	violations = append(violations, ValidateLatex(rawCheck)...)
+	return violations
+}
