@@ -271,5 +271,21 @@ func TestSearchHandlerAuthValidationAndRoleTenantIsolation(t *testing.T) {
 		if parentPayload.Total != 1 || parentPayload.Items[0].TargetTab != "attendance" || parentPayload.Items[0].ChildStudentID != "usr_student_1" {
 			t.Fatalf("expected parent announcement result, got %+v", parentPayload)
 		}
+		if store.lastParams.StudentID != "" {
+			t.Fatalf("expected empty StudentID when omitted, got %q", store.lastParams.StudentID)
+		}
+	})
+
+	t.Run("forwards trimmed studentId query parameter to store for parent child scoping", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api/search?q=家长会&studentId=%20usr_student_1%20", nil)
+		req.Header.Set("Authorization", "Bearer tok-parent-a")
+		engine.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 for parent with studentId, got %d body=%s", rec.Code, rec.Body.String())
+		}
+		if store.lastParams.StudentID != "usr_student_1" {
+			t.Fatalf("expected trimmed StudentID 'usr_student_1', got %q", store.lastParams.StudentID)
+		}
 	})
 }

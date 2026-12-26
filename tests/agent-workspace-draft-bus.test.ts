@@ -132,6 +132,61 @@ describe("AgentWorkspaceActionBus delivery receipt, expiry & scope isolation", (
       "communication",
     );
   });
+
+  it("queues cross-child prefillForm on target child scopeKey, preserves it across clearScope(prevScopeKey), and delivers on rebindScope", () => {
+    const bus = new AgentWorkspaceActionBus();
+    const childAScope = "p1::parent::child-a";
+    const childBScope = "p1::parent::child-b";
+    const deliveredPayloads: Array<Record<string, unknown>> = [];
+    const onDeliveredSpy = vi.fn();
+
+    // Parent is currently viewing child A with leave-form handler registered under child A's scope
+    bus.registerHandler({
+      sourceId: "parent-leave-form",
+      scopeKey: childAScope,
+      targetTab: "attendance",
+      formKeys: ["leave_request"],
+      handler: (action) => {
+        if (action.type === "prefillForm" && action.targetFormKey === "leave_request") {
+          deliveredPayloads.push(action.draftValues ?? {});
+          return true;
+        }
+        return false;
+      },
+    });
+
+    // Parent triggers a cross-child prefillForm targeting child B
+    const dispatchRes = bus.dispatch(
+      childBScope,
+      {
+        id: "draft_child_b_leave",
+        type: "prefillForm",
+        targetTab: "attendance",
+        targetFormKey: "leave_request",
+        childStudentId: "child-b",
+        draftValues: { studentId: "child-b", reason: "发烧请假一天" },
+      },
+      {
+        onDelivered: onDeliveredSpy,
+      },
+    );
+
+    // Must queue under child B's scope without delivering to child A's active handler
+    expect(dispatchRes.delivered).toBe(false);
+    expect(deliveredPayloads).toEqual([]);
+    expect(bus.getQueuedActions(childBScope)).toHaveLength(1);
+
+    // Scope switch useEffect clears ONLY prevScopeKey (child A), preserving child B's queued draft
+    bus.clearScope(childAScope);
+    expect(bus.getQueuedActions(childBScope)).toHaveLength(1);
+
+    // rebindScope(childBScope) rebinds mounted handler and flushes child B's queued draft immediately
+    const deliveredCount = bus.rebindScope(childBScope);
+    expect(deliveredCount).toBe(1);
+    expect(deliveredPayloads).toEqual([{ studentId: "child-b", reason: "发烧请假一天" }]);
+    expect(onDeliveredSpy).toHaveBeenCalledTimes(1);
+    expect(bus.getQueuedActions(childBScope)).toHaveLength(0);
+  });
 });
 
 describe("buildContextActionChips empty-state deduplication & uiPayload extraction", () => {

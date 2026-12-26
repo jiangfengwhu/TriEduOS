@@ -54,9 +54,10 @@ var ValidSearchEntityTypes = map[SearchEntityType]struct{}{
 
 // SearchParams 封装全局搜索请求参数。
 type SearchParams struct {
-	Query string
-	Limit int
-	Types []SearchEntityType
+	Query     string
+	Limit     int
+	Types     []SearchEntityType
+	StudentID string
 }
 
 // SearchResultItem 表示单条跨实体搜索命中项及前端跳转元数据。
@@ -232,6 +233,32 @@ func (r *SearchRepository) Search(
 	queryCtx, cancel := context.WithTimeout(ctx, DefaultSearchTimeout)
 	defer cancel()
 
+	// 家长传入非空 studentId 时，先校验 parent_student_links 同校绑定关系；未绑定或跨校静默返回空集
+	scopedStudentID := ""
+	if user.Role == "parent" {
+		if candidate := strings.TrimSpace(params.StudentID); candidate != "" {
+			var linked bool
+			err := r.pool.QueryRow(queryCtx, `
+				SELECT EXISTS(
+					SELECT 1
+					FROM parent_student_links psl
+					JOIN users stu ON stu.id = psl.student_user_id
+					WHERE psl.parent_user_id = $1
+					  AND psl.student_user_id = $2
+					  AND stu.school_id = $3
+					  AND stu.role = 'student'
+				)`, user.ID, candidate, user.SchoolID).Scan(&linked)
+			if err != nil {
+				return nil, fmt.Errorf("verify parent child scope: %w", err)
+			}
+			if !linked {
+				emptyResp.DurationMs = time.Since(started).Milliseconds()
+				return emptyResp, nil
+			}
+			scopedStudentID = candidate
+		}
+	}
+
 	pattern := EscapeLikePattern(query)
 	resultsByType := make(map[SearchEntityType][]SearchResultItem, len(targetTypes))
 	var mu sync.Mutex
@@ -240,7 +267,7 @@ func (r *SearchRepository) Search(
 	for _, entityType := range targetTypes {
 		et := entityType
 		g.Go(func() error {
-			items, err := r.searchByType(gCtx, user, et, pattern, limit)
+			items, err := r.searchByType(gCtx, user, et, pattern, limit, scopedStudentID)
 			if err != nil {
 				return err
 			}
@@ -287,18 +314,19 @@ func (r *SearchRepository) searchByType(
 	entityType SearchEntityType,
 	pattern string,
 	limit int,
+	studentID string,
 ) ([]SearchResultItem, error) {
 	switch entityType {
 	case SearchEntityClass:
 		return r.searchClasses(ctx, user, pattern, limit)
 	case SearchEntityAssignment:
-		return r.searchAssignments(ctx, user, pattern, limit)
+		return r.searchAssignments(ctx, user, pattern, limit, studentID)
 	case SearchEntityAnnouncement:
-		return r.searchAnnouncements(ctx, user, pattern, limit)
+		return r.searchAnnouncements(ctx, user, pattern, limit, studentID)
 	case SearchEntityStudent:
-		return r.searchStudents(ctx, user, pattern, limit)
+		return r.searchStudents(ctx, user, pattern, limit, studentID)
 	case SearchEntityTextbook:
-		return r.searchTextbooks(ctx, user, pattern, limit)
+		return r.searchTextbooks(ctx, user, pattern, limit, studentID)
 	case SearchEntityLessonPlan:
 		return r.searchLessonPlans(ctx, user, pattern, limit)
 	case SearchEntityMistake:
@@ -406,6 +434,7 @@ func (r *SearchRepository) searchAssignments(
 	user *auth.AuthUser,
 	pattern string,
 	limit int,
+	studentID string,
 ) ([]SearchResultItem, error) {
 	var (
 		sqlQuery string
@@ -469,6 +498,12 @@ func (r *SearchRepository) searchAssignments(
 			LIMIT $4`
 		args = []any{user.SchoolID, user.ID, pattern, limit}
 	case "parent":
+		childScopeClause := ""
+		args = []any{user.SchoolID, user.ID, pattern, limit}
+		if studentID != "" {
+			childScopeClause = "\n\t\t\t  AND psl.student_user_id = $5"
+			args = append(args, studentID)
+		}
 		sqlQuery = `
 			SELECT DISTINCT ON (a.id) a.id, a.class_id, a.title_zh, a.title_en, a.description_zh,
 			       gc.class_name, gc.class_name_en, psl.student_user_id
@@ -477,7 +512,7 @@ func (r *SearchRepository) searchAssignments(
 			JOIN class_enrollments ce ON ce.student_user_id = psl.student_user_id
 			JOIN grades_classes gc ON gc.id = ce.class_id AND gc.school_id = $1
 			JOIN assignments a ON a.class_id = gc.id
-			WHERE psl.parent_user_id = $2
+			WHERE psl.parent_user_id = $2` + childScopeClause + `
 			  AND a.status != 'draft'
 			  AND (a.target_student_ids_jsonb = '[]'::jsonb OR a.target_student_ids_jsonb ? psl.student_user_id)
 			  AND (
@@ -488,7 +523,6 @@ func (r *SearchRepository) searchAssignments(
 			  )
 			ORDER BY a.id, a.due_at DESC
 			LIMIT $4`
-		args = []any{user.SchoolID, user.ID, pattern, limit}
 	default:
 		return nil, nil
 	}
@@ -533,6 +567,7 @@ func (r *SearchRepository) searchAnnouncements(
 	user *auth.AuthUser,
 	pattern string,
 	limit int,
+	studentID string,
 ) ([]SearchResultItem, error) {
 	var (
 		sqlQuery string
@@ -596,6 +631,12 @@ func (r *SearchRepository) searchAnnouncements(
 			LIMIT $4`
 		args = []any{user.SchoolID, user.ID, pattern, limit}
 	case "parent":
+		childScopeClause := ""
+		args = []any{user.SchoolID, user.ID, pattern, limit}
+		if studentID != "" {
+			childScopeClause = " AND psl.student_user_id = $5"
+			args = append(args, studentID)
+		}
 		sqlQuery = `
 			SELECT an.id, COALESCE(an.class_id, ''), an.title_zh, an.title_en, an.body_zh, an.priority
 			FROM announcements an
@@ -607,7 +648,7 @@ func (r *SearchRepository) searchAnnouncements(
 			      SELECT 1 FROM parent_student_links psl
 			      JOIN class_enrollments ce ON ce.student_user_id = psl.student_user_id
 			      JOIN grades_classes gc ON gc.id = ce.class_id
-			      WHERE psl.parent_user_id = $2 AND ce.class_id = an.class_id AND gc.school_id = $1
+			      WHERE psl.parent_user_id = $2` + childScopeClause + ` AND ce.class_id = an.class_id AND gc.school_id = $1
 			    )
 			  )
 			  AND (
@@ -618,7 +659,6 @@ func (r *SearchRepository) searchAnnouncements(
 			  )
 			ORDER BY an.published_at DESC
 			LIMIT $4`
-		args = []any{user.SchoolID, user.ID, pattern, limit}
 	default:
 		return nil, nil
 	}
@@ -662,6 +702,7 @@ func (r *SearchRepository) searchStudents(
 	user *auth.AuthUser,
 	pattern string,
 	limit int,
+	studentID string,
 ) ([]SearchResultItem, error) {
 	var (
 		sqlQuery string
@@ -706,6 +747,12 @@ func (r *SearchRepository) searchStudents(
 			LIMIT $4`
 		args = []any{user.SchoolID, user.ID, pattern, limit}
 	case "parent":
+		childScopeClause := ""
+		args = []any{user.SchoolID, user.ID, pattern, limit}
+		if studentID != "" {
+			childScopeClause = "\n\t\t\t  AND psl.student_user_id = $5"
+			args = append(args, studentID)
+		}
 		sqlQuery = `
 			SELECT DISTINCT ON (u.id) u.id, u.display_name, u.display_name_en, u.email,
 			       COALESCE(gc.id, ''), COALESCE(gc.class_name, ''), COALESCE(gc.class_name_en, '')
@@ -713,7 +760,7 @@ func (r *SearchRepository) searchStudents(
 			JOIN users u ON u.id = psl.student_user_id AND u.school_id = $1 AND u.role = 'student'
 			LEFT JOIN class_enrollments ce ON ce.student_user_id = u.id
 			LEFT JOIN grades_classes gc ON gc.id = ce.class_id AND gc.school_id = $1
-			WHERE psl.parent_user_id = $2
+			WHERE psl.parent_user_id = $2` + childScopeClause + `
 			  AND (
 			    u.display_name ILIKE $3 ESCAPE '\'
 			    OR u.display_name_en ILIKE $3 ESCAPE '\'
@@ -722,7 +769,6 @@ func (r *SearchRepository) searchStudents(
 			  )
 			ORDER BY u.id, u.display_name ASC
 			LIMIT $4`
-		args = []any{user.SchoolID, user.ID, pattern, limit}
 	default:
 		return nil, nil
 	}
@@ -769,12 +815,13 @@ func (r *SearchRepository) searchStudents(
 	return items, rows.Err()
 }
 
-func buildSearchTextbooksSQL(role string) string {
+func buildSearchTextbooksSQL(role string, scopedStudentID ...string) string {
 	var (
 		accessClause string
 		patternParam string
 		limitParam   string
 	)
+	hasChildScope := len(scopedStudentID) > 0 && strings.TrimSpace(scopedStudentID[0]) != ""
 	switch role {
 	case "admin":
 		patternParam = "$2"
@@ -802,6 +849,10 @@ func buildSearchTextbooksSQL(role string) string {
 		patternParam = "$3"
 		limitParam = "$4"
 	case "parent":
+		childScopePredicate := ""
+		if hasChildScope {
+			childScopePredicate = " AND psl.student_user_id = $5"
+		}
 		accessClause = `
 		     AND (
 		       td.uploader_user_id = $2
@@ -810,7 +861,7 @@ func buildSearchTextbooksSQL(role string) string {
 		         SELECT 1 FROM parent_student_links psl
 		         JOIN class_enrollments ce ON ce.student_user_id = psl.student_user_id
 		         JOIN grades_classes gc ON gc.id = ce.class_id
-		         WHERE psl.parent_user_id = $2 AND ce.class_id = td.class_id AND gc.school_id = $1
+		         WHERE psl.parent_user_id = $2` + childScopePredicate + ` AND ce.class_id = td.class_id AND gc.school_id = $1
 		       )
 		     )`
 		patternParam = "$3"
@@ -860,17 +911,24 @@ func (r *SearchRepository) searchTextbooks(
 	user *auth.AuthUser,
 	pattern string,
 	limit int,
+	scopedStudentID ...string,
 ) ([]SearchResultItem, error) {
 	if user == nil {
 		return []SearchResultItem{}, nil
 	}
-	sqlQuery := buildSearchTextbooksSQL(user.Role)
+	studentID := ""
+	if len(scopedStudentID) > 0 {
+		studentID = strings.TrimSpace(scopedStudentID[0])
+	}
+	sqlQuery := buildSearchTextbooksSQL(user.Role, studentID)
 	if sqlQuery == "" {
 		return []SearchResultItem{}, nil
 	}
 	args := []any{user.SchoolID, user.ID, pattern, limit}
 	if user.Role == "admin" {
 		args = []any{user.SchoolID, pattern, limit}
+	} else if user.Role == "parent" && studentID != "" {
+		args = []any{user.SchoolID, user.ID, pattern, limit, studentID}
 	}
 
 	// 同时支持内置教材目录（公共课标目录）与本校上传的讲义文档（按角色、课件类型与班级归属严格隔离，排除内置教材自动建档记录）。

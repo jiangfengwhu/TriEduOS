@@ -167,8 +167,33 @@ describe("Global Search API Client (search-api.ts)", () => {
     expect(String(calledUrl)).toContain("/search?q=%E4%B8%80%E6%AC%A1%E5%87%BD%E6%95%B0");
     expect(String(calledUrl)).toContain("limit=20");
     expect(String(calledUrl)).toContain("types=assignment%2Ctextbook");
+    expect(String(calledUrl)).not.toContain("studentId=");
     expect(res.total).toBe(1);
     expect(res.groups[0].entityType).toBe("assignment");
+  });
+
+  it("serializes optional studentId query param when provided for parent assistant child scoping", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          query: "数学",
+          limit: 5,
+          total: 0,
+          groups: [],
+          items: [],
+          durationMs: 3,
+        }),
+        {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        },
+      ),
+    );
+
+    await searchGlobalEntities("数学", { limit: 5, studentId: " stu_child_a " });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const [calledUrl] = fetchSpy.mock.calls[0];
+    expect(String(calledUrl)).toContain("studentId=stu_child_a");
   });
 });
 

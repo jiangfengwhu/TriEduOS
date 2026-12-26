@@ -304,4 +304,22 @@ describe("Wave 23-4: ParentWorkspace 低焦虑成长手账首屏与视觉底座�
     expect(css).toContain(".parent-main-safe-bottom");
     expect(css).toContain(".parent-journal-card");
   });
+
+  it("家长端助手检索与上下文挂载严格收窄至 selectedChildId，同时保留 CommandCenterDialog 跨子女全局检索", () => {
+    const drawerSrc = readSource("src/client/components/agent/GlobalAgentDrawer.tsx");
+    const popoverSrc = readSource("src/client/components/agent/AgentComposerPopovers.tsx");
+    const cmdSrc = readSource("src/client/components/CommandCenterDialog.tsx");
+    const providerSrc = readSource("src/client/agent/GlobalAgentProvider.tsx");
+
+    expect(drawerSrc).toContain("selectedChildId");
+    expect(drawerSrc).toContain("...(studentId ? { studentId } : {})");
+    expect(popoverSrc).toContain("studentId?: string");
+    expect(popoverSrc).toContain("...(studentId ? { studentId } : {})");
+    // CommandCenterDialog 保持不传 studentId，保留家长跨子女全局跳转能力
+    expect(cmdSrc).not.toContain("studentId");
+    // GlobalAgentProvider 手动挂载校验子女归属并按 targetScope 入队跨子女草稿
+    expect(providerSrc).toContain("validateParentEntityAttachmentScope");
+    expect(providerSrc).toContain("resolveWorkspaceActionTargetScope");
+    expect(providerSrc).toContain("clearScope(prevScopeKey)");
+  });
 });

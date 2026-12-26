@@ -399,7 +399,21 @@ func enrichToolArgsFromContext(
 	if _, hasProp := tool.InputSchema.Properties["studentId"]; hasProp {
 		if strArg(cloned, "studentId") == "" {
 			if sid := strings.TrimSpace(agentCtx.StudentID); sid != "" {
-				if user == nil || user.Role != "student" || sid == user.ID {
+				allowFill := true
+				if user != nil && user.Role == "student" && sid != user.ID {
+					allowFill = false
+				}
+				if allowFill && user != nil && user.Role == "parent" {
+					for _, ent := range agentCtx.Entities {
+						if strings.EqualFold(strings.TrimSpace(ent.Type), "student") {
+							if eid := strings.TrimSpace(ent.ID); eid != "" && eid != sid {
+								allowFill = false
+								break
+							}
+						}
+					}
+				}
+				if allowFill {
 					cloned["studentId"] = sid
 				}
 			}

@@ -442,6 +442,7 @@ export function AgentSlashCommandPopover({
 export interface AgentManualEntityPickerProps {
   open: boolean;
   locale: Locale;
+  studentId?: string;
   attachedEntityKeys: ReadonlySet<string>;
   onAttachEntity: (entity: AgentFocusedEntity) => void;
   onClose: () => void;
@@ -453,6 +454,7 @@ export interface AgentManualEntityPickerProps {
 export function AgentManualEntityPicker({
   open,
   locale,
+  studentId,
   attachedEntityKeys,
   onAttachEntity,
   onClose,
@@ -501,7 +503,11 @@ export function AgentManualEntityPicker({
     setError(null);
 
     const timer = window.setTimeout(() => {
-      void searchGlobalEntities(trimmed, { limit: 5, signal: controller.signal })
+      void searchGlobalEntities(trimmed, {
+        limit: 5,
+        signal: controller.signal,
+        ...(studentId ? { studentId } : {}),
+      })
         .then((res) => {
           if (seqRef.current !== mySeq || controller.signal.aborted) return;
           setGroups(res.groups ?? []);
@@ -527,7 +533,7 @@ export function AgentManualEntityPicker({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [open, query, isEn]);
+  }, [open, query, isEn, studentId]);
 
   if (!open) return null;
 
