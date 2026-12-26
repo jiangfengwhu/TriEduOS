@@ -456,6 +456,8 @@ export interface AttendanceItem {
   studentName: string;
   studentNameEn: string;
   recordDate: string;
+  timetableSlotId?: string;
+  periodLabel?: string;
   status: "present" | "late" | "absent" | "excused";
   noteZh: string;
   noteEn: string;
@@ -1061,8 +1063,131 @@ export interface BulkAttendanceEntry {
 
 export interface BulkAttendanceRequest {
   recordDate: string;
+  timetableSlotId?: string;
+  periodLabel?: string;
   records: BulkAttendanceEntry[];
   notifyGuardiansOnAnomaly?: boolean;
+}
+
+export interface SchoolTeacherOption {
+  id: string;
+  displayName: string;
+  displayNameEn: string;
+  email: string;
+  role: string;
+}
+
+export type TimetableOverrideType = "substitute" | "reschedule" | "cancelled";
+
+export interface TimetableDateOverride {
+  id: string;
+  schoolId: string;
+  classId: string;
+  className?: string;
+  classNameEn?: string;
+  baseSlotId?: string | null;
+  overrideDate: string;
+  overrideType: TimetableOverrideType;
+  teacherUserId: string;
+  teacherName?: string;
+  teacherNameEn?: string;
+  periodLabel: string;
+  startTime: string;
+  endTime: string;
+  subject: string;
+  room: string;
+  reason: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateTimetableOverrideRequest {
+  baseSlotId?: string;
+  overrideDate: string;
+  overrideType: TimetableOverrideType;
+  teacherUserId?: string;
+  periodLabel?: string;
+  startTime?: string;
+  endTime?: string;
+  subject?: string;
+  room?: string;
+  reason?: string;
+}
+
+export type BehaviorCategory = "positive" | "needs_work";
+
+export interface BehaviorRule {
+  id: string;
+  schoolId: string;
+  classId?: string | null;
+  labelZh: string;
+  labelEn: string;
+  category: BehaviorCategory;
+  defaultDelta: number;
+  icon: string;
+  isActive: boolean;
+  createdBy?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BehaviorLog {
+  id: string;
+  schoolId: string;
+  classId: string;
+  className?: string;
+  classNameEn?: string;
+  studentUserId: string;
+  studentName: string;
+  studentNameEn: string;
+  teacherUserId: string;
+  teacherName: string;
+  teacherNameEn: string;
+  timetableSlotId: string;
+  ruleId?: string | null;
+  labelZh: string;
+  labelEn: string;
+  category: BehaviorCategory;
+  delta: number;
+  comment: string;
+  createdAt: string;
+}
+
+export interface StudentBehaviorTotal {
+  studentUserId: string;
+  studentName: string;
+  studentNameEn: string;
+  totalPoints: number;
+  positiveCount: number;
+  needsWorkCount: number;
+}
+
+export interface ClassBehaviorSummaryResponse {
+  classId: string;
+  rules: BehaviorRule[];
+  students: StudentBehaviorTotal[];
+  recentLogs: BehaviorLog[];
+}
+
+export interface AwardBehaviorRequest {
+  studentUserIds: string[];
+  ruleId?: string;
+  labelZh?: string;
+  labelEn?: string;
+  category?: BehaviorCategory;
+  delta?: number;
+  comment?: string;
+  timetableSlotId?: string;
+  notifyParents?: boolean;
+}
+
+export interface ParentChildBehaviorResponse {
+  studentId: string;
+  totalPoints: number;
+  positiveCount: number;
+  needsWorkCount: number;
+  logs: BehaviorLog[];
 }
 
 export interface ClassAttendanceResponse {

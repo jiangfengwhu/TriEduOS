@@ -139,6 +139,7 @@ func New(deps Dependencies) *gin.Engine {
 	classRepo := repository.NewClassRepository(deps.DB)
 	attRepo := repository.NewAttendanceRepository(deps.DB)
 	ttRepo := repository.NewTimetableRepository(deps.DB)
+	behaviorRepo := repository.NewBehaviorRepository(deps.DB)
 	storageAuthRepo := repository.NewStorageAuthRepository(deps.DB)
 
 	// Phase 2B repositories
@@ -162,7 +163,9 @@ func New(deps Dependencies) *gin.Engine {
 	classSvc := service.NewClassService(classRepo)
 	classSvc.SetAuditService(auditSvc)
 	attSvc := service.NewAttendanceService(attRepo, classRepo, authRepo)
+	attSvc.SetTimetableRepository(ttRepo)
 	ttSvc := service.NewTimetableService(ttRepo, classRepo)
+	behaviorSvc := service.NewBehaviorService(behaviorRepo, classRepo, attRepo, authRepo)
 	storageSvc := service.NewStorageService(deps.Storage, storageAuthRepo, classRepo)
 
 	// Phase 2B services
@@ -221,6 +224,7 @@ func New(deps Dependencies) *gin.Engine {
 	classHandler := handler.NewClassHandler(classSvc, deps.Authenticator, isProd)
 	attHandler := handler.NewAttendanceHandler(attSvc, deps.Authenticator, isProd)
 	ttHandler := handler.NewTimetableHandler(ttSvc, deps.Authenticator, isProd)
+	behaviorHandler := handler.NewBehaviorHandler(behaviorSvc, deps.Authenticator, isProd)
 
 	// Phase 2B handlers
 	commHandler := handler.NewCommunicationHandler(commSvc, deps.Authenticator, isProd)
@@ -288,6 +292,7 @@ func New(deps Dependencies) *gin.Engine {
 		classHandler.RegisterRoutes(api)
 		attHandler.RegisterRoutes(api)
 		ttHandler.RegisterRoutes(api)
+		behaviorHandler.RegisterRoutes(api)
 		commHandler.RegisterRoutes(api)
 		textbookHandler.RegisterRoutes(api)
 		asgHandler.RegisterRoutes(api)
