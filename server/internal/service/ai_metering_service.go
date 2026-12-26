@@ -36,6 +36,32 @@ type AIMeteringService struct {
 	onQuotaPolicyChanged     func(schoolID string)
 	onPlatformTokensRecorded func(schoolID, role string, date time.Time, delta int64)
 	onDailyUsageInvalidate   func(schoolID string)
+
+	recorderMu    sync.RWMutex
+	errorRecorder observability.ErrorRecorder
+}
+
+// SetErrorRecorder attaches an optional observability.ErrorRecorder for background
+// worker panic persistence.
+func (s *AIMeteringService) SetErrorRecorder(recorder observability.ErrorRecorder) {
+	if s == nil {
+		return
+	}
+	s.recorderMu.Lock()
+	s.errorRecorder = recorder
+	s.recorderMu.Unlock()
+}
+
+func (s *AIMeteringService) getErrorRecorder() observability.ErrorRecorder {
+	if s != nil {
+		s.recorderMu.RLock()
+		rec := s.errorRecorder
+		s.recorderMu.RUnlock()
+		if rec != nil {
+			return rec
+		}
+	}
+	return observability.DefaultErrorRecorder()
 }
 
 // SetAuditService attaches an optional AuditService for recording quota policy changes.
@@ -144,7 +170,11 @@ func NewAIMeteringService(store repository.AIMeteringStore) *AIMeteringService {
 		stopCh: make(chan struct{}),
 		doneCh: make(chan struct{}),
 	}
-	observability.SafeGo(context.Background(), "ai_metering_worker", nil, svc.worker)
+	observability.SafeGo(context.Background(), "ai_metering_worker", observability.ErrorRecorderFunc(func(ctx context.Context, rec observability.ServerErrorRecord) {
+		if r := svc.getErrorRecorder(); r != nil {
+			r.RecordBackendError(ctx, rec)
+		}
+	}), svc.worker)
 	return svc
 }
 

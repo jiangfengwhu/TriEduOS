@@ -7,12 +7,14 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/config"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 )
 
 const (
@@ -2094,6 +2096,7 @@ func executeToolCallsBatch(
 		return results
 	}
 
+	allSecrets := append([]string{apiKey}, extraSecrets...)
 	limit := min(maxConcurrent, len(toolCalls))
 	sem := make(chan struct{}, limit)
 	var wg sync.WaitGroup
@@ -2102,6 +2105,61 @@ func executeToolCallsBatch(
 		wg.Add(1)
 		go func(idx int, call ToolCall) {
 			defer wg.Done()
+			defer func() {
+				if r := recover(); r != nil {
+					logCtx := ctx
+					if logCtx == nil {
+						logCtx = context.Background()
+					}
+					sanitized := SanitizeSecrets(fmt.Sprintf("%v", r), allSecrets...)
+					panicMsg := observability.RedactString(sanitized, observability.DefaultMaxMsgBytes)
+					stack := observability.RedactStack(debug.Stack(), observability.DefaultMaxStackByte)
+					reqID := observability.RequestIDFromContext(logCtx)
+
+					slog.Default().LogAttrs(logCtx, slog.LevelError, "ai_tool_batch_panic_recovered",
+						slog.String("tool", call.Name),
+						slog.String("tool_call_id", call.ID),
+						slog.Int("step", step),
+						slog.String("panic", panicMsg),
+						slog.String("stack", stack),
+					)
+
+					if rec := observability.DefaultErrorRecorder(); rec != nil {
+						rec.RecordBackendError(logCtx, observability.ServerErrorRecord{
+							RequestID:      reqID,
+							ErrorType:      "AIToolBatchPanic",
+							Message:        panicMsg,
+							Stack:          stack,
+							Route:          "ai/tool_batch/" + call.Name,
+							Role:           "system",
+							ReleaseVersion: observability.CurrentReleaseVersion(),
+							Metadata: map[string]any{
+								"tool":         call.Name,
+								"tool_call_id": call.ID,
+								"step":         step,
+							},
+						})
+					}
+
+					errText := fmt.Sprintf("tool %s panicked: %s", call.Name, panicMsg)
+					results[idx] = toolCallExecResult{
+						traceStep: ToolExecutionTraceStep{
+							Step:              step,
+							ToolCallID:        call.ID,
+							ToolName:          call.Name,
+							Arguments:         call.Arguments,
+							Error:             errText,
+							UsedReactFallback: stepUsedReact,
+						},
+						toolMsg: Message{
+							Role:       "tool",
+							ToolCallID: call.ID,
+							ToolName:   call.Name,
+							Content:    fmt.Sprintf(`{"ok":false,"error":"TOOL_EXECUTION_ERROR","message":%q}`, errText),
+						},
+					}
+				}
+			}()
 			if ctx != nil {
 				select {
 				case sem <- struct{}{}:

@@ -14,7 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
-	"golang.org/x/sync/errgroup"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 )
 
 // CommunicationRepository handles PostgreSQL persistence for notifications,
@@ -91,7 +91,7 @@ func (r *CommunicationRepository) GetBadgeSummary(
 		unreadByChild       map[string]int
 	)
 
-	g, gctx := errgroup.WithContext(ctx)
+	g, gctx := observability.SafeGroupWithContext(ctx, "comm_badge_summary")
 
 	// 1. All roles: single lightweight COUNT(*) for unread non-silent notifications.
 	g.Go(func() error {
@@ -1443,7 +1443,7 @@ func (r *CommunicationRepository) ListParentThreads(ctx context.Context, parentI
 		latestByTeacher = make(map[string]latestMsg)
 	)
 
-	g, gctx := errgroup.WithContext(ctx)
+	g, gctx := observability.SafeGroupWithContext(ctx, "comm_parent_threads")
 
 	g.Go(func() error {
 		localUnread := make(map[string]int)
@@ -1605,7 +1605,7 @@ func (r *CommunicationRepository) ListTeacherThreads(ctx context.Context, teache
 		latestMap = make(map[string]latestMsg)
 	)
 
-	g, gctx := errgroup.WithContext(ctx)
+	g, gctx := observability.SafeGroupWithContext(ctx, "comm_teacher_threads")
 
 	g.Go(func() error {
 		localUnread := make(map[string]int)

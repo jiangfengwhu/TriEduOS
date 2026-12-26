@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -78,6 +79,8 @@ type AgentHandler struct {
 	governor             *middleware.AIGovernor
 	sseKeepAliveInterval time.Duration
 	sseReconcileInterval time.Duration
+	recorderMu           sync.RWMutex
+	errorRecorder        observability.ErrorRecorder
 }
 
 func NewAgentHandler(runtime *agent.RuntimeService, authenticator *auth.Authenticator, isProd bool) *AgentHandler {
@@ -97,6 +100,28 @@ func (h *AgentHandler) SetGovernor(gov *middleware.AIGovernor) {
 		return
 	}
 	h.governor = gov
+}
+
+// SetErrorRecorder attaches an optional observability.ErrorRecorder for SSE stream errors.
+func (h *AgentHandler) SetErrorRecorder(recorder observability.ErrorRecorder) {
+	if h == nil {
+		return
+	}
+	h.recorderMu.Lock()
+	h.errorRecorder = recorder
+	h.recorderMu.Unlock()
+}
+
+func (h *AgentHandler) getErrorRecorder() observability.ErrorRecorder {
+	if h != nil {
+		h.recorderMu.RLock()
+		rec := h.errorRecorder
+		h.recorderMu.RUnlock()
+		if rec != nil {
+			return rec
+		}
+	}
+	return observability.DefaultErrorRecorder()
 }
 
 func (h *AgentHandler) governMiddleware(endpoint string) gin.HandlerFunc {
@@ -443,6 +468,56 @@ func (h *AgentHandler) streamRunEvents(c *gin.Context) {
 			if msg == "" {
 				msg = fetchErr.Error()
 			}
+			safeMsg := observability.RedactString(strings.TrimSpace(msg), observability.DefaultMaxMsgBytes)
+			observability.MarkStreamError(c, code, safeMsg)
+
+			reqID := observability.RequestIDFromGin(c)
+			route := c.FullPath()
+			if route == "" && c.Request != nil && c.Request.URL != nil {
+				route = observability.RedactURL(c.Request.URL.Path, 256)
+			}
+			method := ""
+			if c.Request != nil {
+				method = c.Request.Method
+			}
+			userRole := "anonymous"
+			schoolID := ""
+			if user != nil {
+				userRole = user.Role
+				schoolID = strings.TrimSpace(user.SchoolID)
+			}
+			slog.Default().LogAttrs(c.Request.Context(), slog.LevelError, "agent_stream_error",
+				slog.String("request_id", reqID),
+				slog.String("trace_id", reqID),
+				slog.String("method", method),
+				slog.String("route", route),
+				slog.String("user_role", userRole),
+				slog.String("school_id", schoolID),
+				slog.String("run_id", runID),
+				slog.Bool("force_sync", forceSync),
+				slog.String("error_code", code),
+				slog.String("error", safeMsg),
+			)
+			if rec := h.getErrorRecorder(); rec != nil {
+				rec.RecordBackendError(c.Request.Context(), observability.ServerErrorRecord{
+					SchoolID:       schoolID,
+					RequestID:      reqID,
+					ErrorType:      code,
+					Message:        safeMsg,
+					Route:          route,
+					Role:           userRole,
+					HTTPStatus:     c.Writer.Status(),
+					ReleaseVersion: observability.CurrentReleaseVersion(),
+					Metadata: map[string]any{
+						"stream_error": true,
+						"method":       method,
+						"run_id":       runID,
+						"force_sync":   forceSync,
+						"error_code":   code,
+					},
+				})
+			}
+
 			sse.send("error", gin.H{
 				"error": gin.H{
 					"code":    code,

@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
@@ -30,6 +31,7 @@ const (
 	defaultObsSamplingMaxPerWin   = 20
 	defaultObsSamplerMaxKeys      = 10000
 	defaultObsSamplerLazyEvicts   = 4
+	defaultObsDropWarnInterval    = 1 * time.Minute
 )
 
 var (
@@ -202,10 +204,15 @@ type ObservabilityService struct {
 	cleanupBudget      time.Duration
 	now                func() time.Time
 
-	backendCh chan repository.RecordErrorInput
-	stopCh    chan struct{}
-	stopOnce  sync.Once
-	wg        sync.WaitGroup
+	backendCh           chan repository.RecordErrorInput
+	stopCh              chan struct{}
+	stopOnce            sync.Once
+	lifecycleMu         sync.Mutex
+	stopped             bool
+	wg                  sync.WaitGroup
+	droppedBackendCount atomic.Int64
+	lastDropWarnUnix    atomic.Int64
+	dropWarnInterval    time.Duration
 }
 
 type ObservabilityOptions struct {
@@ -259,6 +266,7 @@ func NewObservabilityService(store repository.ObservabilityStore, opts Observabi
 		now:                func() time.Time { return time.Now().UTC() },
 		backendCh:          make(chan repository.RecordErrorInput, defaultObsQueueSize),
 		stopCh:             make(chan struct{}),
+		dropWarnInterval:   defaultObsDropWarnInterval,
 	}
 
 	if store != nil {
@@ -334,14 +342,26 @@ func (s *ObservabilityService) backendWorker() {
 	}
 }
 
-// Shutdown flushes and stops the async backend error worker.
+// DroppedBackendErrors returns the total number of backend error records dropped
+// due to backendCh saturation since service startup.
+func (s *ObservabilityService) DroppedBackendErrors() int64 {
+	if s == nil {
+		return 0
+	}
+	return s.droppedBackendCount.Load()
+}
+
+// Shutdown flushes and stops the async backend error worker and any tracked cleanup loop.
 func (s *ObservabilityService) Shutdown(ctx context.Context) error {
 	if s == nil {
 		return nil
 	}
+	s.lifecycleMu.Lock()
+	s.stopped = true
 	s.stopOnce.Do(func() {
 		close(s.stopCh)
 	})
+	s.lifecycleMu.Unlock()
 	done := make(chan struct{})
 	go func() {
 		s.wg.Wait()
@@ -380,9 +400,12 @@ func ComputeFingerprint(source, errorType, normalizedMessage, route string) stri
 
 // RecordBackendError implements observability.ErrorRecorder using a non-blocking bounded channel
 // so core business endpoints never stall on telemetry writes.
-func (s *ObservabilityService) RecordBackendError(_ context.Context, rec observability.ServerErrorRecord) {
+func (s *ObservabilityService) RecordBackendError(ctx context.Context, rec observability.ServerErrorRecord) {
 	if s == nil || s.store == nil {
 		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	errType := strings.TrimSpace(rec.ErrorType)
 	if errType == "" {
@@ -434,7 +457,24 @@ func (s *ObservabilityService) RecordBackendError(_ context.Context, rec observa
 	select {
 	case s.backendCh <- input:
 	default:
-		// Queue full: drop silently to protect business latency and DB connection pool
+		// Queue full: drop non-blockingly to protect business latency and DB connection pool,
+		// while tracking dropped count and emitting a rate-limited WARN log for self-observability.
+		dropped := s.droppedBackendCount.Add(1)
+		interval := s.dropWarnInterval
+		if interval <= 0 {
+			interval = defaultObsDropWarnInterval
+		}
+		nowUnix := s.now().UnixNano()
+		prev := s.lastDropWarnUnix.Load()
+		if prev == 0 || nowUnix-prev >= interval.Nanoseconds() {
+			if s.lastDropWarnUnix.CompareAndSwap(prev, nowUnix) {
+				slog.Default().LogAttrs(ctx, slog.LevelWarn, "observability_backend_queue_dropped",
+					slog.Int64("dropped_total", dropped),
+					slog.Int("queue_capacity", cap(s.backendCh)),
+					slog.String("error_type", input.ErrorType),
+				)
+			}
+		}
 	}
 }
 
@@ -673,10 +713,13 @@ func (s *ObservabilityService) RunCleanupOnce(ctx context.Context) (repository.C
 	return res, nil
 }
 
-// StartCleanupLoop launches a periodic TTL cleanup goroutine bound to ctx's lifecycle.
+// StartCleanupLoop launches a periodic TTL cleanup goroutine bound to ctx and Shutdown lifecycle.
 func (s *ObservabilityService) StartCleanupLoop(ctx context.Context, interval time.Duration) {
 	if s == nil || s.store == nil {
 		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	if interval <= 0 {
 		interval = 6 * time.Hour
@@ -685,12 +728,24 @@ func (s *ObservabilityService) StartCleanupLoop(ctx context.Context, interval ti
 	if budget <= 0 {
 		budget = defaultObsCleanupBudget
 	}
+	s.lifecycleMu.Lock()
+	if s.stopped {
+		s.lifecycleMu.Unlock()
+		return
+	}
+	s.wg.Add(1)
+	s.lifecycleMu.Unlock()
+
+	// Pass recorder=nil to prevent recursive error recording inside the observability pipeline.
 	observability.SafeGo(ctx, "observability_cleanup_loop", nil, func() {
+		defer s.wg.Done()
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
 			select {
 			case <-ctx.Done():
+				return
+			case <-s.stopCh:
 				return
 			case <-ticker.C:
 				runCtx, cancel := context.WithTimeout(ctx, budget)

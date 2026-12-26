@@ -10,7 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
-	"golang.org/x/sync/errgroup"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 )
 
 const (
@@ -236,7 +236,7 @@ func (r *SearchRepository) Search(
 	resultsByType := make(map[SearchEntityType][]SearchResultItem, len(targetTypes))
 	var mu sync.Mutex
 
-	g, gCtx := errgroup.WithContext(queryCtx)
+	g, gCtx := observability.SafeGroupWithContext(queryCtx, "global_search")
 	for _, entityType := range targetTypes {
 		et := entityType
 		g.Go(func() error {

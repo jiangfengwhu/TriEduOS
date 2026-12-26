@@ -50,6 +50,34 @@ func RequestIDMiddleware() gin.HandlerFunc {
 	}
 }
 
+const (
+	// GinStreamErrorKey flags that a streaming response (e.g. SSE) failed after
+	// HTTP 200 headers were already flushed to the client.
+	GinStreamErrorKey = "observability_stream_error"
+	// GinStreamErrorSummaryKey stores a redacted summary of the streaming error.
+	GinStreamErrorSummaryKey = "observability_stream_error_summary"
+)
+
+// MarkStreamError marks a Gin context as having encountered a post-header streaming error
+// so AccessLogMiddleware elevates the HTTP 200 access log level to ERROR.
+func MarkStreamError(c *gin.Context, code, summary string) {
+	if c == nil {
+		return
+	}
+	c.Set(GinStreamErrorKey, true)
+	cleanCode := strings.TrimSpace(code)
+	cleanSummary := RedactString(strings.TrimSpace(summary), 512)
+	combined := cleanSummary
+	if cleanCode != "" && cleanSummary != "" {
+		combined = cleanCode + ": " + cleanSummary
+	} else if cleanCode != "" {
+		combined = cleanCode
+	}
+	if combined != "" {
+		c.Set(GinStreamErrorSummaryKey, TruncateUTF8(combined, 512))
+	}
+}
+
 // AccessLogMiddleware emits a single structured JSON access log per HTTP request.
 // Healthy /api/health checks are logged at DEBUG level to avoid journald noise.
 func AccessLogMiddleware() gin.HandlerFunc {
@@ -88,12 +116,27 @@ func AccessLogMiddleware() gin.HandlerFunc {
 			)
 		}
 
+		streamErrFlag, _ := c.Get(GinStreamErrorKey)
+		hasStreamErr, _ := streamErrFlag.(bool)
+		streamErrSummary := ""
+		if hasStreamErr {
+			attrs = append(attrs, slog.Bool("stream_error", true))
+			if rawSummary, ok := c.Get(GinStreamErrorSummaryKey); ok {
+				if s, ok := rawSummary.(string); ok && strings.TrimSpace(s) != "" {
+					streamErrSummary = RedactString(s, 512)
+					attrs = append(attrs, slog.String("stream_error_summary", streamErrSummary))
+				}
+			}
+		}
+
 		if len(c.Errors) > 0 {
 			attrs = append(attrs, slog.String("error_summary", RedactString(c.Errors.String(), 512)))
+		} else if streamErrSummary != "" {
+			attrs = append(attrs, slog.String("error_summary", streamErrSummary))
 		}
 
 		level := slog.LevelInfo
-		if status >= 500 {
+		if status >= 500 || hasStreamErr {
 			level = slog.LevelError
 		} else if status >= 400 {
 			level = slog.LevelWarn

@@ -403,3 +403,138 @@ func TestSafeGoRecoversPanicAndRunsInnerDefers(t *testing.T) {
 		t.Fatalf("SafeGo log leaked secret/PII: %s", logged)
 	}
 }
+
+func TestSafeGroupRecoversPanicCancelsContextAndRecordsError(t *testing.T) {
+	buf := &syncBuffer{}
+	InitLogger("production", "info", buf)
+
+	rec := &captureRecorder{notify: make(chan struct{}, 2)}
+	ctx := WithRequestID(context.Background(), "req-safegroup-001")
+	g, gctx := SafeGroupWithContext(ctx, "gradebook_agg")
+	g.SetRecorder(rec)
+	g.SetLimit(2)
+
+	siblingCanceled := make(chan struct{})
+	g.Go(func() error {
+		<-gctx.Done()
+		close(siblingCanceled)
+		return gctx.Err()
+	})
+	g.Go(func() error {
+		panic("boom secret sk-1234567890abcdef student_name=张小明")
+	})
+
+	err := g.Wait()
+	if err == nil {
+		t.Fatal("expected SafeGroup.Wait() to return error when subtask panics")
+	}
+	if strings.Contains(err.Error(), "sk-1234567890abcdef") || strings.Contains(err.Error(), "张小明") {
+		t.Fatalf("SafeGroup error leaked secret/PII: %v", err)
+	}
+
+	select {
+	case <-siblingCanceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected sibling goroutine context to be canceled when panic occurs")
+	}
+
+	records := rec.snapshot()
+	if len(records) != 1 {
+		t.Fatalf("expected 1 recorded backend error, got %d", len(records))
+	}
+	if records[0].ErrorType != "SafeGroupPanic" || records[0].RequestID != "req-safegroup-001" {
+		t.Fatalf("unexpected SafeGroup error record: %+v", records[0])
+	}
+	if strings.Contains(records[0].Message, "sk-1234567890abcdef") || strings.Contains(records[0].Message, "张小明") {
+		t.Fatalf("SafeGroup recorded message leaked secret/PII: %+v", records[0])
+	}
+	logged := buf.String()
+	if !strings.Contains(logged, `"msg":"safegroup_panic_recovered"`) || !strings.Contains(logged, `"level":"ERROR"`) {
+		t.Fatalf("expected safegroup_panic_recovered ERROR log, got: %s", logged)
+	}
+	if strings.Contains(logged, "sk-1234567890abcdef") || strings.Contains(logged, "张小明") {
+		t.Fatalf("SafeGroup log leaked secret/PII: %s", logged)
+	}
+}
+
+func TestSafeGroupZeroValueAndDefaultErrorRecorder(t *testing.T) {
+	buf := &syncBuffer{}
+	InitLogger("production", "info", buf)
+
+	rec := &captureRecorder{}
+	prev := DefaultErrorRecorder()
+	SetDefaultErrorRecorder(rec)
+	t.Cleanup(func() { SetDefaultErrorRecorder(prev) })
+
+	var zeroGroup SafeGroup
+	zeroGroup.SetLimit(2)
+	for i := range 4 {
+		idx := i
+		zeroGroup.Go(func() error {
+			if idx == 2 {
+				panic("zero-value group panic")
+			}
+			return nil
+		})
+	}
+	if err := zeroGroup.Wait(); err == nil || !strings.Contains(err.Error(), "zero-value group panic") {
+		t.Fatalf("expected recovered panic error from zero-value SafeGroup, got: %v", err)
+	}
+	if len(rec.snapshot()) != 1 {
+		t.Fatalf("expected DefaultErrorRecorder to capture 1 panic, got %d", len(rec.snapshot()))
+	}
+
+	// NewSafeGroup without context cancellation
+	ng := NewSafeGroup(WithRequestID(context.Background(), "req-ng-1"), "student_hub")
+	ng.Go(func() error {
+		panic("non-canceling group panic")
+	})
+	if err := ng.Wait(); err == nil || !strings.Contains(err.Error(), "student_hub") {
+		t.Fatalf("expected NewSafeGroup panic error, got: %v", err)
+	}
+	records := rec.snapshot()
+	if len(records) != 2 || records[1].RequestID != "req-ng-1" {
+		t.Fatalf("expected second panic recorded with req-ng-1, got %+v", records)
+	}
+}
+
+func TestAccessLogMiddlewareElevatesStreamErrorToErrorLevel(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	buf := &syncBuffer{}
+	InitLogger("production", "info", buf)
+
+	r := gin.New()
+	r.Use(RequestIDMiddleware(), AccessLogMiddleware())
+	r.POST("/api/ai/chat", func(c *gin.Context) {
+		c.Header("Content-Type", "text/event-stream; charset=utf-8")
+		c.Status(http.StatusOK)
+		_, _ = c.Writer.WriteString("event: error\ndata: {}\n\n")
+		MarkStreamError(c, "AI_ERROR", "upstream timeout with sk-1234567890abcdef")
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/api/ai/chat", nil)
+	req.Header.Set("X-Request-ID", "req-sse-elevate-1")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected HTTP 200 SSE status, got %d", w.Code)
+	}
+	line := strings.TrimSpace(buf.String())
+	if line == "" {
+		t.Fatal("expected access log line")
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(line), &parsed); err != nil {
+		t.Fatalf("invalid JSON access log: %v (raw=%s)", err, line)
+	}
+	if parsed["level"] != "ERROR" {
+		t.Fatalf("expected access log level ERROR for stream_error, got %v (line=%s)", parsed["level"], line)
+	}
+	if parsed["stream_error"] != true {
+		t.Fatalf("expected stream_error=true in access log, got %+v", parsed)
+	}
+	if strings.Contains(line, "sk-1234567890abcdef") {
+		t.Fatalf("access log leaked API key: %s", line)
+	}
+}

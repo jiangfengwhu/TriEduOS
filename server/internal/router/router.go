@@ -65,6 +65,7 @@ func New(deps Dependencies) *gin.Engine {
 		CleanupBatchSize:   deps.Config.ObsCleanupBatchSize,
 		CleanupBudget:      deps.Config.ObsCleanupBudget,
 	})
+	observability.SetDefaultErrorRecorder(obsSvc)
 	if deps.OnObservabilityReady != nil {
 		deps.OnObservabilityReady(obsSvc)
 	}
@@ -171,8 +172,10 @@ func New(deps Dependencies) *gin.Engine {
 	// Phase 2B services
 	commSvc := service.NewCommunicationService(commRepo, classRepo, authRepo)
 	textbookSvc := service.NewTextbookService(textbookRepo, classRepo, deps.Storage)
+	textbookSvc.SetErrorRecorder(obsSvc)
 	asgSvc := service.NewAssignmentService(asgRepo, classRepo, commRepo, deps.Storage)
 	asgSvc.SetAuditService(auditSvc)
+	asgSvc.SetErrorRecorder(obsSvc)
 	if deps.OnAssignmentReady != nil {
 		deps.OnAssignmentReady(asgSvc)
 	}
@@ -198,6 +201,7 @@ func New(deps Dependencies) *gin.Engine {
 	}
 	aiMeteringSvc := service.NewAIMeteringService(aiMeteringStore)
 	aiMeteringSvc.SetAuditService(auditSvc)
+	aiMeteringSvc.SetErrorRecorder(obsSvc)
 	if !aiRegistry.HasUsageHook() {
 		aiRegistry.SetUsageHook(aiMeteringSvc.UsageHook())
 	}
@@ -260,6 +264,7 @@ func New(deps Dependencies) *gin.Engine {
 	aiHandler.SetGovernor(aiGovernor)
 	aiHandler.SetSchoolSettingsService(schoolAISvc)
 	aiHandler.SetMeteringStore(aiMeteringStore)
+	aiHandler.SetErrorRecorder(obsSvc)
 	aiAdminHandler := handler.NewAIAdminHandler(aiMeteringSvc, deps.Authenticator, isProd)
 
 	// Phase 3B Agent runtime & handler
@@ -291,6 +296,7 @@ func New(deps Dependencies) *gin.Engine {
 	}
 	agentHandler := handler.NewAgentHandler(agentRuntime, deps.Authenticator, isProd)
 	agentHandler.SetGovernor(aiGovernor)
+	agentHandler.SetErrorRecorder(obsSvc)
 	obsHandler := handler.NewObservabilityHandler(obsSvc, deps.Authenticator, isProd)
 	auditHandler := handler.NewAuditHandler(auditSvc, deps.Authenticator, isProd)
 
