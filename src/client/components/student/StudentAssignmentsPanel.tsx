@@ -1311,7 +1311,7 @@ export function StudentAssignmentsPanel({
                       {badge.label}
                     </span>
                   </div>
-                  <div className="mt-3 flex flex-wrap items-center justify-between gap-1.5 text-xs text-slate-500 tabular-nums">
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-1.5 text-xs text-[var(--ink-muted)] tabular-nums">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span>
                         {t.common.dueDate}: {formatStudentDueDateTime(asg.dueAt, locale)}
@@ -1478,9 +1478,9 @@ export function StudentAssignmentsPanel({
                   <h3 className="mt-1 text-lg font-bold text-slate-900">
                     {pick(effectiveSelected.titleZh, effectiveSelected.titleEn)}
                   </h3>
-                  <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-slate-500 tabular-nums">
+                  <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-[var(--ink-muted)] tabular-nums">
                     <span className="inline-flex items-center gap-1">
-                      <Clock className="h-3.5 w-3.5 text-slate-400" />
+                      <Clock className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
                       {t.common.dueDate}: {formatStudentDueDateTime(effectiveSelected.dueAt, locale)}
                     </span>
                     {effectiveSelected.status === "closed" && (
@@ -1814,7 +1814,7 @@ export function StudentAssignmentsPanel({
                           <div className="min-w-0">
                             <p className="font-semibold text-slate-900">{item.criterion}</p>
                             {item.description && (
-                              <p className="mt-0.5 text-[11px] text-slate-500">
+                              <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
                                 {item.description}
                               </p>
                             )}
@@ -2186,7 +2186,7 @@ export function StudentAssignmentsPanel({
                                 className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition ${
                                   isFlagged
                                     ? "border-amber-300 bg-amber-100 text-amber-800"
-                                    : "border-slate-200 bg-white text-slate-500 hover:text-amber-700"
+                                    : "border-slate-200 bg-white text-[var(--ink-muted)] hover:text-amber-700"
                                 }`}
                               >
                                 <Flag className="h-3 w-3" />
@@ -2718,7 +2718,7 @@ export function StudentAssignmentsPanel({
                   <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
                     <div>
                       {draftSavedAt && (
-                        <span className="inline-flex items-center gap-1 text-[11px] text-slate-500">
+                        <span className="inline-flex items-center gap-1 text-[11px] text-[var(--ink-muted)]">
                           <Save className="h-3 w-3 text-emerald-600" />
                           {t.loop7.draftSavedIndicator}
                         </span>

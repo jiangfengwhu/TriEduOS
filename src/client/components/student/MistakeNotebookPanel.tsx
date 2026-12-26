@@ -683,7 +683,7 @@ const MistakeFlipCard = memo(function MistakeFlipCard({
                 <button
                   type="button"
                   onClick={() => onSetRevealed(mst.id, false)}
-                  className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold text-slate-500 hover:bg-white hover:text-slate-800"
+                  className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold text-[var(--ink-muted)] hover:bg-white hover:text-slate-800"
                 >
                   <RotateCcw className="h-3 w-3" />
                   {labels.flipHideBtn}
@@ -695,7 +695,7 @@ const MistakeFlipCard = memo(function MistakeFlipCard({
       </div>
 
       <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
-        <span className="text-[11px] text-slate-400 tabular-nums">
+        <span className="text-[11px] text-[var(--ink-muted)] tabular-nums">
           {labels.practiceCountLabel}: {mst.practiceCount}
         </span>
         <div className="flex flex-wrap items-center gap-2">
@@ -719,7 +719,7 @@ const MistakeFlipCard = memo(function MistakeFlipCard({
             type="button"
             onClick={() => onEdit(mst)}
             title={locale === "en" ? "Edit mistake" : "编辑错题"}
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-[var(--role-soft)] hover:text-[var(--role-soft-ink)]"
+            className="rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-[var(--role-soft)] hover:text-[var(--role-soft-ink)]"
           >
             <Pencil className="h-4 w-4" />
           </button>
@@ -727,7 +727,7 @@ const MistakeFlipCard = memo(function MistakeFlipCard({
             type="button"
             onClick={() => onDelete(mst.id)}
             title={labels.deleteMistakeBtn}
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+            className="rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-rose-50 hover:text-rose-600"
           >
             <Trash2 className="h-4 w-4" />
           </button>
@@ -1112,7 +1112,7 @@ function ReviewClearedCelebration({
       {/* 7-Day Activity Mini Bar */}
       {stats.last7Days.length > 0 && (
         <div className="mt-4 rounded-xl border border-slate-100 bg-white/90 px-4 py-3">
-          <p className="mb-2 text-[11px] font-semibold text-slate-500">
+          <p className="mb-2 text-[11px] font-semibold text-[var(--ink-muted)]">
             {locale === "en" ? "Last 7 Days Review Activity" : "近 7 日复习频次"}
           </p>
           <div className="flex h-14 items-end justify-between gap-2">
@@ -1129,7 +1129,7 @@ function ReviewClearedCelebration({
                       style={{ height: `${heightPct}%` }}
                     />
                   </div>
-                  <span className="text-[10px] text-slate-400 tabular-nums">
+                  <span className="text-[10px] text-[var(--ink-muted)] tabular-nums">
                     {day.date.slice(5)}
                   </span>
                 </div>
@@ -2625,7 +2625,7 @@ export function MistakeNotebookPanel({
             <>
               <span aria-hidden="true" className="text-[var(--ink-muted)]">·</span>
               <span className="inline-flex items-center gap-1 text-slate-600 tabular-nums">
-                <Clock className="h-3.5 w-3.5 text-slate-400" />
+                <Clock className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
                 {locale === "en"
                   ? `Avg: ${formatElapsedDuration(reviewStats.avgElapsedMsToday, locale)}`
                   : `平均耗时 ${formatElapsedDuration(reviewStats.avgElapsedMsToday, locale)}`}
@@ -2692,7 +2692,7 @@ export function MistakeNotebookPanel({
           {showFiltersAndImport && (
           <div className="flex flex-wrap items-center gap-2">
             <div className="relative">
-              <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
+              <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-[var(--ink-muted)]" />
               <input
                 type="search"
                 value={searchQuery}
@@ -3037,7 +3037,7 @@ export function MistakeNotebookPanel({
               <button
                 type="submit"
                 disabled={saving}
-                className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                className="rounded-xl bg-[var(--role-primary)] px-4 py-2 text-xs font-semibold text-[var(--role-primary-ink)] hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
               >
                 {saving ? t.common.saving : t.common.save}
               </button>
@@ -3260,7 +3260,7 @@ export function MistakeNotebookPanel({
           }
         />
       ) : mistakes.length === 0 ? (
-        <div className="rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-500">
+        <div className="rounded-2xl border border-slate-200 bg-white p-6 text-sm text-[var(--ink-muted)]">
           {t.student.mistakesEmpty}
         </div>
       ) : (
@@ -3311,7 +3311,7 @@ export function MistakeNotebookPanel({
                 className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-left transition hover:border-emerald-300 hover:bg-emerald-50/30"
               >
                 <p className="truncate text-xs font-semibold text-slate-900">{ps.title}</p>
-                <div className="mt-1.5 flex items-center justify-between text-[11px] text-slate-500 tabular-nums">
+                <div className="mt-1.5 flex items-center justify-between text-[11px] text-[var(--ink-muted)] tabular-nums">
                   <span>{formatLocalDate(ps.createdAt, locale)}</span>
                   <span className="font-semibold text-emerald-700">
                     {ps.status === "completed"
@@ -3356,7 +3356,7 @@ export function MistakeNotebookPanel({
                 className="mt-2 max-h-40 object-contain"
               />
             )}
-            <div className="mt-4 h-20 rounded border border-dashed border-slate-300 p-2 text-[10px] text-slate-400">
+            <div className="mt-4 h-20 rounded border border-dashed border-slate-300 p-2 text-[10px] text-[var(--ink-muted)]">
               {locale === "en" ? "Workspace / Redo Area:" : "重做作答区："}
             </div>
           </div>
@@ -3387,7 +3387,7 @@ export function MistakeNotebookPanel({
               <button
                 type="button"
                 onClick={() => setEditingMistake(null)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
+                className="rounded-lg p-1 text-[var(--ink-muted)] hover:bg-slate-100"
               >
                 <X className="h-5 w-5" />
               </button>
@@ -3621,7 +3621,7 @@ export function MistakeNotebookPanel({
                   <button
                     type="submit"
                     disabled={savingEdit}
-                    className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                    className="rounded-xl bg-[var(--role-primary)] px-4 py-2 text-xs font-semibold text-[var(--role-primary-ink)] hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
                   >
                     {savingEdit ? t.common.saving : t.common.save}
                   </button>
@@ -3663,7 +3663,7 @@ export function MistakeNotebookPanel({
             type="button"
             onClick={() => setLastUndoableReview(null)}
             aria-label={locale === "en" ? "Dismiss" : "关闭"}
-            className="rounded-md p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+            className="rounded-md p-1 text-slate-300 hover:bg-slate-800 hover:text-white"
           >
             <X className="h-3.5 w-3.5" />
           </button>
