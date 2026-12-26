@@ -1472,6 +1472,10 @@ export interface TranslationDictionary {
     drawerSubtitleParent: string;
     floatingBtnLabel: string;
     shortcutHint: string;
+    expandWorkspace: string;
+    compactWorkspace: string;
+    dockPlaceholder: string;
+    dockAriaLabel: string;
     runningBadge: string;
     newSessionBtn: string;
     sessionHistoryLabel: string;

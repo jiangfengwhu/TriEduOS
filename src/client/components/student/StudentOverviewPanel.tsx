@@ -142,6 +142,8 @@ export function StudentOverviewPanel({
   // Minute-level live clock for today's schedule status & countdown (cleaned up on unmount)
   const [scheduleNow, setScheduleNow] = useState<Date>(() => new Date());
   const [showAllTodaySlots, setShowAllTodaySlots] = useState(false);
+  const [weeklyTimetableExpanded, setWeeklyTimetableExpanded] = useState(false);
+  const [classMaterialsExpanded, setClassMaterialsExpanded] = useState(false);
 
   useEffect(() => {
     const interval = setInterval(() => {
@@ -286,11 +288,11 @@ export function StudentOverviewPanel({
       {!showColdStartJoinCard && (
         <section
           data-testid="student-overview-hero"
-          className="flex flex-col justify-between gap-4 rounded-2xl border border-emerald-200/80 bg-gradient-to-r from-emerald-50/90 via-white to-teal-50/60 p-5 shadow-2xs sm:flex-row sm:items-center"
+          className="flex flex-col justify-between gap-4 rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-5 shadow-2xs sm:flex-row sm:items-center"
         >
           <div className="min-w-0 flex-1 space-y-2">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-600 px-2.5 py-0.5 text-[11px] font-bold text-white">
+              <span className="inline-flex items-center gap-1 rounded-full bg-[var(--role-primary)] px-2.5 py-0.5 text-[11px] font-bold text-[var(--role-primary-ink)]">
                 <Sparkles className="h-3 w-3" />
                 {heroAssignment
                   ? locale === "en"
@@ -306,7 +308,7 @@ export function StudentOverviewPanel({
               </span>
               <span
                 data-testid="hero-xp-badge"
-                className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[11px] font-bold text-amber-800 tabular-nums"
+                className="rounded-full border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2.5 py-0.5 text-[11px] font-bold text-[var(--tone-warning-ink)] tabular-nums"
               >
                 {heroAssignment
                   ? `+${STUDENT_XP_REWARDS.assignment} XP`
@@ -317,7 +319,7 @@ export function StudentOverviewPanel({
                       : `完成作业 +${STUDENT_XP_REWARDS.assignment} XP · 掌握错题 +${STUDENT_XP_REWARDS.mistakeReview} XP`}
               </span>
             </div>
-            <h2 className="text-base font-bold text-slate-900">
+            <h2 className="text-base font-bold text-[var(--ink-primary)]">
               {heroAssignment
                 ? pick(heroAssignment.titleZh, heroAssignment.titleEn)
                 : dueMistakeCount > 0
@@ -328,7 +330,7 @@ export function StudentOverviewPanel({
                     ? "All priority tasks are up to date"
                     : "当前优先待办已清空，可继续巩固知识图谱"}
             </h2>
-            <p className="text-xs text-slate-600">
+            <p className="text-xs text-[var(--ink-secondary)]">
               {heroAssignment
                 ? `${pick(heroAssignment.courseNameZh, heroAssignment.courseNameEn)} · ${t.common.dueDate}: ${formatLocalDate(heroAssignment.dueAt, locale)}`
                 : dueMistakeCount > 0
@@ -992,17 +994,37 @@ export function StudentOverviewPanel({
         </div>
       </div>
 
-      {/* Row 2: Weekly Class Timetable */}
-      <section className="rounded-2xl border border-[var(--student-soft-border)] bg-white p-5 shadow-2xs">
-        <div className="mb-4 flex items-center gap-2">
-          <Calendar className="h-5 w-5 text-emerald-600" />
-          <h2 className="text-base font-bold text-slate-900">{t.student.weeklyTimetableTitle}</h2>
-        </div>
+      {/* Row 2: Weekly Class Timetable (Progressive Disclosure) */}
+      <section className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] shadow-2xs">
+        <button
+          type="button"
+          data-testid="toggle-weekly-timetable"
+          onClick={() => setWeeklyTimetableExpanded((prev) => !prev)}
+          aria-expanded={weeklyTimetableExpanded}
+          className="flex w-full items-center justify-between gap-3 px-5 py-3.5 text-left transition hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+        >
+          <div className="flex items-center gap-2.5">
+            <Calendar className="h-4 w-4 text-[var(--role-primary)]" />
+            <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
+              {t.student.weeklyTimetableTitle}
+            </h2>
+            <span className="rounded-full border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)] tabular-nums">
+              {timetable.length}
+            </span>
+          </div>
+          <ChevronDown
+            className={`h-4 w-4 text-[var(--ink-muted)] transition-transform ${
+              weeklyTimetableExpanded ? "rotate-180" : ""
+            }`}
+          />
+        </button>
 
-        {timetable.length === 0 ? (
-          <EmptyState illustration="schedule" title={t.student.weeklyTimetableEmpty} compact />
-        ) : (
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+        {weeklyTimetableExpanded && (
+          <div className="border-t border-[var(--surface-border)] p-5">
+            {timetable.length === 0 ? (
+              <EmptyState illustration="schedule" title={t.student.weeklyTimetableEmpty} compact />
+            ) : (
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
             {activeWeekDays.map((day) => {
               const slots = timetable.filter((s) => s.dayOfWeek === day);
               const isTodayColumn = day === todayDow;
@@ -1094,21 +1116,43 @@ export function StudentOverviewPanel({
                 </div>
               );
             })}
+            </div>
+            )}
           </div>
         )}
       </section>
 
-      {/* Row 3: Class Materials / Lesson Resources */}
-      <section className="rounded-2xl border border-[var(--student-soft-border)] bg-white p-5 shadow-2xs">
-        <div className="mb-4 flex items-center gap-2">
-          <BookOpen className="h-5 w-5 text-emerald-600" />
-          <h2 className="text-base font-bold text-slate-900">{t.student.classMaterialsTitle}</h2>
-        </div>
+      {/* Row 3: Class Materials / Lesson Resources (Progressive Disclosure) */}
+      <section className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] shadow-2xs">
+        <button
+          type="button"
+          data-testid="toggle-class-materials"
+          onClick={() => setClassMaterialsExpanded((prev) => !prev)}
+          aria-expanded={classMaterialsExpanded}
+          className="flex w-full items-center justify-between gap-3 px-5 py-3.5 text-left transition hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+        >
+          <div className="flex items-center gap-2.5">
+            <BookOpen className="h-4 w-4 text-[var(--role-primary)]" />
+            <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
+              {t.student.classMaterialsTitle}
+            </h2>
+            <span className="rounded-full border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)] tabular-nums">
+              {materials.length + r2Materials.length}
+            </span>
+          </div>
+          <ChevronDown
+            className={`h-4 w-4 text-[var(--ink-muted)] transition-transform ${
+              classMaterialsExpanded ? "rotate-180" : ""
+            }`}
+          />
+        </button>
 
-        {materials.length === 0 && r2Materials.length === 0 ? (
-          <EmptyState illustration="assignments" title={t.student.classMaterialsEmpty} compact />
-        ) : (
-          <div className="space-y-4">
+        {classMaterialsExpanded && (
+          <div className="border-t border-[var(--surface-border)] p-5">
+            {materials.length === 0 && r2Materials.length === 0 ? (
+              <EmptyState illustration="assignments" title={t.student.classMaterialsEmpty} compact />
+            ) : (
+              <div className="space-y-4">
             {materials.map((lp) => (
               <div
                 key={lp.id}
@@ -1185,6 +1229,8 @@ export function StudentOverviewPanel({
                     <Download className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
                   </a>
                 ))}
+              </div>
+            )}
               </div>
             )}
           </div>

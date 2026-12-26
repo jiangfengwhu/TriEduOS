@@ -45,6 +45,7 @@ import { isEditableShortcutTarget } from "../lib/shortcut-utils";
 import type { GlobalSearchItem } from "../lib/search-api";
 import { useTheme, type AppearanceTheme } from "../theme/context";
 import { AccountSwitcherSection } from "./AccountSwitcherSection";
+import { GlobalAgentDock } from "./agent/GlobalAgentDock";
 import { GlobalAgentFloatingTrigger } from "./agent/GlobalAgentFloatingTrigger";
 import { NotificationCenterPopover } from "./NotificationCenterPopover";
 import { Avatar, AvatarFallback } from "./ui/Avatar";
@@ -484,85 +485,80 @@ export function AppShell({
   }
 
   const sidebarContent = (
-    <div className="space-y-3.5">
-      {/* School & Persona Card */}
-      <div className="k12-card-surface rounded-2xl p-3.5">
-        <div className="flex items-start gap-2.5">
-          <Avatar size="md" className="border-[var(--role-border)] bg-[var(--role-soft)]">
+    <div className="space-y-3">
+      {/* Unified Persona & Navigation Matte Surface */}
+      <div className="k12-card-surface rounded-2xl p-2.5">
+        <div className="flex items-center gap-2.5 px-1.5 py-1">
+          <Avatar size="sm" className="border-[var(--role-border)] bg-[var(--role-soft)]">
             <AvatarFallback className="bg-[var(--role-soft)] text-[var(--role-soft-ink)]">
               {avatarInitial}
             </AvatarFallback>
           </Avatar>
           <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <Badge variant="role">{t.roles[role]}</Badge>
+            <div className="flex items-center gap-1.5">
+              <p className="truncate text-sm font-semibold tracking-tight text-[var(--ink-primary)]">
+                {displayName}
+              </p>
               {authUser.isDemo && (
-                <Badge variant="warning" className="text-[10px]">
+                <Badge variant="warning" className="shrink-0 text-[10px]">
                   {t.auth.demoBadge}
                 </Badge>
               )}
             </div>
-            <p className="mt-1.5 truncate text-sm font-semibold tracking-tight text-[var(--ink-primary)]">
-              {displayName}
-            </p>
-            <p className="mt-0.5 truncate text-xs text-[var(--ink-muted)]">
-              {dashboard
-                ? pick(dashboard.school.name, dashboard.school.nameEn)
-                : t.brand.subtitle}
+            <p className="truncate text-[11px] text-[var(--ink-muted)]">
+              {dashboard?.currentUser.className
+                ? pick(
+                    dashboard.currentUser.className,
+                    dashboard.currentUser.classNameEn ?? dashboard.currentUser.className,
+                  )
+                : dashboard
+                  ? pick(dashboard.school.name, dashboard.school.nameEn)
+                  : t.roles[role]}
             </p>
           </div>
         </div>
-        {dashboard?.currentUser.className && (
-          <>
-            <Separator className="my-2.5" />
-            <p className="inline-block max-w-full truncate rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)]">
-              {pick(
-                dashboard.currentUser.className,
-                dashboard.currentUser.classNameEn ?? dashboard.currentUser.className,
-              )}
-            </p>
-          </>
-        )}
-      </div>
 
-      {/* Role Navigation */}
-      <nav aria-label={t.roles[role]} className="k12-card-surface rounded-2xl p-1.5">
-        <ul className="space-y-0.5">
-          {navItems.map((item) => {
-            const active = activeTab === item.id;
-            return (
-              <li key={item.id}>
-                <button
-                  type="button"
-                  aria-current={active ? "page" : undefined}
-                  onClick={() => {
-                    onChangeTab(item.id);
-                    setMobileMenuOpen(false);
-                  }}
-                  className={`flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left text-sm font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
-                    active
-                      ? navActiveAccent[role]
-                      : "border-transparent text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                  }`}
-                >
-                  <span className="flex min-w-0 items-center gap-2.5">
-                    {item.icon}
-                    <span className="truncate">{item.label}</span>
-                  </span>
-                  {typeof item.badgeCount === "number" && item.badgeCount > 0 && (
-                    <span
-                      data-testid={`nav-badge-${item.id}`}
-                      className="inline-flex min-w-[20px] shrink-0 items-center justify-center rounded-full border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--tone-danger-ink)] tabular-nums"
-                    >
-                      {item.badgeCount > 99 ? "99+" : item.badgeCount}
+        <Separator className="my-2.5" />
+
+        {/* Role Navigation */}
+        <nav aria-label={t.roles[role]}>
+          <ul className="space-y-0.5">
+            {navItems.map((item) => {
+              const active = activeTab === item.id;
+              return (
+                <li key={item.id}>
+                  <button
+                    type="button"
+                    aria-current={active ? "page" : undefined}
+                    onClick={() => {
+                      onChangeTab(item.id);
+                      setMobileMenuOpen(false);
+                    }}
+                    className={`flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left text-sm font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                      active
+                        ? navActiveAccent[role]
+                        : "border-transparent text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                    }`}
+                  >
+                    <span className="flex min-w-0 items-center gap-2.5">
+                      {item.icon}
+                      <span className="truncate">{item.label}</span>
                     </span>
-                  )}
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-      </nav>
+                    {typeof item.badgeCount === "number" && item.badgeCount > 0 && (
+                      <span
+                        data-testid={`nav-badge-${item.id}`}
+                        className="inline-flex min-w-[20px] shrink-0 items-center justify-center rounded-full border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--tone-danger-ink)] tabular-nums"
+                      >
+                        {item.badgeCount > 99 ? "99+" : item.badgeCount}
+                      </span>
+                    )}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </nav>
+      </div>
 
       {/* Mobile Drawer Footer Utilities (Appearance + Language + Account Security + Sign Out) */}
       <div className="space-y-2 border-t border-[var(--surface-border)] pt-3 lg:hidden">
@@ -734,20 +730,12 @@ export function AppShell({
                 {role === "parent" && <HeartHandshake className="h-4 w-4 sm:h-5 sm:w-5" />}
               </div>
               <div className="min-w-0">
-                <div className="flex items-center gap-2">
-                  <span
-                    data-testid="topbar-brand-name"
-                    className="shrink-0 whitespace-nowrap text-sm font-bold tracking-tight text-[var(--ink-primary)] sm:text-base"
-                  >
-                    {t.brand.name}
-                  </span>
-                  <span className="hidden shrink-0 rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap text-[var(--role-soft-ink)] 2xl:inline-block">
-                    {t.brand.k12Badge}
-                  </span>
-                </div>
-                <p className="hidden truncate text-xs text-[var(--ink-muted)] 2xl:block">
-                  {t.brand.subtitle}
-                </p>
+                <span
+                  data-testid="topbar-brand-name"
+                  className="shrink-0 whitespace-nowrap text-sm font-bold tracking-tight text-[var(--ink-primary)] sm:text-base"
+                >
+                  {t.brand.name}
+                </span>
               </div>
             </div>
           </div>
@@ -827,7 +815,7 @@ export function AppShell({
               title={`${t.shortcutHelp.triggerLabel} (?)`}
               aria-label={`${t.shortcutHelp.triggerLabel} (?)`}
               aria-keyshortcuts="?"
-              className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)] transition hover:border-[var(--role-border)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] sm:inline-flex"
+              className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-transparent text-[var(--ink-muted)] transition hover:border-[var(--surface-border)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] sm:inline-flex"
             >
               <HelpCircle className="h-3.5 w-3.5" />
             </button>
@@ -841,7 +829,7 @@ export function AppShell({
                       ? "Timed quiz in progress — AI assistant locked"
                       : "限时测验进行中，AI 助手已锁定"
                   }
-                  className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-2.5 text-xs font-semibold whitespace-nowrap text-amber-800"
+                  className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2.5 text-xs font-semibold whitespace-nowrap text-[var(--tone-warning-ink)]"
                 >
                   <Lock className="h-3.5 w-3.5 shrink-0" />
                   <span className="hidden sm:inline">
@@ -862,12 +850,12 @@ export function AppShell({
               onClick={onOpenAIModal}
               title={t.ai.friendlyEngineName}
               aria-label={t.ai.friendlyEngineName}
-              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 text-xs font-medium whitespace-nowrap text-[var(--ink-secondary)] transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] sm:h-auto sm:px-3 sm:py-1.5"
+              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl border border-transparent px-2 text-xs font-medium whitespace-nowrap text-[var(--ink-secondary)] transition hover:border-[var(--surface-border)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] sm:px-2.5"
             >
               {providerIsReady && (
-                <span className="h-2 w-2 rounded-full bg-[var(--tone-success-ink)]" />
+                <span className="h-1.5 w-1.5 rounded-full bg-[var(--tone-success-ink)]" />
               )}
-              <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--role-soft-ink)]" />
+              <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
               <span className="hidden xl:inline">{t.ai.friendlyEngineName}</span>
             </button>
 
@@ -1210,7 +1198,7 @@ export function AppShell({
         <main
           id="main-content"
           tabIndex={-1}
-          className="min-w-0 flex-1 pb-16 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface-canvas)] sm:pb-12"
+          className="min-w-0 flex-1 pb-24 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface-canvas)]"
         >
           <WorkspaceBreadcrumbs
             role={role}
@@ -1237,6 +1225,17 @@ export function AppShell({
           {children}
         </main>
       </div>
+
+      {/* Floating Bottom-Center AI Command Dock */}
+      {agentActions && agentShell && (
+        <GlobalAgentDock
+          contextLabel={
+            activeEntityLabel ??
+            navItems.find((item) => item.id === activeTab)?.label ??
+            t.roles[role]
+          }
+        />
+      )}
 
       {/* Global ⌘K Command Center Dialog (Lazy-loaded on open) */}
       {commandCenterOpen && (

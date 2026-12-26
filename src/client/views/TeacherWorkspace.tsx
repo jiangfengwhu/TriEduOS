@@ -377,7 +377,7 @@ export function TeacherWorkspace({
       : (dashboard.classes as ClassLifecycleSummary[]);
 
   // Collapsible header metrics state
-  const [overviewStatsExpanded, setOverviewStatsExpanded] = useState<boolean>(true);
+  const [overviewStatsExpanded, setOverviewStatsExpanded] = useState<boolean>(false);
   const [subtabStatsExpanded, setSubtabStatsExpanded] = useState<boolean>(false);
 
   // Sub-tab state for Classes, Grading & Admin
@@ -1078,7 +1078,7 @@ export function TeacherWorkspace({
               </button>
             </div>
           </div>
-          {overviewStatsExpanded && (
+          {overviewStatsExpanded ? (
             <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
               <StatCard label={t.teacher.statClasses} value={String(dashboard.stats.primaryCount)} />
               <StatCard
@@ -1090,6 +1090,21 @@ export function TeacherWorkspace({
                 label={t.teacher.statAnnouncements}
                 value={String(dashboard.stats.quaternaryCount)}
               />
+            </div>
+          ) : (
+            <div className="mt-3 flex flex-wrap items-center gap-2 text-xs font-medium text-white/90 tabular-nums">
+              <span className="rounded-full bg-white/15 px-2.5 py-0.5">
+                {t.teacher.statClasses} {dashboard.stats.primaryCount}
+              </span>
+              <span className="rounded-full bg-white/15 px-2.5 py-0.5">
+                {t.teacher.statAssignments} {dashboard.stats.secondaryCount}
+              </span>
+              <span className="rounded-full bg-white/15 px-2.5 py-0.5">
+                {t.teacher.statAttendance} {dashboard.stats.tertiaryValue}
+              </span>
+              <span className="rounded-full bg-white/15 px-2.5 py-0.5">
+                {t.teacher.statAnnouncements} {dashboard.stats.quaternaryCount}
+              </span>
             </div>
           )}
         </section>
@@ -1281,10 +1296,10 @@ export function TeacherWorkspace({
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div>
-                          <p className="text-sm font-semibold text-slate-900">
+                          <p className="text-sm font-semibold text-[var(--ink-primary)]">
                             {pick(asg.titleZh, asg.titleEn)}
                           </p>
-                          <p className="mt-0.5 text-xs text-slate-500">
+                          <p className="mt-0.5 text-xs text-[var(--ink-secondary)]">
                             {pick(asg.courseNameZh, asg.courseNameEn)}
                           </p>
                         </div>
