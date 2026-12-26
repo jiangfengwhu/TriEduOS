@@ -22,7 +22,8 @@ func TestWave20B_ClassCollaboratorsLifecycleAndCSVExport(t *testing.T) {
 	assistantID, assistantToken, _ := env.registerUser("w20b.ta@trieduos.edu", "SecurePass123!", "助教王老师", "teacher")
 	stu1ID, stu1Token, _ := env.registerUser("w20b.stu1@trieduos.edu", "SecurePass123!", "=SUM(1,2)同学", "student")
 	_, stu2Token, _ := env.registerUser("w20b.stu2@trieduos.edu", "SecurePass123!", "正常同学", "student")
-	_, adminToken, _ := env.registerUser("w20b.admin@trieduos.edu", "SecurePass123!", "教务主任", "admin")
+	adminActor := seedSecUser(t, env, "usr_w20b_admin", auth.DefaultSchoolID, "w20b.admin@trieduos.edu", "SecurePass123!", "admin", "教务主任")
+	adminToken := adminActor.Token
 
 	// Also insert a cross-school teacher to verify strict school_id isolation.
 	otherSchoolID := "sch_w20b_other"
