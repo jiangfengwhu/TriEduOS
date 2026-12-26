@@ -299,6 +299,25 @@ func (p *GeminiProvider) resolveParams(req ChatRequest) (apiKey, model, baseURL 
 	return apiKey, model, baseURL, nil
 }
 
+// stripGeminiStructuredOutputConfig 在上游不支持 responseMimeType/responseSchema 返回 400 时剥离对应字段。
+func stripGeminiStructuredOutputConfig(body map[string]any) bool {
+	genCfg, ok := body["generationConfig"].(map[string]any)
+	if !ok {
+		return false
+	}
+	_, hasMime := genCfg["responseMimeType"]
+	_, hasSchema := genCfg["responseSchema"]
+	if !hasMime && !hasSchema {
+		return false
+	}
+	delete(genCfg, "responseMimeType")
+	delete(genCfg, "responseSchema")
+	if len(genCfg) == 0 {
+		delete(body, "generationConfig")
+	}
+	return true
+}
+
 func (p *GeminiProvider) Chat(ctx context.Context, req ChatRequest) (InvocationResult, error) {
 	apiKey, model, baseURL, err := p.resolveParams(req)
 	if err != nil {
@@ -318,21 +337,10 @@ func (p *GeminiProvider) Chat(ctx context.Context, req ChatRequest) (InvocationR
 	}
 	var data geminiResponsePayload
 	if err := doAIJSONRequest(ctx, reqCfg, &data); err != nil {
-		if genCfg, ok := body["generationConfig"].(map[string]any); ok {
-			_, hasMime := genCfg["responseMimeType"]
-			_, hasSchema := genCfg["responseSchema"]
-			if (hasMime || hasSchema) && isUpstreamBadRequest(err) && !IsContextLengthExceededError(err) {
-				delete(genCfg, "responseMimeType")
-				delete(genCfg, "responseSchema")
-				if len(genCfg) == 0 {
-					delete(body, "generationConfig")
-				}
-				reqCfg.Body = body
-				if retryErr := doAIJSONRequest(ctx, reqCfg, &data); retryErr != nil {
-					return InvocationResult{}, retryErr
-				}
-			} else {
-				return InvocationResult{}, err
+		if isUpstreamBadRequest(err) && !IsContextLengthExceededError(err) && stripGeminiStructuredOutputConfig(body) {
+			reqCfg.Body = body
+			if retryErr := doAIJSONRequest(ctx, reqCfg, &data); retryErr != nil {
+				return InvocationResult{}, retryErr
 			}
 		} else {
 			return InvocationResult{}, err
@@ -388,25 +396,37 @@ func (p *GeminiProvider) ChatStream(ctx context.Context, req ChatRequest, onDelt
 	}
 
 	endpoint := fmt.Sprintf("%s/models/%s:streamGenerateContent?alt=sse&key=%s", baseURL, url.PathEscape(model), url.QueryEscape(apiKey))
-	resp, err := doAIStreamRequest(ctx, aiHTTPRequest{
+	body := p.buildRequestBody(req)
+	reqCfg := aiHTTPRequest{
 		Client:       p.client,
 		Endpoint:     endpoint,
-		Body:         p.buildRequestBody(req),
+		Body:         body,
 		Secret:       apiKey,
 		ExtraSecrets: []string{p.apiKey},
 		ErrorLabel:   "Gemini API error",
 		Retry:        p.retryPolicy,
-	})
+	}
+	resp, err := doAIStreamRequest(ctx, reqCfg)
 	if err != nil {
-		return InvocationResult{}, err
+		if isUpstreamBadRequest(err) && !IsContextLengthExceededError(err) && stripGeminiStructuredOutputConfig(body) {
+			reqCfg.Body = body
+			resp, err = doAIStreamRequest(ctx, reqCfg)
+		}
+		if err != nil {
+			return InvocationResult{}, err
+		}
 	}
 	defer resp.Body.Close()
+
+	bufferLeadingText := shouldBufferToolLeadingText(req.Tools, req.ToolChoice)
+	var bufferedDeltas []string
+	var toolCalls []ToolCall
 
 	secrets := collectRequestSecrets(apiKey, []string{p.apiKey})
 	var sb strings.Builder
 	var pt, ct, tt, cachedTokens, reasoningTokens int
 	var ttftMs int64
-	finishReason := "stop"
+	rawFinishReason := ""
 	err = consumeSSEStream(ctx, resp.Body, "Gemini stream error", func(eventType, dataStr string) error {
 		var chunk geminiResponsePayload
 		if err := json.Unmarshal([]byte(dataStr), &chunk); err != nil {
@@ -447,16 +467,32 @@ func (p *GeminiProvider) ChatStream(ctx context.Context, req ChatRequest, onDelt
 		}
 		if len(chunk.Candidates) > 0 {
 			if chunk.Candidates[0].FinishReason != "" {
-				finishReason = mapGeminiFinishReason(chunk.Candidates[0].FinishReason, false)
+				rawFinishReason = chunk.Candidates[0].FinishReason
 			}
 			for _, part := range chunk.Candidates[0].Content.Parts {
+				if part.FunctionCall != nil && strings.TrimSpace(part.FunctionCall.Name) != "" {
+					args, rawArgs := parseToolCallArgs(part.FunctionCall.Args)
+					toolCalls = append(toolCalls, ToolCall{
+						ID:           fmt.Sprintf("gemini_tc_%d_%s", len(toolCalls), RandomHex(4)),
+						Name:         strings.TrimSpace(part.FunctionCall.Name),
+						Arguments:    args,
+						RawArguments: rawArgs,
+					})
+					if bufferLeadingText && len(bufferedDeltas) > 0 {
+						bufferedDeltas = nil
+					}
+				}
 				if part.Text != "" {
 					if ttftMs == 0 {
 						ttftMs = elapsedTTFTMs(streamStartedAt)
 					}
 					sb.WriteString(part.Text)
-					if onDelta != nil {
-						onDelta(part.Text)
+					if onDelta != nil && len(toolCalls) == 0 {
+						if bufferLeadingText {
+							bufferedDeltas = append(bufferedDeltas, part.Text)
+						} else {
+							onDelta(part.Text)
+						}
 					}
 				}
 			}
@@ -465,7 +501,7 @@ func (p *GeminiProvider) ChatStream(ctx context.Context, req ChatRequest, onDelt
 	})
 	if err != nil {
 		partialReply := strings.TrimSpace(sb.String())
-		if partialReply != "" || pt > 0 || ct > 0 || tt > 0 || cachedTokens > 0 || reasoningTokens > 0 || ttftMs > 0 {
+		if partialReply != "" || pt > 0 || ct > 0 || tt > 0 || cachedTokens > 0 || reasoningTokens > 0 || ttftMs > 0 || len(toolCalls) > 0 {
 			effectiveTT := tt
 			if ct <= 0 && partialReply != "" {
 				effectiveTT = 0
@@ -480,10 +516,16 @@ func (p *GeminiProvider) ChatStream(ctx context.Context, req ChatRequest, onDelt
 	}
 
 	reply := strings.TrimSpace(sb.String())
-	if reply == "" {
+	if reply == "" && len(toolCalls) == 0 {
 		return InvocationResult{}, fmt.Errorf("Gemini returned an empty response")
 	}
-	res := buildInvocationResult(reply, model, req.Messages, pt, ct, tt, nil, finishReason)
+	if bufferLeadingText && len(toolCalls) == 0 && onDelta != nil {
+		for _, delta := range bufferedDeltas {
+			onDelta(delta)
+		}
+	}
+	finishReason := mapGeminiFinishReason(rawFinishReason, len(toolCalls) > 0)
+	res := buildInvocationResult(reply, model, req.Messages, pt, ct, tt, toolCalls, finishReason)
 	res.TTFTMs = ttftMs
 	res.CachedTokens = cachedTokens
 	res.ReasoningTokens = reasoningTokens

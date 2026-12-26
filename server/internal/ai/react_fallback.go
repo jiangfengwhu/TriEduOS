@@ -153,8 +153,9 @@ func BuildReactPromptMessages(messages []Message, tools []ToolDefinition, toolCh
 			role = "assistant"
 		}
 		converted = append(converted, Message{
-			Role:    role,
-			Content: msg.Content,
+			Role:         role,
+			Content:      msg.Content,
+			ImageDataURL: msg.ImageDataURL,
 		})
 	}
 
