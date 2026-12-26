@@ -2,12 +2,14 @@ package router
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/config"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
 )
 
@@ -53,12 +55,23 @@ func TestRouterHealthRequestIDAndCORSHeaders(t *testing.T) {
 		t.Fatalf("expected Access-Control-Expose-Headers to contain X-Request-ID, got %q", exposeHeaders)
 	}
 
-	// 2. Upstream valid X-Request-ID is echoed verbatim
+	// 2. Upstream valid X-Request-ID is echoed verbatim and health JSON exposes releaseVersion
+	prevBuildVer := observability.BuildVersion
+	observability.BuildVersion = "a1b2c3d4e5f6"
+	t.Cleanup(func() { observability.BuildVersion = prevBuildVer })
+
 	req2 := httptest.NewRequest(http.MethodGet, "/api/health", nil)
 	req2.Header.Set("X-Request-ID", "nginx-req-20261225")
 	w2 := httptest.NewRecorder()
 	engine.ServeHTTP(w2, req2)
 	if got := w2.Header().Get("X-Request-ID"); got != "nginx-req-20261225" {
 		t.Fatalf("expected upstream X-Request-ID echoed, got %q", got)
+	}
+	var healthResp HealthResponse
+	if err := json.Unmarshal(w2.Body.Bytes(), &healthResp); err != nil {
+		t.Fatalf("unmarshal /api/health response: %v", err)
+	}
+	if healthResp.ReleaseVersion != "a1b2c3d4e5f6" {
+		t.Fatalf("expected health releaseVersion=a1b2c3d4e5f6, got %q", healthResp.ReleaseVersion)
 	}
 }

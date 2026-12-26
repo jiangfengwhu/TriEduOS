@@ -62,10 +62,13 @@ type ClientIngestResult struct {
 	RequestID string `json:"requestId,omitempty"`
 }
 
-// ErrorGroupDetailResponse pairs an error group with its recent sampled events.
+// ErrorGroupDetailResponse pairs an error group with its paginated sampled events.
 type ErrorGroupDetailResponse struct {
-	Group  repository.ObservabilityErrorGroup   `json:"group"`
-	Events []repository.ObservabilityErrorEvent `json:"events"`
+	Group        repository.ObservabilityErrorGroup   `json:"group"`
+	Events       []repository.ObservabilityErrorEvent `json:"events"`
+	EventsTotal  int64                                `json:"eventsTotal"`
+	EventsLimit  int                                  `json:"eventsLimit"`
+	EventsOffset int                                  `json:"eventsOffset"`
 }
 
 type sampleWindowState struct {
@@ -548,9 +551,6 @@ func (s *ObservabilityService) IngestClientErrors(
 				evReqID = ""
 			}
 		}
-		if evReqID == "" {
-			evReqID = requestID
-		}
 
 		occurredAt := s.now()
 		sampleEvent := s.sampler.ShouldSample("frontend:"+safeSchoolID+":"+fp, occurredAt)
@@ -632,9 +632,29 @@ func (s *ObservabilityService) ListErrorGroups(ctx context.Context, filter repos
 	return s.store.ListErrorGroups(ctx, filter)
 }
 
+// SummarizeErrorGroups returns full aggregate KPI statistics matching the filter.
+func (s *ObservabilityService) SummarizeErrorGroups(ctx context.Context, filter repository.ErrorGroupFilter) (repository.ErrorGroupSummary, error) {
+	if s == nil || s.store == nil {
+		return repository.ErrorGroupSummary{}, nil
+	}
+	return s.store.SummarizeErrorGroups(ctx, filter)
+}
+
 // GetErrorGroupDetail returns a single error group along with its recent sampled events,
 // strictly enforcing school-level tenant isolation (cross-school lookup returns 404).
 func (s *ObservabilityService) GetErrorGroupDetail(ctx context.Context, schoolID, groupID string, eventLimit int) (*ErrorGroupDetailResponse, error) {
+	return s.GetErrorGroupDetailScoped(ctx, schoolID, false, groupID, eventLimit, 0)
+}
+
+// GetErrorGroupDetailScoped returns a single error group along with paginated sampled events,
+// allowing system-level (school_id = "") records only when allowSystemScope is explicitly true.
+func (s *ObservabilityService) GetErrorGroupDetailScoped(
+	ctx context.Context,
+	schoolID string,
+	allowSystemScope bool,
+	groupID string,
+	eventLimit, eventOffset int,
+) (*ErrorGroupDetailResponse, error) {
 	if s == nil || s.store == nil {
 		return nil, apierror.NotFound("ERROR_GROUP_NOT_FOUND", "Error group not found")
 	}
@@ -642,26 +662,115 @@ func (s *ObservabilityService) GetErrorGroupDetail(ctx context.Context, schoolID
 	if err != nil {
 		return nil, err
 	}
+	if group == nil {
+		return nil, apierror.NotFound("ERROR_GROUP_NOT_FOUND", "Error group not found")
+	}
 	trimmedSchool := strings.TrimSpace(schoolID)
-	if group == nil || (trimmedSchool != "" && group.SchoolID != trimmedSchool) {
+	if group.SchoolID == "" {
+		if !allowSystemScope {
+			return nil, apierror.Forbidden("SYSTEM_OBSERVABILITY_FORBIDDEN", "当前管理员未获得系统与认证前异常诊断授权")
+		}
+	} else if trimmedSchool != "" && group.SchoolID != trimmedSchool {
 		return nil, apierror.NotFound("ERROR_GROUP_NOT_FOUND", "Error group not found")
 	}
 	if eventLimit <= 0 || eventLimit > 100 {
 		eventLimit = 20
 	}
-	events, _, err := s.store.ListErrorEvents(ctx, repository.ErrorEventFilter{
-		SchoolID: trimmedSchool,
-		GroupID:  group.ID,
-		Limit:    eventLimit,
-		Offset:   0,
-	})
+	if eventOffset < 0 {
+		eventOffset = 0
+	}
+	evFilter := repository.ErrorEventFilter{
+		GroupID: group.ID,
+		Limit:   eventLimit,
+		Offset:  eventOffset,
+	}
+	if group.SchoolID == "" {
+		evFilter.Scope = repository.ErrorScopeSystem
+	} else {
+		evFilter.Scope = repository.ErrorScopeSchool
+		evFilter.SchoolID = group.SchoolID
+	}
+	events, eventsTotal, err := s.store.ListErrorEvents(ctx, evFilter)
 	if err != nil {
 		return nil, err
 	}
 	return &ErrorGroupDetailResponse{
-		Group:  *group,
-		Events: events,
+		Group:        *group,
+		Events:       events,
+		EventsTotal:  eventsTotal,
+		EventsLimit:  eventLimit,
+		EventsOffset: eventOffset,
 	}, nil
+}
+
+// UpdateErrorGroupStatus transitions an error group between open, resolved, and ignored
+// while enforcing school isolation and explicit system-scope authorization.
+func (s *ObservabilityService) UpdateErrorGroupStatus(
+	ctx context.Context,
+	schoolID string,
+	allowSystemScope bool,
+	groupID, newStatus, actorID, resolvedInRelease string,
+) (*repository.ObservabilityErrorGroup, *repository.ObservabilityErrorGroup, error) {
+	if s == nil || s.store == nil {
+		return nil, nil, apierror.NotFound("ERROR_GROUP_NOT_FOUND", "Error group not found")
+	}
+	status := strings.ToLower(strings.TrimSpace(newStatus))
+	switch status {
+	case repository.ErrorGroupStatusOpen, repository.ErrorGroupStatusResolved, repository.ErrorGroupStatusIgnored:
+	default:
+		return nil, nil, apierror.BadRequest("INVALID_STATUS", "Status must be one of: open, resolved, ignored")
+	}
+
+	group, err := s.store.GetErrorGroupByID(ctx, strings.TrimSpace(groupID))
+	if err != nil {
+		return nil, nil, err
+	}
+	if group == nil {
+		return nil, nil, apierror.NotFound("ERROR_GROUP_NOT_FOUND", "Error group not found")
+	}
+	trimmedSchool := strings.TrimSpace(schoolID)
+	if group.SchoolID == "" {
+		if !allowSystemScope {
+			return nil, nil, apierror.Forbidden("SYSTEM_OBSERVABILITY_FORBIDDEN", "当前管理员未获得系统与认证前异常诊断授权")
+		}
+	} else if trimmedSchool != "" && group.SchoolID != trimmedSchool {
+		return nil, nil, apierror.NotFound("ERROR_GROUP_NOT_FOUND", "Error group not found")
+	}
+
+	var resolvedAt *time.Time
+	resolvedBy := ""
+	resolvedRel := ""
+	switch status {
+	case repository.ErrorGroupStatusOpen:
+		resolvedAt = nil
+		resolvedBy = ""
+		resolvedRel = ""
+	case repository.ErrorGroupStatusResolved:
+		now := s.now()
+		resolvedAt = &now
+		resolvedBy = observability.TruncateUTF8(strings.TrimSpace(actorID), 128)
+		resolvedRel = observability.TruncateUTF8(strings.TrimSpace(resolvedInRelease), 64)
+		if resolvedRel == "" {
+			resolvedRel = strings.TrimSpace(group.ReleaseVersion)
+		}
+		if resolvedRel == "" {
+			resolvedRel = observability.CurrentReleaseVersion()
+		}
+	case repository.ErrorGroupStatusIgnored:
+		now := s.now()
+		resolvedAt = &now
+		resolvedBy = observability.TruncateUTF8(strings.TrimSpace(actorID), 128)
+		resolvedRel = ""
+	}
+
+	updated, err := s.store.UpdateErrorGroupStatus(ctx, group.ID, status, resolvedBy, resolvedRel, resolvedAt)
+	if err != nil {
+		return nil, nil, err
+	}
+	if updated == nil {
+		return nil, nil, apierror.NotFound("ERROR_GROUP_NOT_FOUND", "Error group not found")
+	}
+	return group, updated, nil
 }
 
 // ListErrorEvents returns paginated error events filtered by requestId, groupId, source, release, route, role, or time window.

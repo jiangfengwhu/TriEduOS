@@ -301,6 +301,12 @@ func New(deps Dependencies) *gin.Engine {
 	agentHandler.SetGovernor(aiGovernor)
 	agentHandler.SetErrorRecorder(obsSvc)
 	obsHandler := handler.NewObservabilityHandler(obsSvc, deps.Authenticator, isProd)
+	obsHandler.SetSystemScopeAccess(
+		deps.Config.ObsAllowSystemScope,
+		deps.Config.ObsSystemAdminEmails,
+		deps.Config.ObsSystemAdminUserIDs,
+	)
+	obsHandler.SetAuditService(auditSvc)
 	auditHandler := handler.NewAuditHandler(auditSvc, deps.Authenticator, isProd)
 
 	var searchStore repository.SearchStore = deps.SearchStore

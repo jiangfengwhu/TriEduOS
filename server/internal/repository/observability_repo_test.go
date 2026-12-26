@@ -125,3 +125,130 @@ func TestObservabilityRepository_RecordErrorBatch_Postgres(t *testing.T) {
 		t.Fatalf("expected parent merged into affectedRoles, got %+v", updated.AffectedRoles)
 	}
 }
+
+func TestObservabilityRepository_ScopeTriageAutoReopenAndSummary_Postgres(t *testing.T) {
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL not set; skipping PostgreSQL integration test")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatalf("pgxpool.New: %v", err)
+	}
+	defer pool.Close()
+
+	if _, err := db.RunMigrations(ctx, pool, ""); err != nil {
+		t.Fatalf("RunMigrations: %v", err)
+	}
+
+	suffix := ai.RandomHex(4)
+	schoolA := "sch_obs_a_" + suffix
+	schoolB := "sch_obs_b_" + suffix
+	sysFP := "fp_sys_" + suffix
+	aFP := "fp_a_" + suffix
+	bFP := "fp_b_" + suffix
+	defer func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM observability_error_events WHERE school_id IN ($1, $2) OR event_id LIKE $3`, schoolA, schoolB, "evt_triage_"+suffix+"%")
+		_, _ = pool.Exec(context.Background(), `DELETE FROM observability_error_groups WHERE school_id IN ($1, $2) OR fingerprint = $3`, schoolA, schoolB, sysFP)
+	}()
+
+	repo := NewObservabilityRepository(pool)
+	now := time.Now().UTC()
+
+	// 1. Seed system (""), schoolA, schoolB errors
+	sysGID, err := repo.RecordError(ctx, RecordErrorInput{
+		SchoolID: "", Fingerprint: sysFP, Source: "frontend", ErrorType: "LoginCrash",
+		NormalizedMessage: "login failed", Message: "login failed", Route: "/login",
+		ReleaseVersion: "rel_2026_1", Role: "anonymous", EventID: "evt_triage_" + suffix + "_sys",
+		SampleEvent: true, OccurredAt: now,
+	})
+	if err != nil || sysGID == "" {
+		t.Fatalf("RecordError(system): gid=%q err=%v", sysGID, err)
+	}
+	aGID, err := repo.RecordError(ctx, RecordErrorInput{
+		SchoolID: schoolA, Fingerprint: aFP, Source: "backend", ErrorType: "TimeoutError",
+		NormalizedMessage: "timeout", Message: "timeout", Route: "/api/classes",
+		ReleaseVersion: "rel_2026_1", Role: "teacher", EventID: "evt_triage_" + suffix + "_a",
+		RequestID: "req_" + suffix + "_a", SampleEvent: true, OccurredAt: now.Add(time.Second),
+	})
+	if err != nil || aGID == "" {
+		t.Fatalf("RecordError(schoolA): gid=%q err=%v", aGID, err)
+	}
+	if _, err := repo.RecordError(ctx, RecordErrorInput{
+		SchoolID: schoolB, Fingerprint: bFP, Source: "backend", ErrorType: "OtherSchoolErr",
+		NormalizedMessage: "other", Message: "other", Route: "/api/classes",
+		ReleaseVersion: "rel_2026_1", Role: "teacher", EventID: "evt_triage_" + suffix + "_b",
+		SampleEvent: true, OccurredAt: now.Add(2 * time.Second),
+	}); err != nil {
+		t.Fatalf("RecordError(schoolB): %v", err)
+	}
+
+	// 2. Scope=all for schoolA must include schoolA + system, and NEVER schoolB
+	allGroups, allTotal, err := repo.ListErrorGroups(ctx, ErrorGroupFilter{
+		SchoolID: schoolA, Scope: ErrorScopeAll, ReleaseVersion: "rel_2026_1", Limit: 1, Offset: 0,
+	})
+	if err != nil || allTotal < 2 || len(allGroups) != 1 {
+		t.Fatalf("ListErrorGroups(scope=all, limit=1): total=%d len=%d err=%v", allTotal, len(allGroups), err)
+	}
+	for _, g := range allGroups {
+		if g.SchoolID == schoolB {
+			t.Fatalf("cross-school group leaked into scope=all: %+v", g)
+		}
+	}
+
+	// 3. Full summary must reflect all matching groups even when limit=1
+	summary, err := repo.SummarizeErrorGroups(ctx, ErrorGroupFilter{
+		SchoolID: schoolA, Scope: ErrorScopeAll, ReleaseVersion: "rel_2026_1", Limit: 1,
+	})
+	if err != nil {
+		t.Fatalf("SummarizeErrorGroups failed: %v", err)
+	}
+	if summary.TotalGroups < 2 || summary.FrontendGroups < 1 || summary.BackendGroups < 1 || summary.LatestRelease != "rel_2026_1" {
+		t.Fatalf("unexpected SummarizeErrorGroups result: %+v", summary)
+	}
+
+	// 4. EventID lookup under scope=system
+	sysEvents, sysEvTotal, err := repo.ListErrorEvents(ctx, ErrorEventFilter{
+		SchoolID: schoolA, Scope: ErrorScopeSystem, EventID: "evt_triage_" + suffix + "_sys",
+	})
+	if err != nil || sysEvTotal != 1 || len(sysEvents) != 1 || sysEvents[0].RequestID != "" {
+		t.Fatalf("expected 1 system event by eventId with empty requestId, got total=%d events=%+v err=%v", sysEvTotal, sysEvents, err)
+	}
+
+	// 5. Resolve schoolA group at rel_2026_1 -> same release occurrence stays resolved -> new release auto-reopens!
+	resolvedTime := now.Add(3 * time.Second)
+	resolvedGrp, err := repo.UpdateErrorGroupStatus(ctx, aGID, ErrorGroupStatusResolved, "usr_admin_a", "rel_2026_1", &resolvedTime)
+	if err != nil || resolvedGrp == nil || resolvedGrp.Status != ErrorGroupStatusResolved || resolvedGrp.ResolvedInRelease != "rel_2026_1" {
+		t.Fatalf("UpdateErrorGroupStatus(resolved) failed: grp=%+v err=%v", resolvedGrp, err)
+	}
+
+	// Same release: must remain resolved
+	if _, err := repo.RecordError(ctx, RecordErrorInput{
+		SchoolID: schoolA, Fingerprint: aFP, Source: "backend", ErrorType: "TimeoutError",
+		NormalizedMessage: "timeout", Message: "timeout same release", Route: "/api/classes",
+		ReleaseVersion: "rel_2026_1", Role: "teacher", SampleEvent: false, OccurredAt: now.Add(4 * time.Second),
+	}); err != nil {
+		t.Fatalf("RecordError(same release): %v", err)
+	}
+	sameRelGrp, err := repo.GetErrorGroupByID(ctx, aGID)
+	if err != nil || sameRelGrp == nil || sameRelGrp.Status != ErrorGroupStatusResolved {
+		t.Fatalf("expected group to stay resolved on same release, got %+v err=%v", sameRelGrp, err)
+	}
+
+	// New release: must auto-reopen to open and clear resolved metadata
+	if _, err := repo.RecordError(ctx, RecordErrorInput{
+		SchoolID: schoolA, Fingerprint: aFP, Source: "backend", ErrorType: "TimeoutError",
+		NormalizedMessage: "timeout", Message: "timeout new release", Route: "/api/classes",
+		ReleaseVersion: "rel_2026_2", Role: "teacher", SampleEvent: false, OccurredAt: now.Add(5 * time.Second),
+	}); err != nil {
+		t.Fatalf("RecordError(new release): %v", err)
+	}
+	reopenedGrp, err := repo.GetErrorGroupByID(ctx, aGID)
+	if err != nil || reopenedGrp == nil || reopenedGrp.Status != ErrorGroupStatusOpen || reopenedGrp.ResolvedAt != "" || reopenedGrp.ResolvedInRelease != "" {
+		t.Fatalf("expected group to auto-reopen on new release, got %+v err=%v", reopenedGrp, err)
+	}
+}

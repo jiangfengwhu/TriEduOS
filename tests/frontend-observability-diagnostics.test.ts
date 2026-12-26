@@ -7,6 +7,8 @@ import { AgentCardErrorBoundary } from "../src/client/components/agent/AgentCard
 import {
   AdminErrorDiagnosticsPanel,
   computeTimeRangeFromPreset,
+  formatSanitizedMetadata,
+  resolveTraceLookupQuery,
   summarizeErrorGroups,
 } from "../src/client/components/teacher/AdminErrorDiagnosticsPanel";
 import { InlineErrorAlert } from "../src/client/components/ui/InlineErrorAlert";
@@ -17,6 +19,7 @@ import {
   fetchObservabilityErrorEventsApi,
   fetchObservabilityErrorGroupDetailApi,
   fetchObservabilityErrorGroupsApi,
+  updateObservabilityErrorGroupStatusApi,
   type ObservabilityErrorGroup,
 } from "../src/client/lib/api";
 import {
@@ -417,5 +420,121 @@ describe("Wave 13: Frontend observability, byte-chunking, boundaries & admin dia
 
     // Verify AppShell no longer mounts detached LazyGlobalAgentDrawer
     expect(shellSrc).not.toContain("<LazyGlobalAgentDrawer");
+  });
+
+  it("supports scope, status, eventId, detail offset, and PATCH triage status API calls", async () => {
+    const calls: Array<{ url: string; method?: string; body?: string }> = [];
+    globalThis.fetch = vi.fn().mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      calls.push({ url, method: init?.method, body: init?.body ? String(init.body) : undefined });
+      if (init?.method === "PATCH") {
+        return new Response(
+          JSON.stringify({ group: { id: "grp_1", status: "resolved", resolvedInRelease: "abc123456789" } }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/groups/grp_1")) {
+        return new Response(
+          JSON.stringify({
+            group: { id: "grp_1", errorType: "TypeError", affectedRoles: ["teacher"], occurrenceCount: 3, status: "open" },
+            events: [],
+            eventsTotal: 45,
+            eventsLimit: 20,
+            eventsOffset: 20,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/events")) {
+        return new Response(
+          JSON.stringify({ events: [], total: 0, limit: 20, offset: 20 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          groups: [],
+          total: 25,
+          limit: 20,
+          offset: 0,
+          summary: {
+            totalGroups: 25,
+            totalOccurrences: 120,
+            frontendGroups: 15,
+            backendGroups: 10,
+            latestRelease: "abc123456789",
+          },
+          canAccessSystemScope: true,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }) as unknown as typeof fetch;
+
+    const groupsRes = await fetchObservabilityErrorGroupsApi({
+      scope: "all",
+      status: "open",
+      releaseVersion: "abc123456789",
+    });
+    expect(groupsRes.canAccessSystemScope).toBe(true);
+    expect(groupsRes.summary?.totalOccurrences).toBe(120);
+
+    await fetchObservabilityErrorGroupDetailApi("grp_1", 20, undefined, 20);
+    await fetchObservabilityErrorEventsApi({ scope: "system", eventId: "evt_login_001", offset: 20 });
+    const patchRes = await updateObservabilityErrorGroupStatusApi("grp_1", {
+      status: "resolved",
+      resolvedInRelease: "abc123456789",
+    });
+
+    expect(calls[0]?.url).toContain("scope=all");
+    expect(calls[0]?.url).toContain("status=open");
+    expect(calls[1]?.url).toContain("/v1/observability/errors/groups/grp_1?limit=20&offset=20");
+    expect(calls[2]?.url).toContain("scope=system");
+    expect(calls[2]?.url).toContain("eventId=evt_login_001");
+    expect(calls[2]?.url).toContain("offset=20");
+    expect(calls[3]?.method).toBe("PATCH");
+    expect(calls[3]?.body).toContain('"status":"resolved"');
+    expect(patchRes.group.status).toBe("resolved");
+  });
+
+  it("auto-detects evt_ vs req_ trace IDs, redacts metadata safely, and renders scope/status controls", () => {
+    expect(resolveTraceLookupQuery("evt_abc123", "auto")).toEqual({
+      eventId: "evt_abc123",
+      kind: "eventId",
+    });
+    expect(resolveTraceLookupQuery("req_xyz789", "auto")).toEqual({
+      requestId: "req_xyz789",
+      kind: "requestId",
+    });
+    expect(resolveTraceLookupQuery("custom_id", "eventId")).toEqual({
+      eventId: "custom_id",
+      kind: "eventId",
+    });
+
+    const formatted = formatSanitizedMetadata({
+      componentStack: "  at LoginForm (app.js:12) token=secret_abc123",
+      activeTab: "classes",
+      method: "POST",
+      durationMs: 412,
+      apiKey: "sk-should-be-redacted",
+      retryCount: 2,
+    });
+    expect(formatted).not.toBeNull();
+    expect(formatted?.activeTab).toBe("classes");
+    expect(formatted?.method).toBe("POST");
+    expect(formatted?.durationMs).toBe("412");
+    expect(formatted?.componentStack).toContain("LoginForm");
+    expect(formatted?.componentStack).not.toContain("secret_abc123");
+    expect(formatted?.extras.find((x) => x.key === "apiKey")?.value).toBe("[REDACTED]");
+    expect(formatted?.extras.find((x) => x.key === "retryCount")?.value).toBe("2");
+
+    const html = renderToStaticMarkup(
+      createElement(I18nProvider, null, createElement(AdminErrorDiagnosticsPanel, { isAdmin: true })),
+    );
+    expect(html).toContain('data-testid="diagnostics-scope-select"');
+    expect(html).toContain('data-testid="diagnostics-status-select"');
+    expect(html).toContain('data-testid="diagnostics-trace-mode-select"');
+    expect(html).toContain('data-testid="diagnostics-kpi-total-occurrences"');
+    expect(html).toContain("系统与认证前异常");
+    expect(html).toContain("活跃未处理 (open)");
   });
 });

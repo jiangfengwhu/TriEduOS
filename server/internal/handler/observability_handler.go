@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -21,7 +22,11 @@ const maxTelemetryBodyBytes = 32 * 1024 // 32 KiB
 
 type ObservabilityHandler struct {
 	baseHandler
-	svc *service.ObservabilityService
+	svc                *service.ObservabilityService
+	auditSvc           *service.AuditService
+	allowSystemScope   bool
+	systemAdminEmails  map[string]struct{}
+	systemAdminUserIDs map[string]struct{}
 }
 
 func NewObservabilityHandler(
@@ -35,6 +40,37 @@ func NewObservabilityHandler(
 	}
 }
 
+// SetSystemScopeAccess configures explicit authorization rules for viewing/triaging
+// system and pre-auth errors (school_id = ""). By default, system scope is disabled.
+func (h *ObservabilityHandler) SetSystemScopeAccess(allowAllAdmins bool, allowedEmails, allowedUserIDs []string) {
+	h.allowSystemScope = allowAllAdmins
+	if len(allowedEmails) > 0 {
+		h.systemAdminEmails = make(map[string]struct{}, len(allowedEmails))
+		for _, e := range allowedEmails {
+			if normalized := strings.ToLower(strings.TrimSpace(e)); normalized != "" {
+				h.systemAdminEmails[normalized] = struct{}{}
+			}
+		}
+	} else {
+		h.systemAdminEmails = nil
+	}
+	if len(allowedUserIDs) > 0 {
+		h.systemAdminUserIDs = make(map[string]struct{}, len(allowedUserIDs))
+		for _, id := range allowedUserIDs {
+			if normalized := strings.TrimSpace(id); normalized != "" {
+				h.systemAdminUserIDs[normalized] = struct{}{}
+			}
+		}
+	} else {
+		h.systemAdminUserIDs = nil
+	}
+}
+
+// SetAuditService attaches the security audit logger for error group triage mutations.
+func (h *ObservabilityHandler) SetAuditService(auditSvc *service.AuditService) {
+	h.auditSvc = auditSvc
+}
+
 func (h *ObservabilityHandler) RegisterRoutes(api *gin.RouterGroup) {
 	v1 := api.Group("/v1")
 	{
@@ -44,6 +80,7 @@ func (h *ObservabilityHandler) RegisterRoutes(api *gin.RouterGroup) {
 		{
 			adminObs.GET("/groups", h.listErrorGroups)
 			adminObs.GET("/groups/:groupId", h.getErrorGroupDetail)
+			adminObs.PATCH("/groups/:groupId", h.updateErrorGroupStatus)
 			adminObs.GET("/events", h.listErrorEvents)
 		}
 	}
@@ -122,6 +159,56 @@ func (h *ObservabilityHandler) ingestClientErrors(c *gin.Context) {
 	c.JSON(http.StatusAccepted, res)
 }
 
+func (h *ObservabilityHandler) canAccessSystemScope(user *auth.AuthUser) bool {
+	if user == nil || user.Role != "admin" {
+		return false
+	}
+	if h.allowSystemScope {
+		return true
+	}
+	if id := strings.TrimSpace(user.ID); id != "" && len(h.systemAdminUserIDs) > 0 {
+		if _, ok := h.systemAdminUserIDs[id]; ok {
+			return true
+		}
+	}
+	if email := strings.ToLower(strings.TrimSpace(user.Email)); email != "" && len(h.systemAdminEmails) > 0 {
+		if _, ok := h.systemAdminEmails[email]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func parseObservabilityScope(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", repository.ErrorScopeSchool:
+		return repository.ErrorScopeSchool, nil
+	case repository.ErrorScopeSystem:
+		return repository.ErrorScopeSystem, nil
+	case repository.ErrorScopeAll:
+		return repository.ErrorScopeAll, nil
+	default:
+		return "", apierror.BadRequest("INVALID_SCOPE", "Invalid 'scope' parameter (expected school, system, or all)")
+	}
+}
+
+func parseObservabilityStatus(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		return "", nil
+	case "all":
+		return "all", nil
+	case repository.ErrorGroupStatusOpen:
+		return repository.ErrorGroupStatusOpen, nil
+	case repository.ErrorGroupStatusResolved:
+		return repository.ErrorGroupStatusResolved, nil
+	case repository.ErrorGroupStatusIgnored:
+		return repository.ErrorGroupStatusIgnored, nil
+	default:
+		return "", apierror.BadRequest("INVALID_STATUS", "Invalid 'status' parameter (expected open, resolved, ignored, or all)")
+	}
+}
+
 func (h *ObservabilityHandler) requireAdminSchoolID(c *gin.Context) (string, bool) {
 	user := h.currentUser(c)
 	if user == nil || user.Role != "admin" {
@@ -136,9 +223,34 @@ func (h *ObservabilityHandler) requireAdminSchoolID(c *gin.Context) (string, boo
 	return schoolID, true
 }
 
-func (h *ObservabilityHandler) listErrorGroups(c *gin.Context) {
-	schoolID, ok := h.requireAdminSchoolID(c)
+func (h *ObservabilityHandler) requireAdminScopedAccess(c *gin.Context, rawScope string) (user *auth.AuthUser, schoolID, scope string, canSystem bool, ok bool) {
+	schoolID, ok = h.requireAdminSchoolID(c)
 	if !ok {
+		return nil, "", "", false, false
+	}
+	user = h.currentUser(c)
+	canSystem = h.canAccessSystemScope(user)
+	var err error
+	scope, err = parseObservabilityScope(rawScope)
+	if err != nil {
+		h.writeError(c, err)
+		return nil, "", "", false, false
+	}
+	if (scope == repository.ErrorScopeSystem || scope == repository.ErrorScopeAll) && !canSystem {
+		h.writeError(c, apierror.Forbidden("SYSTEM_OBSERVABILITY_FORBIDDEN", "当前管理员未获得系统与认证前异常诊断授权"))
+		return nil, "", "", false, false
+	}
+	return user, schoolID, scope, canSystem, true
+}
+
+func (h *ObservabilityHandler) listErrorGroups(c *gin.Context) {
+	_, schoolID, scope, canSystem, ok := h.requireAdminScopedAccess(c, c.Query("scope"))
+	if !ok {
+		return
+	}
+	statusFilter, err := parseObservabilityStatus(c.Query("status"))
+	if err != nil {
+		h.writeError(c, err)
 		return
 	}
 	fromTime, err := parseOptionalRFC3339(c.Query("from"))
@@ -154,6 +266,8 @@ func (h *ObservabilityHandler) listErrorGroups(c *gin.Context) {
 
 	filter := repository.ErrorGroupFilter{
 		SchoolID:       schoolID,
+		Scope:          scope,
+		Status:         statusFilter,
 		Source:         strings.TrimSpace(c.Query("source")),
 		ReleaseVersion: strings.TrimSpace(c.Query("releaseVersion")),
 		Route:          strings.TrimSpace(c.Query("route")),
@@ -166,12 +280,23 @@ func (h *ObservabilityHandler) listErrorGroups(c *gin.Context) {
 	}
 
 	groups, total, err := h.svc.ListErrorGroups(c.Request.Context(), filter)
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+	summary, err := h.svc.SummarizeErrorGroups(c.Request.Context(), filter)
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
 	h.writeJSON(c, http.StatusOK, gin.H{
-		"groups": groups,
-		"total":  total,
-		"limit":  filter.Limit,
-		"offset": filter.Offset,
-	}, err)
+		"groups":               groups,
+		"total":                total,
+		"limit":                filter.Limit,
+		"offset":               filter.Offset,
+		"summary":              summary,
+		"canAccessSystemScope": canSystem,
+	}, nil)
 }
 
 func (h *ObservabilityHandler) getErrorGroupDetail(c *gin.Context) {
@@ -179,14 +304,86 @@ func (h *ObservabilityHandler) getErrorGroupDetail(c *gin.Context) {
 	if !ok {
 		return
 	}
+	canSystem := h.canAccessSystemScope(h.currentUser(c))
 	groupID := strings.TrimSpace(c.Param("groupId"))
 	limit := parseQueryIntBounded(c.Query("limit"), 20, 1, 100)
-	detail, err := h.svc.GetErrorGroupDetail(c.Request.Context(), schoolID, groupID, limit)
+	offset := parseQueryIntBounded(c.Query("offset"), 0, 0, 100000)
+	detail, err := h.svc.GetErrorGroupDetailScoped(c.Request.Context(), schoolID, canSystem, groupID, limit, offset)
 	h.writeJSON(c, http.StatusOK, detail, err)
 }
 
-func (h *ObservabilityHandler) listErrorEvents(c *gin.Context) {
+func (h *ObservabilityHandler) updateErrorGroupStatus(c *gin.Context) {
 	schoolID, ok := h.requireAdminSchoolID(c)
+	if !ok {
+		return
+	}
+	user := h.currentUser(c)
+	canSystem := h.canAccessSystemScope(user)
+	groupID := strings.TrimSpace(c.Param("groupId"))
+
+	var req struct {
+		Status            string `json:"status"`
+		ResolvedInRelease string `json:"resolvedInRelease"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		h.writeError(c, apierror.BadRequest("INVALID_JSON", "Request body must be valid JSON"))
+		return
+	}
+
+	before, updated, err := h.svc.UpdateErrorGroupStatus(
+		c.Request.Context(),
+		schoolID,
+		canSystem,
+		groupID,
+		req.Status,
+		user.ID,
+		req.ResolvedInRelease,
+	)
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+
+	if h.auditSvc != nil && before != nil && updated != nil {
+		auditSchoolID := updated.SchoolID
+		if auditSchoolID == "" {
+			auditSchoolID = schoolID
+		}
+		if auditErr := h.auditSvc.Record(c.Request.Context(), service.AuditRecordInput{
+			SchoolID:     auditSchoolID,
+			ActorID:      user.ID,
+			ActorRole:    user.Role,
+			Action:       "observability.error_group.status_update",
+			ResourceType: "observability_error_group",
+			ResourceID:   updated.ID,
+			BeforeSnapshot: map[string]any{
+				"schoolId":          before.SchoolID,
+				"status":            before.Status,
+				"resolvedInRelease": before.ResolvedInRelease,
+			},
+			AfterSnapshot: map[string]any{
+				"schoolId":          updated.SchoolID,
+				"status":            updated.Status,
+				"resolvedBy":        updated.ResolvedBy,
+				"resolvedAt":        updated.ResolvedAt,
+				"resolvedInRelease": updated.ResolvedInRelease,
+			},
+		}); auditErr != nil {
+			slog.WarnContext(c.Request.Context(), "observability_group_status_audit_failed",
+				slog.String("group_id", updated.ID),
+				slog.String("actor_id", user.ID),
+				slog.String("error", observability.RedactString(auditErr.Error(), 256)),
+			)
+		}
+	}
+
+	h.writeJSON(c, http.StatusOK, gin.H{
+		"group": updated,
+	}, nil)
+}
+
+func (h *ObservabilityHandler) listErrorEvents(c *gin.Context) {
+	_, schoolID, scope, _, ok := h.requireAdminScopedAccess(c, c.Query("scope"))
 	if !ok {
 		return
 	}
@@ -203,6 +400,8 @@ func (h *ObservabilityHandler) listErrorEvents(c *gin.Context) {
 
 	filter := repository.ErrorEventFilter{
 		SchoolID:       schoolID,
+		Scope:          scope,
+		EventID:        strings.TrimSpace(c.Query("eventId")),
 		RequestID:      strings.TrimSpace(c.Query("requestId")),
 		GroupID:        strings.TrimSpace(c.Query("groupId")),
 		Source:         strings.TrimSpace(c.Query("source")),
