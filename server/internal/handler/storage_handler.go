@@ -35,6 +35,7 @@ func NewStorageHandler(storageSvc *service.StorageService, authenticator *auth.A
 func (h *StorageHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.POST("/storage/upload", h.authenticator.RequireAuth(), h.Upload)
 	api.GET("/storage/download", h.authenticator.RequireAuth(), h.Download)
+	api.HEAD("/storage/download", h.authenticator.RequireAuth(), h.Download)
 }
 
 func (h *StorageHandler) Upload(c *gin.Context) {

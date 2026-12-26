@@ -17,6 +17,7 @@ import {
   MapPin,
   MessageSquare,
   PenLine,
+  Plus,
   Search,
   ShieldCheck,
   Sparkles,
@@ -42,11 +43,13 @@ import type {
   TextbookDocumentItem,
   TextbookProgressResponse,
   TextbookSummary,
+  WorkbenchTextbookItem,
   WorkspaceRole,
 } from "../../../shared/types";
 import { useAgentContextBridge } from "../../agent/useAgentContextBridge";
 import { useI18n } from "../../i18n/context";
 import {
+  addWorkbenchTextbooks,
   deleteDocumentApi,
   deleteTextbookBinding,
   fetchCurriculumRegions,
@@ -55,9 +58,11 @@ import {
   fetchTextbookBindings,
   fetchTextbookDetail,
   fetchTextbooks,
+  fetchWorkbenchTextbooks,
   generateChapterPractice,
   openBuiltinTextbookReaderApi,
   registerAndParseDocumentApi,
+  removeWorkbenchTextbook,
   submitPracticeAnswers,
   updateStudentChapterProgress,
   upsertTextbookBinding,
@@ -233,10 +238,25 @@ export function TextbookLibraryPanel({
   const confirm = useConfirm();
   const detailRef = useRef<HTMLDivElement | null>(null);
   const practiceModalTitleId = useId();
+  const catalogModalTitleId = useId();
 
+  // Converged role workbench state (default view)
+  const [workbenchItems, setWorkbenchItems] = useState<WorkbenchTextbookItem[]>([]);
+  const [loadingWorkbench, setLoadingWorkbench] = useState(true);
+  const [workbenchError, setWorkbenchError] = useState<string | null>(null);
+  const [workbenchSearchQuery, setWorkbenchSearchQuery] = useState("");
+  const [workbenchSubjectFilter, setWorkbenchSubjectFilter] = useState("");
+  const [workbenchHasPdfOnly, setWorkbenchHasPdfOnly] = useState(false);
+
+  // Full public catalog modal state (loaded lazily only when opened)
+  const [catalogModalOpen, setCatalogModalOpen] = useState(false);
   const [regions, setRegions] = useState<CurriculumRegionItem[]>([]);
   const [textbooks, setTextbooks] = useState<TextbookSummary[]>([]);
   const [facets, setFacets] = useState<TextbookCatalogFacets | null>(null);
+  const [selectedCatalogIds, setSelectedCatalogIds] = useState<Set<string>>(() => new Set());
+  const [shelfActionBusyId, setShelfActionBusyId] = useState<string | null>(null);
+  const [batchAddingBusy, setBatchAddingBusy] = useState(false);
+
   const [bindings, setBindings] = useState<ClassTextbookBindingItem[]>([]);
   const [selectedTextbookId, setSelectedTextbookId] = useState<string>("");
   const [detail, setDetail] = useState<TextbookDetailResponse | null>(initialDetail);
@@ -277,7 +297,7 @@ export function TextbookLibraryPanel({
   const [openingReaderId, setOpeningReaderId] = useState<string | null>(null);
   const [activeReader, setActiveReader] = useState<ActiveReaderSession | null>(null);
 
-  const [loadingCatalog, setLoadingCatalog] = useState(true);
+  const [loadingCatalog, setLoadingCatalog] = useState(false);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
@@ -343,6 +363,34 @@ export function TextbookLibraryPanel({
     }
   }, [classes, targetClassId]);
 
+  const loadWorkbench = useCallback(
+    async (signal?: AbortSignal) => {
+      setLoadingWorkbench(true);
+      setWorkbenchError(null);
+      try {
+        const res = await fetchWorkbenchTextbooks(
+          role === "parent" && studentId ? { studentId } : undefined,
+          signal,
+        );
+        if (signal?.aborted) return;
+        const items = res.items ?? [];
+        setWorkbenchItems(items);
+        setSelectedTextbookId((prev) => {
+          if (prev && items.some((it) => it.textbook.id === prev)) return prev;
+          if (prev && initialTextbookId && prev === initialTextbookId) return prev;
+          return items[0]?.textbook.id ?? "";
+        });
+      } catch (err) {
+        if (isAbortError(err) || signal?.aborted) return;
+        setWorkbenchItems([]);
+        setWorkbenchError(getLocalizedErrorMessage(err, t, t.common.loadFailed));
+      } finally {
+        if (!signal?.aborted) setLoadingWorkbench(false);
+      }
+    },
+    [initialTextbookId, role, studentId, t],
+  );
+
   const loadBindings = useCallback(
     async (signal?: AbortSignal) => {
       try {
@@ -362,6 +410,13 @@ export function TextbookLibraryPanel({
 
   useEffect(() => {
     const controller = new AbortController();
+    void loadWorkbench(controller.signal);
+    return () => controller.abort();
+  }, [loadWorkbench]);
+
+  useEffect(() => {
+    if (!catalogModalOpen || regions.length > 0) return;
+    const controller = new AbortController();
     void fetchCurriculumRegions(controller.signal)
       .then((res) => {
         if (!controller.signal.aborted) setRegions(res.regions);
@@ -370,7 +425,7 @@ export function TextbookLibraryPanel({
         if (!isAbortError(err) && !controller.signal.aborted) setRegions([]);
       });
     return () => controller.abort();
-  }, []);
+  }, [catalogModalOpen, regions.length]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -469,6 +524,7 @@ export function TextbookLibraryPanel({
         parsed.document,
         ...prev.filter((d) => d.id !== parsed.document.id),
       ]);
+      void loadWorkbench();
       setFeedback({
         type: "ok",
         text:
@@ -530,10 +586,6 @@ export function TextbookLibraryPanel({
         if (signal?.aborted) return;
         setTextbooks(res.textbooks);
         if (res.facets) setFacets(res.facets);
-        setSelectedTextbookId((prev) => {
-          if (prev && res.textbooks.some((item) => item.id === prev)) return prev;
-          return res.textbooks[0]?.id ?? "";
-        });
       } catch (err) {
         if (isAbortError(err) || signal?.aborted) return;
         setTextbooks([]);
@@ -558,13 +610,14 @@ export function TextbookLibraryPanel({
   const prevSearchQueryRef = useRef(searchQuery);
 
   useEffect(() => {
+    if (!catalogModalOpen) return;
     const controller = new AbortController();
+    const isInitialLoad = !hasLoadedCatalogOnceRef.current;
     const searchChanged = prevSearchQueryRef.current !== searchQuery;
-    prevSearchQueryRef.current = searchQuery;
-    const isInitialEmptyMount = !hasLoadedCatalogOnceRef.current && searchQuery.trim() === "";
     hasLoadedCatalogOnceRef.current = true;
+    prevSearchQueryRef.current = searchQuery;
 
-    if (isInitialEmptyMount || !searchChanged) {
+    if (isInitialLoad || !searchChanged) {
       void loadCatalog(controller.signal);
       return () => {
         controller.abort();
@@ -578,7 +631,7 @@ export function TextbookLibraryPanel({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [loadCatalog, searchQuery]);
+  }, [catalogModalOpen, loadCatalog, searchQuery]);
 
   const loadDetail = useCallback(
     async (tbId: string, signal?: AbortSignal) => {
@@ -616,6 +669,139 @@ export function TextbookLibraryPanel({
   }, [selectedTextbookId, loadDetail]);
 
   const boundTextbookIds = useMemo(() => new Set(bindings.map((b) => b.textbookId)), [bindings]);
+  const workbenchTextbookIds = useMemo(
+    () => new Set(workbenchItems.map((it) => it.textbook.id)),
+    [workbenchItems],
+  );
+  const shelfTextbookIds = useMemo(
+    () =>
+      new Set(
+        workbenchItems
+          .filter((it) => it.sources.includes("shelf"))
+          .map((it) => it.textbook.id),
+      ),
+    [workbenchItems],
+  );
+
+  const workbenchSubjects = useMemo(() => {
+    const map = new Map<string, { code: string; zh: string; en: string; count: number }>();
+    for (const item of workbenchItems) {
+      const tb = item.textbook;
+      const existing = map.get(tb.subjectCode);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        map.set(tb.subjectCode, {
+          code: tb.subjectCode,
+          zh: tb.subjectZh,
+          en: tb.subjectEn,
+          count: 1,
+        });
+      }
+    }
+    return Array.from(map.values());
+  }, [workbenchItems]);
+
+  const filteredWorkbenchItems = useMemo(() => {
+    const q = workbenchSearchQuery.trim().toLowerCase();
+    return workbenchItems.filter((item) => {
+      const tb = item.textbook;
+      if (workbenchHasPdfOnly && !tb.hasPdf) return false;
+      if (workbenchSubjectFilter && tb.subjectCode !== workbenchSubjectFilter) return false;
+      if (!q) return true;
+      const hay = [
+        tb.titleZh,
+        tb.titleEn,
+        tb.subjectZh,
+        tb.subjectEn,
+        tb.publisher,
+        tb.editionName,
+        ...item.bindings.map((b) => `${b.className} ${b.classNameEn}`),
+      ]
+        .join(" ")
+        .toLowerCase();
+      return hay.includes(q);
+    });
+  }, [workbenchHasPdfOnly, workbenchItems, workbenchSearchQuery, workbenchSubjectFilter]);
+
+  async function handleAddToWorkbench(textbookIds: string[]) {
+    const uniqueIds = Array.from(new Set(textbookIds.filter(Boolean)));
+    if (uniqueIds.length === 0) return;
+    if (uniqueIds.length === 1) {
+      setShelfActionBusyId(uniqueIds[0]);
+    } else {
+      setBatchAddingBusy(true);
+    }
+    setFeedback(null);
+    try {
+      await addWorkbenchTextbooks({ textbookIds: uniqueIds });
+      await loadWorkbench();
+      setSelectedCatalogIds((prev) => {
+        const next = new Set(prev);
+        for (const id of uniqueIds) next.delete(id);
+        return next;
+      });
+      if (!selectedTextbookId && uniqueIds[0]) {
+        setSelectedTextbookId(uniqueIds[0]);
+      }
+      toast.success(t.textbooks.addedToWorkbenchSuccess);
+    } catch (err) {
+      const msg = getLocalizedErrorMessage(err, t, t.common.loadFailed);
+      toast.error(msg);
+      setFeedback({ type: "err", text: msg });
+    } finally {
+      setShelfActionBusyId(null);
+      setBatchAddingBusy(false);
+    }
+  }
+
+  async function handleRemoveFromWorkbench(item: WorkbenchTextbookItem) {
+    const tb = item.textbook;
+    const title = pick(tb.titleZh, tb.titleEn);
+    const ok = await confirm({
+      title: t.textbooks.removeFromWorkbenchConfirmTitle,
+      description: t.textbooks.removeFromWorkbenchConfirmDesc.replace("{title}", title),
+      variant: "danger",
+    });
+    if (!ok) return;
+    setShelfActionBusyId(tb.id);
+    setFeedback(null);
+    try {
+      await removeWorkbenchTextbook(tb.id);
+      await loadWorkbench();
+      toast.success(t.textbooks.removedFromWorkbenchSuccess);
+    } catch (err) {
+      const msg = getLocalizedErrorMessage(err, t, t.common.loadFailed);
+      toast.error(msg);
+      setFeedback({ type: "err", text: msg });
+    } finally {
+      setShelfActionBusyId(null);
+    }
+  }
+
+  async function handleBindCatalogTextbook(tb: TextbookSummary) {
+    if (!targetClassId) return;
+    setShelfActionBusyId(tb.id);
+    setFeedback(null);
+    try {
+      await upsertTextbookBinding({
+        classId: targetClassId,
+        textbookId: tb.id,
+        subjectCode: tb.subjectCode,
+      });
+      await Promise.all([loadBindings(), loadWorkbench()]);
+      if (!selectedTextbookId) {
+        setSelectedTextbookId(tb.id);
+      }
+      toast.success(t.textbooks.boundSuccess);
+    } catch (err) {
+      const msg = getLocalizedErrorMessage(err, t, t.textbooks.bindFailed);
+      toast.error(msg);
+      setFeedback({ type: "err", text: msg });
+    } finally {
+      setShelfActionBusyId(null);
+    }
+  }
 
   const existingSameSubjectBinding = useMemo(() => {
     if (role !== "teacher" || !detail || !targetClassId) return null;
@@ -665,7 +851,7 @@ export function TextbookLibraryPanel({
   useEffect(() => {
     if (!initialTextbookId && !initialSubjectCode) return;
     if (initialSubjectCode) {
-      setSubjectFilter(initialSubjectCode);
+      setWorkbenchSubjectFilter(initialSubjectCode);
     }
     if (initialTextbookId) {
       setSelectedTextbookId(initialTextbookId);
@@ -692,7 +878,7 @@ export function TextbookLibraryPanel({
         textbookId: detail.textbook.id,
         subjectCode: detail.textbook.subjectCode,
       });
-      await loadBindings();
+      await Promise.all([loadBindings(), loadWorkbench()]);
       setFeedback({ type: "ok", text: t.textbooks.boundSuccess });
     } catch (err) {
       setFeedback({
@@ -716,7 +902,7 @@ export function TextbookLibraryPanel({
     setFeedback(null);
     try {
       await deleteTextbookBinding(binding.id);
-      await loadBindings();
+      await Promise.all([loadBindings(), loadWorkbench()]);
       setFeedback({ type: "ok", text: t.textbooks.unboundSuccess });
     } catch (err) {
       setFeedback({
@@ -746,12 +932,19 @@ export function TextbookLibraryPanel({
         ? t.textbooks.boundBannerTitleStudent
         : t.textbooks.boundBannerTitleParent;
 
-  const boundBannerEmptyCopy =
+  const workbenchHeaderTitle =
     role === "teacher"
-      ? t.textbooks.boundBannerEmpty
+      ? t.textbooks.workbenchTitleTeacher
       : role === "student"
-        ? t.textbooks.boundBannerEmptyStudent
-        : t.textbooks.boundBannerEmptyParent;
+        ? t.textbooks.workbenchTitleStudent
+        : t.textbooks.workbenchTitleParent;
+
+  const workbenchHeaderSubtitle =
+    role === "teacher"
+      ? t.textbooks.workbenchSubtitleTeacher
+      : role === "student"
+        ? t.textbooks.workbenchSubtitleStudent
+        : t.textbooks.workbenchSubtitleParent;
 
   const loadStudentProgress = useCallback(
     async (textbookId: string, signal?: AbortSignal) => {
@@ -1024,6 +1217,25 @@ export function TextbookLibraryPanel({
     );
   }
 
+  const workbenchEmptyDesc =
+    role === "teacher"
+      ? t.textbooks.workbenchEmptyTeacher
+      : role === "parent"
+        ? t.textbooks.workbenchEmptyParent
+        : t.textbooks.workbenchEmptyStudent;
+
+  const toggleCatalogSelection = (tbId: string) => {
+    setSelectedCatalogIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(tbId)) {
+        next.delete(tbId);
+      } else {
+        next.add(tbId);
+      }
+      return next;
+    });
+  };
+
   return (
     <div className="space-y-5">
       {/* Compact Role-Aware Matte Header Card */}
@@ -1035,15 +1247,26 @@ export function TextbookLibraryPanel({
               <span>{t.textbooks.curriculumBannerBadge}</span>
             </div>
             <h2 className="mt-2 text-xl font-bold tracking-tight text-[var(--ink-primary)]">
-              {t.textbooks.title}
+              {workbenchHeaderTitle}
             </h2>
             <p className="mt-1 max-w-3xl text-xs leading-relaxed text-[var(--ink-secondary)] sm:text-sm">
-              {t.textbooks.subtitle}
+              {workbenchHeaderSubtitle}
             </p>
           </div>
-          <div className="flex items-start gap-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 text-[11px] leading-relaxed text-[var(--ink-secondary)] md:max-w-sm">
-            <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[var(--role-primary)]" />
-            <span>{t.textbooks.copyrightNotice}</span>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              data-testid="textbook-open-catalog-modal"
+              onClick={() => setCatalogModalOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-4 py-2.5 text-xs font-semibold text-white shadow-xs transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1 sm:text-sm"
+            >
+              <Plus className="h-4 w-4" />
+              <span>{t.textbooks.openCatalogModalBtn}</span>
+            </button>
+            <div className="flex items-start gap-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 text-[11px] leading-relaxed text-[var(--ink-secondary)] md:max-w-xs">
+              <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[var(--role-primary)]" />
+              <span>{t.textbooks.copyrightNotice}</span>
+            </div>
           </div>
         </div>
       </div>
@@ -1060,21 +1283,19 @@ export function TextbookLibraryPanel({
         </div>
       )}
 
-      {/* Bound Class Textbooks Banner */}
-      <div className={`${surfaceClass} p-4 sm:p-5`}>
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Link2 className="h-4 w-4 text-[var(--role-primary)]" />
-            <h3 className="text-sm font-semibold text-[var(--ink-primary)]">{boundBannerTitle}</h3>
+      {/* Bound Class Textbooks Banner (shown when current role has class bindings) */}
+      {bindings.length > 0 && (
+        <div className={`${surfaceClass} p-4 sm:p-5`}>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Link2 className="h-4 w-4 text-[var(--role-primary)]" />
+              <h3 className="text-sm font-semibold text-[var(--ink-primary)]">{boundBannerTitle}</h3>
+            </div>
+            <span className="rounded-full bg-[var(--role-soft)] px-2.5 py-0.5 text-xs font-semibold text-[var(--role-soft-ink)] tabular-nums">
+              {bindings.length}
+            </span>
           </div>
-          <span className="rounded-full bg-[var(--role-soft)] px-2.5 py-0.5 text-xs font-semibold text-[var(--role-soft-ink)] tabular-nums">
-            {bindings.length}
-          </span>
-        </div>
 
-        {bindings.length === 0 ? (
-          <p className="mt-2 text-xs text-[var(--ink-muted)]">{boundBannerEmptyCopy}</p>
-        ) : (
           <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {bindings.map((binding) => {
               const tb = binding.textbook;
@@ -1168,106 +1389,58 @@ export function TextbookLibraryPanel({
               );
             })}
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
-      {/* Compact Matte Bookshelf Filter Bar: Regions + Subjects + PDF Toggle + View Switch + Search */}
-      <div className={`${surfaceClass} space-y-3.5 p-4`}>
-        {/* Row 1: Curriculum Region Switcher (national_pep first) */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="mr-1 inline-flex items-center gap-1 text-xs font-semibold text-[var(--ink-secondary)]">
-            <MapPin className="h-3.5 w-3.5 text-[var(--role-primary)]" />
-            <span>{isEn ? "Edition Zone:" : "教材专区："}</span>
-          </span>
-          <button
-            type="button"
-            aria-pressed={regionFilter === ""}
-            onClick={() => setRegionFilter("")}
-            className={`rounded-full border px-3 py-1 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
-              regionFilter === ""
-                ? "border-[var(--role-primary)] bg-[var(--role-primary)] text-white"
-                : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-            }`}
-          >
-            {t.textbooks.allRegions}
-          </button>
-          {sortedRegions.map((region) => {
-            const active = regionFilter === region.code;
-            const isPep = region.code === "national_pep";
-            return (
-              <button
-                key={region.code}
-                type="button"
-                aria-pressed={active}
-                onClick={() => setRegionFilter(active ? "" : region.code)}
-                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
-                  active
-                    ? "border-[var(--role-primary)] bg-[var(--role-primary)] text-white"
-                    : isPep
-                      ? "border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)] hover:opacity-90"
+      {/* Compact Workbench Filter Bar (filters only the user's converged textbooks) */}
+      <div className={`${surfaceClass} space-y-3 p-4`}>
+        {workbenchSubjects.length > 1 && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              aria-pressed={workbenchSubjectFilter === ""}
+              onClick={() => setWorkbenchSubjectFilter("")}
+              className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                workbenchSubjectFilter === ""
+                  ? "border-[var(--role-primary)] bg-[var(--role-soft)] font-semibold text-[var(--role-soft-ink)]"
+                  : "border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+              }`}
+            >
+              {t.textbooks.allSubjects}
+            </button>
+            {workbenchSubjects.map((subj) => {
+              const active = workbenchSubjectFilter === subj.code;
+              return (
+                <button
+                  key={subj.code}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setWorkbenchSubjectFilter(active ? "" : subj.code)}
+                  className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                    active
+                      ? "border-[var(--role-primary)] bg-[var(--role-soft)] font-semibold text-[var(--role-soft-ink)]"
                       : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                }`}
-              >
-                <span>{pick(region.nameZh, region.nameEn)}</span>
-                <span
-                  className={`rounded-full px-1.5 py-0.2 text-[10px] tabular-nums ${
-                    active ? "bg-white/20 text-white" : "bg-[var(--surface-muted)] text-[var(--ink-muted)]"
                   }`}
                 >
-                  {region.textbookCount ?? 0}
-                </span>
-              </button>
-            );
-          })}
-        </div>
+                  <span>{isEn ? subj.en : subj.zh}</span>
+                  <span className="text-[10px] text-[var(--ink-muted)] tabular-nums">
+                    {subj.count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
 
-        {/* Row 2: Subject Quick-Filter Chips (100% aligned with migration 0040 subject_code) */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            aria-pressed={subjectFilter === ""}
-            onClick={() => setSubjectFilter("")}
-            className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
-              subjectFilter === ""
-                ? "border-[var(--role-primary)] bg-[var(--role-soft)] font-semibold text-[var(--role-soft-ink)]"
-                : "border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-            }`}
-          >
-            {t.textbooks.allSubjects}
-          </button>
-          {SUBJECT_OPTIONS.map((subj) => {
-            const active = subjectFilter === subj.code;
-            const count = facets?.bySubject?.[subj.code];
-            return (
-              <button
-                key={subj.code}
-                type="button"
-                aria-pressed={active}
-                onClick={() => setSubjectFilter(active ? "" : subj.code)}
-                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
-                  active
-                    ? "border-[var(--role-primary)] bg-[var(--role-soft)] font-semibold text-[var(--role-soft-ink)]"
-                    : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                }`}
-              >
-                <span>{isEn ? subj.en : subj.zh}</span>
-                {count !== undefined && count > 0 && (
-                  <span className="text-[10px] text-[var(--ink-muted)] tabular-nums">{count}</span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Row 3: Search + PDF Filter Chip + Stage/System/Grade Selects + View Mode Toggle */}
-        <div className="flex flex-wrap items-center gap-2.5 pt-0.5">
+        <div className="flex flex-wrap items-center gap-2.5">
           <div className="relative min-w-[200px] flex-1">
             <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-[var(--ink-muted)]" />
             <input
               type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={t.textbooks.searchPlaceholder}
+              data-testid="textbook-workbench-search"
+              value={workbenchSearchQuery}
+              onChange={(e) => setWorkbenchSearchQuery(e.target.value)}
+              placeholder={t.textbooks.workbenchSearchPlaceholder}
               className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] py-2 pl-9 pr-3 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
             />
           </div>
@@ -1275,10 +1448,10 @@ export function TextbookLibraryPanel({
           <button
             type="button"
             data-testid="textbook-has-pdf-toggle"
-            aria-pressed={hasPdfOnly}
-            onClick={() => setHasPdfOnly((v) => !v)}
+            aria-pressed={workbenchHasPdfOnly}
+            onClick={() => setWorkbenchHasPdfOnly((v) => !v)}
             className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
-              hasPdfOnly
+              workbenchHasPdfOnly
                 ? "border-[var(--role-primary)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
                 : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
             }`}
@@ -1286,60 +1459,6 @@ export function TextbookLibraryPanel({
             <FileCheck2 className="h-3.5 w-3.5 text-[var(--role-primary)]" />
             <span>{isEn ? "Readable PDF Only" : "仅看可在线阅读（含 PDF）"}</span>
           </button>
-
-          <select
-            aria-label={t.textbooks.stageLabel}
-            value={stageFilter}
-            onChange={(e) => {
-              setStageFilter(e.target.value as "" | K12Stage);
-              setGradeFilter("");
-            }}
-            className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-2 text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
-          >
-            <option value="">{t.textbooks.allStages}</option>
-            <option value="elementary">{t.stages.elementary}</option>
-            <option value="middle">{t.stages.middle}</option>
-            <option value="high">{t.stages.high}</option>
-          </select>
-
-          <select
-            aria-label={t.textbooks.schoolSystemLabel}
-            value={schoolSystemFilter}
-            onChange={(e) => setSchoolSystemFilter(e.target.value as "" | SchoolSystem)}
-            className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-2 text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
-          >
-            <option value="">{t.textbooks.allSchoolSystems}</option>
-            <option value="6-3">
-              {t.textbooks.schoolSystem63}
-              {facets?.bySchoolSystem?.["6-3"] ? ` (${facets.bySchoolSystem["6-3"]})` : ""}
-            </option>
-            <option value="5-4">
-              {t.textbooks.schoolSystem54}
-              {facets?.bySchoolSystem?.["5-4"] ? ` (${facets.bySchoolSystem["5-4"]})` : ""}
-            </option>
-            <option value="unified">
-              {t.textbooks.schoolSystemUnified}
-              {facets?.bySchoolSystem?.["unified"] ? ` (${facets.bySchoolSystem["unified"]})` : ""}
-            </option>
-          </select>
-
-          <select
-            aria-label={t.textbooks.gradeLabel}
-            value={gradeFilter}
-            onChange={(e) => setGradeFilter(e.target.value)}
-            className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-2 text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
-          >
-            <option value="">{t.textbooks.allGrades}</option>
-            {stageGrades.map((g) => {
-              const count = facets?.byGrade?.[String(g)];
-              return (
-                <option key={g} value={String(g)}>
-                  {formatGrade(g)}
-                  {count !== undefined ? ` (${count})` : ""}
-                </option>
-              );
-            })}
-          </select>
 
           {/* Bookshelf / Compact List View Toggle */}
           <div className="inline-flex rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-0.5">
@@ -1377,36 +1496,84 @@ export function TextbookLibraryPanel({
         </div>
       </div>
 
-      {/* Main Split: Apple Books Matte Bookshelf + Detail & Chapter Workflow Panel */}
+      {/* Main Split: Converged Role Workbench Bookshelf + Detail & Chapter Workflow Panel */}
       <div className="grid gap-6 lg:grid-cols-12">
-        {/* Left: Bookshelf Grid or Compact List */}
+        {/* Left: Converged Workbench Bookshelf Grid or Compact List */}
         <div className={`${surfaceClass} p-4 lg:col-span-6`}>
-          <div className="mb-3 flex items-center justify-between">
+          <div className="mb-3 flex items-center justify-between gap-2">
             <h3 className="text-sm font-semibold text-[var(--ink-primary)]">
-              {t.textbooks.catalogTitle}
+              {t.textbooks.workbenchListTitle}
             </h3>
-            <span className="rounded-full bg-[var(--surface-muted)] px-2.5 py-0.5 text-xs font-medium text-[var(--ink-secondary)] tabular-nums">
-              {t.textbooks.catalogCount.replace("{count}", String(textbooks.length))}
-            </span>
+            <div className="flex items-center gap-2">
+              <span
+                data-testid="textbook-workbench-count"
+                className="rounded-full bg-[var(--surface-muted)] px-2.5 py-0.5 text-xs font-medium text-[var(--ink-secondary)] tabular-nums"
+              >
+                {t.textbooks.catalogCount.replace(
+                  "{count}",
+                  String(filteredWorkbenchItems.length),
+                )}
+              </span>
+              <button
+                type="button"
+                onClick={() => setCatalogModalOpen(true)}
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-1 text-[11px] font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              >
+                <Plus className="h-3 w-3" />
+                <span>{t.textbooks.addToWorkbenchBtn}</span>
+              </button>
+            </div>
           </div>
 
-          {catalogError && (
+          {workbenchError && (
             <div className="mb-3">
               <InlineErrorAlert
-                message={catalogError}
+                message={workbenchError}
                 retryLabel={t.common.retry}
-                onRetry={() => void loadCatalog()}
+                onRetry={() => void loadWorkbench()}
               />
             </div>
           )}
 
-          {loadingCatalog ? (
-            <CardListSkeleton count={4} />
-          ) : textbooks.length === 0 ? (
+          {loadingWorkbench ? (
+            <CardListSkeleton count={3} />
+          ) : workbenchItems.length === 0 ? (
+            <div data-testid="textbook-workbench-empty">
+              <EmptyState
+                illustration="assignments"
+                title={t.textbooks.workbenchEmptyTitle}
+                description={workbenchEmptyDesc}
+                action={
+                  <button
+                    type="button"
+                    data-testid="textbook-empty-open-catalog"
+                    onClick={() => setCatalogModalOpen(true)}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-4 py-2 text-xs font-semibold text-white transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                  >
+                    <Plus className="h-4 w-4" />
+                    <span>{t.textbooks.openCatalogModalBtn}</span>
+                  </button>
+                }
+              />
+            </div>
+          ) : filteredWorkbenchItems.length === 0 ? (
             <EmptyState
               illustration="assignments"
               title={t.textbooks.emptyCatalog}
               compact
+              action={
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWorkbenchSearchQuery("");
+                    setWorkbenchSubjectFilter("");
+                    setWorkbenchHasPdfOnly(false);
+                  }}
+                  className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-3 py-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
+                >
+                  {isEn ? "Reset Filters" : "重置筛选"}
+                </button>
+              }
             />
           ) : (
             <ContentFadeIn>
@@ -1415,16 +1582,18 @@ export function TextbookLibraryPanel({
                   data-testid="textbook-bookshelf-grid"
                   className="grid max-h-[760px] grid-cols-1 gap-3.5 overflow-y-auto pr-1 sm:grid-cols-2"
                 >
-                  {textbooks.map((tb) => {
+                  {filteredWorkbenchItems.map((item) => {
+                    const tb = item.textbook;
                     const selected = tb.id === selectedTextbookId;
-                    const isBound = boundTextbookIds.has(tb.id);
                     const accent = getCoverAccentStyle(tb.coverAccent, tb.subjectCode);
                     const pdfSizeLabel = formatPdfFileSize(tb.pdfFileSize);
                     const isOpeningThis = openingReaderId === tb.id;
+                    const isRemovingThis = shelfActionBusyId === tb.id;
 
                     return (
                       <article
                         key={tb.id}
+                        data-testid={`workbench-textbook-card-${tb.id}`}
                         className={`group relative flex flex-col justify-between overflow-hidden rounded-xl border bg-[var(--surface-card)] transition ${
                           selected
                             ? "border-[var(--role-primary)] ring-1 ring-[var(--role-primary)]/40"
@@ -1460,24 +1629,42 @@ export function TextbookLibraryPanel({
                             <h4 className="mt-2.5 line-clamp-2 text-sm font-bold leading-snug text-[var(--ink-primary)]">
                               <HighlightText
                                 text={pick(tb.titleZh, tb.titleEn)}
-                                query={searchQuery}
+                                query={workbenchSearchQuery}
                               />
                             </h4>
 
+                            {/* Source badges (class binding / shelf / child shelf / uploaded handout) */}
                             <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[10px]">
-                              <span className="rounded border border-[var(--surface-border)] bg-[var(--surface-muted)] px-1.5 py-0.5 font-medium text-[var(--ink-secondary)]">
-                                {tb.revisionLabel || tb.editionName}
-                              </span>
+                              {item.sources.includes("class_binding") && (
+                                <span className="inline-flex items-center gap-0.5 rounded bg-[var(--role-soft)] px-1.5 py-0.5 font-semibold text-[var(--role-soft-ink)]">
+                                  <CheckCircle2 className="h-2.5 w-2.5" />
+                                  {item.bindings.length > 0
+                                    ? item.bindings
+                                        .map((b) => pick(b.className, b.classNameEn))
+                                        .join(" / ")
+                                    : t.textbooks.sourceClassBinding}
+                                </span>
+                              )}
+                              {item.sources.includes("shelf") && (
+                                <span className="rounded border border-[var(--surface-border)] bg-[var(--surface-muted)] px-1.5 py-0.5 font-medium text-[var(--ink-secondary)]">
+                                  {t.textbooks.sourcePersonalShelf}
+                                </span>
+                              )}
+                              {item.sources.includes("child_shelf") && (
+                                <span className="rounded bg-[var(--tone-info-bg)] px-1.5 py-0.5 font-semibold text-[var(--tone-info-ink)]">
+                                  {t.textbooks.sourceChildShelf}
+                                </span>
+                              )}
+                              {item.sources.includes("uploaded") && (
+                                <span className="rounded bg-[var(--tone-warning-bg)] px-1.5 py-0.5 font-semibold text-[var(--tone-warning-ink)]">
+                                  {t.textbooks.sourceUploadedHandout}
+                                  {item.uploadedDocCount > 0 ? ` (${item.uploadedDocCount})` : ""}
+                                </span>
+                              )}
                               {tb.hasPdf && (
                                 <span className="inline-flex items-center gap-0.5 rounded border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-1.5 py-0.5 font-semibold text-[var(--tone-success-ink)]">
                                   <FileCheck2 className="h-2.5 w-2.5" />
                                   {isEn ? "HD PDF" : "内置高清 PDF"}
-                                </span>
-                              )}
-                              {isBound && (
-                                <span className="inline-flex items-center gap-0.5 rounded bg-[var(--role-soft)] px-1.5 py-0.5 font-semibold text-[var(--role-soft-ink)]">
-                                  <CheckCircle2 className="h-2.5 w-2.5" />
-                                  {t.textbooks.alreadyBoundBadge}
                                 </span>
                               )}
                             </div>
@@ -1489,12 +1676,27 @@ export function TextbookLibraryPanel({
                           </p>
                         </button>
 
-                        {/* Bottom Book Footer with Direct One-Click Reader CTA */}
+                        {/* Bottom Book Footer with Direct One-Click Reader CTA + Remove from Shelf */}
                         <div className="flex items-center justify-between gap-2 border-t border-[var(--surface-border)] bg-[var(--surface-muted)]/60 px-3.5 py-2 pl-4">
-                          <span className="truncate text-[10px] font-medium text-[var(--ink-muted)]">
-                            {pick(tb.regionNameZh, tb.regionNameEn)} ·{" "}
-                            {formatSchoolSystem(tb.schoolSystem)}
-                          </span>
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            {item.sources.includes("shelf") ? (
+                              <button
+                                type="button"
+                                data-testid={`workbench-remove-btn-${tb.id}`}
+                                disabled={isRemovingThis}
+                                onClick={() => void handleRemoveFromWorkbench(item)}
+                                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--tone-danger-bg)] hover:text-[var(--tone-danger-ink)] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                                title={t.textbooks.removeFromWorkbenchBtn}
+                              >
+                                <Trash2 className="h-3 w-3" />
+                                <span>{t.textbooks.removeFromWorkbenchBtn}</span>
+                              </button>
+                            ) : (
+                              <span className="truncate text-[10px] font-medium text-[var(--ink-muted)]">
+                                {pick(tb.regionNameZh, tb.regionNameEn)}
+                              </span>
+                            )}
+                          </div>
                           {tb.hasPdf ? (
                             <button
                               type="button"
@@ -1529,16 +1731,18 @@ export function TextbookLibraryPanel({
                   data-testid="textbook-compact-list"
                   className="max-h-[760px] space-y-2 overflow-y-auto pr-1"
                 >
-                  {textbooks.map((tb) => {
+                  {filteredWorkbenchItems.map((item) => {
+                    const tb = item.textbook;
                     const selected = tb.id === selectedTextbookId;
-                    const isBound = boundTextbookIds.has(tb.id);
                     const accent = getCoverAccentStyle(tb.coverAccent, tb.subjectCode);
                     const pdfSizeLabel = formatPdfFileSize(tb.pdfFileSize);
                     const isOpeningThis = openingReaderId === tb.id;
+                    const isRemovingThis = shelfActionBusyId === tb.id;
 
                     return (
                       <div
                         key={tb.id}
+                        data-testid={`workbench-textbook-row-${tb.id}`}
                         className={`relative flex items-center justify-between gap-3 overflow-hidden rounded-xl border p-3 pl-4 transition ${
                           selected
                             ? "border-[var(--role-primary)] bg-[var(--role-soft)]/50"
@@ -1552,7 +1756,7 @@ export function TextbookLibraryPanel({
                         <button
                           type="button"
                           onClick={() => handleSelectTextbookCard(tb.id)}
-                          className="min-w-0 flex-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] rounded-lg"
+                          className="min-w-0 flex-1 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                         >
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span className="inline-flex items-center gap-1 rounded border border-[var(--surface-border)] bg-[var(--surface-muted)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--ink-primary)]">
@@ -1571,17 +1775,22 @@ export function TextbookLibraryPanel({
                                 {pdfSizeLabel ? ` · ${pdfSizeLabel}` : ""}
                               </span>
                             )}
-                            {isBound && (
+                            {item.sources.includes("class_binding") && (
                               <span className="inline-flex items-center gap-0.5 rounded bg-[var(--role-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--role-soft-ink)]">
                                 <CheckCircle2 className="h-2.5 w-2.5" />
-                                {t.textbooks.alreadyBoundBadge}
+                                {t.textbooks.sourceClassBinding}
+                              </span>
+                            )}
+                            {item.sources.includes("shelf") && (
+                              <span className="rounded border border-[var(--surface-border)] bg-[var(--surface-muted)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)]">
+                                {t.textbooks.sourcePersonalShelf}
                               </span>
                             )}
                           </div>
                           <p className="mt-1 truncate text-sm font-semibold text-[var(--ink-primary)]">
                             <HighlightText
                               text={pick(tb.titleZh, tb.titleEn)}
-                              query={searchQuery}
+                              query={workbenchSearchQuery}
                             />
                           </p>
                           <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
@@ -1590,21 +1799,34 @@ export function TextbookLibraryPanel({
                           </p>
                         </button>
 
-                        {tb.hasPdf && (
-                          <button
-                            type="button"
-                            disabled={isOpeningThis}
-                            onClick={() => void handleOpenBuiltinReader(tb)}
-                            className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[var(--role-primary)] px-2.5 py-1.5 text-xs font-semibold text-white transition hover:opacity-90 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
-                          >
-                            {isOpeningThis ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            ) : (
-                              <BookOpen className="h-3.5 w-3.5" />
-                            )}
-                            <span>{isEn ? "Read" : "开始阅读"}</span>
-                          </button>
-                        )}
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {item.sources.includes("shelf") && (
+                            <button
+                              type="button"
+                              disabled={isRemovingThis}
+                              onClick={() => void handleRemoveFromWorkbench(item)}
+                              title={t.textbooks.removeFromWorkbenchBtn}
+                              className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] p-1.5 text-[var(--ink-muted)] hover:bg-[var(--tone-danger-bg)] hover:text-[var(--tone-danger-ink)] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                          {tb.hasPdf && (
+                            <button
+                              type="button"
+                              disabled={isOpeningThis}
+                              onClick={() => void handleOpenBuiltinReader(tb)}
+                              className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[var(--role-primary)] px-2.5 py-1.5 text-xs font-semibold text-white transition hover:opacity-90 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                            >
+                              {isOpeningThis ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <BookOpen className="h-3.5 w-3.5" />
+                              )}
+                              <span>{isEn ? "Read" : "开始阅读"}</span>
+                            </button>
+                          )}
+                        </div>
                       </div>
                     );
                   })}
@@ -1653,23 +1875,36 @@ export function TextbookLibraryPanel({
                     </span>
                   </div>
 
-                  {detail.textbook.hasPdf && (
-                    <button
-                      type="button"
-                      disabled={openingReaderId === detail.textbook.id}
-                      onClick={() => void handleOpenBuiltinReader(detail.textbook)}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-3.5 py-1.5 text-xs font-semibold text-white transition hover:opacity-90 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
-                    >
-                      {openingReaderId === detail.textbook.id ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <BookOpen className="h-3.5 w-3.5" />
-                      )}
-                      <span>
-                        {isEn ? "Open Built-in PDF Workbench" : "打开三栏 PDF 研读工作台"}
-                      </span>
-                    </button>
-                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {!workbenchTextbookIds.has(detail.textbook.id) && (
+                      <button
+                        type="button"
+                        disabled={shelfActionBusyId === detail.textbook.id}
+                        onClick={() => void handleAddToWorkbench([detail.textbook.id])}
+                        className="inline-flex items-center gap-1 rounded-xl border border-[var(--role-border)] bg-[var(--role-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        <span>{t.textbooks.addToWorkbenchBtn}</span>
+                      </button>
+                    )}
+                    {detail.textbook.hasPdf && (
+                      <button
+                        type="button"
+                        disabled={openingReaderId === detail.textbook.id}
+                        onClick={() => void handleOpenBuiltinReader(detail.textbook)}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-3.5 py-1.5 text-xs font-semibold text-white transition hover:opacity-90 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                      >
+                        {openingReaderId === detail.textbook.id ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <BookOpen className="h-3.5 w-3.5" />
+                        )}
+                        <span>
+                          {isEn ? "Open Built-in PDF Workbench" : "打开三栏 PDF 研读工作台"}
+                        </span>
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 <h3 className="mt-2.5 text-lg font-bold text-[var(--ink-primary)]">
@@ -2320,6 +2555,366 @@ export function TextbookLibraryPanel({
                 )}
               </>
             ) : null}
+          </div>
+        </div>
+      </Dialog>
+
+      {/* On-Demand Public Textbook Catalog Selection Modal */}
+      <Dialog
+        open={catalogModalOpen}
+        onClose={() => setCatalogModalOpen(false)}
+        labelledBy={catalogModalTitleId}
+        maxWidthClassName="max-w-5xl"
+      >
+        <div data-testid="textbook-catalog-modal" className="flex max-h-[86vh] flex-col p-5">
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--surface-border)] pb-3">
+            <div>
+              <h3
+                id={catalogModalTitleId}
+                className="text-base font-bold text-[var(--ink-primary)]"
+              >
+                {t.textbooks.catalogModalTitle}
+              </h3>
+              <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
+                {t.textbooks.catalogModalSubtitle}
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              {selectedCatalogIds.size > 0 && (
+                <button
+                  type="button"
+                  data-testid="catalog-batch-add-btn"
+                  disabled={batchAddingBusy}
+                  onClick={() => void handleAddToWorkbench(Array.from(selectedCatalogIds))}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-3.5 py-1.5 text-xs font-semibold text-white transition hover:opacity-90 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                >
+                  {batchAddingBusy ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Plus className="h-3.5 w-3.5" />
+                  )}
+                  <span>
+                    {t.textbooks.batchAddToWorkbenchBtn.replace(
+                      "{count}",
+                      String(selectedCatalogIds.size),
+                    )}
+                  </span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setCatalogModalOpen(false)}
+                aria-label={t.common.closeDialog}
+                className="rounded-lg p-1 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+
+          {/* Full Public Catalog Filters */}
+          <div className="mt-3 space-y-2.5 border-b border-[var(--surface-border)] pb-3">
+            {/* Region Switcher (national_pep first) */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="mr-1 inline-flex items-center gap-1 text-xs font-semibold text-[var(--ink-secondary)]">
+                <MapPin className="h-3.5 w-3.5 text-[var(--role-primary)]" />
+                <span>{isEn ? "Edition Zone:" : "教材专区："}</span>
+              </span>
+              <button
+                type="button"
+                aria-pressed={regionFilter === ""}
+                onClick={() => setRegionFilter("")}
+                className={`rounded-full border px-2.5 py-0.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                  regionFilter === ""
+                    ? "border-[var(--role-primary)] bg-[var(--role-primary)] text-white"
+                    : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
+                }`}
+              >
+                {t.textbooks.allRegions}
+              </button>
+              {sortedRegions.map((region) => {
+                const active = regionFilter === region.code;
+                const isPep = region.code === "national_pep";
+                return (
+                  <button
+                    key={region.code}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setRegionFilter(active ? "" : region.code)}
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                      active
+                        ? "border-[var(--role-primary)] bg-[var(--role-primary)] text-white"
+                        : isPep
+                          ? "border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)] hover:opacity-90"
+                          : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
+                    }`}
+                  >
+                    <span>{pick(region.nameZh, region.nameEn)}</span>
+                    <span
+                      className={`rounded-full px-1.5 py-0.2 text-[10px] tabular-nums ${
+                        active
+                          ? "bg-white/20 text-white"
+                          : "bg-[var(--surface-muted)] text-[var(--ink-muted)]"
+                      }`}
+                    >
+                      {region.textbookCount ?? 0}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Subject Quick-Filter Chips */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                aria-pressed={subjectFilter === ""}
+                onClick={() => setSubjectFilter("")}
+                className={`rounded-lg border px-2 py-0.5 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                  subjectFilter === ""
+                    ? "border-[var(--role-primary)] bg-[var(--role-soft)] font-semibold text-[var(--role-soft-ink)]"
+                    : "border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
+                }`}
+              >
+                {t.textbooks.allSubjects}
+              </button>
+              {SUBJECT_OPTIONS.map((subj) => {
+                const active = subjectFilter === subj.code;
+                const count = facets?.bySubject?.[subj.code];
+                return (
+                  <button
+                    key={subj.code}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setSubjectFilter(active ? "" : subj.code)}
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                      active
+                        ? "border-[var(--role-primary)] bg-[var(--role-soft)] font-semibold text-[var(--role-soft-ink)]"
+                        : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
+                    }`}
+                  >
+                    <span>{isEn ? subj.en : subj.zh}</span>
+                    {count !== undefined && count > 0 && (
+                      <span className="text-[10px] text-[var(--ink-muted)] tabular-nums">
+                        {count}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Search + PDF Toggle + Stage/System/Grade + Teacher Target Class */}
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative min-w-[200px] flex-1">
+                <Search className="pointer-events-none absolute left-3 top-2 h-4 w-4 text-[var(--ink-muted)]" />
+                <input
+                  type="text"
+                  data-testid="catalog-modal-search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder={t.textbooks.searchPlaceholder}
+                  className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] py-1.5 pl-9 pr-3 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                />
+              </div>
+
+              <button
+                type="button"
+                aria-pressed={hasPdfOnly}
+                onClick={() => setHasPdfOnly((v) => !v)}
+                className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                  hasPdfOnly
+                    ? "border-[var(--role-primary)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
+                    : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
+                }`}
+              >
+                <FileCheck2 className="h-3.5 w-3.5 text-[var(--role-primary)]" />
+                <span>{isEn ? "PDF Only" : "仅含 PDF"}</span>
+              </button>
+
+              <select
+                aria-label={t.textbooks.stageLabel}
+                value={stageFilter}
+                onChange={(e) => {
+                  setStageFilter(e.target.value as "" | K12Stage);
+                  setGradeFilter("");
+                }}
+                className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1.5 text-xs text-[var(--ink-primary)]"
+              >
+                <option value="">{t.textbooks.allStages}</option>
+                <option value="elementary">{t.stages.elementary}</option>
+                <option value="middle">{t.stages.middle}</option>
+                <option value="high">{t.stages.high}</option>
+              </select>
+
+              <select
+                aria-label={t.textbooks.schoolSystemLabel}
+                value={schoolSystemFilter}
+                onChange={(e) => setSchoolSystemFilter(e.target.value as "" | SchoolSystem)}
+                className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1.5 text-xs text-[var(--ink-primary)]"
+              >
+                <option value="">{t.textbooks.allSchoolSystems}</option>
+                <option value="6-3">{t.textbooks.schoolSystem63}</option>
+                <option value="5-4">{t.textbooks.schoolSystem54}</option>
+                <option value="unified">{t.textbooks.schoolSystemUnified}</option>
+              </select>
+
+              <select
+                aria-label={t.textbooks.gradeLabel}
+                value={gradeFilter}
+                onChange={(e) => setGradeFilter(e.target.value)}
+                className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1.5 text-xs text-[var(--ink-primary)]"
+              >
+                <option value="">{t.textbooks.allGrades}</option>
+                {stageGrades.map((g) => (
+                  <option key={g} value={String(g)}>
+                    {formatGrade(g)}
+                  </option>
+                ))}
+              </select>
+
+              {role === "teacher" && classes.length > 0 && (
+                <select
+                  aria-label={t.textbooks.selectClassToBind}
+                  value={targetClassId}
+                  onChange={(e) => setTargetClassId(e.target.value)}
+                  className="rounded-xl border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-1.5 text-xs font-semibold text-[var(--role-soft-ink)]"
+                >
+                  {classes.map((cls) => (
+                    <option key={cls.id} value={cls.id}>
+                      {pick(cls.className, cls.classNameEn)}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+          </div>
+
+          {/* Public Catalog Results List */}
+          <div className="mt-3 min-h-[260px] flex-1 overflow-y-auto pr-1">
+            {catalogError && (
+              <div className="mb-3">
+                <InlineErrorAlert
+                  message={catalogError}
+                  retryLabel={t.common.retry}
+                  onRetry={() => void loadCatalog()}
+                />
+              </div>
+            )}
+
+            {loadingCatalog ? (
+              <CardListSkeleton count={4} />
+            ) : textbooks.length === 0 ? (
+              <EmptyState illustration="assignments" title={t.textbooks.emptyCatalog} compact />
+            ) : (
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                {textbooks.map((tb) => {
+                  const inWorkbench = workbenchTextbookIds.has(tb.id);
+                  const isOnShelf = shelfTextbookIds.has(tb.id);
+                  const isBound = boundTextbookIds.has(tb.id);
+                  const checked = selectedCatalogIds.has(tb.id);
+                  const accent = getCoverAccentStyle(tb.coverAccent, tb.subjectCode);
+                  const isBusy = shelfActionBusyId === tb.id;
+
+                  return (
+                    <div
+                      key={tb.id}
+                      data-testid={`catalog-item-${tb.id}`}
+                      className={`relative flex flex-col justify-between gap-2 overflow-hidden rounded-xl border p-3 pl-4 transition ${
+                        inWorkbench
+                          ? "border-[var(--role-border)] bg-[var(--role-soft)]/30"
+                          : checked
+                            ? "border-[var(--role-primary)] bg-[var(--role-soft)]/45"
+                            : "border-[var(--surface-border)] bg-[var(--surface-card)] hover:border-[var(--role-border)]"
+                      }`}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className={`absolute inset-y-0 left-0 w-1 ${accent.spine}`}
+                      />
+                      <div className="flex items-start gap-2.5">
+                        <input
+                          type="checkbox"
+                          aria-label={pick(tb.titleZh, tb.titleEn)}
+                          disabled={isOnShelf}
+                          checked={isOnShelf || checked}
+                          onChange={() => toggleCatalogSelection(tb.id)}
+                          className="mt-1 h-4 w-4 rounded border-[var(--surface-border)] accent-[var(--role-primary)]"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="rounded bg-[var(--surface-muted)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--ink-primary)]">
+                              {pick(tb.subjectZh, tb.subjectEn)}
+                            </span>
+                            <span className="rounded bg-[var(--surface-muted)] px-1.5 py-0.5 text-[10px] text-[var(--ink-secondary)]">
+                              {formatGrade(tb.gradeLevel)} · {pick(tb.semester, tb.semesterEn)}
+                            </span>
+                            {tb.hasPdf && (
+                              <span className="rounded bg-[var(--tone-success-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--tone-success-ink)]">
+                                PDF
+                              </span>
+                            )}
+                            {inWorkbench && (
+                              <span className="inline-flex items-center gap-0.5 rounded bg-[var(--role-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--role-soft-ink)]">
+                                <CheckCircle2 className="h-2.5 w-2.5" />
+                                {isBound
+                                  ? t.textbooks.alreadyBoundBadge
+                                  : t.textbooks.addedToWorkbenchBadge}
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-1 text-sm font-semibold text-[var(--ink-primary)]">
+                            <HighlightText
+                              text={pick(tb.titleZh, tb.titleEn)}
+                              query={searchQuery}
+                            />
+                          </p>
+                          <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+                            {tb.revisionLabel || tb.editionName} · {tb.publisher} ·{" "}
+                            {pick(tb.regionNameZh, tb.regionNameEn)}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-end gap-1.5 pt-1">
+                        {role === "teacher" && classes.length > 0 && (
+                          <button
+                            type="button"
+                            disabled={isBusy || !targetClassId}
+                            onClick={() => void handleBindCatalogTextbook(tb)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90 disabled:opacity-50"
+                          >
+                            <Link2 className="h-3 w-3" />
+                            <span>{t.textbooks.bindBtn}</span>
+                          </button>
+                        )}
+                        {inWorkbench ? (
+                          <span className="inline-flex items-center gap-1 rounded-lg bg-[var(--surface-muted)] px-2.5 py-1 text-[11px] font-semibold text-[var(--ink-muted)]">
+                            <CheckCircle2 className="h-3 w-3 text-[var(--role-primary)]" />
+                            <span>{t.textbooks.addedToWorkbenchBadge}</span>
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            data-testid={`catalog-add-btn-${tb.id}`}
+                            disabled={isBusy}
+                            onClick={() => void handleAddToWorkbench([tb.id])}
+                            className="inline-flex items-center gap-1 rounded-lg bg-[var(--role-primary)] px-2.5 py-1 text-[11px] font-semibold text-white transition hover:opacity-90 disabled:opacity-50"
+                          >
+                            {isBusy ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <Plus className="h-3 w-3" />
+                            )}
+                            <span>{t.textbooks.addToWorkbenchBtn}</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
       </Dialog>

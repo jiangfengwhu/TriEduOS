@@ -136,10 +136,35 @@ const COLOR_STYLES: Record<
 };
 
 interface PendingTextSelection {
+  pageNumber: number;
   text: string;
   rect: DocumentAnnotationRect;
   toolbarTopPct: number;
   toolbarLeftPct: number;
+}
+
+export const PDF_FULL_RENDER_THRESHOLD = 12;
+
+export function computeVisiblePageWindow(
+  currentPage: number,
+  totalPages: number,
+  radius = 2,
+): Set<number> {
+  const safeTotal = Math.max(1, Math.floor(totalPages || 1));
+  const pages = new Set<number>();
+  if (safeTotal <= PDF_FULL_RENDER_THRESHOLD) {
+    for (let p = 1; p <= safeTotal; p += 1) {
+      pages.add(p);
+    }
+    return pages;
+  }
+  const safeCurrent = Math.max(1, Math.min(safeTotal, Math.floor(currentPage || 1)));
+  const start = Math.max(1, safeCurrent - radius);
+  const end = Math.min(safeTotal, safeCurrent + radius);
+  for (let p = start; p <= end; p += 1) {
+    pages.add(p);
+  }
+  return pages;
 }
 
 interface PdfOutlineRawNode {
@@ -475,16 +500,30 @@ export default function PdfAnnotatorViewer({
   const [loading, setLoading] = useState(!matchesInitial);
   const [error, setError] = useState<string | null>(null);
 
-  const [numPages, setNumPages] = useState(() =>
-    matchesInitial && initialDetail
-      ? Math.max(1, initialDetail.document.pageCount || initialDetail.chunks.length || 1)
-      : 1,
-  );
+  const [pdfNumPages, setPdfNumPages] = useState<number | null>(null);
   const [pageNumber, setPageNumber] = useState(1);
   const [pageInput, setPageInput] = useState("1");
   const [scale, setScale] = useState(1.1);
   const [pdfLoadError, setPdfLoadError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
+  const [pageMetrics, setPageMetrics] = useState<{ width: number; ratio: number }>({
+    width: 595,
+    ratio: 842 / 595,
+  });
+  const [observedPages, setObservedPages] = useState<Set<number>>(() => new Set([1, 2, 3]));
+  const lastDocumentIdRef = useRef<string>(documentId);
+  const pageSlotRefs = useRef<Record<number, HTMLDivElement | null>>({});
+  const programmaticScrollLockUntilRef = useRef<number>(0);
+
+  const docMetaPages = useMemo(() => {
+    if (!detail) return 1;
+    return Math.max(1, detail.document.pageCount || detail.chunks.length || 1);
+  }, [detail]);
+
+  const numPages = useMemo(
+    () => Math.max(1, pdfNumPages ?? docMetaPages),
+    [docMetaPages, pdfNumPages],
+  );
 
   // 侧边栏折叠状态：桌面端默认展开，移动端/平板端（< 1024px）右侧批注栏默认收起
   const [isCompactViewport, setIsCompactViewport] = useState<boolean>(
@@ -593,7 +632,6 @@ export default function PdfAnnotatorViewer({
     try {
       const res = await fetchDocumentDetailApi(documentId);
       setDetail(res);
-      setNumPages(Math.max(1, res.document.pageCount || res.chunks.length || 1));
     } catch (err) {
       setError(err instanceof Error ? err.message : isEn ? "Failed to load document" : "加载文档失败");
     } finally {
@@ -602,21 +640,30 @@ export default function PdfAnnotatorViewer({
   }, [documentId, isEn]);
 
   useEffect(() => {
-    if (initialDetail && initialDetail.document.id === documentId) {
-      setDetail(initialDetail);
-      setNumPages(Math.max(1, initialDetail.document.pageCount || initialDetail.chunks.length || 1));
-      setLoading(false);
-      setError(null);
+    const docChanged = lastDocumentIdRef.current !== documentId;
+    lastDocumentIdRef.current = documentId;
+
+    if (docChanged) {
+      setPdfNumPages(null);
       setPdfBookmarks([]);
       setPageNumber(1);
+      setPageInput("1");
       setPdfLoadError(null);
+      setObservedPages(new Set([1, 2, 3]));
+      pageSlotRefs.current = {};
+    }
+
+    if (initialDetail && initialDetail.document.id === documentId) {
+      setDetail(initialDetail);
+      setLoading(false);
+      setError(null);
       return;
     }
-    setPdfBookmarks([]);
-    setPageNumber(1);
-    setPdfLoadError(null);
-    void loadDetail();
-  }, [documentId, initialDetail, loadDetail]);
+
+    if (docChanged || !detail || detail.document.id !== documentId) {
+      void loadDetail();
+    }
+  }, [detail, documentId, initialDetail, loadDetail]);
 
   // Clear pending selection when changing page or scale
   useEffect(() => {
@@ -680,6 +727,161 @@ export default function PdfAnnotatorViewer({
     if (!detail) return [];
     return detail.annotations.filter((a) => a.pageNumber === pageNumber);
   }, [detail, pageNumber]);
+
+  const annotationsByPage = useMemo(() => {
+    const map = new Map<number, TextbookAnnotationItem[]>();
+    if (!detail) return map;
+    for (const ann of detail.annotations) {
+      const existing = map.get(ann.pageNumber);
+      if (existing) {
+        existing.push(ann);
+      } else {
+        map.set(ann.pageNumber, [ann]);
+      }
+    }
+    return map;
+  }, [detail]);
+
+  const renderedPagesSet = useMemo(() => {
+    const win = computeVisiblePageWindow(pageNumber, numPages, 2);
+    if (numPages > PDF_FULL_RENDER_THRESHOLD) {
+      for (const p of observedPages) {
+        if (p >= 1 && p <= numPages) {
+          win.add(p);
+        }
+      }
+    }
+    return win;
+  }, [numPages, observedPages, pageNumber]);
+
+  const pageNumbers = useMemo(
+    () => Array.from({ length: numPages }, (_, idx) => idx + 1),
+    [numPages],
+  );
+
+  const scrollToPage = useCallback(
+    (targetPage: number, behavior?: ScrollBehavior) => {
+      const clamped = Math.max(1, Math.min(numPages, targetPage));
+      const effectiveBehavior: ScrollBehavior =
+        behavior ?? (Math.abs(clamped - pageNumber) > 1 ? "auto" : "smooth");
+      programmaticScrollLockUntilRef.current =
+        Date.now() + (effectiveBehavior === "smooth" ? 900 : 250);
+      setPageNumber(clamped);
+      setPageInput(String(clamped));
+      const container = mainScrollRef.current;
+      const slot = pageSlotRefs.current[clamped];
+      if (container && slot) {
+        const containerRect = container.getBoundingClientRect();
+        const slotRect = slot.getBoundingClientRect();
+        const targetTop = Math.max(0, container.scrollTop + (slotRect.top - containerRect.top) - 12);
+        container.scrollTo({ top: targetTop, behavior: effectiveBehavior });
+      } else if (slot) {
+        safeScrollIntoView(slot, { behavior: effectiveBehavior, block: "start" });
+      }
+    },
+    [numPages, pageNumber],
+  );
+
+  // Sync current page indicator while user continuously scrolls vertically across pages
+  useEffect(() => {
+    const container = mainScrollRef.current;
+    if (!container || !isPdf || pdfLoadError || numPages <= 1) return;
+
+    let rafId = 0;
+    const syncVisiblePage = () => {
+      rafId = 0;
+      if (Date.now() < programmaticScrollLockUntilRef.current) return;
+      if (
+        container.scrollHeight > container.clientHeight &&
+        container.scrollTop + container.clientHeight >= container.scrollHeight - 24
+      ) {
+        if (pageNumber !== numPages) setPageNumber(numPages);
+        return;
+      }
+      const containerRect = container.getBoundingClientRect();
+      const anchorY = containerRect.top + containerRect.height * 0.35;
+      let bestPage = pageNumber;
+      let bestOverlap = -1;
+      let bestDist = Number.POSITIVE_INFINITY;
+      for (let p = 1; p <= numPages; p += 1) {
+        const slot = pageSlotRefs.current[p];
+        if (!slot) continue;
+        const rect = slot.getBoundingClientRect();
+        const overlap = Math.max(
+          0,
+          Math.min(rect.bottom, containerRect.bottom) - Math.max(rect.top, containerRect.top),
+        );
+        const midY = (rect.top + rect.bottom) / 2;
+        const dist = Math.abs(midY - anchorY);
+        if (overlap > bestOverlap + 8 || (Math.abs(overlap - bestOverlap) <= 8 && dist < bestDist)) {
+          bestOverlap = overlap;
+          bestDist = dist;
+          bestPage = p;
+        }
+      }
+      if (bestPage !== pageNumber) {
+        setPageNumber(bestPage);
+      }
+    };
+
+    const onScroll = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(syncVisiblePage);
+    };
+
+    container.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      container.removeEventListener("scroll", onScroll);
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, [isPdf, numPages, pageNumber, pdfLoadError]);
+
+  // Windowed lazy mount via IntersectionObserver for large PDFs (> 12 pages)
+  useEffect(() => {
+    const container = mainScrollRef.current;
+    if (
+      !container ||
+      !isPdf ||
+      pdfLoadError ||
+      numPages <= PDF_FULL_RENDER_THRESHOLD ||
+      typeof IntersectionObserver === "undefined"
+    ) {
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        setObservedPages((prev) => {
+          let changed = false;
+          const next = new Set(prev);
+          for (const entry of entries) {
+            const raw = (entry.target as HTMLElement).dataset.pageNumber;
+            const p = raw ? Number.parseInt(raw, 10) : 0;
+            if (!p) continue;
+            if (entry.isIntersecting) {
+              if (!next.has(p)) {
+                next.add(p);
+                changed = true;
+              }
+            }
+          }
+          return changed ? next : prev;
+        });
+      },
+      {
+        root: container,
+        rootMargin: "900px 0px",
+        threshold: 0.01,
+      },
+    );
+
+    for (let p = 1; p <= numPages; p += 1) {
+      const slot = pageSlotRefs.current[p];
+      if (slot) observer.observe(slot);
+    }
+
+    return () => observer.disconnect();
+  }, [isPdf, numPages, pdfLoadError]);
 
   const visibleSidebarAnnotations = useMemo(() => {
     if (!detail) return [];
@@ -750,10 +952,8 @@ export default function PdfAnnotatorViewer({
       setPageInput(String(pageNumber));
       return;
     }
-    const clamped = Math.max(1, Math.min(numPages, parsed));
-    setPageNumber(clamped);
-    setPageInput(String(clamped));
-  }, [numPages, pageInput, pageNumber]);
+    scrollToPage(parsed);
+  }, [pageInput, pageNumber, scrollToPage]);
 
   // Sioyek-style keyboard shortcuts (ignored when AI drawer is open or focused inside inputs/textareas/selects)
   useEffect(() => {
@@ -765,10 +965,10 @@ export default function PdfAnnotatorViewer({
 
       if (ev.key === "ArrowLeft") {
         ev.preventDefault();
-        setPageNumber((p) => Math.max(1, p - 1));
+        scrollToPage(pageNumber - 1);
       } else if (ev.key === "ArrowRight") {
         ev.preventDefault();
-        setPageNumber((p) => Math.min(numPages, p + 1));
+        scrollToPage(pageNumber + 1);
       } else if (ev.key === "+" || ev.key === "=") {
         if (!isPdf) return;
         ev.preventDefault();
@@ -787,7 +987,7 @@ export default function PdfAnnotatorViewer({
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isAgentDrawerOpen, isPdf, numPages]);
+  }, [isAgentDrawerOpen, isPdf, pageNumber, scrollToPage]);
 
   const captureTextSelection = useCallback(() => {
     if (typeof window === "undefined") return;
@@ -814,7 +1014,20 @@ export default function PdfAnnotatorViewer({
       return;
     }
 
-    const pageBox = container.getBoundingClientRect();
+    const startNode = range.startContainer;
+    const startEl =
+      startNode.nodeType === Node.ELEMENT_NODE
+        ? (startNode as HTMLElement)
+        : startNode.parentElement;
+    const pageSurfaceEl = startEl?.closest<HTMLElement>("[data-page-surface]");
+    const targetBoxEl = pageSurfaceEl ?? container;
+    const parsedPage = pageSurfaceEl?.dataset.pageSurface
+      ? Number.parseInt(pageSurfaceEl.dataset.pageSurface, 10)
+      : pageNumber;
+    const selectionPage =
+      Number.isFinite(parsedPage) && parsedPage >= 1 ? parsedPage : pageNumber;
+
+    const pageBox = targetBoxEl.getBoundingClientRect();
     if (pageBox.width <= 0 || pageBox.height <= 0) return;
 
     const rawRects = Array.from(range.getClientRects()).filter(
@@ -848,12 +1061,13 @@ export default function PdfAnnotatorViewer({
     const centerX = (minX + maxX) / 2;
     const placeBelow = minY < 0.09;
     setPendingSelection({
+      pageNumber: selectionPage,
       text: text.slice(0, 600),
       rect,
       toolbarTopPct: placeBelow ? Math.min(0.92, maxY + 0.02) * 100 : Math.max(0.04, minY) * 100,
       toolbarLeftPct: Math.min(0.82, Math.max(0.18, centerX)) * 100,
     });
-  }, []);
+  }, [pageNumber]);
 
   // Debounced document-level selectionchange listener to support mobile touch handle dragging
   useEffect(() => {
@@ -902,7 +1116,7 @@ export default function PdfAnnotatorViewer({
     setError(null);
     try {
       const res = await createDocumentAnnotationApi(detail.document.id, {
-        pageNumber,
+        pageNumber: pendingSelection.pageNumber,
         highlightText: pendingSelection.text,
         noteContent: "",
         color: chosenColor,
@@ -928,6 +1142,9 @@ export default function PdfAnnotatorViewer({
 
   function handleFillNoteFromSelection() {
     if (!pendingSelection) return;
+    if (pendingSelection.pageNumber !== pageNumber) {
+      setPageNumber(pendingSelection.pageNumber);
+    }
     setHighlightText(pendingSelection.text);
     setFormRect(pendingSelection.rect);
     setRightSidebarOpen(true);
@@ -966,24 +1183,25 @@ export default function PdfAnnotatorViewer({
 
   function handleAskAIFromSelection() {
     if (!pendingSelection) return;
-    launchSocraticAI(pendingSelection.text, pageNumber);
+    launchSocraticAI(pendingSelection.text, pendingSelection.pageNumber);
     clearBrowserSelection();
   }
 
   async function handleSaveToMistakeNotebook() {
     if (!detail || !pendingSelection || role !== "student") return;
+    const targetPage = pendingSelection.pageNumber;
     setSavingMistake(true);
     try {
       await createStudentMistake({
         textbookId: textbookMeta?.id ?? detail.document.textbookId ?? null,
         subject: textbookMeta?.subject || (isEn ? "Textbook Study" : "教材研读"),
         knowledgePoint: isEn
-          ? `${displayTitle} · Page ${pageNumber}`
-          : `《${displayTitle}》第 ${pageNumber} 页`,
+          ? `${displayTitle} · Page ${targetPage}`
+          : `《${displayTitle}》第 ${targetPage} 页`,
         questionText: pendingSelection.text,
         notes: isEn
-          ? `Collected from PDF reader (Page ${pageNumber}/${numPages})`
-          : `来自电子教材研读工作台第 ${pageNumber}/${numPages} 页摘录`,
+          ? `Collected from PDF reader (Page ${targetPage}/${numPages})`
+          : `来自电子教材研读工作台第 ${targetPage}/${numPages} 页摘录`,
         difficulty: "medium",
         masteryStatus: "reviewing",
       });
@@ -1030,7 +1248,7 @@ export default function PdfAnnotatorViewer({
   function handleFocusAnnotationCard(ann: TextbookAnnotationItem) {
     setActiveAnnotationId(ann.id);
     if (ann.pageNumber !== pageNumber) {
-      setPageNumber(ann.pageNumber);
+      scrollToPage(ann.pageNumber);
     }
     if (!rightSidebarOpen) {
       setRightSidebarOpen(true);
@@ -1248,7 +1466,7 @@ export default function PdfAnnotatorViewer({
                   <button
                     type="button"
                     onClick={() => {
-                      setPageNumber(Math.max(1, Math.min(numPages, item.pageNumber)));
+                      scrollToPage(item.pageNumber);
                       if (isMobile) setTocDrawerOpen(false);
                     }}
                     style={{ paddingLeft: `${8 + Math.min(3, item.level) * 12}px` }}
@@ -1349,8 +1567,9 @@ export default function PdfAnnotatorViewer({
           <div className="flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-1.5 py-1 text-xs text-[var(--ink-primary)]">
             <button
               type="button"
+              data-testid="pdf-prev-page-btn"
               disabled={pageNumber <= 1}
-              onClick={() => setPageNumber((p) => Math.max(1, p - 1))}
+              onClick={() => scrollToPage(pageNumber - 1)}
               className="rounded p-0.5 text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
               title={isEn ? "Previous page (←)" : "上一页 (←)"}
               aria-label={isEn ? "Previous page" : "上一页"}
@@ -1374,13 +1593,17 @@ export default function PdfAnnotatorViewer({
               }}
               className="w-10 rounded border border-[var(--surface-border)] bg-[var(--surface-input)] px-1 py-0.5 text-center font-mono text-xs text-[var(--ink-primary)] tabular-nums focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
             />
-            <span className="pr-1 font-mono text-[11px] text-[var(--ink-muted)] tabular-nums">
+            <span
+              data-testid="pdf-total-pages"
+              className="pr-1 font-mono text-[11px] text-[var(--ink-muted)] tabular-nums"
+            >
               / {numPages}
             </span>
             <button
               type="button"
+              data-testid="pdf-next-page-btn"
               disabled={pageNumber >= numPages}
-              onClick={() => setPageNumber((p) => Math.min(numPages, p + 1))}
+              onClick={() => scrollToPage(pageNumber + 1)}
               className="rounded p-0.5 text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
               title={isEn ? "Next page (→)" : "下一页 (→)"}
               aria-label={isEn ? "Next page" : "下一页"}
@@ -1517,7 +1740,7 @@ export default function PdfAnnotatorViewer({
           <span>{isEn ? "Loading document..." : "正在按需加载电子教材…"}</span>
         </div>
       ) : !detail ? null : (
-        <div className="relative grid min-h-0 flex-1 grid-cols-1 overflow-x-hidden lg:grid-cols-12">
+        <div className="relative grid min-h-0 flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)] overflow-x-hidden overflow-y-hidden lg:grid-cols-12">
           {/* Mobile / Narrow-Screen Slide-out TOC Drawer */}
           {tocDrawerOpen && (
             <div
@@ -1568,10 +1791,11 @@ export default function PdfAnnotatorViewer({
             </aside>
           )}
 
-          {/* Center: Paginated PDF Reader OR Parsed Text/Slide Reader */}
+          {/* Center: Continuous Vertical Multi-Page PDF Reader OR Parsed Text/Slide Reader */}
           <main
             ref={mainScrollRef}
-            className={`flex min-h-0 flex-col items-center overflow-auto bg-[var(--surface-canvas)] p-3 sm:p-5 ${centerColSpanClass}`}
+            data-testid="pdf-main-scroll"
+            className={`flex h-full min-h-0 flex-col items-center overflow-y-auto overflow-x-auto bg-[var(--surface-canvas)] p-3 sm:p-5 ${centerColSpanClass}`}
           >
             {isPdf && !pdfLoadError ? (
               <div
@@ -1579,7 +1803,7 @@ export default function PdfAnnotatorViewer({
                 data-testid="pdf-page-container"
                 onMouseUp={captureTextSelection}
                 onTouchEnd={captureTextSelection}
-                className="relative inline-block max-w-full"
+                className="relative flex w-full flex-col items-center pb-10"
               >
                 <Document
                   key={`${pdfFileUrl}#${reloadKey}`}
@@ -1587,7 +1811,7 @@ export default function PdfAnnotatorViewer({
                   options={PDF_OPTIONS}
                   onLoadSuccess={async (pdf) => {
                     const loadedPages = Math.max(1, pdf.numPages || 1);
-                    setNumPages(loadedPages);
+                    setPdfNumPages(loadedPages);
                     setPdfLoadError(null);
                     try {
                       const proxy = pdf as unknown as PdfDocumentProxyLike;
@@ -1613,128 +1837,196 @@ export default function PdfAnnotatorViewer({
                     </div>
                   }
                 >
-                  <Page
-                    pageNumber={pageNumber}
-                    scale={scale}
-                    onLoadSuccess={(page) => {
-                      const originalWidth = (page as unknown as { originalWidth?: number })
-                        ?.originalWidth;
-                      if (originalWidth && originalWidth > 100) {
-                        basePageWidthRef.current = originalWidth;
-                      }
-                    }}
-                    className={`overflow-hidden rounded-lg border border-[var(--surface-border)] bg-white shadow-sm transition ${pdfCanvasFilterClass}`}
-                  />
-                </Document>
+                  <div className="flex flex-col items-center gap-5">
+                    {pageNumbers.map((p) => {
+                      const shouldRender = renderedPagesSet.has(p);
+                      const thisPageAnnotations = annotationsByPage.get(p) ?? [];
+                      const estimatedWidth = Math.round(pageMetrics.width * scale);
+                      const estimatedHeight = Math.round(
+                        pageMetrics.width * scale * pageMetrics.ratio,
+                      );
 
-                {/* Coordinate Highlight Overlay Layer (viewport-independent normalized rects) */}
-                <div
-                  aria-hidden="true"
-                  className="pointer-events-none absolute inset-0 z-10 overflow-hidden rounded-lg"
-                >
-                  {pageAnnotations.map((ann) => {
-                    const boxes = extractAnnotationBoxes(ann.rect);
-                    if (boxes.length === 0) return null;
-                    const style = COLOR_STYLES[ann.color] ?? COLOR_STYLES.yellow;
-                    const isActive = activeAnnotationId === ann.id;
-                    return boxes.map((box, idx) => (
-                      <button
-                        key={`${ann.id}-${idx}`}
-                        type="button"
-                        onClick={(ev) => {
-                          ev.stopPropagation();
-                          handleFocusAnnotationCard(ann);
-                        }}
-                        title={
-                          ann.noteContent || ann.highlightText || (isEn ? "Highlight" : "高亮批注")
-                        }
-                        className={`pointer-events-auto absolute cursor-pointer rounded-xs transition ${
-                          isActive ? "ring-2 ring-[var(--role-primary)]" : "hover:brightness-95"
-                        }`}
-                        style={{
-                          left: `${box.x * 100}%`,
-                          top: `${box.y * 100}%`,
-                          width: `${box.width * 100}%`,
-                          height: `${box.height * 100}%`,
-                          backgroundColor: style.overlay,
-                        }}
-                      />
-                    ));
-                  })}
-                </div>
+                      return (
+                        <div
+                          key={p}
+                          ref={(el) => {
+                            pageSlotRefs.current[p] = el;
+                          }}
+                          data-page-number={p}
+                          data-testid={`pdf-page-${p}`}
+                          className="flex flex-col items-center gap-1.5"
+                        >
+                          <div
+                            data-page-surface={p}
+                            style={
+                              shouldRender
+                                ? undefined
+                                : {
+                                    width: `${estimatedWidth}px`,
+                                    height: `${estimatedHeight}px`,
+                                  }
+                            }
+                            className="relative inline-block max-w-full"
+                          >
+                            {shouldRender ? (
+                              <>
+                                <Page
+                                  pageNumber={p}
+                                  scale={scale}
+                                  onLoadSuccess={(page) => {
+                                    const pInfo = page as unknown as {
+                                      originalWidth?: number;
+                                      originalHeight?: number;
+                                    };
+                                    if (pInfo?.originalWidth && pInfo.originalWidth > 100) {
+                                      basePageWidthRef.current = pInfo.originalWidth;
+                                      if (p === 1 && pInfo.originalHeight && pInfo.originalHeight > 100) {
+                                        const ratio = pInfo.originalHeight / pInfo.originalWidth;
+                                        setPageMetrics((prev) =>
+                                          Math.abs(prev.width - pInfo.originalWidth!) < 2 &&
+                                          Math.abs(prev.ratio - ratio) < 0.02
+                                            ? prev
+                                            : { width: pInfo.originalWidth!, ratio },
+                                        );
+                                      }
+                                    }
+                                  }}
+                                  className={`overflow-hidden rounded-lg border border-[var(--surface-border)] bg-white shadow-sm transition ${pdfCanvasFilterClass}`}
+                                />
 
-                {/* MarginNote / LiquidText Matte Floating Selection Toolbar */}
-                {pendingSelection && (
-                  <div
-                    data-testid="pdf-selection-toolbar"
-                    onMouseDown={(ev) => ev.preventDefault()}
-                    style={{
-                      top:
-                        pendingSelection.toolbarTopPct < 12
-                          ? `calc(${pendingSelection.toolbarTopPct}% + 24px)`
-                          : `calc(${pendingSelection.toolbarTopPct}% - 48px)`,
-                      left: `${Math.min(84, Math.max(16, pendingSelection.toolbarLeftPct))}%`,
-                    }}
-                    className="absolute z-20 flex max-w-[92vw] -translate-x-1/2 flex-wrap items-center gap-1 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1.5 shadow-lg"
-                  >
-                    {(Object.keys(COLOR_STYLES) as AnnotationColor[]).map((c) => (
-                      <button
-                        key={c}
-                        type="button"
-                        disabled={savingNote}
-                        onClick={() => void handleQuickHighlight(c)}
-                        title={
-                          isEn
-                            ? `Highlight (${COLOR_STYLES[c].labelEn})`
-                            : `快速高亮：${COLOR_STYLES[c].labelZh}`
-                        }
-                        className={`h-5 w-5 rounded-full border border-[var(--surface-border)] transition hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${COLOR_STYLES[c].dot}`}
-                      />
-                    ))}
-                    <span className="mx-0.5 h-4 w-px bg-[var(--surface-border)]" />
-                    <button
-                      type="button"
-                      onClick={handleFillNoteFromSelection}
-                      className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
-                    >
-                      <MessageSquarePlus className="h-3.5 w-3.5 text-[var(--role-primary)]" />
-                      <span>{isEn ? "Note" : "写批注"}</span>
-                    </button>
-                    {agent && (
-                      <button
-                        type="button"
-                        onClick={handleAskAIFromSelection}
-                        className="inline-flex items-center gap-1 rounded-lg bg-[var(--role-primary)] px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
-                      >
-                        <Sparkles className="h-3.5 w-3.5" />
-                        <span>{isEn ? "Socratic AI" : "AI 苏格拉底导学"}</span>
-                      </button>
-                    )}
-                    {role === "student" && (
-                      <button
-                        type="button"
-                        disabled={savingMistake}
-                        onClick={() => void handleSaveToMistakeNotebook()}
-                        className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-1 text-[11px] font-semibold text-[var(--role-soft-ink)] hover:opacity-90 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
-                      >
-                        {savingMistake ? (
-                          <Loader2 className="h-3 w-3 animate-spin" />
-                        ) : (
-                          <BookmarkPlus className="h-3.5 w-3.5" />
-                        )}
-                        <span>{isEn ? "Mistake Book" : "收录错题本"}</span>
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={clearBrowserSelection}
-                      className="rounded p-0.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
-                      aria-label={isEn ? "Dismiss selection" : "关闭划词菜单"}
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
+                                {/* Coordinate Highlight Overlay Layer (viewport-independent normalized rects) */}
+                                <div
+                                  aria-hidden="true"
+                                  className="pointer-events-none absolute inset-0 z-10 overflow-hidden rounded-lg"
+                                >
+                                  {thisPageAnnotations.map((ann) => {
+                                    const boxes = extractAnnotationBoxes(ann.rect);
+                                    if (boxes.length === 0) return null;
+                                    const style = COLOR_STYLES[ann.color] ?? COLOR_STYLES.yellow;
+                                    const isActive = activeAnnotationId === ann.id;
+                                    return boxes.map((box, idx) => (
+                                      <button
+                                        key={`${ann.id}-${idx}`}
+                                        type="button"
+                                        onClick={(ev) => {
+                                          ev.stopPropagation();
+                                          handleFocusAnnotationCard(ann);
+                                        }}
+                                        title={
+                                          ann.noteContent ||
+                                          ann.highlightText ||
+                                          (isEn ? "Highlight" : "高亮批注")
+                                        }
+                                        className={`pointer-events-auto absolute cursor-pointer rounded-xs transition ${
+                                          isActive
+                                            ? "ring-2 ring-[var(--role-primary)]"
+                                            : "hover:brightness-95"
+                                        }`}
+                                        style={{
+                                          left: `${box.x * 100}%`,
+                                          top: `${box.y * 100}%`,
+                                          width: `${box.width * 100}%`,
+                                          height: `${box.height * 100}%`,
+                                          backgroundColor: style.overlay,
+                                        }}
+                                      />
+                                    ));
+                                  })}
+                                </div>
+
+                                {/* MarginNote / LiquidText Matte Floating Selection Toolbar */}
+                                {pendingSelection && pendingSelection.pageNumber === p && (
+                                  <div
+                                    data-testid="pdf-selection-toolbar"
+                                    onMouseDown={(ev) => ev.preventDefault()}
+                                    style={{
+                                      top:
+                                        pendingSelection.toolbarTopPct < 12
+                                          ? `calc(${pendingSelection.toolbarTopPct}% + 24px)`
+                                          : `calc(${pendingSelection.toolbarTopPct}% - 48px)`,
+                                      left: `${Math.min(84, Math.max(16, pendingSelection.toolbarLeftPct))}%`,
+                                    }}
+                                    className="absolute z-20 flex max-w-[92vw] -translate-x-1/2 flex-wrap items-center gap-1 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1.5 shadow-lg"
+                                  >
+                                    {(Object.keys(COLOR_STYLES) as AnnotationColor[]).map((c) => (
+                                      <button
+                                        key={c}
+                                        type="button"
+                                        disabled={savingNote}
+                                        onClick={() => void handleQuickHighlight(c)}
+                                        title={
+                                          isEn
+                                            ? `Highlight (${COLOR_STYLES[c].labelEn})`
+                                            : `快速高亮：${COLOR_STYLES[c].labelZh}`
+                                        }
+                                        className={`h-5 w-5 rounded-full border border-[var(--surface-border)] transition hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${COLOR_STYLES[c].dot}`}
+                                      />
+                                    ))}
+                                    <span className="mx-0.5 h-4 w-px bg-[var(--surface-border)]" />
+                                    <button
+                                      type="button"
+                                      onClick={handleFillNoteFromSelection}
+                                      className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                                    >
+                                      <MessageSquarePlus className="h-3.5 w-3.5 text-[var(--role-primary)]" />
+                                      <span>{isEn ? "Note" : "写批注"}</span>
+                                    </button>
+                                    {agent && (
+                                      <button
+                                        type="button"
+                                        onClick={handleAskAIFromSelection}
+                                        className="inline-flex items-center gap-1 rounded-lg bg-[var(--role-primary)] px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                                      >
+                                        <Sparkles className="h-3.5 w-3.5" />
+                                        <span>{isEn ? "Socratic AI" : "AI 苏格拉底导学"}</span>
+                                      </button>
+                                    )}
+                                    {role === "student" && (
+                                      <button
+                                        type="button"
+                                        disabled={savingMistake}
+                                        onClick={() => void handleSaveToMistakeNotebook()}
+                                        className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-1 text-[11px] font-semibold text-[var(--role-soft-ink)] hover:opacity-90 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                                      >
+                                        {savingMistake ? (
+                                          <Loader2 className="h-3 w-3 animate-spin" />
+                                        ) : (
+                                          <BookmarkPlus className="h-3.5 w-3.5" />
+                                        )}
+                                        <span>{isEn ? "Mistake Book" : "收录错题本"}</span>
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={clearBrowserSelection}
+                                      className="rounded p-0.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                                      aria-label={isEn ? "Dismiss selection" : "关闭划词菜单"}
+                                    >
+                                      <X className="h-3.5 w-3.5" />
+                                    </button>
+                                  </div>
+                                )}
+                              </>
+                            ) : (
+                              <div className="flex h-full w-full items-center justify-center rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] text-xs text-[var(--ink-muted)] shadow-xs">
+                                <span>
+                                  {isEn
+                                    ? `Page ${p} / ${numPages}`
+                                    : `第 ${p} 页 / 共 ${numPages} 页`}
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                          {numPages > 1 && (
+                            <span className="rounded-full bg-[var(--surface-card)]/90 px-2.5 py-0.5 font-mono text-[10px] font-medium text-[var(--ink-muted)] shadow-2xs tabular-nums">
+                              {p} / {numPages}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
-                )}
+                </Document>
               </div>
             ) : (
               <PdfFallbackCard

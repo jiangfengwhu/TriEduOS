@@ -1117,6 +1117,33 @@ export interface TranslationDictionary {
     selectorOnlyRelevant: string;
     selectorNoMatches: string;
     chapterCurriculumLabel: string;
+    workbenchTitleTeacher: string;
+    workbenchSubtitleTeacher: string;
+    workbenchTitleStudent: string;
+    workbenchSubtitleStudent: string;
+    workbenchTitleParent: string;
+    workbenchSubtitleParent: string;
+    workbenchListTitle: string;
+    workbenchSearchPlaceholder: string;
+    workbenchEmptyTitle: string;
+    workbenchEmptyTeacher: string;
+    workbenchEmptyStudent: string;
+    workbenchEmptyParent: string;
+    openCatalogModalBtn: string;
+    catalogModalTitle: string;
+    catalogModalSubtitle: string;
+    addToWorkbenchBtn: string;
+    addedToWorkbenchBadge: string;
+    batchAddToWorkbenchBtn: string;
+    removeFromWorkbenchBtn: string;
+    removeFromWorkbenchConfirmTitle: string;
+    removeFromWorkbenchConfirmDesc: string;
+    addedToWorkbenchSuccess: string;
+    removedFromWorkbenchSuccess: string;
+    sourceClassBinding: string;
+    sourcePersonalShelf: string;
+    sourceUploadedHandout: string;
+    sourceChildShelf: string;
   };
   loop7: {
     // 1. Class Roster & Invite Code
