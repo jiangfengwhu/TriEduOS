@@ -196,6 +196,24 @@ func (s *TimetableService) ensureTeacherOwnsClasses(ctx context.Context, user *a
 	return nil
 }
 
+func (s *TimetableService) ensureValidSchoolTeachers(ctx context.Context, user *auth.AuthUser, teacherUserIDs []string) error {
+	uniqueIDs := uniqueNonEmptyStrings(teacherUserIDs)
+	if len(uniqueIDs) == 0 {
+		return nil
+	}
+	if user == nil || strings.TrimSpace(user.SchoolID) == "" {
+		return apierror.Forbidden("FORBIDDEN", "Selected teacher does not belong to your school or is not a teacher/admin")
+	}
+	validIDs, err := s.ttRepo.ListValidSchoolTeacherIDs(ctx, user.SchoolID, uniqueIDs)
+	if err != nil {
+		return err
+	}
+	if len(validIDs) != len(uniqueIDs) {
+		return apierror.Forbidden("FORBIDDEN", "Selected teacher does not belong to your school or is not a teacher/admin")
+	}
+	return nil
+}
+
 func (s *TimetableService) ListClassTimetable(ctx context.Context, user *auth.AuthUser, classID string) ([]repository.TimetableSlot, error) {
 	allowed, err := s.classRepo.CanReadClass(ctx, user, classID)
 	if err != nil {
@@ -251,6 +269,9 @@ func (s *TimetableService) CreateTimetableSlot(ctx context.Context, user *auth.A
 	teacherUserID := strings.TrimSpace(input.TeacherUserID)
 	if teacherUserID == "" {
 		teacherUserID = user.ID
+	}
+	if err := s.ensureValidSchoolTeachers(ctx, user, []string{teacherUserID}); err != nil {
+		return nil, err
 	}
 	room := strings.TrimSpace(input.Room)
 
@@ -332,6 +353,9 @@ func (s *TimetableService) UpdateTimetableSlot(ctx context.Context, user *auth.A
 	teacherUserID := existing.TeacherUserID
 	if input.TeacherUserID != nil && strings.TrimSpace(*input.TeacherUserID) != "" {
 		teacherUserID = strings.TrimSpace(*input.TeacherUserID)
+	}
+	if err := s.ensureValidSchoolTeachers(ctx, user, []string{teacherUserID}); err != nil {
+		return nil, err
 	}
 	periodLabel := existing.PeriodLabel
 	if input.PeriodLabel != nil {
@@ -416,6 +440,7 @@ func (s *TimetableService) BulkSaveTimetableSlots(ctx context.Context, user *aut
 
 	incomingLike := make([]TimetableSlotLike, 0, len(input.Slots))
 	inserts := make([]repository.TimetableSlotInsert, 0, len(input.Slots))
+	teacherIDs := make([]string, 0, len(input.Slots))
 
 	for _, item := range input.Slots {
 		classID := strings.TrimSpace(item.ClassID)
@@ -436,6 +461,7 @@ func (s *TimetableService) BulkSaveTimetableSlots(ctx context.Context, user *aut
 		if teacherUserID == "" {
 			teacherUserID = user.ID
 		}
+		teacherIDs = append(teacherIDs, teacherUserID)
 		room := strings.TrimSpace(item.Room)
 		affectedSet[classID] = struct{}{}
 
@@ -469,6 +495,9 @@ func (s *TimetableService) BulkSaveTimetableSlots(ctx context.Context, user *aut
 		affectedClassIDs = append(affectedClassIDs, cid)
 	}
 	if err := s.ensureTeacherOwnsClasses(ctx, user, affectedClassIDs); err != nil {
+		return nil, err
+	}
+	if err := s.ensureValidSchoolTeachers(ctx, user, teacherIDs); err != nil {
 		return nil, err
 	}
 
@@ -652,7 +681,15 @@ func (s *TimetableService) CreateTimetableDateOverride(
 		if teacherUserID == "" {
 			teacherUserID = user.ID
 		}
+	}
 
+	if teacherUserID != "" {
+		if err := s.ensureValidSchoolTeachers(ctx, user, []string{teacherUserID}); err != nil {
+			return nil, err
+		}
+	}
+
+	if overrideType != "cancelled" {
 		// Build effective school schedule on overrideDate:
 		// 1) Base weekly slots for that dayOfWeek, excluding any base slot already overridden/cancelled on overrideDate
 		//    and excluding the base slot currently being overridden.

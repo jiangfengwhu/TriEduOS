@@ -303,7 +303,16 @@ func (s *AssignmentService) UpdateLessonPlan(ctx context.Context, user *auth.Aut
 	}
 	classID := existing.ClassID
 	if in.ClassID != nil {
-		classID = in.ClassID
+		targetClassID := strings.TrimSpace(*in.ClassID)
+		if targetClassID == "" {
+			classID = nil
+		} else {
+			owns, err := s.classRepo.IsTeacherOfClass(ctx, user, targetClassID)
+			if err != nil || !owns {
+				return nil, apierror.Forbidden("FORBIDDEN", "You do not manage this class")
+			}
+			classID = &targetClassID
+		}
 	}
 	tbID := existing.TextbookID
 	if in.TextbookID != nil {

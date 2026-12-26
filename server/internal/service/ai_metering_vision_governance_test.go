@@ -252,7 +252,7 @@ func TestAIService_RecognizeMistakePhotoAndDocumentOCR_SchoolVisionAndCallMeta(t
 
 	svc := NewAIService(reg, nil, nil, nil, nil)
 	svc.getDocDetailFn = func(_ context.Context, _ *auth.AuthUser, docID string) (map[string]any, error) {
-		return map[string]any{"document": repository.TextbookDocumentItem{ID: docID}}, nil
+		return map[string]any{"document": repository.TextbookDocumentItem{ID: docID, SchoolID: "school-v1", UploaderID: "tch-7"}}, nil
 	}
 	svc.saveOCRPageFn = func(_ context.Context, _ string, _ *string, _ int, _ string) error {
 		return nil

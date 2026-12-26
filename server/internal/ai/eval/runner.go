@@ -145,13 +145,20 @@ func Run(ctx context.Context, opts RunOptions) (Report, error) {
 	)
 	aiSvc := service.NewAIService(reg, nil, nil, nil, nil)
 	aiSvc.SetInMemoryOCRHooks(
-		func(_ context.Context, _ *auth.AuthUser, docID string) (map[string]any, error) {
+		func(_ context.Context, user *auth.AuthUser, docID string) (map[string]any, error) {
 			ocrMu.Lock()
 			saved := savedOCRByDoc[docID]
 			ocrMu.Unlock()
+			var schoolID, uploaderID string
+			if user != nil {
+				schoolID = user.SchoolID
+				uploaderID = user.ID
+			}
 			return map[string]any{
 				"document": repository.TextbookDocumentItem{
-					ID: docID,
+					ID:         docID,
+					SchoolID:   schoolID,
+					UploaderID: uploaderID,
 				},
 				"ocrText": saved,
 			}, nil

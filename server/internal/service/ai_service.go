@@ -13,6 +13,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/storage"
 )
 
 type AIService struct {
@@ -2035,10 +2036,22 @@ func (s *AIService) SubmitDocumentOCRPage(ctx context.Context, user *auth.AuthUs
 	if err != nil {
 		return nil, err
 	}
-	var chapterID *string
-	if docItem, ok := detail["document"].(repository.TextbookDocumentItem); ok {
-		chapterID = docItem.ChapterID
+	var doc repository.TextbookDocumentItem
+	switch d := detail["document"].(type) {
+	case *repository.TextbookDocumentItem:
+		if d == nil {
+			return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to run OCR on this document")
+		}
+		doc = *d
+	case repository.TextbookDocumentItem:
+		doc = d
+	default:
+		return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to run OCR on this document")
 	}
+	if user == nil || storage.IsBuiltinTextbookKey(doc.R2Key) || strings.TrimSpace(doc.SchoolID) == "" || doc.SchoolID != user.SchoolID || (user.Role != "admin" && doc.UploaderID != user.ID) {
+		return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to run OCR on this document")
+	}
+	chapterID := doc.ChapterID
 
 	pageNumber := max(in.PageNumber, 1)
 

@@ -25,6 +25,7 @@ func NewTextbookHandler(svc *service.TextbookService, authenticator *auth.Authen
 func (h *TextbookHandler) RegisterRoutes(api *gin.RouterGroup) {
 	anyAuth := h.authenticator.RequireAuth()
 	teacherOrAdmin := h.authenticator.RequireAuth("teacher", "admin")
+	adminOnly := h.authenticator.RequireAuth("admin")
 	studentOnly := h.authenticator.RequireAuth("student")
 
 	// Regional Textbooks & Bindings
@@ -47,9 +48,9 @@ func (h *TextbookHandler) RegisterRoutes(api *gin.RouterGroup) {
 
 	// Knowledge Graph DAG + BKT & License-Gated OER Bank
 	api.GET("/student/knowledge-graph", studentOnly, h.getStudentKnowledgeGraph)
-	api.POST("/knowledge-graph/edges", teacherOrAdmin, h.createKnowledgeEdge)
+	api.POST("/knowledge-graph/edges", adminOnly, h.createKnowledgeEdge)
 	api.GET("/oer/sources", anyAuth, h.listOERSources)
-	api.POST("/oer/import", teacherOrAdmin, h.importOERSource)
+	api.POST("/oer/import", adminOnly, h.importOERSource)
 	api.GET("/oer/questions", anyAuth, h.listOERQuestions)
 	api.POST("/oer/questions/:id/attempt", studentOnly, h.attemptOERQuestion)
 
@@ -182,11 +183,12 @@ func (h *TextbookHandler) getStudentKnowledgeGraph(c *gin.Context) {
 }
 
 func (h *TextbookHandler) createKnowledgeEdge(c *gin.Context) {
+	user := h.currentUser(c)
 	var in service.CreateKnowledgeEdgeInput
 	if !h.bindJSON(c, &in, false) {
 		return
 	}
-	edge, err := h.svc.CreateKnowledgeEdge(c.Request.Context(), in)
+	edge, err := h.svc.CreateKnowledgeEdge(c.Request.Context(), user, in)
 	h.writeJSON(c, http.StatusCreated, gin.H{"edge": edge}, err)
 }
 
