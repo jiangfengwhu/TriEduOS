@@ -353,15 +353,3 @@ func safeCheckRedirect(_ *http.Request, _ []*http.Request) error {
 func NewSafeHTTPClient() *http.Client {
 	return defaultHTTPClient()
 }
-
-func newSafeHTTPClientWithResolver(resolver ipLookupResolver) *http.Client {
-	tr := defaultHTTPTransport()
-	tr.DialContext = newSafeDialContext(&net.Dialer{
-		Timeout:   30 * time.Second,
-		KeepAlive: 30 * time.Second,
-	}, resolver)
-	return &http.Client{
-		Transport:     tr,
-		CheckRedirect: safeCheckRedirect,
-	}
-}

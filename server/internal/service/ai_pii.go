@@ -137,18 +137,6 @@ func (p *PIISanitizer) RegisterClassName(names ...string) {
 	}
 }
 
-// RegisterStudentID registers one or more student IDs.
-func (p *PIISanitizer) RegisterStudentID(ids ...string) {
-	if p == nil || len(ids) == 0 {
-		return
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	for _, id := range ids {
-		p.registerLocked("STUDENT_ID", id)
-	}
-}
-
 // RegisterEmail registers one or more email addresses.
 func (p *PIISanitizer) RegisterEmail(emails ...string) {
 	if p == nil || len(emails) == 0 {

@@ -251,27 +251,6 @@ func (r *AttendanceRepository) GetClassName(ctx context.Context, classID string)
 	return name, nil
 }
 
-func (r *AttendanceRepository) ListLinkedParentIDs(ctx context.Context, studentID string) ([]string, error) {
-	if err := RequirePool(r.pool); err != nil {
-		return nil, err
-	}
-	rows, err := r.pool.Query(ctx, `SELECT parent_user_id FROM parent_student_links WHERE student_user_id = $1`, studentID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
-}
-
 func (r *AttendanceRepository) ListLinkedParentIDsByStudents(ctx context.Context, studentIDs []string) (map[string][]string, error) {
 	if err := RequirePool(r.pool); err != nil {
 		return nil, err
@@ -378,25 +357,6 @@ func (r *AttendanceRepository) BulkInsertHomeSchoolMessages(ctx context.Context,
 		totalInserted += int(tag.RowsAffected())
 	}
 	return totalInserted, nil
-}
-
-func (r *AttendanceRepository) InsertHomeSchoolMessage(
-	ctx context.Context,
-	schoolID, classID, senderUserID, recipientUserID, studentUserID, subject, body string,
-	now time.Time,
-) error {
-	if err := RequirePool(r.pool); err != nil {
-		return err
-	}
-	_, err := r.pool.Exec(
-		ctx,
-		`INSERT INTO home_school_messages (
-			id, school_id, class_id, sender_user_id, recipient_user_id,
-			student_user_id, subject, body, read_at, created_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULL, $9)`,
-		auth.NewID("msg", 12), schoolID, classID, senderUserID, recipientUserID, studentUserID, subject, body, now.UTC(),
-	)
-	return err
 }
 
 const leaveRequestSelectCols = `

@@ -310,14 +310,9 @@ func extractContextIDs(messages []Message, agentCtx *AgentContextPayload) (class
 	return classID, studentID
 }
 
-// BuildMockReactPlan provides a deterministic ReAct planner for MockAIProvider so local dev
-// and integration tests exercise the exact same tool-calling contract without external API keys.
-func BuildMockReactPlan(messages []Message, tools []ToolDefinition, toolChoice any, locale string) ReactParseResult {
-	return BuildMockReactPlanWithContext(messages, tools, toolChoice, locale, nil)
-}
-
-// BuildMockReactPlanWithContext is like BuildMockReactPlan but also uses structured AgentContextPayload
-// to populate required and conditionally required parameters such as classId and studentId.
+// BuildMockReactPlanWithContext provides a deterministic ReAct planner for MockAIProvider so local dev
+// and integration tests exercise the exact same tool-calling contract without external API keys,
+// using structured AgentContextPayload to populate required and conditionally required parameters such as classId and studentId.
 func BuildMockReactPlanWithContext(
 	messages []Message,
 	tools []ToolDefinition,

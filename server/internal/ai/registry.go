@@ -519,24 +519,8 @@ func (r *Registry) validateRequestEndpoint(adapter ProviderAdapter, apiKey, base
 	return nil
 }
 
-func (r *Registry) DefaultProviderID() ProviderID {
-	return r.defaultProvider
-}
-
 func (r *Registry) ExplicitMockMode() bool {
 	return r.defaultProvider == ProviderMock
-}
-
-func (r *Registry) OpenAIDefaults() (apiKey, baseURL, model string) {
-	baseURL = NormalizeBaseURL(r.cfg.OpenAIBaseURL)
-	if baseURL == "" {
-		baseURL = config.DefaultOpenAIBaseURL
-	}
-	model = strings.TrimSpace(r.cfg.OpenAIModel)
-	if model == "" {
-		model = config.DefaultOpenAIModel
-	}
-	return strings.TrimSpace(r.cfg.OpenAIAPIKey), baseURL, model
 }
 
 func (r *Registry) HTTPClient() *http.Client {

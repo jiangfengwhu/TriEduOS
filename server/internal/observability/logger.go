@@ -63,15 +63,6 @@ func RequestIDFromGin(c *gin.Context) string {
 	return ""
 }
 
-// LoggerFromContext returns slog.Default() enriched with request_id / trace_id if present in ctx.
-func LoggerFromContext(ctx context.Context) *slog.Logger {
-	logger := slog.Default()
-	if reqID := RequestIDFromContext(ctx); reqID != "" {
-		return logger.With("request_id", reqID, "trace_id", reqID)
-	}
-	return logger
-}
-
 // SanitizeRequestID validates an externally provided X-Request-ID against [A-Za-z0-9_-]{4,128}
 // to prevent CRLF log injection and oversized headers.
 func SanitizeRequestID(raw string) (string, bool) {

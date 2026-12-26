@@ -198,20 +198,6 @@ func (s *RuntimeService) TryReserveRunSlot(userID string) (func(), error) {
 	return release, nil
 }
 
-// TryScheduleRun checks global and per-user concurrency limits before scheduling a background Agent run.
-func (s *RuntimeService) TryScheduleRun(runID string, user *auth.AuthUser, opts RunExecutionOptions) error {
-	uid := ""
-	if user != nil {
-		uid = user.ID
-	}
-	release, err := s.TryReserveRunSlot(uid)
-	if err != nil {
-		return err
-	}
-	s.ScheduleRunWithSlot(runID, user, opts, release)
-	return nil
-}
-
 func (s *RuntimeService) getEventBus() *runEventBus {
 	s.mu.Lock()
 	defer s.mu.Unlock()
