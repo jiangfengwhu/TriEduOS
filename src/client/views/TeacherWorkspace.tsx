@@ -501,6 +501,9 @@ export function TeacherWorkspace({
   });
 
   // Create Class & Invite Code State
+  const [createClassExpanded, setCreateClassExpanded] = useState(
+    () => dashboard.classes.length === 0,
+  );
   const [newClassName, setNewClassName] = useState("");
   const [newGradeLevel, setNewGradeLevel] = useState<number>(8);
   const [newSubject, setNewSubject] = useState("");
@@ -1346,21 +1349,40 @@ export function TeacherWorkspace({
             </button>
           </div>
 
-          {classesSubtab === "roster" && (
+          {classesSubtab === "roster" && (() => {
+            const hasActiveClasses = dashboard.classes.length > 0;
+            const showCreateClassForm = createClassExpanded || !hasActiveClasses;
+            return (
             <div className="space-y-6">
-              {/* Create Class Form */}
-              <section className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-5 shadow-2xs">
-                <div className="mb-4 flex items-center gap-2">
-                  <PlusCircle className="h-5 w-5 text-[var(--role-primary)]" />
-                  <h2 className="text-base font-semibold text-[var(--ink-primary)]">
-                    {t.teacher.createClassTitle}
-                  </h2>
+              {/* Collapsible Create Class Form (default collapsed when active classes exist) */}
+              {showCreateClassForm && (
+              <section
+                data-testid="create-class-form-panel"
+                className="min-w-0 rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-5 shadow-2xs"
+              >
+                <div className="mb-4 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <PlusCircle className="h-5 w-5 text-[var(--role-primary)]" />
+                    <h2 className="text-base font-semibold text-[var(--ink-primary)]">
+                      {t.teacher.createClassTitle}
+                    </h2>
+                  </div>
+                  {hasActiveClasses && (
+                    <button
+                      type="button"
+                      onClick={() => setCreateClassExpanded(false)}
+                      aria-label={t.common.closeDialog}
+                      className="rounded-lg p-1 text-slate-400 transition hover:bg-slate-100 hover:text-slate-600"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  )}
                 </div>
                 <form
                   onSubmit={handleCreateClass}
                   className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5"
                 >
-                  <div className="lg:col-span-2">
+                  <div className="min-w-0 lg:col-span-2">
                     <label className="mb-1 block text-xs font-medium text-slate-600">
                       {t.teacher.classNameLabel}
                     </label>
@@ -1373,7 +1395,7 @@ export function TeacherWorkspace({
                       className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                     />
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <label className="mb-1 block text-xs font-medium text-slate-600">
                       {t.teacher.gradeLevelLabel}
                     </label>
@@ -1389,7 +1411,7 @@ export function TeacherWorkspace({
                       ))}
                     </select>
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <label className="mb-1 block text-xs font-medium text-slate-600">
                       {t.teacher.subjectLabel}
                     </label>
@@ -1401,7 +1423,7 @@ export function TeacherWorkspace({
                       className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                     />
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <label className="mb-1 block text-xs font-medium text-slate-600">
                       {t.teacher.academicYearLabel}
                     </label>
@@ -1434,11 +1456,12 @@ export function TeacherWorkspace({
                   </div>
                 </form>
               </section>
+              )}
 
               {/* Managed Classes Grid with Expandable Student Roster & Parent Link Codes */}
-              <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+              <section className="min-w-0 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
                 <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-                  <div>
+                  <div className="min-w-0">
                     <h2 className="text-base font-semibold text-slate-900">
                       {t.teacher.classesTitle}
                     </h2>
@@ -1452,40 +1475,60 @@ export function TeacherWorkspace({
                       <p className="mt-1 text-xs font-medium text-rose-600">{lifecycleError}</p>
                     )}
                   </div>
-                  <div
-                    role="tablist"
-                    aria-label={locale === "zh-CN" ? "班级状态筛选" : "Class status filter"}
-                    className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-1 text-xs"
-                  >
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={classStatusFilter === "active"}
-                      onClick={() => setClassStatusFilter("active")}
-                      className={`rounded-lg px-3 py-1.5 font-medium transition ${
-                        classStatusFilter === "active"
-                          ? "bg-white text-slate-900 shadow-2xs"
-                          : "text-slate-600 hover:text-slate-900"
-                      }`}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {hasActiveClasses && (
+                      <button
+                        type="button"
+                        data-testid="toggle-create-class-btn"
+                        aria-expanded={showCreateClassForm}
+                        onClick={() => setCreateClassExpanded((prev) => !prev)}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--role-border)] bg-[var(--role-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90"
+                      >
+                        <PlusCircle className="h-3.5 w-3.5 shrink-0" />
+                        <span>
+                          {showCreateClassForm
+                            ? locale === "zh-CN"
+                              ? "收起建班表单"
+                              : "Hide Form"
+                            : t.teacher.createClassTitle}
+                        </span>
+                      </button>
+                    )}
+                    <div
+                      role="tablist"
+                      aria-label={locale === "zh-CN" ? "班级状态筛选" : "Class status filter"}
+                      className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-1 text-xs"
                     >
-                      {locale === "zh-CN" ? `活跃班级 (${dashboard.classes.length})` : `Active (${dashboard.classes.length})`}
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={classStatusFilter === "archived"}
-                      onClick={() => setClassStatusFilter("archived")}
-                      className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 font-medium transition ${
-                        classStatusFilter === "archived"
-                          ? "bg-white text-slate-900 shadow-2xs"
-                          : "text-slate-600 hover:text-slate-900"
-                      }`}
-                    >
-                      <Archive className="h-3.5 w-3.5" />
-                      <span>
-                        {locale === "zh-CN" ? "已归档班级" : "Archived"}
-                      </span>
-                    </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={classStatusFilter === "active"}
+                        onClick={() => setClassStatusFilter("active")}
+                        className={`rounded-lg px-3 py-1.5 font-medium transition ${
+                          classStatusFilter === "active"
+                            ? "bg-white text-slate-900 shadow-2xs"
+                            : "text-slate-600 hover:text-slate-900"
+                        }`}
+                      >
+                        {locale === "zh-CN" ? `活跃班级 (${dashboard.classes.length})` : `Active (${dashboard.classes.length})`}
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={classStatusFilter === "archived"}
+                        onClick={() => setClassStatusFilter("archived")}
+                        className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 font-medium transition ${
+                          classStatusFilter === "archived"
+                            ? "bg-white text-slate-900 shadow-2xs"
+                            : "text-slate-600 hover:text-slate-900"
+                        }`}
+                      >
+                        <Archive className="h-3.5 w-3.5" />
+                        <span>
+                          {locale === "zh-CN" ? "已归档班级" : "Archived"}
+                        </span>
+                      </button>
+                    </div>
                   </div>
                 </div>
                 {classStatusFilter === "archived" && loadingArchivedClasses ? (
@@ -1526,14 +1569,14 @@ export function TeacherWorkspace({
                       return (
                         <div
                           key={cls.id}
-                          className={`space-y-2.5 rounded-xl border p-4 ${
+                          className={`min-w-0 space-y-2.5 rounded-xl border p-4 ${
                             isArchived
                               ? "border-amber-200/80 bg-amber-50/30"
                               : "border-slate-200/80 bg-slate-50/70"
                           }`}
                         >
                           <div className="flex items-start justify-between gap-2">
-                            <div>
+                            <div className="min-w-0">
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <span className="rounded-full bg-[var(--role-soft)] px-2.5 py-0.5 text-xs font-medium text-[var(--role-soft-ink)]">
                                   {stageLabel(cls.stage)} · {formatGradeLevel(cls.gradeLevel, locale)}
@@ -2196,7 +2239,8 @@ export function TeacherWorkspace({
                 )}
               </section>
             </div>
-          )}
+            );
+          })()}
 
           {classesSubtab === "attendance" && (
             <Suspense fallback={<CardListSkeleton count={3} />}>
