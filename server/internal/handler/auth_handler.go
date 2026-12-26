@@ -69,6 +69,10 @@ func (h *AuthHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.POST("/auth/login", rl.Login, h.Login)
 	api.POST("/auth/demo", h.LoginDemo)
 	api.POST("/auth/logout", h.Logout)
+	api.POST("/auth/logout-all", h.LogoutAll)
+	api.GET("/auth/accounts", h.authenticator.OptionalAuth(), h.ListSavedAccounts)
+	api.POST("/auth/accounts/switch", h.SwitchAccount)
+	api.DELETE("/auth/accounts/:userId", h.RemoveSavedAccount)
 	api.GET("/auth/me", h.authenticator.RequireAuth(), h.Me)
 	api.GET("/auth/session", h.authenticator.OptionalAuth(), h.Session)
 	api.GET("/auth/recovery-status", h.RecoveryStatus)
@@ -90,17 +94,52 @@ func (h *AuthHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.DELETE("/parent/children/:studentId", h.authenticator.RequireAuth("parent"), h.UnlinkChild)
 }
 
+func (h *AuthHandler) readVaultWithCurrentSession(c *gin.Context) []auth.VaultEntry {
+	entries := auth.ReadAccountVault(c.Request)
+	activeToken := h.authenticator.ExtractToken(c.Request)
+	if activeToken == "" {
+		return entries
+	}
+	activeUser := h.currentUser(c)
+	if activeUser == nil {
+		if resolved, err := h.authenticator.AuthenticateToken(c.Request.Context(), activeToken); err == nil && resolved != nil {
+			activeUser = resolved
+		}
+	}
+	if activeUser != nil {
+		if _, exists := auth.FindVaultEntry(entries, activeUser.ID); !exists {
+			entries = auth.UpsertVaultEntry(entries, activeUser.ID, activeToken)
+		}
+	}
+	return entries
+}
+
+func (h *AuthHandler) writeSessionAndVaultCookies(c *gin.Context, sessionCookie, vaultCookie string) {
+	if sessionCookie != "" {
+		c.Writer.Header().Add("Set-Cookie", sessionCookie)
+	}
+	if vaultCookie != "" {
+		c.Writer.Header().Add("Set-Cookie", vaultCookie)
+	}
+}
+
 func (h *AuthHandler) Register(c *gin.Context) {
 	var body service.RegisterInput
 	if !h.bindJSON(c, &body, false) {
 		return
 	}
+	existingVault := h.readVaultWithCurrentSession(c)
 	user, token, err := h.authSvc.Register(c.Request.Context(), body)
 	if err != nil {
 		h.writeError(c, err)
 		return
 	}
-	c.Header("Set-Cookie", auth.BuildSessionCookie(h.authenticator.CookieName(), token, c.Request))
+	nextVault := auth.UpsertVaultEntry(existingVault, user.ID, token)
+	h.writeSessionAndVaultCookies(
+		c,
+		auth.BuildSessionCookie(h.authenticator.CookieName(), token, c.Request),
+		auth.BuildAccountVaultCookie(nextVault, c.Request),
+	)
 	c.JSON(http.StatusCreated, gin.H{"user": user, "token": token})
 }
 
@@ -109,12 +148,18 @@ func (h *AuthHandler) Login(c *gin.Context) {
 	if !h.bindJSON(c, &body, false) {
 		return
 	}
+	existingVault := h.readVaultWithCurrentSession(c)
 	user, token, err := h.authSvc.Login(c.Request.Context(), body)
 	if err != nil {
 		h.writeError(c, err)
 		return
 	}
-	c.Header("Set-Cookie", auth.BuildSessionCookie(h.authenticator.CookieName(), token, c.Request))
+	nextVault := auth.UpsertVaultEntry(existingVault, user.ID, token)
+	h.writeSessionAndVaultCookies(
+		c,
+		auth.BuildSessionCookie(h.authenticator.CookieName(), token, c.Request),
+		auth.BuildAccountVaultCookie(nextVault, c.Request),
+	)
 	c.JSON(http.StatusOK, gin.H{"user": user, "token": token})
 }
 
@@ -132,22 +177,217 @@ func (h *AuthHandler) LoginDemo(c *gin.Context) {
 	if !h.bindJSON(c, &body, false) {
 		return
 	}
+	existingVault := h.readVaultWithCurrentSession(c)
 	user, token, err := h.authSvc.LoginDemo(c.Request.Context(), body.Role)
 	if err != nil {
 		h.writeError(c, err)
 		return
 	}
-	c.Header("Set-Cookie", auth.BuildSessionCookie(h.authenticator.CookieName(), token, c.Request))
+	nextVault := auth.UpsertVaultEntry(existingVault, user.ID, token)
+	h.writeSessionAndVaultCookies(
+		c,
+		auth.BuildSessionCookie(h.authenticator.CookieName(), token, c.Request),
+		auth.BuildAccountVaultCookie(nextVault, c.Request),
+	)
 	c.JSON(http.StatusOK, gin.H{"user": user, "token": token})
 }
 
 func (h *AuthHandler) Logout(c *gin.Context) {
-	token := h.authenticator.ExtractToken(c.Request)
-	if token != "" {
-		_ = h.authSvc.RevokeSession(c.Request.Context(), token)
+	var body struct {
+		AutoSwitch bool `json:"autoSwitch"`
 	}
-	c.Header("Set-Cookie", auth.BuildClearSessionCookie(h.authenticator.CookieName(), c.Request))
+	_ = apierror.BindJSON(c, &body, true)
+
+	activeToken := h.authenticator.ExtractToken(c.Request)
+	entries := auth.ReadAccountVault(c.Request)
+	var currentUserID string
+	if activeToken != "" {
+		if resolved, err := h.authenticator.AuthenticateToken(c.Request.Context(), activeToken); err == nil && resolved != nil {
+			currentUserID = resolved.ID
+		}
+		_ = h.authSvc.RevokeSession(c.Request.Context(), activeToken)
+	}
+
+	if currentUserID != "" {
+		entries, _ = auth.RemoveVaultEntry(entries, currentUserID)
+	} else if activeToken != "" {
+		filtered := make([]auth.VaultEntry, 0, len(entries))
+		for _, entry := range entries {
+			if entry.Token != activeToken {
+				filtered = append(filtered, entry)
+			}
+		}
+		entries = filtered
+	}
+
+	var nextUser *auth.AuthUser
+	var nextToken string
+	if body.AutoSwitch && len(entries) > 0 {
+		if u, tok, err := h.authSvc.ResolveFirstActiveAccount(c.Request.Context(), entries); err == nil && u != nil && tok != "" {
+			nextUser = u
+			nextToken = tok
+		}
+	}
+
+	if nextUser != nil && nextToken != "" {
+		h.writeSessionAndVaultCookies(
+			c,
+			auth.BuildSessionCookie(h.authenticator.CookieName(), nextToken, c.Request),
+			auth.BuildAccountVaultCookie(entries, c.Request),
+		)
+		accountsResp, _ := h.authSvc.ListSavedAccounts(c.Request.Context(), entries, nextToken)
+		var accounts []service.SavedAccountSummary
+		if accountsResp != nil {
+			accounts = accountsResp.Accounts
+		}
+		c.JSON(http.StatusOK, gin.H{"ok": true, "nextUser": nextUser, "accounts": accounts})
+		return
+	}
+
+	h.writeSessionAndVaultCookies(
+		c,
+		auth.BuildClearSessionCookie(h.authenticator.CookieName(), c.Request),
+		auth.BuildAccountVaultCookie(entries, c.Request),
+	)
+	c.JSON(http.StatusOK, gin.H{"ok": true, "nextUser": nil})
+}
+
+func (h *AuthHandler) LogoutAll(c *gin.Context) {
+	entries := auth.ReadAccountVault(c.Request)
+	tokens := make([]string, 0, len(entries)+1)
+	if activeToken := h.authenticator.ExtractToken(c.Request); activeToken != "" {
+		tokens = append(tokens, activeToken)
+	}
+	for _, entry := range entries {
+		tokens = append(tokens, entry.Token)
+	}
+	_ = h.authSvc.RevokeSessionsByTokens(c.Request.Context(), tokens)
+
+	h.writeSessionAndVaultCookies(
+		c,
+		auth.BuildClearSessionCookie(h.authenticator.CookieName(), c.Request),
+		auth.BuildClearAccountVaultCookie(c.Request),
+	)
 	c.JSON(http.StatusOK, gin.H{"ok": true})
+}
+
+func (h *AuthHandler) ListSavedAccounts(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	entries := h.readVaultWithCurrentSession(c)
+	activeToken := h.authenticator.ExtractToken(c.Request)
+	res, err := h.authSvc.ListSavedAccounts(c.Request.Context(), entries, activeToken)
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, res)
+}
+
+func (h *AuthHandler) SwitchAccount(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	var body struct {
+		UserID string `json:"userId"`
+	}
+	if !h.bindJSON(c, &body, false) {
+		return
+	}
+	entries := h.readVaultWithCurrentSession(c)
+	targetUser, targetToken, err := h.authSvc.ResolveSwitchAccount(c.Request.Context(), entries, body.UserID)
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+	nextVault := auth.UpsertVaultEntry(entries, targetUser.ID, targetToken)
+	h.writeSessionAndVaultCookies(
+		c,
+		auth.BuildSessionCookie(h.authenticator.CookieName(), targetToken, c.Request),
+		auth.BuildAccountVaultCookie(nextVault, c.Request),
+	)
+	accountsResp, _ := h.authSvc.ListSavedAccounts(c.Request.Context(), nextVault, targetToken)
+	var accounts []service.SavedAccountSummary
+	if accountsResp != nil {
+		accounts = accountsResp.Accounts
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"user":     targetUser,
+		"accounts": accounts,
+	})
+}
+
+func (h *AuthHandler) RemoveSavedAccount(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	targetUserID := strings.TrimSpace(c.Param("userId"))
+	if targetUserID == "" {
+		h.writeError(c, apierror.BadRequest("VALIDATION_ERROR", "Target userId is required"))
+		return
+	}
+	entries := h.readVaultWithCurrentSession(c)
+	remaining, removed := auth.RemoveVaultEntry(entries, targetUserID)
+	if removed == nil {
+		h.writeError(c, apierror.NotFound("ACCOUNT_NOT_FOUND", "Target account is not saved in this browser"))
+		return
+	}
+
+	activeToken := h.authenticator.ExtractToken(c.Request)
+	removingCurrent := activeToken != "" && removed.Token == activeToken
+	if !removingCurrent && activeToken != "" {
+		if resolved, err := h.authenticator.AuthenticateToken(c.Request.Context(), activeToken); err == nil && resolved != nil && resolved.ID == targetUserID {
+			removingCurrent = true
+		}
+	}
+
+	_ = h.authSvc.RevokeSession(c.Request.Context(), removed.Token)
+
+	if removingCurrent {
+		nextUser, nextToken, _ := h.authSvc.ResolveFirstActiveAccount(c.Request.Context(), remaining)
+		if nextUser != nil && nextToken != "" {
+			h.writeSessionAndVaultCookies(
+				c,
+				auth.BuildSessionCookie(h.authenticator.CookieName(), nextToken, c.Request),
+				auth.BuildAccountVaultCookie(remaining, c.Request),
+			)
+			accountsResp, _ := h.authSvc.ListSavedAccounts(c.Request.Context(), remaining, nextToken)
+			var accounts []service.SavedAccountSummary
+			if accountsResp != nil {
+				accounts = accountsResp.Accounts
+			}
+			c.JSON(http.StatusOK, gin.H{
+				"ok":             true,
+				"removedUserId":  targetUserID,
+				"switchedToUser": nextUser,
+				"accounts":       accounts,
+			})
+			return
+		}
+		h.writeSessionAndVaultCookies(
+			c,
+			auth.BuildClearSessionCookie(h.authenticator.CookieName(), c.Request),
+			auth.BuildAccountVaultCookie(remaining, c.Request),
+		)
+		c.JSON(http.StatusOK, gin.H{
+			"ok":             true,
+			"removedUserId":  targetUserID,
+			"switchedToUser": nil,
+			"accounts":       []service.SavedAccountSummary{},
+		})
+		return
+	}
+
+	h.writeSessionAndVaultCookies(
+		c,
+		"",
+		auth.BuildAccountVaultCookie(remaining, c.Request),
+	)
+	accountsResp, _ := h.authSvc.ListSavedAccounts(c.Request.Context(), remaining, activeToken)
+	var accounts []service.SavedAccountSummary
+	if accountsResp != nil {
+		accounts = accountsResp.Accounts
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"ok":            true,
+		"removedUserId": targetUserID,
+		"accounts":      accounts,
+	})
 }
 
 func (h *AuthHandler) Me(c *gin.Context) {

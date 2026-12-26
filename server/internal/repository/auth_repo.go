@@ -36,6 +36,16 @@ type SessionRow struct {
 	ExpiresAt time.Time
 }
 
+type VaultSessionRow struct {
+	User         auth.AuthUser
+	UserStatus   string
+	SchoolName   string
+	SchoolNameEn string
+	TokenHash    string
+	ExpiresAt    time.Time
+	RevokedAt    *time.Time
+}
+
 type PasswordResetRow struct {
 	ID        string
 	UserID    string
@@ -385,6 +395,58 @@ func (r *AuthRepository) ListActiveSessions(ctx context.Context, userID string, 
 			return nil, err
 		}
 		result = append(result, s)
+	}
+	return result, rows.Err()
+}
+
+func (r *AuthRepository) ResolveVaultSessionsByHashes(ctx context.Context, tokenHashes []string) ([]VaultSessionRow, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	if len(tokenHashes) == 0 {
+		return nil, nil
+	}
+	rows, err := r.pool.Query(
+		ctx,
+		`SELECT s.token_hash, s.expires_at, s.revoked_at,
+		        u.id, u.school_id, u.email, COALESCE(u.phone, ''), COALESCE(u.avatar_key, ''),
+		        u.display_name, u.display_name_en, u.role, u.preferred_locale, u.status,
+		        COALESCE(sc.name, ''), COALESCE(sc.name_en, '')
+		 FROM user_sessions s
+		 JOIN users u ON u.id = s.user_id
+		 LEFT JOIN schools sc ON sc.id = u.school_id
+		 WHERE s.token_hash = ANY($1)`,
+		tokenHashes,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	result := make([]VaultSessionRow, 0, len(tokenHashes))
+	for rows.Next() {
+		var row VaultSessionRow
+		if err := rows.Scan(
+			&row.TokenHash,
+			&row.ExpiresAt,
+			&row.RevokedAt,
+			&row.User.ID,
+			&row.User.SchoolID,
+			&row.User.Email,
+			&row.User.Phone,
+			&row.User.AvatarKey,
+			&row.User.DisplayName,
+			&row.User.DisplayNameEn,
+			&row.User.Role,
+			&row.User.PreferredLocale,
+			&row.UserStatus,
+			&row.SchoolName,
+			&row.SchoolNameEn,
+		); err != nil {
+			return nil, err
+		}
+		row.User.IsDemo = auth.IsDemoUserID(row.User.ID)
+		result = append(result, row)
 	}
 	return result, rows.Err()
 }

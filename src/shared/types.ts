@@ -241,6 +241,47 @@ export interface AuthSessionResponse {
   token?: string;
 }
 
+export type SavedAccountStatus = "active" | "expired";
+
+export interface SavedAccountItem {
+  userId: string;
+  email: string;
+  displayName: string;
+  displayNameEn: string;
+  role: UserRole;
+  schoolId: string;
+  schoolName: string;
+  schoolNameEn: string;
+  avatarKey?: string;
+  isDemo?: boolean;
+  isCurrent: boolean;
+  status: SavedAccountStatus;
+  expiresAt?: string;
+}
+
+export interface SavedAccountsResponse {
+  accounts: SavedAccountItem[];
+  activeUserId?: string;
+}
+
+export interface SwitchAccountResponse {
+  user: AuthUser;
+  accounts?: SavedAccountItem[];
+}
+
+export interface RemoveAccountResponse {
+  ok: boolean;
+  removedUserId: string;
+  switchedToUser?: AuthUser | null;
+  accounts?: SavedAccountItem[];
+}
+
+export interface LogoutAccountResponse {
+  ok: boolean;
+  nextUser?: AuthUser | null;
+  accounts?: SavedAccountItem[];
+}
+
 export interface AuthRecoveryStatusResponse {
   emailResetEnabled: boolean;
   demoLoginEnabled?: boolean;

@@ -29,6 +29,7 @@ import type {
   AuthUser,
   ClientAISettings,
   NotificationItem,
+  SavedAccountItem,
   WorkspaceDashboardResponse,
   WorkspaceRole,
 } from "../../shared/types";
@@ -41,6 +42,7 @@ import { isBrowserConfigured } from "../lib/ai-settings";
 import { isEditableShortcutTarget } from "../lib/shortcut-utils";
 import type { GlobalSearchItem } from "../lib/search-api";
 import { useTheme, type AppearanceTheme } from "../theme/context";
+import { AccountSwitcherSection } from "./AccountSwitcherSection";
 import { GlobalAgentFloatingTrigger } from "./agent/GlobalAgentFloatingTrigger";
 import { NotificationCenterPopover } from "./NotificationCenterPopover";
 import { Avatar, AvatarFallback } from "./ui/Avatar";
@@ -71,6 +73,12 @@ interface AppShellProps {
   role: WorkspaceRole;
   onSwitchDemoRole: (role: WorkspaceRole) => void;
   onSignOut: () => void;
+  onSignOutAll?: () => void;
+  savedAccounts?: SavedAccountItem[];
+  switchingUserId?: string | null;
+  onSwitchAccount?: (account: SavedAccountItem) => void;
+  onAddAccount?: () => void;
+  onRemoveAccount?: (account: SavedAccountItem) => void;
   activeTab: string;
   onChangeTab: (tab: string) => void;
   dashboard: WorkspaceDashboardResponse | null;
@@ -110,6 +118,12 @@ export function AppShell({
   role,
   onSwitchDemoRole,
   onSignOut,
+  onSignOutAll,
+  savedAccounts = [],
+  switchingUserId = null,
+  onSwitchAccount,
+  onAddAccount,
+  onRemoveAccount,
   activeTab,
   onChangeTab,
   dashboard,
@@ -167,12 +181,13 @@ export function AppShell({
     }
   }, [drawerOpen, mobileMenuOpen, accountMenuOpen, commandCenterOpen, shortcutHelpOpen]);
 
-  // Close menus when switching roles
+  // Close all menus & overlays when switching accounts or roles
   useEffect(() => {
     setAccountMenuOpen(false);
+    setMobileMenuOpen(false);
     setCommandCenterOpen(false);
     setShortcutHelpOpen(false);
-  }, [role]);
+  }, [authUser.id, role]);
 
   // Keyboard navigation (Escape, ArrowUp/Down, Home/End) & outside-click close for desktop account menu
   useEffect(() => {
@@ -639,6 +654,27 @@ export function AppShell({
           </div>
         </div>
 
+        {onSwitchAccount && onAddAccount && onRemoveAccount && (
+          <div className="border-t border-[var(--surface-border)] pt-2.5">
+            <AccountSwitcherSection
+              authUser={authUser}
+              dashboard={dashboard}
+              savedAccounts={savedAccounts}
+              switchingUserId={switchingUserId}
+              variant="drawer"
+              onSwitchAccount={(acc) => {
+                setMobileMenuOpen(false);
+                onSwitchAccount(acc);
+              }}
+              onAddAccount={() => {
+                setMobileMenuOpen(false);
+                onAddAccount();
+              }}
+              onRemoveAccount={onRemoveAccount}
+            />
+          </div>
+        )}
+
         {onOpenChangePassword && (
           <button
             type="button"
@@ -663,8 +699,25 @@ export function AppShell({
           className="flex w-full items-center gap-2 rounded-xl border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-3.5 py-2 text-xs font-medium text-[var(--tone-danger-ink)] hover:opacity-90"
         >
           <LogOut className="h-4 w-4" />
-          <span>{t.auth.signOut}</span>
+          <span>
+            {savedAccounts.length > 1 ? t.auth.signOutCurrentAccount : t.auth.signOut}
+          </span>
         </button>
+
+        {onSignOutAll && savedAccounts.length > 1 && (
+          <button
+            type="button"
+            data-testid="mobile-drawer-signout-all-button"
+            onClick={() => {
+              setMobileMenuOpen(false);
+              onSignOutAll();
+            }}
+            className="flex w-full items-center gap-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-3.5 py-2 text-xs font-medium text-[var(--tone-danger-ink)] hover:bg-[var(--tone-danger-bg)]"
+          >
+            <LogOut className="h-4 w-4" />
+            <span>{t.auth.signOutAllAccounts}</span>
+          </button>
+        )}
       </div>
     </div>
   );
@@ -868,8 +921,9 @@ export function AppShell({
               </button>
             </div>
 
-            {/* Notification Center Bell (All 3 Roles) */}
+            {/* Notification Center Bell (All 3 Roles, keyed by authUser.id for strict isolation) */}
             <NotificationCenterPopover
+              key={authUser.id}
               role={role}
               unreadCount={unreadNotificationCount}
               linkedChildren={dashboard?.linkedChildren}
@@ -877,7 +931,7 @@ export function AppShell({
               onNavigate={handleNotificationNavigate}
             />
 
-            {/* Desktop Consolidated Account Menu for All 3 Roles (Theme, Language, Security, Sign Out) */}
+            {/* Desktop Consolidated Account Menu for All 3 Roles (Multi-Account Switcher, Theme, Language, Security, Sign Out) */}
             <div ref={accountMenuWrapperRef} className="relative hidden lg:block">
               <button
                 ref={accountTriggerRef}
@@ -889,9 +943,20 @@ export function AppShell({
                 aria-label={displayName}
                 title={displayName}
                 onClick={() => setAccountMenuOpen((open) => !open)}
-                className="flex h-8 w-8 items-center justify-center rounded-full border border-[var(--role-primary-hover)] bg-[var(--role-primary)] text-xs font-semibold text-white shadow-2xs transition hover:bg-[var(--role-primary-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2"
+                className="relative flex h-8 w-8 items-center justify-center rounded-full border border-[var(--role-primary-hover)] bg-[var(--role-primary)] text-xs font-semibold text-white shadow-2xs transition hover:bg-[var(--role-primary-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2"
               >
                 {avatarInitial}
+                {savedAccounts.length > 1 && (
+                  <span
+                    aria-label={t.auth.savedAccountsCountLabel.replace(
+                      "{count}",
+                      String(savedAccounts.length),
+                    )}
+                    className="absolute -right-1 -bottom-1 flex h-4 min-w-4 items-center justify-center rounded-full border border-[var(--surface-card)] bg-[var(--ink-primary)] px-1 text-[9px] font-bold leading-none text-[var(--surface-card)] tabular-nums"
+                  >
+                    {savedAccounts.length}
+                  </span>
+                )}
               </button>
 
               {accountMenuOpen && (
@@ -901,7 +966,7 @@ export function AppShell({
                   data-testid="desktop-account-menu"
                   role="menu"
                   aria-label={displayName}
-                  className="absolute right-0 z-50 mt-2 w-60 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-elevated)] py-1.5 text-xs text-[var(--ink-primary)] shadow-lg"
+                  className="absolute right-0 z-50 mt-2 max-h-[82vh] w-72 overflow-y-auto rounded-xl border border-[var(--surface-border)] bg-[var(--surface-elevated)] py-1.5 text-xs text-[var(--ink-primary)] shadow-lg"
                 >
                   <div className="border-b border-[var(--surface-border)] px-3.5 py-2">
                     <p className="truncate font-semibold text-[var(--ink-primary)]">{displayName}</p>
@@ -914,6 +979,26 @@ export function AppShell({
                         : authUser.email}
                     </p>
                   </div>
+
+                  {/* Multi-Account Switcher Section */}
+                  {onSwitchAccount && onAddAccount && onRemoveAccount && (
+                    <AccountSwitcherSection
+                      authUser={authUser}
+                      dashboard={dashboard}
+                      savedAccounts={savedAccounts}
+                      switchingUserId={switchingUserId}
+                      variant="menu"
+                      onSwitchAccount={(acc) => {
+                        setAccountMenuOpen(false);
+                        onSwitchAccount(acc);
+                      }}
+                      onAddAccount={() => {
+                        setAccountMenuOpen(false);
+                        onAddAccount();
+                      }}
+                      onRemoveAccount={onRemoveAccount}
+                    />
+                  )}
 
                   {/* Theme Section */}
                   <div className="border-b border-[var(--surface-border)] px-3.5 py-2">
@@ -1000,6 +1085,7 @@ export function AppShell({
                     <button
                       type="button"
                       role="menuitem"
+                      data-testid="desktop-signout-current-btn"
                       onClick={() => {
                         setAccountMenuOpen(false);
                         onSignOut();
@@ -1007,8 +1093,25 @@ export function AppShell({
                       className="flex w-full items-center gap-2 px-3.5 py-2 text-left text-xs font-medium text-[var(--tone-danger-ink)] transition hover:bg-[var(--tone-danger-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--role-primary)]"
                     >
                       <LogOut className="h-3.5 w-3.5" />
-                      <span>{t.auth.signOut}</span>
+                      <span>
+                        {savedAccounts.length > 1 ? t.auth.signOutCurrentAccount : t.auth.signOut}
+                      </span>
                     </button>
+                    {onSignOutAll && savedAccounts.length > 1 && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        data-testid="desktop-signout-all-btn"
+                        onClick={() => {
+                          setAccountMenuOpen(false);
+                          onSignOutAll();
+                        }}
+                        className="flex w-full items-center gap-2 px-3.5 py-2 text-left text-xs font-medium text-[var(--tone-danger-ink)] transition hover:bg-[var(--tone-danger-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--role-primary)]"
+                      >
+                        <LogOut className="h-3.5 w-3.5" />
+                        <span>{t.auth.signOutAllAccounts}</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               )}

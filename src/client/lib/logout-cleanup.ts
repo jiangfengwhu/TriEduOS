@@ -12,6 +12,7 @@ export const PENDING_JOIN_CODE_SESSION_KEY = "triedu:pendingJoinCode";
 const SENSITIVE_LOCAL_STORAGE_PREFIXES = [
   STUDENT_DRAFT_KEY_PREFIX,
   CHAT_DRAFT_KEY_PREFIX,
+  `${AI_SETTINGS_STORAGE_KEY}:`,
   "trieduos_auth_",
   "triedu:auth:",
 ];

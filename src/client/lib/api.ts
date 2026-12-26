@@ -27,6 +27,10 @@ import type {
   AuthRecoveryStatusResponse,
   AuthSessionResponse,
   AuthUser,
+  LogoutAccountResponse,
+  RemoveAccountResponse,
+  SavedAccountsResponse,
+  SwitchAccountResponse,
   AwardBehaviorRequest,
   BatchImportClassStudentsRequest,
   BatchImportClassStudentsResponse,
@@ -255,6 +259,8 @@ const UNAUTHORIZED_EXCLUDED_PATHS = [
   "/auth/forgot-password",
   "/auth/reset-password",
   "/auth/change-password",
+  "/auth/accounts/switch",
+  "/auth/accounts",
 ];
 
 let unauthorizedHandler: (() => void) | null = null;
@@ -645,10 +651,39 @@ export function loginDemoAccount(role: WorkspaceRole): Promise<AuthSessionRespon
   });
 }
 
-export function logoutAccount(): Promise<{ ok: boolean }> {
-  return requestJson<{ ok: boolean }>("/auth/logout", {
+export function logoutAccount(options?: {
+  autoSwitch?: boolean;
+}): Promise<LogoutAccountResponse> {
+  return requestJson<LogoutAccountResponse>("/auth/logout", {
+    method: "POST",
+    body: JSON.stringify({ autoSwitch: Boolean(options?.autoSwitch) }),
+  });
+}
+
+export function logoutAllAccounts(): Promise<{ ok: boolean }> {
+  return requestJson<{ ok: boolean }>("/auth/logout-all", {
     method: "POST",
   });
+}
+
+export function fetchSavedAccounts(signal?: AbortSignal): Promise<SavedAccountsResponse> {
+  return requestJson<SavedAccountsResponse>("/auth/accounts", { signal });
+}
+
+export function switchSavedAccount(userId: string): Promise<SwitchAccountResponse> {
+  return requestJson<SwitchAccountResponse>("/auth/accounts/switch", {
+    method: "POST",
+    body: JSON.stringify({ userId }),
+  });
+}
+
+export function removeSavedAccount(userId: string): Promise<RemoveAccountResponse> {
+  return requestJson<RemoveAccountResponse>(
+    `/auth/accounts/${encodeURIComponent(userId)}`,
+    {
+      method: "DELETE",
+    },
+  );
 }
 
 export function getAuthRecoveryStatus(): Promise<AuthRecoveryStatusResponse> {
