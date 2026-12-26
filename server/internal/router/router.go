@@ -213,6 +213,9 @@ func New(deps Dependencies) *gin.Engine {
 			}
 			return cfg != nil && strings.TrimSpace(cfg.APIKey) != "", nil
 		},
+		ExamLockChecker: func(ctx context.Context, user *auth.AuthUser) error {
+			return service.CheckStudentActiveTimedQuizLock(ctx, deps.DB, user)
+		},
 		IsProd: isProd,
 	})
 	aiMeteringSvc.SetGovernanceCallbacks(
