@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -84,22 +85,25 @@ func withTxInternal(ctx context.Context, db txBeginner, beginMsg, commitMsg stri
 
 // NotificationInput represents a persistent notification to dispatch non-blockingly.
 type NotificationInput struct {
-	SchoolID       string
-	UserID         string
-	Role           string
-	Category       string
-	Severity       string
-	Title          string
-	TitleEn        string
-	Body           string
-	BodyEn         string
-	TargetView     string
-	TargetEntityID *string
-	ChildStudentID *string
+	SchoolID        string
+	UserID          string
+	Role            string
+	Category        string
+	Severity        string
+	Title           string
+	TitleEn         string
+	Body            string
+	BodyEn          string
+	TargetView      string
+	TargetEntityID  *string
+	ChildStudentID  *string
+	// NormalizedScore 为成绩类通知折合百分制后的得分（0-100），用于执行成绩预警阈值判定。
+	NormalizedScore *float64
 }
 
 type userNotifPrefRow struct {
 	enableGrade        int
+	gradeThreshold     int
 	enableAssignment   int
 	enableAnnouncement int
 	enableAttendance   int
@@ -107,6 +111,40 @@ type userNotifPrefRow struct {
 	enableAgent        int
 	quietStart         *string
 	quietEnd           *string
+}
+
+const (
+	lowScoreAlertPrefixZh = "【低分预警】"
+	lowScoreAlertPrefixEn = "[Low Score Alert] "
+)
+
+// ComputeNormalizedScorePercent 将原始得分与满分折算为百分制；当 maxScore <= 0 时返回 nil 以防止除零。
+func ComputeNormalizedScorePercent(score float64, maxScore int) *float64 {
+	if maxScore <= 0 {
+		return nil
+	}
+	pct := (score / float64(maxScore)) * 100.0
+	return &pct
+}
+
+// applyGradeThresholdAlert 根据用户的成绩预警阈值升级通知级别并在中英文标题中标注低分预警前缀。
+func applyGradeThresholdAlert(item NotificationInput, pref userNotifPrefRow) NotificationInput {
+	if item.Category != "grade" || pref.gradeThreshold <= 0 || item.NormalizedScore == nil {
+		return item
+	}
+	if *item.NormalizedScore >= float64(pref.gradeThreshold) {
+		return item
+	}
+	if item.Severity != "urgent" {
+		item.Severity = "warning"
+	}
+	if item.Title != "" && !strings.HasPrefix(item.Title, lowScoreAlertPrefixZh) {
+		item.Title = lowScoreAlertPrefixZh + item.Title
+	}
+	if item.TitleEn != "" && !strings.HasPrefix(item.TitleEn, lowScoreAlertPrefixEn) {
+		item.TitleEn = lowScoreAlertPrefixEn + item.TitleEn
+	}
+	return item
 }
 
 func isCategoryEnabled(pref userNotifPrefRow, category string) bool {
@@ -165,7 +203,7 @@ func DispatchNotifications(ctx context.Context, pool *pgxpool.Pool, items []Noti
 	}
 	rows, err := pool.Query(
 		ctx,
-		`SELECT user_id, enable_grade_alerts, enable_assignment_alerts, enable_announcement_alerts,
+		`SELECT user_id, enable_grade_alerts, grade_threshold, enable_assignment_alerts, enable_announcement_alerts,
 		        enable_attendance_alerts, enable_message_alerts, enable_agent_alerts,
 		        quiet_hours_start, quiet_hours_end
 		 FROM notification_preferences
@@ -182,7 +220,7 @@ func DispatchNotifications(ctx context.Context, pool *pgxpool.Pool, items []Noti
 			var pref userNotifPrefRow
 			if scanErr := rows.Scan(
 				&uid,
-				&pref.enableGrade, &pref.enableAssignment, &pref.enableAnnouncement,
+				&pref.enableGrade, &pref.gradeThreshold, &pref.enableAssignment, &pref.enableAnnouncement,
 				&pref.enableAttendance, &pref.enableMessage, &pref.enableAgent,
 				&pref.quietStart, &pref.quietEnd,
 			); scanErr == nil {
@@ -203,6 +241,8 @@ func DispatchNotifications(ctx context.Context, pool *pgxpool.Pool, items []Noti
 			if !isCategoryEnabled(pref, item.Category) {
 				continue
 			}
+			// 成绩通知在分类开关放行后统一按用户 grade_threshold 执行低分预警升级
+			item = applyGradeThresholdAlert(item, pref)
 			if item.Severity != "urgent" && pref.quietStart != nil && pref.quietEnd != nil {
 				if IsWithinQuietHours(now, *pref.quietStart, *pref.quietEnd, DefaultSchoolTimezone) {
 					isSilent = 1

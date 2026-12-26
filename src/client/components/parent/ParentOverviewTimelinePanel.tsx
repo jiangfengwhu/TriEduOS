@@ -21,6 +21,7 @@ import type {
   ParentChildBehaviorResponse,
   ParentChildHubResponse,
   ParentTimelineEvent,
+  ParentUnifiedFeedResponse,
   TimetableOverrideType,
 } from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
@@ -53,9 +54,16 @@ interface ParentOverviewTimelinePanelProps {
   hubErrorCode?: string;
   hubErrorRequestId?: string;
   hasLinkedChild?: boolean;
+  isTransitioning?: boolean;
+  unifiedMode?: boolean;
+  unifiedFeed?: ParentUnifiedFeedResponse | null;
+  unifiedLoading?: boolean;
+  unifiedError?: string | null;
+  onRetryUnified?: () => void;
+  onSelectChildFromFeed?: (studentId: string) => void;
   onRetry?: () => void;
   onChildLinked: (studentId: string) => Promise<void>;
-  onContactTeacher?: (draft: ParentMessagingDraft) => void;
+  onContactTeacher?: (draft: ParentMessagingDraft & { studentId?: string }) => void;
   onOpenWeeklyReports?: () => void;
   onQuickLeave?: () => void;
   onAskAiForAssignment?: (asg: ParentChildAssignmentItem) => void;
@@ -72,6 +80,13 @@ export function ParentOverviewTimelinePanel({
   hubErrorCode,
   hubErrorRequestId,
   hasLinkedChild,
+  isTransitioning = false,
+  unifiedMode = false,
+  unifiedFeed = null,
+  unifiedLoading = false,
+  unifiedError = null,
+  onRetryUnified,
+  onSelectChildFromFeed,
   onRetry,
   onChildLinked,
   onContactTeacher,
@@ -87,6 +102,7 @@ export function ParentOverviewTimelinePanel({
   const [timelineFilter, setTimelineFilter] = useState<
     "all" | "attendance" | "grade" | "announcement"
   >("all");
+  const [unifiedChildFilter, setUnifiedChildFilter] = useState<string>("all");
   const [expandedSubjects, setExpandedSubjects] = useState<Record<string, boolean>>({});
   const [mistakesDetailsExpanded, setMistakesDetailsExpanded] = useState(false);
   const [selectedHomeworkSubject, setSelectedHomeworkSubject] = useState<string>("all");
@@ -106,6 +122,10 @@ export function ParentOverviewTimelinePanel({
   const [behaviorError, setBehaviorError] = useState<string | null>(null);
 
   const studentId = hub?.child.studentId;
+  useEffect(() => {
+    setUnifiedChildFilter("all");
+  }, [unifiedMode]);
+
   useEffect(() => {
     setExpandedSubjects({});
     setSelectedHomeworkSubject("all");
@@ -205,13 +225,28 @@ export function ParentOverviewTimelinePanel({
     onConsumeFocusEntity?.();
   }, [focusEntityId, hub, loading, onConsumeFocusEntity]);
 
-  const filteredTimeline: ParentTimelineEvent[] = useMemo(
-    () =>
-      (hub?.timeline ?? []).filter(
-        (ev) => timelineFilter === "all" || ev.type === timelineFilter,
-      ),
-    [hub?.timeline, timelineFilter],
-  );
+  const activeTimelineSource: ParentTimelineEvent[] = useMemo(() => {
+    if (unifiedMode) {
+      return (unifiedFeed?.timeline ?? []).filter((ev) => {
+        if (unifiedChildFilter !== "all") {
+          // 全校公告（无 studentId）始终保留，方便家长看到全校通知
+          if (ev.studentId && ev.studentId !== unifiedChildFilter) {
+            return false;
+          }
+        }
+        return timelineFilter === "all" || ev.type === timelineFilter;
+      });
+    }
+    return (hub?.timeline ?? []).filter(
+      (ev) => timelineFilter === "all" || ev.type === timelineFilter,
+    );
+  }, [unifiedMode, unifiedFeed?.timeline, unifiedChildFilter, hub?.timeline, timelineFilter]);
+
+  const filteredUnifiedTodos = useMemo(() => {
+    if (!unifiedMode || !unifiedFeed) return [];
+    if (unifiedChildFilter === "all") return unifiedFeed.todayTodoAssignments;
+    return unifiedFeed.todayTodoAssignments.filter((item) => item.studentId === unifiedChildFilter);
+  }, [unifiedMode, unifiedFeed, unifiedChildFilter]);
 
   const groupedTimeline = useMemo(() => {
     const now = new Date();
@@ -222,7 +257,7 @@ export function ParentOverviewTimelinePanel({
     const thisWeek: ParentTimelineEvent[] = [];
     const earlier: ParentTimelineEvent[] = [];
 
-    for (const ev of filteredTimeline) {
+    for (const ev of activeTimelineSource) {
       const parsed = new Date(ev.timestamp);
       if (Number.isNaN(parsed.getTime())) {
         earlier.push(ev);
@@ -244,7 +279,7 @@ export function ParentOverviewTimelinePanel({
       { key: "earlier", label: t.parent.timelineGroupEarlier, items: earlier },
     ].filter((g) => g.items.length > 0);
   }, [
-    filteredTimeline,
+    activeTimelineSource,
     t.parent.timelineGroupToday,
     t.parent.timelineGroupThisWeek,
     t.parent.timelineGroupEarlier,
@@ -295,8 +330,14 @@ export function ParentOverviewTimelinePanel({
   };
 
   function handleTimelineContactTeacher(event: ParentTimelineEvent) {
-    if (!onContactTeacher || !hub) return;
-    const childName = pick(hub.child.displayName, hub.child.displayNameEn);
+    if (!onContactTeacher) return;
+    const childName = event.childName
+      ? pick(event.childName, event.childNameEn || event.childName)
+      : hub
+        ? pick(hub.child.displayName, hub.child.displayNameEn)
+        : locale === "en"
+          ? "my child"
+          : "孩子";
     const title = pick(event.titleZh, event.titleEn);
     const detail = pick(event.detailZh, event.detailEn);
     const subject =
@@ -306,6 +347,7 @@ export function ParentOverviewTimelinePanel({
         ? `Hello teacher, I noticed an update for ${childName}: ${title} (${detail}). Could you please share how we can best support at home?`
         : `老师您好，我关注到${childName}的动态「${title}」（${detail}），想了解一下孩子在学校的适应与状态，看看我们在家可以如何温和陪伴和配合支持。`;
     onContactTeacher({
+      studentId: event.studentId,
       classId: event.classId,
       subject,
       body,
@@ -593,8 +635,417 @@ export function ParentOverviewTimelinePanel({
     />
   );
 
+  if (unifiedMode) {
+    return (
+      <div className="space-y-4 sm:space-y-5" data-testid="parent-unified-feed-panel">
+        {unifiedError && unifiedFeed && (
+          <InlineErrorAlert
+            message={unifiedError}
+            retryLabel={t.common.retry}
+            onRetry={onRetryUnified}
+          />
+        )}
+
+        {unifiedLoading && !unifiedFeed ? (
+          <div className="parent-editorial-card rounded-2xl p-5">
+            <TimelineSkeleton count={4} />
+          </div>
+        ) : unifiedError && !unifiedFeed ? (
+          <InlineErrorAlert
+            message={unifiedError}
+            retryLabel={t.common.retry}
+            onRetry={onRetryUnified}
+          />
+        ) : unifiedFeed ? (
+          <ContentFadeIn className="space-y-4 sm:space-y-5">
+            {/* 跨子女快捷筛选与各子女考勤概览条 */}
+            <section
+              data-testid="parent-unified-summary-strip"
+              className="parent-editorial-card rounded-2xl p-3.5 sm:p-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div
+                  data-testid="parent-unified-child-filter"
+                  className="flex flex-wrap items-center gap-1.5"
+                >
+                  <button
+                    type="button"
+                    data-testid="parent-unified-filter-all"
+                    aria-pressed={unifiedChildFilter === "all"}
+                    onClick={() => setUnifiedChildFilter("all")}
+                    className={`rounded-full px-3 py-1 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                      unifiedChildFilter === "all"
+                        ? "bg-[var(--parent-accent-bg)] text-[var(--parent-accent-ink)] shadow-2xs"
+                        : "bg-[var(--parent-soft-pill)] text-[var(--parent-soft-pill-ink)] hover:bg-[var(--surface-hover)]"
+                    }`}
+                  >
+                    {t.parent.allChildrenTab} ({unifiedFeed.children.length})
+                  </button>
+                  {unifiedFeed.children.map((child) => {
+                    const active = unifiedChildFilter === child.studentId;
+                    return (
+                      <button
+                        key={child.studentId}
+                        type="button"
+                        data-testid={`parent-unified-filter-${child.studentId}`}
+                        aria-pressed={active}
+                        onClick={() => setUnifiedChildFilter(child.studentId)}
+                        className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                          active
+                            ? "bg-[var(--parent-accent-bg)] text-[var(--parent-accent-ink)] shadow-2xs"
+                            : "bg-[var(--parent-soft-pill)] text-[var(--parent-soft-pill-ink)] hover:bg-[var(--surface-hover)]"
+                        }`}
+                      >
+                        <span>{pick(child.displayName, child.displayNameEn)}</span>
+                        <span className="text-[10px] opacity-80">
+                          · {pick(child.className, child.classNameEn)}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {unifiedFeed.attendanceSummaries.length > 0 && (
+                <div className="mt-3 grid gap-2 border-t border-[var(--surface-border)] pt-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {unifiedFeed.attendanceSummaries.map((att) => (
+                    <button
+                      key={att.studentId}
+                      type="button"
+                      onClick={() => onSelectChildFromFeed?.(att.studentId)}
+                      className="flex items-center justify-between gap-2 rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-3 py-2 text-left text-xs transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate font-semibold text-[var(--ink-primary)]">
+                          {pick(att.childName, att.childNameEn)}
+                        </p>
+                        <p className="truncate text-[11px] text-[var(--ink-muted)]">
+                          {pick(att.className, att.classNameEn)}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5 tabular-nums">
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                            att.absent > 0
+                              ? "bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)]"
+                              : att.late > 0
+                                ? "bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]"
+                                : "bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
+                          }`}
+                        >
+                          {t.parent.statAttendanceRate} {att.rate}%
+                        </span>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            <div className="grid gap-6 xl:grid-cols-12">
+              {/* 左侧 (7/12)：跨子女聚合时间线 */}
+              <section
+                data-testid="parent-unified-timeline"
+                className="parent-editorial-card min-w-0 rounded-2xl p-5 sm:p-6 xl:col-span-7"
+              >
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <Clock className="h-4 w-4 text-[var(--role-primary)]" />
+                    <h2 className="text-base font-bold text-[var(--ink-primary)]">
+                      {t.parent.timelineTitle}
+                    </h2>
+                  </div>
+
+                  <div className="flex flex-wrap gap-1 rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] p-1">
+                    {(
+                      [
+                        { id: "all", label: t.parent.timelineFilterAll },
+                        { id: "attendance", label: t.parent.timelineFilterAttendance },
+                        { id: "grade", label: t.parent.timelineFilterGrades },
+                        { id: "announcement", label: t.parent.timelineFilterAnnouncements },
+                      ] as const
+                    ).map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => setTimelineFilter(item.id)}
+                        className={`rounded-lg px-2.5 py-1 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                          timelineFilter === item.id
+                            ? "bg-[var(--parent-accent-bg)] text-[var(--parent-accent-ink)] shadow-2xs"
+                            : "text-[var(--ink-secondary)] hover:bg-[var(--surface-card)] hover:text-[var(--ink-primary)]"
+                        }`}
+                      >
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {ackError && (
+                  <div className="mb-3">
+                    <InlineErrorAlert
+                      message={ackError}
+                      errorCode={ackErrorInfo?.code}
+                      requestId={ackErrorInfo?.requestId}
+                      dismissLabel={t.common.dismiss}
+                      onDismiss={() => {
+                        setAckError(null);
+                        setAckErrorInfo(null);
+                      }}
+                    />
+                  </div>
+                )}
+
+                {groupedTimeline.length === 0 ? (
+                  <EmptyState illustration="schedule" title={t.parent.timelineEmpty} />
+                ) : (
+                  <div className="space-y-5">
+                    {groupedTimeline.map((group) => (
+                      <div key={group.key}>
+                        <div className="mb-2.5 flex items-center gap-2">
+                          <span className="rounded-full bg-[var(--parent-soft-pill)] px-2.5 py-0.5 text-[11px] font-bold text-[var(--parent-soft-pill-ink)]">
+                            {group.label}
+                          </span>
+                          <div className="h-px flex-1 bg-[var(--surface-border)]" />
+                        </div>
+                        <div className="relative space-y-3 pl-6 before:absolute before:top-2 before:bottom-2 before:left-[9px] before:w-[2px] before:bg-[var(--role-border)]">
+                          {group.items.map((event) => {
+                            const isAbnormal = Boolean(event.actionHint);
+                            const isLowScore =
+                              event.actionHint === "low_score" ||
+                              (event.type === "grade" && event.tone === "rose");
+                            const isHighRisk = event.tone === "rose";
+                            const evChildName = event.childName
+                              ? pick(event.childName, event.childNameEn || event.childName)
+                              : null;
+                            const evClassName = event.className
+                              ? pick(event.className, event.classNameEn || event.className)
+                              : null;
+
+                            return (
+                              <article
+                                key={event.id}
+                                id={`parent-timeline-${event.id}`}
+                                data-testid={`parent-unified-timeline-item-${event.id}`}
+                                className={`relative rounded-xl border p-3.5 transition ${
+                                  isHighRisk
+                                    ? "border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)]"
+                                    : event.tone === "amber"
+                                      ? "border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)]"
+                                      : "border-[var(--surface-border)] bg-[var(--parent-card-sub)]"
+                                }`}
+                              >
+                                <span
+                                  className={`absolute top-4 -left-[21px] h-3 w-3 rounded-full ring-4 ${dotClasses(
+                                    event.tone,
+                                  )}`}
+                                />
+                                {/* 子女姓名与班级归属徽章（或全校公告标识） */}
+                                <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
+                                  {evChildName ? (
+                                    <button
+                                      type="button"
+                                      data-testid="parent-feed-child-badge"
+                                      onClick={() => {
+                                        if (event.studentId) {
+                                          onSelectChildFromFeed?.(event.studentId);
+                                        }
+                                      }}
+                                      className="inline-flex items-center gap-1 rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                                    >
+                                      <span>{evChildName}</span>
+                                      {evClassName && (
+                                        <span className="opacity-80">· {evClassName}</span>
+                                      )}
+                                    </button>
+                                  ) : event.type === "announcement" ? (
+                                    <span
+                                      data-testid="parent-feed-schoolwide-badge"
+                                      className="inline-flex items-center rounded-full bg-[var(--parent-soft-pill)] px-2 py-0.5 text-[10px] font-semibold text-[var(--parent-soft-pill-ink)]"
+                                    >
+                                      {evClassName || t.parent.unifiedSchoolWideBadge}
+                                    </span>
+                                  ) : null}
+                                  {isLowScore && (
+                                    <span
+                                      data-testid="parent-low-score-badge"
+                                      className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-danger-border)] bg-[var(--surface-card)] px-2 py-0.5 text-[10px] font-semibold text-[var(--tone-danger-ink)]"
+                                    >
+                                      <AlertCircle className="h-3 w-3" />
+                                      <span>{t.parent.lowScoreAlertBadge}</span>
+                                    </span>
+                                  )}
+                                </div>
+
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex min-w-0 items-center gap-1.5">
+                                    {timelineIcon(event.type, event.tone)}
+                                    <h3 className="truncate text-sm font-semibold text-[var(--ink-primary)]">
+                                      {pick(event.titleZh, event.titleEn)}
+                                    </h3>
+                                  </div>
+                                  <span
+                                    className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${badgeClasses(
+                                      event.tone,
+                                    )}`}
+                                  >
+                                    {pick(event.badgeZh, event.badgeEn)}
+                                  </span>
+                                </div>
+                                <p className="mt-1.5 text-xs leading-relaxed text-[var(--ink-secondary)]">
+                                  {pick(event.detailZh, event.detailEn)}
+                                </p>
+                                <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                                  <p className="text-[11px] text-[var(--ink-secondary)] tabular-nums">
+                                    {formatLocalDate(event.timestamp, locale)}
+                                  </p>
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    {event.type === "announcement" && event.announcementId && (
+                                      event.acknowledgedByMe ? (
+                                        <span className="inline-flex items-center gap-1 rounded-full bg-[var(--tone-success-bg)] px-2 py-0.5 text-[10px] font-semibold text-[var(--tone-success-ink)]">
+                                          <CheckCircle2 className="h-3 w-3" />
+                                          <span>{t.parent.receiptConfirmedBadge}</span>
+                                        </span>
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          disabled={ackingId === event.announcementId}
+                                          onClick={() =>
+                                            void handleQuickAcknowledge(event.announcementId!)
+                                          }
+                                          className="inline-flex items-center gap-1 rounded-lg bg-[var(--role-primary)] px-2.5 py-1 text-[11px] font-semibold text-[var(--role-primary-ink)] transition hover:opacity-90 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                                        >
+                                          <CheckCircle2 className="h-3 w-3" />
+                                          <span>
+                                            {ackingId === event.announcementId
+                                              ? t.parent.confirmingReceiptBtn
+                                              : t.parent.confirmReceiptBtn}
+                                          </span>
+                                        </button>
+                                      )
+                                    )}
+                                    {isAbnormal && onContactTeacher && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleTimelineContactTeacher(event)}
+                                        className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--surface-card)] px-2.5 py-1 text-[11px] font-semibold text-[var(--role-soft-ink)] transition hover:bg-[var(--role-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                                      >
+                                        <MessageSquareHeart className="h-3 w-3 text-[var(--role-primary)]" />
+                                        <span>{t.parent.contactTeacherBtn}</span>
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              </article>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              {/* 右侧 (5/12)：跨子女今日待办作业清单 */}
+              <div className="min-w-0 space-y-5 xl:col-span-5">
+                <section
+                  id="parent-assignments-section"
+                  data-testid="parent-unified-todo-list"
+                  className="parent-editorial-card rounded-2xl p-5"
+                >
+                  <div className="mb-3 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <ClipboardCheck className="h-5 w-5 text-[var(--role-primary)]" />
+                      <h2 className="text-base font-bold text-[var(--ink-primary)]">
+                        {t.parent.unifiedTodoTitle}
+                      </h2>
+                    </div>
+                    <span className="rounded-full bg-[var(--parent-soft-pill)] px-2.5 py-0.5 text-xs font-bold text-[var(--parent-soft-pill-ink)] tabular-nums">
+                      {filteredUnifiedTodos.length}
+                    </span>
+                  </div>
+
+                  {filteredUnifiedTodos.length === 0 ? (
+                    <EmptyState
+                      illustration="assignments"
+                      title={t.parent.unifiedTodoEmpty}
+                      compact
+                    />
+                  ) : (
+                    <div className="space-y-2.5">
+                      {filteredUnifiedTodos.map((todo) => (
+                        <div
+                          key={`${todo.studentId}-${todo.id}`}
+                          className={`rounded-xl border p-3 text-xs transition ${
+                            todo.isOverdue
+                              ? "border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)]"
+                              : todo.submissionStatus === "returned"
+                                ? "border-[var(--role-border)] bg-[var(--role-soft)]"
+                                : "border-[var(--surface-border)] bg-[var(--parent-card-sub)]"
+                          }`}
+                        >
+                          <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => onSelectChildFromFeed?.(todo.studentId)}
+                              className="inline-flex items-center gap-1 rounded-full border border-[var(--role-border)] bg-[var(--surface-card)] px-2 py-0.5 text-[10px] font-semibold text-[var(--role-soft-ink)] transition hover:bg-[var(--role-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                            >
+                              <span>{pick(todo.childName, todo.childNameEn)}</span>
+                              <span className="opacity-80">
+                                · {pick(todo.className, todo.classNameEn)}
+                              </span>
+                            </button>
+                            {todo.isOverdue ? (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-[var(--tone-warning-bg)] px-2 py-0.5 text-[10px] font-semibold text-[var(--tone-warning-ink)]">
+                                <AlertCircle className="h-3 w-3" />
+                                {t.parent.overdueWarningBadge}
+                              </span>
+                            ) : todo.submissionStatus === "returned" ? (
+                              <span className="rounded-full bg-[var(--tone-info-bg)] px-2 py-0.5 text-[10px] font-semibold text-[var(--tone-info-ink)]">
+                                {submissionStatusLabel("returned")}
+                              </span>
+                            ) : (
+                              <span className="rounded-full bg-[var(--parent-soft-pill)] px-2 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)]">
+                                {submissionStatusLabel("pending")}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-sm font-semibold text-[var(--ink-primary)]">
+                            {pick(todo.titleZh, todo.titleEn)}
+                          </p>
+                          <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--ink-secondary)] tabular-nums">
+                            <span>
+                              {pick(todo.courseNameZh, todo.courseNameEn)} · {t.common.dueDate}:{" "}
+                              {formatLocalDateTime(todo.dueAt, locale)}
+                            </span>
+                            {onSelectChildFromFeed && (
+                              <button
+                                type="button"
+                                onClick={() => onSelectChildFromFeed(todo.studentId)}
+                                className="inline-flex items-center gap-0.5 font-semibold text-[var(--role-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                              >
+                                <span>{t.parent.viewChildDetailBtn}</span>
+                                <ArrowRight className="h-3 w-3" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              </div>
+            </div>
+          </ContentFadeIn>
+        ) : !hasLinkedChild ? (
+          <ParentUnlinkedGuard onChildLinked={onChildLinked} />
+        ) : null}
+      </div>
+    );
+  }
+
   return (
-    <div className="space-y-4 sm:space-y-5">
+    <div className={`space-y-4 sm:space-y-5 transition-opacity ${isTransitioning ? "opacity-70" : ""}`}>
       {hubError && hub && (
         <InlineErrorAlert
           message={hubError}
@@ -826,6 +1277,9 @@ export function ParentOverviewTimelinePanel({
                     <div className="relative space-y-3 pl-6 before:absolute before:top-2 before:bottom-2 before:left-[9px] before:w-[2px] before:bg-[var(--role-border)]">
                       {group.items.map((event) => {
                         const isAbnormal = Boolean(event.actionHint);
+                        const isLowScore =
+                          event.actionHint === "low_score" ||
+                          (event.type === "grade" && event.tone === "rose");
                         const isHighRisk = event.tone === "rose";
                         return (
                           <article
@@ -854,13 +1308,24 @@ export function ParentOverviewTimelinePanel({
                                   {pick(event.titleZh, event.titleEn)}
                                 </h3>
                               </div>
-                              <span
-                                className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${badgeClasses(
-                                  event.tone,
-                                )}`}
-                              >
-                                {pick(event.badgeZh, event.badgeEn)}
-                              </span>
+                              <div className="flex shrink-0 items-center gap-1.5">
+                                {isLowScore && (
+                                  <span
+                                    data-testid="parent-low-score-badge"
+                                    className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-danger-border)] bg-[var(--surface-card)] px-2 py-0.5 text-[10px] font-semibold text-[var(--tone-danger-ink)]"
+                                  >
+                                    <AlertCircle className="h-3 w-3" />
+                                    <span>{t.parent.lowScoreAlertBadge}</span>
+                                  </span>
+                                )}
+                                <span
+                                  className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${badgeClasses(
+                                    event.tone,
+                                  )}`}
+                                >
+                                  {pick(event.badgeZh, event.badgeEn)}
+                                </span>
+                              </div>
                             </div>
                             <p className="mt-1.5 text-xs leading-relaxed text-[var(--ink-secondary)]">
                               {pick(event.detailZh, event.detailEn)}

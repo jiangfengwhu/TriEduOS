@@ -2395,6 +2395,8 @@ func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.A
 	}
 
 	// Notify student & linked parents
+	// 计算折合百分制得分用于派发层成绩预警阈值判定（maxScore <= 0 时安全跳过，防止除零）
+	normalizedScore := repository.ComputeNormalizedScorePercent(finalScore, maxScore)
 	subID := submissionID
 	sid := studentID
 	notifs := []repository.NotificationInput{{
@@ -2403,6 +2405,7 @@ func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.A
 		Title:   fmt.Sprintf("作业已批改：%s（%.0f/%d 分）", titleZh, finalScore, maxScore),
 		TitleEn: fmt.Sprintf("Assignment Graded: %s (%.0f/%d)", titleZh, finalScore, maxScore),
 		Body:    fbText, BodyEn: fbText, TargetView: "assignments", TargetEntityID: &subID,
+		NormalizedScore: normalizedScore,
 	}}
 	pRows, err := s.repo.Pool().Query(ctx, `SELECT parent_user_id FROM parent_student_links WHERE student_user_id = $1`, studentID)
 	if err == nil {
@@ -2415,6 +2418,7 @@ func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.A
 					Title:   fmt.Sprintf("孩子成绩更新：%s（%.0f/%d 分）", titleZh, finalScore, maxScore),
 					TitleEn: fmt.Sprintf("Grade Update: %s (%.0f/%d)", titleZh, finalScore, maxScore),
 					Body:    fbText, BodyEn: fbText, TargetView: "overview", TargetEntityID: &subID, ChildStudentID: &sid,
+					NormalizedScore: normalizedScore,
 				})
 			}
 		}

@@ -105,6 +105,7 @@ import type {
   OerQuestionItem,
   OerSourceItem,
   ParentChildHubResponse,
+  ParentUnifiedFeedResponse,
   ReviewLeaveRequestInput,
   ReviewLeaveRequestResponse,
   TranslateMessageRequest,
@@ -2110,6 +2111,13 @@ export function fetchParentChildHub(
     `/parent/children/${encodeURIComponent(studentId)}/hub`,
     { signal },
   );
+}
+
+/** 获取当前家长全部已绑定子女的聚合动态流与今日待办 */
+export function fetchParentUnifiedFeed(
+  signal?: AbortSignal,
+): Promise<ParentUnifiedFeedResponse> {
+  return requestJson<ParentUnifiedFeedResponse>("/parent/feed", { signal });
 }
 
 export type ParentWeeklyReportWithChecklist = ParentWeeklyReportItem & {

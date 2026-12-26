@@ -1574,6 +1574,15 @@ func (s *CommunicationService) UpdateWeeklyReportChecklist(
 	return s.repo.UpdateWeeklyReportChecklist(ctx, parent.SchoolID, parent.ID, studentID, reportID, normalized)
 }
 
+// isBelowGradeThreshold 判断原始得分折合百分制后是否低于家长配置的成绩预警阈值（安全防除零）。
+func isBelowGradeThreshold(score float64, maxScore int, threshold int) bool {
+	if threshold <= 0 || maxScore <= 0 {
+		return false
+	}
+	pct := (score / float64(maxScore)) * 100.0
+	return pct < float64(threshold)
+}
+
 func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.AuthUser, studentID string) (map[string]any, error) {
 	if parent.Role != "parent" {
 		return nil, apierror.Forbidden("FORBIDDEN", "Only parents can access this resource")
@@ -1628,8 +1637,9 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 		absent     = 0
 		excused    = 0
 
-		mistakeCountRows = make([]mistakeCountRow, 0)
-		weakMistakeRows  = make([]weakMistakeRow, 0)
+		mistakeCountRows     = make([]mistakeCountRow, 0)
+		weakMistakeRows      = make([]weakMistakeRow, 0)
+		parentGradeThreshold = 0
 	)
 
 	wave1, wave1Ctx := observability.SafeGroupWithContext(ctx, "parent_child_hub_wave1")
@@ -1789,6 +1799,14 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 			wRows.Close()
 		}
 		weakMistakeRows = localWeak
+		return nil
+	})
+
+	// 读取当前家长的成绩预警阈值偏好（失败时安全降级为 0，不阻断主流程）
+	wave1.Go(func() error {
+		if pref, err := s.repo.GetNotificationPreferences(wave1Ctx, parent.ID); err == nil {
+			parentGradeThreshold = pref.GradeThreshold
+		}
 		return nil
 	})
 
@@ -2170,7 +2188,8 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 			if detailEn == "" {
 				detailEn = fmt.Sprintf("%s graded: %s.", courseEn, badge)
 			}
-			timeline = append(timeline, map[string]any{
+			tone := "emerald"
+			ev := map[string]any{
 				"id":        "tl_asg_" + asg["id"].(string),
 				"type":      "grade",
 				"timestamp": ts,
@@ -2180,10 +2199,15 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 				"detailEn":  detailEn,
 				"badgeZh":   badge,
 				"badgeEn":   badge,
-				"tone":      "emerald",
+				"tone":      tone,
 				"classId":   asg["classId"],
 				"subject":   courseZh,
-			})
+			}
+			if isBelowGradeThreshold(*scorePtr, maxSc, parentGradeThreshold) {
+				ev["tone"] = "rose"
+				ev["actionHint"] = "low_score"
+			}
+			timeline = append(timeline, ev)
 			asgAdded++
 		}
 	}
@@ -2301,5 +2325,763 @@ func (s *CommunicationService) GetChildOverview(ctx context.Context, parent *aut
 		"attendance":    hub["attendanceRecords"],
 		"announcements": hub["announcements"],
 		"messages":      msgs,
+	}, nil
+}
+
+// GetUnifiedParentFeed 聚合当前家长名下全部已绑定子女的今日待办作业、考勤摘要、成绩动态与去重公告。
+// 严格通过 parent_student_links 限定当前家长关联子女范围，防止越权泄露同班其他学生数据。
+func (s *CommunicationService) GetUnifiedParentFeed(ctx context.Context, parent *auth.AuthUser) (map[string]any, error) {
+	if parent == nil || parent.Role != "parent" {
+		return nil, apierror.Forbidden("FORBIDDEN", "Only parents can access this resource")
+	}
+	pool := s.repo.Pool()
+	if err := repository.RequirePool(pool); err != nil {
+		return nil, err
+	}
+
+	type linkedChildInfo struct {
+		studentID     string
+		displayName   string
+		displayNameEn string
+		relationship  string
+		className     string
+		classNameEn   string
+	}
+	type classMeta struct {
+		nameZh string
+		nameEn string
+	}
+
+	// Hop 1: 严格查询当前家长绑定的全部子女
+	childRows, err := pool.Query(
+		ctx,
+		`SELECT psl.student_user_id, u.display_name, u.display_name_en, psl.relationship
+		 FROM parent_student_links psl
+		 JOIN users u ON u.id = psl.student_user_id
+		 WHERE psl.parent_user_id = $1
+		 ORDER BY psl.created_at ASC, u.display_name ASC`,
+		parent.ID,
+	)
+	if err != nil {
+		return nil, apierror.Internal("Failed to load linked children")
+	}
+	defer childRows.Close()
+
+	children := make([]linkedChildInfo, 0)
+	childByID := make(map[string]*linkedChildInfo)
+	studentIDs := make([]string, 0)
+	for childRows.Next() {
+		var c linkedChildInfo
+		if childRows.Scan(&c.studentID, &c.displayName, &c.displayNameEn, &c.relationship) == nil {
+			c.className = "未分班"
+			c.classNameEn = "Unassigned"
+			children = append(children, c)
+			studentIDs = append(studentIDs, c.studentID)
+		}
+	}
+	for i := range children {
+		childByID[children[i].studentID] = &children[i]
+	}
+
+	if len(studentIDs) == 0 {
+		return map[string]any{
+			"children":             make([]map[string]any, 0),
+			"todayTodoAssignments": make([]map[string]any, 0),
+			"attendanceSummaries":  make([]map[string]any, 0),
+			"announcements":        make([]repository.AnnouncementItem, 0),
+			"timeline":             make([]map[string]any, 0),
+			"summary": map[string]any{
+				"childCount":          0,
+				"pendingAssignments":  0,
+				"dueTodayAssignments": 0,
+				"overdueAssignments":  0,
+				"returnedAssignments": 0,
+				"attendanceRate":      100,
+				"absentCount":         0,
+				"lateCount":           0,
+				"unreadAnnouncements": 0,
+				"lowScoreCount":       0,
+				"gradeThreshold":      0,
+			},
+		}, nil
+	}
+
+	// Hop 2 (Wave 1): 并行批量查询全部子女的班级、近 30 天考勤记录与家长成绩预警阈值
+	type attCount struct {
+		present int
+		late    int
+		absent  int
+		excused int
+	}
+	type unifiedAttEvent struct {
+		id            string
+		studentID     string
+		classID       string
+		className     string
+		classNameEn   string
+		recordDate    string
+		periodLabel   string
+		status        string
+		noteZh        string
+		noteEn        string
+		slotStartTime string
+		createdAt     time.Time
+	}
+
+	var (
+		allClassIDs          = make([]string, 0)
+		classMetaByID        = make(map[string]classMeta)
+		studentsByClassID    = make(map[string][]string)
+		primaryClassByStu    = make(map[string]classMeta)
+		attCountByStu        = make(map[string]*attCount)
+		recentAttEvents      = make([]unifiedAttEvent, 0)
+		parentGradeThreshold = 0
+	)
+
+	wave1, wave1Ctx := observability.SafeGroupWithContext(ctx, "parent_unified_feed_wave1")
+
+	// 批量查询全部子女已加入班级
+	wave1.Go(func() error {
+		cRows, err := pool.Query(
+			wave1Ctx,
+			`SELECT ce.student_user_id, gc.id, gc.class_name, gc.class_name_en
+			 FROM class_enrollments ce
+			 JOIN grades_classes gc ON gc.id = ce.class_id
+			 WHERE ce.student_user_id = ANY($1)
+			 ORDER BY gc.grade_level ASC, gc.class_name ASC`,
+			studentIDs,
+		)
+		if err != nil {
+			return apierror.Internal("Failed to load children classes")
+		}
+		defer cRows.Close()
+
+		localClassIDs := make([]string, 0)
+		seenClass := make(map[string]struct{})
+		localMeta := make(map[string]classMeta)
+		localStuByClass := make(map[string][]string)
+		localPrimary := make(map[string]classMeta)
+		seenStuClass := make(map[string]struct{})
+
+		for cRows.Next() {
+			var sid, cid, cname, cnameEn string
+			if cRows.Scan(&sid, &cid, &cname, &cnameEn) == nil {
+				meta := classMeta{nameZh: cname, nameEn: cnameEn}
+				if _, hasPrimary := localPrimary[sid]; !hasPrimary {
+					localPrimary[sid] = meta
+				}
+				if _, ok := seenClass[cid]; !ok {
+					seenClass[cid] = struct{}{}
+					localClassIDs = append(localClassIDs, cid)
+					localMeta[cid] = meta
+				}
+				pairKey := cid + "::" + sid
+				if _, dup := seenStuClass[pairKey]; !dup {
+					seenStuClass[pairKey] = struct{}{}
+					localStuByClass[cid] = append(localStuByClass[cid], sid)
+				}
+			}
+		}
+
+		allClassIDs = localClassIDs
+		classMetaByID = localMeta
+		studentsByClassID = localStuByClass
+		primaryClassByStu = localPrimary
+		return nil
+	})
+
+	// 批量查询近 30 天考勤记录（失败安全降级）
+	wave1.Go(func() error {
+		localCounts := make(map[string]*attCount, len(studentIDs))
+		localEvents := make([]unifiedAttEvent, 0)
+		cutoffDate := ParentAttendanceWindowCutoffDate(time.Now().UTC())
+		aRows, err := pool.Query(
+			wave1Ctx,
+			`SELECT ar.id, ar.student_user_id, ar.class_id,
+			        COALESCE(gc.class_name, ''), COALESCE(gc.class_name_en, ''),
+			        ar.record_date, COALESCE(ar.period_label, ''), ar.status,
+			        ar.note_zh, ar.note_en, ar.created_at, COALESCE(ts.start_time, '')
+			 FROM attendance_records ar
+			 LEFT JOIN grades_classes gc ON gc.id = ar.class_id
+			 LEFT JOIN class_timetable_slots ts ON ts.id = NULLIF(ar.timetable_slot_id, '')
+			 WHERE ar.student_user_id = ANY($1) AND ar.record_date >= $2
+			 ORDER BY ar.record_date DESC, ar.created_at DESC, ar.id DESC
+			 LIMIT 600`,
+			studentIDs, cutoffDate,
+		)
+		if err == nil {
+			for aRows.Next() {
+				var ev unifiedAttEvent
+				if aRows.Scan(
+					&ev.id, &ev.studentID, &ev.classID, &ev.className, &ev.classNameEn,
+					&ev.recordDate, &ev.periodLabel, &ev.status, &ev.noteZh, &ev.noteEn,
+					&ev.createdAt, &ev.slotStartTime,
+				) == nil {
+					cnt, ok := localCounts[ev.studentID]
+					if !ok {
+						cnt = &attCount{}
+						localCounts[ev.studentID] = cnt
+					}
+					switch ev.status {
+					case "present":
+						cnt.present++
+					case "late":
+						cnt.late++
+					case "absent":
+						cnt.absent++
+					case "excused":
+						cnt.excused++
+					}
+					if len(localEvents) < 30 {
+						localEvents = append(localEvents, ev)
+					}
+				}
+			}
+			aRows.Close()
+		}
+		attCountByStu = localCounts
+		recentAttEvents = localEvents
+		return nil
+	})
+
+	// 读取当前家长的成绩预警阈值偏好
+	wave1.Go(func() error {
+		if pref, err := s.repo.GetNotificationPreferences(wave1Ctx, parent.ID); err == nil {
+			parentGradeThreshold = pref.GradeThreshold
+		}
+		return nil
+	})
+
+	if err := wave1.Wait(); err != nil {
+		return nil, err
+	}
+
+	for i := range children {
+		if primary, ok := primaryClassByStu[children[i].studentID]; ok {
+			children[i].className = primary.nameZh
+			children[i].classNameEn = primary.nameEn
+		}
+	}
+
+	// Hop 3 (Wave 2): 批量查询全部子女作业/成绩与跨班级去重公告
+	type childAsgStats struct {
+		total      int
+		completed  int
+		graded     int
+		pending    int
+		returned   int
+		scoreItems []NormalizedScoreItem
+	}
+	type unifiedTodoSortable struct {
+		item      map[string]any
+		isOverdue bool
+		isReturn  bool
+		dueAt     time.Time
+	}
+
+	var (
+		asgStatsByStu        = make(map[string]*childAsgStats)
+		todayTodoAssignments = make([]map[string]any, 0)
+		gradeTimelineEvents  = make([]map[string]any, 0)
+		announcements        = make([]repository.AnnouncementItem, 0)
+		totalDueToday        = 0
+		totalOverdue         = 0
+		totalLowScore        = 0
+	)
+
+	wave2, wave2Ctx := observability.SafeGroupWithContext(ctx, "parent_unified_feed_wave2")
+
+	if len(allClassIDs) > 0 {
+		wave2.Go(func() error {
+			localStats := make(map[string]*childAsgStats, len(studentIDs))
+			localTodos := make([]unifiedTodoSortable, 0)
+			localGradeEvents := make([]map[string]any, 0)
+			localDueToday := 0
+			localOverdue := 0
+			localLowScore := 0
+
+			nowUTC := time.Now().UTC()
+			loc, locErr := time.LoadLocation(repository.DefaultSchoolTimezone)
+			if locErr != nil {
+				loc = time.FixedZone("CST", 8*3600)
+			}
+			todayDateKey := nowUTC.In(loc).Format("2006-01-02")
+
+			asgRows, err := pool.Query(
+				wave2Ctx,
+				`SELECT ce.student_user_id,
+				        a.id, a.class_id, a.course_id, a.title_zh, a.title_en, a.assignment_type,
+				        a.due_at, a.max_score, a.status,
+				        COALESCE(a.late_policy, 'allow'), COALESCE(a.late_window_minutes, 0),
+				        COALESCE(a.late_deduct_percent, 0),
+				        COALESCE(NULLIF(BTRIM(a.target_student_ids_json), ''), '[]'),
+				        gc.class_name, gc.class_name_en,
+				        sc.name_zh, sc.name_en,
+				        s.status, s.score, s.feedback, s.submitted_at, s.graded_at
+				 FROM class_enrollments ce
+				 JOIN assignments a ON a.class_id = ce.class_id
+				 JOIN grades_classes gc ON gc.id = a.class_id
+				 LEFT JOIN subjects_courses sc ON sc.id = a.course_id
+				 LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_user_id = ce.student_user_id
+				 WHERE ce.student_user_id = ANY($1)
+				   AND a.class_id = ANY($2)
+				   AND a.status != 'draft'
+				   AND (a.publish_at IS NULL OR a.publish_at <= NOW())
+				   AND (COALESCE(NULLIF(BTRIM(a.target_student_ids_json), ''), '[]') = '[]'
+				        OR COALESCE(NULLIF(BTRIM(a.target_student_ids_json), ''), '[]')::jsonb ? ce.student_user_id)
+				 ORDER BY a.due_at DESC
+				 LIMIT 120`,
+				studentIDs, allClassIDs,
+			)
+			if err == nil {
+				seenPair := make(map[string]struct{})
+				for asgRows.Next() {
+					var (
+						sid, id, cid, courseID, tzh, ten, atype, status, latePolicy, targetIDsJSON, cname, cnameEn string
+						dueAt                                                                                      time.Time
+						maxScore, lateWindowMinutes, lateDeductPercent                                             int
+						cnzh, cnen, subStatus, feedback                                                            *string
+						score                                                                                      *float64
+						subAt, gradAt                                                                              *time.Time
+					)
+					if asgRows.Scan(
+						&sid, &id, &cid, &courseID, &tzh, &ten, &atype, &dueAt, &maxScore, &status,
+						&latePolicy, &lateWindowMinutes, &lateDeductPercent, &targetIDsJSON,
+						&cname, &cnameEn, &cnzh, &cnen,
+						&subStatus, &score, &feedback, &subAt, &gradAt,
+					) != nil {
+						continue
+					}
+					pairKey := sid + "::" + id
+					if _, dup := seenPair[pairKey]; dup {
+						continue
+					}
+					seenPair[pairKey] = struct{}{}
+
+					child := childByID[sid]
+					if child == nil {
+						continue
+					}
+					stRow, ok := localStats[sid]
+					if !ok {
+						stRow = &childAsgStats{scoreItems: make([]NormalizedScoreItem, 0)}
+						localStats[sid] = stRow
+					}
+					stRow.total++
+
+					st := "pending"
+					if subStatus != nil && *subStatus != "" {
+						st = *subStatus
+					}
+					switch st {
+					case "submitted", "graded", "late":
+						stRow.completed++
+					case "returned":
+						stRow.returned++
+					case "pending":
+						stRow.pending++
+					}
+					if score != nil {
+						stRow.graded++
+						scoreCopy := *score
+						stRow.scoreItems = append(stRow.scoreItems, NormalizedScoreItem{
+							Score:    &scoreCopy,
+							MaxScore: maxScore,
+						})
+					}
+
+					courseNameZh := cname
+					if cnzh != nil && *cnzh != "" {
+						courseNameZh = *cnzh
+					}
+					courseNameEn := cnameEn
+					if cnen != nil && *cnen != "" {
+						courseNameEn = *cnen
+					}
+					policyMeta := ComputeAssignmentLatePolicyMeta(dueAt, latePolicy, lateWindowMinutes, lateDeductPercent, targetIDsJSON)
+
+					if st == "pending" || st == "returned" {
+						isOverdue := st == "pending" && dueAt.Before(nowUTC)
+						dueDateKey := dueAt.In(loc).Format("2006-01-02")
+						isDueToday := st == "pending" && !isOverdue && dueDateKey == todayDateKey
+						if isOverdue {
+							localOverdue++
+						} else if isDueToday {
+							localDueToday++
+						}
+						localTodos = append(localTodos, unifiedTodoSortable{
+							isOverdue: isOverdue,
+							isReturn:  st == "returned",
+							dueAt:     dueAt,
+							item: map[string]any{
+								"id":                id,
+								"studentId":         sid,
+								"childName":         child.displayName,
+								"childNameEn":       child.displayNameEn,
+								"classId":           cid,
+								"className":         cname,
+								"classNameEn":       cnameEn,
+								"courseId":          courseID,
+								"courseNameZh":      courseNameZh,
+								"courseNameEn":      courseNameEn,
+								"titleZh":           tzh,
+								"titleEn":           ten,
+								"assignmentType":    atype,
+								"dueAt":             repository.FormatISO(dueAt),
+								"maxScore":          maxScore,
+								"submissionStatus":  st,
+								"isOverdue":         isOverdue,
+								"isDueToday":        isDueToday,
+								"latePolicy":        policyMeta.LatePolicy,
+								"lateCutoffAt":      policyMeta.LateCutoffAt,
+								"lateDeductPercent": policyMeta.LateDeductPercent,
+							},
+						})
+					}
+
+					// 构建成绩/退回订正时间线事件（附加子女与班级归属）
+					if len(localGradeEvents) < 35 && (st == "returned" || score != nil) {
+						ts := repository.FormatISO(dueAt)
+						if gradAt != nil {
+							ts = repository.FormatISO(*gradAt)
+						} else if subAt != nil {
+							ts = repository.FormatISO(*subAt)
+						}
+						fbStr := ""
+						if feedback != nil {
+							fbStr = strings.TrimSpace(*feedback)
+						}
+						if st == "returned" {
+							detailZh := fbStr
+							if detailZh == "" {
+								detailZh = fmt.Sprintf("%s作业已退回订正，请在家陪伴孩子核对后重新提交。", courseNameZh)
+							}
+							detailEn := fbStr
+							if detailEn == "" {
+								detailEn = fmt.Sprintf("%s assignment was returned for revision.", courseNameEn)
+							}
+							localGradeEvents = append(localGradeEvents, map[string]any{
+								"id":          fmt.Sprintf("tl_asg_%s_%s", sid, id),
+								"type":        "grade",
+								"timestamp":   ts,
+								"titleZh":     tzh,
+								"titleEn":     ten,
+								"detailZh":    detailZh,
+								"detailEn":    detailEn,
+								"badgeZh":     "待订正",
+								"badgeEn":     "Needs Revision",
+								"tone":        "amber",
+								"classId":     cid,
+								"className":   cname,
+								"classNameEn": cnameEn,
+								"studentId":   sid,
+								"childName":   child.displayName,
+								"childNameEn": child.displayNameEn,
+								"subject":     courseNameZh,
+							})
+						} else if score != nil {
+							badge := fmt.Sprintf("%.0f/%d", *score, maxScore)
+							detailZh := fbStr
+							if detailZh == "" {
+								detailZh = fmt.Sprintf("%s已完成批改，得分 %s。", courseNameZh, badge)
+							}
+							detailEn := fbStr
+							if detailEn == "" {
+								detailEn = fmt.Sprintf("%s graded: %s.", courseNameEn, badge)
+							}
+							ev := map[string]any{
+								"id":          fmt.Sprintf("tl_asg_%s_%s", sid, id),
+								"type":        "grade",
+								"timestamp":   ts,
+								"titleZh":     tzh,
+								"titleEn":     ten,
+								"detailZh":    detailZh,
+								"detailEn":    detailEn,
+								"badgeZh":     badge,
+								"badgeEn":     badge,
+								"tone":        "emerald",
+								"classId":     cid,
+								"className":   cname,
+								"classNameEn": cnameEn,
+								"studentId":   sid,
+								"childName":   child.displayName,
+								"childNameEn": child.displayNameEn,
+								"subject":     courseNameZh,
+							}
+							if isBelowGradeThreshold(*score, maxScore, parentGradeThreshold) {
+								ev["tone"] = "rose"
+								ev["actionHint"] = "low_score"
+								localLowScore++
+							}
+							localGradeEvents = append(localGradeEvents, ev)
+						}
+					}
+				}
+				asgRows.Close()
+			}
+
+			// 待办按紧急程度排序：已逾期 > 待订正 > 截止时间升序
+			slices.SortFunc(localTodos, func(a, b unifiedTodoSortable) int {
+				if a.isOverdue != b.isOverdue {
+					if a.isOverdue {
+						return -1
+					}
+					return 1
+				}
+				if a.isReturn != b.isReturn {
+					if a.isReturn {
+						return -1
+					}
+					return 1
+				}
+				return a.dueAt.Compare(b.dueAt)
+			})
+			maxTodos := min(len(localTodos), 40)
+			finalTodos := make([]map[string]any, 0, maxTodos)
+			for i := 0; i < maxTodos; i++ {
+				finalTodos = append(finalTodos, localTodos[i].item)
+			}
+
+			asgStatsByStu = localStats
+			todayTodoAssignments = finalTodos
+			gradeTimelineEvents = localGradeEvents
+			totalDueToday = localDueToday
+			totalOverdue = localOverdue
+			totalLowScore = localLowScore
+			return nil
+		})
+	}
+
+	// 批量查询跨班级公告并按 announcementId 严格去重，避免多孩家长看到重复全校通知
+	wave2.Go(func() error {
+		rawAnns, _ := s.repo.ListAnnouncementsForClasses(wave2Ctx, parent, allClassIDs)
+		deduped := make([]repository.AnnouncementItem, 0, len(rawAnns))
+		seenAnn := make(map[string]struct{}, len(rawAnns))
+		for _, ann := range rawAnns {
+			if _, exists := seenAnn[ann.ID]; exists {
+				continue
+			}
+			seenAnn[ann.ID] = struct{}{}
+			deduped = append(deduped, ann)
+		}
+		announcements = deduped
+		return nil
+	})
+
+	_ = wave2.Wait()
+
+	// 汇总各子女卡片、考勤摘要与全局指标
+	childrenPayload := make([]map[string]any, 0, len(children))
+	attendanceSummaries := make([]map[string]any, 0, len(children))
+	sumPresent, sumLate, sumAbsent, sumExcused := 0, 0, 0, 0
+	sumPending, sumReturned := 0, 0
+
+	for _, c := range children {
+		ac := attCountByStu[c.studentID]
+		p, l, a, e := 0, 0, 0, 0
+		if ac != nil {
+			p, l, a, e = ac.present, ac.late, ac.absent, ac.excused
+		}
+		sumPresent += p
+		sumLate += l
+		sumAbsent += a
+		sumExcused += e
+		attMetrics := ComputeParentAttendanceMetrics(p, l, a, e)
+
+		as := asgStatsByStu[c.studentID]
+		var avgScore *int
+		totalAsg, compAsg, gradAsg, pendAsg, retAsg := 0, 0, 0, 0, 0
+		if as != nil {
+			totalAsg, compAsg, gradAsg, pendAsg, retAsg = as.total, as.completed, as.graded, as.pending, as.returned
+			avgScore = ComputeNormalizedAverageScore(as.scoreItems)
+		}
+		sumPending += pendAsg
+		sumReturned += retAsg
+
+		attSummaryMap := map[string]any{
+			"studentId":      c.studentID,
+			"childName":      c.displayName,
+			"childNameEn":    c.displayNameEn,
+			"className":      c.className,
+			"classNameEn":    c.classNameEn,
+			"total":          attMetrics.Total,
+			"present":        attMetrics.Present,
+			"late":           attMetrics.Late,
+			"absent":         attMetrics.Absent,
+			"excused":        attMetrics.Excused,
+			"rate":           attMetrics.Rate,
+			"absenceCount":   attMetrics.AbsenceCount,
+			"excusedDays":    attMetrics.ExcusedDays,
+			"unexcusedCount": attMetrics.UnexcusedCount,
+			"effectiveTotal": attMetrics.EffectiveTotal,
+		}
+		attendanceSummaries = append(attendanceSummaries, attSummaryMap)
+
+		childrenPayload = append(childrenPayload, map[string]any{
+			"studentId":     c.studentID,
+			"displayName":   c.displayName,
+			"displayNameEn": c.displayNameEn,
+			"relationship":  c.relationship,
+			"className":     c.className,
+			"classNameEn":   c.classNameEn,
+			"attendanceSummary": map[string]any{
+				"total":   attMetrics.Total,
+				"present": attMetrics.Present,
+				"late":    attMetrics.Late,
+				"absent":  attMetrics.Absent,
+				"excused": attMetrics.Excused,
+				"rate":    attMetrics.Rate,
+			},
+			"assignmentSummary": map[string]any{
+				"total":        totalAsg,
+				"completed":    compAsg,
+				"graded":       gradAsg,
+				"pending":      pendAsg,
+				"returned":     retAsg,
+				"averageScore": avgScore,
+			},
+		})
+	}
+
+	overallAtt := ComputeParentAttendanceMetrics(sumPresent, sumLate, sumAbsent, sumExcused)
+
+	// 组装跨子女统一时间线（考勤 + 成绩/退回 + 去重公告）
+	timeline := make([]map[string]any, 0, len(recentAttEvents)+len(gradeTimelineEvents)+len(announcements))
+	for _, ev := range recentAttEvents {
+		child := childByID[ev.studentID]
+		if child == nil {
+			continue
+		}
+		badgeZh, badgeEn, tone := "正常到校", "Present", "emerald"
+		var actionHint any
+		switch ev.status {
+		case "late":
+			badgeZh, badgeEn, tone = "迟到", "Late", "amber"
+			actionHint = "late"
+		case "absent":
+			badgeZh, badgeEn, tone = "缺勤", "Absent", "rose"
+			actionHint = "absent"
+		case "excused":
+			badgeZh, badgeEn, tone = "已请假", "Excused", "slate"
+		}
+		titleZh, titleEn, detailZh, detailEn := BuildParentAttendanceTimelineText(
+			ev.recordDate, ev.periodLabel, badgeZh, badgeEn, ev.noteZh, ev.noteEn,
+		)
+		cname, cnameEn := ev.className, ev.classNameEn
+		if cname == "" {
+			if meta, ok := classMetaByID[ev.classID]; ok {
+				cname, cnameEn = meta.nameZh, meta.nameEn
+			} else {
+				cname, cnameEn = child.className, child.classNameEn
+			}
+		}
+		item := map[string]any{
+			"id":          "tl_att_" + ev.id,
+			"type":        "attendance",
+			"timestamp":   ResolveParentAttendanceTimelineTimestamp(ev.recordDate, ev.slotStartTime, ev.createdAt),
+			"titleZh":     titleZh,
+			"titleEn":     titleEn,
+			"detailZh":    detailZh,
+			"detailEn":    detailEn,
+			"badgeZh":     badgeZh,
+			"badgeEn":     badgeEn,
+			"tone":        tone,
+			"classId":     ev.classID,
+			"className":   cname,
+			"classNameEn": cnameEn,
+			"studentId":   ev.studentID,
+			"childName":   child.displayName,
+			"childNameEn": child.displayNameEn,
+		}
+		if actionHint != nil {
+			item["actionHint"] = actionHint
+		}
+		timeline = append(timeline, item)
+	}
+
+	timeline = append(timeline, gradeTimelineEvents...)
+
+	unreadAnnouncements := 0
+	seenTimelineAnn := make(map[string]struct{})
+	for i, ann := range announcements {
+		if !ann.AcknowledgedByMe {
+			unreadAnnouncements++
+		}
+		if i >= 20 {
+			continue
+		}
+		if _, dup := seenTimelineAnn[ann.ID]; dup {
+			continue
+		}
+		seenTimelineAnn[ann.ID] = struct{}{}
+
+		badgeZh, badgeEn, tone := "校园公告", "Notice", "indigo"
+		if ann.Priority == "urgent" {
+			badgeZh, badgeEn, tone = "重要提醒", "Important", "amber"
+		}
+		item := map[string]any{
+			"id":               "tl_ann_" + ann.ID,
+			"type":             "announcement",
+			"timestamp":        ann.PublishedAt,
+			"titleZh":          ann.TitleZh,
+			"titleEn":          ann.TitleEn,
+			"detailZh":         ann.BodyZh,
+			"detailEn":         ann.BodyEn,
+			"badgeZh":          badgeZh,
+			"badgeEn":          badgeEn,
+			"tone":             tone,
+			"announcementId":   ann.ID,
+			"acknowledgedByMe": ann.AcknowledgedByMe,
+			"acknowledgedAt":   ann.AcknowledgedAt,
+		}
+		if ann.ClassID != nil && *ann.ClassID != "" {
+			item["classId"] = *ann.ClassID
+			if ann.ClassName != nil && *ann.ClassName != "" {
+				item["className"] = *ann.ClassName
+			} else if meta, ok := classMetaByID[*ann.ClassID]; ok {
+				item["className"] = meta.nameZh
+			}
+			if ann.ClassNameEn != nil && *ann.ClassNameEn != "" {
+				item["classNameEn"] = *ann.ClassNameEn
+			} else if meta, ok := classMetaByID[*ann.ClassID]; ok {
+				item["classNameEn"] = meta.nameEn
+			}
+			if stuList := studentsByClassID[*ann.ClassID]; len(stuList) == 1 {
+				if child := childByID[stuList[0]]; child != nil {
+					item["studentId"] = child.studentID
+					item["childName"] = child.displayName
+					item["childNameEn"] = child.displayNameEn
+				}
+			}
+		}
+		timeline = append(timeline, item)
+	}
+
+	slices.SortFunc(timeline, func(a, b map[string]any) int {
+		return cmp.Compare(b["timestamp"].(string), a["timestamp"].(string))
+	})
+	if len(timeline) > 60 {
+		timeline = timeline[:60]
+	}
+
+	return map[string]any{
+		"children":             childrenPayload,
+		"todayTodoAssignments": todayTodoAssignments,
+		"attendanceSummaries":  attendanceSummaries,
+		"announcements":        announcements,
+		"timeline":             timeline,
+		"summary": map[string]any{
+			"childCount":          len(children),
+			"pendingAssignments":  sumPending,
+			"dueTodayAssignments": totalDueToday,
+			"overdueAssignments":  totalOverdue,
+			"returnedAssignments": sumReturned,
+			"attendanceRate":      overallAtt.Rate,
+			"absentCount":         sumAbsent,
+			"lateCount":           sumLate,
+			"unreadAnnouncements": unreadAnnouncements,
+			"lowScoreCount":       totalLowScore,
+			"gradeThreshold":      parentGradeThreshold,
+		},
 	}, nil
 }

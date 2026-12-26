@@ -933,6 +933,15 @@ export interface TranslationDictionary {
     timelineFilterGrades: string;
     timelineFilterAnnouncements: string;
     timelineEmpty: string;
+    // 家长端多孩统一动态流与成绩预警标识
+    allChildrenTab: string;
+    allChildrenJournalTitle: string;
+    allChildrenSubtitle: string;
+    unifiedTodoTitle: string;
+    unifiedTodoEmpty: string;
+    unifiedSchoolWideBadge: string;
+    lowScoreAlertBadge: string;
+    viewChildDetailBtn: string;
     gradesFeedbackTitle: string;
     gradesTeacherFeedback: string;
     gradesAiFeedback: string;
