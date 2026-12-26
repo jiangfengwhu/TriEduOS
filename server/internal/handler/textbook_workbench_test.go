@@ -235,7 +235,7 @@ func TestTextbookWorkbenchConvergenceAndStorageHEAD(t *testing.T) {
 
 	// 6. Teacher uploads & registers a BYOD PDF handout for tb_pep_g9_chemistry_1 ->
 	//    appears in teacher workbench with source="uploaded" AND HEAD /api/storage/download returns 200 with Accept-Ranges: bytes.
-	pdfKey := "schools/sch_triedu_01/textbook-docs/tb_pep_g9_chemistry_1/sample.pdf"
+	pdfKey := "schools/sch_triedu_01/textbook-docs/usr_teacher_01/sample.pdf"
 	if _, err := store.Put(ctx, pdfKey, []byte("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n"), "application/pdf", "sample.pdf"); err != nil {
 		t.Fatalf("store.Put failed: %v", err)
 	}

@@ -151,21 +151,25 @@ func TestPEPGrade9Textbooks_PDFProxy_Cache_SSRF_And_MultiTenantReader(t *testing
 	studentToken := demoToken("student")
 	parentToken := demoToken("parent")
 
-	// Register a second teacher and assign them to a distinct School B for cross-tenant isolation tests
-	regRec := doReq(http.MethodPost, "/api/auth/register", map[string]any{
-		"email":       "teacher.schoolb@example.com",
-		"password":    "StrongPass123!",
-		"displayName": "School B Teacher",
-		"role":        "teacher",
-	}, "", nil)
-	if regRec.Code != http.StatusCreated {
-		t.Fatalf("register school B teacher failed: %d %s", regRec.Code, regRec.Body.String())
-	}
+	// Seed a second teacher directly in DB and assign them to a distinct School B for cross-tenant isolation tests
+	// (public self-registration for teachers is disabled by security policy).
 	if _, err := pool.Exec(ctx, `INSERT INTO schools (id, code, name, name_en) VALUES ('sch_school_b', 'SCH_B', '第二实验中学', 'School B Academy') ON CONFLICT (id) DO NOTHING`); err != nil {
 		t.Fatalf("insert sch_school_b failed: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `UPDATE users SET school_id = 'sch_school_b' WHERE email = 'teacher.schoolb@example.com'`); err != nil {
-		t.Fatalf("assign teacher to sch_school_b failed: %v", err)
+	schoolBCred, err := auth.HashPassword("StrongPass123!")
+	if err != nil {
+		t.Fatalf("hash school B teacher password failed: %v", err)
+	}
+	if err := authRepo.CreateUserWithCredentials(ctx, auth.AuthUser{
+		ID:              auth.NewID("usr_teacher", 8),
+		SchoolID:        "sch_school_b",
+		Email:           "teacher.schoolb@example.com",
+		DisplayName:     "School B Teacher",
+		DisplayNameEn:   "School B Teacher",
+		Role:            "teacher",
+		PreferredLocale: "zh-CN",
+	}, auth.NewID("prf", 10), schoolBCred); err != nil {
+		t.Fatalf("seed school B teacher failed: %v", err)
 	}
 	loginBRec := doReq(http.MethodPost, "/api/auth/login", map[string]any{
 		"email":    "teacher.schoolb@example.com",
