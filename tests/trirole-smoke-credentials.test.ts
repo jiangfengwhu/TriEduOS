@@ -52,6 +52,7 @@ interface ResolvedAuthPlan {
 }
 
 interface SmokeModuleExports {
+  DESKTOP_NAV_SELECTOR: string;
   resolveRoleAuthPlan: (
     argv?: string[],
     env?: Record<string, string | undefined>,
@@ -59,6 +60,7 @@ interface SmokeModuleExports {
 }
 
 let resolveRoleAuthPlanFn: SmokeModuleExports["resolveRoleAuthPlan"];
+let desktopNavSelector: string;
 
 function evalResolveRoleAuthPlan(
   argv: string[],
@@ -109,6 +111,7 @@ describe("trirole-smoke credential auth & backward compatibility", () => {
     const moduleUrl = pathToFileURL(SMOKE_SCRIPT).href;
     const mod = (await import(moduleUrl)) as SmokeModuleExports;
     resolveRoleAuthPlanFn = mod.resolveRoleAuthPlan;
+    desktopNavSelector = mod.DESKTOP_NAV_SELECTOR;
   });
 
   it("fails fast in --live mode when credential env vars are missing and lists all missing keys", () => {
@@ -454,5 +457,14 @@ describe("trirole-smoke credential auth & backward compatibility", () => {
     expect(withNothing.status).toBe(1);
     expect(withNothing.stdout).toContain("SMOKE_ACCOUNT");
     expect(withNothing.stdout).toContain("SMOKE_TEACHER_EMAIL");
+  });
+
+  it("uses unified DESKTOP_NAV_SELECTOR supporting both sidebar and parent topbar across login and entry inspection", () => {
+    expect(desktopNavSelector).toBe("aside nav, header nav[data-testid='parent-desktop-nav']");
+
+    const scriptContent = readFileSync(SMOKE_SCRIPT, "utf8");
+    expect(scriptContent).not.toMatch(/locator\(["']aside nav["']\)/);
+    const usages = scriptContent.match(/page\.locator\(DESKTOP_NAV_SELECTOR\)/g) ?? [];
+    expect(usages.length).toBe(3);
   });
 });
