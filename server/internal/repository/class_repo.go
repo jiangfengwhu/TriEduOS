@@ -1229,43 +1229,87 @@ func (r *ClassRepository) UpsertClassPreInvites(
 	if len(items) == 0 {
 		return []ClassStudentPreInvite{}, nil
 	}
-	out := make([]ClassStudentPreInvite, 0, len(items))
-	if err := WithTx(ctx, r.pool, func(tx pgx.Tx) error {
-		for _, item := range items {
-			var (
-				row        ClassStudentPreInvite
-				redeemedAt *time.Time
-				createdAt  time.Time
-				updatedAt  time.Time
-			)
-			err := tx.QueryRow(
-				ctx,
-				`INSERT INTO class_student_pre_invites (id, school_id, class_id, email, display_name, created_by, status)
-				 VALUES ($1, $2, $3, $4, $5, $6, 'pending')
-				 ON CONFLICT (class_id, email) DO UPDATE
-				 SET display_name = CASE WHEN EXCLUDED.display_name <> '' THEN EXCLUDED.display_name ELSE class_student_pre_invites.display_name END,
-				     status = CASE WHEN class_student_pre_invites.status = 'revoked' THEN 'pending' ELSE class_student_pre_invites.status END,
-				     updated_at = NOW()
-				 RETURNING id, school_id, class_id, email, display_name, created_by, status, redeemed_by_student_id, redeemed_at, created_at, updated_at`,
-				auth.NewID("cpi", 10), schoolID, classID, item.Email, item.DisplayName, createdBy,
-			).Scan(
-				&row.ID, &row.SchoolID, &row.ClassID, &row.Email, &row.DisplayName,
-				&row.CreatedBy, &row.Status, &row.RedeemedByStudentID, &redeemedAt,
-				&createdAt, &updatedAt,
-			)
-			if err != nil {
-				return err
-			}
-			if redeemedAt != nil {
-				s := FormatISO(*redeemedAt)
-				row.RedeemedAt = &s
-			}
-			row.CreatedAt = FormatISO(createdAt)
-			row.UpdatedAt = FormatISO(updatedAt)
-			out = append(out, row)
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+
+	// Deduplicate by normalized lowercase email before UNNEST so PostgreSQL
+	// ON CONFLICT DO UPDATE never targets the same (class_id, email) row twice
+	// within a single command, while keeping the last non-empty display name.
+	deduped := make([]PreInviteUpsertItem, 0, len(items))
+	indexByEmail := make(map[string]int, len(items))
+	for _, item := range items {
+		email := strings.ToLower(strings.TrimSpace(item.Email))
+		if email == "" {
+			continue
 		}
-		return nil
-	}); err != nil {
+		displayName := strings.TrimSpace(item.DisplayName)
+		if idx, exists := indexByEmail[email]; exists {
+			if displayName != "" {
+				deduped[idx].DisplayName = displayName
+			}
+			continue
+		}
+		indexByEmail[email] = len(deduped)
+		deduped = append(deduped, PreInviteUpsertItem{
+			Email:       email,
+			DisplayName: displayName,
+		})
+	}
+	if len(deduped) == 0 {
+		return []ClassStudentPreInvite{}, nil
+	}
+
+	ids := make([]string, len(deduped))
+	emails := make([]string, len(deduped))
+	displayNames := make([]string, len(deduped))
+	for i, item := range deduped {
+		ids[i] = auth.NewID("cpi", 10)
+		emails[i] = item.Email
+		displayNames[i] = item.DisplayName
+	}
+
+	rows, err := r.pool.Query(
+		ctx,
+		`INSERT INTO class_student_pre_invites (id, school_id, class_id, email, display_name, created_by, status)
+		 SELECT t.id, $1, $2, t.email, t.display_name, $3, 'pending'
+		 FROM UNNEST($4::text[], $5::text[], $6::text[]) AS t(id, email, display_name)
+		 ON CONFLICT (class_id, email) DO UPDATE
+		 SET display_name = CASE WHEN EXCLUDED.display_name <> '' THEN EXCLUDED.display_name ELSE class_student_pre_invites.display_name END,
+		     status = CASE WHEN class_student_pre_invites.status = 'revoked' THEN 'pending' ELSE class_student_pre_invites.status END,
+		     updated_at = NOW()
+		 RETURNING id, school_id, class_id, email, display_name, created_by, status, redeemed_by_student_id, redeemed_at, created_at, updated_at`,
+		schoolID, classID, createdBy, ids, emails, displayNames,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]ClassStudentPreInvite, 0, len(deduped))
+	for rows.Next() {
+		var (
+			row        ClassStudentPreInvite
+			redeemedAt *time.Time
+			createdAt  time.Time
+			updatedAt  time.Time
+		)
+		if err := rows.Scan(
+			&row.ID, &row.SchoolID, &row.ClassID, &row.Email, &row.DisplayName,
+			&row.CreatedBy, &row.Status, &row.RedeemedByStudentID, &redeemedAt,
+			&createdAt, &updatedAt,
+		); err != nil {
+			return nil, err
+		}
+		if redeemedAt != nil {
+			s := FormatISO(*redeemedAt)
+			row.RedeemedAt = &s
+		}
+		row.CreatedAt = FormatISO(createdAt)
+		row.UpdatedAt = FormatISO(updatedAt)
+		out = append(out, row)
+	}
+	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	return out, nil
