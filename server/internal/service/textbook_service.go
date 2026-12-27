@@ -116,12 +116,28 @@ func (s *TextbookService) ListRegions(ctx context.Context) ([]repository.Curricu
 	return s.repo.ListRegions(ctx)
 }
 
+func (s *TextbookService) ListRegionsForSchool(ctx context.Context, schoolID string) ([]repository.CurriculumRegion, error) {
+	return s.repo.ListRegionsForSchool(ctx, schoolID)
+}
+
 func (s *TextbookService) ListTextbooks(ctx context.Context, f repository.TextbookFilter) ([]repository.TextbookItem, map[string]any, error) {
 	return s.repo.ListTextbooks(ctx, f)
 }
 
 func (s *TextbookService) GetTextbookDetail(ctx context.Context, id string) (map[string]any, error) {
 	tb, tree, flat, err := s.repo.GetTextbookDetail(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"textbook":     tb,
+		"chapters":     tree,
+		"flatChapters": flat,
+	}, nil
+}
+
+func (s *TextbookService) GetTextbookDetailForSchool(ctx context.Context, schoolID, id string) (map[string]any, error) {
+	tb, tree, flat, err := s.repo.GetTextbookDetailForSchool(ctx, schoolID, id)
 	if err != nil {
 		return nil, err
 	}
@@ -493,7 +509,7 @@ func (s *TextbookService) DeleteBinding(ctx context.Context, user *auth.AuthUser
 // ==================== Student Chapter Progress ====================
 
 func (s *TextbookService) GetStudentTextbookProgress(ctx context.Context, user *auth.AuthUser, textbookID string) (map[string]any, error) {
-	return s.repo.GetStudentTextbookProgress(ctx, user.ID, textbookID)
+	return s.repo.GetStudentTextbookProgressForSchool(ctx, user.SchoolID, user.ID, textbookID)
 }
 
 type UpsertChapterProgressInput struct {
@@ -508,6 +524,7 @@ func (s *TextbookService) UpsertStudentChapterProgress(ctx context.Context, user
 // ==================== Knowledge Graph & BKT ====================
 
 type KnowledgeGraphFilterOptions struct {
+	SchoolID   string
 	Subject    string
 	Stage      string
 	GradeLevel int
@@ -521,7 +538,10 @@ type KnowledgeGraphSubjectOption struct {
 }
 
 func (s *TextbookService) GetStudentKnowledgeGraph(ctx context.Context, user *auth.AuthUser, subject string) (map[string]any, error) {
-	return s.GetStudentKnowledgeGraphForStudent(ctx, user.ID, subject)
+	return s.GetStudentKnowledgeGraphWithOptions(ctx, user.ID, KnowledgeGraphFilterOptions{
+		SchoolID: user.SchoolID,
+		Subject:  subject,
+	})
 }
 
 func (s *TextbookService) GetStudentKnowledgeGraphForStudent(ctx context.Context, studentID, subject string) (map[string]any, error) {
@@ -532,7 +552,7 @@ func (s *TextbookService) GetStudentKnowledgeGraphForStudent(ctx context.Context
 
 func (s *TextbookService) GetStudentKnowledgeGraphWithOptions(ctx context.Context, studentID string, opts KnowledgeGraphFilterOptions) (map[string]any, error) {
 	subject := strings.TrimSpace(opts.Subject)
-	nodes, edges, err := s.repo.ListKnowledgeNodesAndEdges(ctx, studentID, subject)
+	nodes, edges, err := s.repo.ListKnowledgeNodesAndEdgesForSchool(ctx, opts.SchoolID, studentID, subject)
 	if err != nil {
 		return nil, err
 	}
@@ -1161,6 +1181,66 @@ func (s *TextbookService) RegisterAndParseDocument(ctx context.Context, user *au
 		}
 	}
 
+	// Materialize two-level chapter tree & knowledge_nodes for custom textbooks (or textbooks with no chapters yet),
+	// then align chapter page ranges and backfill chunkRows[i].ChapterID for chapter-level Textbook RAG.
+	var materializedChapters []repository.TextbookChapter
+	if in.TextbookID != nil && strings.TrimSpace(*in.TextbookID) != "" && s.repo != nil && s.repo.Pool() != nil {
+		tbID := strings.TrimSpace(*in.TextbookID)
+		tbItem, _, existingFlat, tbErr := s.repo.GetTextbookDetailForSchool(ctx, user.SchoolID, tbID)
+		if tbErr != nil {
+			return nil, tbErr
+		}
+		isCustom := tbItem.SchoolID != nil && strings.TrimSpace(*tbItem.SchoolID) == strings.TrimSpace(user.SchoolID)
+		if isCustom {
+			_ = s.repo.UpdateTextbookPDFSource(ctx, user.SchoolID, tbID, "storage", r2Key, filename, fileSize)
+		}
+		if sourceType == "textbook" && (isCustom || len(existingFlat) == 0) {
+			candidateOutline := parsed.Outline
+			if len(candidateOutline) == 0 {
+				candidateOutline = ExtractOutlineHeuristicFromChunks(parsed.Chunks, tbItem.TitleZh, parsed.PageCount)
+				parsed.Outline = candidateOutline
+				outlineJSON, _ = json.Marshal(parsed.Outline)
+			}
+			chapterRows := NormalizeOutlineToChapters(tbID, candidateOutline, parsed.PageCount)
+			if len(chapterRows) > 0 {
+				if synced, syncErr := s.repo.ReplaceTextbookChaptersAndSyncKG(ctx, tbID, chapterRows); syncErr == nil {
+					existingFlat = synced
+					materializedChapters = synced
+				}
+			}
+		}
+		if len(existingFlat) > 0 {
+			aligned := AssignChapterIDsToChunkRows(chunkRows, existingFlat, in.ChapterID)
+			// Persist refined page ranges discovered during PDF page alignment.
+			updates := make([]chapterPageUpdate, 0)
+			for i := range aligned {
+				if i >= len(existingFlat) {
+					break
+				}
+				ac := aligned[i]
+				orig := existingFlat[i]
+				if ac.StartPage == nil || *ac.StartPage <= 0 {
+					continue
+				}
+				changed := orig.StartPage == nil || *orig.StartPage != *ac.StartPage ||
+					(ac.EndPage != nil && (orig.EndPage == nil || *orig.EndPage != *ac.EndPage))
+				if changed {
+					updates = append(updates, chapterPageUpdate{
+						id:        ac.ID,
+						startPage: ac.StartPage,
+						endPage:   ac.EndPage,
+					})
+				}
+			}
+			if len(updates) > 0 {
+				_ = s.applyBuiltinChapterUpdates(ctx, updates)
+			}
+			if len(materializedChapters) > 0 {
+				materializedChapters = aligned
+			}
+		}
+	}
+
 	var docID string
 	if err := repository.WithTxInternal(
 		ctx,
@@ -1240,7 +1320,14 @@ func (s *TextbookService) RegisterAndParseDocument(ctx context.Context, user *au
 		return nil, err
 	}
 
-	return s.GetDocumentDetail(ctx, user, docID)
+	detail, err := s.GetDocumentDetail(ctx, user, docID)
+	if err != nil {
+		return nil, err
+	}
+	if len(materializedChapters) > 0 {
+		detail["materializedChapters"] = materializedChapters
+	}
+	return detail, nil
 }
 
 const (

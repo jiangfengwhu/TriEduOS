@@ -4,6 +4,7 @@ import {
   Bookmark,
   BookmarkCheck,
   BookOpen,
+  BookPlus,
   ChevronLeft,
   ChevronRight,
   FileUp,
@@ -18,6 +19,7 @@ import {
 import type {
   AnnotationColor,
   ChapterProgressStatus,
+  K12Stage,
   StudentChapterProgressItem,
   TextbookAnnotationItem,
   TextbookChapterNode,
@@ -99,6 +101,7 @@ import {
   useStudentSandboxWriteGuard,
   type TutorLaunchContext,
 } from "./shared";
+import { CustomTextbookWizardDialog } from "./CustomTextbookWizardDialog";
 import { TextbookInlineAnalysisCard } from "./TextbookInlineAnalysisCard";
 
 export interface StudentTextbooksViewProps {
@@ -131,8 +134,12 @@ export function StudentTextbooksView({ onLaunchTutor }: StudentTextbooksViewProp
 
   // Add / Upload textbook Dialog
   const [addDialogOpen, setAddDialogOpen] = useState(false);
+  const [customWizardOpen, setCustomWizardOpen] = useState(false);
   const [catalogBooks, setCatalogBooks] = useState<TextbookSummary[]>([]);
   const [catalogQuery, setCatalogQuery] = useState("");
+  const [catalogStage, setCatalogStage] = useState<string>("all");
+  const [catalogGrade, setCatalogGrade] = useState<string>("all");
+  const [catalogSemester, setCatalogSemester] = useState<string>("all");
   const [uploadingPdf, setUploadingPdf] = useState(false);
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -196,14 +203,28 @@ export function StudentTextbooksView({ onLaunchTutor }: StudentTextbooksViewProp
     void loadShelf();
   }, [loadShelf]);
 
+  const loadCatalogBooks = useCallback(
+    async (opts?: { stage?: string; grade?: string; semester?: string }) => {
+      const targetStage = opts?.stage ?? catalogStage;
+      const targetGrade = opts?.grade ?? catalogGrade;
+      const targetSemester = opts?.semester ?? catalogSemester;
+      try {
+        const res = await fetchTextbooks({
+          stage: targetStage !== "all" ? (targetStage as K12Stage) : undefined,
+          grade: targetGrade !== "all" ? Number.parseInt(targetGrade, 10) : undefined,
+          semester: targetSemester !== "all" ? targetSemester : undefined,
+        });
+        setCatalogBooks(res.textbooks ?? []);
+      } catch {
+        setCatalogBooks([]);
+      }
+    },
+    [catalogStage, catalogGrade, catalogSemester],
+  );
+
   const openAddDialog = async () => {
     setAddDialogOpen(true);
-    try {
-      const res = await fetchTextbooks();
-      setCatalogBooks(res.textbooks ?? []);
-    } catch {
-      setCatalogBooks([]);
-    }
+    await loadCatalogBooks();
   };
 
   const handleAddToShelf = async (textbookId: string) => {
@@ -962,10 +983,22 @@ export function StudentTextbooksView({ onLaunchTutor }: StudentTextbooksViewProp
               按学科整齐摆放课本，点开即可进入无干扰实体纸面阅读、页边贴便签与划词伴学
             </p>
           </div>
-          <Button type="button" size="sm" onClick={() => void openAddDialog()}>
-            <Plus className="size-4" />
-            <span>添加 / 上传教材</span>
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-testid="open-custom-textbook-wizard-btn"
+              onClick={() => setCustomWizardOpen(true)}
+            >
+              <BookPlus className="size-4" />
+              <span>上传校本 PDF 新建教材</span>
+            </Button>
+            <Button type="button" size="sm" onClick={() => void openAddDialog()}>
+              <Plus className="size-4" />
+              <span>添加 / 上传教材</span>
+            </Button>
+          </div>
         </div>
 
         <Tabs value={subjectTab} onValueChange={setSubjectTab}>
@@ -1004,6 +1037,7 @@ export function StudentTextbooksView({ onLaunchTutor }: StudentTextbooksViewProp
                     <div className="flex flex-wrap items-center gap-1.5">
                       <Badge variant="outline">{book.subjectZh}</Badge>
                       <Badge variant="secondary">{book.gradeLevel} 年级</Badge>
+                      {book.isCustom ? <Badge variant="default">校本</Badge> : null}
                     </div>
                     <IndexCardTitle className="font-hand text-base leading-snug font-bold text-ink">
                       {book.titleZh}
@@ -1094,7 +1128,69 @@ export function StudentTextbooksView({ onLaunchTutor }: StudentTextbooksViewProp
             </div>
 
             <div className="space-y-2">
-              <Label htmlFor="catalog-search">筛选教材库</Label>
+              <Label htmlFor="catalog-search">筛选全学段教材库（小学 1-6 / 初中 7-9 / 高中 10-12）</Label>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                <Select
+                  value={catalogStage}
+                  onValueChange={(v) => {
+                    setCatalogStage(v);
+                    setCatalogGrade("all");
+                    void loadCatalogBooks({ stage: v, grade: "all" });
+                  }}
+                >
+                  <SelectTrigger aria-label="筛选学段">
+                    <SelectValue placeholder="全部学段" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">全部学段</SelectItem>
+                    <SelectItem value="elementary">小学（1-6年级）</SelectItem>
+                    <SelectItem value="middle">初中（7-9年级）</SelectItem>
+                    <SelectItem value="high">高中（10-12年级）</SelectItem>
+                  </SelectContent>
+                </Select>
+
+                <Select
+                  value={catalogGrade}
+                  onValueChange={(v) => {
+                    setCatalogGrade(v);
+                    void loadCatalogBooks({ grade: v });
+                  }}
+                >
+                  <SelectTrigger aria-label="筛选年级">
+                    <SelectValue placeholder="全部年级" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">全部年级</SelectItem>
+                    {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((g) => (
+                      <SelectItem key={g} value={String(g)}>
+                        {g} 年级
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+
+                <Select
+                  value={catalogSemester}
+                  onValueChange={(v) => {
+                    setCatalogSemester(v);
+                    void loadCatalogBooks({ semester: v });
+                  }}
+                >
+                  <SelectTrigger aria-label="筛选册次">
+                    <SelectValue placeholder="全部册次" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">全部册次</SelectItem>
+                    <SelectItem value="上册">上册</SelectItem>
+                    <SelectItem value="下册">下册</SelectItem>
+                    <SelectItem value="必修第一册">必修第一册</SelectItem>
+                    <SelectItem value="必修第二册">必修第二册</SelectItem>
+                    <SelectItem value="选择性必修第一册">选择性必修第一册</SelectItem>
+                    <SelectItem value="选择性必修第二册">选择性必修第二册</SelectItem>
+                    <SelectItem value="选择性必修第三册">选择性必修第三册</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
               <Input
                 id="catalog-search"
                 value={catalogQuery}
@@ -1110,7 +1206,7 @@ export function StudentTextbooksView({ onLaunchTutor }: StudentTextbooksViewProp
                   if (!q) return true;
                   return `${b.titleZh} ${b.subjectZh} ${b.publisher}`.toLowerCase().includes(q);
                 })
-                .slice(0, 12)
+                .slice(0, 20)
                 .map((b) => (
                   <Paper
                     key={b.id}
@@ -1119,9 +1215,12 @@ export function StudentTextbooksView({ onLaunchTutor }: StudentTextbooksViewProp
                     className="flex items-center justify-between gap-2 p-3"
                   >
                     <div className="min-w-0">
-                      <p className="truncate font-hand text-sm font-bold text-ink">{b.titleZh}</p>
+                      <div className="flex items-center gap-1.5">
+                        <p className="truncate font-hand text-sm font-bold text-ink">{b.titleZh}</p>
+                        {b.isCustom ? <Badge variant="secondary">校本</Badge> : null}
+                      </div>
                       <p className="text-xs text-ink-muted">
-                        {b.subjectZh} · {b.gradeLevel}年级 · {b.publisher}
+                        {b.subjectZh} · {b.gradeLevel}年级 · {b.semester} · {b.publisher}
                       </p>
                     </div>
                     <Button
@@ -1137,13 +1236,33 @@ export function StudentTextbooksView({ onLaunchTutor }: StudentTextbooksViewProp
             </div>
           </div>
 
-          <DialogFooter>
+          <DialogFooter className="flex-wrap justify-between gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                setAddDialogOpen(false);
+                setCustomWizardOpen(true);
+              }}
+            >
+              <BookPlus className="size-4" />
+              <span>上传校本 PDF 新建教材</span>
+            </Button>
             <Button type="button" variant="outline" onClick={() => setAddDialogOpen(false)}>
               完成
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <CustomTextbookWizardDialog
+        open={customWizardOpen}
+        onOpenChange={setCustomWizardOpen}
+        guardWrite={guardWrite}
+        onCreated={() => {
+          void loadShelf();
+        }}
+      />
     </div>
   );
 }
