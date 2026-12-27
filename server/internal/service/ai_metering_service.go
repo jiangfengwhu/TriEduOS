@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -29,9 +31,10 @@ type queuedUsageEvent struct {
 // AIMeteringService provides non-blocking async persistence for ai.UsageEvent records,
 // school-isolated admin cost analytics, and school/role quota policy management.
 type AIMeteringService struct {
-	store    repository.AIMeteringStore
-	auditSvc *AuditService
-	now      func() time.Time
+	store     repository.AIMeteringStore
+	planStore repository.SchoolPlanQuotaStore
+	auditSvc  *AuditService
+	now       func() time.Time
 
 	queue   chan queuedUsageEvent
 	flushCh chan chan struct{}
@@ -120,6 +123,14 @@ func (s *AIMeteringService) getErrorRecorder() observability.ErrorRecorder {
 		}
 	}
 	return observability.DefaultErrorRecorder()
+}
+
+// SetPlanStore 注入学校套餐与配额扩容申请存储。
+func (s *AIMeteringService) SetPlanStore(store repository.SchoolPlanQuotaStore) {
+	if s == nil {
+		return
+	}
+	s.planStore = store
 }
 
 // SetAuditService attaches an optional AuditService for recording quota policy changes.
@@ -247,13 +258,18 @@ func (s *AIMeteringService) notifyDailyUsageInvalidate(schoolID string) {
 }
 
 func NewAIMeteringService(store repository.AIMeteringStore) *AIMeteringService {
+	var planStore repository.SchoolPlanQuotaStore
+	if ps, ok := store.(repository.SchoolPlanQuotaStore); ok {
+		planStore = ps
+	}
 	svc := &AIMeteringService{
-		store:   store,
-		now:     func() time.Time { return time.Now().UTC() },
-		queue:   make(chan queuedUsageEvent, defaultMeteringQueueSize),
-		flushCh: make(chan chan struct{}),
-		stopCh:  make(chan struct{}),
-		doneCh:  make(chan struct{}),
+		store:     store,
+		planStore: planStore,
+		now:       func() time.Time { return time.Now().UTC() },
+		queue:     make(chan queuedUsageEvent, defaultMeteringQueueSize),
+		flushCh:   make(chan chan struct{}),
+		stopCh:    make(chan struct{}),
+		doneCh:    make(chan struct{}),
 	}
 	observability.SafeGo(context.Background(), "ai_metering_worker", observability.ErrorRecorderFunc(func(ctx context.Context, rec observability.ServerErrorRecord) {
 		if r := svc.getErrorRecorder(); r != nil {
@@ -644,4 +660,702 @@ func (s *AIMeteringService) DeleteQuotaPolicy(
 		}
 	}
 	return nil
+}
+
+// ==================== 轻量学校套餐与成员扩容申请闭环 ====================
+
+// SchoolPlanSummary 是向全校成员暴露的脱敏套餐摘要（用于 GET /api/ai/quota/me）。
+type SchoolPlanSummary struct {
+	PlanCode               string  `json:"planCode"`
+	PlanName               string  `json:"planName"`
+	Status                 string  `json:"status"`
+	MaxSeats               int     `json:"maxSeats"`
+	DefaultDailyTokenLimit int64   `json:"defaultDailyTokenLimit"`
+	TrialEndsAt            *string `json:"trialEndsAt,omitempty"`
+	IsDefault              bool    `json:"isDefault,omitempty"`
+}
+
+// SchoolPlanOverviewResponse 是管理员查看的本校套餐、席位与当日 AI 容量概览。
+type SchoolPlanOverviewResponse struct {
+	Plan                 repository.SchoolPlan `json:"plan"`
+	ActiveSeats          int64                 `json:"activeSeats"`
+	TodayPlatformTokens  int64                 `json:"todayPlatformTokens"`
+	PendingRequestsCount int                   `json:"pendingRequestsCount"`
+}
+
+type UpsertSchoolPlanRequest struct {
+	SchoolID               string  `json:"schoolId,omitempty"`
+	PlanCode               string  `json:"planCode"`
+	PlanName               string  `json:"planName,omitempty"`
+	MaxSeats               int     `json:"maxSeats"`
+	DefaultDailyTokenLimit int64   `json:"defaultDailyTokenLimit"`
+	TrialEndsAt            *string `json:"trialEndsAt,omitempty"`
+	Status                 string  `json:"status,omitempty"`
+}
+
+type SubmitQuotaExpansionRequestInput struct {
+	TargetRole           string `json:"targetRole,omitempty"`
+	RequestedExtraTokens int64  `json:"requestedExtraTokens,omitempty"`
+	Reason               string `json:"reason,omitempty"`
+}
+
+type SubmitQuotaExpansionResponse struct {
+	Request      repository.QuotaExpansionRequest `json:"request"`
+	Deduplicated bool                             `json:"deduplicated"`
+	NotifiedCount int                             `json:"notifiedCount"`
+}
+
+type ReviewQuotaExpansionRequestInput struct {
+	SchoolID           string `json:"schoolId,omitempty"`
+	Status             string `json:"status"` // "approved" | "rejected"
+	ApplyQuotaUpdate   *bool  `json:"applyQuotaUpdate,omitempty"`
+	NewDailyTokenLimit *int64 `json:"newDailyTokenLimit,omitempty"`
+	ReviewerNote       string `json:"reviewerNote,omitempty"`
+}
+
+type ReviewQuotaExpansionResponse struct {
+	Request       repository.QuotaExpansionRequest `json:"request"`
+	UpdatedPolicy *repository.AIQuotaPolicy        `json:"updatedPolicy,omitempty"`
+}
+
+func defaultPlanSpec(planCode string) (name string, maxSeats int, dailyLimit int64, status string) {
+	switch strings.TrimSpace(planCode) {
+	case "free":
+		return "校园免费版", 60, 150000, "active"
+	case "campus_standard":
+		return "智慧校园标准版", 600, 1500000, "active"
+	case "campus_pro":
+		return "智慧校园旗舰版", 2000, 5000000, "active"
+	default:
+		return "校园试用版", 200, 500000, "trialing"
+	}
+}
+
+// DefaultSchoolPlan 为未显式配置 school_plans 的存量学校生成向后兼容的默认试用套餐视图。
+func DefaultSchoolPlan(schoolID string) repository.SchoolPlan {
+	name, seats, limit, status := defaultPlanSpec("trial")
+	return repository.SchoolPlan{
+		SchoolID:               strings.TrimSpace(schoolID),
+		PlanCode:               "trial",
+		PlanName:               name,
+		MaxSeats:               seats,
+		DefaultDailyTokenLimit: limit,
+		Status:                 status,
+		IsDefault:              true,
+	}
+}
+
+func roleLabelZh(role string) string {
+	switch strings.TrimSpace(role) {
+	case "student":
+		return "学生"
+	case "parent":
+		return "家长"
+	case "teacher":
+		return "教师"
+	case "admin":
+		return "管理员"
+	default:
+		return "全校"
+	}
+}
+
+// GetMemberPlanAndPendingSummary 供 GET /api/ai/quota/me 附加当前学校套餐摘要及申请人当日待处理扩容申请。
+func (s *AIMeteringService) GetMemberPlanAndPendingSummary(
+	ctx context.Context,
+	user *auth.AuthUser,
+	now time.Time,
+) (*SchoolPlanSummary, *repository.QuotaExpansionRequest) {
+	if s == nil || user == nil || strings.TrimSpace(user.SchoolID) == "" {
+		return nil, nil
+	}
+	schoolID := strings.TrimSpace(user.SchoolID)
+	plan := DefaultSchoolPlan(schoolID)
+	var pending *repository.QuotaExpansionRequest
+
+	if s.planStore != nil {
+		if stored, err := s.planStore.GetSchoolPlan(ctx, schoolID); err == nil && stored != nil {
+			plan = *stored
+		}
+		if strings.TrimSpace(user.ID) != "" {
+			if p, err := s.planStore.FindPendingQuotaExpansionRequestForDay(ctx, schoolID, user.ID, now); err == nil && p != nil {
+				pending = p
+			}
+		}
+	}
+
+	summary := &SchoolPlanSummary{
+		PlanCode:               plan.PlanCode,
+		PlanName:               plan.PlanName,
+		Status:                 plan.Status,
+		MaxSeats:               plan.MaxSeats,
+		DefaultDailyTokenLimit: plan.DefaultDailyTokenLimit,
+		TrialEndsAt:            plan.TrialEndsAt,
+		IsDefault:              plan.IsDefault,
+	}
+	return summary, pending
+}
+
+// GetSchoolPlanOverview 供学校管理员查询本校套餐、席位占用、当日平台 Token 消耗及待审批申请数。
+func (s *AIMeteringService) GetSchoolPlanOverview(
+	ctx context.Context,
+	admin *auth.AuthUser,
+	requestedSchoolID string,
+) (*SchoolPlanOverviewResponse, error) {
+	schoolID, err := validateAdminSchoolScope(admin, requestedSchoolID)
+	if err != nil {
+		return nil, err
+	}
+	if s == nil || s.store == nil {
+		return nil, apierror.Internal("AI metering store is not configured")
+	}
+
+	plan := DefaultSchoolPlan(schoolID)
+	var activeSeats int64
+	var pendingCount int
+
+	if s.planStore != nil {
+		stored, err := s.planStore.GetSchoolPlan(ctx, schoolID)
+		if err != nil {
+			return nil, err
+		}
+		if stored != nil {
+			plan = *stored
+		}
+		seats, err := s.planStore.CountSchoolActiveSeats(ctx, schoolID)
+		if err != nil {
+			slog.WarnContext(ctx, "ai_plan_active_seats_count_failed", slog.String("school_id", schoolID), slog.String("error", err.Error()))
+		} else {
+			activeSeats = seats
+		}
+		pendingList, err := s.planStore.ListSchoolQuotaExpansionRequests(ctx, schoolID, "pending", 200)
+		if err != nil {
+			slog.WarnContext(ctx, "ai_plan_pending_requests_count_failed", slog.String("school_id", schoolID), slog.String("error", err.Error()))
+		} else {
+			pendingCount = len(pendingList)
+		}
+	}
+
+	todayTokens, err := s.store.GetDailyPlatformTokens(ctx, schoolID, "*", s.now())
+	if err != nil {
+		slog.WarnContext(ctx, "ai_plan_today_tokens_lookup_failed", slog.String("school_id", schoolID), slog.String("error", err.Error()))
+	}
+
+	return &SchoolPlanOverviewResponse{
+		Plan:                 plan,
+		ActiveSeats:          activeSeats,
+		TodayPlatformTokens:  todayTokens,
+		PendingRequestsCount: pendingCount,
+	}, nil
+}
+
+// UpsertSchoolPlan 允许学校管理员更新本校轻量套餐档位与容量参数，并写入审计日志。
+func (s *AIMeteringService) UpsertSchoolPlan(
+	ctx context.Context,
+	admin *auth.AuthUser,
+	req UpsertSchoolPlanRequest,
+) (*repository.SchoolPlan, error) {
+	schoolID, err := validateAdminSchoolScope(admin, req.SchoolID)
+	if err != nil {
+		return nil, err
+	}
+	if s == nil || s.planStore == nil {
+		return nil, apierror.Internal("学校套餐存储未就绪")
+	}
+
+	planCode := strings.TrimSpace(req.PlanCode)
+	switch planCode {
+	case "free", "trial", "campus_standard", "campus_pro":
+	default:
+		return nil, apierror.BadRequest("INVALID_PLAN_CODE", "套餐代码仅支持 free、trial、campus_standard、campus_pro")
+	}
+
+	defName, defSeats, defLimit, defStatus := defaultPlanSpec(planCode)
+	planName := strings.TrimSpace(req.PlanName)
+	if planName == "" {
+		planName = defName
+	}
+	if len([]rune(planName)) > 64 {
+		return nil, apierror.BadRequest("INVALID_PLAN", "套餐名称长度不能超过 64 个字符")
+	}
+	maxSeats := req.MaxSeats
+	if maxSeats == 0 {
+		maxSeats = defSeats
+	}
+	if maxSeats < 1 || maxSeats > 100000 {
+		return nil, apierror.BadRequest("INVALID_PLAN", "最大席位数必须在 1 到 100000 之间")
+	}
+	dailyLimit := req.DefaultDailyTokenLimit
+	if dailyLimit < 0 {
+		return nil, apierror.BadRequest("INVALID_PLAN", "默认每日 Token 额度不能为负数")
+	}
+	if dailyLimit == 0 && req.MaxSeats == 0 {
+		dailyLimit = defLimit
+	}
+	status := strings.TrimSpace(req.Status)
+	if status == "" {
+		status = defStatus
+	}
+	switch status {
+	case "active", "trialing", "expired", "suspended":
+	default:
+		return nil, apierror.BadRequest("INVALID_PLAN_STATUS", "套餐状态仅支持 active、trialing、expired、suspended")
+	}
+
+	var trialEndsAt *time.Time
+	if req.TrialEndsAt != nil && strings.TrimSpace(*req.TrialEndsAt) != "" {
+		raw := strings.TrimSpace(*req.TrialEndsAt)
+		if t, parseErr := time.Parse(time.RFC3339, raw); parseErr == nil {
+			u := t.UTC()
+			trialEndsAt = &u
+		} else if t, parseErr := time.Parse("2006-01-02", raw); parseErr == nil {
+			u := t.UTC()
+			trialEndsAt = &u
+		} else {
+			return nil, apierror.BadRequest("INVALID_TIME_RANGE", "试用截止时间格式无效，请使用 RFC3339 或 YYYY-MM-DD")
+		}
+	}
+
+	var beforePlan *repository.SchoolPlan
+	if s.auditSvc != nil {
+		beforePlan, _ = s.planStore.GetSchoolPlan(ctx, schoolID)
+	}
+
+	updated, err := s.planStore.UpsertSchoolPlan(ctx, repository.UpsertSchoolPlanInput{
+		SchoolID:               schoolID,
+		PlanCode:               planCode,
+		PlanName:               planName,
+		MaxSeats:               maxSeats,
+		DefaultDailyTokenLimit: dailyLimit,
+		TrialEndsAt:            trialEndsAt,
+		Status:                 status,
+		UpdatedBy:              admin.ID,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	if s.auditSvc != nil {
+		beforeSnap := map[string]any{"configured": false}
+		if beforePlan != nil {
+			beforeSnap = map[string]any{
+				"configured":             true,
+				"planCode":               beforePlan.PlanCode,
+				"planName":               beforePlan.PlanName,
+				"maxSeats":               beforePlan.MaxSeats,
+				"defaultDailyTokenLimit": beforePlan.DefaultDailyTokenLimit,
+				"status":                 beforePlan.Status,
+			}
+		}
+		if err := s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:       schoolID,
+			ActorID:        admin.ID,
+			ActorRole:      admin.Role,
+			Action:         "ai_plan.upsert",
+			ResourceType:   "school_plan",
+			ResourceID:     schoolID,
+			BeforeSnapshot: beforeSnap,
+			AfterSnapshot: map[string]any{
+				"configured":             true,
+				"planCode":               updated.PlanCode,
+				"planName":               updated.PlanName,
+				"maxSeats":               updated.MaxSeats,
+				"defaultDailyTokenLimit": updated.DefaultDailyTokenLimit,
+				"status":                 updated.Status,
+			},
+		}); err != nil {
+			return nil, err
+		}
+	}
+	return updated, nil
+}
+
+// SubmitQuotaExpansionRequest 允许校内成员提交防刷幂等的 AI 配额扩容申请，并通知同校管理员。
+func (s *AIMeteringService) SubmitQuotaExpansionRequest(
+	ctx context.Context,
+	user *auth.AuthUser,
+	req SubmitQuotaExpansionRequestInput,
+) (*SubmitQuotaExpansionResponse, error) {
+	if user == nil || strings.TrimSpace(user.ID) == "" {
+		return nil, apierror.Unauthorized("UNAUTHORIZED", "请先登录后再提交扩容申请")
+	}
+	schoolID := strings.TrimSpace(user.SchoolID)
+	if schoolID == "" {
+		return nil, apierror.Forbidden("FORBIDDEN", "当前账号未绑定所属学校，无法提交扩容申请")
+	}
+	if s == nil || s.planStore == nil {
+		return nil, apierror.Internal("扩容申请存储未就绪")
+	}
+
+	now := s.now().UTC()
+	if existing, err := s.planStore.FindPendingQuotaExpansionRequestForDay(ctx, schoolID, user.ID, now); err == nil && existing != nil {
+		return &SubmitQuotaExpansionResponse{
+			Request:       *existing,
+			Deduplicated:  true,
+			NotifiedCount: 0,
+		}, nil
+	}
+
+	requesterRole := strings.TrimSpace(user.Role)
+	switch requesterRole {
+	case "teacher", "student", "parent", "admin":
+	default:
+		return nil, apierror.Forbidden("FORBIDDEN", "当前角色不支持提交 AI 扩容申请")
+	}
+
+	targetRole := strings.TrimSpace(req.TargetRole)
+	if targetRole == "" {
+		targetRole = requesterRole
+	}
+	// 非管理员仅可为自身角色或全校申请扩容
+	if requesterRole != "admin" && targetRole != requesterRole && targetRole != "*" {
+		targetRole = requesterRole
+	}
+	switch targetRole {
+	case "*", "teacher", "student", "parent", "admin":
+	default:
+		return nil, apierror.BadRequest("INVALID_ROLE", "申请目标角色无效")
+	}
+
+	extraTokens := req.RequestedExtraTokens
+	if extraTokens == 0 {
+		extraTokens = 100000
+	}
+	if extraTokens < 1000 || extraTokens > 50000000 {
+		return nil, apierror.BadRequest("INVALID_QUOTA", "期望新增额度必须在 1,000 到 50,000,000 Tokens 之间")
+	}
+
+	reason := strings.TrimSpace(req.Reason)
+	if len([]rune(reason)) > 500 {
+		return nil, apierror.BadRequest("INVALID_REASON", "申请说明不能超过 500 个字符")
+	}
+	if reason == "" {
+		reason = fmt.Sprintf("%s角色今日平台 AI 额度紧张，申请临时扩容以保障正常学习与教学使用。", roleLabelZh(requesterRole))
+	}
+
+	var currentLimit int64
+	if s.store != nil {
+		if policy, err := s.store.GetEffectiveQuotaPolicy(ctx, schoolID, requesterRole); err == nil && policy != nil {
+			currentLimit = policy.DailyTokenLimit
+			if strings.TrimSpace(req.TargetRole) == "" && strings.TrimSpace(policy.Role) != "" {
+				targetRole = strings.TrimSpace(policy.Role)
+			}
+		}
+	}
+
+	requesterName := strings.TrimSpace(user.DisplayName)
+	if requesterName == "" {
+		requesterName = strings.TrimSpace(user.Email)
+	}
+	if requesterName == "" {
+		requesterName = user.ID
+	}
+
+	created, err := s.planStore.CreateQuotaExpansionRequest(ctx, repository.CreateQuotaExpansionRequestInput{
+		SchoolID:             schoolID,
+		RequesterID:          user.ID,
+		RequesterName:        requesterName,
+		RequesterRole:        requesterRole,
+		TargetRole:           targetRole,
+		CurrentDailyLimit:    currentLimit,
+		RequestedExtraTokens: extraTokens,
+		Reason:               reason,
+		RequestDay:           now,
+	})
+	if err != nil {
+		if errors.Is(err, repository.ErrPendingQuotaRequestExists) {
+			if existing, findErr := s.planStore.FindPendingQuotaExpansionRequestForDay(ctx, schoolID, user.ID, now); findErr == nil && existing != nil {
+				return &SubmitQuotaExpansionResponse{
+					Request:       *existing,
+					Deduplicated:  true,
+					NotifiedCount: 0,
+				}, nil
+			}
+		}
+		return nil, err
+	}
+
+	// 通知同校管理员
+	notifiedCount := 0
+	adminIDs, adminErr := s.planStore.ListSchoolAdminUserIDs(ctx, schoolID)
+	if adminErr == nil && len(adminIDs) > 0 {
+		entityID := created.ID
+		notifs := make([]repository.NotificationInput, 0, len(adminIDs))
+		for _, adminID := range adminIDs {
+			if adminID == user.ID {
+				continue
+			}
+			notifs = append(notifs, repository.NotificationInput{
+				SchoolID:       schoolID,
+				UserID:         adminID,
+				Role:           "admin",
+				Category:       "agent",
+				Severity:       "warning",
+				Title:          fmt.Sprintf("成员申请 AI 配额扩容（%s）", roleLabelZh(requesterRole)),
+				TitleEn:        fmt.Sprintf("AI Quota Expansion Request (%s)", requesterRole),
+				Body:           fmt.Sprintf("%s（%s）申请增加 %d Tokens 每日额度：%s", requesterName, roleLabelZh(requesterRole), extraTokens, reason),
+				BodyEn:         fmt.Sprintf("%s (%s) requested +%d daily tokens: %s", requesterName, requesterRole, extraTokens, reason),
+				TargetView:     "system",
+				TargetEntityID: &entityID,
+			})
+		}
+		if len(notifs) > 0 {
+			s.planStore.DispatchQuotaNotifications(ctx, notifs)
+			notifiedCount = len(notifs)
+		}
+	}
+
+	if s.auditSvc != nil {
+		_ = s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:     schoolID,
+			ActorID:      user.ID,
+			ActorRole:    requesterRole,
+			Action:       "ai_quota_request.create",
+			ResourceType: "quota_expansion_request",
+			ResourceID:   created.ID,
+			AfterSnapshot: map[string]any{
+				"targetRole":           created.TargetRole,
+				"currentDailyLimit":    created.CurrentDailyLimit,
+				"requestedExtraTokens": created.RequestedExtraTokens,
+				"notifiedAdmins":       notifiedCount,
+			},
+		})
+	}
+
+	return &SubmitQuotaExpansionResponse{
+		Request:       *created,
+		Deduplicated:  false,
+		NotifiedCount: notifiedCount,
+	}, nil
+}
+
+// ListMyQuotaExpansionRequests 查询当前用户提交的扩容申请历史（仅限本人同校记录）。
+func (s *AIMeteringService) ListMyQuotaExpansionRequests(
+	ctx context.Context,
+	user *auth.AuthUser,
+) ([]repository.QuotaExpansionRequest, error) {
+	if user == nil || strings.TrimSpace(user.ID) == "" {
+		return nil, apierror.Unauthorized("UNAUTHORIZED", "请先登录")
+	}
+	schoolID := strings.TrimSpace(user.SchoolID)
+	if schoolID == "" {
+		return []repository.QuotaExpansionRequest{}, nil
+	}
+	if s == nil || s.planStore == nil {
+		return []repository.QuotaExpansionRequest{}, nil
+	}
+	items, err := s.planStore.ListMyQuotaExpansionRequests(ctx, schoolID, user.ID, 20)
+	if err != nil {
+		return nil, err
+	}
+	if items == nil {
+		items = []repository.QuotaExpansionRequest{}
+	}
+	return items, nil
+}
+
+// ListSchoolQuotaExpansionRequests 供学校管理员查询本校扩容申请队列。
+func (s *AIMeteringService) ListSchoolQuotaExpansionRequests(
+	ctx context.Context,
+	admin *auth.AuthUser,
+	requestedSchoolID, status string,
+) ([]repository.QuotaExpansionRequest, error) {
+	schoolID, err := validateAdminSchoolScope(admin, requestedSchoolID)
+	if err != nil {
+		return nil, err
+	}
+	if s == nil || s.planStore == nil {
+		return []repository.QuotaExpansionRequest{}, nil
+	}
+	st := strings.TrimSpace(status)
+	switch st {
+	case "", "all", "pending", "approved", "rejected":
+	default:
+		return nil, apierror.BadRequest("INVALID_STATUS", "申请状态仅支持 pending、approved、rejected 或 all")
+	}
+	items, err := s.planStore.ListSchoolQuotaExpansionRequests(ctx, schoolID, st, 100)
+	if err != nil {
+		return nil, err
+	}
+	if items == nil {
+		items = []repository.QuotaExpansionRequest{}
+	}
+	return items, nil
+}
+
+// ReviewQuotaExpansionRequest 供学校管理员审批成员扩容申请；批准时自动更新 ai_quota_policies 并实时失效 AIGovernor 缓存。
+func (s *AIMeteringService) ReviewQuotaExpansionRequest(
+	ctx context.Context,
+	admin *auth.AuthUser,
+	requestID string,
+	req ReviewQuotaExpansionRequestInput,
+) (*ReviewQuotaExpansionResponse, error) {
+	schoolID, err := validateAdminSchoolScope(admin, req.SchoolID)
+	if err != nil {
+		return nil, err
+	}
+	if s == nil || s.planStore == nil || s.store == nil {
+		return nil, apierror.Internal("配额审批服务未就绪")
+	}
+	rid := strings.TrimSpace(requestID)
+	if rid == "" {
+		return nil, apierror.BadRequest("INVALID_REQUEST_ID", "缺少扩容申请 ID")
+	}
+	decision := strings.TrimSpace(req.Status)
+	if decision != "approved" && decision != "rejected" {
+		return nil, apierror.BadRequest("INVALID_STATUS", "审批结果仅支持 approved 或 rejected")
+	}
+	reviewerNote := strings.TrimSpace(req.ReviewerNote)
+	if len([]rune(reviewerNote)) > 500 {
+		return nil, apierror.BadRequest("INVALID_NOTE", "审批备注不能超过 500 个字符")
+	}
+
+	existing, err := s.planStore.GetQuotaExpansionRequest(ctx, schoolID, rid)
+	if err != nil {
+		return nil, err
+	}
+	if existing == nil {
+		return nil, apierror.NotFound("NOT_FOUND", "未找到本校对应的扩容申请")
+	}
+	if existing.Status != "pending" {
+		return nil, apierror.Conflict("REQUEST_ALREADY_REVIEWED", "该扩容申请已被处理")
+	}
+
+	applyUpdate := true
+	if req.ApplyQuotaUpdate != nil {
+		applyUpdate = *req.ApplyQuotaUpdate
+	}
+
+	var approvedLimit *int64
+	var updatedPolicy *repository.AIQuotaPolicy
+	if decision == "approved" && applyUpdate {
+		targetRole := strings.TrimSpace(existing.TargetRole)
+		if targetRole == "" {
+			targetRole = existing.RequesterRole
+		}
+		if targetRole == "" {
+			targetRole = "*"
+		}
+		existingPolicy := s.findQuotaPolicyBefore(ctx, schoolID, targetRole)
+		rpmLimit := 30
+		maxConcurrent := 4
+		baseLimit := existing.CurrentDailyLimit
+		if existingPolicy != nil {
+			if existingPolicy.RPMLimit > 0 {
+				rpmLimit = existingPolicy.RPMLimit
+			}
+			if existingPolicy.MaxConcurrent > 0 {
+				maxConcurrent = existingPolicy.MaxConcurrent
+			}
+			if existingPolicy.DailyTokenLimit > baseLimit {
+				baseLimit = existingPolicy.DailyTokenLimit
+			}
+		}
+		newLimit := baseLimit + existing.RequestedExtraTokens
+		if req.NewDailyTokenLimit != nil {
+			if *req.NewDailyTokenLimit < 0 {
+				return nil, apierror.BadRequest("INVALID_QUOTA", "调整后的每日 Token 上限不能为负数")
+			}
+			newLimit = *req.NewDailyTokenLimit
+		}
+		enabled := true
+		policy, upsertErr := s.UpsertQuotaPolicy(ctx, admin, UpsertQuotaPolicyRequest{
+			SchoolID:        schoolID,
+			Role:            targetRole,
+			DailyTokenLimit: newLimit,
+			RPMLimit:        rpmLimit,
+			MaxConcurrent:   maxConcurrent,
+			Enabled:         &enabled,
+		})
+		if upsertErr != nil {
+			return nil, upsertErr
+		}
+		updatedPolicy = policy
+		approvedLimit = &newLimit
+	} else if decision == "approved" && req.NewDailyTokenLimit != nil {
+		if *req.NewDailyTokenLimit < 0 {
+			return nil, apierror.BadRequest("INVALID_QUOTA", "调整后的每日 Token 上限不能为负数")
+		}
+		val := *req.NewDailyTokenLimit
+		approvedLimit = &val
+	}
+
+	reviewed, err := s.planStore.ReviewQuotaExpansionRequest(ctx, repository.ReviewQuotaExpansionRequestInput{
+		SchoolID:           schoolID,
+		RequestID:          rid,
+		Status:             decision,
+		ApprovedDailyLimit: approvedLimit,
+		ReviewerID:         admin.ID,
+		ReviewerNote:       reviewerNote,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	// 回执通知申请人
+	if strings.TrimSpace(reviewed.RequesterID) != "" {
+		entityID := reviewed.ID
+		titleZh := "AI 配额扩容申请已批准"
+		titleEn := "AI Quota Expansion Approved"
+		bodyZh := "学校管理员已批准您的 AI 扩容申请，额度已实时生效，您可立即继续使用。"
+		bodyEn := "Your school administrator approved your AI quota expansion request. The updated quota is active immediately."
+		severity := "info"
+		if approvedLimit != nil {
+			bodyZh = fmt.Sprintf("学校管理员已批准您的 AI 扩容申请，%s每日配额已调整为 %d Tokens 并实时生效。", roleLabelZh(reviewed.TargetRole), *approvedLimit)
+			bodyEn = fmt.Sprintf("Your AI quota expansion request was approved. Daily limit for %s is now %d tokens.", reviewed.TargetRole, *approvedLimit)
+		}
+		if decision == "rejected" {
+			titleZh = "AI 配额扩容申请未通过"
+			titleEn = "AI Quota Expansion Declined"
+			bodyZh = "学校管理员暂未批准本次扩容申请，每日平台额度将于明日 00:00（UTC）自动重置。"
+			bodyEn = "Your school administrator declined this expansion request. Daily platform quota resets at 00:00 UTC tomorrow."
+			if reviewerNote != "" {
+				bodyZh += " 备注：" + reviewerNote
+				bodyEn += " Note: " + reviewerNote
+			}
+			severity = "warning"
+		}
+		s.planStore.DispatchQuotaNotifications(ctx, []repository.NotificationInput{
+			{
+				SchoolID:       schoolID,
+				UserID:         reviewed.RequesterID,
+				Role:           reviewed.RequesterRole,
+				Category:       "agent",
+				Severity:       severity,
+				Title:          titleZh,
+				TitleEn:        titleEn,
+				Body:           bodyZh,
+				BodyEn:         bodyEn,
+				TargetView:     "overview",
+				TargetEntityID: &entityID,
+			},
+		})
+	}
+
+	if s.auditSvc != nil {
+		if err := s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:     schoolID,
+			ActorID:      admin.ID,
+			ActorRole:    admin.Role,
+			Action:       "ai_quota_request.review",
+			ResourceType: "quota_expansion_request",
+			ResourceID:   reviewed.ID,
+			BeforeSnapshot: map[string]any{
+				"status": existing.Status,
+			},
+			AfterSnapshot: map[string]any{
+				"status":             reviewed.Status,
+				"approvedDailyLimit": approvedLimit,
+				"reviewerNote":       reviewerNote,
+				"policyUpdated":      updatedPolicy != nil,
+			},
+		}); err != nil {
+			return nil, err
+		}
+	}
+
+	return &ReviewQuotaExpansionResponse{
+		Request:       *reviewed,
+		UpdatedPolicy: updatedPolicy,
+	}, nil
 }

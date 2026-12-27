@@ -197,6 +197,14 @@ export interface TranslationDictionary {
     quotaSourcePlatformBadge: string;
     quotaByokExemptHint: string;
     quotaExceededByokCta: string;
+    quotaExceededStudent: string;
+    quotaExceededParent: string;
+    quotaExceededTeacher: string;
+    quotaExceededAdmin: string;
+    quotaRequestExpansionCta: string;
+    quotaRequestSubmittedHint: string;
+    quotaSchoolPlanLabel: string;
+    quotaAdminManagePlanCta: string;
   };
   auth: {
     signInTab: string;

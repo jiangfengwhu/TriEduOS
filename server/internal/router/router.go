@@ -310,6 +310,7 @@ func New(deps Dependencies) *gin.Engine {
 	aiHandler.SetGovernor(aiGovernor)
 	aiHandler.SetSchoolSettingsService(schoolAISvc)
 	aiHandler.SetMeteringStore(aiMeteringStore)
+	aiHandler.SetMeteringService(aiMeteringSvc)
 	aiHandler.SetErrorRecorder(obsSvc)
 	aiAdminHandler := handler.NewAIAdminHandler(aiMeteringSvc, deps.Authenticator, isProd)
 
