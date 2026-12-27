@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -236,23 +237,25 @@ func TestObservabilityHandlerIngestAndAdminRBAC(t *testing.T) {
 		t.Fatalf("expected 202 for second forwarded IP, got %d body=%s", w2.Code, w2.Body.String())
 	}
 
-	// 2. Oversized payload (> 32 KiB) from first IP -> 400 (consumes 2nd token of 203.0.113.10)
+	// 2. Oversized payload (> 32 KiB) from authenticated teacher -> 400 (consumes 2nd token of usr_t1)
 	bigPayload := `{"errorType":"Big","message":"` + strings.Repeat("x", 35*1024) + `"}`
 	reqBig := httptest.NewRequest(http.MethodPost, "/api/v1/telemetry/client-errors", strings.NewReader(bigPayload))
 	reqBig.RemoteAddr = "127.0.0.1:54323"
 	reqBig.Header.Set("X-Forwarded-For", "203.0.113.10")
 	reqBig.Header.Set("Content-Type", "application/json")
+	reqBig.Header.Set("Authorization", "Bearer obs-teacher-tok")
 	wBig := httptest.NewRecorder()
 	r.ServeHTTP(wBig, reqBig)
 	if wBig.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for >32KiB payload, got %d", wBig.Code)
 	}
 
-	// 3. 3rd request from 203.0.113.10 exceeds IPPerMinute=2 -> 429, while 203.0.113.20 is still allowed
+	// 3. 3rd request from usr_t1 exceeds UserPerMinute=2 -> 429, while anonymous/other users remain isolated
 	reqRate := httptest.NewRequest(http.MethodPost, "/api/v1/telemetry/client-errors", bytes.NewBufferString(payload))
 	reqRate.RemoteAddr = "127.0.0.1:54324"
 	reqRate.Header.Set("X-Forwarded-For", "203.0.113.10")
 	reqRate.Header.Set("Content-Type", "application/json")
+	reqRate.Header.Set("Authorization", "Bearer obs-teacher-tok")
 	wRate := httptest.NewRecorder()
 	r.ServeHTTP(wRate, reqRate)
 	if wRate.Code != http.StatusTooManyRequests {
@@ -578,4 +581,132 @@ func TestObservabilityHandlerBatchValidationVsRateLimit(t *testing.T) {
 	if rlResp.Error.Code != "TELEMETRY_RATE_LIMITED" || rlResp.Error.RequestID != "req-ratelimit-batch-002" {
 		t.Fatalf("unexpected 429 error payload: %+v", rlResp.Error)
 	}
+}
+
+type failingBatchHandlerObsStore struct {
+	stubObsStore
+	batchErr error
+}
+
+func (f *failingBatchHandlerObsStore) RecordErrorBatch(_ context.Context, _ []repository.RecordErrorInput) ([]string, error) {
+	return nil, f.batchErr
+}
+
+func TestObservabilityHandlerNATMultiUserAndStorageFailureStatusCodes(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("NAT shared IP allows distinct authenticated users while limiting anonymous IP", func(t *testing.T) {
+		store := &stubObsStore{}
+		svc := service.NewObservabilityService(store, service.ObservabilityOptions{
+			IPPerMinute:     1,
+			UserPerMinute:   1,
+			SchoolPerMinute: 10,
+			FPPerMinute:     1,
+		})
+		t.Cleanup(func() { _ = svc.Shutdown(context.Background()) })
+
+		sessions := &handlerTestSessionStore{
+			users: map[string]*auth.AuthUser{
+				auth.HashSessionToken("nat-u1"): {ID: "usr_nat_1", Role: "student", SchoolID: "sch_nat"},
+				auth.HashSessionToken("nat-u2"): {ID: "usr_nat_2", Role: "teacher", SchoolID: "sch_nat"},
+			},
+		}
+		authenticator := auth.NewAuthenticator(auth.DefaultSessionCookieName, sessions)
+		h := NewObservabilityHandler(svc, authenticator, true)
+
+		r := gin.New()
+		_ = r.SetTrustedProxies([]string{"127.0.0.1", "::1"})
+		r.Use(observability.RequestIDMiddleware())
+		h.RegisterRoutes(r.Group("/api"))
+
+		payload := `{"events":[{"errorType":"TypeError","message":"shared nat error","route":"/student/hub"}]}`
+		sharedNATIP := "198.51.100.42"
+
+		// Both authenticated users behind the same NAT IP succeed
+		for _, tok := range []string{"nat-u1", "nat-u2"} {
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/telemetry/client-errors", strings.NewReader(payload))
+			req.RemoteAddr = "127.0.0.1:40001"
+			req.Header.Set("X-Forwarded-For", sharedNATIP)
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+tok)
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			if w.Code != http.StatusAccepted {
+				t.Fatalf("expected 202 for authenticated %s on shared NAT IP, got %d body=%s", tok, w.Code, w.Body.String())
+			}
+		}
+
+		// Anonymous requests on the same NAT IP: 1st succeeds, 2nd hits 429
+		for i, want := range []int{http.StatusAccepted, http.StatusTooManyRequests} {
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/telemetry/client-errors", strings.NewReader(payload))
+			req.RemoteAddr = "127.0.0.1:40002"
+			req.Header.Set("X-Forwarded-For", sharedNATIP)
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			if w.Code != want {
+				t.Fatalf("anonymous req %d expected %d, got %d body=%s", i, want, w.Code, w.Body.String())
+			}
+		}
+	})
+
+	t.Run("batch storage failure returns 503/500 instead of 202", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			err        error
+			wantStatus int
+			wantCode   string
+		}{
+			{
+				name:       "timeout returns 503",
+				err:        context.DeadlineExceeded,
+				wantStatus: http.StatusServiceUnavailable,
+				wantCode:   "TELEMETRY_STORAGE_UNAVAILABLE",
+			},
+			{
+				name:       "db write error returns 500",
+				err:        errors.New("insert failed"),
+				wantStatus: http.StatusInternalServerError,
+				wantCode:   "INTERNAL_ERROR",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				store := &failingBatchHandlerObsStore{batchErr: tc.err}
+				svc := service.NewObservabilityService(store, service.ObservabilityOptions{
+					IPPerMinute: 100,
+					FPPerMinute: 100,
+				})
+				t.Cleanup(func() { _ = svc.Shutdown(context.Background()) })
+
+				authenticator := auth.NewAuthenticator(auth.DefaultSessionCookieName, &handlerTestSessionStore{})
+				h := NewObservabilityHandler(svc, authenticator, true)
+
+				r := gin.New()
+				r.Use(observability.RequestIDMiddleware())
+				h.RegisterRoutes(r.Group("/api"))
+
+				req := httptest.NewRequest(http.MethodPost, "/api/v1/telemetry/client-errors", strings.NewReader(`{"events":[{"errorType":"TypeError","message":"db down"}]}`))
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("X-Request-ID", "req-store-fail-001")
+				w := httptest.NewRecorder()
+				r.ServeHTTP(w, req)
+
+				if w.Code != tc.wantStatus {
+					t.Fatalf("expected HTTP %d, got %d body=%s", tc.wantStatus, w.Code, w.Body.String())
+				}
+				var errResp struct {
+					Error struct {
+						Code      string `json:"code"`
+						RequestID string `json:"requestId"`
+					} `json:"error"`
+				}
+				if err := json.Unmarshal(w.Body.Bytes(), &errResp); err != nil {
+					t.Fatalf("unmarshal error body: %v", err)
+				}
+				if errResp.Error.Code != tc.wantCode || errResp.Error.RequestID != "req-store-fail-001" {
+					t.Fatalf("unexpected error payload: %+v", errResp.Error)
+				}
+			})
+		}
+	})
 }

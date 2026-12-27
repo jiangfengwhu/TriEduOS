@@ -179,9 +179,15 @@ func (r *ObservabilityRepository) RecordError(ctx context.Context, in RecordErro
 	}
 	schoolID := strings.TrimSpace(in.SchoolID)
 
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
 	groupID := auth.NewID("egrp", 12)
 	var resolvedGroupID string
-	err := r.pool.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		INSERT INTO observability_error_groups (
 			id, school_id, fingerprint, source, error_type, normalized_message,
 			sample_message, sample_stack, route, release_version, status_code,
@@ -271,7 +277,7 @@ func (r *ObservabilityRepository) RecordError(ctx context.Context, in RecordErro
 			}
 		}
 		eventRowID := auth.NewID("eevt", 12)
-		_, err = r.pool.Exec(ctx, `
+		_, err = tx.Exec(ctx, `
 			INSERT INTO observability_error_events (
 				id, school_id, group_id, event_id, request_id, source, error_type,
 				message, stack, route, release_version, role, http_status, metadata, created_at
@@ -297,8 +303,12 @@ func (r *ObservabilityRepository) RecordError(ctx context.Context, in RecordErro
 			now,
 		)
 		if err != nil {
-			return resolvedGroupID, err
+			return "", err
 		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return "", err
 	}
 
 	return resolvedGroupID, nil
@@ -510,7 +520,13 @@ func (r *ObservabilityRepository) RecordErrorBatch(ctx context.Context, inputs [
 			END
 		RETURNING school_id, fingerprint, id`
 
-	rows, err := r.pool.Query(ctx, groupQuery, groupArgs...)
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	rows, err := tx.Query(ctx, groupQuery, groupArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -575,16 +591,20 @@ func (r *ObservabilityRepository) RecordErrorBatch(ctx context.Context, inputs [
 		sampledCount++
 	}
 
-	// 2. Batch INSERT sampled observability_error_events
+	// 2. Batch INSERT sampled observability_error_events within the same transaction
 	if sampledCount > 0 {
 		eventQuery := `
 			INSERT INTO observability_error_events (
 				id, school_id, group_id, event_id, request_id, source, error_type,
 				message, stack, route, release_version, role, http_status, metadata, created_at
 			) VALUES ` + eventValues.String()
-		if _, err := r.pool.Exec(ctx, eventQuery, eventArgs...); err != nil {
-			return outGroupIDs, err
+		if _, err := tx.Exec(ctx, eventQuery, eventArgs...); err != nil {
+			return nil, err
 		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
 	}
 
 	return outGroupIDs, nil
@@ -628,7 +648,7 @@ func buildErrorGroupWhere(filter ErrorGroupFilter) (string, []any) {
 		where = append(where, "route ILIKE "+addArg("%"+rt+"%"))
 	}
 	if role := strings.TrimSpace(filter.Role); role != "" {
-		where = append(where, addArg(role)+" = ANY(affected_roles)")
+		where = append(where, "affected_roles @> ARRAY["+addArg(role)+"]::text[]")
 	}
 	if filter.From != nil {
 		where = append(where, "last_seen_at >= "+addArg(*filter.From))
