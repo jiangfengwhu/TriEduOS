@@ -2,15 +2,19 @@ import {
   Award,
   BarChart3,
   BookMarked,
+  BookOpen,
   CalendarCheck2,
   CheckCircle2,
   GitBranch,
+  Sparkles,
+  Target,
   TrendingUp,
 } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import type { EChartsCoreOption } from "echarts/core";
 import type {
   ScoreTrendPoint,
+  StudentKnowledgeMasterySummary,
   StudentProgressResponse,
   SubjectMasteryItem,
 } from "../../../shared/types";
@@ -18,6 +22,7 @@ import { useI18n } from "../../i18n/context";
 import { fetchStudentProgress } from "../../lib/api";
 import { formatLocalDate, formatLocalMonthDay } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
+import { useFeatureFlags } from "../../lib/featureFlags";
 import { isAbortError } from "../../lib/useAsyncResource";
 import { useTheme, type AppearanceTheme } from "../../theme/context";
 import { EChartsBox } from "../charts/EChartsBox";
@@ -27,24 +32,79 @@ import type { TutorLaunchContext } from "./SocraticTutorPanel";
 
 const KnowledgeGraphPanel = lazy(() => import("./KnowledgeGraphPanel"));
 
+export interface WeakKnowledgePointActionItem {
+  id: string;
+  titleZh: string;
+  titleEn: string;
+  subjectZh: string;
+  subjectEn: string;
+  subjectCode?: string;
+  masteryPercent: number;
+  band: "weak" | "developing" | "mastered";
+}
+
+export function deriveWeakKnowledgePointsTop3(
+  knowledgeMastery?: StudentKnowledgeMasterySummary | null,
+  subjectMastery: SubjectMasteryItem[] = [],
+): WeakKnowledgePointActionItem[] {
+  const nodes = knowledgeMastery?.nodes ?? [];
+  if (nodes.length > 0) {
+    return [...nodes]
+      .sort((a, b) => a.pKnow - b.pKnow)
+      .slice(0, 3)
+      .map((node) => ({
+        id: node.nodeId,
+        titleZh: node.nameZh,
+        titleEn: node.nameEn,
+        subjectZh: node.subjectZh,
+        subjectEn: node.subjectEn,
+        subjectCode: node.subjectCode,
+        masteryPercent: Math.max(0, Math.min(100, Math.round(node.pKnow * 100))),
+        band: node.masteryBand,
+      }));
+  }
+
+  return [...subjectMastery]
+    .sort((a, b) => a.masteryPercent - b.masteryPercent)
+    .slice(0, 3)
+    .map((item) => {
+      const pct = Math.max(0, Math.min(100, Math.round(item.masteryPercent)));
+      return {
+        id: item.courseId || item.subject,
+        titleZh: item.subject,
+        titleEn: item.subjectEn || item.subject,
+        subjectZh: item.subject,
+        subjectEn: item.subjectEn || item.subject,
+        masteryPercent: pct,
+        band: pct < 60 ? "weak" : pct < 85 ? "developing" : "mastered",
+      };
+    });
+}
+
 interface StudentProgressPanelProps {
   onOpenTextbookChapter?: (payload: {
     textbookId?: string | null;
     chapterId?: string | null;
     subjectCode?: string | null;
   }) => void;
+  onOpenMistakes?: () => void;
   onStartTutor?: (opts: TutorLaunchContext) => void;
   initialProgress?: StudentProgressResponse | null;
+  knowledgeMastery?: StudentKnowledgeMasterySummary | null;
 }
 
 export function StudentProgressPanel({
   onOpenTextbookChapter,
+  onOpenMistakes,
   onStartTutor,
   initialProgress,
+  knowledgeMastery,
 }: StudentProgressPanelProps) {
   const { locale, t, pick } = useI18n();
   const isEn = locale === "en";
+  const featureFlags = useFeatureFlags("student");
   const [activeTab, setActiveTab] = useState<"analytics" | "knowledge">("analytics");
+  const effectiveTab = featureFlags.enableKnowledgeGraphDag ? activeTab : "analytics";
   const [progress, setProgress] = useState<StudentProgressResponse | null>(initialProgress ?? null);
   const [loading, setLoading] = useState(!initialProgress);
   const [error, setError] = useState<string | null>(null);
@@ -131,6 +191,7 @@ export function StudentProgressPanel({
   const attendanceRecent = attendance.recent ?? [];
   const subjectMastery = progress.subjectMastery ?? [];
   const scoreTrend = progress.scoreTrend ?? [];
+  const weakPointsTop3 = deriveWeakKnowledgePointsTop3(knowledgeMastery, subjectMastery);
 
   const attendanceStatusBadge = (status: "present" | "late" | "absent" | "excused") => {
     if (status === "present") return { label: t.common.statusPresent, cls: "bg-emerald-100 text-emerald-700" };
@@ -141,36 +202,40 @@ export function StudentProgressPanel({
 
   return (
     <div className="space-y-6">
-      {/* View Switcher: Analytics vs Knowledge Map & Practice */}
+      {/* View Switcher: Analytics vs Knowledge Map & Practice (DAG gated by enableKnowledgeGraphDag) */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--student-soft-border)] bg-[var(--surface-card)] px-4 py-3 shadow-2xs">
         <div className="flex items-center gap-2">
           <button
             type="button"
+            data-testid="student-progress-tab-analytics"
             onClick={() => setActiveTab("analytics")}
             className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
-              activeTab === "analytics"
+              effectiveTab === "analytics"
                 ? "bg-[var(--role-primary)] text-white shadow-2xs"
                 : "bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
             }`}
           >
             <BarChart3 className="h-3.5 w-3.5" />
-            <span>{isEn ? "Analytics & Charts" : "学情统计与图表"}</span>
+            <span>{isEn ? "Analytics & Action Plan" : "学情统计与薄弱点"}</span>
           </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab("knowledge")}
-            className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
-              activeTab === "knowledge"
-                ? "bg-[var(--role-primary)] text-white shadow-2xs"
-                : "bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-            }`}
-          >
-            <GitBranch className="h-3.5 w-3.5" />
-            <span>{isEn ? "Knowledge Map & Practice" : "学习路径图与巩固题库"}</span>
-          </button>
+          {featureFlags.enableKnowledgeGraphDag && (
+            <button
+              type="button"
+              data-testid="student-progress-tab-knowledge"
+              onClick={() => setActiveTab("knowledge")}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+                effectiveTab === "knowledge"
+                  ? "bg-[var(--role-primary)] text-white shadow-2xs"
+                  : "bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+              }`}
+            >
+              <GitBranch className="h-3.5 w-3.5" />
+              <span>{isEn ? "Knowledge Map & Practice" : "学习路径图与巩固题库"}</span>
+            </button>
+          )}
         </div>
 
-        {progress.statistics && activeTab === "analytics" && (
+        {progress.statistics && effectiveTab === "analytics" && (
           <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium text-[var(--ink-secondary)] tabular-nums">
             <span className="rounded-lg bg-emerald-50 px-2 py-0.5 text-emerald-800">
               {isEn ? "Median" : "中位数"} {progress.statistics.median}%
@@ -208,7 +273,7 @@ export function StudentProgressPanel({
         )}
       </div>
 
-      {activeTab === "knowledge" ? (
+      {featureFlags.enableKnowledgeGraphDag && effectiveTab === "knowledge" ? (
         <Suspense
           fallback={
             <div className="rounded-2xl border border-[var(--student-soft-border)] bg-[var(--surface-card)] p-6">
@@ -225,6 +290,148 @@ export function StudentProgressPanel({
         </Suspense>
       ) : (
         <>
+          {/* Lightweight Top 3 Weak Knowledge Points Action List (Default Daily Retention View) */}
+          <section
+            data-testid="student-weak-points-top3"
+            className="rounded-2xl border border-[var(--student-soft-border)] bg-[var(--surface-card)] p-5 shadow-2xs"
+          >
+            <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--role-soft)] text-[var(--role-soft-ink)]">
+                  <Target className="h-4 w-4" />
+                </div>
+                <div>
+                  <h2 className="text-sm font-bold text-[var(--ink-primary)] sm:text-base">
+                    {isEn ? "Top 3 Weak Knowledge Points · Action Plan" : "薄弱知识点 Top 3 行动清单"}
+                  </h2>
+                  <p className="text-xs text-[var(--ink-muted)]">
+                    {isEn
+                      ? "Focus on one small concept at a time — practice or ask your AI Tutor for step-by-step hints."
+                      : "每次聚焦 1 个薄弱点，一键巩固练习或向 AI 学伴获取分步启发。"}
+                  </p>
+                </div>
+              </div>
+              {featureFlags.enableKnowledgeGraphDag && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("knowledge")}
+                  className="inline-flex items-center gap-1 rounded-xl border border-[var(--role-border)] bg-[var(--role-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90"
+                >
+                  <GitBranch className="h-3.5 w-3.5" />
+                  <span>{isEn ? "Open Knowledge Graph" : "查看完整知识图谱"}</span>
+                </button>
+              )}
+            </div>
+
+            {weakPointsTop3.length === 0 ? (
+              <p className="rounded-xl bg-[var(--student-soft-card)] px-4 py-3 text-xs text-[var(--ink-muted)]">
+                {isEn
+                  ? "Great job! Complete more homework or quizzes to unlock personalized weak-point recommendations."
+                  : "暂无明显薄弱知识点，继续完成作业或测验后将自动生成针对性巩固清单。"}
+              </p>
+            ) : (
+              <div className="grid gap-3 md:grid-cols-3">
+                {weakPointsTop3.map((item, idx) => {
+                  const title = pick(item.titleZh, item.titleEn);
+                  const subjectLabel = pick(item.subjectZh, item.subjectEn);
+                  const barToneClass =
+                    item.masteryPercent < 60
+                      ? "bg-rose-500"
+                      : item.masteryPercent < 85
+                        ? "bg-amber-500"
+                        : "bg-emerald-500";
+                  const badgeToneClass =
+                    item.masteryPercent < 60
+                      ? "bg-rose-100 text-rose-800"
+                      : item.masteryPercent < 85
+                        ? "bg-amber-100 text-amber-800"
+                        : "bg-emerald-100 text-emerald-800";
+
+                  return (
+                    <article
+                      key={item.id}
+                      data-testid={`student-weak-point-item-${idx + 1}`}
+                      className="flex flex-col justify-between gap-3 rounded-xl border border-[var(--student-soft-border)] bg-[var(--student-soft-card)] p-3.5"
+                    >
+                      <div className="space-y-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <span className="inline-flex items-center rounded-md bg-[var(--surface-card)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--ink-muted)]">
+                              #{idx + 1} · {subjectLabel}
+                            </span>
+                            <h3 className="mt-1 truncate text-sm font-bold text-[var(--ink-primary)]">
+                              {title}
+                            </h3>
+                          </div>
+                          <span
+                            className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-bold tabular-nums ${badgeToneClass}`}
+                          >
+                            {item.masteryPercent}%
+                          </span>
+                        </div>
+
+                        <div
+                          className="h-2 w-full overflow-hidden rounded-full bg-[var(--surface-muted)]"
+                          role="progressbar"
+                          aria-valuenow={item.masteryPercent}
+                          aria-valuemin={0}
+                          aria-valuemax={100}
+                          aria-label={title}
+                        >
+                          <div
+                            className={`h-full rounded-full transition-[width] ${barToneClass}`}
+                            style={{ width: `${Math.max(4, item.masteryPercent)}%` }}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                        {(onOpenMistakes || onOpenTextbookChapter) && (
+                          <button
+                            type="button"
+                            data-testid={`weak-point-practice-btn-${idx + 1}`}
+                            onClick={() => {
+                              if (item.subjectCode && onOpenTextbookChapter) {
+                                onOpenTextbookChapter({ subjectCode: item.subjectCode });
+                              } else if (onOpenMistakes) {
+                                onOpenMistakes();
+                              } else if (onOpenTextbookChapter) {
+                                onOpenTextbookChapter({ subjectCode: null });
+                              }
+                            }}
+                            className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--ink-secondary)] transition hover:border-[var(--role-border)] hover:text-[var(--role-soft-ink)]"
+                          >
+                            <BookOpen className="h-3 w-3 shrink-0" />
+                            <span>{isEn ? "Practice" : "一键练习"}</span>
+                          </button>
+                        )}
+                        {onStartTutor && (
+                          <button
+                            type="button"
+                            data-testid={`weak-point-tutor-btn-${idx + 1}`}
+                            onClick={() =>
+                              onStartTutor({
+                                subject: subjectLabel,
+                                knowledgePoint: title,
+                                initialPrompt: isEn
+                                  ? `Please guide me step by step on "${title}" (${subjectLabel}, current mastery ${item.masteryPercent}%) with a small warm-up question first.`
+                                  : `我在「${title}」（${subjectLabel}，当前掌握度 ${item.masteryPercent}%）还比较薄弱，请先给我出一道循序渐进的基础引导题。`,
+                              })
+                            }
+                            className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-[var(--role-primary)] px-2.5 py-1.5 text-[11px] font-semibold text-white transition hover:bg-[var(--role-primary-hover)]"
+                          >
+                            <Sparkles className="h-3 w-3 shrink-0" />
+                            <span>{isEn ? "Ask AI Tutor" : "问 AI 学伴"}</span>
+                          </button>
+                        )}
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
           {/* Top KPI Cards (Emerald / Teal / Amber Student Semantic Palette) */}
           <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
             <KpiCard

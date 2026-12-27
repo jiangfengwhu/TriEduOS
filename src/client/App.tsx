@@ -1347,6 +1347,7 @@ function TriEduOSAppInner() {
                 authUserRole={authUser.role}
                 aiSettings={aiSettings}
                 onSaveAISettings={handleSaveAISettings}
+                onOpenAIModal={() => handleOpenAIModal("school")}
                 onRefresh={() => loadWorkspace("teacher")}
                 onChangeTab={handleChangeTab}
                 onUnreadChange={setUnreadMessageCount}

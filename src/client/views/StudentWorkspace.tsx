@@ -1373,6 +1373,8 @@ export function StudentWorkspace({
         <Suspense fallback={<CardListSkeleton count={3} />}>
           <ContentFadeIn>
             <StudentProgressPanel
+              knowledgeMastery={hub?.knowledgeMastery}
+              onOpenMistakes={() => onChangeTab?.("mistakes")}
               onOpenTextbookChapter={({ textbookId, chapterId, subjectCode }) => {
                 setTargetTextbookSelection({
                   textbookId: textbookId ?? null,

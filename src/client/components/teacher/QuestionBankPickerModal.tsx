@@ -21,6 +21,7 @@ import {
 } from "../../lib/api";
 import { Dialog } from "../ui/Dialog";
 import { EmptyState } from "../ui/EmptyState";
+import { resolveEffectiveFeatureRole, useFeatureFlags } from "../../lib/featureFlags";
 import type {
   AssignmentQuestion,
   Locale,
@@ -75,6 +76,9 @@ export function QuestionBankPickerModal({
   onImportQuestions,
 }: QuestionBankPickerModalProps) {
   const zh = locale === "zh-CN";
+  const featureFlags = useFeatureFlags(
+    resolveEffectiveFeatureRole("teacher", currentUserRole),
+  );
   // Panel focus & Escape handled by Radix Dialog
   const [sourceTab, setSourceTab] = useState<"school" | "oer">("school");
 
@@ -463,16 +467,17 @@ export function QuestionBankPickerModal({
                 <Plus className="h-3.5 w-3.5" />
                 {zh ? "新建校本题目" : "New School Question"}
               </button>
-            ) : (
+            ) : featureFlags.enableOerJsonImport ? (
               <button
                 type="button"
+                data-testid="oer-json-import-toggle-btn"
                 onClick={() => setShowOerImportForm((v) => !v)}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-700 hover:bg-emerald-100"
               >
                 <Upload className="h-3.5 w-3.5" />
                 {zh ? "导入 OER 题源" : "Import OER Source"}
               </button>
-            )}
+            ) : null}
           </div>
 
           {/* Search & filters */}
@@ -641,9 +646,12 @@ export function QuestionBankPickerModal({
             </div>
           )}
 
-          {/* OER Source Import Inline Form */}
-          {sourceTab === "oer" && showOerImportForm && (
-            <div className="mb-4 space-y-3 rounded-xl border border-emerald-200 bg-emerald-50/40 p-4">
+          {/* OER Source Import Inline Form (Gated by enableOerJsonImport) */}
+          {featureFlags.enableOerJsonImport && sourceTab === "oer" && showOerImportForm && (
+            <div
+              data-testid="oer-json-import-form"
+              className="mb-4 space-y-3 rounded-xl border border-emerald-200 bg-emerald-50/40 p-4"
+            >
               <div className="text-xs font-semibold text-emerald-900">
                 {zh ? "导入合规开源教育题库（OER License-Gated Import）" : "Import OER Source"}
               </div>

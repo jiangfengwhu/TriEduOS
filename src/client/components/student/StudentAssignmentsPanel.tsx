@@ -79,6 +79,7 @@ import {
 } from "../../lib/timed-quiz-guard";
 import type { ProcessedPhotoResult } from "../../lib/image-preprocess";
 import { getLocalizedErrorMessage } from "../../lib/errors";
+import { useFeatureFlags } from "../../lib/featureFlags";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { FileUploadDropzone } from "../ui/FileUploadDropzone";
 import { PhotoCaptureModal } from "../ui/PhotoCaptureModal";
@@ -255,6 +256,7 @@ export function StudentAssignmentsPanel({
   const [showWrittenFormula, setShowWrittenFormula] = useState(false);
   const [writtenFormulaDraft, setWrittenFormulaDraft] = useState("");
   const [writtenViewMode, setWrittenViewMode] = useState<"edit" | "preview">("edit");
+  const featureFlags = useFeatureFlags("student");
   const [stemDrawerOpen, setStemDrawerOpen] = useState(false);
   const writtenTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const writtenSelectionRef = useRef<{ start: number; end: number }>({ start: 0, end: 0 });
@@ -2688,14 +2690,17 @@ export function StudentAssignmentsPanel({
                         <span>{locale === "en" ? "Insert Formula" : "插入公式"}</span>
                       </button>
 
-                      <button
-                        type="button"
-                        onClick={() => setStemDrawerOpen(true)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] px-2.5 py-1 text-[11px] font-semibold text-[var(--tone-info-ink)] transition hover:opacity-90"
-                      >
-                        <Layers className="h-3 w-3" />
-                        <span>{locale === "en" ? "STEM Canvas" : "STEM 画板"}</span>
-                      </button>
+                      {featureFlags.enableStemWorkbench && (
+                        <button
+                          type="button"
+                          data-testid="open-stem-workbench-btn"
+                          onClick={() => setStemDrawerOpen(true)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] px-2.5 py-1 text-[11px] font-semibold text-[var(--tone-info-ink)] transition hover:opacity-90"
+                        >
+                          <Layers className="h-3 w-3" />
+                          <span>{locale === "en" ? "STEM Canvas" : "STEM 画板"}</span>
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
@@ -3008,7 +3013,7 @@ export function StudentAssignmentsPanel({
         onClose={() => setPhotoModalOpen(false)}
         onConfirm={handleHomeworkPhotoConfirmed}
       />
-      {stemDrawerOpen && (
+      {featureFlags.enableStemWorkbench && stemDrawerOpen && (
         <Suspense
           fallback={
             <div className="k12-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 backdrop-blur-[2px]">

@@ -39,6 +39,7 @@ import {
 } from "../../agent/GlobalAgentProvider";
 import { useI18n } from "../../i18n/context";
 import { isBrowserConfigured } from "../../lib/ai-settings";
+import { resolveEffectiveFeatureRole, useFeatureFlags } from "../../lib/featureFlags";
 import { safeScrollIntoView } from "../../lib/motion";
 import type { GlobalSearchItem } from "../../lib/search-api";
 import { isEditableShortcutTarget } from "../../lib/shortcut-utils";
@@ -128,6 +129,9 @@ export function ParentWorkbenchShell({
 }: ParentWorkbenchShellProps) {
   const { locale, setLocale, t, pick } = useI18n();
   const { theme, setTheme } = useTheme();
+  const featureFlags = useFeatureFlags(resolveEffectiveFeatureRole(role, authUser.role));
+  const showDevShortcutsRef = useRef(featureFlags.showDevShortcuts);
+  showDevShortcutsRef.current = featureFlags.showDevShortcuts;
   const agentActions = useOptionalGlobalAgentActions();
   const agentShell = useOptionalGlobalAgentShell();
   const isExamAILocked = Boolean(agentShell?.examLockState?.locked);
@@ -288,6 +292,7 @@ export function ParentWorkbenchShell({
     function handleGlobalShortcut(e: KeyboardEvent) {
       const keyLower = e.key.toLowerCase();
       if ((e.metaKey || e.ctrlKey) && keyLower === "k") {
+        if (!showDevShortcutsRef.current) return;
         e.preventDefault();
         setChildMenuOpen(false);
         setAccountMenuOpen(false);
@@ -332,6 +337,7 @@ export function ParentWorkbenchShell({
         !e.altKey &&
         !isEditableShortcutTarget(e.target)
       ) {
+        if (!showDevShortcutsRef.current) return;
         e.preventDefault();
         setChildMenuOpen(false);
         setAccountMenuOpen(false);
@@ -393,11 +399,15 @@ export function ParentWorkbenchShell({
       icon: <MessageSquareHeart className="h-4 w-4 shrink-0" />,
       badgeCount: unreadMessageCount > 0 ? unreadMessageCount : undefined,
     },
-    {
-      id: "textbooks",
-      label: t.nav.parent.textbooks,
-      icon: <Library className="h-4 w-4 shrink-0" />,
-    },
+    ...(featureFlags.enableParentTextbooksNav
+      ? [
+          {
+            id: "textbooks",
+            label: t.nav.parent.textbooks,
+            icon: <Library className="h-4 w-4 shrink-0" />,
+          },
+        ]
+      : []),
   ];
 
   // Mobile 4-item fixed bottom thumb navigation
@@ -638,25 +648,27 @@ export function ParentWorkbenchShell({
 
           {/* Right: Minimal Tool Icons (Search, AI Companion, Notifications, Account Avatar Menu) */}
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-            {/* Global Search / Command Center */}
-            <button
-              type="button"
-              data-testid="command-center-trigger"
-              onClick={() => {
-                setChildMenuOpen(false);
-                setAccountMenuOpen(false);
-                setCommandCenterOpen(true);
-              }}
-              title={`${t.commandCenter.triggerLabel} (⌘K)`}
-              aria-label={`${t.commandCenter.triggerLabel} (⌘K)`}
-              aria-keyshortcuts="Meta+K Control+K"
-              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)] transition hover:border-[var(--role-border)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] xl:w-auto xl:gap-1.5 xl:px-2.5"
-            >
-              <Search className="h-3.5 w-3.5 shrink-0" />
-              <kbd className="hidden rounded border border-[var(--surface-border)] bg-[var(--surface-muted)] px-1 py-0.5 font-mono text-[10px] font-medium text-[var(--ink-secondary)] xl:inline-block">
-                ⌘K
-              </kbd>
-            </button>
+            {/* Global Search / Command Center (Gated by showDevShortcuts) */}
+            {featureFlags.showDevShortcuts && (
+              <button
+                type="button"
+                data-testid="command-center-trigger"
+                onClick={() => {
+                  setChildMenuOpen(false);
+                  setAccountMenuOpen(false);
+                  setCommandCenterOpen(true);
+                }}
+                title={`${t.commandCenter.triggerLabel} (⌘K)`}
+                aria-label={`${t.commandCenter.triggerLabel} (⌘K)`}
+                aria-keyshortcuts="Meta+K Control+K"
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)] transition hover:border-[var(--role-border)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] xl:w-auto xl:gap-1.5 xl:px-2.5"
+              >
+                <Search className="h-3.5 w-3.5 shrink-0" />
+                <kbd className="hidden rounded border border-[var(--surface-border)] bg-[var(--surface-muted)] px-1 py-0.5 font-mono text-[10px] font-medium text-[var(--ink-secondary)] xl:inline-block">
+                  ⌘K
+                </kbd>
+              </button>
+            )}
 
             {/* Exam AI Lock Indicator */}
             {isExamAILocked && (
@@ -858,38 +870,42 @@ export function ParentWorkbenchShell({
 
                   {/* Tools & Account Actions */}
                   <div className="py-1">
-                    <button
-                      type="button"
-                      role="menuitem"
-                      data-testid="topbar-ai-settings-btn"
-                      onClick={() => {
-                        setAccountMenuOpen(false);
-                        onOpenAIModal();
-                      }}
-                      className="flex w-full items-center justify-between gap-2 px-3.5 py-2 text-left text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--role-primary)]"
-                    >
-                      <span className="flex items-center gap-2">
-                        <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--role-soft-ink)]" />
-                        <span>{t.ai.friendlyEngineName}</span>
-                      </span>
-                      {providerIsReady && (
-                        <span className="h-2 w-2 rounded-full bg-[var(--tone-success-ink)]" />
-                      )}
-                    </button>
+                    {featureFlags.showTopbarAiSettings && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        data-testid="topbar-ai-settings-btn"
+                        onClick={() => {
+                          setAccountMenuOpen(false);
+                          onOpenAIModal();
+                        }}
+                        className="flex w-full items-center justify-between gap-2 px-3.5 py-2 text-left text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--role-primary)]"
+                      >
+                        <span className="flex items-center gap-2">
+                          <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--role-soft-ink)]" />
+                          <span>{t.ai.friendlyEngineName}</span>
+                        </span>
+                        {providerIsReady && (
+                          <span className="h-2 w-2 rounded-full bg-[var(--tone-success-ink)]" />
+                        )}
+                      </button>
+                    )}
 
-                    <button
-                      type="button"
-                      role="menuitem"
-                      data-testid="shortcut-help-trigger"
-                      onClick={() => {
-                        setAccountMenuOpen(false);
-                        setShortcutHelpOpen(true);
-                      }}
-                      className="flex w-full items-center gap-2 px-3.5 py-2 text-left text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--role-primary)]"
-                    >
-                      <HelpCircle className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
-                      <span>{t.shortcutHelp.triggerLabel}</span>
-                    </button>
+                    {featureFlags.showDevShortcuts && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        data-testid="shortcut-help-trigger"
+                        onClick={() => {
+                          setAccountMenuOpen(false);
+                          setShortcutHelpOpen(true);
+                        }}
+                        className="flex w-full items-center gap-2 px-3.5 py-2 text-left text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--role-primary)]"
+                      >
+                        <HelpCircle className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
+                        <span>{t.shortcutHelp.triggerLabel}</span>
+                      </button>
+                    )}
 
                     {onOpenChangePassword && (
                       <button
@@ -984,36 +1000,38 @@ export function ParentWorkbenchShell({
                   );
                 })}
             </div>
-            <div
-              className="flex shrink-0 items-center gap-2 border-l border-[var(--surface-border-subtle)] pl-3"
-              data-testid="parent-desktop-nav-reference"
-            >
-              <span className="hidden text-[10px] font-semibold tracking-wider text-[var(--ink-muted)] uppercase xl:inline">
-                {t.nav.sections.parentReference}
-              </span>
-              {desktopNavItems
-                .filter((item) => item.id === "textbooks")
-                .map((item) => {
-                  const active = activeTab === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      data-testid={`parent-desktop-nav-${item.id}`}
-                      aria-current={active ? "page" : undefined}
-                      onClick={() => onChangeTab(item.id)}
-                      className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
-                        active
-                          ? "border-[var(--role-border)] bg-[var(--role-soft)] font-semibold text-[var(--role-soft-ink)]"
-                          : "border-[var(--surface-border-subtle)] bg-[var(--surface-muted)]/60 text-[var(--ink-secondary)] hover:border-[var(--surface-border)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                      }`}
-                    >
-                      {item.icon}
-                      <span>{item.label}</span>
-                    </button>
-                  );
-                })}
-            </div>
+            {featureFlags.enableParentTextbooksNav && (
+              <div
+                className="flex shrink-0 items-center gap-2 border-l border-[var(--surface-border-subtle)] pl-3"
+                data-testid="parent-desktop-nav-reference"
+              >
+                <span className="hidden text-[10px] font-semibold tracking-wider text-[var(--ink-muted)] uppercase xl:inline">
+                  {t.nav.sections.parentReference}
+                </span>
+                {desktopNavItems
+                  .filter((item) => item.id === "textbooks")
+                  .map((item) => {
+                    const active = activeTab === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        data-testid={`parent-desktop-nav-${item.id}`}
+                        aria-current={active ? "page" : undefined}
+                        onClick={() => onChangeTab(item.id)}
+                        className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                          active
+                            ? "border-[var(--role-border)] bg-[var(--role-soft)] font-semibold text-[var(--role-soft-ink)]"
+                            : "border-[var(--surface-border-subtle)] bg-[var(--surface-muted)]/60 text-[var(--ink-secondary)] hover:border-[var(--surface-border)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                        }`}
+                      >
+                        {item.icon}
+                        <span>{item.label}</span>
+                      </button>
+                    );
+                  })}
+              </div>
+            )}
           </nav>
         </div>
       </header>

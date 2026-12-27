@@ -139,7 +139,6 @@ export const TRI_ROLE_ENTRIES = [
     },
     navItems: [
       { id: "overview", labelZh: "学情总览与动态", labelEn: "Learning Overview" },
-      { id: "textbooks", labelZh: "教材与学情标准", labelEn: "Textbooks & Standards" },
       { id: "weekly-reports", labelZh: "AI 学情周报", labelEn: "AI Weekly Reports" },
       { id: "attendance", labelZh: "课表考勤与通知", labelEn: "Timetable, Attendance & Notices" },
       { id: "communication", labelZh: "家校实时互通", labelEn: "Home-School Messaging" },

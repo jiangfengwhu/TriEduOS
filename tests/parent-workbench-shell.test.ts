@@ -7,6 +7,10 @@ import { ParentWorkbenchShell } from "../src/client/components/parent/ParentWork
 import { ConfirmProvider } from "../src/client/components/ui/ConfirmDialog";
 import { I18nProvider } from "../src/client/i18n/context";
 import { createDefaultAISettings } from "../src/client/lib/ai-settings";
+import {
+  resetFeatureFlagOverrides,
+  setFeatureFlagOverrides,
+} from "../src/client/lib/featureFlags";
 import { ThemeProvider } from "../src/client/theme/context";
 import { ParentWorkspace } from "../src/client/views/ParentWorkspace";
 import type { AuthUser, WorkspaceDashboardResponse } from "../src/shared/types";
@@ -211,31 +215,42 @@ describe("Wave 23-4: ParentWorkbenchShell 独立家长端壳层与底部导航�
     );
   });
 
-  it("移除移动端汉堡抽屉与传统 288px 静态后台侧边栏，顶栏集成多子女快切胶囊与桌面 5 项水平导航（含教材标准）", () => {
-    const html = renderParentShell({ activeTab: "overview" });
+  it("移除移动端汉堡抽屉与传统 288px 静态后台侧边栏，顶栏集成多子女快切胶囊与桌面 4 项默认水平导航（按开关恢复教材标准与快捷键）", () => {
+    resetFeatureFlagOverrides();
+    try {
+      const html = renderParentShell({ activeTab: "overview" });
 
-    // 不包含传统汉堡抽屉与左侧静态侧边栏
-    expect(html).not.toContain('id="mobile-nav-drawer"');
-    expect(html).not.toContain("<aside");
+      // 不包含传统汉堡抽屉与左侧静态侧边栏
+      expect(html).not.toContain('id="mobile-nav-drawer"');
+      expect(html).not.toContain("<aside");
 
-    // 顶栏多子女快切胶囊与 + 绑定按钮，透出其他子女未读计数
-    expect(html).toContain('data-testid="parent-child-switcher-trigger"');
-    expect(html).toContain("张宇涵 · 八年级2班");
-    expect(html).toContain('data-testid="parent-header-add-child-btn"');
-    expect(html).toContain('data-testid="parent-other-children-unread"');
-    expect(html).toContain(">4<");
+      // 顶栏多子女快切胶囊与 + 绑定按钮，透出其他子女未读计数
+      expect(html).toContain('data-testid="parent-child-switcher-trigger"');
+      expect(html).toContain("张宇涵 · 八年级2班");
+      expect(html).toContain('data-testid="parent-header-add-child-btn"');
+      expect(html).toContain('data-testid="parent-other-children-unread"');
+      expect(html).toContain(">4<");
 
-    // 桌面端顶部极简水平导航包含全部 5 项（含 textbooks）
-    expect(html).toContain('data-testid="parent-desktop-nav"');
-    expect(html).toContain('data-testid="parent-desktop-nav-overview"');
-    expect(html).toContain('data-testid="parent-desktop-nav-weekly-reports"');
-    expect(html).toContain('data-testid="parent-desktop-nav-attendance"');
-    expect(html).toContain('data-testid="parent-desktop-nav-communication"');
-    expect(html).toContain('data-testid="parent-desktop-nav-textbooks"');
+      // 桌面端默认极简 4 项水平导航（默认收敛 textbooks）
+      expect(html).toContain('data-testid="parent-desktop-nav"');
+      expect(html).toContain('data-testid="parent-desktop-nav-overview"');
+      expect(html).toContain('data-testid="parent-desktop-nav-weekly-reports"');
+      expect(html).toContain('data-testid="parent-desktop-nav-attendance"');
+      expect(html).toContain('data-testid="parent-desktop-nav-communication"');
+      expect(html).not.toContain('data-testid="parent-desktop-nav-textbooks"');
 
-    // 工具入口：全局搜索、通知中心、家长头像菜单
-    expect(html).toContain('data-testid="command-center-trigger"');
-    expect(html).toContain('data-testid="desktop-account-menu-btn"');
+      // 工具入口：默认隐藏开发者快捷键，保留家长头像菜单
+      expect(html).not.toContain('data-testid="command-center-trigger"');
+      expect(html).toContain('data-testid="desktop-account-menu-btn"');
+
+      // 开启对应功能开关后恢复教材标准与快捷键
+      setFeatureFlagOverrides({ enableParentTextbooksNav: true, showDevShortcuts: true });
+      const enabledHtml = renderParentShell({ activeTab: "overview" });
+      expect(enabledHtml).toContain('data-testid="parent-desktop-nav-textbooks"');
+      expect(enabledHtml).toContain('data-testid="command-center-trigger"');
+    } finally {
+      resetFeatureFlagOverrides();
+    }
   });
 
   it("将演示模式三端切换收敛至账号头像菜单内，且源码具备完整的子女切换与演示角色切换入口", () => {
@@ -263,25 +278,35 @@ describe("Wave 23-4: ParentWorkbenchShell 独立家长端壳层与底部导航�
 });
 
 describe("Wave 23-4: ParentWorkspace 低焦虑成长手账首屏与视觉底座统一", () => {
-  it("首屏渲染哑光成长手账头、单行三项轻进展条与教材标准快捷入口，不再渲染深棕横幅或 4 格 KPI", () => {
-    const html = renderParentWorkspace("overview");
+  it("首屏渲染哑光成长手账头与单行三项轻进展条，默认折叠教材标准入口（按开关恢复），不再渲染深棕横幅或 4 格 KPI", () => {
+    resetFeatureFlagOverrides();
+    try {
+      const html = renderParentWorkspace("overview");
 
-    expect(html).toContain('data-testid="parent-growth-journal-header"');
-    expect(html).toContain("伴学手账 · 本周概览");
-    expect(html).toContain("张宇涵的本周成长手账");
-    expect(html).toContain('data-testid="parent-textbooks-quick-entry"');
-    expect(html).toContain("教材标准");
-    expect(html).toContain('data-testid="parent-progress-summary-strip"');
-    expect(html).toContain('data-testid="parent-summary-attendance"');
-    expect(html).toContain('data-testid="parent-summary-tasks"');
-    expect(html).toContain('data-testid="parent-summary-score"');
-    expect(html).toContain("67%");
-    expect(html).toContain("94%");
+      expect(html).toContain('data-testid="parent-growth-journal-header"');
+      expect(html).toContain("伴学手账 · 本周概览");
+      expect(html).toContain("张宇涵的本周成长手账");
+      expect(html).not.toContain('data-testid="parent-textbooks-quick-entry"');
+      expect(html).toContain('data-testid="parent-progress-summary-strip"');
+      expect(html).toContain('data-testid="parent-summary-attendance"');
+      expect(html).toContain('data-testid="parent-summary-tasks"');
+      expect(html).toContain('data-testid="parent-summary-score"');
+      expect(html).toContain("67%");
+      expect(html).toContain("94%");
 
-    // 确认移除旧版深棕渐变横幅与 4 格 KPI 网格
-    expect(html).not.toContain("parent-warm-hero");
-    expect(html).not.toContain("parent-stat-attendance");
-    expect(html).not.toContain("parent-mobile-kpi-toggle");
+      // 确认移除旧版深棕渐变横幅与 4 格 KPI 网格
+      expect(html).not.toContain("parent-warm-hero");
+      expect(html).not.toContain("parent-stat-attendance");
+      expect(html).not.toContain("parent-mobile-kpi-toggle");
+
+      // 开启 enableParentTextbooksNav 后恢复教材标准快捷入口
+      setFeatureFlagOverrides({ enableParentTextbooksNav: true });
+      const enabledHtml = renderParentWorkspace("overview");
+      expect(enabledHtml).toContain('data-testid="parent-textbooks-quick-entry"');
+      expect(enabledHtml).toContain("教材标准");
+    } finally {
+      resetFeatureFlagOverrides();
+    }
   });
 
   it("子页面保留中性精简顶栏、子女切换徽标与管理子女按钮", () => {
