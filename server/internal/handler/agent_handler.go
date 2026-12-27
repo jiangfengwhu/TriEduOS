@@ -541,6 +541,10 @@ func (h *AgentHandler) streamRunEvents(c *gin.Context) {
 			})
 			return
 		}
+		isTerminalOrPaused := isAgentRunTerminalOrPaused(detail.Run.Status)
+		if isTerminalOrPaused {
+			drainPendingDeltas()
+		}
 		for _, step := range detail.Steps {
 			if !sse.send("step", step) {
 				return
@@ -549,13 +553,12 @@ func (h *AgentHandler) streamRunEvents(c *gin.Context) {
 				cursor = step.Seq
 			}
 		}
-		if forceSync && !isAgentRunTerminalOrPaused(detail.Run.Status) {
+		if forceSync && !isTerminalOrPaused {
 			if !sse.send("sync", detail) {
 				return
 			}
 		}
-		if isAgentRunTerminalOrPaused(detail.Run.Status) {
-			drainPendingDeltas()
+		if isTerminalOrPaused {
 			sse.send("sync", detail)
 			sse.send("done", gin.H{
 				"runId":   detail.Run.ID,

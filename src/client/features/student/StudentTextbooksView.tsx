@@ -123,6 +123,33 @@ export function InlineReadingCompanionOverlay({
   const [question, setQuestion] = useState("");
   const [answer, setAnswer] = useState("");
   const [streaming, setStreaming] = useState(false);
+  const abortRef = useRef<AbortController | null>(null);
+
+  const abortActiveRequest = useCallback(() => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setStreaming(false);
+  }, []);
+
+  // 翻页时立即中止旧页的伴学流式请求
+  useEffect(() => {
+    abortActiveRequest();
+  }, [currentPage, abortActiveRequest]);
+
+  // 组件卸载时中止活跃流式请求
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
+  }, []);
+
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (!nextOpen) {
+      abortActiveRequest();
+    }
+    setOpen(nextOpen);
+  };
 
   const handleAsk = async () => {
     const q = question.trim() || `请用通俗的例子帮我解释第 ${currentPage} 页的核心概念。`;
@@ -130,6 +157,9 @@ export function InlineReadingCompanionOverlay({
       setAnswer("当前处于只读沙盒模式，登录正式学生账号后即可开启页边伴学实时问答。");
       return;
     }
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     setStreaming(true);
     setAnswer("");
     try {
@@ -145,17 +175,24 @@ export function InlineReadingCompanionOverlay({
           section: "教材页边伴学",
           summary: `${textbookTitle} · 第 ${currentPage} 页`,
         },
+        signal: controller.signal,
         onToken: (delta) => setAnswer((prev) => prev + delta),
       });
     } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") {
+        return;
+      }
       setAnswer(err instanceof Error ? err.message : "页边伴学暂时无法连接，请稍后重试。");
     } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
       setStreaming(false);
     }
   };
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
         <Button type="button" size="sm" variant="outline" data-reading-companion="true">
           <Sparkles className="size-4 text-marker" />

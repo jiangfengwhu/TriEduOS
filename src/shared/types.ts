@@ -3456,6 +3456,7 @@ export interface ConfirmAgentActionResponse {
   action: AgentPendingActionItem;
   result: Record<string, unknown> | null;
   run: AgentRunItem;
+  shouldResumeRun?: boolean;
 }
 
 export interface CancelAgentActionRequest {

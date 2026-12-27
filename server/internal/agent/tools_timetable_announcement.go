@@ -367,6 +367,30 @@ func publishAnnouncementTool() *ToolDefinition {
 	}
 }
 
+func checkRemindUnreadParentsPermission(
+	ctx context.Context,
+	user *auth.AuthUser,
+	annID, schoolID string,
+	classID *string,
+	authorUserID string,
+	getTeacherClassRole func(ctx context.Context, user *auth.AuthUser, classID string) (string, error),
+) error {
+	if err := AssertSameSchool(user, schoolID, fmt.Sprintf(`announcement %q`, annID)); err != nil {
+		return err
+	}
+	if user.Role == "admin" || authorUserID == user.ID {
+		return nil
+	}
+	if classID != nil && strings.TrimSpace(*classID) != "" {
+		cid := strings.TrimSpace(*classID)
+		role, err := getTeacherClassRole(ctx, user, cid)
+		if err == nil && repository.CanClassRolePerform(role, repository.ClassActionAnnouncementManage) {
+			return nil
+		}
+	}
+	return NewGuardError(http.StatusForbidden, "FORBIDDEN", "Not authorized to manage this announcement")
+}
+
 func remindUnreadParentsTool() *ToolDefinition {
 	return &ToolDefinition{
 		Name:         "remind_unread_parents",
@@ -390,22 +414,27 @@ func remindUnreadParentsTool() *ToolDefinition {
 			annID := strArg(args, "announcementId")
 			var schoolID string
 			var classID *string
+			var authorUserID string
 			err := execCtx.Services.Pool.QueryRow(ctx, `
-				SELECT school_id, class_id FROM announcements WHERE id = $1 AND deleted_at IS NULL LIMIT 1`, annID).
-				Scan(&schoolID, &classID)
+				SELECT school_id, class_id, author_user_id FROM announcements WHERE id = $1 AND deleted_at IS NULL LIMIT 1`, annID).
+				Scan(&schoolID, &classID, &authorUserID)
 			if err != nil {
 				if errors.Is(err, pgx.ErrNoRows) {
 					return NewGuardError(http.StatusNotFound, "NOT_FOUND", fmt.Sprintf(`Announcement %q was not found`, annID))
 				}
 				return err
 			}
-			if err := AssertSameSchool(execCtx.User, schoolID, fmt.Sprintf(`announcement %q`, annID)); err != nil {
-				return err
+			classRepo := execCtx.Services.ClassRepo
+			if classRepo == nil {
+				classRepo = repository.NewClassRepository(execCtx.Services.Pool)
 			}
-			if classID != nil && *classID != "" && execCtx.User.Role == "teacher" {
-				return AssertTeacherOwnsClass(ctx, execCtx, *classID)
-			}
-			return nil
+			return checkRemindUnreadParentsPermission(ctx, execCtx.User, annID, schoolID, classID, authorUserID, func(c context.Context, u *auth.AuthUser, cid string) (string, error) {
+				roles, rErr := classRepo.ListTeacherClassRoles(c, u, []string{cid})
+				if rErr != nil {
+					return "", rErr
+				}
+				return roles[cid], nil
+			})
 		},
 		BuildConfirmationPreview: func(_ context.Context, args map[string]any, _ *ToolExecutionContext) (ConfirmationPreview, error) {
 			annID := strArg(args, "announcementId")
