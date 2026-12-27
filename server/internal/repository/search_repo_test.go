@@ -242,6 +242,7 @@ func TestSearchTextbooksSQL_ExcludesBuiltinTextbookDocuments(t *testing.T) {
 			role: "admin",
 			mustContain: []string{
 				"FROM textbooks tb",
+				"(tb.school_id IS NULL OR tb.school_id = $1)",
 				"COALESCE(td.r2_key, '') NOT LIKE 'builtin-textbooks/%'",
 				"td.school_id = $1",
 				"LIMIT $3",

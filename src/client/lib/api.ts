@@ -74,7 +74,11 @@ import type {
   CreateAgentRunRequest,
   CreateAgentRunResponse,
   CreateAssignmentRequest,
+  CreateCustomTextbookRequest,
+  CreateCustomTextbookResponse,
   CreateDocumentAnnotationRequest,
+  UpdateTextbookChaptersRequest,
+  UpdateTextbookChaptersResponse,
   CreateLeaveRequestInput,
   CreateLessonPlanRequest,
   CreateMistakeRequest,
@@ -2645,6 +2649,7 @@ export function fetchTextbooks(
     stage?: K12Stage;
     schoolSystem?: SchoolSystem;
     grade?: number;
+    semester?: string;
     subject?: string;
     publisher?: string;
     q?: string;
@@ -2657,6 +2662,7 @@ export function fetchTextbooks(
   if (params?.stage) qs.set("stage", params.stage);
   if (params?.schoolSystem) qs.set("school_system", params.schoolSystem);
   if (params?.grade) qs.set("grade", String(params.grade));
+  if (params?.semester) qs.set("semester", params.semester);
   if (params?.subject) qs.set("subject", params.subject);
   if (params?.publisher) qs.set("publisher", params.publisher);
   if (params?.q) qs.set("q", params.q);
@@ -2665,6 +2671,39 @@ export function fetchTextbooks(
   return requestJson<{ textbooks: TextbookSummary[]; facets?: TextbookCatalogFacets }>(
     `/textbooks${suffix}`,
     { signal },
+  );
+}
+
+export function createCustomTextbookApi(
+  payload: CreateCustomTextbookRequest,
+): Promise<CreateCustomTextbookResponse> {
+  return requestJson<CreateCustomTextbookResponse>("/textbooks/custom", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateTextbookChaptersApi(
+  textbookId: string,
+  payload: UpdateTextbookChaptersRequest,
+): Promise<UpdateTextbookChaptersResponse> {
+  return requestJson<UpdateTextbookChaptersResponse>(
+    `/textbooks/${encodeURIComponent(textbookId)}/chapters`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function deleteCustomTextbookApi(
+  textbookId: string,
+): Promise<{ deleted: boolean; id: string }> {
+  return requestJson<{ deleted: boolean; id: string }>(
+    `/textbooks/custom/${encodeURIComponent(textbookId)}`,
+    {
+      method: "DELETE",
+    },
   );
 }
 

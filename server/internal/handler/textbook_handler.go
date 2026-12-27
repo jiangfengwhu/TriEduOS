@@ -39,7 +39,10 @@ func (h *TextbookHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.POST("/textbooks/bindings", teacherOrAdmin, h.upsertBinding)
 	api.DELETE("/textbooks/bindings/:id", teacherOrAdmin, h.deleteBinding)
 	api.GET("/textbooks", anyAuth, h.listTextbooks)
+	api.POST("/textbooks/custom", teacherOrAdmin, h.createCustomTextbook)
+	api.DELETE("/textbooks/custom/:id", teacherOrAdmin, h.deleteCustomTextbook)
 	api.GET("/textbooks/:id", anyAuth, h.getTextbookDetail)
+	api.PATCH("/textbooks/:id/chapters", teacherOrAdmin, h.updateTextbookChapters)
 	api.GET("/textbooks/:id/pdf", anyAuth, h.serveTextbookPDF)
 	api.HEAD("/textbooks/:id/pdf", anyAuth, h.serveTextbookPDF)
 	api.POST("/textbooks/:id/open-reader", anyAuth, h.openTextbookReader)
@@ -80,7 +83,12 @@ func (h *TextbookHandler) guardSandboxRead(c *gin.Context) (isSandbox bool, abor
 }
 
 func (h *TextbookHandler) listRegions(c *gin.Context) {
-	regions, err := h.svc.ListRegions(c.Request.Context())
+	user := h.currentUser(c)
+	schoolID := ""
+	if user != nil {
+		schoolID = user.SchoolID
+	}
+	regions, err := h.svc.ListRegionsForSchool(c.Request.Context(), schoolID)
 	h.writeJSON(c, http.StatusOK, gin.H{"regions": regions}, err)
 }
 
@@ -162,7 +170,13 @@ func (h *TextbookHandler) listTextbooks(c *gin.Context) {
 		v := strings.EqualFold(rawHasPDF, "true") || rawHasPDF == "1"
 		hasPDF = &v
 	}
+	user := h.currentUser(c)
+	schoolID := ""
+	if user != nil {
+		schoolID = user.SchoolID
+	}
 	items, facets, err := h.svc.ListTextbooks(c.Request.Context(), repository.TextbookFilter{
+		SchoolID:     schoolID,
 		Region:       c.Query("region"),
 		Stage:        c.Query("stage"),
 		SchoolSystem: schoolSys,
@@ -176,6 +190,33 @@ func (h *TextbookHandler) listTextbooks(c *gin.Context) {
 	h.writeJSON(c, http.StatusOK, gin.H{"textbooks": items, "facets": facets}, err)
 }
 
+func (h *TextbookHandler) createCustomTextbook(c *gin.Context) {
+	user := h.currentUser(c)
+	var in service.CreateCustomTextbookInput
+	if !h.bindJSON(c, &in, false) {
+		return
+	}
+	res, err := h.svc.CreateCustomTextbook(c.Request.Context(), user, in)
+	h.writeJSON(c, http.StatusCreated, res, err)
+}
+
+func (h *TextbookHandler) updateTextbookChapters(c *gin.Context) {
+	user := h.currentUser(c)
+	var in service.UpdateTextbookChaptersInput
+	if !h.bindJSON(c, &in, false) {
+		return
+	}
+	res, err := h.svc.UpdateTextbookChapters(c.Request.Context(), user, c.Param("id"), in)
+	h.writeJSON(c, http.StatusOK, res, err)
+}
+
+func (h *TextbookHandler) deleteCustomTextbook(c *gin.Context) {
+	user := h.currentUser(c)
+	tid := c.Param("id")
+	err := h.svc.DeleteCustomTextbook(c.Request.Context(), user, tid)
+	h.writeJSON(c, http.StatusOK, gin.H{"deleted": true, "id": tid}, err)
+}
+
 func (h *TextbookHandler) getTextbookDetail(c *gin.Context) {
 	if isSandbox, aborted := h.guardSandboxRead(c); aborted {
 		return
@@ -183,7 +224,12 @@ func (h *TextbookHandler) getTextbookDetail(c *gin.Context) {
 		h.writeError(c, apierror.Forbidden("SANDBOX_READ_ONLY", "Sandbox session cannot access production textbook details"))
 		return
 	}
-	detail, err := h.svc.GetTextbookDetail(c.Request.Context(), c.Param("id"))
+	user := h.currentUser(c)
+	schoolID := ""
+	if user != nil {
+		schoolID = user.SchoolID
+	}
+	detail, err := h.svc.GetTextbookDetailForSchool(c.Request.Context(), schoolID, c.Param("id"))
 	h.writeJSON(c, http.StatusOK, detail, err)
 }
 
@@ -194,7 +240,12 @@ func (h *TextbookHandler) serveTextbookPDF(c *gin.Context) {
 		h.writeError(c, apierror.Forbidden("SANDBOX_READ_ONLY", "Sandbox session cannot download production textbook PDFs"))
 		return
 	}
-	if err := h.svc.ServeTextbookPDF(c.Request.Context(), c.Writer, c.Request, c.Param("id")); err != nil {
+	user := h.currentUser(c)
+	schoolID := ""
+	if user != nil {
+		schoolID = user.SchoolID
+	}
+	if err := h.svc.ServeTextbookPDFForSchool(c.Request.Context(), c.Writer, c.Request, schoolID, c.Param("id")); err != nil {
 		h.writeError(c, err)
 	}
 }
@@ -235,6 +286,7 @@ func (h *TextbookHandler) getStudentKnowledgeGraph(c *gin.Context) {
 		}
 	}
 	res, err := h.svc.GetStudentKnowledgeGraphWithOptions(c.Request.Context(), user.ID, service.KnowledgeGraphFilterOptions{
+		SchoolID:   user.SchoolID,
 		Subject:    c.Query("subject"),
 		Stage:      c.Query("stage"),
 		GradeLevel: gradeLevel,

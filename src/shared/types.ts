@@ -2738,6 +2738,60 @@ export interface TextbookSummary {
   coverAccent?: string;
   revisionLabel?: string;
   pdfUrl?: string;
+  schoolId?: string | null;
+  createdByUserId?: string | null;
+  isCustom?: boolean;
+}
+
+export interface CreateCustomTextbookRequest {
+  regionCode?: string;
+  stage: K12Stage;
+  schoolSystem?: SchoolSystem;
+  gradeLevel: number;
+  semester: string;
+  semesterEn?: string;
+  subjectCode: string;
+  subjectZh?: string;
+  subjectEn?: string;
+  titleZh: string;
+  titleEn?: string;
+  editionName?: string;
+  publisher?: string;
+  revisionYear?: number;
+  curriculumStandardZh?: string;
+  curriculumStandardEn?: string;
+  addToWorkbench?: boolean;
+  classId?: string | null;
+}
+
+export interface CreateCustomTextbookResponse {
+  textbook: TextbookSummary;
+  binding?: ClassTextbookBindingItem | null;
+}
+
+export interface CustomTextbookChapterDraft {
+  id?: string;
+  parentId?: string | null;
+  nodeType: "unit" | "section";
+  code: string;
+  titleZh: string;
+  titleEn?: string;
+  learningObjectives?: string;
+  keyPoints?: string[];
+  curriculumStandard?: string;
+  startPage?: number | null;
+  endPage?: number | null;
+}
+
+export interface UpdateTextbookChaptersRequest {
+  chapters: CustomTextbookChapterDraft[];
+}
+
+export interface UpdateTextbookChaptersResponse {
+  textbook: TextbookSummary;
+  chapters: TextbookChapterNode[];
+  flatChapters: TextbookChapterNode[];
+  reassignedChunks: number;
 }
 
 export interface TextbookChapterNode {

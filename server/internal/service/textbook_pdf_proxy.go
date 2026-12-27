@@ -72,11 +72,20 @@ type textbookPDFSourceFinder interface {
 	GetTextbookPDFSource(ctx context.Context, id string) (*repository.TextbookPDFSource, error)
 }
 
-func (s *TextbookService) resolvePDFSource(ctx context.Context, id string) (*repository.TextbookPDFSource, error) {
+func (s *TextbookService) resolvePDFSource(ctx context.Context, schoolID, id string) (*repository.TextbookPDFSource, error) {
 	if s.pdfSourceFinder != nil {
-		return s.pdfSourceFinder.GetTextbookPDFSource(ctx, id)
+		src, err := s.pdfSourceFinder.GetTextbookPDFSource(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if src != nil && src.SchoolID != nil && strings.TrimSpace(*src.SchoolID) != "" {
+			if sid := strings.TrimSpace(schoolID); sid == "" || strings.TrimSpace(*src.SchoolID) != sid {
+				return nil, apierror.NotFound("NOT_FOUND", "Textbook not found")
+			}
+		}
+		return src, nil
 	}
-	return s.repo.GetTextbookPDFSource(ctx, id)
+	return s.repo.GetTextbookPDFSourceForSchool(ctx, schoolID, id)
 }
 
 type streamPutter interface {
@@ -251,7 +260,13 @@ func validatePDFMagic(sample []byte) error {
 // It serves from local disk cache (builtin-textbooks/<id>.pdf) when available, and otherwise
 // proxies through a strictly validated Google Drive URL while warming the local cache in the background.
 func (s *TextbookService) ServeTextbookPDF(ctx context.Context, w http.ResponseWriter, r *http.Request, textbookID string) error {
-	src, err := s.resolvePDFSource(ctx, strings.TrimSpace(textbookID))
+	return s.ServeTextbookPDFForSchool(ctx, w, r, "", textbookID)
+}
+
+// ServeTextbookPDFForSchool enforces school tenant isolation and supports both built-in PDFs
+// and school-uploaded custom textbook PDFs stored under schools/<schoolID>/textbook-docs/.
+func (s *TextbookService) ServeTextbookPDFForSchool(ctx context.Context, w http.ResponseWriter, r *http.Request, schoolID, textbookID string) error {
+	src, err := s.resolvePDFSource(ctx, schoolID, strings.TrimSpace(textbookID))
 	if err != nil {
 		return err
 	}
@@ -259,14 +274,47 @@ func (s *TextbookService) ServeTextbookPDF(ctx context.Context, w http.ResponseW
 		return apierror.NotFound("TEXTBOOK_PDF_NOT_AVAILABLE", "This textbook does not have an attached PDF")
 	}
 
-	cacheKey, err := storage.BuildBuiltinTextbookKey(src.ID)
-	if err != nil {
-		return apierror.BadRequest("INVALID_TEXTBOOK_ID", "Invalid textbook identifier")
-	}
-
 	filename := strings.TrimSpace(src.PDFFilename)
 	if filename == "" {
 		filename = src.ID + ".pdf"
+	}
+
+	// 0. School-custom textbook stored in local object storage (schools/<schoolID>/...)
+	if strings.EqualFold(strings.TrimSpace(src.PDFSourceType), "storage") {
+		sid := strings.TrimSpace(schoolID)
+		if sid == "" || src.SchoolID == nil || strings.TrimSpace(*src.SchoolID) != sid {
+			return apierror.NotFound("NOT_FOUND", "Textbook not found")
+		}
+		expectedPrefix := "schools/" + sid + "/"
+		if !strings.HasPrefix(strings.TrimSpace(src.PDFSourceID), expectedPrefix) {
+			return apierror.Forbidden("FORBIDDEN", "Invalid school storage key for custom textbook")
+		}
+		if s.store == nil {
+			return apierror.NotFound("TEXTBOOK_PDF_NOT_AVAILABLE", "Storage backend is not configured")
+		}
+		reader, summary, openErr := s.store.Open(ctx, strings.TrimSpace(src.PDFSourceID))
+		if openErr != nil || reader == nil {
+			return apierror.NotFound("TEXTBOOK_PDF_NOT_AVAILABLE", "Custom textbook PDF file not found in storage")
+		}
+		defer func() { _ = reader.Close() }()
+		var modTime time.Time
+		if summary != nil {
+			if parsed, parseErr := time.Parse("2006-01-02T15:04:05.000Z", summary.UploadedAt); parseErr == nil {
+				modTime = parsed
+			}
+		}
+		w.Header().Set("Cache-Control", "private, max-age=86400")
+		w.Header().Set("Accept-Ranges", "bytes")
+		w.Header().Set("Content-Type", "application/pdf")
+		w.Header().Set("Content-Disposition", formatInlinePDFDisposition(filename, src.ID))
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		http.ServeContent(w, r, filename, modTime, reader)
+		return nil
+	}
+
+	cacheKey, err := storage.BuildBuiltinTextbookKey(src.ID)
+	if err != nil {
+		return apierror.BadRequest("INVALID_TEXTBOOK_ID", "Invalid textbook identifier")
 	}
 
 	// 1. Local disk cache priority (zero external latency, native Range 206 via http.ServeContent)
@@ -1040,12 +1088,34 @@ func (s *TextbookService) OpenBuiltinTextbookReaderWithOptions(ctx context.Conte
 	if user == nil {
 		return nil, apierror.Unauthorized("UNAUTHORIZED", "Authentication required")
 	}
-	tb, _, flatChapters, err := s.repo.GetTextbookDetail(ctx, strings.TrimSpace(textbookID))
+	tb, _, flatChapters, err := s.repo.GetTextbookDetailForSchool(ctx, user.SchoolID, strings.TrimSpace(textbookID))
 	if err != nil {
 		return nil, err
 	}
 	if !tb.HasPDF {
 		return nil, apierror.NotFound("TEXTBOOK_PDF_NOT_AVAILABLE", "This textbook does not have an attached PDF")
+	}
+
+	// Custom school textbook backed by storage object: open existing parsed textbook_documents row directly.
+	if strings.EqualFold(strings.TrimSpace(tb.PDFSourceType), "storage") && strings.TrimSpace(tb.PDFSourceID) != "" {
+		var existingDocID string
+		qErr := s.repo.Pool().QueryRow(
+			ctx,
+			`SELECT id FROM textbook_documents
+			 WHERE school_id = $1 AND deleted_at IS NULL
+			   AND (r2_key = $2 OR textbook_id = $3)
+			 ORDER BY CASE WHEN r2_key = $2 THEN 0 ELSE 1 END, updated_at DESC
+			 LIMIT 1`,
+			user.SchoolID, strings.TrimSpace(tb.PDFSourceID), tb.ID,
+		).Scan(&existingDocID)
+		if qErr == nil && existingDocID != "" {
+			detail, err := s.GetDocumentDetailWithOptions(ctx, user, existingDocID, opts)
+			if err != nil {
+				return nil, err
+			}
+			detail["pdfUrl"] = "/api/textbooks/" + tb.ID + "/pdf"
+			return detail, nil
+		}
 	}
 
 	r2Key, err := storage.BuildBuiltinTextbookKey(tb.ID)
