@@ -2318,6 +2318,7 @@ export interface ParentTimelineEvent {
   id: string;
   type: "attendance" | "grade" | "announcement" | "praise";
   timestamp: string;
+  recordDate?: string;
   titleZh: string;
   titleEn: string;
   detailZh: string;
@@ -2418,6 +2419,7 @@ export interface ParentUnifiedFeedResponse {
   attendanceSummaries: ParentUnifiedFeedAttendanceSummary[];
   announcements: AnnouncementItem[];
   timeline: ParentTimelineEvent[];
+  todayDateKey?: string;
   summary: {
     childCount: number;
     pendingAssignments: number;
@@ -2478,6 +2480,7 @@ export interface ParentChildHubResponse {
   announcements: AnnouncementItem[];
   classroomHighlights?: ClassroomHighlightsSummary;
   timeline: ParentTimelineEvent[];
+  todayDateKey?: string;
 }
 
 export interface ParentWeeklyReportPreviousMetrics {

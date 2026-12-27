@@ -4,6 +4,7 @@ import type {
   DayOfWeek,
   ParentChildAssignmentItem,
   ParentChildHubResponse,
+  ParentTimelineEvent,
   StudentTimetableSlot,
   TimetableDateOverride,
   TimetableOverrideType,
@@ -33,6 +34,14 @@ export function resolveParentNotificationTab(targetView: string | null | undefin
   return "overview";
 }
 
+const DATE_KEY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+
+export function normalizeDateKey(raw: string | null | undefined): string | null {
+  const trimmed = raw?.trim() ?? "";
+  if (!DATE_KEY_PATTERN.test(trimmed)) return null;
+  return trimmed;
+}
+
 export function getLocalDateKey(date: Date): string {
   const y = date.getFullYear();
   const m = String(date.getMonth() + 1).padStart(2, "0");
@@ -43,6 +52,104 @@ export function getLocalDateKey(date: Date): string {
 export function getDayOfWeekKey(date: Date): DayOfWeek {
   const jsDay = date.getDay(); // 0=Sun, 1=Mon...
   return jsDay === 0 ? "Sun" : ORDERED_DAYS[jsDay - 1];
+}
+
+export function getDayOfWeekFromDateKey(dateKey: string, fallbackNow: Date = new Date()): DayOfWeek {
+  const normalized = normalizeDateKey(dateKey);
+  if (!normalized) return getDayOfWeekKey(fallbackNow);
+  const [yStr, mStr, dStr] = normalized.split("-");
+  const parsed = new Date(Number(yStr), Number(mStr) - 1, Number(dStr), 12, 0, 0);
+  if (Number.isNaN(parsed.getTime())) return getDayOfWeekKey(fallbackNow);
+  return getDayOfWeekKey(parsed);
+}
+
+/**
+ * Resolves the canonical "today" YYYY-MM-DD key shared by Today Companion Summary and
+ * the Parent Overview Timeline. Prefers the server-normalized `todayDateKey` when present,
+ * smoothly falling back to the client's local calendar date for older payloads.
+ */
+export function resolveParentTodayDateKey(
+  serverTodayDateKey?: string | null,
+  now: Date = new Date(),
+): string {
+  return normalizeDateKey(serverTodayDateKey) ?? getLocalDateKey(now);
+}
+
+/**
+ * Resolves the canonical YYYY-MM-DD date key for a timeline event.
+ * Prefers the explicit `recordDate` (attached to attendance events by the backend) so that
+ * cross-timezone timestamp offsets never disagree with attendance record dates, falling back
+ * to the local date of `timestamp`.
+ */
+export function resolveTimelineEventDateKey(
+  ev: Pick<ParentTimelineEvent, "type" | "recordDate" | "timestamp">,
+): string | null {
+  const explicitDate = normalizeDateKey(ev.recordDate);
+  if (explicitDate) return explicitDate;
+  const parsed = new Date(ev.timestamp);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return getLocalDateKey(parsed);
+}
+
+export function isAttendanceRecordForDate(
+  record: Pick<AttendanceItem, "recordDate">,
+  targetDateKey: string,
+): boolean {
+  const normalizedTarget = normalizeDateKey(targetDateKey);
+  if (!normalizedTarget) return false;
+  return normalizeDateKey(record.recordDate) === normalizedTarget;
+}
+
+export function isTimelineEventToday(
+  ev: Pick<ParentTimelineEvent, "type" | "recordDate" | "timestamp">,
+  todayDateKey: string,
+): boolean {
+  const normalizedToday = normalizeDateKey(todayDateKey);
+  if (!normalizedToday) return false;
+  return resolveTimelineEventDateKey(ev) === normalizedToday;
+}
+
+export interface GroupedParentTimeline {
+  today: ParentTimelineEvent[];
+  thisWeek: ParentTimelineEvent[];
+  earlier: ParentTimelineEvent[];
+}
+
+/**
+ * Groups parent timeline events into today / thisWeek / earlier using the same canonical
+ * `todayDateKey` and event date resolution logic as `buildTodayCompanionSummary`.
+ */
+export function groupParentTimelineEvents(
+  events: readonly ParentTimelineEvent[],
+  todayDateKey: string,
+  now: Date = new Date(),
+): GroupedParentTimeline {
+  const resolvedToday = resolveParentTodayDateKey(todayDateKey, now);
+  const weekAgoMs = now.getTime() - 7 * 24 * 60 * 60 * 1000;
+
+  const today: ParentTimelineEvent[] = [];
+  const thisWeek: ParentTimelineEvent[] = [];
+  const earlier: ParentTimelineEvent[] = [];
+
+  for (const ev of events) {
+    const evDateKey = resolveTimelineEventDateKey(ev);
+    if (evDateKey && evDateKey === resolvedToday) {
+      today.push(ev);
+      continue;
+    }
+    const parsed = new Date(ev.timestamp);
+    if (Number.isNaN(parsed.getTime())) {
+      earlier.push(ev);
+      continue;
+    }
+    if (parsed.getTime() >= weekAgoMs) {
+      thisWeek.push(ev);
+    } else {
+      earlier.push(ev);
+    }
+  }
+
+  return { today, thisWeek, earlier };
 }
 
 /**
@@ -174,12 +281,12 @@ const ATTENDANCE_SEVERITY_RANK: Record<AttendanceItem["status"], number> = {
 export function buildTodayCompanionSummary(
   hub: Pick<
     ParentChildHubResponse,
-    "timetable" | "timetableOverrides" | "attendanceRecords" | "assignments"
+    "timetable" | "timetableOverrides" | "attendanceRecords" | "assignments" | "todayDateKey"
   >,
   now: Date = new Date(),
 ): TodayCompanionSummary {
-  const todayDay = getDayOfWeekKey(now);
-  const todayDateKey = getLocalDateKey(now);
+  const todayDateKey = resolveParentTodayDateKey(hub.todayDateKey, now);
+  const todayDay = getDayOfWeekFromDateKey(todayDateKey, now);
   const nowMs = now.getTime();
 
   const baseTodaySlots = (hub.timetable ?? []).filter((s) => s.dayOfWeek === todayDay);
@@ -197,8 +304,8 @@ export function buildTodayCompanionSummary(
         activeSlots[0].endTime)
       : null;
 
-  const todayAttendanceRecords = (hub.attendanceRecords ?? []).filter(
-    (r) => r.recordDate === todayDateKey,
+  const todayAttendanceRecords = (hub.attendanceRecords ?? []).filter((r) =>
+    isAttendanceRecordForDate(r, todayDateKey),
   );
   let todayAttendance: AttendanceItem | null = null;
   for (const rec of todayAttendanceRecords) {

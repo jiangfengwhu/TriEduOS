@@ -1583,7 +1583,7 @@ func isBelowGradeThreshold(score float64, maxScore int, threshold int) bool {
 	return pct < float64(threshold)
 }
 
-func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.AuthUser, studentID string) (map[string]any, error) {
+func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.AuthUser, studentID string, tzCtx ...ParentTimezoneContext) (map[string]any, error) {
 	if parent.Role != "parent" {
 		return nil, apierror.Forbidden("FORBIDDEN", "Only parents can access this resource")
 	}
@@ -1591,6 +1591,12 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 	if err := repository.RequirePool(pool); err != nil {
 		return nil, err
 	}
+	var reqTZ ParentTimezoneContext
+	if len(tzCtx) > 0 {
+		reqTZ = tzCtx[0]
+	}
+	nowUTC := time.Now().UTC()
+	todayDateKey, loc := ResolveParentTodayDateKey(nowUTC, reqTZ)
 
 	// Hop 1: Single query verifying parent-student link AND loading child profile
 	var (
@@ -2197,8 +2203,6 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 	}
 
 	// Build first-screen Classroom Highlights summary (positive praises only, never needs_work)
-	nowUTC := time.Now().UTC()
-	todayDateKey := nowUTC.Format("2006-01-02")
 	weekCutoff := nowUTC.AddDate(0, 0, -7)
 	weeklyPraiseCount := 0
 	todayPraiseCount := 0
@@ -2210,7 +2214,7 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 		if !row.createdAt.Before(weekCutoff) {
 			weeklyPraiseCount++
 		}
-		if row.createdAt.UTC().Format("2006-01-02") == todayDateKey {
+		if row.createdAt.In(loc).Format("2006-01-02") == todayDateKey {
 			todayPraiseCount++
 		}
 		encSummary := repository.BuildEncouragementSummary(encByTarget["behavior_log:"+row.id], parent.ID)
@@ -2332,17 +2336,18 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 			att["noteEn"].(string),
 		)
 		ev := map[string]any{
-			"id":        "tl_att_" + att["id"].(string),
-			"type":      "attendance",
-			"timestamp": ResolveParentAttendanceTimelineTimestamp(recordDate, meta.slotStartTime, meta.createdAt),
-			"titleZh":   titleZh,
-			"titleEn":   titleEn,
-			"detailZh":  detailZh,
-			"detailEn":  detailEn,
-			"badgeZh":   badgeZh,
-			"badgeEn":   badgeEn,
-			"tone":      tone,
-			"classId":   att["classId"],
+			"id":         "tl_att_" + att["id"].(string),
+			"type":       "attendance",
+			"timestamp":  ResolveParentAttendanceTimelineTimestamp(recordDate, meta.slotStartTime, meta.createdAt, loc),
+			"recordDate": recordDate,
+			"titleZh":    titleZh,
+			"titleEn":    titleEn,
+			"detailZh":   detailZh,
+			"detailEn":   detailEn,
+			"badgeZh":    badgeZh,
+			"badgeEn":    badgeEn,
+			"tone":       tone,
+			"classId":    att["classId"],
 		}
 		if actionHint != nil {
 			ev["actionHint"] = actionHint
@@ -2505,7 +2510,8 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 			"totalFlowerCount":  totalFlowerCount,
 			"items":             highlightItems,
 		},
-		"timeline": timeline,
+		"timeline":     timeline,
+		"todayDateKey": todayDateKey,
 	}, nil
 }
 
@@ -2562,7 +2568,7 @@ func (s *CommunicationService) GetChildOverview(ctx context.Context, parent *aut
 
 // GetUnifiedParentFeed 聚合当前家长名下全部已绑定子女的今日待办作业、考勤摘要、成绩动态与去重公告。
 // 严格通过 parent_student_links 限定当前家长关联子女范围，防止越权泄露同班其他学生数据。
-func (s *CommunicationService) GetUnifiedParentFeed(ctx context.Context, parent *auth.AuthUser) (map[string]any, error) {
+func (s *CommunicationService) GetUnifiedParentFeed(ctx context.Context, parent *auth.AuthUser, tzCtx ...ParentTimezoneContext) (map[string]any, error) {
 	if parent == nil || parent.Role != "parent" {
 		return nil, apierror.Forbidden("FORBIDDEN", "Only parents can access this resource")
 	}
@@ -2570,6 +2576,12 @@ func (s *CommunicationService) GetUnifiedParentFeed(ctx context.Context, parent 
 	if err := repository.RequirePool(pool); err != nil {
 		return nil, err
 	}
+	var reqTZ ParentTimezoneContext
+	if len(tzCtx) > 0 {
+		reqTZ = tzCtx[0]
+	}
+	nowUTC := time.Now().UTC()
+	todayDateKey, loc := ResolveParentTodayDateKey(nowUTC, reqTZ)
 
 	type linkedChildInfo struct {
 		studentID     string
@@ -2622,6 +2634,7 @@ func (s *CommunicationService) GetUnifiedParentFeed(ctx context.Context, parent 
 			"attendanceSummaries":  make([]map[string]any, 0),
 			"announcements":        make([]repository.AnnouncementItem, 0),
 			"timeline":             make([]map[string]any, 0),
+			"todayDateKey":         todayDateKey,
 			"summary": map[string]any{
 				"childCount":          0,
 				"pendingAssignments":  0,
@@ -2831,13 +2844,6 @@ func (s *CommunicationService) GetUnifiedParentFeed(ctx context.Context, parent 
 			localDueToday := 0
 			localOverdue := 0
 			localLowScore := 0
-
-			nowUTC := time.Now().UTC()
-			loc, locErr := time.LoadLocation(repository.DefaultSchoolTimezone)
-			if locErr != nil {
-				loc = time.FixedZone("CST", 8*3600)
-			}
-			todayDateKey := nowUTC.In(loc).Format("2006-01-02")
 
 			asgRows, err := pool.Query(
 				wave2Ctx,
@@ -3221,7 +3227,8 @@ func (s *CommunicationService) GetUnifiedParentFeed(ctx context.Context, parent 
 		item := map[string]any{
 			"id":          "tl_att_" + ev.id,
 			"type":        "attendance",
-			"timestamp":   ResolveParentAttendanceTimelineTimestamp(ev.recordDate, ev.slotStartTime, ev.createdAt),
+			"timestamp":   ResolveParentAttendanceTimelineTimestamp(ev.recordDate, ev.slotStartTime, ev.createdAt, loc),
+			"recordDate":  ev.recordDate,
 			"titleZh":     titleZh,
 			"titleEn":     titleEn,
 			"detailZh":    detailZh,
@@ -3313,6 +3320,7 @@ func (s *CommunicationService) GetUnifiedParentFeed(ctx context.Context, parent 
 		"attendanceSummaries":  attendanceSummaries,
 		"announcements":        announcements,
 		"timeline":             timeline,
+		"todayDateKey":         todayDateKey,
 		"summary": map[string]any{
 			"childCount":          len(children),
 			"pendingAssignments":  sumPending,

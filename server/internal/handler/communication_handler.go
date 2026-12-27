@@ -2,6 +2,8 @@ package handler
 
 import (
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -382,16 +384,38 @@ func (h *CommunicationHandler) getChildOverview(c *gin.Context) {
 	h.writeJSON(c, http.StatusOK, res, err)
 }
 
+func extractParentTimezoneContext(c *gin.Context) service.ParentTimezoneContext {
+	clientDate := strings.TrimSpace(c.Query("clientDate"))
+	if clientDate == "" {
+		clientDate = strings.TrimSpace(c.GetHeader("X-Client-Date"))
+	}
+	var tzOffset *int
+	rawOffset := strings.TrimSpace(c.Query("tzOffset"))
+	if rawOffset == "" {
+		rawOffset = strings.TrimSpace(c.GetHeader("X-Timezone-Offset"))
+	}
+	if rawOffset != "" {
+		if parsed, err := strconv.Atoi(rawOffset); err == nil {
+			tzOffset = &parsed
+		}
+	}
+	return service.ParentTimezoneContext{
+		Timezone:   extractRequestTimezone(c),
+		ClientDate: clientDate,
+		TzOffset:   tzOffset,
+	}
+}
+
 func (h *CommunicationHandler) getChildHub(c *gin.Context) {
 	user := h.currentUser(c)
-	res, err := h.svc.GetChildHub(c.Request.Context(), user, c.Param("studentId"))
+	res, err := h.svc.GetChildHub(c.Request.Context(), user, c.Param("studentId"), extractParentTimezoneContext(c))
 	h.writeJSON(c, http.StatusOK, res, err)
 }
 
 // getUnifiedParentFeed 返回当前家长全部已绑定子女的聚合动态流与今日待办。
 func (h *CommunicationHandler) getUnifiedParentFeed(c *gin.Context) {
 	user := h.currentUser(c)
-	res, err := h.svc.GetUnifiedParentFeed(c.Request.Context(), user)
+	res, err := h.svc.GetUnifiedParentFeed(c.Request.Context(), user, extractParentTimezoneContext(c))
 	h.writeJSON(c, http.StatusOK, res, err)
 }
 

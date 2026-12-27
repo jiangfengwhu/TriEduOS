@@ -2012,6 +2012,16 @@ function appendTimezoneParam(path: string): string {
   return `${path}${sep}tz=${tz}`;
 }
 
+export function appendParentTimezoneParams(path: string, now: Date = new Date()): string {
+  const withTz = appendTimezoneParam(path);
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  const clientDate = `${y}-${m}-${d}`;
+  const tzOffset = now.getTimezoneOffset();
+  return `${withTz}&clientDate=${encodeURIComponent(clientDate)}&tzOffset=${encodeURIComponent(String(tzOffset))}`;
+}
+
 export function fetchStudentHub(signal?: AbortSignal): Promise<StudentHubResponse> {
   return requestJson<StudentHubResponse>(appendTimezoneParam("/student/hub"), { signal });
 }
@@ -2283,7 +2293,7 @@ export function fetchParentChildHub(
   signal?: AbortSignal,
 ): Promise<ParentChildHubResponse> {
   return requestJson<ParentChildHubResponse>(
-    `/parent/children/${encodeURIComponent(studentId)}/hub`,
+    appendParentTimezoneParams(`/parent/children/${encodeURIComponent(studentId)}/hub`),
     { signal },
   );
 }
@@ -2292,7 +2302,10 @@ export function fetchParentChildHub(
 export function fetchParentUnifiedFeed(
   signal?: AbortSignal,
 ): Promise<ParentUnifiedFeedResponse> {
-  return requestJson<ParentUnifiedFeedResponse>("/parent/feed", { signal });
+  return requestJson<ParentUnifiedFeedResponse>(
+    appendParentTimezoneParams("/parent/feed"),
+    { signal },
+  );
 }
 
 export type ParentWeeklyReportWithChecklist = ParentWeeklyReportItem & {
