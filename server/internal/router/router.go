@@ -333,6 +333,7 @@ func New(deps Dependencies) *gin.Engine {
 			MistakeSvc:         mistakeSvc,
 			AISvc:              aiSvc,
 			TeacherWorkflowSvc: twSvc,
+			RecycleBinSvc:      recycleBinSvc,
 		}
 		agentRuntime = agent.NewRuntimeService(aiRegistry, deps.AgentToolRegistry, bundle)
 	}

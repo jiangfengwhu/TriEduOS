@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  CalendarClock,
   CalendarPlus,
   ClipboardCheck,
   Clock,
@@ -10,9 +11,14 @@ import {
 } from "lucide-react";
 import type { ClassStudentSummary, WorkspaceDashboardResponse } from "@shared/types";
 import { listClassStudents } from "@/api";
+import { Button } from "@/components/ui/button";
 import { Paper } from "@/components/ui/paper";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/sonner";
+import {
+  AGENT_WORKSPACE_ACTION_EVENT,
+  type AgentWorkspaceActionEventDetail,
+} from "@/features/agent/InlineContextualAgentBar";
 import type { ShellCommandGroup } from "@/features/shell/AppShell";
 import { TeacherOverviewView } from "@/features/teacher/TeacherOverviewView";
 import { formatShortDate, type TeacherTabId } from "@/features/teacher/shared";
@@ -62,6 +68,112 @@ const TeacherSystemSettingsView = lazy(() =>
     default: m.TeacherSystemSettingsView,
   })),
 );
+const TeacherAgentWorkflowsSheet = lazy(() =>
+  import("@/features/teacher/TeacherAgentWorkflowsPanel").then((m) => ({
+    default: m.TeacherAgentWorkflowsSheet,
+  })),
+);
+
+export interface TeacherPrefillRouteResolution {
+  tab: TeacherTabId;
+  classId?: string;
+  assignmentId?: string;
+  assignmentsAction?: "create-assignment";
+  timetableAction?: "open-slot" | "view-leaves";
+  formKey?: string;
+}
+
+const VALID_TEACHER_ROUTE_TABS: ReadonlySet<TeacherTabId> = new Set<TeacherTabId>([
+  "overview",
+  "classes",
+  "lesson-prep",
+  "assignments",
+  "gradebook",
+  "timetable",
+  "toolkit",
+  "messages",
+  "system",
+]);
+
+/**
+ * 解析教师端跨页预填与导航路由，确保 gradebook_weights、question_bank_collect、
+ * comment_template 等 HITL 草稿与卡片动作准确落位到新版 Looseleaf 教师端目标页签。
+ */
+export function resolveTeacherPrefillRoute(
+  payload?: Record<string, unknown> | null,
+): TeacherPrefillRouteResolution | null {
+  if (!payload || typeof payload !== "object") return null;
+
+  const rawFormKey =
+    typeof payload.formKey === "string"
+      ? payload.formKey.trim()
+      : typeof payload.targetFormKey === "string"
+        ? payload.targetFormKey.trim()
+        : "";
+  const rawTab = typeof payload.tab === "string" ? payload.tab.trim() : "";
+  const draftParams =
+    payload.draftParams && typeof payload.draftParams === "object" && !Array.isArray(payload.draftParams)
+      ? (payload.draftParams as Record<string, unknown>)
+      : null;
+
+  const extractString = (key: string): string | undefined => {
+    const direct = payload[key];
+    if (typeof direct === "string" && direct.trim()) return direct.trim();
+    const nested = draftParams?.[key];
+    if (typeof nested === "string" && nested.trim()) return nested.trim();
+    return undefined;
+  };
+
+  const classId = extractString("classId");
+  const assignmentId = extractString("assignmentId");
+
+  switch (rawFormKey) {
+    case "gradebook_weights":
+      return { tab: "gradebook", classId, formKey: rawFormKey };
+    case "question_bank_collect":
+    case "comment_template":
+      return { tab: "assignments", classId, assignmentId, formKey: rawFormKey };
+    case "assignment":
+      return {
+        tab: "assignments",
+        classId,
+        assignmentId,
+        assignmentsAction: assignmentId ? undefined : "create-assignment",
+        formKey: rawFormKey,
+      };
+    case "lesson_plan":
+      return { tab: "lesson-prep", classId, formKey: rawFormKey };
+    case "announcement":
+    case "home_school_message":
+      return { tab: "messages", classId, formKey: rawFormKey };
+    case "leave_review":
+      return { tab: "timetable", classId, timetableAction: "view-leaves", formKey: rawFormKey };
+    case "attendance":
+      return { tab: "timetable", classId, formKey: rawFormKey };
+    case "recycle_bin":
+      return { tab: "system", classId, formKey: rawFormKey };
+    default:
+      break;
+  }
+
+  const normalizedTab =
+    rawTab === "grading"
+      ? "assignments"
+      : rawTab === "admin"
+        ? "messages"
+        : rawTab;
+
+  if (VALID_TEACHER_ROUTE_TABS.has(normalizedTab as TeacherTabId)) {
+    return {
+      tab: normalizedTab as TeacherTabId,
+      classId,
+      assignmentId,
+      formKey: rawFormKey || undefined,
+    };
+  }
+
+  return null;
+}
 
 function TeacherViewFallback() {
   return (
@@ -105,6 +217,7 @@ export function TeacherWorkbench({
   const [pendingClassesAction, setPendingClassesAction] = useState<"create-study-group" | null>(null);
   const [pendingStudentSearch, setPendingStudentSearch] = useState<string | null>(null);
   const [toolkitSheetOpen, setToolkitSheetOpen] = useState(false);
+  const [workflowsSheetOpen, setWorkflowsSheetOpen] = useState(false);
 
   // Lightweight cached roster index for ⌘K student search (fetched once per class, never per keystroke)
   const studentCacheRef = useRef<Map<string, ClassStudentSummary[]>>(new Map());
@@ -161,6 +274,37 @@ export function TeacherWorkbench({
     [onSelectTab],
   );
 
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleTeacherWorkspaceEvent = (evt: Event) => {
+      const detail = (evt as CustomEvent<AgentWorkspaceActionEventDetail>).detail;
+      if (!detail || !detail.payload) return;
+      if (detail.role && detail.role !== "teacher") return;
+
+      const resolved = resolveTeacherPrefillRoute(detail.payload);
+      if (!resolved) return;
+
+      if (resolved.classId) {
+        setSelectedClassId(resolved.classId);
+      }
+      if (resolved.assignmentId) {
+        setPendingGradingAssignmentId(resolved.assignmentId);
+      }
+      if (resolved.assignmentsAction) {
+        setPendingAssignmentsAction(resolved.assignmentsAction);
+      }
+      if (resolved.timetableAction) {
+        setPendingTimetableAction(resolved.timetableAction);
+      }
+      onSelectTab(resolved.tab);
+    };
+
+    window.addEventListener(AGENT_WORKSPACE_ACTION_EVENT, handleTeacherWorkspaceEvent);
+    return () => {
+      window.removeEventListener(AGENT_WORKSPACE_ACTION_EVENT, handleTeacherWorkspaceEvent);
+    };
+  }, [onSelectTab]);
+
   const commandGroups = useMemo<ShellCommandGroup[]>(() => {
     const quickActionGroup: ShellCommandGroup = {
       id: "teacher-actions",
@@ -212,6 +356,17 @@ export function TeacherWorkbench({
           onSelect: () => {
             setPendingClassesAction("create-study-group");
             onSelectTab("classes");
+          },
+        },
+        {
+          id: "action-agent-workflows",
+          label: "定时教务自动化工作流",
+          description: "启停每日作业催交汇总、每周班级薄弱点简报与手动立即触发",
+          keywords: ["workflow", "automation", "schedule", "定时", "自动化", "工作流", "催交", "简报"],
+          icon: <CalendarClock className="size-4" />,
+          shortcut: "自动化",
+          onSelect: () => {
+            setWorkflowsSheetOpen(true);
           },
         },
       ],
@@ -296,6 +451,19 @@ export function TeacherWorkbench({
       data-active-tab={activeTab}
       data-teacher-workbench="looseleaf-m2"
     >
+      <div className="flex flex-wrap items-center justify-end gap-2 print:hidden">
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          data-testid="teacher-workflows-trigger"
+          onClick={() => setWorkflowsSheetOpen(true)}
+        >
+          <CalendarClock className="size-4" />
+          <span>定时自动化工作流</span>
+        </Button>
+      </div>
+
       <Suspense fallback={<TeacherViewFallback />}>
         {activeTab === "classes" ? (
           <TeacherClassesView
@@ -398,6 +566,20 @@ export function TeacherWorkbench({
             classes={classes}
             selectedClassId={effectiveClassId}
             onSelectClassId={setSelectedClassId}
+          />
+        </Suspense>
+      ) : null}
+
+      {/* 教师端定时教务自动化工作流抽屉 */}
+      {workflowsSheetOpen ? (
+        <Suspense fallback={null}>
+          <TeacherAgentWorkflowsSheet
+            open={workflowsSheetOpen}
+            onOpenChange={setWorkflowsSheetOpen}
+            classes={classes}
+            selectedClassId={effectiveClassId}
+            onSelectClassId={setSelectedClassId}
+            onRefreshWorkspace={onRefreshWorkspace}
           />
         </Suspense>
       ) : null}
