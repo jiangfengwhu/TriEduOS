@@ -839,3 +839,155 @@ func TestObservabilityHandlerPurePlatformSuperAdminSystemScope(t *testing.T) {
 	}
 }
 
+func TestObservabilityHandlerAnonymousTightenedRateLimitAndBatchQuota(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("anonymous oversized batch returns 429 TELEMETRY_RATE_LIMITED while authenticated user allows up to 20", func(t *testing.T) {
+		store := &stubObsStore{}
+		svc := service.NewObservabilityService(store, service.ObservabilityOptions{})
+		t.Cleanup(func() { _ = svc.Shutdown(context.Background()) })
+
+		sessions := &handlerTestSessionStore{
+			users: map[string]*auth.AuthUser{
+				auth.HashSessionToken("quota-teacher-tok"): {ID: "usr_q1", Role: "teacher", SchoolID: "sch_1"},
+			},
+		}
+		authenticator := auth.NewAuthenticator(auth.DefaultSessionCookieName, sessions)
+		h := NewObservabilityHandler(svc, authenticator, true)
+
+		r := gin.New()
+		_ = r.SetTrustedProxies([]string{"127.0.0.1", "::1"})
+		r.Use(observability.RequestIDMiddleware())
+		h.RegisterRoutes(r.Group("/api"))
+
+		// 6-event batch exceeds default anonymous batch cap (5) -> 429 TELEMETRY_RATE_LIMITED
+		batch6 := make([]service.ClientErrorPayload, 6)
+		for i := range batch6 {
+			batch6[i] = service.ClientErrorPayload{
+				ErrorType: "TypeError",
+				Message:   "anon large batch item " + string(rune('a'+i)),
+				Route:     "/login",
+			}
+		}
+		rawBatch6, _ := json.Marshal(map[string]any{"events": batch6})
+
+		reqAnon := httptest.NewRequest(http.MethodPost, "/api/v1/telemetry/client-errors", bytes.NewReader(rawBatch6))
+		reqAnon.RemoteAddr = "127.0.0.1:41001"
+		reqAnon.Header.Set("X-Forwarded-For", "198.51.100.80")
+		reqAnon.Header.Set("Content-Type", "application/json")
+		wAnon := httptest.NewRecorder()
+		r.ServeHTTP(wAnon, reqAnon)
+		if wAnon.Code != http.StatusTooManyRequests {
+			t.Fatalf("expected 429 for oversized anonymous batch, got %d body=%s", wAnon.Code, wAnon.Body.String())
+		}
+		var errResp struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(wAnon.Body.Bytes(), &errResp); err != nil {
+			t.Fatalf("unmarshal 429 response: %v", err)
+		}
+		if errResp.Error.Code != "TELEMETRY_RATE_LIMITED" {
+			t.Fatalf("expected error code TELEMETRY_RATE_LIMITED, got %q", errResp.Error.Code)
+		}
+
+		// Same 6-event batch from authenticated teacher on the same NAT IP -> 202 Accepted
+		reqAuth := httptest.NewRequest(http.MethodPost, "/api/v1/telemetry/client-errors", bytes.NewReader(rawBatch6))
+		reqAuth.RemoteAddr = "127.0.0.1:41002"
+		reqAuth.Header.Set("X-Forwarded-For", "198.51.100.80")
+		reqAuth.Header.Set("Content-Type", "application/json")
+		reqAuth.Header.Set("Authorization", "Bearer quota-teacher-tok")
+		wAuth := httptest.NewRecorder()
+		r.ServeHTTP(wAuth, reqAuth)
+		if wAuth.Code != http.StatusAccepted {
+			t.Fatalf("expected 202 for authenticated user batch of 6, got %d body=%s", wAuth.Code, wAuth.Body.String())
+		}
+	})
+
+	t.Run("anonymous high-frequency and cumulative event quota trigger 429 TELEMETRY_RATE_LIMITED without hurting NAT authenticated users", func(t *testing.T) {
+		store := &stubObsStore{}
+		svc := service.NewObservabilityService(store, service.ObservabilityOptions{})
+		t.Cleanup(func() { _ = svc.Shutdown(context.Background()) })
+
+		sessions := &handlerTestSessionStore{
+			users: map[string]*auth.AuthUser{
+				auth.HashSessionToken("nat-student-tok"): {ID: "usr_nat_s1", Role: "student", SchoolID: "sch_campus"},
+			},
+		}
+		authenticator := auth.NewAuthenticator(auth.DefaultSessionCookieName, sessions)
+		h := NewObservabilityHandler(svc, authenticator, true)
+
+		r := gin.New()
+		_ = r.SetTrustedProxies([]string{"127.0.0.1", "::1"})
+		r.Use(observability.RequestIDMiddleware())
+		h.RegisterRoutes(r.Group("/api"))
+
+		// 1. Cumulative event quota on default config (30 events/min, 5 events/batch -> 6 batches OK, 7th hits 429)
+		batch5 := make([]service.ClientErrorPayload, 5)
+		for i := range batch5 {
+			batch5[i] = service.ClientErrorPayload{
+				ErrorType: "RenderError",
+				Message:   "burst item " + string(rune('a'+i)),
+				Route:     "/login",
+			}
+		}
+		rawBatch5, _ := json.Marshal(map[string]any{"events": batch5})
+		for i := range 6 {
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/telemetry/client-errors", bytes.NewReader(rawBatch5))
+			req.RemoteAddr = "127.0.0.1:42001"
+			req.Header.Set("X-Forwarded-For", "198.51.100.81")
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			if w.Code != http.StatusAccepted {
+				t.Fatalf("anonymous batch %d expected 202, got %d body=%s", i, w.Code, w.Body.String())
+			}
+		}
+		reqOverQuota := httptest.NewRequest(http.MethodPost, "/api/v1/telemetry/client-errors", bytes.NewReader(rawBatch5))
+		reqOverQuota.RemoteAddr = "127.0.0.1:42002"
+		reqOverQuota.Header.Set("X-Forwarded-For", "198.51.100.81")
+		reqOverQuota.Header.Set("Content-Type", "application/json")
+		wOverQuota := httptest.NewRecorder()
+		r.ServeHTTP(wOverQuota, reqOverQuota)
+		if wOverQuota.Code != http.StatusTooManyRequests || !strings.Contains(wOverQuota.Body.String(), "TELEMETRY_RATE_LIMITED") {
+			t.Fatalf("expected 429 TELEMETRY_RATE_LIMITED on 7th anonymous 5-event batch, got %d body=%s", wOverQuota.Code, wOverQuota.Body.String())
+		}
+
+		// 2. High-frequency single-event anonymous requests exceed tightened default IP limit (20 req/min) on 21st request
+		for i := range 20 {
+			body := `{"events":[{"errorType":"FreqError","message":"single error ` + string(rune('a'+(i%26))) + `"}]}`
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/telemetry/client-errors", strings.NewReader(body))
+			req.RemoteAddr = "127.0.0.1:42003"
+			req.Header.Set("X-Forwarded-For", "198.51.100.82")
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			if w.Code != http.StatusAccepted {
+				t.Fatalf("anonymous single req %d expected 202, got %d body=%s", i, w.Code, w.Body.String())
+			}
+		}
+		req21 := httptest.NewRequest(http.MethodPost, "/api/v1/telemetry/client-errors", strings.NewReader(`{"events":[{"errorType":"FreqError","message":"req 21"}]}`))
+		req21.RemoteAddr = "127.0.0.1:42004"
+		req21.Header.Set("X-Forwarded-For", "198.51.100.82")
+		req21.Header.Set("Content-Type", "application/json")
+		w21 := httptest.NewRecorder()
+		r.ServeHTTP(w21, req21)
+		if w21.Code != http.StatusTooManyRequests || !strings.Contains(w21.Body.String(), "TELEMETRY_RATE_LIMITED") {
+			t.Fatalf("expected 429 TELEMETRY_RATE_LIMITED on 21st anonymous request, got %d body=%s", w21.Code, w21.Body.String())
+		}
+
+		// 3. Authenticated user behind the exact same exhausted NAT IP still succeeds (campus NAT friendly)
+		reqNATAuth := httptest.NewRequest(http.MethodPost, "/api/v1/telemetry/client-errors", strings.NewReader(`{"events":[{"errorType":"RenderError","message":"student behind nat"}]}`))
+		reqNATAuth.RemoteAddr = "127.0.0.1:42005"
+		reqNATAuth.Header.Set("X-Forwarded-For", "198.51.100.82")
+		reqNATAuth.Header.Set("Content-Type", "application/json")
+		reqNATAuth.Header.Set("Authorization", "Bearer nat-student-tok")
+		wNATAuth := httptest.NewRecorder()
+		r.ServeHTTP(wNATAuth, reqNATAuth)
+		if wNATAuth.Code != http.StatusAccepted {
+			t.Fatalf("expected 202 for authenticated user behind exhausted anonymous NAT IP, got %d body=%s", wNATAuth.Code, wNATAuth.Body.String())
+		}
+	})
+}
+

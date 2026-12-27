@@ -44,14 +44,26 @@ const (
 	defaultObsSamplerMaxKeys     = 10000
 	defaultObsSamplerLazyEvicts  = 4
 	defaultObsDropWarnInterval   = 1 * time.Minute
-	defaultObsAlertCooldown      = 15 * time.Minute
-	defaultObsAlert5xxWindow     = 5 * time.Minute
-	defaultObsAlert5xxThreshold  = 20
-	defaultObsAlertDropThreshold = int64(10)
-	defaultObsAlertQueueSize     = 64
-	defaultObsAlertHTTPTimeout   = 5 * time.Second
-	defaultObsAlertMaxKeys       = 2048
-	defaultObsAlertMaxSeenGroups = 10000
+	defaultObsAlertCooldown         = 15 * time.Minute
+	defaultObsAlert5xxWindow        = 5 * time.Minute
+	defaultObsAlert5xxThreshold     = 20
+	defaultObsAlertClientWindow     = 5 * time.Minute
+	defaultObsAlertClientThreshold  = 10
+	defaultObsAlertDropThreshold    = int64(10)
+	defaultObsAlertQueueSize        = 64
+	defaultObsClientAlertQueueSize  = 32
+	defaultObsAlertHTTPTimeout      = 5 * time.Second
+	defaultObsAlertMaxKeys          = 2048
+	defaultObsAlertMaxSeenGroups    = 10000
+	defaultObsAlertLazyEvicts       = 4
+	defaultObsAnonIPPerMinute       = 20
+	defaultObsUserPerMinute         = 60
+	defaultObsAnonEventsPerMinute   = 30
+	defaultObsUserEventsPerMinute   = 120
+	defaultObsMaxBatchEvents        = 20
+	defaultObsMaxAnonBatchEvents    = 5
+	defaultObsEventQuotaMaxEntries  = 10000
+	defaultObsEventQuotaStaleAfter  = 10 * time.Minute
 )
 
 var (
@@ -236,6 +248,8 @@ type ObservabilityAlertConfig struct {
 	Cooldown             time.Duration
 	ServerErrorWindow    time.Duration
 	ServerErrorThreshold int
+	ClientErrorWindow    time.Duration
+	ClientErrorThreshold int
 	DropThreshold        int64
 	HTTPTimeout          time.Duration
 	Environment          string
@@ -268,6 +282,8 @@ func loadObservabilityAlertConfigFromEnv() ObservabilityAlertConfig {
 		Cooldown:             defaultObsAlertCooldown,
 		ServerErrorWindow:    defaultObsAlert5xxWindow,
 		ServerErrorThreshold: defaultObsAlert5xxThreshold,
+		ClientErrorWindow:    defaultObsAlertClientWindow,
+		ClientErrorThreshold: defaultObsAlertClientThreshold,
 		DropThreshold:        defaultObsAlertDropThreshold,
 		HTTPTimeout:          defaultObsAlertHTTPTimeout,
 		Environment:          strings.TrimSpace(os.Getenv("APP_ENV")),
@@ -285,6 +301,16 @@ func loadObservabilityAlertConfigFromEnv() ObservabilityAlertConfig {
 	if raw := strings.TrimSpace(os.Getenv("OBS_ALERT_5XX_THRESHOLD")); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
 			cfg.ServerErrorThreshold = n
+		}
+	}
+	if raw := strings.TrimSpace(os.Getenv("OBS_ALERT_CLIENT_WINDOW")); raw != "" {
+		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+			cfg.ClientErrorWindow = d
+		}
+	}
+	if raw := strings.TrimSpace(os.Getenv("OBS_ALERT_CLIENT_THRESHOLD")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			cfg.ClientErrorThreshold = n
 		}
 	}
 	if raw := strings.TrimSpace(os.Getenv("OBS_ALERT_DROP_THRESHOLD")); raw != "" {
@@ -307,6 +333,12 @@ func normalizeObservabilityAlertConfig(cfg ObservabilityAlertConfig) Observabili
 	if cfg.ServerErrorThreshold <= 0 {
 		cfg.ServerErrorThreshold = defaultObsAlert5xxThreshold
 	}
+	if cfg.ClientErrorWindow <= 0 {
+		cfg.ClientErrorWindow = defaultObsAlertClientWindow
+	}
+	if cfg.ClientErrorThreshold <= 0 {
+		cfg.ClientErrorThreshold = defaultObsAlertClientThreshold
+	}
 	if cfg.DropThreshold <= 0 {
 		cfg.DropThreshold = defaultObsAlertDropThreshold
 	}
@@ -320,21 +352,235 @@ func normalizeObservabilityAlertConfig(cfg ObservabilityAlertConfig) Observabili
 	return cfg
 }
 
-type observabilityAlerter struct {
-	cfg              ObservabilityAlertConfig
-	client           *http.Client
-	now              func() time.Time
-	alertCh          chan ObservabilityAlertPayload
-	stopCh           chan struct{}
-	droppedAlerts    atomic.Int64
-	lastDropWarnUnix atomic.Int64
+type lruEntry[V any] struct {
+	key   string
+	value V
+	elem  *list.Element
+}
 
-	mu                   sync.Mutex
-	cooldowns            map[string]time.Time
-	serverErrTimes       map[string][]time.Time
-	seenGroups           map[string]struct{}
-	resolvedGroups       map[string]string
-	lastAlertedDropCount int64
+// boundedLRU provides an O(1) capacity-bounded LRU cache backed by container/list,
+// evicting only the single least-recently-used entry at capacity instead of clearing the entire table.
+type boundedLRU[V any] struct {
+	maxEntries int
+	entries    map[string]*lruEntry[V]
+	lru        *list.List // front = most recently used, back = least recently used
+}
+
+func newBoundedLRU[V any](maxEntries int) *boundedLRU[V] {
+	if maxEntries <= 0 {
+		maxEntries = defaultObsAlertMaxKeys
+	}
+	return &boundedLRU[V]{
+		maxEntries: maxEntries,
+		entries:    make(map[string]*lruEntry[V]),
+		lru:        list.New(),
+	}
+}
+
+func (c *boundedLRU[V]) ensureInit() {
+	if c.entries == nil {
+		c.entries = make(map[string]*lruEntry[V])
+	}
+	if c.lru == nil {
+		c.lru = list.New()
+	}
+	if c.maxEntries <= 0 {
+		c.maxEntries = defaultObsAlertMaxKeys
+	}
+}
+
+func (c *boundedLRU[V]) get(key string) (V, bool) {
+	var zero V
+	if c == nil || len(c.entries) == 0 {
+		return zero, false
+	}
+	e, ok := c.entries[key]
+	if !ok {
+		return zero, false
+	}
+	if e.elem != nil && c.lru != nil {
+		c.lru.MoveToFront(e.elem)
+	}
+	return e.value, true
+}
+
+func (c *boundedLRU[V]) peek(key string) (V, bool) {
+	var zero V
+	if c == nil || len(c.entries) == 0 {
+		return zero, false
+	}
+	e, ok := c.entries[key]
+	if !ok {
+		return zero, false
+	}
+	return e.value, true
+}
+
+func (c *boundedLRU[V]) set(key string, val V) {
+	if c == nil {
+		return
+	}
+	c.ensureInit()
+	if e, ok := c.entries[key]; ok {
+		e.value = val
+		if e.elem != nil {
+			c.lru.MoveToFront(e.elem)
+		}
+		return
+	}
+	for len(c.entries) >= c.maxEntries {
+		back := c.lru.Back()
+		if back == nil {
+			break
+		}
+		oldest := back.Value.(*lruEntry[V])
+		c.lru.Remove(back)
+		delete(c.entries, oldest.key)
+	}
+	e := &lruEntry[V]{key: key, value: val}
+	e.elem = c.lru.PushFront(e)
+	c.entries[key] = e
+}
+
+func (c *boundedLRU[V]) delete(key string) {
+	if c == nil || len(c.entries) == 0 {
+		return
+	}
+	e, ok := c.entries[key]
+	if !ok {
+		return
+	}
+	if e.elem != nil && c.lru != nil {
+		c.lru.Remove(e.elem)
+	}
+	delete(c.entries, key)
+}
+
+func (c *boundedLRU[V]) len() int {
+	if c == nil {
+		return 0
+	}
+	return len(c.entries)
+}
+
+func (c *boundedLRU[V]) evictTailExpired(maxSteps int, isExpired func(V) bool) {
+	if c == nil || c.lru == nil || isExpired == nil || maxSteps <= 0 {
+		return
+	}
+	for range maxSteps {
+		back := c.lru.Back()
+		if back == nil {
+			return
+		}
+		oldest := back.Value.(*lruEntry[V])
+		if !isExpired(oldest.value) {
+			return
+		}
+		c.lru.Remove(back)
+		delete(c.entries, oldest.key)
+	}
+}
+
+type eventQuotaBucket struct {
+	tokens     float64
+	lastRefill time.Time
+	lastSeen   time.Time
+}
+
+// eventQuotaLimiter enforces per-key event-count quotas with atomic AllowN deduction
+// and bounded LRU memory management.
+type eventQuotaLimiter struct {
+	mu           sync.Mutex
+	capacity     float64
+	refillPerSec float64
+	staleAfter   time.Duration
+	buckets      *boundedLRU[*eventQuotaBucket]
+	now          func() time.Time
+}
+
+func newEventQuotaLimiter(perMinute, burst int, now func() time.Time) *eventQuotaLimiter {
+	if perMinute <= 0 {
+		perMinute = defaultObsAnonEventsPerMinute
+	}
+	if burst <= 0 {
+		burst = perMinute
+	}
+	if now == nil {
+		now = func() time.Time { return time.Now().UTC() }
+	}
+	return &eventQuotaLimiter{
+		capacity:     float64(burst),
+		refillPerSec: float64(perMinute) / 60.0,
+		staleAfter:   defaultObsEventQuotaStaleAfter,
+		buckets:      newBoundedLRU[*eventQuotaBucket](defaultObsEventQuotaMaxEntries),
+		now:          now,
+	}
+}
+
+func (l *eventQuotaLimiter) AllowN(key string, n int) bool {
+	if l == nil || key == "" || n <= 0 {
+		return true
+	}
+	cost := float64(n)
+	if cost > l.capacity {
+		return false
+	}
+	now := l.now()
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.buckets.evictTailExpired(defaultObsAlertLazyEvicts, func(b *eventQuotaBucket) bool {
+		return b == nil || now.Sub(b.lastSeen) >= l.staleAfter
+	})
+
+	b, ok := l.buckets.get(key)
+	if !ok || b == nil {
+		b = &eventQuotaBucket{
+			tokens:     l.capacity,
+			lastRefill: now,
+			lastSeen:   now,
+		}
+		l.buckets.set(key, b)
+	}
+
+	elapsed := now.Sub(b.lastRefill).Seconds()
+	if elapsed > 0 {
+		b.tokens += elapsed * l.refillPerSec
+		if b.tokens > l.capacity {
+			b.tokens = l.capacity
+		}
+		b.lastRefill = now
+	}
+	b.lastSeen = now
+
+	if b.tokens < cost {
+		return false
+	}
+	b.tokens -= cost
+	return true
+}
+
+type observabilityAlerter struct {
+	cfg                    ObservabilityAlertConfig
+	client                 *http.Client
+	now                    func() time.Time
+	backendAlertCh         chan ObservabilityAlertPayload
+	clientAlertCh          chan ObservabilityAlertPayload
+	stopCh                 chan struct{}
+	droppedAlerts          atomic.Int64
+	lastDropWarnUnix       atomic.Int64
+	droppedClientAlerts    atomic.Int64
+	lastClientDropWarnUnix atomic.Int64
+
+	mu                    sync.Mutex
+	backendCooldowns      *boundedLRU[time.Time]
+	backendSeenGroups     *boundedLRU[struct{}]
+	backendResolvedGroups *boundedLRU[string]
+	serverErrTimes        *boundedLRU[[]time.Time]
+	clientCooldowns       *boundedLRU[time.Time]
+	clientErrWindows      *boundedLRU[[]time.Time]
+	lastAlertedDropCount  int64
 }
 
 func newObservabilityAlerter(cfg ObservabilityAlertConfig, client *http.Client, now func() time.Time, stopCh chan struct{}) *observabilityAlerter {
@@ -346,15 +592,18 @@ func newObservabilityAlerter(cfg ObservabilityAlertConfig, client *http.Client, 
 		now = func() time.Time { return time.Now().UTC() }
 	}
 	return &observabilityAlerter{
-		cfg:            norm,
-		client:         client,
-		now:            now,
-		alertCh:        make(chan ObservabilityAlertPayload, defaultObsAlertQueueSize),
-		stopCh:         stopCh,
-		cooldowns:      make(map[string]time.Time),
-		serverErrTimes: make(map[string][]time.Time),
-		seenGroups:     make(map[string]struct{}),
-		resolvedGroups: make(map[string]string),
+		cfg:                   norm,
+		client:                client,
+		now:                   now,
+		backendAlertCh:        make(chan ObservabilityAlertPayload, defaultObsAlertQueueSize),
+		clientAlertCh:         make(chan ObservabilityAlertPayload, defaultObsClientAlertQueueSize),
+		stopCh:                stopCh,
+		backendCooldowns:      newBoundedLRU[time.Time](defaultObsAlertMaxKeys),
+		backendSeenGroups:     newBoundedLRU[struct{}](defaultObsAlertMaxSeenGroups),
+		backendResolvedGroups: newBoundedLRU[string](defaultObsAlertMaxKeys),
+		serverErrTimes:        newBoundedLRU[[]time.Time](defaultObsAlertMaxKeys),
+		clientCooldowns:       newBoundedLRU[time.Time](defaultObsAlertMaxKeys),
+		clientErrWindows:      newBoundedLRU[[]time.Time](defaultObsAlertMaxKeys),
 	}
 }
 
@@ -362,28 +611,21 @@ func (a *observabilityAlerter) enabled() bool {
 	return a != nil && a.cfg.WebhookURL != ""
 }
 
-func (a *observabilityAlerter) allowCooldownLocked(key string, now time.Time) bool {
-	if last, ok := a.cooldowns[key]; ok && now.Sub(last) < a.cfg.Cooldown {
+func (a *observabilityAlerter) allowCooldownLocked(cache *boundedLRU[time.Time], key string, now time.Time) bool {
+	if cache == nil {
+		return true
+	}
+	cache.evictTailExpired(defaultObsAlertLazyEvicts, func(ts time.Time) bool {
+		return now.Sub(ts) >= a.cfg.Cooldown
+	})
+	if last, ok := cache.get(key); ok && now.Sub(last) < a.cfg.Cooldown {
 		return false
 	}
-	if len(a.cooldowns) >= defaultObsAlertMaxKeys {
-		for k, ts := range a.cooldowns {
-			if now.Sub(ts) >= a.cfg.Cooldown {
-				delete(a.cooldowns, k)
-			}
-		}
-		if len(a.cooldowns) >= defaultObsAlertMaxKeys {
-			clear(a.cooldowns)
-		}
-	}
-	a.cooldowns[key] = now
+	cache.set(key, now)
 	return true
 }
 
-func (a *observabilityAlerter) enqueue(payload ObservabilityAlertPayload) {
-	if !a.enabled() {
-		return
-	}
+func (a *observabilityAlerter) redactAlertPayload(payload ObservabilityAlertPayload) ObservabilityAlertPayload {
 	payload.Title = observability.RedactString(payload.Title, 256)
 	payload.Summary = observability.RedactString(payload.Summary, 512)
 	payload.Route = observability.RedactURL(payload.Route, 256)
@@ -394,9 +636,17 @@ func (a *observabilityAlerter) enqueue(payload ObservabilityAlertPayload) {
 	if payload.Timestamp == "" {
 		payload.Timestamp = a.now().UTC().Format(time.RFC3339)
 	}
+	return payload
+}
+
+func (a *observabilityAlerter) enqueueBackend(payload ObservabilityAlertPayload) {
+	if !a.enabled() {
+		return
+	}
+	payload = a.redactAlertPayload(payload)
 
 	select {
-	case a.alertCh <- payload:
+	case a.backendAlertCh <- payload:
 	default:
 		dropped := a.droppedAlerts.Add(1)
 		nowUnix := a.now().UnixNano()
@@ -412,21 +662,108 @@ func (a *observabilityAlerter) enqueue(payload ObservabilityAlertPayload) {
 	}
 }
 
+func (a *observabilityAlerter) enqueueClient(payload ObservabilityAlertPayload) {
+	if !a.enabled() {
+		return
+	}
+	payload = a.redactAlertPayload(payload)
+
+	select {
+	case a.clientAlertCh <- payload:
+	default:
+		dropped := a.droppedClientAlerts.Add(1)
+		nowUnix := a.now().UnixNano()
+		prev := a.lastClientDropWarnUnix.Load()
+		if prev == 0 || nowUnix-prev >= defaultObsDropWarnInterval.Nanoseconds() {
+			if a.lastClientDropWarnUnix.CompareAndSwap(prev, nowUnix) {
+				slog.Default().LogAttrs(context.Background(), slog.LevelWarn, "observability_client_alert_queue_dropped",
+					slog.Int64("dropped_client_alerts", dropped),
+					slog.String("alert_type", payload.AlertType),
+				)
+			}
+		}
+	}
+}
+
+func (a *observabilityAlerter) observeClientError(in repository.RecordErrorInput, now time.Time) {
+	// Anonymous frontend telemetry is persisted for admin diagnostics only and never triggers outbound webhooks.
+	role := strings.TrimSpace(in.Role)
+	schoolID := strings.TrimSpace(in.SchoolID)
+	if schoolID == "" || role == "" || strings.EqualFold(role, "anonymous") {
+		return
+	}
+
+	var toSend *ObservabilityAlertPayload
+
+	a.mu.Lock()
+	groupKey := schoolID + "|" + in.Fingerprint
+	cutoff := now.Add(-a.cfg.ClientErrorWindow)
+	times, _ := a.clientErrWindows.get(groupKey)
+	times = append(times, now)
+	pruneIdx := 0
+	for pruneIdx < len(times) && times[pruneIdx].Before(cutoff) {
+		pruneIdx++
+	}
+	if pruneIdx > 0 {
+		times = append([]time.Time(nil), times[pruneIdx:]...)
+	}
+	a.clientErrWindows.set(groupKey, times)
+
+	if len(times) >= a.cfg.ClientErrorThreshold {
+		cdKey := "client_error_spike|" + groupKey
+		if a.allowCooldownLocked(a.clientCooldowns, cdKey, now) {
+			status := 0
+			if in.HTTPStatus != nil {
+				status = *in.HTTPStatus
+			}
+			// Frontend alerts are strictly capped at warning severity regardless of client-supplied httpStatus.
+			toSend = &ObservabilityAlertPayload{
+				AlertType:      "client_error_spike",
+				Severity:       "warning",
+				Title:          fmt.Sprintf("[TriEduOS] 前端错误聚合告警（%d 次 / %s）: %s", len(times), a.cfg.ClientErrorWindow, in.ErrorType),
+				Summary:        in.Message,
+				Environment:    a.cfg.Environment,
+				SchoolID:       schoolID,
+				Fingerprint:    in.Fingerprint,
+				Source:         "frontend",
+				ErrorType:      in.ErrorType,
+				Route:          in.Route,
+				ReleaseVersion: in.ReleaseVersion,
+				HTTPStatus:     status,
+				Count:          int64(len(times)),
+				WindowSeconds:  int(a.cfg.ClientErrorWindow.Seconds()),
+				Guidance:       "请前往管理后台「AI 配额与系统诊断」排查高频前端异常分组与受影响路由。",
+				Timestamp:      now.Format(time.RFC3339),
+			}
+		}
+	}
+	a.mu.Unlock()
+
+	if toSend != nil {
+		a.enqueueClient(*toSend)
+	}
+}
+
 func (a *observabilityAlerter) observeError(in repository.RecordErrorInput) {
 	if !a.enabled() {
 		return
 	}
 	now := a.now().UTC()
+	if !strings.EqualFold(strings.TrimSpace(in.Source), "backend") {
+		a.observeClientError(in, now)
+		return
+	}
+
 	var toSend []ObservabilityAlertPayload
 
 	a.mu.Lock()
 	groupKey := in.SchoolID + "|" + in.Fingerprint
-	if resolvedRel, wasResolved := a.resolvedGroups[groupKey]; wasResolved {
+	if resolvedRel, wasResolved := a.backendResolvedGroups.get(groupKey); wasResolved {
 		if resolvedRel == "" || in.ReleaseVersion == "" || in.ReleaseVersion != resolvedRel {
-			delete(a.resolvedGroups, groupKey)
-			a.seenGroups[groupKey] = struct{}{}
+			a.backendResolvedGroups.delete(groupKey)
+			a.backendSeenGroups.set(groupKey, struct{}{})
 			cdKey := "reopened_error_group|" + in.SchoolID + "|" + in.Fingerprint
-			if a.allowCooldownLocked(cdKey, now) {
+			if a.allowCooldownLocked(a.backendCooldowns, cdKey, now) {
 				status := 0
 				if in.HTTPStatus != nil {
 					status = *in.HTTPStatus
@@ -439,7 +776,7 @@ func (a *observabilityAlerter) observeError(in repository.RecordErrorInput) {
 					Environment:    a.cfg.Environment,
 					SchoolID:       in.SchoolID,
 					Fingerprint:    in.Fingerprint,
-					Source:         in.Source,
+					Source:         "backend",
 					ErrorType:      in.ErrorType,
 					Route:          in.Route,
 					ReleaseVersion: in.ReleaseVersion,
@@ -449,30 +786,23 @@ func (a *observabilityAlerter) observeError(in repository.RecordErrorInput) {
 				})
 			}
 		}
-	} else if _, seen := a.seenGroups[groupKey]; !seen {
-		if len(a.seenGroups) >= defaultObsAlertMaxSeenGroups {
-			clear(a.seenGroups)
-		}
-		a.seenGroups[groupKey] = struct{}{}
+	} else if _, seen := a.backendSeenGroups.get(groupKey); !seen {
+		a.backendSeenGroups.set(groupKey, struct{}{})
 		cdKey := "new_error_group|" + in.SchoolID + "|" + in.Fingerprint
-		if a.allowCooldownLocked(cdKey, now) {
+		if a.allowCooldownLocked(a.backendCooldowns, cdKey, now) {
 			status := 0
 			if in.HTTPStatus != nil {
 				status = *in.HTTPStatus
 			}
-			sev := "warning"
-			if status >= 500 || strings.EqualFold(in.Source, "backend") {
-				sev = "critical"
-			}
 			toSend = append(toSend, ObservabilityAlertPayload{
 				AlertType:      "new_error_group",
-				Severity:       sev,
+				Severity:       "critical",
 				Title:          fmt.Sprintf("[TriEduOS] 新错误指纹首次出现: %s", in.ErrorType),
 				Summary:        in.Message,
 				Environment:    a.cfg.Environment,
 				SchoolID:       in.SchoolID,
 				Fingerprint:    in.Fingerprint,
-				Source:         in.Source,
+				Source:         "backend",
 				ErrorType:      in.ErrorType,
 				Route:          in.Route,
 				ReleaseVersion: in.ReleaseVersion,
@@ -483,9 +813,10 @@ func (a *observabilityAlerter) observeError(in repository.RecordErrorInput) {
 		}
 	}
 
-	if strings.EqualFold(in.Source, "backend") && (in.HTTPStatus == nil || *in.HTTPStatus >= 500) {
+	if in.HTTPStatus == nil || *in.HTTPStatus >= 500 {
 		cutoff := now.Add(-a.cfg.ServerErrorWindow)
-		times := append(a.serverErrTimes[in.SchoolID], now)
+		times, _ := a.serverErrTimes.get(in.SchoolID)
+		times = append(times, now)
 		pruneIdx := 0
 		for pruneIdx < len(times) && times[pruneIdx].Before(cutoff) {
 			pruneIdx++
@@ -493,10 +824,10 @@ func (a *observabilityAlerter) observeError(in repository.RecordErrorInput) {
 		if pruneIdx > 0 {
 			times = append([]time.Time(nil), times[pruneIdx:]...)
 		}
-		a.serverErrTimes[in.SchoolID] = times
+		a.serverErrTimes.set(in.SchoolID, times)
 		if len(times) >= a.cfg.ServerErrorThreshold {
 			cdKey := "5xx_spike|" + in.SchoolID + "|*"
-			if a.allowCooldownLocked(cdKey, now) {
+			if a.allowCooldownLocked(a.backendCooldowns, cdKey, now) {
 				status := 500
 				if in.HTTPStatus != nil {
 					status = *in.HTTPStatus
@@ -525,7 +856,7 @@ func (a *observabilityAlerter) observeError(in repository.RecordErrorInput) {
 	a.mu.Unlock()
 
 	for _, p := range toSend {
-		a.enqueue(p)
+		a.enqueueBackend(p)
 	}
 }
 
@@ -534,10 +865,7 @@ func (a *observabilityAlerter) observeGroupResolved(schoolID, fingerprint, resol
 		return
 	}
 	a.mu.Lock()
-	if len(a.resolvedGroups) >= defaultObsAlertMaxKeys {
-		clear(a.resolvedGroups)
-	}
-	a.resolvedGroups[schoolID+"|"+fingerprint] = strings.TrimSpace(resolvedInRelease)
+	a.backendResolvedGroups.set(schoolID+"|"+fingerprint, strings.TrimSpace(resolvedInRelease))
 	a.mu.Unlock()
 }
 
@@ -552,7 +880,7 @@ func (a *observabilityAlerter) observeQueueDrop(droppedTotal int64, queueCap int
 	delta := droppedTotal - a.lastAlertedDropCount
 	if delta >= a.cfg.DropThreshold {
 		cdKey := "queue_drop||backend_queue"
-		if a.allowCooldownLocked(cdKey, now) {
+		if a.allowCooldownLocked(a.backendCooldowns, cdKey, now) {
 			a.lastAlertedDropCount = droppedTotal
 			payload = &ObservabilityAlertPayload{
 				AlertType:   "queue_drop",
@@ -571,25 +899,47 @@ func (a *observabilityAlerter) observeQueueDrop(droppedTotal int64, queueCap int
 	a.mu.Unlock()
 
 	if payload != nil {
-		a.enqueue(*payload)
+		a.enqueueBackend(*payload)
+	}
+}
+
+func (a *observabilityAlerter) drainOnStop() {
+	for {
+		select {
+		case payload := <-a.backendAlertCh:
+			a.send(payload)
+		default:
+			select {
+			case payload := <-a.backendAlertCh:
+				a.send(payload)
+			case payload := <-a.clientAlertCh:
+				a.send(payload)
+			default:
+				return
+			}
+		}
 	}
 }
 
 func (a *observabilityAlerter) worker(wg *sync.WaitGroup) {
 	defer wg.Done()
 	for {
+		// Priority pass: always drain backendAlertCh before considering clientAlertCh.
 		select {
-		case payload := <-a.alertCh:
+		case payload := <-a.backendAlertCh:
+			a.send(payload)
+			continue
+		default:
+		}
+
+		select {
+		case payload := <-a.backendAlertCh:
+			a.send(payload)
+		case payload := <-a.clientAlertCh:
 			a.send(payload)
 		case <-a.stopCh:
-			for {
-				select {
-				case payload := <-a.alertCh:
-					a.send(payload)
-				default:
-					return
-				}
-			}
+			a.drainOnStop()
+			return
 		}
 	}
 }
@@ -645,6 +995,9 @@ type ObservabilityService struct {
 	userLimiter        *observability.RateLimiter
 	schoolLimiter      *observability.RateLimiter
 	fingerprintLimiter *observability.RateLimiter
+	anonEventLimiter   *eventQuotaLimiter
+	userEventLimiter   *eventQuotaLimiter
+	maxAnonBatchEvents int
 	sampler            *eventSampler
 	alerter            *observabilityAlerter
 	eventRetentionDays int
@@ -673,6 +1026,9 @@ type ObservabilityOptions struct {
 	UserPerMinute        int
 	SchoolPerMinute      int
 	FPPerMinute          int
+	AnonEventsPerMinute  int
+	UserEventsPerMinute  int
+	MaxAnonBatchEvents   int
 	SamplingWindow       time.Duration
 	SamplingBurst        int
 	SamplingInterval     int
@@ -700,11 +1056,15 @@ func NewObservabilityService(store repository.ObservabilityStore, opts Observabi
 	}
 	ipPerMin := opts.IPPerMinute
 	if ipPerMin <= 0 {
-		ipPerMin = 60
+		ipPerMin = defaultObsAnonIPPerMinute
 	}
 	userPerMin := opts.UserPerMinute
 	if userPerMin <= 0 {
-		userPerMin = ipPerMin
+		if opts.IPPerMinute > 0 {
+			userPerMin = opts.IPPerMinute
+		} else {
+			userPerMin = defaultObsUserPerMinute
+		}
 	}
 	schoolPerMin := opts.SchoolPerMinute
 	if schoolPerMin <= 0 {
@@ -713,6 +1073,29 @@ func NewObservabilityService(store repository.ObservabilityStore, opts Observabi
 	fpPerMin := opts.FPPerMinute
 	if fpPerMin <= 0 {
 		fpPerMin = 15
+	}
+	anonEventsPerMin := opts.AnonEventsPerMinute
+	if anonEventsPerMin <= 0 {
+		if opts.IPPerMinute > 0 {
+			anonEventsPerMin = max(opts.IPPerMinute*2, defaultObsAnonEventsPerMinute)
+		} else {
+			anonEventsPerMin = defaultObsAnonEventsPerMinute
+		}
+	}
+	userEventsPerMin := opts.UserEventsPerMinute
+	if userEventsPerMin <= 0 {
+		if opts.UserPerMinute > 0 || opts.IPPerMinute > 0 {
+			userEventsPerMin = max(userPerMin*2, defaultObsUserEventsPerMinute)
+		} else {
+			userEventsPerMin = defaultObsUserEventsPerMinute
+		}
+	}
+	maxAnonBatch := opts.MaxAnonBatchEvents
+	if maxAnonBatch <= 0 {
+		maxAnonBatch = defaultObsMaxAnonBatchEvents
+	}
+	if maxAnonBatch > defaultObsMaxBatchEvents {
+		maxAnonBatch = defaultObsMaxBatchEvents
 	}
 
 	stopCh := make(chan struct{})
@@ -729,6 +1112,9 @@ func NewObservabilityService(store repository.ObservabilityStore, opts Observabi
 		userLimiter:        observability.NewRateLimiter(userPerMin, userPerMin),
 		schoolLimiter:      observability.NewRateLimiter(schoolPerMin, schoolPerMin),
 		fingerprintLimiter: observability.NewRateLimiter(fpPerMin, fpPerMin),
+		anonEventLimiter:   newEventQuotaLimiter(anonEventsPerMin, anonEventsPerMin, nowFn),
+		userEventLimiter:   newEventQuotaLimiter(userEventsPerMin, userEventsPerMin, nowFn),
+		maxAnonBatchEvents: maxAnonBatch,
 		sampler:            newEventSampler(opts.SamplingWindow, opts.SamplingBurst, opts.SamplingInterval, opts.SamplingMaxPerWindow),
 		alerter:            alerter,
 		eventRetentionDays: eventDays,
@@ -1263,6 +1649,36 @@ func (s *ObservabilityService) IngestClientErrors(
 	return s.IngestClientErrorsWithActor(ctx, clientIP, "", role, schoolID, requestID, events)
 }
 
+// MaxAnonBatchEvents returns the maximum number of events permitted in a single anonymous telemetry request.
+func (s *ObservabilityService) MaxAnonBatchEvents() int {
+	if s == nil || s.maxAnonBatchEvents <= 0 {
+		return defaultObsMaxAnonBatchEvents
+	}
+	return s.maxAnonBatchEvents
+}
+
+func (s *ObservabilityService) allowClientEventQuota(clientIP, schoolID, userID, role string, eventCount int) bool {
+	if s == nil || eventCount <= 0 {
+		return true
+	}
+	if userID != "" {
+		if s.userEventLimiter != nil {
+			return s.userEventLimiter.AllowN("user:"+schoolID+":"+userID, eventCount)
+		}
+		return true
+	}
+	if role == "anonymous" {
+		if s.anonEventLimiter != nil {
+			return s.anonEventLimiter.AllowN("ip:"+clientIP, eventCount)
+		}
+		return true
+	}
+	if s.userEventLimiter != nil {
+		return s.userEventLimiter.AllowN("ip:"+clientIP+":"+schoolID, eventCount)
+	}
+	return true
+}
+
 // IngestClientErrorsWithActor validates, redacts, rate-limits by (school_id, user_id, fingerprint)
 // for authenticated users or (clientIP, fingerprint) for anonymous traffic, and stores a batch of frontend errors.
 func (s *ObservabilityService) IngestClientErrorsWithActor(
@@ -1277,14 +1693,23 @@ func (s *ObservabilityService) IngestClientErrorsWithActor(
 	if len(events) == 0 {
 		return ClientIngestResult{}, apierror.BadRequest("INVALID_TELEMETRY_PAYLOAD", "At least one error event is required")
 	}
-	if len(events) > 20 {
-		return ClientIngestResult{}, apierror.BadRequest("TOO_MANY_EVENTS", "At most 20 error events are allowed per request")
-	}
 
 	safeRole := normalizeRoleCategory(role)
 	safeSchoolID := strings.TrimSpace(schoolID)
 	safeUserID := strings.TrimSpace(userID)
 	safeClientIP := strings.TrimSpace(clientIP)
+	isAnonymous := safeUserID == "" && safeRole == "anonymous"
+
+	if isAnonymous && len(events) > s.MaxAnonBatchEvents() {
+		return ClientIngestResult{}, apierror.TooManyRequests("TELEMETRY_RATE_LIMITED", "Anonymous telemetry batch exceeds event quota")
+	}
+	if len(events) > defaultObsMaxBatchEvents {
+		return ClientIngestResult{}, apierror.BadRequest("TOO_MANY_EVENTS", "At most 20 error events are allowed per request")
+	}
+	if !s.allowClientEventQuota(safeClientIP, safeSchoolID, safeUserID, safeRole, len(events)) {
+		return ClientIngestResult{}, apierror.TooManyRequests("TELEMETRY_RATE_LIMITED", "Telemetry event quota exceeded")
+	}
+
 	res := ClientIngestResult{RequestID: requestID}
 	batch := make([]repository.RecordErrorInput, 0, len(events))
 
@@ -1379,7 +1804,7 @@ func (s *ObservabilityService) IngestClientErrorsWithActor(
 			res.Dropped += len(batch)
 			return res, classifyObservabilityStoreError(err)
 		}
-		if s.alerter != nil {
+		if s.alerter != nil && safeUserID != "" {
 			for _, item := range batch {
 				s.alerter.observeError(item)
 			}
@@ -1402,7 +1827,7 @@ func (s *ObservabilityService) IngestClientErrorsWithActor(
 			}
 			continue
 		}
-		if s.alerter != nil {
+		if s.alerter != nil && safeUserID != "" {
 			s.alerter.observeError(item)
 		}
 		res.Accepted++
@@ -1571,7 +1996,7 @@ func (s *ObservabilityService) UpdateErrorGroupStatus(
 	if updated == nil {
 		return nil, nil, apierror.NotFound("ERROR_GROUP_NOT_FOUND", "Error group not found")
 	}
-	if status == repository.ErrorGroupStatusResolved && s.alerter != nil {
+	if status == repository.ErrorGroupStatusResolved && s.alerter != nil && strings.EqualFold(updated.Source, "backend") {
 		s.alerter.observeGroupResolved(updated.SchoolID, updated.Fingerprint, updated.ResolvedInRelease)
 	}
 	return group, updated, nil

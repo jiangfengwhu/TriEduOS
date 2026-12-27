@@ -142,6 +142,11 @@ func (h *ObservabilityHandler) ingestClientErrors(c *gin.Context) {
 		events = []service.ClientErrorPayload{single}
 	}
 
+	if userID == "" && len(events) > h.svc.MaxAnonBatchEvents() {
+		h.writeError(c, apierror.TooManyRequests("TELEMETRY_RATE_LIMITED", "Anonymous telemetry batch exceeds event quota"))
+		return
+	}
+
 	res, err := h.svc.IngestClientErrorsWithActor(
 		c.Request.Context(),
 		clientIP,
