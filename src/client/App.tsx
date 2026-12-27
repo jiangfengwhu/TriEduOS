@@ -5,7 +5,6 @@ import {
   CalendarDays,
   ClipboardCheck,
   FileSpreadsheet,
-  GitBranch,
   HeartHandshake,
   LayoutGrid,
   Mail,
@@ -91,9 +90,7 @@ function buildNavItems(role: WorkspaceRole, unreadMessages: number): ShellNavIte
     return [
       { id: "overview", label: "学习书桌", icon: <LayoutGrid className="size-4" /> },
       { id: "assignments", label: "活页作业", icon: <NotebookPen className="size-4" /> },
-      { id: "mistakes", label: "错题活页本", icon: <BookMarked className="size-4" /> },
-      { id: "knowledge-graph", label: "知识图谱", icon: <GitBranch className="size-4" /> },
-      { id: "tutor", label: "苏格拉底助教", icon: <Sparkles className="size-4" /> },
+      { id: "mistakes", label: "错题与学情", icon: <BookMarked className="size-4" /> },
       { id: "textbooks", label: "教材阅读台", icon: <BookOpen className="size-4" /> },
       { id: "schedule", label: "课表与公告", icon: <CalendarDays className="size-4" /> },
     ];
@@ -134,6 +131,7 @@ function AppContent() {
   const { locale } = useI18n();
   const [booting, setBooting] = useState(true);
   const [user, setUser] = useState<AuthUser | null>(null);
+  const [demoLoginEnabled, setDemoLoginEnabled] = useState(false);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [savedAccounts, setSavedAccounts] = useState<SavedAccountItem[]>([]);
   const [workspace, setWorkspace] = useState<WorkspaceDashboardResponse | null>(null);
@@ -223,6 +221,7 @@ function AppContent() {
       try {
         const session = await fetchOptionalSession();
         if (!active) return;
+        setDemoLoginEnabled(session?.capabilities?.demoLoginEnabled === true);
         if (session?.authenticated && session.user) {
           activeUserIdRef.current = session.user.id;
           setUser(session.user);
@@ -427,7 +426,9 @@ function AppContent() {
           ? "assignments"
           : role === "student" && rawTab === "timetable"
             ? "schedule"
-            : rawTab;
+            : role === "student" && rawTab === "knowledge-graph"
+              ? "mistakes"
+              : rawTab;
 
       const matched = navItems.find((item) => item.id === normalizedTab);
       if (matched) {
@@ -436,7 +437,7 @@ function AppContent() {
           typeof detail.payload.entityId === "string" && detail.payload.entityId.trim()
             ? detail.payload.entityId.trim()
             : null;
-        if (role === "student" && matched.id === "overview" && entityId) {
+        if (role === "student" && (matched.id === "overview" || matched.id === "schedule") && entityId) {
           setNotificationFocus({
             targetEntityId: entityId,
             category: "message",
@@ -526,7 +527,11 @@ function AppContent() {
                 </Desk>
               }
             >
-              <AuthScreen onAuthenticated={handleAuthenticated} initialNotice={authNotice} />
+              <AuthScreen
+                onAuthenticated={handleAuthenticated}
+                initialNotice={authNotice}
+                demoLoginEnabled={demoLoginEnabled}
+              />
             </Suspense>
           </ErrorBoundary>
         ) : (

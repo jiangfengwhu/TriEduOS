@@ -61,7 +61,7 @@
 ### 5.1 认证、会话与亲子绑定（`auth_handler.go`）
 | 方法与路径 | 角色 | 说明 |
 |---|---|---|
-| `GET /api/auth/session` | OptionalAuth | 检查当前登录态，返回 `{ authenticated: boolean, user?: AuthUser }` |
+| `GET /api/auth/session` | OptionalAuth | 检查当前登录态与公开认证能力开关，返回 `{ authenticated: boolean, user?: AuthUser, capabilities?: { demoLoginEnabled: boolean, sandboxTourEnabled: boolean } }` |
 | `GET /api/auth/me` | AnyAuth | 获取当前用户信息 |
 | `POST /api/auth/login` | Public | 邮箱/手机号 + 密码登录 |
 | `POST /api/auth/register` | Public | 注册账号（后端拒绝直接注册 `teacher`/`admin`，默认归属 `sch_triedu_01`） |

@@ -1,11 +1,9 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Bell,
   CalendarDays,
   CheckCircle2,
   Heart,
-  Plus,
-  Settings2,
 } from "lucide-react";
 import type {
   AnnouncementItem,
@@ -35,14 +33,21 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Tally } from "@/components/ui/tally";
-import { formatShortDate, useStudentSandboxWriteGuard } from "./shared";
+import {
+  ENCOURAGEMENT_HIGHLIGHT_DURATION_MS,
+  formatShortDate,
+  resolveEncouragementFocusTarget,
+  useStudentSandboxWriteGuard,
+  type EncouragementFocusResolution,
+  type StudentNotificationFocus,
+} from "./shared";
 
 export interface StudentScheduleNoticesViewProps {
   timetable: StudentTimetableSlot[];
   announcements: AnnouncementItem[];
   encouragements: StudentEncouragementsResponse | null;
-  onOpenJoinClass: () => void;
-  onOpenSettings: () => void;
+  notificationFocus?: StudentNotificationFocus | null;
+  onClearNotificationFocus?: () => void;
   onRefreshHub?: () => void;
 }
 
@@ -58,12 +63,69 @@ export function StudentScheduleNoticesView({
   timetable,
   announcements,
   encouragements,
-  onOpenJoinClass,
-  onOpenSettings,
+  notificationFocus,
+  onClearNotificationFocus,
   onRefreshHub,
 }: StudentScheduleNoticesViewProps) {
   const { guardWrite } = useStudentSandboxWriteGuard();
   const [ackedIds, setAckedIds] = useState<Record<string, boolean>>({});
+  const [highlightedTarget, setHighlightedTarget] = useState<EncouragementFocusResolution | null>(
+    null,
+  );
+  const encouragementWallRef = useRef<HTMLDivElement | null>(null);
+  const highlightItemRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const encouragementItemRefs = useRef<Record<string, HTMLDivElement | null>>({});
+
+  const allHighlights = useMemo(() => encouragements?.highlights ?? [], [encouragements?.highlights]);
+  const allRecentEncouragements = useMemo(
+    () => encouragements?.recentEncouragements ?? [],
+    [encouragements?.recentEncouragements],
+  );
+
+  useEffect(() => {
+    if (!notificationFocus) return;
+    const resolved = resolveEncouragementFocusTarget(
+      notificationFocus.targetEntityId,
+      allHighlights,
+      allRecentEncouragements,
+    );
+    setHighlightedTarget(resolved);
+
+    const scrollTarget = () => {
+      let node: HTMLElement | null = null;
+      if (resolved.mode === "highlight" && resolved.itemId) {
+        node = highlightItemRefs.current[resolved.itemId] ?? null;
+      } else if (resolved.mode === "encouragement" && resolved.itemId) {
+        node = encouragementItemRefs.current[resolved.itemId] ?? null;
+      }
+      if (!node) {
+        node = encouragementWallRef.current;
+      }
+      if (node && typeof node.scrollIntoView === "function") {
+        node.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    };
+
+    const rafId =
+      typeof window !== "undefined" && typeof window.requestAnimationFrame === "function"
+        ? window.requestAnimationFrame(scrollTarget)
+        : null;
+    if (rafId === null) {
+      scrollTarget();
+    }
+
+    const timer = setTimeout(() => {
+      setHighlightedTarget(null);
+      onClearNotificationFocus?.();
+    }, ENCOURAGEMENT_HIGHLIGHT_DURATION_MS);
+
+    return () => {
+      if (rafId !== null && typeof window !== "undefined") {
+        window.cancelAnimationFrame(rafId);
+      }
+      clearTimeout(timer);
+    };
+  }, [notificationFocus, allHighlights, allRecentEncouragements, onClearNotificationFocus]);
 
   const periodLabels = useMemo(() => {
     const seen = new Map<string, string>();
@@ -104,26 +166,14 @@ export function StudentScheduleNoticesView({
     <div className="flex flex-col gap-6" data-student-view="schedule">
       {/* 顶部纸眉 */}
       <Paper stock="paper" rules="ruled" seed="student-schedule-header" className="p-6">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="space-y-1">
-            <h1 className="flex items-center gap-2 font-hand text-2xl font-bold text-ink">
-              <CalendarDays className="size-5 text-ink-you" />
-              <span>五日方格纸周课表、班级公告与个人设置</span>
-            </h1>
-            <p className="text-sm text-ink-muted">
-              查看每日课程与临时调代课印章，及时确认班级公告回执，管理班级邀请码与个人 AI 配置
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button type="button" size="sm" onClick={onOpenJoinClass}>
-              <Plus className="size-4" />
-              <span>加入新班级</span>
-            </Button>
-            <Button type="button" size="sm" variant="outline" onClick={onOpenSettings}>
-              <Settings2 className="size-4" />
-              <span>个人 AI 配置</span>
-            </Button>
-          </div>
+        <div className="space-y-1">
+          <h1 className="flex items-center gap-2 font-hand text-2xl font-bold text-ink">
+            <CalendarDays className="size-5 text-ink-you" />
+            <span>五日周课表、班级公告与鼓励墙</span>
+          </h1>
+          <p className="text-sm text-ink-muted">
+            查看每日课程与临时调代课印章，统一确认班级公告已读回执并回顾老师与家长的正向鼓励
+          </p>
         </div>
       </Paper>
 
@@ -200,7 +250,7 @@ export function StudentScheduleNoticesView({
         </div>
       </Paper>
 
-      {/* 班级公告 + 课堂闪光点与鼓励 */}
+      {/* 班级公告 + 课堂闪光点与鼓励墙（全站唯一完整承载区） */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         <div className="lg:col-span-7">
           <Paper stock="paper" seed="student-all-announcements" className="space-y-4 p-5">
@@ -270,7 +320,14 @@ export function StudentScheduleNoticesView({
           </Paper>
         </div>
 
-        <div className="lg:col-span-5">
+        <div
+          ref={encouragementWallRef}
+          data-testid="student-encouragement-wall"
+          data-highlighted={highlightedTarget?.mode === "wall" ? "true" : "false"}
+          className={`rounded-md transition-colors duration-300 lg:col-span-5 ${
+            highlightedTarget?.mode === "wall" ? "ring-2 ring-red/70 bg-red/5 p-1.5" : ""
+          }`}
+        >
           <Paper stock="index-card" seed="student-schedule-highlights" className="space-y-4 p-5">
             <div className="flex items-center justify-between">
               <h2 className="flex items-center gap-1.5 font-hand text-xl font-bold text-ink">
@@ -297,21 +354,65 @@ export function StudentScheduleNoticesView({
             </div>
 
             <div className="space-y-3">
-              {(encouragements?.highlights ?? []).map((hl) => (
-                <StickyNote key={hl.id} color="pink" seed={`sched-hl-${hl.id}`} tilt={false}>
-                  <StickyNoteTitle className="text-sm font-bold">
-                    {hl.labelZh}（+{hl.delta}）
-                  </StickyNoteTitle>
-                  <StickyNoteContent className="text-xs leading-relaxed">
-                    {hl.comment || "课堂发言积极，解题思路清晰！"}
-                  </StickyNoteContent>
-                  <StickyNoteFooter className="text-xs text-ink-muted">
-                    {hl.teacherName} 老师 · {formatShortDate(hl.createdAt)}
-                  </StickyNoteFooter>
-                </StickyNote>
-              ))}
+              {allHighlights.map((item) => {
+                const isHighlighted =
+                  highlightedTarget?.mode === "highlight" && highlightedTarget.itemId === item.id;
+                return (
+                  <div
+                    key={item.id}
+                    ref={(el) => {
+                      highlightItemRefs.current[item.id] = el;
+                    }}
+                    data-testid={`student-highlight-item-${item.id}`}
+                    data-highlighted={isHighlighted ? "true" : "false"}
+                    className={`rounded-md transition-colors duration-300 ${
+                      isHighlighted ? "ring-2 ring-red/70 bg-red/5 p-1.5" : ""
+                    }`}
+                  >
+                    <StickyNote color="pink" seed={`sched-hl-${item.id}`} tilt={false}>
+                      <StickyNoteTitle className="text-sm font-bold">
+                        {item.labelZh}（+{item.delta}）
+                      </StickyNoteTitle>
+                      <StickyNoteContent className="text-xs leading-relaxed">
+                        {item.comment || "课堂发言积极，解题思路清晰！"}
+                      </StickyNoteContent>
+                      <StickyNoteFooter className="text-xs text-ink-muted">
+                        {item.teacherName} 老师 · {formatShortDate(item.createdAt)}
+                      </StickyNoteFooter>
+                    </StickyNote>
+                  </div>
+                );
+              })}
 
-              {(encouragements?.highlights?.length ?? 0) === 0 ? (
+              {allRecentEncouragements.map((enc) => {
+                const isHighlighted =
+                  highlightedTarget?.mode === "encouragement" &&
+                  highlightedTarget.itemId === enc.id;
+                return (
+                  <div
+                    key={enc.id}
+                    ref={(el) => {
+                      encouragementItemRefs.current[enc.id] = el;
+                    }}
+                    data-testid={`student-encouragement-item-${enc.id}`}
+                    data-highlighted={isHighlighted ? "true" : "false"}
+                    className={`rounded-md transition-colors duration-300 ${
+                      isHighlighted ? "ring-2 ring-red/70 bg-red/5 p-1.5" : ""
+                    }`}
+                  >
+                    <StickyNote color="yellow" seed={`sched-enc-${enc.id}`} tilt={false}>
+                      <StickyNoteTitle className="text-sm font-bold">
+                        来自 {enc.parentName} 的鼓励便签
+                      </StickyNoteTitle>
+                      <StickyNoteContent className="text-xs leading-relaxed">
+                        {enc.note || "今天的进步真让人开心，注意劳逸结合！"}
+                      </StickyNoteContent>
+                    </StickyNote>
+                  </div>
+                );
+              })}
+
+              {allHighlights.length === 0 && allRecentEncouragements.length === 0 ? (
                 <StickyNote color="yellow" seed="sched-hl-empty" tilt={false}>
                   <StickyNoteTitle className="text-sm font-bold">继续发光</StickyNoteTitle>
                   <StickyNoteContent className="text-xs leading-relaxed">

@@ -12,6 +12,7 @@ import {
   Save,
   Send,
   ShieldAlert,
+  Sparkles,
 } from "lucide-react";
 import type {
   AssignmentQuestion,
@@ -85,6 +86,7 @@ import {
   formatShortDate,
   useStudentSandboxWriteGuard,
   type StudentTabId,
+  type TutorLaunchContext,
 } from "./shared";
 
 export interface ExamCountdownBadgeProps {
@@ -189,6 +191,8 @@ export interface StudentAssignmentsViewProps {
   onRefreshHub?: () => void;
   onNavigateTab?: (tab: StudentTabId) => void;
   onNavigateMistakes?: () => void;
+  onLaunchTutor?: (ctx?: TutorLaunchContext) => void;
+  onExamLockChange?: (locked: boolean) => void;
 }
 
 type StatusFilter = "all" | "pending" | "submitted" | "graded" | "overdue";
@@ -283,6 +287,8 @@ export function StudentAssignmentsView({
   onClearInitialAssignment,
   onRefreshHub,
   onNavigateMistakes,
+  onLaunchTutor,
+  onExamLockChange,
 }: StudentAssignmentsViewProps) {
   const { isSandbox, guardWrite } = useStudentSandboxWriteGuard();
   const [filter, setFilter] = useState<StatusFilter>("all");
@@ -423,6 +429,13 @@ export function StudentAssignmentsView({
     [activeAssignment, assignments.length, filter, isExamLocked],
   );
   useRegisterAssistantContext(assignmentAssistantContext, "view");
+
+  useEffect(() => {
+    onExamLockChange?.(isExamLocked);
+    return () => {
+      onExamLockChange?.(false);
+    };
+  }, [isExamLocked, onExamLockChange]);
 
   // Latest submission snapshot for stable onExpire auto-submit callback
   const latestAutoSubmitContextRef = useRef({
@@ -788,6 +801,41 @@ export function StudentAssignmentsView({
               ) : null}
             </AlertDescription>
           </Alert>
+        ) : onLaunchTutor ? (
+          <Paper
+            stock="paper"
+            rules="none"
+            className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+          >
+            <div className="space-y-0.5">
+              <p className="text-xs font-medium text-ink">
+                遇到卡壳题？可随时唤起右侧「苏格拉底助教」获取循序渐进的思路点拨
+              </p>
+              <p className="text-xs text-ink-muted">
+                当前上下文：{activeAssignment.className} · {activeAssignment.titleZh}（{statusStamp.labelZh}）
+              </p>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="gap-1.5"
+              data-testid="assignment-launch-tutor-btn"
+              onClick={() =>
+                onLaunchTutor({
+                  subject: activeAssignment.courseNameZh ?? activeAssignment.className,
+                  knowledgePoint: activeAssignment.titleZh,
+                  prompt: `我正在做作业《${activeAssignment.titleZh}》（${activeAssignment.className}，状态：${statusStamp.labelZh}），请用苏格拉底提问法帮我梳理审题与解题思路，不要直接给出完整答案。`,
+                  sourceTab: "assignments",
+                  sourceLabel: `活页作业 · ${activeAssignment.titleZh}`,
+                  pageContext: `${activeAssignment.className} · 满分 ${activeAssignment.maxScore} 分 · ${statusStamp.labelZh}`,
+                })
+              }
+            >
+              <Sparkles className="size-3.5 text-ink-you" />
+              向苏格拉底助教求助
+            </Button>
+          </Paper>
         ) : null}
 
         {/* 单栏活页考卷纸 */}
