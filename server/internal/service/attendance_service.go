@@ -312,10 +312,10 @@ func formatAttendanceNotificationCopy(
 			StudentTitleEn: fmt.Sprintf("Attendance Alert (%s · %s): %s", recordDate, trimmedPeriod, labelEn),
 			StudentBodyZh:  stuBodyZh,
 			StudentBodyEn:  stuBodyEn,
-			ParentTitleZh:  fmt.Sprintf("孩子考勤异常：%s（%s · %s）", studentNameZh, trimmedPeriod, labelZh),
-			ParentTitleEn:  fmt.Sprintf("Attendance Alert: %s (%s · %s)", stuNameEn, trimmedPeriod, labelEn),
-			ParentBodyZh:   fmt.Sprintf("%s %s 考勤标记为「%s」%s。", recordDate, trimmedPeriod, labelZh, notePartZh),
-			ParentBodyEn:   fmt.Sprintf("Attendance on %s (%s) marked as %s%s.", recordDate, trimmedPeriod, labelEn, notePartEn),
+			ParentTitleZh:  fmt.Sprintf("出勤核实提醒：%s（%s · %s）", studentNameZh, trimmedPeriod, labelZh),
+			ParentTitleEn:  fmt.Sprintf("Attendance Check-in: %s (%s · %s)", stuNameEn, trimmedPeriod, labelEn),
+			ParentBodyZh:   fmt.Sprintf("温馨提醒：%s %s 考勤暂记为「%s」%s。如孩子已请假或有特殊情况，请点击进入考勤页面一键补交请假说明，或联系班主任核实。", recordDate, trimmedPeriod, labelZh, notePartZh),
+			ParentBodyEn:   fmt.Sprintf("Gentle check-in: attendance on %s (%s) was noted as %s%s. If your child is on leave or has a special circumstance, tap to submit a leave note or contact the homeroom teacher.", recordDate, trimmedPeriod, labelEn, notePartEn),
 		}
 	}
 
@@ -335,10 +335,10 @@ func formatAttendanceNotificationCopy(
 		StudentTitleEn: fmt.Sprintf("Attendance Alert (%s): %s", recordDate, labelEn),
 		StudentBodyZh:  stuBodyZh,
 		StudentBodyEn:  stuBodyEn,
-		ParentTitleZh:  fmt.Sprintf("孩子考勤异常：%s（%s）", studentNameZh, labelZh),
-		ParentTitleEn:  fmt.Sprintf("Attendance Alert: %s (%s)", stuNameEn, labelEn),
-		ParentBodyZh:   fmt.Sprintf("%s 考勤标记为「%s」%s。", recordDate, labelZh, notePartZh),
-		ParentBodyEn:   fmt.Sprintf("Attendance on %s marked as %s%s.", recordDate, labelEn, notePartEn),
+		ParentTitleZh:  fmt.Sprintf("出勤核实提醒：%s（%s）", studentNameZh, labelZh),
+		ParentTitleEn:  fmt.Sprintf("Attendance Check-in: %s (%s)", stuNameEn, labelEn),
+		ParentBodyZh:   fmt.Sprintf("温馨提醒：%s 考勤暂记为「%s」%s。如孩子已请假或有特殊情况，请点击进入考勤页面一键补交请假说明，或联系班主任核实。", recordDate, labelZh, notePartZh),
+		ParentBodyEn:   fmt.Sprintf("Gentle check-in: attendance on %s was noted as %s%s. If your child is on leave or has a special circumstance, tap to submit a leave note or contact the homeroom teacher.", recordDate, labelEn, notePartEn),
 	}
 }
 
@@ -550,7 +550,8 @@ func (s *AttendanceService) BulkUpsertAttendanceForSlot(
 			stu := enrolledByID[entry.StudentUserID]
 			stuSev, parentSev := "info", "warning"
 			if entry.Status == "absent" {
-				stuSev, parentSev = "warning", "urgent"
+				// 缺勤面向家长保持 warning 级别，遵守免打扰静默窗口（不穿透为 urgent）
+				stuSev, parentSev = "warning", "warning"
 			}
 			notifCopy := formatAttendanceNotificationCopy(
 				recordDate,

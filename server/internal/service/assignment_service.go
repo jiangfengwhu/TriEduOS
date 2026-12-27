@@ -2612,15 +2612,29 @@ func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.A
 		}}
 		pRows, err := s.repo.Pool().Query(ctx, `SELECT parent_user_id FROM parent_student_links WHERE student_user_id = $1`, studentID)
 		if err == nil {
+			parentCopy := BuildParentLowAnxietyGradeNotification(ParentGradeNotificationInput{
+				EventKind:       "graded",
+				TitleZh:         titleZh,
+				TitleEn:         titleZh,
+				Score:           finalScore,
+				MaxScore:        maxScore,
+				Feedback:        fbText,
+				KnowledgePoints: ExtractKnowledgePointsFromJSON(knowledgePtsJSON),
+				Subject:         courseSubject,
+			})
 			for pRows.Next() {
 				var pid string
 				if pRows.Scan(&pid) == nil {
 					notifs = append(notifs, repository.NotificationInput{
 						SchoolID: teacher.SchoolID, UserID: pid, Role: "parent",
 						Category: "grade", Severity: "info",
-						Title:   fmt.Sprintf("孩子成绩更新：%s（%.0f/%d 分）", titleZh, finalScore, maxScore),
-						TitleEn: fmt.Sprintf("Grade Update: %s (%.0f/%d)", titleZh, finalScore, maxScore),
-						Body:    fbText, BodyEn: fbText, TargetView: "overview", TargetEntityID: &subID, ChildStudentID: &sid,
+						Title:           parentCopy.TitleZh,
+						TitleEn:         parentCopy.TitleEn,
+						Body:            parentCopy.BodyZh,
+						BodyEn:          parentCopy.BodyEn,
+						TargetView:      "overview",
+						TargetEntityID:  &subID,
+						ChildStudentID:  &sid,
 						NormalizedScore: normalizedScore,
 					})
 				}

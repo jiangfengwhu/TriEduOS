@@ -1264,16 +1264,147 @@ func (r *AuthRepository) FindParentLinkCodeByCode(ctx context.Context, upperCode
 	return &rec, nil
 }
 
+const (
+	DefaultParentWeeklyReportTemplate = "parent_weekly_growth_brief"
+	DefaultParentWeeklyReportCron     = "0 19 * * 5"
+	DefaultParentWeeklyReportTimezone = "Asia/Shanghai"
+	DefaultParentWeeklyReportName     = "每周孩子成长简报"
+)
+
+// NextDefaultParentWeeklyReportRunAt 计算给定时间之后的下一个亚洲/上海时区周五 19:00（UTC 表示）。
+func NextDefaultParentWeeklyReportRunAt(now time.Time) time.Time {
+	loc, err := time.LoadLocation(DefaultParentWeeklyReportTimezone)
+	if err != nil {
+		loc = time.FixedZone("CST", 8*3600)
+	}
+	localNow := now.In(loc)
+	daysUntilFri := (int(time.Friday) - int(localNow.Weekday()) + 7) % 7
+	candidate := time.Date(localNow.Year(), localNow.Month(), localNow.Day()+daysUntilFri, 19, 0, 0, 0, loc)
+	if !candidate.After(localNow) {
+		candidate = candidate.AddDate(0, 0, 7)
+	}
+	return candidate.UTC()
+}
+
+func ensureDefaultParentWeeklyWorkflowTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	schoolID, parentUserID, studentUserID string,
+	now time.Time,
+) error {
+	if strings.TrimSpace(schoolID) == "" || strings.TrimSpace(parentUserID) == "" || strings.TrimSpace(studentUserID) == "" {
+		return nil
+	}
+	var existingID string
+	err := tx.QueryRow(
+		ctx,
+		`SELECT id
+		 FROM agent_workflows
+		 WHERE school_id = $1
+		   AND user_id = $2
+		   AND student_id = $3
+		   AND template_type = $4
+		 LIMIT 1`,
+		schoolID, parentUserID, studentUserID, DefaultParentWeeklyReportTemplate,
+	).Scan(&existingID)
+	if err == nil && existingID != "" {
+		// 保留家长已有的周报计划配置（含手动切换周期或手动关闭状态），不强制覆盖。
+		return nil
+	}
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+
+	nowUTC := now.UTC()
+	nextRunAt := NextDefaultParentWeeklyReportRunAt(nowUTC)
+	_, err = tx.Exec(
+		ctx,
+		`INSERT INTO agent_workflows (
+			id, school_id, user_id, role, student_id, name, template_type,
+			cron_expr, timezone, custom_prompt, enabled, next_run_at, created_at, updated_at
+		) VALUES ($1, $2, $3, 'parent', $4, $5, $6, $7, $8, '', TRUE, $9, $10, $10)`,
+		auth.NewID("agwf", 6),
+		schoolID,
+		parentUserID,
+		studentUserID,
+		DefaultParentWeeklyReportName,
+		DefaultParentWeeklyReportTemplate,
+		DefaultParentWeeklyReportCron,
+		DefaultParentWeeklyReportTimezone,
+		nextRunAt,
+		nowUTC,
+	)
+	return err
+}
+
+// EnsureDefaultParentWeeklyWorkflowsBackfill 为存量已绑定且尚未配置每周成长周报计划的活跃家长幂等补齐默认每周五 19:00 自动周报。
+func (r *AuthRepository) EnsureDefaultParentWeeklyWorkflowsBackfill(ctx context.Context, now time.Time) (int64, error) {
+	if r == nil || r.pool == nil {
+		return 0, nil
+	}
+	nowUTC := now.UTC()
+	nextRunAt := NextDefaultParentWeeklyReportRunAt(nowUTC)
+	tag, err := r.pool.Exec(
+		ctx,
+		`INSERT INTO agent_workflows (
+			id, school_id, user_id, role, student_id, name, template_type,
+			cron_expr, timezone, custom_prompt, enabled, next_run_at, created_at, updated_at
+		)
+		SELECT
+			'agwf_' || substr(md5(psl.parent_user_id || ':' || psl.student_user_id || ':' || $1), 1, 12),
+			p.school_id,
+			psl.parent_user_id,
+			'parent',
+			psl.student_user_id,
+			$2,
+			$1,
+			$3,
+			$4,
+			'',
+			TRUE,
+			$5,
+			$6,
+			$6
+		FROM parent_student_links psl
+		JOIN users p ON p.id = psl.parent_user_id
+		JOIN users s ON s.id = psl.student_user_id
+		WHERE p.role = 'parent'
+		  AND p.status = 'active'
+		  AND s.status = 'active'
+		  AND COALESCE(p.school_id, '') <> ''
+		  AND p.school_id = s.school_id
+		  AND NOT EXISTS (
+			SELECT 1
+			FROM agent_workflows aw
+			WHERE aw.school_id = p.school_id
+			  AND aw.user_id = psl.parent_user_id
+			  AND aw.student_id = psl.student_user_id
+			  AND aw.template_type = $1
+		  )
+		ON CONFLICT (id) DO NOTHING`,
+		DefaultParentWeeklyReportTemplate,
+		DefaultParentWeeklyReportName,
+		DefaultParentWeeklyReportCron,
+		DefaultParentWeeklyReportTimezone,
+		nextRunAt,
+		nowUTC,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
+}
+
 func (r *AuthRepository) RedeemParentLinkCode(
 	ctx context.Context,
 	linkID, codeID, parentUserID, studentUserID, relationship string,
 	now time.Time,
 ) error {
 	return WithTx(ctx, r.pool, func(tx pgx.Tx) error {
-		var sameSchool int
+		var schoolID string
 		err := tx.QueryRow(
 			ctx,
-			`SELECT 1
+			`SELECT p.school_id
 			 FROM users p
 			 JOIN users s ON s.id = $2
 			 WHERE p.id = $1
@@ -1281,7 +1412,7 @@ func (r *AuthRepository) RedeemParentLinkCode(
 			   AND p.school_id = s.school_id
 			 LIMIT 1`,
 			parentUserID, studentUserID,
-		).Scan(&sameSchool)
+		).Scan(&schoolID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrParentLinkCrossSchool
 		}
@@ -1299,12 +1430,14 @@ func (r *AuthRepository) RedeemParentLinkCode(
 			parentUserID, studentUserID,
 		).Scan(&existingLinkID)
 		if err == nil && existingLinkID != "" {
-			_, updErr := tx.Exec(
+			if _, updErr := tx.Exec(
 				ctx,
 				`UPDATE parent_student_links SET relationship = $1 WHERE id = $2`,
 				relationship, existingLinkID,
-			)
-			return updErr
+			); updErr != nil {
+				return updErr
+			}
+			return ensureDefaultParentWeeklyWorkflowTx(ctx, tx, schoolID, parentUserID, studentUserID, now)
 		}
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
@@ -1344,14 +1477,16 @@ func (r *AuthRepository) RedeemParentLinkCode(
 			return ErrParentLinkCodeAlreadyUsedOrExpired
 		}
 
-		_, err = tx.Exec(
+		if _, err = tx.Exec(
 			ctx,
 			`INSERT INTO parent_student_links (id, parent_user_id, student_user_id, relationship, is_primary)
 			 VALUES ($1, $2, $3, $4, 1)
 			 ON CONFLICT (parent_user_id, student_user_id) DO NOTHING`,
 			linkID, parentUserID, studentUserID, relationship,
-		)
-		return err
+		); err != nil {
+			return err
+		}
+		return ensureDefaultParentWeeklyWorkflowTx(ctx, tx, schoolID, parentUserID, studentUserID, now)
 	})
 }
 

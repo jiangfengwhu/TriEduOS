@@ -1,18 +1,24 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   BookOpenCheck,
+  CalendarClock,
   CalendarHeart,
   CheckCircle2,
   Printer,
   Sparkles,
   TrendingUp,
 } from "lucide-react";
-import type { LinkedChildSummary } from "@shared/types";
+import type { AgentWorkflowItem, LinkedChildSummary } from "@shared/types";
 import {
+  createAgentWorkflowApi,
   generateParentWeeklyReportApi,
+  listAgentWorkflowsApi,
+  toggleAgentWorkflowApi,
+  updateAgentWorkflowApi,
   updateParentWeeklyReportChecklist,
   type ParentWeeklyReportWithChecklist,
 } from "@/api";
+import { useI18n } from "@/core";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
@@ -70,20 +76,230 @@ export function formatWeeklyReportSubtitlePeriod(
   return period;
 }
 
+export type AutoWeeklyReportMode = "friday" | "sunday" | "off";
+
+export const AUTO_WEEKLY_REPORT_CRON = {
+  friday: "0 19 * * 5",
+  sunday: "0 19 * * 0",
+} as const;
+
+const AUTO_REPORT_COPY = {
+  "zh-CN": {
+    badgeActive: "自动周报已开启",
+    badgeOff: "自动周报已关闭",
+    title: "每周自动成长周报",
+    descFriday: "每周五 19:00 自动汇总本周出勤、作业进展与家庭微建议并存入成长周报。",
+    descSunday: "每周日 19:00 自动汇总本周出勤、作业进展与家庭微建议并存入成长周报。",
+    descOff: "当前仅手动生成周报；开启后系统将按时自动印制并温和提醒您查收。",
+    optionFriday: "每周五 19:00",
+    optionSunday: "每周日 19:00",
+    optionOff: "关闭",
+    saving: "保存中...",
+    guardAction: "调整自动成长周报推送周期",
+    toastFriday: "已设为每周五 19:00 自动生成成长周报",
+    toastSunday: "已设为每周日 19:00 自动生成成长周报",
+    toastOff: "已关闭自动成长周报，仍可随时手动生成",
+    toastFailed: "更新自动周报计划失败，请稍后重试",
+  },
+  en: {
+    badgeActive: "Auto Report On",
+    badgeOff: "Auto Report Off",
+    title: "Automatic Weekly Growth Report",
+    descFriday: "Automatically generated every Friday at 19:00 with highlights and gentle home tips.",
+    descSunday: "Automatically generated every Sunday at 19:00 with highlights and gentle home tips.",
+    descOff: "Manual generation only. Turn on to receive a weekly growth report automatically.",
+    optionFriday: "Fridays 19:00",
+    optionSunday: "Sundays 19:00",
+    optionOff: "Off",
+    saving: "Saving...",
+    guardAction: "update automatic weekly report schedule",
+    toastFriday: "Automatic weekly report set to Fridays at 19:00",
+    toastSunday: "Automatic weekly report set to Sundays at 19:00",
+    toastOff: "Automatic weekly report turned off; manual generation remains available",
+    toastFailed: "Failed to update automatic weekly report schedule",
+  },
+} as const;
+
+/**
+ * 解析当前孩子对应的自动成长周报模式（每周五 19:00 / 每周日 19:00 / 关闭）。
+ */
+export function resolveAutoWeeklyReportMode(
+  workflow: Pick<AgentWorkflowItem, "enabled" | "cronExpr"> | null,
+  loaded = true,
+): AutoWeeklyReportMode {
+  if (!workflow) {
+    return loaded ? "off" : "friday";
+  }
+  if (!workflow.enabled) {
+    return "off";
+  }
+  return workflow.cronExpr.trim() === AUTO_WEEKLY_REPORT_CRON.sunday ? "sunday" : "friday";
+}
+
 export function ParentWeeklyReportView({
   activeChild,
   reports,
   onReportsChanged,
 }: ParentWeeklyReportViewProps) {
+  const { locale } = useI18n();
+  const autoCopy = locale === "en" ? AUTO_REPORT_COPY.en : AUTO_REPORT_COPY["zh-CN"];
   const { guardWrite } = useParentSandboxWriteGuard();
   const [selectedReportId, setSelectedReportId] = useState<string | null>(null);
   const [generating, setGenerating] = useState(false);
   const [checklistOverrides, setChecklistOverrides] = useState<Record<string, string[]>>({});
+  const [autoWorkflow, setAutoWorkflow] = useState<AgentWorkflowItem | null>(null);
+  const [autoWorkflowLoaded, setAutoWorkflowLoaded] = useState(false);
+  const [savingAutoMode, setSavingAutoMode] = useState(false);
 
   useEffect(() => {
     setSelectedReportId(null);
     setChecklistOverrides({});
   }, [activeChild.studentId]);
+
+  useEffect(() => {
+    let active = true;
+    const controller = new AbortController();
+    setAutoWorkflow(null);
+    setAutoWorkflowLoaded(false);
+
+    void listAgentWorkflowsApi({ studentId: activeChild.studentId }, controller.signal)
+      .then((res) => {
+        if (!active) return;
+        const matched =
+          res.workflows.find(
+            (wf) =>
+              wf.templateType === "parent_weekly_growth_brief" &&
+              wf.studentId === activeChild.studentId,
+          ) ??
+          res.workflows.find((wf) => wf.templateType === "parent_weekly_growth_brief") ??
+          null;
+        setAutoWorkflow(matched);
+        setAutoWorkflowLoaded(true);
+      })
+      .catch(() => {
+        if (!active) return;
+        // 沙盒或离线降级时保持默认温和展示态，不打扰家长阅读周报
+        setAutoWorkflowLoaded(false);
+      });
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [activeChild.studentId]);
+
+  const autoMode = resolveAutoWeeklyReportMode(autoWorkflow, autoWorkflowLoaded);
+
+  const handleSelectAutoMode = async (nextMode: AutoWeeklyReportMode) => {
+    if (savingAutoMode || nextMode === autoMode) return;
+    if (!guardWrite(autoCopy.guardAction)) return;
+
+    setSavingAutoMode(true);
+    try {
+      if (nextMode === "off") {
+        if (autoWorkflow) {
+          const res = await toggleAgentWorkflowApi(autoWorkflow.id, false);
+          setAutoWorkflow(res.workflow);
+        }
+        setAutoWorkflowLoaded(true);
+        toast.success(autoCopy.toastOff);
+        return;
+      }
+
+      const cronExpr =
+        nextMode === "sunday" ? AUTO_WEEKLY_REPORT_CRON.sunday : AUTO_WEEKLY_REPORT_CRON.friday;
+      if (autoWorkflow) {
+        const res = await updateAgentWorkflowApi(autoWorkflow.id, {
+          cronExpr,
+          timezone: "Asia/Shanghai",
+          enabled: true,
+        });
+        setAutoWorkflow(res.workflow);
+      } else {
+        const res = await createAgentWorkflowApi({
+          templateType: "parent_weekly_growth_brief",
+          studentId: activeChild.studentId,
+          cronExpr,
+          timezone: "Asia/Shanghai",
+          enabled: true,
+        });
+        setAutoWorkflow(res.workflow);
+      }
+      setAutoWorkflowLoaded(true);
+      toast.success(nextMode === "sunday" ? autoCopy.toastSunday : autoCopy.toastFriday);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : autoCopy.toastFailed);
+    } finally {
+      setSavingAutoMode(false);
+    }
+  };
+
+  const autoDescription =
+    autoMode === "friday"
+      ? autoCopy.descFriday
+      : autoMode === "sunday"
+        ? autoCopy.descSunday
+        : autoCopy.descOff;
+
+  const autoScheduleBar = (
+    <Paper
+      stock="slip"
+      seed={`weekly-report-auto-bar-${activeChild.studentId}`}
+      className="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between print:hidden"
+      data-testid="weekly-report-auto-schedule-bar"
+    >
+      <div className="min-w-0 space-y-1 sm:flex-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <CalendarClock className="size-4 shrink-0 text-green" />
+          <span className="font-hand text-sm font-bold text-ink">{autoCopy.title}</span>
+          <Badge variant={autoMode === "off" ? "outline" : "secondary"} className="text-xs">
+            {autoMode === "off" ? autoCopy.badgeOff : autoCopy.badgeActive}
+          </Badge>
+        </div>
+        <p className="text-xs leading-relaxed text-ink-soft">{autoDescription}</p>
+      </div>
+
+      <div
+        className="flex flex-wrap items-center gap-1.5"
+        role="group"
+        aria-label={autoCopy.title}
+      >
+        <Button
+          type="button"
+          size="sm"
+          variant={autoMode === "friday" ? "default" : "outline"}
+          disabled={savingAutoMode}
+          aria-pressed={autoMode === "friday"}
+          data-testid="weekly-report-auto-friday"
+          onClick={() => void handleSelectAutoMode("friday")}
+        >
+          {autoCopy.optionFriday}
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant={autoMode === "sunday" ? "default" : "outline"}
+          disabled={savingAutoMode}
+          aria-pressed={autoMode === "sunday"}
+          data-testid="weekly-report-auto-sunday"
+          onClick={() => void handleSelectAutoMode("sunday")}
+        >
+          {autoCopy.optionSunday}
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant={autoMode === "off" ? "default" : "outline"}
+          disabled={savingAutoMode}
+          aria-pressed={autoMode === "off"}
+          data-testid="weekly-report-auto-off"
+          onClick={() => void handleSelectAutoMode("off")}
+        >
+          {savingAutoMode ? autoCopy.saving : autoCopy.optionOff}
+        </Button>
+      </div>
+    </Paper>
+  );
 
   const activeReport = useMemo(() => {
     if (reports.length === 0) return null;
@@ -212,6 +428,7 @@ export function ParentWeeklyReportView({
   if (!activeReport) {
     return (
       <div className="flex flex-col gap-6" data-parent-view="weekly-report">
+        {autoScheduleBar}
         <Paper stock="paper" rules="ruled" seed="parent-report-empty-sheet" className="p-6 sm:p-8">
           <Empty>
             <EmptyHeader>
@@ -239,6 +456,7 @@ export function ParentWeeklyReportView({
 
   return (
     <div className="flex flex-col gap-6" data-parent-view="weekly-report">
+      {autoScheduleBar}
       {/* 历史周报切换与操作栏 */}
       <div className="flex flex-wrap items-center justify-between gap-3 print:hidden">
         {reports.length > 1 ? (

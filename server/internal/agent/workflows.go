@@ -707,13 +707,63 @@ func (s *RuntimeService) TriggerWorkflowNow(
 	handedOff = true
 
 	wfItem := mapWorkflowRow(*existing)
-	created, err := s.createRunForWorkflow(ctx, user, wfItem, opts)
+	repo, err := s.requireRepo()
 	if err != nil {
 		combinedRelease()
 		return TriggerWorkflowResponse{}, err
 	}
 
-	repo, err := s.requireRepo()
+	// 家长每周成长周报在 AISvc 可用时直接调用 GenerateParentWeeklyReport 幂等持久化写入 parent_weekly_reports 并发送温和送达通知。
+	if wfItem.TemplateType == TemplateParentWeeklyGrowthBrief &&
+		s.services != nil && s.services.AISvc != nil &&
+		wfItem.StudentID != nil && strings.TrimSpace(*wfItem.StudentID) != "" {
+		defer combinedRelease()
+		studentID := strings.TrimSpace(*wfItem.StudentID)
+		now := time.Now().UTC()
+		wfRunID := "agwfr_" + ai.RandomHex(6)
+		wfRunRow, insErr := repo.insertManualWorkflowRun(ctx, workflowRunRow{
+			ID:           wfRunID,
+			WorkflowID:   existing.ID,
+			SchoolID:     user.SchoolID,
+			UserID:       user.ID,
+			ScheduledFor: now,
+			TriggerType:  "manual",
+			Status:       "running",
+			CreatedAt:    now,
+			UpdatedAt:    now,
+		})
+		if insErr != nil {
+			return TriggerWorkflowResponse{}, insErr
+		}
+		report, genErr := s.executeParentWeeklyReportPersistence(ctx, user, studentID)
+		completedAt := time.Now().UTC()
+		if genErr != nil {
+			_, errCode, errMsg := ExtractErrorInfo(genErr)
+			if errCode == "" {
+				errCode = "WEEKLY_REPORT_GENERATION_FAILED"
+			}
+			if errMsg == "" {
+				errMsg = genErr.Error()
+			}
+			_ = repo.updateWorkflowRunRecord(ctx, wfRunID, "failed", nil, nil, strPtr(errCode), strPtr(errMsg))
+			_ = repo.updateWorkflowLastRun(ctx, existing.ID, completedAt, "failed", nil, nil, strPtr(errMsg))
+			return TriggerWorkflowResponse{}, genErr
+		}
+		_ = repo.updateWorkflowRunRecord(ctx, wfRunID, "completed", nil, nil, nil, nil)
+		_ = repo.updateWorkflowLastRun(ctx, existing.ID, completedAt, "completed", nil, nil, nil)
+		s.dispatchParentWeeklyReportReadyNotification(ctx, user, studentID, report)
+		wfRunRow.Status = "completed"
+		wfRunRow.UpdatedAt = completedAt
+		if reloaded, relErr := repo.getWorkflowByID(ctx, existing.ID); relErr == nil && reloaded != nil {
+			wfItem = mapWorkflowRow(*reloaded)
+		}
+		return TriggerWorkflowResponse{
+			Workflow:    wfItem,
+			WorkflowRun: mapWorkflowRunRow(*wfRunRow),
+		}, nil
+	}
+
+	created, err := s.createRunForWorkflow(ctx, user, wfItem, opts)
 	if err != nil {
 		combinedRelease()
 		return TriggerWorkflowResponse{}, err

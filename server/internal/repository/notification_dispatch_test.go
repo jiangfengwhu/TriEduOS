@@ -241,7 +241,7 @@ func TestDispatchNotificationsWithDB_PoolDegradesOnQueryAndBatchErrors(t *testin
 		{UserID: "", Title: "missing user should skip"},
 		{UserID: "usr_skip", Title: ""},
 		{
-			SchoolID: "sch_1", UserID: "usr_1", Role: "parent", Category: "grade",
+			SchoolID: "sch_1", UserID: "usr_1", Role: "student", Category: "grade",
 			Title: "数学测验", TitleEn: "Math Quiz", NormalizedScore: &score60,
 		},
 		{SchoolID: "sch_1", UserID: "usr_2", Role: "student", Category: "assignment", Title: "作业 2"},
@@ -491,10 +491,10 @@ func TestAutoRemindTx_DispatchNotifications_GradeThresholdAndQuietHours(t *testi
 	if !reflect.DeepEqual(got.userIDs, []string{"usr_parent", "usr_parent", "usr_default_student"}) {
 		t.Fatalf("unexpected dispatched users: %v", got.userIDs)
 	}
-	// Item 0: grade 68 < 80 -> warning + prefix, quiet hours -> is_silent=1
-	if got.severities[0] != "warning" ||
-		!strings.HasPrefix(got.titles[0], lowScoreAlertPrefixZh) ||
-		!strings.HasPrefix(got.titleEns[0], lowScoreAlertPrefixEn) ||
+	// Item 0: parent role keeps info severity without low-score prefix, and quiet hours -> is_silent=1
+	if got.severities[0] != "info" ||
+		strings.HasPrefix(got.titles[0], lowScoreAlertPrefixZh) ||
+		strings.HasPrefix(got.titleEns[0], lowScoreAlertPrefixEn) ||
 		got.isSilents[0] != 1 {
 		t.Fatalf("unexpected item 0: sev=%q title=%q titleEn=%q silent=%d",
 			got.severities[0], got.titles[0], got.titleEns[0], got.isSilents[0])
