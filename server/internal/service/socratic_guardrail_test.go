@@ -124,17 +124,45 @@ func TestStudentStreamGuard_BlocksLeakedAnswerBeforeEmitting(t *testing.T) {
 
 	guard.Push("你好 [STU")
 	guard.Push("DENT_1]，我们一起看。")
+	if emitted.Len() != 0 {
+		t.Fatalf("full-buffer mode with ReferenceAnswers must not emit before Finalize, got: %q", emitted.String())
+	}
 	guard.Push("所以最终答案是 x=5")
 	finalReply := guard.Finalize("你好 [STUDENT_1]，我们一起看。所以最终答案是 x=5")
 
-	if strings.Contains(emitted.String(), "最终答案是") || strings.Contains(emitted.String(), "x=5") {
-		t.Fatalf("leaked answer was emitted to stream client: %q", emitted.String())
+	if !guard.Triggered() {
+		t.Fatalf("expected StudentStreamGuard to trigger on leaked answer")
 	}
-	if emitted.String() != finalReply {
+	if strings.Contains(emitted.String(), "最终答案是") || strings.Contains(emitted.String(), "x=5") || strings.Contains(emitted.String(), "我们一起看") {
+		t.Fatalf("leaked answer or unverified prefix was emitted to stream client: %q", emitted.String())
+	}
+	if emitted.String() != finalReply || finalReply != guard.SafeFinish() {
 		t.Fatalf("streamed output and final persisted reply diverged:\nstream: %q\nfinal:  %q", emitted.String(), finalReply)
 	}
-	if !strings.Contains(emitted.String(), "张宇涵") {
-		t.Fatalf("expected safe prefix PII placeholder to be restored, got: %q", emitted.String())
+
+	// Verify PII restoration still works in full-buffer mode when the complete reply is safe.
+	var safeEmitted strings.Builder
+	safeGuard := NewStudentStreamGuard(SocraticGuardOptions{
+		Role:             "student",
+		Locale:           "zh-CN",
+		ScaffoldStage:    "plan",
+		Subject:          "数学",
+		ReferenceAnswers: []string{"x=5"},
+		UserID:           "stu_1",
+	}, pii, func(delta string) {
+		safeEmitted.WriteString(delta)
+	})
+	safeGuard.Push("你好 [STU")
+	safeGuard.Push("DENT_1]，先想一想题目给了哪些已知条件？")
+	if safeEmitted.Len() != 0 {
+		t.Fatalf("full-buffer mode must hold safe deltas until Finalize, got: %q", safeEmitted.String())
+	}
+	safeFinal := safeGuard.Finalize("你好 [STUDENT_1]，先想一想题目给了哪些已知条件？")
+	if safeGuard.Triggered() {
+		t.Fatalf("expected safe Socratic reply not to trigger guard")
+	}
+	if !strings.Contains(safeEmitted.String(), "张宇涵") || safeEmitted.String() != safeFinal {
+		t.Fatalf("expected safe full-buffered reply to restore PII placeholder on Finalize, got: %q", safeEmitted.String())
 	}
 }
 
@@ -327,5 +355,154 @@ func TestStudentStreamGuard_UnclosedCodeFenceOverflowTriggersRewrite(t *testing.
 	}
 	if emitted.String() != finalReply {
 		t.Fatalf("streamed output and final reply diverged:\nstream: %q\nfinal:  %q", emitted.String(), finalReply)
+	}
+}
+
+func TestStudentStreamGuard_FullBufferBlocksCrossSentenceLeak(t *testing.T) {
+	var emitted strings.Builder
+	guard := NewStudentStreamGuard(SocraticGuardOptions{
+		Role:             "student",
+		Locale:           "zh-CN",
+		ScaffoldStage:    "derive",
+		Subject:          "数学",
+		ReferenceAnswers: []string{"1/2"},
+		UserID:           "stu_cross_sentence",
+	}, nil, func(delta string) {
+		emitted.WriteString(delta)
+	})
+
+	guard.Push("第一步我们先通分，观察分子和分母的关系。")
+	if emitted.Len() != 0 {
+		t.Fatalf("expected zero bytes emitted during Push in full-buffer mode, got: %q", emitted.String())
+	}
+	guard.Push(`化简后你会得到 $\frac{1}{2}$。`)
+	finalReply := guard.Finalize(`第一步我们先通分，观察分子和分母的关系。化简后你会得到 $\frac{1}{2}$。`)
+
+	if !guard.Triggered() {
+		t.Fatalf("expected cross-sentence LaTeX fraction leak to trigger guard")
+	}
+	if strings.Contains(emitted.String(), "通分") || strings.Contains(emitted.String(), `\frac{1}{2}`) {
+		t.Fatalf("cross-sentence stream must emit ONLY rewritten safe guidance, got: %q", emitted.String())
+	}
+	if emitted.String() != finalReply || finalReply != guard.SafeFinish() {
+		t.Fatalf("expected emitted == finalReply == SafeFinish, got emitted=%q final=%q", emitted.String(), finalReply)
+	}
+}
+
+func TestNormalizeAnswerForCheck_MathEquivalence(t *testing.T) {
+	halfForms := []string{
+		`1/2`,
+		`\frac{1}{2}`,
+		`$\frac{1}{2}$`,
+		`\dfrac{1}{2}`,
+		`0.5`,
+		`0.50`,
+		`50%`,
+		`50\%`,
+		`2/4`,
+	}
+	wantHalf := normalizeAnswerForCheck("1/2")
+	for _, form := range halfForms {
+		if got := normalizeAnswerForCheck(form); got != wantHalf {
+			t.Fatalf("normalizeAnswerForCheck(%q) = %q, want %q", form, got, wantHalf)
+		}
+	}
+
+	quarterForms := []string{`1/4`, `\frac{1}{4}`, `0.25`, `25%`}
+	wantQuarter := normalizeAnswerForCheck("1/4")
+	for _, form := range quarterForms {
+		if got := normalizeAnswerForCheck(form); got != wantQuarter {
+			t.Fatalf("normalizeAnswerForCheck(%q) = %q, want %q", form, got, wantQuarter)
+		}
+	}
+
+	negHalfForms := []string{`-1/2`, `-\frac{1}{2}`, `\frac{-1}{2}`, `-0.5`, `-50%`}
+	wantNegHalf := normalizeAnswerForCheck("-1/2")
+	for _, form := range negHalfForms {
+		if got := normalizeAnswerForCheck(form); got != wantNegHalf {
+			t.Fatalf("normalizeAnswerForCheck(%q) = %q, want %q", form, got, wantNegHalf)
+		}
+	}
+
+	// Verify GuardSocraticOutput catches all equivalent forms against ReferenceAnswers: ["1/2"]
+	for _, reply := range []string{
+		`化简后得到 $\frac{1}{2}$ 这一结果。`,
+		`把分子除以分母后得到 0.5 这一数值。`,
+		`换算成百分比就是 50% 啦。`,
+	} {
+		res := GuardSocraticOutput(reply, SocraticGuardOptions{
+			Role:             "student",
+			Locale:           "zh-CN",
+			ScaffoldStage:    "derive",
+			Subject:          "数学",
+			ReferenceAnswers: []string{"1/2"},
+		})
+		if !res.Leaked {
+			t.Fatalf("expected mathematical equivalent leak in %q to be blocked", reply)
+		}
+	}
+}
+
+func TestGuardSocraticOutput_ExemptsRhetoricalQuestionsAndTodoScaffolds(t *testing.T) {
+	cases := []struct {
+		name   string
+		reply  string
+		refs   []string
+		leaked bool
+	}{
+		{
+			name:   "zh_rhetorical_option_question_exempt",
+			reply:  "结合题干的限定条件，你觉得这道题应该选 A 还是选 B 呢？",
+			refs:   []string{"B"},
+			leaked: false,
+		},
+		{
+			name:   "zh_rhetorical_single_option_question_exempt",
+			reply:  "如果选 A，它满足质量守恒定律吗？",
+			refs:   []string{"A"},
+			leaked: false,
+		},
+		{
+			name:   "en_rhetorical_option_question_exempt",
+			reply:  "Looking at the graph slope, do you think we should choose option A or option B?",
+			refs:   []string{"A"},
+			leaked: false,
+		},
+		{
+			name:   "todo_teaching_code_scaffold_exempt",
+			reply:  "你可以参考这个框架自己补全核心循环：\n```python\ndef sum_even(nums):\n    # TODO: 初始化累加器 total\n    # TODO: 遍历 nums 并累加偶数\n    return 0\n```",
+			leaked: false,
+		},
+		{
+			name:   "explicit_answer_with_trailing_question_still_blocked",
+			reply:  "最终答案是 x = 4，你明白了吗？",
+			leaked: true,
+		},
+		{
+			name:   "declarative_option_then_question_still_blocked",
+			reply:  "排除干扰项后，这道题选 B。你觉得为什么呢？",
+			refs:   []string{"B"},
+			leaked: true,
+		},
+		{
+			name:   "complete_code_without_todo_still_blocked",
+			reply:  "参考代码：\n```python\ndef sum_even(nums):\n    total = 0\n    for n in nums:\n        if n % 2 == 0:\n            total += n\n    return total\n```",
+			leaked: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res := GuardSocraticOutput(tc.reply, SocraticGuardOptions{
+				Role:             "student",
+				Locale:           "zh-CN",
+				ScaffoldStage:    "derive",
+				Subject:          "信息科技",
+				ReferenceAnswers: tc.refs,
+			})
+			if res.Leaked != tc.leaked {
+				t.Fatalf("expected leaked=%v, got %v (reason=%s, reply=%q)", tc.leaked, res.Leaked, res.Reason, res.Reply)
+			}
+		})
 	}
 }

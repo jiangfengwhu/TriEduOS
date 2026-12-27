@@ -319,7 +319,11 @@ func (s *AIService) EvaluateStructuredLessonPlan(
 				}
 			}
 			if strings.TrimSpace(in.CoursewareContext) == "" {
-				if cwCtx, err := rag.BuildCoursewareContext(ctx, schoolID, in.AttachmentKeys, tbID, chID, 6000); err == nil && cwCtx != "" {
+				role := "teacher"
+				if teacher != nil && strings.TrimSpace(teacher.Role) != "" {
+					role = teacher.Role
+				}
+				if cwCtx, err := rag.BuildCoursewareContext(ctx, schoolID, role, in.AttachmentKeys, tbID, chID, 6000); err == nil && cwCtx != "" {
 					in.CoursewareContext = cwCtx
 				}
 			}
@@ -362,7 +366,11 @@ func (s *AIService) EvaluateStructuredAssignment(
 				}
 			}
 			if strings.TrimSpace(in.CoursewareContext) == "" {
-				if cwCtx, err := rag.BuildCoursewareContext(ctx, schoolID, in.AttachmentKeys, tbID, chID, 5000); err == nil && cwCtx != "" {
+				role := "teacher"
+				if teacher != nil && strings.TrimSpace(teacher.Role) != "" {
+					role = teacher.Role
+				}
+				if cwCtx, err := rag.BuildCoursewareContext(ctx, schoolID, role, in.AttachmentKeys, tbID, chID, 5000); err == nil && cwCtx != "" {
 					in.CoursewareContext = cwCtx
 				}
 			}

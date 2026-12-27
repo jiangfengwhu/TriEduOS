@@ -41,7 +41,7 @@ type ClassMistakesAnalyticsProvider interface {
 // TextbookRAGStore 抽象教材章节上下文与课件切片 RAG 检索，便于生产 AIRepository 与内存评测桩无缝切换。
 type TextbookRAGStore interface {
 	GetTextbookChapterContext(ctx context.Context, textbookID, chapterID string) (*ai.TextbookContextSummary, error)
-	BuildCoursewareContext(ctx context.Context, schoolID string, attachmentKeys []string, textbookID, chapterID string, maxChars int) (string, error)
+	BuildCoursewareContext(ctx context.Context, schoolID, role string, attachmentKeys []string, textbookID, chapterID string, maxChars int) (string, error)
 }
 
 type AIService struct {
@@ -61,8 +61,9 @@ type AIService struct {
 	getDocDetailFn         func(ctx context.Context, user *auth.AuthUser, docID string) (map[string]any, error)
 	examLockChecker             func(ctx context.Context, user *auth.AuthUser) error
 	classOwnershipChecker       func(ctx context.Context, user *auth.AuthUser, classID string) (bool, error)
-	getSubmissionGradeContextFn func(ctx context.Context, submissionID string) (*repository.SubmissionGradeContext, error)
-	saveSubmissionAIGradeFn     func(ctx context.Context, submissionID string, suggestion ai.AIGradeSuggestion) error
+	getSubmissionGradeContextFn  func(ctx context.Context, submissionID string) (*repository.SubmissionGradeContext, error)
+	saveSubmissionAIGradeFn      func(ctx context.Context, submissionID string, suggestion ai.AIGradeSuggestion) error
+	loadAgentContextRefAnswersFn func(ctx context.Context, studentID string, agentCtx *ai.AgentContextPayload) []string
 }
 
 // SetStorage 注入对象存储实例，用于读取学生作业拍照附件与整卷解析文档。
@@ -144,6 +145,31 @@ func (s *AIService) CheckExamAILock(ctx context.Context, user *auth.AuthUser) er
 		pool = s.aiRepo.Pool()
 	}
 	return CheckStudentActiveTimedQuizLock(ctx, pool, user)
+}
+
+func (s *AIService) loadAgentContextReferenceAnswers(ctx context.Context, pool *pgxpool.Pool, studentID string, agentCtx *ai.AgentContextPayload) []string {
+	if s != nil && s.loadAgentContextRefAnswersFn != nil {
+		return s.loadAgentContextRefAnswersFn(ctx, studentID, agentCtx)
+	}
+	return LoadAgentContextReferenceAnswers(ctx, pool, studentID, agentCtx)
+}
+
+func mergeUniqueStrings(groups ...[]string) []string {
+	seen := make(map[string]struct{})
+	var out []string
+	for _, g := range groups {
+		for _, item := range g {
+			trimmed := strings.TrimSpace(item)
+			if trimmed == "" {
+				continue
+			}
+			if _, ok := seen[trimmed]; !ok {
+				seen[trimmed] = struct{}{}
+				out = append(out, trimmed)
+			}
+		}
+	}
+	return out
 }
 
 func (s *AIService) appendTutorMessages(
@@ -238,6 +264,7 @@ type PreparedChat struct {
 	StrippedSystemCount int                `json:"-"`
 	StrippedPrefixCount int                `json:"-"`
 	PIISanitizer        *PIISanitizer      `json:"-"`
+	ReferenceAnswers    []string           `json:"-"`
 	BlockedSafety       *MinorSafetyResult `json:"-"`
 }
 
@@ -452,6 +479,7 @@ func (s *AIService) PrepareChatWithOptions(ctx context.Context, authUser *auth.A
 		}
 	}
 
+	var refAnswers []string
 	if role == "parent" && effectiveStudentID != "" {
 		if authUser == nil || (authUser.Role != "parent" && authUser.Role != "admin") {
 			return nil, apierror.Forbidden("FORBIDDEN", "Parent authentication required to access child learning context")
@@ -476,6 +504,9 @@ func (s *AIService) PrepareChatWithOptions(ctx context.Context, authUser *auth.A
 			if ctxMsg := BuildSanitizedAgentContextMessage(role, locale, safeAgentCtx); ctxMsg != "" {
 				systemMsgs = append(systemMsgs, ai.Message{Role: "system", Content: ctxMsg})
 			}
+			if role == "student" && authUser != nil {
+				refAnswers = s.loadAgentContextReferenceAnswers(ctx, pool, authUser.ID, safeAgentCtx)
+			}
 		}
 	}
 
@@ -498,6 +529,7 @@ func (s *AIService) PrepareChatWithOptions(ctx context.Context, authUser *auth.A
 		StrippedSystemCount: strippedSys,
 		StrippedPrefixCount: strippedPrefix,
 		PIISanitizer:        pii,
+		ReferenceAnswers:    refAnswers,
 	}, nil
 }
 
@@ -586,6 +618,7 @@ func (s *AIService) ChatWithGuardrailReport(ctx context.Context, prep *PreparedC
 			Ctx:              ctx,
 			Role:             prep.Role,
 			Locale:           prep.Locale,
+			ReferenceAnswers: prep.ReferenceAnswers,
 			UserID:           derefStr(prep.UserID),
 			SchoolID:         prep.SchoolID,
 			OnGuardrailEvent: s.recordGuardrailEvent,
@@ -620,6 +653,7 @@ func (s *AIService) ChatStream(ctx context.Context, prep *PreparedChat, onDelta 
 		Ctx:              ctx,
 		Role:             prep.Role,
 		Locale:           prep.Locale,
+		ReferenceAnswers: prep.ReferenceAnswers,
 		UserID:           derefStr(prep.UserID),
 		SchoolID:         prep.SchoolID,
 		OnGuardrailEvent: s.recordGuardrailEvent,
@@ -682,11 +716,15 @@ func (s *AIService) GenerateLessonPlan(ctx context.Context, user *auth.AuthUser,
 	)
 	if rag := s.effectiveTextbookRAGStore(); rag != nil {
 		schoolID := ""
+		role := "teacher"
 		if user != nil {
 			schoolID = user.SchoolID
+			if strings.TrimSpace(user.Role) != "" {
+				role = user.Role
+			}
 		}
 		tbCtx, _ = rag.GetTextbookChapterContext(ctx, tbID, chID)
-		cwCtx, _ = rag.BuildCoursewareContext(ctx, schoolID, in.AttachmentKeys, tbID, chID, 6000)
+		cwCtx, _ = rag.BuildCoursewareContext(ctx, schoolID, role, in.AttachmentKeys, tbID, chID, 6000)
 	}
 
 	// 自动拉取脱敏后的班级高频错题与 BKT 薄弱点上下文；无错题或查询失败时平滑降级，不阻断备课。
@@ -746,11 +784,15 @@ func (s *AIService) GenerateAssignment(ctx context.Context, user *auth.AuthUser,
 	)
 	if rag := s.effectiveTextbookRAGStore(); rag != nil {
 		schoolID := ""
+		role := "teacher"
 		if user != nil {
 			schoolID = user.SchoolID
+			if strings.TrimSpace(user.Role) != "" {
+				role = user.Role
+			}
 		}
 		tbCtx, _ = rag.GetTextbookChapterContext(ctx, tbID, chID)
-		cwCtx, _ = rag.BuildCoursewareContext(ctx, schoolID, in.AttachmentKeys, tbID, chID, 5000)
+		cwCtx, _ = rag.BuildCoursewareContext(ctx, schoolID, role, in.AttachmentKeys, tbID, chID, 5000)
 	}
 
 	in.Subject = strings.TrimSpace(in.Subject)
@@ -1127,9 +1169,12 @@ func (s *AIService) GenerateSubmissionAIGrade(ctx context.Context, user *auth.Au
 
 // ==================== Student Mistake & Practice AI Endpoints ====================
 
-func (s *AIService) RecognizeMistakePhoto(ctx context.Context, user *auth.AuthUser, in ai.RecognizeMistakePhotoInput) ai.RecognizeMistakePhotoResult {
+func (s *AIService) RecognizeMistakePhoto(ctx context.Context, user *auth.AuthUser, in ai.RecognizeMistakePhotoInput) (ai.RecognizeMistakePhotoResult, error) {
+	if err := s.CheckExamAILock(ctx, user); err != nil {
+		return ai.RecognizeMistakePhotoResult{}, err
+	}
 	ctx = withUserCallMeta(ctx, user, "student.mistake_photo")
-	return ai.RecognizeMistakePhoto(ctx, s.registry, in)
+	return ai.RecognizeMistakePhoto(ctx, s.registry, in), nil
 }
 
 type GeneratePracticeRequest struct {
@@ -1751,7 +1796,10 @@ func (s *AIService) PrepareTutorTurn(ctx context.Context, student *auth.AuthUser
 	}
 
 	// Load reference answers strictly in memory for post-generation anti-leakage verification.
-	refAnswers := LoadTutorReferenceAnswers(ctx, s.aiRepo.Pool(), student.ID, detail.Session)
+	refAnswers := LoadTutorReferenceAnswers(ctx, pool, student.ID, detail.Session)
+	if safeAgentCtx != nil {
+		refAnswers = mergeUniqueStrings(refAnswers, s.loadAgentContextReferenceAnswers(ctx, pool, student.ID, safeAgentCtx))
+	}
 
 	displayHint := max(hintLevel, 1)
 

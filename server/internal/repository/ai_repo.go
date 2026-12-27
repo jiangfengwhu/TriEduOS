@@ -8,6 +8,7 @@ import (
 	"math"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -161,16 +162,58 @@ func (r *AIRepository) GetTextbookChapterContext(ctx context.Context, textbookID
 	return &out, nil
 }
 
+func isStudentCoursewareRole(role string) bool {
+	r := strings.ToLower(strings.TrimSpace(role))
+	return r == "" || r == "student"
+}
+
+func appendCoursewareChunk(
+	sb *strings.Builder,
+	writtenRunes *int,
+	docName, heading string,
+	page int,
+	content, notes string,
+	includeNotes bool,
+	wroteAny *bool,
+	maxChars int,
+) bool {
+	writePart := func(s string) {
+		sb.WriteString(s)
+		*writtenRunes += utf8.RuneCountInString(s)
+	}
+	if !*wroteAny {
+		writePart(fmt.Sprintf("[Document: %s]\n", docName))
+		*wroteAny = true
+	}
+	if heading != "" {
+		writePart(fmt.Sprintf("## %s (p.%d)\n", heading, page))
+	}
+	if content != "" {
+		writePart(content + "\n")
+	}
+	if includeNotes && notes != "" {
+		writePart("Notes: " + notes + "\n")
+	}
+	return *writtenRunes >= maxChars
+}
+
 func (r *AIRepository) BuildCoursewareContext(
 	ctx context.Context,
 	schoolID string,
+	role string,
 	attachmentKeys []string,
 	textbookID, chapterID string,
 	maxChars int,
 ) (string, error) {
+	if r == nil || r.pool == nil {
+		return "", nil
+	}
 	if maxChars <= 0 {
 		maxChars = 6000
 	}
+	isStudent := isStudentCoursewareRole(role)
+	includeNotes := !isStudent
+
 	seenDoc := make(map[string]struct{})
 	var docIDs []string
 	var docNames = make(map[string]string)
@@ -181,10 +224,20 @@ func (r *AIRepository) BuildCoursewareContext(
 			continue
 		}
 		var id, name string
-		err := r.pool.QueryRow(ctx,
-			`SELECT id, filename FROM textbook_documents WHERE r2_key = $1 AND school_id = $2 AND deleted_at IS NULL LIMIT 1`,
-			k, schoolID,
-		).Scan(&id, &name)
+		var err error
+		if isStudent {
+			err = r.pool.QueryRow(ctx,
+				`SELECT id, filename FROM textbook_documents
+				 WHERE r2_key = $1 AND school_id = $2 AND deleted_at IS NULL AND source_type = 'textbook'
+				 LIMIT 1`,
+				k, schoolID,
+			).Scan(&id, &name)
+		} else {
+			err = r.pool.QueryRow(ctx,
+				`SELECT id, filename FROM textbook_documents WHERE r2_key = $1 AND school_id = $2 AND deleted_at IS NULL LIMIT 1`,
+				k, schoolID,
+			).Scan(&id, &name)
+		}
 		if err == nil {
 			if _, ok := seenDoc[id]; !ok {
 				seenDoc[id] = struct{}{}
@@ -200,15 +253,29 @@ func (r *AIRepository) BuildCoursewareContext(
 		if resolvedTBID == "" && resolvedChID != "" {
 			_ = r.pool.QueryRow(ctx, `SELECT textbook_id FROM textbook_chapters WHERE id = $1 LIMIT 1`, resolvedChID).Scan(&resolvedTBID)
 		}
-		// 1) School-scoped documents (private teacher courseware + school's built-in textbook row)
-		rows, err := r.pool.Query(ctx,
-			`SELECT id, filename FROM textbook_documents
-			 WHERE school_id = $1 AND deleted_at IS NULL AND parse_status = 'ready'
-			   AND (($2 <> '' AND chapter_id = $2) OR ($3 <> '' AND textbook_id = $3))
-			 ORDER BY CASE WHEN chapter_id = $2 THEN 0 ELSE 1 END, word_count DESC, updated_at DESC
-			 LIMIT 3`,
-			schoolID, resolvedChID, resolvedTBID,
-		)
+		// 1) School-scoped documents: students are strictly limited to non-deleted public textbooks;
+		//    teachers/admins may also retrieve school-scoped private courseware.
+		var rows pgx.Rows
+		var err error
+		if isStudent {
+			rows, err = r.pool.Query(ctx,
+				`SELECT id, filename FROM textbook_documents
+				 WHERE school_id = $1 AND deleted_at IS NULL AND source_type = 'textbook' AND parse_status = 'ready'
+				   AND (($2 <> '' AND chapter_id = $2) OR ($3 <> '' AND textbook_id = $3))
+				 ORDER BY CASE WHEN chapter_id = $2 THEN 0 ELSE 1 END, word_count DESC, updated_at DESC
+				 LIMIT 3`,
+				schoolID, resolvedChID, resolvedTBID,
+			)
+		} else {
+			rows, err = r.pool.Query(ctx,
+				`SELECT id, filename FROM textbook_documents
+				 WHERE school_id = $1 AND deleted_at IS NULL AND parse_status = 'ready'
+				   AND (($2 <> '' AND chapter_id = $2) OR ($3 <> '' AND textbook_id = $3))
+				 ORDER BY CASE WHEN chapter_id = $2 THEN 0 ELSE 1 END, word_count DESC, updated_at DESC
+				 LIMIT 3`,
+				schoolID, resolvedChID, resolvedTBID,
+			)
+		}
 		if err == nil {
 			for rows.Next() {
 				var id, name string
@@ -255,6 +322,7 @@ func (r *AIRepository) BuildCoursewareContext(
 
 	resolvedChID := strings.TrimSpace(chapterID)
 	var sb strings.Builder
+	writtenRunes := 0
 	for _, docID := range docIDs {
 		var rows pgx.Rows
 		var err error
@@ -284,29 +352,16 @@ func (r *AIRepository) BuildCoursewareContext(
 				var page int
 				var heading, content, notes string
 				if err := rows.Scan(&page, &heading, &content, &notes); err == nil {
-					if !wroteAny {
-						sb.WriteString(fmt.Sprintf("[Document: %s]\n", docNames[docID]))
-						wroteAny = true
+					if appendCoursewareChunk(&sb, &writtenRunes, docNames[docID], heading, page, content, notes, includeNotes, &wroteAny, maxChars) {
+						break
 					}
-					if heading != "" {
-						sb.WriteString(fmt.Sprintf("## %s (p.%d)\n", heading, page))
-					}
-					if content != "" {
-						sb.WriteString(content + "\n")
-					}
-					if notes != "" {
-						sb.WriteString("Notes: " + notes + "\n")
-					}
-				}
-				if sb.Len() >= maxChars {
-					break
 				}
 			}
 			rows.Close()
 		}
 
 		// Fallback to general sequential chunks only if chapter-scoped query yielded nothing
-		if !wroteAny && sb.Len() < maxChars {
+		if !wroteAny && writtenRunes < maxChars {
 			fallbackRows, fbErr := r.pool.Query(ctx,
 				`SELECT page_number, heading, content, notes_text
 				 FROM textbook_document_chunks
@@ -319,35 +374,22 @@ func (r *AIRepository) BuildCoursewareContext(
 					var page int
 					var heading, content, notes string
 					if err := fallbackRows.Scan(&page, &heading, &content, &notes); err == nil {
-						if !wroteAny {
-							sb.WriteString(fmt.Sprintf("[Document: %s]\n", docNames[docID]))
-							wroteAny = true
+						if appendCoursewareChunk(&sb, &writtenRunes, docNames[docID], heading, page, content, notes, includeNotes, &wroteAny, maxChars) {
+							break
 						}
-						if heading != "" {
-							sb.WriteString(fmt.Sprintf("## %s (p.%d)\n", heading, page))
-						}
-						if content != "" {
-							sb.WriteString(content + "\n")
-						}
-						if notes != "" {
-							sb.WriteString("Notes: " + notes + "\n")
-						}
-					}
-					if sb.Len() >= maxChars {
-						break
 					}
 				}
 				fallbackRows.Close()
 			}
 		}
 
-		if sb.Len() >= maxChars {
+		if writtenRunes >= maxChars {
 			break
 		}
 	}
 
 	res := sb.String()
-	if len([]rune(res)) > maxChars {
+	if utf8.RuneCountInString(res) > maxChars {
 		res = string([]rune(res)[:maxChars])
 	}
 	return strings.TrimSpace(res), nil
@@ -899,10 +941,10 @@ func (r *AIRepository) BuildTutorContextSummaryWithOptions(
 		}
 		var cwText string
 		if len(docIDsFromLive) > 0 {
-			cwText = r.buildDocumentExcerptByIDs(ctx, schoolID, docIDsFromLive, chID, tutorCoursewareSectionLimit)
+			cwText = r.buildDocumentExcerptByIDs(ctx, schoolID, "student", docIDsFromLive, chID, tutorCoursewareSectionLimit)
 		}
 		if cwText == "" && (tbID != "" || chID != "") {
-			cwText, _ = r.BuildCoursewareContext(ctx, schoolID, nil, tbID, chID, tutorCoursewareSectionLimit)
+			cwText, _ = r.BuildCoursewareContext(ctx, schoolID, "student", nil, tbID, chID, tutorCoursewareSectionLimit)
 		}
 		if strings.TrimSpace(cwText) != "" {
 			coursewareLine = "校本讲义片段:\n" + cwText
@@ -917,18 +959,37 @@ func (r *AIRepository) BuildTutorContextSummaryWithOptions(
 	}, MaxTutorContextRunes)
 }
 
-func (r *AIRepository) buildDocumentExcerptByIDs(ctx context.Context, schoolID string, docIDs []string, chapterID string, maxChars int) string {
+func (r *AIRepository) buildDocumentExcerptByIDs(ctx context.Context, schoolID, role string, docIDs []string, chapterID string, maxChars int) string {
 	if r.pool == nil || len(docIDs) == 0 {
 		return ""
 	}
 	if maxChars <= 0 {
 		maxChars = tutorCoursewareSectionLimit
 	}
+	isStudent := isStudentCoursewareRole(role)
 	resolvedChID := strings.TrimSpace(chapterID)
 	var sb strings.Builder
 	for _, docID := range docIDs {
 		var filename string
-		if err := r.pool.QueryRow(ctx, `SELECT filename FROM textbook_documents WHERE id = $1 AND ($2 = '' OR school_id = $2) LIMIT 1`, docID, schoolID).Scan(&filename); err != nil {
+		var queryErr error
+		if isStudent {
+			queryErr = r.pool.QueryRow(
+				ctx,
+				`SELECT filename FROM textbook_documents
+				 WHERE id = $1 AND ($2 = '' OR school_id = $2) AND deleted_at IS NULL AND source_type = 'textbook'
+				 LIMIT 1`,
+				docID, schoolID,
+			).Scan(&filename)
+		} else {
+			queryErr = r.pool.QueryRow(
+				ctx,
+				`SELECT filename FROM textbook_documents
+				 WHERE id = $1 AND ($2 = '' OR school_id = $2) AND deleted_at IS NULL
+				 LIMIT 1`,
+				docID, schoolID,
+			).Scan(&filename)
+		}
+		if queryErr != nil {
 			continue
 		}
 		var rows pgx.Rows
