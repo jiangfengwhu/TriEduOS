@@ -61,12 +61,22 @@ import {
 } from "@/components/ui/sticky-note";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
-import { ClassContextBar, formatShortDate, useSandboxWriteGuard } from "./shared";
+import {
+  ClassContextBar,
+  formatShortDate,
+  handleTeacherAgentCardAction,
+  shouldRefreshOnAgentActionUpdate,
+  useSandboxWriteGuard,
+  type TeacherTabId,
+} from "./shared";
 
 export interface TeacherLessonPrepViewProps {
   classes: SchoolClassSummary[];
   selectedClassId: string;
   onSelectClassId: (classId: string) => void;
+  currentUserId?: string;
+  onNavigateTab?: (tab: TeacherTabId) => void;
+  onRefreshWorkspace?: () => void;
 }
 
 type TierKey = "general" | "foundation" | "advanced" | "challenge";
@@ -82,6 +92,9 @@ export function TeacherLessonPrepView({
   classes,
   selectedClassId,
   onSelectClassId,
+  currentUserId,
+  onNavigateTab,
+  onRefreshWorkspace,
 }: TeacherLessonPrepViewProps) {
   const { guardWrite } = useSandboxWriteGuard();
   const activeClass = useMemo(
@@ -729,11 +742,30 @@ export function TeacherLessonPrepView({
       <InlineContextualAgentBar
         role="teacher"
         sectionLabel="活页备课工作室"
+        activeTab="lesson-prep"
+        classId={activeClass?.id ?? null}
+        classNameLabel={activeClass?.className}
+        userId={currentUserId || null}
+        entities={[
+          ...(activeClass
+            ? [{ type: "class" as const, id: activeClass.id, label: activeClass.className }]
+            : []),
+          ...(activePlanId
+            ? [{ type: "lesson_plan" as const, id: activePlanId, label: topic || "当前教案" }]
+            : []),
+        ]}
         contextSummary={`正在备课：《${topic}》（${subject} · ${duration} 分钟）`}
         quickPrompts={[
           `帮我为《${topic}》设计 3 道由浅入深的随堂检测题`,
           "把这份教案改写成 1 份简洁的课堂板书提纲",
         ]}
+        onCardAction={(card, action) => handleTeacherAgentCardAction(card, action, onNavigateTab)}
+        onActionUpdated={(action) => {
+          if (shouldRefreshOnAgentActionUpdate(action)) {
+            void loadData();
+            onRefreshWorkspace?.();
+          }
+        }}
       />
 
       {/* 历史教案库与教材参考 Sheet */}

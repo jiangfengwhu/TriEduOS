@@ -1,5 +1,10 @@
 import { useCallback, useState } from "react";
 import { HeartHandshake, Link2, Lock, Sparkles, UserPlus } from "lucide-react";
+import type {
+  AgentPendingActionItem,
+  AgentResultCard,
+  AgentResultCardAction,
+} from "@shared/types";
 import { redeemParentLinkCode } from "@/api";
 import { useIsSandbox } from "@/core";
 import { normalizeDateKey } from "@/lib/parent-hub";
@@ -38,6 +43,27 @@ import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
 
 export type ParentTabId = "overview" | "weekly-report" | "timetable" | "messages";
+
+export function handleParentAgentCardAction(
+  _card: AgentResultCard,
+  action: AgentResultCardAction,
+  onNavigateTab?: (tab: ParentTabId) => void,
+): boolean {
+  if (action.kind !== "navigate" || !action.payload || typeof action.payload !== "object") {
+    return false;
+  }
+  const rawTab = typeof action.payload.tab === "string" ? action.payload.tab.trim() : "";
+  if (!rawTab || !onNavigateTab) {
+    return false;
+  }
+  const { tab } = normalizeParentTab(rawTab);
+  onNavigateTab(tab);
+  return true;
+}
+
+export function shouldRefreshOnParentActionUpdate(action: AgentPendingActionItem): boolean {
+  return action.status === "executed" || action.status === "confirmed";
+}
 
 export interface NormalizedParentTabResult {
   tab: ParentTabId;
@@ -235,6 +261,9 @@ export interface ParentUnlinkedGuideProps {
   schoolName: string;
   onOpenLinkDialog: () => void;
   activeTab?: ParentTabId;
+  userId?: string | null;
+  onNavigateTab?: (tab: ParentTabId) => void;
+  onRefreshWorkspace?: () => void;
 }
 
 export const PARENT_COLD_START_QUICK_PROMPTS = [
@@ -248,6 +277,9 @@ export function ParentUnlinkedGuide({
   schoolName,
   onOpenLinkDialog,
   activeTab = "overview",
+  userId = null,
+  onNavigateTab,
+  onRefreshWorkspace,
 }: ParentUnlinkedGuideProps) {
   return (
     <div
@@ -302,9 +334,18 @@ export function ParentUnlinkedGuide({
       <InlineContextualAgentBar
         role="parent"
         sectionLabel="家校伴学冷启动向导"
+        activeTab={activeTab}
         contextSummary={`${schoolName} · ${parentName}（尚未关联孩子账号，可先咨询亲子绑定方式、温暖伴学指南或家校沟通话术）`}
+        userId={userId}
+        entities={[]}
         quickPrompts={PARENT_COLD_START_QUICK_PROMPTS}
         usePersistentAgent
+        onCardAction={(card, action) => handleParentAgentCardAction(card, action, onNavigateTab)}
+        onActionUpdated={(action) => {
+          if (shouldRefreshOnParentActionUpdate(action)) {
+            onRefreshWorkspace?.();
+          }
+        }}
       />
 
       {/* 周报预览示例卡 */}

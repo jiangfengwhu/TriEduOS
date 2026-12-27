@@ -167,6 +167,9 @@ export function StudentWorkbench({
     onRefreshWorkspace?.();
   }, [loadStudentData, onRefreshWorkspace]);
 
+  const currentUserId = workspace?.currentUser?.id ?? null;
+  const currentStudentName = workspace?.currentUser?.displayName ?? null;
+
   return (
     <div
       className="flex w-full flex-col gap-6"
@@ -178,21 +181,35 @@ export function StudentWorkbench({
         {activeTab === "assignments" ? (
           <StudentAssignmentsView
             assignments={effectiveAssignments}
+            userId={currentUserId}
+            studentId={currentUserId}
+            studentName={currentStudentName}
             initialAssignmentId={pendingAssignmentId}
             onClearInitialAssignment={() => setPendingAssignmentId(null)}
             onRefreshHub={handleRefreshAll}
+            onNavigateTab={handleNavigateTab}
             onNavigateMistakes={() => onSelectTab("mistakes")}
           />
         ) : activeTab === "mistakes" ? (
           <StudentMistakesView
+            userId={currentUserId}
+            studentId={currentUserId}
+            studentName={currentStudentName}
             initialMode={pendingMistakeMode}
             onClearInitialMode={() => setPendingMistakeMode(undefined)}
             onLaunchTutor={handleLaunchTutor}
+            onNavigateTab={handleNavigateTab}
+            onRefreshHub={handleRefreshAll}
           />
         ) : activeTab === "knowledge-graph" ? (
           <StudentKnowledgeGraphView
+            userId={currentUserId}
+            studentId={currentUserId}
+            studentName={currentStudentName}
             onNavigateMistakes={() => onSelectTab("mistakes")}
             onLaunchTutor={handleLaunchTutor}
+            onNavigateTab={handleNavigateTab}
+            onRefreshHub={handleRefreshAll}
           />
         ) : activeTab === "tutor" ? (
           <StudentTutorView

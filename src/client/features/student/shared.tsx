@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { Bot, CheckCircle2, KeyRound, Lock, School, Ticket as TicketIcon } from "lucide-react";
-import type { AIProviderId } from "@shared/types";
+import type {
+  AIProviderId,
+  AgentPendingActionItem,
+  AgentResultCard,
+  AgentResultCardAction,
+} from "@shared/types";
 import {
   fetchMyAIQuota,
   joinClassByCode,
@@ -43,6 +48,44 @@ export type StudentTabId =
   | "tutor"
   | "textbooks"
   | "schedule";
+
+const VALID_STUDENT_TABS: ReadonlySet<string> = new Set<StudentTabId>([
+  "overview",
+  "assignments",
+  "mistakes",
+  "knowledge-graph",
+  "tutor",
+  "textbooks",
+  "schedule",
+]);
+
+export function handleStudentAgentCardAction(
+  _card: AgentResultCard,
+  action: AgentResultCardAction,
+  onNavigateTab?: (tab: StudentTabId) => void,
+  onOpenAssignment?: (assignmentId: string) => void,
+): boolean {
+  if (action.kind !== "navigate" || !action.payload || typeof action.payload !== "object") {
+    return false;
+  }
+  const rawTab = typeof action.payload.tab === "string" ? action.payload.tab.trim() : "";
+  const assignmentId =
+    typeof action.payload.assignmentId === "string" ? action.payload.assignmentId.trim() : "";
+  if (rawTab === "assignments" && assignmentId && onOpenAssignment) {
+    onOpenAssignment(assignmentId);
+    return true;
+  }
+  const normalizedTab = rawTab === "timetable" ? "schedule" : rawTab;
+  if (onNavigateTab && VALID_STUDENT_TABS.has(normalizedTab)) {
+    onNavigateTab(normalizedTab as StudentTabId);
+    return true;
+  }
+  return false;
+}
+
+export function shouldRefreshOnStudentActionUpdate(action: AgentPendingActionItem): boolean {
+  return action.status === "executed" || action.status === "confirmed";
+}
 
 export interface TutorLaunchContext {
   subject?: string;

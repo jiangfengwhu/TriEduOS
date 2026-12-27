@@ -34,7 +34,12 @@ import {
 } from "@/components/ui/sticky-note";
 import { Tally } from "@/components/ui/tally";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
-import { formatShortDate, type TeacherTabId } from "./shared";
+import {
+  formatShortDate,
+  handleTeacherAgentCardAction,
+  shouldRefreshOnAgentActionUpdate,
+  type TeacherTabId,
+} from "./shared";
 
 export interface TeacherOverviewViewProps {
   workspace: WorkspaceDashboardResponse | null;
@@ -43,6 +48,7 @@ export interface TeacherOverviewViewProps {
   onNavigateTab: (tab: TeacherTabId) => void;
   onOpenGradingForAssignment: (assignmentId: string, classId?: string) => void;
   onOpenToolkitSheet: () => void;
+  onRefreshWorkspace?: () => void;
 }
 
 export function TeacherOverviewView({
@@ -52,6 +58,7 @@ export function TeacherOverviewView({
   onNavigateTab,
   onOpenGradingForAssignment,
   onOpenToolkitSheet,
+  onRefreshWorkspace,
 }: TeacherOverviewViewProps) {
   const classes = workspace?.classes ?? [];
   const assignments = workspace?.assignments ?? [];
@@ -498,12 +505,36 @@ export function TeacherOverviewView({
       <InlineContextualAgentBar
         role="teacher"
         sectionLabel="教学书桌总览"
+        activeTab="overview"
+        classId={activeClass?.id ?? null}
+        classNameLabel={activeClass?.className}
+        userId={workspace?.currentUser?.id ?? null}
+        entities={
+          activeClass
+            ? [
+                {
+                  type: "class",
+                  id: activeClass.id,
+                  label: activeClass.className,
+                  ...(activeClass.subject ? { sublabel: activeClass.subject } : {}),
+                },
+              ]
+            : []
+        }
         contextSummary={contextSummary}
         quickPrompts={[
           "根据本周作业和出勤情况，帮我列出今天最优先处理的 3 件教务事项",
           "帮我给九年级一班起草一条温馨的周末复习与作业提交提醒",
           "针对当前授课班级，建议一个 5 分钟课堂导入破冰活动",
         ]}
+        onCardAction={(card, action) =>
+          handleTeacherAgentCardAction(card, action, onNavigateTab, onOpenGradingForAssignment)
+        }
+        onActionUpdated={(action) => {
+          if (shouldRefreshOnAgentActionUpdate(action)) {
+            onRefreshWorkspace?.();
+          }
+        }}
       />
     </div>
   );

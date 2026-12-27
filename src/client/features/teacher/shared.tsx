@@ -1,6 +1,11 @@
 import { useCallback } from "react";
 import { Lock, School } from "lucide-react";
-import type { SchoolClassSummary } from "@shared/types";
+import type {
+  AgentPendingActionItem,
+  AgentResultCard,
+  AgentResultCardAction,
+  SchoolClassSummary,
+} from "@shared/types";
 import { useIsSandbox } from "@/core";
 import { Badge } from "@/components/ui/badge";
 import { Paper } from "@/components/ui/paper";
@@ -24,6 +29,49 @@ export type TeacherTabId =
   | "toolkit"
   | "messages"
   | "system";
+
+const VALID_TEACHER_TABS: ReadonlySet<string> = new Set<TeacherTabId>([
+  "overview",
+  "classes",
+  "lesson-prep",
+  "assignments",
+  "gradebook",
+  "timetable",
+  "toolkit",
+  "messages",
+  "system",
+]);
+
+export function handleTeacherAgentCardAction(
+  _card: AgentResultCard,
+  action: AgentResultCardAction,
+  onNavigateTab?: (tab: TeacherTabId) => void,
+  onOpenGradingForAssignment?: (assignmentId: string, classId?: string) => void,
+): boolean {
+  if (action.kind !== "navigate" || !action.payload || typeof action.payload !== "object") {
+    return false;
+  }
+  const rawTab = typeof action.payload.tab === "string" ? action.payload.tab.trim() : "";
+  const assignmentId =
+    typeof action.payload.assignmentId === "string" ? action.payload.assignmentId.trim() : "";
+  const classId =
+    typeof action.payload.classId === "string" ? action.payload.classId.trim() : undefined;
+
+  if ((rawTab === "grading" || rawTab === "assignments") && assignmentId && onOpenGradingForAssignment) {
+    onOpenGradingForAssignment(assignmentId, classId);
+    return true;
+  }
+  const normalizedTab = rawTab === "grading" ? "assignments" : rawTab;
+  if (onNavigateTab && VALID_TEACHER_TABS.has(normalizedTab)) {
+    onNavigateTab(normalizedTab as TeacherTabId);
+    return true;
+  }
+  return false;
+}
+
+export function shouldRefreshOnAgentActionUpdate(action: AgentPendingActionItem): boolean {
+  return action.status === "executed" || action.status === "confirmed";
+}
 
 export function useSandboxWriteGuard() {
   const isSandbox = useIsSandbox();

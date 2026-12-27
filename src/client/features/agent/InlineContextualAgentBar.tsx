@@ -80,7 +80,7 @@ export interface InlineContextualAgentBarProps {
   initialResultCards?: AgentResultCard[];
   initialPendingActions?: AgentPendingActionItem[];
   initialTraceSteps?: AgentRunStepItem[];
-  onCardAction?: (card: AgentResultCard, action: AgentResultCardAction) => void;
+  onCardAction?: (card: AgentResultCard, action: AgentResultCardAction) => boolean | void;
   onActionUpdated?: (action: AgentPendingActionItem) => void;
 }
 
@@ -127,7 +127,7 @@ export function isSessionStudentScopeConflictError(err: InlineAIErrorState): boo
   return code === "SESSION_STUDENT_SCOPE_CONFLICT" || err.status === 409;
 }
 
-function classifyInlineAIError(err: InlineAIErrorState): InlineAIErrorKind {
+export function classifyInlineAIError(err: InlineAIErrorState): InlineAIErrorKind {
   const code = (err.code ?? "").toUpperCase();
   if (code === EXAM_IN_PROGRESS_AI_LOCKED_CODE || code === "EXAM_LOCKED") {
     return "exam-locked";
@@ -144,6 +144,15 @@ function classifyInlineAIError(err: InlineAIErrorState): InlineAIErrorKind {
     return "quota-byok";
   }
   return "generic";
+}
+
+export function shouldBlockPersistentAgentFallback(err: unknown): boolean {
+  if (err instanceof Error && err.name === "AbortError") {
+    return true;
+  }
+  const extracted = extractInlineAIErrorState(err);
+  const kind = classifyInlineAIError(extracted);
+  return kind === "exam-locked" || kind === "quota-byok" || kind === "scope-conflict";
 }
 
 function extractInlineAIErrorState(err: unknown): InlineAIErrorState {
@@ -209,7 +218,7 @@ export function InlineContextualAgentBar({
   locale = "zh-CN",
   quickPrompts: customQuickPrompts,
   defaultExpanded = true,
-  usePersistentAgent = false,
+  usePersistentAgent = true,
   initialResultCards = [],
   initialPendingActions = [],
   initialTraceSteps = [],
@@ -288,6 +297,20 @@ export function InlineContextualAgentBar({
     openAISettingsModal("personal");
   }, [userId]);
 
+  const buildAgentContextPayload = useCallback((): AgentContextPayload => {
+    return {
+      role,
+      activeTab: activeTab?.trim() || sectionLabel,
+      tabLabel: sectionLabel,
+      ...(classId ? { classId } : {}),
+      ...(classNameLabel ? { className: classNameLabel } : {}),
+      ...(studentId ? { studentId } : {}),
+      ...(studentName ? { studentName } : {}),
+      ...(entities && entities.length > 0 ? { entities } : {}),
+      ...(contextSummary ? { summary: contextSummary } : {}),
+    };
+  }, [activeTab, classId, classNameLabel, contextSummary, entities, role, sectionLabel, studentId, studentName]);
+
   const handleSend = useCallback(
     async (rawText: string) => {
       const prompt = rawText.trim();
@@ -326,6 +349,19 @@ export function InlineContextualAgentBar({
       setExpanded(true);
       setStatus("streaming");
 
+      const agentContext = buildAgentContextPayload();
+      const savedAISettings = loadClientAISettings(userId);
+      const providerConfig = getActiveProviderRequestConfig(savedAISettings);
+      const byokKey = providerConfig.apiKey?.trim() || "";
+      const byokPayload = byokKey
+        ? {
+            provider: providerConfig.provider,
+            model: providerConfig.model,
+            apiKey: byokKey,
+            baseUrl: providerConfig.baseUrl,
+          }
+        : {};
+
       try {
         if (usePersistentAgent) {
           try {
@@ -335,6 +371,8 @@ export function InlineContextualAgentBar({
               message: prompt,
               locale,
               allowFallback: true,
+              agentContext,
+              ...byokPayload,
             });
             setSessionId(created.session.id);
 
@@ -396,25 +434,14 @@ export function InlineContextualAgentBar({
               );
               return;
             }
+            const agentErrorKind = classifyInlineAIError(extractedAgentErr);
+            if (agentErrorKind === "exam-locked" || agentErrorKind === "quota-byok") {
+              // 考试锁定或配额/BYOK 错误严禁静默降级至无状态接口，直接上抛展示内联恢复卡
+              throw agentErr;
+            }
             // Fall back to lightweight contextual chat SSE if persistent agent run is unavailable
           }
         }
-
-        const agentContext: AgentContextPayload = {
-          role,
-          activeTab: activeTab?.trim() || sectionLabel,
-          tabLabel: sectionLabel,
-          ...(classId ? { classId } : {}),
-          ...(classNameLabel ? { className: classNameLabel } : {}),
-          ...(studentId ? { studentId } : {}),
-          ...(studentName ? { studentName } : {}),
-          ...(entities && entities.length > 0 ? { entities } : {}),
-          ...(contextSummary ? { summary: contextSummary } : {}),
-        };
-
-        const savedAISettings = loadClientAISettings(userId);
-        const providerConfig = getActiveProviderRequestConfig(savedAISettings);
-        const byokKey = providerConfig.apiKey?.trim() || "";
 
         await streamContextualAIChat({
           messages: historyForApi,
@@ -422,14 +449,7 @@ export function InlineContextualAgentBar({
           locale,
           studentId: studentId ?? undefined,
           agentContext,
-          ...(byokKey
-            ? {
-                provider: providerConfig.provider,
-                model: providerConfig.model,
-                apiKey: byokKey,
-                baseUrl: providerConfig.baseUrl,
-              }
-            : {}),
+          ...byokPayload,
           signal: controller.signal,
           onToken: (delta) => {
             setTurns((prev) =>
@@ -466,18 +486,12 @@ export function InlineContextualAgentBar({
       }
     },
     [
-      activeTab,
-      classId,
-      classNameLabel,
-      contextSummary,
-      entities,
+      buildAgentContextPayload,
       isSandbox,
       locale,
       role,
-      sectionLabel,
       sessionId,
       studentId,
-      studentName,
       turns,
       usePersistentAgent,
       userId,
@@ -520,25 +534,13 @@ export function InlineContextualAgentBar({
     [onActionUpdated],
   );
 
-  const buildAgentContextPayload = useCallback((): AgentContextPayload => {
-    return {
-      role,
-      activeTab: activeTab?.trim() || sectionLabel,
-      tabLabel: sectionLabel,
-      ...(classId ? { classId } : {}),
-      ...(classNameLabel ? { className: classNameLabel } : {}),
-      ...(studentId ? { studentId } : {}),
-      ...(studentName ? { studentName } : {}),
-      ...(entities && entities.length > 0 ? { entities } : {}),
-      ...(contextSummary ? { summary: contextSummary } : {}),
-    };
-  }, [activeTab, classId, classNameLabel, contextSummary, entities, role, sectionLabel, studentId, studentName]);
-
   const handleCardActionDispatch = useCallback(
     async (card: AgentResultCard, action: AgentResultCardAction) => {
       if (onCardAction) {
-        onCardAction(card, action);
-        return;
+        const handled = onCardAction(card, action);
+        if (handled === true) {
+          return;
+        }
       }
 
       const payload =

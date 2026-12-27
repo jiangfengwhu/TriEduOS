@@ -109,12 +109,20 @@ import {
 } from "@/components/ui/table";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
-import { LooseleafSectionSkeleton, useSandboxWriteGuard } from "./shared";
+import {
+  handleTeacherAgentCardAction,
+  LooseleafSectionSkeleton,
+  shouldRefreshOnAgentActionUpdate,
+  useSandboxWriteGuard,
+  type TeacherTabId,
+} from "./shared";
 
 export interface TeacherClassesViewProps {
   initialClasses: SchoolClassSummary[];
   selectedClassId: string;
   onSelectClassId: (classId: string) => void;
+  currentUserId?: string;
+  onNavigateTab?: (tab: TeacherTabId) => void;
   onRefreshWorkspace?: () => void;
 }
 
@@ -134,6 +142,8 @@ export function TeacherClassesView({
   initialClasses,
   selectedClassId,
   onSelectClassId,
+  currentUserId,
+  onNavigateTab,
   onRefreshWorkspace,
 }: TeacherClassesViewProps) {
   const { guardWrite } = useSandboxWriteGuard();
@@ -940,6 +950,22 @@ export function TeacherClassesView({
       <InlineContextualAgentBar
         role="teacher"
         sectionLabel="班级花名册"
+        activeTab="classes"
+        classId={activeClass?.id ?? null}
+        classNameLabel={activeClass?.className}
+        userId={currentUserId || null}
+        entities={
+          activeClass
+            ? [
+                {
+                  type: "class",
+                  id: activeClass.id,
+                  label: activeClass.className,
+                  ...(activeClass.subject ? { sublabel: activeClass.subject } : {}),
+                },
+              ]
+            : []
+        }
         contextSummary={
           activeClass
             ? `当前班级：${activeClass.className}（${students.length} 名学生，${studyGroups.length} 个分层小组）`
@@ -949,6 +975,15 @@ export function TeacherClassesView({
           "帮我按基础/进阶/挑战三层为本班设计一套分组合作学习规则",
           "起草一份开学初发给家长的班级邀请码使用说明",
         ]}
+        onCardAction={(card, action) => handleTeacherAgentCardAction(card, action, onNavigateTab)}
+        onActionUpdated={(action) => {
+          if (shouldRefreshOnAgentActionUpdate(action)) {
+            if (activeClass?.id) {
+              void loadRoster(activeClass.id);
+            }
+            onRefreshWorkspace?.();
+          }
+        }}
       />
 
       {/* 创建 / 编辑班级 Dialog */}

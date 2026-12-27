@@ -3148,8 +3148,13 @@ export function archiveAgentSessionApi(
 export function createAgentRunApi(
   payload: CreateAgentRunRequest,
 ): Promise<CreateAgentRunResponse> {
+  const headers: Record<string, string> = {};
+  if (payload.apiKey && payload.apiKey.trim()) {
+    headers["X-AI-BYOK"] = "1";
+  }
   return requestJson<CreateAgentRunResponse>("/agent/runs", {
     method: "POST",
+    headers,
     body: JSON.stringify(payload),
   });
 }
