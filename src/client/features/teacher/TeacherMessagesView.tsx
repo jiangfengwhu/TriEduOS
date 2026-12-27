@@ -1,0 +1,733 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  ArrowLeft,
+  BellRing,
+  CheckCheck,
+  Mail,
+  Megaphone,
+  Pin,
+  Plus,
+  Search,
+  Send,
+  Trash2,
+  Undo2,
+  Users,
+} from "lucide-react";
+import type {
+  AnnouncementItem,
+  AnnouncementReceiptsResponse,
+  HomeSchoolContactParent,
+  HomeSchoolThreadMessage,
+  SchoolClassSummary,
+} from "@shared/types";
+import {
+  createAnnouncement,
+  createBatchIdempotencyKey,
+  deleteAnnouncement,
+  fetchAnnouncementReceipts,
+  fetchTeacherMessageThreads,
+  fetchTeacherThreadMessages,
+  listAnnouncements,
+  recallMessageApi,
+  remindAnnouncementUnread,
+  sendTeacherBatchMessagesApi,
+  sendTeacherThreadMessageApi,
+  toggleAnnouncementPin,
+  updateAnnouncement,
+} from "@/api";
+import { InlineContextualAgentBar } from "@/features/agent/InlineContextualAgentBar";
+import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { Badge } from "@/components/ui/badge";
+import { Bubble, BubbleContent, BubbleGroup } from "@/components/ui/bubble";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  MessageScroller,
+  MessageScrollerButton,
+  MessageScrollerContent,
+  MessageScrollerItem,
+  MessageScrollerProvider,
+  MessageScrollerViewport,
+} from "@/components/ui/message-scroller";
+import { Paper } from "@/components/ui/paper";
+import {
+  PromptInput,
+  PromptInputBody,
+  PromptInputFooter,
+  PromptInputSubmit,
+  PromptInputTextarea,
+  PromptInputTools,
+} from "@/components/ui/prompt-input";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import { Separator } from "@/components/ui/separator";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
+import { toast } from "@/components/ui/sonner";
+import { Stamp } from "@/components/ui/stamp";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Textarea } from "@/components/ui/textarea";
+import { ClassContextBar, formatShortDate, useSandboxWriteGuard } from "./shared";
+
+export interface TeacherMessagesViewProps {
+  classes: SchoolClassSummary[];
+  initialAnnouncements: AnnouncementItem[];
+  currentUserId: string;
+  selectedClassId: string;
+  onSelectClassId: (classId: string) => void;
+}
+
+export function TeacherMessagesView({
+  classes,
+  initialAnnouncements,
+  currentUserId,
+  selectedClassId,
+  onSelectClassId,
+}: TeacherMessagesViewProps) {
+  const { guardWrite } = useSandboxWriteGuard();
+  const activeClass = useMemo(
+    () => classes.find((c) => c.id === selectedClassId) ?? classes[0] ?? null,
+    [classes, selectedClassId],
+  );
+
+  // Direct Messages State
+  const [contacts, setContacts] = useState<HomeSchoolContactParent[]>([]);
+  const [searchContact, setSearchContact] = useState("");
+  const [activeContact, setActiveContact] = useState<HomeSchoolContactParent | null>(null);
+  const [mobileShowDetail, setMobileShowDetail] = useState(false);
+  const [threadMessages, setThreadMessages] = useState<HomeSchoolThreadMessage[]>([]);
+  const [messageDraft, setMessageDraft] = useState("");
+  const [sendingMsg, setSendingMsg] = useState(false);
+
+  // Batch Notify Dialog
+  const [batchOpen, setBatchOpen] = useState(false);
+  const [batchBody, setBatchBody] = useState("");
+  const [sendingBatch, setSendingBatch] = useState(false);
+
+  // Announcements State
+  const [announcements, setAnnouncements] = useState<AnnouncementItem[]>(initialAnnouncements);
+  const [annDialogOpen, setAnnDialogOpen] = useState(false);
+  const [editingAnn, setEditingAnn] = useState<AnnouncementItem | null>(null);
+  const [annTitle, setAnnTitle] = useState("");
+  const [annBody, setAnnBody] = useState("");
+  const [savingAnn, setSavingAnn] = useState(false);
+
+  // Receipts Sheet
+  const [receiptsOpen, setReceiptsOpen] = useState(false);
+  const [receiptsData, setReceiptsData] = useState<AnnouncementReceiptsResponse | null>(null);
+  const [receiptsTitle, setReceiptsTitle] = useState("");
+
+  const loadData = useCallback(async () => {
+    const [threadsRes, annRes] = await Promise.allSettled([
+      fetchTeacherMessageThreads(activeClass?.id),
+      listAnnouncements(activeClass?.id),
+    ]);
+    if (threadsRes.status === "fulfilled") {
+      const list = threadsRes.value.contacts ?? [];
+      setContacts(list);
+      if (list.length > 0 && !activeContact) {
+        setActiveContact(list[0]);
+      }
+    }
+    if (annRes.status === "fulfilled") {
+      setAnnouncements(annRes.value.announcements ?? []);
+    }
+  }, [activeClass?.id, activeContact]);
+
+  useEffect(() => {
+    void loadData();
+  }, [loadData]);
+
+  const loadThread = useCallback(async (contact: HomeSchoolContactParent) => {
+    try {
+      const res = await fetchTeacherThreadMessages(contact.studentId, contact.parentId);
+      setThreadMessages(res.messages ?? []);
+    } catch {
+      setThreadMessages([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeContact) {
+      void loadThread(activeContact);
+    }
+  }, [activeContact, loadThread]);
+
+  const filteredContacts = useMemo(() => {
+    const q = searchContact.trim().toLowerCase();
+    if (!q) return contacts;
+    return contacts.filter(
+      (c) =>
+        c.parentName.toLowerCase().includes(q) ||
+        c.studentName.toLowerCase().includes(q) ||
+        c.className.toLowerCase().includes(q),
+    );
+  }, [contacts, searchContact]);
+
+  const handleSendDirect = async (rawText: string) => {
+    const body = rawText.trim();
+    if (!body || !activeContact) return;
+    if (!guardWrite("发送家校书信")) return;
+    setSendingMsg(true);
+    try {
+      const res = await sendTeacherThreadMessageApi(activeContact.studentId, activeContact.parentId, {
+        body,
+        classId: activeContact.classId || activeClass?.id,
+      });
+      setThreadMessages((prev) => [...prev, res.message]);
+      setMessageDraft("");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "发送书信失败");
+    } finally {
+      setSendingMsg(false);
+    }
+  };
+
+  const handleRecallMessage = async (msgId: string) => {
+    if (!guardWrite("撤回家校消息")) return;
+    try {
+      await recallMessageApi(msgId);
+      setThreadMessages((prev) =>
+        prev.map((m) => (m.id === msgId ? { ...m, isRecalled: true, body: "（已撤回一条消息）" } : m)),
+      );
+      toast.success("已撤回消息");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "撤回失败");
+    }
+  };
+
+  const handleBatchSend = async () => {
+    if (!batchBody.trim() || contacts.length === 0) return;
+    if (!guardWrite("批量发送家校通知")) return;
+    setSendingBatch(true);
+    try {
+      const res = await sendTeacherBatchMessagesApi({
+        idempotencyKey: createBatchIdempotencyKey(),
+        subjectTemplate: `${activeClass?.className ?? "班级"}家校通知`,
+        bodyTemplate: batchBody.trim(),
+        recipients: contacts.map((c) => ({
+          studentId: c.studentId,
+          parentId: c.parentId,
+        })),
+      });
+      toast.success(`已向 ${res.sentCount ?? contacts.length} 位家长批量发送通知`);
+      setBatchBody("");
+      setBatchOpen(false);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "批量发送失败");
+    } finally {
+      setSendingBatch(false);
+    }
+  };
+
+  const openCreateAnnouncement = () => {
+    setEditingAnn(null);
+    setAnnTitle("");
+    setAnnBody("");
+    setAnnDialogOpen(true);
+  };
+
+  const openEditAnnouncement = (ann: AnnouncementItem) => {
+    setEditingAnn(ann);
+    setAnnTitle(ann.titleZh);
+    setAnnBody(ann.bodyZh);
+    setAnnDialogOpen(true);
+  };
+
+  const handleSaveAnnouncement = async () => {
+    if (!guardWrite(editingAnn ? "编辑班级公告" : "发布班级公告")) return;
+    if (!annTitle.trim() || !annBody.trim()) {
+      toast.error("请填写公告标题和正文");
+      return;
+    }
+    setSavingAnn(true);
+    try {
+      if (editingAnn) {
+        await updateAnnouncement(editingAnn.id, {
+          titleZh: annTitle.trim(),
+          titleEn: annTitle.trim(),
+          bodyZh: annBody.trim(),
+          bodyEn: annBody.trim(),
+        });
+        toast.success("已更新班级公告");
+      } else {
+        await createAnnouncement({
+          classId: activeClass?.id,
+          titleZh: annTitle.trim(),
+          titleEn: annTitle.trim(),
+          bodyZh: annBody.trim(),
+          bodyEn: annBody.trim(),
+          audience: "parents",
+          priority: "normal",
+        });
+        toast.success("已发布班级公告");
+      }
+      setAnnDialogOpen(false);
+      await loadData();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "保存公告失败");
+    } finally {
+      setSavingAnn(false);
+    }
+  };
+
+  const openReceiptsSheet = async (ann: AnnouncementItem) => {
+    setReceiptsTitle(ann.titleZh);
+    setReceiptsOpen(true);
+    setReceiptsData(null);
+    try {
+      const res = await fetchAnnouncementReceipts(ann.id);
+      setReceiptsData(res);
+    } catch {
+      setReceiptsData(null);
+    }
+  };
+
+  const handleRemindUnread = async (annId: string) => {
+    if (!guardWrite("催读未读家长")) return;
+    try {
+      const res = await remindAnnouncementUnread(annId);
+      toast.success(`已向 ${res.remindedCount ?? 0} 位未读家长发送提醒`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "提醒失败");
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-6">
+      <ClassContextBar
+        classes={classes}
+        selectedClassId={selectedClassId}
+        onSelectClassId={onSelectClassId}
+        extra={
+          <>
+            <Button type="button" size="sm" variant="outline" onClick={() => setBatchOpen(true)}>
+              <Users className="size-4" />
+              <span>批量通知家长</span>
+            </Button>
+            <Button type="button" size="sm" onClick={openCreateAnnouncement}>
+              <Plus className="size-4" />
+              <span>发布班级公告</span>
+            </Button>
+          </>
+        }
+      />
+
+      <Tabs defaultValue="letters" className="w-full">
+        <TabsList>
+          <TabsTrigger value="letters" className="gap-1.5">
+            <Mail className="size-4" />
+            <span>家校书信 ({contacts.length})</span>
+          </TabsTrigger>
+          <TabsTrigger value="announcements" className="gap-1.5">
+            <Megaphone className="size-4" />
+            <span>班级公告 ({announcements.length})</span>
+          </TabsTrigger>
+        </TabsList>
+
+        {/* 家校书信 Master-Detail */}
+        <TabsContent value="letters" className="mt-4">
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+            {/* 左栏联系人活页目录 */}
+            <div className={`${mobileShowDetail ? "hidden lg:block" : "block"} lg:col-span-4`}>
+              <Paper stock="index-card" seed="msg-contacts-dir" className="flex h-[560px] flex-col p-4">
+                <div className="relative mb-3">
+                  <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-muted" />
+                  <Input
+                    value={searchContact}
+                    onChange={(e) => setSearchContact(e.target.value)}
+                    placeholder="搜索家长或学生姓名..."
+                    className="pl-9"
+                  />
+                </div>
+                <ScrollArea className="flex-1 pr-1">
+                  {filteredContacts.length === 0 ? (
+                    <Empty seed="contacts-empty">
+                      <EmptyHeader>
+                        <EmptyTitle>暂无联系人</EmptyTitle>
+                        <EmptyDescription>家长绑定学生后将自动出现在此活页通讯录。</EmptyDescription>
+                      </EmptyHeader>
+                    </Empty>
+                  ) : (
+                    <div className="flex flex-col gap-2">
+                      {filteredContacts.map((c) => {
+                        const selected =
+                          activeContact?.parentId === c.parentId &&
+                          activeContact?.studentId === c.studentId;
+                        return (
+                          <button
+                            key={`${c.studentId}-${c.parentId}`}
+                            type="button"
+                            onClick={() => {
+                              setActiveContact(c);
+                              setMobileShowDetail(true);
+                            }}
+                            className={`flex items-start gap-2.5 rounded-sm border p-3 text-left ${
+                              selected
+                                ? "border-ink-you bg-paper-shade/80"
+                                : "border-line-soft bg-paper/70 hover:bg-paper-shade/50"
+                            }`}
+                          >
+                            <Avatar className="size-8 shrink-0">
+                              <AvatarFallback>{c.parentName.slice(0, 2)}</AvatarFallback>
+                            </Avatar>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center justify-between gap-1">
+                                <span className="truncate font-hand text-sm font-bold text-ink">
+                                  {c.parentName}
+                                </span>
+                                {c.unreadCount > 0 ? (
+                                  <Stamp
+                                    text={`未读${c.unreadCount}`}
+                                    shape="rect"
+                                    ink="red"
+                                    w={48}
+                                    h={18}
+                                    seed={`unr-${c.parentId}`}
+                                  />
+                                ) : null}
+                              </div>
+                              <p className="truncate text-xs text-ink-muted">
+                                {c.studentName}家长 · {c.className}
+                              </p>
+                              {c.lastMessagePreview ? (
+                                <p className="mt-1 truncate text-xs text-ink-soft">
+                                  {c.lastMessagePreview}
+                                </p>
+                              ) : null}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </ScrollArea>
+              </Paper>
+            </div>
+
+            {/* 右栏纸质信笺对话区 */}
+            <div className={`${mobileShowDetail ? "block" : "hidden lg:block"} lg:col-span-8`}>
+              <Paper stock="paper" rules="ruled" seed="msg-letter-pane" className="flex h-[560px] flex-col p-4 sm:p-5">
+                {!activeContact ? (
+                  <Empty seed="letter-select-empty" className="m-auto">
+                    <EmptyHeader>
+                      <EmptyTitle>选择一位家长开始书信沟通</EmptyTitle>
+                      <EmptyDescription>从左侧活页通讯录点选联系人，随时同步学习亮点与关怀。</EmptyDescription>
+                    </EmptyHeader>
+                  </Empty>
+                ) : (
+                  <>
+                    <div className="flex items-center justify-between gap-2 pb-3">
+                      <div className="flex items-center gap-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="lg:hidden"
+                          onClick={() => setMobileShowDetail(false)}
+                        >
+                          <ArrowLeft className="size-4" />
+                          <span>返回列表</span>
+                        </Button>
+                        <div>
+                          <h3 className="font-hand text-lg font-bold text-ink">
+                            致 {activeContact.parentName}（{activeContact.studentName}家长）
+                          </h3>
+                          <p className="text-xs text-ink-muted">{activeContact.className}</p>
+                        </div>
+                      </div>
+                      <Badge variant="outline">纸质信笺</Badge>
+                    </div>
+                    <Separator />
+
+                    <div className="my-3 min-h-0 flex-1">
+                      <MessageScrollerProvider>
+                        <MessageScroller className="relative h-full pr-1">
+                          <MessageScrollerViewport>
+                            <MessageScrollerContent className="flex flex-col gap-3 py-2">
+                              {threadMessages.length === 0 ? (
+                                <p className="py-8 text-center text-sm text-ink-muted">
+                                  暂无书信往来，写下第一句温暖问候吧。
+                                </p>
+                              ) : (
+                                threadMessages.map((msg) => {
+                                  const isMine = msg.senderId === currentUserId || msg.senderRole === "teacher";
+                                  return (
+                                    <MessageScrollerItem key={msg.id}>
+                                      <BubbleGroup>
+                                        <Bubble
+                                          align={isMine ? "end" : "start"}
+                                          variant={isMine ? "secondary" : "tinted"}
+                                          shape={isMine ? "cloud" : "note"}
+                                        >
+                                          <BubbleContent className="space-y-1">
+                                            <p className="whitespace-pre-wrap text-sm">{msg.body}</p>
+                                            <div className="flex items-center justify-between gap-3 text-xs text-ink-muted">
+                                              <span>{formatShortDate(msg.createdAt)}</span>
+                                              {isMine && !msg.isRecalled ? (
+                                                <button
+                                                  type="button"
+                                                  onClick={() => void handleRecallMessage(msg.id)}
+                                                  className="inline-flex items-center gap-0.5 hover:text-red"
+                                                >
+                                                  <Undo2 className="size-3" />
+                                                  <span>撤回</span>
+                                                </button>
+                                              ) : null}
+                                            </div>
+                                          </BubbleContent>
+                                        </Bubble>
+                                      </BubbleGroup>
+                                    </MessageScrollerItem>
+                                  );
+                                })
+                              )}
+                            </MessageScrollerContent>
+                          </MessageScrollerViewport>
+                          <MessageScrollerButton />
+                        </MessageScroller>
+                      </MessageScrollerProvider>
+                    </div>
+
+                    <PromptInput
+                      value={messageDraft}
+                      onValueChange={setMessageDraft}
+                      status={sendingMsg ? "submitted" : "ready"}
+                      onSubmit={(val) => void handleSendDirect(val)}
+                      stock="slip"
+                      seed="teacher-msg-input"
+                      className="w-full"
+                    >
+                      <PromptInputBody>
+                        <PromptInputTextarea placeholder="写一封温暖简洁的家校信笺（Enter 发送）..." />
+                      </PromptInputBody>
+                      <PromptInputFooter>
+                        <PromptInputTools>
+                          <span className="text-xs text-ink-muted">家校加密书信 · 支持消息撤回</span>
+                        </PromptInputTools>
+                        <PromptInputSubmit />
+                      </PromptInputFooter>
+                    </PromptInput>
+                  </>
+                )}
+              </Paper>
+            </div>
+          </div>
+        </TabsContent>
+
+        {/* 班级公告 */}
+        <TabsContent value="announcements" className="mt-4">
+          <Paper stock="paper" rules="ruled" seed="ann-board-paper" className="space-y-4 p-5">
+            {announcements.length === 0 ? (
+              <Empty seed="ann-empty">
+                <EmptyHeader>
+                  <EmptyTitle>暂无班级公告</EmptyTitle>
+                  <EmptyDescription>点击右上角「发布班级公告」，支持置顶、家长已读回执与一键催读。</EmptyDescription>
+                </EmptyHeader>
+              </Empty>
+            ) : (
+              <div className="flex flex-col gap-3">
+                {announcements.map((ann) => (
+                  <Paper key={ann.id} stock="slip" edge="cut" tilt={false} seed={`ann-card-${ann.id}`} className="p-4">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h3 className="font-hand text-lg font-bold text-ink">{ann.titleZh}</h3>
+                          {ann.isPinned ? (
+                            <Stamp text="置顶" shape="rect" ink="red" w={44} h={20} seed={`pin-${ann.id}`} />
+                          ) : null}
+                        </div>
+                        <p className="text-xs text-ink-muted">发布于 {formatShortDate(ann.publishedAt)}</p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Button type="button" size="sm" variant="outline" onClick={() => void openReceiptsSheet(ann)}>
+                          <CheckCheck className="size-3.5" />
+                          <span>已读回执</span>
+                        </Button>
+                        <Button type="button" size="sm" variant="ghost" onClick={() => void handleRemindUnread(ann.id)}>
+                          <BellRing className="size-3.5" />
+                          <span>催读</span>
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => {
+                            if (!guardWrite("切换公告置顶")) return;
+                            void toggleAnnouncementPin(ann.id, !ann.isPinned).then(() => loadData());
+                          }}
+                        >
+                          <Pin className="size-3.5" />
+                        </Button>
+                        <Button type="button" size="sm" variant="ghost" onClick={() => openEditAnnouncement(ann)}>
+                          编辑
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="text-red"
+                          onClick={() => {
+                            if (!guardWrite("删除公告")) return;
+                            void deleteAnnouncement(ann.id).then(() => {
+                              toast.success("已移入回收站");
+                              void loadData();
+                            });
+                          }}
+                        >
+                          <Trash2 className="size-3.5" />
+                        </Button>
+                      </div>
+                    </div>
+                    <p className="mt-2 whitespace-pre-wrap text-sm leading-relaxed text-ink-soft">
+                      {ann.bodyZh}
+                    </p>
+                  </Paper>
+                ))}
+              </div>
+            )}
+          </Paper>
+        </TabsContent>
+      </Tabs>
+
+      <InlineContextualAgentBar
+        role="teacher"
+        sectionLabel="家校书信与公告"
+        contextSummary={`当前班级：${activeClass?.className ?? ""} · ${contacts.length} 位家长联系人 · ${announcements.length} 条公告`}
+        quickPrompts={[
+          "帮我润色一封表扬学生近期数学进步的家校书信",
+          "起草一份期中复习周家长配合事项班级公告",
+        ]}
+      />
+
+      {/* 发布 / 编辑公告 Dialog */}
+      <Dialog open={annDialogOpen} onOpenChange={setAnnDialogOpen}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>{editingAnn ? "编辑班级公告" : "发布班级公告"}</DialogTitle>
+            <DialogDescription>公告发布后将自动开启家长已读回执统计。</DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-3 py-2">
+            <div className="grid gap-1.5">
+              <Label htmlFor="ann-title">公告标题</Label>
+              <Input
+                id="ann-title"
+                value={annTitle}
+                onChange={(e) => setAnnTitle(e.target.value)}
+                placeholder="例如：本周五下午家长开放日流程安排"
+              />
+            </div>
+            <div className="grid gap-1.5">
+              <Label htmlFor="ann-body">公告正文</Label>
+              <Textarea
+                id="ann-body"
+                rows={5}
+                value={annBody}
+                onChange={(e) => setAnnBody(e.target.value)}
+                placeholder="请清晰写明时间、地点及需要家长配合的事项..."
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setAnnDialogOpen(false)}>
+              取消
+            </Button>
+            <Button type="button" disabled={savingAnn} onClick={() => void handleSaveAnnouncement()}>
+              {savingAnn ? "发布中..." : "确认发布"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* 批量通知家长 Dialog */}
+      <Dialog open={batchOpen} onOpenChange={setBatchOpen}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>批量发送家校通知 ({contacts.length} 位家长)</DialogTitle>
+            <DialogDescription>将以独立私信形式发送给当前班级的每位已绑定家长，彼此互不可见。</DialogDescription>
+          </DialogHeader>
+          <Textarea
+            rows={5}
+            value={batchBody}
+            onChange={(e) => setBatchBody(e.target.value)}
+            placeholder="各位家长好，提醒孩子今晚带齐圆规和直尺，明天课堂进行几何作图探究..."
+          />
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setBatchOpen(false)}>
+              取消
+            </Button>
+            <Button type="button" disabled={sendingBatch || !batchBody.trim()} onClick={() => void handleBatchSend()}>
+              <Send className="size-3.5" />
+              <span>{sendingBatch ? "发送中..." : "批量发送"}</span>
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* 公告已读回执统计 Sheet */}
+      <Sheet open={receiptsOpen} onOpenChange={setReceiptsOpen}>
+        <SheetContent side="right" className="w-full overflow-y-auto sm:max-w-md">
+          <SheetHeader>
+            <SheetTitle>已读回执统计</SheetTitle>
+            <SheetDescription>{receiptsTitle}</SheetDescription>
+          </SheetHeader>
+          <div className="mt-5 space-y-4">
+            {!receiptsData ? (
+              <p className="text-sm text-ink-muted">正在加载已读回执明细...</p>
+            ) : (
+              <>
+                <div className="flex items-center gap-3">
+                  <Badge variant="secondary" className="tabular-nums">
+                    已确认 {receiptsData.acknowledgedCount} / {receiptsData.targetParentCount}
+                  </Badge>
+                </div>
+                <Separator />
+                <div className="space-y-2">
+                  <p className="font-hand text-sm font-bold text-ink">
+                    未读家长 ({receiptsData.unacknowledged?.length ?? 0})
+                  </p>
+                  {(receiptsData.unacknowledged ?? []).length === 0 ? (
+                    <p className="text-xs text-green">全班家长均已签收回执！</p>
+                  ) : (
+                    receiptsData.unacknowledged.map((u) => (
+                      <div key={u.parentId} className="flex items-center justify-between rounded-sm border border-line-soft px-3 py-2 text-xs">
+                        <span>{u.parentName}（{(u.studentNames ?? []).join("、")}家长）</span>
+                        <Badge variant="outline">未读</Badge>
+                      </div>
+                    ))
+                  )}
+                </div>
+                <Separator />
+                <div className="space-y-2">
+                  <p className="font-hand text-sm font-bold text-ink">
+                    已签收家长 ({receiptsData.acknowledged?.length ?? 0})
+                  </p>
+                  {(receiptsData.acknowledged ?? []).map((a) => (
+                    <div key={a.parentId} className="flex items-center justify-between rounded-sm border border-line-soft px-3 py-2 text-xs">
+                      <span>{a.parentName}（{(a.studentNames ?? []).join("、")}家长）</span>
+                      <span className="text-ink-muted">{formatShortDate(a.acknowledgedAt)}</span>
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+        </SheetContent>
+      </Sheet>
+    </div>
+  );
+}

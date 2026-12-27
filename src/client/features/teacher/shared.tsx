@@ -1,0 +1,133 @@
+import { useCallback } from "react";
+import { Lock, School } from "lucide-react";
+import type { SchoolClassSummary } from "@shared/types";
+import { useIsSandbox } from "@/core";
+import { Badge } from "@/components/ui/badge";
+import { Paper } from "@/components/ui/paper";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
+import { toast } from "@/components/ui/sonner";
+
+export type TeacherTabId =
+  | "overview"
+  | "classes"
+  | "lesson-prep"
+  | "assignments"
+  | "gradebook"
+  | "timetable"
+  | "toolkit"
+  | "messages"
+  | "system";
+
+export function useSandboxWriteGuard() {
+  const isSandbox = useIsSandbox();
+
+  const guardWrite = useCallback(
+    (actionLabel = "此操作"): boolean => {
+      if (!isSandbox) return true;
+      toast.warning(`当前为 30 秒只读沙盒模式（SANDBOX_READ_ONLY），已拦截「${actionLabel}」。请登录正式教师账号后继续。`);
+      return false;
+    },
+    [isSandbox],
+  );
+
+  return { isSandbox, guardWrite };
+}
+
+export function formatShortDate(value?: string | null): string {
+  if (!value) return "未设置";
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return value.slice(0, 16);
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  const h = String(d.getHours()).padStart(2, "0");
+  const min = String(d.getMinutes()).padStart(2, "0");
+  return `${m}-${day} ${h}:${min}`;
+}
+
+export function formatDateOnly(value?: string | null): string {
+  if (!value) return new Date().toISOString().slice(0, 10);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return value.slice(0, 10);
+  return d.toISOString().slice(0, 10);
+}
+
+export function ClassContextBar({
+  classes,
+  selectedClassId,
+  onSelectClassId,
+  extra,
+}: {
+  classes: SchoolClassSummary[];
+  selectedClassId: string;
+  onSelectClassId: (classId: string) => void;
+  extra?: React.ReactNode;
+}) {
+  const isSandbox = useIsSandbox();
+  const currentClass = classes.find((c) => c.id === selectedClassId) ?? classes[0];
+
+  return (
+    <Paper
+      stock="slip"
+      edge="cut"
+      tilt={false}
+      seed="teacher-class-context-bar"
+      className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+    >
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="flex items-center gap-1.5 text-sm font-bold text-ink">
+          <School className="size-4 text-ink-you" />
+          <span>当前授课班级</span>
+        </div>
+        {classes.length > 0 ? (
+          <Select value={currentClass?.id ?? ""} onValueChange={onSelectClassId}>
+            <SelectTrigger className="w-56" aria-label="切换当前授课班级">
+              <SelectValue placeholder="选择班级" />
+            </SelectTrigger>
+            <SelectContent>
+              {classes.map((cls) => (
+                <SelectItem key={cls.id} value={cls.id}>
+                  {cls.className} · {cls.subject || "综合"}（{cls.studentCount}人）
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        ) : (
+          <Badge variant="outline">暂无班级</Badge>
+        )}
+        {isSandbox ? (
+          <Badge variant="secondary" className="gap-1 text-xs">
+            <Lock className="size-3" />
+            只读沙盒预览
+          </Badge>
+        ) : null}
+      </div>
+      {extra ? <div className="flex flex-wrap items-center gap-2">{extra}</div> : null}
+    </Paper>
+  );
+}
+
+export function LooseleafSectionSkeleton({ rows = 3 }: { rows?: number }) {
+  return (
+    <Paper stock="paper" seed="teacher-skeleton-sheet" className="space-y-4 p-6">
+      <Skeleton className="h-7 w-52" />
+      <Skeleton className="h-4 w-80 max-w-full" />
+      <div className="grid grid-cols-1 gap-4 pt-2 sm:grid-cols-2 lg:grid-cols-3">
+        {Array.from({ length: rows }).map((_, i) => (
+          <div key={i} className="space-y-2.5 rounded-sm border border-line-soft p-4">
+            <Skeleton className="h-5 w-36" />
+            <Skeleton className="h-4 w-full" />
+            <Skeleton className="h-4 w-2/3" />
+          </div>
+        ))}
+      </div>
+    </Paper>
+  );
+}

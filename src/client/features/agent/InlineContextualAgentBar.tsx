@@ -4,7 +4,6 @@ import type { WorkspaceRole } from "@shared/types";
 import { streamContextualAIChat, useIsSandbox } from "@/core";
 import { Bubble, BubbleContent, BubbleGroup } from "@/components/ui/bubble";
 import { Button } from "@/components/ui/button";
-import { Callout } from "@/components/ui/callout";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import {
   MessageScroller,
@@ -29,6 +28,8 @@ export interface InlineContextualAgentBarProps {
   role: WorkspaceRole;
   sectionLabel: string;
   contextSummary?: string;
+  quickPrompts?: string[];
+  defaultExpanded?: boolean;
 }
 
 interface ChatTurn {
@@ -59,16 +60,20 @@ export function InlineContextualAgentBar({
   role,
   sectionLabel,
   contextSummary,
+  quickPrompts: customQuickPrompts,
+  defaultExpanded = true,
 }: InlineContextualAgentBarProps) {
   const isSandbox = useIsSandbox();
-  const [expanded, setExpanded] = useState(true);
+  const [expanded, setExpanded] = useState(defaultExpanded);
   const [draft, setDraft] = useState("");
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [status, setStatus] = useState<"ready" | "submitted" | "streaming" | "error">("ready");
   const [errorText, setErrorText] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
-  const quickPrompts = ROLE_QUICK_PROMPTS[role];
+  const quickPrompts = customQuickPrompts && customQuickPrompts.length > 0
+    ? customQuickPrompts
+    : ROLE_QUICK_PROMPTS[role];
 
   const handleStop = useCallback(() => {
     abortRef.current?.abort();
@@ -162,6 +167,7 @@ export function InlineContextualAgentBar({
       seed={`inline-agent-${role}`}
       className="w-full p-4 sm:p-5"
       aria-label="嵌入式上下文 AI 助教条"
+      data-inline-contextual-ai="true"
     >
       <Collapsible open={expanded} onOpenChange={setExpanded}>
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -217,11 +223,9 @@ export function InlineContextualAgentBar({
 
         <CollapsibleContent className="mt-3 space-y-3">
           {contextSummary ? (
-            <div className="flex flex-wrap items-center gap-2 text-sm text-ink-you">
-              <Callout direction="right" tone="blue" arrow={false} className="max-w-none whitespace-normal text-sm">
-                当前上下文：{contextSummary}
-              </Callout>
-            </div>
+            <p className="w-full rounded-sm border border-line-soft bg-paper-shade/40 px-3 py-1.5 font-hand text-sm text-ink-you">
+              当前上下文：{contextSummary}
+            </p>
           ) : null}
 
           <div className="flex flex-wrap gap-2" aria-label="快捷上下文提问">
