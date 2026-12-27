@@ -88,13 +88,26 @@ function Paper({
   const drawn = !isCutEdge(requested) || (curl && !calm)
   const shadowKind = shadow === "stock" ? undefined : shadow
   const sheetParams = React.useMemo(() => ({ stock: S.name, edge: requested, chamfer: curl && !calm ? CURL : undefined, shadow: shadowKind }), [S.name, requested, curl, calm, shadowKind])
-  const { hostRef, hostProps, node, seed } = useInkFaces({ recipe: sheetRecipe, params: sheetParams, kind: "sheet", size: drawn ? size : undefined, seed: seedProp })
+  const { hostRef, hostProps, node, seed } = useInkFaces({
+    recipe: sheetRecipe,
+    params: sheetParams,
+    kind: "sheet",
+    size: drawn ? size : undefined,
+    seed: seedProp,
+    enabled: drawn,
+  })
   const merged = useMergedRef<HTMLElement>(drawn ? hostRef : undefined, ref)
   const ready = drawn && node !== null
 
   const ruleName: RuleName = rules ?? S.rules
   const handRules = ruleName === "ruled-hand" && !calm
-  const hand = useInk({ recipe: handRulesRecipe, params: S.name === "pad" ? HAND_RULE_PAD : HAND_RULE_RULED, kind: "rules", seed: `${seed}|rules` })
+  const hand = useInk({
+    recipe: handRulesRecipe,
+    params: S.name === "pad" ? HAND_RULE_PAD : HAND_RULE_RULED,
+    kind: "rules",
+    seed: `${seed}|rules`,
+    enabled: handRules,
+  })
   const layer = React.useMemo(() => rulesLayer(ruleName === "ruled-hand" ? (calm ? "ruled" : "none") : ruleName, { calm }), [ruleName, calm])
   const handOffset = ruleGeometry("ruled", { calm }).offset
   const deg = tilt === false ? 0 : typeof tilt === "number" ? tilt : tiltFor(seed, S.tilt * (RULED.has(ruleName) ? 0.45 : 1))

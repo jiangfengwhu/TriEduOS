@@ -202,23 +202,27 @@ function scheduleInitialRead(el: Element, cb: SizeCallback): () => void {
   }
 }
 
-export function useInkBox(o: { size?: readonly [number, number] } = {}): { ref: React.RefCallback<Element>; box: Box | null } {
-  const [box, setBox] = React.useState<Box | null>(() => (o.size ? bucketBox(o.size[0], o.size[1]) : null))
-  const ref = React.useCallback((el: Element | null) => {
-    if (!el) return
-    const applySize: SizeCallback = (w, h) => {
-      if (!(w > 0 && h > 0)) return
-      const b = bucketBox(w, h)
-      setBox((prev) => (prev && prev.w === b.w && prev.h === b.h ? prev : b))
-    }
-    const cancelInitial = scheduleInitialRead(el, applySize)
-    const stopObserve = observe(el, applySize)
-    return () => {
-      cancelInitial()
-      stopObserve()
-    }
-  }, [])
-  return { ref, box }
+export function useInkBox(o: { size?: readonly [number, number]; enabled?: boolean } = {}): { ref: React.RefCallback<Element>; box: Box | null } {
+  const enabled = o.enabled ?? true
+  const [box, setBox] = React.useState<Box | null>(() => (enabled && o.size ? bucketBox(o.size[0], o.size[1]) : null))
+  const ref = React.useCallback(
+    (el: Element | null) => {
+      if (!enabled || !el) return
+      const applySize: SizeCallback = (w, h) => {
+        if (!(w > 0 && h > 0)) return
+        const b = bucketBox(w, h)
+        setBox((prev) => (prev && prev.w === b.w && prev.h === b.h ? prev : b))
+      }
+      const cancelInitial = scheduleInitialRead(el, applySize)
+      const stopObserve = observe(el, applySize)
+      return () => {
+        cancelInitial()
+        stopObserve()
+      }
+    },
+    [enabled],
+  )
+  return { ref, box: enabled ? box : null }
 }
 
 export interface UseInkOptions<P> {
@@ -231,11 +235,14 @@ export interface UseInkOptions<P> {
   layers?: "lazy" | "all" | readonly InkLayerName[]
   seed?: string | number
   still?: boolean
+  /** 是否启用手绘测量与渲染，默认 true；设为 false 时跳过观察器、事件监听与帧计算 */
+  enabled?: boolean
 }
 
 export interface InkHostProps {
   "data-ink-host": ""
   "data-ink-ready"?: ""
+  "data-ink-focus-layer"?: ""
 }
 
 export interface UseInkCore {
@@ -250,6 +257,11 @@ export interface UseInkCore {
 const EMPTY: readonly InkLayerName[] = []
 const HOST_PROPS_IDLE: InkHostProps = { "data-ink-host": "" }
 const HOST_PROPS_READY: InkHostProps = { "data-ink-host": "", "data-ink-ready": "" }
+const HOST_PROPS_READY_FOCUS: InkHostProps = {
+  "data-ink-host": "",
+  "data-ink-ready": "",
+  "data-ink-focus-layer": "",
+}
 
 const TRIGGERS: Partial<Record<InkLayerName, readonly string[]>> = {
   focus: ["focusin"],
@@ -272,11 +284,12 @@ function detectDir(el: Element): Dir | null {
 }
 
 export function useInkCore<P>(o: UseInkOptions<P>): UseInkCore {
+  const enabled = o.enabled ?? true
   const ctx = useInkContext()
   const seed = useInkSeed(o.seed)
   const tier = o.tier ?? ctx.tier
   const { recipe } = o
-  const { ref: boxRef, box } = useInkBox({ size: o.size })
+  const { ref: boxRef, box } = useInkBox({ size: o.size, enabled })
   const [lazyOn, setLazyOn] = React.useState<readonly InkLayerName[]>(EMPTY)
   const [seen, setSeen] = React.useState<{ dir: Dir; under: Dir } | null>(null)
   const dir = seen && (!ctx.hasProvider || seen.under === ctx.dir) ? seen.dir : ctx.dir
@@ -286,7 +299,7 @@ export function useInkCore<P>(o: UseInkOptions<P>): UseInkCore {
 
   const hostRef = React.useCallback(
     (el: HTMLElement | null) => {
-      if (!el) return
+      if (!enabled || !el) return
       const stopBox = boxRef(el)
       const cleanups: Array<() => void> = []
       if (typeof stopBox === "function") cleanups.push(stopBox)
@@ -311,25 +324,35 @@ export function useInkCore<P>(o: UseInkOptions<P>): UseInkCore {
         for (const c of cleanups) c()
       }
     },
-    [boxRef, lazyDecl, want, ctx.hasProvider, ctx.dir],
+    [enabled, boxRef, lazyDecl, want, ctx.hasProvider, ctx.dir],
   )
 
-  const eager: readonly InkLayerName[] =
-    o.layers === "all" || (o.layers === undefined && tier === "hi") ? lazyDecl : Array.isArray(o.layers) ? (o.layers as readonly InkLayerName[]) : EMPTY
-  const lazyKey = [...new Set([...eager, ...lazyOn])].sort().join(",")
-  const paramsKey = stableStringify(o.params)
+  const eager: readonly InkLayerName[] = !enabled
+    ? EMPTY
+    : o.layers === "all" || (o.layers === undefined && tier === "hi")
+      ? lazyDecl
+      : Array.isArray(o.layers)
+        ? (o.layers as readonly InkLayerName[])
+        : EMPTY
+  const lazyKey = enabled ? [...new Set([...eager, ...lazyOn])].sort().join(",") : ""
+  const paramsKey = enabled ? stableStringify(o.params) : ""
   const frame = React.useMemo(
     () =>
-      box
+      enabled && box
         ? inkFrame(recipe, {
             box, params: o.params, seed, tier, density: ctx.density, dir, knobs: ctx.knobs, pad: o.pad, paramsKey,
             lazy: lazyKey ? (lazyKey.split(",") as InkLayerName[]) : undefined,
           })
         : null,
-    [recipe, box, seed, tier, ctx.density, dir, ctx.knobs, o.pad, paramsKey, lazyKey],
+    [enabled, recipe, box, seed, tier, ctx.density, dir, ctx.knobs, o.pad, paramsKey, lazyKey],
   )
   const still = o.still ?? (ctx.density === "calm" || ctx.motion === "reduced")
-  const hostProps: InkHostProps = frame ? HOST_PROPS_READY : HOST_PROPS_IDLE
+  const hasFocusLayer = Boolean(frame && frame.layers.includes("focus"))
+  const hostProps: InkHostProps = frame
+    ? hasFocusLayer
+      ? HOST_PROPS_READY_FOCUS
+      : HOST_PROPS_READY
+    : HOST_PROPS_IDLE
   return { hostRef, hostProps, frame, box, seed, still }
 }
 

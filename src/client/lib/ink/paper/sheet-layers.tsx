@@ -79,17 +79,23 @@ export const SheetLayers = React.memo(
             )
           }
           const groups = p.groups.some(([layer]) => layer === "rest") ? p.groups : ([["rest", ""], ...p.groups] as typeof p.groups)
+          const hasRest = groups.some(([layer]) => layer === "rest")
+          const hasHover = groups.some(([layer]) => layer === "hover")
+          const hasFocus = groups.some(([layer]) => layer === "focus")
           return (
             <svg
               key={`svg${i}`}
               data-ink={kind}
               data-still={still ? "" : undefined}
+              data-has-rest={hasRest ? "" : undefined}
+              data-has-hover={hasHover ? "" : undefined}
+              data-has-focus={hasFocus ? "" : undefined}
               aria-hidden="true"
               focusable="false"
               className="pointer-events-none absolute"
               viewBox={inkViewBox(frame)}
               preserveAspectRatio="none"
-              style={{ position: "absolute", pointerEvents: "none", ...at(w / 2 + pad, h / 2 + pad, w + 2 * pad, h + 2 * pad), overflow: "visible", zIndex: -1 }}
+              style={{ position: "absolute", pointerEvents: "none", ...at(w / 2 + pad, h / 2 + pad, w + 2 * pad, h + 2 * pad), overflow: "visible", contain: "layout style", zIndex: -1 }}
             >
               {groups.map(([layer, markup]) => (
                 <g key={layer} data-layer={layer} suppressHydrationWarning dangerouslySetInnerHTML={{ __html: markup }} />
@@ -100,7 +106,11 @@ export const SheetLayers = React.memo(
       </>
     )
   },
-  (prev, next) => prev.kind === next.kind && prev.still === next.still && prev.frame.key === next.frame.key,
+  (prev, next) =>
+    prev.kind === next.kind &&
+    prev.still === next.still &&
+    prev.frame.key === next.frame.key &&
+    prev.frame.layers.length === next.frame.layers.length,
 )
 
 export function useInkFaces<P>(o: UseInkOptions<P>) {

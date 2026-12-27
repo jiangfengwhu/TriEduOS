@@ -713,7 +713,7 @@
   :where(svg[data-ink] [data-part], svg[data-ink] [data-layer="rest"]) {
     transition: translate var(--ll-dur-hover) var(--ll-ease-settle);
   }
-  svg[data-ink]:not(:has([data-layer="rest"])) :is([data-layer="disabled"], [data-layer="invalid"], [data-layer="checked"], [data-layer="indeterminate"], [data-layer="open"], [data-layer="busy"]) {
+  svg[data-ink]:not([data-has-rest]) :is([data-layer="disabled"], [data-layer="invalid"], [data-layer="checked"], [data-layer="indeterminate"], [data-layer="open"], [data-layer="busy"]) {
     opacity: 1;
     visibility: visible;
     scale: none;
@@ -734,10 +734,10 @@
         opacity var(--ll-dur-fade) var(--ll-ease-out),
         visibility 0s;
     }
-    :hover:where(:not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))) > svg[data-ink]:where(:has([data-layer="hover"]):not([data-still])) {
+    :hover:where(:not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))) > svg[data-ink]:where([data-has-hover]:not([data-still])) {
       rotate: var(--ll-hover-tilt);
     }
-    :hover:where(:not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))) > svg[data-ink]:where(:has([data-layer="hover"])) [data-part="fill"] {
+    :hover:where(:not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))) > svg[data-ink]:where([data-has-hover]) [data-part="fill"] {
       translate: calc(var(--mx, 0) * var(--ll-hover-misreg) * 1px) calc(var(--my, 0) * var(--ll-hover-misreg) * 1px);
     }
     :hover:where(:not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))) > svg[data-ink] [data-hide-on~="hover"] {
@@ -753,10 +753,10 @@
     opacity: 1;
     visibility: visible;
   }
-  [data-hover]:not([data-hover="false"]):where(:not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))) > svg[data-ink]:where(:has([data-layer="hover"]):not([data-still])) {
+  [data-hover]:not([data-hover="false"]):where(:not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))) > svg[data-ink]:where([data-has-hover]:not([data-still])) {
     rotate: var(--ll-hover-tilt);
   }
-  [data-hover]:not([data-hover="false"]):where(:not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))) > svg[data-ink]:where(:has([data-layer="hover"])) [data-part="fill"] {
+  [data-hover]:not([data-hover="false"]):where(:not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))) > svg[data-ink]:where([data-has-hover]) [data-part="fill"] {
     translate: calc(var(--mx, 0) * var(--ll-hover-misreg) * 1px) calc(var(--my, 0) * var(--ll-hover-misreg) * 1px);
   }
 
@@ -767,7 +767,7 @@
       opacity var(--ll-dur-press) var(--ll-ease-out),
       visibility 0s;
   }
-  :is(:active:where(:not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))), [data-pressed]:not([data-pressed="false"])) > svg[data-ink]:where(:has([data-layer="hover"]):not([data-still])) {
+  :is(:active:where(:not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))), [data-pressed]:not([data-pressed="false"])) > svg[data-ink]:where([data-has-hover]:not([data-still])) {
     rotate: none;
     transition: rotate var(--ll-dur-press) var(--ll-ease-out);
   }
@@ -943,12 +943,12 @@
     outline-color: transparent;
   }
   :is([data-ink-host], .ll-ink-host):focus-visible:not([data-ink-ready]),
-  :is([data-ink-host], .ll-ink-host)[data-ink-ready]:focus-visible:not(:has(> svg[data-ink] [data-layer="focus"])) {
+  :is([data-ink-host], .ll-ink-host)[data-ink-ready]:focus-visible:not([data-ink-focus-layer]) {
     outline: 2px solid var(--ll-focus);
     outline-offset: 2px;
   }
 
-  :is([data-ink-host], .ll-ink-host)[data-ink-ready]:has(> svg[data-ink] [data-layer="focus"]) > :is(input, textarea, select):focus-visible {
+  :is([data-ink-host], .ll-ink-host)[data-ink-ready][data-ink-focus-layer] > :is(input, textarea, select):focus-visible {
     outline: none;
   }
 
