@@ -7,8 +7,13 @@
 import { ACCOUNT_SYNC_STORAGE_KEY } from "./account-sync";
 import { clearMemoryAISettings } from "./ai-settings";
 import { cancelPendingChatDraftWrites } from "./chat-draft-storage";
+import {
+  clearFeatureFlagRuntimeState,
+  FEATURE_FLAGS_STORAGE_KEY,
+  FEATURE_FLAGS_STORAGE_KEY_PREFIX,
+} from "./featureFlags";
 
-export { ACCOUNT_SYNC_STORAGE_KEY };
+export { ACCOUNT_SYNC_STORAGE_KEY, FEATURE_FLAGS_STORAGE_KEY, FEATURE_FLAGS_STORAGE_KEY_PREFIX };
 
 export const AI_SETTINGS_STORAGE_KEY = "trieduos_ai_settings_v1";
 export const STUDENT_DRAFT_KEY_PREFIX = "triedu:draft:";
@@ -23,12 +28,14 @@ const SENSITIVE_LOCAL_STORAGE_PREFIXES = [
   CHAT_DRAFT_KEY_PREFIX,
   PARENT_WEEKLY_CHECKLIST_KEY_PREFIX,
   `${AI_SETTINGS_STORAGE_KEY}:`,
+  FEATURE_FLAGS_STORAGE_KEY_PREFIX,
   "trieduos_auth_",
   "triedu:auth:",
 ];
 
 const SENSITIVE_LOCAL_STORAGE_EXACT_KEYS = new Set<string>([
   AI_SETTINGS_STORAGE_KEY,
+  FEATURE_FLAGS_STORAGE_KEY,
   ACCOUNT_SYNC_STORAGE_KEY,
   "trieduos_auth_token",
   PENDING_JOIN_CODE_SESSION_KEY,
@@ -65,6 +72,9 @@ export function isSensitiveKeyForUser(
   if (!normalizedUserId) return false;
 
   if (key === `${AI_SETTINGS_STORAGE_KEY}:${normalizedUserId}`) {
+    return true;
+  }
+  if (key === `${FEATURE_FLAGS_STORAGE_KEY_PREFIX}${normalizedUserId}`) {
     return true;
   }
   if (key.startsWith(`${STUDENT_DRAFT_KEY_PREFIX}${normalizedUserId}:`)) {
@@ -143,11 +153,13 @@ export function clearSensitiveClientStorageForUser(
 
   cancelPendingChatDraftWrites(normalizedUserId);
   clearMemoryAISettings(normalizedUserId);
+  clearFeatureFlagRuntimeState(normalizedUserId);
 
   const localStore = resolveLocalStore(options);
   const sessionStore = resolveSessionStore(options);
   const matchOptions = { studentIds: options?.studentIds };
   const scopedAISettingsKey = `${AI_SETTINGS_STORAGE_KEY}:${normalizedUserId}`;
+  const scopedFeatureFlagsKey = `${FEATURE_FLAGS_STORAGE_KEY_PREFIX}${normalizedUserId}`;
 
   if (localStore) {
     try {
@@ -158,14 +170,20 @@ export function clearSensitiveClientStorageForUser(
           removedLocalKeys.push(key);
         }
       }
-      if (!removedLocalKeys.includes(scopedAISettingsKey)) {
-        try {
-          if (localStore.getItem(scopedAISettingsKey) !== null) {
-            localStore.removeItem(scopedAISettingsKey);
-            removedLocalKeys.push(scopedAISettingsKey);
+      for (const explicitKey of [
+        scopedAISettingsKey,
+        scopedFeatureFlagsKey,
+        FEATURE_FLAGS_STORAGE_KEY,
+      ]) {
+        if (!removedLocalKeys.includes(explicitKey)) {
+          try {
+            if (localStore.getItem(explicitKey) !== null) {
+              localStore.removeItem(explicitKey);
+              removedLocalKeys.push(explicitKey);
+            }
+          } catch {
+            // Ignore individual key errors
           }
-        } catch {
-          // Ignore individual key errors
         }
       }
     } catch {
@@ -213,6 +231,7 @@ export function clearSensitiveClientStorage(
 
   cancelPendingChatDraftWrites();
   clearMemoryAISettings();
+  clearFeatureFlagRuntimeState();
 
   const localStore = resolveLocalStore(options);
   const sessionStore = resolveSessionStore(options);

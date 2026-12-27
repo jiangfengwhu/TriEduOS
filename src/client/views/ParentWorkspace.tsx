@@ -1,9 +1,12 @@
 import {
+  ArrowLeft,
   BookOpen,
   Focus,
+  Library,
   Minimize2,
   Plus,
   Settings2,
+  Sparkles,
   Trash2,
   UserCheck,
   Users,
@@ -23,6 +26,7 @@ import { useAgentContextBridge } from "../agent/useAgentContextBridge";
 import { ParentLinkChildCard } from "../components/parent/ParentLinkChildCard";
 import type { ParentMessagingDraft } from "../components/parent/ParentMessagingPanel";
 import { ParentOverviewTimelinePanel } from "../components/parent/ParentOverviewTimelinePanel";
+import { Button } from "../components/ui/Button";
 import { useConfirm } from "../components/ui/ConfirmDialog";
 import { ErrorBoundary } from "../components/ui/ErrorBoundary";
 import { CardListSkeleton, ContentFadeIn } from "../components/ui/Skeleton";
@@ -54,7 +58,7 @@ import {
   updateParentChildRelationshipApi,
 } from "../lib/api";
 import { getLocalizedErrorMessage } from "../lib/errors";
-import { useFeatureFlags } from "../lib/featureFlags";
+import { setStoredFeatureFlagOverride, useFeatureFlags } from "../lib/featureFlags";
 import { safeScrollIntoView } from "../lib/motion";
 import type { NotificationNavigationTarget } from "../lib/notification-router";
 import { buildHomeworkTutoringContext } from "../lib/parent-hub";
@@ -104,7 +108,7 @@ export function ParentWorkspace({
   onConsumeExternalDrawerAction,
 }: ParentWorkspaceProps) {
   const { locale, t, pick } = useI18n();
-  const featureFlags = useFeatureFlags("parent");
+  const featureFlags = useFeatureFlags("parent", dashboard.currentUser.id);
   const confirm = useConfirm();
   const agent = useOptionalGlobalAgentActions();
   const linkedChildren = useMemo(() => dashboard.linkedChildren ?? [], [dashboard.linkedChildren]);
@@ -1059,6 +1063,59 @@ export function ParentWorkspace({
           }
           onConsumeFocusEntity={onConsumeNotificationFocus}
         />
+      )}
+
+      {activeTab === "textbooks" && !featureFlags.enableParentTextbooksNav && (
+        <section
+          data-testid="parent-textbooks-disabled-guard"
+          aria-labelledby="parent-textbooks-disabled-title"
+          className="ll-paper-pad mx-auto my-4 max-w-2xl rounded-[var(--ll-radius-paper)] border border-[var(--ll-border)] p-6 shadow-[var(--ll-shadow-card)] sm:p-8"
+        >
+          <div className="flex flex-col items-start gap-4 sm:flex-row sm:items-center">
+            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]">
+              <Library className="h-6 w-6" aria-hidden="true" />
+            </div>
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <h2
+                id="parent-textbooks-disabled-title"
+                className="text-base font-bold tracking-tight text-[var(--ink-primary)] sm:text-lg"
+              >
+                {t.workspaceModules.parentTextbooksDisabledTitle}
+              </h2>
+              <p className="text-xs leading-relaxed text-[var(--ink-secondary)] sm:text-sm">
+                {t.workspaceModules.parentTextbooksDisabledDesc}
+              </p>
+            </div>
+          </div>
+          <div className="mt-6 flex flex-wrap items-center gap-3 border-t border-[var(--ll-border-subtle)] pt-5">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="parent-textbooks-fallback-overview-btn"
+              onClick={() => onChangeTab?.("overview")}
+            >
+              <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{t.workspaceModules.parentTextbooksBackToOverviewBtn}</span>
+            </Button>
+            <Button
+              type="button"
+              variant="default"
+              size="sm"
+              data-testid="parent-textbooks-enable-module-btn"
+              onClick={() => {
+                setStoredFeatureFlagOverride(
+                  "enableParentTextbooksNav",
+                  true,
+                  dashboard.currentUser.id,
+                );
+              }}
+            >
+              <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{t.workspaceModules.parentTextbooksEnableModuleBtn}</span>
+            </Button>
+          </div>
+        </section>
       )}
 
       {activeTab === "textbooks" && featureFlags.enableParentTextbooksNav && (

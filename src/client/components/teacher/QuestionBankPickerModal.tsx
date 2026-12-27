@@ -94,6 +94,7 @@ export function QuestionBankPickerModal({
   const zh = locale === "zh-CN";
   const featureFlags = useFeatureFlags(
     resolveEffectiveFeatureRole("teacher", currentUserRole),
+    currentUserId,
   );
   // Panel focus & Escape handled by Radix Dialog
   const [sourceTab, setSourceTab] = useState<"school" | "oer">("school");

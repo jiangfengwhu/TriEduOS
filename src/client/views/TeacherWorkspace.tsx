@@ -208,6 +208,7 @@ export function TeacherWorkspace({
   const isAdmin = authUserRole === "admin" || dashboard.currentUser.role === "admin";
   const featureFlags = useFeatureFlags(
     resolveEffectiveFeatureRole("teacher", authUserRole ?? dashboard.currentUser.role),
+    dashboard.currentUser.id,
   );
   const [adminOpsMenuOpen, setAdminOpsMenuOpen] = useState(false);
   const confirm = useConfirm();
