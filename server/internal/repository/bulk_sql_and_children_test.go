@@ -513,3 +513,207 @@ func TestListLinkedChildren_SingleQueryAndEquivalence(t *testing.T) {
 		t.Fatalf("unexpected child[2] stats: %+v", children[2])
 	}
 }
+
+func TestUpsertClassPreInvites_BulkUnnestDedupeAndQueryCount(t *testing.T) {
+	pool, tracer := openTracedTestPool(t)
+	ctx := context.Background()
+
+	classRepo := NewClassRepository(pool)
+
+	// Empty input -> 0 SQL queries
+	tracer.Reset()
+	emptyOut, err := classRepo.UpsertClassPreInvites(ctx, "sch_triedu_01", "cls_mid_8a", "usr_teacher_01", nil)
+	if err != nil {
+		t.Fatalf("UpsertClassPreInvites(empty) failed: %v", err)
+	}
+	if len(emptyOut) != 0 {
+		t.Fatalf("expected 0 rows for empty input, got %d", len(emptyOut))
+	}
+	if got := tracer.Count(); got != 0 {
+		t.Fatalf("expected 0 SQL queries for empty UpsertClassPreInvites, got %d", got)
+	}
+
+	// Seed a revoked pre-invite and an existing pending pre-invite with a display name
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO class_student_pre_invites (id, school_id, class_id, email, display_name, created_by, status)
+		VALUES
+		  ('cpi_seed_revoked', 'sch_triedu_01', 'cls_mid_8a', 'revoked.student@test.edu', '旧名字', 'usr_teacher_01', 'revoked'),
+		  ('cpi_seed_keepname', 'sch_triedu_01', 'cls_mid_8a', 'keep.name@test.edu', '原姓名', 'usr_teacher_01', 'pending')
+	`); err != nil {
+		t.Fatalf("seed pre-invites: %v", err)
+	}
+
+	// Build 210+ items including case-variant duplicates, blank-name duplicate after non-empty,
+	// revoked reactivation, and empty-name update against existing row
+	items := make([]PreInviteUpsertItem, 0, 215)
+	for i := range 205 {
+		items = append(items, PreInviteUpsertItem{
+			Email:       fmt.Sprintf("preinvite_%03d@test.edu", i),
+			DisplayName: fmt.Sprintf("预邀请学生%03d", i),
+		})
+	}
+	// Duplicate with mixed case -> last non-empty display name should win
+	items = append(items,
+		PreInviteUpsertItem{Email: "DUP.Case@Test.Edu", DisplayName: "第一次名字"},
+		PreInviteUpsertItem{Email: "dup.case@test.edu", DisplayName: "最终名字"},
+		PreInviteUpsertItem{Email: "  DUP.CASE@TEST.EDU ", DisplayName: ""},
+		// Reactivate revoked row with updated display name
+		PreInviteUpsertItem{Email: "Revoked.Student@Test.Edu", DisplayName: "复活姓名"},
+		// Existing pending row updated with empty display name -> must preserve '原姓名'
+		PreInviteUpsertItem{Email: "keep.name@test.edu", DisplayName: ""},
+		// Blank email -> ignored
+		PreInviteUpsertItem{Email: "   ", DisplayName: "无效"},
+	)
+
+	tracer.Reset()
+	out, err := classRepo.UpsertClassPreInvites(ctx, "sch_triedu_01", "cls_mid_8a", "usr_teacher_01", items)
+	if err != nil {
+		t.Fatalf("UpsertClassPreInvites(211 items) failed: %v", err)
+	}
+	if got := tracer.Count(); got != 1 {
+		t.Fatalf("expected strictly 1 SQL query for UpsertClassPreInvites(208 unique rows), got %d", got)
+	}
+	// 205 + dup.case + revoked.student + keep.name = 208
+	if len(out) != 208 {
+		t.Fatalf("expected 208 upserted pre-invites, got %d", len(out))
+	}
+
+	byEmail := make(map[string]ClassStudentPreInvite, len(out))
+	for _, row := range out {
+		byEmail[row.Email] = row
+	}
+	if got := byEmail["dup.case@test.edu"]; got.DisplayName != "最终名字" || got.Status != "pending" {
+		t.Fatalf("expected dup.case@test.edu to keep last non-empty name '最终名字' and status 'pending', got %+v", got)
+	}
+	if got := byEmail["revoked.student@test.edu"]; got.DisplayName != "复活姓名" || got.Status != "pending" {
+		t.Fatalf("expected revoked.student@test.edu to reset to pending with '复活姓名', got %+v", got)
+	}
+	if got := byEmail["keep.name@test.edu"]; got.DisplayName != "原姓名" || got.Status != "pending" {
+		t.Fatalf("expected keep.name@test.edu to preserve existing display_name '原姓名', got %+v", got)
+	}
+}
+
+func TestParentLinkCodes_BatchQueryCreateAndQueryCount(t *testing.T) {
+	pool, tracer := openTracedTestPool(t)
+	ctx := context.Background()
+
+	authRepo := NewAuthRepository(pool)
+	studentIDs := seedExtraStudents(t, ctx, pool, "usr_plc_stu", 40)
+	now := time.Now().UTC()
+	future := now.Add(7 * 24 * time.Hour)
+	past := now.Add(-1 * time.Hour)
+
+	// Empty inputs -> 0 SQL queries
+	tracer.Reset()
+	emptyMap, err := authRepo.FindReusableParentLinkCodesByStudents(ctx, nil, 2, now)
+	if err != nil || len(emptyMap) != 0 {
+		t.Fatalf("FindReusableParentLinkCodesByStudents(nil) unexpected: map=%v err=%v", emptyMap, err)
+	}
+	emptyCreated, err := authRepo.BatchCreateParentLinkCodes(ctx, nil, "usr_teacher_01", 2, future)
+	if err != nil || len(emptyCreated) != 0 {
+		t.Fatalf("BatchCreateParentLinkCodes(nil) unexpected: rows=%v err=%v", emptyCreated, err)
+	}
+	if got := tracer.Count(); got != 0 {
+		t.Fatalf("expected 0 SQL queries for empty parent link batch calls, got %d", got)
+	}
+
+	// Seed 15 reusable codes (max_uses=2), including 2 reusable codes for studentIDs[0] to test newest selection
+	for i := range 15 {
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO parent_link_codes (id, student_user_id, code, created_by, is_used, max_uses, use_count, expires_at, created_at)
+			VALUES ($1, $2, $3, 'usr_teacher_01', 0, 2, 0, $4, $5)
+		`, fmt.Sprintf("plc_reuse_%02d", i), studentIDs[i], fmt.Sprintf("LNK-REU%03d", i), future, now.Add(-10*time.Minute)); err != nil {
+			t.Fatalf("seed reusable code %d: %v", i, err)
+		}
+	}
+	// Newer reusable code for studentIDs[0]
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO parent_link_codes (id, student_user_id, code, created_by, is_used, max_uses, use_count, expires_at, created_at)
+		VALUES ('plc_reuse_00_new', $1, 'LNK-NEWEST', 'usr_teacher_01', 0, 2, 1, $2, $3)
+	`, studentIDs[0], future, now.Add(-1*time.Minute)); err != nil {
+		t.Fatalf("seed newer reusable code: %v", err)
+	}
+	// Non-reusable codes for studentIDs[15..17]: expired, used-up, and different max_uses
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO parent_link_codes (id, student_user_id, code, created_by, is_used, max_uses, use_count, expires_at)
+		VALUES
+		  ('plc_exp_15', $1, 'LNK-EXP015', 'usr_teacher_01', 0, 2, 0, $4),
+		  ('plc_used_16', $2, 'LNK-USD016', 'usr_teacher_01', 0, 2, 2, $5),
+		  ('plc_max_17', $3, 'LNK-MAX017', 'usr_teacher_01', 0, 1, 0, $5)
+	`, studentIDs[15], studentIDs[16], studentIDs[17], past, future); err != nil {
+		t.Fatalf("seed non-reusable codes: %v", err)
+	}
+
+	// 1. Batch lookup for all 40 students -> strictly 1 SQL query
+	tracer.Reset()
+	reusable, err := authRepo.FindReusableParentLinkCodesByStudents(ctx, studentIDs, 2, now)
+	if err != nil {
+		t.Fatalf("FindReusableParentLinkCodesByStudents failed: %v", err)
+	}
+	if got := tracer.Count(); got != 1 {
+		t.Fatalf("expected strictly 1 SQL query for FindReusableParentLinkCodesByStudents(40), got %d", got)
+	}
+	if len(reusable) != 15 {
+		t.Fatalf("expected 15 reusable codes, got %d", len(reusable))
+	}
+	if got := reusable[studentIDs[0]]; got == nil || got.Code != "LNK-NEWEST" || got.RemainingUses != 1 {
+		t.Fatalf("expected newest reusable code LNK-NEWEST with RemainingUses=1 for student[0], got %+v", got)
+	}
+	if reusable[studentIDs[15]] != nil || reusable[studentIDs[16]] != nil || reusable[studentIDs[17]] != nil {
+		t.Fatalf("expected expired/used-up/different-maxUses codes not to be returned")
+	}
+
+	// 2. Batch create for remaining 25 students -> strictly 1 SQL query
+	toCreate := make([]ParentLinkCodeCreateItem, 0, 25)
+	for i := 15; i < 40; i++ {
+		toCreate = append(toCreate, ParentLinkCodeCreateItem{
+			ID:            fmt.Sprintf("plc_new_%02d", i),
+			StudentUserID: studentIDs[i],
+			Code:          fmt.Sprintf("LNK-NEW%03d", i),
+		})
+	}
+	tracer.Reset()
+	created, err := authRepo.BatchCreateParentLinkCodes(ctx, toCreate, "usr_teacher_01", 2, future)
+	if err != nil {
+		t.Fatalf("BatchCreateParentLinkCodes(25) failed: %v", err)
+	}
+	if got := tracer.Count(); got != 1 {
+		t.Fatalf("expected strictly 1 SQL query for BatchCreateParentLinkCodes(25), got %d", got)
+	}
+	if len(created) != 25 {
+		t.Fatalf("expected 25 created parent link codes, got %d", len(created))
+	}
+	for _, row := range created {
+		if row.MaxUses != 2 || row.UseCount != 0 || row.RemainingUses != 2 || row.IsUsed {
+			t.Fatalf("unexpected created parent link code fields: %+v", row)
+		}
+	}
+}
+
+func TestLowerEmailFunctionalIndexesExist(t *testing.T) {
+	pool, _ := openTracedTestPool(t)
+	ctx := context.Background()
+
+	expected := map[string]string{
+		"idx_users_lower_email":                    "users",
+		"idx_class_pre_invites_lower_email_status": "class_student_pre_invites",
+	}
+	for idxName, tableName := range expected {
+		var indexDef string
+		err := pool.QueryRow(
+			ctx,
+			`SELECT indexdef
+			 FROM pg_indexes
+			 WHERE schemaname = current_schema()
+			   AND tablename = $1
+			   AND indexname = $2`,
+			tableName, idxName,
+		).Scan(&indexDef)
+		if err != nil {
+			t.Fatalf("expected index %q on table %q to exist: %v", idxName, tableName, err)
+		}
+		if !strings.Contains(strings.ToLower(indexDef), "lower(email)") {
+			t.Fatalf("expected index %q definition to contain lower(email), got %q", idxName, indexDef)
+		}
+	}
+}
