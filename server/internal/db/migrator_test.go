@@ -127,22 +127,22 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 
 	migrationsDir := filepath.Join("..", "..", "migrations")
 
-	// First run: all 60 migrations should apply cleanly in exact order.
+	// First run: all 61 migrations should apply cleanly in exact order.
 	firstRes, err := RunMigrations(ctx, pool, migrationsDir)
 	if err != nil {
 		t.Fatalf("first RunMigrations failed: %v", err)
 	}
-	if firstRes.Total != 60 {
-		t.Fatalf("expected 60 migration files, got %d", firstRes.Total)
+	if firstRes.Total != 61 {
+		t.Fatalf("expected 61 migration files, got %d", firstRes.Total)
 	}
-	if len(firstRes.Applied) != 60 {
-		t.Fatalf("expected 60 applied migrations on first run, got %d", len(firstRes.Applied))
+	if len(firstRes.Applied) != 61 {
+		t.Fatalf("expected 61 applied migrations on first run, got %d", len(firstRes.Applied))
 	}
 	if len(firstRes.Skipped) != 0 {
 		t.Fatalf("expected 0 skipped migrations on first run, got %d", len(firstRes.Skipped))
 	}
-	if firstRes.Applied[0] != "0001_initial_schema.sql" || firstRes.Applied[59] != "0060_knowledge_nodes_indexes.sql" {
-		t.Fatalf("unexpected migration boundaries: first=%q last=%q", firstRes.Applied[0], firstRes.Applied[59])
+	if firstRes.Applied[0] != "0001_initial_schema.sql" || firstRes.Applied[60] != "0061_agent_workflows_governance.sql" {
+		t.Fatalf("unexpected migration boundaries: first=%q last=%q", firstRes.Applied[0], firstRes.Applied[60])
 	}
 
 	// Verify key tables from early, mid, and latest (0027) migrations exist in the isolated schema.
@@ -305,6 +305,8 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 		"idx_knowledge_nodes_name_zh",
 		"idx_knowledge_nodes_lower_name_en",
 		"idx_knowledge_nodes_chapter_id",
+		"idx_agent_workflows_school_enabled",
+		"idx_agent_workflows_due_school_fair",
 	}
 	for _, idxName := range requiredIndexes {
 		var exists bool
@@ -510,7 +512,23 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 		t.Fatalf("expected duplicate (workflow_id, scheduled_for) to fail idx_agent_workflow_runs_idempotent")
 	}
 
-	// Second run: must be completely idempotent (0 applied, 60 skipped).
+	// Verify 0061 added governance circuit-breaker metadata columns to agent_workflows.
+	for _, colName := range []string{"consecutive_failures", "disabled_reason", "disabled_at"} {
+		var colExists bool
+		if err := pool.QueryRow(
+			ctx,
+			`SELECT EXISTS (
+				SELECT 1 FROM information_schema.columns
+				WHERE table_schema = $1 AND table_name = 'agent_workflows' AND column_name = $2
+			)`,
+			schemaName,
+			colName,
+		).Scan(&colExists); err != nil || !colExists {
+			t.Fatalf("expected agent_workflows.%s column to exist after migration 0061 (exists=%v, err=%v)", colName, colExists, err)
+		}
+	}
+
+	// Second run: must be completely idempotent (0 applied, 61 skipped).
 	secondRes, err := RunMigrations(ctx, pool, migrationsDir)
 	if err != nil {
 		t.Fatalf("second RunMigrations failed: %v", err)
@@ -518,8 +536,8 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 	if len(secondRes.Applied) != 0 {
 		t.Fatalf("expected 0 migrations applied on idempotent re-run, got %d: %v", len(secondRes.Applied), secondRes.Applied)
 	}
-	if len(secondRes.Skipped) != 60 {
-		t.Fatalf("expected 60 skipped migrations on re-run, got %d", len(secondRes.Skipped))
+	if len(secondRes.Skipped) != 61 {
+		t.Fatalf("expected 61 skipped migrations on re-run, got %d", len(secondRes.Skipped))
 	}
 
 	// Also verify embedded FS re-run is idempotent.
@@ -527,8 +545,8 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunMigrationsFS re-run failed: %v", err)
 	}
-	if len(embedRes.Applied) != 0 || len(embedRes.Skipped) != 60 {
-		t.Fatalf("expected 0 applied and 60 skipped via embed.FS, got applied=%d skipped=%d", len(embedRes.Applied), len(embedRes.Skipped))
+	if len(embedRes.Applied) != 0 || len(embedRes.Skipped) != 61 {
+		t.Fatalf("expected 0 applied and 61 skipped via embed.FS, got applied=%d skipped=%d", len(embedRes.Applied), len(embedRes.Skipped))
 	}
 
 	// Verify CheckHealth works against the live PostgreSQL 16 pool.
