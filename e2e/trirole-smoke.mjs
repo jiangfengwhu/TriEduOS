@@ -1147,13 +1147,26 @@ async function inspectAuthContrast({ browser, baseUrl, timeoutMs, settleMs, scre
   return { results, screenshotPath };
 }
 
-async function loginDemoRole(page, baseUrl, roleSpec, timeoutMs, settleMs) {
+export async function loginDemoRole(page, baseUrl, roleSpec, timeoutMs, settleMs) {
   await page.goto(baseUrl, { waitUntil: "domcontentloaded", timeout: timeoutMs });
   const demoToggle = page.getByTestId("auth-demo-accounts-toggle");
   const demoBtn = page.getByRole("button", { name: roleSpec.demoButtonPattern }).first();
-  if ((await demoToggle.count()) > 0 && !(await demoBtn.isVisible().catch(() => false))) {
-    await demoToggle.click();
+
+  // Wait for React AuthScreen to mount and render either the standalone demo button
+  // or the collapsed demo-accounts disclosure toggle.
+  await demoBtn.or(demoToggle).first().waitFor({ state: "visible", timeout: timeoutMs });
+
+  if (
+    !(await demoBtn.isVisible().catch(() => false)) &&
+    (await demoToggle.isVisible().catch(() => false))
+  ) {
+    await demoToggle.click({ timeout: timeoutMs }).catch(async (err) => {
+      if (!(await demoBtn.isVisible().catch(() => false))) {
+        throw err;
+      }
+    });
   }
+
   await demoBtn.waitFor({ state: "visible", timeout: timeoutMs });
   await demoBtn.click();
 
