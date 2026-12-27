@@ -6,7 +6,8 @@
  *   - 支持本地/CI 演示登录（npm run test:smoke）与线上真实账密模式（npm run test:smoke:live）；
  *   - 兼容未绑定孩子的线上家长冷启动账号（cold-start）；
  *   - 运行时门禁断言：0 pageerror、0 console.error、0 HTTP 5xx、0 ErrorBoundary、
- *     0 独立悬浮全局 AI 抽屉、目标页面 InlineContextualAgentBar 正常挂载、移动端 390px 无横向溢出；
+ *     0 独立悬浮全局 AI 抽屉、0 页底嵌入式 InlineContextualAgentBar 残留、
+ *     全角色顶栏全局个人助手（⌘J）入口常驻且跨页签不中断、移动端 390px 无横向溢出；
  *   - 对比度审计模式（--contrast-audit / --mode=all）：覆盖 light/dark 双主题与 1440×900 / 390×844 视口。
  *
  * 凭据安全红线：绝不在日志、报错信息或报告中打印任何明文邮箱或密码。
@@ -46,11 +47,9 @@ export const DETACHED_GLOBAL_AGENT_SELECTORS = [
   "#global-agent-drawer",
 ];
 
-export const INLINE_AI_EXPECTED_TABS_BY_ROLE = {
-  teacher: new Set(["overview", "classes", "assignments", "messages"]),
-  student: new Set(["overview", "assignments", "mistakes"]),
-  parent: new Set(["overview"]),
-};
+export const GLOBAL_ASSISTANT_TRIGGER_SELECTOR = "[data-testid='app-shell-assistant-trigger']";
+export const GLOBAL_ASSISTANT_PANEL_SELECTOR = "[data-testid='global-personal-assistant']";
+export const GLOBAL_ASSISTANT_CAPSULE_SELECTOR = "[data-testid='global-assistant-context-capsule']";
 
 export const ERROR_BOUNDARY_SIGNATURES = [
   "页面渲染遇到一点小问题",
@@ -595,39 +594,80 @@ async function detectErrorBoundaryUI(page) {
   return { triggered: matched.length > 0, matchedSignatures: matched };
 }
 
-async function auditInlineContextualAI(page, role, tabId) {
-  const expectedInline = Boolean(INLINE_AI_EXPECTED_TABS_BY_ROLE[role]?.has(tabId));
-  if (expectedInline) {
-    await page
-      .locator("[data-inline-contextual-ai='true'], [data-testid='timed-quiz-ai-locked-banner']")
-      .first()
-      .waitFor({ state: "attached", timeout: 4500 })
-      .catch(() => {});
-  }
+async function auditInlineContextualAI(page) {
   return page
     .evaluate(
-      ({ detachedSelectors, expectInline }) => {
+      ({ detachedSelectors, triggerSelector }) => {
         const foundDetached = detachedSelectors.filter((sel) => Boolean(document.querySelector(sel)));
         const inlineCount = document.querySelectorAll("[data-inline-contextual-ai='true']").length;
-        const examLocked = Boolean(
-          document.querySelector("[data-testid='timed-quiz-ai-locked-banner']") ||
-            document.querySelector("[data-testid='exam-ai-locked-badge']"),
-        );
+        const assistantTriggerPresent = Boolean(document.querySelector(triggerSelector));
         return {
           detachedSelectorsFound: foundDetached,
           inlineAiCount: inlineCount,
-          expectedInline: expectInline,
-          passed: foundDetached.length === 0 && (!expectInline || examLocked || inlineCount > 0),
+          assistantTriggerPresent,
+          passed: foundDetached.length === 0 && inlineCount === 0 && assistantTriggerPresent,
         };
       },
-      { detachedSelectors: DETACHED_GLOBAL_AGENT_SELECTORS, expectInline: expectedInline },
+      {
+        detachedSelectors: DETACHED_GLOBAL_AGENT_SELECTORS,
+        triggerSelector: GLOBAL_ASSISTANT_TRIGGER_SELECTOR,
+      },
     )
     .catch(() => ({
       detachedSelectorsFound: [],
       inlineAiCount: 0,
-      expectedInline,
+      assistantTriggerPresent: false,
       passed: false,
     }));
+}
+
+async function auditGlobalAssistantContinuity(page, roleSpec, timeoutMs, settleMs) {
+  const trigger = page.locator(GLOBAL_ASSISTANT_TRIGGER_SELECTOR).first();
+  await trigger.waitFor({ state: "visible", timeout: timeoutMs });
+
+  // 通过快捷键 Ctrl+J 打开右侧全局个人助手
+  await page.keyboard.press("Control+j");
+  const panel = page.locator(`${GLOBAL_ASSISTANT_PANEL_SELECTOR}[data-state='open']`).first();
+  await panel.waitFor({ state: "visible", timeout: timeoutMs });
+
+  const capsuleBefore = await page
+    .locator(GLOBAL_ASSISTANT_CAPSULE_SELECTOR)
+    .first()
+    .innerText({ timeout: 4000 })
+    .catch(() => "");
+
+  // 切换至另一个页签验证跨页签连续性：面板保持打开且上下文胶囊更新
+  const targetItem = roleSpec.navItems[0];
+  if (targetItem) {
+    const navBtn = page.locator(`[data-testid="nav-item-${roleSpec.role}-${targetItem.id}"]`).first();
+    if (await navBtn.isVisible().catch(() => false)) {
+      await navBtn.click();
+      await waitForSettle(page, Math.min(settleMs, 600));
+    }
+  }
+
+  const stillOpen = await panel.isVisible().catch(() => false);
+  const capsuleAfter = await page
+    .locator(GLOBAL_ASSISTANT_CAPSULE_SELECTOR)
+    .first()
+    .innerText({ timeout: 4000 })
+    .catch(() => "");
+
+  // 再次按下 Ctrl+J 关闭面板
+  await page.keyboard.press("Control+j");
+  await page.waitForTimeout(160);
+  const closedState = await page
+    .locator(`${GLOBAL_ASSISTANT_PANEL_SELECTOR}[data-state='open']`)
+    .count()
+    .catch(() => 1);
+
+  return {
+    passed: stillOpen && closedState === 0 && Boolean(capsuleBefore) && Boolean(capsuleAfter),
+    stillOpen,
+    closed: closedState === 0,
+    capsuleBefore,
+    capsuleAfter,
+  };
 }
 
 async function auditMobileLayout(page, role, tabId) {
@@ -1050,11 +1090,13 @@ async function inspectSingleEntry({
     }
 
     const eb = await detectErrorBoundaryUI(page);
-    const inlineAiAudit = await auditInlineContextualAI(page, roleSpec.role, item.id);
+    const inlineAiAudit = await auditInlineContextualAI(page);
     if (inlineAiAudit.detachedSelectorsFound.length > 0) {
       navigationError = `Detached global AI drawer found: ${inlineAiAudit.detachedSelectorsFound.join(", ")}`;
-    } else if (!inlineAiAudit.passed) {
-      navigationError = `Expected inline contextual AI bar on ${roleSpec.role}/${item.id} but found ${inlineAiAudit.inlineAiCount}`;
+    } else if (inlineAiAudit.inlineAiCount > 0) {
+      navigationError = `Expected 0 inline contextual AI bars on ${roleSpec.role}/${item.id} but found ${inlineAiAudit.inlineAiCount}`;
+    } else if (!inlineAiAudit.assistantTriggerPresent) {
+      navigationError = `Missing topbar Global Personal Assistant trigger on ${roleSpec.role}/${item.id}`;
     }
 
     const mobileAudit = await auditMobileLayout(page, roleSpec.role, item.id);
@@ -1262,6 +1304,31 @@ async function runRoleWithRetry({
           !result.errorBoundaryTriggered
         ) {
           transientOnlyFailure = true;
+        }
+      }
+
+      // 验证全局个人助手 ⌘J / Ctrl+J 唤起、跨页签连续性与关闭
+      if (entries.length > 0 && entries[0].runtimePassed) {
+        const continuity = await auditGlobalAssistantContinuity(
+          page,
+          roleSpec,
+          timeoutMs,
+          settleMs,
+        ).catch((err) => ({
+          passed: false,
+          stillOpen: false,
+          closed: false,
+          capsuleBefore: "",
+          capsuleAfter: "",
+          error: err?.message || String(err),
+        }));
+        entries[0].globalAssistantAudit = continuity;
+        if (!continuity.passed) {
+          entries[0].navigationError =
+            entries[0].navigationError ||
+            `Global Personal Assistant continuity check failed on ${roleSpec.role}: ${JSON.stringify(continuity)}`;
+          entries[0].runtimePassed = false;
+          entries[0].passed = false;
         }
       }
 

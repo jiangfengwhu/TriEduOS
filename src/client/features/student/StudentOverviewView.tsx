@@ -14,7 +14,6 @@ import type {
   StudentHubResponse,
   WorkspaceDashboardResponse,
 } from "@shared/types";
-import { InlineContextualAgentBar } from "@/features/agent/InlineContextualAgentBar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
@@ -39,10 +38,8 @@ import {
 import { Tally } from "@/components/ui/tally";
 import {
   ENCOURAGEMENT_HIGHLIGHT_DURATION_MS,
-  handleStudentAgentCardAction,
   masteryBandLabel,
   resolveEncouragementFocusTarget,
-  shouldRefreshOnStudentActionUpdate,
   type EncouragementFocusResolution,
   type StudentNotificationFocus,
   type StudentTabId,
@@ -65,7 +62,6 @@ export interface StudentOverviewViewProps {
   onOpenMistakeReview: () => void;
   onOpenKnowledgeMastery?: () => void;
   onLaunchTutor: (ctx?: TutorLaunchContext) => void;
-  onRefreshHub?: () => void;
 }
 
 const WEEKDAY_KEYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
@@ -88,7 +84,6 @@ export function StudentOverviewView({
   onOpenMistakeReview,
   onOpenKnowledgeMastery,
   onLaunchTutor,
-  onRefreshHub,
 }: StudentOverviewViewProps) {
   const studentName = workspace?.currentUser.displayName ?? "同学";
   const schoolName = workspace?.school.name ?? "三元示范学校";
@@ -585,38 +580,6 @@ export function StudentOverviewView({
           </Paper>
         </div>
       </div>
-
-      {/* 5. 嵌入式上下文 AI 条 */}
-      <InlineContextualAgentBar
-        role="student"
-        sectionLabel="学生自习本"
-        activeTab="overview"
-        userId={workspace?.currentUser?.id ?? null}
-        studentId={workspace?.currentUser?.id ?? null}
-        studentName={studentName}
-        classId={hub?.enrolledClasses?.[0]?.id ?? workspace?.currentUser?.classId ?? null}
-        classNameLabel={className}
-        entities={[
-          ...(pendingAssignments[0]
-            ? [
-                {
-                  type: "assignment" as const,
-                  id: pendingAssignments[0].id,
-                  label: pendingAssignments[0].titleZh,
-                },
-              ]
-            : []),
-        ]}
-        contextSummary={`待办作业 ${pendingAssignments.length} 份，今日到期错题 ${dueMistakesCount} 道，薄弱知识点 ${weakKnowledgeNodes.length} 个`}
-        onCardAction={(card, action) =>
-          handleStudentAgentCardAction(card, action, onNavigateTab, onOpenAssignment)
-        }
-        onActionUpdated={(action) => {
-          if (shouldRefreshOnStudentActionUpdate(action)) {
-            onRefreshHub?.();
-          }
-        }}
-      />
     </div>
   );
 }

@@ -12,6 +12,7 @@ import {
   Save,
   Send,
   ShieldAlert,
+  Sparkles,
 } from "lucide-react";
 import type {
   AssignmentQuestion,
@@ -25,7 +26,7 @@ import {
   unsubmitStudentAssignment,
   uploadStorageFile,
 } from "@/api";
-import { InlineContextualAgentBar } from "@/features/agent/InlineContextualAgentBar";
+import { useRegisterAssistantContext } from "@/features/agent/GlobalAssistantContext";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
   AlertDialog,
@@ -83,10 +84,9 @@ import { Textarea } from "@/components/ui/textarea";
 import {
   formatSecondsClock,
   formatShortDate,
-  handleStudentAgentCardAction,
-  shouldRefreshOnStudentActionUpdate,
   useStudentSandboxWriteGuard,
   type StudentTabId,
+  type TutorLaunchContext,
 } from "./shared";
 
 export interface ExamCountdownBadgeProps {
@@ -191,6 +191,8 @@ export interface StudentAssignmentsViewProps {
   onRefreshHub?: () => void;
   onNavigateTab?: (tab: StudentTabId) => void;
   onNavigateMistakes?: () => void;
+  onLaunchTutor?: (ctx?: TutorLaunchContext) => void;
+  onExamLockChange?: (locked: boolean) => void;
 }
 
 type StatusFilter = "all" | "pending" | "submitted" | "graded" | "overdue";
@@ -281,14 +283,12 @@ function isSingleChoiceQuestion(q: AssignmentQuestion): boolean {
 
 export function StudentAssignmentsView({
   assignments,
-  userId = null,
-  studentId = null,
-  studentName = null,
   initialAssignmentId,
   onClearInitialAssignment,
   onRefreshHub,
-  onNavigateTab,
   onNavigateMistakes,
+  onLaunchTutor,
+  onExamLockChange,
 }: StudentAssignmentsViewProps) {
   const { isSandbox, guardWrite } = useStudentSandboxWriteGuard();
   const [filter, setFilter] = useState<StatusFilter>("all");
@@ -391,6 +391,51 @@ export function StudentAssignmentsView({
   const isExamLocked = Boolean(
     activeAssignment && activeAssignment.assignmentType === "quiz" && isEditable,
   );
+
+  // 将当前选中作业与限时测验锁定状态同步到全局个人助手
+  const assignmentAssistantContext = useMemo(
+    () =>
+      activeAssignment
+        ? {
+            sectionLabel: `作业 · ${activeAssignment.titleZh}`,
+            classId: activeAssignment.classId || null,
+            classNameLabel: activeAssignment.className,
+            entities: [
+              {
+                type: "assignment" as const,
+                id: activeAssignment.id,
+                label: activeAssignment.titleZh,
+                sublabel: activeAssignment.className,
+              },
+            ],
+            contextSummary: `${activeAssignment.className} · 满分 ${activeAssignment.maxScore} 分`,
+            isExamLocked,
+          }
+        : {
+            sectionLabel: "活页作业",
+            contextSummary: `当前共 ${assignments.length} 份作业，筛选「${
+              filter === "pending"
+                ? "待完成"
+                : filter === "submitted"
+                  ? "已提交"
+                  : filter === "graded"
+                    ? "已批改"
+                    : filter === "overdue"
+                      ? "已逾期"
+                      : "全部"
+            }」`,
+            isExamLocked: false,
+          },
+    [activeAssignment, assignments.length, filter, isExamLocked],
+  );
+  useRegisterAssistantContext(assignmentAssistantContext, "view");
+
+  useEffect(() => {
+    onExamLockChange?.(isExamLocked);
+    return () => {
+      onExamLockChange?.(false);
+    };
+  }, [isExamLocked, onExamLockChange]);
 
   // Latest submission snapshot for stable onExpire auto-submit callback
   const latestAutoSubmitContextRef = useRef({
@@ -738,11 +783,11 @@ export function StudentAssignmentsView({
             <ShieldAlert className="size-4 text-red" />
             <AlertTitle className="flex flex-wrap items-center gap-2">
               <span>限时测验考场专注模式已开启</span>
-              <Badge variant="destructive">AI 助教与答案提示已锁定</Badge>
+              <Badge variant="destructive">AI 助手与答案提示已锁定</Badge>
             </AlertTitle>
             <AlertDescription className="mt-1 flex flex-wrap items-center justify-between gap-2 text-xs">
               <span>
-                为保证测验公平与真实检测效果，交卷前已自动隐藏上下文 AI 助教入口，请独立完成作答。
+                为保证测验公平与真实检测效果，交卷前已自动锁定全局个人 AI 助手，请独立完成作答。
                 {tabSwitchWarnings > 0
                   ? `（已检测到 ${tabSwitchWarnings} 次切屏提醒，请保持专注）`
                   : ""}
@@ -756,36 +801,42 @@ export function StudentAssignmentsView({
               ) : null}
             </AlertDescription>
           </Alert>
-        ) : (
-          <InlineContextualAgentBar
-            role="student"
-            sectionLabel={`作业辅导 · ${activeAssignment.titleZh}`}
-            activeTab="assignments"
-            userId={userId}
-            studentId={studentId ?? userId}
-            studentName={studentName}
-            classId={activeAssignment.classId || null}
-            classNameLabel={activeAssignment.className}
-            entities={[
-              {
-                type: "assignment",
-                id: activeAssignment.id,
-                label: activeAssignment.titleZh,
-                sublabel: activeAssignment.className,
-              },
-            ]}
-            contextSummary={`${activeAssignment.className} · 满分 ${activeAssignment.maxScore} 分 · 状态 ${statusStamp.labelZh}`}
-            defaultExpanded={false}
-            onCardAction={(card, action) =>
-              handleStudentAgentCardAction(card, action, onNavigateTab)
-            }
-            onActionUpdated={(action) => {
-              if (shouldRefreshOnStudentActionUpdate(action)) {
-                onRefreshHub?.();
+        ) : onLaunchTutor ? (
+          <Paper
+            stock="paper"
+            rules="none"
+            className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+          >
+            <div className="space-y-0.5">
+              <p className="text-xs font-medium text-ink">
+                遇到卡壳题？可随时唤起右侧「苏格拉底助教」获取循序渐进的思路点拨
+              </p>
+              <p className="text-xs text-ink-muted">
+                当前上下文：{activeAssignment.className} · {activeAssignment.titleZh}（{statusStamp.labelZh}）
+              </p>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="gap-1.5"
+              data-testid="assignment-launch-tutor-btn"
+              onClick={() =>
+                onLaunchTutor({
+                  subject: activeAssignment.courseNameZh ?? activeAssignment.className,
+                  knowledgePoint: activeAssignment.titleZh,
+                  prompt: `我正在做作业《${activeAssignment.titleZh}》（${activeAssignment.className}，状态：${statusStamp.labelZh}），请用苏格拉底提问法帮我梳理审题与解题思路，不要直接给出完整答案。`,
+                  sourceTab: "assignments",
+                  sourceLabel: `活页作业 · ${activeAssignment.titleZh}`,
+                  pageContext: `${activeAssignment.className} · 满分 ${activeAssignment.maxScore} 分 · ${statusStamp.labelZh}`,
+                })
               }
-            }}
-          />
-        )}
+            >
+              <Sparkles className="size-3.5 text-ink-you" />
+              向苏格拉底助教求助
+            </Button>
+          </Paper>
+        ) : null}
 
         {/* 单栏活页考卷纸 */}
         <Paper
@@ -1354,29 +1405,6 @@ export function StudentAssignmentsView({
           })}
         </div>
       )}
-
-      <InlineContextualAgentBar
-        role="student"
-        sectionLabel="作业目录"
-        activeTab="assignments"
-        userId={userId}
-        studentId={studentId ?? userId}
-        studentName={studentName}
-        entities={assignments.slice(0, 3).map((a) => ({
-          type: "assignment",
-          id: a.id,
-          label: a.titleZh,
-          sublabel: a.className,
-        }))}
-        contextSummary={`当前共 ${assignments.length} 份作业，筛选「${filter}」`}
-        defaultExpanded={false}
-        onCardAction={(card, action) => handleStudentAgentCardAction(card, action, onNavigateTab)}
-        onActionUpdated={(action) => {
-          if (shouldRefreshOnStudentActionUpdate(action)) {
-            onRefreshHub?.();
-          }
-        }}
-      />
     </div>
   );
 }

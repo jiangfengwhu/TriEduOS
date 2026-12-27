@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
-import { Bell, Heart, Plus, Settings2 } from "lucide-react";
+import { Bell, Heart, Lock, Plus, Settings2 } from "lucide-react";
 import type {
   NotificationItem,
   StudentAssignmentDetail,
@@ -18,9 +18,12 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Paper } from "@/components/ui/paper";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useRegisterAssistantContext } from "@/features/agent/GlobalAssistantContext";
 import { StudentOverviewView } from "@/features/student/StudentOverviewView";
 import {
+  handleStudentAgentCardAction,
   JoinClassDialog,
+  shouldRefreshOnStudentActionUpdate,
   type StudentNotificationFocus,
   type StudentTabId,
   type TutorLaunchContext,
@@ -125,6 +128,8 @@ export function StudentWorkbench({
     "catalog" | "review" | "knowledge" | undefined
   >(undefined);
   const [tutorLaunchCtx, setTutorLaunchCtx] = useState<TutorLaunchContext | null>(null);
+  const [activeTutorSessionId, setActiveTutorSessionId] = useState<string | null>(null);
+  const [examLocked, setExamLocked] = useState(false);
   const [joinClassOpen, setJoinClassOpen] = useState(false);
 
   // 兼容路由回退：历史状态传入 knowledge-graph 自动落入 mistakes 的「知识掌握」子页签
@@ -134,6 +139,13 @@ export function StudentWorkbench({
       onSelectTab("mistakes");
     }
   }, [activeTab, onSelectTab]);
+
+  // 离开作业页时释放局部测验锁状态
+  useEffect(() => {
+    if (activeTab !== "assignments" && examLocked) {
+      setExamLocked(false);
+    }
+  }, [activeTab, examLocked]);
 
   const loadStudentData = useCallback(async () => {
     const [hubRes, encRes, notifRes] = await Promise.allSettled([
@@ -201,12 +213,17 @@ export function StudentWorkbench({
 
   const handleLaunchTutor = useCallback(
     (ctx?: TutorLaunchContext) => {
+      if (examLocked) return;
       if (ctx) {
-        setTutorLaunchCtx(ctx);
+        setTutorLaunchCtx({
+          ...ctx,
+          sourceTab: ctx.sourceTab ?? normalizedTab,
+          sourceLabel: ctx.sourceLabel ?? activeTabLabel,
+        });
       }
       onSelectTab("tutor");
     },
-    [onSelectTab],
+    [activeTabLabel, examLocked, normalizedTab, onSelectTab],
   );
 
   const handleRefreshAll = useCallback(() => {
@@ -251,8 +268,46 @@ export function StudentWorkbench({
 
   const currentUserId = workspace?.currentUser?.id ?? null;
   const currentStudentName = workspace?.currentUser?.displayName ?? null;
+  const currentClassId = workspace?.currentUser?.classId ?? null;
+  const currentClassName = workspace?.currentUser?.className ?? undefined;
   const className =
     hub?.enrolledClasses?.[0]?.className ?? workspace?.currentUser.className ?? "我的学习班级";
+
+  const studentAssistantContext = useMemo(
+    () => ({
+      studentId: currentUserId,
+      studentName: currentStudentName,
+      classId: currentClassId,
+      classNameLabel: currentClassName,
+      entities: effectiveAssignments.slice(0, 2).map((a) => ({
+        type: "assignment" as const,
+        id: a.id,
+        label: a.titleZh,
+        sublabel: a.className,
+      })),
+      contextSummary: `${currentClassName ?? "我的班级"} · 当前共 ${effectiveAssignments.length} 份作业`,
+      onCardAction: (
+        card: Parameters<typeof handleStudentAgentCardAction>[0],
+        action: Parameters<typeof handleStudentAgentCardAction>[1],
+      ) => handleStudentAgentCardAction(card, action, handleNavigateTab, handleOpenAssignment),
+      onActionUpdated: (action: Parameters<typeof shouldRefreshOnStudentActionUpdate>[0]) => {
+        if (shouldRefreshOnStudentActionUpdate(action)) {
+          handleRefreshAll();
+        }
+      },
+    }),
+    [
+      currentClassId,
+      currentClassName,
+      currentStudentName,
+      currentUserId,
+      effectiveAssignments,
+      handleNavigateTab,
+      handleOpenAssignment,
+      handleRefreshAll,
+    ],
+  );
+  useRegisterAssistantContext(studentAssistantContext, "workbench");
 
   return (
     <div
@@ -271,6 +326,12 @@ export function StudentWorkbench({
         <div className="flex flex-wrap items-center gap-2 text-xs text-ink-muted">
           <Badge variant="outline">{className}</Badge>
           <span>当前：{activeTabLabel}</span>
+          {examLocked ? (
+            <Badge variant="destructive" className="gap-1">
+              <Lock className="size-3" />
+              <span>测验防作弊锁已开启</span>
+            </Badge>
+          ) : null}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button
@@ -344,6 +405,8 @@ export function StudentWorkbench({
             onRefreshHub={handleRefreshAll}
             onNavigateTab={handleNavigateTab}
             onNavigateMistakes={() => onSelectTab("mistakes")}
+            onLaunchTutor={handleLaunchTutor}
+            onExamLockChange={setExamLocked}
           />
         ) : normalizedTab === "mistakes" ? (
           <StudentMistakesView
@@ -358,11 +421,17 @@ export function StudentWorkbench({
           />
         ) : normalizedTab === "tutor" ? (
           <StudentTutorView
+            variant="page"
+            activeTab={normalizedTab}
+            activeTabLabel={activeTabLabel}
+            examLocked={examLocked}
             launchContext={tutorLaunchCtx}
             onClearLaunchContext={() => setTutorLaunchCtx(null)}
+            activeSessionId={activeTutorSessionId}
+            onActiveSessionChange={setActiveTutorSessionId}
           />
         ) : normalizedTab === "textbooks" ? (
-          <StudentTextbooksView />
+          <StudentTextbooksView onLaunchTutor={handleLaunchTutor} />
         ) : normalizedTab === "schedule" ? (
           <StudentScheduleNoticesView
             timetable={hub?.timetable ?? []}
@@ -382,7 +451,6 @@ export function StudentWorkbench({
             onOpenMistakeReview={handleOpenMistakeReview}
             onOpenKnowledgeMastery={handleOpenKnowledgeMastery}
             onLaunchTutor={handleLaunchTutor}
-            onRefreshHub={handleRefreshAll}
           />
         )}
       </Suspense>

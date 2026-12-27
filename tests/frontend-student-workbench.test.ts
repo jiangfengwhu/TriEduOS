@@ -8,7 +8,7 @@ function readClient(relPath: string): string {
   return readFileSync(resolve(ROOT, "src/client", relPath), "utf8");
 }
 
-describe("学生端工作台（StudentWorkbench）6 大核心场景", () => {
+describe("学生端工作台（StudentWorkbench）6 大核心场景与两分法 AI 架构", () => {
   it("App.tsx 与 StudentWorkbench.tsx 对齐 6 个学生端顶层导航入口（保留专项苏格拉底助教空间）与语义标识", () => {
     const appSrc = readClient("App.tsx");
     const wbSrc = readClient("features/workspaces/StudentWorkbench.tsx");
@@ -23,6 +23,7 @@ describe("学生端工作台（StudentWorkbench）6 大核心场景", () => {
     expect(wbSrc).toContain("StudentAssignmentsView");
     expect(wbSrc).toContain("StudentMistakesView");
     expect(wbSrc).toContain("StudentTutorView");
+    expect(wbSrc).not.toContain("StudentTutorDrawer");
     expect(wbSrc).toContain("StudentTextbooksView");
     expect(wbSrc).toContain("StudentScheduleNoticesView");
   });
@@ -48,18 +49,30 @@ describe("学生端工作台（StudentWorkbench）6 大核心场景", () => {
     expect(textbooksSrc).toContain('data-student-view="textbook-reader"');
   });
 
-  it("学生端核心学习视图保留既有 InlineContextualAgentBar 且共享守卫拦截只读沙盒写操作", () => {
-    const inlineViews = [
+  it("学生端学习视图零残留 InlineContextualAgentBar，保留 StudentTutorView 专项空间并接入全局个人助手上下文与考试锁定", () => {
+    const studentViews = [
       "features/student/StudentOverviewView.tsx",
       "features/student/StudentAssignmentsView.tsx",
       "features/student/StudentMistakesView.tsx",
       "features/student/StudentKnowledgeGraphView.tsx",
+      "features/student/StudentTextbooksView.tsx",
+      "features/student/StudentScheduleNoticesView.tsx",
     ];
-    for (const file of inlineViews) {
+    for (const file of studentViews) {
       const src = readClient(file);
-      expect(src, `${file} 未挂载 InlineContextualAgentBar`).toContain("<InlineContextualAgentBar");
-      expect(src).toContain('role="student"');
+      expect(src, `${file} 不应残留 InlineContextualAgentBar`).not.toContain("<InlineContextualAgentBar");
+      expect(src, `${file} 不应残留 data-inline-contextual-ai`).not.toContain("data-inline-contextual-ai");
     }
+
+    const wbSrc = readClient("features/workspaces/StudentWorkbench.tsx");
+    expect(wbSrc).toContain("useRegisterAssistantContext");
+    expect(wbSrc).toContain("handleStudentAgentCardAction");
+    expect(wbSrc).toContain("<StudentTutorView");
+    expect(wbSrc).not.toContain("StudentTutorDrawer");
+
+    const assignmentsSrc = readClient("features/student/StudentAssignmentsView.tsx");
+    expect(assignmentsSrc).toContain("useRegisterAssistantContext");
+    expect(assignmentsSrc).toContain("isExamLocked");
 
     const sharedSrc = readClient("features/student/shared.tsx");
     expect(sharedSrc).toContain("useIsSandbox");

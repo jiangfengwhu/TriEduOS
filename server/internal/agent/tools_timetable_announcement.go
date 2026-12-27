@@ -586,6 +586,33 @@ func listPendingLeavesAndAnnouncementsTool() *ToolDefinition {
 			}
 
 			uiArtifact := BuildApprovalAndReminderPayload(classID, leaveStatus, leaves, announcements)
+			citations := make([]CitationItem, 0, min(len(announcements), 5))
+			for _, ann := range announcements {
+				if len(citations) >= 5 {
+					break
+				}
+				if ann.ID == "" {
+					continue
+				}
+				ackCount := 0
+				if ann.AcknowledgedCount != nil {
+					ackCount = *ann.AcknowledgedCount
+				}
+				totalParents := 0
+				if ann.TargetParentCount != nil {
+					totalParents = *ann.TargetParentCount
+				}
+				citations = append(citations, CitationItem{
+					EntityType: "announcement",
+					EntityID:   ann.ID,
+					Label:      fallbackText(ann.TitleZh, ann.ID),
+					Sublabel:   fmt.Sprintf("已读 %d/%d 家长", ackCount, totalParents),
+					Snippet:    truncateRunes(ann.BodyZh, 120),
+					TargetTab:  resolveCitationTargetTab(execCtx.User.Role, "announcement"),
+					ClassID:    classID,
+					ToolName:   "list_pending_leaves_and_announcements",
+				})
+			}
 			return ToolHandlerResult{
 				SchemaVersion: uiArtifact.SchemaVersion,
 				CardType:      "leaves_and_announcements",
@@ -613,6 +640,7 @@ func listPendingLeavesAndAnnouncementsTool() *ToolDefinition {
 					ParentNames:  piiParentNames,
 					ClassNames:   piiClassNames,
 				},
+				Citations: citations,
 			}, nil
 		},
 	}

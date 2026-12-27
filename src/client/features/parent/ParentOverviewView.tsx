@@ -25,7 +25,6 @@ import type {
 } from "@shared/types";
 import { acknowledgeAnnouncement, sendParentEncouragement } from "@/api";
 import { scopeParentHubForChild } from "@/lib/parent-hub";
-import { InlineContextualAgentBar } from "@/features/agent/InlineContextualAgentBar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
@@ -53,9 +52,7 @@ import { Tally } from "@/components/ui/tally";
 import { Textarea } from "@/components/ui/textarea";
 import {
   formatParentDate,
-  handleParentAgentCardAction,
   relationshipLabel,
-  shouldRefreshOnParentActionUpdate,
   useParentSandboxWriteGuard,
   type ParentTabId,
 } from "./shared";
@@ -266,8 +263,6 @@ export function ParentOverviewView({
     }
   };
 
-  const contextSummary = `${activeChild.displayName}（${activeChild.className || "在读班级"}）· 本周出勤 ${attendanceRate}% · 作业完成 ${assignmentSummary.completed}/${assignmentSummary.total} · 课堂闪光点 ${weeklyPraiseCount} 次`;
-
   return (
     <div className="flex flex-col gap-6" data-parent-view="overview">
       {/* 顶部横线活页欢迎纸眉 */}
@@ -411,34 +406,6 @@ export function ParentOverviewView({
           </IndexCard>
         </div>
       </Paper>
-
-      {/* 嵌入式上下文 AI 助教条 */}
-      <InlineContextualAgentBar
-        key={activeChild.studentId}
-        role="parent"
-        sectionLabel="家校伴学手账"
-        activeTab="overview"
-        contextSummary={contextSummary}
-        studentId={activeChild.studentId}
-        studentName={activeChild.displayName}
-        classNameLabel={activeChild.className || undefined}
-        userId={workspace?.currentUser?.id ?? null}
-        entities={[
-          {
-            type: "student",
-            id: activeChild.studentId,
-            label: activeChild.displayName,
-            ...(activeChild.className ? { sublabel: activeChild.className } : {}),
-          },
-        ]}
-        usePersistentAgent
-        onCardAction={(card, action) => handleParentAgentCardAction(card, action, onNavigateTab)}
-        onActionUpdated={(action) => {
-          if (shouldRefreshOnParentActionUpdate(action)) {
-            onRefreshChildHub?.();
-          }
-        }}
-      />
 
       {/* 课堂闪光点与表扬便签墙 */}
       <Paper stock="kraft" seed={`parent-praise-wall-${activeChild.studentId}`} className="space-y-4 p-5 sm:p-6">

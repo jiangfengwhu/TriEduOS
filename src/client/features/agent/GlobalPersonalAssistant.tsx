@@ -1,15 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
-  ChevronDown,
-  ChevronUp,
   KeyRound,
   Lock,
+  PanelRightClose,
   RefreshCw,
   RotateCcw,
   Sparkles,
 } from "lucide-react";
 import type {
+  AgentCitationItem,
   AgentContextPayload,
   AgentFocusedEntity,
   AgentPendingActionItem,
@@ -34,9 +34,9 @@ import {
   streamAgentRunEventsApi,
 } from "@/api";
 import { StreamAIChatError, streamContextualAIChat, useIsSandbox } from "@/core";
+import { Badge } from "@/components/ui/badge";
 import { Bubble, BubbleContent, BubbleGroup } from "@/components/ui/bubble";
 import { Button } from "@/components/ui/button";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import {
   MessageScroller,
   MessageScrollerButton,
@@ -45,7 +45,6 @@ import {
   MessageScrollerProvider,
   MessageScrollerViewport,
 } from "@/components/ui/message-scroller";
-import { Paper } from "@/components/ui/paper";
 import {
   PromptInput,
   PromptInputBody,
@@ -58,8 +57,24 @@ import { Stamp } from "@/components/ui/stamp";
 import { AgentExecutionTrace } from "./AgentExecutionTrace";
 import { AgentGenUICards } from "./AgentGenUICards";
 import { AgentHitlActionCard, type AgentHitlActionOutcome } from "./AgentHitlActionCard";
+import { AgentSourcesBar } from "./AgentSourcesBar";
+import {
+  buildCitationNavigationPayload,
+  extractCitationsFromSteps,
+  extractRunSources,
+  type AgentSourcePillItem,
+} from "./agentCitations";
+import {
+  AGENT_WORKSPACE_ACTION_EVENT,
+  type AgentWorkspaceActionEventDetail,
+  type AssistantPendingPrompt,
+} from "./GlobalAssistantContext";
 
-export interface InlineContextualAgentBarProps {
+export { AGENT_WORKSPACE_ACTION_EVENT, type AgentWorkspaceActionEventDetail };
+
+export interface GlobalPersonalAssistantProps {
+  open: boolean;
+  onClose: () => void;
   role: WorkspaceRole;
   sectionLabel: string;
   activeTab?: string;
@@ -72,12 +87,16 @@ export interface InlineContextualAgentBarProps {
   userId?: string | null;
   locale?: Locale;
   quickPrompts?: string[];
-  defaultExpanded?: boolean;
+  isExamLocked?: boolean;
   usePersistentAgent?: boolean;
+  pendingPrompt?: AssistantPendingPrompt | null;
+  onConsumePendingPrompt?: (id: number) => void;
   initialResultCards?: AgentResultCard[];
   initialPendingActions?: AgentPendingActionItem[];
   initialTraceSteps?: AgentRunStepItem[];
+  initialCitations?: AgentCitationItem[];
   onCardAction?: (card: AgentResultCard, action: AgentResultCardAction) => boolean | void;
+  onSelectSource?: (source: AgentSourcePillItem) => boolean | void;
   onActionUpdated?: (action: AgentPendingActionItem) => void;
 }
 
@@ -85,6 +104,7 @@ interface ChatTurn {
   id: string;
   role: "user" | "assistant";
   content: string;
+  citations?: AgentCitationItem[];
 }
 
 interface InlineAIErrorState {
@@ -95,17 +115,6 @@ interface InlineAIErrorState {
 }
 
 type InlineAIErrorKind = "exam-locked" | "quota-byok" | "scope-conflict" | "generic";
-
-export const AGENT_WORKSPACE_ACTION_EVENT = "trieduos:agent-workspace-action";
-
-export interface AgentWorkspaceActionEventDetail {
-  kind: string;
-  role: WorkspaceRole;
-  cardId?: string;
-  actionId: string;
-  label: string;
-  payload: Record<string, unknown>;
-}
 
 export function isSessionStudentScopeConflictError(err: InlineAIErrorState): boolean {
   const code = (err.code ?? "").toUpperCase();
@@ -150,7 +159,7 @@ function extractInlineAIErrorState(err: unknown): InlineAIErrorState {
   if (err instanceof StreamAIChatError) {
     return {
       code: err.code,
-      message: err.message || "AI 助教暂时无法连接，请稍后重试。",
+      message: err.message || "AI 助手暂时无法连接，请稍后重试。",
       status: err.status,
       requestId: err.requestId,
     };
@@ -167,25 +176,25 @@ function extractInlineAIErrorState(err: unknown): InlineAIErrorState {
       message:
         typeof candidate.message === "string" && candidate.message.trim()
           ? candidate.message
-          : "AI 助教暂时无法连接，请稍后重试。",
+          : "AI 助手暂时无法连接，请稍后重试。",
       status: typeof candidate.status === "number" ? candidate.status : undefined,
       requestId: typeof candidate.requestId === "string" ? candidate.requestId : undefined,
     };
   }
   return {
-    message: "AI 助教暂时无法连接，请稍后重试。",
+    message: "AI 助手暂时无法连接，请稍后重试。",
   };
 }
 
-const ROLE_QUICK_PROMPTS: Record<WorkspaceRole, string[]> = {
+export const ROLE_QUICK_PROMPTS: Record<WorkspaceRole, string[]> = {
   teacher: [
     "帮我梳理本节课的 3 个核心教学目标",
-    "把今天的作业说明改写成更清晰的课堂板书",
+    "总结当前班级最近的作业提交与薄弱知识点",
     "给未交作业的同学起草一条温和的家校提醒",
   ],
   student: [
-    "用苏格拉底提问一步步带我理解这道二次函数题",
-    "把今天的错题整理成 3 条考前避坑便签",
+    "用苏格拉底提问一步步带我理解今天的重难点",
+    "把最近的错题整理成 3 条考前避坑便签",
     "帮我安排今晚 45 分钟的高效自习节奏",
   ],
   parent: [
@@ -195,7 +204,9 @@ const ROLE_QUICK_PROMPTS: Record<WorkspaceRole, string[]> = {
   ],
 };
 
-export function InlineContextualAgentBar({
+export function GlobalPersonalAssistant({
+  open,
+  onClose,
   role,
   sectionLabel,
   activeTab,
@@ -208,16 +219,19 @@ export function InlineContextualAgentBar({
   userId = null,
   locale = "zh-CN",
   quickPrompts: customQuickPrompts,
-  defaultExpanded = true,
+  isExamLocked = false,
   usePersistentAgent = true,
+  pendingPrompt = null,
+  onConsumePendingPrompt,
   initialResultCards = [],
   initialPendingActions = [],
   initialTraceSteps = [],
+  initialCitations = [],
   onCardAction,
+  onSelectSource,
   onActionUpdated,
-}: InlineContextualAgentBarProps) {
+}: GlobalPersonalAssistantProps) {
   const isSandbox = useIsSandbox();
-  const [expanded, setExpanded] = useState(defaultExpanded);
   const [draft, setDraft] = useState("");
   const [lastPrompt, setLastPrompt] = useState("");
   const [turns, setTurns] = useState<ChatTurn[]>([]);
@@ -226,6 +240,7 @@ export function InlineContextualAgentBar({
   const [sessionId, setSessionId] = useState<string | undefined>(undefined);
   const [traceSteps, setTraceSteps] = useState<AgentRunStepItem[]>(initialTraceSteps);
   const [resultCards, setResultCards] = useState<AgentResultCard[]>(initialResultCards);
+  const [runCitations, setRunCitations] = useState<AgentCitationItem[]>(initialCitations);
   const [pendingActions, setPendingActions] =
     useState<AgentPendingActionItem[]>(initialPendingActions);
   const [invokingActionId, setInvokingActionId] = useState<string | null>(null);
@@ -267,6 +282,7 @@ export function InlineContextualAgentBar({
       setTurns([]);
       setTraceSteps([]);
       setResultCards([]);
+      setRunCitations([]);
       setPendingActions([]);
       setErrorState(null);
       setDraft("");
@@ -312,6 +328,16 @@ export function InlineContextualAgentBar({
       const prompt = rawText.trim();
       if (!prompt) return;
 
+      if (isExamLocked) {
+        setErrorState({
+          code: EXAM_IN_PROGRESS_AI_LOCKED_CODE,
+          message: EXAM_LOCK_ERROR_MESSAGES["zh-CN"],
+          status: 403,
+        });
+        setStatus("error");
+        return;
+      }
+
       if (isSandbox) {
         setErrorState({
           code: "SANDBOX_READ_ONLY",
@@ -345,11 +371,11 @@ export function InlineContextualAgentBar({
       setLastPrompt(prompt);
       setTraceSteps([]);
       setResultCards([]);
+      setRunCitations([]);
       setPendingActions([]);
       setTurns((prev) => [...prev, userTurn, { id: assistantId, role: "assistant", content: "" }]);
       setDraft("");
       setErrorState(null);
-      setExpanded(true);
       setStatus("streaming");
 
       const agentContext = buildAgentContextPayload();
@@ -369,6 +395,7 @@ export function InlineContextualAgentBar({
         run: {
           status: string;
           resultCards?: AgentResultCard[];
+          citations?: AgentCitationItem[];
           finalOutput?: string;
           errorCode?: string | null;
           errorMessage?: string | null;
@@ -385,6 +412,16 @@ export function InlineContextualAgentBar({
         let produced = false;
         if (run.resultCards && run.resultCards.length > 0) {
           setResultCards(run.resultCards);
+          produced = true;
+        }
+        if (run.citations && run.citations.length > 0) {
+          const nextCitations = run.citations;
+          setRunCitations(nextCitations);
+          setTurns((prev) =>
+            prev.map((item) =>
+              item.id === assistantId ? { ...item, citations: nextCitations } : item,
+            ),
+          );
           produced = true;
         }
         if (nextPending && nextPending.length > 0) {
@@ -406,8 +443,8 @@ export function InlineContextualAgentBar({
             message:
               run.errorMessage ||
               (run.status === "timed_out"
-                ? "AI 助教任务执行超时，已保留部分已生成内容，可点击重试。"
-                : "AI 助教任务执行失败，请稍后重试。"),
+                ? "AI 助手任务执行超时，已保留部分已生成内容，可点击重试。"
+                : "AI 助手任务执行失败，请稍后重试。"),
           });
           setStatus("error");
         } else if (run.status === "completed" || run.status === "cancelled" || run.status === "awaiting_confirmation") {
@@ -462,6 +499,17 @@ export function InlineContextualAgentBar({
                 setTraceSteps((prev) =>
                   prev.some((s) => s.id === step.id) ? prev : [...prev, step],
                 );
+                const stepCitations = extractCitationsFromSteps([step]);
+                if (stepCitations.length > 0) {
+                  setRunCitations((prev) => [...prev, ...stepCitations]);
+                  setTurns((prev) =>
+                    prev.map((item) =>
+                      item.id === assistantId
+                        ? { ...item, citations: [...(item.citations ?? []), ...stepCitations] }
+                        : item,
+                    ),
+                  );
+                }
               },
               onSync: ({ run, pendingActions: nextPending, lastSeq }) => {
                 if (applyRunSnapshotOrSync(run, nextPending, lastSeq)) {
@@ -505,7 +553,7 @@ export function InlineContextualAgentBar({
                 requestId: extractedAgentErr.requestId,
                 message:
                   extractedAgentErr.message ||
-                  "当前查看的孩子与原助教会话不一致，已自动清空旧会话，请点击下方按钮重试当前孩子的提问。",
+                  "当前查看的孩子与原助手会话不一致，已自动清空旧会话，请点击下方按钮重试当前孩子的提问。",
               });
               setStatus("error");
               setTurns((prev) =>
@@ -571,6 +619,7 @@ export function InlineContextualAgentBar({
     [
       buildAgentContextPayload,
       cancelActiveBackendRun,
+      isExamLocked,
       isSandbox,
       locale,
       role,
@@ -581,6 +630,16 @@ export function InlineContextualAgentBar({
       userId,
     ],
   );
+
+  // 响应来自 ⌘K 命令中心或外部事件注入的提示词
+  useEffect(() => {
+    if (!pendingPrompt || !open) return;
+    onConsumePendingPrompt?.(pendingPrompt.id);
+    setDraft(pendingPrompt.prompt);
+    if (pendingPrompt.autoSend) {
+      void handleSend(pendingPrompt.prompt);
+    }
+  }, [handleSend, onConsumePendingPrompt, open, pendingPrompt]);
 
   const resumeRunEventStream = useCallback(
     async (runId: string, afterSeq: number) => {
@@ -605,6 +664,7 @@ export function InlineContextualAgentBar({
         run: {
           status: string;
           resultCards?: AgentResultCard[];
+          citations?: AgentCitationItem[];
           finalOutput?: string;
           errorCode?: string | null;
           errorMessage?: string | null;
@@ -620,6 +680,15 @@ export function InlineContextualAgentBar({
         }
         if (run.resultCards && run.resultCards.length > 0) {
           setResultCards(run.resultCards);
+        }
+        if (run.citations && run.citations.length > 0) {
+          const nextCitations = run.citations;
+          setRunCitations(nextCitations);
+          setTurns((prev) =>
+            prev.map((item) =>
+              item.id === resumeAssistantId ? { ...item, citations: nextCitations } : item,
+            ),
+          );
         }
         if (nextPending && nextPending.length > 0) {
           setPendingActions(nextPending);
@@ -641,8 +710,8 @@ export function InlineContextualAgentBar({
             message:
               run.errorMessage ||
               (run.status === "timed_out"
-                ? "AI 助教续跑超时，请稍后重试。"
-                : "AI 助教续跑失败，请稍后重试。"),
+                ? "AI 助手续跑超时，请稍后重试。"
+                : "AI 助手续跑失败，请稍后重试。"),
           });
           setStatus("error");
         }
@@ -796,7 +865,6 @@ export function InlineContextualAgentBar({
 
         setInvokingActionId(cardKey);
         setErrorState(null);
-        setExpanded(true);
 
         try {
           let activeSessionId = sessionId;
@@ -868,7 +936,7 @@ export function InlineContextualAgentBar({
               requestId: extracted.requestId,
               message:
                 extracted.message ||
-                "当前孩子与原助教会话不一致，已自动重置会话，请重新点击该操作。",
+                "当前孩子与原助手会话不一致，已自动重置会话，请重新点击该操作。",
             });
           } else {
             setErrorState(extracted);
@@ -892,115 +960,252 @@ export function InlineContextualAgentBar({
     ],
   );
 
+  const handleSelectSource = useCallback(
+    (source: AgentSourcePillItem) => {
+      if (onSelectSource) {
+        const handled = onSelectSource(source);
+        if (handled === true) {
+          return;
+        }
+      }
+      const navPayload = buildCitationNavigationPayload(source, role, studentId);
+      if (!navPayload) return;
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(
+          new CustomEvent<AgentWorkspaceActionEventDetail>(AGENT_WORKSPACE_ACTION_EVENT, {
+            detail: {
+              kind: "navigate",
+              role,
+              actionId: source.citationId || source.id,
+              label: source.label,
+              payload: navPayload,
+            },
+          }),
+        );
+      }
+    },
+    [onSelectSource, role, studentId],
+  );
+
   const hasInteractiveContent =
     turns.length > 0 ||
     traceSteps.length > 0 ||
     resultCards.length > 0 ||
+    runCitations.length > 0 ||
     pendingActions.length > 0;
+
+  const currentAgentContext = buildAgentContextPayload();
+  const standaloneSources =
+    turns.length === 0
+      ? extractRunSources({
+          citations: runCitations,
+          steps: traceSteps,
+          resultCards,
+          agentContext: runCitations.length > 0 || resultCards.length > 0 ? currentAgentContext : null,
+          role,
+        })
+      : [];
 
   const errorKind = errorState ? classifyInlineAIError(errorState) : null;
 
   return (
-    <Paper
-      stock="slip"
-      tape="top"
-      seed={`inline-agent-${role}`}
-      className="w-full p-4 sm:p-5"
-      aria-label="嵌入式上下文 AI 助教条"
-      data-inline-contextual-ai="true"
+    <aside
+      aria-label="全局个人 AI 助手"
+      aria-hidden={!open}
+      data-testid="global-personal-assistant"
+      data-state={open ? "open" : "closed"}
+      data-role={role}
+      data-active-tab={activeTab ?? sectionLabel}
+      className={
+        open
+          ? "fixed inset-y-0 right-0 z-30 flex h-svh w-full max-w-[380px] flex-col border-l border-line bg-paper text-ink shadow-lg transition-[width,transform,opacity] duration-200 lg:sticky lg:top-[53px] lg:z-10 lg:h-[calc(100svh-53px)] lg:w-[400px] lg:max-w-[400px] lg:shrink-0 lg:border-line-soft lg:shadow-none xl:w-[420px] xl:max-w-[420px] print:hidden"
+          : "hidden"
+      }
     >
-      <Collapsible open={expanded} onOpenChange={setExpanded}>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <Sparkles className="size-4 text-marker" />
-            <span className="font-hand text-base font-bold text-ink">
-              活页 AI 助教 · {sectionLabel}
-            </span>
-            <Stamp
-              text={isSandbox ? "READONLY" : status === "streaming" ? "WRITING" : "AI READY"}
-              shape="rect"
-              ink={isSandbox ? "ink" : "ink-you"}
-              w={82}
-              h={30}
-              tilt={-2}
-              seed="agent-status-stamp"
-            />
+      {/* 助手顶栏 */}
+      <div className="flex items-center justify-between gap-2 border-b border-line-soft px-4 py-3">
+        <div className="flex min-w-0 items-center gap-2">
+          <Sparkles className="size-4 shrink-0 text-marker" />
+          <div className="min-w-0">
+            <h2 className="truncate font-hand text-base font-bold text-ink">全局个人助手</h2>
           </div>
-
-          <div className="flex items-center gap-1.5">
-            {hasInteractiveContent ? (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => {
-                  handleStop();
-                  setSessionId(undefined);
-                  setTurns([]);
-                  setTraceSteps([]);
-                  setResultCards([]);
-                  setPendingActions([]);
-                  setErrorState(null);
-                  setInvokingActionId(null);
-                }}
-              >
-                <RotateCcw className="size-3.5" />
-                <span>清空便签</span>
-              </Button>
-            ) : null}
-            <CollapsibleTrigger asChild>
-              <Button type="button" variant="ghost" size="sm">
-                {expanded ? (
-                  <>
-                    <ChevronUp className="size-4" />
-                    <span>收起</span>
-                  </>
-                ) : (
-                  <>
-                    <ChevronDown className="size-4" />
-                    <span>展开助教条</span>
-                  </>
-                )}
-              </Button>
-            </CollapsibleTrigger>
-          </div>
+          <Stamp
+            text={
+              isExamLocked
+                ? "LOCKED"
+                : isSandbox
+                  ? "READONLY"
+                  : status === "streaming"
+                    ? "WRITING"
+                    : "READY"
+            }
+            shape="rect"
+            ink={isExamLocked ? "red" : isSandbox ? "ink" : "ink-you"}
+            w={72}
+            h={24}
+            tilt={-2}
+            seed="global-assistant-status-stamp"
+          />
         </div>
 
-        <CollapsibleContent className="mt-3 space-y-3">
-          {contextSummary ? (
-            <p className="w-full rounded-sm border border-line-soft bg-paper-shade/40 px-3 py-1.5 font-hand text-sm text-ink-you">
-              当前上下文：{contextSummary}
+        <div className="flex items-center gap-1">
+          {hasInteractiveContent ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              data-testid="global-assistant-clear"
+              onClick={() => {
+                handleStop();
+                setSessionId(undefined);
+                setTurns([]);
+                setTraceSteps([]);
+                setResultCards([]);
+                setRunCitations([]);
+                setPendingActions([]);
+                setErrorState(null);
+                setInvokingActionId(null);
+              }}
+              aria-label="清空对话便签"
+            >
+              <RotateCcw className="size-3.5" />
+              <span className="hidden sm:inline">清空</span>
+            </Button>
+          ) : null}
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            data-testid="global-assistant-close"
+            onClick={onClose}
+            aria-label="收起全局个人助手"
+          >
+            <PanelRightClose className="size-4" />
+          </Button>
+        </div>
+      </div>
+
+      {/* 自动上下文感知胶囊 */}
+      <div
+        data-testid="global-assistant-context-capsule"
+        className="space-y-1.5 border-b border-line-soft bg-paper-shade/40 px-4 py-2.5"
+      >
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Badge variant="secondary" className="text-xs font-normal">
+            页签：{sectionLabel}
+          </Badge>
+          {classNameLabel ? (
+            <Badge variant="outline" className="text-xs font-normal">
+              班级：{classNameLabel}
+            </Badge>
+          ) : null}
+          {studentName ? (
+            <Badge variant="outline" className="text-xs font-normal">
+              {role === "parent" ? "子女" : "学生"}：{studentName}
+            </Badge>
+          ) : null}
+          {entities && entities.length > 0
+            ? entities
+                .filter((ent) => {
+                  const label = (ent.label ?? "").trim();
+                  if (!label) return false;
+                  if (classNameLabel && label === classNameLabel.trim()) return false;
+                  if (studentName && label === studentName.trim()) return false;
+                  return true;
+                })
+                .slice(0, 2)
+                .map((ent) => (
+                  <Badge
+                    key={`${ent.type}-${ent.id}`}
+                    variant="outline"
+                    className="max-w-[180px] truncate text-xs font-normal"
+                  >
+                    {ent.label}
+                  </Badge>
+                ))
+            : null}
+        </div>
+        {contextSummary ? (
+          <p className="line-clamp-2 text-xs leading-relaxed text-ink-muted">{contextSummary}</p>
+        ) : null}
+      </div>
+
+      {/* 主体对话与结果滚动区 */}
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-3">
+        {isExamLocked ? (
+          <div
+            role="alert"
+            data-testid="global-assistant-exam-locked"
+            className="space-y-2 rounded-sm border border-line bg-paper-shade/50 p-3.5 text-ink"
+          >
+            <div className="flex items-center gap-2 font-hand text-sm font-bold text-ink">
+              <Lock className="size-4 text-red" />
+              <span>限时测验进行中 · 全局助手已锁定</span>
+            </div>
+            <p className="text-xs leading-relaxed text-ink-muted">
+              {EXAM_LOCK_ERROR_MESSAGES["zh-CN"]}
             </p>
-          ) : null}
-
-          <div className="flex flex-wrap gap-2" aria-label="快捷上下文提问">
-            {quickPrompts.map((q) => (
-              <Button
-                key={q}
-                type="button"
-                variant="outline"
-                size="sm"
-                className="h-auto whitespace-normal py-1 text-left text-xs"
-                onClick={() => {
-                  setDraft(q);
-                  void handleSend(q);
-                }}
-              >
-                {q}
-              </Button>
-            ))}
           </div>
+        ) : null}
 
-          {traceSteps.length > 0 ? (
-            <AgentExecutionTrace steps={traceSteps} isRunning={status === "streaming"} />
-          ) : null}
+        {turns.length === 0 &&
+        resultCards.length === 0 &&
+        runCitations.length === 0 &&
+        pendingActions.length === 0 ? (
+          <div className="space-y-2.5">
+            <p className="text-xs text-ink-muted">
+              跨页切换不中断会话，已自动感知当前「{sectionLabel}」上下文。试试直接提问：
+            </p>
+            <div className="flex flex-wrap gap-1.5" aria-label="快捷上下文提问">
+              {quickPrompts.map((q) => (
+                <Button
+                  key={q}
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={isExamLocked}
+                  className="h-auto whitespace-normal py-1.5 text-left text-xs"
+                  onClick={() => {
+                    setDraft(q);
+                    void handleSend(q);
+                  }}
+                >
+                  {q}
+                </Button>
+              ))}
+            </div>
+          </div>
+        ) : null}
 
-          {turns.length > 0 ? (
-            <MessageScrollerProvider>
-              <MessageScroller className="relative max-h-64 rounded-sm border border-line-soft bg-paper/70 p-3">
-                <MessageScrollerViewport>
-                  <MessageScrollerContent className="flex flex-col gap-3">
-                    {turns.map((turn) => (
+        {traceSteps.length > 0 ? (
+          <AgentExecutionTrace steps={traceSteps} isRunning={status === "streaming"} />
+        ) : null}
+
+        {turns.length > 0 ? (
+          <MessageScrollerProvider>
+            <MessageScroller className="relative flex-1 rounded-sm border border-line-soft bg-paper/70 p-3">
+              <MessageScrollerViewport>
+                <MessageScrollerContent className="flex flex-col gap-3">
+                  {turns.map((turn, idx) => {
+                    const isLatestAssistant =
+                      turn.role === "assistant" && idx === turns.length - 1;
+                    const turnSources =
+                      turn.role === "assistant"
+                        ? extractRunSources({
+                            citations:
+                              turn.citations && turn.citations.length > 0
+                                ? turn.citations
+                                : isLatestAssistant
+                                  ? runCitations
+                                  : undefined,
+                            steps: isLatestAssistant ? traceSteps : undefined,
+                            resultCards: isLatestAssistant ? resultCards : undefined,
+                            agentContext: isLatestAssistant ? currentAgentContext : null,
+                            role,
+                          })
+                        : [];
+
+                    return (
                       <MessageScrollerItem key={turn.id}>
                         <BubbleGroup>
                           <Bubble
@@ -1009,202 +1214,222 @@ export function InlineContextualAgentBar({
                             shape={turn.role === "user" ? "cloud" : "note"}
                           >
                             <BubbleContent>
-                              {turn.content || "正在结合当前活页上下文思考..."}
+                              <div>{turn.content || "正在结合当前活页上下文思考..."}</div>
+                              {turn.role === "assistant" && turnSources.length > 0 ? (
+                                <AgentSourcesBar
+                                  sources={turnSources}
+                                  onSelectSource={handleSelectSource}
+                                />
+                              ) : null}
                             </BubbleContent>
                           </Bubble>
                         </BubbleGroup>
                       </MessageScrollerItem>
-                    ))}
-                  </MessageScrollerContent>
-                </MessageScrollerViewport>
-                <MessageScrollerButton />
-              </MessageScroller>
-            </MessageScrollerProvider>
-          ) : null}
+                    );
+                  })}
+                </MessageScrollerContent>
+              </MessageScrollerViewport>
+              <MessageScrollerButton />
+            </MessageScroller>
+          </MessageScrollerProvider>
+        ) : null}
 
-          {resultCards.length > 0 ? (
-            <AgentGenUICards
-              cards={resultCards}
-              invokingActionId={invokingActionId}
-              onFollowUp={(prompt) => {
-                setDraft(prompt);
-                void handleSend(prompt);
-              }}
-              onCardAction={(card, action) => {
-                void handleCardActionDispatch(card, action);
-              }}
-            />
-          ) : null}
+        {standaloneSources.length > 0 ? (
+          <AgentSourcesBar sources={standaloneSources} onSelectSource={handleSelectSource} />
+        ) : null}
 
-          {pendingActions.length > 0 ? (
-            <div className="flex flex-col gap-3" data-agent-hitl-list="true">
-              {pendingActions.map((act) => (
-                <AgentHitlActionCard
-                  key={act.id}
-                  action={act}
-                  role={role}
-                  locale={locale}
-                  onUpdated={handleActionStateUpdate}
-                />
-              ))}
-            </div>
-          ) : null}
+        {resultCards.length > 0 ? (
+          <AgentGenUICards
+            cards={resultCards}
+            invokingActionId={invokingActionId}
+            onFollowUp={(prompt) => {
+              setDraft(prompt);
+              void handleSend(prompt);
+            }}
+            onCardAction={(card, action) => {
+              void handleCardActionDispatch(card, action);
+            }}
+          />
+        ) : null}
 
-          {errorState ? (
-            <div
-              role="alert"
-              data-testid="inline-ai-error-card"
-              data-error-kind={errorKind ?? "generic"}
-              data-error-code={errorState.code ?? ""}
-              className="space-y-2.5 rounded-sm border border-line bg-paper p-3.5 text-ink"
-            >
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <div className="flex items-start gap-2.5">
-                  {errorKind === "exam-locked" ? (
-                    <Lock className="mt-0.5 size-4 shrink-0 text-marker" />
-                  ) : errorKind === "quota-byok" ? (
-                    <KeyRound className="mt-0.5 size-4 shrink-0 text-marker" />
-                  ) : (
-                    <AlertTriangle className="mt-0.5 size-4 shrink-0 text-red" />
-                  )}
-                  <div className="space-y-1">
-                    <p className="font-hand text-sm font-bold text-ink">
-                      {errorKind === "exam-locked"
-                        ? "限时测验进行中 · AI 助教已锁定"
-                        : errorKind === "quota-byok"
-                          ? "今日平台 AI 配额已用尽 · 可使用个人 BYOK 密钥恢复"
-                          : errorKind === "scope-conflict"
-                            ? "当前孩子上下文已切换 · 会话已自动重置"
-                            : "AI 助教响应异常"}
-                    </p>
-                    <p className="text-xs leading-relaxed text-ink-muted">
-                      {errorKind === "exam-locked"
-                        ? errorState.message || EXAM_LOCK_ERROR_MESSAGES["zh-CN"]
-                        : errorState.message}
-                    </p>
-                    {errorState.code || errorState.requestId ? (
-                      <p className="font-mono text-xs text-ink-muted">
-                        {errorState.code ? `错误码：${errorState.code}` : ""}
-                        {errorState.code && errorState.requestId ? " · " : ""}
-                        {errorState.requestId ? `追踪号：${errorState.requestId}` : ""}
-                      </p>
-                    ) : null}
-                  </div>
-                </div>
+        {pendingActions.length > 0 ? (
+          <div className="flex flex-col gap-3" data-agent-hitl-list="true">
+            {pendingActions.map((act) => (
+              <AgentHitlActionCard
+                key={act.id}
+                action={act}
+                role={role}
+                locale={locale}
+                onUpdated={handleActionStateUpdate}
+              />
+            ))}
+          </div>
+        ) : null}
 
-                <Stamp
-                  text={
-                    errorKind === "exam-locked"
-                      ? "EXAM LOCK"
+        {errorState ? (
+          <div
+            role="alert"
+            data-testid="inline-ai-error-card"
+            data-error-kind={errorKind ?? "generic"}
+            data-error-code={errorState.code ?? ""}
+            className="space-y-2.5 rounded-sm border border-line bg-paper p-3.5 text-ink"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="flex items-start gap-2.5">
+                {errorKind === "exam-locked" ? (
+                  <Lock className="mt-0.5 size-4 shrink-0 text-marker" />
+                ) : errorKind === "quota-byok" ? (
+                  <KeyRound className="mt-0.5 size-4 shrink-0 text-marker" />
+                ) : (
+                  <AlertTriangle className="mt-0.5 size-4 shrink-0 text-red" />
+                )}
+                <div className="space-y-1">
+                  <p className="font-hand text-sm font-bold text-ink">
+                    {errorKind === "exam-locked"
+                      ? "限时测验进行中 · AI 助手已锁定"
                       : errorKind === "quota-byok"
-                        ? "BYOK"
+                        ? "今日平台 AI 配额已用尽 · 可使用个人 BYOK 密钥恢复"
                         : errorKind === "scope-conflict"
-                          ? "SCOPE"
-                          : "NOTICE"
-                  }
-                  shape="rect"
-                  ink={errorKind === "generic" || errorKind === "scope-conflict" ? "red" : "ink-you"}
-                  w={84}
-                  h={26}
-                  tilt={-2}
-                  seed={`inline-ai-err-${errorKind ?? "generic"}`}
-                />
+                          ? "当前孩子上下文已切换 · 会话已自动重置"
+                          : "AI 助手响应异常"}
+                  </p>
+                  <p className="text-xs leading-relaxed text-ink-muted">
+                    {errorKind === "exam-locked"
+                      ? errorState.message || EXAM_LOCK_ERROR_MESSAGES["zh-CN"]
+                      : errorState.message}
+                  </p>
+                  {errorState.code || errorState.requestId ? (
+                    <p className="font-mono text-xs text-ink-muted">
+                      {errorState.code ? `错误码：${errorState.code}` : ""}
+                      {errorState.code && errorState.requestId ? " · " : ""}
+                      {errorState.requestId ? `追踪号：${errorState.requestId}` : ""}
+                    </p>
+                  ) : null}
+                </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
-                {errorKind === "exam-locked" ? (
+              <Stamp
+                text={
+                  errorKind === "exam-locked"
+                    ? "EXAM LOCK"
+                    : errorKind === "quota-byok"
+                      ? "BYOK"
+                      : errorKind === "scope-conflict"
+                        ? "SCOPE"
+                        : "NOTICE"
+                }
+                shape="rect"
+                ink={errorKind === "generic" || errorKind === "scope-conflict" ? "red" : "ink-you"}
+                w={84}
+                h={26}
+                tilt={-2}
+                seed={`inline-ai-err-${errorKind ?? "generic"}`}
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {errorKind === "exam-locked" ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setErrorState(null);
+                    setStatus("ready");
+                  }}
+                >
+                  知道了，先完成并提交测验
+                </Button>
+              ) : errorKind === "quota-byok" ? (
+                <>
                   <Button
                     type="button"
                     size="sm"
-                    variant="outline"
+                    variant="default"
+                    data-testid="inline-ai-byok-trigger"
+                    onClick={openByokRecovery}
+                  >
+                    <KeyRound className="size-3.5" />
+                    <span>配置个人 BYOK 密钥</span>
+                  </Button>
+                  {lastPrompt ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => void handleSend(lastPrompt)}
+                    >
+                      <RefreshCw className="size-3.5" />
+                      <span>重试上次提问</span>
+                    </Button>
+                  ) : null}
+                </>
+              ) : (
+                <>
+                  {lastPrompt ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => void handleSend(lastPrompt)}
+                    >
+                      <RefreshCw className="size-3.5" />
+                      <span>重试</span>
+                    </Button>
+                  ) : null}
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
                     onClick={() => {
                       setErrorState(null);
                       setStatus("ready");
                     }}
                   >
-                    知道了，先完成并提交测验
+                    关闭提示
                   </Button>
-                ) : errorKind === "quota-byok" ? (
-                  <>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="default"
-                      data-testid="inline-ai-byok-trigger"
-                      onClick={openByokRecovery}
-                    >
-                      <KeyRound className="size-3.5" />
-                      <span>配置个人 BYOK 密钥</span>
-                    </Button>
-                    {lastPrompt ? (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={() => void handleSend(lastPrompt)}
-                      >
-                        <RefreshCw className="size-3.5" />
-                        <span>重试上次提问</span>
-                      </Button>
-                    ) : null}
-                  </>
-                ) : (
-                  <>
-                    {lastPrompt ? (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={() => void handleSend(lastPrompt)}
-                      >
-                        <RefreshCw className="size-3.5" />
-                        <span>重试</span>
-                      </Button>
-                    ) : null}
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => {
-                        setErrorState(null);
-                        setStatus("ready");
-                      }}
-                    >
-                      关闭提示
-                    </Button>
-                  </>
-                )}
-              </div>
+                </>
+              )}
             </div>
-          ) : null}
+          </div>
+        ) : null}
+      </div>
 
-          <PromptInput
-            value={draft}
-            onValueChange={setDraft}
-            status={status}
-            onStop={handleStop}
-            onSubmit={(val) => void handleSend(val)}
-            stock="paper"
-            seed={`prompt-input-${role}`}
-            className="w-full"
-          >
-            <PromptInputBody>
-              <PromptInputTextarea
-                placeholder={`针对「${sectionLabel}」向活页 AI 助教提问（Enter 发送，Shift+Enter 换行）...`}
-                aria-label="向活页 AI 助教提问"
-              />
-            </PromptInputBody>
-            <PromptInputFooter>
-              <PromptInputTools>
-                <span className="text-xs text-ink-muted">
-                  嵌入式纸条 · 仅作用于当前「{sectionLabel}」上下文
-                </span>
-              </PromptInputTools>
-              <PromptInputSubmit />
-            </PromptInputFooter>
-          </PromptInput>
-        </CollapsibleContent>
-      </Collapsible>
-    </Paper>
+      {/* 底部输入区 */}
+      <div className="border-t border-line-soft bg-paper px-3.5 py-3">
+        <PromptInput
+          value={draft}
+          onValueChange={setDraft}
+          status={status}
+          onStop={handleStop}
+          onSubmit={(val) => void handleSend(val)}
+          stock="paper"
+          seed={`global-prompt-input-${role}`}
+          className="w-full"
+        >
+          <PromptInputBody>
+            <PromptInputTextarea
+              disabled={isExamLocked}
+              placeholder={
+                isExamLocked
+                  ? "限时测验进行中，交卷后恢复提问..."
+                  : `结合「${sectionLabel}」向全局个人助手提问（Enter 发送）...`
+              }
+              aria-label="向全局个人助手提问"
+            />
+          </PromptInputBody>
+          <PromptInputFooter>
+            <PromptInputTools>
+              <span className="text-xs text-ink-muted">
+                {role === "student"
+                  ? "跨页助手 · 深度导学请前往「苏格拉底助教」"
+                  : "跨页连续会话 · ⌘J 随时呼出或收起"}
+              </span>
+            </PromptInputTools>
+            <PromptInputSubmit disabled={isExamLocked} />
+          </PromptInputFooter>
+        </PromptInput>
+      </div>
+    </aside>
   );
 }

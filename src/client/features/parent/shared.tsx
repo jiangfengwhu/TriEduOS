@@ -8,7 +8,6 @@ import type {
 import { redeemParentLinkCode } from "@/api";
 import { useIsSandbox } from "@/core";
 import { normalizeDateKey } from "@/lib/parent-hub";
-import { InlineContextualAgentBar } from "@/features/agent/InlineContextualAgentBar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
@@ -277,9 +276,6 @@ export function ParentUnlinkedGuide({
   schoolName,
   onOpenLinkDialog,
   activeTab = "overview",
-  userId = null,
-  onNavigateTab,
-  onRefreshWorkspace,
 }: ParentUnlinkedGuideProps) {
   return (
     <div
@@ -329,24 +325,6 @@ export function ParentUnlinkedGuide({
           </Callout>
         </div>
       </Paper>
-
-      {/* 未绑定孩子冷启动态下依然挂载嵌入式上下文 AI 助教条 */}
-      <InlineContextualAgentBar
-        role="parent"
-        sectionLabel="家校伴学冷启动向导"
-        activeTab={activeTab}
-        contextSummary={`${schoolName} · ${parentName}（尚未关联孩子账号，可先咨询亲子绑定方式、温暖伴学指南或家校沟通话术）`}
-        userId={userId}
-        entities={[]}
-        quickPrompts={PARENT_COLD_START_QUICK_PROMPTS}
-        usePersistentAgent
-        onCardAction={(card, action) => handleParentAgentCardAction(card, action, onNavigateTab)}
-        onActionUpdated={(action) => {
-          if (shouldRefreshOnParentActionUpdate(action)) {
-            onRefreshWorkspace?.();
-          }
-        }}
-      />
 
       {/* 周报预览示例卡 */}
       <div className="grid grid-cols-1 gap-4 md:grid-cols-3">

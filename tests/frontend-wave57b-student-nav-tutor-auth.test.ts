@@ -58,6 +58,9 @@ describe("Wave 57B：学生端导航收口（保留专项苏格拉底导学空�
     expect(wbSrc).toContain('data-testid="student-workbench-utility-bar"');
     expect(wbSrc).toContain('data-testid="student-workbench-join-class-btn"');
     expect(wbSrc).toContain('data-testid="student-workbench-ai-settings-btn"');
+    expect(wbSrc).toContain("activeTutorSessionId");
+    expect(wbSrc).toContain("examLocked");
+    expect(wbSrc).toContain("useRegisterAssistantContext");
   });
 
   it("3. StudentOverviewView 精简为今日摘要与快捷入口，StudentScheduleNoticesView 成为课表/公告回执/鼓励墙唯一宿主", () => {
@@ -87,19 +90,34 @@ describe("Wave 57B：学生端导航收口（保留专项苏格拉底导学空�
     expect(mistakesSrc).toContain('value="knowledge"');
     expect(mistakesSrc).toContain("StudentKnowledgeGraphView");
     expect(mistakesSrc).toContain("embedded");
+    expect(mistakesSrc).toContain('data-testid="mistakes-launch-tutor-btn"');
 
     expect(graphSrc).toContain("embedded?: boolean");
+    expect(graphSrc).toContain('data-testid="knowledge-launch-tutor-btn"');
   });
 
-  it("5. 不修改或删除各视图中的 InlineContextualAgentBar（留待并发架构重构统一撤除）", () => {
+  it("5. StudentTutorView 专项空间保留防泄题考试锁与只读沙盒守卫，且学生端各视图零残留 InlineContextualAgentBar", () => {
+    const tutorSrc = readClient("features/student/StudentTutorView.tsx");
+    const assignmentsSrc = readClient("features/student/StudentAssignmentsView.tsx");
+
+    expect(tutorSrc).toContain("EXAM_IN_PROGRESS_AI_LOCKED_CODE");
+    expect(tutorSrc).toContain("isExamInProgressAILockedError");
+    expect(tutorSrc).toContain("useStudentSandboxWriteGuard");
+
+    expect(assignmentsSrc).toContain("onExamLockChange");
+    expect(assignmentsSrc).toContain('data-testid="assignment-launch-tutor-btn"');
+    expect(assignmentsSrc).toContain('data-exam-lock="true"');
+
     const views = [
       "features/student/StudentOverviewView.tsx",
       "features/student/StudentAssignmentsView.tsx",
       "features/student/StudentMistakesView.tsx",
       "features/student/StudentKnowledgeGraphView.tsx",
+      "features/student/StudentTextbooksView.tsx",
+      "features/student/StudentScheduleNoticesView.tsx",
     ];
     for (const file of views) {
-      expect(readClient(file), `${file} 应保持既有 InlineContextualAgentBar 不变`).toContain(
+      expect(readClient(file), `${file} 不应残留 InlineContextualAgentBar`).not.toContain(
         "<InlineContextualAgentBar",
       );
     }

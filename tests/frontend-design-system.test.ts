@@ -149,6 +149,7 @@ describe("Looseleaf 设计系统完整性与零红线静态门禁", () => {
       { name: "#global-agent-drawer", regex: /#global-agent-drawer|id=["']global-agent-drawer["']/ },
       { name: "global-agent-trigger", regex: /global-agent-trigger/ },
       { name: "global-agent-dock", regex: /global-agent-dock/ },
+      { name: "data-inline-contextual-ai", regex: /data-inline-contextual-ai/ },
     ];
 
     const violations: string[] = [];

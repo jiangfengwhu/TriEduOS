@@ -5,7 +5,14 @@ import {
   HeartHandshake,
   Sparkles,
 } from "lucide-react";
-import type { AgentResultCard, AgentResultCardAction, AgentResultCardItem, AgentResultCardMetric } from "@shared/types";
+import type {
+  AgentCitationItem,
+  AgentResultCard,
+  AgentResultCardAction,
+  AgentResultCardItem,
+  AgentResultCardMetric,
+  WorkspaceRole,
+} from "@shared/types";
 import { Badge } from "@/components/ui/badge";
 import { Callout } from "@/components/ui/callout";
 import { Highlight } from "@/components/ui/highlight";
@@ -24,12 +31,23 @@ import {
   CardSourcesFooter,
   resolveRegisteredCardComponent,
 } from "./AgentCardRegistry";
+import {
+  dispatchCitationNavigation,
+  extractRunSources,
+  type AgentSourcePillItem,
+} from "./agentCitations";
+import { AgentSourcesBar } from "./AgentSourcesBar";
 
 export interface AgentGenUICardsProps {
   cards: AgentResultCard[];
   invokingActionId?: string | null;
   onFollowUp?: (prompt: string) => void;
   onCardAction?: (card: AgentResultCard, action: AgentResultCardAction) => void;
+  citations?: readonly AgentCitationItem[];
+  sources?: readonly AgentSourcePillItem[];
+  role?: WorkspaceRole;
+  studentId?: string | null;
+  onSelectSource?: (source: AgentSourcePillItem) => boolean | void;
 }
 
 function normalizeMetrics(
@@ -120,8 +138,32 @@ export function AgentGenUICards({
   invokingActionId = null,
   onFollowUp,
   onCardAction,
+  citations,
+  sources: providedSources,
+  role = "teacher",
+  studentId,
+  onSelectSource,
 }: AgentGenUICardsProps) {
-  if (!cards || cards.length === 0) return null;
+  const resolvedCitationSources = providedSources
+    ? providedSources
+    : citations && citations.length > 0
+      ? extractRunSources({
+          citations,
+          resultCards: cards,
+          role,
+        })
+      : [];
+
+  if ((!cards || cards.length === 0) && resolvedCitationSources.length === 0) return null;
+
+  const handleSelectSource = (source: AgentSourcePillItem) => {
+    dispatchCitationNavigation({
+      source,
+      role,
+      activeStudentId: studentId,
+      onSelectSource,
+    });
+  };
 
   return (
     <div className="flex flex-col gap-3" data-agent-genui-cards="true">
@@ -319,6 +361,12 @@ export function AgentGenUICards({
           </Paper>
         );
       })}
+      {resolvedCitationSources.length > 0 ? (
+        <AgentSourcesBar
+          sources={resolvedCitationSources}
+          onSelectSource={handleSelectSource}
+        />
+      ) : null}
     </div>
   );
 }

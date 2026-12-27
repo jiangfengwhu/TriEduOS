@@ -6,9 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAgentRunApi } from "../src/client/lib/api";
 import {
   classifyInlineAIError,
-  InlineContextualAgentBar,
+  GlobalPersonalAssistant,
   shouldBlockPersistentAgentFallback,
-} from "../src/client/features/agent/InlineContextualAgentBar";
+} from "../src/client/features/agent/GlobalPersonalAssistant";
 import { SandboxProvider } from "../src/client/context/SandboxContext";
 import {
   handleTeacherAgentCardAction,
@@ -184,9 +184,9 @@ describe("Wave 53A：默认启用持久化 Agent 运行时、三端上下文与 
     });
   });
 
-  describe("2. InlineContextualAgentBar 默认持久化模式、错误分类防降级与渲染能力", () => {
-    it("InlineContextualAgentBar 默认 usePersistentAgent = true，且在调用 createAgentRunApi 前统一构建 agentContext 与 BYOK 参数", () => {
-      const barSrc = readClient("features/agent/InlineContextualAgentBar.tsx");
+  describe("2. GlobalPersonalAssistant 默认持久化模式、错误分类防降级与渲染能力", () => {
+    it("GlobalPersonalAssistant 默认 usePersistentAgent = true，且在调用 createAgentRunApi 前统一构建 agentContext 与 BYOK 参数", () => {
+      const barSrc = readClient("features/agent/GlobalPersonalAssistant.tsx");
 
       expect(barSrc).toContain("usePersistentAgent = true");
       expect(barSrc).not.toContain("usePersistentAgent = false");
@@ -253,7 +253,9 @@ describe("Wave 53A：默认启用持久化 Agent 运行时、三端上下文与 
         createElement(SandboxProvider, {
           isSandbox: false,
           onUpgradeToAuth: () => {},
-          children: createElement(InlineContextualAgentBar, {
+          children: createElement(GlobalPersonalAssistant, {
+            open: true,
+            onClose: () => {},
             role: "teacher",
             sectionLabel: "教学书桌总览",
             activeTab: "overview",
@@ -394,80 +396,42 @@ describe("Wave 53A：默认启用持久化 Agent 运行时、三端上下文与 
     });
   });
 
-  describe("4. 三端全部 14 处挂载点上下文属性与样式红线核验", () => {
-    it("教师端 7 处、学生端 5 处与家长端 2 处挂载点均完整传入 activeTab、userId、entities、onCardAction 与 onActionUpdated", () => {
-      const mountFiles: Array<{ relPath: string; expectedMounts: number; requiredTokens: string[] }> = [
-        // 教师端 7 处
+  describe("4. 三端 14 处页底旧挂载点清零与全局个人助手架构样式红线核验", () => {
+    it("三端 13 个视图文件已彻底清零页底 InlineContextualAgentBar，三端工作台统一向 GlobalAssistantContext 注册上下文且满足零红线", () => {
+      const cleanedViewFiles = [
+        // 教师端 7 个视图
+        "features/teacher/TeacherOverviewView.tsx",
+        "features/teacher/TeacherLessonPrepView.tsx",
+        "features/teacher/TeacherClassesView.tsx",
+        "features/teacher/TeacherGradebookView.tsx",
+        "features/teacher/TeacherAttendanceTimetableView.tsx",
+        "features/teacher/TeacherMessagesView.tsx",
+        "features/teacher/TeacherAssignmentsView.tsx",
+        // 学生端 4 个视图（原 5 处）
+        "features/student/StudentOverviewView.tsx",
+        "features/student/StudentKnowledgeGraphView.tsx",
+        "features/student/StudentMistakesView.tsx",
+        "features/student/StudentAssignmentsView.tsx",
+        // 家长端 2 个视图
+        "features/parent/ParentOverviewView.tsx",
+        "features/parent/shared.tsx",
+      ];
+
+      const workbenchFiles = [
         {
-          relPath: "features/teacher/TeacherOverviewView.tsx",
-          expectedMounts: 1,
-          requiredTokens: ['activeTab="overview"', "classId=", "classNameLabel=", "userId=", "entities=", "onCardAction=", "onActionUpdated="],
+          relPath: "features/workspaces/TeacherWorkbench.tsx",
+          requiredTokens: ["useRegisterAssistantContext", "handleTeacherAgentCardAction", "shouldRefreshOnAgentActionUpdate"],
         },
         {
-          relPath: "features/teacher/TeacherLessonPrepView.tsx",
-          expectedMounts: 1,
-          requiredTokens: ['activeTab="lesson-prep"', "classId=", "classNameLabel=", "userId=", "entities=", "onCardAction=", "onActionUpdated="],
+          relPath: "features/workspaces/StudentWorkbench.tsx",
+          requiredTokens: ["useRegisterAssistantContext", "handleStudentAgentCardAction", "shouldRefreshOnStudentActionUpdate"],
         },
         {
-          relPath: "features/teacher/TeacherClassesView.tsx",
-          expectedMounts: 1,
-          requiredTokens: ['activeTab="classes"', "classId=", "classNameLabel=", "userId=", "entities=", "onCardAction=", "onActionUpdated="],
-        },
-        {
-          relPath: "features/teacher/TeacherGradebookView.tsx",
-          expectedMounts: 1,
-          requiredTokens: ['activeTab="gradebook"', "classId=", "classNameLabel=", "userId=", "entities=", "onCardAction=", "onActionUpdated="],
-        },
-        {
-          relPath: "features/teacher/TeacherAttendanceTimetableView.tsx",
-          expectedMounts: 1,
-          requiredTokens: ['activeTab="timetable"', "classId=", "classNameLabel=", "userId=", "entities=", "onCardAction=", "onActionUpdated="],
-        },
-        {
-          relPath: "features/teacher/TeacherMessagesView.tsx",
-          expectedMounts: 1,
-          requiredTokens: ['activeTab="messages"', "classId=", "classNameLabel=", "userId=", "entities=", "onCardAction=", "onActionUpdated="],
-        },
-        {
-          relPath: "features/teacher/TeacherAssignmentsView.tsx",
-          expectedMounts: 1,
-          requiredTokens: ['activeTab="assignments"', "classId=", "classNameLabel=", "userId=", "entities=", "onCardAction=", "onActionUpdated="],
-        },
-        // 学生端 5 处（4 文件，其中 StudentAssignmentsView 有 2 处）
-        {
-          relPath: "features/student/StudentOverviewView.tsx",
-          expectedMounts: 1,
-          requiredTokens: ['activeTab="overview"', "userId=", "studentId=", "entities=", "onCardAction=", "onActionUpdated="],
-        },
-        {
-          relPath: "features/student/StudentKnowledgeGraphView.tsx",
-          expectedMounts: 1,
-          requiredTokens: ['activeTab="knowledge-graph"', "userId=", "studentId=", "entities=", "onCardAction=", "onActionUpdated="],
-        },
-        {
-          relPath: "features/student/StudentMistakesView.tsx",
-          expectedMounts: 1,
-          requiredTokens: ['activeTab="mistakes"', "userId=", "studentId=", "entities=", "onCardAction=", "onActionUpdated="],
-        },
-        {
-          relPath: "features/student/StudentAssignmentsView.tsx",
-          expectedMounts: 2,
-          requiredTokens: ['activeTab="assignments"', "userId=", "studentId=", "entities=", "onCardAction=", "onActionUpdated="],
-        },
-        // 家长端 2 处
-        {
-          relPath: "features/parent/ParentOverviewView.tsx",
-          expectedMounts: 1,
-          requiredTokens: ['activeTab="overview"', "userId=", "studentId=", "entities=", "onCardAction=", "onActionUpdated="],
-        },
-        {
-          relPath: "features/parent/shared.tsx",
-          expectedMounts: 1,
-          requiredTokens: ["activeTab={activeTab}", "userId={userId}", "entities=", "onCardAction=", "onActionUpdated="],
+          relPath: "features/workspaces/ParentWorkbench.tsx",
+          requiredTokens: ["useRegisterAssistantContext", "handleParentAgentCardAction", "shouldRefreshOnParentActionUpdate"],
         },
       ];
 
-      let totalMounts = 0;
       const forbidden: Array<{ name: string; regex: RegExp }> = [
         { name: "fixed inset-0", regex: /\bfixed\s+inset-0\b/ },
         { name: "slate-*", regex: /\bslate-[0-9]+\b/ },
@@ -475,21 +439,27 @@ describe("Wave 53A：默认启用持久化 Agent 运行时、三端上下文与 
         { name: "backdrop-blur", regex: /\bbackdrop-blur(?:-[a-z0-9[\]]+)?\b/ },
       ];
 
-      for (const item of mountFiles) {
-        const src = readClient(item.relPath);
+      let totalLegacyMounts = 0;
+      for (const relPath of cleanedViewFiles) {
+        const src = readClient(relPath);
         const matches = src.match(/<InlineContextualAgentBar\b/g) ?? [];
-        expect(matches.length, `${item.relPath} 挂载点数量不匹配`).toBe(item.expectedMounts);
-        totalMounts += matches.length;
-
-        for (const token of item.requiredTokens) {
-          expect(src, `${item.relPath} 缺少必需属性 ${token}`).toContain(token);
-        }
+        expect(matches.length, `${relPath} 仍残留 InlineContextualAgentBar`).toBe(0);
+        totalLegacyMounts += matches.length;
         for (const rule of forbidden) {
-          expect(rule.regex.test(src), `${item.relPath} 违规使用了 ${rule.name}`).toBe(false);
+          expect(rule.regex.test(src), `${relPath} 违规使用了 ${rule.name}`).toBe(false);
         }
       }
+      expect(totalLegacyMounts).toBe(0);
 
-      expect(totalMounts).toBe(14);
+      for (const wb of workbenchFiles) {
+        const src = readClient(wb.relPath);
+        for (const token of wb.requiredTokens) {
+          expect(src, `${wb.relPath} 缺少全局助手上下文集成 ${token}`).toContain(token);
+        }
+        for (const rule of forbidden) {
+          expect(rule.regex.test(src), `${wb.relPath} 违规使用了 ${rule.name}`).toBe(false);
+        }
+      }
     });
   });
 });

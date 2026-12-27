@@ -12,6 +12,7 @@ import {
   Moon,
   RefreshCw,
   SlidersHorizontal,
+  Sparkles,
   Sun,
   Trash2,
   Users,
@@ -68,9 +69,18 @@ import {
 } from "@/components/ui/sidebar";
 import { Stamp } from "@/components/ui/stamp";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import {
+  GlobalAssistantProvider,
+  useGlobalAssistant,
+} from "@/features/agent/GlobalAssistantContext";
 
 const PersonalAISettingsDialog = lazy(() =>
   import("./PersonalAISettingsDialog").then((m) => ({ default: m.PersonalAISettingsDialog })),
+);
+const GlobalPersonalAssistant = lazy(() =>
+  import("@/features/agent/GlobalPersonalAssistant").then((m) => ({
+    default: m.GlobalPersonalAssistant,
+  })),
 );
 
 export interface ShellNavItem {
@@ -140,7 +150,55 @@ function getInitials(name: string): string {
   return trimmed.slice(0, 2).toUpperCase();
 }
 
-export function AppShell({
+const ROLE_COMMAND_AI_ACTIONS: Record<
+  WorkspaceRole,
+  Array<{ id: string; label: string; description: string; prompt: string }>
+> = {
+  teacher: [
+    {
+      id: "ai-teacher-lesson-goals",
+      label: "AI 梳理本节课教学目标与板书",
+      description: "唤起右侧全局个人助手，结合当前班级与页签生成教学提纲",
+      prompt: "请结合当前授课班级与活页上下文，帮我梳理本节课的 3 个核心教学目标与板书结构。",
+    },
+    {
+      id: "ai-teacher-homework-digest",
+      label: "AI 汇总近期作业提交与薄弱点",
+      description: "调用教务工具核查未交作业同学与共性错题",
+      prompt: "帮我查看当前班级最近的作业提交情况，汇总未交名单并提炼 3 个共性薄弱知识点。",
+    },
+  ],
+  student: [
+    {
+      id: "ai-student-study-plan",
+      label: "AI 规划今晚 45 分钟高效自习",
+      description: "结合当前待交作业与错题生成分时段复习清单",
+      prompt: "请结合我当前的作业与错题情况，帮我安排今晚 45 分钟的高效自习节奏。",
+    },
+    {
+      id: "ai-student-mistake-tips",
+      label: "AI 整理近期错题避坑便签",
+      description: "提炼 3 条考前易错点与苏格拉底自查问题",
+      prompt: "把我的近期错题整理成 3 条考前避坑便签，并用 2 个自查问题考考我。",
+    },
+  ],
+  parent: [
+    {
+      id: "ai-parent-weekly-highlights",
+      label: "AI 解读孩子本周学习亮点",
+      description: "以温暖低焦虑口吻生成居家鼓励建议",
+      prompt: "请用温暖鼓励的口吻解读孩子本周的学习亮点，并给出今晚可以聊的两个轻松话题。",
+    },
+    {
+      id: "ai-parent-leave-draft",
+      label: "AI 起草礼貌家校沟通/请假留言",
+      description: "快速生成简洁得体的班主任沟通便签",
+      prompt: "帮我起草一条给班主任的礼貌家校沟通留言，语言温和清晰。",
+    },
+  ],
+};
+
+function AppShellInner({
   user,
   role,
   schoolName,
@@ -161,22 +219,37 @@ export function AppShell({
   const { theme, setTheme, density, setDensity } = useTheme();
   const isSandbox = useIsSandbox();
   const { onUpgradeToAuth } = useSandbox();
+  const {
+    open: assistantOpen,
+    hasOpened: assistantHasOpened,
+    setOpen: setAssistantOpen,
+    toggleOpen: toggleAssistantOpen,
+    openWithPrompt,
+    pendingPrompt,
+    consumePendingPrompt,
+    context: assistantContext,
+  } = useGlobalAssistant();
   const [commandOpen, setCommandOpen] = useState(false);
   const [aiSettingsOpen, setAiSettingsOpen] = useState(false);
 
   const showTopbarStaffControls = shouldShowTopbarStaffControls(role, user.role);
 
-  // Global ⌘K / Ctrl+K shortcut
+  // Global ⌘K / Ctrl+K & ⌘J / Ctrl+J shortcuts
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      if (!(e.metaKey || e.ctrlKey)) return;
+      const key = e.key.toLowerCase();
+      if (key === "k") {
         e.preventDefault();
         setCommandOpen((open) => !open);
+      } else if (key === "j") {
+        e.preventDefault();
+        toggleAssistantOpen();
       }
     }
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, []);
+  }, [toggleAssistantOpen]);
 
   // Global OPEN_AI_SETTINGS_EVENT listener (trieduos:open-ai-settings)
   useEffect(() => {
@@ -410,6 +483,32 @@ export function AppShell({
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
+                {/* ⌘J Global Personal Assistant Trigger (All 3 Roles) */}
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      type="button"
+                      variant={assistantOpen ? "default" : "outline"}
+                      size="sm"
+                      data-testid="app-shell-assistant-trigger"
+                      aria-expanded={assistantOpen}
+                      aria-label="打开或收起全局个人助手（⌘J）"
+                      onClick={toggleAssistantOpen}
+                    >
+                      <Sparkles className="size-3.5" />
+                      <span className="hidden sm:inline">AI 助手</span>
+                      <kbd className="hidden rounded bg-paper-shade px-1.5 py-0.5 font-mono text-xs text-ink-muted md:inline">
+                        ⌘J
+                      </kbd>
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent>
+                    {assistantContext.isExamLocked
+                      ? "限时测验进行中，AI 助手已锁定"
+                      : "全局个人助手（跨页连续会话 · ⌘J）"}
+                  </TooltipContent>
+                </Tooltip>
+
                 {showTopbarStaffControls ? (
                   <>
                     {/* ⌘K Trigger (Teacher / Admin only) */}
@@ -519,13 +618,41 @@ export function AppShell({
               </div>
             ) : null}
 
-            {/* Main Desk Content */}
-            <main
-              data-testid="app-shell-main"
-              className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-6 px-4 py-6 sm:px-6 sm:py-8"
-            >
-              {children}
-            </main>
+            {/* Main Desk Content + Right-Docked Global Personal Assistant */}
+            <div className="flex min-w-0 flex-1 items-start">
+              <main
+                data-testid="app-shell-main"
+                className="mx-auto flex min-w-0 w-full max-w-6xl flex-1 flex-col gap-6 px-4 py-6 sm:px-6 sm:py-8"
+              >
+                {children}
+              </main>
+
+              {assistantHasOpened ? (
+                <Suspense fallback={null}>
+                  <GlobalPersonalAssistant
+                    open={assistantOpen}
+                    onClose={() => setAssistantOpen(false)}
+                    role={role}
+                    sectionLabel={assistantContext.sectionLabel}
+                    activeTab={assistantContext.activeTab}
+                    contextSummary={assistantContext.contextSummary}
+                    classId={assistantContext.classId}
+                    classNameLabel={assistantContext.classNameLabel}
+                    studentId={assistantContext.studentId}
+                    studentName={assistantContext.studentName}
+                    entities={assistantContext.entities}
+                    userId={user.id}
+                    locale={assistantContext.locale}
+                    quickPrompts={assistantContext.quickPrompts}
+                    isExamLocked={assistantContext.isExamLocked}
+                    pendingPrompt={pendingPrompt}
+                    onConsumePendingPrompt={consumePendingPrompt}
+                    onCardAction={assistantContext.onCardAction}
+                    onActionUpdated={assistantContext.onActionUpdated}
+                  />
+                </Suspense>
+              ) : null}
+            </div>
           </Desk>
         </SidebarInset>
 
@@ -587,6 +714,47 @@ export function AppShell({
                     </div>
                   ))
               : null}
+            <CommandGroup heading="全局个人助手">
+              <CommandItem
+                data-testid="command-item-toggle-global-assistant"
+                onSelect={() => {
+                  setCommandOpen(false);
+                  toggleAssistantOpen();
+                }}
+              >
+                <Sparkles className="size-4 text-marker" />
+                <div className="min-w-0 flex-1">
+                  <span className="block truncate">
+                    {assistantOpen ? "收起右侧全局个人助手" : "唤起右侧全局个人助手"}
+                  </span>
+                  <span className="block truncate text-xs text-ink-muted">
+                    自动感知当前页签与选中对象，跨页切换不中断对话
+                  </span>
+                </div>
+                <CommandShortcut>⌘J</CommandShortcut>
+              </CommandItem>
+              {ROLE_COMMAND_AI_ACTIONS[role].map((aiAct) => (
+                <CommandItem
+                  key={aiAct.id}
+                  value={`${aiAct.label} ${aiAct.description} AI 助手`}
+                  data-testid={`command-item-${aiAct.id}`}
+                  onSelect={() => {
+                    setCommandOpen(false);
+                    openWithPrompt(aiAct.prompt, { autoSend: false });
+                  }}
+                >
+                  <Sparkles className="size-4 text-marker" />
+                  <div className="min-w-0 flex-1">
+                    <span className="block truncate">{aiAct.label}</span>
+                    <span className="block truncate text-xs text-ink-muted">
+                      {aiAct.description}
+                    </span>
+                  </div>
+                  <CommandShortcut>AI</CommandShortcut>
+                </CommandItem>
+              ))}
+            </CommandGroup>
+            <CommandSeparator />
             <CommandGroup heading="活页导航">
               {navItems.map((item) => (
                 <CommandItem
@@ -651,5 +819,21 @@ export function AppShell({
         ) : null}
       </SidebarProvider>
     </TooltipProvider>
+  );
+}
+
+export function AppShell(props: AppShellProps) {
+  const activeNav = props.navItems.find((item) => item.id === props.activeTab) ?? props.navItems[0];
+  const sectionLabel = activeNav?.label ?? ROLE_LABELS[props.role];
+
+  return (
+    <GlobalAssistantProvider
+      role={props.role}
+      activeTab={props.activeTab}
+      sectionLabel={sectionLabel}
+      userId={props.user.id}
+    >
+      <AppShellInner {...props} />
+    </GlobalAssistantProvider>
   );
 }

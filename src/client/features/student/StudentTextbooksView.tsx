@@ -47,9 +47,7 @@ import {
   type LightweightDocumentDetailResponse,
   type PageChunkCache,
 } from "@/lib/textbook-chunks-api";
-import { streamContextualAIChat } from "@/core";
 import { Badge } from "@/components/ui/badge";
-import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -70,7 +68,6 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Paper } from "@/components/ui/paper";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Progress } from "@/components/ui/progress";
 import {
   Select,
@@ -97,153 +94,14 @@ import {
 } from "@/components/ui/sticky-note";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
-import { StudentSectionSkeleton, useStudentSandboxWriteGuard } from "./shared";
+import {
+  StudentSectionSkeleton,
+  useStudentSandboxWriteGuard,
+  type TutorLaunchContext,
+} from "./shared";
 
-interface InlineReadingCompanionOverlayProps {
-  textbookTitle: string;
-  currentPage: number;
-  selectedExcerpt: string;
-  pageContextText: string;
-}
-
-/**
- * 页边伴学浮层（InlineReadingCompanionOverlay）：
- * 基于 Looseleaf Popover + StickyNote + Bubble，贴合页边工具区，绝不遮挡正文阅读区。
- */
-export function InlineReadingCompanionOverlay({
-  textbookTitle,
-  currentPage,
-  selectedExcerpt,
-  pageContextText,
-}: InlineReadingCompanionOverlayProps) {
-  const { isSandbox } = useStudentSandboxWriteGuard();
-  const [open, setOpen] = useState(false);
-  const [question, setQuestion] = useState("");
-  const [answer, setAnswer] = useState("");
-  const [streaming, setStreaming] = useState(false);
-  const abortRef = useRef<AbortController | null>(null);
-
-  const abortActiveRequest = useCallback(() => {
-    abortRef.current?.abort();
-    abortRef.current = null;
-    setStreaming(false);
-  }, []);
-
-  // 翻页时立即中止旧页的伴学流式请求
-  useEffect(() => {
-    abortActiveRequest();
-  }, [currentPage, abortActiveRequest]);
-
-  // 组件卸载时中止活跃流式请求
-  useEffect(() => {
-    return () => {
-      abortRef.current?.abort();
-      abortRef.current = null;
-    };
-  }, []);
-
-  const handleOpenChange = (nextOpen: boolean) => {
-    if (!nextOpen) {
-      abortActiveRequest();
-    }
-    setOpen(nextOpen);
-  };
-
-  const handleAsk = async () => {
-    const q = question.trim() || `请用通俗的例子帮我解释第 ${currentPage} 页的核心概念。`;
-    if (isSandbox) {
-      setAnswer("当前处于只读沙盒模式，登录正式学生账号后即可开启页边伴学实时问答。");
-      return;
-    }
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
-    setStreaming(true);
-    setAnswer("");
-    try {
-      await streamContextualAIChat({
-        messages: [
-          {
-            role: "user",
-            content: `${selectedExcerpt ? `划词摘录：「${selectedExcerpt}」\n` : ""}教材页码：${textbookTitle} 第 ${currentPage} 页\n页面内容参考：${pageContextText.slice(0, 500)}\n我的问题：${q}`,
-          },
-        ],
-        context: {
-          role: "student",
-          section: "教材页边伴学",
-          summary: `${textbookTitle} · 第 ${currentPage} 页`,
-        },
-        signal: controller.signal,
-        onToken: (delta) => setAnswer((prev) => prev + delta),
-      });
-    } catch (err) {
-      if (err instanceof Error && err.name === "AbortError") {
-        return;
-      }
-      setAnswer(err instanceof Error ? err.message : "页边伴学暂时无法连接，请稍后重试。");
-    } finally {
-      if (abortRef.current === controller) {
-        abortRef.current = null;
-      }
-      setStreaming(false);
-    }
-  };
-
-  return (
-    <Popover open={open} onOpenChange={handleOpenChange}>
-      <PopoverTrigger asChild>
-        <Button type="button" size="sm" variant="outline" data-reading-companion="true">
-          <Sparkles className="size-4 text-marker" />
-          <span>页边伴学</span>
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent align="end" className="w-80 p-0 sm:w-96">
-        <StickyNote color="blue" seed="reading-companion-note" tilt={false} className="w-full">
-          <StickyNoteTitle className="flex items-center justify-between text-base font-bold">
-            <span className="flex items-center gap-1.5">
-              <Sparkles className="size-4 text-ink-you" />
-              <span>页边伴学小纸条</span>
-            </span>
-            <Badge variant="outline">P.{currentPage}</Badge>
-          </StickyNoteTitle>
-          <StickyNoteContent className="space-y-3 pt-1">
-            {selectedExcerpt ? (
-              <p className="rounded-sm border border-line-soft bg-paper/70 px-2.5 py-1.5 text-xs text-ink-soft">
-                已选中摘录：「{selectedExcerpt.slice(0, 80)}」
-              </p>
-            ) : null}
-
-            <Textarea
-              rows={2}
-              value={question}
-              onChange={(e) => setQuestion(e.target.value)}
-              placeholder={`对第 ${currentPage} 页哪里不理解？写下来问同桌助教...`}
-              className="text-xs"
-            />
-
-            <div className="flex justify-end">
-              <Button
-                type="button"
-                size="sm"
-                disabled={streaming}
-                onClick={() => void handleAsk()}
-              >
-                {streaming ? "思考中..." : "按页启发提问"}
-              </Button>
-            </div>
-
-            {answer ? (
-              <Bubble align="start" variant="tinted" shape="note">
-                <BubbleContent className="max-h-40 overflow-y-auto whitespace-pre-wrap text-xs leading-relaxed">
-                  {answer}
-                </BubbleContent>
-              </Bubble>
-            ) : null}
-          </StickyNoteContent>
-        </StickyNote>
-      </PopoverContent>
-    </Popover>
-  );
+export interface StudentTextbooksViewProps {
+  onLaunchTutor?: (ctx?: TutorLaunchContext) => void;
 }
 
 const ANNOTATION_COLOR_MAP: Record<AnnotationColor, "yellow" | "green" | "blue" | "pink"> = {
@@ -264,7 +122,7 @@ function flattenChapters(nodes: TextbookChapterNode[]): TextbookChapterNode[] {
   return result;
 }
 
-export function StudentTextbooksView() {
+export function StudentTextbooksView({ onLaunchTutor }: StudentTextbooksViewProps = {}) {
   const { guardWrite } = useStudentSandboxWriteGuard();
   const [loading, setLoading] = useState(true);
   const [shelfItems, setShelfItems] = useState<WorkbenchTextbookItem[]>([]);
@@ -740,12 +598,30 @@ export function StudentTextbooksView() {
               <ZoomIn className="size-4" />
             </Button>
 
-            <InlineReadingCompanionOverlay
-              textbookTitle={activeBook.titleZh}
-              currentPage={currentPage}
-              selectedExcerpt={selectedExcerpt}
-              pageContextText={pageTextForCompanion}
-            />
+            {onLaunchTutor ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                data-testid="textbook-launch-tutor-btn"
+                onClick={() =>
+                  onLaunchTutor({
+                    subject: activeBook.subjectZh || undefined,
+                    knowledgePoint: activeChapter?.titleZh || activeBook.titleZh,
+                    sourceTab: "textbooks",
+                    sourceLabel: `${activeBook.titleZh} · 第 ${currentPage} 页`,
+                    excerpt: selectedExcerpt || undefined,
+                    pageContext: pageTextForCompanion,
+                    prompt: selectedExcerpt
+                      ? `我在读《${activeBook.titleZh}》第 ${currentPage} 页时划选了这段内容，请用启发式提问帮我理解它。`
+                      : `请用通俗的例子和启发式提问帮我理解《${activeBook.titleZh}》第 ${currentPage} 页的核心概念。`,
+                  })
+                }
+              >
+                <Sparkles className="size-4 text-marker" />
+                <span>{selectedExcerpt ? "携选段问助教" : "苏格拉底伴学"}</span>
+              </Button>
+            ) : null}
           </div>
         </Paper>
 
@@ -848,10 +724,35 @@ export function StudentTextbooksView() {
                     <form onSubmit={(e) => void handleCreateAnnotation(e)} className="space-y-2.5">
                       {selectedExcerpt ? (
                         <div
-                          className="rounded-sm border border-line-soft bg-paper-shade/50 px-2.5 py-1.5 text-xs text-ink-soft"
+                          className="flex flex-col gap-2 rounded-sm border border-line-soft bg-paper-shade/50 px-2.5 py-2 text-xs text-ink-soft"
                           data-testid="selected-excerpt-preview"
                         >
-                          摘录：「{selectedExcerpt.slice(0, 70)}」
+                          <p>摘录：「{selectedExcerpt.slice(0, 70)}」</p>
+                          {onLaunchTutor ? (
+                            <div className="flex justify-end">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                className="h-7 px-2 text-xs"
+                                data-testid="textbook-excerpt-launch-tutor-btn"
+                                onClick={() =>
+                                  onLaunchTutor({
+                                    subject: activeBook.subjectZh || undefined,
+                                    knowledgePoint: activeChapter?.titleZh || activeBook.titleZh,
+                                    sourceTab: "textbooks",
+                                    sourceLabel: `${activeBook.titleZh} · 第 ${currentPage} 页`,
+                                    excerpt: selectedExcerpt,
+                                    pageContext: pageTextForCompanion,
+                                    prompt: `请结合我划选的这段教材内容，用启发式提问帮我理解其中的关键概念。`,
+                                  })
+                                }
+                              >
+                                <Sparkles className="size-3.5 text-marker" />
+                                <span>携选段唤起助教</span>
+                              </Button>
+                            </div>
+                          ) : null}
                         </div>
                       ) : null}
 

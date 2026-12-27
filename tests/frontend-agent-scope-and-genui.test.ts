@@ -12,9 +12,9 @@ import {
 import { AgentGenUICards } from "../src/client/features/agent/AgentGenUICards";
 import {
   AGENT_WORKSPACE_ACTION_EVENT,
-  InlineContextualAgentBar,
+  GlobalPersonalAssistant,
   isSessionStudentScopeConflictError,
-} from "../src/client/features/agent/InlineContextualAgentBar";
+} from "../src/client/features/agent/GlobalPersonalAssistant";
 import { SandboxProvider } from "../src/client/context/SandboxContext";
 
 const ROOT = resolve(process.cwd());
@@ -448,37 +448,42 @@ describe("Wave 52A：12 类生成式 UI 声明式卡片注册表与多子女作�
       expect(isSessionStudentScopeConflictError({ code: "FORBIDDEN", status: 403, message: "forbidden" })).toBe(false);
     });
 
-    it("ParentOverviewView 显式向 InlineContextualAgentBar 传入 key={activeChild.studentId} 与 studentName={activeChild.displayName}", () => {
-      const src = readClient("features/parent/ParentOverviewView.tsx");
+    it("ParentWorkbench 显式向全局个人助手注册 activeChild 的 studentId 与 studentName，并按 key={activeChild.studentId} 隔离视图", () => {
+      const src = readClient("features/workspaces/ParentWorkbench.tsx");
       expect(src).toContain("key={activeChild.studentId}");
-      expect(src).toContain("studentName={activeChild.displayName}");
+      expect(src).toContain("studentId: activeChild?.studentId");
+      expect(src).toContain("studentName: activeChild?.displayName");
     });
 
-    it("InlineContextualAgentBar 具备 studentId 生命周期监听、清空便签清除 sessionId、409 禁降级与内置 onCardAction 闭环", () => {
-      const barSrc = readClient("features/agent/InlineContextualAgentBar.tsx");
+    it("GlobalPersonalAssistant 具备 studentId 生命周期监听、清空会话清除 sessionId、409 禁降级与内置 onCardAction 闭环", () => {
+      const assistantSrc = readClient("features/agent/GlobalPersonalAssistant.tsx");
+      const contextSrc = readClient("features/agent/GlobalAssistantContext.tsx");
       const appSrc = readClient("App.tsx");
 
       // 生命周期与作用域隔离
-      expect(barSrc).toContain("useEffect");
-      expect(barSrc).toContain("prevStudentIdRef.current !== studentId");
-      expect(barSrc).toContain("setSessionId(undefined)");
-      expect(barSrc).toContain("SESSION_STUDENT_SCOPE_CONFLICT");
-      expect(barSrc).toContain("isSessionStudentScopeConflictError");
+      expect(assistantSrc).toContain("useEffect");
+      expect(assistantSrc).toContain("prevStudentIdRef.current !== studentId");
+      expect(assistantSrc).toContain("setSessionId(undefined)");
+      expect(assistantSrc).toContain("SESSION_STUDENT_SCOPE_CONFLICT");
+      expect(assistantSrc).toContain("isSessionStudentScopeConflictError");
 
       // 内置统一 onCardAction 调度器
-      expect(barSrc).toContain("createAgentSessionApi");
-      expect(barSrc).toContain("invokeAgentCardToolApi");
-      expect(barSrc).toContain("awaiting_confirmation");
-      expect(barSrc).toContain("invokingActionId");
-      expect(barSrc).toContain(AGENT_WORKSPACE_ACTION_EVENT);
+      expect(assistantSrc).toContain("createAgentSessionApi");
+      expect(assistantSrc).toContain("invokeAgentCardToolApi");
+      expect(assistantSrc).toContain("awaiting_confirmation");
+      expect(assistantSrc).toContain("invokingActionId");
+      expect(contextSrc).toContain(AGENT_WORKSPACE_ACTION_EVENT);
+      expect(assistantSrc).toContain("AGENT_WORKSPACE_ACTION_EVENT");
       expect(appSrc).toContain("AGENT_WORKSPACE_ACTION_EVENT");
 
-      // 渲染带初始卡片的助教条，验证不传入外部 onCardAction 时也能正常渲染动作按钮
+      // 渲染带初始卡片的全局个人助手，验证不传入外部 onCardAction 时也能正常渲染动作按钮
       const html = renderToStaticMarkup(
         createElement(SandboxProvider, {
           isSandbox: false,
           onUpgradeToAuth: () => {},
-          children: createElement(InlineContextualAgentBar, {
+          children: createElement(GlobalPersonalAssistant, {
+            open: true,
+            onClose: () => {},
             role: "parent",
             sectionLabel: "家校伴学手账",
             studentId: "stu_child_a",
@@ -503,6 +508,7 @@ describe("Wave 52A：12 类生成式 UI 声明式卡片注册表与多子女作�
           }),
         }),
       );
+      expect(html).toContain('data-testid="global-personal-assistant"');
       expect(html).toContain('data-genui-component="behavior_praise"');
       expect(html).toContain('data-card-action-id="invoke-overview"');
       expect(html).toContain("查看伴学概览");
@@ -514,7 +520,9 @@ describe("Wave 52A：12 类生成式 UI 声明式卡片注册表与多子女作�
       const files = [
         "features/agent/AgentCardRegistry.tsx",
         "features/agent/AgentGenUICards.tsx",
-        "features/agent/InlineContextualAgentBar.tsx",
+        "features/agent/GlobalPersonalAssistant.tsx",
+        "features/agent/GlobalAssistantContext.tsx",
+        "features/shell/AppShell.tsx",
         "features/parent/ParentOverviewView.tsx",
         "App.tsx",
       ];
