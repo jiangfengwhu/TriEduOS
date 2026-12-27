@@ -2420,13 +2420,17 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 	closeDeltaWriter()
 
 	if chatErr != nil {
+		if observedClientTTFT := clientTTFTMs.Load(); observedClientTTFT > 0 {
+			chatResp.Usage.ClientTTFTMs = observedClientTTFT
+			chatResp.Usage.TTFTMs = observedClientTTFT
+		}
+		if chatResp.Usage.UpstreamTTFTMs <= 0 && chatResp.Usage.TTFTMs > 0 {
+			chatResp.Usage.UpstreamTTFTMs = chatResp.Usage.TTFTMs
+		}
 		runLatencyMs := max(time.Since(runStartedAt).Milliseconds(), 1)
 		bgCtx, bgCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer bgCancel()
-		_, _ = repo.pool.Exec(bgCtx,
-			`UPDATE agent_runs SET latency_ms = latency_ms + $1 WHERE id = $2`,
-			runLatencyMs, runID,
-		)
+		_ = persistRunUsageMetrics(bgCtx, repo.pool, runID, chatResp.Usage, runLatencyMs)
 		if isRunCancelled() {
 			latest, _ := repo.getRunByID(bgCtx, runID)
 			if latest != nil {
@@ -2456,23 +2460,7 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 		runLatencyMs := max(time.Since(runStartedAt).Milliseconds(), 1)
 		bgCtx, bgCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer bgCancel()
-		_, _ = repo.pool.Exec(bgCtx, `
-			UPDATE agent_runs
-			SET prompt_tokens = prompt_tokens + $1,
-			    completion_tokens = completion_tokens + $2,
-			    total_tokens = total_tokens + $3,
-			    ttft_ms = CASE WHEN ttft_ms = 0 AND $4 > 0 THEN $4 ELSE ttft_ms END,
-			    latency_ms = latency_ms + $5,
-			    llm_calls_count = llm_calls_count + $6
-			WHERE id = $7`,
-			chatResp.Usage.PromptTokens,
-			chatResp.Usage.CompletionTokens,
-			chatResp.Usage.TotalTokens,
-			chatResp.Usage.TTFTMs,
-			runLatencyMs,
-			max(chatResp.Usage.LLMCallsCount, 1),
-			runID,
-		)
+		_ = persistRunUsageMetrics(bgCtx, repo.pool, runID, chatResp.Usage, runLatencyMs)
 		if cancelledDuringLoop.Load() {
 			s.cleanupEphemeralOpts(runID)
 		}

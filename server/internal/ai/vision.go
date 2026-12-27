@@ -76,14 +76,7 @@ func ResolveEffectiveImageDataURL(imageDataURL string, attachments []ImageAttach
 // isKnownTextOnlyModel 识别明确已知不支持视觉输入的纯文本模型名称。
 // 为避免误杀自定义多模态网关或新型号，仅对已知纯文本模型返回 true，未知模型默认放行。
 func isKnownTextOnlyModel(modelName string) bool {
-	normalized := strings.ToLower(strings.TrimSpace(modelName))
-	if normalized == "" {
-		return false
-	}
-	// 兼容 OpenRouter / 代理网关常见的 "vendor/model" 命名格式
-	if slashIdx := strings.LastIndex(normalized, "/"); slashIdx >= 0 && slashIdx+1 < len(normalized) {
-		normalized = strings.TrimSpace(normalized[slashIdx+1:])
-	}
+	normalized := NormalizeModelName(modelName)
 	if normalized == "" {
 		return false
 	}
