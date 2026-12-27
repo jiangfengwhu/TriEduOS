@@ -1535,6 +1535,80 @@ export interface ParentChildBehaviorResponse {
   logs: BehaviorLog[];
 }
 
+export type EncouragementTargetType = "behavior_log" | "assignment";
+export type EncouragementReactionType = "flower" | "heart" | "clap";
+
+export interface ParentEncouragementItem {
+  id: string;
+  schoolId: string;
+  studentUserId: string;
+  parentUserId: string;
+  parentName: string;
+  parentNameEn: string;
+  targetType: EncouragementTargetType;
+  targetId: string;
+  reactionType: EncouragementReactionType;
+  note: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ParentEncouragementSummary {
+  totalCount: number;
+  flowerCount: number;
+  heartCount: number;
+  clapCount: number;
+  myReactions?: Partial<Record<EncouragementReactionType, string>>;
+  myNote?: string;
+  recentNotes: ParentEncouragementItem[];
+}
+
+export interface ClassroomHighlightItem {
+  id: string;
+  classId: string;
+  className: string;
+  classNameEn: string;
+  subject?: string;
+  teacherName: string;
+  teacherNameEn: string;
+  labelZh: string;
+  labelEn: string;
+  delta: number;
+  comment: string;
+  createdAt: string;
+  encouragement: ParentEncouragementSummary;
+}
+
+export interface ClassroomHighlightsSummary {
+  weeklyPraiseCount: number;
+  todayPraiseCount: number;
+  totalFlowerCount: number;
+  items: ClassroomHighlightItem[];
+}
+
+export interface CreateParentEncouragementRequest {
+  targetType: EncouragementTargetType;
+  targetId: string;
+  reactionType: EncouragementReactionType;
+  note?: string;
+}
+
+export interface ParentEncouragementMutationResponse {
+  encouragement?: ParentEncouragementItem;
+  deleted?: boolean;
+  summary: ParentEncouragementSummary;
+}
+
+export interface StudentEncouragementsResponse {
+  studentId: string;
+  weeklyPraiseCount: number;
+  totalPraiseCount: number;
+  totalFlowerCount: number;
+  totalEncouragementCount: number;
+  highlights: ClassroomHighlightItem[];
+  recentEncouragements: ParentEncouragementItem[];
+}
+
 export interface ClassAttendanceResponse {
   classId: string;
   date?: string;
@@ -2242,7 +2316,7 @@ export type ParentTimelineActionHint =
 
 export interface ParentTimelineEvent {
   id: string;
-  type: "attendance" | "grade" | "announcement";
+  type: "attendance" | "grade" | "announcement" | "praise";
   timestamp: string;
   titleZh: string;
   titleEn: string;
@@ -2262,6 +2336,13 @@ export interface ParentTimelineEvent {
   announcementId?: string;
   acknowledgedByMe?: boolean;
   acknowledgedAt?: string | null;
+  behaviorLogId?: string;
+  targetType?: EncouragementTargetType;
+  targetId?: string;
+  delta?: number;
+  teacherName?: string;
+  teacherNameEn?: string;
+  encouragement?: ParentEncouragementSummary;
 }
 
 export interface ParentUnifiedFeedChildItem {
@@ -2395,6 +2476,7 @@ export interface ParentChildHubResponse {
   timetable: StudentTimetableSlot[];
   timetableOverrides?: TimetableDateOverride[];
   announcements: AnnouncementItem[];
+  classroomHighlights?: ClassroomHighlightsSummary;
   timeline: ParentTimelineEvent[];
 }
 

@@ -7,6 +7,7 @@ import type { LeaveRequest } from "../src/shared/types";
 const PARENT_COMPONENTS_DIR = path.resolve(process.cwd(), "src/client/components/parent");
 
 const EXPECTED_PARENT_COMPONENTS = [
+  "ClassroomHighlightsCard.tsx",
   "ParentLinkChildCard.tsx",
   "ParentMessagingPanel.tsx",
   "ParentOverviewTimelinePanel.tsx",

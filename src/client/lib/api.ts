@@ -56,7 +56,10 @@ import type {
   CloneAssignmentRequest,
   RegradeSummaryResponse,
   CreateTimetableOverrideRequest,
+  CreateParentEncouragementRequest,
   ParentChildBehaviorResponse,
+  ParentEncouragementMutationResponse,
+  StudentEncouragementsResponse,
   SchoolTeacherOption,
   TimetableDateOverride,
   StudyGroupUpsertRequest,
@@ -1844,6 +1847,39 @@ export function fetchParentChildBehavior(
 ): Promise<ParentChildBehaviorResponse> {
   return requestJson<ParentChildBehaviorResponse>(
     `/parent/children/${encodeURIComponent(studentId)}/behavior?limit=${encodeURIComponent(String(limit))}`,
+  );
+}
+
+export function sendParentEncouragement(
+  studentId: string,
+  payload: CreateParentEncouragementRequest,
+): Promise<ParentEncouragementMutationResponse> {
+  return requestJson<ParentEncouragementMutationResponse>(
+    `/parent/children/${encodeURIComponent(studentId)}/encouragements`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function deleteParentEncouragement(
+  studentId: string,
+  encouragementId: string,
+): Promise<ParentEncouragementMutationResponse> {
+  return requestJson<ParentEncouragementMutationResponse>(
+    `/parent/children/${encodeURIComponent(studentId)}/encouragements/${encodeURIComponent(encouragementId)}`,
+    {
+      method: "DELETE",
+    },
+  );
+}
+
+export function fetchStudentEncouragements(
+  limit = 20,
+): Promise<StudentEncouragementsResponse> {
+  return requestJson<StudentEncouragementsResponse>(
+    `/student/encouragements?limit=${encodeURIComponent(String(limit))}`,
   );
 }
 

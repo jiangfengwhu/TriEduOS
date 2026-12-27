@@ -469,3 +469,291 @@ func (r *BehaviorRepository) GetStudentClassBehaviorProfile(
 
 	return profile, nil
 }
+
+// ============================================================================
+// Parent Encouragements (Classroom Highlights & Assignment Sticker Loop)
+// ============================================================================
+
+type ParentEncouragement struct {
+	ID            string `json:"id"`
+	SchoolID      string `json:"schoolId"`
+	StudentUserID string `json:"studentUserId"`
+	ParentUserID  string `json:"parentUserId"`
+	ParentName    string `json:"parentName"`
+	ParentNameEn  string `json:"parentNameEn"`
+	TargetType    string `json:"targetType"`   // behavior_log | assignment
+	TargetID      string `json:"targetId"`
+	ReactionType  string `json:"reactionType"` // flower | heart | clap
+	Note          string `json:"note"`
+	CreatedAt     string `json:"createdAt"`
+	UpdatedAt     string `json:"updatedAt"`
+}
+
+type ParentEncouragementUpsert struct {
+	ID            string
+	SchoolID      string
+	StudentUserID string
+	ParentUserID  string
+	TargetType    string
+	TargetID      string
+	ReactionType  string
+	Note          string
+}
+
+type ParentEncouragementSummary struct {
+	TotalCount  int                   `json:"totalCount"`
+	FlowerCount int                   `json:"flowerCount"`
+	HeartCount  int                   `json:"heartCount"`
+	ClapCount   int                   `json:"clapCount"`
+	MyReactions map[string]string     `json:"myReactions,omitempty"`
+	MyNote      string                `json:"myNote,omitempty"`
+	RecentNotes []ParentEncouragement `json:"recentNotes"`
+}
+
+// BuildEncouragementSummary aggregates encouragement rows for a single target.
+func BuildEncouragementSummary(items []ParentEncouragement, viewerParentID string) ParentEncouragementSummary {
+	summary := ParentEncouragementSummary{
+		MyReactions: make(map[string]string),
+		RecentNotes: make([]ParentEncouragement, 0),
+	}
+	for _, item := range items {
+		summary.TotalCount++
+		switch item.ReactionType {
+		case "flower":
+			summary.FlowerCount++
+		case "heart":
+			summary.HeartCount++
+		case "clap":
+			summary.ClapCount++
+		}
+		if viewerParentID != "" && item.ParentUserID == viewerParentID {
+			summary.MyReactions[item.ReactionType] = item.ID
+			if item.Note != "" && summary.MyNote == "" {
+				summary.MyNote = item.Note
+			}
+		}
+		if item.Note != "" && len(summary.RecentNotes) < 5 {
+			summary.RecentNotes = append(summary.RecentNotes, item)
+		}
+	}
+	if len(summary.MyReactions) == 0 {
+		summary.MyReactions = nil
+	}
+	return summary
+}
+
+const parentEncouragementJoinSelect = `
+SELECT e.id, e.school_id, e.student_user_id, e.parent_user_id,
+       COALESCE(p.display_name, ''), COALESCE(p.display_name_en, ''),
+       e.target_type, e.target_id, e.reaction_type, e.note, e.created_at, e.updated_at
+FROM parent_encouragements e
+LEFT JOIN users p ON p.id = e.parent_user_id`
+
+func scanParentEncouragement(row pgx.Row) (*ParentEncouragement, error) {
+	var (
+		e         ParentEncouragement
+		createdAt time.Time
+		updatedAt time.Time
+	)
+	err := row.Scan(
+		&e.ID, &e.SchoolID, &e.StudentUserID, &e.ParentUserID,
+		&e.ParentName, &e.ParentNameEn,
+		&e.TargetType, &e.TargetID, &e.ReactionType, &e.Note, &createdAt, &updatedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	e.CreatedAt = FormatISO(createdAt)
+	e.UpdatedAt = FormatISO(updatedAt)
+	return &e, nil
+}
+
+// UpsertParentEncouragement inserts or idempotently updates a parent's sticker/note on a target.
+func (r *BehaviorRepository) UpsertParentEncouragement(
+	ctx context.Context,
+	in ParentEncouragementUpsert,
+	now time.Time,
+) (*ParentEncouragement, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	ts := now.UTC()
+	var persistedID string
+	err := r.pool.QueryRow(
+		ctx,
+		`INSERT INTO parent_encouragements (
+			id, school_id, student_user_id, parent_user_id,
+			target_type, target_id, reaction_type, note, created_at, updated_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)
+		ON CONFLICT (parent_user_id, target_type, target_id, reaction_type)
+		DO UPDATE SET
+			note = CASE WHEN EXCLUDED.note <> '' THEN EXCLUDED.note ELSE parent_encouragements.note END,
+			updated_at = EXCLUDED.updated_at
+		RETURNING id`,
+		in.ID, in.SchoolID, in.StudentUserID, in.ParentUserID,
+		in.TargetType, in.TargetID, in.ReactionType, in.Note, ts,
+	).Scan(&persistedID)
+	if err != nil {
+		return nil, err
+	}
+	return r.FindParentEncouragementByID(ctx, persistedID)
+}
+
+func (r *BehaviorRepository) FindParentEncouragementByID(ctx context.Context, id string) (*ParentEncouragement, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	row := r.pool.QueryRow(ctx, parentEncouragementJoinSelect+` WHERE e.id = $1 LIMIT 1`, id)
+	item, err := scanParentEncouragement(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return item, nil
+}
+
+func (r *BehaviorRepository) DeleteParentEncouragement(ctx context.Context, id, parentUserID, studentUserID string) (bool, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return false, err
+	}
+	tag, err := r.pool.Exec(
+		ctx,
+		`DELETE FROM parent_encouragements WHERE id = $1 AND parent_user_id = $2 AND student_user_id = $3`,
+		id, parentUserID, studentUserID,
+	)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+func (r *BehaviorRepository) ListEncouragementsForTarget(
+	ctx context.Context,
+	studentUserID, targetType, targetID string,
+) ([]ParentEncouragement, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	rows, err := r.pool.Query(
+		ctx,
+		parentEncouragementJoinSelect+` WHERE e.student_user_id = $1 AND e.target_type = $2 AND e.target_id = $3 ORDER BY e.updated_at DESC, e.created_at DESC`,
+		studentUserID, targetType, targetID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	list := make([]ParentEncouragement, 0)
+	for rows.Next() {
+		item, err := scanParentEncouragement(rows)
+		if err != nil {
+			return nil, err
+		}
+		list = append(list, *item)
+	}
+	return list, rows.Err()
+}
+
+func (r *BehaviorRepository) ListStudentEncouragements(
+	ctx context.Context,
+	studentUserID string,
+	limit int,
+) ([]ParentEncouragement, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 60
+	}
+	rows, err := r.pool.Query(
+		ctx,
+		parentEncouragementJoinSelect+` WHERE e.student_user_id = $1 ORDER BY e.updated_at DESC, e.created_at DESC LIMIT $2`,
+		studentUserID, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	list := make([]ParentEncouragement, 0)
+	for rows.Next() {
+		item, err := scanParentEncouragement(rows)
+		if err != nil {
+			return nil, err
+		}
+		list = append(list, *item)
+	}
+	return list, rows.Err()
+}
+
+// ListPositiveStudentBehaviorLogs returns ONLY positive classroom praises for a single student.
+func (r *BehaviorRepository) ListPositiveStudentBehaviorLogs(
+	ctx context.Context,
+	studentUserID string,
+	limit int,
+) ([]BehaviorLog, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 30
+	}
+	rows, err := r.pool.Query(
+		ctx,
+		behaviorLogJoinSelect+` WHERE l.student_user_id = $1 AND l.category = 'positive' ORDER BY l.created_at DESC LIMIT $2`,
+		studentUserID, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	list := make([]BehaviorLog, 0)
+	for rows.Next() {
+		item, err := scanBehaviorLog(rows)
+		if err != nil {
+			return nil, err
+		}
+		list = append(list, *item)
+	}
+	return list, rows.Err()
+}
+
+// VerifyBehaviorLogTarget checks that a behavior log exists, belongs to the student, and is positive.
+func (r *BehaviorRepository) VerifyBehaviorLogTarget(ctx context.Context, logID, studentUserID string) (bool, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return false, err
+	}
+	var exists bool
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT EXISTS (
+			SELECT 1 FROM classroom_behavior_logs
+			WHERE id = $1 AND student_user_id = $2 AND category = 'positive'
+		)`,
+		logID, studentUserID,
+	).Scan(&exists)
+	return exists, err
+}
+
+// VerifyAssignmentTarget checks that an assignment belongs to a class the student is enrolled in.
+func (r *BehaviorRepository) VerifyAssignmentTarget(ctx context.Context, assignmentID, studentUserID string) (bool, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return false, err
+	}
+	var exists bool
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT EXISTS (
+			SELECT 1 FROM assignments a
+			JOIN class_enrollments ce ON ce.class_id = a.class_id
+			WHERE a.id = $1 AND ce.student_user_id = $2 AND a.deleted_at IS NULL
+		)`,
+		assignmentID, studentUserID,
+	).Scan(&exists)
+	return exists, err
+}
+

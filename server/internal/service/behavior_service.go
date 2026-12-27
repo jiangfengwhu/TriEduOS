@@ -269,9 +269,12 @@ func (s *BehaviorService) AwardBehavior(
 	slotID := strings.TrimSpace(input.TimetableSlotID)
 
 	inserts := make([]repository.BehaviorLogInsert, 0, len(uniqueStudentIDs))
+	logIDByStudent := make(map[string]string, len(uniqueStudentIDs))
 	for _, sid := range uniqueStudentIDs {
+		logID := auth.NewID("cbl", 12)
+		logIDByStudent[sid] = logID
 		inserts = append(inserts, repository.BehaviorLogInsert{
-			ID:              auth.NewID("cbl", 12),
+			ID:              logID,
 			SchoolID:        user.SchoolID,
 			ClassID:         classID,
 			StudentUserID:   sid,
@@ -330,6 +333,10 @@ func (s *BehaviorService) AwardBehavior(
 					bodyEn += " Note: " + comment
 				}
 				childID := sid
+				targetLogID := logIDByStudent[sid]
+				if targetLogID == "" {
+					targetLogID = cid
+				}
 				for _, pid := range parentIDs {
 					notifs = append(notifs, repository.NotificationInput{
 						SchoolID:       user.SchoolID,
@@ -342,7 +349,7 @@ func (s *BehaviorService) AwardBehavior(
 						Body:           bodyZh,
 						BodyEn:         bodyEn,
 						TargetView:     "overview",
-						TargetEntityID: &cid,
+						TargetEntityID: &targetLogID,
 						ChildStudentID: &childID,
 					})
 				}
@@ -388,5 +395,234 @@ func (s *BehaviorService) ListParentChildBehavior(ctx context.Context, parent *a
 		PositiveCount:  posCount,
 		NeedsWorkCount: negCount,
 		Logs:           logs,
+	}, nil
+}
+
+// ============================================================================
+// Parent Encouragement Write/Delete & Student Read-Only Journal
+// ============================================================================
+
+const MaxParentEncouragementNoteRunes = 80
+
+type CreateParentEncouragementInput struct {
+	TargetType   string `json:"targetType"`   // behavior_log | assignment
+	TargetID     string `json:"targetId"`
+	ReactionType string `json:"reactionType"` // flower | heart | clap
+	Note         string `json:"note"`
+}
+
+type ParentEncouragementMutationResponse struct {
+	Encouragement *repository.ParentEncouragement       `json:"encouragement,omitempty"`
+	Deleted       bool                                  `json:"deleted,omitempty"`
+	Summary       repository.ParentEncouragementSummary `json:"summary"`
+}
+
+type StudentClassroomHighlightItem struct {
+	ID            string                                `json:"id"`
+	ClassID       string                                `json:"classId"`
+	ClassName     string                                `json:"className"`
+	ClassNameEn   string                                `json:"classNameEn"`
+	TeacherName   string                                `json:"teacherName"`
+	TeacherNameEn string                                `json:"teacherNameEn"`
+	LabelZh       string                                `json:"labelZh"`
+	LabelEn       string                                `json:"labelEn"`
+	Delta         int                                   `json:"delta"`
+	Comment       string                                `json:"comment"`
+	CreatedAt     string                                `json:"createdAt"`
+	Encouragement repository.ParentEncouragementSummary `json:"encouragement"`
+}
+
+type StudentEncouragementsResponse struct {
+	StudentID             string                           `json:"studentId"`
+	WeeklyPraiseCount     int                              `json:"weeklyPraiseCount"`
+	TotalPraiseCount      int                              `json:"totalPraiseCount"`
+	TotalFlowerCount      int                              `json:"totalFlowerCount"`
+	TotalEncouragementCnt int                              `json:"totalEncouragementCount"`
+	Highlights            []StudentClassroomHighlightItem  `json:"highlights"`
+	RecentEncouragements  []repository.ParentEncouragement `json:"recentEncouragements"`
+}
+
+// ValidateParentEncouragementInput validates targetType, targetId, reactionType, and <=80-rune note.
+func ValidateParentEncouragementInput(input CreateParentEncouragementInput) (targetType, targetID, reactionType, note string, err error) {
+	targetType = strings.TrimSpace(input.TargetType)
+	if targetType != "behavior_log" && targetType != "assignment" {
+		return "", "", "", "", apierror.BadRequest("VALIDATION_ERROR", "targetType must be 'behavior_log' or 'assignment'")
+	}
+	targetID = strings.TrimSpace(input.TargetID)
+	if targetID == "" {
+		return "", "", "", "", apierror.BadRequest("VALIDATION_ERROR", "targetId is required")
+	}
+	reactionType = strings.TrimSpace(input.ReactionType)
+	if reactionType != "flower" && reactionType != "heart" && reactionType != "clap" {
+		return "", "", "", "", apierror.BadRequest("VALIDATION_ERROR", "reactionType must be 'flower', 'heart', or 'clap'")
+	}
+	note = strings.TrimSpace(input.Note)
+	if len([]rune(note)) > MaxParentEncouragementNoteRunes {
+		return "", "", "", "", apierror.BadRequest("VALIDATION_ERROR", fmt.Sprintf("note must be at most %d characters", MaxParentEncouragementNoteRunes))
+	}
+	return targetType, targetID, reactionType, note, nil
+}
+
+// CreateOrUpdateParentEncouragement creates or idempotently updates a parent's encouragement for a linked child.
+func (s *BehaviorService) CreateOrUpdateParentEncouragement(
+	ctx context.Context,
+	parent *auth.AuthUser,
+	studentID string,
+	input CreateParentEncouragementInput,
+) (*ParentEncouragementMutationResponse, error) {
+	linked, err := s.authRepo.IsParentLinkedToStudent(ctx, parent.ID, studentID)
+	if err != nil {
+		return nil, err
+	}
+	if !linked {
+		return nil, apierror.Forbidden("FORBIDDEN", "You are not linked to this student")
+	}
+
+	targetType, targetID, reactionType, note, err := ValidateParentEncouragementInput(input)
+	if err != nil {
+		return nil, err
+	}
+
+	var targetValid bool
+	if targetType == "behavior_log" {
+		targetValid, err = s.behaviorRepo.VerifyBehaviorLogTarget(ctx, targetID, studentID)
+	} else {
+		targetValid, err = s.behaviorRepo.VerifyAssignmentTarget(ctx, targetID, studentID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !targetValid {
+		return nil, apierror.NotFound("NOT_FOUND", "Target record not found for this student")
+	}
+
+	enc, err := s.behaviorRepo.UpsertParentEncouragement(ctx, repository.ParentEncouragementUpsert{
+		ID:            auth.NewID("enc", 12),
+		SchoolID:      parent.SchoolID,
+		StudentUserID: studentID,
+		ParentUserID:  parent.ID,
+		TargetType:    targetType,
+		TargetID:      targetID,
+		ReactionType:  reactionType,
+		Note:          note,
+	}, s.now())
+	if err != nil {
+		return nil, err
+	}
+
+	allForTarget, err := s.behaviorRepo.ListEncouragementsForTarget(ctx, studentID, targetType, targetID)
+	if err != nil {
+		return nil, err
+	}
+
+	return &ParentEncouragementMutationResponse{
+		Encouragement: enc,
+		Summary:       repository.BuildEncouragementSummary(allForTarget, parent.ID),
+	}, nil
+}
+
+// DeleteParentEncouragement revokes an encouragement created by the calling linked parent.
+func (s *BehaviorService) DeleteParentEncouragement(
+	ctx context.Context,
+	parent *auth.AuthUser,
+	studentID, encouragementID string,
+) (*ParentEncouragementMutationResponse, error) {
+	linked, err := s.authRepo.IsParentLinkedToStudent(ctx, parent.ID, studentID)
+	if err != nil {
+		return nil, err
+	}
+	if !linked {
+		return nil, apierror.Forbidden("FORBIDDEN", "You are not linked to this student")
+	}
+
+	existing, err := s.behaviorRepo.FindParentEncouragementByID(ctx, encouragementID)
+	if err != nil {
+		return nil, err
+	}
+	if existing == nil {
+		return nil, apierror.NotFound("NOT_FOUND", "Encouragement not found")
+	}
+	if existing.ParentUserID != parent.ID || existing.StudentUserID != studentID {
+		return nil, apierror.Forbidden("FORBIDDEN", "You can only undo your own encouragement")
+	}
+
+	deleted, err := s.behaviorRepo.DeleteParentEncouragement(ctx, encouragementID, parent.ID, studentID)
+	if err != nil {
+		return nil, err
+	}
+
+	allForTarget, err := s.behaviorRepo.ListEncouragementsForTarget(ctx, studentID, existing.TargetType, existing.TargetID)
+	if err != nil {
+		return nil, err
+	}
+
+	return &ParentEncouragementMutationResponse{
+		Deleted: deleted,
+		Summary: repository.BuildEncouragementSummary(allForTarget, parent.ID),
+	}, nil
+}
+
+// ListStudentEncouragements returns ONLY the authenticated student's own positive classroom praises
+// and linked parents' flowers, stickers, and notes (never exposing classmates or needs_work records).
+func (s *BehaviorService) ListStudentEncouragements(
+	ctx context.Context,
+	student *auth.AuthUser,
+	limit int,
+) (*StudentEncouragementsResponse, error) {
+	if limit <= 0 || limit > 50 {
+		limit = 20
+	}
+
+	positiveLogs, err := s.behaviorRepo.ListPositiveStudentBehaviorLogs(ctx, student.ID, limit)
+	if err != nil {
+		return nil, err
+	}
+	encouragements, err := s.behaviorRepo.ListStudentEncouragements(ctx, student.ID, 100)
+	if err != nil {
+		return nil, err
+	}
+
+	byBehaviorLog := make(map[string][]repository.ParentEncouragement)
+	totalFlowers := 0
+	for _, enc := range encouragements {
+		if enc.ReactionType == "flower" {
+			totalFlowers++
+		}
+		if enc.TargetType == "behavior_log" {
+			byBehaviorLog[enc.TargetID] = append(byBehaviorLog[enc.TargetID], enc)
+		}
+	}
+
+	weekCutoff := s.now().AddDate(0, 0, -7)
+	weeklyCount := 0
+	highlights := make([]StudentClassroomHighlightItem, 0, len(positiveLogs))
+	for _, log := range positiveLogs {
+		if parsed, parseErr := time.Parse(time.RFC3339, log.CreatedAt); parseErr == nil && !parsed.Before(weekCutoff) {
+			weeklyCount++
+		}
+		highlights = append(highlights, StudentClassroomHighlightItem{
+			ID:            log.ID,
+			ClassID:       log.ClassID,
+			ClassName:     log.ClassName,
+			ClassNameEn:   log.ClassNameEn,
+			TeacherName:   log.TeacherName,
+			TeacherNameEn: log.TeacherNameEn,
+			LabelZh:       log.LabelZh,
+			LabelEn:       log.LabelEn,
+			Delta:         log.Delta,
+			Comment:       log.Comment,
+			CreatedAt:     log.CreatedAt,
+			Encouragement: repository.BuildEncouragementSummary(byBehaviorLog[log.ID], ""),
+		})
+	}
+
+	return &StudentEncouragementsResponse{
+		StudentID:             student.ID,
+		WeeklyPraiseCount:     weeklyCount,
+		TotalPraiseCount:      len(positiveLogs),
+		TotalFlowerCount:      totalFlowers,
+		TotalEncouragementCnt: len(encouragements),
+		Highlights:            highlights,
+		RecentEncouragements:  encouragements,
 	}, nil
 }

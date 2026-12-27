@@ -30,6 +30,11 @@ func (h *BehaviorHandler) RegisterRoutes(api *gin.RouterGroup) {
 
 	// Parent read-only endpoint strictly scoped to bound child
 	api.GET("/parent/children/:studentId/behavior", h.authenticator.RequireAuth("parent"), h.ListParentChildBehavior)
+	api.POST("/parent/children/:studentId/encouragements", h.authenticator.RequireAuth("parent"), h.CreateParentEncouragement)
+	api.DELETE("/parent/children/:studentId/encouragements/:id", h.authenticator.RequireAuth("parent"), h.DeleteParentEncouragement)
+
+	// Student read-only growth journal endpoint strictly scoped to authenticated student
+	api.GET("/student/encouragements", h.authenticator.RequireAuth("student"), h.ListStudentEncouragements)
 }
 
 func (h *BehaviorHandler) ListRules(c *gin.Context) {
@@ -75,5 +80,28 @@ func (h *BehaviorHandler) ListParentChildBehavior(c *gin.Context) {
 	user := h.currentUser(c)
 	limit := parseIntQuery(c, "limit", 30)
 	res, err := h.behaviorSvc.ListParentChildBehavior(c.Request.Context(), user, c.Param("studentId"), limit)
+	h.writeJSON(c, http.StatusOK, res, err)
+}
+
+func (h *BehaviorHandler) CreateParentEncouragement(c *gin.Context) {
+	user := h.currentUser(c)
+	var body service.CreateParentEncouragementInput
+	if !h.bindJSON(c, &body, false) {
+		return
+	}
+	res, err := h.behaviorSvc.CreateOrUpdateParentEncouragement(c.Request.Context(), user, c.Param("studentId"), body)
+	h.writeJSON(c, http.StatusOK, res, err)
+}
+
+func (h *BehaviorHandler) DeleteParentEncouragement(c *gin.Context) {
+	user := h.currentUser(c)
+	res, err := h.behaviorSvc.DeleteParentEncouragement(c.Request.Context(), user, c.Param("studentId"), c.Param("id"))
+	h.writeJSON(c, http.StatusOK, res, err)
+}
+
+func (h *BehaviorHandler) ListStudentEncouragements(c *gin.Context) {
+	user := h.currentUser(c)
+	limit := parseIntQuery(c, "limit", 20)
+	res, err := h.behaviorSvc.ListStudentEncouragements(c.Request.Context(), user, limit)
 	h.writeJSON(c, http.StatusOK, res, err)
 }
