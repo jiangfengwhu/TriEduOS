@@ -44,13 +44,33 @@ describe("前端核心层（src/client/core）与无头接口层（src/client/ap
   });
 
   describe("2. 中英双语词典（i18n）结构一致性", () => {
-    it("zh-CN 与 en 词典顶级分组与关键文案键完全对齐且非空", () => {
-      const zhKeys = Object.keys(zhCN).sort();
-      const enKeys = Object.keys(en).sort();
-      expect(enKeys).toEqual(zhKeys);
+    it("zh-CN 与 en 词典全部嵌套分组与文案键 1:1 完全对齐且非空", () => {
+      const collectLeafKeys = (
+        obj: Record<string, unknown>,
+        prefix = "",
+      ): string[] => {
+        const keys: string[] = [];
+        for (const [k, v] of Object.entries(obj)) {
+          const path = prefix ? `${prefix}.${k}` : k;
+          if (v && typeof v === "object" && !Array.isArray(v)) {
+            keys.push(...collectLeafKeys(v as Record<string, unknown>, path));
+          } else {
+            expect(typeof v, `key ${path} should be string`).toBe("string");
+            expect((v as string).trim().length, `key ${path} should be non-empty`).toBeGreaterThan(0);
+            keys.push(path);
+          }
+        }
+        return keys.sort();
+      };
+
+      const zhLeafKeys = collectLeafKeys(zhCN as unknown as Record<string, unknown>);
+      const enLeafKeys = collectLeafKeys(en as unknown as Record<string, unknown>);
+      expect(enLeafKeys).toEqual(zhLeafKeys);
 
       expect(zhCN.brand.name).toBe("TriEduOS");
       expect(en.brand.name).toBe("TriEduOS");
+      expect(zhCN.auth.claimStudentTab.length).toBeGreaterThan(0);
+      expect(en.auth.claimStudentTab.length).toBeGreaterThan(0);
       expect(zhCN.theme.light.length).toBeGreaterThan(0);
       expect(zhCN.theme.dark.length).toBeGreaterThan(0);
       expect(en.theme.light.length).toBeGreaterThan(0);

@@ -73,14 +73,32 @@ func listClassAssignmentsTool() *ToolDefinition {
 					filtered = append(filtered, a)
 				}
 				mapped := make([]ResultCardItem, 0, len(filtered))
+				citations := make([]CitationItem, 0, min(len(filtered), 6))
 				for _, a := range filtered {
+					asgID := mapStr(a, "id")
+					title := mapStr(a, "titleZh")
+					dueAt := mapStr(a, "dueAt")
+					subStatus := mapStr(a, "submissionStatus")
 					mapped = append(mapped, ResultCardItem{
-						ID:       mapStr(a, "id"),
-						Title:    mapStr(a, "titleZh"),
-						Subtitle: fmt.Sprintf("截止 %s · 状态 %s", mapStr(a, "dueAt"), mapStr(a, "submissionStatus")),
+						ID:       asgID,
+						Title:    title,
+						Subtitle: fmt.Sprintf("截止 %s · 状态 %s", dueAt, subStatus),
 						Badge:    mapStr(a, "assignmentType"),
 						Meta:     map[string]any{"classId": a["classId"], "maxScore": a["maxScore"], "score": a["score"]},
 					})
+					if len(citations) < 6 && asgID != "" {
+						citations = append(citations, CitationItem{
+							EntityType:   "assignment",
+							EntityID:     asgID,
+							Label:        fallbackText(title, asgID),
+							Sublabel:     fmt.Sprintf("截止 %s", dueAt),
+							Snippet:      fmt.Sprintf("提交状态：%s", subStatus),
+							TargetTab:    resolveCitationTargetTab(execCtx.User.Role, "assignment"),
+							ClassID:      mapStr(a, "classId"),
+							AssignmentID: asgID,
+							ToolName:     "list_class_assignments",
+						})
+					}
 				}
 				items, total, truncated := TruncateItems(mapped, limit)
 				tCopy := total
@@ -106,6 +124,7 @@ func listClassAssignmentsTool() *ToolDefinition {
 					TotalCount: &tCopy,
 					Truncated:  truncated,
 					Data:       map[string]any{"assignments": sliceData, "totalCount": total},
+					Citations:  citations,
 				}, nil
 			}
 
@@ -121,14 +140,31 @@ func listClassAssignmentsTool() *ToolDefinition {
 				filtered = append(filtered, a)
 			}
 			mapped := make([]ResultCardItem, 0, len(filtered))
+			citations := make([]CitationItem, 0, min(len(filtered), 6))
 			for _, a := range filtered {
+				asgID := mapStr(a, "id")
+				title := mapStr(a, "titleZh")
+				dueAt := mapStr(a, "dueAt")
 				mapped = append(mapped, ResultCardItem{
-					ID:       mapStr(a, "id"),
-					Title:    mapStr(a, "titleZh"),
-					Subtitle: fmt.Sprintf("截止 %s · 满分 %v", mapStr(a, "dueAt"), a["maxScore"]),
+					ID:       asgID,
+					Title:    title,
+					Subtitle: fmt.Sprintf("截止 %s · 满分 %v", dueAt, a["maxScore"]),
 					Badge:    mapStr(a, "status"),
 					Meta:     map[string]any{"classId": a["classId"], "assignmentType": a["assignmentType"], "submittedCount": a["submittedCount"], "totalStudents": a["totalStudents"]},
 				})
+				if len(citations) < 6 && asgID != "" {
+					citations = append(citations, CitationItem{
+						EntityType:   "assignment",
+						EntityID:     asgID,
+						Label:        fallbackText(title, asgID),
+						Sublabel:     fmt.Sprintf("截止 %s · %s", dueAt, mapStr(a, "status")),
+						Snippet:      fmt.Sprintf("已提交 %v/%v 人", a["submittedCount"], a["totalStudents"]),
+						TargetTab:    resolveCitationTargetTab(execCtx.User.Role, "assignment"),
+						ClassID:      fallbackText(mapStr(a, "classId"), classID),
+						AssignmentID: asgID,
+						ToolName:     "list_class_assignments",
+					})
+				}
 			}
 			items, total, truncated := TruncateItems(mapped, limit)
 			tCopy := total
@@ -154,6 +190,7 @@ func listClassAssignmentsTool() *ToolDefinition {
 				TotalCount: &tCopy,
 				Truncated:  truncated,
 				Data:       map[string]any{"assignments": sliceData, "totalCount": total},
+				Citations:  citations,
 			}, nil
 		},
 	}
@@ -682,6 +719,18 @@ func listAssignmentSubmissionsTool() *ToolDefinition {
 			if asgTitleZh != "" {
 				cardTitle = fmt.Sprintf("作业批改与提交：%s", asgTitleZh)
 			}
+			asgClassID := mapStr(asgMeta, "classId")
+			citations := []CitationItem{{
+				EntityType:   "assignment",
+				EntityID:     asgID,
+				Label:        fallbackText(asgTitleZh, asgID),
+				Sublabel:     fmt.Sprintf("已批改 %d · 待批改 %d · 未交 %d", gradedCount, submittedCount, pendingCount),
+				Snippet:      fmt.Sprintf("共匹配 %d 条提交记录，满分 %.0f 分", total, maxScore),
+				TargetTab:    resolveCitationTargetTab(execCtx.User.Role, "assignment"),
+				ClassID:      asgClassID,
+				AssignmentID: asgID,
+				ToolName:     "list_assignment_submissions",
+			}}
 			return ToolHandlerResult{
 				CardType:    "submission_list",
 				UIComponent: uiArt.UIComponent,
@@ -714,6 +763,7 @@ func listAssignmentSubmissionsTool() *ToolDefinition {
 					StudentNames: piiStudentNames,
 					ClassNames:   nonEmptyStrings(mapStr(asgMeta, "className")),
 				},
+				Citations: citations,
 			}, nil
 		},
 	}
@@ -884,6 +934,38 @@ func getClassGradebookAnalyticsTool() *ToolDefinition {
 				gb["weakPoints"],
 			)
 
+			citations := []CitationItem{{
+				EntityType: "class",
+				EntityID:   classID,
+				Label:      fmt.Sprintf("%s 成绩册", className),
+				Sublabel:   fmt.Sprintf("均分 %.1f%% · 及格率 %.1f%%", avgVal, passRate),
+				Snippet:    fmt.Sprintf("共 %d 名学生，预警学生 %d 人（预警线 %.0f 分）", totalStudents, totalRisk, warningThreshold),
+				TargetTab:  resolveCitationTargetTab(execCtx.User.Role, "gradebook"),
+				ClassID:    classID,
+				ToolName:   "get_class_gradebook_analytics",
+			}}
+			for _, risk := range atRiskData {
+				if len(citations) >= 5 {
+					break
+				}
+				stuID := mapStr(risk, "studentId")
+				stuName := mapStr(risk, "displayName")
+				if stuID == "" || stuName == "" {
+					continue
+				}
+				citations = append(citations, CitationItem{
+					EntityType: "student",
+					EntityID:   stuID,
+					Label:      stuName,
+					Sublabel:   fmt.Sprintf("%s · 预警关注", className),
+					Snippet:    fmt.Sprintf("当前均分 %v%%（趋势：%s）", risk["average"], mapStr(risk, "trend")),
+					TargetTab:  resolveCitationTargetTab(execCtx.User.Role, "student"),
+					ClassID:    classID,
+					StudentID:  stuID,
+					ToolName:   "get_class_gradebook_analytics",
+				})
+			}
+
 			return ToolHandlerResult{
 				SchemaVersion: uiArtifact.SchemaVersion,
 				CardType:      "gradebook_analytics",
@@ -920,6 +1002,7 @@ func getClassGradebookAnalyticsTool() *ToolDefinition {
 					StudentNames: piiStudentNames,
 					ClassNames:   nonEmptyStrings(rawClassName),
 				},
+				Citations: citations,
 			}, nil
 		},
 	}

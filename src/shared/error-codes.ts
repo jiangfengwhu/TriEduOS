@@ -130,8 +130,6 @@ export const EXAM_IN_PROGRESS_AI_LOCKED_CODE = "EXAM_IN_PROGRESS_AI_LOCKED" as c
 
 export const EXTENDED_API_ERROR_CODES = [EXAM_IN_PROGRESS_AI_LOCKED_CODE] as const;
 
-export type ExtendedApiErrorCode = (typeof EXTENDED_API_ERROR_CODES)[number];
-
 export const EXAM_LOCK_ERROR_MESSAGES = {
   "zh-CN": "限时测验进行中，AI 助手已锁定。请先完成并提交测验后再使用 AI 辅导。",
   en: "AI assistant is locked while a timed quiz is in progress. Please submit your quiz first.",

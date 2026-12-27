@@ -68,10 +68,11 @@ describe("K12 免邮箱认领学生二次登录闭环与新版班级名册账号
       expect(src).toContain('data-testid="auth-login-password-input"');
       expect(src).toContain('data-testid="auth-login-submit"');
 
-      // 学号 + 班级码登录与认领页签
-      expect(src).toContain('data-testid="auth-login-mode-standard"');
-      expect(src).toContain('data-testid="auth-login-mode-student-no"');
+      // 统一账号/学号输入 + 可选班级码折叠与认领页签（Wave 57B 去除冗余 standard/studentNo 二级切换）
+      expect(src).toContain('data-testid="auth-toggle-optional-class-code"');
       expect(src).toContain('data-testid="auth-login-class-code-input"');
+      expect(src).not.toContain('data-testid="auth-login-mode-standard"');
+      expect(src).not.toContain('data-testid="auth-login-mode-student-no"');
       expect(src).toContain('data-testid="auth-tab-claim"');
       expect(src).toContain("claimStudentAccount");
 

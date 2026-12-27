@@ -1,8 +1,9 @@
-import { useState, type SyntheticEvent } from "react";
+import { useEffect, useState, type SyntheticEvent } from "react";
 import { BookOpen, Eye, GraduationCap, HeartHandshake, IdCard, KeyRound, LogIn, Moon, Sparkles, Sun, UserPlus } from "lucide-react";
 import type { AuthUser, WorkspaceRole } from "@shared/types";
 import {
   claimStudentAccount,
+  getAuthRecoveryStatus,
   getLocalizedErrorInfo,
   loginAccount,
   loginDemoAccount,
@@ -31,6 +32,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 export interface AuthScreenProps {
   onAuthenticated: (user: AuthUser) => void;
   initialNotice?: string | null;
+  demoLoginEnabled?: boolean;
 }
 
 const ROLE_HIGHLIGHTS: Array<{
@@ -52,7 +54,7 @@ const ROLE_HIGHLIGHTS: Array<{
   {
     role: "student",
     title: "学生端 · 沉浸自习本",
-    subtitle: "作业作答、教材精读、FSRS 错题复习与苏格拉底追问",
+    subtitle: "作业作答、教材精读、科学间隔错题复习与苏格拉底追问",
     color: "blue",
     note: "不直接给答案，像同桌一样循循善诱，帮你把薄弱点真正嚼透。",
     tag: "自习活页",
@@ -67,11 +69,15 @@ const ROLE_HIGHLIGHTS: Array<{
   },
 ];
 
-export function AuthScreen({ onAuthenticated, initialNotice }: AuthScreenProps) {
+export function AuthScreen({
+  onAuthenticated,
+  initialNotice,
+  demoLoginEnabled: demoLoginEnabledProp,
+}: AuthScreenProps) {
   const { theme, setTheme } = useTheme();
   const { t, locale } = useI18n();
   const [authTab, setAuthTab] = useState<"login" | "claim" | "register">("login");
-  const [loginMode, setLoginMode] = useState<"standard" | "studentNo">("standard");
+  const [probedDemoLoginEnabled, setProbedDemoLoginEnabled] = useState(false);
   const [identifier, setIdentifier] = useState("");
   const [classCode, setClassCode] = useState("");
   const [showOptionalClassCode, setShowOptionalClassCode] = useState(false);
@@ -91,11 +97,30 @@ export function AuthScreen({ onAuthenticated, initialNotice }: AuthScreenProps) 
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (demoLoginEnabledProp !== undefined) return;
+    let active = true;
+    void getAuthRecoveryStatus()
+      .then((res) => {
+        if (active) {
+          setProbedDemoLoginEnabled(res?.demoLoginEnabled === true);
+        }
+      })
+      .catch(() => {
+        if (active) setProbedDemoLoginEnabled(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [demoLoginEnabledProp]);
+
+  const demoLoginEnabled =
+    demoLoginEnabledProp !== undefined ? demoLoginEnabledProp === true : probedDemoLoginEnabled;
+
   const isBusy = busyKey !== null;
 
   function switchToStudentNoLogin(prefillStudentNo?: string, prefillClassCode?: string) {
     setAuthTab("login");
-    setLoginMode("studentNo");
     if (prefillStudentNo !== undefined) {
       setIdentifier(prefillStudentNo);
     }
@@ -112,11 +137,7 @@ export function AuthScreen({ onAuthenticated, initialNotice }: AuthScreenProps) 
     const trimmedIdentifier = identifier.trim();
     const trimmedClassCode = classCode.trim().toUpperCase();
     if (!trimmedIdentifier || !password) {
-      setErrorMsg(
-        loginMode === "studentNo"
-          ? "请输入学号与登录密码。"
-          : "请输入邮箱、手机号或学号以及登录密码。",
-      );
+      setErrorMsg("请输入邮箱、手机号或学号以及登录密码。");
       setErrorCode("MISSING_CREDENTIALS");
       return;
     }
@@ -125,11 +146,11 @@ export function AuthScreen({ onAuthenticated, initialNotice }: AuthScreenProps) 
     setBusyKey("login");
     try {
       const res = await loginAccount(
-        loginMode === "studentNo" || trimmedClassCode
+        trimmedClassCode
           ? {
               identifier: trimmedIdentifier,
               studentNo: trimmedIdentifier,
-              classCode: trimmedClassCode || undefined,
+              classCode: trimmedClassCode,
               password,
             }
           : {
@@ -488,56 +509,16 @@ export function AuthScreen({ onAuthenticated, initialNotice }: AuthScreenProps) 
                 </TabsList>
 
                 <TabsContent value="login">
-                  <div className="mb-4 grid grid-cols-2 gap-2" role="group" aria-label="登录方式切换">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant={loginMode === "standard" ? "secondary" : "outline"}
-                      data-testid="auth-login-mode-standard"
-                      disabled={isBusy}
-                      onClick={() => {
-                        setLoginMode("standard");
-                        setErrorMsg(null);
-                        setErrorCode(null);
-                      }}
-                    >
-                      <LogIn className="size-3.5" />
-                      <span>{t.auth.standardLoginTab}</span>
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant={loginMode === "studentNo" ? "secondary" : "outline"}
-                      data-testid="auth-login-mode-student-no"
-                      disabled={isBusy}
-                      onClick={() => {
-                        setLoginMode("studentNo");
-                        setShowOptionalClassCode(true);
-                        setErrorMsg(null);
-                        setErrorCode(null);
-                      }}
-                    >
-                      <IdCard className="size-3.5" />
-                      <span>{t.auth.studentNoLoginTab}</span>
-                    </Button>
-                  </div>
-
                   <form className="flex flex-col gap-4" onSubmit={(e) => void handleLoginSubmit(e)}>
                     <div className="flex flex-col gap-1.5">
-                      <Label htmlFor="auth-login-email">
-                        {loginMode === "studentNo" ? t.auth.studentNoLabel : t.auth.identifierAllLabel}
-                      </Label>
+                      <Label htmlFor="auth-login-email">{t.auth.identifierAllLabel}</Label>
                       <Input
                         id="auth-login-email"
                         name="identifier"
                         type="text"
                         autoComplete="username"
                         data-testid="auth-login-identifier-input"
-                        placeholder={
-                          loginMode === "studentNo"
-                            ? t.auth.studentNoPlaceholder
-                            : t.auth.identifierAllPlaceholder
-                        }
+                        placeholder={t.auth.identifierAllPlaceholder}
                         value={identifier}
                         onChange={(e) => setIdentifier(e.target.value)}
                         disabled={isBusy}
@@ -545,27 +526,41 @@ export function AuthScreen({ onAuthenticated, initialNotice }: AuthScreenProps) 
                       />
                     </div>
 
-                    {loginMode === "studentNo" || showOptionalClassCode ? (
+                    {showOptionalClassCode ? (
                       <div className="flex flex-col gap-1.5">
-                        <Label htmlFor="auth-login-class-code">
-                          {loginMode === "studentNo"
-                            ? t.auth.classCodeForLoginLabel
-                            : t.auth.optionalClassOrSchoolCodeLabel}
-                        </Label>
+                        <div className="flex items-center justify-between gap-2">
+                          <Label htmlFor="auth-login-class-code">
+                            {errorCode === "AMBIGUOUS_STUDENT_NO"
+                              ? t.auth.classCodeForLoginLabel
+                              : t.auth.optionalClassOrSchoolCodeLabel}
+                          </Label>
+                          {errorCode !== "AMBIGUOUS_STUDENT_NO" ? (
+                            <button
+                              type="button"
+                              className="text-xs text-ink-muted underline underline-offset-2"
+                              onClick={() => {
+                                setClassCode("");
+                                setShowOptionalClassCode(false);
+                              }}
+                            >
+                              收起
+                            </button>
+                          ) : null}
+                        </div>
                         <Input
                           id="auth-login-class-code"
                           name="classCode"
                           type="text"
                           data-testid="auth-login-class-code-input"
                           placeholder={
-                            loginMode === "studentNo"
+                            errorCode === "AMBIGUOUS_STUDENT_NO"
                               ? t.auth.classCodeForLoginPlaceholder
                               : t.auth.optionalClassOrSchoolCodePlaceholder
                           }
                           value={classCode}
                           onChange={(e) => setClassCode(e.target.value.toUpperCase())}
                           disabled={isBusy}
-                          required={loginMode === "studentNo" || errorCode === "AMBIGUOUS_STUDENT_NO"}
+                          required={errorCode === "AMBIGUOUS_STUDENT_NO"}
                         />
                       </div>
                     ) : (
@@ -797,65 +792,61 @@ export function AuthScreen({ onAuthenticated, initialNotice }: AuthScreenProps) 
               </Tabs>
             </Paper>
 
-            {/* Quick Demo Accounts Folder */}
-            <Folder
-              defaultValue="demo"
-              stock="kraft"
-              data-testid="auth-demo-folder"
-              className="w-full max-w-none"
-            >
-              <FolderTabs>
-                <FolderTab value="demo" data-testid="auth-demo-accounts-toggle">
-                  演示账号一键体验
-                </FolderTab>
-                <FolderTab value="about">关于活页重建</FolderTab>
-              </FolderTabs>
-              <FolderContent value="demo" seed="auth-demo-folder" className="min-h-0 px-5 pt-6 pb-5">
-                <p className="mb-3 text-sm text-ink-soft">
-                  直接切入预置演示学校数据，体验完整三端交互：
-                </p>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    data-testid="auth-demo-teacher"
-                    disabled={isBusy}
-                    onClick={() => void handleDemoLogin("teacher")}
-                  >
-                    <GraduationCap className="size-4" />
-                    <span>{busyKey === "demo:teacher" ? "登录中..." : "林老师"}</span>
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    data-testid="auth-demo-student"
-                    disabled={isBusy}
-                    onClick={() => void handleDemoLogin("student")}
-                  >
-                    <BookOpen className="size-4" />
-                    <span>{busyKey === "demo:student" ? "登录中..." : "陈同学"}</span>
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    data-testid="auth-demo-parent"
-                    disabled={isBusy}
-                    onClick={() => void handleDemoLogin("parent")}
-                  >
-                    <HeartHandshake className="size-4" />
-                    <span>{busyKey === "demo:parent" ? "登录中..." : "陈家长"}</span>
-                  </Button>
-                </div>
-              </FolderContent>
-              <FolderContent value="about" seed="auth-about-folder" className="min-h-0 px-5 pt-6 pb-5">
-                <p className="text-sm leading-relaxed text-ink-soft">
-                  TriEduOS 全新前端 100% 基于 MIT 开源手绘设计系统 <strong className="text-ink">Looseleaf</strong> 从零重建，完整保留 Go + Gin + PostgreSQL 16 后端契约与数据安全护栏。
-                </p>
-              </FolderContent>
-            </Folder>
+            {/* Quick Demo Accounts Folder (only rendered when backend explicitly enables demo login) */}
+            {demoLoginEnabled ? (
+              <Folder
+                defaultValue="demo"
+                stock="kraft"
+                data-testid="auth-demo-folder"
+                className="w-full max-w-none"
+              >
+                <FolderTabs>
+                  <FolderTab value="demo" data-testid="auth-demo-accounts-toggle">
+                    演示账号一键体验
+                  </FolderTab>
+                </FolderTabs>
+                <FolderContent value="demo" seed="auth-demo-folder" className="min-h-0 px-5 pt-6 pb-5">
+                  <p className="mb-3 text-sm text-ink-soft">
+                    直接切入预置演示学校数据，体验完整三端交互：
+                  </p>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      data-testid="auth-demo-teacher"
+                      disabled={isBusy}
+                      onClick={() => void handleDemoLogin("teacher")}
+                    >
+                      <GraduationCap className="size-4" />
+                      <span>{busyKey === "demo:teacher" ? "登录中..." : "林老师"}</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      data-testid="auth-demo-student"
+                      disabled={isBusy}
+                      onClick={() => void handleDemoLogin("student")}
+                    >
+                      <BookOpen className="size-4" />
+                      <span>{busyKey === "demo:student" ? "登录中..." : "陈同学"}</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      data-testid="auth-demo-parent"
+                      disabled={isBusy}
+                      onClick={() => void handleDemoLogin("parent")}
+                    >
+                      <HeartHandshake className="size-4" />
+                      <span>{busyKey === "demo:parent" ? "登录中..." : "陈家长"}</span>
+                    </Button>
+                  </div>
+                </FolderContent>
+              </Folder>
+            ) : null}
           </section>
         </div>
       </div>

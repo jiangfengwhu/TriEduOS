@@ -255,6 +255,7 @@ func mapRunRow(r runRow) RunItem {
 		Attachments:      attachments,
 		FinalOutput:      r.FinalOutput,
 		ResultCards:      cards,
+		Citations:        []CitationItem{},
 		ErrorCode:        r.ErrorCode,
 		ErrorMessage:     r.ErrorMessage,
 		LastSeq:          r.LastSeq,
@@ -518,6 +519,60 @@ func applyFallbackMetaToRun(item *RunItem, metaMap map[string]runFallbackMeta) {
 	if meta, ok := metaMap[item.ID]; ok {
 		item.UsedFallback = meta.UsedFallback
 		item.FallbackReason = meta.FallbackReason
+	}
+}
+
+// loadCitationsByRunIDs reads persisted structured citations from agent_run_steps
+// (tool_result / assistant_message) with zero schema migrations.
+func (r *runtimeRepo) loadCitationsByRunIDs(ctx context.Context, runIDs []string) map[string][]CitationItem {
+	out := make(map[string][]CitationItem)
+	if r == nil || r.pool == nil || len(runIDs) == 0 {
+		return out
+	}
+	args := make([]any, len(runIDs))
+	placeholders := make([]string, len(runIDs))
+	for i, id := range runIDs {
+		args[i] = id
+		placeholders[i] = fmt.Sprintf("$%d", i+1)
+	}
+	query := fmt.Sprintf(`
+		SELECT run_id, payload_json
+		FROM agent_run_steps
+		WHERE run_id IN (%s) AND step_type IN ('tool_result', 'assistant_message')
+		ORDER BY seq ASC`, strings.Join(placeholders, ","))
+	rows, err := r.pool.Query(ctx, query, args...)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+
+	grouped := make(map[string][]CitationItem)
+	for rows.Next() {
+		var rid, payloadJSON string
+		if sErr := rows.Scan(&rid, &payloadJSON); sErr != nil {
+			continue
+		}
+		payload := safeJSONUnmarshal(payloadJSON, map[string]any{})
+		if cits := extractCitationsFromStepPayload(payload); len(cits) > 0 {
+			grouped[rid] = append(grouped[rid], cits...)
+		}
+	}
+	for rid, list := range grouped {
+		out[rid] = dedupeAndCapCitations(DefaultMaxRunCitations, list)
+	}
+	return out
+}
+
+func applyCitationsToRun(item *RunItem, citationsMap map[string][]CitationItem) {
+	if item == nil {
+		return
+	}
+	if list, ok := citationsMap[item.ID]; ok && len(list) > 0 {
+		item.Citations = dedupeAndCapCitations(DefaultMaxRunCitations, list)
+		return
+	}
+	if item.Citations == nil {
+		item.Citations = []CitationItem{}
 	}
 }
 
