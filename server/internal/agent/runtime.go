@@ -2518,6 +2518,7 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 		completedNow,
 	)
 	if commitErr != nil {
+		s.handleCommitCompletedRunFailure(ctx, runID, user, initialRow.StudentID, commitErr)
 		return RunItem{}, commitErr
 	}
 	if committed {
@@ -2545,6 +2546,24 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 	item.UsedFallback = chatResp.UsedFallback
 	item.FallbackReason = strings.TrimSpace(chatResp.FallbackReason)
 	return item, nil
+}
+
+func (s *RuntimeService) handleCommitCompletedRunFailure(
+	ctx context.Context,
+	runID string,
+	user *auth.AuthUser,
+	studentID *string,
+	commitErr error,
+) {
+	failCtx, failCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer failCancel()
+	slog.WarnContext(ctx, "agent_run_commit_completed_failed",
+		slog.String("run_id", runID),
+		slog.String("error", commitErr.Error()),
+	)
+	_ = s.markRunTerminalError(failCtx, runID, user, studentID, "failed", "RUN_COMMIT_FAILED", fmt.Sprintf("任务结果提交失败：%v", commitErr))
+	s.cleanupEphemeralOpts(runID)
+	s.notifyRun(runID)
 }
 
 func (s *RuntimeService) commitCompletedRun(
@@ -3202,12 +3221,13 @@ func (s *RuntimeService) CancelRun(ctx context.Context, user *auth.AuthUser, run
 	committed, err := runTx(ctx, repo.pool, func(tx pgx.Tx) error {
 		var curStatus string
 		var curSeq int
+		var curFinalOutput string
 		var curCardsJSON string
 		if err := tx.QueryRow(ctx, `
-			SELECT status, last_seq, result_cards_json FROM agent_runs
+			SELECT status, last_seq, final_output, result_cards_json FROM agent_runs
 			WHERE id = $1 AND user_id = $2 AND school_id = $3 FOR UPDATE`,
 			runID, user.ID, user.SchoolID,
-		).Scan(&curStatus, &curSeq, &curCardsJSON); err != nil {
+		).Scan(&curStatus, &curSeq, &curFinalOutput, &curCardsJSON); err != nil {
 			return err
 		}
 
@@ -3248,15 +3268,21 @@ func (s *RuntimeService) CancelRun(ctx context.Context, user *auth.AuthUser, run
 			}
 		}
 
+		collectedDelta := ""
+		if strings.TrimSpace(curFinalOutput) == "" {
+			collectedDelta = collectAssistantDeltaFromStepsTx(ctx, tx, runID)
+		}
+		nextFinalOutput, _ := resolvePartialFinalOutput(curFinalOutput, collectedDelta)
+
 		if _, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "status_change", "任务已取消", map[string]any{"status": "cancelled"}, now); err != nil {
 			return err
 		}
 		mergedCardsJSON := collectResultCardsFromStepsTx(ctx, tx, runID, curCardsJSON)
 		_, err = tx.Exec(ctx, `
 			UPDATE agent_runs
-			SET status = 'cancelled', result_cards_json = $1, last_seq = $2, completed_at = $3, updated_at = $3
-			WHERE id = $4 AND user_id = $5 AND school_id = $6`,
-			mergedCardsJSON, curSeq, now, runID, user.ID, user.SchoolID,
+			SET status = 'cancelled', final_output = $1, result_cards_json = $2, last_seq = $3, completed_at = $4, updated_at = $4
+			WHERE id = $5 AND user_id = $6 AND school_id = $7`,
+			nextFinalOutput, mergedCardsJSON, curSeq, now, runID, user.ID, user.SchoolID,
 		)
 		return err
 	})
@@ -3265,8 +3291,11 @@ func (s *RuntimeService) CancelRun(ctx context.Context, user *auth.AuthUser, run
 	}
 	if !committed {
 		latest, qErr := repo.getRunByID(ctx, runID)
-		if qErr != nil || latest == nil {
+		if qErr != nil {
 			return RunItem{}, qErr
+		}
+		if latest == nil {
+			return RunItem{}, apierror.NotFound("RUN_NOT_FOUND", "对应的智能体运行记录不存在。")
 		}
 		return mapRunRow(*latest), nil
 	}
@@ -3283,8 +3312,11 @@ func (s *RuntimeService) CancelRun(ctx context.Context, user *auth.AuthUser, run
 	s.notifyRun(runID)
 
 	updated, err := repo.getRunByID(ctx, runID)
-	if err != nil || updated == nil {
+	if err != nil {
 		return RunItem{}, err
+	}
+	if updated == nil {
+		return RunItem{}, apierror.NotFound("RUN_NOT_FOUND", "对应的智能体运行记录不存在。")
 	}
 	return mapRunRow(*updated), nil
 }
@@ -3373,7 +3405,10 @@ func (s *RuntimeService) ConfirmAction(ctx context.Context, user *auth.AuthUser,
 	actionRow := s.expireSinglePendingActionIfNeeded(ctx, *rowPtr)
 
 	if actionRow.Status == "executed" {
-		runRow, _ := repo.getRunByID(ctx, actionRow.RunID)
+		runRow, err := readBackRunStrict(ctx, repo.getRunByID, actionRow.RunID)
+		if err != nil {
+			return ConfirmActionOutcome{}, err
+		}
 		var res map[string]any
 		if actionRow.ResultJSON != nil {
 			res = safeJSONUnmarshal(*actionRow.ResultJSON, map[string]any{})
@@ -3450,13 +3485,17 @@ func (s *RuntimeService) ConfirmAction(ctx context.Context, user *auth.AuthUser,
 		return ConfirmActionOutcome{}, apierror.Conflict(code, msg)
 	}
 
+	safeAgentCtx := s.restoreSanitizedAgentContext(ctx, user, actionRow.RunID)
+	reqID := observability.RequestIDFromContext(ctx)
+
 	execCtx := &ToolExecutionContext{
 		User:         user,
 		Services:     s.services,
 		Confirmed:    true,
 		Locale:       user.PreferredLocale,
-		RequestID:    observability.RequestIDFromContext(ctx),
+		RequestID:    reqID,
 		MaxListItems: DefaultMaxListItems,
+		AgentContext: safeAgentCtx,
 	}
 	if toolDef.Guard != nil {
 		if gErr := toolDef.Guard(ctx, schemaCheck.Value, execCtx); gErr != nil {
@@ -3497,10 +3536,16 @@ func (s *RuntimeService) ConfirmAction(ctx context.Context, user *auth.AuthUser,
 	}
 
 	if lockTag.RowsAffected() == 0 {
-		latestPtr, _ := repo.getActionByID(ctx, actionID)
+		latestPtr, err := readBackActionStrict(ctx, repo.getActionByID, actionID)
+		if err != nil {
+			return ConfirmActionOutcome{}, err
+		}
 		latest := s.expireSinglePendingActionIfNeeded(ctx, *latestPtr)
 		if latest.Status == "executed" {
-			runRow, _ := repo.getRunByID(ctx, latest.RunID)
+			runRow, err := readBackRunStrict(ctx, repo.getRunByID, latest.RunID)
+			if err != nil {
+				return ConfirmActionOutcome{}, err
+			}
 			var res map[string]any
 			if latest.ResultJSON != nil {
 				res = safeJSONUnmarshal(*latest.ResultJSON, map[string]any{})
@@ -3526,6 +3571,8 @@ func (s *RuntimeService) ConfirmAction(ctx context.Context, user *auth.AuthUser,
 		Confirmed:         true,
 		ConfirmationToken: actionRow.IdempotencyKey,
 		Locale:            user.PreferredLocale,
+		RequestID:         reqID,
+		AgentContext:      safeAgentCtx,
 	})
 	finishedNow := time.Now().UTC()
 	cardBytes, _ := json.Marshal(execRes.Card)
@@ -3536,7 +3583,7 @@ func (s *RuntimeService) ConfirmAction(ctx context.Context, user *auth.AuthUser,
 			errCode = "TOOL_EXECUTION_FAILED"
 		}
 		errMsg := execRes.Card.Summary
-		_, _ = runTx(ctx, repo.pool, func(tx pgx.Tx) error {
+		if _, txErr := runTx(ctx, repo.pool, func(tx pgx.Tx) error {
 			var curSeq int
 			if err := tx.QueryRow(ctx, `SELECT last_seq FROM agent_runs WHERE id = $1 FOR UPDATE`, actionRow.RunID).Scan(&curSeq); err != nil {
 				return err
@@ -3567,7 +3614,22 @@ func (s *RuntimeService) ConfirmAction(ctx context.Context, user *auth.AuthUser,
 				errCode, errMsg, curSeq, finishedNow, actionRow.RunID,
 			)
 			return err
-		})
+		}); txErr != nil {
+			slog.WarnContext(ctx, "agent_confirm_action_failure_tx_error",
+				slog.String("action_id", actionID),
+				slog.String("run_id", actionRow.RunID),
+				slog.String("tool_name", toolDef.Name),
+				slog.String("error_code", errCode),
+				slog.String("tx_error", txErr.Error()),
+			)
+			s.cleanupEphemeralOpts(actionRow.RunID)
+			s.notifyRun(actionRow.RunID)
+			return ConfirmActionOutcome{}, apierror.New(
+				http.StatusInternalServerError,
+				"ACTION_STATE_PERSIST_FAILED",
+				fmt.Sprintf("操作「%s」执行失败且状态落库异常：%v", toolDef.Name, txErr),
+			)
+		}
 		s.cleanupEphemeralOpts(actionRow.RunID)
 		s.notifyRun(actionRow.RunID)
 		statusCode := http.StatusUnprocessableEntity
@@ -3579,7 +3641,7 @@ func (s *RuntimeService) ConfirmAction(ctx context.Context, user *auth.AuthUser,
 
 	// Success: merge action update, audit log, steps, and run state transition into a single transaction.
 	isDeterministicCardRun := false
-	_, _ = runTx(ctx, repo.pool, func(tx pgx.Tx) error {
+	if _, txErr := runTx(ctx, repo.pool, func(tx pgx.Tx) error {
 		var curSeq int
 		var messagesJSON, resultCardsJSON string
 		var runProvider, runModel *string
@@ -3627,13 +3689,7 @@ func (s *RuntimeService) ConfirmAction(ctx context.Context, user *auth.AuthUser,
 
 		msgs := safeJSONUnmarshal(messagesJSON, []ai.Message{})
 		cards := safeJSONUnmarshal(resultCardsJSON, []map[string]any{})
-		var savedAgentCtx *ai.AgentContextPayload
-		s.mu.Lock()
-		if savedOpts, ok := s.ephemeralOpts[actionRow.RunID]; ok {
-			savedAgentCtx = savedOpts.AgentContext
-		}
-		s.mu.Unlock()
-		pii := s.getOrInitRunPIISanitizer(actionRow.RunID, user, savedAgentCtx, cards)
+		pii := s.getOrInitRunPIISanitizer(actionRow.RunID, user, safeAgentCtx, cards)
 		maskedToolSummary := maskToolExecutionSummary(pii, execRes)
 
 		tcID := actionRow.ToolCallID
@@ -3684,14 +3740,34 @@ func (s *RuntimeService) ConfirmAction(ctx context.Context, user *auth.AuthUser,
 			string(msgsBytes), string(cardsBytes), curSeq, finishedNow, actionRow.RunID,
 		)
 		return err
-	})
+	}); txErr != nil {
+		slog.WarnContext(ctx, "agent_confirm_action_commit_failed_after_write",
+			slog.String("action_id", actionID),
+			slog.String("run_id", actionRow.RunID),
+			slog.String("tool_name", toolDef.Name),
+			slog.String("request_id", reqID),
+			slog.String("tx_error", txErr.Error()),
+		)
+		s.notifyRun(actionRow.RunID)
+		return ConfirmActionOutcome{}, apierror.New(
+			http.StatusInternalServerError,
+			"ACTION_COMMIT_FAILED_AFTER_EXECUTION",
+			fmt.Sprintf("操作「%s」已执行生效，但状态落库失败，请刷新页面核对结果后勿重复提交。", toolDef.Name),
+		)
+	}
 	if isDeterministicCardRun {
 		s.cleanupEphemeralOpts(actionRow.RunID)
 	}
 	s.notifyRun(actionRow.RunID)
 
-	updAction, _ := repo.getActionByID(ctx, actionID)
-	updRun, _ := repo.getRunByID(ctx, actionRow.RunID)
+	updAction, err := readBackActionStrict(ctx, repo.getActionByID, actionID)
+	if err != nil {
+		return ConfirmActionOutcome{}, err
+	}
+	updRun, err := readBackRunStrict(ctx, repo.getRunByID, actionRow.RunID)
+	if err != nil {
+		return ConfirmActionOutcome{}, err
+	}
 	return ConfirmActionOutcome{
 		IdempotentReplay: false,
 		Action:           mapPendingActionRow(*updAction),
@@ -3716,7 +3792,10 @@ func (s *RuntimeService) CancelAction(ctx context.Context, user *auth.AuthUser, 
 		return CancelActionOutcome{}, apierror.New(http.StatusGone, "ACTION_EXPIRED", "该待确认操作已超过有效期限。")
 	}
 	if actionRow.Status == "rejected" {
-		runRow, _ := repo.getRunByID(ctx, actionRow.RunID)
+		runRow, err := readBackRunStrict(ctx, repo.getRunByID, actionRow.RunID)
+		if err != nil {
+			return CancelActionOutcome{}, err
+		}
 		return CancelActionOutcome{
 			IdempotentReplay: true,
 			Action:           mapPendingActionRow(actionRow),
@@ -3792,13 +3871,60 @@ func (s *RuntimeService) CancelAction(ctx context.Context, user *auth.AuthUser, 
 	s.cleanupEphemeralOpts(actionRow.RunID)
 	s.notifyRun(actionRow.RunID)
 
-	updAction, _ := repo.getActionByID(ctx, actionID)
-	updRun, _ := repo.getRunByID(ctx, actionRow.RunID)
+	updAction, err := readBackActionStrict(ctx, repo.getActionByID, actionID)
+	if err != nil {
+		return CancelActionOutcome{}, err
+	}
+	updRun, err := readBackRunStrict(ctx, repo.getRunByID, actionRow.RunID)
+	if err != nil {
+		return CancelActionOutcome{}, err
+	}
 	return CancelActionOutcome{
 		IdempotentReplay: false,
 		Action:           mapPendingActionRow(*updAction),
 		Run:              mapRunRow(*updRun),
 	}, nil
+}
+
+func (s *RuntimeService) restoreSanitizedAgentContext(ctx context.Context, user *auth.AuthUser, runID string) *ai.AgentContextPayload {
+	var savedAgentCtx *ai.AgentContextPayload
+	s.mu.Lock()
+	if savedOpts, ok := s.ephemeralOpts[runID]; ok {
+		savedAgentCtx = savedOpts.AgentContext
+	}
+	s.mu.Unlock()
+	_, safeAgentCtx := s.prepareSanitizedAgentContext(ctx, user, savedAgentCtx)
+	return safeAgentCtx
+}
+
+func readBackActionStrict(
+	ctx context.Context,
+	getter func(context.Context, string) (*pendingActionRow, error),
+	actionID string,
+) (*pendingActionRow, error) {
+	row, err := getter(ctx, actionID)
+	if err != nil {
+		return nil, err
+	}
+	if row == nil {
+		return nil, apierror.NotFound("ACTION_NOT_FOUND", "对应的待确认操作记录不存在。")
+	}
+	return row, nil
+}
+
+func readBackRunStrict(
+	ctx context.Context,
+	getter func(context.Context, string) (*runRow, error),
+	runID string,
+) (*runRow, error) {
+	row, err := getter(ctx, runID)
+	if err != nil {
+		return nil, err
+	}
+	if row == nil {
+		return nil, apierror.NotFound("RUN_NOT_FOUND", "对应的智能体运行记录不存在。")
+	}
+	return row, nil
 }
 
 func (s *RuntimeService) ListAuditLogs(ctx context.Context, user *auth.AuthUser, runID, pendingActionID string, limit int) ([]AuditLogItem, error) {

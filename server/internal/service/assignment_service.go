@@ -2790,17 +2790,6 @@ type gradebookMatrixResult struct {
 	totalSubmittedCell int
 }
 
-func computeGradebookTargetedMatrix(
-	students []repository.ClassStudentSummary,
-	asgList []gradebookAssignmentCol,
-	subMatrix map[string]map[string]gradebookCellData,
-	hasCustomWeights bool,
-	weightsMap map[string]float64,
-	missingPolicy string,
-) gradebookMatrixResult {
-	return computeGradebookTargetedMatrixWithRules(students, asgList, subMatrix, hasCustomWeights, weightsMap, missingPolicy, nil)
-}
-
 func computeGradebookTargetedMatrixWithRules(
 	students []repository.ClassStudentSummary,
 	asgList []gradebookAssignmentCol,

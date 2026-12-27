@@ -25,6 +25,7 @@ import {
   EXAM_LOCK_ERROR_MESSAGES,
 } from "@shared/error-codes";
 import {
+  cancelAgentRunApi,
   createAgentRunApi,
   createAgentSessionApi,
   getActiveProviderRequestConfig,
@@ -60,7 +61,7 @@ import {
 import { Stamp } from "@/components/ui/stamp";
 import { AgentExecutionTrace } from "./AgentExecutionTrace";
 import { AgentGenUICards } from "./AgentGenUICards";
-import { AgentHitlActionCard } from "./AgentHitlActionCard";
+import { AgentHitlActionCard, type AgentHitlActionOutcome } from "./AgentHitlActionCard";
 
 export interface InlineContextualAgentBarProps {
   role: WorkspaceRole;
@@ -146,11 +147,17 @@ export function classifyInlineAIError(err: InlineAIErrorState): InlineAIErrorKin
   return "generic";
 }
 
-export function shouldBlockPersistentAgentFallback(err: unknown): boolean {
+export function shouldBlockPersistentAgentFallback(err: unknown, hasPartialOutput = false): boolean {
+  if (hasPartialOutput) {
+    return true;
+  }
   if (err instanceof Error && err.name === "AbortError") {
     return true;
   }
   const extracted = extractInlineAIErrorState(err);
+  if (extracted.status === 500) {
+    return true;
+  }
   const kind = classifyInlineAIError(extracted);
   return kind === "exam-locked" || kind === "quota-byok" || kind === "scope-conflict";
 }
@@ -244,6 +251,9 @@ export function InlineContextualAgentBar({
     useState<AgentPendingActionItem[]>(initialPendingActions);
   const [invokingActionId, setInvokingActionId] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const activeRunIdRef = useRef<string | null>(null);
+  const activeLastSeqRef = useRef<number>(0);
+  const activeAssistantIdRef = useRef<string | null>(null);
   const prevStudentIdRef = useRef<string | null>(studentId);
 
   const quickPrompts =
@@ -251,11 +261,21 @@ export function InlineContextualAgentBar({
       ? customQuickPrompts
       : ROLE_QUICK_PROMPTS[role];
 
+  const cancelActiveBackendRun = useCallback(() => {
+    const runId = activeRunIdRef.current;
+    if (!runId) return;
+    activeRunIdRef.current = null;
+    void cancelAgentRunApi(runId).catch(() => {
+      // 容忍任务已进入终态或网络瞬断，不阻塞本地停止交互
+    });
+  }, []);
+
   const handleStop = useCallback(() => {
     abortRef.current?.abort();
     abortRef.current = null;
+    cancelActiveBackendRun();
     setStatus("ready");
-  }, []);
+  }, [cancelActiveBackendRun]);
 
   // 监听 studentId 变更：立即中止活跃 SSE 流并原子重置所有会话与交互状态，杜绝多子女串扰
   useEffect(() => {
@@ -263,6 +283,8 @@ export function InlineContextualAgentBar({
       prevStudentIdRef.current = studentId;
       handleStop();
       setSessionId(undefined);
+      activeLastSeqRef.current = 0;
+      activeAssistantIdRef.current = null;
       setTurns([]);
       setTraceSteps([]);
       setResultCards([]);
@@ -276,11 +298,16 @@ export function InlineContextualAgentBar({
     }
   }, [studentId, handleStop]);
 
-  // 组件卸载时中止可能仍在进行的 SSE 流
+  // 组件卸载时中止可能仍在进行的 SSE 流并在持久化模式下触发后端取消
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
       abortRef.current = null;
+      const runId = activeRunIdRef.current;
+      activeRunIdRef.current = null;
+      if (runId) {
+        void cancelAgentRunApi(runId).catch(() => {});
+      }
     };
   }, []);
 
@@ -327,6 +354,7 @@ export function InlineContextualAgentBar({
       }
 
       abortRef.current?.abort();
+      cancelActiveBackendRun();
       const controller = new AbortController();
       abortRef.current = controller;
 
@@ -336,12 +364,19 @@ export function InlineContextualAgentBar({
         content: prompt,
       };
       const assistantId = `a-${Date.now() + 1}`;
+      activeAssistantIdRef.current = assistantId;
+      activeRunIdRef.current = null;
+      activeLastSeqRef.current = 0;
+
       const historyForApi = [
         ...turns.slice(-6).map((t) => ({ role: t.role, content: t.content })),
         { role: "user" as const, content: prompt },
       ];
 
       setLastPrompt(prompt);
+      setTraceSteps([]);
+      setResultCards([]);
+      setPendingActions([]);
       setTurns((prev) => [...prev, userTurn, { id: assistantId, role: "assistant", content: "" }]);
       setDraft("");
       setErrorState(null);
@@ -362,8 +397,61 @@ export function InlineContextualAgentBar({
           }
         : {};
 
+      const applyRunSnapshotOrSync = (
+        run: {
+          status: string;
+          resultCards?: AgentResultCard[];
+          finalOutput?: string;
+          errorCode?: string | null;
+          errorMessage?: string | null;
+          lastSeq?: number;
+        },
+        nextPending?: AgentPendingActionItem[],
+        lastSeq?: number,
+      ): boolean => {
+        if (typeof lastSeq === "number") {
+          activeLastSeqRef.current = Math.max(activeLastSeqRef.current, lastSeq);
+        } else if (typeof run.lastSeq === "number") {
+          activeLastSeqRef.current = Math.max(activeLastSeqRef.current, run.lastSeq);
+        }
+        let produced = false;
+        if (run.resultCards && run.resultCards.length > 0) {
+          setResultCards(run.resultCards);
+          produced = true;
+        }
+        if (nextPending && nextPending.length > 0) {
+          setPendingActions(nextPending);
+          produced = true;
+        }
+        if (run.finalOutput) {
+          produced = true;
+          setTurns((prev) =>
+            prev.map((item) =>
+              item.id === assistantId ? { ...item, content: run.finalOutput ?? item.content } : item,
+            ),
+          );
+        }
+        if (run.status === "failed" || run.status === "timed_out") {
+          activeRunIdRef.current = null;
+          setErrorState({
+            code: run.errorCode || (run.status === "timed_out" ? "RUN_TIMED_OUT" : "RUN_FAILED"),
+            message:
+              run.errorMessage ||
+              (run.status === "timed_out"
+                ? "AI 助教任务执行超时，已保留部分已生成内容，可点击重试。"
+                : "AI 助教任务执行失败，请稍后重试。"),
+          });
+          setStatus("error");
+        } else if (run.status === "completed" || run.status === "cancelled" || run.status === "awaiting_confirmation") {
+          activeRunIdRef.current = null;
+        }
+        return produced;
+      };
+
       try {
         if (usePersistentAgent) {
+          let hasPartialOutput = false;
+          let terminalErrorStatus = false;
           try {
             const created = await createAgentRunApi({
               sessionId,
@@ -375,10 +463,23 @@ export function InlineContextualAgentBar({
               ...byokPayload,
             });
             setSessionId(created.session.id);
+            activeRunIdRef.current = created.run.id;
+            activeLastSeqRef.current = created.lastSeq ?? created.run.lastSeq ?? 0;
 
-            await streamAgentRunEventsApi(created.run.id, created.lastSeq ?? 0, {
+            await streamAgentRunEventsApi(created.run.id, activeLastSeqRef.current, {
               signal: controller.signal,
+              onSnapshot: ({ run, pendingActions: snapPending, lastSeq }) => {
+                if (applyRunSnapshotOrSync(run, snapPending, lastSeq)) {
+                  hasPartialOutput = true;
+                }
+                if (run.status === "failed" || run.status === "timed_out") {
+                  terminalErrorStatus = true;
+                }
+              },
               onDelta: ({ delta }) => {
+                if (delta) {
+                  hasPartialOutput = true;
+                }
                 setTurns((prev) =>
                   prev.map((item) =>
                     item.id === assistantId ? { ...item, content: item.content + delta } : item,
@@ -386,32 +487,42 @@ export function InlineContextualAgentBar({
                 );
               },
               onStep: (step) => {
+                hasPartialOutput = true;
+                if (typeof step.seq === "number") {
+                  activeLastSeqRef.current = Math.max(activeLastSeqRef.current, step.seq);
+                }
                 setTraceSteps((prev) =>
                   prev.some((s) => s.id === step.id) ? prev : [...prev, step],
                 );
               },
-              onSync: ({ run, pendingActions: nextPending }) => {
-                if (run.resultCards && run.resultCards.length > 0) {
-                  setResultCards(run.resultCards);
+              onSync: ({ run, pendingActions: nextPending, lastSeq }) => {
+                if (applyRunSnapshotOrSync(run, nextPending, lastSeq)) {
+                  hasPartialOutput = true;
                 }
-                if (nextPending && nextPending.length > 0) {
-                  setPendingActions(nextPending);
-                }
-                if (run.finalOutput) {
-                  setTurns((prev) =>
-                    prev.map((item) =>
-                      item.id === assistantId ? { ...item, content: run.finalOutput } : item,
-                    ),
-                  );
+                if (run.status === "failed" || run.status === "timed_out") {
+                  terminalErrorStatus = true;
                 }
               },
-              onDone: () => {
-                setStatus("ready");
+              onDone: ({ status: doneStatus, lastSeq }) => {
+                if (typeof lastSeq === "number") {
+                  activeLastSeqRef.current = Math.max(activeLastSeqRef.current, lastSeq);
+                }
+                activeRunIdRef.current = null;
+                if (doneStatus === "failed" || doneStatus === "timed_out") {
+                  terminalErrorStatus = true;
+                  setStatus("error");
+                } else if (!terminalErrorStatus) {
+                  setStatus("ready");
+                }
               },
             });
-            setStatus("ready");
+            activeRunIdRef.current = null;
+            if (!terminalErrorStatus) {
+              setStatus("ready");
+            }
             return;
           } catch (agentErr) {
+            activeRunIdRef.current = null;
             if (agentErr instanceof Error && agentErr.name === "AbortError") {
               setStatus("ready");
               return;
@@ -437,6 +548,10 @@ export function InlineContextualAgentBar({
             const agentErrorKind = classifyInlineAIError(extractedAgentErr);
             if (agentErrorKind === "exam-locked" || agentErrorKind === "quota-byok") {
               // 考试锁定或配额/BYOK 错误严禁静默降级至无状态接口，直接上抛展示内联恢复卡
+              throw agentErr;
+            }
+            if (shouldBlockPersistentAgentFallback(agentErr, hasPartialOutput)) {
+              // 500 服务端内部异常及已产出部分内容的任务严禁静默降级至无状态接口
               throw agentErr;
             }
             // Fall back to lightweight contextual chat SSE if persistent agent run is unavailable
@@ -487,6 +602,7 @@ export function InlineContextualAgentBar({
     },
     [
       buildAgentContextPayload,
+      cancelActiveBackendRun,
       isSandbox,
       locale,
       role,
@@ -524,14 +640,144 @@ export function InlineContextualAgentBar({
     }
   }, [byokApiKey, byokBaseUrl, byokModel, byokProvider, draft, handleSend, lastPrompt, userId]);
 
+  const resumeRunEventStream = useCallback(
+    async (runId: string, afterSeq: number) => {
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+      activeRunIdRef.current = runId;
+      activeLastSeqRef.current = Math.max(activeLastSeqRef.current, afterSeq);
+
+      const resumeAssistantId = activeAssistantIdRef.current ?? `a-resume-${Date.now()}`;
+      activeAssistantIdRef.current = resumeAssistantId;
+      setTurns((prev) =>
+        prev.some((t) => t.id === resumeAssistantId)
+          ? prev
+          : [...prev, { id: resumeAssistantId, role: "assistant", content: "" }],
+      );
+      setErrorState(null);
+      setStatus("streaming");
+
+      let terminalErrorStatus = false;
+      const syncResumedRun = (
+        run: {
+          status: string;
+          resultCards?: AgentResultCard[];
+          finalOutput?: string;
+          errorCode?: string | null;
+          errorMessage?: string | null;
+          lastSeq?: number;
+        },
+        nextPending?: AgentPendingActionItem[],
+        lastSeq?: number,
+      ) => {
+        if (typeof lastSeq === "number") {
+          activeLastSeqRef.current = Math.max(activeLastSeqRef.current, lastSeq);
+        } else if (typeof run.lastSeq === "number") {
+          activeLastSeqRef.current = Math.max(activeLastSeqRef.current, run.lastSeq);
+        }
+        if (run.resultCards && run.resultCards.length > 0) {
+          setResultCards(run.resultCards);
+        }
+        if (nextPending && nextPending.length > 0) {
+          setPendingActions(nextPending);
+        }
+        if (run.finalOutput) {
+          setTurns((prev) =>
+            prev.map((item) =>
+              item.id === resumeAssistantId
+                ? { ...item, content: run.finalOutput ?? item.content }
+                : item,
+            ),
+          );
+        }
+        if (run.status === "failed" || run.status === "timed_out") {
+          terminalErrorStatus = true;
+          activeRunIdRef.current = null;
+          setErrorState({
+            code: run.errorCode || (run.status === "timed_out" ? "RUN_TIMED_OUT" : "RUN_FAILED"),
+            message:
+              run.errorMessage ||
+              (run.status === "timed_out"
+                ? "AI 助教续跑超时，请稍后重试。"
+                : "AI 助教续跑失败，请稍后重试。"),
+          });
+          setStatus("error");
+        }
+      };
+
+      try {
+        await streamAgentRunEventsApi(runId, activeLastSeqRef.current, {
+          signal: controller.signal,
+          onSnapshot: ({ run, pendingActions: snapPending, lastSeq }) => {
+            syncResumedRun(run, snapPending, lastSeq);
+          },
+          onDelta: ({ delta }) => {
+            setTurns((prev) =>
+              prev.map((item) =>
+                item.id === resumeAssistantId ? { ...item, content: item.content + delta } : item,
+              ),
+            );
+          },
+          onStep: (step) => {
+            if (typeof step.seq === "number") {
+              activeLastSeqRef.current = Math.max(activeLastSeqRef.current, step.seq);
+            }
+            setTraceSteps((prev) =>
+              prev.some((s) => s.id === step.id) ? prev : [...prev, step],
+            );
+          },
+          onSync: ({ run, pendingActions: nextPending, lastSeq }) => {
+            syncResumedRun(run, nextPending, lastSeq);
+          },
+          onDone: ({ status: doneStatus, lastSeq }) => {
+            if (typeof lastSeq === "number") {
+              activeLastSeqRef.current = Math.max(activeLastSeqRef.current, lastSeq);
+            }
+            activeRunIdRef.current = null;
+            if (doneStatus === "failed" || doneStatus === "timed_out") {
+              terminalErrorStatus = true;
+              setStatus("error");
+            } else if (!terminalErrorStatus) {
+              setStatus("ready");
+            }
+          },
+        });
+        activeRunIdRef.current = null;
+        if (!terminalErrorStatus) {
+          setStatus("ready");
+        }
+      } catch (err) {
+        activeRunIdRef.current = null;
+        if (err instanceof Error && err.name === "AbortError") {
+          setStatus("ready");
+          return;
+        }
+        setErrorState(extractInlineAIErrorState(err));
+        setStatus("error");
+      } finally {
+        if (abortRef.current === controller) {
+          abortRef.current = null;
+        }
+      }
+    },
+    [],
+  );
+
   const handleActionStateUpdate = useCallback(
-    (updated: AgentPendingActionItem) => {
+    (updated: AgentPendingActionItem, outcome?: AgentHitlActionOutcome) => {
       setPendingActions((prev) =>
         prev.map((item) => (item.id === updated.id ? updated : item)),
       );
       onActionUpdated?.(updated);
+      if (outcome?.shouldResumeRun && outcome.run?.id) {
+        void resumeRunEventStream(
+          outcome.run.id,
+          Math.max(activeLastSeqRef.current, outcome.run.lastSeq ?? 0),
+        );
+      }
     },
-    [onActionUpdated],
+    [onActionUpdated, resumeRunEventStream],
   );
 
   const handleCardActionDispatch = useCallback(
@@ -855,6 +1101,8 @@ export function InlineContextualAgentBar({
                 <AgentHitlActionCard
                   key={act.id}
                   action={act}
+                  role={role}
+                  locale={locale}
                   onUpdated={handleActionStateUpdate}
                 />
               ))}

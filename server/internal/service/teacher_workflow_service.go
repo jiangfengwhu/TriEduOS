@@ -20,6 +20,22 @@ type studentClassBehaviorProvider interface {
 	GetStudentClassBehaviorProfile(ctx context.Context, classID, studentUserID string, limit int) (*repository.StudentClassBehaviorProfile, error)
 }
 
+type behaviorLogEncouragementStatsProvider interface {
+	GetBehaviorLogEncouragementStats(ctx context.Context, studentUserID string, logIDs []string) (map[string]repository.BehaviorLogEncouragementStat, error)
+}
+
+type studentLatestWeeklyChecklistRow struct {
+	WeekStart     string
+	WeekEnd       string
+	ChecklistJSON string
+	ParentTipsJSON string
+}
+
+type studentHomeSchoolLoopbackProvider interface {
+	GetLatestStudentWeeklyChecklist(ctx context.Context, schoolID, studentID string) (*studentLatestWeeklyChecklistRow, error)
+	GetStudentEncouragementSummary(ctx context.Context, schoolID, studentID string, since time.Time) (*repository.StudentEncouragement30DaySummary, error)
+}
+
 type TeacherWorkflowService struct {
 	repo         *repository.TeacherWorkflowRepository
 	asgRepo      *repository.AssignmentRepository
@@ -78,18 +94,45 @@ func AggregateStudentProfile360Behavior(
 	if profile == nil {
 		return empty
 	}
+	positiveLogIDs := make([]string, 0, len(profile.RecentLogs))
+	for _, item := range profile.RecentLogs {
+		if item.Category == "positive" && strings.TrimSpace(item.ID) != "" {
+			positiveLogIDs = append(positiveLogIDs, item.ID)
+		}
+	}
+
+	var encouragementStats map[string]repository.BehaviorLogEncouragementStat
+	if statsProvider, ok := provider.(behaviorLogEncouragementStatsProvider); ok && len(positiveLogIDs) > 0 {
+		stats, statsErr := statsProvider.GetBehaviorLogEncouragementStats(ctx, studentID, positiveLogIDs)
+		if statsErr != nil {
+			slog.Default().LogAttrs(ctx, slog.LevelWarn, "student_profile360_encouragement_stats_failed",
+				slog.String("class_id", classID),
+				slog.String("student_id", studentID),
+				slog.String("error", statsErr.Error()),
+			)
+		} else {
+			encouragementStats = stats
+		}
+	}
+
 	recentLogs := make([]map[string]any, 0, len(profile.RecentLogs))
 	for _, item := range profile.RecentLogs {
+		stat := encouragementStats[item.ID]
 		recentLogs = append(recentLogs, map[string]any{
-			"id":            item.ID,
-			"labelZh":       item.LabelZh,
-			"labelEn":       item.LabelEn,
-			"category":      item.Category,
-			"delta":         item.Delta,
-			"comment":       item.Comment,
-			"teacherName":   item.TeacherName,
-			"teacherNameEn": item.TeacherNameEn,
-			"createdAt":     item.CreatedAt,
+			"id":                 item.ID,
+			"labelZh":            item.LabelZh,
+			"labelEn":            item.LabelEn,
+			"category":           item.Category,
+			"delta":              item.Delta,
+			"comment":            item.Comment,
+			"teacherName":        item.TeacherName,
+			"teacherNameEn":      item.TeacherNameEn,
+			"createdAt":          item.CreatedAt,
+			"encouragementCount": stat.EncouragementCount,
+			"flowerCount":        stat.FlowerCount,
+			"heartCount":         stat.HeartCount,
+			"clapCount":          stat.ClapCount,
+			"hasParentNote":      stat.HasParentNote,
 		})
 	}
 	return map[string]any{
@@ -98,6 +141,128 @@ func AggregateStudentProfile360Behavior(
 		"needsWorkCount": profile.NeedsWorkCount,
 		"recentLogs":     recentLogs,
 	}
+}
+
+// AggregateStudentHomeSchoolLoopback aggregates desensitized weekly companion checklist progress
+// and 30-day parent encouragement resonance for a student's 360 profile, degrading gracefully on error.
+// Privacy guardrail: never returns raw parent-to-child private notes.
+func AggregateStudentHomeSchoolLoopback(
+	ctx context.Context,
+	provider studentHomeSchoolLoopbackProvider,
+	schoolID, studentID string,
+	hasLinkedParent bool,
+	now time.Time,
+) map[string]any {
+	weeklyChecklist := map[string]any{
+		"hasWeeklyReport": false,
+		"weekStart":       "",
+		"weekEnd":         "",
+		"completedCount":  0,
+		"totalCount":      0,
+		"completionRate":  0.0,
+	}
+	recentEncouragements := map[string]any{
+		"windowDays":        30,
+		"totalCount":        0,
+		"flowerCount":       0,
+		"heartCount":        0,
+		"clapCount":         0,
+		"notedCount":        0,
+		"activeParentCount": 0,
+	}
+	if provider == nil {
+		return map[string]any{
+			"hasLinkedParent":      hasLinkedParent,
+			"weeklyChecklist":      weeklyChecklist,
+			"recentEncouragements": recentEncouragements,
+		}
+	}
+
+	if row, err := provider.GetLatestStudentWeeklyChecklist(ctx, schoolID, studentID); err != nil {
+		slog.Default().LogAttrs(ctx, slog.LevelWarn, "student_profile360_weekly_checklist_failed",
+			slog.String("school_id", schoolID),
+			slog.String("student_id", studentID),
+			slog.String("error", err.Error()),
+		)
+	} else if row != nil {
+		completed, total, rate := repository.ParseWeeklyChecklistProgress(row.ChecklistJSON, row.ParentTipsJSON)
+		weeklyChecklist["hasWeeklyReport"] = true
+		weeklyChecklist["weekStart"] = row.WeekStart
+		weeklyChecklist["weekEnd"] = row.WeekEnd
+		weeklyChecklist["completedCount"] = completed
+		weeklyChecklist["totalCount"] = total
+		weeklyChecklist["completionRate"] = rate
+	}
+
+	since := now.UTC().AddDate(0, 0, -30)
+	if encSummary, err := provider.GetStudentEncouragementSummary(ctx, schoolID, studentID, since); err != nil {
+		slog.Default().LogAttrs(ctx, slog.LevelWarn, "student_profile360_encouragement_summary_failed",
+			slog.String("school_id", schoolID),
+			slog.String("student_id", studentID),
+			slog.String("error", err.Error()),
+		)
+	} else if encSummary != nil {
+		recentEncouragements["totalCount"] = encSummary.TotalCount
+		recentEncouragements["flowerCount"] = encSummary.FlowerCount
+		recentEncouragements["heartCount"] = encSummary.HeartCount
+		recentEncouragements["clapCount"] = encSummary.ClapCount
+		recentEncouragements["notedCount"] = encSummary.NotedCount
+		recentEncouragements["activeParentCount"] = encSummary.ActiveParentCount
+	}
+
+	return map[string]any{
+		"hasLinkedParent":      hasLinkedParent,
+		"weeklyChecklist":      weeklyChecklist,
+		"recentEncouragements": recentEncouragements,
+	}
+}
+
+type teacherWorkflowLoopbackAdapter struct {
+	svc *TeacherWorkflowService
+}
+
+func (a *teacherWorkflowLoopbackAdapter) GetLatestStudentWeeklyChecklist(
+	ctx context.Context,
+	schoolID, studentID string,
+) (*studentLatestWeeklyChecklistRow, error) {
+	if a.svc == nil || a.svc.repo == nil || a.svc.repo.Pool() == nil {
+		return nil, nil
+	}
+	var row studentLatestWeeklyChecklistRow
+	err := a.svc.repo.Pool().QueryRow(
+		ctx,
+		`SELECT COALESCE(week_start, ''), COALESCE(week_end, ''),
+		        COALESCE(checklist_state_json, '[]'), COALESCE(parent_tips_json, '[]')
+		 FROM parent_weekly_reports
+		 WHERE school_id = $1 AND student_user_id = $2
+		 ORDER BY created_at DESC
+		 LIMIT 1`,
+		schoolID, studentID,
+	).Scan(&row.WeekStart, &row.WeekEnd, &row.ChecklistJSON, &row.ParentTipsJSON)
+	if err != nil {
+		if strings.Contains(err.Error(), "no rows") {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &row, nil
+}
+
+func (a *teacherWorkflowLoopbackAdapter) GetStudentEncouragementSummary(
+	ctx context.Context,
+	schoolID, studentID string,
+	since time.Time,
+) (*repository.StudentEncouragement30DaySummary, error) {
+	if a.svc == nil {
+		return nil, nil
+	}
+	if repo, ok := a.svc.behaviorRepo.(*repository.BehaviorRepository); ok && repo != nil {
+		return repo.GetStudentEncouragementSummary(ctx, schoolID, studentID, since)
+	}
+	if a.svc.repo == nil || a.svc.repo.Pool() == nil {
+		return nil, nil
+	}
+	return repository.NewBehaviorRepository(a.svc.repo.Pool()).GetStudentEncouragementSummary(ctx, schoolID, studentID, since)
 }
 
 // ==================== Permission Helpers (exported for unit tests) ====================
@@ -1038,6 +1203,16 @@ func (s *TeacherWorkflowService) GetStudentProfile360(ctx context.Context, user 
 	// 7. Classroom behavior points summary & recent 10 logs (graceful local degradation on error)
 	behaviorSummary := AggregateStudentProfile360Behavior(ctx, s.behaviorRepo, classID, studentID)
 
+	// 8. Desensitized home-school loopback (latest weekly checklist + 30-day encouragement resonance)
+	homeSchoolLoopback := AggregateStudentHomeSchoolLoopback(
+		ctx,
+		&teacherWorkflowLoopbackAdapter{svc: s},
+		user.SchoolID,
+		studentID,
+		len(linkedParents) > 0,
+		time.Now().UTC(),
+	)
+
 	return map[string]any{
 		"classId":      classID,
 		"className":    className,
@@ -1054,8 +1229,9 @@ func (s *TeacherWorkflowService) GetStudentProfile360(ctx context.Context, user 
 			"summary": attSummary,
 			"recent":  attRecent,
 		},
-		"behavior": behaviorSummary,
-		"mistakes": mistakes,
+		"behavior":           behaviorSummary,
+		"homeSchoolLoopback": homeSchoolLoopback,
+		"mistakes":           mistakes,
 		"knowledgeGraph": map[string]any{
 			"summary":   kgSummary,
 			"weakNodes": weakNodes,

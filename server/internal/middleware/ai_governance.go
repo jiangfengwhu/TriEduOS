@@ -441,17 +441,6 @@ func (g *AIGovernor) InvalidateSchoolBYOK(schoolID string) {
 	g.cacheMu.Unlock()
 }
 
-// InvalidateAllSchoolBYOK 清空全部校级 BYOK 状态缓存。
-func (g *AIGovernor) InvalidateAllSchoolBYOK() {
-	if g == nil {
-		return
-	}
-	g.cacheMu.Lock()
-	g.schoolBYOKCache = make(map[string]*schoolBYOKCacheEntry)
-	g.schoolBYOKLRU = list.New()
-	g.cacheMu.Unlock()
-}
-
 func (g *AIGovernor) hasSchoolBYOK(ctx context.Context, schoolID string) bool {
 	if g == nil || g.schoolBYOKChecker == nil {
 		return false

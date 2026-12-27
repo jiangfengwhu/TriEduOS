@@ -454,7 +454,7 @@ func TestRegistry_ChatWithTools_LoopExecution(t *testing.T) {
 		OpenAIModel:     "gpt-4o-mini",
 	}, srv.Client())
 
-	res, err := reg.ChatWithTools(context.Background(), ChatRequest{
+	res, err := reg.ChatWithToolsStream(context.Background(), ChatRequest{
 		Provider: ProviderOpenAI,
 		Role:     "teacher",
 		Locale:   "zh-CN",
@@ -471,12 +471,12 @@ func TestRegistry_ChatWithTools_LoopExecution(t *testing.T) {
 			t.Errorf("unexpected tool name: %s", tc.Name)
 		}
 		return ToolExecutionOutcome{Output: `{"score":92}`}, nil
-	})
+	}, nil)
 	if err != nil {
-		t.Fatalf("ChatWithTools failed: %v", err)
+		t.Fatalf("ChatWithToolsStream failed: %v", err)
 	}
 	if !strings.Contains(res.Reply, "92") || len(res.ToolTrace) != 1 || res.ToolTrace[0].ToolName != "get_student_score" {
-		t.Fatalf("unexpected ChatWithTools result: %+v", res)
+		t.Fatalf("unexpected ChatWithToolsStream result: %+v", res)
 	}
 }
 
@@ -832,7 +832,7 @@ func TestRegistry_ChatWithTools_ParallelExecutionOrderingAndSafety(t *testing.T)
 		var inFlight, maxObserved atomic.Int32
 
 		start := time.Now()
-		res, err := reg.ChatWithTools(context.Background(), ChatRequest{
+		res, err := reg.ChatWithToolsStream(context.Background(), ChatRequest{
 			Provider: ProviderOpenAI,
 			Role:     "teacher",
 			Locale:   "zh-CN",
@@ -852,10 +852,10 @@ func TestRegistry_ChatWithTools_ParallelExecutionOrderingAndSafety(t *testing.T)
 
 			time.Sleep(delays[tc.ID])
 			return ToolExecutionOutcome{Output: fmt.Sprintf(`{"id":%q}`, tc.ID)}, nil
-		})
+		}, nil)
 		elapsed := time.Since(start)
 		if err != nil {
-			t.Fatalf("ChatWithTools parallel failed: %v", err)
+			t.Fatalf("ChatWithToolsStream parallel failed: %v", err)
 		}
 		// Serial sum is 240ms; parallel should finish well under 200ms and observe concurrency > 1.
 		if maxObserved.Load() < 2 {

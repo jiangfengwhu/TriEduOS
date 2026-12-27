@@ -1196,7 +1196,7 @@ func TestComputeGradebookTargetedMatrix(t *testing.T) {
 		},
 	}
 
-	res := computeGradebookTargetedMatrix(students, asgList, subMatrix, false, nil, "normalize")
+	res := computeGradebookTargetedMatrixWithRules(students, asgList, subMatrix, false, nil, "normalize", nil)
 
 	// Assignment completion rate denominator must be 2 (not 10): 1/2 = 50%
 	if asgList[0].TargetStudentCount != 2 || asgList[0].SubmittedCount != 1 || asgList[0].CompletionRate != 50 {

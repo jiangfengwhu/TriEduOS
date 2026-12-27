@@ -140,6 +140,11 @@ function AppContent() {
   const [activeTab, setActiveTab] = useState("overview");
   const [unreadMessages, setUnreadMessages] = useState(0);
   const [teacherCommandGroups, setTeacherCommandGroups] = useState<ShellCommandGroup[]>([]);
+  const [notificationFocus, setNotificationFocus] = useState<{
+    targetEntityId: string | null;
+    category?: string | null;
+    nonce: number;
+  } | null>(null);
   const mountedRef = useRef(true);
 
   const role: WorkspaceRole = user ? toWorkspaceRole(user.role) : "teacher";
@@ -351,6 +356,17 @@ function AppContent() {
       const matched = navItems.find((item) => item.id === normalizedTab);
       if (matched) {
         setActiveTab(matched.id);
+        const entityId =
+          typeof detail.payload.entityId === "string" && detail.payload.entityId.trim()
+            ? detail.payload.entityId.trim()
+            : null;
+        if (role === "student" && matched.id === "overview" && entityId) {
+          setNotificationFocus({
+            targetEntityId: entityId,
+            category: "message",
+            nonce: Date.now(),
+          });
+        }
         const entityLabel =
           typeof detail.payload.entityLabel === "string" && detail.payload.entityLabel.trim()
             ? `（${detail.payload.entityLabel.trim()}）`
@@ -404,6 +420,10 @@ function AppContent() {
 
   const handleGoHome = useCallback(() => {
     setActiveTab("overview");
+  }, []);
+
+  const handleClearNotificationFocus = useCallback(() => {
+    setNotificationFocus(null);
   }, []);
 
   return (
@@ -466,6 +486,8 @@ function AppContent() {
                     activeTab={activeTab}
                     onSelectTab={setActiveTab}
                     onRefreshWorkspace={handleRefreshCurrentWorkspace}
+                    notificationFocus={notificationFocus}
+                    onClearNotificationFocus={handleClearNotificationFocus}
                   />
                 </ErrorBoundary>
               ) : role === "parent" ? (

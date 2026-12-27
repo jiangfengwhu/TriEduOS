@@ -567,6 +567,47 @@ func listClassStudentsAndParentsTool() *ToolDefinition {
 	}
 }
 
+func checkParentCanMessageTeacher(
+	ctx context.Context,
+	studentID, teacherID string,
+	getEligibleTeachers func(ctx context.Context, studentID string) ([]repository.HomeSchoolContactTeacher, error),
+) error {
+	eligible, err := getEligibleTeachers(ctx, studentID)
+	if err != nil {
+		return err
+	}
+	for _, t := range eligible {
+		if t.TeacherID == teacherID {
+			return nil
+		}
+	}
+	return NewGuardError(http.StatusForbidden, "FORBIDDEN", "You can only message teachers of classes your bound child is enrolled in")
+}
+
+func checkTeacherCanMessageParent(
+	ctx context.Context,
+	_ any,
+	studentID, parentID string,
+	isParentLinked func(ctx context.Context, parentID, studentID string) (bool, error),
+	isTeacherOfStudent func(ctx context.Context, studentID string) (bool, error),
+) error {
+	linked, err := isParentLinked(ctx, parentID, studentID)
+	if err != nil {
+		return err
+	}
+	if !linked {
+		return NewGuardError(http.StatusForbidden, "FORBIDDEN", "Parent is not linked to this student")
+	}
+	teaches, err := isTeacherOfStudent(ctx, studentID)
+	if err != nil {
+		return err
+	}
+	if !teaches {
+		return NewGuardError(http.StatusForbidden, "FORBIDDEN", "You do not teach any class containing this student")
+	}
+	return nil
+}
+
 func sendHomeSchoolMessageTool() *ToolDefinition {
 	return &ToolDefinition{
 		Name:         "send_home_school_message",
@@ -588,16 +629,58 @@ func sendHomeSchoolMessageTool() *ToolDefinition {
 			},
 		},
 		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {
+			studentID := strArg(args, "studentId")
 			if execCtx.User.Role == "parent" {
-				if strArg(args, "teacherId") == "" {
+				teacherID := strArg(args, "teacherId")
+				if teacherID == "" {
 					return NewGuardError(http.StatusBadRequest, "VALIDATION_ERROR", "teacherId is required when sending a home-school message as a parent")
 				}
-				return AssertParentLinkedToChild(ctx, execCtx, strArg(args, "studentId"))
+				if err := AssertParentLinkedToChild(ctx, execCtx, studentID); err != nil {
+					return err
+				}
+				if execCtx.Services == nil || (execCtx.Services.CommRepo == nil && execCtx.Services.Pool == nil) {
+					return nil
+				}
+				commRepo := execCtx.Services.CommRepo
+				if commRepo == nil {
+					commRepo = repository.NewCommunicationRepository(execCtx.Services.Pool)
+				}
+				return checkParentCanMessageTeacher(ctx, studentID, teacherID, commRepo.GetEligibleTeachersForStudent)
 			}
 			if execCtx.User.Role == "teacher" {
-				if strArg(args, "parentId") == "" {
+				parentID := strArg(args, "parentId")
+				if parentID == "" {
 					return NewGuardError(http.StatusBadRequest, "VALIDATION_ERROR", "parentId is required when sending a home-school message as a teacher")
 				}
+				if execCtx.Services == nil || (execCtx.Services.Pool == nil && execCtx.Services.AuthRepo == nil && execCtx.Services.ClassRepo == nil) {
+					return nil
+				}
+				authRepo := execCtx.Services.AuthRepo
+				if authRepo == nil && execCtx.Services.Pool != nil {
+					authRepo = repository.NewAuthRepository(execCtx.Services.Pool)
+				}
+				classRepo := execCtx.Services.ClassRepo
+				if classRepo == nil && execCtx.Services.Pool != nil {
+					classRepo = repository.NewClassRepository(execCtx.Services.Pool)
+				}
+				return checkTeacherCanMessageParent(
+					ctx,
+					execCtx.User,
+					studentID,
+					parentID,
+					func(c context.Context, pID, sID string) (bool, error) {
+						if authRepo == nil {
+							return true, nil
+						}
+						return authRepo.IsParentLinkedToStudent(c, pID, sID)
+					},
+					func(c context.Context, sID string) (bool, error) {
+						if classRepo == nil {
+							return true, nil
+						}
+						return classRepo.IsTeacherOfStudent(c, execCtx.User, sID)
+					},
+				)
 			}
 			return nil
 		},

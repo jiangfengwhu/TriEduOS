@@ -76,7 +76,7 @@ func TestChatWithTools_MockDeterministicReActLoop(t *testing.T) {
 	}
 
 	var called int
-	resp, err := reg.ChatWithTools(context.Background(), ChatRequest{
+	resp, err := reg.ChatWithToolsStream(context.Background(), ChatRequest{
 		Provider: ProviderMock,
 		Locale:   "zh-CN",
 		Messages: []Message{{Role: "user", Content: "帮我调用 get_timetable 查询今天课表"}},
@@ -87,9 +87,9 @@ func TestChatWithTools_MockDeterministicReActLoop(t *testing.T) {
 			t.Errorf("expected get_timetable, got %s", tc.Name)
 		}
 		return ToolExecutionOutcome{Output: `{"slots":["周一 08:00 数学"]}`}, nil
-	})
+	}, nil)
 	if err != nil {
-		t.Fatalf("ChatWithTools mock failed: %v", err)
+		t.Fatalf("ChatWithToolsStream mock failed: %v", err)
 	}
 	if called != 1 {
 		t.Fatalf("expected 1 tool execution, got %d", called)
@@ -154,7 +154,7 @@ func TestChatWithTools_AutomaticReActFallbackOnUnsupportedUpstream(t *testing.T)
 		},
 	}
 
-	resp, err := reg.ChatWithTools(context.Background(), ChatRequest{
+	resp, err := reg.ChatWithToolsStream(context.Background(), ChatRequest{
 		Provider:      ProviderCustom,
 		APIKey:        "sk-react-test",
 		BaseURL:       upstream.URL,
@@ -168,9 +168,9 @@ func TestChatWithTools_AutomaticReActFallbackOnUnsupportedUpstream(t *testing.T)
 			t.Errorf("unexpected tool call: %+v", tc)
 		}
 		return ToolExecutionOutcome{Output: "周一 08:00 八年级数学"}, nil
-	})
+	}, nil)
 	if err != nil {
-		t.Fatalf("ChatWithTools ReAct fallback failed: %v", err)
+		t.Fatalf("ChatWithToolsStream ReAct fallback failed: %v", err)
 	}
 	if resp.Provider != ProviderCustom {
 		t.Fatalf("expected provider=custom (via ReAct fallback), got %s", resp.Provider)
@@ -581,7 +581,7 @@ func TestChatWithTools_ParentWriteMessageRespectsHITLBoundary(t *testing.T) {
 
 	var executedTool string
 	var callCount int
-	resp, err := reg.ChatWithTools(context.Background(), ChatRequest{
+	resp, err := reg.ChatWithToolsStream(context.Background(), ChatRequest{
 		Provider: ProviderMock,
 		Locale:   "zh-CN",
 		Role:     "parent",
@@ -601,9 +601,9 @@ func TestChatWithTools_ParentWriteMessageRespectsHITLBoundary(t *testing.T) {
 			Output:   `{"status":"awaiting_confirmation","message":"请家长确认后再发送家校私信"}`,
 			StopLoop: true,
 		}, nil
-	})
+	}, nil)
 	if err != nil {
-		t.Fatalf("ChatWithTools failed: %v", err)
+		t.Fatalf("ChatWithToolsStream failed: %v", err)
 	}
 	if callCount != 1 || executedTool != "send_home_school_message" {
 		t.Fatalf("expected single planned send_home_school_message call, got count=%d tool=%q", callCount, executedTool)
