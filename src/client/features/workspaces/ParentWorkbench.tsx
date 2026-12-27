@@ -143,7 +143,12 @@ export function ParentWorkbench({
   );
 
   return (
-    <div className="flex w-full flex-col gap-6" data-parent-workbench="looseleaf-m4">
+    <div
+      className="flex w-full flex-col gap-6"
+      data-testid="parent-workbench"
+      data-active-tab={safeTab}
+      data-parent-workbench="looseleaf-m4"
+    >
       {/* textbooks 深链安全降级提示 */}
       {degradedFromTextbooks ? (
         <Alert data-parent-textbooks-guard="degraded-to-overview">
@@ -169,6 +174,7 @@ export function ParentWorkbench({
             stock="kraft"
             seed="parent-child-switcher"
             className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 print:hidden"
+            data-testid="parent-child-switcher"
             data-parent-child-switcher="true"
           >
             <div className="flex min-w-0 flex-wrap items-center gap-3">
@@ -217,6 +223,7 @@ export function ParentWorkbench({
               type="button"
               size="sm"
               variant="outline"
+              data-testid="parent-link-child-button"
               onClick={() => setLinkDialogOpen(true)}
             >
               <UserPlus className="size-4" />

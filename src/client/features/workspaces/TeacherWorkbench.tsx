@@ -62,7 +62,12 @@ export function TeacherWorkbench({
   const effectiveClassId = selectedClassId || classes[0]?.id || "";
 
   return (
-    <div className="flex w-full flex-col gap-6" data-teacher-workbench="looseleaf-m2">
+    <div
+      className="flex w-full flex-col gap-6"
+      data-testid="teacher-workbench"
+      data-active-tab={activeTab}
+      data-teacher-workbench="looseleaf-m2"
+    >
       {activeTab === "classes" ? (
         <TeacherClassesView
           initialClasses={classes}

@@ -174,7 +174,7 @@ export function AppShell({
   return (
     <TooltipProvider>
       <SidebarProvider>
-        <Sidebar collapsible="icon">
+        <Sidebar collapsible="icon" data-testid="app-shell-sidebar">
           <SidebarHeader className="p-3">
             <div className="flex items-center gap-2.5 overflow-hidden">
               <Seal
@@ -203,23 +203,31 @@ export function AppShell({
             <SidebarGroup>
               <SidebarGroupLabel>{ROLE_LABELS[role]}活页目录</SidebarGroupLabel>
               <SidebarGroupContent>
-                <SidebarMenu>
-                  {navItems.map((item) => (
-                    <SidebarMenuItem key={item.id}>
-                      <SidebarMenuButton
-                        isActive={activeTab === item.id}
-                        tooltip={item.label}
-                        onClick={() => onSelectTab(item.id)}
-                      >
-                        {item.icon}
-                        <span>{item.label}</span>
-                      </SidebarMenuButton>
-                      {item.badge && item.badge > 0 ? (
-                        <SidebarMenuBadge>{item.badge}</SidebarMenuBadge>
-                      ) : null}
-                    </SidebarMenuItem>
-                  ))}
-                </SidebarMenu>
+                <nav
+                  aria-label={`${ROLE_LABELS[role]}活页导航`}
+                  data-testid="app-shell-desktop-nav"
+                  data-role={role}
+                >
+                  <SidebarMenu>
+                    {navItems.map((item) => (
+                      <SidebarMenuItem key={item.id}>
+                        <SidebarMenuButton
+                          isActive={activeTab === item.id}
+                          tooltip={item.label}
+                          data-testid={`nav-item-${role}-${item.id}`}
+                          data-nav-id={item.id}
+                          onClick={() => onSelectTab(item.id)}
+                        >
+                          {item.icon}
+                          <span>{item.label}</span>
+                        </SidebarMenuButton>
+                        {item.badge && item.badge > 0 ? (
+                          <SidebarMenuBadge>{item.badge}</SidebarMenuBadge>
+                        ) : null}
+                      </SidebarMenuItem>
+                    ))}
+                  </SidebarMenu>
+                </nav>
               </SidebarGroupContent>
             </SidebarGroup>
 
@@ -267,6 +275,7 @@ export function AppShell({
                 <SidebarMenuButton
                   size="lg"
                   className="w-full justify-between"
+                  data-testid="app-shell-account-menu"
                   aria-label="账号与多账号切换菜单"
                 >
                   <div className="flex min-w-0 items-center gap-2.5">
@@ -357,7 +366,11 @@ export function AppShell({
             className="flex min-h-svh w-full flex-col overflow-x-clip"
           >
             {/* Top Utility Bar */}
-            <header className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 border-b border-line-soft bg-paper/92 px-4 py-2.5 backdrop-blur-xs sm:px-6">
+            <header
+              data-testid="app-shell-header"
+              data-role={role}
+              className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 border-b border-line-soft bg-paper/92 px-4 py-2.5 backdrop-blur-xs sm:px-6"
+            >
               <div className="flex min-w-0 items-center gap-2.5">
                 <SidebarTrigger aria-label="展开或收起侧边活页目录" />
                 <Separator orientation="vertical" className="h-5" />
@@ -384,6 +397,7 @@ export function AppShell({
                   type="button"
                   variant="outline"
                   size="sm"
+                  data-testid="app-shell-command-trigger"
                   onClick={() => setCommandOpen(true)}
                   aria-label="打开快捷命令面板"
                 >
@@ -425,6 +439,7 @@ export function AppShell({
                       type="button"
                       variant="outline"
                       size="sm"
+                      data-testid="app-shell-flags-trigger"
                       onClick={() => setFlagsOpen(true)}
                       aria-label="打开渐进式功能开关抽屉"
                     >
@@ -442,6 +457,7 @@ export function AppShell({
                       type="button"
                       variant="outline"
                       size="sm"
+                      data-testid="app-shell-theme-toggle"
                       onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
                       aria-label={theme === "dark" ? "切换到日间暖纸模式" : "切换到夜间暖炭模式"}
                     >
@@ -526,7 +542,10 @@ export function AppShell({
             ) : null}
 
             {/* Main Desk Content */}
-            <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-6 px-4 py-6 sm:px-6 sm:py-8">
+            <main
+              data-testid="app-shell-main"
+              className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-6 px-4 py-6 sm:px-6 sm:py-8"
+            >
               {children}
             </main>
           </Desk>
