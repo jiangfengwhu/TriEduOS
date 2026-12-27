@@ -11,10 +11,12 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/db"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
@@ -422,6 +424,319 @@ func TestIndexBuiltinTextbookAndChapterRAG_PG16(t *testing.T) {
 	}
 	if strings.Contains(isolatedExcerpt, "TOP_SECRET_OTHER_SCHOOL_CONTENT_DO_NOT_LEAK") {
 		t.Fatalf("multi-tenant isolation violation: other school private chunk leaked into school %s", schoolID)
+	}
+}
+
+type stubPDFSourceFinder struct {
+	src *repository.TextbookPDFSource
+	err error
+}
+
+func (f *stubPDFSourceFinder) GetTextbookPDFSource(_ context.Context, _ string) (*repository.TextbookPDFSource, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.src, nil
+}
+
+func newTestPDFProxyService(src *repository.TextbookPDFSource, mirrorBaseURL, gdriveBaseURL string, client *http.Client, store storage.Store) *TextbookService {
+	svc := NewTextbookService(nil, nil, store)
+	svc.pdfSourceFinder = &stubPDFSourceFinder{src: src}
+	svc.SetPDFMirrorForTest(mirrorBaseURL, client)
+	svc.SetPDFProxyForTest(gdriveBaseURL, client)
+	return svc
+}
+
+func TestServeTextbookPDF_MirrorSuccessDoesNotCallGDrive(t *testing.T) {
+	t.Parallel()
+
+	pdfBytes := []byte("%PDF-1.7\n%mirror-payload-content\n%%EOF\n")
+	var mirrorHits, gdriveHits atomic.Int32
+
+	mirrorSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mirrorHits.Add(1)
+		if r.URL.Path != "/textbooks/tb_math_8a.pdf" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/pdf")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(pdfBytes)
+	}))
+	defer mirrorSrv.Close()
+
+	gdriveSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		gdriveHits.Add(1)
+		w.Header().Set("Content-Type", "application/pdf")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("%PDF-1.7\n%gdrive-should-not-be-called\n"))
+	}))
+	defer gdriveSrv.Close()
+
+	src := &repository.TextbookPDFSource{
+		ID:            "tb_math_8a",
+		PDFSourceType: "gdrive",
+		PDFSourceID:   "1AbCdEfGhIjKlMnOpQrStUvWxYz",
+		PDFFilename:   "人教版八年级数学上册.pdf",
+	}
+	svc := newTestPDFProxyService(src, mirrorSrv.URL+"/textbooks", gdriveSrv.URL+"/download", mirrorSrv.Client(), nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/textbooks/tb_math_8a/pdf", nil)
+	rec := httptest.NewRecorder()
+	if err := svc.ServeTextbookPDF(context.Background(), rec, req, src.ID); err != nil {
+		t.Fatalf("ServeTextbookPDF returned unexpected error: %v", err)
+	}
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	if !bytes.Equal(rec.Body.Bytes(), pdfBytes) {
+		t.Fatalf("body mismatch: got %q, want %q", rec.Body.String(), string(pdfBytes))
+	}
+	if mirrorHits.Load() != 1 {
+		t.Errorf("mirrorHits = %d, want 1", mirrorHits.Load())
+	}
+	if gdriveHits.Load() != 0 {
+		t.Errorf("gdriveHits = %d, want 0", gdriveHits.Load())
+	}
+}
+
+func TestServeTextbookPDF_MirrorFallbacksToGDrive(t *testing.T) {
+	t.Parallel()
+
+	gdrivePDF := []byte("%PDF-1.7\n%gdrive-fallback-pdf-stream-bytes-0123456789\n%%EOF\n")
+
+	cases := []struct {
+		name          string
+		setupMirror   func(t *testing.T) (baseURL string, cleanup func(), hits *atomic.Int32)
+		rangeHeader   string
+		wantStatus    int
+		wantBody      []byte
+		wantMinMirror int32
+	}{
+		{
+			name: "mirror_404_falls_back_to_gdrive_200",
+			setupMirror: func(t *testing.T) (string, func(), *atomic.Int32) {
+				hits := &atomic.Int32{}
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					hits.Add(1)
+					http.NotFound(w, r)
+				}))
+				return srv.URL + "/textbooks", srv.Close, hits
+			},
+			wantStatus:    http.StatusOK,
+			wantBody:      gdrivePDF,
+			wantMinMirror: 1,
+		},
+		{
+			name: "mirror_500_falls_back_to_gdrive_200",
+			setupMirror: func(t *testing.T) (string, func(), *atomic.Int32) {
+				hits := &atomic.Int32{}
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					hits.Add(1)
+					http.Error(w, "upstream error", http.StatusInternalServerError)
+				}))
+				return srv.URL + "/textbooks", srv.Close, hits
+			},
+			wantStatus:    http.StatusOK,
+			wantBody:      gdrivePDF,
+			wantMinMirror: 1,
+		},
+		{
+			name: "mirror_html_falls_back_to_gdrive_200",
+			setupMirror: func(t *testing.T) (string, func(), *atomic.Int32) {
+				hits := &atomic.Int32{}
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					hits.Add(1)
+					w.Header().Set("Content-Type", "text/html; charset=utf-8")
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write([]byte("<html><body>Not a PDF</body></html>"))
+				}))
+				return srv.URL + "/textbooks", srv.Close, hits
+			},
+			wantStatus:    http.StatusOK,
+			wantBody:      gdrivePDF,
+			wantMinMirror: 1,
+		},
+		{
+			name: "mirror_network_error_falls_back_to_gdrive_206_range",
+			setupMirror: func(t *testing.T) (string, func(), *atomic.Int32) {
+				hits := &atomic.Int32{}
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					hits.Add(1)
+				}))
+				u := srv.URL + "/textbooks"
+				// Close immediately to force connection refused network error
+				srv.Close()
+				return u, func() {}, hits
+			},
+			rangeHeader:   "bytes=0-15",
+			wantStatus:    http.StatusPartialContent,
+			wantBody:      gdrivePDF[:16],
+			wantMinMirror: 0,
+		},
+	}
+
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			mirrorBase, cleanupMirror, mirrorHits := tc.setupMirror(t)
+			defer cleanupMirror()
+
+			var gdriveHits atomic.Int32
+			gdriveSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gdriveHits.Add(1)
+				if gotID := r.URL.Query().Get("id"); gotID != "1AbCdEfGhIjKlMnOpQrStUvWxYz" {
+					t.Errorf("gdrive query id = %q, want 1AbCdEfGhIjKlMnOpQrStUvWxYz", gotID)
+				}
+				w.Header().Set("Content-Type", "application/pdf")
+				if rng := r.Header.Get("Range"); rng == "bytes=0-15" {
+					w.Header().Set("Content-Range", "bytes 0-15/57")
+					w.WriteHeader(http.StatusPartialContent)
+					_, _ = w.Write(gdrivePDF[:16])
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(gdrivePDF)
+			}))
+			defer gdriveSrv.Close()
+
+			src := &repository.TextbookPDFSource{
+				ID:            "tb_math_8a",
+				PDFSourceType: "gdrive",
+				PDFSourceID:   "1AbCdEfGhIjKlMnOpQrStUvWxYz",
+				PDFFilename:   "math8a.pdf",
+			}
+			svc := newTestPDFProxyService(src, mirrorBase, gdriveSrv.URL+"/download", gdriveSrv.Client(), nil)
+
+			req := httptest.NewRequest(http.MethodGet, "/api/textbooks/tb_math_8a/pdf", nil)
+			if tc.rangeHeader != "" {
+				req.Header.Set("Range", tc.rangeHeader)
+			}
+			rec := httptest.NewRecorder()
+
+			if err := svc.ServeTextbookPDF(context.Background(), rec, req, src.ID); err != nil {
+				t.Fatalf("ServeTextbookPDF returned unexpected error: %v", err)
+			}
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d", rec.Code, tc.wantStatus)
+			}
+			if ct := rec.Header().Get("Content-Type"); ct != "application/pdf" {
+				t.Errorf("Content-Type = %q, want application/pdf", ct)
+			}
+			if !bytes.Equal(rec.Body.Bytes(), tc.wantBody) {
+				t.Errorf("body = %q, want %q", rec.Body.String(), string(tc.wantBody))
+			}
+			if mirrorHits.Load() < tc.wantMinMirror {
+				t.Errorf("mirrorHits = %d, want >= %d", mirrorHits.Load(), tc.wantMinMirror)
+			}
+			if gdriveHits.Load() != 1 {
+				t.Errorf("gdriveHits = %d, want 1", gdriveHits.Load())
+			}
+		})
+	}
+}
+
+func TestServeTextbookPDF_BothMirrorAndGDriveFailReturns502(t *testing.T) {
+	t.Parallel()
+
+	mirrorSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	}))
+	defer mirrorSrv.Close()
+
+	gdriveSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "<html>quota exceeded</html>")
+	}))
+	defer gdriveSrv.Close()
+
+	src := &repository.TextbookPDFSource{
+		ID:            "tb_math_8a",
+		PDFSourceType: "gdrive",
+		PDFSourceID:   "1AbCdEfGhIjKlMnOpQrStUvWxYz",
+	}
+	svc := newTestPDFProxyService(src, mirrorSrv.URL+"/textbooks", gdriveSrv.URL+"/download", gdriveSrv.Client(), nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/textbooks/tb_math_8a/pdf", nil)
+	rec := httptest.NewRecorder()
+	err := svc.ServeTextbookPDF(context.Background(), rec, req, src.ID)
+	if err == nil {
+		t.Fatalf("expected 502 error when both mirror and gdrive fail, got nil")
+	}
+	appErr, ok := err.(*apierror.AppError)
+	if !ok {
+		t.Fatalf("expected *apierror.AppError, got %T: %v", err, err)
+	}
+	if appErr.Status != http.StatusBadGateway {
+		t.Errorf("status = %d, want %d", appErr.Status, http.StatusBadGateway)
+	}
+	if appErr.Code != "UPSTREAM_PDF_INVALID_CONTENT" {
+		t.Errorf("code = %q, want UPSTREAM_PDF_INVALID_CONTENT", appErr.Code)
+	}
+}
+
+func TestServeTextbookPDF_WarmupUsesFallbackGDriveURL(t *testing.T) {
+	t.Parallel()
+
+	gdrivePDF := []byte("%PDF-1.7\n%warmup-cached-from-gdrive\n%%EOF\n")
+
+	mirrorSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	}))
+	defer mirrorSrv.Close()
+
+	gdriveSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/pdf")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(gdrivePDF)
+	}))
+	defer gdriveSrv.Close()
+
+	tmpStore, err := storage.NewLocalStorage(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewLocalStorage: %v", err)
+	}
+
+	src := &repository.TextbookPDFSource{
+		ID:            "tb_math_8a",
+		PDFSourceType: "gdrive",
+		PDFSourceID:   "1AbCdEfGhIjKlMnOpQrStUvWxYz",
+		PDFFilename:   "math8a.pdf",
+	}
+	svc := newTestPDFProxyService(src, mirrorSrv.URL+"/textbooks", gdriveSrv.URL+"/download", gdriveSrv.Client(), tmpStore)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/textbooks/tb_math_8a/pdf", nil)
+	rec := httptest.NewRecorder()
+	if err := svc.ServeTextbookPDF(context.Background(), rec, req, src.ID); err != nil {
+		t.Fatalf("ServeTextbookPDF failed: %v", err)
+	}
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+
+	cacheKey, err := storage.BuildBuiltinTextbookKey(src.ID)
+	if err != nil {
+		t.Fatalf("BuildBuiltinTextbookKey: %v", err)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	var cached *storage.ObjectData
+	for time.Now().Before(deadline) {
+		obj, getErr := tmpStore.Get(context.Background(), cacheKey)
+		if getErr == nil && obj != nil && len(obj.Body) > 0 {
+			cached = obj
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if cached == nil {
+		t.Fatalf("expected warmup to cache PDF under %s from fallback gdrive URL", cacheKey)
+	}
+	if !bytes.Equal(cached.Body, gdrivePDF) {
+		t.Errorf("cached PDF body mismatch: got %q, want %q", string(cached.Body), string(gdrivePDF))
 	}
 }
 

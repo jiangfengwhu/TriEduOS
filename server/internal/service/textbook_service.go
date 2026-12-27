@@ -25,6 +25,7 @@ type TextbookService struct {
 	store            storage.Store
 	mistakeIngestor  MistakeIngestor
 	attachmentFinder attachmentBindingFinder
+	pdfSourceFinder  textbookPDFSourceFinder
 	pdfHTTPClient    *http.Client
 	gdriveBaseURL    string
 	pdfMirrorBaseURL string
@@ -484,27 +485,131 @@ func (s *TextbookService) UpsertStudentChapterProgress(ctx context.Context, user
 
 // ==================== Knowledge Graph & BKT ====================
 
+type KnowledgeGraphFilterOptions struct {
+	Subject    string
+	Stage      string
+	GradeLevel int
+}
+
+type KnowledgeGraphSubjectOption struct {
+	Code   string `json:"code"`
+	NameZh string `json:"nameZh"`
+	NameEn string `json:"nameEn"`
+	Count  int    `json:"count"`
+}
+
 func (s *TextbookService) GetStudentKnowledgeGraph(ctx context.Context, user *auth.AuthUser, subject string) (map[string]any, error) {
 	return s.GetStudentKnowledgeGraphForStudent(ctx, user.ID, subject)
 }
 
 func (s *TextbookService) GetStudentKnowledgeGraphForStudent(ctx context.Context, studentID, subject string) (map[string]any, error) {
+	return s.GetStudentKnowledgeGraphWithOptions(ctx, studentID, KnowledgeGraphFilterOptions{
+		Subject: subject,
+	})
+}
+
+func (s *TextbookService) GetStudentKnowledgeGraphWithOptions(ctx context.Context, studentID string, opts KnowledgeGraphFilterOptions) (map[string]any, error) {
+	subject := strings.TrimSpace(opts.Subject)
 	nodes, edges, err := s.repo.ListKnowledgeNodesAndEdges(ctx, studentID, subject)
 	if err != nil {
 		return nil, err
 	}
-	dagEdges := make([]DAGEdge, 0, len(edges))
+
+	studentStage, studentGrade, _ := s.repo.GetStudentDefaultStageAndGrade(ctx, studentID)
+
+	requestedStage := strings.ToLower(strings.TrimSpace(opts.Stage))
+	appliedStage := ""
+	appliedGrade := 0
+	if requestedStage != "all" {
+		if requestedStage != "" {
+			appliedStage = requestedStage
+		} else if studentStage != "" {
+			appliedStage = strings.ToLower(studentStage)
+		}
+		if opts.GradeLevel > 0 {
+			appliedGrade = opts.GradeLevel
+		} else if requestedStage == "" && studentGrade > 0 {
+			appliedGrade = studentGrade
+		}
+	}
+
+	filteredNodes := nodes
+	if appliedStage != "" || appliedGrade > 0 {
+		stageFiltered := make([]repository.KnowledgeNodeRow, 0, len(nodes))
+		for _, n := range nodes {
+			if appliedStage != "" && !strings.EqualFold(strings.TrimSpace(n.Stage), appliedStage) {
+				continue
+			}
+			stageFiltered = append(stageFiltered, n)
+		}
+		if appliedGrade > 0 && len(stageFiltered) > 0 {
+			gradeFiltered := make([]repository.KnowledgeNodeRow, 0, len(stageFiltered))
+			for _, n := range stageFiltered {
+				if n.GradeLevel <= 0 || n.GradeLevel <= appliedGrade {
+					gradeFiltered = append(gradeFiltered, n)
+				}
+			}
+			if len(gradeFiltered) > 0 {
+				filteredNodes = gradeFiltered
+			} else {
+				filteredNodes = stageFiltered
+			}
+		} else if len(stageFiltered) > 0 {
+			filteredNodes = stageFiltered
+		}
+	}
+
+	nodeSet := make(map[string]struct{}, len(filteredNodes))
+	subjectMap := make(map[string]*KnowledgeGraphSubjectOption)
+	subjectOrder := make([]string, 0)
+	for _, n := range filteredNodes {
+		nodeSet[n.ID] = struct{}{}
+		code := strings.TrimSpace(n.SubjectCode)
+		if code == "" {
+			code = strings.TrimSpace(n.SubjectZh)
+		}
+		if code != "" {
+			if existing, ok := subjectMap[code]; ok {
+				existing.Count++
+			} else {
+				subjectMap[code] = &KnowledgeGraphSubjectOption{
+					Code:   code,
+					NameZh: n.SubjectZh,
+					NameEn: n.SubjectEn,
+					Count:  1,
+				}
+				subjectOrder = append(subjectOrder, code)
+			}
+		}
+	}
+	availableSubjects := make([]KnowledgeGraphSubjectOption, 0, len(subjectOrder))
+	for _, code := range subjectOrder {
+		availableSubjects = append(availableSubjects, *subjectMap[code])
+	}
+
+	filteredEdges := make([]repository.KnowledgeEdgeRow, 0, len(edges))
 	for _, e := range edges {
+		if _, srcOK := nodeSet[e.SourceNodeID]; !srcOK {
+			continue
+		}
+		if _, dstOK := nodeSet[e.TargetNodeID]; !dstOK {
+			continue
+		}
+		filteredEdges = append(filteredEdges, e)
+	}
+
+	dagEdges := make([]DAGEdge, 0, len(filteredEdges))
+	for _, e := range filteredEdges {
 		if e.RelationType == "prerequisite" {
 			dagEdges = append(dagEdges, DAGEdge{SourceNodeID: e.SourceNodeID, TargetNodeID: e.TargetNodeID})
 		}
 	}
-	masteryMap := make(map[string]float64, len(nodes))
+	masteryMap := make(map[string]float64, len(filteredNodes))
 	masteredCnt, developingCnt, weakCnt := 0, 0, 0
-	for i := range nodes {
-		nodes[i].MasteryBand = ClassifyMasteryBand(nodes[i].PKnow)
-		masteryMap[nodes[i].ID] = nodes[i].PKnow
-		switch nodes[i].MasteryBand {
+	for i := range filteredNodes {
+		filteredNodes[i].MasteryBand = ClassifyMasteryBand(filteredNodes[i].PKnow)
+		masteryMap[filteredNodes[i].ID] = filteredNodes[i].PKnow
+		switch filteredNodes[i].MasteryBand {
 		case "mastered":
 			masteredCnt++
 		case "developing":
@@ -514,9 +619,9 @@ func (s *TextbookService) GetStudentKnowledgeGraphForStudent(ctx context.Context
 		}
 	}
 
-	// Weak prerequisites recommendations for weak/developing nodes
+	// Weak prerequisites recommendations for weak/developing nodes within the filtered graph
 	weakPrereqs := make(map[string][]string)
-	for _, n := range nodes {
+	for _, n := range filteredNodes {
 		if n.PKnow < MasteryThresholdMastered {
 			wp := FindWeakPrerequisites(n.ID, dagEdges, masteryMap, WeakPrerequisiteThreshold)
 			if len(wp) > 0 {
@@ -526,11 +631,16 @@ func (s *TextbookService) GetStudentKnowledgeGraphForStudent(ctx context.Context
 	}
 
 	return map[string]any{
-		"nodes":             nodes,
-		"edges":             edges,
+		"nodes":             filteredNodes,
+		"edges":             filteredEdges,
 		"weakPrerequisites": weakPrereqs,
+		"studentStage":      studentStage,
+		"studentGradeLevel": studentGrade,
+		"appliedStage":      appliedStage,
+		"appliedGradeLevel": appliedGrade,
+		"availableSubjects": availableSubjects,
 		"summary": map[string]any{
-			"totalNodes": len(nodes),
+			"totalNodes": len(filteredNodes),
 			"mastered":   masteredCnt,
 			"developing": developingCnt,
 			"weak":       weakCnt,

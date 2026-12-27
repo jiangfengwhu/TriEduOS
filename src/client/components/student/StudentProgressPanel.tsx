@@ -34,11 +34,14 @@ const KnowledgeGraphPanel = lazy(() => import("./KnowledgeGraphPanel"));
 
 export interface WeakKnowledgePointActionItem {
   id: string;
+  nodeId?: string;
   titleZh: string;
   titleEn: string;
   subjectZh: string;
   subjectEn: string;
   subjectCode?: string;
+  textbookId?: string | null;
+  chapterId?: string | null;
   masteryPercent: number;
   band: "weak" | "developing" | "mastered";
 }
@@ -54,11 +57,14 @@ export function deriveWeakKnowledgePointsTop3(
       .slice(0, 3)
       .map((node) => ({
         id: node.nodeId,
+        nodeId: node.nodeId,
         titleZh: node.nameZh,
         titleEn: node.nameEn,
         subjectZh: node.subjectZh,
         subjectEn: node.subjectEn,
         subjectCode: node.subjectCode,
+        textbookId: node.textbookId ?? null,
+        chapterId: node.chapterId ?? null,
         masteryPercent: Math.max(0, Math.min(100, Math.round(node.pKnow * 100))),
         band: node.masteryBand,
       }));
@@ -75,6 +81,8 @@ export function deriveWeakKnowledgePointsTop3(
         titleEn: item.subjectEn || item.subject,
         subjectZh: item.subject,
         subjectEn: item.subjectEn || item.subject,
+        textbookId: null,
+        chapterId: null,
         masteryPercent: pct,
         band: pct < 60 ? "weak" : pct < 85 ? "developing" : "mastered",
       };
@@ -87,6 +95,7 @@ interface StudentProgressPanelProps {
     chapterId?: string | null;
     subjectCode?: string | null;
   }) => void;
+  onPracticeWeakPoint?: (item: WeakKnowledgePointActionItem) => void;
   onOpenMistakes?: () => void;
   onStartTutor?: (opts: TutorLaunchContext) => void;
   initialProgress?: StudentProgressResponse | null;
@@ -95,6 +104,7 @@ interface StudentProgressPanelProps {
 
 export function StudentProgressPanel({
   onOpenTextbookChapter,
+  onPracticeWeakPoint,
   onOpenMistakes,
   onStartTutor,
   initialProgress,
@@ -104,6 +114,7 @@ export function StudentProgressPanel({
   const isEn = locale === "en";
   const featureFlags = useFeatureFlags("student");
   const [activeTab, setActiveTab] = useState<"analytics" | "knowledge">("analytics");
+  const [targetPracticeNodeId, setTargetPracticeNodeId] = useState<string | null>(null);
   const effectiveTab = featureFlags.enableKnowledgeGraphDag ? activeTab : "analytics";
   const [progress, setProgress] = useState<StudentProgressResponse | null>(initialProgress ?? null);
   const [loading, setLoading] = useState(!initialProgress);
@@ -283,6 +294,8 @@ export function StudentProgressPanel({
         >
           <ContentFadeIn>
             <KnowledgeGraphPanel
+              initialNodeId={targetPracticeNodeId}
+              onConsumeInitialNode={() => setTargetPracticeNodeId(null)}
               onOpenTextbookChapter={onOpenTextbookChapter}
               onStartTutor={onStartTutor}
             />
@@ -386,12 +399,23 @@ export function StudentProgressPanel({
                       </div>
 
                       <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                        {(onOpenMistakes || onOpenTextbookChapter) && (
+                        {(onPracticeWeakPoint || onOpenMistakes || onOpenTextbookChapter) && (
                           <button
                             type="button"
                             data-testid={`weak-point-practice-btn-${idx + 1}`}
                             onClick={() => {
-                              if (item.subjectCode && onOpenTextbookChapter) {
+                              if ((item.textbookId || item.chapterId) && onOpenTextbookChapter) {
+                                onOpenTextbookChapter({
+                                  textbookId: item.textbookId ?? null,
+                                  chapterId: item.chapterId ?? null,
+                                  subjectCode: item.subjectCode ?? null,
+                                });
+                              } else if (item.nodeId && featureFlags.enableKnowledgeGraphDag) {
+                                setTargetPracticeNodeId(item.nodeId);
+                                setActiveTab("knowledge");
+                              } else if (onPracticeWeakPoint) {
+                                onPracticeWeakPoint(item);
+                              } else if (item.subjectCode && onOpenTextbookChapter) {
                                 onOpenTextbookChapter({ subjectCode: item.subjectCode });
                               } else if (onOpenMistakes) {
                                 onOpenMistakes();
@@ -399,7 +423,7 @@ export function StudentProgressPanel({
                                 onOpenTextbookChapter({ subjectCode: null });
                               }
                             }}
-                            className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-xs font-semibold text-[var(--ink-secondary)] transition hover:border-[var(--role-border)] hover:text-[var(--role-soft-ink)]"
+                            className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-xs font-semibold text-[var(--ink-secondary)] transition hover:border-[var(--role-border)] hover:text-[var(--role-soft-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                           >
                             <BookOpen className="h-3 w-3 shrink-0" />
                             <span>{isEn ? "Practice" : "一键练习"}</span>

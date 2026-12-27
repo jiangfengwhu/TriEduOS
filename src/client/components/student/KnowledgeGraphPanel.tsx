@@ -51,12 +51,68 @@ import type { TutorLaunchContext } from "./SocraticTutorPanel";
 
 export interface KnowledgeGraphPanelProps {
   locale?: "zh-CN" | "en";
+  initialNodeId?: string | null;
+  onConsumeInitialNode?: () => void;
   onOpenTextbookChapter?: (payload: {
     textbookId?: string | null;
     chapterId?: string | null;
     subjectCode?: string | null;
   }) => void;
   onStartTutor?: (opts: TutorLaunchContext) => void;
+}
+
+export const KNOWLEDGE_GRAPH_BADGE_COLORS = {
+  weakPrereq: "#be123c", // 6.56:1 on white
+  mastered: "#047857", // 5.38:1 on white
+  developing: "#4f46e5", // 6.07:1 on white
+  weak: "#b45309", // 5.02:1 on white
+} as const;
+
+const WEAK_PREREQ_PREVIEW_LIMIT = 5;
+
+function formatStageGradeScopeLabel(
+  stage?: string,
+  gradeLevel?: number,
+  isZh = true,
+): string | null {
+  const normStage = (stage ?? "").trim().toLowerCase();
+  const stageZhMap: Record<string, string> = {
+    primary: "小学",
+    middle: "初中",
+    high: "高中",
+  };
+  const stageEnMap: Record<string, string> = {
+    primary: "Primary",
+    middle: "Middle",
+    high: "High",
+  };
+  const gradeZhNames: Record<number, string> = {
+    1: "一年级",
+    2: "二年级",
+    3: "三年级",
+    4: "四年级",
+    5: "五年级",
+    6: "六年级",
+    7: "七年级",
+    8: "八年级",
+    9: "九年级",
+    10: "高一",
+    11: "高二",
+    12: "高三",
+  };
+  if (isZh) {
+    const sLabel = stageZhMap[normStage] ?? "";
+    if (gradeLevel && gradeLevel >= 10 && gradeLevel <= 12) {
+      return `高中${gradeZhNames[gradeLevel]}`;
+    }
+    const gLabel = gradeLevel && gradeZhNames[gradeLevel] ? gradeZhNames[gradeLevel] : "";
+    const combined = `${sLabel}${gLabel}`.trim();
+    return combined || null;
+  }
+  const sLabel = stageEnMap[normStage] ?? "";
+  const gLabel = gradeLevel && gradeLevel > 0 ? `Grade ${gradeLevel}` : "";
+  if (sLabel && gLabel) return `${sLabel} · ${gLabel}`;
+  return sLabel || gLabel || null;
 }
 
 function layoutGraphNodes(
@@ -105,6 +161,8 @@ function extractOptionKey(opt: string): string {
 
 export default function KnowledgeGraphPanel({
   locale: localeProp,
+  initialNodeId,
+  onConsumeInitialNode,
   onOpenTextbookChapter,
   onStartTutor,
 }: KnowledgeGraphPanelProps) {
@@ -116,6 +174,8 @@ export default function KnowledgeGraphPanel({
   const [graph, setGraph] = useState<KnowledgeGraphResponse | null>(null);
   const [oerSources, setOerSources] = useState<OerSourceItem[]>([]);
   const [oerQuestions, setOerQuestions] = useState<OerQuestionItem[]>([]);
+  const [selectedSubject, setSelectedSubject] = useState<string | null>(null);
+  const [showAllWeakPrereqs, setShowAllWeakPrereqs] = useState(false);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [showAllSubjectPractice, setShowAllSubjectPractice] = useState(false);
@@ -171,15 +231,81 @@ export default function KnowledgeGraphPanel({
     return () => controller.abort();
   }, [isZh]);
 
+  const availableSubjects = useMemo(() => {
+    if (!graph) return [];
+    if (graph.availableSubjects && graph.availableSubjects.length > 0) {
+      return graph.availableSubjects;
+    }
+    const map = new Map<string, { code: string; nameZh: string; nameEn: string; count: number }>();
+    for (const n of graph.nodes) {
+      const code = (n.subjectCode || n.subjectZh || "").trim();
+      if (!code) continue;
+      const existing = map.get(code);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        map.set(code, {
+          code,
+          nameZh: n.subjectZh || code,
+          nameEn: n.subjectEn || code,
+          count: 1,
+        });
+      }
+    }
+    return Array.from(map.values());
+  }, [graph]);
+
+  const effectiveSubject = useMemo(() => {
+    if (selectedSubject === "all") return "all";
+    if (selectedSubject && availableSubjects.some((s) => s.code === selectedSubject)) {
+      return selectedSubject;
+    }
+    if (availableSubjects.length <= 1) {
+      return availableSubjects[0]?.code ?? "all";
+    }
+    const mathSubj = availableSubjects.find((s) => s.code.toLowerCase() === "math");
+    return mathSubj ? mathSubj.code : availableSubjects[0].code;
+  }, [availableSubjects, selectedSubject]);
+
+  const stageScopeLabel = useMemo(() => {
+    if (!graph) return null;
+    return formatStageGradeScopeLabel(
+      graph.appliedStage || graph.studentStage,
+      graph.appliedGradeLevel || graph.studentGradeLevel,
+      isZh,
+    );
+  }, [graph, isZh]);
+
+  const filteredGraph = useMemo(() => {
+    if (!graph) return { nodes: [], edges: [] };
+    if (effectiveSubject === "all") {
+      return { nodes: graph.nodes, edges: graph.edges };
+    }
+    const nodes = graph.nodes.filter(
+      (n) => (n.subjectCode || n.subjectZh || "").trim() === effectiveSubject,
+    );
+    const nodeIds = new Set(nodes.map((n) => n.id));
+    const edges = graph.edges.filter(
+      (e) => nodeIds.has(e.sourceNodeId) && nodeIds.has(e.targetNodeId),
+    );
+    return { nodes, edges };
+  }, [effectiveSubject, graph]);
+
+  useEffect(() => {
+    setShowAllWeakPrereqs(false);
+  }, [effectiveSubject]);
+
   const weakPrerequisites = useMemo(() => {
     if (!graph) return [];
-    const nodeMap = new Map(graph.nodes.map((n) => [n.id, n]));
+    const nodeMap = new Map(filteredGraph.nodes.map((n) => [n.id, n]));
     const blockerMap = new Map<string, string[]>();
     const rawWeakMap = graph.weakPrerequisites ?? graph.weakRootCauses ?? {};
     for (const [targetId, rootIds] of Object.entries(rawWeakMap)) {
       const targetNode = nodeMap.get(targetId);
-      const targetLabel = targetNode ? (isZh ? targetNode.nameZh : targetNode.nameEn) : targetId;
+      if (!targetNode) continue;
+      const targetLabel = isZh ? targetNode.nameZh : targetNode.nameEn;
       for (const rootId of rootIds) {
+        if (!nodeMap.has(rootId)) continue;
         if (!blockerMap.has(rootId)) blockerMap.set(rootId, []);
         if (!blockerMap.get(rootId)!.includes(targetLabel)) {
           blockerMap.get(rootId)!.push(targetLabel);
@@ -198,8 +324,17 @@ export default function KnowledgeGraphPanel({
           blocksNodes,
         };
       })
-      .filter((item): item is NonNullable<typeof item> => item !== null);
-  }, [graph, isZh]);
+      .filter((item): item is NonNullable<typeof item> => item !== null)
+      .sort((a, b) => a.pKnow - b.pKnow || a.nameZh.localeCompare(b.nameZh));
+  }, [filteredGraph.nodes, graph, isZh]);
+
+  const visibleWeakPrerequisites = useMemo(
+    () =>
+      showAllWeakPrereqs
+        ? weakPrerequisites
+        : weakPrerequisites.slice(0, WEAK_PREREQ_PREVIEW_LIMIT),
+    [showAllWeakPrereqs, weakPrerequisites],
+  );
 
   const weakPrereqSet = useMemo(() => {
     return new Set(weakPrerequisites.map((item) => item.nodeId));
@@ -273,10 +408,23 @@ export default function KnowledgeGraphPanel({
     setDrawerOpen(true);
   }, []);
 
+  useEffect(() => {
+    if (!initialNodeId || !graph) return;
+    const match = graph.nodes.find((n) => n.id === initialNodeId);
+    if (match) {
+      const subj = (match.subjectCode || match.subjectZh || "").trim();
+      if (subj) {
+        setSelectedSubject(subj);
+      }
+      openNodeDrawer(match.id);
+    }
+    onConsumeInitialNode?.();
+  }, [graph, initialNodeId, onConsumeInitialNode, openNodeDrawer]);
+
   const { nodes, edges } = useMemo(() => {
     if (!graph) return { nodes: [] as Node[], edges: [] as Edge[] };
 
-    const rfNodes: Node[] = graph.nodes.map((node) => {
+    const rfNodes: Node[] = filteredGraph.nodes.map((node) => {
       const pct = Math.round(node.pKnow * 100);
       const isWeakPrereq = weakPrereqSet.has(node.id);
       const band = classifyMasteryBand(node.pKnow);
@@ -296,12 +444,12 @@ export default function KnowledgeGraphPanel({
             ? "var(--tone-info-bg)"
             : "var(--tone-warning-bg)";
       const badgeBg = isWeakPrereq
-        ? "#e11d48"
+        ? KNOWLEDGE_GRAPH_BADGE_COLORS.weakPrereq
         : band === "mastered"
-          ? "#059669"
+          ? KNOWLEDGE_GRAPH_BADGE_COLORS.mastered
           : band === "developing"
-            ? "#4f46e5"
-            : "#d97706";
+            ? KNOWLEDGE_GRAPH_BADGE_COLORS.developing
+            : KNOWLEDGE_GRAPH_BADGE_COLORS.weak;
 
       return {
         id: node.id,
@@ -347,7 +495,7 @@ export default function KnowledgeGraphPanel({
       };
     });
 
-    const rfEdges: Edge[] = graph.edges.map((e) => {
+    const rfEdges: Edge[] = filteredGraph.edges.map((e) => {
       const isPrereqHighlight = weakPrereqSet.has(e.sourceNodeId);
       return {
         id: e.id,
@@ -355,18 +503,18 @@ export default function KnowledgeGraphPanel({
         target: e.targetNodeId,
         animated: isPrereqHighlight,
         style: {
-          stroke: isPrereqHighlight ? "#e11d48" : "#64748b",
+          stroke: isPrereqHighlight ? "#be123c" : "#64748b",
           strokeWidth: isPrereqHighlight ? 2.4 : 1.5,
         },
         markerEnd: {
           type: MarkerType.ArrowClosed,
-          color: isPrereqHighlight ? "#e11d48" : "#64748b",
+          color: isPrereqHighlight ? "#be123c" : "#64748b",
         },
       };
     });
 
     return layoutGraphNodes(rfNodes, rfEdges);
-  }, [graph, isZh, weakPrereqSet]);
+  }, [filteredGraph.edges, filteredGraph.nodes, graph, isZh, weakPrereqSet]);
 
   const matchedDrawerQuestions = useMemo(() => {
     if (!selectedNode) return [];
@@ -389,8 +537,16 @@ export default function KnowledgeGraphPanel({
     : matchedDrawerQuestions;
 
   const bankPreviewQuestions = useMemo(() => {
+    if (effectiveSubject !== "all") {
+      const bySubj = oerQuestions.filter(
+        (q) =>
+          q.subjectCode &&
+          q.subjectCode.toLowerCase() === effectiveSubject.toLowerCase(),
+      );
+      if (bySubj.length > 0) return bySubj.slice(0, 6);
+    }
     return oerQuestions.slice(0, 6);
-  }, [oerQuestions]);
+  }, [effectiveSubject, oerQuestions]);
 
   const handleTriggerTutor = useCallback(
     (prompt: string) => {
@@ -525,31 +681,128 @@ export default function KnowledgeGraphPanel({
   const developingPct = Math.round(MASTERY_THRESHOLD_DEVELOPING * 100);
 
   return (
-    <div className="space-y-4">
-      {/* Weak Prerequisite Diagnosis Banner (compact) */}
-      {weakPrerequisites.length > 0 && (
-        <div className="rounded-xl border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-4 py-3">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--tone-danger-ink)]">
-              <AlertTriangle className="h-4 w-4 shrink-0" />
-              {isZh ? "薄弱前置建议优先巩固：" : "Strengthen first:"}
-            </span>
-            <div className="flex flex-wrap gap-1.5">
-              {weakPrerequisites.map((wp) => (
-                <button
-                  key={wp.nodeId}
-                  type="button"
-                  onClick={() => openNodeDrawer(wp.nodeId)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--tone-danger-border)] bg-[var(--surface-card)] px-2.5 py-1 text-xs font-medium text-[var(--tone-danger-ink)] shadow-2xs transition hover:opacity-90"
+    <div className="space-y-3">
+      {/* Slim Stage Scope & Subject Filter Bar */}
+      {(stageScopeLabel || availableSubjects.length > 0) && (
+        <div
+          data-testid="kg-subject-filter-bar"
+          className="flex flex-wrap items-center justify-between gap-2 px-0.5"
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            {stageScopeLabel && (
+              <>
+                <span
+                  data-testid="kg-stage-scope-pill"
+                  className="inline-flex items-center rounded-full border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-1 text-xs font-semibold text-[var(--ink-secondary)]"
                 >
-                  <GitBranch className="h-3 w-3" />
-                  <span>{isZh ? wp.nameZh : wp.nameEn}</span>
-                  <span className="rounded bg-rose-600 px-1 py-0.5 text-xs font-bold text-white tabular-nums">
-                    {Math.round(wp.pKnow * 100)}%
-                  </span>
+                  {stageScopeLabel}
+                </span>
+                {availableSubjects.length > 0 && (
+                  <span className="h-3.5 w-px bg-[var(--surface-border)]" aria-hidden="true" />
+                )}
+              </>
+            )}
+            <div
+              role="group"
+              aria-label={isZh ? "按学科筛选学习路径图" : "Filter knowledge map by subject"}
+              className="flex flex-wrap items-center gap-1.5"
+            >
+              {availableSubjects.map((subj) => {
+                const active = effectiveSubject === subj.code;
+                return (
+                  <button
+                    key={subj.code}
+                    type="button"
+                    data-testid={`kg-subject-chip-${subj.code}`}
+                    aria-pressed={active}
+                    onClick={() => setSelectedSubject(subj.code)}
+                    className={`rounded-full px-3 py-1 text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                      active
+                        ? "bg-[var(--role-primary)] font-semibold text-white shadow-2xs"
+                        : "border border-[var(--surface-border)] bg-[var(--surface-card)] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                    }`}
+                  >
+                    {isZh ? subj.nameZh : subj.nameEn}
+                  </button>
+                );
+              })}
+              {availableSubjects.length > 1 && (
+                <button
+                  type="button"
+                  data-testid="kg-subject-chip-all"
+                  aria-pressed={effectiveSubject === "all"}
+                  onClick={() => setSelectedSubject("all")}
+                  className={`rounded-full px-3 py-1 text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                    effectiveSubject === "all"
+                      ? "bg-[var(--role-primary)] font-semibold text-white shadow-2xs"
+                      : "border border-[var(--surface-border)] bg-[var(--surface-card)] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                  }`}
+                >
+                  {isZh ? "全部学科" : "All Subjects"}
                 </button>
-              ))}
+              )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Weak Prerequisite Diagnosis Banner (compact Top-5 with expandable toggle) */}
+      {weakPrerequisites.length > 0 && (
+        <div
+          data-testid="kg-weak-prerequisites-banner"
+          className="rounded-xl border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-4 py-2.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+              <span className="inline-flex shrink-0 items-center gap-1.5 text-xs font-bold text-[var(--tone-danger-ink)]">
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+                {isZh ? "薄弱前置建议优先巩固：" : "Strengthen first:"}
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {visibleWeakPrerequisites.map((wp) => {
+                  const pct = Math.round(wp.pKnow * 100);
+                  const chipBadgeBg =
+                    pct < 30
+                      ? KNOWLEDGE_GRAPH_BADGE_COLORS.weakPrereq
+                      : KNOWLEDGE_GRAPH_BADGE_COLORS.weak;
+                  return (
+                    <button
+                      key={wp.nodeId}
+                      type="button"
+                      data-testid={`kg-weak-prereq-chip-${wp.nodeId}`}
+                      onClick={() => openNodeDrawer(wp.nodeId)}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-[var(--tone-danger-border)] bg-[var(--surface-card)] px-2.5 py-1 text-xs font-medium text-[var(--tone-danger-ink)] shadow-2xs transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                    >
+                      <GitBranch className="h-3 w-3 shrink-0" />
+                      <span>{isZh ? wp.nameZh : wp.nameEn}</span>
+                      <span
+                        className="rounded-full px-1.5 py-0.5 text-xs font-bold text-white tabular-nums"
+                        style={{ backgroundColor: chipBadgeBg }}
+                      >
+                        {pct}%
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            {weakPrerequisites.length > WEAK_PREREQ_PREVIEW_LIMIT && (
+              <button
+                type="button"
+                data-testid="toggle-weak-prerequisites"
+                aria-expanded={showAllWeakPrereqs}
+                onClick={() => setShowAllWeakPrereqs((prev) => !prev)}
+                className="shrink-0 rounded-lg px-2.5 py-1 text-xs font-semibold text-[var(--tone-danger-ink)] transition hover:bg-[var(--surface-card)]/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              >
+                {showAllWeakPrereqs
+                  ? isZh
+                    ? "收起"
+                    : "Collapse"
+                  : isZh
+                    ? `展开全部（共 ${weakPrerequisites.length} 项）`
+                    : `Show all (${weakPrerequisites.length})`}
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -558,7 +811,7 @@ export default function KnowledgeGraphPanel({
       <div className="overflow-hidden rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] shadow-xs">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--surface-border)] px-4 py-2.5">
           <div className="flex items-center gap-2">
-            <GitBranch className="h-4 w-4 text-emerald-600" />
+            <GitBranch className="h-4 w-4 text-emerald-700" />
             <h4 className="text-sm font-bold text-[var(--ink-primary)]">
               {isZh ? "学科学习路径图" : "Subject Knowledge Map"}
             </h4>
@@ -571,27 +824,27 @@ export default function KnowledgeGraphPanel({
           </div>
           <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--ink-secondary)] tabular-nums">
             <span className="inline-flex items-center gap-1">
-              <span className="h-2 w-2 rounded-full bg-emerald-500" />
+              <span className="h-2.5 w-2.5 rounded-full bg-emerald-700" />
               {isZh ? `已掌握 ≥${masteredPct}%` : `Mastered ≥${masteredPct}%`}
             </span>
             <span className="inline-flex items-center gap-1">
-              <span className="h-2 w-2 rounded-full bg-[var(--role-primary)]" />
+              <span className="h-2.5 w-2.5 rounded-full bg-[var(--role-primary)]" />
               {isZh
                 ? `巩固中 ${developingPct}–${masteredPct - 1}%`
                 : `Developing ${developingPct}–${masteredPct - 1}%`}
             </span>
             <span className="inline-flex items-center gap-1">
-              <span className="h-2 w-2 rounded-full bg-amber-500" />
+              <span className="h-2.5 w-2.5 rounded-full bg-amber-700" />
               {isZh ? `需加强 <${developingPct}%` : `Needs Focus <${developingPct}%`}
             </span>
             <span className="inline-flex items-center gap-1">
-              <span className="h-2 w-2 rounded-full bg-rose-600" />
+              <span className="h-2.5 w-2.5 rounded-full bg-rose-700" />
               {isZh ? "薄弱前置" : "Weak Prereq"}
             </span>
           </div>
         </div>
 
-        <div className="h-[460px] w-full bg-[var(--surface-canvas)] lg:h-[520px]">
+        <div className="h-[380px] w-full bg-[var(--surface-canvas)] lg:h-[420px]">
           <ReactFlow
             nodes={nodes}
             edges={edges}
@@ -720,7 +973,7 @@ export default function KnowledgeGraphPanel({
                     <span className="rounded-md bg-[var(--tone-info-bg)] px-2 py-0.5 text-xs font-semibold text-[var(--tone-info-ink)]">
                       {isZh ? selectedNode.subjectZh : selectedNode.subjectEn}
                     </span>
-                    <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-xs font-bold text-white tabular-nums">
+                    <span className="rounded-full bg-emerald-700 px-2 py-0.5 text-xs font-bold text-white tabular-nums">
                       {isZh ? "当前掌握度" : "Mastery"} {Math.round(selectedNode.pKnow * 100)}%
                     </span>
                   </div>
