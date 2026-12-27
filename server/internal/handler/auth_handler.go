@@ -62,7 +62,7 @@ func (h *AuthHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.POST("/auth/register-parent-phone", rl.Register, h.RegisterParentWithPhone)
 	api.POST("/auth/claim-student", rl.ClaimAccount, h.ClaimStudentAccount)
 	api.POST("/auth/login", rl.Login, h.Login)
-	api.POST("/auth/demo", h.LoginDemo)
+	api.POST("/auth/demo", rl.Login, h.LoginDemo)
 	api.POST("/auth/sandbox-tour", rl.Login, h.StartSandboxTour)
 	api.POST("/auth/logout", h.Logout)
 	api.POST("/auth/logout-all", h.LogoutAll)

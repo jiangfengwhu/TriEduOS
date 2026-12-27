@@ -44,6 +44,7 @@ type AIMeteringService struct {
 	onQuotaPolicyChanged     func(schoolID string)
 	onPlatformTokensRecorded func(schoolID, role string, date time.Time, delta int64)
 	onDailyUsageInvalidate   func(schoolID string)
+	onTPMUsageRecorded       func(schoolID, userID string, tokens int64, ts time.Time)
 
 	recorderMu    sync.RWMutex
 	errorRecorder observability.ErrorRecorder
@@ -177,6 +178,32 @@ func (s *AIMeteringService) SetGovernanceCallbacks(
 	s.onPlatformTokensRecorded = onPlatformTokens
 	s.onDailyUsageInvalidate = onDailyUsageInvalidate
 	s.cbMu.Unlock()
+}
+
+// SetTPMUsageCallback 注册真实模型调用完成后的滑动窗口 TPM 计数回调。
+func (s *AIMeteringService) SetTPMUsageCallback(fn func(schoolID, userID string, tokens int64, ts time.Time)) {
+	if s == nil {
+		return
+	}
+	s.cbMu.Lock()
+	s.onTPMUsageRecorded = fn
+	s.cbMu.Unlock()
+}
+
+func (s *AIMeteringService) notifyTPMUsage(ev ai.UsageEvent) {
+	if s == nil || ev.TotalTokens <= 0 || ev.KeySource == ai.KeySourceMock {
+		return
+	}
+	s.cbMu.RLock()
+	fn := s.onTPMUsageRecorded
+	s.cbMu.RUnlock()
+	if fn != nil {
+		ts := ev.CreatedAt
+		if ts.IsZero() {
+			ts = s.now()
+		}
+		fn(ev.SchoolID, ev.UserID, int64(ev.TotalTokens), ts)
+	}
 }
 
 func (s *AIMeteringService) notifyPolicyChanged(schoolID string) {
@@ -327,6 +354,7 @@ func (s *AIMeteringService) UsageHook() ai.UsageHook {
 		select {
 		case s.queue <- item:
 			s.notifyPlatformTokens(ev)
+			s.notifyTPMUsage(ev)
 		default:
 			droppedTotal := s.droppedCount.Add(1)
 			slog.WarnContext(ctx, "ai_metering_queue_full_dropped",

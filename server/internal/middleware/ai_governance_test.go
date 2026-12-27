@@ -247,17 +247,26 @@ func TestAIGovernorDailyPlatformTokenQuotaAndBYOKExemption(t *testing.T) {
 		t.Fatalf("expected request body to remain intact after BYOK peek, got %q", receivedBody)
 	}
 
-	// 3. BYOK request is STILL subject to RPM limit (policy.RPMLimit = 2; reqPlatform + reqBYOK1 already consumed 2)
+	// 3. 被日配额拒绝的 reqPlatform 不再空耗 RPM，因此第 2 次 BYOK 请求仍可放行（已消耗 2/2 RPM），第 3 次触发 AI_RPM_LIMITED。
 	reqBYOK2 := httptest.NewRequest(http.MethodPost, "/ai/chat", bytes.NewBufferString(byokPayload))
 	reqBYOK2.Header.Set("Content-Type", "application/json")
 	reqBYOK2.Header.Set("Authorization", "Bearer tok:stu_01:sch_01:student")
 	wBYOK2 := httptest.NewRecorder()
 	r.ServeHTTP(wBYOK2, reqBYOK2)
-	if wBYOK2.Code != http.StatusTooManyRequests {
-		t.Fatalf("expected BYOK request to still respect RPM limit (429), got %d body=%s", wBYOK2.Code, wBYOK2.Body.String())
+	if wBYOK2.Code != http.StatusOK {
+		t.Fatalf("expected 2nd BYOK request to succeed because quota-rejected reqPlatform must not consume RPM, got %d body=%s", wBYOK2.Code, wBYOK2.Body.String())
 	}
-	if !strings.Contains(wBYOK2.Body.String(), "AI_RPM_LIMITED") {
-		t.Fatalf("expected AI_RPM_LIMITED for BYOK over RPM, got %s", wBYOK2.Body.String())
+
+	reqBYOK3 := httptest.NewRequest(http.MethodPost, "/ai/chat", bytes.NewBufferString(byokPayload))
+	reqBYOK3.Header.Set("Content-Type", "application/json")
+	reqBYOK3.Header.Set("Authorization", "Bearer tok:stu_01:sch_01:student")
+	wBYOK3 := httptest.NewRecorder()
+	r.ServeHTTP(wBYOK3, reqBYOK3)
+	if wBYOK3.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 3rd BYOK request to hit RPM limit (429), got %d body=%s", wBYOK3.Code, wBYOK3.Body.String())
+	}
+	if !strings.Contains(wBYOK3.Body.String(), "AI_RPM_LIMITED") {
+		t.Fatalf("expected AI_RPM_LIMITED for BYOK over RPM, got %s", wBYOK3.Body.String())
 	}
 }
 

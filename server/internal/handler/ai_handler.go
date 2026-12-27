@@ -292,7 +292,7 @@ func (h *AIHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.GET("/school/ai-settings", adminOnly, h.getSchoolAISettings)
 	api.PUT("/school/ai-settings", adminOnly, h.upsertSchoolAISettings)
 	api.DELETE("/school/ai-settings", adminOnly, h.deleteSchoolAISettings)
-	api.POST("/school/ai-settings/test", adminOnly, h.rateLimitMiddleware(&h.testLimiter), h.testSchoolAISettings)
+	api.POST("/school/ai-settings/test", adminOnly, h.rateLimitMiddleware(&h.testLimiter), h.governMiddleware("school.ai_settings.test"), h.testSchoolAISettings)
 	api.POST("/ai/test", quotaRoles, h.rateLimitMiddleware(&h.testLimiter), h.governMiddleware("ai.test"), h.testConnection)
 	api.POST("/ai/chat", requireAuth, h.rateLimitMiddleware(&h.chatLimiter), h.governMiddleware("ai.chat"), h.chat)
 	api.POST("/ai/inline-polish", teacherOrAdmin, h.rateLimitMiddleware(&h.chatLimiter), h.governMiddleware("ai.inline_polish"), h.inlinePolish)

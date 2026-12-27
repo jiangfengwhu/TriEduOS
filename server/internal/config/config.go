@@ -44,6 +44,10 @@ const (
 	DefaultObsCleanupBudget             = 30 * time.Second
 	DefaultAssignmentAutoRemindInterval = 1 * time.Minute
 	DefaultAgentWorkflowScanInterval    = 30 * time.Second
+	DefaultAIDemoDailyTokenLimit        = int64(20000)
+	DefaultAIDemoRPMLimit               = 10
+	DefaultAIDemoTPMLimit               = int64(8000)
+	DefaultAIDemoMaxConcurrent          = 2
 )
 
 // MailConfig holds pluggable outbound email gateway configuration (SMTP or Resend).
@@ -94,6 +98,12 @@ type AIConfig struct {
 	CustomAIAPIKey   string
 	CustomAIBaseURL  string
 	CustomAIModel    string
+	// 演示账号 AI 治理隔离配置（默认低配额，可选强制 Mock 降级）
+	DemoForceMock       bool
+	DemoDailyTokenLimit int64
+	DemoRPMLimit        int
+	DemoTPMLimit        int64
+	DemoMaxConcurrent   int
 }
 
 // Config holds runtime configuration for the Go + Gin TriEduOS server.
@@ -169,9 +179,14 @@ func Load() Config {
 		AnthropicAPIKey:  strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY")),
 		AnthropicBaseURL: firstNonEmpty(os.Getenv("ANTHROPIC_BASE_URL"), DefaultAnthropicBaseURL),
 		AnthropicModel:   firstNonEmpty(os.Getenv("ANTHROPIC_MODEL"), DefaultAnthropicModel),
-		CustomAIAPIKey:   strings.TrimSpace(os.Getenv("CUSTOM_AI_API_KEY")),
-		CustomAIBaseURL:  strings.TrimSpace(os.Getenv("CUSTOM_AI_BASE_URL")),
-		CustomAIModel:    firstNonEmpty(os.Getenv("CUSTOM_AI_MODEL"), DefaultCustomAIModel),
+		CustomAIAPIKey:      strings.TrimSpace(os.Getenv("CUSTOM_AI_API_KEY")),
+		CustomAIBaseURL:     strings.TrimSpace(os.Getenv("CUSTOM_AI_BASE_URL")),
+		CustomAIModel:       firstNonEmpty(os.Getenv("CUSTOM_AI_MODEL"), DefaultCustomAIModel),
+		DemoForceMock:       parseBool(os.Getenv("AI_DEMO_FORCE_MOCK"), false),
+		DemoDailyTokenLimit: parsePositiveInt64(os.Getenv("AI_DEMO_DAILY_TOKEN_LIMIT"), DefaultAIDemoDailyTokenLimit),
+		DemoRPMLimit:        int(parsePositiveInt32(os.Getenv("AI_DEMO_RPM_LIMIT"), int32(DefaultAIDemoRPMLimit))),
+		DemoTPMLimit:        parsePositiveInt64(os.Getenv("AI_DEMO_TPM_LIMIT"), DefaultAIDemoTPMLimit),
+		DemoMaxConcurrent:   int(parsePositiveInt32(os.Getenv("AI_DEMO_MAX_CONCURRENT"), int32(DefaultAIDemoMaxConcurrent))),
 	}
 
 	mailProvider := strings.ToLower(strings.TrimSpace(os.Getenv("MAIL_PROVIDER")))
@@ -347,6 +362,18 @@ func parseNonNegativeInt32(raw string, fallback int32) int32 {
 		return fallback
 	}
 	return int32(v)
+}
+
+func parsePositiveInt64(raw string, fallback int64) int64 {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return fallback
+	}
+	v, err := strconv.ParseInt(trimmed, 10, 64)
+	if err != nil || v <= 0 {
+		return fallback
+	}
+	return v
 }
 
 func parsePositiveDuration(raw string, fallback time.Duration) time.Duration {

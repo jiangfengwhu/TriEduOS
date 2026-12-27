@@ -615,6 +615,14 @@ func (r *Registry) prepareChatRequest(ctx context.Context, req ChatRequest) (pre
 	appliedSchoolAPIKey := ""
 	schoolID := strings.TrimSpace(CallMetaFromContext(ctx).SchoolID)
 
+	// 演示账号强制 Mock 降级：无显式调用方自有 API Key 时强制路由至本地 Mock，严禁消耗学校或平台真实额度。
+	if IsForceMock(ctx) && strings.TrimSpace(req.APIKey) == "" {
+		req.Provider = ProviderMock
+		req.Model = ""
+		req.BaseURL = ""
+		req.AllowFallback = new(false)
+	}
+
 	// Anti-spoofing guard: if the request bypassed daily quota via the X-AI-BYOK header,
 	// refuse to fall back to school or platform keys when caller apiKey is empty.
 	if IsRequireBYOK(ctx) && strings.TrimSpace(req.APIKey) == "" {
@@ -1354,6 +1362,12 @@ func (r *Registry) TestConnection(ctx context.Context, req TestConnectionRequest
 			CreatedAt:           time.Now().UTC(),
 		}, req.APIKey)
 	}()
+
+	if IsForceMock(ctx) && strings.TrimSpace(req.APIKey) == "" {
+		req.Provider = string(ProviderMock)
+		req.Model = ""
+		req.BaseURL = ""
+	}
 
 	providerID, ok := NormalizeProviderID(req.Provider)
 	if !ok {

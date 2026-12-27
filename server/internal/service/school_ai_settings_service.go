@@ -568,6 +568,13 @@ func (s *SchoolAISettingsService) TestSchoolSettings(
 		}
 	}
 
+	if apiKey == "" && providerID != ai.ProviderMock {
+		return ai.TestConnectionResponse{}, apierror.BadRequest(
+			"SCHOOL_AI_API_KEY_REQUIRED",
+			"当前学校尚未保存可用 AI API Key，请先填写 API Key 后再测试连通性，禁止空密钥回退平台默认密钥。",
+		)
+	}
+
 	model := strings.TrimSpace(in.Model)
 	if model == "" && existing != nil && existing.Provider == string(providerID) && strings.TrimSpace(existing.Model) != "" {
 		model = existing.Model
@@ -577,6 +584,9 @@ func (s *SchoolAISettingsService) TestSchoolSettings(
 	}
 
 	testCtx := withUserCallMeta(ctx, user, "school.ai_settings.test")
+	if providerID != ai.ProviderMock {
+		testCtx = ai.WithRequireBYOK(testCtx)
+	}
 	res := s.registry.TestConnection(testCtx, ai.TestConnectionRequest{
 		Provider: string(providerID),
 		Model:    model,

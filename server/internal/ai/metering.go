@@ -31,11 +31,30 @@ type CallMeta struct {
 	SessionID  string
 	Title      string
 	Locale     string
+	IsDemo     bool
 }
 
 type callMetaContextKey struct{}
 type skipUsageEmitContextKey struct{}
 type requireBYOKContextKey struct{}
+type forceMockContextKey struct{}
+
+// WithForceMock 标记当前请求必须强制路由至本地 Mock 提供商（用于演示账号成本隔离）。
+func WithForceMock(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, forceMockContextKey{}, true)
+}
+
+// IsForceMock 返回当前上下文是否要求强制降级为本地 Mock 提供商。
+func IsForceMock(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(forceMockContextKey{}).(bool)
+	return v
+}
 
 // WithRequireBYOK marks ctx as having bypassed daily quota via a BYOK header declaration.
 // Downstream ai.Registry calls MUST reject empty caller apiKey instead of falling back
@@ -86,6 +105,9 @@ func WithCallMeta(ctx context.Context, meta CallMeta) context.Context {
 	}
 	if v := strings.TrimSpace(meta.Locale); v != "" {
 		merged.Locale = v
+	}
+	if meta.IsDemo {
+		merged.IsDemo = true
 	}
 	return context.WithValue(ctx, callMetaContextKey{}, merged)
 }
