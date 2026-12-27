@@ -4,6 +4,7 @@ import {
   CalendarClock,
   CalendarHeart,
   CheckCircle2,
+  ClipboardCheck,
   Plus,
   Printer,
   Share2,
@@ -47,6 +48,14 @@ import { Stamp } from "@/components/ui/stamp";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { InlineStructuredDraftShell } from "@/features/agent/InlineStructuredDraftShell";
+import { PrintableWorksheetDialog } from "@/features/shared/PrintableWorksheetDialog";
+import { WorksheetBackfillDialog } from "@/features/shared/WorksheetBackfillDialog";
+import {
+  fetchParentChildMistakesApi,
+  mistakeItemToWorksheetSnapshot,
+  type PrintWorksheetBatchRecord,
+  type PrintWorksheetItemSnapshot,
+} from "@/lib/paper-scan-worksheet-api";
 import {
   formatWeeklyReportDraftShareText,
   parseParentWeeklyReportDraft,
@@ -165,6 +174,11 @@ export function ParentWeeklyReportView({
   const [autoWorkflowLoaded, setAutoWorkflowLoaded] = useState(false);
   const [savingAutoMode, setSavingAutoMode] = useState(false);
   const [weeklyDraftNonce, setWeeklyDraftNonce] = useState(0);
+  const [childMistakeItems, setChildMistakeItems] = useState<PrintWorksheetItemSnapshot[]>([]);
+  const [loadingChildMistakes, setLoadingChildMistakes] = useState(false);
+  const [worksheetDialogOpen, setWorksheetDialogOpen] = useState(false);
+  const [backfillDialogOpen, setBackfillDialogOpen] = useState(false);
+  const [activeBackfillBatch, setActiveBackfillBatch] = useState<PrintWorksheetBatchRecord | null>(null);
 
   useEffect(() => {
     setSelectedReportId(null);
@@ -440,6 +454,91 @@ export function ParentWeeklyReportView({
       window.print();
     }
   };
+
+  const handleOpenChildMistakeWorksheet = async () => {
+    setLoadingChildMistakes(true);
+    try {
+      const res = await fetchParentChildMistakesApi(activeChild.studentId, { limit: 30 });
+      const unmastered = (res.mistakes ?? []).filter((m) => m.masteryStatus !== "mastered");
+      const source = unmastered.length > 0 ? unmastered : res.mistakes ?? [];
+      setChildMistakeItems(source.map(mistakeItemToWorksheetSnapshot));
+      setWorksheetDialogOpen(true);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "加载孩子近期错题失败，请稍后重试");
+    } finally {
+      setLoadingChildMistakes(false);
+    }
+  };
+
+  const parentWorksheetCard = (
+    <Paper
+      stock="slip"
+      edge="cut"
+      tilt={false}
+      seed={`parent-worksheet-card-${activeChild.studentId}`}
+      className="flex flex-wrap items-center justify-between gap-3 p-4 print:hidden"
+      data-testid="parent-mistake-worksheet-card"
+    >
+      <div className="space-y-1">
+        <p className="font-hand text-base font-bold text-ink">
+          纸面错题巩固卷 · 远离屏幕安心陪练
+        </p>
+        <p className="text-xs text-ink-muted">
+          一键打印 {activeChild.displayName} 近期未掌握错题，自动附带独立分页的家长核对答案解析页，练完后可快速登记掌握情况。
+        </p>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          type="button"
+          size="sm"
+          disabled={loadingChildMistakes}
+          data-testid="parent-print-mistakes-worksheet-btn"
+          onClick={() => void handleOpenChildMistakeWorksheet()}
+        >
+          <Printer className="size-4" />
+          <span>{loadingChildMistakes ? "正在整理错题..." : "打印本周错题巩固卷"}</span>
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          data-testid="parent-backfill-worksheet-btn"
+          onClick={() => setBackfillDialogOpen(true)}
+        >
+          <ClipboardCheck className="size-4 text-green" />
+          <span>登记纸面重做</span>
+        </Button>
+      </div>
+    </Paper>
+  );
+
+  const parentWorksheetDialogs = (
+    <>
+      <PrintableWorksheetDialog
+        open={worksheetDialogOpen}
+        onOpenChange={setWorksheetDialogOpen}
+        role="parent"
+        scopeType="parent_child_mistakes"
+        defaultTitle={`${activeChild.displayName?.trim() || "孩子"} · 本周错题巩固卷`}
+        subtitle="题目页与家长答案解析页自动严格分页，避免孩子做题时提前看到答案。"
+        studentUserId={activeChild.studentId}
+        studentName={activeChild.displayName?.trim() || "孩子"}
+        items={childMistakeItems}
+        onOpenBackfill={(batch) => {
+          setActiveBackfillBatch(batch);
+          setBackfillDialogOpen(true);
+        }}
+      />
+      <WorksheetBackfillDialog
+        open={backfillDialogOpen}
+        onOpenChange={setBackfillDialogOpen}
+        role="parent"
+        studentId={activeChild.studentId}
+        studentName={activeChild.displayName}
+        initialBatch={activeBackfillBatch}
+      />
+    </>
+  );
 
   const handleGenerateWeeklyDraft = async ({
     signal,
@@ -761,6 +860,7 @@ export function ParentWeeklyReportView({
     return (
       <div className="flex flex-col gap-6" data-parent-view="weekly-report">
         {autoScheduleBar}
+        {parentWorksheetCard}
         {weeklyReportDraftShell}
         <Paper stock="paper" rules="ruled" seed="parent-report-empty-sheet" className="p-6 sm:p-8">
           <Empty>
@@ -788,6 +888,7 @@ export function ParentWeeklyReportView({
             </div>
           </Empty>
         </Paper>
+        {parentWorksheetDialogs}
       </div>
     );
   }
@@ -802,6 +903,7 @@ export function ParentWeeklyReportView({
   return (
     <div className="flex flex-col gap-6" data-parent-view="weekly-report">
       {autoScheduleBar}
+      {parentWorksheetCard}
       {/* 历史周报切换与操作栏 */}
       <div className="flex flex-wrap items-center justify-between gap-3 print:hidden">
         {reports.length > 1 ? (
@@ -1135,6 +1237,7 @@ export function ParentWeeklyReportView({
           </div>
         </div>
       </Paper>
+      {parentWorksheetDialogs}
     </div>
   );
 }

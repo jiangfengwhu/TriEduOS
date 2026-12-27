@@ -1082,6 +1082,8 @@ export interface SubmissionItem {
   versionCount?: number;
   aiSuggestedScore?: number | null;
   aiFeedback?: AIGradeSuggestion | null;
+  submissionSource?: "online" | "paper_scan" | "teacher_proxy";
+  paperScanBatchId?: string | null;
 }
 
 export interface SubmissionVersionItem {

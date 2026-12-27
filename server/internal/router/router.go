@@ -158,6 +158,7 @@ func New(deps Dependencies) *gin.Engine {
 	textbookRepo := repository.NewTextbookRepository(deps.DB)
 	asgRepo := repository.NewAssignmentRepository(deps.DB)
 	mistakeRepo := repository.NewMistakeRepository(deps.DB)
+	paperScanWorksheetRepo := repository.NewPaperScanWorksheetRepository(deps.DB)
 
 	// Phase 3A repository
 	aiRepo := repository.NewAIRepository(deps.DB)
@@ -191,6 +192,8 @@ func New(deps Dependencies) *gin.Engine {
 	commSvc.SetTimetableRepository(ttRepo)
 	classCommentSvc := service.NewClassCommentService(classCommentRepo)
 	mistakeSvc := service.NewMistakeService(mistakeRepo, aiRegistry)
+	paperScanSvc := service.NewPaperScanService(paperScanWorksheetRepo, asgRepo, classRepo, aiRegistry, deps.Storage)
+	printWorksheetSvc := service.NewPrintWorksheetService(paperScanWorksheetRepo, classRepo, mistakeSvc)
 	textbookSvc := service.NewTextbookService(textbookRepo, classRepo, deps.Storage)
 	textbookSvc.SetErrorRecorder(obsSvc)
 	textbookSvc.SetMistakeIngestor(mistakeSvc)
@@ -316,6 +319,8 @@ func New(deps Dependencies) *gin.Engine {
 	asgHandler := handler.NewAssignmentHandler(asgSvc, deps.Authenticator, isProd)
 	mistakeHandler := handler.NewMistakeHandler(mistakeSvc, deps.Authenticator, isProd)
 	mistakeHandler.SetGovernor(aiGovernor)
+	paperScanWorksheetHandler := handler.NewPaperScanWorksheetHandler(paperScanSvc, printWorksheetSvc, deps.Authenticator, isProd)
+	paperScanWorksheetHandler.SetGovernor(aiGovernor)
 
 	// Wave 1 teacher workflows handler
 	twHandler := handler.NewTeacherWorkflowHandler(twSvc, deps.Authenticator, isProd)
@@ -403,6 +408,7 @@ func New(deps Dependencies) *gin.Engine {
 		textbookHandler.RegisterRoutes(api)
 		asgHandler.RegisterRoutes(api)
 		mistakeHandler.RegisterRoutes(api)
+		paperScanWorksheetHandler.RegisterRoutes(api)
 		twHandler.RegisterRoutes(api)
 		recycleBinHandler.RegisterRoutes(api)
 		aiHandler.RegisterRoutes(api)

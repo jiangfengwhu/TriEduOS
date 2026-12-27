@@ -1532,6 +1532,8 @@ type assignmentSubmissionRowParams struct {
 	GradeReleaseStatus       *string
 	GradeReleasedAt          *time.Time
 	VersionCount             int
+	SubmissionSource         *string
+	PaperScanBatchID         *string
 }
 
 func buildAssignmentSubmissionItem(p assignmentSubmissionRowParams) map[string]any {
@@ -1606,6 +1608,11 @@ func buildAssignmentSubmissionItem(p assignmentSubmissionRowParams) map[string]a
 		exceededSec = *p.TimeLimitExceededSeconds
 	}
 
+	subSource := derefStr(p.SubmissionSource)
+	if subSource == "" {
+		subSource = "online"
+	}
+
 	return map[string]any{
 		"id":                       effectiveID,
 		"assignmentId":             p.AssignmentID,
@@ -1642,6 +1649,8 @@ func buildAssignmentSubmissionItem(p assignmentSubmissionRowParams) map[string]a
 		"gradeReleaseStatus":       NormalizeGradeReleaseStatus(derefStr(p.GradeReleaseStatus)),
 		"gradeReleasedAt":          repository.FormatISOPtr(p.GradeReleasedAt),
 		"versionCount":             p.VersionCount,
+		"submissionSource":         subSource,
+		"paperScanBatchId":         p.PaperScanBatchID,
 	}
 }
 
@@ -1682,7 +1691,8 @@ func (s *AssignmentService) ListAssignmentSubmissionsPaginated(
 			        s.is_late, s.late_penalty_applied,
 			        s.timed_out, s.time_limit_exceeded_seconds, s.timeout_reason,
 			        COALESCE(s.grade_release_status, 'released'), s.grade_released_at,
-			        COALESCE((SELECT COUNT(*)::int FROM submission_versions sv WHERE sv.submission_id = s.id), 0)
+			        COALESCE((SELECT COUNT(*)::int FROM submission_versions sv WHERE sv.submission_id = s.id), 0),
+			        COALESCE(s.submission_source, 'online'), s.paper_scan_batch_id
 			 FROM class_enrollments ce
 			 JOIN users u ON u.id = ce.student_user_id
 			 LEFT JOIN submissions s ON s.assignment_id = $1 AND s.student_user_id = u.id
@@ -1703,7 +1713,8 @@ func (s *AssignmentService) ListAssignmentSubmissionsPaginated(
 			        s.is_late, s.late_penalty_applied,
 			        s.timed_out, s.time_limit_exceeded_seconds, s.timeout_reason,
 			        COALESCE(s.grade_release_status, 'released'), s.grade_released_at,
-			        COALESCE((SELECT COUNT(*)::int FROM submission_versions sv WHERE sv.submission_id = s.id), 0)
+			        COALESCE((SELECT COUNT(*)::int FROM submission_versions sv WHERE sv.submission_id = s.id), 0),
+			        COALESCE(s.submission_source, 'online'), s.paper_scan_batch_id
 			 FROM class_enrollments ce
 			 JOIN users u ON u.id = ce.student_user_id
 			 LEFT JOIN submissions s ON s.assignment_id = $1 AND s.student_user_id = u.id
@@ -1733,6 +1744,7 @@ func (s *AssignmentService) ListAssignmentSubmissionsPaginated(
 			&p.IsLate, &p.LatePenaltyApplied,
 			&p.TimedOut, &p.TimeLimitExceededSeconds, &p.TimeoutReason,
 			&p.GradeReleaseStatus, &p.GradeReleasedAt, &p.VersionCount,
+			&p.SubmissionSource, &p.PaperScanBatchID,
 		) != nil {
 			continue
 		}

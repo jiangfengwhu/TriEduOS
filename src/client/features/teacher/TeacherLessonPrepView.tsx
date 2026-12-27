@@ -45,6 +45,8 @@ import {
   openBuiltinTextbookReaderLightApi,
 } from "@/lib/textbook-chunks-api";
 import { useRegisterAssistantContext } from "@/features/agent/GlobalAssistantContext";
+import { PrintableWorksheetDialog } from "@/features/shared/PrintableWorksheetDialog";
+import type { PrintWorksheetItemSnapshot } from "@/lib/paper-scan-worksheet-api";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -143,6 +145,7 @@ export function TeacherLessonPrepView({
   const [textbooks, setTextbooks] = useState<WorkbenchTextbookItem[]>([]);
   const [catalogTextbooks, setCatalogTextbooks] = useState<TextbookSummary[]>([]);
   const [mistakes, setMistakes] = useState<ClassMistakesAnalyticsResponse | null>(null);
+  const [classWorksheetOpen, setClassWorksheetOpen] = useState(false);
 
   const setActivePlanIdSync = useCallback((nextId: string | null) => {
     activePlanIdRef.current = nextId;
@@ -952,8 +955,18 @@ export function TeacherLessonPrepView({
                 </div>
               )}
             </StickyNoteContent>
-            <StickyNoteFooter className="mt-3 text-xs text-ink-muted">
-              备课时自动将薄弱点注入教学重难点
+            <StickyNoteFooter className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
+              <span>备课时自动将薄弱点注入教学重难点</span>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                data-testid="lesson-print-class-worksheet-btn"
+                onClick={() => setClassWorksheetOpen(true)}
+              >
+                <Printer className="size-3.5" />
+                <span>打印全班讲评卷</span>
+              </Button>
             </StickyNoteFooter>
           </StickyNote>
 
@@ -1027,6 +1040,27 @@ export function TeacherLessonPrepView({
       </div>
 
       {/* 历史教案库与关联教材章节阅读 Sheet */}
+      <PrintableWorksheetDialog
+        open={classWorksheetOpen}
+        onOpenChange={setClassWorksheetOpen}
+        role="teacher"
+        scopeType="class_mistakes"
+        defaultTitle={`${activeClass?.className || "班级"} · 讲评课高频错题巩固卷`}
+        classId={activeClass?.id}
+        className={activeClass?.className}
+        items={(mistakes?.frequentMistakes ?? []).map<PrintWorksheetItemSnapshot>((fm) => ({
+          id: fm.id,
+          subject: fm.subject || activeClass?.subject || "综合",
+          knowledgePoint: fm.knowledgePoint,
+          questionText: fm.questionText,
+          correctAnswer: fm.correctAnswer || "",
+          errorReasons: fm.errorReasons ?? [],
+          difficulty: fm.difficulty,
+          studentRatio: fm.studentRatio,
+          mistakeCount: fm.mistakeCount,
+        }))}
+      />
+
       <Sheet open={libraryOpen} onOpenChange={setLibraryOpen}>
         <SheetContent
           side="right"

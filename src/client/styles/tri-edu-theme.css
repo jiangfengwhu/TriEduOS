@@ -660,6 +660,79 @@
   .lesson-rich-prose s {
     text-decoration: line-through;
   }
+
+  /* 跨角色 A4 错题巩固卷与全班讲评卷专用打印隔离样式 */
+  body.printing-worksheet > #root {
+    display: none !important;
+  }
+
+  body.printing-worksheet > .worksheet-print-portal {
+    display: block !important;
+    width: 100% !important;
+    background: #ffffff !important;
+    color: #111111 !important;
+  }
+
+  .worksheet-print-sheet {
+    width: 100%;
+    color: #111111 !important;
+    background: #ffffff !important;
+    font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", serif;
+    font-size: 11pt;
+    line-height: 1.65;
+  }
+
+  .worksheet-print-header {
+    border-bottom: 2px solid #111111;
+    padding-bottom: 8pt;
+    margin-bottom: 14pt;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .worksheet-print-title {
+    margin: 0 0 6pt;
+    font-size: 16pt;
+    font-weight: 700;
+    color: #000000 !important;
+  }
+
+  .worksheet-print-meta {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 6pt 14pt;
+    font-size: 9.5pt;
+    color: #333333 !important;
+  }
+
+  .worksheet-question-item {
+    margin-bottom: 14pt;
+    padding-bottom: 10pt;
+    border-bottom: 1px dashed #cccccc;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .worksheet-answer-sheet {
+    break-before: page;
+    page-break-before: always;
+    padding-top: 4pt;
+  }
+
+  .worksheet-answer-item {
+    margin-bottom: 10pt;
+    padding: 8pt 10pt;
+    border: 1px solid #d4d4d4;
+    border-radius: 3pt;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
 }
+
+.worksheet-print-portal {
+  display: none;
+}
+
 
 
