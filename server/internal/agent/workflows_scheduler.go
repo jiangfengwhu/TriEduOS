@@ -11,8 +11,10 @@ import (
 	"time"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
 )
 
 const (
@@ -115,6 +117,17 @@ func (s *RuntimeService) StartWorkflowSchedulerLoop(ctx context.Context, interva
 
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
+
+		// 启动时幂等补齐存量已绑定家庭的默认每周五 19:00 成长周报计划（不覆盖已有配置）。
+		if s.services != nil && s.services.AuthRepo != nil {
+			bfCtx, bfCancel := context.WithTimeout(baseCtx, 15*time.Second)
+			if createdCount, bfErr := s.services.AuthRepo.EnsureDefaultParentWeeklyWorkflowsBackfill(bfCtx, time.Now().UTC()); bfErr != nil {
+				slog.WarnContext(bfCtx, "parent_weekly_workflow_backfill_failed", slog.String("error", bfErr.Error()))
+			} else if createdCount > 0 {
+				slog.InfoContext(bfCtx, "parent_weekly_workflow_backfill_completed", slog.Int64("created", createdCount))
+			}
+			bfCancel()
+		}
 
 		for {
 			select {
@@ -367,6 +380,18 @@ func (s *RuntimeService) processSingleDueWorkflow(ctx context.Context, wf workfl
 	handedOff = true
 
 	wfItem := mapWorkflowRow(wf)
+
+	// 家长每周成长周报工作流在 AISvc 可用时直接调用 GenerateParentWeeklyReport 幂等持久化写入 parent_weekly_reports 并发送温和送达通知。
+	if wfItem.TemplateType == TemplateParentWeeklyGrowthBrief &&
+		s.services != nil && s.services.AISvc != nil &&
+		wfItem.StudentID != nil && strings.TrimSpace(*wfItem.StudentID) != "" {
+		studentID := strings.TrimSpace(*wfItem.StudentID)
+		_ = s.repo.updateWorkflowRunRecord(ctx, wfRunID, "running", nil, nil, nil, nil)
+		_ = s.repo.updateWorkflowLastRun(ctx, wf.ID, now, "running", nil, nil, nil)
+		s.scheduleParentWeeklyReportWorkflow(wf, wfRunID, owner, studentID, combinedRelease)
+		return true
+	}
+
 	execOpts := RunExecutionOptions{
 		AllowFallback: true,
 		AgentContext:  buildWorkflowAgentContext(wfItem),
@@ -391,6 +416,115 @@ func (s *RuntimeService) processSingleDueWorkflow(ctx context.Context, wf workfl
 
 	s.ScheduleRunWithSlot(created.Run.ID, owner, execOpts, combinedRelease)
 	return true
+}
+
+func (s *RuntimeService) scheduleParentWeeklyReportWorkflow(
+	wf workflowRow,
+	wfRunID string,
+	owner *auth.AuthUser,
+	studentID string,
+	release func(),
+) {
+	baseCtx := s.baseCtx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	s.wg.Add(1)
+	observability.SafeGo(baseCtx, "agent_parent_weekly_report_workflow", observability.ErrorRecorderFunc(func(recCtx context.Context, rec observability.ServerErrorRecord) {
+		if r := observability.DefaultErrorRecorder(); r != nil {
+			r.RecordBackendError(recCtx, rec)
+		}
+	}), func() {
+		defer s.wg.Done()
+		if release != nil {
+			defer release()
+		}
+		runCtx, cancel := context.WithTimeout(baseCtx, 90*time.Second)
+		defer cancel()
+
+		report, err := s.executeParentWeeklyReportPersistence(runCtx, owner, studentID)
+		completedAt := time.Now().UTC()
+		if err != nil {
+			_, errCode, errMsg := ExtractErrorInfo(err)
+			if errCode == "" {
+				errCode = "WEEKLY_REPORT_GENERATION_FAILED"
+			}
+			if errMsg == "" {
+				errMsg = fmt.Sprintf("自动生成成长周报失败：%v", err)
+			}
+			errCtx, errCancel := context.WithTimeout(context.WithoutCancel(baseCtx), 5*time.Second)
+			defer errCancel()
+			s.handleScheduledTransientFailure(errCtx, wf, wfRunID, errCode, errMsg, completedAt)
+			return
+		}
+
+		updateCtx, updateCancel := context.WithTimeout(context.WithoutCancel(baseCtx), 5*time.Second)
+		defer updateCancel()
+		_ = s.repo.updateWorkflowRunRecord(updateCtx, wfRunID, "completed", nil, nil, nil, nil)
+		_ = s.repo.updateWorkflowLastRun(updateCtx, wf.ID, completedAt, "completed", nil, nil, nil)
+		s.dispatchParentWeeklyReportReadyNotification(updateCtx, owner, studentID, report)
+	})
+}
+
+func (s *RuntimeService) executeParentWeeklyReportPersistence(
+	ctx context.Context,
+	parent *auth.AuthUser,
+	studentID string,
+) (repository.ParentWeeklyReportItem, error) {
+	locale := "zh-CN"
+	if parent != nil && strings.EqualFold(strings.TrimSpace(parent.PreferredLocale), "en") {
+		locale = "en"
+	}
+	return s.services.AISvc.GenerateParentWeeklyReport(ctx, parent, studentID, service.GenerateWeeklyReportInput{
+		RequestProviderConfig: ai.RequestProviderConfig{
+			Locale: locale,
+		},
+	})
+}
+
+func (s *RuntimeService) dispatchParentWeeklyReportReadyNotification(
+	ctx context.Context,
+	parent *auth.AuthUser,
+	studentID string,
+	report repository.ParentWeeklyReportItem,
+) {
+	if s == nil || s.repo == nil || s.repo.pool == nil || parent == nil {
+		return
+	}
+	sid := strings.TrimSpace(studentID)
+	var childPtr *string
+	if sid != "" {
+		childPtr = &sid
+	}
+	var entityPtr *string
+	if strings.TrimSpace(report.ID) != "" {
+		rid := strings.TrimSpace(report.ID)
+		entityPtr = &rid
+	}
+	period := strings.TrimSpace(report.WeekStart)
+	if end := strings.TrimSpace(report.WeekEnd); end != "" && end != period {
+		period = fmt.Sprintf("%s ~ %s", period, end)
+	}
+	bodyZh := "本周成长周报已自动为您印制完成，包含孩子本周出勤、作业进展、亮点记录与家庭陪伴小建议，点击即可查看。"
+	bodyEn := "This week's growth report is ready with attendance, assignment progress, highlights, and gentle home tips. Tap to view."
+	if period != "" {
+		bodyZh = fmt.Sprintf("统计周期 %s 的成长周报已自动为您印制完成，包含本周亮点记录与家庭陪伴小建议，点击即可查看。", period)
+		bodyEn = fmt.Sprintf("Your child's growth report for %s is ready with weekly highlights and gentle home tips. Tap to view.", period)
+	}
+	repository.DispatchNotifications(ctx, s.repo.pool, []repository.NotificationInput{{
+		SchoolID:       parent.SchoolID,
+		UserID:         parent.ID,
+		Role:           "parent",
+		Category:       "agent",
+		Severity:       "info",
+		Title:          "孩子本周成长周报已生成",
+		TitleEn:        "Weekly Child Growth Report Ready",
+		Body:           bodyZh,
+		BodyEn:         bodyEn,
+		TargetView:     "weekly-reports",
+		TargetEntityID: entityPtr,
+		ChildStudentID: childPtr,
+	}})
 }
 
 func onceCombineReleases(fns ...func()) func() {

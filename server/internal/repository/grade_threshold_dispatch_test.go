@@ -35,23 +35,47 @@ func TestApplyGradeThresholdAlert_成绩预警阈值判定(t *testing.T) {
 	score80 := 80.0
 	score85 := 85.0
 
-	t.Run("低于阈值时升级为 warning 并附加中英文低分预警前缀", func(t *testing.T) {
+	t.Run("学生与教师角色低于阈值时升级为 warning 并附加中英文低分预警前缀", func(t *testing.T) {
+		for _, role := range []string{"student", "teacher"} {
+			in := NotificationInput{
+				Role:            role,
+				Category:        "grade",
+				Severity:        "info",
+				Title:           "作业已批改：数学测验（36/50 分）",
+				TitleEn:         "Assignment Graded: Math Quiz (36/50)",
+				NormalizedScore: &score72,
+			}
+			got := applyGradeThresholdAlert(in, userNotifPrefRow{enableGrade: 1, gradeThreshold: 80})
+			if got.Severity != "warning" {
+				t.Fatalf("role=%s 低于阈值应升级为 warning，实际为 %q", role, got.Severity)
+			}
+			if !strings.HasPrefix(got.Title, lowScoreAlertPrefixZh) {
+				t.Fatalf("role=%s 中文标题缺少低分预警前缀：%q", role, got.Title)
+			}
+			if !strings.HasPrefix(got.TitleEn, lowScoreAlertPrefixEn) {
+				t.Fatalf("role=%s 英文标题缺少低分预警前缀：%q", role, got.TitleEn)
+			}
+		}
+	})
+
+	t.Run("家长角色低于阈值时禁止拼接低分预警前缀且保持 info 温和级别", func(t *testing.T) {
 		in := NotificationInput{
+			Role:            "parent",
 			Category:        "grade",
 			Severity:        "info",
-			Title:           "孩子成绩更新：数学测验（36/50 分）",
-			TitleEn:         "Grade Update: Math Quiz (36/50)",
+			Title:           "孩子成长陪伴提醒：数学测验 发现可巩固方向",
+			TitleEn:         "Growth Companion Note: Math Quiz — Focus Area Spotted",
 			NormalizedScore: &score72,
 		}
 		got := applyGradeThresholdAlert(in, userNotifPrefRow{enableGrade: 1, gradeThreshold: 80})
-		if got.Severity != "warning" {
-			t.Fatalf("低于阈值应升级为 warning，实际为 %q", got.Severity)
+		if got.Severity != "info" {
+			t.Fatalf("家长角色低于阈值应保持 info，实际为 %q", got.Severity)
 		}
-		if !strings.HasPrefix(got.Title, lowScoreAlertPrefixZh) {
-			t.Fatalf("中文标题缺少低分预警前缀：%q", got.Title)
+		if strings.HasPrefix(got.Title, lowScoreAlertPrefixZh) || strings.Contains(got.Title, lowScoreAlertPrefixZh) {
+			t.Fatalf("家长角色不应拼接中文低分预警前缀：%q", got.Title)
 		}
-		if !strings.HasPrefix(got.TitleEn, lowScoreAlertPrefixEn) {
-			t.Fatalf("英文标题缺少低分预警前缀：%q", got.TitleEn)
+		if strings.HasPrefix(got.TitleEn, lowScoreAlertPrefixEn) || strings.Contains(got.TitleEn, lowScoreAlertPrefixEn) {
+			t.Fatalf("家长角色不应拼接英文低分预警前缀：%q", got.TitleEn)
 		}
 	})
 
@@ -174,33 +198,33 @@ func TestDispatchNotifications_GradeThresholdAndQuietHours_PG(t *testing.T) {
 
 	DispatchNotifications(ctx, pool, []NotificationInput{
 		{
-			SchoolID: schoolID, UserID: parentAlertID, Role: "parent",
+			SchoolID: schoolID, UserID: parentAlertID, Role: "student",
 			Category: "grade", Severity: "info",
-			Title: "孩子成绩更新：单元测验（36/50 分）", TitleEn: "Grade Update: Unit Quiz (36/50)",
+			Title: "作业成绩更新：单元测验（36/50 分）", TitleEn: "Grade Update: Unit Quiz (36/50)",
 			Body: "低分测试", BodyEn: "Low score test", NormalizedScore: score72,
 		},
 		{
-			SchoolID: schoolID, UserID: parentAlertID, Role: "parent",
+			SchoolID: schoolID, UserID: parentAlertID, Role: "student",
 			Category: "grade", Severity: "info",
-			Title: "孩子成绩更新：阶段测验（85/100 分）", TitleEn: "Grade Update: Stage Quiz (85/100)",
+			Title: "作业成绩更新：阶段测验（85/100 分）", TitleEn: "Grade Update: Stage Quiz (85/100)",
 			Body: "高分测试", BodyEn: "High score test", NormalizedScore: score85,
 		},
 		{
-			SchoolID: schoolID, UserID: parentAlertID, Role: "parent",
+			SchoolID: schoolID, UserID: parentAlertID, Role: "student",
 			Category: "grade", Severity: "info",
-			Title: "孩子成绩更新：无满分项（10/0 分）", TitleEn: "Grade Update: Zero Max (10/0)",
+			Title: "作业成绩更新：无满分项（10/0 分）", TitleEn: "Grade Update: Zero Max (10/0)",
 			Body: "除零防护", BodyEn: "Divide by zero guard", NormalizedScore: scoreZeroMax,
 		},
 		{
 			SchoolID: schoolID, UserID: parentDisabledID, Role: "parent",
 			Category: "grade", Severity: "info",
-			Title: "孩子成绩更新：已关闭开关（50/100 分）", TitleEn: "Grade Update: Disabled (50/100)",
+			Title: "孩子成长陪伴提醒：已关闭开关", TitleEn: "Growth Companion Note: Disabled",
 			Body: "不应派发", BodyEn: "Should skip", NormalizedScore: score72,
 		},
 		{
 			SchoolID: schoolID, UserID: parentQuietID, Role: "parent",
 			Category: "grade", Severity: "info",
-			Title: "孩子成绩更新：免打扰低分（36/50 分）", TitleEn: "Grade Update: Quiet Low (36/50)",
+			Title: "孩子成长陪伴提醒：免打扰低分", TitleEn: "Growth Companion Note: Quiet Low",
 			Body: "免打扰测试", BodyEn: "Quiet test", NormalizedScore: score72,
 		},
 	})
@@ -258,14 +282,14 @@ func TestDispatchNotifications_GradeThresholdAndQuietHours_PG(t *testing.T) {
 		t.Fatalf("enable_grade_alerts=0 时不应派发通知，实际=%d", disabledCount)
 	}
 
-	// 校验 parentQuietID：免打扰时段内仍升级为 warning，但 is_silent=1
+	// 校验 parentQuietID：家长角色免打扰时段内保持 info、无低分预警前缀，且 is_silent=1
 	var quietSev, quietTitle string
 	var quietSilent int
 	if err := pool.QueryRow(ctx, `SELECT severity, title, is_silent FROM notifications WHERE user_id = $1 LIMIT 1`, parentQuietID).Scan(&quietSev, &quietTitle, &quietSilent); err != nil {
 		t.Fatalf("query parentQuietID notification: %v", err)
 	}
-	if quietSev != "warning" || !strings.HasPrefix(quietTitle, lowScoreAlertPrefixZh) || quietSilent != 1 {
-		t.Fatalf("免打扰时段低分通知期望 severity=warning, prefix=【低分预警】, is_silent=1，实际 sev=%q title=%q silent=%d", quietSev, quietTitle, quietSilent)
+	if quietSev != "info" || strings.HasPrefix(quietTitle, lowScoreAlertPrefixZh) || quietSilent != 1 {
+		t.Fatalf("家长免打扰时段低分通知期望 severity=info, 无低分预警前缀, is_silent=1，实际 sev=%q title=%q silent=%d", quietSev, quietTitle, quietSilent)
 	}
 }
 
@@ -435,15 +459,15 @@ func TestDispatchNotifications_DefaultPreferencesFallback_PG(t *testing.T) {
 
 	DispatchNotifications(ctx, pool, []NotificationInput{
 		{
-			SchoolID: schoolID, UserID: parentNoPrefID, Role: "parent",
+			SchoolID: schoolID, UserID: parentNoPrefID, Role: "student",
 			Category: "grade", Severity: "info",
-			Title: "孩子成绩更新：数学测验（35/50 分）", TitleEn: "Grade Update: Math Quiz (35/50)",
+			Title: "作业成绩更新：数学测验（35/50 分）", TitleEn: "Grade Update: Math Quiz (35/50)",
 			Body: "低分测试", BodyEn: "Low score", NormalizedScore: score70,
 		},
 		{
-			SchoolID: schoolID, UserID: parentNoPrefID, Role: "parent",
+			SchoolID: schoolID, UserID: parentNoPrefID, Role: "student",
 			Category: "grade", Severity: "info",
-			Title: "孩子成绩更新：语文测验（75/100 分）", TitleEn: "Grade Update: Chinese Quiz (75/100)",
+			Title: "作业成绩更新：语文测验（75/100 分）", TitleEn: "Grade Update: Chinese Quiz (75/100)",
 			Body: "达标测试", BodyEn: "At threshold", NormalizedScore: score75,
 		},
 	})

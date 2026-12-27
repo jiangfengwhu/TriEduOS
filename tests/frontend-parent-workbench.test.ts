@@ -9,6 +9,7 @@ import { ParentTimetableNoticesView } from "../src/client/features/parent/Parent
 import {
   formatWeeklyReportSubtitlePeriod,
   ParentWeeklyReportView,
+  resolveAutoWeeklyReportMode,
 } from "../src/client/features/parent/ParentWeeklyReportView";
 import {
   formatShortDay,
@@ -614,5 +615,33 @@ describe("Wave 50C：周报趋势空态引导、同日结束日期去重与跨�
     expect(messagesSrc).toContain("setSelectedTeacherId(null)");
     expect(messagesSrc).toContain('setDraft("")');
     expect(messagesSrc).toContain("[activeChild.studentId]");
+  });
+
+  it("Wave 53D：ParentWeeklyReportView 展示自动成长周报状态条（周五/周日/关闭）并保留手动生成入口", () => {
+    expect(resolveAutoWeeklyReportMode(null, false)).toBe("friday");
+    expect(resolveAutoWeeklyReportMode(null, true)).toBe("off");
+    expect(resolveAutoWeeklyReportMode({ enabled: false, cronExpr: "0 19 * * 5" }, true)).toBe("off");
+    expect(resolveAutoWeeklyReportMode({ enabled: true, cronExpr: "0 19 * * 5" }, true)).toBe("friday");
+    expect(resolveAutoWeeklyReportMode({ enabled: true, cronExpr: "0 19 * * 0" }, true)).toBe("sunday");
+
+    const child = createMockChild("stu_auto", "林小满", "初二(1)班");
+    const emptyHtml = renderToStaticMarkup(
+      createElement(SandboxProvider, {
+        isSandbox: false,
+        onUpgradeToAuth: () => {},
+        children: createElement(ParentWeeklyReportView, {
+          activeChild: child,
+          reports: [],
+        }),
+      }),
+    );
+
+    expect(emptyHtml).toContain('data-testid="weekly-report-auto-schedule-bar"');
+    expect(emptyHtml).toContain('data-testid="weekly-report-auto-friday"');
+    expect(emptyHtml).toContain('data-testid="weekly-report-auto-sunday"');
+    expect(emptyHtml).toContain('data-testid="weekly-report-auto-off"');
+    expect(emptyHtml).toContain("每周五 19:00");
+    expect(emptyHtml).toContain("每周日 19:00");
+    expect(emptyHtml).toContain("生成本周成长周报");
   });
 });

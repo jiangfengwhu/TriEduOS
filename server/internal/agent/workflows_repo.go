@@ -369,6 +369,7 @@ func (r *runtimeRepo) updateWorkflowLastRun(
 		    last_run_id = COALESCE($3, last_run_id),
 		    last_session_id = COALESCE($4, last_session_id),
 		    last_error_message = $5,
+		    consecutive_failures = CASE WHEN $2 = 'completed' THEN 0 ELSE consecutive_failures END,
 		    updated_at = NOW()
 		WHERE id = $6`,
 		lastRunAt.UTC(), status, runID, sessionID, errMsg, workflowID,
