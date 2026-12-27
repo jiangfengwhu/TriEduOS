@@ -23,7 +23,6 @@ import type {
   StudentChapterProgressItem,
   TextbookAnnotationItem,
   TextbookChapterNode,
-  TextbookDocumentDetailResponse,
   TextbookSummary,
   WorkbenchTextbookItem,
 } from "@shared/types";
@@ -35,12 +34,21 @@ import {
   fetchTextbookDetail,
   fetchTextbooks,
   fetchWorkbenchTextbooks,
-  openBuiltinTextbookReaderApi,
   registerAndParseDocumentApi,
   removeWorkbenchTextbook,
   updateStudentChapterProgress,
   uploadStorageFile,
 } from "@/api";
+import {
+  fetchDocumentChunksApi,
+  isAbortError,
+  mergeChunksIntoPageCache,
+  mergeOcrResponseIntoPageCache,
+  openBuiltinTextbookReaderLightApi,
+  type DocumentOcrPageLightResponse,
+  type LightweightDocumentDetailResponse,
+  type PageChunkCache,
+} from "@/lib/textbook-chunks-api";
 import { streamContextualAIChat } from "@/core";
 import { Badge } from "@/components/ui/badge";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
@@ -241,8 +249,29 @@ export function StudentTextbooksView() {
   const [chapterProgress, setChapterProgress] = useState<
     Record<string, StudentChapterProgressItem>
   >({});
-  const [docDetail, setDocDetail] = useState<TextbookDocumentDetailResponse | null>(null);
+  const [docDetail, setDocDetail] = useState<LightweightDocumentDetailResponse | null>(null);
   const [annotations, setAnnotations] = useState<TextbookAnnotationItem[]>([]);
+  const [pageChunkCache, setPageChunkCache] = useState<PageChunkCache>({});
+  const [chunkLoadingPage, setChunkLoadingPage] = useState<number | null>(null);
+  const chunkAbortRef = useRef<AbortController | null>(null);
+  const pageChunkCacheRef = useRef<PageChunkCache>({});
+
+  useEffect(() => {
+    pageChunkCacheRef.current = pageChunkCache;
+  }, [pageChunkCache]);
+
+  const abortPendingChunkFetch = useCallback(() => {
+    if (chunkAbortRef.current) {
+      chunkAbortRef.current.abort();
+      chunkAbortRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      abortPendingChunkFetch();
+    };
+  }, [abortPendingChunkFetch]);
 
   // Reader toolbar state
   const [currentPage, setCurrentPage] = useState(1);
@@ -336,17 +365,21 @@ export function StudentTextbooksView() {
   };
 
   const handleOpenReader = async (book: TextbookSummary) => {
+    abortPendingChunkFetch();
     setActiveBook(book);
     setReaderLoading(true);
     setCurrentPage(1);
     setPageInput("1");
     setZoom(100);
     setSelectedExcerpt("");
+    setPageChunkCache({});
+    pageChunkCacheRef.current = {};
+    setChunkLoadingPage(null);
     try {
       const [detailRes, progRes, readerRes] = await Promise.allSettled([
         fetchTextbookDetail(book.id),
         fetchStudentTextbookProgress(book.id),
-        openBuiltinTextbookReaderApi(book.id),
+        openBuiltinTextbookReaderLightApi(book.id, { includeChunks: false }),
       ]);
       if (detailRes.status === "fulfilled") {
         setChapters(detailRes.value.chapters ?? []);
@@ -357,6 +390,11 @@ export function StudentTextbooksView() {
       if (readerRes.status === "fulfilled") {
         setDocDetail(readerRes.value);
         setAnnotations(readerRes.value.annotations ?? []);
+        if (readerRes.value.chunks && readerRes.value.chunks.length > 0) {
+          const seeded = mergeChunksIntoPageCache({}, 1, readerRes.value.chunks);
+          pageChunkCacheRef.current = seeded;
+          setPageChunkCache(seeded);
+        }
       } else {
         setDocDetail(null);
         setAnnotations([]);
@@ -366,12 +404,81 @@ export function StudentTextbooksView() {
     }
   };
 
+  // 元数据优先打开后，按当前页码懒加载对应分块，翻页时通过 AbortController 取消过期请求
+  useEffect(() => {
+    const docId = docDetail?.document?.id;
+    if (!activeBook || !docId || readerLoading) {
+      return;
+    }
+    if (Object.prototype.hasOwnProperty.call(pageChunkCacheRef.current, currentPage)) {
+      return;
+    }
+    abortPendingChunkFetch();
+    const controller = new AbortController();
+    chunkAbortRef.current = controller;
+    setChunkLoadingPage(currentPage);
+
+    void fetchDocumentChunksApi(docId, { page: currentPage, limit: 10 }, controller.signal)
+      .then((res) => {
+        if (controller.signal.aborted) return;
+        setPageChunkCache((prev) => {
+          const updated = mergeChunksIntoPageCache(prev, currentPage, res.chunks ?? []);
+          pageChunkCacheRef.current = updated;
+          return updated;
+        });
+        if (typeof res.chunkCount === "number" && res.chunkCount > 0) {
+          setDocDetail((prev) =>
+            prev && (prev.chunkCount ?? 0) < res.chunkCount
+              ? { ...prev, chunkCount: res.chunkCount }
+              : prev,
+          );
+        }
+      })
+      .catch((err) => {
+        if (controller.signal.aborted || isAbortError(err)) return;
+        setPageChunkCache((prev) => {
+          if (Object.prototype.hasOwnProperty.call(prev, currentPage)) return prev;
+          const fallback = { ...prev, [currentPage]: null };
+          pageChunkCacheRef.current = fallback;
+          return fallback;
+        });
+      })
+      .finally(() => {
+        if (chunkAbortRef.current === controller) {
+          chunkAbortRef.current = null;
+        }
+        setChunkLoadingPage((p) => (p === currentPage ? null : p));
+      });
+  }, [activeBook, docDetail?.document?.id, currentPage, readerLoading, abortPendingChunkFetch]);
+
+  // 逐页 OCR 完成后增量写回当前页缓存与文档元数据，不重新拉取全本分块
+  const applyOcrPageResponse = useCallback(
+    (ocrRes: DocumentOcrPageLightResponse) => {
+      setDocDetail((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          document: ocrRes.document ?? prev.document,
+          chunkCount: ocrRes.chunkCount ?? prev.chunkCount,
+        };
+      });
+      setPageChunkCache((prev) => {
+        const updated = mergeOcrResponseIntoPageCache(prev, ocrRes, currentPage);
+        pageChunkCacheRef.current = updated;
+        return updated;
+      });
+    },
+    [currentPage],
+  );
+  void applyOcrPageResponse;
+
   const flatChapters = useMemo(() => flattenChapters(chapters), [chapters]);
   const totalPages = Math.max(
     1,
-    docDetail?.document?.pageCount ??
-      docDetail?.chunks?.length ??
-      flatChapters.length ??
+    docDetail?.document?.pageCount ||
+      docDetail?.chunkCount ||
+      docDetail?.chunks?.length ||
+      flatChapters.length ||
       12,
   );
 
@@ -466,9 +573,12 @@ export function StudentTextbooksView() {
   );
 
   const activeChunk = useMemo(() => {
+    if (Object.prototype.hasOwnProperty.call(pageChunkCache, currentPage)) {
+      return pageChunkCache[currentPage] ?? null;
+    }
     const chunks = docDetail?.chunks ?? [];
-    return chunks.find((c) => c.pageNumber === currentPage) ?? chunks[currentPage - 1] ?? null;
-  }, [currentPage, docDetail?.chunks]);
+    return chunks.find((c) => c.pageNumber === currentPage) ?? null;
+  }, [currentPage, docDetail?.chunks, pageChunkCache]);
 
   const activeChapter = useMemo(() => {
     return (
@@ -517,7 +627,10 @@ export function StudentTextbooksView() {
               type="button"
               size="sm"
               variant="ghost"
-              onClick={() => setActiveBook(null)}
+              onClick={() => {
+                abortPendingChunkFetch();
+                setActiveBook(null);
+              }}
             >
               <ArrowLeft className="size-4" />
               <span>返回书架</span>
@@ -655,7 +768,11 @@ export function StudentTextbooksView() {
                         `${activeBook.titleZh} — 第 ${currentPage} 页`}
                     </h2>
 
-                    {activeChunk?.content ? (
+                    {chunkLoadingPage === currentPage && !activeChunk ? (
+                      <p className="text-sm text-ink-muted">
+                        正在按页加载第 {currentPage} 页教材内容...
+                      </p>
+                    ) : activeChunk?.content ? (
                       <p className="whitespace-pre-wrap">{activeChunk.content}</p>
                     ) : (
                       <div className="space-y-4">

@@ -1313,13 +1313,70 @@ func (r *TextbookRepository) GetDocumentByID(ctx context.Context, docID string) 
 	return d, nil
 }
 
+type DocumentChunksQuery struct {
+	Page      int
+	PageStart int
+	PageEnd   int
+	Limit     int
+	Offset    int
+}
+
+func buildDocumentChunksWhereClause(docID string, q DocumentChunksQuery) (string, []any, int) {
+	conds := []string{"document_id = $1"}
+	args := []any{docID}
+	idx := 2
+	if q.Page > 0 {
+		conds = append(conds, fmt.Sprintf("page_number = $%d", idx))
+		args = append(args, q.Page)
+		idx++
+	} else {
+		if q.PageStart > 0 {
+			conds = append(conds, fmt.Sprintf("page_number >= $%d", idx))
+			args = append(args, q.PageStart)
+			idx++
+		}
+		if q.PageEnd > 0 {
+			conds = append(conds, fmt.Sprintf("page_number <= $%d", idx))
+			args = append(args, q.PageEnd)
+			idx++
+		}
+	}
+	return strings.Join(conds, " AND "), args, idx
+}
+
+func buildListDocumentChunksQuery(docID string, q DocumentChunksQuery) (string, []any) {
+	whereClause, args, idx := buildDocumentChunksWhereClause(docID, q)
+	var b strings.Builder
+	b.WriteString(`SELECT id, document_id, chunk_index, page_number, chapter_id, heading, content, notes_text, is_ocr, created_at
+		 FROM textbook_document_chunks WHERE `)
+	b.WriteString(whereClause)
+	if q.Page > 0 || q.PageStart > 0 || q.PageEnd > 0 {
+		b.WriteString(` ORDER BY page_number ASC, chunk_index ASC`)
+	} else {
+		b.WriteString(` ORDER BY chunk_index ASC`)
+	}
+	if q.Limit > 0 {
+		fmt.Fprintf(&b, ` LIMIT $%d`, idx)
+		args = append(args, q.Limit)
+		idx++
+	}
+	if q.Offset > 0 {
+		fmt.Fprintf(&b, ` OFFSET $%d`, idx)
+		args = append(args, q.Offset)
+	}
+	return b.String(), args
+}
+
 func (r *TextbookRepository) ListDocumentChunks(ctx context.Context, docID string) ([]DocumentChunkItem, error) {
-	rows, err := r.pool.Query(
-		ctx,
-		`SELECT id, document_id, chunk_index, page_number, chapter_id, heading, content, notes_text, is_ocr, created_at
-		 FROM textbook_document_chunks WHERE document_id = $1 ORDER BY chunk_index ASC`,
-		docID,
-	)
+	return r.ListDocumentChunksFiltered(ctx, docID, DocumentChunksQuery{})
+}
+
+func (r *TextbookRepository) ListDocumentChunksFiltered(ctx context.Context, docID string, q DocumentChunksQuery) ([]DocumentChunkItem, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	query, args := buildListDocumentChunksQuery(docID, q)
+	rows, err := r.pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, apierror.Internal("Failed to load document chunks")
 	}
@@ -1337,6 +1394,23 @@ func (r *TextbookRepository) ListDocumentChunks(ctx context.Context, docID strin
 		}
 	}
 	return chunks, nil
+}
+
+func (r *TextbookRepository) CountDocumentChunks(ctx context.Context, docID string, q DocumentChunksQuery) (int, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return 0, err
+	}
+	whereClause, args, _ := buildDocumentChunksWhereClause(docID, q)
+	var total int
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT COUNT(*)::int FROM textbook_document_chunks WHERE `+whereClause,
+		args...,
+	).Scan(&total)
+	if err != nil {
+		return 0, apierror.Internal("Failed to count document chunks")
+	}
+	return total, nil
 }
 
 func (r *TextbookRepository) ListDocumentAnnotations(ctx context.Context, docID string, user *auth.AuthUser) ([]DocumentAnnotationItem, error) {

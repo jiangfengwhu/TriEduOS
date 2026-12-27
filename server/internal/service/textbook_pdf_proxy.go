@@ -1033,6 +1033,10 @@ func (s *TextbookService) IndexBuiltinTextbookDocument(ctx context.Context, docI
 // When the PDF is already cached locally and not yet indexed, it schedules non-blocking background
 // text extraction and chapter-bound RAG chunking so first-screen latency stays under 500ms.
 func (s *TextbookService) OpenBuiltinTextbookReader(ctx context.Context, user *auth.AuthUser, textbookID string) (map[string]any, error) {
+	return s.OpenBuiltinTextbookReaderWithOptions(ctx, user, textbookID, DocumentDetailOptions{})
+}
+
+func (s *TextbookService) OpenBuiltinTextbookReaderWithOptions(ctx context.Context, user *auth.AuthUser, textbookID string, opts DocumentDetailOptions) (map[string]any, error) {
 	if user == nil {
 		return nil, apierror.Unauthorized("UNAUTHORIZED", "Authentication required")
 	}
@@ -1088,7 +1092,7 @@ func (s *TextbookService) OpenBuiltinTextbookReader(ctx context.Context, user *a
 		}
 	}
 
-	detail, err := s.GetDocumentDetail(ctx, user, docID)
+	detail, err := s.GetDocumentDetailWithOptions(ctx, user, docID, opts)
 	if err != nil {
 		return nil, err
 	}

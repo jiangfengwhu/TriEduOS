@@ -19,8 +19,17 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/storage"
 )
 
+type documentReadStore interface {
+	GetDocumentByID(ctx context.Context, docID string) (*repository.TextbookDocumentItem, error)
+	ListDocumentChunks(ctx context.Context, docID string) ([]repository.DocumentChunkItem, error)
+	ListDocumentChunksFiltered(ctx context.Context, docID string, q repository.DocumentChunksQuery) ([]repository.DocumentChunkItem, error)
+	CountDocumentChunks(ctx context.Context, docID string, q repository.DocumentChunksQuery) (int, error)
+	ListDocumentAnnotations(ctx context.Context, docID string, user *auth.AuthUser) ([]repository.DocumentAnnotationItem, error)
+}
+
 type TextbookService struct {
 	repo             *repository.TextbookRepository
+	docReadStore     documentReadStore
 	classRepo        *repository.ClassRepository
 	store            storage.Store
 	mistakeIngestor  MistakeIngestor
@@ -37,6 +46,16 @@ type TextbookService struct {
 	extractPDFTextPagesFn func(data []byte, maxPages int) PDFExtractionResult
 	recorderMu            sync.RWMutex
 	errorRecorder         observability.ErrorRecorder
+}
+
+func (s *TextbookService) effectiveDocReadStore() documentReadStore {
+	if s != nil && s.docReadStore != nil {
+		return s.docReadStore
+	}
+	if s != nil && s.repo != nil {
+		return s.repo
+	}
+	return nil
 }
 
 // SetErrorRecorder attaches an optional observability.ErrorRecorder for background
@@ -1244,8 +1263,58 @@ func (s *TextbookService) RegisterAndParseDocument(ctx context.Context, user *au
 	return s.GetDocumentDetail(ctx, user, docID)
 }
 
-func (s *TextbookService) GetDocumentDetail(ctx context.Context, user *auth.AuthUser, docID string) (map[string]any, error) {
-	doc, err := s.repo.GetDocumentByID(ctx, docID)
+const (
+	defaultDocumentChunksLimit = 50
+	maxDocumentChunksLimit     = 200
+)
+
+type DocumentDetailOptions struct {
+	IncludeChunks *bool
+	Page          int
+	PageStart     int
+	PageEnd       int
+	Limit         int
+	Offset        int
+}
+
+type DocumentChunksPageResult struct {
+	DocumentID string                         `json:"documentId"`
+	Chunks     []repository.DocumentChunkItem `json:"chunks"`
+	Total      int                            `json:"total"`
+	ChunkCount int                            `json:"chunkCount"`
+	Page       int                            `json:"page,omitempty"`
+	PageStart  int                            `json:"pageStart,omitempty"`
+	PageEnd    int                            `json:"pageEnd,omitempty"`
+	Limit      int                            `json:"limit,omitempty"`
+	Offset     int                            `json:"offset,omitempty"`
+	HasMore    bool                           `json:"hasMore"`
+}
+
+func normalizeDocumentChunksQuery(q repository.DocumentChunksQuery, applyDefaultLimit bool) (repository.DocumentChunksQuery, error) {
+	if q.Page < 0 || q.PageStart < 0 || q.PageEnd < 0 || q.Limit < 0 || q.Offset < 0 {
+		return repository.DocumentChunksQuery{}, apierror.BadRequest("VALIDATION_ERROR", "Pagination and page filter parameters must be non-negative")
+	}
+	if q.Page == 0 && q.PageStart > 0 && q.PageEnd > 0 && q.PageStart > q.PageEnd {
+		return repository.DocumentChunksQuery{}, apierror.BadRequest("VALIDATION_ERROR", "pageStart must be less than or equal to pageEnd")
+	}
+	if q.Limit > maxDocumentChunksLimit {
+		q.Limit = maxDocumentChunksLimit
+	} else if q.Limit == 0 && applyDefaultLimit {
+		q.Limit = defaultDocumentChunksLimit
+	}
+	return q, nil
+}
+
+// GetDocumentMetadata loads document metadata and verifies tenant/class authorization without querying chunks or annotations.
+func (s *TextbookService) GetDocumentMetadata(ctx context.Context, user *auth.AuthUser, docID string) (*repository.TextbookDocumentItem, error) {
+	if user == nil {
+		return nil, apierror.Unauthorized("UNAUTHORIZED", "Authentication required")
+	}
+	readStore := s.effectiveDocReadStore()
+	if readStore == nil {
+		return nil, apierror.Internal("Document repository is unavailable")
+	}
+	doc, err := readStore.GetDocumentByID(ctx, docID)
 	if err != nil {
 		return nil, err
 	}
@@ -1256,17 +1325,118 @@ func (s *TextbookService) GetDocumentDetail(ctx context.Context, user *auth.Auth
 	if !allowed {
 		return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to view this document")
 	}
-	chunks, err := s.repo.ListDocumentChunks(ctx, docID)
+	return doc, nil
+}
+
+// ListDocumentChunks returns page-filtered or paginated chunks for a document after enforcing tenant/class access control.
+func (s *TextbookService) ListDocumentChunks(ctx context.Context, user *auth.AuthUser, docID string, q repository.DocumentChunksQuery) (DocumentChunksPageResult, error) {
+	if _, err := s.GetDocumentMetadata(ctx, user, docID); err != nil {
+		return DocumentChunksPageResult{}, err
+	}
+	normalized, err := normalizeDocumentChunksQuery(q, true)
+	if err != nil {
+		return DocumentChunksPageResult{}, err
+	}
+	readStore := s.effectiveDocReadStore()
+	filterOnly := repository.DocumentChunksQuery{
+		Page:      normalized.Page,
+		PageStart: normalized.PageStart,
+		PageEnd:   normalized.PageEnd,
+	}
+	total, err := readStore.CountDocumentChunks(ctx, docID, filterOnly)
+	if err != nil {
+		return DocumentChunksPageResult{}, err
+	}
+	chunkCount := total
+	if filterOnly.Page > 0 || filterOnly.PageStart > 0 || filterOnly.PageEnd > 0 {
+		chunkCount, err = readStore.CountDocumentChunks(ctx, docID, repository.DocumentChunksQuery{})
+		if err != nil {
+			return DocumentChunksPageResult{}, err
+		}
+	}
+	chunks, err := readStore.ListDocumentChunksFiltered(ctx, docID, normalized)
+	if err != nil {
+		return DocumentChunksPageResult{}, err
+	}
+	if chunks == nil {
+		chunks = make([]repository.DocumentChunkItem, 0)
+	}
+	return DocumentChunksPageResult{
+		DocumentID: docID,
+		Chunks:     chunks,
+		Total:      total,
+		ChunkCount: chunkCount,
+		Page:       normalized.Page,
+		PageStart:  normalized.PageStart,
+		PageEnd:    normalized.PageEnd,
+		Limit:      normalized.Limit,
+		Offset:     normalized.Offset,
+		HasMore:    normalized.Offset+len(chunks) < total,
+	}, nil
+}
+
+func (s *TextbookService) GetDocumentDetail(ctx context.Context, user *auth.AuthUser, docID string) (map[string]any, error) {
+	return s.GetDocumentDetailWithOptions(ctx, user, docID, DocumentDetailOptions{})
+}
+
+func (s *TextbookService) GetDocumentDetailWithOptions(ctx context.Context, user *auth.AuthUser, docID string, opts DocumentDetailOptions) (map[string]any, error) {
+	doc, err := s.GetDocumentMetadata(ctx, user, docID)
 	if err != nil {
 		return nil, err
 	}
-	annotations, err := s.repo.ListDocumentAnnotations(ctx, docID, user)
+	readStore := s.effectiveDocReadStore()
+	includeChunks := true
+	if opts.IncludeChunks != nil {
+		includeChunks = *opts.IncludeChunks
+	}
+	hasFilter := opts.Page > 0 || opts.PageStart > 0 || opts.PageEnd > 0 || opts.Limit > 0 || opts.Offset > 0
+	var (
+		chunks     []repository.DocumentChunkItem
+		chunkCount int
+	)
+	if !includeChunks {
+		chunkCount, err = readStore.CountDocumentChunks(ctx, docID, repository.DocumentChunksQuery{})
+		if err != nil {
+			return nil, err
+		}
+		chunks = make([]repository.DocumentChunkItem, 0)
+	} else if hasFilter {
+		q, normErr := normalizeDocumentChunksQuery(repository.DocumentChunksQuery{
+			Page:      opts.Page,
+			PageStart: opts.PageStart,
+			PageEnd:   opts.PageEnd,
+			Limit:     opts.Limit,
+			Offset:    opts.Offset,
+		}, false)
+		if normErr != nil {
+			return nil, normErr
+		}
+		chunkCount, err = readStore.CountDocumentChunks(ctx, docID, repository.DocumentChunksQuery{})
+		if err != nil {
+			return nil, err
+		}
+		chunks, err = readStore.ListDocumentChunksFiltered(ctx, docID, q)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		chunks, err = readStore.ListDocumentChunks(ctx, docID)
+		if err != nil {
+			return nil, err
+		}
+		chunkCount = len(chunks)
+	}
+	if chunks == nil {
+		chunks = make([]repository.DocumentChunkItem, 0)
+	}
+	annotations, err := readStore.ListDocumentAnnotations(ctx, docID, user)
 	if err != nil {
 		return nil, err
 	}
 	res := map[string]any{
 		"document":    doc,
 		"chunks":      chunks,
+		"chunkCount":  chunkCount,
 		"annotations": annotations,
 	}
 	if doc.PDFURL != "" {
