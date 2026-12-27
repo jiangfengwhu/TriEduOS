@@ -231,6 +231,36 @@ describe("运维部署、安全头、告警闭环与新版三端 20 入口冒烟
       expect(
         smokeMod.computeSmokeExitCode({ runtimeFailed: 1 }, { failOnContrast: false }),
       ).toBe(1);
+      expect(
+        smokeMod.computeSmokeExitCode(
+          {
+            runtimeFailed: 0,
+            contrastEntriesFailed: 0,
+            contrastUnparseableColorCount: 1,
+          },
+          { failOnContrast: true },
+        ),
+      ).toBe(1);
+      expect(
+        smokeMod.computeSmokeExitCode(
+          {
+            runtimeFailed: 0,
+            contrastEntriesFailed: 0,
+            contrastUnparseableColorCount: 1,
+          },
+          { failOnContrast: false },
+        ),
+      ).toBe(0);
+      expect(
+        smokeMod.computeSmokeExitCode(
+          {
+            runtimeFailed: 0,
+            contrastEntriesFailed: 0,
+            contrastUnparseableColorCount: 0,
+          },
+          { failOnContrast: true },
+        ),
+      ).toBe(0);
 
       const md = smokeMod.buildMarkdownSummary({
         baseUrl: "http://127.0.0.1:8787",

@@ -122,8 +122,8 @@
   --ll-syn-comment: var(--ll-pencil-text);
 }
 
-[data-theme],
-[data-ll-scope] {
+[data-theme]:not([data-theme="dark"]),
+[data-ll-scope]:not(:where([data-theme="dark"], .dark, [data-theme="dark"] *, .dark *)) {
   --background: var(--ll-desk);
   --foreground: var(--ll-ink);
   --card: var(--ll-paper);

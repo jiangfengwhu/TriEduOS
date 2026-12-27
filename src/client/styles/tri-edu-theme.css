@@ -25,7 +25,9 @@
 
 /* Warm charcoal paper dark mode — WCAG 2.1 AA (>= 4.5:1) contrast verified */
 [data-theme="dark"],
-.dark {
+.dark,
+[data-theme="dark"] [data-ll-scope],
+.dark [data-ll-scope] {
   color-scheme: dark;
 
   --ll-desk: #171a19;
