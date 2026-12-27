@@ -16,7 +16,7 @@ export const TabsList = forwardRef<
   <TabsPrimitive.List
     ref={ref}
     className={cn(
-      "inline-flex items-center gap-1 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-1 text-[var(--ink-secondary)]",
+      "inline-flex items-center gap-1 rounded-[var(--ll-radius-control)] border border-[var(--ll-border)] bg-[var(--ll-paper-2)] p-1 text-[var(--ink-secondary)]",
       className,
     )}
     {...props}
@@ -31,11 +31,11 @@ export const TabsTrigger = forwardRef<
   <TabsPrimitive.Trigger
     ref={ref}
     className={cn(
-      "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-transparent px-3 py-1.5 text-xs font-semibold text-[var(--ink-secondary)] transition-colors duration-150",
+      "ll-pressable inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-transparent px-3 py-1.5 text-xs font-semibold text-[var(--ink-secondary)] cursor-pointer",
       "hover:text-[var(--ink-primary)]",
-      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]",
+      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ll-focus)]",
       "disabled:pointer-events-none disabled:opacity-50",
-      "data-[state=active]:border-[var(--surface-border)] data-[state=active]:bg-[var(--surface-card)] data-[state=active]:text-[var(--ink-primary)] data-[state=active]:shadow-2xs",
+      "data-[state=active]:border-[var(--ll-border)] data-[state=active]:bg-[var(--ll-paper-elevated)] data-[state=active]:text-[var(--ink-primary)] data-[state=active]:shadow-[var(--ll-shadow-card)]",
       className,
     )}
     {...props}

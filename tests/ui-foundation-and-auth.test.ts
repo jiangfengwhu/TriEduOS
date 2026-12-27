@@ -76,20 +76,25 @@ describe("UI & Motion Foundation Contracts", () => {
     expect(reducedBlock).toContain(".auth-carousel-progress-fill");
   });
 
-  it("preserves AuthScreen matte Obsidian showcase carousel and existing auth/smoke contracts", () => {
+  it("preserves AuthScreen Looseleaf Teaching Desk showcase carousel and existing auth/smoke contracts", () => {
     const authSrc = fs.readFileSync(
       path.resolve(process.cwd(), "src/client/components/AuthScreen.tsx"),
       "utf8",
     );
-    const css = fs.readFileSync(path.resolve(process.cwd(), "src/client/index.css"), "utf8");
+    const looseleafCss = fs.readFileSync(
+      path.resolve(process.cwd(), "src/client/styles/looseleaf.css"),
+      "utf8",
+    );
 
-    expect(css).toContain("background-color: #09090b;");
-    expect(authSrc).toContain("auth-obsidian-stage");
-    expect(authSrc).toContain("auth-bento-shell");
+    expect(looseleafCss).toContain("--ll-desk: #dce0d8;");
+    expect(looseleafCss).toContain("--ll-desk: #141210;");
+    expect(authSrc).toContain("ll-desk-surface");
+    expect(authSrc).toContain('data-testid="auth-sign-in-slip"');
     expect(authSrc).toContain("previewTeacherTitle");
     expect(authSrc).toContain("previewStudentTitle");
     expect(authSrc).toContain("previewParentTitle");
-    expect(authSrc).toContain("BorderBeam");
+    expect(authSrc).toContain("Paper");
+    expect(authSrc).toContain("Stamp");
     expect(authSrc).toContain("AnimatePresence");
     expect(authSrc).toContain("useReducedMotion");
     expect(authSrc).toContain("SegmentedControl");

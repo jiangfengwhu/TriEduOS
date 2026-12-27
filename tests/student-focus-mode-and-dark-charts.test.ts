@@ -317,15 +317,15 @@ describe("Wave 24-2: Student Focus Isolation, Dark Contrast & Mobile Socratic La
     expect(mistakeSrc).toContain("applyTransientFocus?.(false)");
   });
 
-  it("maintains WCAG AA >= 4.5:1 contrast for dark-mode student --role-primary (#047857) vs --role-primary-ink (#ffffff) while preserving dark --ink-inverse (#09090b)", () => {
+  it("maintains WCAG AA >= 4.5:1 contrast for dark-mode student --role-primary (#2d6b44) vs --role-primary-ink (#ffffff) while preserving dark --ink-inverse (#171411)", () => {
     const css = readSource("src/client/index.css");
     const darkRoot = css.match(/\[data-theme="dark"\]\s*\{([\s\S]*?)\n\}/)?.[1] ?? "";
     const studentDark =
       css.match(/\[data-theme="dark"\]\[data-role="student"\][^{]*\{([\s\S]*?)\n\}/)?.[1] ?? "";
 
-    expect(darkRoot).toContain("--ink-inverse: #09090b;");
+    expect(darkRoot).toContain("--ink-inverse: #171411;");
     expect(darkRoot).toContain("--role-primary-ink: #ffffff;");
-    expect(studentDark).toContain("--role-primary: #047857;");
+    expect(studentDark).toContain("--role-primary: #2d6b44;");
 
     const toLinear = (channel: number) => {
       const c = channel / 255;
@@ -337,7 +337,7 @@ describe("Wave 24-2: Student Focus Isolation, Dark Contrast & Mobile Socratic La
       const b = parseInt(hex.slice(5, 7), 16);
       return 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
     };
-    const ratio = (luminance("#ffffff") + 0.05) / (luminance("#047857") + 0.05);
+    const ratio = (luminance("#ffffff") + 0.05) / (luminance("#2d6b44") + 0.05);
     expect(ratio).toBeGreaterThanOrEqual(4.5);
   });
 

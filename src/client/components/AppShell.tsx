@@ -11,10 +11,14 @@ import {
   Library,
   Lock,
   LogOut,
+  Maximize2,
   Megaphone,
   Menu,
   MessageSquareHeart,
+  Minimize2,
   Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
   School,
   Search,
   SlidersHorizontal,
@@ -46,6 +50,7 @@ import { OVERLAY_FOCUSABLE_SELECTOR, safeScrollIntoView, useFocusTrap } from "..
 import { isEditableShortcutTarget } from "../lib/shortcut-utils";
 import type { GlobalSearchItem } from "../lib/search-api";
 import { useTheme, type AppearanceTheme } from "../theme/context";
+import { useWorkspaceFocusMode } from "../hooks/useWorkspaceFocusMode";
 import { AccountSwitcherSection } from "./AccountSwitcherSection";
 import { NotificationCenterPopover } from "./NotificationCenterPopover";
 import { SandboxReadOnlyBanner } from "./SandboxReadOnlyBanner";
@@ -138,7 +143,9 @@ export function AppShell({
   children,
 }: AppShellProps) {
   const { locale, setLocale, t, pick } = useI18n();
-  const { theme, setTheme } = useTheme();
+  const { theme, setTheme, density, setDensity } = useTheme();
+  const { focusMode, toggleFocusMode } = useWorkspaceFocusMode({ enabled: true });
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const featureFlags = useFeatureFlags(resolveEffectiveFeatureRole(role, authUser.role));
   const showDevShortcutsRef = useRef(featureFlags.showDevShortcuts);
   showDevShortcutsRef.current = featureFlags.showDevShortcuts;
@@ -582,8 +589,8 @@ export function AppShell({
 
   const sidebarContent = (
     <div className="space-y-3">
-      {/* Unified Persona & Navigation Matte Surface */}
-      <div className="k12-card-surface rounded-2xl p-2.5">
+      {/* Looseleaf Notepad Persona & Navigation Directory */}
+      <div className="ll-paper-pad rounded-[var(--ll-radius-paper)] border border-[var(--ll-border)] p-2.5 shadow-[var(--ll-shadow-card)]">
         <div className="flex items-center gap-2.5 px-1.5 py-1">
           <Avatar size="sm" className="border-[var(--role-border)] bg-[var(--role-soft)]">
             <AvatarFallback className="bg-[var(--role-soft)] text-[var(--role-soft-ink)]">
@@ -653,7 +660,7 @@ export function AppShell({
                           onChangeTab(item.id);
                           setMobileMenuOpen(false);
                         }}
-                        className={`flex w-full items-center justify-between gap-2 rounded-xl border px-2.5 py-2 text-left text-[13px] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                        className={`ll-folder-tab flex w-full items-center justify-between gap-2 border px-2.5 py-[var(--ll-space-nav-item-y)] text-left text-[13px] font-medium cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                           active
                             ? navActiveAccent[role]
                             : "border-transparent text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
@@ -708,6 +715,37 @@ export function AppShell({
                 </button>
               );
             })}
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between px-1">
+          <span className="text-xs font-medium text-[var(--ink-muted)]">{t.theme.densityLabel}</span>
+          <div
+            role="group"
+            aria-label={t.theme.densityLabel}
+            className="inline-flex items-center rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] p-0.5 text-xs font-medium"
+          >
+            {(
+              [
+                { id: "calm" as const, label: t.theme.densityCalm },
+                { id: "default" as const, label: t.theme.densityDefault },
+                { id: "compact" as const, label: t.theme.densityCompact },
+              ]
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                aria-pressed={density === opt.id}
+                onClick={() => setDensity(opt.id)}
+                className={`rounded-md px-2 py-0.5 transition ${
+                  density === opt.id
+                    ? "bg-[var(--surface-card)] font-semibold text-[var(--ink-primary)] shadow-2xs"
+                    : "text-[var(--ink-secondary)]"
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
           </div>
         </div>
 
@@ -826,20 +864,37 @@ export function AppShell({
         {t.common.skipToMain}
       </a>
 
-      {/* Top Navigation Bar */}
-      <header className="sticky top-0 z-30 border-b border-[var(--surface-border)] bg-[var(--surface-card)]/95 backdrop-blur-sm">
+      {/* Top Navigation Bar — Looseleaf Paper Masthead */}
+      <header className="sticky top-0 z-30 border-b border-[var(--ll-border)] bg-[var(--ll-paper-pad)]/95 shadow-[var(--ll-shadow-card)] backdrop-blur-sm">
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-2 px-3 py-2.5 sm:gap-3 sm:px-6 sm:py-3">
           <div className="flex shrink-0 items-center gap-2 sm:gap-2.5">
             <button
               ref={menuButtonRef}
               type="button"
               onClick={() => setMobileMenuOpen((v) => !v)}
-              className="shrink-0 rounded-lg p-2 text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] lg:hidden"
+              className="shrink-0 rounded-lg p-2 text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] lg:hidden"
               aria-label={mobileMenuOpen ? t.common.closeMenu : t.common.toggleMenu}
               aria-expanded={mobileMenuOpen}
               aria-controls="mobile-nav-drawer"
             >
               {mobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+            </button>
+
+            {/* Desktop Looseleaf Binder Directory Collapse Toggle */}
+            <button
+              type="button"
+              data-testid="desktop-sidebar-toggle"
+              onClick={() => setSidebarCollapsed((v) => !v)}
+              title={sidebarCollapsed ? t.theme.expandSidebar : t.theme.collapseSidebar}
+              aria-label={sidebarCollapsed ? t.theme.expandSidebar : t.theme.collapseSidebar}
+              aria-pressed={sidebarCollapsed}
+              className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-transparent text-[var(--ink-secondary)] cursor-pointer transition-colors hover:border-[var(--ll-border)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] lg:inline-flex"
+            >
+              {sidebarCollapsed ? (
+                <PanelLeftOpen className="h-4 w-4" />
+              ) : (
+                <PanelLeftClose className="h-4 w-4" />
+              )}
             </button>
 
             <div className="flex shrink-0 items-center gap-2 sm:gap-2.5">
@@ -1023,6 +1078,30 @@ export function AppShell({
               </button>
             </div>
 
+            {/* Global Workspace Focus Mode Toggle (Desktop) */}
+            <button
+              type="button"
+              data-testid="topbar-focus-mode-toggle"
+              onClick={toggleFocusMode}
+              title={focusMode ? t.theme.focusModeExit : t.theme.focusModeEnter}
+              aria-label={focusMode ? t.theme.focusModeExit : t.theme.focusModeEnter}
+              aria-pressed={focusMode}
+              className={`hidden h-8 shrink-0 items-center gap-1.5 rounded-lg border px-2 text-xs font-medium whitespace-nowrap cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] lg:inline-flex ${
+                focusMode
+                  ? "border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
+                  : "border-transparent text-[var(--ink-secondary)] hover:border-[var(--ll-border)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+              }`}
+            >
+              {focusMode ? (
+                <Minimize2 className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <Maximize2 className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span className="hidden 2xl:inline">
+                {focusMode ? t.theme.focusModeExit : t.theme.focusModeEnter}
+              </span>
+            </button>
+
             {/* Notification Center Bell (All 3 Roles, keyed by authUser.id for strict isolation) */}
             <NotificationCenterPopover
               key={authUser.id}
@@ -1125,6 +1204,41 @@ export function AppShell({
                           >
                             <Icon className={`h-3.5 w-3.5 ${active ? activeClass : ""}`} />
                             <span className="truncate">{title}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Visual Density Section */}
+                  <div className="border-b border-[var(--surface-border)] px-3.5 py-2">
+                    <p className="mb-1.5 text-xs font-medium text-[var(--ink-muted)]">
+                      {t.theme.densityLabel}
+                    </p>
+                    <div className="grid grid-cols-3 gap-1">
+                      {(
+                        [
+                          { id: "calm" as const, label: t.theme.densityCalm },
+                          { id: "default" as const, label: t.theme.densityDefault },
+                          { id: "compact" as const, label: t.theme.densityCompact },
+                        ]
+                      ).map((opt) => {
+                        const active = density === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={active}
+                            data-testid={`desktop-density-${opt.id}`}
+                            onClick={() => setDensity(opt.id)}
+                            className={`rounded-lg border px-2 py-1.5 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                              active
+                                ? "border-[var(--role-border)] bg-[var(--role-soft)] font-semibold text-[var(--role-soft-ink)]"
+                                : "border-transparent bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
+                            }`}
+                          >
+                            {opt.label}
                           </button>
                         );
                       })}
@@ -1287,7 +1401,7 @@ export function AppShell({
       {/* Mobile Overlay Backdrop */}
       {mobileMenuOpen && (
         <div
-          className="k12-backdrop-enter fixed inset-0 z-40 bg-slate-950/50 backdrop-blur-xs lg:hidden"
+          className="k12-backdrop-enter fixed inset-0 z-40 bg-black/50 backdrop-blur-xs lg:hidden"
           aria-hidden="true"
           onClick={() => setMobileMenuOpen(false)}
         />
@@ -1295,7 +1409,7 @@ export function AppShell({
 
       {/* Main Layout */}
       <div className="mx-auto flex max-w-[1440px] flex-col gap-5 px-4 py-4 sm:px-6 sm:py-5 lg:flex-row lg:gap-6">
-        {/* Mobile Overlay Drawer / Desktop Static Sidebar */}
+        {/* Mobile Overlay Drawer / Desktop Static Looseleaf Sidebar */}
         <aside
           ref={drawerRef}
           id="mobile-nav-drawer"
@@ -1307,7 +1421,7 @@ export function AppShell({
             mobileMenuOpen
               ? "k12-drawer-enter-left fixed inset-y-0 left-0 z-50 block w-72 max-w-[85vw] overflow-y-auto bg-[var(--surface-canvas)] p-4 shadow-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface-canvas)] lg:animate-none"
               : "hidden"
-          } shrink-0 lg:static lg:z-auto lg:block lg:w-60 xl:w-64 lg:overflow-visible lg:bg-transparent lg:p-0 lg:shadow-none`}
+          } shrink-0 lg:static lg:z-auto ${sidebarCollapsed ? "lg:hidden" : "lg:block lg:w-60 xl:w-64"} lg:overflow-visible lg:bg-transparent lg:p-0 lg:shadow-none`}
         >
           <div className="mb-3 flex items-center justify-between lg:hidden">
             <span className="text-sm font-bold text-[var(--ink-primary)]">{t.brand.name}</span>

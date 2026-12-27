@@ -1,0 +1,387 @@
+/* ==========================================================================
+ * TriEduOS Looseleaf Paper-and-Ink Design System Foundation
+ *
+ * Metaphor: Warm archival looseleaf desk, fountain-pen ink, ruled index cards,
+ * stitched notepad sidebar, sticky notes, and tactile grading stamps.
+ *
+ * Strict invariants:
+ * - Light (day paper & ink) and Dark (warm night desk & deep ink paper) maintain
+ *   100% custom property key parity.
+ * - All foreground/background pairs satisfy WCAG 2.1 AA (>= 4.5:1 normal text).
+ * - Visual density tokens support `calm`, `default` (implicit), and `compact`.
+ * - Reduced motion respects `prefers-reduced-motion: reduce`.
+ * ========================================================================== */
+
+:root,
+[data-theme="light"] {
+  /* Desk & Paper Surfaces */
+  --ll-desk: #dce0d8;
+  --ll-desk-dot: rgba(42, 36, 32, 0.08);
+  --ll-paper: #f8f5ee;
+  --ll-paper-2: #ece6da;
+  --ll-paper-note: #fbf8f1;
+  --ll-paper-index: #fbf6e9;
+  --ll-paper-pad: #f5efe0;
+  --ll-paper-graph: #f4f7ef;
+  --ll-paper-kraft: #dcc8a3;
+  --ll-paper-elevated: #fdfbf6;
+
+  /* Ink Hierarchy (all >= 5.6:1 on --ll-paper) */
+  --ll-ink: #2a2420;
+  --ll-ink-soft: #4a423b;
+  --ll-ink-muted: #5e544b;
+  --ll-ink-faint: #6a6056;
+  --ll-ink-on-dark: #ffffff;
+
+  /* Pen, Marker, Stamp & Ruling Pigments */
+  --ll-pen: #2c4f9e;
+  --ll-pen-hover: #213d7d;
+  --ll-pen-soft: #eaf0f9;
+  --ll-accent: #b5492c;
+  --ll-accent-hover: #963a21;
+  --ll-accent-soft: #faeee8;
+  --ll-stamp-red: #a93624;
+  --ll-stamp-red-bg: #faeae7;
+  --ll-stamp-green: #285e3c;
+  --ll-stamp-green-bg: #eaf4ec;
+  --ll-stamp-blue: #264891;
+  --ll-stamp-blue-bg: #eaf0f9;
+  --ll-stamp-amber: #8a4b12;
+  --ll-stamp-amber-bg: #faf1dc;
+  --ll-highlighter: #f8dc4c;
+  --ll-highlighter-soft: rgba(248, 220, 76, 0.36);
+
+  /* Paper Ruling & Binding Lines */
+  --ll-rule-blue: rgba(114, 152, 194, 0.34);
+  --ll-rule-graph: rgba(112, 146, 118, 0.22);
+  --ll-margin-red: rgba(204, 102, 88, 0.42);
+  --ll-border: #d9d0c1;
+  --ll-border-strong: #bfb29e;
+  --ll-border-subtle: #e7dfd1;
+  --ll-punch-hole: #d5d9d1;
+  --ll-punch-rim: rgba(42, 36, 32, 0.16);
+  --ll-tape: rgba(243, 232, 196, 0.72);
+  --ll-tape-border: rgba(186, 166, 122, 0.38);
+
+  /* Sticky Note Paper Tints */
+  --ll-sticky-yellow: #fbf0b8;
+  --ll-sticky-yellow-border: #e0ce7c;
+  --ll-sticky-green: #e3f0dc;
+  --ll-sticky-green-border: #b8cfa9;
+  --ll-sticky-orange: #fae3cc;
+  --ll-sticky-orange-border: #dfb691;
+  --ll-sticky-blue: #e2ecf8;
+  --ll-sticky-blue-border: #b4cbe4;
+  --ll-sticky-pink: #f8e2e6;
+  --ll-sticky-pink-border: #dfbac1;
+
+  /* Focus Ring */
+  --ll-focus: #2c4f9e;
+  --ll-focus-ring: rgba(44, 79, 158, 0.28);
+
+  /* Layered Physical Paper Shadows */
+  --ll-shadow-paper:
+    0 1px 0 rgba(255, 255, 255, 0.85) inset,
+    0 1px 2px rgba(42, 36, 32, 0.08),
+    0 6px 18px -6px rgba(42, 36, 32, 0.12);
+  --ll-shadow-slip:
+    0 1px 0 rgba(255, 255, 255, 0.9) inset,
+    0 1px 3px rgba(42, 36, 32, 0.08),
+    0 10px 26px -10px rgba(42, 36, 32, 0.16);
+  --ll-shadow-card:
+    0 1px 0 rgba(255, 255, 255, 0.8) inset,
+    0 1px 2px rgba(42, 36, 32, 0.06),
+    0 3px 10px -3px rgba(42, 36, 32, 0.09);
+  --ll-shadow-sticky:
+    0 2px 4px rgba(42, 36, 32, 0.08),
+    0 8px 18px -8px rgba(42, 36, 32, 0.18);
+  --ll-shadow-press:
+    0 1px 2px rgba(42, 36, 32, 0.12) inset;
+
+  /* Density Spacing Tokens (Default) */
+  --ll-space-shell-x: 1.5rem;
+  --ll-space-shell-y: 1.5rem;
+  --ll-space-card-pad: 1.125rem;
+  --ll-space-section-gap: 1.25rem;
+  --ll-space-nav-item-y: 0.5rem;
+  --ll-control-h: 2.375rem;
+  --ll-radius-paper: 0.75rem;
+  --ll-radius-card: 0.625rem;
+  --ll-radius-control: 0.5rem;
+  --ll-line-height-body: 1.58;
+}
+
+[data-theme="dark"] {
+  /* Warm Night Desk & Deep Ink Paper Surfaces */
+  --ll-desk: #141210;
+  --ll-desk-dot: rgba(243, 236, 225, 0.06);
+  --ll-paper: #201c18;
+  --ll-paper-2: #28231e;
+  --ll-paper-note: #24201b;
+  --ll-paper-index: #26211b;
+  --ll-paper-pad: #1b1814;
+  --ll-paper-graph: #1d221c;
+  --ll-paper-kraft: #352c22;
+  --ll-paper-elevated: #2c2620;
+
+  /* Warm Parchment Ink Hierarchy (all >= 5.4:1 on --ll-paper) */
+  --ll-ink: #f3ece1;
+  --ll-ink-soft: #d7cdc0;
+  --ll-ink-muted: #b6aa9b;
+  --ll-ink-faint: #9d9081;
+  --ll-ink-on-dark: #ffffff;
+
+  /* Pen, Marker, Stamp & Ruling Pigments */
+  --ll-pen: #8ab0f2;
+  --ll-pen-hover: #a5c3f7;
+  --ll-pen-soft: #202a3d;
+  --ll-accent: #eb8b6c;
+  --ll-accent-hover: #f3a48a;
+  --ll-accent-soft: #35211b;
+  --ll-stamp-red: #f08d7d;
+  --ll-stamp-red-bg: #39201c;
+  --ll-stamp-green: #7fd19c;
+  --ll-stamp-green-bg: #1c2d23;
+  --ll-stamp-blue: #8db4f5;
+  --ll-stamp-blue-bg: #202a3d;
+  --ll-stamp-amber: #f0ba6a;
+  --ll-stamp-amber-bg: #342919;
+  --ll-highlighter: #d6b93c;
+  --ll-highlighter-soft: rgba(214, 185, 60, 0.22);
+
+  /* Paper Ruling & Binding Lines */
+  --ll-rule-blue: rgba(138, 176, 242, 0.16);
+  --ll-rule-graph: rgba(127, 209, 156, 0.12);
+  --ll-margin-red: rgba(240, 141, 125, 0.28);
+  --ll-border: #3a322a;
+  --ll-border-strong: #52473c;
+  --ll-border-subtle: #2e2822;
+  --ll-punch-hole: #141210;
+  --ll-punch-rim: rgba(243, 236, 225, 0.14);
+  --ll-tape: rgba(94, 82, 62, 0.55);
+  --ll-tape-border: rgba(164, 145, 114, 0.3);
+
+  /* Sticky Note Paper Tints (Warm Night) */
+  --ll-sticky-yellow: #342e1b;
+  --ll-sticky-yellow-border: #5a4e2b;
+  --ll-sticky-green: #1e2d22;
+  --ll-sticky-green-border: #38533f;
+  --ll-sticky-orange: #36251b;
+  --ll-sticky-orange-border: #5c3e2c;
+  --ll-sticky-blue: #1f2a3a;
+  --ll-sticky-blue-border: #374a66;
+  --ll-sticky-pink: #352126;
+  --ll-sticky-pink-border: #5a3841;
+
+  /* Focus Ring */
+  --ll-focus: #8ab0f2;
+  --ll-focus-ring: rgba(138, 176, 242, 0.34);
+
+  /* Layered Physical Paper Shadows */
+  --ll-shadow-paper:
+    0 1px 0 rgba(255, 248, 236, 0.05) inset,
+    0 2px 6px rgba(0, 0, 0, 0.36),
+    0 10px 26px -8px rgba(0, 0, 0, 0.52);
+  --ll-shadow-slip:
+    0 1px 0 rgba(255, 248, 236, 0.06) inset,
+    0 4px 10px rgba(0, 0, 0, 0.44),
+    0 16px 34px -12px rgba(0, 0, 0, 0.6);
+  --ll-shadow-card:
+    0 1px 0 rgba(255, 248, 236, 0.04) inset,
+    0 1px 3px rgba(0, 0, 0, 0.32),
+    0 6px 14px -6px rgba(0, 0, 0, 0.42);
+  --ll-shadow-sticky:
+    0 2px 6px rgba(0, 0, 0, 0.36),
+    0 10px 22px -8px rgba(0, 0, 0, 0.52);
+  --ll-shadow-press:
+    0 1px 3px rgba(0, 0, 0, 0.45) inset;
+
+  /* Density Spacing Tokens (Default) */
+  --ll-space-shell-x: 1.5rem;
+  --ll-space-shell-y: 1.5rem;
+  --ll-space-card-pad: 1.125rem;
+  --ll-space-section-gap: 1.25rem;
+  --ll-space-nav-item-y: 0.5rem;
+  --ll-control-h: 2.375rem;
+  --ll-radius-paper: 0.75rem;
+  --ll-radius-card: 0.625rem;
+  --ll-radius-control: 0.5rem;
+  --ll-line-height-body: 1.58;
+}
+
+/* ==========================================================================
+ * Three Visual Densities: calm / default / compact
+ * ========================================================================== */
+
+html[data-density="calm"] {
+  --ll-space-shell-x: 2rem;
+  --ll-space-shell-y: 2rem;
+  --ll-space-card-pad: 1.5rem;
+  --ll-space-section-gap: 1.625rem;
+  --ll-space-nav-item-y: 0.625rem;
+  --ll-control-h: 2.625rem;
+  --ll-line-height-body: 1.68;
+}
+
+html[data-density="compact"] {
+  --ll-space-shell-x: 1rem;
+  --ll-space-shell-y: 0.875rem;
+  --ll-space-card-pad: 0.8125rem;
+  --ll-space-section-gap: 0.75rem;
+  --ll-space-nav-item-y: 0.375rem;
+  --ll-control-h: 2.0625rem;
+  --ll-line-height-body: 1.46;
+}
+
+/* ==========================================================================
+ * Looseleaf Desk & Paper Material Utilities
+ * ========================================================================== */
+
+.ll-desk-surface {
+  background-color: var(--ll-desk);
+  background-image: radial-gradient(var(--ll-desk-dot) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
+.ll-paper {
+  background-color: var(--ll-paper);
+  border: 1px solid var(--ll-border);
+  border-radius: var(--ll-radius-paper);
+  box-shadow: var(--ll-shadow-paper);
+  color: var(--ll-ink);
+}
+
+.ll-paper-slip {
+  background-color: var(--ll-paper-note);
+  border: 1px solid var(--ll-border);
+  border-radius: var(--ll-radius-paper);
+  box-shadow: var(--ll-shadow-slip);
+  color: var(--ll-ink);
+}
+
+.ll-paper-ruled {
+  background-color: var(--ll-paper-note);
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent 0px,
+    transparent 27px,
+    var(--ll-rule-blue) 27px,
+    var(--ll-rule-blue) 28px
+  );
+  background-position: 0 10px;
+  border: 1px solid var(--ll-border);
+  border-radius: var(--ll-radius-paper);
+  box-shadow: var(--ll-shadow-paper);
+  color: var(--ll-ink);
+}
+
+.ll-paper-graph {
+  background-color: var(--ll-paper-graph);
+  background-image:
+    linear-gradient(to right, var(--ll-rule-graph) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--ll-rule-graph) 1px, transparent 1px);
+  background-size: 20px 20px;
+  border: 1px solid var(--ll-border);
+  border-radius: var(--ll-radius-paper);
+  box-shadow: var(--ll-shadow-paper);
+  color: var(--ll-ink);
+}
+
+.ll-paper-pad {
+  background-color: var(--ll-paper-pad);
+  border-color: var(--ll-border);
+  color: var(--ll-ink);
+}
+
+.ll-paper-kraft {
+  background-color: var(--ll-paper-kraft);
+  border: 1px solid var(--ll-border-strong);
+  border-radius: var(--ll-radius-paper);
+  box-shadow: var(--ll-shadow-card);
+  color: var(--ll-ink);
+}
+
+.ll-punched-margin {
+  position: relative;
+}
+
+.ll-punched-margin::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2.35rem;
+  width: 1px;
+  background-color: var(--ll-margin-red);
+  pointer-events: none;
+}
+
+.ll-index-card {
+  background-color: var(--ll-paper-index);
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent 0px,
+    transparent 25px,
+    var(--ll-rule-blue) 25px,
+    var(--ll-rule-blue) 26px
+  );
+  border: 1px solid var(--ll-border);
+  border-radius: var(--ll-radius-card);
+  box-shadow: var(--ll-shadow-card);
+  color: var(--ll-ink);
+}
+
+.ll-sticky {
+  border-radius: 0.375rem;
+  box-shadow: var(--ll-shadow-sticky);
+  color: var(--ll-ink);
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 180ms ease;
+}
+
+.ll-sticky:hover {
+  transform: translateY(-1px);
+}
+
+.ll-stamp {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  border-width: 1.5px;
+  border-style: dashed;
+  border-radius: 0.375rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1.1;
+}
+
+.ll-folder-tab {
+  position: relative;
+  border-radius: 0.5rem 0.5rem 0.25rem 0.25rem;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
+}
+
+.ll-rule {
+  height: 1px;
+  width: 100%;
+  background-color: var(--ll-border);
+}
+
+.ll-pressable {
+  transition: transform 120ms ease, background-color 150ms ease, border-color 150ms ease, box-shadow 150ms ease, color 150ms ease;
+}
+
+.ll-pressable:active:not(:disabled) {
+  transform: translateY(0.5px);
+}
+
+/* Reduced motion guard for Looseleaf micro-motion */
+@media (prefers-reduced-motion: reduce) {
+  .ll-sticky,
+  .ll-sticky:hover,
+  .ll-pressable,
+  .ll-pressable:active,
+  .ll-folder-tab {
+    transform: none !important;
+    transition: none !important;
+  }
+}

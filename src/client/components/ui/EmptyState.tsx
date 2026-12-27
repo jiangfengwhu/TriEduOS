@@ -293,7 +293,7 @@ export function EmptyState({
 }: EmptyStateProps) {
   return (
     <div
-      className={`k12-content-enter flex flex-col items-center justify-center rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/35 text-center ${
+      className={`k12-content-enter flex flex-col items-center justify-center rounded-[var(--ll-radius-paper)] border border-[var(--ll-border)] bg-[var(--ll-paper-note)]/85 text-center shadow-[var(--ll-shadow-card)] ${
         compact ? "gap-2 px-4 py-5" : "gap-2.5 px-6 py-8"
       } ${className}`.trim()}
     >

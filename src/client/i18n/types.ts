@@ -19,6 +19,14 @@ export interface TranslationDictionary {
     label: string;
     light: string;
     dark: string;
+    densityLabel: string;
+    densityCalm: string;
+    densityDefault: string;
+    densityCompact: string;
+    collapseSidebar: string;
+    expandSidebar: string;
+    focusModeEnter: string;
+    focusModeExit: string;
   };
   locale: {
     label: string;
@@ -1827,6 +1835,9 @@ export interface TranslationDictionary {
     aiSettingsAction: string;
     toggleThemeLight: string;
     toggleThemeDark: string;
+    setDensityCalm: string;
+    setDensityDefault: string;
+    setDensityCompact: string;
     switchLocaleZh: string;
     switchLocaleEn: string;
     accountSecurityAction: string;
