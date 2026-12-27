@@ -36,7 +36,8 @@ import { chromium } from "@playwright/test";
 
 export const DEFAULT_LOCAL_BASE_URL = "http://127.0.0.1:8787";
 export const DEFAULT_LIVE_BASE_URL = "https://eduos.297782.xyz";
-export const DESKTOP_NAV_SELECTOR = "aside nav, header nav[data-testid='parent-desktop-nav']";
+export const DESKTOP_NAV_SELECTOR =
+  "nav[data-testid='app-shell-desktop-nav'], aside nav, header nav[data-testid='parent-desktop-nav']";
 export const LOGIN_IDENTIFIER_SELECTOR = [
   'form input[data-testid="auth-login-identifier-input"]',
   'form input[name="identifier"]',
@@ -62,16 +63,16 @@ export const CONTRAST_VIEWPORTS = [
 export const CONTRAST_THEMES = ["light", "dark"];
 export const MOBILE_CONTRAST_TABS_BY_ROLE = {
   teacher: new Set(["overview", "lesson-prep"]),
-  student: new Set(["overview", "homework", "mistakes"]),
-  parent: new Set(["overview", "weekly-reports"]),
+  student: new Set(["overview", "assignments", "mistakes"]),
+  parent: new Set(["overview", "weekly-report"]),
 };
 
 export const MOBILE_LAYOUT_VIEWPORT = { width: 390, height: 844 };
 
 export const MOBILE_GUARDRAIL_TABS_BY_ROLE = {
-  teacher: new Set(["textbooks"]),
-  student: new Set(["overview"]),
-  parent: new Set(["overview", "weekly-reports"]),
+  teacher: new Set(["overview"]),
+  student: new Set(["overview", "textbooks"]),
+  parent: new Set(["overview", "weekly-report"]),
 };
 
 export const DETACHED_GLOBAL_AGENT_SELECTORS = [
@@ -81,9 +82,9 @@ export const DETACHED_GLOBAL_AGENT_SELECTORS = [
 ];
 
 export const INLINE_AI_EXPECTED_TABS_BY_ROLE = {
-  teacher: new Set(["overview", "classes", "grading", "messages"]),
-  student: new Set(["overview", "homework", "mistakes"]),
-  parent: new Set(["overview", "weekly-reports"]),
+  teacher: new Set(["overview", "classes", "assignments", "messages"]),
+  student: new Set(["overview", "assignments", "mistakes"]),
+  parent: new Set(["overview"]),
 };
 
 export const ERROR_BOUNDARY_SIGNATURES = [
@@ -97,51 +98,57 @@ export const TRI_ROLE_ENTRIES = [
   {
     role: "teacher",
     roleLabel: "教师端",
-    demoButtonPattern: /演示教师|Demo Teacher/i,
+    demoTestId: "auth-demo-teacher",
+    demoButtonPattern: /林老师|演示教师|Demo Teacher/i,
     credentialEnv: {
       email: "SMOKE_TEACHER_EMAIL",
       password: "SMOKE_TEACHER_PASSWORD",
     },
     navItems: [
-      { id: "overview", labelZh: "教学总览", labelEn: "Teaching Overview" },
-      { id: "textbooks", labelZh: "教材与课标库", labelEn: "Textbooks & Standards" },
-      { id: "lesson-prep", labelZh: "AI 备课与课件", labelEn: "AI Lesson Prep" },
-      { id: "classes", labelZh: "班级与考勤", labelEn: "Classes & Attendance" },
-      { id: "grading", labelZh: "作业与批改", labelEn: "Assignments & Grading" },
-      { id: "admin", labelZh: "班务与公告", labelEn: "Admin & Announcements" },
-      { id: "messages", labelZh: "家校互通消息", labelEn: "Parent-Teacher Messages" },
+      { id: "overview", labelZh: "教学书桌", labelEn: "Teaching Desk" },
+      { id: "classes", labelZh: "班级花名册", labelEn: "Class Roster" },
+      { id: "lesson-prep", labelZh: "活页备课", labelEn: "Lesson Prep" },
+      { id: "assignments", labelZh: "作业与批改", labelEn: "Assignments & Grading" },
+      { id: "gradebook", labelZh: "教务成绩册", labelEn: "Gradebook" },
+      { id: "timetable", labelZh: "课表与考勤", labelEn: "Timetable & Attendance" },
+      { id: "toolkit", labelZh: "课堂工具箱", labelEn: "Classroom Toolkit" },
+      { id: "messages", labelZh: "家校书信", labelEn: "Home-School Messages" },
+      { id: "system", labelZh: "回收站与AI设置", labelEn: "Recycle Bin & AI Settings" },
     ],
   },
   {
     role: "student",
     roleLabel: "学生端",
-    demoButtonPattern: /演示学生|Demo Student/i,
+    demoTestId: "auth-demo-student",
+    demoButtonPattern: /陈同学|演示学生|Demo Student/i,
     credentialEnv: {
       email: "SMOKE_STUDENT_EMAIL",
       password: "SMOKE_STUDENT_PASSWORD",
     },
     navItems: [
-      { id: "overview", labelZh: "学习总览与课表", labelEn: "Study Overview & Timetable" },
-      { id: "textbooks", labelZh: "教材与知识点", labelEn: "Textbooks & Knowledge" },
-      { id: "homework", labelZh: "作业与测验", labelEn: "Homework & Quizzes" },
-      { id: "mistakes", labelZh: "错题本与举一反三", labelEn: "Mistake Notebook" },
-      { id: "ai-tutor", labelZh: "苏格拉底 AI 学伴", labelEn: "Socratic AI Tutor" },
-      { id: "progress", labelZh: "学情与掌握度", labelEn: "Progress & Mastery" },
+      { id: "overview", labelZh: "学习书桌", labelEn: "Study Desk" },
+      { id: "assignments", labelZh: "活页作业", labelEn: "Assignments" },
+      { id: "mistakes", labelZh: "错题活页本", labelEn: "Mistake Notebook" },
+      { id: "knowledge-graph", labelZh: "知识图谱", labelEn: "Knowledge Graph" },
+      { id: "tutor", labelZh: "苏格拉底助教", labelEn: "Socratic AI Tutor" },
+      { id: "textbooks", labelZh: "教材阅读台", labelEn: "Textbooks Reader" },
+      { id: "schedule", labelZh: "课表与公告", labelEn: "Schedule & Notices" },
     ],
   },
   {
     role: "parent",
     roleLabel: "家长端",
-    demoButtonPattern: /演示家长|Demo Parent/i,
+    demoTestId: "auth-demo-parent",
+    demoButtonPattern: /陈家长|演示家长|Demo Parent/i,
     credentialEnv: {
       email: "SMOKE_PARENT_EMAIL",
       password: "SMOKE_PARENT_PASSWORD",
     },
     navItems: [
-      { id: "overview", labelZh: "学情总览与动态", labelEn: "Learning Overview" },
-      { id: "weekly-reports", labelZh: "AI 学情周报", labelEn: "AI Weekly Reports" },
-      { id: "attendance", labelZh: "课表考勤与通知", labelEn: "Timetable, Attendance & Notices" },
-      { id: "communication", labelZh: "家校实时互通", labelEn: "Home-School Messaging" },
+      { id: "overview", labelZh: "伴学手账", labelEn: "Companion Journal" },
+      { id: "weekly-report", labelZh: "成长周报", labelEn: "Weekly Report" },
+      { id: "timetable", labelZh: "课表与通知", labelEn: "Timetable & Notices" },
+      { id: "messages", labelZh: "家校信箱", labelEn: "Home-School Inbox" },
     ],
   },
 ];
@@ -651,23 +658,28 @@ export async function auditMobileLayoutGuardrails(page, role, tabId) {
     for (const theme of themesToCheck) {
       await applyPageTheme(page, theme);
 
-      if (role === "teacher" && tabId === "textbooks") {
+      if (
+        (role === "teacher" && tabId === "overview") ||
+        (role === "student" && tabId === "textbooks")
+      ) {
         const overflow = await page.evaluate(() => ({
           scrollWidth: document.documentElement.scrollWidth,
           innerWidth: window.innerWidth,
         }));
         if (overflow.scrollWidth > overflow.innerWidth) {
           violations.push(
-            `390px horizontal overflow on teacher/textbooks (${theme}): scrollWidth=${overflow.scrollWidth} > innerWidth=${overflow.innerWidth}`,
+            `390px horizontal overflow on ${role}/${tabId} (${theme}): scrollWidth=${overflow.scrollWidth} > innerWidth=${overflow.innerWidth}`,
           );
         }
       }
 
-      if (role === "parent" && (tabId === "overview" || tabId === "weekly-reports")) {
+      if (role === "parent" && (tabId === "overview" || tabId === "weekly-report")) {
         const headerAudit = await page.evaluate(() => {
           const scrollWidth = document.documentElement.scrollWidth;
           const innerWidth = window.innerWidth;
-          const header = document.querySelector("header[data-testid='parent-workbench-header']");
+          const header = document.querySelector(
+            "header[data-testid='app-shell-header'], header[data-testid='parent-workbench-header']",
+          );
           if (!header) {
             return { scrollWidth, innerWidth, headerFound: false, buttons: [] };
           }
@@ -762,6 +774,7 @@ async function waitForSettle(page, settleMs) {
 export async function applyPageTheme(page, theme) {
   await page.evaluate((nextTheme) => {
     document.documentElement.dataset.theme = nextTheme;
+    document.documentElement.classList.toggle("dark", nextTheme === "dark");
     try {
       window.localStorage.setItem("trieduos.theme", nextTheme);
     } catch {
@@ -879,9 +892,10 @@ export async function auditPageContrast(page, options = {}) {
     };
 
     const defaultCanvas =
-      document.documentElement.dataset.theme === "dark"
-        ? { r: 9, g: 9, b: 11, a: 1 }
-        : { r: 248, g: 247, b: 244, a: 1 };
+      document.documentElement.dataset.theme === "dark" ||
+      document.documentElement.classList.contains("dark")
+        ? { r: 23, g: 26, b: 25, a: 1 }
+        : { r: 248, g: 245, b: 238, a: 1 };
 
     const isHiddenAncestor = (el) => {
       let cur = el;
@@ -916,6 +930,67 @@ export async function auditPageContrast(page, options = {}) {
           } else if (bg.a > 0) {
             layers.push(bg);
             if (bg.a >= 0.999) {
+              opaqueReached = true;
+            }
+          }
+        } else if (cur.hasAttribute("data-ink-host")) {
+          // Looseleaf paints paper & ink button/badge surfaces via sibling
+          // <span data-slot="paper-face"> or <svg data-ink> inside [data-ink-host].
+          let inkColor = null;
+          for (const child of cur.children) {
+            if (
+              child.tagName === "SPAN" &&
+              child.getAttribute("data-slot") === "paper-face" &&
+              !child.getAttribute("data-layer")
+            ) {
+              const faceSt = window.getComputedStyle(child);
+              if (faceSt.display !== "none" && faceSt.visibility !== "hidden" && Number(faceSt.opacity) >= 0.05) {
+                const faceBg = faceSt.backgroundColor;
+                if (faceBg && !isTransparentValue(faceBg)) {
+                  const parsed = parseCssColor(faceBg);
+                  if (parsed && parsed.a > 0) {
+                    inkColor = { ...parsed, a: parsed.a * (Number(faceSt.opacity) || 1) };
+                    break;
+                  }
+                }
+              }
+            }
+          }
+          if (!inkColor) {
+            for (const child of cur.children) {
+              if (child.tagName.toLowerCase() === "svg" && child.hasAttribute("data-ink")) {
+                const restGroup =
+                  child.querySelector('g[data-layer="rest"]') ||
+                  child.querySelector("g:not([data-layer])") ||
+                  child;
+                const shapes = restGroup.querySelectorAll("path, rect, polygon");
+                for (const shape of shapes) {
+                  const rawFillAttr = (shape.getAttribute("fill") || "").trim().toLowerCase();
+                  if (!rawFillAttr || rawFillAttr === "none" || rawFillAttr === "transparent" || rawFillAttr.startsWith("url(")) {
+                    continue;
+                  }
+                  const shapeSt = window.getComputedStyle(shape);
+                  const fill = shapeSt.fill;
+                  if (!fill || fill === "none" || fill.startsWith("url(") || isTransparentValue(fill)) {
+                    continue;
+                  }
+                  const parsed = parseCssColor(fill);
+                  if (parsed && parsed.a > 0) {
+                    const fillOpacity = Number.parseFloat(shapeSt.fillOpacity);
+                    const effAlpha = parsed.a * (Number.isFinite(fillOpacity) ? fillOpacity : 1);
+                    if (effAlpha >= 0.05) {
+                      inkColor = { ...parsed, a: effAlpha };
+                      break;
+                    }
+                  }
+                }
+                if (inkColor) break;
+              }
+            }
+          }
+          if (inkColor) {
+            layers.push(inkColor);
+            if (inkColor.a >= 0.999) {
               opaqueReached = true;
             }
           }
@@ -963,7 +1038,14 @@ export async function auditPageContrast(page, options = {}) {
     const allElements = document.querySelectorAll("body *");
     for (const el of allElements) {
       const tag = el.tagName;
-      if (tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT" || tag === "SVG" || tag === "PATH") {
+      if (
+        tag === "SCRIPT" ||
+        tag === "STYLE" ||
+        tag === "NOSCRIPT" ||
+        tag === "SVG" ||
+        tag === "PATH" ||
+        el.closest("svg")
+      ) {
         continue;
       }
 
@@ -1150,7 +1232,9 @@ async function inspectAuthContrast({ browser, baseUrl, timeoutMs, settleMs, scre
 export async function loginDemoRole(page, baseUrl, roleSpec, timeoutMs, settleMs) {
   await page.goto(baseUrl, { waitUntil: "domcontentloaded", timeout: timeoutMs });
   const demoToggle = page.getByTestId("auth-demo-accounts-toggle");
-  const demoBtn = page.getByRole("button", { name: roleSpec.demoButtonPattern }).first();
+  const demoBtnByTestId = roleSpec.demoTestId ? page.getByTestId(roleSpec.demoTestId) : null;
+  const demoBtnByRole = page.getByRole("button", { name: roleSpec.demoButtonPattern }).first();
+  const demoBtn = demoBtnByTestId ? demoBtnByTestId.or(demoBtnByRole).first() : demoBtnByRole;
 
   // Wait for React AuthScreen to mount and render either the standalone demo button
   // or the collapsed demo-accounts disclosure toggle.
@@ -1275,10 +1359,12 @@ async function inspectSingleEntry({
 
   try {
     const navScope = page.locator(DESKTOP_NAV_SELECTOR).first();
-    const navBtn = navScope
+    const navBtnByTestId = navScope.getByTestId(`nav-item-${roleSpec.role}-${item.id}`);
+    const navBtnByText = navScope
       .locator("button")
       .filter({ hasText: new RegExp(`${item.labelZh}|${item.labelEn}`, "i") })
       .first();
+    const navBtn = navBtnByTestId.or(navBtnByText).first();
 
     await navBtn.waitFor({ state: "visible", timeout: timeoutMs });
     if (!isInitialTab) {

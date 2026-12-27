@@ -404,7 +404,7 @@ export function TeacherAttendanceTimetableView({
                                 setSlotPeriod(p.label);
                                 setSlotSheetOpen(true);
                               }}
-                              className="flex size-full items-center justify-center text-xs text-ink-muted/60 hover:text-ink"
+                              className="flex size-full items-center justify-center text-xs text-ink-muted hover:text-ink"
                             >
                               + 排课
                             </button>

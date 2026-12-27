@@ -148,6 +148,7 @@ export function AuthScreen({ onAuthenticated, initialNotice }: AuthScreenProps) 
     <Desk
       as="main"
       seed="trieduos-auth-desk"
+      data-testid="auth-screen"
       className="min-h-svh w-full overflow-x-clip px-4 py-6 sm:px-8 sm:py-10"
     >
       <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
@@ -186,6 +187,7 @@ export function AuthScreen({ onAuthenticated, initialNotice }: AuthScreenProps) 
               type="button"
               variant="outline"
               size="sm"
+              data-testid="auth-theme-toggle"
               onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
               aria-label={theme === "dark" ? "切换到日间暖纸模式" : "切换到夜间暖炭模式"}
             >
@@ -278,6 +280,7 @@ export function AuthScreen({ onAuthenticated, initialNotice }: AuthScreenProps) 
                       type="button"
                       size="sm"
                       variant="secondary"
+                      data-testid="auth-sandbox-teacher"
                       disabled={isBusy}
                       onClick={() => void handleSandboxStart("teacher")}
                     >
@@ -288,6 +291,7 @@ export function AuthScreen({ onAuthenticated, initialNotice }: AuthScreenProps) 
                       type="button"
                       size="sm"
                       variant="secondary"
+                      data-testid="auth-sandbox-student"
                       disabled={isBusy}
                       onClick={() => void handleSandboxStart("student")}
                     >
@@ -298,6 +302,7 @@ export function AuthScreen({ onAuthenticated, initialNotice }: AuthScreenProps) 
                       type="button"
                       size="sm"
                       variant="secondary"
+                      data-testid="auth-sandbox-parent"
                       disabled={isBusy}
                       onClick={() => void handleSandboxStart("parent")}
                     >
@@ -367,8 +372,10 @@ export function AuthScreen({ onAuthenticated, initialNotice }: AuthScreenProps) 
                       <Label htmlFor="auth-login-email">邮箱或手机号</Label>
                       <Input
                         id="auth-login-email"
+                        name="identifier"
                         type="text"
                         autoComplete="username"
+                        data-testid="auth-login-identifier-input"
                         placeholder="例如：teacher@school.edu.cn"
                         value={identifier}
                         onChange={(e) => setIdentifier(e.target.value)}
@@ -381,8 +388,10 @@ export function AuthScreen({ onAuthenticated, initialNotice }: AuthScreenProps) 
                       <Label htmlFor="auth-login-password">密码</Label>
                       <Input
                         id="auth-login-password"
+                        name="password"
                         type="password"
                         autoComplete="current-password"
+                        data-testid="auth-login-password-input"
                         placeholder="请输入登录密码"
                         value={password}
                         onChange={(e) => setPassword(e.target.value)}
@@ -391,7 +400,12 @@ export function AuthScreen({ onAuthenticated, initialNotice }: AuthScreenProps) 
                       />
                     </div>
 
-                    <Button type="submit" className="mt-1 w-full" disabled={isBusy}>
+                    <Button
+                      type="submit"
+                      data-testid="auth-login-submit"
+                      className="mt-1 w-full"
+                      disabled={isBusy}
+                    >
                       <LogIn className="size-4" />
                       <span>{busyKey === "login" ? "正在打开工作台..." : "登录工作台"}</span>
                     </Button>
@@ -476,9 +490,16 @@ export function AuthScreen({ onAuthenticated, initialNotice }: AuthScreenProps) 
             </Paper>
 
             {/* Quick Demo Accounts Folder */}
-            <Folder defaultValue="demo" stock="kraft" className="w-full max-w-none">
+            <Folder
+              defaultValue="demo"
+              stock="kraft"
+              data-testid="auth-demo-folder"
+              className="w-full max-w-none"
+            >
               <FolderTabs>
-                <FolderTab value="demo">演示账号一键体验</FolderTab>
+                <FolderTab value="demo" data-testid="auth-demo-accounts-toggle">
+                  演示账号一键体验
+                </FolderTab>
                 <FolderTab value="about">关于活页重建</FolderTab>
               </FolderTabs>
               <FolderContent value="demo" seed="auth-demo-folder" className="min-h-0 px-5 pt-6 pb-5">
@@ -490,6 +511,7 @@ export function AuthScreen({ onAuthenticated, initialNotice }: AuthScreenProps) 
                     type="button"
                     variant="outline"
                     size="sm"
+                    data-testid="auth-demo-teacher"
                     disabled={isBusy}
                     onClick={() => void handleDemoLogin("teacher")}
                   >
@@ -500,6 +522,7 @@ export function AuthScreen({ onAuthenticated, initialNotice }: AuthScreenProps) 
                     type="button"
                     variant="outline"
                     size="sm"
+                    data-testid="auth-demo-student"
                     disabled={isBusy}
                     onClick={() => void handleDemoLogin("student")}
                   >
@@ -510,6 +533,7 @@ export function AuthScreen({ onAuthenticated, initialNotice }: AuthScreenProps) 
                     type="button"
                     variant="outline"
                     size="sm"
+                    data-testid="auth-demo-parent"
                     disabled={isBusy}
                     onClick={() => void handleDemoLogin("parent")}
                   >

@@ -131,7 +131,12 @@ export function StudentWorkbench({
   }, [loadStudentData, onRefreshWorkspace]);
 
   return (
-    <div className="flex w-full flex-col gap-6" data-student-workbench="looseleaf-m3">
+    <div
+      className="flex w-full flex-col gap-6"
+      data-testid="student-workbench"
+      data-active-tab={activeTab}
+      data-student-workbench="looseleaf-m3"
+    >
       {activeTab === "assignments" ? (
         <StudentAssignmentsView
           assignments={effectiveAssignments}

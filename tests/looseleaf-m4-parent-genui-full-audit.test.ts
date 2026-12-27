@@ -549,4 +549,89 @@ describe("Milestone 4: Parent Workbench, GenUI/HITL & Full-Site Looseleaf Audit"
     expect(html).toContain('data-agent-execution-trace="true"');
     expect(html).toContain("助教推理与工具调用轨迹");
   });
+
+  it("aligns AuthScreen, AppShell, and three-role workbenches data-testid contracts with e2e/trirole-smoke.mjs", async () => {
+    const authSrc = fs.readFileSync(
+      path.resolve(FEATURES_DIR, "auth/AuthScreen.tsx"),
+      "utf8",
+    );
+    const shellSrc = fs.readFileSync(
+      path.resolve(FEATURES_DIR, "shell/AppShell.tsx"),
+      "utf8",
+    );
+    const appSrc = fs.readFileSync(path.resolve(CLIENT_ROOT, "App.tsx"), "utf8");
+    const teacherWbSrc = fs.readFileSync(
+      path.resolve(FEATURES_DIR, "workspaces/TeacherWorkbench.tsx"),
+      "utf8",
+    );
+    const studentWbSrc = fs.readFileSync(
+      path.resolve(FEATURES_DIR, "workspaces/StudentWorkbench.tsx"),
+      "utf8",
+    );
+    const parentWbSrc = fs.readFileSync(
+      path.resolve(FEATURES_DIR, "workspaces/ParentWorkbench.tsx"),
+      "utf8",
+    );
+
+    for (const id of [
+      "auth-screen",
+      "auth-login-identifier-input",
+      "auth-login-password-input",
+      "auth-login-submit",
+      "auth-demo-accounts-toggle",
+      "auth-demo-teacher",
+      "auth-demo-student",
+      "auth-demo-parent",
+      "auth-sandbox-teacher",
+      "auth-sandbox-student",
+      "auth-sandbox-parent",
+    ]) {
+      expect(authSrc, `AuthScreen.tsx missing data-testid="${id}"`).toContain(
+        `data-testid="${id}"`,
+      );
+    }
+
+    for (const id of [
+      "app-shell-sidebar",
+      "app-shell-desktop-nav",
+      "app-shell-header",
+      "app-shell-main",
+      "app-shell-theme-toggle",
+    ]) {
+      expect(shellSrc, `AppShell.tsx missing data-testid="${id}"`).toContain(
+        `data-testid="${id}"`,
+      );
+    }
+    expect(shellSrc).toContain("nav-item-${role}-${item.id}");
+    expect(teacherWbSrc).toContain('data-testid="teacher-workbench"');
+    expect(studentWbSrc).toContain('data-testid="student-workbench"');
+    expect(parentWbSrc).toContain('data-testid="parent-workbench"');
+
+    const smokeMod = (await import(
+      path.resolve(__dirname, "../e2e/trirole-smoke.mjs")
+    )) as {
+      DESKTOP_NAV_SELECTOR: string;
+      TRI_ROLE_ENTRIES: Array<{
+        role: string;
+        demoTestId?: string;
+        navItems: Array<{ id: string; labelZh: string }>;
+      }>;
+    };
+
+    expect(smokeMod.DESKTOP_NAV_SELECTOR).toContain("app-shell-desktop-nav");
+    expect(smokeMod.TRI_ROLE_ENTRIES).toHaveLength(3);
+    for (const roleSpec of smokeMod.TRI_ROLE_ENTRIES) {
+      expect(roleSpec.demoTestId).toBe(`auth-demo-${roleSpec.role}`);
+      for (const item of roleSpec.navItems) {
+        expect(
+          appSrc,
+          `App.tsx missing nav item id="${item.id}" for role=${roleSpec.role}`,
+        ).toContain(`id: "${item.id}"`);
+        expect(
+          appSrc,
+          `App.tsx missing nav item label="${item.labelZh}" for role=${roleSpec.role}`,
+        ).toContain(`label: "${item.labelZh}"`);
+      }
+    }
+  });
 });
