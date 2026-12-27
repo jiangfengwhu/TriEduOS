@@ -3348,6 +3348,37 @@ export interface AgentResultCard {
   [key: string]: unknown;
 }
 
+export type AgentCitationEntityType =
+  | "textbook"
+  | "chapter"
+  | "courseware"
+  | "assignment"
+  | "submission"
+  | "student"
+  | "mistake"
+  | "announcement"
+  | "class"
+  | "knowledge_node"
+  | "context";
+
+export interface AgentCitationItem {
+  citationId: string;
+  entityType: AgentCitationEntityType | string;
+  entityId: string;
+  label: string;
+  sublabel?: string;
+  snippet?: string;
+  targetTab?: string;
+  targetSubtab?: string;
+  pageNumber?: number;
+  classId?: string;
+  studentId?: string;
+  assignmentId?: string;
+  textbookId?: string;
+  chapterId?: string;
+  toolName?: string;
+}
+
 export interface AgentRunItem {
   id: string;
   sessionId: string;
@@ -3366,6 +3397,7 @@ export interface AgentRunItem {
   attachments?: ChatImageAttachmentPayload[];
   finalOutput: string;
   resultCards: AgentResultCard[];
+  citations?: AgentCitationItem[];
   errorCode: string | null;
   errorMessage: string | null;
   lastSeq: number;
