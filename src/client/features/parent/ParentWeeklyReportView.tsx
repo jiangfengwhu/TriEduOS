@@ -4,8 +4,11 @@ import {
   CalendarClock,
   CalendarHeart,
   CheckCircle2,
+  Plus,
   Printer,
+  Share2,
   Sparkles,
+  Trash2,
   TrendingUp,
 } from "lucide-react";
 import type { AgentWorkflowItem, LinkedChildSummary } from "@shared/types";
@@ -32,6 +35,8 @@ import {
   IndexCardHeader,
   IndexCardTitle,
 } from "@/components/ui/index-card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Paper } from "@/components/ui/paper";
 import { Quote, QuoteAttribution, QuoteText } from "@/components/ui/quote";
 import { Seal } from "@/components/ui/seal";
@@ -39,6 +44,14 @@ import { Separator } from "@/components/ui/separator";
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Textarea } from "@/components/ui/textarea";
+import { InlineStructuredDraftShell } from "@/features/agent/InlineStructuredDraftShell";
+import {
+  formatWeeklyReportDraftShareText,
+  parseParentWeeklyReportDraft,
+  requestStructuredAIDraft,
+  type ParentWeeklyReportDraft,
+} from "@/features/agent/structuredDraftParsers";
 import { formatShortDay, useParentSandboxWriteGuard } from "./shared";
 
 export interface ParentWeeklyReportViewProps {
@@ -150,10 +163,12 @@ export function ParentWeeklyReportView({
   const [autoWorkflow, setAutoWorkflow] = useState<AgentWorkflowItem | null>(null);
   const [autoWorkflowLoaded, setAutoWorkflowLoaded] = useState(false);
   const [savingAutoMode, setSavingAutoMode] = useState(false);
+  const [weeklyDraftNonce, setWeeklyDraftNonce] = useState(0);
 
   useEffect(() => {
     setSelectedReportId(null);
     setChecklistOverrides({});
+    setWeeklyDraftNonce(0);
   }, [activeChild.studentId]);
 
   useEffect(() => {
@@ -425,10 +440,327 @@ export function ParentWeeklyReportView({
     }
   };
 
+  const handleGenerateWeeklyDraft = async ({
+    signal,
+    setProgressText,
+  }: {
+    signal: AbortSignal;
+    setProgressText: (text: string) => void;
+  }): Promise<ParentWeeklyReportDraft> => {
+    if (!guardWrite("生成 AI 本周学习周报草稿")) {
+      throw new Error("当前为体验沙盒模式，请登录后生成本周学习周报草稿");
+    }
+    const metrics = activeReport?.metricsSnapshot;
+    const contextParts = [
+      `孩子姓名：${activeChild.displayName}`,
+      `所在班级：${activeChild.className}`,
+      metrics
+        ? `本周出勤率：${Math.round(metrics.attendanceRate * 100)}%，作业完成：${metrics.completedAssignments}/${metrics.totalAssignments}，错题已掌握：${metrics.masteredMistakes}/${metrics.totalMistakes}`
+        : `近期作业完成：${activeChild.completedAssignments ?? 0}/${activeChild.totalAssignments ?? 0}`,
+      activeReport?.highlights?.length
+        ? `已有课堂亮点参考：${activeReport.highlights.slice(0, 3).join("；")}`
+        : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+
+    return requestStructuredAIDraft<ParentWeeklyReportDraft>({
+      role: "parent",
+      activeTab: "weekly-report",
+      tabLabel: "本周学习周报",
+      studentId: activeChild.studentId,
+      signal,
+      onProgress: setProgressText,
+      systemPrompt:
+        '你是一位温暖、善于鼓励的家校沟通顾问。请为家长生成结构化的本周学习周报草稿，严禁出现排名、百分比对比或专业技术术语，全程用温和鼓励的简体中文。严格返回 JSON：{"title":"周报标题","summary":"80字以内温暖总评","highlights":["本周亮点1","本周亮点2"],"weakPoints":["待关注薄弱项1","待关注薄弱项2"],"companionshipTips":["下周家庭陪伴建议1","下周家庭陪伴建议2","下周家庭陪伴建议3"]}。',
+      userPrompt: `${contextParts}\n请直接输出结构化周报草稿 JSON（务必包含 3 条具体可落地的下周家庭陪伴建议）。`,
+      parse: (raw) => parseParentWeeklyReportDraft(raw, activeChild.displayName, activeReport),
+    });
+  };
+
+  const handleShareWeeklyDraft = async (draft: ParentWeeklyReportDraft) => {
+    const shareText = formatWeeklyReportDraftShareText(draft, activeChild.displayName);
+    try {
+      if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
+        await navigator.share({ title: draft.title, text: shareText });
+        toast.success("已调起系统分享本周学习周报");
+        return;
+      }
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(shareText);
+        toast.success("已复制周报摘要，可直接粘贴分享给家人");
+        return;
+      }
+      toast.success("已生成可分享周报摘要");
+    } catch {
+      toast.error("分享或复制失败，请手动选中内容复制");
+    }
+  };
+
+  const handleConfirmWeeklyDraft = async (draft: ParentWeeklyReportDraft) => {
+    if (!guardWrite("保存本周学习周报")) return;
+    const nowIso = new Date().toISOString();
+    const weekStartIso = new Date(Date.now() - 6 * 86400_000).toISOString();
+
+    let baseReport: ParentWeeklyReportWithChecklist | null = null;
+    try {
+      const res = await generateParentWeeklyReportApi(activeChild.studentId, {});
+      baseReport = res.report;
+    } catch {
+      baseReport = activeReport;
+    }
+
+    const savedReport: ParentWeeklyReportWithChecklist = baseReport
+      ? {
+          ...baseReport,
+          title: draft.title.trim() || baseReport.title,
+          summary: draft.summary.trim() || baseReport.summary,
+          highlights: draft.highlights.map((s) => s.trim()).filter(Boolean),
+          weakPoints: draft.weakPoints.map((s) => s.trim()).filter(Boolean),
+          parentTips: draft.companionshipTips.map((s) => s.trim()).filter(Boolean),
+        }
+      : {
+          id: `weekly-draft-${Date.now()}`,
+          studentUserId: activeChild.studentId,
+          parentUserId: "",
+          locale,
+          weekStart: weekStartIso,
+          weekEnd: nowIso,
+          title: draft.title.trim() || `${activeChild.displayName} 本周学习周报`,
+          summary: draft.summary.trim(),
+          highlights: draft.highlights.map((s) => s.trim()).filter(Boolean),
+          weakPoints: draft.weakPoints.map((s) => s.trim()).filter(Boolean),
+          studyHabits: [],
+          parentTips: draft.companionshipTips.map((s) => s.trim()).filter(Boolean),
+          metricsSnapshot: {
+            attendanceRate: activeChild.attendanceRate ?? 1,
+            presentCount: 5,
+            lateCount: 0,
+            absentCount: 0,
+            excusedCount: 0,
+            totalAssignments: activeChild.totalAssignments ?? 0,
+            completedAssignments: activeChild.completedAssignments ?? 0,
+            gradedAssignments: activeChild.completedAssignments ?? 0,
+            averageScore: null,
+            totalMistakes: 0,
+            masteredMistakes: 0,
+            reviewingMistakes: 0,
+            unmasteredMistakes: 0,
+          },
+          aiProvider: "inline-draft",
+          aiModel: "structured-draft",
+          usedFallback: false,
+          createdAt: nowIso,
+          checklistState: [],
+        };
+
+    const updated = [savedReport, ...reports.filter((r) => r.id !== savedReport.id)];
+    onReportsChanged?.(updated);
+    setSelectedReportId(savedReport.id);
+    toast.success("已保存本周学习周报草稿");
+  };
+
+  const weeklyReportDraftShell = (
+    <InlineStructuredDraftShell<ParentWeeklyReportDraft>
+      key={`parent-weekly-draft-${activeChild.studentId}`}
+      title="AI 本周学习周报草稿"
+      description="可按家庭观察微调本周亮点、待关注薄弱项与 3 条下周家庭陪伴建议，确认后保存或分享"
+      triggerLabel="AI 生成本周学习周报"
+      confirmLabel="确认保存周报"
+      loadingLabel={`正在为 ${activeChild.displayName} 汇总本周学习周报草稿...`}
+      seed={`parent-weekly-draft-${activeChild.studentId}`}
+      testIdPrefix="parent-weekly-report-draft"
+      hideTriggerWhenIdle
+      externalTriggerNonce={weeklyDraftNonce}
+      onGenerate={handleGenerateWeeklyDraft}
+      onConfirm={handleConfirmWeeklyDraft}
+      extraDraftActions={(draft) => (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          data-testid="parent-weekly-draft-share-btn"
+          onClick={() => void handleShareWeeklyDraft(draft)}
+        >
+          <Share2 className="size-3.5" />
+          <span>分享周报</span>
+        </Button>
+      )}
+      renderDraft={(draft, updateDraft) => (
+        <div className="space-y-4 text-xs">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="space-y-1">
+              <Label htmlFor="parent-draft-title" className="text-xs font-bold text-ink">
+                周报标题
+              </Label>
+              <Input
+                id="parent-draft-title"
+                value={draft.title}
+                onChange={(e) => updateDraft((prev) => ({ ...prev, title: e.target.value }))}
+                className="h-8 text-xs"
+              />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="parent-draft-summary" className="text-xs font-bold text-ink">
+                本周温暖总评
+              </Label>
+              <Input
+                id="parent-draft-summary"
+                value={draft.summary}
+                onChange={(e) => updateDraft((prev) => ({ ...prev, summary: e.target.value }))}
+                className="h-8 text-xs"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            {/* 本周亮点 */}
+            <div className="space-y-2 rounded-sm border border-line-soft bg-paper/75 p-3">
+              <div className="flex items-center justify-between">
+                <span className="font-hand text-sm font-bold text-ink">本周亮点</span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() =>
+                    updateDraft((prev) => ({
+                      ...prev,
+                      highlights: [...prev.highlights, ""],
+                    }))
+                  }
+                >
+                  <Plus className="size-3.5" />
+                  <span>添一条</span>
+                </Button>
+              </div>
+              {draft.highlights.map((item, idx) => (
+                <div key={`hl-${idx}`} className="flex items-center gap-1.5">
+                  <Input
+                    value={item}
+                    placeholder={`亮点 ${idx + 1}`}
+                    onChange={(e) =>
+                      updateDraft((prev) => ({
+                        ...prev,
+                        highlights: prev.highlights.map((h, i) => (i === idx ? e.target.value : h)),
+                      }))
+                    }
+                    className="h-8 flex-1 text-xs"
+                  />
+                  {draft.highlights.length > 1 ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      aria-label="移除该亮点"
+                      className="h-7 px-2 text-ink-muted hover:text-red"
+                      onClick={() =>
+                        updateDraft((prev) => ({
+                          ...prev,
+                          highlights: prev.highlights.filter((_, i) => i !== idx),
+                        }))
+                      }
+                    >
+                      <Trash2 className="size-3.5" />
+                    </Button>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+
+            {/* 待关注薄弱项 */}
+            <div className="space-y-2 rounded-sm border border-line-soft bg-paper/75 p-3">
+              <div className="flex items-center justify-between">
+                <span className="font-hand text-sm font-bold text-ink">待关注薄弱项</span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() =>
+                    updateDraft((prev) => ({
+                      ...prev,
+                      weakPoints: [...prev.weakPoints, ""],
+                    }))
+                  }
+                >
+                  <Plus className="size-3.5" />
+                  <span>添一条</span>
+                </Button>
+              </div>
+              {draft.weakPoints.map((item, idx) => (
+                <div key={`wp-${idx}`} className="flex items-center gap-1.5">
+                  <Input
+                    value={item}
+                    placeholder={`待关注方向 ${idx + 1}`}
+                    onChange={(e) =>
+                      updateDraft((prev) => ({
+                        ...prev,
+                        weakPoints: prev.weakPoints.map((w, i) => (i === idx ? e.target.value : w)),
+                      }))
+                    }
+                    className="h-8 flex-1 text-xs"
+                  />
+                  {draft.weakPoints.length > 1 ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      aria-label="移除该薄弱项"
+                      className="h-7 px-2 text-ink-muted hover:text-red"
+                      onClick={() =>
+                        updateDraft((prev) => ({
+                          ...prev,
+                          weakPoints: prev.weakPoints.filter((_, i) => i !== idx),
+                        }))
+                      }
+                    >
+                      <Trash2 className="size-3.5" />
+                    </Button>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* 下周家庭陪伴建议 3 条 */}
+          <div className="space-y-2 rounded-sm border border-line-soft bg-paper/75 p-3">
+            <span className="font-hand text-sm font-bold text-ink">下周家庭陪伴建议（3 条）</span>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              {draft.companionshipTips.map((tip, idx) => (
+                <div key={`tip-${idx}`} className="space-y-1">
+                  <Label htmlFor={`parent-draft-tip-${idx}`} className="text-xs text-ink-muted">
+                    陪伴建议 {idx + 1}
+                  </Label>
+                  <Textarea
+                    id={`parent-draft-tip-${idx}`}
+                    rows={3}
+                    value={tip}
+                    onChange={(e) =>
+                      updateDraft((prev) => {
+                        const nextTips: [string, string, string] = [...prev.companionshipTips] as [
+                          string,
+                          string,
+                          string,
+                        ];
+                        nextTips[idx] = e.target.value;
+                        return { ...prev, companionshipTips: nextTips };
+                      })
+                    }
+                    className="text-xs"
+                  />
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+    />
+  );
+
   if (!activeReport) {
     return (
       <div className="flex flex-col gap-6" data-parent-view="weekly-report">
         {autoScheduleBar}
+        {weeklyReportDraftShell}
         <Paper stock="paper" rules="ruled" seed="parent-report-empty-sheet" className="p-6 sm:p-8">
           <Empty>
             <EmptyHeader>
@@ -437,10 +769,21 @@ export function ParentWeeklyReportView({
                 点击下方按钮，AI 助教将结合本周出勤、作业与课堂闪光点，为您印制一封温暖的活页成长周报。
               </EmptyDescription>
             </EmptyHeader>
-            <Button type="button" disabled={generating} onClick={() => void handleGenerateReport()}>
-              <Sparkles className="size-4" />
-              <span>{generating ? "正在印制周报..." : "生成本周成长周报"}</span>
-            </Button>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                data-testid="parent-ai-weekly-draft-btn"
+                onClick={() => setWeeklyDraftNonce((n) => n + 1)}
+              >
+                <Sparkles className="size-4 text-marker" />
+                <span>AI 生成本周学习周报</span>
+              </Button>
+              <Button type="button" disabled={generating} onClick={() => void handleGenerateReport()}>
+                <Sparkles className="size-4" />
+                <span>{generating ? "正在印制周报..." : "生成本周成长周报"}</span>
+              </Button>
+            </div>
           </Empty>
         </Paper>
       </div>
@@ -480,6 +823,16 @@ export function ParentWeeklyReportView({
         )}
 
         <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            data-testid="parent-ai-weekly-draft-btn"
+            onClick={() => setWeeklyDraftNonce((n) => n + 1)}
+          >
+            <Sparkles className="size-4 text-marker" />
+            <span>AI 生成本周学习周报</span>
+          </Button>
           <Button type="button" size="sm" variant="outline" onClick={handlePrint}>
             <Printer className="size-4" />
             <span>打印留念</span>
@@ -495,6 +848,9 @@ export function ParentWeeklyReportView({
           </Button>
         </div>
       </div>
+
+      {/* 原位 AI 结构化周报草稿区（无聊天气泡） */}
+      {weeklyReportDraftShell}
 
       {/* 活页信纸质感周报正文（左侧装订孔安全留白） */}
       <Paper
