@@ -41,9 +41,12 @@ import {
   setActiveFeatureFlagUserId,
   subscribeAccountSync,
   ThemeProvider,
+  useI18n,
   useTheme,
 } from "@/core";
 import { InkProvider } from "@/lib/ink/react";
+import { setErrorReporterContext } from "@/lib/errorReporter";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { Desk } from "@/components/ui/desk";
 import { Paper } from "@/components/ui/paper";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -123,6 +126,7 @@ function buildNavItems(role: WorkspaceRole, unreadMessages: number): ShellNavIte
 
 function AppContent() {
   const { density } = useTheme();
+  const { locale } = useI18n();
   const [booting, setBooting] = useState(true);
   const [user, setUser] = useState<AuthUser | null>(null);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
@@ -142,6 +146,20 @@ function AppContent() {
       mountedRef.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    const route =
+      typeof window !== "undefined"
+        ? `${window.location.pathname}${window.location.search}`
+        : "/";
+    setErrorReporterContext({
+      role: user ? role : "anonymous",
+      route,
+      activeTab,
+      locale,
+      authenticated: Boolean(user),
+    });
+  }, [user, role, activeTab, locale]);
 
   const refreshSavedAccounts = useCallback(async () => {
     try {
@@ -347,6 +365,10 @@ function AppContent() {
     void refreshWorkspace(role);
   }, [refreshWorkspace, role]);
 
+  const handleGoHome = useCallback(() => {
+    setActiveTab("overview");
+  }, []);
+
   return (
     <InkProvider defs textures density={density === "default" ? "comfortable" : density}>
       <SandboxProvider isSandbox={isSandbox} onUpgradeToAuth={handleUpgradeToAuth}>
@@ -359,19 +381,21 @@ function AppContent() {
             </Paper>
           </Desk>
         ) : !user ? (
-          <Suspense
-            fallback={
-              <Desk as="main" seed="auth-boot-desk" className="flex min-h-svh items-center justify-center p-6">
-                <Paper stock="paper" seed="auth-boot-paper" className="w-full max-w-md space-y-4 p-6">
-                  <Skeleton className="h-7 w-48" />
-                  <Skeleton className="h-4 w-full" />
-                  <Skeleton className="h-4 w-3/4" />
-                </Paper>
-              </Desk>
-            }
-          >
-            <AuthScreen onAuthenticated={handleAuthenticated} initialNotice={authNotice} />
-          </Suspense>
+          <ErrorBoundary scope="auth" variant="page">
+            <Suspense
+              fallback={
+                <Desk as="main" seed="auth-boot-desk" className="flex min-h-svh items-center justify-center p-6">
+                  <Paper stock="paper" seed="auth-boot-paper" className="w-full max-w-md space-y-4 p-6">
+                    <Skeleton className="h-7 w-48" />
+                    <Skeleton className="h-4 w-full" />
+                    <Skeleton className="h-4 w-3/4" />
+                  </Paper>
+                </Desk>
+              }
+            >
+              <AuthScreen onAuthenticated={handleAuthenticated} initialNotice={authNotice} />
+            </Suspense>
+          </ErrorBoundary>
         ) : (
           <AppShell
             user={user}
@@ -391,26 +415,53 @@ function AppContent() {
           >
             <Suspense fallback={<WorkbenchFallback />}>
               {role === "student" ? (
-                <StudentWorkbench
-                  workspace={workspace}
-                  activeTab={activeTab}
-                  onSelectTab={setActiveTab}
-                  onRefreshWorkspace={handleRefreshCurrentWorkspace}
-                />
+                <ErrorBoundary
+                  scope="student-workbench"
+                  variant="section"
+                  title="学生工作台渲染异常"
+                  resetKeys={[user.id, role, activeTab]}
+                  onReset={handleRefreshCurrentWorkspace}
+                  onGoHome={handleGoHome}
+                >
+                  <StudentWorkbench
+                    workspace={workspace}
+                    activeTab={activeTab}
+                    onSelectTab={setActiveTab}
+                    onRefreshWorkspace={handleRefreshCurrentWorkspace}
+                  />
+                </ErrorBoundary>
               ) : role === "parent" ? (
-                <ParentWorkbench
-                  workspace={workspace}
-                  activeTab={activeTab}
-                  onSelectTab={setActiveTab}
-                  onRefreshWorkspace={handleRefreshCurrentWorkspace}
-                />
+                <ErrorBoundary
+                  scope="parent-workbench"
+                  variant="section"
+                  title="家长工作台渲染异常"
+                  resetKeys={[user.id, role, activeTab]}
+                  onReset={handleRefreshCurrentWorkspace}
+                  onGoHome={handleGoHome}
+                >
+                  <ParentWorkbench
+                    workspace={workspace}
+                    activeTab={activeTab}
+                    onSelectTab={setActiveTab}
+                    onRefreshWorkspace={handleRefreshCurrentWorkspace}
+                  />
+                </ErrorBoundary>
               ) : (
-                <TeacherWorkbench
-                  workspace={workspace}
-                  activeTab={activeTab}
-                  onSelectTab={setActiveTab}
-                  onRefreshWorkspace={handleRefreshCurrentWorkspace}
-                />
+                <ErrorBoundary
+                  scope="teacher-workbench"
+                  variant="section"
+                  title="教师工作台渲染异常"
+                  resetKeys={[user.id, role, activeTab]}
+                  onReset={handleRefreshCurrentWorkspace}
+                  onGoHome={handleGoHome}
+                >
+                  <TeacherWorkbench
+                    workspace={workspace}
+                    activeTab={activeTab}
+                    onSelectTab={setActiveTab}
+                    onRefreshWorkspace={handleRefreshCurrentWorkspace}
+                  />
+                </ErrorBoundary>
               )}
             </Suspense>
           </AppShell>
@@ -425,7 +476,9 @@ export function App() {
   return (
     <ThemeProvider>
       <I18nProvider>
-        <AppContent />
+        <ErrorBoundary scope="app-root" variant="page">
+          <AppContent />
+        </ErrorBoundary>
       </I18nProvider>
     </ThemeProvider>
   );
