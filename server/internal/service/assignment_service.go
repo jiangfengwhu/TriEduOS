@@ -1508,9 +1508,12 @@ type assignmentSubmissionRowParams struct {
 	Content            *string
 	AttachmentKey      *string
 	AnswersJSON        *string
-	Score              *float64
-	Feedback           *string
-	AISuggestedScore   *float64
+	Score                    *float64
+	Feedback                 *string
+	VoiceFeedbackKey         *string
+	VoiceFeedbackMime        *string
+	VoiceFeedbackDurationSec *int
+	AISuggestedScore         *float64
 	AIFeedbackJSON     *string
 	RubricScoresJSON   *string
 	AutoObjectiveScore *float64
@@ -1627,6 +1630,9 @@ func buildAssignmentSubmissionItem(p assignmentSubmissionRowParams) map[string]a
 		"quizAnswers":              answers,
 		"score":                    p.Score,
 		"feedback":                 p.Feedback,
+		"voiceFeedbackKey":         p.VoiceFeedbackKey,
+		"voiceFeedbackMime":        p.VoiceFeedbackMime,
+		"voiceFeedbackDurationSec": p.VoiceFeedbackDurationSec,
 		"aiSuggestedScore":         p.AISuggestedScore,
 		"aiFeedback":               aiFB,
 		"rubricScores":             rubScores,
@@ -1692,7 +1698,8 @@ func (s *AssignmentService) ListAssignmentSubmissionsPaginated(
 			        s.timed_out, s.time_limit_exceeded_seconds, s.timeout_reason,
 			        COALESCE(s.grade_release_status, 'released'), s.grade_released_at,
 			        COALESCE((SELECT COUNT(*)::int FROM submission_versions sv WHERE sv.submission_id = s.id), 0),
-			        COALESCE(s.submission_source, 'online'), s.paper_scan_batch_id
+			        COALESCE(s.submission_source, 'online'), s.paper_scan_batch_id,
+			        s.voice_feedback_key, s.voice_feedback_mime, s.voice_feedback_duration_sec
 			 FROM class_enrollments ce
 			 JOIN users u ON u.id = ce.student_user_id
 			 LEFT JOIN submissions s ON s.assignment_id = $1 AND s.student_user_id = u.id
@@ -1714,7 +1721,8 @@ func (s *AssignmentService) ListAssignmentSubmissionsPaginated(
 			        s.timed_out, s.time_limit_exceeded_seconds, s.timeout_reason,
 			        COALESCE(s.grade_release_status, 'released'), s.grade_released_at,
 			        COALESCE((SELECT COUNT(*)::int FROM submission_versions sv WHERE sv.submission_id = s.id), 0),
-			        COALESCE(s.submission_source, 'online'), s.paper_scan_batch_id
+			        COALESCE(s.submission_source, 'online'), s.paper_scan_batch_id,
+			        s.voice_feedback_key, s.voice_feedback_mime, s.voice_feedback_duration_sec
 			 FROM class_enrollments ce
 			 JOIN users u ON u.id = ce.student_user_id
 			 LEFT JOIN submissions s ON s.assignment_id = $1 AND s.student_user_id = u.id
@@ -1745,6 +1753,7 @@ func (s *AssignmentService) ListAssignmentSubmissionsPaginated(
 			&p.TimedOut, &p.TimeLimitExceededSeconds, &p.TimeoutReason,
 			&p.GradeReleaseStatus, &p.GradeReleasedAt, &p.VersionCount,
 			&p.SubmissionSource, &p.PaperScanBatchID,
+			&p.VoiceFeedbackKey, &p.VoiceFeedbackMime, &p.VoiceFeedbackDurationSec,
 		) != nil {
 			continue
 		}
@@ -2325,11 +2334,17 @@ func (s *AssignmentService) UnsubmitAssignment(ctx context.Context, student *aut
 	return map[string]any{"id": subID, "assignmentId": assignmentID, "status": "pending"}, nil
 }
 
+const MaxVoiceFeedbackDurationSec = 180
+
 type GradeSubmissionInput struct {
-	Score          *float64            `json:"score"`
-	Feedback       *string             `json:"feedback"`
-	RubricScores   []map[string]any    `json:"rubricScores"`
-	QuestionScores []QuestionScoreItem `json:"questionScores"`
+	Score                    *float64            `json:"score"`
+	Feedback                 *string             `json:"feedback"`
+	VoiceFeedbackKey         *string             `json:"voiceFeedbackKey"`
+	VoiceFeedbackMime        *string             `json:"voiceFeedbackMime"`
+	VoiceFeedbackDurationSec *int                `json:"voiceFeedbackDurationSec"`
+	ClearVoiceFeedback       bool                `json:"clearVoiceFeedback"`
+	RubricScores             []map[string]any    `json:"rubricScores"`
+	QuestionScores           []QuestionScoreItem `json:"questionScores"`
 }
 
 func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.AuthUser, submissionID string, in GradeSubmissionInput) (map[string]any, error) {
@@ -2340,6 +2355,9 @@ func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.A
 		textbookID, chapterID                                                                *string
 		prevScore                                                                            *float64
 		prevFeedback                                                                         *string
+		prevVoiceKey                                                                         *string
+		prevVoiceMime                                                                        *string
+		prevVoiceDuration                                                                    *int
 		prevAIFeedbackJSON                                                                   *string
 		prevRubricJSON                                                                       *string
 		prevQuestionScoresJSON                                                               *string
@@ -2354,7 +2372,8 @@ func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.A
 		        COALESCE(NULLIF(sc.name_zh, ''), sc.name_en, ''),
 		        COALESCE(s.content, ''), COALESCE(s.answers_json, '[]'),
 		        COALESCE(s.revision_count, 0),
-		        s.score, s.feedback, s.ai_feedback_json, s.rubric_scores_json, s.question_scores_json, s.status,
+		        s.score, s.feedback, s.voice_feedback_key, s.voice_feedback_mime, s.voice_feedback_duration_sec,
+		        s.ai_feedback_json, s.rubric_scores_json, s.question_scores_json, s.status,
 		        COALESCE(a.grade_release_policy, 'immediate'), COALESCE(s.grade_release_status, 'released')
 		 FROM submissions s
 		 JOIN assignments a ON a.id = s.assignment_id
@@ -2366,7 +2385,8 @@ func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.A
 		&assignmentID, &studentID, &studentSchoolID, &classID, &courseID, &titleZh, &maxScore,
 		&questionsJSON, &knowledgePtsJSON, &textbookID, &chapterID,
 		&courseSubject, &subContent, &subAnswersJSON, &revisionCount,
-		&prevScore, &prevFeedback, &prevAIFeedbackJSON, &prevRubricJSON, &prevQuestionScoresJSON, &prevStatus,
+		&prevScore, &prevFeedback, &prevVoiceKey, &prevVoiceMime, &prevVoiceDuration,
+		&prevAIFeedbackJSON, &prevRubricJSON, &prevQuestionScoresJSON, &prevStatus,
 		&gradeReleasePolicy, &prevGradeReleaseStatus,
 	)
 	if err != nil {
@@ -2408,6 +2428,51 @@ func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.A
 		fbText = trimmed
 	}
 
+	nextVoiceKey := prevVoiceKey
+	nextVoiceMime := prevVoiceMime
+	nextVoiceDuration := prevVoiceDuration
+	if in.ClearVoiceFeedback {
+		nextVoiceKey = nil
+		nextVoiceMime = nil
+		nextVoiceDuration = nil
+	} else if in.VoiceFeedbackKey != nil {
+		trimmedKey := strings.TrimSpace(*in.VoiceFeedbackKey)
+		if trimmedKey == "" {
+			nextVoiceKey = nil
+			nextVoiceMime = nil
+			nextVoiceDuration = nil
+		} else {
+			validatedKey, valKeyErr := validateAttachmentKeyForWrite(ctx, trimmedKey, attachmentWritePolicy{
+				User:              teacher,
+				AllowedCategories: []storage.Category{storage.CategoryHomework},
+				EntityType:        repository.AttachmentEntitySubmission,
+				EntityID:          submissionID,
+				ExistingKeys:      nonEmptyStringSlice(prevVoiceKey),
+				Finder:            s.attachmentBindingFinder(),
+			})
+			if valKeyErr != nil {
+				return nil, valKeyErr
+			}
+			nextVoiceKey = &validatedKey
+			if in.VoiceFeedbackMime != nil {
+				normMime := canonicalizeDeclaredAudioMIME(baseMIME(*in.VoiceFeedbackMime))
+				if normMime != "" {
+					if _, ok := audioMIMETypes[normMime]; !ok {
+						return nil, apierror.BadRequest("UNSUPPORTED_MEDIA_TYPE", "Unsupported voice feedback audio MIME type")
+					}
+					nextVoiceMime = &normMime
+				}
+			}
+			if in.VoiceFeedbackDurationSec != nil {
+				dur := *in.VoiceFeedbackDurationSec
+				if dur < 0 || dur > MaxVoiceFeedbackDurationSec {
+					return nil, apierror.BadRequest("VALIDATION_ERROR", fmt.Sprintf("Voice feedback duration must be between 0 and %d seconds", MaxVoiceFeedbackDurationSec))
+				}
+				nextVoiceDuration = &dur
+			}
+		}
+	}
+
 	now := time.Now().UTC()
 	nextReleaseStatus := GradeReleaseStatusReleased
 	var nextReleasedAt *time.Time = &now
@@ -2434,13 +2499,18 @@ func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.A
 				     feedback = COALESCE($2, feedback),
 				     rubric_scores_json = COALESCE($3, rubric_scores_json),
 				     question_scores_json = COALESCE($4, question_scores_json),
+				     voice_feedback_key = $5,
+				     voice_feedback_mime = $6,
+				     voice_feedback_duration_sec = $7,
 				     status = 'graded',
-				     graded_at = $5,
-				     grade_release_status = $6,
-				     grade_released_at = $7,
-				     grade_released_by = $8
-				 WHERE id = $9`,
-				finalScore, fbPtr, rubJSON, qScoresJSON, now, nextReleaseStatus, nextReleasedAt, nextReleasedBy, submissionID,
+				     graded_at = $8,
+				     grade_release_status = $9,
+				     grade_released_at = $10,
+				     grade_released_by = $11
+				 WHERE id = $12`,
+				finalScore, fbPtr, rubJSON, qScoresJSON,
+				nextVoiceKey, nextVoiceMime, nextVoiceDuration,
+				now, nextReleaseStatus, nextReleasedAt, nextReleasedBy, submissionID,
 			); err != nil {
 				return apierror.Internal("Failed to grade submission")
 			}
@@ -2671,18 +2741,21 @@ func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.A
 	}
 
 	return map[string]any{
-		"id":                 submissionID,
-		"assignmentId":       assignmentID,
-		"studentId":          studentID,
-		"studentUserId":      studentID,
-		"score":              finalScore,
-		"feedback":           fbPtr,
-		"rubricScores":       in.RubricScores,
-		"questionScores":     normQScores,
-		"status":             "graded",
-		"gradeReleaseStatus": nextReleaseStatus,
-		"gradeReleasedAt":    repository.FormatISOPtr(nextReleasedAt),
-		"gradedAt":           repository.FormatISO(now),
+		"id":                       submissionID,
+		"assignmentId":             assignmentID,
+		"studentId":                studentID,
+		"studentUserId":            studentID,
+		"score":                    finalScore,
+		"feedback":                 fbPtr,
+		"voiceFeedbackKey":         nextVoiceKey,
+		"voiceFeedbackMime":        nextVoiceMime,
+		"voiceFeedbackDurationSec": nextVoiceDuration,
+		"rubricScores":             in.RubricScores,
+		"questionScores":           normQScores,
+		"status":                   "graded",
+		"gradeReleaseStatus":       nextReleaseStatus,
+		"gradeReleasedAt":          repository.FormatISOPtr(nextReleasedAt),
+		"gradedAt":                 repository.FormatISO(now),
 	}, nil
 }
 
@@ -3272,9 +3345,12 @@ type StudentAssignmentRowParams struct {
 	CourseNameEn         string
 	SubmissionID         *string
 	SubmissionStatus     *string
-	Score                *float64
-	Feedback             *string
-	SubContent           *string
+	Score                    *float64
+	Feedback                 *string
+	VoiceFeedbackKey         *string
+	VoiceFeedbackMime        *string
+	VoiceFeedbackDurationSec *int
+	SubContent               *string
 	SubAttachmentKey     *string
 	AnswersJSON          *string
 	SubmittedAt          *time.Time
@@ -3338,16 +3414,25 @@ func (s *AssignmentService) BuildStudentAssignmentItem(p StudentAssignmentRowPar
 
 	visibleScore := p.Score
 	visibleFeedback := p.Feedback
+	visibleVoiceKey := p.VoiceFeedbackKey
+	visibleVoiceMime := p.VoiceFeedbackMime
+	visibleVoiceDuration := p.VoiceFeedbackDurationSec
 	visibleGradedAt := p.GradedAt
 	visibleAISuggested := p.AISuggestedScore
 	if gradePendingRelease {
 		visibleScore = nil
 		visibleFeedback = nil
+		visibleVoiceKey = nil
+		visibleVoiceMime = nil
+		visibleVoiceDuration = nil
 		visibleGradedAt = nil
 		visibleAISuggested = nil
 	}
 	item["score"] = visibleScore
 	item["feedback"] = visibleFeedback
+	item["voiceFeedbackKey"] = visibleVoiceKey
+	item["voiceFeedbackMime"] = visibleVoiceMime
+	item["voiceFeedbackDurationSec"] = visibleVoiceDuration
 	item["submittedAt"] = repository.FormatISOPtr(p.SubmittedAt)
 	item["gradedAt"] = repository.FormatISOPtr(visibleGradedAt)
 	item["returnedAt"] = repository.FormatISOPtr(p.ReturnedAt)
@@ -3440,6 +3525,7 @@ func (s *AssignmentService) BuildStudentAssignmentItem(p StudentAssignmentRowPar
 	if p.SubmissionID != nil {
 		item["submission"] = map[string]any{
 			"id": p.SubmissionID, "status": st, "score": visibleScore, "feedback": visibleFeedback,
+			"voiceFeedbackKey": visibleVoiceKey, "voiceFeedbackMime": visibleVoiceMime, "voiceFeedbackDurationSec": visibleVoiceDuration,
 			"content": p.SubContent, "attachmentKey": p.SubAttachmentKey, "answers": answers,
 			"isLate": isLate, "latePenaltyApplied": latePenalty,
 			"gradeReleaseStatus": gradeReleaseStatus, "gradePendingRelease": gradePendingRelease,
@@ -3465,7 +3551,8 @@ func (s *AssignmentService) ListStudentAssignments(ctx context.Context, student 
 		        a.created_at,
 		        gc.class_name, gc.class_name_en,
 		        COALESCE(sc.name_zh, ''), COALESCE(sc.name_en, ''),
-		        s.id, s.status, s.score, s.feedback, s.content, s.attachment_key,
+		        s.id, s.status, s.score, s.feedback, s.voice_feedback_key, s.voice_feedback_mime, s.voice_feedback_duration_sec,
+		        s.content, s.attachment_key,
 		        s.answers_json, s.submitted_at, s.graded_at, s.returned_at, s.return_reason, s.revision_count, s.started_at,
 		        s.flagged_question_ids_json, s.ai_suggested_score, s.ai_feedback_json, s.rubric_scores_json,
 		        s.question_scores_json, s.is_late, s.late_penalty_applied,
@@ -3501,12 +3588,12 @@ func (s *AssignmentService) ListStudentAssignments(ctx context.Context, student 
 		var (
 			a                                                               repository.AssignmentRecord
 			cname, cnameEn, courseNameZh, courseNameEn                      string
-			subID, subStatus, fb, subContent, subAttKey, ansJSON, retReason *string
-			flaggedJSON, aiFBJSON, rubScoresJSON, qScoresJSON               *string
-			draftAnswersJSON, timeoutReason, gradeReleaseStatus             *string
-			score, aiScore, latePenalty                                     *float64
-			subAt, gradAt, retAt, startAt, draftUpdatedAt, gradeReleasedAt  *time.Time
-			revCount, exceededSec                                           *int
+			subID, subStatus, fb, voiceKey, voiceMime, subContent, subAttKey, ansJSON, retReason *string
+			flaggedJSON, aiFBJSON, rubScoresJSON, qScoresJSON                                    *string
+			draftAnswersJSON, timeoutReason, gradeReleaseStatus                                  *string
+			score, aiScore, latePenalty                                                          *float64
+			subAt, gradAt, retAt, startAt, draftUpdatedAt, gradeReleasedAt                       *time.Time
+			voiceDuration, revCount, exceededSec                                                 *int
 			isLate, timedOut                                                *bool
 			versionCount, importedMistakeCount                              int
 		)
@@ -3523,7 +3610,7 @@ func (s *AssignmentService) ListStudentAssignments(ctx context.Context, student 
 			&a.AllowComments,
 			&a.CreatedAt,
 			&cname, &cnameEn, &courseNameZh, &courseNameEn,
-			&subID, &subStatus, &score, &fb, &subContent, &subAttKey,
+			&subID, &subStatus, &score, &fb, &voiceKey, &voiceMime, &voiceDuration, &subContent, &subAttKey,
 			&ansJSON, &subAt, &gradAt, &retAt, &retReason, &revCount, &startAt,
 			&flaggedJSON, &aiScore, &aiFBJSON, &rubScoresJSON,
 			&qScoresJSON, &isLate, &latePenalty,
@@ -3547,6 +3634,9 @@ func (s *AssignmentService) ListStudentAssignments(ctx context.Context, student 
 			SubmissionStatus:         subStatus,
 			Score:                    score,
 			Feedback:                 fb,
+			VoiceFeedbackKey:         voiceKey,
+			VoiceFeedbackMime:        voiceMime,
+			VoiceFeedbackDurationSec: voiceDuration,
 			SubContent:               subContent,
 			SubAttachmentKey:         subAttKey,
 			AnswersJSON:              ansJSON,
@@ -5478,9 +5568,12 @@ type WorkspaceAssignmentItem struct {
 	MaxScore         int      `json:"maxScore"`
 	Status           string   `json:"status"`
 	SubmissionStatus    string   `json:"submissionStatus"`
-	Score               *float64 `json:"score"`
-	Feedback            *string  `json:"feedback"`
-	GradeReleaseStatus  string   `json:"gradeReleaseStatus,omitempty"`
+	Score                    *float64 `json:"score"`
+	Feedback                 *string  `json:"feedback"`
+	VoiceFeedbackKey         *string  `json:"voiceFeedbackKey,omitempty"`
+	VoiceFeedbackMime        *string  `json:"voiceFeedbackMime,omitempty"`
+	VoiceFeedbackDurationSec *int     `json:"voiceFeedbackDurationSec,omitempty"`
+	GradeReleaseStatus       string   `json:"gradeReleaseStatus,omitempty"`
 	GradePendingRelease bool     `json:"gradePendingRelease,omitempty"`
 	SubmittedCount      int      `json:"submittedCount"`
 	TotalStudents       int      `json:"totalStudents"`
@@ -5953,6 +6046,7 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 				       sa.attachment_key, sa.due_at, sa.publish_at, sa.max_score, sa.status,
 				       sa.target_student_ids_json,
 				       s.status AS submission_status, s.score, s.feedback,
+				       s.voice_feedback_key, s.voice_feedback_mime, s.voice_feedback_duration_sec,
 				       COALESCE(s.grade_release_status, 'released') AS grade_release_status,
 				       COALESCE(s.is_late, FALSE) AS is_late,
 				       COALESCE(sub_counts.submitted_count, 0) AS submitted_count,
@@ -6011,7 +6105,9 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 					&item.TitleZh, &item.TitleEn, &item.DescriptionZh, &item.DescriptionEn, &item.AssignmentType,
 					&item.AttachmentKey, &dueAt, &publishAt, &item.MaxScore, &item.Status,
 					&targetStudentIDsJSON,
-					&subStatus, &item.Score, &item.Feedback, &gradeReleaseStatus, &isLateFlag, &item.SubmittedCount, &enrolledCount,
+					&subStatus, &item.Score, &item.Feedback,
+					&item.VoiceFeedbackKey, &item.VoiceFeedbackMime, &item.VoiceFeedbackDurationSec,
+					&gradeReleaseStatus, &isLateFlag, &item.SubmittedCount, &enrolledCount,
 				) == nil {
 					item.DueAt = repository.FormatISO(dueAt)
 					item.PublishAt = repository.FormatISOPtr(publishAt)
@@ -6028,6 +6124,9 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 						if pendingRelease {
 							item.Score = nil
 							item.Feedback = nil
+							item.VoiceFeedbackKey = nil
+							item.VoiceFeedbackMime = nil
+							item.VoiceFeedbackDurationSec = nil
 						}
 					} else {
 						item.SubmissionStatus = rawSt

@@ -539,6 +539,9 @@ export interface AssignmentItem {
   submissionStatus?: SubmissionStatus;
   score?: number | null;
   feedback?: string | null;
+  voiceFeedbackKey?: string | null;
+  voiceFeedbackMime?: string | null;
+  voiceFeedbackDurationSec?: number | null;
   submittedCount?: number;
   totalStudents?: number;
   textbookId?: string | null;
@@ -1066,6 +1069,9 @@ export interface SubmissionItem {
   attachmentKey?: string | null;
   score: number | null;
   feedback: string | null;
+  voiceFeedbackKey?: string | null;
+  voiceFeedbackMime?: string | null;
+  voiceFeedbackDurationSec?: number | null;
   status: SubmissionStatus;
   isLate?: boolean;
   latePenaltyApplied?: number;
@@ -1781,6 +1787,9 @@ export interface StudentAssignmentDetail extends AssignmentItem {
   submissionStatus: SubmissionStatus;
   score: number | null;
   feedback: string | null;
+  voiceFeedbackKey?: string | null;
+  voiceFeedbackMime?: string | null;
+  voiceFeedbackDurationSec?: number | null;
   returnedAt?: string | null;
   returnReason?: string | null;
   revisionCount?: number;
@@ -2369,6 +2378,9 @@ export interface ParentChildAssignmentItem {
   submissionStatus: SubmissionStatus;
   score: number | null;
   feedback: string | null;
+  voiceFeedbackKey?: string | null;
+  voiceFeedbackMime?: string | null;
+  voiceFeedbackDurationSec?: number | null;
   aiSuggestedScore: number | null;
   aiFeedback: AIGradeSuggestion | null;
   submittedAt: string | null;

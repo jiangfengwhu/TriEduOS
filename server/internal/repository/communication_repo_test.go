@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
@@ -572,4 +573,26 @@ func TestInsertRemindMessages_BulkInsertAndQueryCount(t *testing.T) {
 		t.Fatalf("expected <= 3 SQL statements for InsertRemindMessages(200, update=false), got %d", got)
 	}
 }
+
+func TestFormatLatestMessagePreviewVoiceSupport(t *testing.T) {
+	strPtr := func(s string) *string { return &s }
+	recalledAt := time.Now().UTC()
+
+	if got := formatLatestMessagePreview("", strPtr("v.webm"), strPtr("audio/webm"), nil); got == nil || *got != "[语音消息]" {
+		t.Fatalf("expected [语音消息] for audio/webm, got %v", got)
+	}
+	if got := formatLatestMessagePreview("", strPtr("v.m4a"), strPtr("audio/mp4"), nil); got == nil || *got != "[语音消息]" {
+		t.Fatalf("expected [语音消息] for audio/mp4, got %v", got)
+	}
+	if got := formatLatestMessagePreview("", strPtr("v.ogg"), strPtr("audio/ogg"), nil); got == nil || *got != "[语音消息]" {
+		t.Fatalf("expected [语音消息] for audio/ogg, got %v", got)
+	}
+	if got := formatLatestMessagePreview("", strPtr("doc.pdf"), strPtr("application/pdf"), nil); got == nil || *got != "[附件] doc.pdf" {
+		t.Fatalf("expected [附件] doc.pdf for application/pdf, got %v", got)
+	}
+	if got := formatLatestMessagePreview("你好", strPtr("v.webm"), strPtr("audio/webm"), &recalledAt); got == nil || *got != "[消息已撤回]" {
+		t.Fatalf("expected [消息已撤回] for recalled message, got %v", got)
+	}
+}
+
 

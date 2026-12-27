@@ -19,6 +19,7 @@ import type {
   StudentAssignmentDetail,
 } from "@shared/types";
 import {
+  buildStorageDownloadUrl,
   importMistakeFromSubmission,
   saveAssignmentDraft,
   startStudentAssignment,
@@ -27,6 +28,8 @@ import {
   uploadStorageFile,
 } from "@/api";
 import { useRegisterAssistantContext } from "@/features/agent/GlobalAssistantContext";
+import { ReadAloudButton } from "@/features/shared/ReadAloudButton";
+import { VoiceAudioBubble } from "@/features/shared/VoiceAudioBubble";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
   AlertDialog,
@@ -869,9 +872,18 @@ export function StudentAssignmentsView({
                   截止 {formatShortDate(activeAssignment.dueAt)}
                 </span>
               </div>
-              <h2 className="font-hand text-2xl font-bold text-ink">
-                {activeAssignment.titleZh}
-              </h2>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="font-hand text-2xl font-bold text-ink">
+                  {activeAssignment.titleZh}
+                </h2>
+                <ReadAloudButton
+                  text={[activeAssignment.titleZh, activeAssignment.descriptionZh]
+                    .filter(Boolean)
+                    .join("。")}
+                  label="朗读题干"
+                  testId="student-assignment-prompt-tts"
+                />
+              </div>
               {activeAssignment.descriptionZh ? (
                 <p className="text-sm leading-relaxed text-ink-soft">
                   {activeAssignment.descriptionZh}
@@ -932,9 +944,32 @@ export function StudentAssignmentsView({
               <div className="grid grid-cols-1 gap-4 md:grid-cols-12">
                 <div className="md:col-span-7">
                   <StickyNote color="yellow" seed={`feedback-${activeAssignment.id}`} tilt={false}>
-                    <StickyNoteTitle className="text-base font-bold">老师红笔评语便签</StickyNoteTitle>
-                    <StickyNoteContent className="text-sm leading-relaxed">
-                      {activeAssignment.feedback || "整体书写工整，解题逻辑清晰，继续保持！"}
+                    <StickyNoteTitle className="flex flex-wrap items-center justify-between gap-2 text-base font-bold">
+                      <span>老师红笔评语便签</span>
+                      <ReadAloudButton
+                        text={
+                          activeAssignment.feedback ||
+                          "整体书写工整，解题逻辑清晰，继续保持！"
+                        }
+                        label="朗读评语"
+                        testId="student-assignment-feedback-tts"
+                      />
+                    </StickyNoteTitle>
+                    <StickyNoteContent className="space-y-3 text-sm leading-relaxed">
+                      <p>
+                        {activeAssignment.feedback || "整体书写工整，解题逻辑清晰，继续保持！"}
+                      </p>
+                      {activeAssignment.voiceFeedbackKey ? (
+                        <VoiceAudioBubble
+                          src={buildStorageDownloadUrl(
+                            activeAssignment.voiceFeedbackKey,
+                            "inline",
+                          )}
+                          durationSec={activeAssignment.voiceFeedbackDurationSec}
+                          label="老师语音评语"
+                          testId="student-assignment-voice-feedback"
+                        />
+                      ) : null}
                     </StickyNoteContent>
                     <StickyNoteFooter className="text-xs text-ink-muted">
                       批改时间：{formatShortDate(activeAssignment.gradedAt)}

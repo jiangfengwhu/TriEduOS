@@ -23,7 +23,13 @@ import type {
   ParentTimelineEvent,
   WorkspaceDashboardResponse,
 } from "@shared/types";
-import { acknowledgeAnnouncement, sendParentEncouragement } from "@/api";
+import {
+  acknowledgeAnnouncement,
+  buildStorageDownloadUrl,
+  sendParentEncouragement,
+} from "@/api";
+import { ReadAloudButton } from "@/features/shared/ReadAloudButton";
+import { VoiceAudioBubble } from "@/features/shared/VoiceAudioBubble";
 import { scopeParentHubForChild } from "@/lib/parent-hub";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -157,6 +163,17 @@ export function ParentOverviewView({
   const unreadAnnouncements = useMemo(() => {
     return announcements.filter((ann) => !ann.acknowledgedByMe && !ackedNoticeIds[ann.id]);
   }, [ackedNoticeIds, announcements]);
+
+  const gradedFeedbackAssignments = useMemo(() => {
+    return (scopedHub?.assignments ?? [])
+      .filter(
+        (asg) =>
+          asg.submissionStatus === "graded" &&
+          !asg.gradePendingRelease &&
+          (Boolean(asg.feedback?.trim()) || Boolean(asg.voiceFeedbackKey)),
+      )
+      .slice(0, 4);
+  }, [scopedHub?.assignments]);
 
   const weeklyPraiseCount =
     scopedHub?.classroomHighlights?.weeklyPraiseCount ?? highlights.length;
@@ -405,6 +422,68 @@ export function ParentOverviewView({
           </IndexCard>
         </div>
       </Paper>
+
+      {/* 近期作业批改与老师语音/文字评语（低焦虑家长卡片） */}
+      {gradedFeedbackAssignments.length > 0 ? (
+        <Paper
+          stock="paper"
+          seed={`parent-graded-feedback-${activeChild.studentId}`}
+          data-testid="parent-graded-feedback-section"
+          className="space-y-4 p-5 sm:p-6"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="flex items-center gap-2 font-hand text-xl font-bold text-ink">
+              <BookOpenCheck className="size-5 text-ink-you" />
+              <span>近期作业评语与语音反馈</span>
+            </h3>
+            <Badge variant="outline">{gradedFeedbackAssignments.length} 份已批改</Badge>
+          </div>
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            {gradedFeedbackAssignments.map((asg) => (
+              <StickyNote
+                key={asg.id}
+                color="yellow"
+                seed={`parent-asg-fb-${asg.id}`}
+                tilt={false}
+                className="w-full max-w-none"
+              >
+                <StickyNoteTitle className="flex flex-wrap items-center justify-between gap-2 text-sm font-bold">
+                  <span className="truncate">{asg.titleZh}</span>
+                  <div className="flex items-center gap-1.5">
+                    {asg.score !== null ? (
+                      <Badge variant="secondary" className="ll-num tabular-nums">
+                        {asg.score}/{asg.maxScore}
+                      </Badge>
+                    ) : null}
+                    {asg.feedback?.trim() ? (
+                      <ReadAloudButton
+                        text={asg.feedback}
+                        label="朗读"
+                        testId={`parent-asg-feedback-tts-${asg.id}`}
+                      />
+                    ) : null}
+                  </div>
+                </StickyNoteTitle>
+                <StickyNoteContent className="space-y-2.5 text-sm leading-relaxed">
+                  {asg.feedback?.trim() ? <p>{asg.feedback}</p> : null}
+                  {asg.voiceFeedbackKey ? (
+                    <VoiceAudioBubble
+                      src={buildStorageDownloadUrl(asg.voiceFeedbackKey, "inline")}
+                      durationSec={asg.voiceFeedbackDurationSec}
+                      label="老师语音评语"
+                      compact
+                      testId={`parent-asg-voice-feedback-${asg.id}`}
+                    />
+                  ) : null}
+                </StickyNoteContent>
+                <StickyNoteFooter className="text-xs text-ink-muted">
+                  {asg.courseNameZh} · {formatParentDate(asg.gradedAt)}
+                </StickyNoteFooter>
+              </StickyNote>
+            ))}
+          </div>
+        </Paper>
+      ) : null}
 
       {/* 课堂闪光点与表扬便签墙 */}
       <Paper stock="kraft" seed={`parent-praise-wall-${activeChild.studentId}`} className="space-y-4 p-5 sm:p-6">

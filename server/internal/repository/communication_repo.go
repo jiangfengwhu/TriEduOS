@@ -1172,7 +1172,7 @@ type ParentUnreadSummaryResponse struct {
 	UnreadByChild map[string]int `json:"unreadByChild"`
 }
 
-func formatLatestMessagePreview(body string, attachName *string, recalledAt *time.Time) *string {
+func formatLatestMessagePreview(body string, attachName *string, attachMime *string, recalledAt *time.Time) *string {
 	if recalledAt != nil {
 		s := "[消息已撤回]"
 		return &s
@@ -1185,6 +1185,10 @@ func formatLatestMessagePreview(body string, attachName *string, recalledAt *tim
 			return &s
 		}
 		return &trimmed
+	}
+	if attachMime != nil && strings.HasPrefix(strings.ToLower(strings.TrimSpace(*attachMime)), "audio/") {
+		s := "[语音消息]"
+		return &s
 	}
 	if attachName != nil && *attachName != "" {
 		s := "[附件] " + *attachName
@@ -1443,6 +1447,7 @@ func (r *CommunicationRepository) ListParentThreads(ctx context.Context, parentI
 	type latestMsg struct {
 		body       string
 		attachName *string
+		attachMime *string
 		recalledAt *time.Time
 		createdAt  time.Time
 	}
@@ -1485,7 +1490,7 @@ func (r *CommunicationRepository) ListParentThreads(ctx context.Context, parentI
 			`WITH ranked AS (
 			   SELECT
 			     CASE WHEN sender_user_id = $1 THEN recipient_user_id ELSE sender_user_id END AS teacher_id,
-			     body, attachment_name, recalled_at, created_at,
+			     body, attachment_name, attachment_mime, recalled_at, created_at,
 			     ROW_NUMBER() OVER (
 			       PARTITION BY CASE WHEN sender_user_id = $1 THEN recipient_user_id ELSE sender_user_id END
 			       ORDER BY created_at DESC, id DESC
@@ -1493,7 +1498,7 @@ func (r *CommunicationRepository) ListParentThreads(ctx context.Context, parentI
 			   FROM home_school_messages
 			   WHERE student_user_id = $2 AND (sender_user_id = $1 OR recipient_user_id = $1)
 			 )
-			 SELECT teacher_id, body, attachment_name, recalled_at, created_at
+			 SELECT teacher_id, body, attachment_name, attachment_mime, recalled_at, created_at
 			 FROM ranked WHERE rn = 1`,
 			parentID, studentID,
 		)
@@ -1501,7 +1506,7 @@ func (r *CommunicationRepository) ListParentThreads(ctx context.Context, parentI
 			for lRows.Next() {
 				var tid string
 				var lm latestMsg
-				if lRows.Scan(&tid, &lm.body, &lm.attachName, &lm.recalledAt, &lm.createdAt) == nil {
+				if lRows.Scan(&tid, &lm.body, &lm.attachName, &lm.attachMime, &lm.recalledAt, &lm.createdAt) == nil {
 					localLatest[tid] = lm
 				}
 			}
@@ -1521,7 +1526,7 @@ func (r *CommunicationRepository) ListParentThreads(ctx context.Context, parentI
 		if lm, ok := latestByTeacher[t.TeacherID]; ok {
 			iso := FormatISO(lm.createdAt)
 			t.LastMessageAt = &iso
-			t.LastMessagePreview = formatLatestMessagePreview(lm.body, lm.attachName, lm.recalledAt)
+			t.LastMessagePreview = formatLatestMessagePreview(lm.body, lm.attachName, lm.attachMime, lm.recalledAt)
 		}
 	}
 
@@ -1605,6 +1610,7 @@ func (r *CommunicationRepository) ListTeacherThreads(ctx context.Context, teache
 	type latestMsg struct {
 		body       string
 		attachName *string
+		attachMime *string
 		recalledAt *time.Time
 		createdAt  time.Time
 	}
@@ -1648,7 +1654,7 @@ func (r *CommunicationRepository) ListTeacherThreads(ctx context.Context, teache
 			   SELECT
 			     student_user_id,
 			     CASE WHEN sender_user_id = $1 THEN recipient_user_id ELSE sender_user_id END AS parent_id,
-			     body, attachment_name, recalled_at, created_at,
+			     body, attachment_name, attachment_mime, recalled_at, created_at,
 			     ROW_NUMBER() OVER (
 			       PARTITION BY student_user_id, CASE WHEN sender_user_id = $1 THEN recipient_user_id ELSE sender_user_id END
 			       ORDER BY created_at DESC, id DESC
@@ -1656,7 +1662,7 @@ func (r *CommunicationRepository) ListTeacherThreads(ctx context.Context, teache
 			   FROM home_school_messages
 			   WHERE school_id = $2 AND student_user_id IS NOT NULL AND (sender_user_id = $1 OR recipient_user_id = $1)
 			 )
-			 SELECT student_user_id, parent_id, body, attachment_name, recalled_at, created_at
+			 SELECT student_user_id, parent_id, body, attachment_name, attachment_mime, recalled_at, created_at
 			 FROM ranked WHERE rn = 1`,
 			teacher.ID, teacher.SchoolID,
 		)
@@ -1664,7 +1670,7 @@ func (r *CommunicationRepository) ListTeacherThreads(ctx context.Context, teache
 			for lRows.Next() {
 				var sid, pid string
 				var lm latestMsg
-				if lRows.Scan(&sid, &pid, &lm.body, &lm.attachName, &lm.recalledAt, &lm.createdAt) == nil {
+				if lRows.Scan(&sid, &pid, &lm.body, &lm.attachName, &lm.attachMime, &lm.recalledAt, &lm.createdAt) == nil {
 					localLatest[sid+":"+pid] = lm
 				}
 			}
@@ -1684,7 +1690,7 @@ func (r *CommunicationRepository) ListTeacherThreads(ctx context.Context, teache
 		if lm, ok := latestMap[key]; ok {
 			iso := FormatISO(lm.createdAt)
 			contacts[i].LastMessageAt = &iso
-			contacts[i].LastMessagePreview = formatLatestMessagePreview(lm.body, lm.attachName, lm.recalledAt)
+			contacts[i].LastMessagePreview = formatLatestMessagePreview(lm.body, lm.attachName, lm.attachMime, lm.recalledAt)
 		}
 	}
 
