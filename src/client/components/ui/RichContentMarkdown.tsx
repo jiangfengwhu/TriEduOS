@@ -109,7 +109,7 @@ export const StemCanvasBlock = memo(function StemCanvasBlock({
   return (
     <Suspense
       fallback={
-        <div className="my-3 flex h-44 items-center justify-center rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] text-xs text-[var(--ink-secondary)]">
+        <div className="my-3 flex h-44 items-center justify-center rounded-[var(--ll-radius-card)] border border-[var(--ll-border)] bg-[var(--ll-paper-2)] text-xs text-[var(--ll-ink-soft)]">
           {isEn ? "Loading interactive STEM canvas..." : "正在按需加载交互式学科画布…"}
         </div>
       }
@@ -259,7 +259,7 @@ const MARKDOWN_COMPONENTS: Components = {
     );
   },
   table: ({ children }) => (
-    <div className="my-2 overflow-x-auto rounded-lg">
+    <div className="my-2 overflow-x-auto rounded-[var(--ll-radius-control)] border border-[var(--ll-border-subtle)]">
       <table>{children}</table>
     </div>
   ),

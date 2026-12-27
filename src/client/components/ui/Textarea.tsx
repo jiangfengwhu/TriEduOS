@@ -27,8 +27,10 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(function 
         ref={ref}
         aria-invalid={hasError || undefined}
         className={cn(
-          "w-full rounded-[var(--ll-radius-control)] border bg-[var(--surface-input)] px-3.5 py-2.5 text-sm leading-relaxed text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] shadow-[inset_0_1px_2px_rgba(42,36,32,0.05)] transition-colors duration-150 focus:bg-[var(--surface-input-focus)] focus:border-[var(--surface-border-focus)] focus:ring-1 focus:ring-[var(--input-focus-ring)] focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-55",
-          hasError ? "border-[var(--tone-danger-border)]" : "border-[var(--surface-border)]",
+          "w-full rounded-[var(--ll-radius-control)] border bg-[var(--surface-input)] px-3.5 py-2.5 compact:px-3 compact:py-2 calm:px-4 calm:py-3 text-sm leading-relaxed text-[var(--ll-ink)] placeholder:text-[var(--ll-ink-muted)] shadow-[inset_0_1px_2px_rgba(42,36,32,0.05)] transition-[border-color,background-color,box-shadow] duration-150 hover:border-[var(--ll-border-strong)] focus:bg-[var(--surface-input-focus)] focus:border-[var(--surface-border-focus)] focus:ring-1 focus:ring-[var(--input-focus-ring)] focus-visible:outline-none disabled:cursor-not-allowed disabled:bg-[var(--surface-muted)] disabled:opacity-55",
+          hasError
+            ? "border-[var(--tone-danger-border)] focus:border-[var(--tone-danger-ink)]/70 focus:ring-[var(--tone-danger-border)]"
+            : "border-[var(--ll-border)]",
           className,
         )}
         {...props}

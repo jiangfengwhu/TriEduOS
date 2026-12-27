@@ -3,7 +3,7 @@ import { forwardRef, type HTMLAttributes } from "react";
 import { cn } from "../../lib/utils";
 
 export const avatarVariants = cva(
-  "relative inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full border border-[var(--surface-border)] bg-[var(--surface-muted)] font-semibold select-none",
+  "relative inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full border border-[var(--ll-border)] bg-[var(--ll-paper-2)] font-semibold shadow-[var(--ll-shadow-hair)] select-none",
   {
     variants: {
       size: {
@@ -13,7 +13,7 @@ export const avatarVariants = cva(
         lg: "h-11 w-11 text-sm",
       },
       tone: {
-        neutral: "bg-[var(--surface-muted)] text-[var(--ink-primary)]",
+        neutral: "bg-[var(--ll-paper-2)] text-[var(--ll-ink)]",
         role: "border-[var(--role-primary-hover)] bg-[var(--role-primary)] text-white",
         soft: "border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]",
       },

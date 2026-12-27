@@ -102,22 +102,22 @@ export function Sheet({
   const sidePositionClass = side === "left" ? "left-0" : "right-0";
   const sideBorderClass =
     side === "left"
-      ? "border-r border-[var(--surface-border)]"
-      : "border-l border-[var(--surface-border)]";
+      ? "border-r border-[var(--ll-border-strong)]"
+      : "border-l border-[var(--ll-border-strong)]";
   const sideMotionClass =
     side === "left"
       ? "k12-drawer-enter-left k12-radix-drawer-left"
       : "k12-drawer-enter-right k12-radix-drawer-right";
 
   const defaultDesktopPanelClass = cn(
-    "flex h-full w-full flex-col bg-[var(--surface-elevated)] shadow-[var(--ll-shadow-slip)]",
+    "ll-paper-slip flex h-full w-full flex-col bg-[var(--ll-paper-elevated)] shadow-[var(--ll-shadow-slip)]",
     sideBorderClass,
     maxWidthClassName,
     focusRingClass,
   );
 
   const defaultBackdropClass = cn(
-    "bg-black/45 backdrop-blur-xs",
+    "bg-[rgb(var(--ll-shade)/0.42)] backdrop-blur-xs",
     sideAlignClass,
   );
 
@@ -165,7 +165,7 @@ export function Sheet({
         <VaulDrawer.Portal>
           <VaulDrawer.Overlay
             className={cn(
-              "fixed inset-0 k12-backdrop-enter k12-radix-backdrop bg-black/50 backdrop-blur-xs motion-reduce:animate-none",
+              "fixed inset-0 k12-backdrop-enter k12-radix-backdrop bg-[rgb(var(--ll-shade)/0.48)] backdrop-blur-xs motion-reduce:animate-none",
               zIndexClassName,
               backdropClassName,
             )}
@@ -187,14 +187,14 @@ export function Sheet({
               }
             }}
             className={cn(
-              "fixed inset-x-0 bottom-0 flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-2xl border-t border-[var(--surface-border)] bg-[var(--surface-elevated)] shadow-[var(--shadow-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]",
+              "ll-paper-slip fixed inset-x-0 bottom-0 flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-[var(--ll-radius-paper)] border-t border-[var(--ll-border-strong)] bg-[var(--ll-paper-elevated)] shadow-[var(--ll-shadow-slip)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ll-focus)]",
               zIndexClassName,
               mobilePanelClassName,
             )}
           >
             {/* Dedicated drag handle zone: keeps header close buttons 100% free of swipe interception */}
             <div className="flex shrink-0 items-center justify-center py-2.5">
-              <VaulDrawer.Handle className="h-1.5 w-10 rounded-full bg-[var(--surface-border-focus)]/40" />
+              <VaulDrawer.Handle className="h-1.5 w-10 rounded-full bg-[var(--ll-border-strong)]" />
             </div>
             <div
               data-vaul-no-drag=""
@@ -276,7 +276,7 @@ export function SheetHeader({ className, ...props }: HTMLAttributes<HTMLDivEleme
   return (
     <div
       className={cn(
-        "flex shrink-0 items-center justify-between gap-3 border-b border-[var(--surface-border)] px-5 py-4",
+        "flex shrink-0 items-center justify-between gap-3 border-b border-[var(--ll-border)] px-5 py-4 compact:px-4 compact:py-3 calm:px-6 calm:py-5",
         className,
       )}
       {...props}
@@ -287,7 +287,10 @@ export function SheetHeader({ className, ...props }: HTMLAttributes<HTMLDivEleme
 export function SheetBody({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
   return (
     <div
-      className={cn("min-h-0 flex-1 overflow-y-auto px-5 py-4", className)}
+      className={cn(
+        "k12-scroll-area ll-scroll-area min-h-0 flex-1 overflow-y-auto px-5 py-4 compact:px-4 compact:py-3 calm:px-6 calm:py-5",
+        className,
+      )}
       {...props}
     />
   );
@@ -297,7 +300,7 @@ export function SheetFooter({ className, ...props }: HTMLAttributes<HTMLDivEleme
   return (
     <div
       className={cn(
-        "flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-[var(--surface-border)] px-5 py-3.5",
+        "flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-[var(--ll-border)] px-5 py-3.5 compact:px-4 compact:py-2.5 calm:px-6 calm:py-4",
         className,
       )}
       {...props}

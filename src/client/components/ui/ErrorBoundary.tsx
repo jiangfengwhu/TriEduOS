@@ -235,20 +235,20 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
         : isZh ? "复制诊断信息" : "Copy Diagnostics";
 
       return (
-        <div className="flex min-h-[320px] flex-col items-center justify-center rounded-2xl border border-[var(--tone-danger-border)] bg-[var(--surface-card)] p-8 text-center shadow-sm">
-          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)]">
+        <div className="ll-paper-slip flex min-h-[320px] flex-col items-center justify-center rounded-[var(--ll-radius-paper)] border border-[var(--tone-danger-border)] bg-[var(--ll-paper)] p-8 text-center shadow-[var(--ll-shadow-slip)]">
+          <div className="flex h-12 w-12 items-center justify-center rounded-[var(--ll-radius-card)] border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)] shadow-[var(--ll-shadow-hair)]">
             <AlertTriangle className="h-6 w-6" />
           </div>
-          <h2 className="mt-4 text-lg font-bold text-[var(--ink-primary)]">{title}</h2>
-          <p className="mt-2 max-w-md text-sm text-[var(--ink-secondary)]">{description}</p>
+          <h2 className="mt-4 text-lg font-bold text-[var(--ll-ink)]">{title}</h2>
+          <p className="mt-2 max-w-md text-sm text-[var(--ll-ink-soft)]">{description}</p>
           {(this.state.eventId || this.state.requestId) && (
-            <div className="mt-4 flex flex-wrap items-center justify-center gap-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 text-xs text-[var(--ink-secondary)]">
+            <div className="mt-4 flex flex-wrap items-center justify-center gap-2 rounded-[var(--ll-radius-control)] border border-[var(--ll-border)] bg-[var(--ll-paper-2)] px-3 py-2 text-xs text-[var(--ll-ink-soft)]">
               <span className="font-medium">{traceLabel}:</span>
               {this.state.eventId && (
-                <code className="font-mono text-[var(--ink-primary)]">{this.state.eventId}</code>
+                <code className="font-mono text-[var(--ll-ink)]">{this.state.eventId}</code>
               )}
               {this.state.requestId && (
-                <code className="font-mono text-[var(--ink-primary)]">req:{this.state.requestId}</code>
+                <code className="font-mono text-[var(--ll-ink)]">req:{this.state.requestId}</code>
               )}
             </div>
           )}
@@ -256,7 +256,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
             <button
               type="button"
               onClick={this.handleReset}
-              className="k12-btn-primary inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold text-white transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+              className="ll-pressable k12-btn-primary inline-flex items-center gap-2 rounded-[var(--ll-radius-control)] px-4 py-2.5 text-sm font-semibold text-white shadow-[var(--ll-shadow-card)] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ll-focus)] focus-visible:ring-offset-1 cursor-pointer"
             >
               <RotateCcw className="h-4 w-4" />
               <span>{retryLabel}</span>
@@ -264,7 +264,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
             <button
               type="button"
               onClick={this.handleCopyDiagnostics}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-4 py-2.5 text-sm font-medium text-[var(--ink-primary)] transition hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+              className="ll-pressable inline-flex items-center gap-1.5 rounded-[var(--ll-radius-control)] border border-[var(--ll-border)] bg-[var(--ll-paper-elevated)] px-4 py-2.5 text-sm font-medium text-[var(--ll-ink)] shadow-[var(--ll-shadow-hair)] transition hover:border-[var(--ll-border-strong)] hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ll-focus)] focus-visible:ring-offset-1 cursor-pointer"
             >
               {this.state.copied ? (
                 <Check className="h-4 w-4 text-[var(--tone-success-ink)]" />

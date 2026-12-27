@@ -3,8 +3,8 @@ import { UiInkFrame } from "../../lib/ink/react/ui-ink-frame";
 import type { UiFrameParams } from "../../lib/ink/recipes/ui-frame-ink";
 import { cn } from "../../lib/utils";
 
-const INPUT_INK_PARAMS: UiFrameParams = { corner: 10, tone: "pencil", subtle: true };
-const INPUT_INVALID_INK_PARAMS: UiFrameParams = { corner: 10, tone: "danger", subtle: false };
+const INPUT_INK_PARAMS: UiFrameParams = { corner: 8, tone: "pencil", subtle: true };
+const INPUT_INVALID_INK_PARAMS: UiFrameParams = { corner: 8, tone: "danger", subtle: false };
 
 export type InputSize = "xs" | "sm" | "default";
 
@@ -18,9 +18,9 @@ export interface InputProps extends InputHTMLAttributes<HTMLInputElement> {
 }
 
 const INPUT_SIZE_CLASS: Record<InputSize, string> = {
-  xs: "h-8 rounded-lg px-2.5 text-xs",
-  sm: "h-9 rounded-xl px-3 text-xs",
-  default: "h-10.5 rounded-xl px-3.5 text-sm",
+  xs: "h-8 rounded-[var(--ll-radius-control)] px-2.5 text-xs",
+  sm: "h-9 rounded-[var(--ll-radius-control)] px-3 text-xs",
+  default: "h-[var(--ll-control-h)] rounded-[var(--ll-radius-control)] px-3.5 text-sm",
 };
 
 /**
@@ -49,16 +49,16 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
     const describedBy = [ariaDescribedBy, feedbackId].filter(Boolean).join(" ") || undefined;
 
     const baseInputClass = cn(
-      "flex w-full border bg-[var(--surface-input)] text-[var(--ink-primary)] transition-[border-color,background-color,box-shadow] duration-150",
-      "placeholder:text-[var(--ink-muted)]",
-      "hover:border-[var(--ink-muted)]/40",
+      "flex w-full border bg-[var(--surface-input)] text-[var(--ll-ink)] shadow-[inset_0_1px_2px_rgba(42,36,32,0.05)] transition-[border-color,background-color,box-shadow] duration-150",
+      "placeholder:text-[var(--ll-ink-muted)]",
+      "hover:border-[var(--ll-border-strong)]",
       "focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus:ring-1 focus:ring-[var(--input-focus-ring)] focus-visible:outline-none",
       "disabled:cursor-not-allowed disabled:bg-[var(--surface-muted)] disabled:opacity-55",
       "read-only:bg-[var(--surface-muted)]/60",
       INPUT_SIZE_CLASS[inputSize],
       isInvalid
-        ? "border-[var(--tone-danger-border)] focus:border-[var(--tone-danger-ink)]/60 focus:ring-[var(--tone-danger-border)]"
-        : "border-[var(--surface-border)]",
+        ? "border-[var(--tone-danger-border)] focus:border-[var(--tone-danger-ink)]/70 focus:ring-[var(--tone-danger-border)]"
+        : "border-[var(--ll-border)]",
       leadingIcon ? (inputSize === "xs" ? "pl-8" : "pl-10") : "",
       trailingSlot ? (inputSize === "xs" ? "pr-8" : "pr-11") : "",
       className,

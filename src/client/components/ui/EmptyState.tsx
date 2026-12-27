@@ -297,8 +297,8 @@ export function EmptyState({
 }: EmptyStateProps) {
   return (
     <div
-      className={`k12-content-enter relative flex flex-col items-center justify-center rounded-[var(--ll-radius-paper)] border border-[var(--ll-border)] bg-[var(--ll-paper-note)]/85 text-center shadow-[var(--ll-shadow-card)] ${
-        compact ? "gap-2 px-4 py-5" : "gap-2.5 px-6 py-8"
+      className={`ll-paper k12-content-enter relative flex flex-col items-center justify-center rounded-[var(--ll-radius-paper)] border border-[var(--ll-border)] bg-[var(--ll-paper-note)]/90 text-center shadow-[var(--ll-shadow-card)] ${
+        compact ? "gap-2 px-4 py-5" : "gap-2.5 px-6 py-8 compact:py-5 calm:py-10"
       } ${className}`.trim()}
     >
       <UiInkFrame params={EMPTY_INK_PARAMS} kind="empty" overlay />

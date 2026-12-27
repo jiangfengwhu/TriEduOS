@@ -54,7 +54,7 @@ export function CommandDialog({
       ariaLabel={ariaLabel}
       zIndexClassName="z-[65]"
       maxWidthClassName="max-w-xl"
-      backdropClassName="flex items-start justify-center bg-black/45 px-4 pt-[12vh] backdrop-blur-xs"
+      backdropClassName="flex items-start justify-center bg-[rgb(var(--ll-shade)/0.42)] px-4 pt-[12vh] backdrop-blur-xs"
       panelClassName={cn(
         "k12-elevated-surface ll-paper-slip flex max-h-[72vh] w-full max-w-xl flex-col overflow-hidden rounded-[var(--ll-radius-paper)] border border-[var(--ll-border-strong)]",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ll-focus)]",
@@ -96,7 +96,10 @@ export const CommandList = forwardRef<
 >(({ className, ...props }, ref) => (
   <CommandPrimitive.List
     ref={ref}
-    className={cn("k12-scroll-area max-h-[360px] overflow-y-auto overflow-x-hidden p-2", className)}
+    className={cn(
+      "k12-scroll-area ll-scroll-area max-h-[360px] overflow-y-auto overflow-x-hidden p-2 [[data-density=compact]_&]:p-1.5 [[data-density=calm]_&]:p-2.5",
+      className,
+    )}
     {...props}
   />
 ));
@@ -108,7 +111,7 @@ export const CommandEmpty = forwardRef<
 >(({ className, ...props }, ref) => (
   <CommandPrimitive.Empty
     ref={ref}
-    className={cn("py-8 text-center text-xs text-[var(--ink-muted)]", className)}
+    className={cn("py-8 text-center text-xs text-[var(--ll-ink-muted)]", className)}
     {...props}
   />
 ));
@@ -120,7 +123,7 @@ export const CommandGroup = forwardRef<
 >(({ className, ...props }, ref) => (
   <CommandPrimitive.Group
     ref={ref}
-    className={cn("overflow-hidden py-1 text-[var(--ink-primary)]", className)}
+    className={cn("overflow-hidden py-1 text-[var(--ll-ink)]", className)}
     {...props}
   />
 ));
@@ -132,7 +135,7 @@ export const CommandSeparator = forwardRef<
 >(({ className, ...props }, ref) => (
   <CommandPrimitive.Separator
     ref={ref}
-    className={cn("my-1.5 h-px bg-[var(--surface-border)]", className)}
+    className={cn("my-1.5 h-px bg-[var(--ll-border-light)]", className)}
     {...props}
   />
 ));
@@ -145,8 +148,9 @@ export const CommandItem = forwardRef<
   <CommandPrimitive.Item
     ref={ref}
     className={cn(
-      "relative flex cursor-pointer items-center justify-between gap-2.5 rounded-xl px-3 py-2 text-xs font-medium text-[var(--ink-secondary)] transition-colors select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]",
-      "data-[selected=true]:bg-[var(--surface-hover)] data-[selected=true]:text-[var(--ink-primary)]",
+      "relative flex cursor-pointer items-center justify-between gap-2.5 rounded-[var(--ll-radius-control)] px-3 py-2 text-xs font-medium text-[var(--ll-ink-soft)] transition-colors select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ll-focus)]",
+      "[[data-density=compact]_&]:px-2.5 [[data-density=compact]_&]:py-1.5 [[data-density=calm]_&]:px-3.5 [[data-density=calm]_&]:py-2.5",
+      "data-[selected=true]:bg-[var(--ll-paper-2)] data-[selected=true]:text-[var(--ll-ink)]",
       "data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50",
       className,
     )}
@@ -159,7 +163,7 @@ export function CommandShortcut({ className, ...props }: HTMLAttributes<HTMLSpan
   return (
     <kbd
       className={cn(
-        "ml-auto inline-flex items-center gap-0.5 rounded-md border border-[var(--surface-border)] bg-[var(--surface-muted)] px-1.5 py-0.5 font-mono text-xs font-medium text-[var(--ink-muted)] tabular-nums",
+        "ml-auto inline-flex items-center gap-0.5 rounded-[var(--ll-radius-control)] border border-[var(--ll-border-light)] bg-[var(--ll-paper-2)] px-1.5 py-0.5 font-mono text-xs font-medium text-[var(--ll-ink-muted)] tabular-nums",
         className,
       )}
       {...props}

@@ -26,7 +26,7 @@ export const DialogOverlay = forwardRef<
   <DialogPrimitive.Overlay
     ref={ref}
     className={cn(
-      "k12-radix-backdrop fixed inset-0 z-50 bg-black/45 backdrop-blur-xs motion-reduce:animate-none",
+      "k12-radix-backdrop fixed inset-0 z-50 bg-[rgb(var(--ll-shade)/0.42)] backdrop-blur-xs motion-reduce:animate-none",
       className,
     )}
     {...props}
@@ -41,7 +41,7 @@ export const DialogContent = forwardRef<
   <DialogPrimitive.Content
     ref={ref}
     className={cn(
-      "k12-elevated-surface k12-radix-modal fixed left-1/2 top-1/2 z-50 flex max-h-[90vh] w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface-elevated)] motion-reduce:animate-none",
+      "k12-elevated-surface ll-paper-slip k12-radix-modal fixed left-1/2 top-1/2 z-50 flex max-h-[90vh] w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-[var(--ll-radius-paper)] border border-[var(--ll-border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ll-focus)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--ll-paper-elevated)] motion-reduce:animate-none",
       className,
     )}
     {...props}
@@ -56,7 +56,7 @@ export function DialogHeader({ className, ...props }: HTMLAttributes<HTMLDivElem
   return (
     <div
       className={cn(
-        "flex flex-col gap-1 border-b border-[var(--surface-border)] px-5 py-4",
+        "flex flex-col gap-1 border-b border-[var(--ll-border)] px-5 py-4 compact:px-4 compact:py-3 calm:px-6 calm:py-5",
         className,
       )}
       {...props}
@@ -68,7 +68,7 @@ export function DialogFooter({ className, ...props }: HTMLAttributes<HTMLDivElem
   return (
     <div
       className={cn(
-        "flex flex-wrap items-center justify-end gap-2 border-t border-[var(--surface-border)] px-5 py-3.5",
+        "flex flex-wrap items-center justify-end gap-2 border-t border-[var(--ll-border)] px-5 py-3.5 compact:px-4 compact:py-2.5 calm:px-6 calm:py-4",
         className,
       )}
       {...props}
@@ -144,10 +144,10 @@ export function Dialog({
 }: DialogProps) {
   const defaultBackdropClass =
     variant === "drawer"
-      ? "flex justify-end bg-black/45 backdrop-blur-xs"
+      ? "flex justify-end bg-[rgb(var(--ll-shade)/0.42)] backdrop-blur-xs"
       : variant === "lightbox"
-        ? "flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
-        : "flex items-center justify-center bg-black/45 p-4 backdrop-blur-xs";
+        ? "flex items-center justify-center bg-[rgb(var(--ll-shade)/0.76)] p-4 backdrop-blur-sm"
+        : "flex items-center justify-center bg-[rgb(var(--ll-shade)/0.42)] p-4 backdrop-blur-xs";
 
   const panelMotionClass =
     variant === "drawer"

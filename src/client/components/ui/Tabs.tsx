@@ -38,7 +38,7 @@ export const TabsTrigger = forwardRef<
   <TabsPrimitive.Trigger
     ref={ref}
     className={cn(
-      "ll-pressable inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-transparent px-3 py-1.5 text-xs font-semibold text-[var(--ink-secondary)] cursor-pointer",
+      "ll-pressable inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-transparent px-3 py-1.5 compact:px-2.5 compact:py-1 calm:px-3.5 calm:py-2 text-xs font-semibold text-[var(--ink-secondary)] cursor-pointer",
       "hover:text-[var(--ink-primary)]",
       "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ll-focus)]",
       "disabled:pointer-events-none disabled:opacity-50",
@@ -57,7 +57,7 @@ export const TabsContent = forwardRef<
   <TabsPrimitive.Content
     ref={ref}
     className={cn(
-      "mt-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface-canvas)]",
+      "mt-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ll-focus)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface-canvas)]",
       className,
     )}
     {...props}
@@ -102,11 +102,12 @@ export function SegmentedControl<T extends string>({
         role="radiogroup"
         aria-label={ariaLabel}
         className={cn(
-          "grid w-full gap-1 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-1",
+          "relative grid w-full gap-1 rounded-[var(--ll-radius-control)] border border-[var(--ll-border)] bg-[var(--ll-paper-2)] p-1",
           className,
         )}
         style={{ gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))` }}
       >
+        <UiInkFrame params={TABS_LIST_INK_PARAMS} kind="segmented-control" overlay />
         {options.map((opt) => (
           <TabsPrimitive.Trigger
             key={opt.value}
@@ -114,11 +115,13 @@ export function SegmentedControl<T extends string>({
             role="radio"
             aria-checked={value === opt.value}
             className={cn(
-              "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-transparent font-semibold text-[var(--ink-secondary)] transition-colors duration-150",
-              "hover:text-[var(--ink-primary)]",
-              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]",
-              size === "sm" ? "px-2.5 py-1.5 text-xs" : "px-3 py-2 text-xs sm:text-[13px]",
-              "data-[state=active]:border-[var(--surface-border)] data-[state=active]:bg-[var(--surface-card)] data-[state=active]:text-[var(--ink-primary)] data-[state=active]:shadow-2xs",
+              "ll-pressable inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-transparent font-semibold text-[var(--ll-ink-soft)] transition-colors duration-150 cursor-pointer",
+              "hover:text-[var(--ll-ink)]",
+              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ll-focus)]",
+              size === "sm"
+                ? "px-2.5 py-1.5 compact:py-1 text-xs"
+                : "px-3 py-2 compact:py-1.5 calm:py-2.5 text-xs sm:text-[13px]",
+              "data-[state=active]:border-[var(--ll-border)] data-[state=active]:bg-[var(--ll-paper-elevated)] data-[state=active]:text-[var(--ll-ink)] data-[state=active]:shadow-[var(--ll-shadow-card)]",
             )}
           >
             {opt.icon}

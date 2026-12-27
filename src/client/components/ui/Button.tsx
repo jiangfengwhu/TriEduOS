@@ -28,12 +28,12 @@ export const buttonVariants = cva(
         link: "text-[var(--role-soft-ink)] underline-offset-4 hover:underline",
       },
       size: {
-        xs: "h-7 rounded-lg px-2.5 text-xs",
-        sm: "h-8 rounded-lg px-3 text-xs",
-        default: "h-10 px-4 py-2 text-sm",
+        xs: "h-7 rounded-[var(--ll-radius-control)] px-2.5 text-xs",
+        sm: "h-8 rounded-[var(--ll-radius-control)] px-3 text-xs",
+        default: "h-[var(--ll-control-h)] px-4 py-2 text-sm",
         lg: "h-10.5 px-5 text-sm font-semibold",
         icon: "h-9 w-9 p-0",
-        "icon-sm": "h-7 w-7 rounded-lg p-0",
+        "icon-sm": "h-7 w-7 rounded-[var(--ll-radius-control)] p-0",
       },
     },
     defaultVariants: {

@@ -22,7 +22,11 @@ export function ScrollArea({
   return (
     <div
       data-looseleaf-scroll-area={orientation}
-      className={cn("relative", overflowClass, className)}
+      className={cn(
+        "k12-scroll-area ll-scroll-area relative focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ll-focus)]",
+        overflowClass,
+        className,
+      )}
       {...props}
     >
       {children}

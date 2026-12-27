@@ -9,7 +9,7 @@ export const Label = forwardRef<
   <LabelPrimitive.Root
     ref={ref}
     className={cn(
-      "block text-xs font-semibold tracking-tight text-[var(--ink-secondary)] peer-disabled:cursor-not-allowed peer-disabled:opacity-60",
+      "block text-xs font-semibold tracking-tight text-[var(--ll-ink-soft)] peer-disabled:cursor-not-allowed peer-disabled:opacity-60",
       className,
     )}
     {...props}

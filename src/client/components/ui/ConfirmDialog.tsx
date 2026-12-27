@@ -54,10 +54,10 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
         maxWidthClassName="max-w-md"
       >
         {options && (
-          <div className="p-6">
+          <div className="p-[var(--ll-space-card-pad)] sm:p-6">
             <div className="flex items-start gap-3.5">
               <div
-                className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border ${
+                className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-[var(--ll-radius-control)] border shadow-[var(--ll-shadow-hair)] ${
                   isDanger
                     ? "border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)]"
                     : "border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
@@ -66,29 +66,29 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
                 <AlertTriangle className="h-5 w-5" />
               </div>
               <div className="min-w-0">
-                <h2 id={titleId} className="text-base font-semibold tracking-tight text-[var(--ink-primary)]">
+                <h2 id={titleId} className="text-base font-semibold tracking-tight text-[var(--ll-ink)]">
                   {options.title}
                 </h2>
-                <p className="mt-1.5 text-sm leading-relaxed text-[var(--ink-secondary)]">
+                <p className="mt-1.5 text-sm leading-relaxed text-[var(--ll-ink-soft)]">
                   {options.description}
                 </p>
               </div>
             </div>
 
-            <div className="mt-6 flex items-center justify-end gap-2.5 border-t border-[var(--surface-border-subtle)] pt-4">
+            <div className="mt-6 flex items-center justify-end gap-2.5 border-t border-[var(--ll-border-subtle)] pt-4">
               <button
                 type="button"
                 onClick={() => handleClose(false)}
-                className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-4 py-2 text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                className="ll-pressable rounded-[var(--ll-radius-control)] border border-[var(--ll-border)] bg-[var(--ll-paper)] px-4 py-2 text-xs font-medium text-[var(--ll-ink-soft)] shadow-[var(--ll-shadow-hair)] transition hover:border-[var(--ll-border-strong)] hover:bg-[var(--surface-hover)] hover:text-[var(--ll-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ll-focus)] cursor-pointer"
               >
                 {options.cancelLabel ?? t.confirm.cancel}
               </button>
               <button
                 type="button"
                 onClick={() => handleClose(true)}
-                className={`rounded-xl px-4 py-2 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                className={`ll-pressable rounded-[var(--ll-radius-control)] px-4 py-2 text-xs font-semibold shadow-[var(--ll-shadow-card)] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ll-focus)] cursor-pointer ${
                   isDanger
-                    ? "border border-[var(--tone-danger-border)] bg-rose-700 text-white hover:bg-rose-800"
+                    ? "border border-[var(--tone-danger-border)] bg-[var(--badge-unread-bg)] text-white hover:brightness-95"
                     : "k12-btn-primary text-white"
                 }`}
               >

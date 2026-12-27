@@ -1,7 +1,11 @@
 import { AlertTriangle, Check, Copy, KeyRound, RefreshCw } from "lucide-react";
 import { useState } from "react";
 import { openAISettingsModal } from "../../lib/errors";
+import { UiInkFrame } from "../../lib/ink/react/ui-ink-frame";
+import type { UiFrameParams } from "../../lib/ink/recipes/ui-frame-ink";
 import { buildSanitizedDiagnosticSummary } from "./ErrorBoundary";
+
+const ERROR_ALERT_INK_PARAMS: UiFrameParams = { corner: 10, tone: "danger", subtle: true };
 
 export interface InlineErrorAlertProps {
   message: string;
@@ -83,8 +87,9 @@ export function InlineErrorAlert({
   return (
     <div
       role="alert"
-      className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-4 py-3 text-sm text-[var(--tone-danger-ink)] ${className}`}
+      className={`relative flex flex-wrap items-center justify-between gap-3 rounded-[var(--ll-radius-paper)] border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-4 py-3 compact:px-3 compact:py-2 calm:px-5 calm:py-4 text-sm text-[var(--tone-danger-ink)] shadow-[var(--ll-shadow-card)] ${className}`}
     >
+      <UiInkFrame params={ERROR_ALERT_INK_PARAMS} kind="inline-error" overlay />
       <div className="flex min-w-0 flex-1 items-start gap-2.5">
         <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--tone-danger-ink)]" />
         <div className="min-w-0 flex-1 space-y-1">
@@ -94,7 +99,7 @@ export function InlineErrorAlert({
               <span className="font-medium">{traceLabel}:</span>
               <code
                 data-testid="inline-error-request-id"
-                className="rounded-md border border-[var(--tone-danger-border)] bg-[var(--surface-card)] px-1.5 py-0.5 font-mono text-xs text-[var(--ink-primary)]"
+                className="rounded-md border border-[var(--tone-danger-border)] bg-[var(--ll-paper-elevated)] px-1.5 py-0.5 font-mono text-xs text-[var(--ll-ink)]"
               >
                 {trimmedRequestId}
               </code>
@@ -108,7 +113,7 @@ export function InlineErrorAlert({
             type="button"
             data-testid="inline-error-open-byok"
             onClick={() => openAISettingsModal("personal")}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-3 py-1.5 text-xs font-semibold text-white shadow-2xs transition hover:bg-[var(--role-primary-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+            className="ll-pressable k12-btn-primary inline-flex items-center gap-1.5 rounded-[var(--ll-radius-control)] px-3 py-1.5 text-xs font-semibold text-white shadow-[var(--ll-shadow-hair)] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ll-focus)] cursor-pointer"
           >
             <KeyRound className="h-3.5 w-3.5" />
             <span>{byokRecoveryLabel}</span>
@@ -119,7 +124,7 @@ export function InlineErrorAlert({
             type="button"
             data-testid="inline-error-copy-diagnostics"
             onClick={handleCopy}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--tone-danger-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-primary)] transition hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+            className="ll-pressable inline-flex items-center gap-1.5 rounded-[var(--ll-radius-control)] border border-[var(--tone-danger-border)] bg-[var(--ll-paper-elevated)] px-2.5 py-1.5 text-xs font-medium text-[var(--ll-ink)] shadow-[var(--ll-shadow-hair)] transition hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ll-focus)] cursor-pointer"
           >
             {copied ? (
               <Check className="h-3.5 w-3.5 text-[var(--tone-success-ink)]" />
@@ -133,7 +138,7 @@ export function InlineErrorAlert({
           <button
             type="button"
             onClick={onRetry}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-rose-700 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-rose-800"
+            className="ll-pressable inline-flex items-center gap-1.5 rounded-[var(--ll-radius-control)] border border-[var(--tone-danger-border)] bg-[var(--badge-unread-bg)] px-3 py-1.5 text-xs font-semibold text-white shadow-[var(--ll-shadow-hair)] transition hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ll-focus)] cursor-pointer"
           >
             <RefreshCw className="h-3.5 w-3.5" />
             <span>{retryLabel}</span>
@@ -143,7 +148,7 @@ export function InlineErrorAlert({
           <button
             type="button"
             onClick={onDismiss}
-            className="rounded-xl border border-[var(--tone-danger-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-xs font-medium text-[var(--tone-danger-ink)] transition hover:bg-[var(--surface-hover)]"
+            className="ll-pressable rounded-[var(--ll-radius-control)] border border-[var(--tone-danger-border)] bg-[var(--ll-paper-elevated)] px-2.5 py-1.5 text-xs font-medium text-[var(--tone-danger-ink)] transition hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ll-focus)] cursor-pointer"
           >
             {dismissLabel}
           </button>

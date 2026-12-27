@@ -20,7 +20,13 @@ import { useI18n } from "../../i18n/context";
 import type { TranslationDictionary } from "../../i18n/types";
 import { uploadStorageFile } from "../../lib/api";
 import { getLocalizedErrorMessage } from "../../lib/errors";
+import { UiInkFrame } from "../../lib/ink/react/ui-ink-frame";
+import type { UiFrameParams } from "../../lib/ink/recipes/ui-frame-ink";
 import { isAbortError } from "../../lib/useAsyncResource";
+
+const DROPZONE_IDLE_INK: UiFrameParams = { corner: 10, tone: "pencil", dashed: true, subtle: true };
+const DROPZONE_ACTIVE_INK: UiFrameParams = { corner: 10, tone: "focus", dashed: true, subtle: false };
+const DROPZONE_PROGRESS_INK: UiFrameParams = { corner: 10, tone: "focus", subtle: true };
 
 export function formatUploadValidationError(
   result: UploadValidationResult,
@@ -263,12 +269,13 @@ export function FileUploadDropzone({
 
       {isUploading && activeFile ? (
         <div
-          className="rounded-xl border border-[var(--role-border)] bg-[var(--role-soft)] px-3.5 py-3 text-xs"
+          className="ll-paper relative rounded-[var(--ll-radius-card)] border border-[var(--role-border)] bg-[var(--role-soft)] px-3.5 py-3 text-xs shadow-[var(--ll-shadow-card)]"
           role="status"
           aria-live="polite"
         >
+          <UiInkFrame params={DROPZONE_PROGRESS_INK} kind="dropzone-progress" overlay />
           <div className="flex items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-2 font-medium text-[var(--ink-primary)]">
+            <div className="flex min-w-0 items-center gap-2 font-medium text-[var(--ll-ink)]">
               <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--role-primary)]" />
               <span className="truncate">
                 {t.upload.uploadingLabel}: {activeFile.name}
@@ -281,7 +288,7 @@ export function FileUploadDropzone({
               <button
                 type="button"
                 onClick={handleCancel}
-                className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                className="ll-pressable inline-flex items-center gap-1 rounded-[var(--ll-radius-control)] border border-[var(--ll-border)] bg-[var(--ll-paper-elevated)] px-2 py-0.5 text-xs font-medium text-[var(--ll-ink-soft)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ll-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ll-focus)] cursor-pointer"
               >
                 <X className="h-3 w-3" />
                 <span>{t.upload.cancelBtn}</span>
@@ -289,7 +296,7 @@ export function FileUploadDropzone({
             </div>
           </div>
           <div
-            className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-muted)]"
+            className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[var(--ll-paper-2)]"
             role="progressbar"
             aria-label={t.upload.progressAriaLabel}
             aria-valuenow={progress}
@@ -314,18 +321,23 @@ export function FileUploadDropzone({
           onDragOver={handleDragOver}
           onDragLeave={handleDragLeave}
           onDrop={handleDrop}
-          className={`group flex cursor-pointer rounded-xl border border-dashed transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1 ${
+          className={`ll-pressable group relative flex cursor-pointer rounded-[var(--ll-radius-card)] border border-dashed transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ll-focus)] focus-visible:ring-offset-1 ${
             compact
               ? "items-center justify-between gap-2.5 px-3 py-2 text-left"
-              : "flex-col items-center justify-center px-4 py-4 text-center"
+              : "flex-col items-center justify-center px-4 py-4 compact:py-3 calm:py-6 text-center"
           } ${
             disabled
-              ? "cursor-not-allowed border-[var(--surface-border)] bg-[var(--surface-muted)] opacity-60"
+              ? "cursor-not-allowed border-[var(--ll-border)] bg-[var(--ll-paper-2)] opacity-60"
               : isDragging
-                ? "border-[var(--role-primary)] bg-[var(--role-soft)]"
-                : "border-[var(--surface-border)] bg-[var(--surface-input)] hover:border-[var(--role-border)] hover:bg-[var(--surface-hover)]/60"
+                ? "border-[var(--role-primary)] bg-[var(--role-soft)] shadow-[var(--ll-shadow-card)]"
+                : "border-[var(--ll-border-strong)] bg-[var(--ll-paper-note)] hover:border-[var(--role-border)] hover:bg-[var(--surface-hover)]/60"
           }`}
         >
+          <UiInkFrame
+            params={isDragging ? DROPZONE_ACTIVE_INK : DROPZONE_IDLE_INK}
+            kind="dropzone"
+            overlay
+          />
           {compact ? (
             <>
               <div className="flex min-w-0 items-center gap-2">
@@ -335,13 +347,13 @@ export function FileUploadDropzone({
                   <Upload className="h-4 w-4 shrink-0 text-[var(--role-primary)]" />
                 )}
                 <div className="min-w-0">
-                  <p className="truncate text-xs font-medium text-[var(--ink-primary)]">
+                  <p className="truncate text-xs font-medium text-[var(--ll-ink)]">
                     {isDragging ? t.upload.dragActiveHint : primaryLabel}
                   </p>
-                  <p className="truncate text-xs text-[var(--ink-muted)]">{secondaryHint}</p>
+                  <p className="truncate text-xs text-[var(--ll-ink-muted)]">{secondaryHint}</p>
                 </div>
               </div>
-              <span className="shrink-0 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)]">
+              <span className="shrink-0 rounded-md border border-[var(--ll-border)] bg-[var(--ll-paper-2)] px-2 py-0.5 text-xs font-medium text-[var(--ll-ink-soft)] tabular-nums">
                 {formatUploadSize(rule.maxBytes)}
               </span>
             </>
@@ -352,10 +364,10 @@ export function FileUploadDropzone({
               ) : (
                 <Upload className="h-5 w-5 text-[var(--role-primary)]" />
               )}
-              <p className="mt-1.5 text-xs font-semibold text-[var(--ink-primary)]">
+              <p className="mt-1.5 text-xs font-semibold text-[var(--ll-ink)]">
                 {isDragging ? t.upload.dragActiveHint : primaryLabel}
               </p>
-              <p className="mt-0.5 text-xs text-[var(--ink-muted)]">{secondaryHint}</p>
+              <p className="mt-0.5 text-xs text-[var(--ll-ink-muted)]">{secondaryHint}</p>
             </>
           )}
         </div>
@@ -364,7 +376,7 @@ export function FileUploadDropzone({
       {(phase === "error" || phase === "cancelled") && (errorMessage || phase === "cancelled") && (
         <div
           role="alert"
-          className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs ${
+          className={`flex flex-wrap items-center justify-between gap-2 rounded-[var(--ll-radius-control)] border px-3 py-2 text-xs shadow-[var(--ll-shadow-hair)] ${
             phase === "cancelled"
               ? "border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]"
               : "border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)]"
@@ -381,7 +393,7 @@ export function FileUploadDropzone({
               <button
                 type="button"
                 onClick={handleRetry}
-                className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1 text-xs font-semibold text-[var(--ink-primary)] transition hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                className="ll-pressable inline-flex items-center gap-1 rounded-[var(--ll-radius-control)] border border-[var(--ll-border)] bg-[var(--ll-paper-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--ll-ink)] transition hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ll-focus)] cursor-pointer"
               >
                 <RotateCcw className="h-3 w-3" />
                 <span>{t.upload.retryBtn}</span>
@@ -395,7 +407,7 @@ export function FileUploadDropzone({
                 reportError(null);
               }}
               aria-label={t.common.dismiss}
-              className="rounded-lg p-1 text-current opacity-80 transition hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              className="rounded-md p-1 text-current opacity-80 transition hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ll-focus)] cursor-pointer"
             >
               <X className="h-3.5 w-3.5" />
             </button>

@@ -163,36 +163,36 @@ export function PhotoCaptureModal({
       onClose={onClose}
       ariaLabel={title || (isZh ? "拍照裁剪与去阴影增强" : "Photo Crop & Enhance")}
       maxWidthClassName="max-w-2xl"
-      panelClassName="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-elevated)] shadow-[var(--shadow-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2"
+      panelClassName="ll-paper-slip flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-[var(--ll-radius-paper)] border border-[var(--ll-border-strong)] bg-[var(--ll-paper-elevated)] shadow-[var(--ll-shadow-slip)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ll-focus)] focus-visible:ring-offset-2"
     >
-        <div className="flex items-center justify-between border-b border-[var(--surface-border-subtle)] px-5 py-3.5">
+        <div className="flex items-center justify-between border-b border-[var(--ll-border-subtle)] px-5 py-3.5">
           <div className="flex items-center gap-2">
             <Camera className="h-5 w-5 text-[var(--role-soft-ink)]" />
-            <h3 className="text-base font-semibold text-[var(--ink-primary)]">
+            <h3 className="text-base font-semibold text-[var(--ll-ink)]">
               {title || (isZh ? "拍照裁剪与去阴影增强" : "Crop, Enhance & Compress Photo")}
             </h3>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-secondary)]"
+            className="rounded-[var(--ll-radius-control)] p-1.5 text-[var(--ll-ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ll-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ll-focus)] cursor-pointer"
             aria-label={isZh ? "关闭" : "Close"}
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-5">
+        <div className="k12-scroll-area ll-scroll-area flex-1 overflow-y-auto p-5">
           {!imageSrc ? (
-            <label className="flex cursor-pointer flex-col items-center justify-center gap-3 rounded-2xl border-2 border-dashed border-[var(--surface-border)] bg-[var(--surface-muted)] px-6 py-14 text-center transition hover:border-[var(--role-primary)] hover:bg-[var(--role-soft)]/60">
-              <div className="flex h-12 w-12 items-center justify-center rounded-full bg-[var(--role-soft)] text-[var(--role-soft-ink)]">
+            <label className="flex cursor-pointer flex-col items-center justify-center gap-3 rounded-[var(--ll-radius-paper)] border-2 border-dashed border-[var(--ll-border-strong)] bg-[var(--ll-paper-note)] px-6 py-14 text-center transition hover:border-[var(--role-primary)] hover:bg-[var(--role-soft)]/60">
+              <div className="flex h-12 w-12 items-center justify-center rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]">
                 <Upload className="h-6 w-6" />
               </div>
               <div>
-                <p className="text-sm font-semibold text-[var(--ink-primary)]">
+                <p className="text-sm font-semibold text-[var(--ll-ink)]">
                   {isZh ? "点击拍照或从相册选择题目照片" : "Take a photo or choose an image"}
                 </p>
-                <p className="mt-1 text-xs text-[var(--ink-muted)]">
+                <p className="mt-1 text-xs text-[var(--ll-ink-muted)]">
                   {isZh
                     ? "支持自动裁剪、90° 旋转、去阴影提亮并压缩至 ≤400KB（不卡顿）"
                     : "Supports crop, 90° rotation, shadow removal & Web Worker compression (≤400KB)"}
@@ -208,7 +208,7 @@ export function PhotoCaptureModal({
             </label>
           ) : (
             <div className="space-y-4">
-              <div className="relative h-80 w-full overflow-hidden rounded-xl bg-slate-950">
+              <div className="relative h-80 w-full overflow-hidden rounded-[var(--ll-radius-card)] border border-[var(--ll-border-strong)] bg-[rgb(var(--ll-shade)/0.95)]">
                 <div
                   className="h-full w-full"
                   style={{
@@ -364,18 +364,18 @@ export function PhotoCaptureModal({
           )}
 
           {error && (
-            <div className="mt-3 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+            <div className="mt-3 rounded-[var(--ll-radius-control)] border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-3 py-2 text-xs text-[var(--tone-danger-ink)]">
               {error}
             </div>
           )}
         </div>
 
-        <div className="flex items-center justify-end gap-2 border-t border-[var(--surface-border-subtle)] bg-[var(--surface-muted)]/70 px-5 py-3">
+        <div className="flex items-center justify-end gap-2 border-t border-[var(--ll-border-subtle)] bg-[var(--ll-paper-2)]/70 px-5 py-3">
           <button
             type="button"
             onClick={onClose}
             disabled={processing}
-            className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-4 py-2 text-sm font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] disabled:opacity-50"
+            className="ll-pressable rounded-[var(--ll-radius-control)] border border-[var(--ll-border)] bg-[var(--ll-paper-elevated)] px-4 py-2 text-sm font-medium text-[var(--ll-ink-soft)] hover:bg-[var(--surface-hover)] hover:text-[var(--ll-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ll-focus)] disabled:opacity-50 cursor-pointer"
           >
             {isZh ? "取消" : "Cancel"}
           </button>
@@ -383,7 +383,7 @@ export function PhotoCaptureModal({
             type="button"
             onClick={handleConfirm}
             disabled={!imageSrc || processing}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-4 py-2 text-sm font-semibold text-white hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
+            className="ll-pressable k12-btn-primary inline-flex items-center gap-1.5 rounded-[var(--ll-radius-control)] px-4 py-2 text-sm font-semibold text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ll-focus)] disabled:opacity-50 cursor-pointer"
           >
             {processing ? (
               <>

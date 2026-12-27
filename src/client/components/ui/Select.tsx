@@ -1,7 +1,13 @@
 import * as SelectPrimitive from "@radix-ui/react-select";
 import { Check, ChevronDown, ChevronUp } from "lucide-react";
 import { forwardRef, type ComponentPropsWithoutRef, type ComponentRef } from "react";
+import { UiInkFrame } from "../../lib/ink/react/ui-ink-frame";
+import type { UiFrameParams } from "../../lib/ink/recipes/ui-frame-ink";
 import { cn } from "../../lib/utils";
+
+const SELECT_TRIGGER_INK_PARAMS: UiFrameParams = { corner: 8, tone: "pencil", subtle: true };
+const SELECT_INVALID_INK_PARAMS: UiFrameParams = { corner: 8, tone: "danger", subtle: false };
+const SELECT_CONTENT_INK_PARAMS: UiFrameParams = { corner: 10, tone: "pencil", subtle: true };
 
 export const Select = SelectPrimitive.Root;
 export const SelectGroup = SelectPrimitive.Group;
@@ -21,27 +27,32 @@ export const SelectTrigger = forwardRef<
     ref={ref}
     aria-invalid={invalid || undefined}
     className={cn(
-      "flex w-full items-center justify-between gap-2 rounded-xl border bg-[var(--surface-input)] text-[var(--ink-primary)] transition-[border-color,background-color,box-shadow] duration-150",
-      "placeholder:text-[var(--ink-muted)]",
-      "hover:border-[var(--ink-muted)]/40",
-      "focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus:ring-1 focus:ring-[var(--input-focus-ring)] focus-visible:outline-none",
-      "disabled:cursor-not-allowed disabled:opacity-55",
+      "ll-pressable relative flex w-full items-center justify-between gap-2 rounded-[var(--ll-radius-control)] border bg-[var(--surface-input)] text-[var(--ll-ink)] shadow-[inset_0_1px_2px_rgba(42,36,32,0.05)] transition-[border-color,background-color,box-shadow] duration-150 cursor-pointer",
+      "placeholder:text-[var(--ll-ink-muted)]",
+      "hover:border-[var(--ll-border-strong)]",
+      "focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus:ring-2 focus:ring-[var(--input-focus-ring)] focus-visible:outline-none",
+      "disabled:cursor-not-allowed disabled:bg-[var(--surface-muted)] disabled:opacity-55",
       "[&>span]:line-clamp-1",
       size === "xs"
-        ? "h-8 rounded-lg px-2.5 text-xs"
+        ? "h-8 px-2.5 text-xs"
         : size === "sm"
-          ? "h-9 rounded-xl px-3 text-xs"
-          : "h-10.5 px-3.5 text-sm",
+          ? "h-9 px-3 text-xs"
+          : "h-[var(--ll-control-h)] px-3.5 text-sm",
       invalid
-        ? "border-[var(--tone-danger-border)] focus:border-[var(--tone-danger-ink)]/60"
-        : "border-[var(--surface-border)]",
+        ? "border-[var(--tone-danger-border)] focus:border-[var(--tone-danger-ink)]/70 focus:ring-[var(--tone-danger-border)]"
+        : "border-[var(--ll-border)]",
       className,
     )}
     {...props}
   >
+    <UiInkFrame
+      params={invalid ? SELECT_INVALID_INK_PARAMS : SELECT_TRIGGER_INK_PARAMS}
+      kind="select-trigger"
+      overlay
+    />
     {children}
     <SelectPrimitive.Icon asChild>
-      <ChevronDown className="h-4 w-4 shrink-0 text-[var(--ink-muted)]" aria-hidden="true" />
+      <ChevronDown className="h-4 w-4 shrink-0 text-[var(--ll-ink-muted)]" aria-hidden="true" />
     </SelectPrimitive.Icon>
   </SelectPrimitive.Trigger>
 ));
@@ -54,7 +65,7 @@ export const SelectScrollUpButton = forwardRef<
   <SelectPrimitive.ScrollUpButton
     ref={ref}
     className={cn(
-      "flex cursor-default items-center justify-center py-1 text-[var(--ink-muted)]",
+      "flex cursor-default items-center justify-center py-1 text-[var(--ll-ink-muted)]",
       className,
     )}
     {...props}
@@ -71,7 +82,7 @@ export const SelectScrollDownButton = forwardRef<
   <SelectPrimitive.ScrollDownButton
     ref={ref}
     className={cn(
-      "flex cursor-default items-center justify-center py-1 text-[var(--ink-muted)]",
+      "flex cursor-default items-center justify-center py-1 text-[var(--ll-ink-muted)]",
       className,
     )}
     {...props}
@@ -90,13 +101,14 @@ export const SelectContent = forwardRef<
       ref={ref}
       position={position}
       className={cn(
-        "k12-elevated-surface k12-radix-popover relative z-[70] max-h-80 min-w-[8rem] overflow-hidden rounded-xl border border-[var(--surface-border)] bg-[var(--surface-elevated)] text-[var(--ink-primary)] shadow-[var(--shadow-elevated)] motion-reduce:animate-none",
+        "k12-elevated-surface ll-paper-slip k12-radix-popover relative z-[70] max-h-80 min-w-[8rem] overflow-hidden rounded-[var(--ll-radius-paper)] border border-[var(--ll-border-strong)] bg-[var(--ll-paper-elevated)] text-[var(--ll-ink)] shadow-[var(--ll-shadow-slip)] motion-reduce:animate-none",
         position === "popper" &&
           "data-[side=bottom]:translate-y-1 data-[side=left]:-translate-x-1 data-[side=right]:translate-x-1 data-[side=top]:-translate-y-1",
         className,
       )}
       {...props}
     >
+      <UiInkFrame params={SELECT_CONTENT_INK_PARAMS} kind="select-content" overlay />
       <SelectScrollUpButton />
       <SelectPrimitive.Viewport
         className={cn(
@@ -120,7 +132,7 @@ export const SelectLabel = forwardRef<
   <SelectPrimitive.Label
     ref={ref}
     className={cn(
-"px-2.5 py-1.5 text-xs font-semibold text-[var(--ink-muted)]",
+      "px-2.5 py-1.5 text-xs font-semibold text-[var(--ll-ink-muted)]",
       className,
     )}
     {...props}
@@ -135,8 +147,9 @@ export const SelectItem = forwardRef<
   <SelectPrimitive.Item
     ref={ref}
     className={cn(
-      "relative flex w-full cursor-pointer select-none items-center rounded-lg py-1.5 pl-8 pr-2.5 text-xs text-[var(--ink-primary)] outline-none transition-colors duration-100",
-      "focus:bg-[var(--surface-hover)] focus:text-[var(--ink-primary)]",
+      "relative flex w-full cursor-pointer select-none items-center rounded-[var(--ll-radius-control)] py-1.5 compact:py-1 calm:py-2 pl-8 pr-2.5 text-xs text-[var(--ll-ink)] outline-none transition-colors duration-100",
+      "focus:bg-[var(--surface-hover)] focus:text-[var(--ll-ink)]",
+      "data-[state=checked]:bg-[var(--role-soft)] data-[state=checked]:font-semibold data-[state=checked]:text-[var(--role-soft-ink)]",
       "data-[disabled]:pointer-events-none data-[disabled]:opacity-50",
       className,
     )}
@@ -158,7 +171,7 @@ export const SelectSeparator = forwardRef<
 >(({ className, ...props }, ref) => (
   <SelectPrimitive.Separator
     ref={ref}
-    className={cn("-mx-1 my-1 h-px bg-[var(--surface-border)]", className)}
+    className={cn("-mx-1 my-1 h-px bg-[var(--ll-border-subtle)]", className)}
     {...props}
   />
 ));

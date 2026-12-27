@@ -41,11 +41,34 @@ import {
   Ticket,
   TicketBody,
 } from "../src/client/components/looseleaf";
+import { Avatar } from "../src/client/components/ui/Avatar";
 import { Badge } from "../src/client/components/ui/Badge";
 import { Button } from "../src/client/components/ui/Button";
+import { ConfirmProvider } from "../src/client/components/ui/ConfirmDialog";
 import { EmptyState } from "../src/client/components/ui/EmptyState";
+import { FileUploadDropzone } from "../src/client/components/ui/FileUploadDropzone";
+import { InlineErrorAlert } from "../src/client/components/ui/InlineErrorAlert";
 import { Input } from "../src/client/components/ui/Input";
+import { Label } from "../src/client/components/ui/Label";
+import { Popover, PopoverContent, PopoverTrigger } from "../src/client/components/ui/Popover";
 import { ScrollArea } from "../src/client/components/ui/ScrollArea";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "../src/client/components/ui/Select";
+import { Separator } from "../src/client/components/ui/Separator";
+import {
+  CardListSkeleton,
+  Skeleton,
+  SplitWorkbenchSkeleton,
+  TableSkeleton,
+  TimelineSkeleton,
+  WorkspaceSkeleton,
+} from "../src/client/components/ui/Skeleton";
+import { Switch } from "../src/client/components/ui/Switch";
 import {
   Table,
   TableBody,
@@ -54,8 +77,20 @@ import {
   TableHeader,
   TableRow,
 } from "../src/client/components/ui/Table";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "../src/client/components/ui/Tabs";
+import {
+  SegmentedControl,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from "../src/client/components/ui/Tabs";
 import { Textarea } from "../src/client/components/ui/Textarea";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "../src/client/components/ui/Tooltip";
 import { InkProvider } from "../src/client/lib/ink/react";
 import { DEFAULT_KNOBS, runRecipe } from "../src/client/lib/ink/recipes";
 import { badgeRecipe } from "../src/client/lib/ink/recipes/badge-ink";
@@ -461,5 +496,127 @@ describe("Looseleaf Ink Engine & Component Library (Phase 1B)", () => {
     expect(auth).toContain('data-testid="auth-trirole-anchor"');
     expect(auth).toContain('data-testid="auth-sign-in-slip"');
     expect(auth).toContain('data-testid="auth-sandbox-tour-section"');
+  });
+
+  it("supports dashed outlines, semantic tones, and compact/calm densities in uiFrameRecipe", () => {
+    const tones = ["ink", "pencil", "focus", "danger", "warning", "success"] as const;
+    const densities = ["calm", "comfortable", "compact"] as const;
+
+    for (const tone of tones) {
+      for (const density of densities) {
+        const res = runRecipe(uiFrameRecipe, {
+          box: { w: 180, h: 48 },
+          params: { corner: 10, tone, dashed: true },
+          seed: `frame-${tone}-${density}`,
+          tier: "hi",
+          density,
+          dir: "ltr",
+          knobs: DEFAULT_KNOBS,
+        });
+        expect(res.parts.rest, `Missing rest strokes for ${tone}/${density}`).toBeDefined();
+        expect(res.parts.rest!.length).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  it("renders all polished ui/ primitives (Skeleton, Tooltip, Popover, Select, Switch, ConfirmProvider, FileUploadDropzone, Avatar, Label, Separator, InlineErrorAlert, SegmentedControl) cleanly via SSR", () => {
+    const html = renderToStaticMarkup(
+      React.createElement(
+        InkProvider,
+        { theme: "light", defs: true },
+        React.createElement(
+          ConfirmProvider,
+          null,
+          React.createElement(
+            TooltipProvider,
+            null,
+            React.createElement(Skeleton, { className: "h-6 w-32" }),
+            React.createElement(WorkspaceSkeleton, null),
+            React.createElement(CardListSkeleton, { count: 2 }),
+            React.createElement(SplitWorkbenchSkeleton, null),
+            React.createElement(TimelineSkeleton, { count: 2 }),
+            React.createElement(TableSkeleton, { rows: 2, cols: 3 }),
+            React.createElement(
+              Tooltip,
+              null,
+              React.createElement(TooltipTrigger, { asChild: true }, React.createElement("button", null, "Hint")),
+              React.createElement(TooltipContent, null, "Tooltip Body"),
+            ),
+            React.createElement(
+              Popover,
+              null,
+              React.createElement(PopoverTrigger, { asChild: true }, React.createElement("button", null, "Open Popover")),
+              React.createElement(PopoverContent, null, "Popover Body"),
+            ),
+            React.createElement(
+              Select,
+              { defaultValue: "a" },
+              React.createElement(
+                SelectTrigger,
+                { "aria-label": "Subject" },
+                React.createElement(SelectValue, { placeholder: "Choose" }),
+              ),
+              React.createElement(
+                SelectContent,
+                null,
+                React.createElement(SelectItem, { value: "a" }, "Math"),
+              ),
+            ),
+            React.createElement(Switch, {
+              "aria-label": "Enable notifications",
+              checked: true,
+              onCheckedChange: () => {},
+            }),
+            React.createElement(Badge, { variant: "stamp" }, "Approved"),
+            React.createElement(Avatar, { size: "sm", tone: "soft" }, "LL"),
+            React.createElement(Label, { htmlFor: "note-input" }, "Field Label"),
+            React.createElement(Separator, { dashed: true }),
+            React.createElement(InlineErrorAlert, {
+              message: "Network timeout",
+              onRetry: () => {},
+            }),
+            React.createElement(SegmentedControl, {
+              value: "day",
+              onValueChange: () => {},
+              ariaLabel: "Range",
+              options: [
+                { value: "day", label: "Day" },
+                { value: "week", label: "Week" },
+              ],
+            }),
+            React.createElement(FileUploadDropzone, {
+              category: "homework",
+              scopeId: "demo-scope",
+              onUploaded: () => {},
+              label: "Drop worksheet here",
+            }),
+          ),
+        ),
+      ),
+    );
+
+    expect(html).toContain("k12-skeleton-shimmer");
+    expect(html).toContain("Hint");
+    expect(html).toContain("Open Popover");
+    expect(html).toContain("Enable notifications");
+    expect(html).toContain("Approved");
+    expect(html).toContain("Field Label");
+    expect(html).toContain("Network timeout");
+    expect(html).toContain("Drop worksheet here");
+    expect(html).toContain("ll-paper");
+  });
+
+  it("contains zero legacy cold Tailwind palette classes or hard bg-black overlays across src/client/components/ui/", () => {
+    const uiDir = path.resolve(process.cwd(), "src/client/components/ui");
+    const files = fs.readdirSync(uiDir).filter((f) => f.endsWith(".tsx"));
+    const forbidden = /\b(?:bg|text|border)-(?:slate|gray|zinc|rose)-\d+|\bbg-black\/\d+/;
+
+    for (const file of files) {
+      const content = fs.readFileSync(path.join(uiDir, file), "utf8");
+      expect(
+        forbidden.test(content),
+        `Legacy cold Tailwind class or bg-black/* overlay found in src/client/components/ui/${file}`,
+      ).toBe(false);
+    }
   });
 });

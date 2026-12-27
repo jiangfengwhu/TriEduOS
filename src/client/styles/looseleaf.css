@@ -890,6 +890,14 @@ html[data-density="compact"],
   transform: translateY(0.5px);
 }
 
+.ll-scroll-area {
+  overscroll-behavior: contain;
+}
+
+[data-density="calm"] .k12-skeleton-shimmer {
+  animation-duration: 2.4s;
+}
+
 /* Upstream Looseleaf Utility Helpers */
 .ll-ink-room {
   padding-inline-end: var(--ll-ink-room);
