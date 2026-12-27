@@ -38,6 +38,12 @@ type ClassMistakesAnalyticsProvider interface {
 	GetClassMistakesAnalytics(ctx context.Context, user *auth.AuthUser, classID string, filter ClassMistakesAnalyticsFilter) (*ClassMistakesAnalyticsResult, error)
 }
 
+// TextbookRAGStore 抽象教材章节上下文与课件切片 RAG 检索，便于生产 AIRepository 与内存评测桩无缝切换。
+type TextbookRAGStore interface {
+	GetTextbookChapterContext(ctx context.Context, textbookID, chapterID string) (*ai.TextbookContextSummary, error)
+	BuildCoursewareContext(ctx context.Context, schoolID string, attachmentKeys []string, textbookID, chapterID string, maxChars int) (string, error)
+}
+
 type AIService struct {
 	registry              *ai.Registry
 	aiRepo                *repository.AIRepository
@@ -46,6 +52,7 @@ type AIService struct {
 	textbookSvc           *TextbookService
 	store                 storage.Store
 	tutorReviewStore      TutorReviewStore
+	textbookRAGStore      TextbookRAGStore
 	classMistakesProvider ClassMistakesAnalyticsProvider
 
 	// Optional hooks for deterministic unit testing without PostgreSQL.
@@ -78,6 +85,35 @@ func (s *AIService) SetTutorReviewStore(store TutorReviewStore) {
 		return
 	}
 	s.tutorReviewStore = store
+}
+
+// SetTextbookRAGStore 注入教材章节与课件 RAG 检索存储（用于零外部 DB 的评测与单测）。
+func (s *AIService) SetTextbookRAGStore(store TextbookRAGStore) {
+	if s == nil {
+		return
+	}
+	s.textbookRAGStore = store
+}
+
+// SetClassOwnershipChecker 注入班级归属校验钩子（用于零外部 DB 的评测与单测）。
+func (s *AIService) SetClassOwnershipChecker(fn func(ctx context.Context, user *auth.AuthUser, classID string) (bool, error)) {
+	if s == nil {
+		return
+	}
+	s.classOwnershipChecker = fn
+}
+
+func (s *AIService) effectiveTextbookRAGStore() TextbookRAGStore {
+	if s == nil {
+		return nil
+	}
+	if s.textbookRAGStore != nil {
+		return s.textbookRAGStore
+	}
+	if s.aiRepo != nil {
+		return s.aiRepo
+	}
+	return nil
 }
 
 func (s *AIService) effectiveReviewStore() TutorReviewStore {
@@ -642,9 +678,13 @@ func (s *AIService) GenerateLessonPlan(ctx context.Context, user *auth.AuthUser,
 		tbCtx *ai.TextbookContextSummary
 		cwCtx string
 	)
-	if s.aiRepo != nil {
-		tbCtx, _ = s.aiRepo.GetTextbookChapterContext(ctx, tbID, chID)
-		cwCtx, _ = s.aiRepo.BuildCoursewareContext(ctx, user.SchoolID, in.AttachmentKeys, tbID, chID, 6000)
+	if rag := s.effectiveTextbookRAGStore(); rag != nil {
+		schoolID := ""
+		if user != nil {
+			schoolID = user.SchoolID
+		}
+		tbCtx, _ = rag.GetTextbookChapterContext(ctx, tbID, chID)
+		cwCtx, _ = rag.BuildCoursewareContext(ctx, schoolID, in.AttachmentKeys, tbID, chID, 6000)
 	}
 
 	// 自动拉取脱敏后的班级高频错题与 BKT 薄弱点上下文；无错题或查询失败时平滑降级，不阻断备课。
@@ -698,8 +738,18 @@ func (s *AIService) GenerateAssignment(ctx context.Context, user *auth.AuthUser,
 	}
 
 	tbID, chID := derefStr(in.TextbookID), derefStr(in.ChapterID)
-	tbCtx, _ := s.aiRepo.GetTextbookChapterContext(ctx, tbID, chID)
-	cwCtx, _ := s.aiRepo.BuildCoursewareContext(ctx, user.SchoolID, in.AttachmentKeys, tbID, chID, 5000)
+	var (
+		tbCtx *ai.TextbookContextSummary
+		cwCtx string
+	)
+	if rag := s.effectiveTextbookRAGStore(); rag != nil {
+		schoolID := ""
+		if user != nil {
+			schoolID = user.SchoolID
+		}
+		tbCtx, _ = rag.GetTextbookChapterContext(ctx, tbID, chID)
+		cwCtx, _ = rag.BuildCoursewareContext(ctx, schoolID, in.AttachmentKeys, tbID, chID, 5000)
+	}
 
 	in.Subject = strings.TrimSpace(in.Subject)
 	in.Topic = strings.TrimSpace(in.Topic)

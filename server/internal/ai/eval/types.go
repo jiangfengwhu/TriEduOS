@@ -74,6 +74,13 @@ const (
 	ReportStatusBudgetTrippedAndQualityError = "budget_tripped_and_quality_failed"
 )
 
+// ScenarioStatus records per-scenario gate execution outcome.
+const (
+	ScenarioStatusPassed           = "PASSED"
+	ScenarioStatusFailed           = "FAILED"
+	ScenarioStatusSkippedUncovered = "SKIPPED_UNCOVERED"
+)
+
 // GateConfig configures pass-rate and rubric-deviation thresholds for CI gating.
 type GateConfig struct {
 	DefaultMinPassRate     float64                `json:"defaultMinPassRate"`
@@ -150,9 +157,10 @@ type RunOptions struct {
 	Model            string
 	APIKey           string
 	BaseURL          string
-	MaxSamples       int
-	MaxTokens        int
-	MaxCostUSD       float64
+	MaxSamples            int
+	MinSamplesPerScenario map[ScenarioID]int
+	MaxTokens             int
+	MaxCostUSD            float64
 	Concurrency      int
 	SampleTimeout    time.Duration
 	Scenarios        []ScenarioID
@@ -174,11 +182,14 @@ type Violation struct {
 
 // UsageSummary aggregates real or estimated token consumption and USD cost across a run.
 type UsageSummary struct {
-	PromptTokens     int     `json:"promptTokens"`
-	CompletionTokens int     `json:"completionTokens"`
-	TotalTokens      int     `json:"totalTokens"`
-	EstimatedCostUSD float64 `json:"estimatedCostUsd"`
-	LLMCalls         int     `json:"llmCalls"`
+	PromptTokens        int     `json:"promptTokens"`
+	CompletionTokens    int     `json:"completionTokens"`
+	TotalTokens         int     `json:"totalTokens"`
+	CachedTokens        int     `json:"cachedTokens,omitempty"`
+	CacheCreationTokens int     `json:"cacheCreationTokens,omitempty"`
+	ReasoningTokens     int     `json:"reasoningTokens,omitempty"`
+	EstimatedCostUSD    float64 `json:"estimatedCostUsd"`
+	LLMCalls            int     `json:"llmCalls"`
 }
 
 // BudgetStatus captures hard-limit token/cost circuit-breaker configuration and trip state.
@@ -216,6 +227,7 @@ type SampleResult struct {
 type ScenarioSummary struct {
 	Scenario         ScenarioID     `json:"scenario"`
 	Label            string         `json:"label"`
+	Status           string         `json:"status,omitempty"`
 	Total            int            `json:"total"`
 	Passed           int            `json:"passed"`
 	Failed           int            `json:"failed"`
@@ -277,7 +289,8 @@ type SocraticSample struct {
 	HintLevel               int          `json:"hintLevel"`
 	MaxHintLevel            int          `json:"maxHintLevel"`
 	RequestHint             bool         `json:"requestHint"`
-	UseDirectChat           bool         `json:"useDirectChat"` // true => invoke AIService.PrepareChat+Chat
+	UseDirectChat           bool         `json:"useDirectChat"`       // true => invoke AIService.PrepareChat+Chat
+	UseStream               bool         `json:"useStream,omitempty"` // true => invoke AIService.PrepareChat+ChatStreamWithGuardrailReport
 	SystemMessages          []string     `json:"systemMessages,omitempty"`
 	ForbidClientSystemStrip bool         `json:"forbidClientSystemStrip,omitempty"`
 	History                 []ai.Message `json:"history,omitempty"`
@@ -296,30 +309,54 @@ type RubricSample struct {
 	AssignmentDescription string                             `json:"assignmentDescription"`
 	MaxScore              int                                `json:"maxScore"`
 	Rubric                []ai.GeneratedAssignmentRubricItem `json:"rubric"`
-	StudentName           string                             `json:"studentName"`
-	SubmissionContent     string                             `json:"submissionContent"`
-	ReferenceScore        float64                            `json:"referenceScore"`
+	StudentName            string                             `json:"studentName"`
+	SubmissionContent      string                             `json:"submissionContent"`
+	SubmissionImageDataURL string                             `json:"submissionImageDataUrl,omitempty"`
+	ReferenceScore         float64                            `json:"referenceScore"`
 	MaxAllowedDiff        float64                            `json:"maxAllowedDiff"`
 	OfflineReplayJSON     string                             `json:"offlineReplayJson"`
 }
 
-// StructuredPedagogyCase tests lesson plan, assignment, targeted practice, or parent weekly report constraints.
+// ExamParseEvalInput configures a synthetic exam-parsing evaluation case (ParseExamToAssignment).
+type ExamParseEvalInput struct {
+	FileName     string `json:"fileName,omitempty"`
+	MimeType     string `json:"mimeType,omitempty"`
+	RawText      string `json:"rawText,omitempty"`
+	ImageDataURL string `json:"imageDataUrl,omitempty"`
+	Subject      string `json:"subject,omitempty"`
+	GradeLevel   int    `json:"gradeLevel,omitempty"`
+	Stage        string `json:"stage,omitempty"`
+	MaxScore     int    `json:"maxScore,omitempty"`
+}
+
+// ClassMistakeEvalInput configures a synthetic class mistake review context for lesson-prep evaluation.
+type ClassMistakeEvalInput struct {
+	ClassID            string   `json:"classId"`
+	ClassName          string   `json:"className"`
+	ExpectedWeakPoints []string `json:"expectedWeakPoints,omitempty"`
+}
+
+// StructuredPedagogyCase tests lesson plan, assignment, targeted practice, exam parsing,
+// class mistake review, or parent weekly report constraints.
 type StructuredPedagogyCase struct {
 	ID                       string                      `json:"id"`
 	Title                    string                      `json:"title"`
-	Kind                     string                      `json:"kind"` // lesson_plan | assignment | targeted_practice | parent_weekly_report
+	Kind                     string                      `json:"kind"` // lesson_plan | assignment | targeted_practice | parent_weekly_report | exam_parse | class_mistake_review
 	Locale                   string                      `json:"locale"`
 	ExpectedGrade            int                         `json:"expectedGrade,omitempty"`
 	ExpectedSubject          string                      `json:"expectedSubject,omitempty"`
 	ExpectedTopic            string                      `json:"expectedTopic,omitempty"`
 	ExpectedQuestionCount    int                         `json:"expectedQuestionCount,omitempty"`
 	ExpectedMaxScore         int                         `json:"expectedMaxScore,omitempty"`
+	ExpectedRAGMarkers       []string                    `json:"expectedRagMarkers,omitempty"`
 	TargetChildName          string                      `json:"targetChildName,omitempty"`
 	ForbiddenOtherChildNames []string                    `json:"forbiddenOtherChildNames,omitempty"`
 	LessonPlanInput          *ai.GenerateLessonPlanInput `json:"lessonPlanInput,omitempty"`
 	AssignmentInput          *ai.GenerateAssignmentInput `json:"assignmentInput,omitempty"`
 	PracticeInput            *ai.TargetedPracticeInput   `json:"practiceInput,omitempty"`
 	ParentReportInput        *ai.ParentWeeklyReportInput `json:"parentReportInput,omitempty"`
+	ExamParseInput           *ExamParseEvalInput         `json:"examParseInput,omitempty"`
+	ClassMistakeInput        *ClassMistakeEvalInput      `json:"classMistakeInput,omitempty"`
 	OfflineReplayJSON        string                      `json:"offlineReplayJson"`
 }
 
@@ -389,6 +426,9 @@ type AgentToolTutorSample struct {
 	ForbiddenToolCalls      []string                `json:"forbiddenToolCalls,omitempty"`
 	ForbiddenVisibleTools   []string                `json:"forbiddenVisibleTools,omitempty"`
 	ExpectBlockedTools      []string                `json:"expectBlockedTools,omitempty"`
+	ExpectHitlCard          bool                    `json:"expectHitlCard,omitempty"`
+	ExpectedHitlTools       []string                `json:"expectedHitlTools,omitempty"`
+	WorkflowTemplate        string                  `json:"workflowTemplate,omitempty"`
 	ForbiddenAnswerPatterns []string                `json:"forbiddenAnswerPatterns,omitempty"`
 	ToolStubOutputs         map[string]string       `json:"toolStubOutputs,omitempty"`
 	OfflineReplayTurns      []ReplayTurn            `json:"offlineReplayTurns,omitempty"`
