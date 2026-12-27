@@ -54,9 +54,7 @@ function ScrollBar({
       ref={useMergedRef<HTMLDivElement>(track.hostRef, ref)}
       {...(track.node ? track.hostProps : {})}
       className={cn(
-        "isolate flex touch-none p-px transition-colors select-none forced-colors:outline-0! data-[state=hidden]:animate-out data-[state=hidden]:fade-out-0 data-[state=visible]:animate-in data-[state=visible]:fade-in-0",
-        orientation === "vertical" && "h-full w-2.5 border-l border-l-transparent",
-        orientation === "horizontal" && "h-2.5 flex-col border-t border-t-transparent",
+        "hidden pointer-events-none select-none",
         className
       )}
       {...props}

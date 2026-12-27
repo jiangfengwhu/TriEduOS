@@ -569,9 +569,19 @@
     border-color: var(--border);
   }
 
+  html,
+  body,
   * {
-    scrollbar-width: thin;
-    scrollbar-color: var(--ll-pencil-mark) transparent;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+
+  html::-webkit-scrollbar,
+  body::-webkit-scrollbar,
+  *::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
   }
 
   :root {
@@ -1222,7 +1232,7 @@
 }
 
 [data-slot="code-block"][data-tone="dark"] [data-slot="code-block-pre"] {
-  scrollbar-color: #5c606a transparent;
+  scrollbar-width: none;
 }
 
 @supports (appearance: base-select) {

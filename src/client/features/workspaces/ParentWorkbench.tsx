@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { ShieldCheck, UserPlus, Users } from "lucide-react";
 import type {
   HomeSchoolContactTeacher,
@@ -18,12 +18,10 @@ import {
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Paper } from "@/components/ui/paper";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Stamp } from "@/components/ui/stamp";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { ParentMessagesView } from "@/features/parent/ParentMessagesView";
 import { ParentOverviewView } from "@/features/parent/ParentOverviewView";
-import { ParentTimetableNoticesView } from "@/features/parent/ParentTimetableNoticesView";
-import { ParentWeeklyReportView } from "@/features/parent/ParentWeeklyReportView";
 import {
   LinkChildDialog,
   normalizeParentTab,
@@ -31,6 +29,30 @@ import {
   relationshipLabel,
   type ParentTabId,
 } from "@/features/parent/shared";
+
+const ParentMessagesView = lazy(() =>
+  import("@/features/parent/ParentMessagesView").then((m) => ({ default: m.ParentMessagesView })),
+);
+const ParentTimetableNoticesView = lazy(() =>
+  import("@/features/parent/ParentTimetableNoticesView").then((m) => ({
+    default: m.ParentTimetableNoticesView,
+  })),
+);
+const ParentWeeklyReportView = lazy(() =>
+  import("@/features/parent/ParentWeeklyReportView").then((m) => ({
+    default: m.ParentWeeklyReportView,
+  })),
+);
+
+function ParentViewFallback() {
+  return (
+    <Paper stock="paper" seed="parent-tab-loading" className="w-full space-y-4 p-6">
+      <Skeleton className="h-6 w-40" />
+      <Skeleton className="h-4 w-full" />
+      <Skeleton className="h-4 w-2/3" />
+    </Paper>
+  );
+}
 
 export interface ParentWorkbenchProps {
   workspace: WorkspaceDashboardResponse | null;
@@ -233,36 +255,38 @@ export function ParentWorkbench({
           </Paper>
 
           {/* 4 大核心子场景分发 */}
-          {safeTab === "weekly-report" ? (
-            <ParentWeeklyReportView
-              activeChild={activeChild}
-              reports={reports}
-              onReportsChanged={setReports}
-            />
-          ) : safeTab === "timetable" ? (
-            <ParentTimetableNoticesView
-              activeChild={activeChild}
-              hub={hub}
-              leaveRequests={leaveRequests}
-              onLeaveRequestsChanged={setLeaveRequests}
-              onRefreshChildHub={handleRefreshAll}
-            />
-          ) : safeTab === "messages" ? (
-            <ParentMessagesView
-              activeChild={activeChild}
-              currentUserId={workspace?.currentUser.id ?? ""}
-              teachers={teachers}
-              onRefreshThreads={handleRefreshAll}
-            />
-          ) : (
-            <ParentOverviewView
-              workspace={workspace}
-              activeChild={activeChild}
-              hub={hub}
-              onNavigateTab={handleNavigateTab}
-              onRefreshChildHub={handleRefreshAll}
-            />
-          )}
+          <Suspense fallback={<ParentViewFallback />}>
+            {safeTab === "weekly-report" ? (
+              <ParentWeeklyReportView
+                activeChild={activeChild}
+                reports={reports}
+                onReportsChanged={setReports}
+              />
+            ) : safeTab === "timetable" ? (
+              <ParentTimetableNoticesView
+                activeChild={activeChild}
+                hub={hub}
+                leaveRequests={leaveRequests}
+                onLeaveRequestsChanged={setLeaveRequests}
+                onRefreshChildHub={handleRefreshAll}
+              />
+            ) : safeTab === "messages" ? (
+              <ParentMessagesView
+                activeChild={activeChild}
+                currentUserId={workspace?.currentUser.id ?? ""}
+                teachers={teachers}
+                onRefreshThreads={handleRefreshAll}
+              />
+            ) : (
+              <ParentOverviewView
+                workspace={workspace}
+                activeChild={activeChild}
+                hub={hub}
+                onNavigateTab={handleNavigateTab}
+                onRefreshChildHub={handleRefreshAll}
+              />
+            )}
+          </Suspense>
         </>
       )}
 

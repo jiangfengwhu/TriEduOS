@@ -1,17 +1,17 @@
-@import "@fontsource/ibm-plex-mono/400.css";
-@import "@fontsource/ibm-plex-mono/500.css";
-@import "@fontsource/caveat/400.css";
-@import "@fontsource/caveat/700.css";
-@import "@fontsource/kalam/400.css";
-@import "@fontsource/kalam/700.css";
-@import "@fontsource/special-elite/400.css";
+@import "@fontsource/ibm-plex-mono/latin-400.css";
+@import "@fontsource/ibm-plex-mono/latin-500.css";
+@import "@fontsource/caveat/latin-400.css";
+@import "@fontsource/caveat/latin-700.css";
+@import "@fontsource/kalam/latin-400.css";
+@import "@fontsource/kalam/latin-700.css";
+@import "@fontsource/special-elite/latin-400.css";
 
 @font-face {
   font-family: "Kevin Sans";
   src: url("./fonts/KevinSans-Regular.woff2") format("woff2");
   font-weight: 400;
   font-style: normal;
-  font-display: block;
+  font-display: swap;
 }
 
 @font-face {
@@ -19,7 +19,7 @@
   src: url("./fonts/KevinSans-Bold.woff2") format("woff2");
   font-weight: 700;
   font-style: normal;
-  font-display: block;
+  font-display: swap;
 }
 
 @font-face {
@@ -27,7 +27,7 @@
   src: url("./fonts/KevinSans-Regular.woff2") format("woff2");
   font-weight: 400;
   font-style: normal;
-  font-display: block;
+  font-display: swap;
   size-adjust: 88%;
   ascent-override: 120.45%;
   descent-override: 60.23%;
@@ -39,7 +39,7 @@
   src: url("./fonts/KevinSans-Bold.woff2") format("woff2");
   font-weight: 700;
   font-style: normal;
-  font-display: block;
+  font-display: swap;
   size-adjust: 88%;
   ascent-override: 120.45%;
   descent-override: 60.23%;
@@ -51,7 +51,7 @@
   src: url("./fonts/KevinSans-Regular.woff2") format("woff2");
   font-weight: 400;
   font-style: normal;
-  font-display: block;
+  font-display: swap;
   size-adjust: 75%;
   ascent-override: 128.00%;
   descent-override: 40.00%;
@@ -63,7 +63,7 @@
   src: url("./fonts/KevinSans-Bold.woff2") format("woff2");
   font-weight: 700;
   font-style: normal;
-  font-display: block;
+  font-display: swap;
   size-adjust: 75%;
   ascent-override: 128.00%;
   descent-override: 40.00%;
@@ -75,7 +75,7 @@
   src: url("./fonts/KevinSans-Regular.woff2") format("woff2");
   font-weight: 400;
   font-style: normal;
-  font-display: block;
+  font-display: swap;
   size-adjust: 82%;
   ascent-override: 85.37%;
   descent-override: 36.59%;
@@ -87,7 +87,7 @@
   src: url("./fonts/KevinSans-Bold.woff2") format("woff2");
   font-weight: 700;
   font-style: normal;
-  font-display: block;
+  font-display: swap;
   size-adjust: 82%;
   ascent-override: 85.37%;
   descent-override: 36.59%;
