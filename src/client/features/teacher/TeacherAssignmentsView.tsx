@@ -4,12 +4,14 @@ import {
   BellRing,
   BookOpenCheck,
   CheckCircle2,
+  ChevronDown,
   ClipboardCheck,
   FileUp,
   History,
   MessageSquareQuote,
   Plus,
   RotateCcw,
+  Search,
   Send,
   Sparkles,
   Trash2,
@@ -84,6 +86,13 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
 import { Slider } from "@/components/ui/slider";
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
@@ -116,9 +125,26 @@ export interface TeacherAssignmentsViewProps {
   onRefreshWorkspace?: () => void;
   initialGradingAssignmentId?: string | null;
   onClearInitialGrading?: () => void;
+  initialAction?: "create-assignment" | null;
+  onClearInitialAction?: () => void;
 }
 
 type StatusFilter = "all" | "published" | "draft" | "closed";
+type AssignmentDrawerSlot = "none" | "bank" | "exam";
+
+const DEFAULT_RUBRIC_ITEMS: AssignmentRubricItem[] = [
+  { criterion: "解题思路与步骤完整度", maxPoints: 50, description: "逻辑清晰、步骤规范" },
+  { criterion: "计算准确与规范作答", maxPoints: 50, description: "结果正确、书写工整" },
+];
+
+export function buildDefaultAssignmentDueAt(now = new Date()): string {
+  const target = new Date(now.getTime() + 3 * 86400_000);
+  target.setHours(21, 0, 0, 0);
+  const year = target.getFullYear();
+  const month = String(target.getMonth() + 1).padStart(2, "0");
+  const day = String(target.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}T21:00`;
+}
 
 export function TeacherAssignmentsView({
   classes,
@@ -130,6 +156,8 @@ export function TeacherAssignmentsView({
   onRefreshWorkspace,
   initialGradingAssignmentId,
   onClearInitialGrading,
+  initialAction,
+  onClearInitialAction,
 }: TeacherAssignmentsViewProps) {
   const { guardWrite } = useSandboxWriteGuard();
   const activeClass = useMemo(
@@ -142,30 +170,26 @@ export function TeacherAssignmentsView({
   const [loadingList, setLoadingList] = useState(false);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
 
-  // Create / Edit Assignment Dialog
+  // Unified Create / Edit Assignment Sheet Drawer (with built-in Question Bank & AI Exam Parse slots)
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingAsg, setEditingAsg] = useState<AssignmentItem | null>(null);
+  const [drawerSlot, setDrawerSlot] = useState<AssignmentDrawerSlot>("none");
+  const [rubricExpanded, setRubricExpanded] = useState(false);
   const [formTitle, setFormTitle] = useState("");
   const [formDesc, setFormDesc] = useState("");
-  const [formDueAt, setFormDueAt] = useState(() =>
-    new Date(Date.now() + 3 * 86400_000).toISOString().slice(0, 16),
-  );
+  const [formDueAt, setFormDueAt] = useState(() => buildDefaultAssignmentDueAt());
   const [formMaxScore, setFormMaxScore] = useState("100");
   const [formStatus, setFormStatus] = useState<"draft" | "published" | "closed">("published");
-  const [formRubric, setFormRubric] = useState<AssignmentRubricItem[]>([
-    { criterion: "解题思路与步骤完整度", maxPoints: 50, description: "逻辑清晰、步骤规范" },
-    { criterion: "计算准确与规范作答", maxPoints: 50, description: "结果正确、书写工整" },
-  ]);
+  const [formRubric, setFormRubric] = useState<AssignmentRubricItem[]>(DEFAULT_RUBRIC_ITEMS);
   const [savingAsg, setSavingAsg] = useState(false);
 
-  // Question Bank Dialog
-  const [bankOpen, setBankOpen] = useState(false);
+  // Built-in Question Bank slot state
   const [bankQuestions, setBankQuestions] = useState<SchoolQuestionItem[]>([]);
+  const [bankSearchQuery, setBankSearchQuery] = useState("");
   const [selectedBankIds, setSelectedBankIds] = useState<string[]>([]);
   const [loadingBank, setLoadingBank] = useState(false);
 
-  // Exam Parse Dialog
-  const [examParseOpen, setExamParseOpen] = useState(false);
+  // Built-in AI Exam Parse slot state
   const [examFile, setExamFile] = useState<File | null>(null);
   const [parsingExam, setParsingExam] = useState(false);
 
@@ -408,15 +432,48 @@ export function TeacherAssignmentsView({
     }
   };
 
-  const openCreateEditor = () => {
-    setEditingAsg(null);
-    setFormTitle("");
-    setFormDesc("");
-    setFormMaxScore("100");
-    setFormStatus("published");
-    setSelectedBankIds([]);
-    setEditorOpen(true);
-  };
+  const loadBankQuestions = useCallback(async () => {
+    setLoadingBank(true);
+    try {
+      const res = await listSchoolQuestionsApi({ subject: activeClass?.subject });
+      setBankQuestions(res.questions ?? []);
+    } catch {
+      setBankQuestions([]);
+    } finally {
+      setLoadingBank(false);
+    }
+  }, [activeClass?.subject]);
+
+  const openUnifiedCreateDrawer = useCallback(
+    (initialSlot: AssignmentDrawerSlot = "none") => {
+      setEditingAsg(null);
+      setFormTitle("");
+      setFormDesc("");
+      setFormDueAt(buildDefaultAssignmentDueAt());
+      setFormMaxScore("100");
+      setFormStatus("published");
+      setFormRubric(DEFAULT_RUBRIC_ITEMS);
+      setRubricExpanded(false);
+      setSelectedBankIds([]);
+      setBankSearchQuery("");
+      setExamFile(null);
+      setDrawerSlot(initialSlot);
+      setEditorOpen(true);
+      if (initialSlot === "bank") {
+        void loadBankQuestions();
+      }
+    },
+    [loadBankQuestions],
+  );
+
+  // Support deep action from ⌘K command center
+  useEffect(() => {
+    if (initialAction === "create-assignment") {
+      setGradingAssignment(null);
+      openUnifiedCreateDrawer("none");
+      onClearInitialAction?.();
+    }
+  }, [initialAction, onClearInitialAction, openUnifiedCreateDrawer]);
 
   const openEditEditor = (asg: AssignmentItem) => {
     setEditingAsg(asg);
@@ -425,9 +482,34 @@ export function TeacherAssignmentsView({
     setFormDueAt((asg.dueAt || new Date().toISOString()).slice(0, 16));
     setFormMaxScore(String(asg.maxScore ?? 100));
     setFormStatus(asg.status);
-    if (asg.rubric && asg.rubric.length > 0) setFormRubric(asg.rubric);
+    setFormRubric(asg.rubric && asg.rubric.length > 0 ? asg.rubric : DEFAULT_RUBRIC_ITEMS);
+    setRubricExpanded(Boolean(asg.rubric && asg.rubric.length > 0));
+    setDrawerSlot("none");
     setEditorOpen(true);
   };
+
+  const handleSwitchDrawerSlot = (nextSlot: AssignmentDrawerSlot) => {
+    setDrawerSlot(nextSlot);
+    if (nextSlot === "bank" && bankQuestions.length === 0 && !loadingBank) {
+      void loadBankQuestions();
+    }
+  };
+
+  const filteredBankQuestions = useMemo(() => {
+    const q = bankSearchQuery.trim().toLowerCase();
+    if (!q) return bankQuestions;
+    return bankQuestions.filter(
+      (item) =>
+        item.stem.toLowerCase().includes(q) ||
+        item.subject.toLowerCase().includes(q) ||
+        item.questionType.toLowerCase().includes(q),
+    );
+  }, [bankQuestions, bankSearchQuery]);
+
+  const rubricTotalPoints = useMemo(
+    () => formRubric.reduce((sum, item) => sum + (Number(item.maxPoints) || 0), 0),
+    [formRubric],
+  );
 
   const handleSaveAssignment = async () => {
     if (!activeClass || !guardWrite(editingAsg ? "编辑作业" : "发布新作业")) return;
@@ -473,17 +555,15 @@ export function TeacherAssignmentsView({
     }
   };
 
-  const openQuestionBank = async () => {
-    setBankOpen(true);
-    setLoadingBank(true);
-    try {
-      const res = await listSchoolQuestionsApi({ subject: activeClass?.subject });
-      setBankQuestions(res.questions ?? []);
-    } catch {
-      setBankQuestions([]);
-    } finally {
-      setLoadingBank(false);
-    }
+  const handleFillQuestionsFromBank = () => {
+    if (selectedBankIds.length === 0) return;
+    const picked = bankQuestions
+      .filter((q) => selectedBankIds.includes(q.id))
+      .map((q, i) => `${i + 1}. ${q.stem}（${q.defaultPoints}分）`)
+      .join("\n");
+    setFormDesc((prev) => (prev ? `${prev}\n${picked}` : picked));
+    toast.success(`已将 ${selectedBankIds.length} 道题回填至当前作业说明`);
+    setSelectedBankIds([]);
   };
 
   const handleParseExam = async () => {
@@ -497,9 +577,7 @@ export function TeacherAssignmentsView({
       });
       setFormTitle(res.titleZh || examFile.name.replace(/\.[^.]+$/, ""));
       setFormDesc(res.descriptionZh || "由 AI 试卷解析自动导入。");
-      setExamParseOpen(false);
-      setEditorOpen(true);
-      toast.success("已完成 AI 试卷解析，已自动填入作业表单");
+      toast.success("已完成 AI 试卷解析，已直接回填至当前作业表单");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "试卷解析失败");
     } finally {
@@ -950,15 +1028,32 @@ export function TeacherAssignmentsView({
         onSelectClassId={onSelectClassId}
         extra={
           <>
-            <Button type="button" size="sm" variant="outline" onClick={() => setExamParseOpen(true)}>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-testid="open-assignment-exam-slot-btn"
+              onClick={() => openUnifiedCreateDrawer("exam")}
+            >
               <FileUp className="size-4" />
               <span>AI 试卷解析导入</span>
             </Button>
-            <Button type="button" size="sm" variant="outline" onClick={() => void openQuestionBank()}>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-testid="open-assignment-bank-slot-btn"
+              onClick={() => openUnifiedCreateDrawer("bank")}
+            >
               <BookOpenCheck className="size-4" />
               <span>校本题库选题</span>
             </Button>
-            <Button type="button" size="sm" onClick={openCreateEditor}>
+            <Button
+              type="button"
+              size="sm"
+              data-testid="open-assignment-create-drawer-btn"
+              onClick={() => openUnifiedCreateDrawer("none")}
+            >
               <Plus className="size-4" />
               <span>布置新作业</span>
             </Button>
@@ -995,7 +1090,7 @@ export function TeacherAssignmentsView({
               <EmptyTitle>当前筛选下暂无作业</EmptyTitle>
               <EmptyDescription>点击右上角「布置新作业」或「AI 试卷解析导入」快速发布。</EmptyDescription>
             </EmptyHeader>
-            <Button type="button" size="sm" onClick={openCreateEditor}>
+            <Button type="button" size="sm" onClick={() => openUnifiedCreateDrawer("none")}>
               布置第一份作业
             </Button>
           </Empty>
@@ -1114,227 +1209,368 @@ export function TeacherAssignmentsView({
         }}
       />
 
-      {/* 发布 / 编辑作业 Dialog */}
-      <Dialog open={editorOpen} onOpenChange={setEditorOpen}>
-        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-xl">
-          <DialogHeader>
-            <DialogTitle>{editingAsg ? "编辑作业活页" : "布置新作业"}</DialogTitle>
-            <DialogDescription>支持设置截止时间、满分、发布状态与评分量规（Rubric）。</DialogDescription>
-          </DialogHeader>
-          <div className="grid gap-3 py-2">
-            <div className="grid gap-1.5">
-              <Label htmlFor="asg-title">作业标题</Label>
-              <Input
-                id="asg-title"
-                value={formTitle}
-                onChange={(e) => setFormTitle(e.target.value)}
-                placeholder="例如：第 22 章 二次函数顶点式分层练习"
-              />
-            </div>
-            <div className="grid gap-1.5">
-              <Label htmlFor="asg-desc">作业要求与题目说明</Label>
-              <Textarea
-                id="asg-desc"
-                rows={4}
-                value={formDesc}
-                onChange={(e) => setFormDesc(e.target.value)}
-                placeholder="填写解题步骤要求、提交格式或附带题干..."
-              />
-            </div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <div className="grid gap-1.5">
-                <Label htmlFor="asg-due">截止时间</Label>
-                <Input
-                  id="asg-due"
-                  type="datetime-local"
-                  value={formDueAt}
-                  onChange={(e) => setFormDueAt(e.target.value)}
-                />
-              </div>
-              <div className="grid gap-1.5">
-                <Label htmlFor="asg-max">满分</Label>
-                <Input
-                  id="asg-max"
-                  type="number"
-                  value={formMaxScore}
-                  onChange={(e) => setFormMaxScore(e.target.value)}
-                />
-              </div>
-              <div className="grid gap-1.5">
-                <Label>状态</Label>
-                <Select
-                  value={formStatus}
-                  onValueChange={(v) => setFormStatus(v as "draft" | "published" | "closed")}
-                >
-                  <SelectTrigger>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="published">立即发布</SelectItem>
-                    <SelectItem value="draft">保存草稿</SelectItem>
-                    <SelectItem value="closed">已截止</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-            </div>
+      {/* 单一同屏作业发布抽屉（内置校本题库与 AI 试卷解析插槽，无跨弹窗接力） */}
+      <Sheet open={editorOpen} onOpenChange={setEditorOpen}>
+        <SheetContent
+          side="right"
+          data-testid="teacher-assignment-unified-drawer"
+          className={
+            drawerSlot === "none"
+              ? "w-full overflow-y-auto sm:max-w-2xl"
+              : "w-full overflow-y-auto sm:max-w-4xl"
+          }
+        >
+          <SheetHeader>
+            <SheetTitle>{editingAsg ? "编辑作业活页" : "布置新作业"}</SheetTitle>
+            <SheetDescription>
+              默认已预填常用截止时间与满分；可在同屏切换「校本题库」或「AI 试卷解析」直接回填当前表单。
+            </SheetDescription>
+          </SheetHeader>
 
-            <Separator />
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <Label className="text-xs font-bold">评分量规（Rubric）</Label>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  onClick={() =>
-                    setFormRubric((prev) => [
-                      ...prev,
-                      { criterion: `评分维度 ${prev.length + 1}`, maxPoints: 20, description: "" },
-                    ])
-                  }
-                >
-                  <Plus className="size-3.5" />
-                  <span>加一项</span>
-                </Button>
-              </div>
-              {formRubric.map((r, idx) => (
-                <div key={`${r.criterion}-${idx}`} className="flex items-center gap-2">
-                  <Input
-                    value={r.criterion}
-                    onChange={(e) =>
-                      setFormRubric((prev) =>
-                        prev.map((item, i) => (i === idx ? { ...item, criterion: e.target.value } : item)),
-                      )
-                    }
-                    className="flex-1"
-                  />
-                  <Input
-                    type="number"
-                    value={r.maxPoints}
-                    onChange={(e) =>
-                      setFormRubric((prev) =>
-                        prev.map((item, i) =>
-                          i === idx ? { ...item, maxPoints: Number(e.target.value) || 0 } : item,
-                        ),
-                      )
-                    }
-                    className="w-20 tabular-nums"
-                  />
-                </div>
-              ))}
-            </div>
-          </div>
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setEditorOpen(false)}>
-              取消
-            </Button>
-            <Button type="button" disabled={savingAsg} onClick={() => void handleSaveAssignment()}>
-              {savingAsg ? "保存中..." : "保存并发布"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* 校本题库选题 Dialog */}
-      <Dialog open={bankOpen} onOpenChange={setBankOpen}>
-        <DialogContent className="max-h-[80vh] overflow-y-auto sm:max-w-xl">
-          <DialogHeader>
-            <DialogTitle>校本题库选题</DialogTitle>
-            <DialogDescription>勾选题目后自动汇编填入新作业说明中。</DialogDescription>
-          </DialogHeader>
-          <div className="space-y-2 py-2">
-            {loadingBank ? (
-              <p className="text-sm text-ink-muted">正在加载校本题库...</p>
-            ) : bankQuestions.length === 0 ? (
-              <Empty seed="qbank-empty">
-                <EmptyHeader>
-                  <EmptyTitle>题库暂无匹配题目</EmptyTitle>
-                  <EmptyDescription>可在布置作业时直接编写题目，或用 AI 试卷解析沉淀校本题库。</EmptyDescription>
-                </EmptyHeader>
-              </Empty>
-            ) : (
-              bankQuestions.map((q) => {
-                const checked = selectedBankIds.includes(q.id);
-                return (
-                  <Paper
-                    key={q.id}
-                    stock="slip"
-                    edge="cut"
-                    tilt={false}
-                    seed={`qb-${q.id}`}
-                    className="flex items-start justify-between gap-3 p-3"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <p className="font-hand text-sm font-bold text-ink">{q.stem}</p>
-                      <p className="mt-0.5 text-xs text-ink-muted">
-                        {q.subject} · {q.questionType} · {q.defaultPoints} 分
-                      </p>
-                    </div>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant={checked ? "default" : "outline"}
-                      onClick={() =>
-                        setSelectedBankIds((prev) =>
-                          checked ? prev.filter((id) => id !== q.id) : [...prev, q.id],
-                        )
-                      }
-                    >
-                      {checked ? "已选" : "选用"}
-                    </Button>
-                  </Paper>
-                );
-              })
-            )}
-          </div>
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setBankOpen(false)}>
-              关闭
+          {/* 同屏辅助插槽切换条 */}
+          <div className="mt-4 flex flex-wrap items-center gap-2 border-b border-line-soft pb-3">
+            <Button
+              type="button"
+              size="sm"
+              variant={drawerSlot === "none" ? "default" : "outline"}
+              data-testid="assignment-slot-tab-none"
+              onClick={() => handleSwitchDrawerSlot("none")}
+            >
+              <span>仅表单编写</span>
             </Button>
             <Button
               type="button"
-              disabled={selectedBankIds.length === 0}
-              onClick={() => {
-                const picked = bankQuestions
-                  .filter((q) => selectedBankIds.includes(q.id))
-                  .map((q, i) => `${i + 1}. ${q.stem}（${q.defaultPoints}分）`)
-                  .join("\n");
-                setFormDesc((prev) => (prev ? `${prev}\n${picked}` : picked));
-                setBankOpen(false);
-                setEditorOpen(true);
-                toast.success(`已从题库选入 ${selectedBankIds.length} 道题`);
-              }}
+              size="sm"
+              variant={drawerSlot === "bank" ? "default" : "outline"}
+              data-testid="assignment-slot-tab-bank"
+              onClick={() => handleSwitchDrawerSlot("bank")}
             >
-              加入作业 ({selectedBankIds.length})
+              <BookOpenCheck className="size-3.5" />
+              <span>校本题库选题</span>
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* AI 试卷解析导入 Dialog */}
-      <Dialog open={examParseOpen} onOpenChange={setExamParseOpen}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>AI 试卷解析导入</DialogTitle>
-            <DialogDescription>上传试卷图片、PDF 或 Word 文档，AI 自动拆解为结构化作业。</DialogDescription>
-          </DialogHeader>
-          <div className="py-2">
-            <Input
-              type="file"
-              accept=".pdf,.doc,.docx,.png,.jpg,.jpeg"
-              onChange={(e) => setExamFile(e.target.files?.[0] ?? null)}
-            />
+            <Button
+              type="button"
+              size="sm"
+              variant={drawerSlot === "exam" ? "default" : "outline"}
+              data-testid="assignment-slot-tab-exam"
+              onClick={() => handleSwitchDrawerSlot("exam")}
+            >
+              <FileUp className="size-3.5" />
+              <span>AI 试卷解析</span>
+            </Button>
           </div>
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setExamParseOpen(false)}>
-              取消
-            </Button>
-            <Button type="button" disabled={!examFile || parsingExam} onClick={() => void handleParseExam()}>
-              {parsingExam ? "AI 解析中..." : "开始解析"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+
+          <div
+            className={
+              drawerSlot === "none"
+                ? "mt-4 grid grid-cols-1 gap-4"
+                : "mt-4 grid grid-cols-1 gap-5 lg:grid-cols-12"
+            }
+          >
+            {/* 左侧主表单 */}
+            <div className={drawerSlot === "none" ? "space-y-4" : "space-y-4 lg:col-span-7"}>
+              <div className="grid gap-1.5">
+                <Label htmlFor="asg-title">作业标题</Label>
+                <Input
+                  id="asg-title"
+                  data-testid="assignment-title-input"
+                  value={formTitle}
+                  onChange={(e) => setFormTitle(e.target.value)}
+                  placeholder="例如：第 22 章 二次函数顶点式分层练习"
+                />
+              </div>
+
+              <div className="grid gap-1.5">
+                <Label htmlFor="asg-desc">作业要求与题目说明</Label>
+                <Textarea
+                  id="asg-desc"
+                  data-testid="assignment-desc-input"
+                  rows={6}
+                  value={formDesc}
+                  onChange={(e) => setFormDesc(e.target.value)}
+                  placeholder="填写解题步骤要求、提交格式或附带题干；也可从右侧题库/AI解析直接回填..."
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="grid gap-1.5">
+                  <Label htmlFor="asg-due">截止时间</Label>
+                  <Input
+                    id="asg-due"
+                    data-testid="assignment-due-input"
+                    type="datetime-local"
+                    value={formDueAt}
+                    onChange={(e) => setFormDueAt(e.target.value)}
+                  />
+                </div>
+                <div className="grid gap-1.5">
+                  <Label htmlFor="asg-max">满分</Label>
+                  <Input
+                    id="asg-max"
+                    data-testid="assignment-max-score-input"
+                    type="number"
+                    value={formMaxScore}
+                    onChange={(e) => setFormMaxScore(e.target.value)}
+                  />
+                </div>
+                <div className="grid gap-1.5">
+                  <Label>状态</Label>
+                  <Select
+                    value={formStatus}
+                    onValueChange={(v) => setFormStatus(v as "draft" | "published" | "closed")}
+                  >
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="published">立即发布</SelectItem>
+                      <SelectItem value="draft">保存草稿</SelectItem>
+                      <SelectItem value="closed">已截止</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+
+              {/* 可折叠高级评分量规区域 */}
+              <div className="rounded-sm border border-line-soft bg-paper-shade/40 p-3">
+                <button
+                  type="button"
+                  data-testid="assignment-rubric-toggle"
+                  onClick={() => setRubricExpanded((prev) => !prev)}
+                  className="flex w-full items-center justify-between gap-2 text-left"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-hand text-sm font-bold text-ink">
+                      高级评分量规（Rubric）
+                    </span>
+                    <Badge variant="outline" className="tabular-nums text-xs">
+                      {formRubric.length} 项 · 共 {rubricTotalPoints} 分
+                    </Badge>
+                  </div>
+                  <ChevronDown
+                    className={`size-4 text-ink-muted transition-transform ${rubricExpanded ? "rotate-180" : ""}`}
+                  />
+                </button>
+
+                <Collapsible open={rubricExpanded} onOpenChange={setRubricExpanded}>
+                  <CollapsibleContent className="mt-3 space-y-2 border-t border-line-soft pt-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs text-ink-muted">
+                        自定义各维度名称与分值，批改时支持逐项打分
+                      </span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        onClick={() =>
+                          setFormRubric((prev) => [
+                            ...prev,
+                            { criterion: `评分维度 ${prev.length + 1}`, maxPoints: 20, description: "" },
+                          ])
+                        }
+                      >
+                        <Plus className="size-3.5" />
+                        <span>加一项</span>
+                      </Button>
+                    </div>
+                    {formRubric.map((r, idx) => (
+                      <div key={`${r.criterion}-${idx}`} className="flex items-center gap-2">
+                        <Input
+                          value={r.criterion}
+                          onChange={(e) =>
+                            setFormRubric((prev) =>
+                              prev.map((item, i) =>
+                                i === idx ? { ...item, criterion: e.target.value } : item,
+                              ),
+                            )
+                          }
+                          className="flex-1"
+                        />
+                        <Input
+                          type="number"
+                          value={r.maxPoints}
+                          onChange={(e) =>
+                            setFormRubric((prev) =>
+                              prev.map((item, i) =>
+                                i === idx ? { ...item, maxPoints: Number(e.target.value) || 0 } : item,
+                              ),
+                            )
+                          }
+                          className="w-20 tabular-nums"
+                        />
+                        {formRubric.length > 1 ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            aria-label="移除评分维度"
+                            className="px-2 text-ink-muted hover:text-red"
+                            onClick={() =>
+                              setFormRubric((prev) => prev.filter((_, i) => i !== idx))
+                            }
+                          >
+                            <Trash2 className="size-3.5" />
+                          </Button>
+                        ) : null}
+                      </div>
+                    ))}
+                  </CollapsibleContent>
+                </Collapsible>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-end gap-2 border-t border-line-soft pt-3">
+                <Button type="button" variant="outline" onClick={() => setEditorOpen(false)}>
+                  取消
+                </Button>
+                <Button
+                  type="button"
+                  data-testid="assignment-submit-btn"
+                  disabled={savingAsg}
+                  onClick={() => void handleSaveAssignment()}
+                >
+                  {savingAsg ? "保存中..." : editingAsg ? "保存修改" : "保存并发布"}
+                </Button>
+              </div>
+            </div>
+
+            {/* 右侧内置插槽：校本题库选题 */}
+            {drawerSlot === "bank" ? (
+              <Paper
+                stock="slip"
+                edge="cut"
+                tilt={false}
+                seed="assignment-inline-bank-slot"
+                data-testid="assignment-slot-bank-panel"
+                className="flex flex-col gap-3 p-4 lg:col-span-5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <p className="font-hand text-base font-bold text-ink">校本题库选题</p>
+                    <p className="text-xs text-ink-muted">勾选题目后直接回填左侧作业说明</p>
+                  </div>
+                  <Badge variant="secondary" className="tabular-nums">
+                    已选 {selectedBankIds.length}
+                  </Badge>
+                </div>
+
+                <div className="relative">
+                  <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-ink-muted" />
+                  <Input
+                    value={bankSearchQuery}
+                    onChange={(e) => setBankSearchQuery(e.target.value)}
+                    placeholder="搜索题干关键词..."
+                    className="h-8 pl-8 text-xs"
+                  />
+                </div>
+
+                <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
+                  {loadingBank ? (
+                    <p className="py-4 text-center text-xs text-ink-muted">正在加载校本题库...</p>
+                  ) : filteredBankQuestions.length === 0 ? (
+                    <Empty seed="qbank-empty">
+                      <EmptyHeader>
+                        <EmptyTitle>题库暂无匹配题目</EmptyTitle>
+                        <EmptyDescription>
+                          可直接编写题目，或切换至「AI 试卷解析」导入试卷。
+                        </EmptyDescription>
+                      </EmptyHeader>
+                    </Empty>
+                  ) : (
+                    filteredBankQuestions.map((q) => {
+                      const checked = selectedBankIds.includes(q.id);
+                      return (
+                        <Paper
+                          key={q.id}
+                          stock="paper"
+                          edge="cut"
+                          tilt={false}
+                          seed={`qb-${q.id}`}
+                          className="flex items-start justify-between gap-2.5 p-2.5"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <p className="font-hand text-xs font-bold text-ink">{q.stem}</p>
+                            <p className="mt-0.5 text-xs text-ink-muted">
+                              {q.subject} · {q.questionType} · {q.defaultPoints} 分
+                            </p>
+                          </div>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={checked ? "default" : "outline"}
+                            className="h-7 shrink-0 px-2 text-xs"
+                            onClick={() =>
+                              setSelectedBankIds((prev) =>
+                                checked ? prev.filter((id) => id !== q.id) : [...prev, q.id],
+                              )
+                            }
+                          >
+                            {checked ? "已选" : "选用"}
+                          </Button>
+                        </Paper>
+                      );
+                    })
+                  )}
+                </div>
+
+                <Button
+                  type="button"
+                  size="sm"
+                  data-testid="assignment-bank-fill-btn"
+                  disabled={selectedBankIds.length === 0}
+                  onClick={handleFillQuestionsFromBank}
+                >
+                  回填至作业说明 ({selectedBankIds.length})
+                </Button>
+              </Paper>
+            ) : null}
+
+            {/* 右侧内置插槽：AI 试卷解析 */}
+            {drawerSlot === "exam" ? (
+              <Paper
+                stock="slip"
+                edge="cut"
+                tilt={false}
+                seed="assignment-inline-exam-slot"
+                data-testid="assignment-slot-exam-panel"
+                className="flex flex-col gap-3 p-4 lg:col-span-5"
+              >
+                <div>
+                  <p className="font-hand text-base font-bold text-ink">AI 试卷解析导入</p>
+                  <p className="text-xs text-ink-muted">
+                    上传试卷图片、PDF 或 Word 文档，解析结果将直接回填至左侧标题与作业说明，无需切换窗口。
+                  </p>
+                </div>
+
+                <div className="space-y-2 rounded-sm border border-line-soft bg-paper/75 p-3">
+                  <Label htmlFor="asg-exam-file" className="text-xs">
+                    选择试卷文件（PDF / Word / 图片）
+                  </Label>
+                  <Input
+                    id="asg-exam-file"
+                    type="file"
+                    accept=".pdf,.doc,.docx,.png,.jpg,.jpeg"
+                    onChange={(e) => setExamFile(e.target.files?.[0] ?? null)}
+                  />
+                  {examFile ? (
+                    <p className="truncate text-xs text-ink-muted">已选文件：{examFile.name}</p>
+                  ) : null}
+                </div>
+
+                <Button
+                  type="button"
+                  size="sm"
+                  data-testid="assignment-exam-parse-btn"
+                  disabled={!examFile || parsingExam}
+                  onClick={() => void handleParseExam()}
+                >
+                  <Sparkles className="size-3.5" />
+                  <span>{parsingExam ? "AI 解析中..." : "开始解析并回填"}</span>
+                </Button>
+              </Paper>
+            ) : null}
+          </div>
+        </SheetContent>
+      </Sheet>
 
       {/* 删除作业确认 AlertDialog */}
       <AlertDialog open={Boolean(deleteTarget)} onOpenChange={(open) => !open && setDeleteTarget(null)}>

@@ -1,9 +1,21 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
-import type { WorkspaceDashboardResponse } from "@shared/types";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  CalendarPlus,
+  ClipboardCheck,
+  Clock,
+  Layers,
+  Plus,
+  School,
+  UserSearch,
+} from "lucide-react";
+import type { ClassStudentSummary, WorkspaceDashboardResponse } from "@shared/types";
+import { listClassStudents } from "@/api";
 import { Paper } from "@/components/ui/paper";
 import { Skeleton } from "@/components/ui/skeleton";
+import { toast } from "@/components/ui/sonner";
+import type { ShellCommandGroup } from "@/features/shell/AppShell";
 import { TeacherOverviewView } from "@/features/teacher/TeacherOverviewView";
-import type { TeacherTabId } from "@/features/teacher/shared";
+import { formatShortDate, type TeacherTabId } from "@/features/teacher/shared";
 
 const TeacherAttendanceTimetableView = lazy(() =>
   import("@/features/teacher/TeacherAttendanceTimetableView").then((m) => ({
@@ -66,6 +78,7 @@ export interface TeacherWorkbenchProps {
   activeTab: string;
   onSelectTab: (tab: string) => void;
   onRefreshWorkspace?: () => void;
+  onCommandGroupsChange?: (groups: ShellCommandGroup[]) => void;
 }
 
 export function TeacherWorkbench({
@@ -73,22 +86,64 @@ export function TeacherWorkbench({
   activeTab,
   onSelectTab,
   onRefreshWorkspace,
+  onCommandGroupsChange,
 }: TeacherWorkbenchProps) {
   const classes = useMemo(() => workspace?.classes ?? [], [workspace?.classes]);
-  const assignments = workspace?.assignments ?? [];
+  const assignments = useMemo(() => workspace?.assignments ?? [], [workspace?.assignments]);
   const announcements = workspace?.announcements ?? [];
 
   const [selectedClassId, setSelectedClassId] = useState<string>(
     () => workspace?.defaultClassId || classes[0]?.id || "",
   );
   const [pendingGradingAssignmentId, setPendingGradingAssignmentId] = useState<string | null>(null);
+  const [pendingAssignmentsAction, setPendingAssignmentsAction] = useState<"create-assignment" | null>(
+    null,
+  );
+  const [pendingTimetableAction, setPendingTimetableAction] = useState<
+    "open-slot" | "view-leaves" | null
+  >(null);
+  const [pendingClassesAction, setPendingClassesAction] = useState<"create-study-group" | null>(null);
+  const [pendingStudentSearch, setPendingStudentSearch] = useState<string | null>(null);
   const [toolkitSheetOpen, setToolkitSheetOpen] = useState(false);
+
+  // Lightweight cached roster index for ⌘K student search (fetched once per class, never per keystroke)
+  const studentCacheRef = useRef<Map<string, ClassStudentSummary[]>>(new Map());
+  const [indexedStudents, setIndexedStudents] = useState<ClassStudentSummary[]>([]);
 
   useEffect(() => {
     if (!selectedClassId && (workspace?.defaultClassId || classes[0]?.id)) {
       setSelectedClassId(workspace?.defaultClassId || classes[0]?.id || "");
     }
   }, [classes, selectedClassId, workspace?.defaultClassId]);
+
+  const effectiveClassId = selectedClassId || classes[0]?.id || "";
+  const currentUserId = workspace?.currentUser?.id ?? "";
+
+  useEffect(() => {
+    if (!effectiveClassId) {
+      setIndexedStudents([]);
+      return;
+    }
+    const cached = studentCacheRef.current.get(effectiveClassId);
+    if (cached) {
+      setIndexedStudents(cached);
+      return;
+    }
+    let cancelled = false;
+    void listClassStudents(effectiveClassId)
+      .then((res) => {
+        if (cancelled) return;
+        const list = res.students ?? [];
+        studentCacheRef.current.set(effectiveClassId, list);
+        setIndexedStudents(list);
+      })
+      .catch(() => {
+        if (!cancelled) setIndexedStudents([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [effectiveClassId]);
 
   const handleNavigateTab = useCallback(
     (tab: TeacherTabId) => {
@@ -106,8 +161,133 @@ export function TeacherWorkbench({
     [onSelectTab],
   );
 
-  const effectiveClassId = selectedClassId || classes[0]?.id || "";
-  const currentUserId = workspace?.currentUser?.id ?? "";
+  const commandGroups = useMemo<ShellCommandGroup[]>(() => {
+    const quickActionGroup: ShellCommandGroup = {
+      id: "teacher-actions",
+      heading: "高频教务快捷动作",
+      items: [
+        {
+          id: "action-create-assignment",
+          label: "新建作业 / 发布作业",
+          description: "打开统一作业发布抽屉（支持题库选题与 AI 试卷解析）",
+          keywords: ["assignment", "homework", "布置作业", "新建作业", "发布作业"],
+          icon: <Plus className="size-4" />,
+          shortcut: "作业",
+          onSelect: () => {
+            setPendingAssignmentsAction("create-assignment");
+            onSelectTab("assignments");
+          },
+        },
+        {
+          id: "action-timetable-slot",
+          label: "新增排课 / 登记调代课",
+          description: "直达五日周课表并打开排课与定向调代课面板",
+          keywords: ["timetable", "schedule", "override", "排课", "调代课", "停课"],
+          icon: <CalendarPlus className="size-4" />,
+          shortcut: "课表",
+          onSelect: () => {
+            setPendingTimetableAction("open-slot");
+            onSelectTab("timetable");
+          },
+        },
+        {
+          id: "action-pending-leaves",
+          label: "查看待审请假",
+          description: "直达家长请假审批队列，支持单点生效与批量审批",
+          keywords: ["leave", "approval", "请假", "审批", "待审"],
+          icon: <Clock className="size-4" />,
+          shortcut: "考勤",
+          onSelect: () => {
+            setPendingTimetableAction("view-leaves");
+            onSelectTab("timetable");
+          },
+        },
+        {
+          id: "action-create-study-group",
+          label: "新建分层小组",
+          description: "打开班级花名册分层编组面板，显式勾选小组成员",
+          keywords: ["group", "study group", "分层", "小组", "编组"],
+          icon: <Layers className="size-4" />,
+          shortcut: "花名册",
+          onSelect: () => {
+            setPendingClassesAction("create-study-group");
+            onSelectTab("classes");
+          },
+        },
+      ],
+    };
+
+    const classSwitchGroup: ShellCommandGroup = {
+      id: "teacher-classes",
+      heading: "切换授课班级",
+      items: classes.map((cls) => ({
+        id: `switch-class-${cls.id}`,
+        label: cls.className,
+        description: `${cls.subject || "综合"} · ${cls.studentCount} 人`,
+        keywords: ["班级", "切换", cls.className, cls.subject || "", cls.classNameEn || ""],
+        icon: <School className="size-4" />,
+        shortcut: cls.id === effectiveClassId ? "当前" : undefined,
+        onSelect: () => {
+          setSelectedClassId(cls.id);
+          toast.success(`已切换当前班级：${cls.className}`);
+        },
+      })),
+    };
+
+    const studentGroup: ShellCommandGroup = {
+      id: "teacher-students",
+      heading: "本班学生直达",
+      items: indexedStudents.slice(0, 40).map((stu) => ({
+        id: `student-${stu.studentId}`,
+        label: stu.displayName,
+        description: stu.studentNo ? `学号 ${stu.studentNo}` : stu.email || "在籍学生",
+        keywords: ["学生", "花名册", stu.displayName, stu.studentNo || "", stu.email || ""],
+        icon: <UserSearch className="size-4" />,
+        shortcut: "花名册",
+        onSelect: () => {
+          setPendingStudentSearch(stu.displayName);
+          onSelectTab("classes");
+        },
+      })),
+    };
+
+    const assignmentGroup: ShellCommandGroup = {
+      id: "teacher-assignments",
+      heading: "作业直达批改",
+      items: assignments.slice(0, 20).map((asg) => ({
+        id: `assignment-${asg.id}`,
+        label: asg.titleZh,
+        description: `截止 ${formatShortDate(asg.dueAt)} · 满分 ${asg.maxScore ?? 100}`,
+        keywords: ["作业", "批改", asg.titleZh, asg.titleEn || "", asg.status],
+        icon: <ClipboardCheck className="size-4" />,
+        shortcut: "批改",
+        onSelect: () => {
+          handleOpenGradingForAssignment(asg.id, asg.classId);
+        },
+      })),
+    };
+
+    return [quickActionGroup, classSwitchGroup, studentGroup, assignmentGroup].filter(
+      (g) => g.items.length > 0,
+    );
+  }, [
+    assignments,
+    classes,
+    effectiveClassId,
+    handleOpenGradingForAssignment,
+    indexedStudents,
+    onSelectTab,
+  ]);
+
+  useEffect(() => {
+    onCommandGroupsChange?.(commandGroups);
+  }, [commandGroups, onCommandGroupsChange]);
+
+  useEffect(() => {
+    return () => {
+      onCommandGroupsChange?.([]);
+    };
+  }, [onCommandGroupsChange]);
 
   return (
     <div
@@ -125,6 +305,12 @@ export function TeacherWorkbench({
             currentUserId={currentUserId}
             onNavigateTab={handleNavigateTab}
             onRefreshWorkspace={onRefreshWorkspace}
+            initialSearchQuery={pendingStudentSearch}
+            initialAction={pendingClassesAction}
+            onClearInitialAction={() => {
+              setPendingClassesAction(null);
+              setPendingStudentSearch(null);
+            }}
           />
         ) : activeTab === "lesson-prep" ? (
           <TeacherLessonPrepView
@@ -146,6 +332,8 @@ export function TeacherWorkbench({
             onRefreshWorkspace={onRefreshWorkspace}
             initialGradingAssignmentId={pendingGradingAssignmentId}
             onClearInitialGrading={() => setPendingGradingAssignmentId(null)}
+            initialAction={pendingAssignmentsAction}
+            onClearInitialAction={() => setPendingAssignmentsAction(null)}
           />
         ) : activeTab === "gradebook" ? (
           <TeacherGradebookView
@@ -164,6 +352,8 @@ export function TeacherWorkbench({
             currentUserId={currentUserId}
             onNavigateTab={handleNavigateTab}
             onRefreshWorkspace={onRefreshWorkspace}
+            initialAction={pendingTimetableAction}
+            onClearInitialAction={() => setPendingTimetableAction(null)}
           />
         ) : activeTab === "toolkit" ? (
           <TeacherClassroomToolkit
