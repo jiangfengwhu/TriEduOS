@@ -322,6 +322,7 @@ func New(deps Dependencies) *gin.Engine {
 	}
 	agentRuntime.SetErrorRecorder(obsSvc)
 	agentRuntime.SetWorkflowQuotaChecker(aiGovernor.CheckBackgroundQuota)
+	agentRuntime.SetWorkflowAdmissionController(aiGovernor.AcquireBackgroundAdmission)
 	if deps.OnAgentRuntimeReady != nil {
 		deps.OnAgentRuntimeReady(agentRuntime)
 	}
