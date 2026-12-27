@@ -47,6 +47,7 @@ import { evaluateSymbolicEquivalence } from "../../lib/symbolic-grader";
 import { LazyMathFormulaInput } from "../stem/LazyMathFormulaInput";
 import { Dialog } from "../ui/Dialog";
 import { RichContentRenderer } from "../ui/RichContentRenderer";
+import { IndexCard, Paper, Stamp } from "../looseleaf";
 import type { TutorLaunchContext } from "./SocraticTutorPanel";
 
 export interface KnowledgeGraphPanelProps {
@@ -807,44 +808,47 @@ export default function KnowledgeGraphPanel({
         </div>
       )}
 
-      {/* Interactive Knowledge Map Canvas */}
-      <div className="overflow-hidden rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] shadow-xs">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--surface-border)] px-4 py-2.5">
+      {/* Interactive Knowledge Map Canvas (Looseleaf Graph Paper) */}
+      <Paper variant="plain" elevation="paper" className="overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--ll-border)] bg-[var(--ll-paper-2)] px-4 py-2.5">
           <div className="flex items-center gap-2">
-            <GitBranch className="h-4 w-4 text-emerald-700" />
-            <h4 className="text-sm font-bold text-[var(--ink-primary)]">
+            <GitBranch className="h-4 w-4 text-[var(--ll-pen)]" />
+            <h4 className="text-sm font-bold text-[var(--ll-ink)]">
               {isZh ? "学科学习路径图" : "Subject Knowledge Map"}
             </h4>
             {weakPrerequisites.length === 0 && (
-              <span className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-2 py-0.5 text-xs font-medium text-[var(--tone-success-ink)]">
+              <Stamp tone="green">
                 <CheckCircle2 className="h-3 w-3" />
                 {isZh ? "前置基础稳固" : "Foundations solid"}
-              </span>
+              </Stamp>
             )}
           </div>
-          <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--ink-secondary)] tabular-nums">
+          <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--ll-ink-soft)] tabular-nums">
             <span className="inline-flex items-center gap-1">
-              <span className="h-2.5 w-2.5 rounded-full bg-emerald-700" />
+              <span className="h-2.5 w-2.5 rounded-full bg-[var(--ll-stamp-green)]" />
               {isZh ? `已掌握 ≥${masteredPct}%` : `Mastered ≥${masteredPct}%`}
             </span>
             <span className="inline-flex items-center gap-1">
-              <span className="h-2.5 w-2.5 rounded-full bg-[var(--role-primary)]" />
+              <span className="h-2.5 w-2.5 rounded-full bg-[var(--ll-pen)]" />
               {isZh
                 ? `巩固中 ${developingPct}–${masteredPct - 1}%`
                 : `Developing ${developingPct}–${masteredPct - 1}%`}
             </span>
             <span className="inline-flex items-center gap-1">
-              <span className="h-2.5 w-2.5 rounded-full bg-amber-700" />
+              <span className="h-2.5 w-2.5 rounded-full bg-[var(--ll-stamp-amber)]" />
               {isZh ? `需加强 <${developingPct}%` : `Needs Focus <${developingPct}%`}
             </span>
             <span className="inline-flex items-center gap-1">
-              <span className="h-2.5 w-2.5 rounded-full bg-rose-700" />
+              <span className="h-2.5 w-2.5 rounded-full bg-[var(--ll-stamp-red)]" />
               {isZh ? "薄弱前置" : "Weak Prereq"}
             </span>
           </div>
         </div>
 
-        <div className="h-[380px] w-full bg-[var(--surface-canvas)] lg:h-[420px]">
+        <div
+          data-testid="kg-graph-paper-canvas"
+          className="ll-paper-graph h-[380px] w-full lg:h-[420px]"
+        >
           <ReactFlow
             nodes={nodes}
             edges={edges}
@@ -852,18 +856,18 @@ export default function KnowledgeGraphPanel({
             onNodeClick={(_ev, node) => openNodeDrawer(node.id)}
             proOptions={{ hideAttribution: true }}
           >
-            <Background gap={18} size={1} color="var(--chart-grid)" />
+            <Background gap={18} size={1} color="var(--ll-border-subtle)" />
             <Controls showInteractive={false} />
           </ReactFlow>
         </div>
 
         {selectedNode && !drawerOpen && (
-          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--surface-border)] bg-[var(--tone-info-bg)] px-4 py-3 text-xs">
-            <div className="text-[var(--ink-primary)]">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--ll-border)] bg-[var(--ll-paper-note)] px-4 py-3 text-xs">
+            <div className="text-[var(--ll-ink)]">
               <span className="font-bold">
                 {isZh ? selectedNode.nameZh : selectedNode.nameEn}
               </span>
-              <span className="ml-2 text-[var(--ink-secondary)] tabular-nums">
+              <span className="ml-2 text-[var(--ll-ink-soft)] tabular-nums">
                 {isZh ? "掌握度" : "Mastery"} {Math.round(selectedNode.pKnow * 100)}% ·{" "}
                 {isZh ? "作答次数" : "Attempts"}: {selectedNode.attempts} (
                 {isZh ? "正确" : "Correct"}: {selectedNode.correctCount})
@@ -872,20 +876,20 @@ export default function KnowledgeGraphPanel({
             <button
               type="button"
               onClick={() => setDrawerOpen(true)}
-              className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+              className="ll-pressable rounded-lg bg-[var(--ll-pen)] px-3 py-1.5 text-xs font-semibold text-[var(--role-primary-ink)] hover:bg-[var(--ll-pen-hover)]"
             >
               {isZh ? "打开针对性练习" : "Open Practice Drawer"}
             </button>
           </div>
         )}
-      </div>
+      </Paper>
 
       {/* Curated Practice Bank Preview */}
-      <div className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-4 shadow-xs">
+      <IndexCard ribbon="pen" className="p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <BookOpen className="h-4 w-4 text-emerald-600" />
-            <h4 className="text-sm font-bold text-[var(--ink-primary)]">
+            <BookOpen className="h-4 w-4 text-[var(--ll-pen)]" />
+            <h4 className="text-sm font-bold text-[var(--ll-ink)]">
               {isZh ? "精选巩固题库" : "Curated Practice Bank"}
             </h4>
           </div>
@@ -947,9 +951,9 @@ export default function KnowledgeGraphPanel({
             ))}
           </div>
         )}
-      </div>
+      </IndexCard>
 
-      {/* Slide-Over Interactive Practice Drawer */}
+      {/* Slide-Over Interactive Practice Drawer (Looseleaf Index Card Inspector) */}
       <Dialog
         open={drawerOpen && Boolean(selectedNode)}
         onClose={() => setDrawerOpen(false)}
@@ -964,23 +968,23 @@ export default function KnowledgeGraphPanel({
         }
       >
         {selectedNode && (
-          <div className="flex h-full flex-col">
+          <div className="flex h-full flex-col bg-[var(--ll-paper)]">
             {/* Drawer Header */}
-            <div className="border-b border-[var(--surface-border)] bg-[var(--surface-elevated)] px-5 py-4">
+            <div className="border-b border-[var(--ll-border)] bg-[var(--ll-paper-index)] px-5 py-4">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="rounded-md bg-[var(--tone-info-bg)] px-2 py-0.5 text-xs font-semibold text-[var(--tone-info-ink)]">
+                    <Stamp tone="blue">
                       {isZh ? selectedNode.subjectZh : selectedNode.subjectEn}
-                    </span>
-                    <span className="rounded-full bg-emerald-700 px-2 py-0.5 text-xs font-bold text-white tabular-nums">
+                    </Stamp>
+                    <Stamp tone={selectedNode.pKnow >= 0.8 ? "green" : selectedNode.pKnow >= 0.5 ? "amber" : "red"} className="tabular-nums">
                       {isZh ? "当前掌握度" : "Mastery"} {Math.round(selectedNode.pKnow * 100)}%
-                    </span>
+                    </Stamp>
                   </div>
-                  <h3 className="mt-1.5 text-base font-bold text-[var(--ink-primary)]">
+                  <h3 className="mt-1.5 text-base font-bold text-[var(--ll-ink)]">
                     {isZh ? selectedNode.nameZh : selectedNode.nameEn}
                   </h3>
-                  <p className="mt-0.5 text-xs text-[var(--ink-secondary)] tabular-nums">
+                  <p className="mt-0.5 text-xs text-[var(--ll-ink-soft)] tabular-nums">
                     {isZh
                       ? `累计作答 ${selectedNode.attempts} 次 · 答对 ${selectedNode.correctCount} 次`
                       : `${selectedNode.attempts} attempts · ${selectedNode.correctCount} correct`}
@@ -990,7 +994,7 @@ export default function KnowledgeGraphPanel({
                   type="button"
                   onClick={() => setDrawerOpen(false)}
                   aria-label={isZh ? "关闭抽屉" : "Close drawer"}
-                  className="rounded-lg p-1.5 text-[var(--ink-secondary)] hover:bg-[var(--surface-muted)] hover:text-[var(--ink-primary)]"
+                  className="rounded-lg p-1.5 text-[var(--ll-ink-soft)] hover:bg-[var(--surface-hover)] hover:text-[var(--ll-ink)]"
                 >
                   <X className="h-4 w-4" />
                 </button>
@@ -1009,9 +1013,9 @@ export default function KnowledgeGraphPanel({
                         subjectCode: selectedNode.subjectCode ?? null,
                       });
                     }}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-3 py-1.5 text-xs font-semibold text-[var(--ink-primary)] transition hover:bg-[var(--surface-muted)]"
+                    className="ll-pressable inline-flex items-center gap-1.5 rounded-lg border border-[var(--ll-border-strong)] bg-[var(--ll-paper)] px-3 py-1.5 text-xs font-semibold text-[var(--ll-ink)] transition hover:bg-[var(--ll-paper-2)]"
                   >
-                    <BookOpen className="h-3.5 w-3.5 text-emerald-600" />
+                    <BookOpen className="h-3.5 w-3.5 text-[var(--ll-pen)]" />
                     {isZh ? "前往教材复习" : "Open Textbook"}
                   </button>
                 )}
@@ -1024,7 +1028,7 @@ export default function KnowledgeGraphPanel({
                         : `Please guide me through "${selectedNode.nameEn}" using Socratic questions starting from the fundamentals.`,
                     )
                   }
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-700"
+                  className="ll-pressable inline-flex items-center gap-1.5 rounded-lg bg-[var(--ll-pen)] px-3 py-1.5 text-xs font-semibold text-[var(--role-primary-ink)] transition hover:bg-[var(--ll-pen-hover)]"
                 >
                   <Sparkles className="h-3.5 w-3.5" />
                   {isZh ? "问苏格拉底 AI 学伴" : "Ask AI Tutor"}

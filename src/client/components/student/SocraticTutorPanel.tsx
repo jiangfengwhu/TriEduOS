@@ -55,6 +55,7 @@ import {
   type DebouncedDraftWriter,
 } from "../../lib/chat-draft-storage";
 import { AIFallbackBanner } from "../AIFallbackBanner";
+import { Paper } from "../looseleaf";
 import {
   createTutorMasteryCheck,
   createTutorSession,
@@ -1067,14 +1068,14 @@ export function SocraticTutorPanel({
             : "grid gap-4 lg:grid-cols-12"
       }
     >
-      {/* Left Sidebar: Persistent Tutor Sessions (auto-collapsed in focus mode with header toggle) */}
+      {/* Left Sidebar: Persistent Tutor Sessions (Looseleaf Index Sidebar) */}
       {showSidebar && (
       <aside
         data-testid="socratic-sessions-sidebar"
         className={
           compact
-            ? "rounded-xl border border-[var(--student-soft-border)] bg-[var(--surface-card)] p-2.5 shadow-2xs"
-            : "flex max-h-[calc(100vh-11rem)] flex-col overflow-y-auto rounded-2xl border border-[var(--student-soft-border)] bg-[var(--surface-card)] p-3.5 shadow-2xs lg:col-span-4"
+            ? "ll-paper-slip p-2.5"
+            : "ll-paper-slip flex max-h-[calc(100vh-11rem)] flex-col overflow-y-auto p-3.5 lg:col-span-4"
         }
       >
         <div className="flex items-center justify-between gap-2 pb-3">
@@ -1233,24 +1234,26 @@ export function SocraticTutorPanel({
       </aside>
       )}
 
-      {/* Right Main Panel: Socratic Chat */}
-      <section
+      {/* Right Main Panel: Socratic Paper Scratchpad Dialogue */}
+      <Paper
+        variant="plain"
+        elevation="paper"
         data-testid="socratic-chat-section"
         className={
           compact
-            ? "flex min-h-[360px] flex-1 flex-col overflow-hidden rounded-xl border border-[var(--student-soft-border)] bg-[var(--surface-card)] shadow-2xs"
+            ? "flex min-h-[360px] flex-1 flex-col overflow-hidden"
             : `flex ${
                 focusMode
                   ? "h-[calc(100dvh-6.5rem)] sm:h-[calc(100vh-9.5rem)]"
                   : "h-[calc(100dvh-7.5rem)] sm:h-[calc(100vh-11.5rem)]"
-              } min-h-[460px] max-h-[780px] flex-col overflow-hidden rounded-2xl border border-[var(--student-soft-border)] bg-[var(--surface-card)] shadow-2xs ${
+              } min-h-[460px] max-h-[780px] flex-col overflow-hidden ${
                 showSidebar ? "lg:col-span-8" : "lg:col-span-12"
               }`
         }
       >
         <div
           data-testid="socratic-chat-header"
-          className="shrink-0 border-b border-[var(--surface-border)] px-3 py-2 sm:px-3.5 sm:py-2.5"
+          className="shrink-0 border-b border-[var(--ll-border)] bg-[var(--ll-paper-pad)] px-3 py-2 sm:px-3.5 sm:py-2.5"
         >
           {/* Compact Row 1: Title + Inline Context Pills (sm+) + Mode/Hint Badges */}
           <div className="flex items-center justify-between gap-2 sm:flex-wrap">
@@ -1806,7 +1809,7 @@ export function SocraticTutorPanel({
             </>
           }
         />
-      </section>
+      </Paper>
     </div>
   );
 }

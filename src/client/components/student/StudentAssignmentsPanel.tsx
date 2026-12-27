@@ -36,6 +36,7 @@ import {
 import type { QuizAnswerItem, StudentAssignmentDetail } from "../../../shared/types";
 import { useOptionalGlobalAgentActions } from "../../agent/GlobalAgentProvider";
 import { InlineContextualAgentBar } from "../agent/InlineContextualAgentBar";
+import { FolderTab, Paper, Stamp } from "../looseleaf";
 import { useI18n } from "../../i18n/context";
 import { useIsSandbox } from "../../context/SandboxContext";
 import { SandboxWriteGuard } from "../SandboxWriteGuard";
@@ -1201,23 +1202,23 @@ export function StudentAssignmentsPanel({
   const badgeFor = (
     status: StudentAssignmentDetail["submissionStatus"],
     pendingRelease?: boolean,
-  ) => {
+  ): { label: string; tone: "red" | "green" | "blue" | "amber" | "ink" } => {
     if (pendingRelease) {
-      return { label: "成绩待发布", cls: "bg-amber-100 text-amber-800" };
+      return { label: "成绩待发布", tone: "amber" };
     }
     if (status === "graded") {
-      return { label: t.common.submissionGraded, cls: "bg-emerald-100 text-emerald-700" };
+      return { label: t.common.submissionGraded, tone: "green" };
     }
     if (status === "submitted") {
-      return { label: t.common.submissionSubmitted, cls: "bg-sky-100 text-sky-700" };
+      return { label: t.common.submissionSubmitted, tone: "blue" };
     }
     if (status === "late") {
-      return { label: t.common.submissionLate, cls: "bg-rose-100 text-rose-700" };
+      return { label: t.common.submissionLate, tone: "red" };
     }
     if (status === "returned") {
-      return { label: t.loop7.submissionReturned, cls: "bg-orange-100 text-orange-800" };
+      return { label: t.loop7.submissionReturned, tone: "red" };
     }
-    return { label: t.common.submissionPending, cls: "bg-amber-100 text-amber-800" };
+    return { label: t.common.submissionPending, tone: "amber" };
   };
 
   const isImmersiveView = Boolean(immersiveAnswering && effectiveSelected);
@@ -1226,36 +1227,42 @@ export function StudentAssignmentsPanel({
     <div className="space-y-5">
       {/* Immersive Answering Top Strip */}
       {isImmersiveView && effectiveSelected && (
-        <div
+        <Paper
+          variant="plain"
+          elevation="slip"
           data-testid="student-assignment-focus-view"
-          className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-4 py-2.5 shadow-2xs"
+          className="mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-2.5 px-4 py-2.5"
         >
           <button
             type="button"
             data-testid="student-assignment-exit-focus-btn"
             onClick={() => setImmersiveAnswering(false)}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-1.5 text-xs font-semibold text-[var(--ink-primary)] transition hover:bg-[var(--surface-hover)]"
+            className="ll-pressable inline-flex items-center gap-1.5 rounded-lg border border-[var(--ll-border-strong)] bg-[var(--ll-paper-2)] px-3 py-1.5 text-xs font-semibold text-[var(--ll-ink)] transition hover:bg-[var(--surface-hover)]"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
             {locale === "en" ? "Back to Assignment List" : "返回作业列表"}
           </button>
-          <div className="min-w-0 flex-1 truncate text-right text-xs text-[var(--ink-secondary)]">
-            <span className="font-semibold text-[var(--ink-primary)]">
+          <div className="min-w-0 flex-1 truncate text-right text-xs text-[var(--ll-ink-soft)]">
+            <span className="font-semibold text-[var(--ll-ink)]">
               {pick(effectiveSelected.titleZh, effectiveSelected.titleEn)}
             </span>
-            <span className="ml-2 text-xs text-[var(--ink-muted)]">
+            <span className="ml-2 text-xs text-[var(--ll-ink-muted)]">
               {pick(effectiveSelected.courseNameZh, effectiveSelected.courseNameEn)}
             </span>
           </div>
-        </div>
+        </Paper>
       )}
 
       {/* Filter Bar (hidden during immersive answering) */}
       {!isImmersiveView && (
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-4 py-3 shadow-2xs">
+      <Paper
+        variant="plain"
+        elevation="slip"
+        className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+      >
         <div className="flex items-center gap-2">
-          <ClipboardCheck className="h-4 w-4 text-[var(--role-primary)]" />
-          <h2 className="text-sm font-semibold text-[var(--ink-primary)]">{t.student.homeworkTitle}</h2>
+          <ClipboardCheck className="h-4 w-4 text-[var(--ll-pen)]" />
+          <h2 className="text-sm font-bold text-[var(--ll-ink)]">{t.student.homeworkTitle}</h2>
         </div>
         <div className="flex flex-wrap gap-1.5">
           {(
@@ -1266,21 +1273,16 @@ export function StudentAssignmentsPanel({
               ["graded", t.student.filterGraded],
             ] as const
           ).map(([key, label]) => (
-            <button
+            <FolderTab
               key={key}
-              type="button"
+              active={filter === key}
               onClick={() => void handleFilterChange(key)}
-              className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
-                filter === key
-                  ? "bg-[var(--role-primary)] text-[var(--role-primary-ink)]"
-                  : "bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
-              }`}
             >
               {label}
-            </button>
+            </FolderTab>
           ))}
         </div>
-      </div>
+      </Paper>
       )}
 
       {loading && assignments.length === 0 ? (
@@ -1372,7 +1374,7 @@ export function StudentAssignmentsPanel({
           />
         </div>
       ) : (
-        <ContentFadeIn className={isImmersiveView ? "mx-auto max-w-4xl" : "grid gap-6 lg:grid-cols-12"}>
+        <ContentFadeIn className={isImmersiveView ? "mx-auto max-w-3xl" : "grid gap-6 lg:grid-cols-12"}>
           {/* Left List (hidden during immersive answering) */}
           {!isImmersiveView && (
           <div className="space-y-3 lg:col-span-5">
@@ -1387,35 +1389,31 @@ export function StudentAssignmentsPanel({
                   key={asg.id}
                   type="button"
                   onClick={() => void selectAssignment(asg)}
-                  className={`w-full rounded-2xl border p-4 text-left transition ${
+                  className={`ll-index-card ll-pressable w-full p-4 text-left transition ${
                     isSelected
-                      ? "border-emerald-500 bg-emerald-50/40 shadow-xs"
-                      : "border-[var(--surface-border)] bg-[var(--surface-card)] hover:border-emerald-200"
+                      ? "border-[var(--ll-pen)] ring-1 ring-[var(--ll-pen)]/30"
+                      : "hover:border-[var(--ll-pen)]/60"
                   }`}
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="rounded-md bg-[var(--surface-muted)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)]">
+                        <span className="rounded-md border border-[var(--ll-border)] bg-[var(--ll-paper-2)] px-2 py-0.5 text-xs font-medium text-[var(--ll-ink-soft)]">
                           {asg.assignmentType === "quiz"
                             ? t.student.quizBadge
                             : t.student.homeworkBadge}
                         </span>
                         {asg.isOverdue && (
-                          <span className="rounded-md bg-rose-100 px-2 py-0.5 text-xs font-semibold text-rose-700">
-                            {t.student.overdueBadge}
-                          </span>
+                          <Stamp tone="red">{t.student.overdueBadge}</Stamp>
                         )}
                         {(asg.importedMistakeCount ?? 0) > 0 && (
-                          <span className="rounded-md bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-800">
-                            {t.student.alreadyImportedBadge}
-                          </span>
+                          <Stamp tone="amber">{t.student.alreadyImportedBadge}</Stamp>
                         )}
                       </div>
-                      <h3 className="mt-1.5 truncate text-sm font-semibold text-[var(--ink-primary)]">
+                      <h3 className="mt-1.5 truncate text-sm font-bold text-[var(--ll-ink)]">
                         {pick(asg.titleZh, asg.titleEn)}
                       </h3>
-                      <p className="text-xs text-emerald-700">
+                      <p className="text-xs font-medium text-[var(--ll-pen)]">
                         {pick(asg.courseNameZh, asg.courseNameEn)}
                       </p>
                       {(asg.textbookTitle ||
@@ -1423,7 +1421,7 @@ export function StudentAssignmentsPanel({
                         (asg.knowledgePoints?.length ?? 0) > 0) && (
                         <div className="mt-1.5 flex flex-wrap items-center gap-1">
                           {(asg.textbookTitle || asg.chapterTitle) && (
-                            <span className="max-w-full truncate rounded-md bg-teal-50 px-2 py-0.5 text-xs font-medium text-teal-800">
+                            <span className="max-w-full truncate rounded-md border border-[var(--ll-border-subtle)] bg-[var(--ll-pen-soft)] px-2 py-0.5 text-xs font-medium text-[var(--ll-pen)]">
                               {[
                                 asg.textbookTitle
                                   ? pick(asg.textbookTitle, asg.textbookTitleEn)
@@ -1439,7 +1437,7 @@ export function StudentAssignmentsPanel({
                           {(asg.knowledgePoints ?? []).slice(0, 2).map((kp) => (
                             <span
                               key={kp}
-                              className="rounded-md bg-[var(--surface-muted)] px-1.5 py-0.5 text-xs font-medium text-[var(--ink-secondary)]"
+                              className="rounded-md bg-[var(--ll-paper-2)] px-1.5 py-0.5 text-xs font-medium text-[var(--ll-ink-soft)]"
                             >
                               {kp}
                             </span>
@@ -1447,19 +1445,17 @@ export function StudentAssignmentsPanel({
                         </div>
                       )}
                     </div>
-                    <span
-                      className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-medium ${badge.cls}`}
-                    >
+                    <Stamp tone={badge.tone} className="shrink-0">
                       {badge.label}
-                    </span>
+                    </Stamp>
                   </div>
-                  <div className="mt-3 flex flex-wrap items-center justify-between gap-1.5 text-xs text-[var(--ink-muted)] tabular-nums">
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-1.5 text-xs text-[var(--ll-ink-muted)] tabular-nums">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span>
                         {t.common.dueDate}: {formatStudentDueDateTime(asg.dueAt, locale)}
                       </span>
                       {asg.status === "closed" && (
-                        <span className="inline-flex items-center gap-1 rounded-md border border-[var(--surface-border)] bg-[var(--surface-muted)] px-1.5 py-0.5 text-xs font-semibold text-[var(--ink-secondary)]">
+                        <span className="inline-flex items-center gap-1 rounded-md border border-[var(--ll-border)] bg-[var(--ll-paper-2)] px-1.5 py-0.5 text-xs font-semibold text-[var(--ll-ink-soft)]">
                           <Lock className="h-2.5 w-2.5" />
                           {locale === "en" ? "Closed" : "已关闭"}
                         </span>
@@ -1470,23 +1466,19 @@ export function StudentAssignmentsPanel({
                         return (
                           <>
                             {lateLabels.lateLabel && asg.submissionStatus !== "pending" && (
-                              <span className="rounded-md bg-rose-100 px-1.5 py-0.5 text-xs font-semibold text-rose-700">
-                                {lateLabels.lateLabel}
-                              </span>
+                              <Stamp tone="red">{lateLabels.lateLabel}</Stamp>
                             )}
                             {lateLabels.penaltyLabel && (
-                              <span className="rounded-md bg-orange-100 px-1.5 py-0.5 text-xs font-semibold text-orange-800">
-                                {lateLabels.penaltyLabel}
-                              </span>
+                              <Stamp tone="amber">{lateLabels.penaltyLabel}</Stamp>
                             )}
                           </>
                         );
                       })()}
                     </div>
                     {typeof asg.score === "number" ? (
-                      <span className="font-bold text-emerald-700">
+                      <Stamp tone="red" className="tabular-nums">
                         {t.common.score}: {asg.score}/{asg.maxScore}
-                      </span>
+                      </Stamp>
                     ) : (
                       <span>
                         {t.common.maxScore}: {asg.maxScore}
@@ -1499,9 +1491,14 @@ export function StudentAssignmentsPanel({
           </div>
           )}
 
-          {/* Right Detail & Submission Panel */}
+          {/* Right Detail & Submission Panel (Looseleaf Single-Column Exam Sheet) */}
           {effectiveSelected && (
-            <div className={`rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-5 shadow-2xs ${isImmersiveView ? "" : "lg:col-span-7"}`}>
+            <Paper
+              variant="plain"
+              elevation="paper"
+              punchedMargin={isImmersiveView}
+              className={`p-5 sm:p-6 ${isImmersiveView ? "" : "lg:col-span-7"}`}
+            >
               {effectiveSelected.submissionStatus === "returned" && (
                 <div className="mb-4 rounded-xl border border-orange-200 bg-orange-50 p-3.5 text-xs text-orange-900">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1708,15 +1705,16 @@ export function StudentAssignmentsPanel({
                     </button>
                   )}
                   {isTimedQuizInProgress ? (
-                    <span
+                    <Stamp
+                      tone="red"
                       data-testid="timed-quiz-ai-locked-banner"
-                      className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800"
+                      className="shrink-0 py-1.5 px-3"
                     >
                       <Lock className="h-3.5 w-3.5 shrink-0" />
                       {locale === "en"
                         ? "Timed quiz in progress — AI locked"
                         : "限时测验进行中，AI 助手已锁定"}
-                    </span>
+                    </Stamp>
                   ) : (
                     <button
                       type="button"
@@ -1729,7 +1727,7 @@ export function StudentAssignmentsPanel({
                           chapterId: effectiveSelected.chapterId ?? undefined,
                         })
                       }
-                      className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
+                      className="ll-pressable inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[var(--ll-border-strong)] bg-[var(--ll-pen-soft)] px-3 py-2 text-xs font-semibold text-[var(--ll-pen)] hover:opacity-90"
                     >
                       <Sparkles className="h-3.5 w-3.5" />
                       {t.student.askTutorBtn}
@@ -3018,7 +3016,7 @@ export function StudentAssignmentsPanel({
                 )}
                 </>
               )}
-            </div>
+            </Paper>
           )}
         </ContentFadeIn>
       )}
@@ -3032,7 +3030,7 @@ export function StudentAssignmentsPanel({
       {featureFlags.enableStemWorkbench && stemDrawerOpen && (
         <Suspense
           fallback={
-            <div className="k12-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 backdrop-blur-[2px]">
+            <div className="k12-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-black/45 backdrop-blur-[2px]">
               <div className="k12-modal-enter rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-elevated)] px-5 py-3.5 text-xs font-medium text-[var(--ink-primary)] shadow-lg">
                 {locale === "en"
                   ? "Loading interactive STEM workbench..."
