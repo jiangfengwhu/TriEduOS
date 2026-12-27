@@ -366,8 +366,9 @@ func TestPhase3A_StudentAIEndpoints_MistakePracticeAndSocraticTutor(t *testing.T
 	_, stu2Token, _ := env.registerUser("p3a-stuB@school.edu", "Pass1234!", "周同学", "student")
 
 	// 1. POST /api/student/mistakes/recognize-photo (unconfigured fallback + configured vision)
+	const validTinyPNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
 	ocrFallbackRec := env.doJSON(http.MethodPost, "/api/student/mistakes/recognize-photo", map[string]any{
-		"imageDataUrl": "data:image/png;base64,iVBORw0KGgo=",
+		"imageDataUrl": validTinyPNG,
 		"subject":      "math",
 	}, stu1Token)
 	if ocrFallbackRec.Code != http.StatusOK || decodeJSONMap(t, ocrFallbackRec)["recognized"] != false {
@@ -375,7 +376,7 @@ func TestPhase3A_StudentAIEndpoints_MistakePracticeAndSocraticTutor(t *testing.T
 	}
 
 	ocrLiveRec := env.doJSON(http.MethodPost, "/api/student/mistakes/recognize-photo", map[string]any{
-		"imageDataUrl": "data:image/png;base64,iVBORw0KGgo=",
+		"imageDataUrl": validTinyPNG,
 		"subject":      "math",
 		"provider":     "openai",
 		"apiKey":       "sk-vision-key",

@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -46,6 +48,12 @@ type TextbookRAGStore interface {
 	BuildCoursewareContext(ctx context.Context, schoolID, role string, attachmentKeys []string, textbookID, chapterID string, maxChars int) (string, error)
 }
 
+// AuthorizedStorageDownloader 抽象受权对象存储下载能力（由 *StorageService 实现），
+// 确保试卷拆题等服务层文档读取必须经过完整分类白名单与 RBAC 鉴权。
+type AuthorizedStorageDownloader interface {
+	Download(ctx context.Context, user *auth.AuthUser, key, requestedDisposition string) (*DownloadResult, error)
+}
+
 type AIService struct {
 	registry              *ai.Registry
 	aiRepo                *repository.AIRepository
@@ -53,30 +61,47 @@ type AIService struct {
 	mistakeRepo           *repository.MistakeRepository
 	textbookSvc           *TextbookService
 	store                 storage.Store
+	storageDownloader     AuthorizedStorageDownloader
 	tutorReviewStore      TutorReviewStore
 	textbookRAGStore      TextbookRAGStore
 	classMistakesProvider ClassMistakesAnalyticsProvider
 
 	// Optional hooks for deterministic unit testing without PostgreSQL.
-	persistTutorMessagesFn func(ctx context.Context, studentID, sessionID, userContent, assistantContent string, hintLevel int, provider, model string) (repository.TutorSessionItem, repository.TutorMessageItem, repository.TutorMessageItem, error)
-	saveOCRPageFn          func(ctx context.Context, docID string, chapterID *string, pageNumber int, ocrText string) error
-	getDocDetailFn         func(ctx context.Context, user *auth.AuthUser, docID string) (map[string]any, error)
-	examLockChecker             func(ctx context.Context, user *auth.AuthUser) error
-	classOwnershipChecker       func(ctx context.Context, user *auth.AuthUser, classID string) (bool, error)
+	persistTutorMessagesFn       func(ctx context.Context, studentID, sessionID, userContent, assistantContent string, hintLevel int, provider, model string) (repository.TutorSessionItem, repository.TutorMessageItem, repository.TutorMessageItem, error)
+	saveOCRPageFn                func(ctx context.Context, docID string, chapterID *string, pageNumber int, ocrText string) error
+	getDocDetailFn               func(ctx context.Context, user *auth.AuthUser, docID string) (map[string]any, error)
+	examLockChecker              func(ctx context.Context, user *auth.AuthUser) error
+	classOwnershipChecker        func(ctx context.Context, user *auth.AuthUser, classID string) (bool, error)
 	getSubmissionGradeContextFn  func(ctx context.Context, submissionID string) (*repository.SubmissionGradeContext, error)
 	saveSubmissionAIGradeFn      func(ctx context.Context, submissionID string, suggestion ai.AIGradeSuggestion) error
 	loadAgentContextRefAnswersFn func(ctx context.Context, studentID string, agentCtx *ai.AgentContextPayload) []string
 	getMistakeByIDFn             func(ctx context.Context, id string) (*repository.MistakeRow, error)
 	savePracticeSessionFn        func(ctx context.Context, in repository.SavePracticeSessionInput) (*repository.PracticeSessionRow, error)
 	loadClassRosterNamesFn       func(ctx context.Context, schoolID, classID string) []string
+	getTutorSessionDetailFn      func(ctx context.Context, studentID, sessionID string) (*repository.TutorSessionDetail, error)
+	getMessageForTranslationFn   func(ctx context.Context, messageID string) (*repository.MessageTranslationRecord, error)
+	updateMessageTranslationsFn  func(ctx context.Context, messageID string, translations map[string]string) error
+	ensureParentLinkedToChildFn  func(ctx context.Context, parent *auth.AuthUser, studentID string) (string, string, string, error)
+	getStudentEnrolledClassesFn  func(ctx context.Context, studentID string) ([]string, []string, error)
+	aggregateWeeklyPeriodDataFn  func(ctx context.Context, studentID string, classIDs []string, startDate, endDate, locale string) (repository.PeriodAggregation, error)
+	getCumulativeMistakeCountsFn func(ctx context.Context, studentID string) (int, int, error)
+	saveParentWeeklyReportFn     func(ctx context.Context, schoolID, studentID, parentID, locale, weekStart, weekEnd string, metrics ai.ParentWeeklyReportMetrics, aiRes ai.ParentWeeklyReportAIResult) (repository.ParentWeeklyReportItem, error)
 }
 
-// SetStorage 注入对象存储实例，用于读取学生作业拍照附件与整卷解析文档。
+// SetStorage 注入对象存储实例，用于读取学生作业拍照附件。
 func (s *AIService) SetStorage(store storage.Store) {
 	if s == nil {
 		return
 	}
 	s.store = store
+}
+
+// SetStorageDownloader 注入受权对象存储下载服务（*StorageService），用于试卷拆题等需要 RBAC 鉴权的文档读取。
+func (s *AIService) SetStorageDownloader(downloader AuthorizedStorageDownloader) {
+	if s == nil {
+		return
+	}
+	s.storageDownloader = downloader
 }
 
 // SetClassMistakesAnalyticsProvider 注入班级错题与 BKT 薄弱点聚合提供者，用于 AI 备课自动消费班级学情。
@@ -1069,23 +1094,107 @@ func (s *AIService) ParseExamToAssignment(ctx context.Context, user *auth.AuthUs
 
 	if len(data) == 0 && strings.TrimSpace(in.DocumentKey) != "" {
 		key := strings.TrimSpace(in.DocumentKey)
-		if user != nil && user.SchoolID != "" && !strings.HasPrefix(key, "schools/"+user.SchoolID+"/") {
-			return ai.ParseExamResponse{}, apierror.Forbidden("FORBIDDEN", "无权访问该学校之外的文档资源。")
+		if user == nil {
+			slog.Default().LogAttrs(ctx, slog.LevelWarn, "exam_parse_document_key_denied",
+				slog.String("reason", "unauthenticated"),
+				slog.String("document_key", key),
+			)
+			return ai.ParseExamResponse{}, apierror.Unauthorized("UNAUTHORIZED", "需要登录后才能读取试卷文档。")
 		}
-		if s.store == nil {
-			return ai.ParseExamResponse{}, apierror.ServiceUnavailable("STORAGE_UNAVAILABLE", "对象存储未就绪，请直接上传试卷文件。")
+		if strings.TrimSpace(user.SchoolID) == "" {
+			slog.Default().LogAttrs(ctx, slog.LevelWarn, "exam_parse_document_key_denied",
+				slog.String("user_id", user.ID),
+				slog.String("role", user.Role),
+				slog.String("reason", "empty_school_id"),
+				slog.String("document_key", key),
+			)
+			return ai.ParseExamResponse{}, apierror.Forbidden("FORBIDDEN", "当前账号缺少学校归属，无权读取对象存储文档。")
 		}
-		obj, getErr := s.store.Get(ctx, key)
-		if getErr != nil || obj == nil {
+		if !storage.IsBuiltinTextbookKey(key) {
+			parsed, ok := parseCanonicalStorageKey(key)
+			if !ok {
+				slog.Default().LogAttrs(ctx, slog.LevelWarn, "exam_parse_document_key_denied",
+					slog.String("user_id", user.ID),
+					slog.String("school_id", user.SchoolID),
+					slog.String("role", user.Role),
+					slog.String("reason", "invalid_canonical_key"),
+					slog.String("document_key", key),
+				)
+				return ai.ParseExamResponse{}, apierror.Forbidden("FORBIDDEN", "无效的文档对象键，无权访问。")
+			}
+			if parsed.SchoolID != user.SchoolID {
+				slog.Default().LogAttrs(ctx, slog.LevelWarn, "exam_parse_document_key_denied",
+					slog.String("user_id", user.ID),
+					slog.String("school_id", user.SchoolID),
+					slog.String("role", user.Role),
+					slog.String("reason", "cross_school_access"),
+					slog.String("category", string(parsed.Category)),
+					slog.String("document_key", key),
+				)
+				return ai.ParseExamResponse{}, apierror.Forbidden("FORBIDDEN", "无权访问该学校之外的文档资源。")
+			}
+			switch parsed.Category {
+			case storage.CategoryLessonMaterials, storage.CategoryTextbookDocs:
+				// Allowed exam document categories; fine-grained ownership/class RBAC enforced by StorageService.Download.
+			default:
+				slog.Default().LogAttrs(ctx, slog.LevelWarn, "exam_parse_document_key_denied",
+					slog.String("user_id", user.ID),
+					slog.String("school_id", user.SchoolID),
+					slog.String("role", user.Role),
+					slog.String("reason", "category_not_allowed"),
+					slog.String("category", string(parsed.Category)),
+					slog.String("document_key", key),
+				)
+				return ai.ParseExamResponse{}, apierror.Forbidden("FORBIDDEN", "试卷拆题仅支持教案资料与教材文档，无权访问该分类资源。")
+			}
+		}
+		if s.storageDownloader == nil {
+			slog.Default().LogAttrs(ctx, slog.LevelWarn, "exam_parse_document_key_denied",
+				slog.String("user_id", user.ID),
+				slog.String("school_id", user.SchoolID),
+				slog.String("reason", "storage_downloader_unavailable"),
+				slog.String("document_key", key),
+			)
+			return ai.ParseExamResponse{}, apierror.ServiceUnavailable("STORAGE_UNAVAILABLE", "受权文档存储服务未就绪，请直接上传试卷文件。")
+		}
+		dl, dlErr := s.storageDownloader.Download(ctx, user, key, "attachment")
+		if dlErr != nil {
+			if appErr, ok := errors.AsType[*apierror.AppError](dlErr); ok && appErr.Status == http.StatusForbidden {
+				slog.Default().LogAttrs(ctx, slog.LevelWarn, "exam_parse_document_key_denied",
+					slog.String("user_id", user.ID),
+					slog.String("school_id", user.SchoolID),
+					slog.String("role", user.Role),
+					slog.String("reason", "storage_rbac_denied"),
+					slog.String("document_key", key),
+				)
+			}
+			return ai.ParseExamResponse{}, dlErr
+		}
+		if dl == nil || dl.Body == nil {
 			return ai.ParseExamResponse{}, apierror.NotFound("NOT_FOUND", "未找到指定的试卷文件。")
 		}
-		data = obj.Body
+		defer func() { _ = dl.Body.Close() }()
+		if dl.Size > MaxExamUploadBytes {
+			return ai.ParseExamResponse{}, apierror.BadRequest("PAYLOAD_TOO_LARGE", fmt.Sprintf("试卷文件超过 %dMB 上限，请压缩后重试。", MaxExamUploadBytes/(1024*1024)))
+		}
+		limitedBytes, readErr := io.ReadAll(io.LimitReader(dl.Body, MaxExamUploadBytes+1))
+		if readErr != nil {
+			return ai.ParseExamResponse{}, apierror.ServiceUnavailable("STORAGE_UNAVAILABLE", "读取试卷文档流失败，请稍后重试。")
+		}
+		if len(limitedBytes) > MaxExamUploadBytes {
+			return ai.ParseExamResponse{}, apierror.BadRequest("PAYLOAD_TOO_LARGE", fmt.Sprintf("试卷文件超过 %dMB 上限，请压缩后重试。", MaxExamUploadBytes/(1024*1024)))
+		}
+		data = limitedBytes
 		if mimeType == "" {
-			mimeType = obj.ContentType
+			mimeType = dl.ContentType
 		}
 		if fileName == "" {
-			parts := strings.Split(key, "/")
-			fileName = parts[len(parts)-1]
+			if strings.TrimSpace(dl.Filename) != "" {
+				fileName = strings.TrimSpace(dl.Filename)
+			} else {
+				parts := strings.Split(key, "/")
+				fileName = parts[len(parts)-1]
+			}
 		}
 	}
 
@@ -1103,14 +1212,23 @@ func (s *AIService) ParseExamToAssignment(ctx context.Context, user *auth.AuthUs
 	)
 
 	if imageDataURL != "" {
+		sanitizedURL, imgErr := ai.SanitizeImageDataURL(imageDataURL)
+		if imgErr != nil {
+			return ai.ParseExamResponse{}, imgErr
+		}
+		imageDataURL = sanitizedURL
 		sourceType = "image"
 	} else if len(data) > 0 {
 		if imgMIME, isImg := detectSupportedImageMIME(data, fileName, mimeType); isImg {
 			if len(data) > maxSubmissionVisionImageBytes {
 				return ai.ParseExamResponse{}, apierror.BadRequest("IMAGE_TOO_LARGE", "试卷图片体积超过 4MB 上限，请压缩后重新上传。")
 			}
+			cleanedImg, cleanMIME, imgErr := ai.SanitizeImageBytes(data, imgMIME)
+			if imgErr != nil {
+				return ai.ParseExamResponse{}, imgErr
+			}
 			sourceType = "image"
-			imageDataURL = fmt.Sprintf("data:%s;base64,%s", imgMIME, base64.StdEncoding.EncodeToString(data))
+			imageDataURL = fmt.Sprintf("data:%s;base64,%s", cleanMIME, base64.StdEncoding.EncodeToString(cleanedImg))
 		} else {
 			parsedDoc, parseErr := ParseDocumentBytes(data, fileName, mimeType)
 			if parseErr != nil {
@@ -1155,22 +1273,32 @@ func (s *AIService) ParseExamToAssignment(ctx context.Context, user *auth.AuthUs
 		return ai.ParseExamResponse{}, apierror.BadRequest("VALIDATION_ERROR", "请上传 PDF、DOCX 或试卷图片后再执行自动拆题。")
 	}
 
+	pii := NewPIISanitizer()
+	if user != nil {
+		pii.RegisterTeacherName(user.DisplayName, user.DisplayNameEn)
+		pii.RegisterEmail(user.Email)
+		pii.RegisterPhone(user.Phone)
+	}
+	maskedFileName := pii.Mask(fileName)
+	maskedExtractedText := pii.Mask(extractedText)
+
 	res, err := ai.ParseExamToAssignment(ctx, s.registry, ai.ParseExamInput{
 		RequestProviderConfig: in.RequestProviderConfig,
-		FileName:              fileName,
+		FileName:              maskedFileName,
 		SourceType:            sourceType,
-		Subject:               strings.TrimSpace(in.Subject),
+		Subject:               pii.Mask(strings.TrimSpace(in.Subject)),
 		GradeLevel:            in.GradeLevel,
 		Stage:                 strings.TrimSpace(in.Stage),
 		MaxScore:              in.MaxScore,
 		PageCount:             pageCount,
 		ScannedPages:          scannedPages,
-		ExtractedText:         extractedText,
+		ExtractedText:         maskedExtractedText,
 		ImageDataURL:          imageDataURL,
 	})
 	if err != nil {
 		return ai.ParseExamResponse{}, mapVisionGradingError(err, in.APIKey)
 	}
+	res = pii.RestoreParseExamResponse(res)
 	if len(warnings) > 0 {
 		res.Warnings = append(warnings, res.Warnings...)
 	}
@@ -1229,6 +1357,20 @@ func (s *AIService) GenerateSubmissionAIGrade(ctx context.Context, user *auth.Au
 	}
 	cfg.Locale = locale
 
+	safetySchoolID := strings.TrimSpace(subCtx.SchoolID)
+	if safetySchoolID == "" && user != nil {
+		safetySchoolID = strings.TrimSpace(user.SchoolID)
+	}
+	safetyMeta := NonChatSafetyContext{
+		SchoolID:      safetySchoolID,
+		StudentUserID: strings.TrimSpace(subCtx.StudentUserID),
+		ActorUserID:   user.ID,
+		ActorRole:     user.Role,
+		Endpoint:      "teacher.ai_grade",
+		Locale:        locale,
+		Sink:          s.recordGuardrailEvent,
+	}
+
 	pii := NewPIISanitizer()
 	pii.RegisterStudentName(stuName, subCtx.StudentName, subCtx.StudentNameEn)
 	rawContent := strings.TrimSpace(subCtx.Content)
@@ -1237,14 +1379,17 @@ func (s *AIService) GenerateSubmissionAIGrade(ctx context.Context, user *auth.Au
 		if DetectPromptInjection(rawContent) {
 			logGuardrailAudit(ctx, user.ID, user.Role, SafetyCategoryInjection, "flagged_submission_injection", submissionID)
 		}
+		if safety := EvaluateNonChatMinorSafetyInput(ctx, safetyMeta, rawContent); safety.Blocked {
+			return ai.AIGradeSuggestion{}, apierror.BadRequest("CONTENT_SAFETY_BLOCKED", safety.SafeResponse)
+		}
 		safeSubmission = pii.Mask(WrapUntrustedStudentSubmission(rawContent, locale))
 	}
 	maskedStudentName := pii.Mask(stuName)
 
 	// Unified homework attachment preprocessing & explicit error isolation:
 	// - Object storage failures MUST return 503 STORAGE_UNAVAILABLE and missing objects 404 NOT_FOUND (never fall into 0-score empty guard).
-	// - Image attachments route to Vision AI grading.
-	// - PDF / DOCX (and text) attachments extract their text layer safely on the server, mask PII, and merge into SubmissionContent.
+	// - Image attachments strip EXIF/GPS metadata and route to Vision AI grading.
+	// - PDF / DOCX (and text) attachments extract their text layer safely on the server, run minor safety checks, mask PII, and merge into SubmissionContent.
 	// - Scanned PDFs return 422 SCANNED_PDF_NEEDS_IMAGE; unreadable/corrupted/unsupported attachments return 422 DOCUMENT_PARSE_FAILED without persisting a 0-score draft.
 	var imageDataURL string
 	attachKey := strings.TrimSpace(subCtx.AttachmentKey)
@@ -1269,7 +1414,11 @@ func (s *AIService) GenerateSubmissionAIGrade(ctx context.Context, user *auth.Au
 			if len(obj.Body) > maxSubmissionVisionImageBytes {
 				return ai.AIGradeSuggestion{}, apierror.BadRequest("IMAGE_TOO_LARGE", "作业照片体积超过 4MB 上限，请让学生压缩图片后重新提交。")
 			}
-			imageDataURL = fmt.Sprintf("data:%s;base64,%s", imgMIME, base64.StdEncoding.EncodeToString(obj.Body))
+			cleanedImg, cleanMIME, imgErr := ai.SanitizeImageBytes(obj.Body, imgMIME)
+			if imgErr != nil {
+				return ai.AIGradeSuggestion{}, imgErr
+			}
+			imageDataURL = fmt.Sprintf("data:%s;base64,%s", cleanMIME, base64.StdEncoding.EncodeToString(cleanedImg))
 		} else {
 			if len(obj.Body) > maxSubmissionDocumentBytes {
 				return ai.AIGradeSuggestion{}, apierror.New(http.StatusUnprocessableEntity, "FILE_TOO_LARGE", fmt.Sprintf("作业附件体积超过 %dMB 上限，暂不支持自动解析，请人工批改或上传压缩后的文件。", maxSubmissionDocumentBytes/(1024*1024)))
@@ -1305,6 +1454,9 @@ func (s *AIService) GenerateSubmissionAIGrade(ctx context.Context, user *auth.Au
 			if DetectPromptInjection(extractedDocText) {
 				logGuardrailAudit(ctx, user.ID, user.Role, SafetyCategoryInjection, "flagged_submission_attachment_injection", submissionID)
 			}
+			if safety := EvaluateNonChatMinorSafetyInput(ctx, safetyMeta, extractedDocText); safety.Blocked {
+				return ai.AIGradeSuggestion{}, apierror.BadRequest("CONTENT_SAFETY_BLOCKED", safety.SafeResponse)
+			}
 			wrappedDoc := pii.Mask(WrapUntrustedStudentSubmission(extractedDocText, locale))
 			if safeSubmission == "" {
 				safeSubmission = wrappedDoc
@@ -1329,6 +1481,7 @@ func (s *AIService) GenerateSubmissionAIGrade(ctx context.Context, user *auth.Au
 		return ai.AIGradeSuggestion{}, mapVisionGradingError(err, cfg.APIKey)
 	}
 	suggestion = pii.RestoreAIGradeSuggestion(suggestion)
+	SanitizeSubmissionGradeOutput(ctx, safetyMeta, &suggestion)
 	if suggestion.SuggestedScore < 0 {
 		suggestion.SuggestedScore = 0
 	}
@@ -1403,11 +1556,36 @@ func (s *AIService) RecognizeMistakePhoto(ctx context.Context, user *auth.AuthUs
 		return ai.RecognizeMistakePhotoResult{}, err
 	}
 	ctx = withUserCallMeta(ctx, user, "student.mistake_photo")
-	pii := newStudentPIISanitizer(user)
+
+	safetyMeta := NonChatSafetyContext{
+		Endpoint: "student.mistake_photo",
+		Locale:   in.Locale,
+		Sink:     s.recordGuardrailEvent,
+	}
+	if user != nil {
+		safetyMeta.SchoolID = user.SchoolID
+		safetyMeta.StudentUserID = user.ID
+		safetyMeta.ActorUserID = user.ID
+		safetyMeta.ActorRole = user.Role
+	}
+	if safety := EvaluateNonChatMinorSafetyInput(ctx, safetyMeta, in.Subject); safety.Blocked {
+		return ai.RecognizeMistakePhotoResult{}, apierror.BadRequest("CONTENT_SAFETY_BLOCKED", safety.SafeResponse)
+	}
+
 	sanitizedIn := in
+	if strings.TrimSpace(in.ImageDataURL) != "" {
+		cleanURL, err := ai.SanitizeImageDataURL(in.ImageDataURL)
+		if err != nil {
+			return ai.RecognizeMistakePhotoResult{}, err
+		}
+		sanitizedIn.ImageDataURL = cleanURL
+	}
+
+	pii := newStudentPIISanitizer(user)
 	sanitizedIn.Subject = pii.Mask(in.Subject)
 	res := ai.RecognizeMistakePhoto(ctx, s.registry, sanitizedIn)
 	if res.Draft != nil {
+		SanitizeMistakePhotoDraftOutput(ctx, safetyMeta, res.Draft)
 		res.Draft.Subject = pii.Mask(res.Draft.Subject)
 		res.Draft.KnowledgePoint = pii.Mask(res.Draft.KnowledgePoint)
 		res.Draft.QuestionText = pii.Mask(res.Draft.QuestionText)
@@ -1471,6 +1649,23 @@ func (s *AIService) GenerateMistakePractice(ctx context.Context, student *auth.A
 		effectiveChapterID = &v
 	}
 
+	safetyMeta := NonChatSafetyContext{
+		SchoolID:      student.SchoolID,
+		StudentUserID: student.ID,
+		ActorUserID:   student.ID,
+		ActorRole:     student.Role,
+		Endpoint:      "student.mistake_practice",
+		Locale:        in.Locale,
+		Sink:          s.recordGuardrailEvent,
+	}
+	if safety := EvaluateNonChatMinorSafetyInput(
+		ctx, safetyMeta,
+		mst.Subject, mst.KnowledgePoint, mst.QuestionText,
+		mst.StudentAnswer, mst.CorrectAnswer, mst.ErrorReason, in.KnowledgePoint,
+	); safety.Blocked {
+		return GeneratePracticeResponse{}, apierror.BadRequest("CONTENT_SAFETY_BLOCKED", safety.SafeResponse)
+	}
+
 	var tbCtx *ai.TextbookContextSummary
 	if store := s.effectiveTextbookRAGStore(); store != nil {
 		tbCtx, _ = store.GetTextbookChapterContext(ctx, derefStr(effectiveTextbookID), derefStr(effectiveChapterID))
@@ -1491,6 +1686,7 @@ func (s *AIService) GenerateMistakePractice(ctx context.Context, student *auth.A
 		return GeneratePracticeResponse{}, aiBadGatewayError(err, in.APIKey)
 	}
 	restoreTargetedPracticeResult(pii, &gen)
+	SanitizeTargetedPracticeOutput(ctx, safetyMeta, &gen)
 
 	saveIn := repository.SavePracticeSessionInput{
 		SchoolID:       student.SchoolID,
@@ -1566,6 +1762,19 @@ func (s *AIService) GenerateChapterPractice(ctx context.Context, student *auth.A
 
 	qCount := min(max(in.QuestionCount, 3), 5)
 
+	safetyMeta := NonChatSafetyContext{
+		SchoolID:      student.SchoolID,
+		StudentUserID: student.ID,
+		ActorUserID:   student.ID,
+		ActorRole:     student.Role,
+		Endpoint:      "student.chapter_practice",
+		Locale:        in.Locale,
+		Sink:          s.recordGuardrailEvent,
+	}
+	if safety := EvaluateNonChatMinorSafetyInput(ctx, safetyMeta, in.KnowledgePoint, kp, subject, tbCtx.TitleZh, tbCtx.ChapterTitleZh); safety.Blocked {
+		return GeneratePracticeResponse{}, apierror.BadRequest("CONTENT_SAFETY_BLOCKED", safety.SafeResponse)
+	}
+
 	pii := newStudentPIISanitizer(student)
 	questionText := fmt.Sprintf("%s · %s 同步巩固：%s", tbCtx.TitleZh, tbCtx.ChapterTitleZh, kp)
 	correctAnswer := strings.Join(tbCtx.KeyPoints, "；")
@@ -1583,6 +1792,7 @@ func (s *AIService) GenerateChapterPractice(ctx context.Context, student *auth.A
 		return GeneratePracticeResponse{}, aiBadGatewayError(err, in.APIKey)
 	}
 	restoreTargetedPracticeResult(pii, &gen)
+	SanitizeTargetedPracticeOutput(ctx, safetyMeta, &gen)
 
 	title := gen.Title
 	if title == "" {
@@ -2321,7 +2531,15 @@ func (s *AIService) GenerateTutorMasteryCheck(
 	if _, err := validateOptionalProvider(in.Provider); err != nil {
 		return TutorMasteryCheckResponse{}, err
 	}
-	detail, err := s.aiRepo.GetTutorSessionDetail(ctx, student.ID, sessionID)
+	var (
+		detail *repository.TutorSessionDetail
+		err    error
+	)
+	if s.getTutorSessionDetailFn != nil {
+		detail, err = s.getTutorSessionDetailFn(ctx, student.ID, sessionID)
+	} else {
+		detail, err = s.aiRepo.GetTutorSessionDetail(ctx, student.ID, sessionID)
+	}
 	if err != nil {
 		return TutorMasteryCheckResponse{}, err
 	}
@@ -2341,7 +2559,10 @@ func (s *AIService) GenerateTutorMasteryCheck(
 		kp = detail.Session.Title
 	}
 
-	tbCtx, _ := s.aiRepo.GetTextbookChapterContext(ctx, derefStr(detail.Session.TextbookID), derefStr(detail.Session.ChapterID))
+	var tbCtx *ai.TextbookContextSummary
+	if store := s.effectiveTextbookRAGStore(); store != nil {
+		tbCtx, _ = store.GetTextbookChapterContext(ctx, derefStr(detail.Session.TextbookID), derefStr(detail.Session.ChapterID))
+	}
 	lastStudentPrompt := ""
 	for i := len(detail.Messages) - 1; i >= 0; i-- {
 		if detail.Messages[i].Role == "user" {
@@ -2361,14 +2582,29 @@ func (s *AIService) GenerateTutorMasteryCheck(
 	}
 	in.Locale = locale
 
+	safetyMeta := NonChatSafetyContext{
+		SchoolID:      student.SchoolID,
+		StudentUserID: student.ID,
+		SessionID:     strings.TrimSpace(sessionID),
+		ActorUserID:   student.ID,
+		ActorRole:     student.Role,
+		Endpoint:      "student.tutor.mastery_check",
+		Locale:        locale,
+		Sink:          s.recordGuardrailEvent,
+	}
+	if safety := EvaluateNonChatMinorSafetyInput(ctx, safetyMeta, in.KnowledgePoint, kp, subject, lastStudentPrompt); safety.Blocked {
+		return TutorMasteryCheckResponse{}, apierror.BadRequest("CONTENT_SAFETY_BLOCKED", safety.SafeResponse)
+	}
+
+	pii := newStudentPIISanitizer(student)
 	gen, err := ai.GenerateTargetedPracticeQuestions(ctx, s.registry, ai.TargetedPracticeInput{
 		RequestProviderConfig: in.RequestProviderConfig,
-		Subject:               subject,
-		KnowledgePoint:        kp,
-		QuestionText:          lastStudentPrompt,
+		Subject:               pii.Mask(subject),
+		KnowledgePoint:        pii.Mask(kp),
+		QuestionText:          pii.Mask(lastStudentPrompt),
 		ErrorReason:           "苏格拉底结课变式自测（验证真正掌握）",
 		QuestionCount:         1,
-		TextbookContext:       tbCtx,
+		TextbookContext:       maskTextbookContextSummary(pii, tbCtx),
 	})
 	if err != nil {
 		return TutorMasteryCheckResponse{}, aiBadGatewayError(err, in.APIKey)
@@ -2376,12 +2612,14 @@ func (s *AIService) GenerateTutorMasteryCheck(
 	if len(gen.Questions) == 0 {
 		return TutorMasteryCheckResponse{}, apierror.Internal("Failed to generate variant self-check question")
 	}
+	restoreTargetedPracticeResult(pii, &gen)
+	SanitizeTargetedPracticeOutput(ctx, safetyMeta, &gen)
 	q := gen.Questions[0]
 	q.Points = 100
 
 	title := fmt.Sprintf("「%s」同类变式自测", kp)
 	tutorSessID := strings.TrimSpace(sessionID)
-	saved, err := s.aiRepo.SavePracticeSession(ctx, repository.SavePracticeSessionInput{
+	saveIn := repository.SavePracticeSessionInput{
 		SchoolID:       student.SchoolID,
 		StudentUserID:  student.ID,
 		MistakeID:      detail.Session.MistakeID,
@@ -2394,7 +2632,13 @@ func (s *AIService) GenerateTutorMasteryCheck(
 		Questions:      []ai.PracticeQuestionItem{q},
 		AIProvider:     string(gen.Provider),
 		AIModel:        gen.Model,
-	})
+	}
+	var saved *repository.PracticeSessionRow
+	if s.savePracticeSessionFn != nil {
+		saved, err = s.savePracticeSessionFn(ctx, saveIn)
+	} else {
+		saved, err = s.aiRepo.SavePracticeSession(ctx, saveIn)
+	}
 	if err != nil {
 		return TutorMasteryCheckResponse{}, apierror.Internal("Failed to save mastery check practice session")
 	}
@@ -2631,23 +2875,40 @@ func (s *AIService) GenerateWeakPointPractice(
 		locale = "zh-CN"
 	}
 
+	safetyMeta := NonChatSafetyContext{
+		SchoolID:      student.SchoolID,
+		StudentUserID: student.ID,
+		ActorUserID:   student.ID,
+		ActorRole:     student.Role,
+		Endpoint:      "student.weak_point_practice",
+		Locale:        locale,
+		Sink:          s.recordGuardrailEvent,
+	}
+	if safety := EvaluateNonChatMinorSafetyInput(ctx, safetyMeta, subject, knowledgePoint, subj, kp); safety.Blocked {
+		return GeneratePracticeResponse{}, apierror.BadRequest("CONTENT_SAFETY_BLOCKED", safety.SafeResponse)
+	}
+
+	pii := newStudentPIISanitizer(student)
+	questionText := fmt.Sprintf("针对薄弱知识点「%s」的专项巩固训练", kp)
 	gen, err := ai.GenerateTargetedPracticeQuestions(ctx, s.registry, ai.TargetedPracticeInput{
 		RequestProviderConfig: ai.RequestProviderConfig{Locale: locale},
-		Subject:               subj,
-		KnowledgePoint:        kp,
-		QuestionText:          fmt.Sprintf("针对薄弱知识点「%s」的专项巩固训练", kp),
+		Subject:               pii.Mask(subj),
+		KnowledgePoint:        pii.Mask(kp),
+		QuestionText:          pii.Mask(questionText),
 		ErrorReason:           "BKT 薄弱点专项突破练习",
 		QuestionCount:         questionCount,
 	})
 	if err != nil {
 		return GeneratePracticeResponse{}, apierror.New(502, "AI_ERROR", err.Error())
 	}
+	restoreTargetedPracticeResult(pii, &gen)
+	SanitizeTargetedPracticeOutput(ctx, safetyMeta, &gen)
 
 	title := gen.Title
 	if title == "" {
 		title = kp + " 薄弱点专项练习"
 	}
-	saved, err := s.aiRepo.SavePracticeSession(ctx, repository.SavePracticeSessionInput{
+	saveIn := repository.SavePracticeSessionInput{
 		SchoolID:       student.SchoolID,
 		StudentUserID:  student.ID,
 		Subject:        subj,
@@ -2656,7 +2917,13 @@ func (s *AIService) GenerateWeakPointPractice(
 		Questions:      gen.Questions,
 		AIProvider:     string(gen.Provider),
 		AIModel:        gen.Model,
-	})
+	}
+	var saved *repository.PracticeSessionRow
+	if s.savePracticeSessionFn != nil {
+		saved, err = s.savePracticeSessionFn(ctx, saveIn)
+	} else {
+		saved, err = s.aiRepo.SavePracticeSession(ctx, saveIn)
+	}
 	if err != nil {
 		return GeneratePracticeResponse{}, apierror.Internal("Failed to save weak point practice session")
 	}
@@ -2682,7 +2949,15 @@ func (s *AIService) GenerateParentWeeklyReport(ctx context.Context, parent *auth
 		return repository.ParentWeeklyReportItem{}, err
 	}
 
-	schoolID, name, nameEn, err := s.aiRepo.EnsureParentLinkedToChild(ctx, parent, studentID)
+	var (
+		schoolID, name, nameEn string
+		err                    error
+	)
+	if s.ensureParentLinkedToChildFn != nil {
+		schoolID, name, nameEn, err = s.ensureParentLinkedToChildFn(ctx, parent, studentID)
+	} else {
+		schoolID, name, nameEn, err = s.aiRepo.EnsureParentLinkedToChild(ctx, parent, studentID)
+	}
 	if err != nil {
 		return repository.ParentWeeklyReportItem{}, err
 	}
@@ -2719,16 +2994,52 @@ func (s *AIService) GenerateParentWeeklyReport(ctx context.Context, parent *auth
 	}
 	in.Locale = locale
 
-	classIDs, classNames, err := s.aiRepo.GetStudentEnrolledClasses(ctx, studentID)
+	var classIDs, classNames []string
+	if s.getStudentEnrolledClassesFn != nil {
+		classIDs, classNames, err = s.getStudentEnrolledClassesFn(ctx, studentID)
+	} else {
+		classIDs, classNames, err = s.aiRepo.GetStudentEnrolledClasses(ctx, studentID)
+	}
 	if err != nil {
 		return repository.ParentWeeklyReportItem{}, err
 	}
-	curAgg, err := s.aiRepo.AggregateWeeklyPeriodData(ctx, studentID, classIDs, startDate, endDate, locale)
+	var curAgg, prevAgg repository.PeriodAggregation
+	if s.aggregateWeeklyPeriodDataFn != nil {
+		curAgg, err = s.aggregateWeeklyPeriodDataFn(ctx, studentID, classIDs, startDate, endDate, locale)
+	} else {
+		curAgg, err = s.aiRepo.AggregateWeeklyPeriodData(ctx, studentID, classIDs, startDate, endDate, locale)
+	}
 	if err != nil {
 		return repository.ParentWeeklyReportItem{}, err
 	}
-	prevAgg, _ := s.aiRepo.AggregateWeeklyPeriodData(ctx, studentID, classIDs, prevStart, prevEnd, locale)
-	cumTotal, cumMastered, _ := s.aiRepo.GetCumulativeMistakeCounts(ctx, studentID)
+	if s.aggregateWeeklyPeriodDataFn != nil {
+		prevAgg, _ = s.aggregateWeeklyPeriodDataFn(ctx, studentID, classIDs, prevStart, prevEnd, locale)
+	} else {
+		prevAgg, _ = s.aiRepo.AggregateWeeklyPeriodData(ctx, studentID, classIDs, prevStart, prevEnd, locale)
+	}
+	var cumTotal, cumMastered int
+	if s.getCumulativeMistakeCountsFn != nil {
+		cumTotal, cumMastered, _ = s.getCumulativeMistakeCountsFn(ctx, studentID)
+	} else {
+		cumTotal, cumMastered, _ = s.aiRepo.GetCumulativeMistakeCounts(ctx, studentID)
+	}
+
+	safetyMeta := NonChatSafetyContext{
+		SchoolID:      schoolID,
+		StudentUserID: strings.TrimSpace(studentID),
+		ActorUserID:   parent.ID,
+		ActorRole:     parent.Role,
+		Endpoint:      "parent.weekly_report",
+		Locale:        locale,
+		Sink:          s.recordGuardrailEvent,
+	}
+	weeklyInputFields := make([]string, 0, len(curAgg.RecentGradedNotes)+len(curAgg.WeakKnowledgePoints)+len(curAgg.AttendanceNotes))
+	weeklyInputFields = append(weeklyInputFields, curAgg.RecentGradedNotes...)
+	weeklyInputFields = append(weeklyInputFields, curAgg.WeakKnowledgePoints...)
+	weeklyInputFields = append(weeklyInputFields, curAgg.AttendanceNotes...)
+	if safety := EvaluateNonChatMinorSafetyInput(ctx, safetyMeta, weeklyInputFields...); safety.Blocked {
+		return repository.ParentWeeklyReportItem{}, apierror.BadRequest("CONTENT_SAFETY_BLOCKED", safety.SafeResponse)
+	}
 
 	var prevAttRate *float64
 	if prevAgg.AttendanceRecordsCount > 0 {
@@ -2788,11 +3099,17 @@ func (s *AIService) GenerateParentWeeklyReport(ctx context.Context, parent *auth
 		return repository.ParentWeeklyReportItem{}, aiBadGatewayError(err, in.APIKey)
 	}
 	aiRes = pii.RestoreWeeklyReportResult(aiRes)
+	SanitizeWeeklyReportOutput(ctx, safetyMeta, &aiRes)
 	if len(aiRes.ParentActionItems) > 0 {
 		metrics.ParentActionItems = aiRes.ParentActionItems
 	}
 
-	report, err := s.aiRepo.SaveParentWeeklyReport(ctx, schoolID, studentID, parent.ID, locale, startDate, endDate, metrics, aiRes)
+	var report repository.ParentWeeklyReportItem
+	if s.saveParentWeeklyReportFn != nil {
+		report, err = s.saveParentWeeklyReportFn(ctx, schoolID, studentID, parent.ID, locale, startDate, endDate, metrics, aiRes)
+	} else {
+		report, err = s.aiRepo.SaveParentWeeklyReport(ctx, schoolID, studentID, parent.ID, locale, startDate, endDate, metrics, aiRes)
+	}
 	if err != nil {
 		return repository.ParentWeeklyReportItem{}, apierror.Internal("Failed to save parent weekly report")
 	}
@@ -2820,7 +3137,15 @@ func (s *AIService) TranslateMessage(ctx context.Context, user *auth.AuthUser, m
 		return TranslateMessageResponse{}, apierror.BadRequest("VALIDATION_ERROR", "targetLocale must be 'zh-CN' or 'en'")
 	}
 
-	rec, err := s.aiRepo.GetMessageForTranslation(ctx, messageID)
+	var (
+		rec *repository.MessageTranslationRecord
+		err error
+	)
+	if s.getMessageForTranslationFn != nil {
+		rec, err = s.getMessageForTranslationFn(ctx, messageID)
+	} else {
+		rec, err = s.aiRepo.GetMessageForTranslation(ctx, messageID)
+	}
 	if err != nil {
 		return TranslateMessageResponse{}, err
 	}
@@ -2840,6 +3165,19 @@ func (s *AIService) TranslateMessage(ctx context.Context, user *auth.AuthUser, m
 	}
 	if len([]rune(body)) > 2000 {
 		return TranslateMessageResponse{}, apierror.BadRequest("VALIDATION_ERROR", "Message exceeds maximum translation length of 2000 characters")
+	}
+
+	safetyMeta := NonChatSafetyContext{
+		SchoolID:      rec.SchoolID,
+		StudentUserID: strings.TrimSpace(rec.StudentUserID),
+		ActorUserID:   user.ID,
+		ActorRole:     user.Role,
+		Endpoint:      "message.translate",
+		Locale:        in.TargetLocale,
+		Sink:          s.recordGuardrailEvent,
+	}
+	if safety := EvaluateNonChatMinorSafetyInput(ctx, safetyMeta, body); safety.Blocked {
+		return TranslateMessageResponse{}, apierror.BadRequest("CONTENT_SAFETY_BLOCKED", safety.SafeResponse)
 	}
 
 	cached := make(map[string]string)
@@ -2884,6 +3222,21 @@ func (s *AIService) TranslateMessage(ctx context.Context, user *auth.AuthUser, m
 	pii := NewPIISanitizer()
 	pii.RegisterEmail(user.Email)
 	pii.RegisterPhone(user.Phone)
+	registerParticipantName := func(participantRole string, names ...string) {
+		switch strings.ToLower(strings.TrimSpace(participantRole)) {
+		case "student":
+			pii.RegisterStudentName(names...)
+		case "parent":
+			pii.RegisterParentName(names...)
+		default:
+			pii.RegisterTeacherName(names...)
+		}
+	}
+	registerParticipantName(user.Role, user.DisplayName, user.DisplayNameEn)
+	registerParticipantName(rec.SenderRole, rec.SenderName, rec.SenderNameEn)
+	registerParticipantName(rec.RecipientRole, rec.RecipientName, rec.RecipientNameEn)
+	pii.RegisterStudentName(rec.StudentName, rec.StudentNameEn)
+	pii.RegisterClassName(rec.ClassName, rec.ClassNameEn)
 	maskedBody := pii.Mask(body)
 
 	aiResp, err := s.registry.Chat(ctx, ai.ChatRequest{
@@ -2897,7 +3250,7 @@ func (s *AIService) TranslateMessage(ctx context.Context, user *auth.AuthUser, m
 		Messages: []ai.Message{
 			{
 				Role:    "system",
-				Content: fmt.Sprintf("You are a precise K-12 home-school translator. Translate the user's message faithfully into %s. Preserve any placeholders like [PHONE_1] or [EMAIL_1] verbatim. Output ONLY the translated text without explanations or markdown quotes.", targetLangLabel),
+				Content: fmt.Sprintf("You are a precise K-12 home-school translator. Translate the user's message faithfully into %s. Preserve ALL placeholders such as [STUDENT_1], [PARENT_1], [TEACHER_1], [CLASS_1], [PHONE_1], [EMAIL_1], [ID_CARD_1], [STUDENT_ID_1] verbatim without translating or modifying them. Output ONLY the translated text without explanations or markdown quotes.", targetLangLabel),
 			},
 			{Role: "user", Content: maskedBody},
 		},
@@ -2907,8 +3260,22 @@ func (s *AIService) TranslateMessage(ctx context.Context, user *auth.AuthUser, m
 	}
 
 	translated := strings.TrimSpace(pii.Restore(aiResp.Reply))
+	if outSafety := EvaluateNonChatMinorSafetyOutput(ctx, safetyMeta, translated); outSafety.Blocked {
+		return TranslateMessageResponse{
+			MessageID:      rec.ID,
+			TargetLocale:   in.TargetLocale,
+			TranslatedText: outSafety.SafeResponse,
+			Cached:         false,
+			Provider:       aiResp.Provider,
+		}, nil
+	}
+
 	cached[in.TargetLocale] = translated
-	_ = s.aiRepo.UpdateMessageTranslations(ctx, rec.ID, cached)
+	if s.updateMessageTranslationsFn != nil {
+		_ = s.updateMessageTranslationsFn(ctx, rec.ID, cached)
+	} else {
+		_ = s.aiRepo.UpdateMessageTranslations(ctx, rec.ID, cached)
+	}
 
 	return TranslateMessageResponse{
 		MessageID:      rec.ID,
@@ -2951,6 +3318,10 @@ func (s *AIService) SubmitDocumentOCRPage(ctx context.Context, user *auth.AuthUs
 		if _, _, ok := ai.ParseImageDataURL(in.ImageDataURL); !ok {
 			return nil, apierror.BadRequest("INVALID_IMAGE", "Invalid imageDataUrl format")
 		}
+		sanitizedImageDataURL, imgErr := ai.SanitizeImageDataURL(in.ImageDataURL)
+		if imgErr != nil {
+			return nil, imgErr
+		}
 		provID, _ := ai.NormalizeProviderID(in.Provider)
 		activeProvider := s.registry.GetActiveProviderID()
 		hasCustomKey := strings.TrimSpace(in.APIKey) != ""
@@ -2979,7 +3350,7 @@ func (s *AIService) SubmitDocumentOCRPage(ctx context.Context, user *auth.AuthUs
 			AllowFallback: new(false),
 			Messages: []ai.Message{
 				{Role: "system", Content: sysPrompt},
-				{Role: "user", Content: userPrompt, ImageDataURL: in.ImageDataURL},
+				{Role: "user", Content: userPrompt, ImageDataURL: sanitizedImageDataURL},
 			},
 		})
 		if err != nil {

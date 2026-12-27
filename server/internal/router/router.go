@@ -220,6 +220,7 @@ func New(deps Dependencies) *gin.Engine {
 
 	aiSvc := service.NewAIService(aiRegistry, aiRepo, classRepo, mistakeRepo, textbookSvc)
 	aiSvc.SetStorage(deps.Storage)
+	aiSvc.SetStorageDownloader(storageSvc)
 	aiSvc.SetClassMistakesAnalyticsProvider(twSvc)
 	var aiMeteringStore repository.AIMeteringStore = deps.AIMeteringStore
 	if aiMeteringStore == nil {

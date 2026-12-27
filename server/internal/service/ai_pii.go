@@ -28,6 +28,7 @@ var (
 type PIIEntityBatch struct {
 	StudentNames []string
 	ParentNames  []string
+	TeacherNames []string
 	ClassNames   []string
 	StudentIDs   []string
 	Emails       []string
@@ -89,6 +90,9 @@ func (p *PIISanitizer) RegisterBatch(batch PIIEntityBatch) {
 	for _, n := range batch.ParentNames {
 		p.registerLocked("PARENT", n)
 	}
+	for _, n := range batch.TeacherNames {
+		p.registerLocked("TEACHER", n)
+	}
 	for _, n := range batch.ClassNames {
 		p.registerLocked("CLASS", n)
 	}
@@ -124,6 +128,18 @@ func (p *PIISanitizer) RegisterParentName(names ...string) {
 	defer p.mu.Unlock()
 	for _, n := range names {
 		p.registerLocked("PARENT", n)
+	}
+}
+
+// RegisterTeacherName registers one or more teacher real names (Chinese or English).
+func (p *PIISanitizer) RegisterTeacherName(names ...string) {
+	if p == nil || len(names) == 0 {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, n := range names {
+		p.registerLocked("TEACHER", n)
 	}
 }
 
@@ -424,6 +440,32 @@ func (p *PIISanitizer) RestoreWeeklyReportResult(r ai.ParentWeeklyReportAIResult
 	for i := range r.ParentActionItems {
 		r.ParentActionItems[i].Title = p.Restore(r.ParentActionItems[i].Title)
 		r.ParentActionItems[i].OpeningScript = p.Restore(r.ParentActionItems[i].OpeningScript)
+	}
+	return r
+}
+
+// RestoreParseExamResponse restores PII placeholders inside a parsed exam assignment draft.
+func (p *PIISanitizer) RestoreParseExamResponse(r ai.ParseExamResponse) ai.ParseExamResponse {
+	if p == nil || !p.HasMappings() {
+		return r
+	}
+	r.TitleZh = p.Restore(r.TitleZh)
+	r.TitleEn = p.Restore(r.TitleEn)
+	r.DescriptionZh = p.Restore(r.DescriptionZh)
+	r.DescriptionEn = p.Restore(r.DescriptionEn)
+	for i := range r.Questions {
+		r.Questions[i].Prompt = p.Restore(r.Questions[i].Prompt)
+		if len(r.Questions[i].Options) > 0 {
+			r.Questions[i].Options = p.RestoreSlice(r.Questions[i].Options)
+		}
+		r.Questions[i].AnswerKey = p.Restore(r.Questions[i].AnswerKey)
+	}
+	for i := range r.Rubric {
+		r.Rubric[i].Criterion = p.Restore(r.Rubric[i].Criterion)
+		r.Rubric[i].Description = p.Restore(r.Rubric[i].Description)
+	}
+	if len(r.Warnings) > 0 {
+		r.Warnings = p.RestoreSlice(r.Warnings)
 	}
 	return r
 }

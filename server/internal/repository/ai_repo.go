@@ -400,6 +400,7 @@ func (r *AIRepository) BuildCoursewareContext(
 type SubmissionGradeContext struct {
 	SubmissionID            string
 	AssignmentID            string
+	StudentUserID           string
 	ClassID                 string
 	SchoolID                string
 	AssignmentTitleZh       string
@@ -418,7 +419,7 @@ func (r *AIRepository) GetSubmissionGradeContext(ctx context.Context, submission
 	var out SubmissionGradeContext
 	var rubricJSON string
 	err := r.pool.QueryRow(ctx,
-		`SELECT s.id, s.assignment_id, a.class_id, gc.school_id, a.title_zh, a.title_en,
+		`SELECT s.id, s.assignment_id, s.student_user_id, a.class_id, gc.school_id, a.title_zh, a.title_en,
 		        a.description_zh, a.description_en, a.max_score, a.rubric_json,
 		        u.display_name, u.display_name_en, s.content, COALESCE(s.attachment_key, '')
 		 FROM submissions s
@@ -428,7 +429,7 @@ func (r *AIRepository) GetSubmissionGradeContext(ctx context.Context, submission
 		 WHERE s.id = $1 LIMIT 1`,
 		submissionID,
 	).Scan(
-		&out.SubmissionID, &out.AssignmentID, &out.ClassID, &out.SchoolID,
+		&out.SubmissionID, &out.AssignmentID, &out.StudentUserID, &out.ClassID, &out.SchoolID,
 		&out.AssignmentTitleZh, &out.AssignmentTitleEn,
 		&out.AssignmentDescriptionZh, &out.AssignmentDescriptionEn,
 		&out.MaxScore, &rubricJSON,
@@ -1724,6 +1725,18 @@ type MessageTranslationRecord struct {
 	SchoolID         string
 	SenderUserID     string
 	RecipientUserID  string
+	StudentUserID    string
+	ClassID          string
+	SenderName       string
+	SenderNameEn     string
+	SenderRole       string
+	RecipientName    string
+	RecipientNameEn  string
+	RecipientRole    string
+	StudentName      string
+	StudentNameEn    string
+	ClassName        string
+	ClassNameEn      string
 	Body             string
 	RecalledAt       *time.Time
 	TranslationsJSON *string
@@ -1732,10 +1745,29 @@ type MessageTranslationRecord struct {
 func (r *AIRepository) GetMessageForTranslation(ctx context.Context, messageID string) (*MessageTranslationRecord, error) {
 	var rec MessageTranslationRecord
 	err := r.pool.QueryRow(ctx,
-		`SELECT id, school_id, sender_user_id, recipient_user_id, body, recalled_at, translations_json
-		 FROM home_school_messages WHERE id = $1 LIMIT 1`,
+		`SELECT m.id, m.school_id, m.sender_user_id, m.recipient_user_id,
+		        COALESCE(m.student_user_id, ''), COALESCE(m.class_id, ''),
+		        COALESCE(su.display_name, ''), COALESCE(su.display_name_en, ''), COALESCE(su.role, ''),
+		        COALESCE(ru.display_name, ''), COALESCE(ru.display_name_en, ''), COALESCE(ru.role, ''),
+		        COALESCE(stu.display_name, ''), COALESCE(stu.display_name_en, ''),
+		        COALESCE(gc.class_name, ''), COALESCE(gc.class_name_en, ''),
+		        m.body, m.recalled_at, m.translations_json
+		 FROM home_school_messages m
+		 LEFT JOIN users su ON su.id = m.sender_user_id
+		 LEFT JOIN users ru ON ru.id = m.recipient_user_id
+		 LEFT JOIN users stu ON stu.id = m.student_user_id
+		 LEFT JOIN grades_classes gc ON gc.id = m.class_id
+		 WHERE m.id = $1 LIMIT 1`,
 		messageID,
-	).Scan(&rec.ID, &rec.SchoolID, &rec.SenderUserID, &rec.RecipientUserID, &rec.Body, &rec.RecalledAt, &rec.TranslationsJSON)
+	).Scan(
+		&rec.ID, &rec.SchoolID, &rec.SenderUserID, &rec.RecipientUserID,
+		&rec.StudentUserID, &rec.ClassID,
+		&rec.SenderName, &rec.SenderNameEn, &rec.SenderRole,
+		&rec.RecipientName, &rec.RecipientNameEn, &rec.RecipientRole,
+		&rec.StudentName, &rec.StudentNameEn,
+		&rec.ClassName, &rec.ClassNameEn,
+		&rec.Body, &rec.RecalledAt, &rec.TranslationsJSON,
+	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, apierror.NotFound("NOT_FOUND", "Message not found")
 	}

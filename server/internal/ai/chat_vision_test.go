@@ -16,13 +16,27 @@ const testSampleWEBPDataURL = "data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAA
 
 func TestValidateChatImageDataURL(t *testing.T) {
 	t.Run("accepts PNG JPEG WebP and empty string", func(t *testing.T) {
-		for _, tc := range []string{"", testSamplePNGDataURL, testSampleJPEGDataURL, testSampleWEBPDataURL} {
-			got, err := ValidateChatImageDataURL(tc)
+		for _, tc := range []struct {
+			input      string
+			wantPrefix string
+		}{
+			{"", ""},
+			{testSamplePNGDataURL, "data:image/png;base64,"},
+			{testSampleJPEGDataURL, "data:image/jpeg;base64,"},
+			{testSampleWEBPDataURL, "data:image/webp;base64,"},
+		} {
+			got, err := ValidateChatImageDataURL(tc.input)
 			if err != nil {
-				t.Fatalf("expected valid image %q, got err=%v", tc, err)
+				t.Fatalf("expected valid image %q, got err=%v", tc.input, err)
 			}
-			if got != strings.TrimSpace(tc) {
-				t.Fatalf("unexpected normalized output: %q", got)
+			if tc.wantPrefix == "" {
+				if got != "" {
+					t.Fatalf("expected empty output, got %q", got)
+				}
+				continue
+			}
+			if !strings.HasPrefix(got, tc.wantPrefix) {
+				t.Fatalf("expected prefix %q, got %q", tc.wantPrefix, got)
 			}
 		}
 	})
@@ -72,8 +86,8 @@ func TestResolveEffectiveImageDataURL(t *testing.T) {
 	got, err = ResolveEffectiveImageDataURL("", []ImageAttachment{
 		{Name: "q1.png", MimeType: "image/png", DataURL: testSamplePNGDataURL},
 	})
-	if err != nil || got != testSamplePNGDataURL {
-		t.Fatalf("expected attachment data URL, got %q err=%v", got, err)
+	if err != nil || !strings.HasPrefix(got, "data:image/png;base64,") {
+		t.Fatalf("expected sanitized attachment data URL, got %q err=%v", got, err)
 	}
 
 	_, err = ResolveEffectiveImageDataURL(testSamplePNGDataURL, []ImageAttachment{
