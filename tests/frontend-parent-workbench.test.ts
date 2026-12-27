@@ -77,7 +77,7 @@ describe("家长端工作台（ParentWorkbench）4 大核心场景与冷启动�
     });
   });
 
-  it("未绑定孩子的冷启动态下 ParentWorkbench 与 ParentUnlinkedGuide 仍正常挂载 InlineContextualAgentBar", () => {
+  it("未绑定孩子的冷启动态下 ParentWorkbench 与 ParentUnlinkedGuide 不再挂载页底 InlineContextualAgentBar，并向全局个人助手注册冷启动建议", () => {
     const coldStartWorkspace = {
       role: "parent",
       currentUser: {
@@ -110,12 +110,13 @@ describe("家长端工作台（ParentWorkbench）4 大核心场景与冷启动�
 
     expect(html).toContain('data-testid="parent-workbench"');
     expect(html).toContain('data-parent-unlinked-guide="true"');
-    expect(html).toContain('data-inline-contextual-ai="true"');
-    expect(html).toContain("家校伴学冷启动向导");
+    expect(html).not.toContain('data-inline-contextual-ai="true"');
     expect(html).toContain("输入关联码绑定孩子");
-    for (const prompt of PARENT_COLD_START_QUICK_PROMPTS) {
-      expect(html).toContain(prompt);
-    }
+    expect(PARENT_COLD_START_QUICK_PROMPTS.length).toBeGreaterThanOrEqual(2);
+
+    const wbSrc = readClient("features/workspaces/ParentWorkbench.tsx");
+    expect(wbSrc).toContain("useRegisterAssistantContext");
+    expect(wbSrc).toContain("PARENT_COLD_START_QUICK_PROMPTS");
 
     const guideHtml = renderToStaticMarkup(
       createElement(SandboxProvider, {
@@ -128,8 +129,8 @@ describe("家长端工作台（ParentWorkbench）4 大核心场景与冷启动�
         }),
       }),
     );
-    expect(guideHtml).toContain('data-inline-contextual-ai="true"');
-    expect(guideHtml).toContain("READONLY");
+    expect(guideHtml).not.toContain('data-inline-contextual-ai="true"');
+    expect(guideHtml).toContain("输入关联码绑定孩子");
   });
 
   it("家长端坚持低焦虑正向文案、鼓励互动（小红花/鼓掌/便签）与 SANDBOX_READ_ONLY 写操作守卫", () => {
@@ -140,7 +141,7 @@ describe("家长端工作台（ParentWorkbench）4 大核心场景与冷启动�
     const sharedSrc = readClient("features/parent/shared.tsx");
 
     expect(overviewSrc).toContain('data-parent-view="overview"');
-    expect(overviewSrc).toContain("<InlineContextualAgentBar");
+    expect(overviewSrc).not.toContain("<InlineContextualAgentBar");
     expect(overviewSrc).toContain("sendParentEncouragement");
     expect(overviewSrc).toContain("小红花");
     expect(overviewSrc).toContain("鼓掌");

@@ -36,7 +36,6 @@ import {
   reviewClassLeaveRequestApi,
   updateTimetableSlot,
 } from "@/api";
-import { InlineContextualAgentBar } from "@/features/agent/InlineContextualAgentBar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -73,8 +72,6 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   ClassContextBar,
   formatDateOnly,
-  handleTeacherAgentCardAction,
-  shouldRefreshOnAgentActionUpdate,
   useSandboxWriteGuard,
   type TeacherTabId,
 } from "./shared";
@@ -148,9 +145,6 @@ export function TeacherAttendanceTimetableView({
   classes,
   selectedClassId,
   onSelectClassId,
-  currentUserId,
-  onNavigateTab,
-  onRefreshWorkspace,
   initialAction,
   onClearInitialAction,
 }: TeacherAttendanceTimetableViewProps) {
@@ -1212,34 +1206,6 @@ export function TeacherAttendanceTimetableView({
           </Paper>
         </TabsContent>
       </Tabs>
-
-      <InlineContextualAgentBar
-        role="teacher"
-        sectionLabel="课表与考勤"
-        activeTab="timetable"
-        classId={activeClass?.id ?? null}
-        classNameLabel={activeClass?.className}
-        userId={currentUserId || null}
-        entities={
-          activeClass
-            ? [{ type: "class", id: activeClass.id, label: activeClass.className }]
-            : []
-        }
-        contextSummary={`当前班级：${activeClass?.className ?? ""} · 常规课表 ${slots.length} 节 · 待审请假 ${pendingLeaves.length} 条`}
-        quickPrompts={[
-          "帮我起草一条因教研活动临时调课的班级群通知",
-          "给连续请假两天的同学家长写一段温暖的课业补习建议",
-        ]}
-        onCardAction={(card, action) => handleTeacherAgentCardAction(card, action, onNavigateTab)}
-        onActionUpdated={(action) => {
-          if (shouldRefreshOnAgentActionUpdate(action)) {
-            if (activeClass?.id) {
-              void loadAll(activeClass.id, attendanceDate);
-            }
-            onRefreshWorkspace?.();
-          }
-        }}
-      />
 
       {/* 排课与调代课编辑 Sheet（显式选择目标节次，禁止默认回退首节） */}
       <Sheet open={slotSheetOpen} onOpenChange={setSlotSheetOpen}>

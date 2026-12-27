@@ -329,14 +329,9 @@ const RATING_META: Array<{
 ];
 
 export function StudentMistakesView({
-  userId = null,
-  studentId = null,
-  studentName = null,
   initialMode,
   onClearInitialMode,
   onLaunchTutor,
-  onNavigateTab,
-  onRefreshHub,
 }: StudentMistakesViewProps) {
   const { guardWrite } = useStudentSandboxWriteGuard();
   const [mode, setMode] = useState<"catalog" | "review" | "knowledge">(initialMode ?? "catalog");
@@ -1308,13 +1303,8 @@ export function StudentMistakesView({
             <Suspense fallback={<StudentSectionSkeleton rows={3} />}>
               <StudentKnowledgeGraphView
                 embedded
-                userId={userId}
-                studentId={studentId}
-                studentName={studentName}
                 onNavigateMistakes={() => setMode("catalog")}
                 onLaunchTutor={onLaunchTutor}
-                onNavigateTab={onNavigateTab}
-                onRefreshHub={onRefreshHub}
               />
             </Suspense>
           </TabsContent>

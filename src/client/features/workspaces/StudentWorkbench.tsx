@@ -18,9 +18,12 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Paper } from "@/components/ui/paper";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useRegisterAssistantContext } from "@/features/agent/GlobalAssistantContext";
 import { StudentOverviewView } from "@/features/student/StudentOverviewView";
 import {
+  handleStudentAgentCardAction,
   JoinClassDialog,
+  shouldRefreshOnStudentActionUpdate,
   type StudentNotificationFocus,
   type StudentTabId,
   type TutorLaunchContext,
@@ -288,8 +291,46 @@ export function StudentWorkbench({
 
   const currentUserId = workspace?.currentUser?.id ?? null;
   const currentStudentName = workspace?.currentUser?.displayName ?? null;
+  const currentClassId = workspace?.currentUser?.classId ?? null;
+  const currentClassName = workspace?.currentUser?.className ?? undefined;
   const className =
     hub?.enrolledClasses?.[0]?.className ?? workspace?.currentUser.className ?? "我的学习班级";
+
+  const studentAssistantContext = useMemo(
+    () => ({
+      studentId: currentUserId,
+      studentName: currentStudentName,
+      classId: currentClassId,
+      classNameLabel: currentClassName,
+      entities: effectiveAssignments.slice(0, 2).map((a) => ({
+        type: "assignment" as const,
+        id: a.id,
+        label: a.titleZh,
+        sublabel: a.className,
+      })),
+      contextSummary: `${currentClassName ?? "我的班级"} · 当前共 ${effectiveAssignments.length} 份作业`,
+      onCardAction: (
+        card: Parameters<typeof handleStudentAgentCardAction>[0],
+        action: Parameters<typeof handleStudentAgentCardAction>[1],
+      ) => handleStudentAgentCardAction(card, action, handleNavigateTab, handleOpenAssignment),
+      onActionUpdated: (action: Parameters<typeof shouldRefreshOnStudentActionUpdate>[0]) => {
+        if (shouldRefreshOnStudentActionUpdate(action)) {
+          handleRefreshAll();
+        }
+      },
+    }),
+    [
+      currentClassId,
+      currentClassName,
+      currentStudentName,
+      currentUserId,
+      effectiveAssignments,
+      handleNavigateTab,
+      handleOpenAssignment,
+      handleRefreshAll,
+    ],
+  );
+  useRegisterAssistantContext(studentAssistantContext, "workbench");
 
   return (
     <div

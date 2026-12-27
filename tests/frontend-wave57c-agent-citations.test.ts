@@ -15,7 +15,7 @@ import {
 import { AgentGenUICards } from "../src/client/features/agent/AgentGenUICards";
 import { AgentMessageBubble } from "../src/client/features/agent/AgentMessageBubble";
 import { AgentSourcesBar } from "../src/client/features/agent/AgentSourcesBar";
-import { InlineContextualAgentBar } from "../src/client/features/agent/InlineContextualAgentBar";
+import { GlobalPersonalAssistant } from "../src/client/features/agent/GlobalPersonalAssistant";
 
 const ROOT = resolve(process.cwd());
 
@@ -190,7 +190,7 @@ describe("Wave 57C：AI 结构化引用契约与可点击深链来源胶囊", ()
     });
   });
 
-  describe("3. AgentSourcesBar 与 InlineContextualAgentBar 渲染与 Looseleaf 规范", () => {
+  describe("3. AgentSourcesBar 与 GlobalPersonalAssistant 渲染与 Looseleaf 规范", () => {
     it("可跳转来源渲染为原生 button，只读回退来源渲染为 span，且包含来源摘要信息", () => {
       const sources = [
         ...extractRunSources({
@@ -236,9 +236,11 @@ describe("Wave 57C：AI 结构化引用契约与可点击深链来源胶囊", ()
       expect(html).toContain("展开摘要");
     });
 
-    it("InlineContextualAgentBar 支持传入 initialCitations 并渲染来源胶囊且不修改 App.tsx", () => {
+    it("GlobalPersonalAssistant 支持传入 initialCitations 并渲染来源胶囊", () => {
       const html = renderToStaticMarkup(
-        createElement(InlineContextualAgentBar, {
+        createElement(GlobalPersonalAssistant, {
+          open: true,
+          onClose: () => {},
           role: "teacher",
           sectionLabel: "作业与批改",
           activeTab: "assignments",
