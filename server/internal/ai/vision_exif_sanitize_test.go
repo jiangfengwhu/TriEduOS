@@ -305,3 +305,402 @@ func TestSanitizeImageDataURL_StripsMetadataAndFixesOrientation(t *testing.T) {
 		}
 	})
 }
+
+func makePNGChunkForTest(chunkType string, data []byte) []byte {
+	var buf bytes.Buffer
+	_ = binary.Write(&buf, binary.BigEndian, uint32(len(data)))
+	buf.WriteString(chunkType)
+	buf.Write(data)
+	crc := crc32.NewIEEE()
+	_, _ = crc.Write([]byte(chunkType))
+	_, _ = crc.Write(data)
+	_ = binary.Write(&buf, binary.BigEndian, crc.Sum32())
+	return buf.Bytes()
+}
+
+func makeJPEGSegmentForTest(marker byte, payload []byte) []byte {
+	var buf bytes.Buffer
+	buf.Write([]byte{0xFF, marker})
+	_ = binary.Write(&buf, binary.BigEndian, uint16(len(payload)+2))
+	buf.Write(payload)
+	return buf.Bytes()
+}
+
+func TestStripJPEGMetadata_LosslessFastPathAndAllMetadataRemoved(t *testing.T) {
+	baseJPEG := buildJPEGWithExifOrientationAndGPS(t, 32, 24, 1)
+
+	// Inject APP0 (JFIF - must be kept), APP1 XMP, APP2 ICC, APP13 IPTC, COM, and trailing payload after EOI.
+	var withAllMeta bytes.Buffer
+	withAllMeta.Write(baseJPEG[:2]) // SOI
+	withAllMeta.Write(makeJPEGSegmentForTest(0xE0, []byte("JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00")))
+	withAllMeta.Write(makeJPEGSegmentForTest(0xE1, []byte("http://ns.adobe.com/xap/1.0/\x00<x:xmpmeta>SECRET_XMP_DATA</x:xmpmeta>")))
+	withAllMeta.Write(makeJPEGSegmentForTest(0xE2, []byte("ICC_PROFILE\x00\x01\x01SECRET_ICC_PROFILE")))
+	withAllMeta.Write(makeJPEGSegmentForTest(0xED, []byte("Photoshop 3.0\x008BIM_SECRET_IPTC_DATA")))
+	withAllMeta.Write(makeJPEGSegmentForTest(0xFE, []byte("SECRET_JPEG_COMMENT")))
+	withAllMeta.Write(baseJPEG[2:])
+	withAllMeta.WriteString("TRAILING_SECRET_AFTER_EOI")
+
+	cleaned, mimeType, err := SanitizeImageBytes(withAllMeta.Bytes(), "image/jpeg")
+	if err != nil {
+		t.Fatalf("SanitizeImageBytes(JPEG orient=1) failed: %v", err)
+	}
+	if mimeType != "image/jpeg" {
+		t.Fatalf("expected image/jpeg, got %q", mimeType)
+	}
+	if !bytes.Contains(cleaned, []byte("JFIF\x00")) {
+		t.Fatal("expected APP0 JFIF segment to be preserved")
+	}
+	for _, forbidden := range []string{
+		"Exif",
+		"GPS_LAT_39.9042",
+		"iPhone16Pro",
+		"SECRET_XMP_DATA",
+		"SECRET_ICC_PROFILE",
+		"SECRET_IPTC_DATA",
+		"SECRET_JPEG_COMMENT",
+		"TRAILING_SECRET_AFTER_EOI",
+	} {
+		if bytes.Contains(cleaned, []byte(forbidden)) {
+			t.Fatalf("sanitized JPEG still contains metadata %q", forbidden)
+		}
+	}
+
+	origImg, err := jpeg.Decode(bytes.NewReader(baseJPEG))
+	if err != nil {
+		t.Fatalf("decode original JPEG: %v", err)
+	}
+	cleanImg, err := jpeg.Decode(bytes.NewReader(cleaned))
+	if err != nil {
+		t.Fatalf("decode sanitized JPEG: %v", err)
+	}
+	if origImg.Bounds() != cleanImg.Bounds() {
+		t.Fatalf("bounds mismatch: orig=%v clean=%v", origImg.Bounds(), cleanImg.Bounds())
+	}
+	// Lossless container stripping preserves exact decoded pixels.
+	for y := 0; y < origImg.Bounds().Dy(); y++ {
+		for x := 0; x < origImg.Bounds().Dx(); x++ {
+			if origImg.At(x, y) != cleanImg.At(x, y) {
+				t.Fatalf("pixel mismatch at (%d,%d): orig=%v clean=%v", x, y, origImg.At(x, y), cleanImg.At(x, y))
+			}
+		}
+	}
+}
+
+func TestStripPNGMetadata_KeepsSafeDisplayChunksAndStripsAllMetadata(t *testing.T) {
+	img := image.NewNRGBA(image.Rect(0, 0, 16, 12))
+	for y := 0; y < 12; y++ {
+		for x := 0; x < 16; x++ {
+			img.SetNRGBA(x, y, color.NRGBA{R: uint8(x * 15), G: uint8(y * 20), B: 90, A: 255})
+		}
+	}
+	var base bytes.Buffer
+	if err := png.Encode(&base, img); err != nil {
+		t.Fatalf("png.Encode: %v", err)
+	}
+	raw := base.Bytes()
+
+	// Locate end of IHDR (8 signature + 4 len + 4 type + 13 data + 4 crc = 33).
+	ihdrEnd := 33
+	iendOffset := len(raw) - 12
+
+	var withMeta bytes.Buffer
+	withMeta.Write(raw[:ihdrEnd])
+	// Safe display ancillary chunks (must be kept).
+	withMeta.Write(makePNGChunkForTest("sRGB", []byte{0}))
+	withMeta.Write(makePNGChunkForTest("gAMA", []byte{0x00, 0x00, 0xB1, 0x8F}))
+	// Metadata chunks (must be stripped).
+	withMeta.Write(makePNGChunkForTest("iCCP", []byte("ICC\x00\x00SECRET_ICC")))
+	withMeta.Write(makePNGChunkForTest("pHYs", []byte{0, 0, 0x0B, 0x13, 0, 0, 0x0B, 0x13, 1}))
+	withMeta.Write(makePNGChunkForTest("tIME", []byte{0x07, 0xEA, 12, 27, 8, 30, 0}))
+	withMeta.Write(raw[ihdrEnd:iendOffset])
+	withMeta.Write(makePNGChunkForTest("tEXt", []byte("Author\x00SECRET_TEXT_GPS")))
+	withMeta.Write(makePNGChunkForTest("zTXt", []byte("Software\x00\x00SECRET_ZTXT")))
+	withMeta.Write(makePNGChunkForTest("iTXt", []byte("Comment\x00\x00\x00\x00\x00SECRET_ITXT")))
+	withMeta.Write(makePNGChunkForTest("eXIf", []byte("II*\x00SECRET_PNG_EXIF")))
+	withMeta.Write(raw[iendOffset:])
+	withMeta.WriteString("TRAILING_AFTER_IEND")
+
+	cleaned, mimeType, err := SanitizeImageBytes(withMeta.Bytes(), "image/png")
+	if err != nil {
+		t.Fatalf("SanitizeImageBytes(PNG) failed: %v", err)
+	}
+	if mimeType != "image/png" {
+		t.Fatalf("expected image/png, got %q", mimeType)
+	}
+	for _, kept := range []string{"IHDR", "sRGB", "gAMA", "IDAT", "IEND"} {
+		if !bytes.Contains(cleaned, []byte(kept)) {
+			t.Fatalf("expected safe PNG chunk %q to be preserved", kept)
+		}
+	}
+	for _, forbidden := range []string{
+		"iCCP", "pHYs", "tIME", "tEXt", "zTXt", "iTXt", "eXIf",
+		"SECRET_ICC", "SECRET_TEXT_GPS", "SECRET_ZTXT", "SECRET_ITXT", "SECRET_PNG_EXIF",
+		"TRAILING_AFTER_IEND",
+	} {
+		if bytes.Contains(cleaned, []byte(forbidden)) {
+			t.Fatalf("sanitized PNG still contains metadata %q", forbidden)
+		}
+	}
+
+	decoded, err := png.Decode(bytes.NewReader(cleaned))
+	if err != nil {
+		t.Fatalf("png.Decode(cleaned) failed: %v", err)
+	}
+	if decoded.Bounds().Dx() != 16 || decoded.Bounds().Dy() != 12 {
+		t.Fatalf("expected 16x12 PNG, got %v", decoded.Bounds())
+	}
+	for y := 0; y < 12; y++ {
+		for x := 0; x < 16; x++ {
+			r1, g1, b1, a1 := decoded.At(x, y).RGBA()
+			r2, g2, b2, a2 := img.At(x, y).RGBA()
+			if r1 != r2 || g1 != g2 || b1 != b2 || a1 != a2 {
+				t.Fatalf("pixel mismatch at (%d,%d): got (%d,%d,%d,%d) want (%d,%d,%d,%d)", x, y, r1, g1, b1, a1, r2, g2, b2, a2)
+			}
+		}
+	}
+}
+
+func TestStripContainers_RejectsTruncatedAndMalformedInputs(t *testing.T) {
+	validJPEG := buildJPEGWithExifOrientationAndGPS(t, 16, 16, 1)
+	validPNG := buildPNGWithMetadataChunks(t, 8, 8)
+
+	malformedJPEGs := []struct {
+		name string
+		data []byte
+	}{
+		{"truncated_before_eoi", validJPEG[:len(validJPEG)-4]},
+		{"missing_eoi_truncated_scan", validJPEG[:len(validJPEG)-2]},
+		{"bad_segment_length_overflow", []byte{0xFF, 0xD8, 0xFF, 0xE0, 0xFF, 0xFF, 0x00, 0x00}},
+		{"bad_segment_length_lt2", []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x01, 0xFF, 0xD9}},
+		{"missing_sof_and_sos", []byte{0xFF, 0xD8, 0xFF, 0xD9}},
+		{"sos_before_sof", []byte{0xFF, 0xD8, 0xFF, 0xDA, 0x00, 0x02, 0x00, 0xFF, 0xD9}},
+		{"non_ff_alignment", []byte{0xFF, 0xD8, 0x00, 0x01, 0xFF, 0xD9}},
+	}
+	for _, tc := range malformedJPEGs {
+		t.Run("JPEG_"+tc.name, func(t *testing.T) {
+			if _, err := stripJPEGMetadata(tc.data); err == nil {
+				t.Fatalf("expected error from stripJPEGMetadata(%s), got nil", tc.name)
+			}
+			_, _, err := SanitizeImageBytes(tc.data, "image/jpeg")
+			appErr, ok := errors.AsType[*apierror.AppError](err)
+			if !ok || appErr.Status != http.StatusBadRequest || appErr.Code != "INVALID_IMAGE_FORMAT" {
+				t.Fatalf("expected 400 INVALID_IMAGE_FORMAT for %s, got %v", tc.name, err)
+			}
+		})
+	}
+
+	// Build malformed PNGs.
+	noIEND := validPNG[:len(validPNG)-12]
+	truncatedChunk := validPNG[:len(validPNG)-6]
+	noIDAT := append(append([]byte(nil), validPNG[:33]...), makePNGChunkForTest("IEND", nil)...)
+	nonEmptyIEND := append(append([]byte(nil), validPNG[:len(validPNG)-12]...), makePNGChunkForTest("IEND", []byte{1})...)
+	unknownCritical := append(append(append([]byte(nil), validPNG[:33]...), makePNGChunkForTest("XCRIT"[:4], []byte{1, 2})...), validPNG[33:]...)
+	overflowChunkLen := append(append([]byte(nil), validPNG[:33]...), []byte{0x80, 0x00, 0x00, 0x01, 't', 'E', 'X', 't', 0, 0, 0, 0}...)
+
+	malformedPNGs := []struct {
+		name string
+		data []byte
+	}{
+		{"missing_iend", noIEND},
+		{"truncated_chunk", truncatedChunk},
+		{"missing_idat", noIDAT},
+		{"non_empty_iend", nonEmptyIEND},
+		{"unknown_critical_chunk", unknownCritical},
+		{"overflow_chunk_len", overflowChunkLen},
+	}
+	for _, tc := range malformedPNGs {
+		t.Run("PNG_"+tc.name, func(t *testing.T) {
+			if _, err := stripPNGMetadata(tc.data); err == nil {
+				t.Fatalf("expected error from stripPNGMetadata(%s), got nil", tc.name)
+			}
+			_, _, err := SanitizeImageBytes(tc.data, "image/png")
+			appErr, ok := errors.AsType[*apierror.AppError](err)
+			if !ok || appErr.Status != http.StatusBadRequest || appErr.Code != "INVALID_IMAGE_FORMAT" {
+				t.Fatalf("expected 400 INVALID_IMAGE_FORMAT for %s, got %v", tc.name, err)
+			}
+		})
+	}
+}
+
+func referenceOrientPixel(w, h, x, y, orientation int) (dx, dy int) {
+	switch orientation {
+	case 2:
+		return w - 1 - x, y
+	case 3:
+		return w - 1 - x, h - 1 - y
+	case 4:
+		return x, h - 1 - y
+	case 5:
+		return y, x
+	case 6:
+		return h - 1 - y, x
+	case 7:
+		return h - 1 - y, w - 1 - x
+	case 8:
+		return y, w - 1 - x
+	default:
+		return x, y
+	}
+}
+
+func TestApplyExifOrientation_AllOrientationsAndConcreteTypes(t *testing.T) {
+	// Test all orientations 2..8 for *image.Gray, *image.NRGBA, *image.RGBA, and all 6 *image.YCbCr subsample ratios.
+	t.Run("Gray_NRGBA_RGBA", func(t *testing.T) {
+		w, h := 11, 7 // odd dimensions
+		gray := image.NewGray(image.Rect(0, 0, w, h))
+		nrgba := image.NewNRGBA(image.Rect(0, 0, w, h))
+		rgba := image.NewRGBA(image.Rect(0, 0, w, h))
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				v := uint8((y*w + x) & 0xFF)
+				gray.SetGray(x, y, color.Gray{Y: v})
+				nrgba.SetNRGBA(x, y, color.NRGBA{R: v, G: uint8(x * 17), B: uint8(y * 23), A: 200})
+				rgba.SetRGBA(x, y, color.RGBA{R: v, G: uint8(x * 13), B: uint8(y * 19), A: 255})
+			}
+		}
+
+		for orient := 2; orient <= 8; orient++ {
+			outGray := applyExifOrientation(gray, orient)
+			if _, ok := outGray.(*image.Gray); !ok {
+				t.Fatalf("orient=%d: expected *image.Gray, got %T", orient, outGray)
+			}
+			outNRGBA := applyExifOrientation(nrgba, orient)
+			if _, ok := outNRGBA.(*image.NRGBA); !ok {
+				t.Fatalf("orient=%d: expected *image.NRGBA, got %T", orient, outNRGBA)
+			}
+			outRGBA := applyExifOrientation(rgba, orient)
+			if _, ok := outRGBA.(*image.RGBA); !ok {
+				t.Fatalf("orient=%d: expected *image.RGBA, got %T", orient, outRGBA)
+			}
+
+			for y := 0; y < h; y++ {
+				for x := 0; x < w; x++ {
+					dx, dy := referenceOrientPixel(w, h, x, y, orient)
+					if outGray.At(dx, dy) != gray.At(x, y) {
+						t.Fatalf("Gray orient=%d mismatch at (%d,%d)->(%d,%d)", orient, x, y, dx, dy)
+					}
+					if outNRGBA.At(dx, dy) != nrgba.At(x, y) {
+						t.Fatalf("NRGBA orient=%d mismatch at (%d,%d)->(%d,%d)", orient, x, y, dx, dy)
+					}
+					if outRGBA.At(dx, dy) != rgba.At(x, y) {
+						t.Fatalf("RGBA orient=%d mismatch at (%d,%d)->(%d,%d)", orient, x, y, dx, dy)
+					}
+				}
+			}
+		}
+	})
+
+	ratios := []struct {
+		name  string
+		ratio image.YCbCrSubsampleRatio
+		w, h  int
+	}{
+		{"444_odd", image.YCbCrSubsampleRatio444, 11, 7},
+		{"422_even", image.YCbCrSubsampleRatio422, 12, 8},
+		{"422_odd", image.YCbCrSubsampleRatio422, 11, 7},
+		{"420_even", image.YCbCrSubsampleRatio420, 12, 8},
+		{"420_odd", image.YCbCrSubsampleRatio420, 11, 7},
+		{"440_even", image.YCbCrSubsampleRatio440, 12, 8},
+		{"411_even", image.YCbCrSubsampleRatio411, 16, 8},
+		{"410_even", image.YCbCrSubsampleRatio410, 16, 8},
+	}
+
+	for _, rc := range ratios {
+		t.Run("YCbCr_"+rc.name, func(t *testing.T) {
+			src := image.NewYCbCr(image.Rect(0, 0, rc.w, rc.h), rc.ratio)
+			for y := 0; y < rc.h; y++ {
+				for x := 0; x < rc.w; x++ {
+					src.Y[src.YOffset(x, y)] = uint8((y*rc.w + x) & 0xFF)
+				}
+			}
+			// Fill distinct chroma values per 4x2 block so subsampling alignments are testable.
+			for y := 0; y < rc.h; y++ {
+				for x := 0; x < rc.w; x++ {
+					ci := src.COffset(x, y)
+					src.Cb[ci] = uint8(60 + (x/4)*20)
+					src.Cr[ci] = uint8(90 + (y/2)*25)
+				}
+			}
+
+			for orient := 2; orient <= 8; orient++ {
+				out := applyExifOrientation(src, orient)
+				dst, ok := out.(*image.YCbCr)
+				if !ok {
+					t.Fatalf("ratio=%s orient=%d: expected *image.YCbCr, got %T", rc.name, orient, out)
+				}
+				expW, expH := rc.w, rc.h
+				if orient >= 5 && orient <= 8 {
+					expW, expH = rc.h, rc.w
+				}
+				if dst.Bounds().Dx() != expW || dst.Bounds().Dy() != expH {
+					t.Fatalf("ratio=%s orient=%d: expected %dx%d, got %v", rc.name, orient, expW, expH, dst.Bounds())
+				}
+				// Luma must match pixel-for-pixel for every ratio and odd/even dimension.
+				for y := 0; y < rc.h; y++ {
+					for x := 0; x < rc.w; x++ {
+						dx, dy := referenceOrientPixel(rc.w, rc.h, x, y, orient)
+						if dst.Y[dst.YOffset(dx, dy)] != src.Y[src.YOffset(x, y)] {
+							t.Fatalf("ratio=%s orient=%d Y mismatch at (%d,%d)->(%d,%d)", rc.name, orient, x, y, dx, dy)
+						}
+					}
+				}
+				// Verify even-dimension chroma matches exactly.
+				if rc.w%4 == 0 && rc.h%2 == 0 {
+					for y := 0; y < rc.h; y++ {
+						for x := 0; x < rc.w; x++ {
+							dx, dy := referenceOrientPixel(rc.w, rc.h, x, y, orient)
+							dci := dst.COffset(dx, dy)
+							sci := src.COffset(x, y)
+							if dst.Cb[dci] != src.Cb[sci] || dst.Cr[dci] != src.Cr[sci] {
+								t.Fatalf("ratio=%s orient=%d chroma mismatch at (%d,%d)->(%d,%d)", rc.name, orient, x, y, dx, dy)
+							}
+						}
+					}
+				}
+			}
+		})
+	}
+
+	// End-to-end JPEG orientation 2..8 sanitization test.
+	t.Run("JPEG_EndToEnd_Orientations_2_to_8", func(t *testing.T) {
+		for orient := 2; orient <= 8; orient++ {
+			rawJPEG := buildJPEGWithExifOrientationAndGPS(t, 16, 8, orient)
+			cleaned, mimeType, err := SanitizeImageBytes(rawJPEG, "image/jpeg")
+			if err != nil || mimeType != "image/jpeg" {
+				t.Fatalf("orient=%d: SanitizeImageBytes failed: mime=%q err=%v", orient, mimeType, err)
+			}
+			if bytes.Contains(cleaned, []byte("GPS_LAT_39.9042")) || bytes.Contains(cleaned, []byte{0xFF, 0xE1}) {
+				t.Fatalf("orient=%d: sanitized JPEG still contains EXIF/GPS", orient)
+			}
+			decoded, err := jpeg.Decode(bytes.NewReader(cleaned))
+			if err != nil {
+				t.Fatalf("orient=%d: jpeg.Decode failed: %v", orient, err)
+			}
+			expW, expH := 16, 8
+			if orient >= 5 && orient <= 8 {
+				expW, expH = 8, 16
+			}
+			if decoded.Bounds().Dx() != expW || decoded.Bounds().Dy() != expH {
+				t.Fatalf("orient=%d: expected %dx%d, got %dx%d", orient, expW, expH, decoded.Bounds().Dx(), decoded.Bounds().Dy())
+			}
+		}
+	})
+}
+
+func TestSanitizeImageDataURL_HandlesEmbeddedCRLF(t *testing.T) {
+	rawPNG := buildPNGWithMetadataChunks(t, 4, 4)
+	b64 := base64.StdEncoding.EncodeToString(rawPNG)
+	// Insert CRLF line breaks in the middle of base64 payload.
+	withCRLF := "data:image/png;base64," + b64[:16] + "\r\n" + b64[16:32] + "\n" + b64[32:]
+	cleanedURL, err := SanitizeImageDataURL(withCRLF)
+	if err != nil {
+		t.Fatalf("SanitizeImageDataURL with CRLF failed: %v", err)
+	}
+	if !strings.HasPrefix(cleanedURL, "data:image/png;base64,") {
+		t.Fatalf("unexpected cleaned data URL prefix: %q", cleanedURL[:min(len(cleanedURL), 32)])
+	}
+	if strings.ContainsAny(cleanedURL, "\r\n") {
+		t.Fatal("cleaned data URL should not contain CR/LF")
+	}
+}
+

@@ -7,10 +7,12 @@ import (
 	"encoding/binary"
 	"fmt"
 	"image"
+	"image/color"
 	"image/jpeg"
-	"image/png"
+	_ "image/png"
 	"io"
 	"strings"
+	"unsafe"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 )
@@ -148,12 +150,47 @@ func readJPEGExifOrientation(raw []byte) int {
 
 // applyExifOrientation transforms decoded JPEG pixels to upright orientation (EXIF 1)
 // so stripping APP1/EXIF never rotates portrait homework/exam photos.
+// Concrete image types (*image.YCbCr, *image.Gray, *image.NRGBA, *image.RGBA) use direct
+// slice operations to avoid per-pixel color.Color interface boxing.
 func applyExifOrientation(src image.Image, orientation int) image.Image {
 	if orientation <= 1 || orientation > 8 {
 		return src
 	}
 	b := src.Bounds()
 	w, h := b.Dx(), b.Dy()
+	if w <= 0 || h <= 0 {
+		return src
+	}
+
+	switch img := src.(type) {
+	case *image.YCbCr:
+		return orientYCbCr(img, orientation)
+	case *image.Gray:
+		dstW, dstH := w, h
+		if orientation >= 5 && orientation <= 8 {
+			dstW, dstH = h, w
+		}
+		dst := image.NewGray(image.Rect(0, 0, dstW, dstH))
+		orientPlane1(img.Pix[img.PixOffset(b.Min.X, b.Min.Y):], img.Stride, dst.Pix, dst.Stride, w, h, orientation)
+		return dst
+	case *image.NRGBA:
+		dstW, dstH := w, h
+		if orientation >= 5 && orientation <= 8 {
+			dstW, dstH = h, w
+		}
+		dst := image.NewNRGBA(image.Rect(0, 0, dstW, dstH))
+		orientPlane4(img.Pix[img.PixOffset(b.Min.X, b.Min.Y):], img.Stride, dst.Pix, dst.Stride, w, h, orientation)
+		return dst
+	case *image.RGBA:
+		dstW, dstH := w, h
+		if orientation >= 5 && orientation <= 8 {
+			dstW, dstH = h, w
+		}
+		dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
+		orientPlane4(img.Pix[img.PixOffset(b.Min.X, b.Min.Y):], img.Stride, dst.Pix, dst.Stride, w, h, orientation)
+		return dst
+	}
+
 	var dst *image.NRGBA
 	if orientation >= 5 && orientation <= 8 {
 		dst = image.NewNRGBA(image.Rect(0, 0, h, w))
@@ -182,6 +219,524 @@ func applyExifOrientation(src image.Image, orientation int) image.Image {
 		}
 	}
 	return dst
+}
+
+func orientPlane1(src []byte, srcStride int, dst []byte, dstStride int, w, h, orientation int) {
+	switch orientation {
+	case 2: // Flip horizontal
+		for y := 0; y < h; y++ {
+			sRow := src[y*srcStride : y*srcStride+w]
+			dRow := dst[y*dstStride : y*dstStride+w]
+			for x := 0; x < w; x++ {
+				dRow[w-1-x] = sRow[x]
+			}
+		}
+	case 3: // Rotate 180
+		for y := 0; y < h; y++ {
+			sRow := src[y*srcStride : y*srcStride+w]
+			dRow := dst[(h-1-y)*dstStride : (h-1-y)*dstStride+w]
+			for x := 0; x < w; x++ {
+				dRow[w-1-x] = sRow[x]
+			}
+		}
+	case 4: // Flip vertical
+		for y := 0; y < h; y++ {
+			copy(dst[(h-1-y)*dstStride:(h-1-y)*dstStride+w], src[y*srcStride:y*srcStride+w])
+		}
+	case 5: // Transpose: (x, y) -> (y, x), dst is h x w
+		const tile = 32
+		for y0 := 0; y0 < h; y0 += tile {
+			yEnd := min(y0+tile, h)
+			for x0 := 0; x0 < w; x0 += tile {
+				xEnd := min(x0+tile, w)
+				for y := y0; y < yEnd; y++ {
+					sRow := src[y*srcStride:]
+					for x := x0; x < xEnd; x++ {
+						dst[x*dstStride+y] = sRow[x]
+					}
+				}
+			}
+		}
+	case 6: // Rotate 90 CW: (x, y) -> (h-1-y, x), dst is h x w
+		const tile = 32
+		for y0 := 0; y0 < h; y0 += tile {
+			yEnd := min(y0+tile, h)
+			for x0 := 0; x0 < w; x0 += tile {
+				xEnd := min(x0+tile, w)
+				for y := y0; y < yEnd; y++ {
+					sRow := src[y*srcStride:]
+					dx := h - 1 - y
+					for x := x0; x < xEnd; x++ {
+						dst[x*dstStride+dx] = sRow[x]
+					}
+				}
+			}
+		}
+	case 7: // Transverse: (x, y) -> (h-1-y, w-1-x), dst is h x w
+		const tile = 32
+		for y0 := 0; y0 < h; y0 += tile {
+			yEnd := min(y0+tile, h)
+			for x0 := 0; x0 < w; x0 += tile {
+				xEnd := min(x0+tile, w)
+				for y := y0; y < yEnd; y++ {
+					sRow := src[y*srcStride:]
+					dx := h - 1 - y
+					for x := x0; x < xEnd; x++ {
+						dst[(w-1-x)*dstStride+dx] = sRow[x]
+					}
+				}
+			}
+		}
+	case 8: // Rotate 270 CW (90 CCW): (x, y) -> (y, w-1-x), dst is h x w
+		const tile = 32
+		for y0 := 0; y0 < h; y0 += tile {
+			yEnd := min(y0+tile, h)
+			for x0 := 0; x0 < w; x0 += tile {
+				xEnd := min(x0+tile, w)
+				for y := y0; y < yEnd; y++ {
+					sRow := src[y*srcStride:]
+					for x := x0; x < xEnd; x++ {
+						dst[(w-1-x)*dstStride+y] = sRow[x]
+					}
+				}
+			}
+		}
+	}
+}
+
+func orientPlane4(src []byte, srcStride int, dst []byte, dstStride int, w, h, orientation int) {
+	switch orientation {
+	case 2: // Flip horizontal
+		for y := 0; y < h; y++ {
+			sRow := src[y*srcStride : y*srcStride+w*4]
+			dRow := dst[y*dstStride : y*dstStride+w*4]
+			for x := 0; x < w; x++ {
+				si := x * 4
+				di := (w - 1 - x) * 4
+				dRow[di] = sRow[si]
+				dRow[di+1] = sRow[si+1]
+				dRow[di+2] = sRow[si+2]
+				dRow[di+3] = sRow[si+3]
+			}
+		}
+	case 3: // Rotate 180
+		for y := 0; y < h; y++ {
+			sRow := src[y*srcStride : y*srcStride+w*4]
+			dRow := dst[(h-1-y)*dstStride : (h-1-y)*dstStride+w*4]
+			for x := 0; x < w; x++ {
+				si := x * 4
+				di := (w - 1 - x) * 4
+				dRow[di] = sRow[si]
+				dRow[di+1] = sRow[si+1]
+				dRow[di+2] = sRow[si+2]
+				dRow[di+3] = sRow[si+3]
+			}
+		}
+	case 4: // Flip vertical
+		for y := 0; y < h; y++ {
+			copy(dst[(h-1-y)*dstStride:(h-1-y)*dstStride+w*4], src[y*srcStride:y*srcStride+w*4])
+		}
+	case 5: // Transpose
+		for y := 0; y < h; y++ {
+			sRow := src[y*srcStride : y*srcStride+w*4]
+			y4 := y * 4
+			for x := 0; x < w; x++ {
+				si := x * 4
+				di := x*dstStride + y4
+				dst[di] = sRow[si]
+				dst[di+1] = sRow[si+1]
+				dst[di+2] = sRow[si+2]
+				dst[di+3] = sRow[si+3]
+			}
+		}
+	case 6: // Rotate 90 CW
+		for y := 0; y < h; y++ {
+			sRow := src[y*srcStride : y*srcStride+w*4]
+			dx4 := (h - 1 - y) * 4
+			for x := 0; x < w; x++ {
+				si := x * 4
+				di := x*dstStride + dx4
+				dst[di] = sRow[si]
+				dst[di+1] = sRow[si+1]
+				dst[di+2] = sRow[si+2]
+				dst[di+3] = sRow[si+3]
+			}
+		}
+	case 7: // Transverse
+		for y := 0; y < h; y++ {
+			sRow := src[y*srcStride : y*srcStride+w*4]
+			dx4 := (h - 1 - y) * 4
+			for x := 0; x < w; x++ {
+				si := x * 4
+				di := (w-1-x)*dstStride + dx4
+				dst[di] = sRow[si]
+				dst[di+1] = sRow[si+1]
+				dst[di+2] = sRow[si+2]
+				dst[di+3] = sRow[si+3]
+			}
+		}
+	case 8: // Rotate 270 CW (90 CCW)
+		for y := 0; y < h; y++ {
+			sRow := src[y*srcStride : y*srcStride+w*4]
+			y4 := y * 4
+			for x := 0; x < w; x++ {
+				si := x * 4
+				di := (w-1-x)*dstStride + y4
+				dst[di] = sRow[si]
+				dst[di+1] = sRow[si+1]
+				dst[di+2] = sRow[si+2]
+				dst[di+3] = sRow[si+3]
+			}
+		}
+	}
+}
+
+func yCbCrSubsampleShifts(ratio image.YCbCrSubsampleRatio) (xShift, yShift uint) {
+	switch ratio {
+	case image.YCbCrSubsampleRatio444:
+		return 0, 0
+	case image.YCbCrSubsampleRatio422:
+		return 1, 0
+	case image.YCbCrSubsampleRatio420:
+		return 1, 1
+	case image.YCbCrSubsampleRatio440:
+		return 0, 1
+	case image.YCbCrSubsampleRatio411:
+		return 2, 0
+	case image.YCbCrSubsampleRatio410:
+		return 2, 1
+	default:
+		return 0, 0
+	}
+}
+
+func rotatedYCbCrSubsampleRatio(ratio image.YCbCrSubsampleRatio, swapAxes bool) image.YCbCrSubsampleRatio {
+	if !swapAxes {
+		return ratio
+	}
+	switch ratio {
+	case image.YCbCrSubsampleRatio444:
+		return image.YCbCrSubsampleRatio444
+	case image.YCbCrSubsampleRatio422:
+		return image.YCbCrSubsampleRatio440
+	case image.YCbCrSubsampleRatio440:
+		return image.YCbCrSubsampleRatio422
+	case image.YCbCrSubsampleRatio420:
+		return image.YCbCrSubsampleRatio420
+	case image.YCbCrSubsampleRatio411:
+		return image.YCbCrSubsampleRatio444
+	case image.YCbCrSubsampleRatio410:
+		return image.YCbCrSubsampleRatio422
+	default:
+		return image.YCbCrSubsampleRatio444
+	}
+}
+
+func orientYCbCr(src *image.YCbCr, orientation int) *image.YCbCr {
+	b := src.Bounds()
+	w, h := b.Dx(), b.Dy()
+	swapAxes := orientation >= 5 && orientation <= 8
+	dstW, dstH := w, h
+	if swapAxes {
+		dstW, dstH = h, w
+	}
+	dstRatio := rotatedYCbCrSubsampleRatio(src.SubsampleRatio, swapAxes)
+	dst := image.NewYCbCr(image.Rect(0, 0, dstW, dstH), dstRatio)
+
+	orientPlane1(src.Y[src.YOffset(b.Min.X, b.Min.Y):], src.YStride, dst.Y, dst.YStride, w, h, orientation)
+
+	dstXShift, dstYShift := yCbCrSubsampleShifts(dstRatio)
+	dstCW := dst.CStride
+	if dstCW == 0 {
+		return dst
+	}
+	dstCH := len(dst.Cb) / dstCW
+	minX, minY := b.Min.X, b.Min.Y
+
+	switch orientation {
+	case 2: // Flip horizontal: sx = w-1-dx, sy = dy
+		for dcy := 0; dcy < dstCH; dcy++ {
+			sy := minY + (dcy << dstYShift)
+			dRow := dcy * dstCW
+			for dcx := 0; dcx < dstCW; dcx++ {
+				sx := minX + (w - 1 - (dcx << dstXShift))
+				si := src.COffset(sx, sy)
+				dst.Cb[dRow+dcx] = src.Cb[si]
+				dst.Cr[dRow+dcx] = src.Cr[si]
+			}
+		}
+	case 3: // Rotate 180: sx = w-1-dx, sy = h-1-dy
+		for dcy := 0; dcy < dstCH; dcy++ {
+			sy := minY + (h - 1 - (dcy << dstYShift))
+			dRow := dcy * dstCW
+			for dcx := 0; dcx < dstCW; dcx++ {
+				sx := minX + (w - 1 - (dcx << dstXShift))
+				si := src.COffset(sx, sy)
+				dst.Cb[dRow+dcx] = src.Cb[si]
+				dst.Cr[dRow+dcx] = src.Cr[si]
+			}
+		}
+	case 4: // Flip vertical: sx = dx, sy = h-1-dy
+		for dcy := 0; dcy < dstCH; dcy++ {
+			sy := minY + (h - 1 - (dcy << dstYShift))
+			dRow := dcy * dstCW
+			for dcx := 0; dcx < dstCW; dcx++ {
+				sx := minX + (dcx << dstXShift)
+				si := src.COffset(sx, sy)
+				dst.Cb[dRow+dcx] = src.Cb[si]
+				dst.Cr[dRow+dcx] = src.Cr[si]
+			}
+		}
+	case 5: // Transpose: sx = dy, sy = dx
+		for dcy := 0; dcy < dstCH; dcy++ {
+			sx := minX + (dcy << dstYShift)
+			dRow := dcy * dstCW
+			for dcx := 0; dcx < dstCW; dcx++ {
+				sy := minY + (dcx << dstXShift)
+				si := src.COffset(sx, sy)
+				dst.Cb[dRow+dcx] = src.Cb[si]
+				dst.Cr[dRow+dcx] = src.Cr[si]
+			}
+		}
+	case 6: // Rotate 90 CW: sx = dy, sy = h-1-dx
+		for dcy := 0; dcy < dstCH; dcy++ {
+			sx := minX + (dcy << dstYShift)
+			dRow := dcy * dstCW
+			for dcx := 0; dcx < dstCW; dcx++ {
+				sy := minY + (h - 1 - (dcx << dstXShift))
+				si := src.COffset(sx, sy)
+				dst.Cb[dRow+dcx] = src.Cb[si]
+				dst.Cr[dRow+dcx] = src.Cr[si]
+			}
+		}
+	case 7: // Transverse: sx = w-1-dy, sy = h-1-dx
+		for dcy := 0; dcy < dstCH; dcy++ {
+			sx := minX + (w - 1 - (dcy << dstYShift))
+			dRow := dcy * dstCW
+			for dcx := 0; dcx < dstCW; dcx++ {
+				sy := minY + (h - 1 - (dcx << dstXShift))
+				si := src.COffset(sx, sy)
+				dst.Cb[dRow+dcx] = src.Cb[si]
+				dst.Cr[dRow+dcx] = src.Cr[si]
+			}
+		}
+	case 8: // Rotate 270 CW (90 CCW): sx = w-1-dy, sy = dx
+		for dcy := 0; dcy < dstCH; dcy++ {
+			sx := minX + (w - 1 - (dcy << dstYShift))
+			dRow := dcy * dstCW
+			for dcx := 0; dcx < dstCW; dcx++ {
+				sy := minY + (dcx << dstXShift)
+				si := src.COffset(sx, sy)
+				dst.Cb[dRow+dcx] = src.Cb[si]
+				dst.Cr[dRow+dcx] = src.Cr[si]
+			}
+		}
+	}
+	return dst
+}
+
+// stripJPEGMetadata parses a JPEG container stream without pixel decoding/re-encoding,
+// retaining only essential decode segments (SOI, APP0/JFIF, DQT, DHT, DRI, DNL, SOF*,
+// SOS + entropy-coded scan data, and EOI) and stripping all APP1–APP15 (EXIF/GPS/XMP/IPTC/ICC),
+// COM comment segments, and any trailing bytes after EOI.
+func stripJPEGMetadata(raw []byte) ([]byte, error) {
+	if len(raw) < 4 || raw[0] != 0xFF || raw[1] != 0xD8 {
+		return nil, invalidImageFormatError()
+	}
+
+	out := make([]byte, 0, len(raw))
+	out = append(out, 0xFF, 0xD8)
+
+	pos := 2
+	hasSOF := false
+	hasSOS := false
+	hasEOI := false
+
+	for pos < len(raw) {
+		if raw[pos] != 0xFF {
+			return nil, invalidImageFormatError()
+		}
+		for pos < len(raw) && raw[pos] == 0xFF {
+			pos++
+		}
+		if pos >= len(raw) {
+			return nil, invalidImageFormatError()
+		}
+		marker := raw[pos]
+		pos++
+
+		if marker == 0xD9 { // EOI
+			out = append(out, 0xFF, 0xD9)
+			hasEOI = true
+			break
+		}
+		if marker == 0x00 || marker == 0xD8 {
+			return nil, invalidImageFormatError()
+		}
+		if marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7) {
+			continue
+		}
+
+		if pos+2 > len(raw) {
+			return nil, invalidImageFormatError()
+		}
+		segLen := int(binary.BigEndian.Uint16(raw[pos : pos+2]))
+		if segLen < 2 || pos+segLen > len(raw) {
+			return nil, invalidImageFormatError()
+		}
+		segEnd := pos + segLen
+
+		switch {
+		case marker == 0xE0: // APP0 (JFIF)
+			out = append(out, 0xFF, marker)
+			out = append(out, raw[pos:segEnd]...)
+			pos = segEnd
+		case marker >= 0xE1 && marker <= 0xEF: // APP1..APP15 (EXIF/GPS/XMP/IPTC/ICC)
+			pos = segEnd
+		case marker == 0xFE: // COM
+			pos = segEnd
+		case marker == 0xDB || marker == 0xC4 || marker == 0xDD || marker == 0xDC: // DQT, DHT, DRI, DNL
+			out = append(out, 0xFF, marker)
+			out = append(out, raw[pos:segEnd]...)
+			pos = segEnd
+		case marker >= 0xC0 && marker <= 0xCF && marker != 0xC8 && marker != 0xCC: // SOF*
+			hasSOF = true
+			out = append(out, 0xFF, marker)
+			out = append(out, raw[pos:segEnd]...)
+			pos = segEnd
+		case marker == 0xDA: // SOS
+			if !hasSOF {
+				return nil, invalidImageFormatError()
+			}
+			hasSOS = true
+			out = append(out, 0xFF, marker)
+			out = append(out, raw[pos:segEnd]...)
+			pos = segEnd
+
+			scanStart := pos
+			foundNextMarker := false
+			for pos < len(raw) {
+				idx := bytes.IndexByte(raw[pos:], 0xFF)
+				if idx < 0 {
+					return nil, invalidImageFormatError()
+				}
+				pos += idx
+				if pos+1 >= len(raw) {
+					return nil, invalidImageFormatError()
+				}
+				next := raw[pos+1]
+				if next == 0x00 || (next >= 0xD0 && next <= 0xD7) {
+					pos += 2
+					continue
+				}
+				if next == 0xFF {
+					mPos := pos + 1
+					for mPos < len(raw) && raw[mPos] == 0xFF {
+						mPos++
+					}
+					if mPos >= len(raw) {
+						return nil, invalidImageFormatError()
+					}
+					m := raw[mPos]
+					if m == 0x00 || (m >= 0xD0 && m <= 0xD7) {
+						pos = mPos + 1
+						continue
+					}
+					foundNextMarker = true
+					break
+				}
+				foundNextMarker = true
+				break
+			}
+			if !foundNextMarker {
+				return nil, invalidImageFormatError()
+			}
+			out = append(out, raw[scanStart:pos]...)
+		default:
+			pos = segEnd
+		}
+	}
+
+	if !hasSOF || !hasSOS || !hasEOI {
+		return nil, invalidImageFormatError()
+	}
+	return out, nil
+}
+
+var pngSignature = []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A}
+
+// stripPNGMetadata parses a PNG container stream without pixel decoding/re-encoding,
+// retaining only critical image chunks (IHDR, PLTE, IDAT, IEND) and safe display ancillary
+// chunks (tRNS, gAMA, sRGB), while stripping all metadata chunks (eXIf, tEXt, zTXt, iTXt,
+// iCCP, pHYs, tIME, etc.) and trailing bytes after IEND.
+func stripPNGMetadata(raw []byte) ([]byte, error) {
+	if len(raw) < 33 || !bytes.Equal(raw[:8], pngSignature) {
+		return nil, invalidImageFormatError()
+	}
+
+	out := make([]byte, 0, len(raw))
+	out = append(out, raw[:8]...)
+
+	pos := 8
+	hasIHDR := false
+	hasIDAT := false
+	hasIEND := false
+
+	for pos < len(raw) {
+		if pos+12 > len(raw) {
+			return nil, invalidImageFormatError()
+		}
+		chunkLen := binary.BigEndian.Uint32(raw[pos : pos+4])
+		if chunkLen > 0x7FFFFFFF || int64(pos)+12+int64(chunkLen) > int64(len(raw)) {
+			return nil, invalidImageFormatError()
+		}
+		chunkEnd := pos + 12 + int(chunkLen)
+		chunkType := raw[pos+4 : pos+8]
+
+		if !hasIHDR {
+			if string(chunkType) != "IHDR" || chunkLen != 13 {
+				return nil, invalidImageFormatError()
+			}
+			w := int(binary.BigEndian.Uint32(raw[pos+8 : pos+12]))
+			h := int(binary.BigEndian.Uint32(raw[pos+12 : pos+16]))
+			if err := validateImageDimensions(w, h); err != nil {
+				return nil, err
+			}
+			hasIHDR = true
+			out = append(out, raw[pos:chunkEnd]...)
+			pos = chunkEnd
+			continue
+		}
+
+		switch string(chunkType) {
+		case "IHDR":
+			return nil, invalidImageFormatError()
+		case "PLTE", "tRNS", "gAMA", "sRGB":
+			out = append(out, raw[pos:chunkEnd]...)
+		case "IDAT":
+			hasIDAT = true
+			out = append(out, raw[pos:chunkEnd]...)
+		case "IEND":
+			if chunkLen != 0 {
+				return nil, invalidImageFormatError()
+			}
+			hasIEND = true
+			out = append(out, raw[pos:chunkEnd]...)
+			pos = chunkEnd
+			goto done
+		default:
+			if chunkType[0]&0x20 == 0 {
+				return nil, invalidImageFormatError()
+			}
+		}
+		pos = chunkEnd
+	}
+
+done:
+	if !hasIHDR || !hasIDAT || !hasIEND {
+		return nil, invalidImageFormatError()
+	}
+	return out, nil
 }
 
 // stripWebPMetadata parses a WebP RIFF container, removes EXIF/XMP/ICCP chunks,
@@ -290,6 +845,13 @@ func SanitizeImageBytes(raw []byte, mimeType string) ([]byte, string, error) {
 			return nil, "", err
 		}
 		orient := readJPEGExifOrientation(raw)
+		if orient == 1 && cfg.ColorModel != color.CMYKModel {
+			cleaned, err := stripJPEGMetadata(raw)
+			if err != nil {
+				return nil, "", err
+			}
+			return cleaned, "image/jpeg", nil
+		}
 		img, err := jpeg.Decode(bytes.NewReader(raw))
 		if err != nil {
 			return nil, "", invalidImageFormatError()
@@ -309,15 +871,11 @@ func SanitizeImageBytes(raw []byte, mimeType string) ([]byte, string, error) {
 		if err := validateImageDimensions(cfg.Width, cfg.Height); err != nil {
 			return nil, "", err
 		}
-		img, err := png.Decode(bytes.NewReader(raw))
+		cleaned, err := stripPNGMetadata(raw)
 		if err != nil {
-			return nil, "", invalidImageFormatError()
+			return nil, "", err
 		}
-		var out bytes.Buffer
-		if err := png.Encode(&out, img); err != nil {
-			return nil, "", invalidImageFormatError()
-		}
-		return out.Bytes(), "image/png", nil
+		return cleaned, "image/png", nil
 
 	case "image/webp":
 		cleaned, err := stripWebPMetadata(raw)
@@ -345,7 +903,7 @@ func SanitizeImageDataURL(dataURL string) (string, error) {
 	if !ok || !isAllowedChatImageMIME(mimeType) {
 		return "", invalidImageFormatError()
 	}
-	raw, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(strings.ReplaceAll(b64Data, "\n", ""), "\r", ""))
+	raw, err := base64.StdEncoding.DecodeString(b64Data)
 	if err != nil || len(raw) == 0 {
 		return "", invalidImageFormatError()
 	}
@@ -353,11 +911,17 @@ func SanitizeImageDataURL(dataURL string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	out := fmt.Sprintf("data:%s;base64,%s", cleanMIME, base64.StdEncoding.EncodeToString(cleaned))
-	if len(out) > MaxChatImageDataURLBytes {
+	prefixLen := len("data:") + len(cleanMIME) + len(";base64,")
+	totalLen := prefixLen + base64.StdEncoding.EncodedLen(len(cleaned))
+	if totalLen > MaxChatImageDataURLBytes {
 		return "", apierror.BadRequest("IMAGE_TOO_LARGE", "图片附件体积超过上限（最大支持 4MB 原图 / 6MB 编码数据），请压缩后重试。")
 	}
-	return out, nil
+	buf := make([]byte, totalLen)
+	n := copy(buf, "data:")
+	n += copy(buf[n:], cleanMIME)
+	n += copy(buf[n:], ";base64,")
+	base64.StdEncoding.Encode(buf[n:], cleaned)
+	return unsafe.String(unsafe.SliceData(buf), len(buf)), nil
 }
 
 // ValidateChatImageDataURL validates that dataURL is a valid PNG/JPEG/WebP base64 data URL
