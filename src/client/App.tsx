@@ -51,7 +51,7 @@ import { Desk } from "@/components/ui/desk";
 import { Paper } from "@/components/ui/paper";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Toaster, toast } from "@/components/ui/sonner";
-import { AppShell, type ShellNavItem } from "@/features/shell/AppShell";
+import { AppShell, type ShellCommandGroup, type ShellNavItem } from "@/features/shell/AppShell";
 import {
   AGENT_WORKSPACE_ACTION_EVENT,
   type AgentWorkspaceActionEventDetail,
@@ -139,6 +139,7 @@ function AppContent() {
   const [loadingWorkspace, setLoadingWorkspace] = useState(false);
   const [activeTab, setActiveTab] = useState("overview");
   const [unreadMessages, setUnreadMessages] = useState(0);
+  const [teacherCommandGroups, setTeacherCommandGroups] = useState<ShellCommandGroup[]>([]);
   const [notificationFocus, setNotificationFocus] = useState<{
     targetEntityId: string | null;
     category?: string | null;
@@ -468,6 +469,7 @@ function AppContent() {
             onLogoutAll={handleLogoutAllSync}
             onRefresh={handleRefreshCurrentWorkspace}
             isRefreshing={loadingWorkspace}
+            commandGroups={role === "teacher" ? teacherCommandGroups : undefined}
           >
             <Suspense fallback={<WorkbenchFallback />}>
               {role === "student" ? (
@@ -518,6 +520,7 @@ function AppContent() {
                     activeTab={activeTab}
                     onSelectTab={setActiveTab}
                     onRefreshWorkspace={handleRefreshCurrentWorkspace}
+                    onCommandGroupsChange={setTeacherCommandGroups}
                   />
                 </ErrorBoundary>
               )}

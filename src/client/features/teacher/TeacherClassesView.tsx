@@ -17,6 +17,7 @@ import {
   Trash2,
   UserPlus,
   Users,
+  X,
 } from "lucide-react";
 import type {
   ClassStudentSummary,
@@ -68,6 +69,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -124,6 +126,9 @@ export interface TeacherClassesViewProps {
   currentUserId?: string;
   onNavigateTab?: (tab: TeacherTabId) => void;
   onRefreshWorkspace?: () => void;
+  initialSearchQuery?: string | null;
+  initialAction?: "create-study-group" | null;
+  onClearInitialAction?: () => void;
 }
 
 const STAGE_LABELS: Record<K12Stage, string> = {
@@ -145,6 +150,9 @@ export function TeacherClassesView({
   currentUserId,
   onNavigateTab,
   onRefreshWorkspace,
+  initialSearchQuery,
+  initialAction,
+  onClearInitialAction,
 }: TeacherClassesViewProps) {
   const { guardWrite } = useSandboxWriteGuard();
   const [statusFilter, setStatusFilter] = useState<ClassStatusFilter>("active");
@@ -204,10 +212,13 @@ export function TeacherClassesView({
   const [newTeacherRole, setNewTeacherRole] = useState<ClassTeacherRole>("subject_teacher");
   const [newTeacherSubject, setNewTeacherSubject] = useState("");
 
-  // Study Group Dialog
-  const [groupDialogOpen, setGroupDialogOpen] = useState(false);
+  // Study Group inline panel + explicit member selection (no hardcoded slice)
+  const [selectedStudentIds, setSelectedStudentIds] = useState<string[]>([]);
+  const [groupPanelOpen, setGroupPanelOpen] = useState(false);
   const [newGroupName, setNewGroupName] = useState("");
   const [newGroupTier, setNewGroupTier] = useState("基础夯实");
+  const [groupMemberIds, setGroupMemberIds] = useState<string[]>([]);
+  const [groupMemberSearch, setGroupMemberSearch] = useState("");
 
   const activeClass = useMemo(
     () => classes.find((c) => c.id === selectedClassId) ?? classes[0] ?? null,
@@ -256,10 +267,28 @@ export function TeacherClassesView({
   }, []);
 
   useEffect(() => {
+    setSelectedStudentIds([]);
+    setGroupMemberIds([]);
+    setGroupPanelOpen(false);
+    setInviteOpen(false);
+    setAccountCardsOpen(false);
     if (activeClass?.id) {
       void loadRoster(activeClass.id);
     }
   }, [activeClass?.id, loadRoster]);
+
+  useEffect(() => {
+    if (!initialSearchQuery && !initialAction) return;
+    if (initialSearchQuery) {
+      setSearchQuery(initialSearchQuery);
+    }
+    if (initialAction === "create-study-group") {
+      setGroupMemberIds(selectedStudentIds);
+      setGroupMemberSearch("");
+      setGroupPanelOpen(true);
+    }
+    onClearInitialAction?.();
+  }, [initialAction, initialSearchQuery, onClearInitialAction, selectedStudentIds]);
 
   const filteredStudents = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -271,6 +300,48 @@ export function TeacherClassesView({
         (s.studentNo && s.studentNo.toLowerCase().includes(q)),
     );
   }, [students, searchQuery]);
+
+  const filteredGroupCandidates = useMemo(() => {
+    const q = groupMemberSearch.trim().toLowerCase();
+    if (!q) return students;
+    return students.filter(
+      (s) =>
+        s.displayName.toLowerCase().includes(q) ||
+        (s.studentNo && s.studentNo.toLowerCase().includes(q)),
+    );
+  }, [students, groupMemberSearch]);
+
+  const allFilteredSelected =
+    filteredStudents.length > 0 &&
+    filteredStudents.every((s) => selectedStudentIds.includes(s.studentId));
+
+  const toggleSelectAllFiltered = (checked: boolean) => {
+    const filteredIds = filteredStudents.map((s) => s.studentId);
+    if (checked) {
+      setSelectedStudentIds((prev) => Array.from(new Set([...prev, ...filteredIds])));
+    } else {
+      const removeSet = new Set(filteredIds);
+      setSelectedStudentIds((prev) => prev.filter((id) => !removeSet.has(id)));
+    }
+  };
+
+  const toggleRowStudentSelection = (studentId: string, checked: boolean) => {
+    setSelectedStudentIds((prev) =>
+      checked ? (prev.includes(studentId) ? prev : [...prev, studentId]) : prev.filter((id) => id !== studentId),
+    );
+  };
+
+  const toggleGroupMemberSelection = (studentId: string, checked: boolean) => {
+    setGroupMemberIds((prev) =>
+      checked ? (prev.includes(studentId) ? prev : [...prev, studentId]) : prev.filter((id) => id !== studentId),
+    );
+  };
+
+  const openStudyGroupPanel = (preselectedIds?: string[]) => {
+    setGroupMemberIds(preselectedIds ? [...preselectedIds] : [...selectedStudentIds]);
+    setGroupMemberSearch("");
+    setGroupPanelOpen(true);
+  };
 
   const studentGroupMap = useMemo(() => {
     const map = new Map<string, string[]>();
@@ -616,15 +687,21 @@ export function TeacherClassesView({
       toast.error("请输入学习小组名称");
       return;
     }
+    if (groupMemberIds.length === 0) {
+      toast.error("请至少选择 1 名学生加入分层小组");
+      return;
+    }
     try {
       await createClassStudyGroup(activeClass.id, {
         name: `${newGroupTier} · ${newGroupName.trim()}`,
         tier: newGroupTier === "基础夯实" ? "foundation" : newGroupTier === "拔尖挑战" ? "challenge" : "standard",
-        studentIds: students.slice(0, 3).map((s) => s.studentId),
+        studentIds: groupMemberIds,
       });
-      toast.success("已创建分层小组");
+      toast.success(`已创建分层小组（${groupMemberIds.length} 名成员）`);
       setNewGroupName("");
-      setGroupDialogOpen(false);
+      setGroupMemberIds([]);
+      setSelectedStudentIds([]);
+      setGroupPanelOpen(false);
       await loadRoster(activeClass.id);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "创建学习小组失败");
@@ -661,8 +738,14 @@ export function TeacherClassesView({
                 <Button
                   type="button"
                   size="sm"
-                  variant="outline"
-                  onClick={() => void openInviteDialog(activeClass)}
+                  variant={inviteOpen ? "secondary" : "outline"}
+                  onClick={() => {
+                    if (inviteOpen) {
+                      setInviteOpen(false);
+                    } else {
+                      void openInviteDialog(activeClass);
+                    }
+                  }}
                 >
                   <QrCode className="size-4" />
                   <span>邀请码与二维码</span>
@@ -680,6 +763,99 @@ export function TeacherClassesView({
             ) : null}
           </div>
         </div>
+
+        {/* 原位展开：班级邀请码与扫码入班面板（收拢低频只读弹窗） */}
+        {inviteOpen && activeClass ? (
+          <Paper
+            stock="slip"
+            edge="cut"
+            tilt={false}
+            seed={`invite-inline-${activeClass.id}`}
+            data-testid="class-invite-inline-panel"
+            className="mt-4 space-y-3 p-4"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <p className="font-hand text-base font-bold text-ink">
+                  班级邀请码与扫码入班 · {activeClass.className}
+                </p>
+                <p className="text-xs text-ink-muted">
+                  投影二维码或复制邀请码发给学生，也可一键为全班生成家长绑定码。
+                </p>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                aria-label="收起邀请码面板"
+                onClick={() => setInviteOpen(false)}
+              >
+                <X className="size-4" />
+              </Button>
+            </div>
+            <div className="flex flex-wrap items-center gap-5">
+              {qrData ? (
+                <Paper stock="paper" seed="invite-qr-paper" className="shrink-0 p-3">
+                  <svg
+                    viewBox={qrData.viewBox}
+                    className="size-32 text-ink"
+                    role="img"
+                    aria-label={`班级邀请码二维码 ${inviteCode}`}
+                  >
+                    <path d={qrData.pathD} fill="currentColor" />
+                  </svg>
+                </Paper>
+              ) : null}
+              <div className="min-w-0 flex-1 space-y-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-mono text-2xl font-bold tracking-widest text-ink">
+                    {loadingInvite ? "读取中..." : inviteCode || "暂无邀请码"}
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      if (inviteCode && navigator.clipboard) {
+                        void navigator.clipboard.writeText(inviteCode);
+                        toast.success("已复制邀请码");
+                      }
+                    }}
+                  >
+                    <Copy className="size-3.5" />
+                    <span>复制</span>
+                  </Button>
+                </div>
+                <div className="flex max-w-sm items-center justify-between rounded-sm border border-line-soft bg-paper/70 px-3 py-2">
+                  <span className="text-xs text-ink">允许学生通过邀请码加入</span>
+                  <Switch
+                    checked={inviteEnabled}
+                    onCheckedChange={(c) => void handleToggleInviteEnabled(c)}
+                  />
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void handleRotateInvite()}
+                  >
+                    <RefreshCw className="size-3.5" />
+                    <span>轮换新码</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => void handleBatchParentCodes()}
+                  >
+                    <span>批量生成家长绑定码</span>
+                  </Button>
+                </div>
+              </div>
+            </div>
+          </Paper>
+        ) : null}
 
         <Separator className="my-4" />
 
@@ -810,14 +986,32 @@ export function TeacherClassesView({
               <Button
                 type="button"
                 size="sm"
-                variant="secondary"
+                variant={accountCardsOpen ? "default" : "secondary"}
                 data-testid="teacher-print-account-cards-btn"
-                onClick={() => void openAccountCardsDialog()}
+                onClick={() => {
+                  if (accountCardsOpen) {
+                    setAccountCardsOpen(false);
+                  } else {
+                    void openAccountCardsDialog();
+                  }
+                }}
               >
                 <IdCard className="size-3.5" />
                 <span>学生账号登录卡</span>
               </Button>
-              <Button type="button" size="sm" variant="outline" onClick={() => setGroupDialogOpen(true)}>
+              <Button
+                type="button"
+                size="sm"
+                variant={groupPanelOpen ? "secondary" : "outline"}
+                data-testid="teacher-create-study-group-btn"
+                onClick={() => {
+                  if (groupPanelOpen) {
+                    setGroupPanelOpen(false);
+                  } else {
+                    openStudyGroupPanel();
+                  }
+                }}
+              >
                 <Plus className="size-3.5" />
                 <span>新建分层小组</span>
               </Button>
@@ -860,6 +1054,303 @@ export function TeacherClassesView({
             ) : null}
           </div>
 
+          {/* 原位展开：新建分层小组面板（含显式学生成员多选器） */}
+          {groupPanelOpen ? (
+            <Paper
+              stock="slip"
+              edge="cut"
+              tilt={false}
+              seed="create-study-group-inline"
+              data-testid="study-group-inline-panel"
+              className="mt-4 space-y-4 p-4"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <p className="font-hand text-base font-bold text-ink">新建分层学习小组</p>
+                  <p className="text-xs text-ink-muted">
+                    用于分层作业布置与课堂分组协作，请显式勾选需要编入该小组的学生成员。
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  aria-label="收起新建分层小组面板"
+                  onClick={() => setGroupPanelOpen(false)}
+                >
+                  <X className="size-4" />
+                </Button>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="grid gap-1.5">
+                  <Label className="text-xs">分层维度</Label>
+                  <Select value={newGroupTier} onValueChange={setNewGroupTier}>
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="基础夯实">基础夯实</SelectItem>
+                      <SelectItem value="能力进阶">能力进阶</SelectItem>
+                      <SelectItem value="拔尖挑战">拔尖挑战</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="grid gap-1.5">
+                  <Label htmlFor="grp-name" className="text-xs">
+                    小组名称
+                  </Label>
+                  <Input
+                    id="grp-name"
+                    data-testid="study-group-name-input"
+                    value={newGroupName}
+                    onChange={(e) => setNewGroupName(e.target.value)}
+                    placeholder="例如：函数探究一组"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-2 rounded-sm border border-line-soft bg-paper/75 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Label className="text-xs font-bold text-ink">选择小组成员（必选）</Label>
+                    <Badge
+                      variant={groupMemberIds.length > 0 ? "secondary" : "outline"}
+                      data-testid="study-group-selected-count"
+                    >
+                      已选 {groupMemberIds.length} / {students.length} 人
+                    </Badge>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 px-2 text-xs"
+                      onClick={() =>
+                        setGroupMemberIds(filteredGroupCandidates.map((s) => s.studentId))
+                      }
+                    >
+                      全选当前
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 px-2 text-xs"
+                      onClick={() => setGroupMemberIds([])}
+                    >
+                      清空
+                    </Button>
+                  </div>
+                </div>
+
+                <div className="relative">
+                  <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-ink-muted" />
+                  <Input
+                    value={groupMemberSearch}
+                    onChange={(e) => setGroupMemberSearch(e.target.value)}
+                    placeholder="按姓名或学号过滤候选学生..."
+                    data-testid="study-group-member-search"
+                    className="h-8 pl-8 text-xs"
+                  />
+                </div>
+
+                {filteredGroupCandidates.length === 0 ? (
+                  <p className="py-3 text-center text-xs text-ink-muted">暂无匹配的候选学生</p>
+                ) : (
+                  <div
+                    className="grid max-h-44 grid-cols-1 gap-1.5 overflow-y-auto pt-1 sm:grid-cols-2 md:grid-cols-3"
+                    data-testid="study-group-member-picker"
+                  >
+                    {filteredGroupCandidates.map((stu) => {
+                      const checked = groupMemberIds.includes(stu.studentId);
+                      return (
+                        <label
+                          key={stu.studentId}
+                          className="flex cursor-pointer items-center gap-2 rounded-sm border border-line-soft/70 bg-paper px-2.5 py-1.5 text-xs hover:bg-paper-shade/60"
+                        >
+                          <Checkbox
+                            checked={checked}
+                            aria-label={`选择成员 ${stu.displayName}`}
+                            data-testid={`study-group-member-${stu.studentId}`}
+                            onCheckedChange={(c) =>
+                              toggleGroupMemberSelection(stu.studentId, c === true)
+                            }
+                          />
+                          <span className="truncate font-medium text-ink">{stu.displayName}</span>
+                          {stu.studentNo ? (
+                            <span className="ml-auto shrink-0 font-mono text-xs text-ink-muted">
+                              {stu.studentNo}
+                            </span>
+                          ) : null}
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <Button type="button" size="sm" variant="outline" onClick={() => setGroupPanelOpen(false)}>
+                  取消
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  data-testid="study-group-submit-btn"
+                  onClick={() => void handleCreateStudyGroup()}
+                >
+                  创建小组 ({groupMemberIds.length} 人)
+                </Button>
+              </div>
+            </Paper>
+          ) : null}
+
+          {/* 原位展开：可打印学生账号登录卡面板（收拢只读弹窗，保留打印与测试语义标识） */}
+          {accountCardsOpen ? (
+            <Paper
+              stock="slip"
+              edge="cut"
+              tilt={false}
+              seed="account-cards-inline-panel"
+              data-testid="student-account-cards-dialog"
+              className="mt-4 space-y-4 p-4"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-2 print:hidden">
+                <div>
+                  <p className="flex items-center gap-2 font-hand text-base font-bold text-ink">
+                    <IdCard className="size-4 text-ink-you" />
+                    <span>学生账号登录卡 · {activeClass.className}</span>
+                  </p>
+                  <p className="text-xs text-ink-muted">
+                    每张卡片包含学生姓名、学号、班级邀请码与扫码入班二维码，支持 A4 纸打印裁切后线下发给学生与家长。
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      const classJoinCode = accountCardsInviteCode || activeClass.inviteCode || "";
+                      const lines = students.map(
+                        (s) => `${s.displayName}\t学号:${s.studentNo || "未分配"}\t班级码:${classJoinCode}`,
+                      );
+                      if (navigator.clipboard && lines.length > 0) {
+                        void navigator.clipboard.writeText(lines.join("\n"));
+                        toast.success(`已复制 ${lines.length} 名学生账号清单`);
+                      }
+                    }}
+                  >
+                    <Copy className="size-3.5" />
+                    <span>复制全班清单</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    data-testid="trigger-print-account-cards-btn"
+                    disabled={students.length === 0}
+                    onClick={() => {
+                      if (typeof window !== "undefined") {
+                        window.print();
+                      }
+                    }}
+                  >
+                    <Printer className="size-3.5" />
+                    <span>打印全班账号卡</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    aria-label="收起学生账号登录卡"
+                    onClick={() => setAccountCardsOpen(false)}
+                  >
+                    <X className="size-4" />
+                  </Button>
+                </div>
+              </div>
+
+              <div
+                id="triedu-student-account-cards-print-sheet"
+                data-testid="student-account-cards-sheet"
+                className="max-h-[60vh] space-y-4 overflow-y-auto py-1"
+              >
+                {students.length === 0 ? (
+                  <Empty seed="account-cards-empty">
+                    <EmptyHeader>
+                      <EmptyTitle>当前班级暂无学生</EmptyTitle>
+                      <EmptyDescription>请先导入班级花名册后再生成学生账号登录卡。</EmptyDescription>
+                    </EmptyHeader>
+                  </Empty>
+                ) : (
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 print:grid-cols-2 print:gap-3">
+                    {students.map((stu) => {
+                      const classJoinCode = accountCardsInviteCode || activeClass.inviteCode || "";
+                      const cardQr = classJoinCode ? generateQrSvgData(classJoinCode, 2) : null;
+                      const isUnclaimed = stu.status === "unclaimed";
+                      return (
+                        <Paper
+                          key={stu.studentId}
+                          stock="index-card"
+                          tilt={false}
+                          seed={`stu-login-card-${stu.studentId}`}
+                          className="break-inside-avoid p-4"
+                          data-testid={`student-account-card-${stu.studentId}`}
+                        >
+                          <div className="flex items-start justify-between gap-2 border-b border-line-soft pb-2">
+                            <div className="min-w-0">
+                              <p className="text-xs text-ink-muted">{activeClass.className} · 学生账号登录卡</p>
+                              <p className="truncate font-hand text-lg font-bold text-ink">{stu.displayName}</p>
+                            </div>
+                            <Badge variant={isUnclaimed ? "outline" : "secondary"}>
+                              {isUnclaimed ? "待首次认领" : "已激活"}
+                            </Badge>
+                          </div>
+
+                          <div className="mt-3 flex items-start justify-between gap-3">
+                            <div className="min-w-0 flex-1 space-y-1.5 text-xs text-ink-soft">
+                              <p className="flex items-center justify-between gap-2">
+                                <span className="text-ink-muted">学号</span>
+                                <span className="font-mono text-sm font-bold text-ink">
+                                  {stu.studentNo || "未分配（请补录）"}
+                                </span>
+                              </p>
+                              <p className="flex items-center justify-between gap-2">
+                                <span className="text-ink-muted">班级码</span>
+                                <span className="font-mono text-sm font-bold text-ink-you">
+                                  {classJoinCode || "待生成"}
+                                </span>
+                              </p>
+                              <div className="pt-1 text-xs leading-relaxed text-ink-muted">
+                                <p>1. 首次使用：点「学生认领账号」，填班级码 + 姓名 + 学号设密码。</p>
+                                <p>2. 再次登录：切「学号 + 班级码登录」，凭学号 + 班级码 + 密码进入。</p>
+                              </div>
+                            </div>
+
+                            {cardQr ? (
+                              <div className="shrink-0 rounded-sm border border-line-soft p-1.5">
+                                <svg
+                                  viewBox={cardQr.viewBox}
+                                  className="size-16 text-ink"
+                                  role="img"
+                                  aria-label={`${stu.displayName} 班级码二维码 ${classJoinCode}`}
+                                >
+                                  <path d={cardQr.pathD} fill="currentColor" />
+                                </svg>
+                              </div>
+                            ) : null}
+                          </div>
+                        </Paper>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </Paper>
+          ) : null}
+
           <div className="mt-4 overflow-x-auto">
             {loadingStudents ? (
               <LooseleafSectionSkeleton rows={3} />
@@ -874,6 +1365,14 @@ export function TeacherClassesView({
               <Table>
                 <TableHeader>
                   <TableRow>
+                    <TableHead className="w-10">
+                      <Checkbox
+                        checked={allFilteredSelected}
+                        aria-label="全选当前花名册学生"
+                        data-testid="roster-select-all-checkbox"
+                        onCheckedChange={(checked) => toggleSelectAllFiltered(checked === true)}
+                      />
+                    </TableHead>
                     <TableHead>学号</TableHead>
                     <TableHead>学生姓名</TableHead>
                     <TableHead>账号邮箱</TableHead>
@@ -884,8 +1383,22 @@ export function TeacherClassesView({
                 <TableBody>
                   {filteredStudents.map((stu, idx) => {
                     const groups = studentGroupMap.get(stu.studentId) ?? [];
+                    const isRowSelected = selectedStudentIds.includes(stu.studentId);
                     return (
-                      <TableRow key={stu.studentId}>
+                      <TableRow
+                        key={stu.studentId}
+                        data-state={isRowSelected ? "selected" : undefined}
+                      >
+                        <TableCell className="w-10">
+                          <Checkbox
+                            checked={isRowSelected}
+                            aria-label={`勾选学生 ${stu.displayName}`}
+                            data-testid={`roster-select-${stu.studentId}`}
+                            onCheckedChange={(checked) =>
+                              toggleRowStudentSelection(stu.studentId, checked === true)
+                            }
+                          />
+                        </TableCell>
                         <TableCell className="font-mono text-xs tabular-nums text-ink-muted">
                           {stu.studentNo || String(idx + 1).padStart(2, "0")}
                         </TableCell>
@@ -944,6 +1457,44 @@ export function TeacherClassesView({
               </Table>
             )}
           </div>
+
+          {/* 底部浮动批量操作条 */}
+          {selectedStudentIds.length > 0 ? (
+            <Paper
+              stock="slip"
+              edge="cut"
+              tilt={false}
+              seed="roster-floating-batch-bar"
+              data-testid="roster-batch-action-bar"
+              className="sticky bottom-4 z-20 mt-4 flex flex-wrap items-center justify-between gap-3 border border-ink-you/40 px-4 py-3 shadow-md"
+            >
+              <div className="flex items-center gap-2 text-sm">
+                <Badge variant="secondary" className="tabular-nums">
+                  已勾选 {selectedStudentIds.length} 名学生
+                </Badge>
+                <span className="text-xs text-ink-muted">可直接批量编入新建分层学习小组</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setSelectedStudentIds([])}
+                >
+                  清空勾选
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  data-testid="roster-batch-create-group-btn"
+                  onClick={() => openStudyGroupPanel(selectedStudentIds)}
+                >
+                  <Plus className="size-3.5" />
+                  <span>编入分层小组 ({selectedStudentIds.length})</span>
+                </Button>
+              </div>
+            </Paper>
+          ) : null}
         </Paper>
       ) : null}
 
@@ -1082,66 +1633,6 @@ export function TeacherClassesView({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-
-      {/* 邀请码与二维码分享 Dialog */}
-      <Dialog open={inviteOpen} onOpenChange={setInviteOpen}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>班级邀请码与扫码入班</DialogTitle>
-            <DialogDescription>
-              投影二维码或复制邀请码发给学生，也可一键为全班生成家长绑定码。
-            </DialogDescription>
-          </DialogHeader>
-          <div className="flex flex-col items-center gap-4 py-2">
-            {qrData ? (
-              <Paper stock="paper" seed="invite-qr-paper" className="p-4">
-                <svg
-                  viewBox={qrData.viewBox}
-                  className="size-40 text-ink"
-                  role="img"
-                  aria-label={`班级邀请码二维码 ${inviteCode}`}
-                >
-                  <path d={qrData.pathD} fill="currentColor" />
-                </svg>
-              </Paper>
-            ) : null}
-
-            <div className="flex items-center gap-2">
-              <span className="font-mono text-2xl font-bold tracking-widest text-ink">
-                {loadingInvite ? "读取中..." : inviteCode || "暂无邀请码"}
-              </span>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => {
-                  if (inviteCode && navigator.clipboard) {
-                    void navigator.clipboard.writeText(inviteCode);
-                    toast.success("已复制邀请码");
-                  }
-                }}
-              >
-                <Copy className="size-3.5" />
-                <span>复制</span>
-              </Button>
-            </div>
-
-            <div className="flex w-full items-center justify-between rounded-sm border border-line-soft px-3 py-2">
-              <span className="text-sm text-ink">允许学生通过邀请码加入</span>
-              <Switch checked={inviteEnabled} onCheckedChange={(c) => void handleToggleInviteEnabled(c)} />
-            </div>
-          </div>
-          <DialogFooter className="flex-wrap gap-2">
-            <Button type="button" variant="outline" size="sm" onClick={() => void handleRotateInvite()}>
-              <RefreshCw className="size-3.5" />
-              <span>轮换新码</span>
-            </Button>
-            <Button type="button" variant="secondary" size="sm" onClick={() => void handleBatchParentCodes()}>
-              <span>批量生成家长绑定码</span>
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
 
       {/* 批量导入学生 Dialog（含无学号预警与一键临时学号兜底） */}
       <Dialog open={importOpen} onOpenChange={setImportOpen}>
@@ -1357,176 +1848,6 @@ export function TeacherClassesView({
           <DialogFooter>
             <Button type="button" onClick={() => setResetTarget(null)}>
               完成
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* 可打印学生账号登录卡 Dialog */}
-      <Dialog open={accountCardsOpen} onOpenChange={setAccountCardsOpen}>
-        <DialogContent
-          className="max-h-[85vh] overflow-y-auto sm:max-w-4xl"
-          data-testid="student-account-cards-dialog"
-        >
-          <DialogHeader className="print:hidden">
-            <DialogTitle className="flex items-center gap-2">
-              <IdCard className="size-5 text-ink-you" />
-              <span>学生账号登录卡 · {activeClass?.className}</span>
-            </DialogTitle>
-            <DialogDescription>
-              每张卡片包含学生姓名、学号、班级邀请码与扫码入班二维码，支持 A4 纸打印裁切后线下发给学生与家长。
-            </DialogDescription>
-          </DialogHeader>
-
-          <div
-            id="triedu-student-account-cards-print-sheet"
-            data-testid="student-account-cards-sheet"
-            className="space-y-4 py-2"
-          >
-            {students.length === 0 ? (
-              <Empty seed="account-cards-empty">
-                <EmptyHeader>
-                  <EmptyTitle>当前班级暂无学生</EmptyTitle>
-                  <EmptyDescription>请先导入班级花名册后再生成学生账号登录卡。</EmptyDescription>
-                </EmptyHeader>
-              </Empty>
-            ) : (
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 print:grid-cols-2 print:gap-3">
-                {students.map((stu) => {
-                  const classJoinCode = accountCardsInviteCode || activeClass?.inviteCode || "";
-                  const cardQr = classJoinCode ? generateQrSvgData(classJoinCode, 2) : null;
-                  const isUnclaimed = stu.status === "unclaimed";
-                  return (
-                    <Paper
-                      key={stu.studentId}
-                      stock="index-card"
-                      tilt={false}
-                      seed={`stu-login-card-${stu.studentId}`}
-                      className="break-inside-avoid p-4"
-                      data-testid={`student-account-card-${stu.studentId}`}
-                    >
-                      <div className="flex items-start justify-between gap-2 border-b border-line-soft pb-2">
-                        <div className="min-w-0">
-                          <p className="text-xs text-ink-muted">{activeClass?.className} · 学生账号登录卡</p>
-                          <p className="truncate font-hand text-lg font-bold text-ink">{stu.displayName}</p>
-                        </div>
-                        <Badge variant={isUnclaimed ? "outline" : "secondary"}>
-                          {isUnclaimed ? "待首次认领" : "已激活"}
-                        </Badge>
-                      </div>
-
-                      <div className="mt-3 flex items-start justify-between gap-3">
-                        <div className="min-w-0 flex-1 space-y-1.5 text-xs text-ink-soft">
-                          <p className="flex items-center justify-between gap-2">
-                            <span className="text-ink-muted">学号</span>
-                            <span className="font-mono text-sm font-bold text-ink">
-                              {stu.studentNo || "未分配（请补录）"}
-                            </span>
-                          </p>
-                          <p className="flex items-center justify-between gap-2">
-                            <span className="text-ink-muted">班级码</span>
-                            <span className="font-mono text-sm font-bold text-ink-you">
-                              {classJoinCode || "待生成"}
-                            </span>
-                          </p>
-                          <div className="pt-1 text-xs leading-relaxed text-ink-muted">
-                            <p>1. 首次使用：点「学生认领账号」，填班级码 + 姓名 + 学号设密码。</p>
-                            <p>2. 再次登录：切「学号 + 班级码登录」，凭学号 + 班级码 + 密码进入。</p>
-                          </div>
-                        </div>
-
-                        {cardQr ? (
-                          <div className="shrink-0 rounded-sm border border-line-soft p-1.5">
-                            <svg
-                              viewBox={cardQr.viewBox}
-                              className="size-16 text-ink"
-                              role="img"
-                              aria-label={`${stu.displayName} 班级码二维码 ${classJoinCode}`}
-                            >
-                              <path d={cardQr.pathD} fill="currentColor" />
-                            </svg>
-                          </div>
-                        ) : null}
-                      </div>
-                    </Paper>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
-          <DialogFooter className="flex-wrap gap-2 print:hidden">
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => {
-                const classJoinCode = accountCardsInviteCode || activeClass?.inviteCode || "";
-                const lines = students.map(
-                  (s) => `${s.displayName}\t学号:${s.studentNo || "未分配"}\t班级码:${classJoinCode}`,
-                );
-                if (navigator.clipboard && lines.length > 0) {
-                  void navigator.clipboard.writeText(lines.join("\n"));
-                  toast.success(`已复制 ${lines.length} 名学生账号清单`);
-                }
-              }}
-            >
-              <Copy className="size-3.5" />
-              <span>复制全班清单</span>
-            </Button>
-            <Button
-              type="button"
-              data-testid="trigger-print-account-cards-btn"
-              disabled={students.length === 0}
-              onClick={() => {
-                if (typeof window !== "undefined") {
-                  window.print();
-                }
-              }}
-            >
-              <Printer className="size-3.5" />
-              <span>打印全班账号卡</span>
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* 新建分层小组 Dialog */}
-      <Dialog open={groupDialogOpen} onOpenChange={setGroupDialogOpen}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>新建分层学习小组</DialogTitle>
-            <DialogDescription>用于分层作业布置与课堂分组协作。</DialogDescription>
-          </DialogHeader>
-          <div className="grid gap-3 py-2">
-            <div className="grid gap-1.5">
-              <Label>分层维度</Label>
-              <Select value={newGroupTier} onValueChange={setNewGroupTier}>
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="基础夯实">基础夯实</SelectItem>
-                  <SelectItem value="能力进阶">能力进阶</SelectItem>
-                  <SelectItem value="拔尖挑战">拔尖挑战</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="grid gap-1.5">
-              <Label htmlFor="grp-name">小组名称</Label>
-              <Input
-                id="grp-name"
-                value={newGroupName}
-                onChange={(e) => setNewGroupName(e.target.value)}
-                placeholder="例如：函数探究一组"
-              />
-            </div>
-          </div>
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setGroupDialogOpen(false)}>
-              取消
-            </Button>
-            <Button type="button" onClick={() => void handleCreateStudyGroup()}>
-              创建小组
             </Button>
           </DialogFooter>
         </DialogContent>

@@ -93,6 +93,22 @@ export interface ShellNavItem {
   icon: ReactNode;
 }
 
+export interface ShellCommandItem {
+  id: string;
+  label: string;
+  description?: string;
+  keywords?: string[];
+  icon?: ReactNode;
+  shortcut?: string;
+  onSelect: () => void;
+}
+
+export interface ShellCommandGroup {
+  id: string;
+  heading: string;
+  items: ShellCommandItem[];
+}
+
 export interface AppShellProps {
   user: AuthUser;
   role: WorkspaceRole;
@@ -108,6 +124,7 @@ export interface AppShellProps {
   onLogoutAll: () => void;
   onRefresh?: () => void;
   isRefreshing?: boolean;
+  commandGroups?: ShellCommandGroup[];
   children: ReactNode;
 }
 
@@ -144,6 +161,7 @@ export function AppShell({
   onLogoutAll,
   onRefresh,
   isRefreshing = false,
+  commandGroups,
   children,
 }: AppShellProps) {
   const { theme, setTheme, density, setDensity } = useTheme();
@@ -558,12 +576,60 @@ export function AppShell({
         <CommandDialog
           open={commandOpen}
           onOpenChange={setCommandOpen}
+          stock="paper"
           title="快捷命令面板"
-          description="快速切换活页栏目、主题纸面、排版密度或打开功能开关"
+          description={
+            commandGroups && commandGroups.length > 0
+              ? "搜索班级、学生、作业、高频教务动作、活页栏目或排版偏好"
+              : "快速切换活页栏目、主题纸面、排版密度或打开功能开关"
+          }
         >
-          <CommandInput placeholder="输入栏目名、主题、密度或操作..." />
+          <CommandInput
+            placeholder={
+              commandGroups && commandGroups.length > 0
+                ? "输入班级、学生、作业、快捷动作或栏目名..."
+                : "输入栏目名、主题、密度或操作..."
+            }
+          />
           <CommandList>
             <CommandEmpty>未找到匹配的活页命令。</CommandEmpty>
+            {commandGroups && commandGroups.length > 0
+              ? commandGroups
+                  .filter((group) => group.items.length > 0)
+                  .map((group) => (
+                    <div key={group.id} data-testid={`command-group-${group.id}`}>
+                      <CommandGroup heading={group.heading}>
+                        {group.items.map((item) => (
+                          <CommandItem
+                            key={item.id}
+                            value={[item.label, item.description, ...(item.keywords ?? [])]
+                              .filter(Boolean)
+                              .join(" ")}
+                            data-testid={`command-item-${item.id}`}
+                            onSelect={() => {
+                              setCommandOpen(false);
+                              item.onSelect();
+                            }}
+                          >
+                            {item.icon}
+                            <div className="min-w-0 flex-1">
+                              <span className="block truncate">{item.label}</span>
+                              {item.description ? (
+                                <span className="block truncate text-xs text-ink-muted">
+                                  {item.description}
+                                </span>
+                              ) : null}
+                            </div>
+                            {item.shortcut ? (
+                              <CommandShortcut>{item.shortcut}</CommandShortcut>
+                            ) : null}
+                          </CommandItem>
+                        ))}
+                      </CommandGroup>
+                      <CommandSeparator />
+                    </div>
+                  ))
+              : null}
             <CommandGroup heading="活页导航">
               {navItems.map((item) => (
                 <CommandItem
