@@ -6,7 +6,6 @@ export interface TranslationDictionary {
   brand: {
     name: string;
     subtitle: string;
-    k12Badge: string;
     pageTitle: string;
     engineReadyPill: string;
     engineMockPill: string;
@@ -55,9 +54,6 @@ export interface TranslationDictionary {
     parent: string;
     admin: string;
     switchWorkspace: string;
-    teacherDesc: string;
-    studentDesc: string;
-    parentDesc: string;
   };
   stages: {
     elementary: string;
@@ -114,8 +110,6 @@ export interface TranslationDictionary {
     chatPlaceholderParent: string;
     send: string;
     sending: string;
-    quickPromptTeacher1: string;
-    quickPromptTeacher2: string;
     quickPromptStudent1: string;
     quickPromptStudent2: string;
     quickPromptParent1: string;
@@ -323,7 +317,6 @@ export interface TranslationDictionary {
     switchedAccountToast: string;
     switchedFromOtherTabToast: string;
     signedOutFromOtherTabToast: string;
-    switchingAccountStatus: string;
     removedAccountToast: string;
     savedAccountsCountLabel: string;
     joinInviteBannerTitle: string;
@@ -463,8 +456,6 @@ export interface TranslationDictionary {
     statAssignments: string;
     statAttendance: string;
     statAnnouncements: string;
-    lessonPrepTitle: string;
-    lessonPrepSubtitle: string;
     uploadMaterialTitle: string;
     filenameLabel: string;
     filenamePlaceholder: string;
@@ -523,7 +514,6 @@ export interface TranslationDictionary {
     subtabGradebook: string;
     // Lesson Prep Studio
     lpStudioTitle: string;
-    lpStudioSubtitle: string;
     lpSubjectLabel: string;
     lpSubjectPlaceholder: string;
     lpTopicLabel: string;
@@ -657,7 +647,6 @@ export interface TranslationDictionary {
     annEmpty: string;
     // Phase 4: Teacher Home-School Messages
     messagesTitle: string;
-    messagesSubtitle: string;
     messagesFilterClass: string;
     messagesUnreadBadge: string;
     messagesNoContacts: string;
@@ -792,7 +781,6 @@ export interface TranslationDictionary {
     statPendingHomework: string;
     statAvgScore: string;
     homeworkTitle: string;
-    homeworkSubtitle: string;
     aiTutorTitle: string;
     recentNoticesTitle: string;
     teacherFeedbackLabel: string;
@@ -947,9 +935,6 @@ export interface TranslationDictionary {
     startNowBtn: string;
     todayScheduleAndAiTitle: string;
     todayScheduleEmpty: string;
-    socraticQuickPromptsTitle: string;
-    socraticQuickPrompt1: string;
-    socraticQuickPrompt2: string;
     adminToolsTitle: string;
     adminToolsExpandHint: string;
     unsavedDraftTitle: string;
@@ -1000,7 +985,6 @@ export interface TranslationDictionary {
     // Phase 4: Parent Companion Hub
     statMistakeMastery: string;
     timelineTitle: string;
-    timelineSubtitle: string;
     timelineFilterAll: string;
     timelineFilterAttendance: string;
     timelineFilterGrades: string;
@@ -1032,7 +1016,6 @@ export interface TranslationDictionary {
     attendanceCountsExcused: string;
     // AI Weekly Reports
     weeklyReportTitle: string;
-    weeklyReportSubtitle: string;
     weeklyReportGenerateBtn: string;
     weeklyReportGeneratingBtn: string;
     weeklyReportGeneratedSuccess: string;
@@ -1071,7 +1054,6 @@ export interface TranslationDictionary {
     timelineGroupEarlier: string;
     contactTeacherBtn: string;
     askSubjectTeacherBtn: string;
-    mistakesExpandHint: string;
     mistakesAllMasteredInSubject: string;
     overdueWarningBadge: string;
     weeklyPromoTag: string;
@@ -1106,18 +1088,6 @@ export interface TranslationDictionary {
     textbookAskAiBtn: string;
     textbookContactTeacherBtn: string;
     // P1 Parent Companion Hub: Low-anxiety metrics, today overview & tiered homework
-    heroChildBadgePrefix: string;
-    statAttendanceZeroAbsenceHint: string;
-    statAttendanceExcusedHint: string;
-    statAttendanceAbsenceHint: string;
-    statTasksReturnedHint: string;
-    statTasksPendingHint: string;
-    statTasksAllDoneHint: string;
-    statMistakesReviewingHint: string;
-    statMistakesAllMasteredHint: string;
-    statMistakesEmptyHint: string;
-    statNormalizedScoreHint: string;
-    statDrillDownHint: string;
     todayCompanionTitle: string;
     todayTimetableLabel: string;
     todayTimetableEmpty: string;
@@ -1132,7 +1102,6 @@ export interface TranslationDictionary {
     behaviorNeedsWorkCountLabel: string;
     behaviorEmptyHint: string;
     behaviorLoadError: string;
-    behaviorPositiveTag: string;
     behaviorNeedsWorkTag: string;
     timelineFilterPraise: string;
     classroomHighlightsTitle: string;
@@ -1189,8 +1158,6 @@ export interface TranslationDictionary {
     assignmentLatePolicyDeduct: string;
   };
   textbooks: {
-    title: string;
-    subtitle: string;
     copyrightNotice: string;
     allRegions: string;
     stageLabel: string;
@@ -1206,7 +1173,6 @@ export interface TranslationDictionary {
     gradeFormat: string;
     allSubjects: string;
     searchPlaceholder: string;
-    catalogTitle: string;
     catalogCount: string;
     emptyCatalog: string;
     selectTextbookPrompt: string;
@@ -1220,7 +1186,6 @@ export interface TranslationDictionary {
     boundBannerTitleTeacher: string;
     boundBannerTitleStudent: string;
     boundBannerTitleParent: string;
-    boundBannerEmpty: string;
     bindToClassTitle: string;
     selectClassToBind: string;
     bindBtn: string;
@@ -1245,8 +1210,6 @@ export interface TranslationDictionary {
     bindFailed: string;
     unbindFailed: string;
     ctaAssignHomework: string;
-    boundBannerEmptyStudent: string;
-    boundBannerEmptyParent: string;
     bindOverwriteWarning: string;
     unbindConfirmTitle: string;
     unbindConfirmDesc: string;
@@ -1333,7 +1296,6 @@ export interface TranslationDictionary {
     rosterDuplicateStrategySkip: string;
     rosterDuplicateStrategyCreate: string;
     rosterUnclaimedBadge: string;
-    rosterPreviewTableTitle: string;
     csvErrorDetailsToggle: string;
     csvCopyErrorDetails: string;
     csvErrorInvalidEmail: string;
@@ -1674,8 +1636,6 @@ export interface TranslationDictionary {
     modeAgentTab: string;
     modeSocraticTab: string;
     expandToFocusModeBtn: string;
-    quickLaunchCta: string;
-    quickLaunchBadge: string;
     cancelRunBtn: string;
     backgroundKeptHint: string;
     notificationRestoredBanner: string;
@@ -1859,10 +1819,6 @@ export interface TranslationDictionary {
     groupNavigation: string;
     groupAgent: string;
     groupPreferences: string;
-    openAgentAction: string;
-    openAgentWithContextHint: string;
-    newAgentSessionAction: string;
-    askAgentDirectPrefix: string;
     aiSettingsAction: string;
     toggleThemeLight: string;
     toggleThemeDark: string;
@@ -2046,7 +2002,6 @@ export interface TranslationDictionary {
     groupsEmptyDesc: string;
     groupsSaveAsStudyGroupsBtn: string;
     groupsSavingStudyGroupsBtn: string;
-    groupsLoadStudyGroupsBtn: string;
     groupsLoadStudyGroupsCount: string;
     groupsNameInputAria: string;
     groupsSaveSuccess: string;
