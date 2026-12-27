@@ -99,15 +99,17 @@ export function ParentMessagesView({
     [],
   );
 
+  const activeTeacherId = selectedTeacher?.teacherId ?? null;
+
   useEffect(() => {
-    if (!selectedTeacher) {
+    if (!activeTeacherId) {
       threadReqSeqRef.current += 1;
       setMessages([]);
       setLoadingMessages(false);
       return;
     }
-    void loadMessages(activeChild.studentId, selectedTeacher.teacherId);
-  }, [activeChild.studentId, loadMessages, selectedTeacher]);
+    void loadMessages(activeChild.studentId, activeTeacherId);
+  }, [activeChild.studentId, activeTeacherId, loadMessages]);
 
   const handleSelectTeacher = (teacher: HomeSchoolContactTeacher) => {
     setSelectedTeacherId(teacher.teacherId);
