@@ -41,6 +41,7 @@ type AssignmentService struct {
 	repo               *repository.AssignmentRepository
 	classRepo          *repository.ClassRepository
 	commRepo           *repository.CommunicationRepository
+	ttRepo             *repository.TimetableRepository
 	store              storage.Store
 	auditSvc           *AuditService
 	mistakeIngestor    MistakeIngestor
@@ -50,6 +51,24 @@ type AssignmentService struct {
 	bgWg               sync.WaitGroup
 	recorderMu         sync.RWMutex
 	errorRecorder      observability.ErrorRecorder
+}
+
+// SetTimetableRepository attaches an optional TimetableRepository for timetable override lookups.
+func (s *AssignmentService) SetTimetableRepository(ttRepo *repository.TimetableRepository) {
+	if s == nil {
+		return
+	}
+	s.ttRepo = ttRepo
+}
+
+func (s *AssignmentService) timetableRepository() *repository.TimetableRepository {
+	if s != nil && s.ttRepo != nil {
+		return s.ttRepo
+	}
+	if s != nil && s.repo != nil && s.repo.Pool() != nil {
+		return repository.NewTimetableRepository(s.repo.Pool())
+	}
+	return nil
 }
 
 // SetErrorRecorder attaches an optional observability.ErrorRecorder for background
@@ -4601,43 +4620,12 @@ func (s *AssignmentService) queryStudentTimetableSlots(ctx context.Context, clas
 	}
 
 	// Merge today's temporary overrides using idx_timetable_overrides_class_date (class_id, override_date)
-	if strings.TrimSpace(localDate) != "" {
+	if trimmedDate := strings.TrimSpace(localDate); trimmedDate != "" {
 		overrides := make([]repository.TimetableDateOverride, 0)
-		if ovRows, err := s.repo.Pool().Query(
-			ctx,
-			`SELECT o.id, o.school_id, o.class_id,
-			        COALESCE(gc.class_name, ''), COALESCE(gc.class_name_en, ''),
-			        o.base_slot_id, o.override_date, o.override_type,
-			        COALESCE(o.teacher_user_id, ''), COALESCE(u.display_name, ''), COALESCE(u.display_name_en, ''),
-			        o.period_label, o.start_time, o.end_time, o.subject, o.room, o.reason,
-			        o.created_by, o.created_at, o.updated_at
-			 FROM timetable_date_overrides o
-			 LEFT JOIN grades_classes gc ON gc.id = o.class_id
-			 LEFT JOIN users u ON u.id = o.teacher_user_id
-			 WHERE o.class_id = ANY($1) AND o.override_date = $2
-			 ORDER BY o.start_time ASC, o.created_at ASC`,
-			classIDs, localDate,
-		); err == nil {
-			for ovRows.Next() {
-				var (
-					ov        repository.TimetableDateOverride
-					createdAt time.Time
-					updatedAt time.Time
-				)
-				if ovRows.Scan(
-					&ov.ID, &ov.SchoolID, &ov.ClassID,
-					&ov.ClassName, &ov.ClassNameEn,
-					&ov.BaseSlotID, &ov.OverrideDate, &ov.OverrideType,
-					&ov.TeacherUserID, &ov.TeacherName, &ov.TeacherNameEn,
-					&ov.PeriodLabel, &ov.StartTime, &ov.EndTime, &ov.Subject, &ov.Room, &ov.Reason,
-					&ov.CreatedBy, &createdAt, &updatedAt,
-				) == nil {
-					ov.CreatedAt = repository.FormatISO(createdAt)
-					ov.UpdatedAt = repository.FormatISO(updatedAt)
-					overrides = append(overrides, ov)
-				}
+		if ttRepo := s.timetableRepository(); ttRepo != nil {
+			if loaded, err := ttRepo.ListDateOverridesByClasses(ctx, classIDs, trimmedDate, trimmedDate); err == nil && loaded != nil {
+				overrides = loaded
 			}
-			ovRows.Close()
 		}
 		timetable = MergeStudentTimetableOverrides(timetable, overrides, todayDow)
 	}
@@ -4647,50 +4635,20 @@ func (s *AssignmentService) queryStudentTimetableSlots(ctx context.Context, clas
 // queryStudentTimetableOverrides 查询学生所在班级当周及近期（-7d 至 +14d）的单日调代课覆盖记录。
 func (s *AssignmentService) queryStudentTimetableOverrides(ctx context.Context, classIDs []string, nowLocal time.Time) []repository.TimetableDateOverride {
 	overrides := make([]repository.TimetableDateOverride, 0)
-	if len(classIDs) == 0 || s.repo == nil || s.repo.Pool() == nil {
+	if len(classIDs) == 0 {
+		return overrides
+	}
+	ttRepo := s.timetableRepository()
+	if ttRepo == nil {
 		return overrides
 	}
 	fromDate := nowLocal.AddDate(0, 0, -7).Format("2006-01-02")
 	toDate := nowLocal.AddDate(0, 0, 14).Format("2006-01-02")
-	ovRows, err := s.repo.Pool().Query(
-		ctx,
-		`SELECT o.id, o.school_id, o.class_id,
-		        COALESCE(gc.class_name, ''), COALESCE(gc.class_name_en, ''),
-		        o.base_slot_id, o.override_date, o.override_type,
-		        COALESCE(o.teacher_user_id, ''), COALESCE(u.display_name, ''), COALESCE(u.display_name_en, ''),
-		        o.period_label, o.start_time, o.end_time, o.subject, o.room, o.reason,
-		        o.created_by, o.created_at, o.updated_at
-		 FROM timetable_date_overrides o
-		 LEFT JOIN grades_classes gc ON gc.id = o.class_id
-		 LEFT JOIN users u ON u.id = o.teacher_user_id
-		 WHERE o.class_id = ANY($1) AND o.override_date >= $2 AND o.override_date <= $3
-		 ORDER BY o.override_date ASC, o.start_time ASC, o.created_at ASC`,
-		classIDs, fromDate, toDate,
-	)
-	if err != nil {
+	loaded, err := ttRepo.ListDateOverridesByClasses(ctx, classIDs, fromDate, toDate)
+	if err != nil || loaded == nil {
 		return overrides
 	}
-	defer ovRows.Close()
-	for ovRows.Next() {
-		var (
-			ov        repository.TimetableDateOverride
-			createdAt time.Time
-			updatedAt time.Time
-		)
-		if ovRows.Scan(
-			&ov.ID, &ov.SchoolID, &ov.ClassID,
-			&ov.ClassName, &ov.ClassNameEn,
-			&ov.BaseSlotID, &ov.OverrideDate, &ov.OverrideType,
-			&ov.TeacherUserID, &ov.TeacherName, &ov.TeacherNameEn,
-			&ov.PeriodLabel, &ov.StartTime, &ov.EndTime, &ov.Subject, &ov.Room, &ov.Reason,
-			&ov.CreatedBy, &createdAt, &updatedAt,
-		) == nil {
-			ov.CreatedAt = repository.FormatISO(createdAt)
-			ov.UpdatedAt = repository.FormatISO(updatedAt)
-			overrides = append(overrides, ov)
-		}
-	}
-	return overrides
+	return loaded
 }
 
 func (s *AssignmentService) queryStudentLessonMaterials(ctx context.Context, classIDs []string) []map[string]any {

@@ -689,6 +689,69 @@ func (r *TimetableRepository) ListDateOverridesByRange(
 	return list, rows.Err()
 }
 
+func buildDateOverridesByClassesQuery(classIDs []string, fromDate, toDate string) (string, []any) {
+	from := strings.TrimSpace(fromDate)
+	to := strings.TrimSpace(toDate)
+
+	conditions := []string{"o.class_id = ANY($1)"}
+	args := make([]any, 0, 3)
+	args = append(args, classIDs)
+	argIdx := 2
+
+	if from != "" && to != "" && from == to {
+		conditions = append(conditions, fmt.Sprintf("o.override_date = $%d", argIdx))
+		args = append(args, from)
+	} else {
+		if from != "" {
+			conditions = append(conditions, fmt.Sprintf("o.override_date >= $%d", argIdx))
+			args = append(args, from)
+			argIdx++
+		}
+		if to != "" {
+			conditions = append(conditions, fmt.Sprintf("o.override_date <= $%d", argIdx))
+			args = append(args, to)
+		}
+	}
+
+	sql := timetableOverrideJoinSelect +
+		" WHERE " + strings.Join(conditions, " AND ") +
+		" ORDER BY o.override_date ASC, o.start_time ASC, o.created_at ASC"
+	return sql, args
+}
+
+func (r *TimetableRepository) ListDateOverridesByClasses(
+	ctx context.Context,
+	classIDs []string,
+	fromDate, toDate string,
+) ([]TimetableDateOverride, error) {
+	if len(classIDs) == 0 {
+		return make([]TimetableDateOverride, 0), nil
+	}
+	if err := RequirePool(r.Pool()); err != nil {
+		return nil, err
+	}
+
+	sql, args := buildDateOverridesByClassesQuery(classIDs, fromDate, toDate)
+	rows, err := r.pool.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	list := make([]TimetableDateOverride, 0)
+	for rows.Next() {
+		ov, err := scanTimetableDateOverride(rows)
+		if err != nil {
+			return nil, err
+		}
+		list = append(list, *ov)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return list, nil
+}
+
 func (r *TimetableRepository) ListSchoolDateOverrides(ctx context.Context, schoolID, overrideDate string) ([]TimetableDateOverride, error) {
 	return r.ListDateOverridesByRange(ctx, schoolID, "", overrideDate, overrideDate)
 }

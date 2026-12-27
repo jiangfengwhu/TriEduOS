@@ -60,8 +60,27 @@ type CommunicationService struct {
 	repo             *repository.CommunicationRepository
 	classRepo        *repository.ClassRepository
 	authRepo         *repository.AuthRepository
+	ttRepo           *repository.TimetableRepository
 	batchStore       teacherBatchStore
 	attachmentFinder attachmentBindingFinder
+}
+
+// SetTimetableRepository attaches an optional TimetableRepository for timetable override lookups.
+func (s *CommunicationService) SetTimetableRepository(ttRepo *repository.TimetableRepository) {
+	if s == nil {
+		return
+	}
+	s.ttRepo = ttRepo
+}
+
+func (s *CommunicationService) timetableRepository() *repository.TimetableRepository {
+	if s != nil && s.ttRepo != nil {
+		return s.ttRepo
+	}
+	if s != nil && s.repo != nil && s.repo.Pool() != nil {
+		return repository.NewTimetableRepository(s.repo.Pool())
+	}
+	return nil
 }
 
 func (s *CommunicationService) attachmentBindingFinder() attachmentBindingFinder {
@@ -2146,42 +2165,10 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 			nowUTC := time.Now().UTC()
 			fromDate := nowUTC.AddDate(0, 0, -7).Format("2006-01-02")
 			toDate := nowUTC.AddDate(0, 0, 14).Format("2006-01-02")
-			ovRows, err := pool.Query(
-				wave2Ctx,
-				`SELECT o.id, o.school_id, o.class_id,
-				        COALESCE(gc.class_name, ''), COALESCE(gc.class_name_en, ''),
-				        o.base_slot_id, o.override_date, o.override_type,
-				        COALESCE(o.teacher_user_id, ''), COALESCE(u.display_name, ''), COALESCE(u.display_name_en, ''),
-				        o.period_label, o.start_time, o.end_time, o.subject, o.room, o.reason,
-				        o.created_by, o.created_at, o.updated_at
-				 FROM timetable_date_overrides o
-				 LEFT JOIN grades_classes gc ON gc.id = o.class_id
-				 LEFT JOIN users u ON u.id = o.teacher_user_id
-				 WHERE o.class_id = ANY($1) AND o.override_date >= $2 AND o.override_date <= $3
-				 ORDER BY o.override_date ASC, o.start_time ASC`,
-				classIDs, fromDate, toDate,
-			)
-			if err == nil {
-				for ovRows.Next() {
-					var (
-						ov        repository.TimetableDateOverride
-						createdAt time.Time
-						updatedAt time.Time
-					)
-					if ovRows.Scan(
-						&ov.ID, &ov.SchoolID, &ov.ClassID,
-						&ov.ClassName, &ov.ClassNameEn,
-						&ov.BaseSlotID, &ov.OverrideDate, &ov.OverrideType,
-						&ov.TeacherUserID, &ov.TeacherName, &ov.TeacherNameEn,
-						&ov.PeriodLabel, &ov.StartTime, &ov.EndTime, &ov.Subject, &ov.Room, &ov.Reason,
-						&ov.CreatedBy, &createdAt, &updatedAt,
-					) == nil {
-						ov.CreatedAt = repository.FormatISO(createdAt)
-						ov.UpdatedAt = repository.FormatISO(updatedAt)
-						localOverrides = append(localOverrides, ov)
-					}
+			if ttRepo := s.timetableRepository(); ttRepo != nil {
+				if loaded, err := ttRepo.ListDateOverridesByClasses(wave2Ctx, classIDs, fromDate, toDate); err == nil && loaded != nil {
+					localOverrides = loaded
 				}
-				ovRows.Close()
 			}
 			timetableOverrides = localOverrides
 			return nil
