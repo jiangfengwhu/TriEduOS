@@ -234,8 +234,13 @@ func New(deps Dependencies) *gin.Engine {
 	if deps.OnAIMeteringReady != nil {
 		deps.OnAIMeteringReady(aiMeteringSvc)
 	}
+	var govStore middleware.GovernanceStore
+	if deps.DB != nil {
+		govStore = middleware.NewPostgresGovernanceStore(deps.DB)
+	}
 	aiGovernor := middleware.NewAIGovernor(middleware.AIGovernanceConfig{
 		QuotaProvider: aiMeteringStore,
+		Store:         govStore,
 		SchoolBYOKChecker: func(ctx context.Context, schoolID string) (bool, error) {
 			cfg, err := schoolAISvc.ResolveSchoolAIConfig(ctx, schoolID)
 			if err != nil {
@@ -246,13 +251,19 @@ func New(deps Dependencies) *gin.Engine {
 		ExamLockChecker: func(ctx context.Context, user *auth.AuthUser) error {
 			return service.CheckStudentActiveTimedQuizLock(ctx, deps.DB, user)
 		},
-		IsProd: isProd,
+		DemoForceMock:       deps.Config.AI.DemoForceMock,
+		DemoDailyTokenLimit: deps.Config.AI.DemoDailyTokenLimit,
+		DemoRPMLimit:        deps.Config.AI.DemoRPMLimit,
+		DemoTPMLimit:        deps.Config.AI.DemoTPMLimit,
+		DemoMaxConcurrent:   deps.Config.AI.DemoMaxConcurrent,
+		IsProd:              isProd,
 	})
 	aiMeteringSvc.SetGovernanceCallbacks(
 		aiGovernor.InvalidateQuotaPolicy,
 		aiGovernor.AddDailyPlatformTokens,
 		aiGovernor.InvalidateDailyPlatformTokens,
 	)
+	aiMeteringSvc.SetTPMUsageCallback(aiGovernor.RecordTPMUsage)
 
 	mailer := deps.Mailer
 	if mailer == nil {

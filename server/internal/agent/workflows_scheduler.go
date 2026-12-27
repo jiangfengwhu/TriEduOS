@@ -329,7 +329,7 @@ func (s *RuntimeService) processSingleDueWorkflow(ctx context.Context, wf workfl
 				errCode = "AI_DAILY_QUOTA_EXCEEDED"
 			}
 			if errMsg == "" {
-				errMsg = "学校 AI 配额或频控受限，本次定时工作流已顺延至下一周期。"
+				errMsg = "学校 AI 配额、并发或速率预算受限，本次定时工作流已顺延至下一周期。"
 			}
 			s.failClaimedWorkflowRun(ctx, wf, wfRunID, runStatus, errCode, errMsg, now, true)
 			return false

@@ -21,8 +21,70 @@ const (
 	InlinePolishScenarioDirectMessage   = "direct_message"
 	InlinePolishScenarioBatchMessage    = "batch_message"
 
-	maxInlinePolishContextHintRunes = 200
+	maxInlinePolishContextHintRunes     = 200
+	defaultInlinePolishMaxInputRunes    = 4000
+	defaultInlinePolishMaxOutputTokens  = 1200
 )
+
+// InlinePolishScenarioLimits 定义各行内润色场景的输入字符上限、输出令牌硬上限与角色限制。
+type InlinePolishScenarioLimits struct {
+	MaxInputRunes   int
+	MaxOutputTokens int
+	TeacherOnly     bool
+}
+
+// GetInlinePolishScenarioLimits 返回指定润色场景的成本与权限边界。
+func GetInlinePolishScenarioLimits(scenario string) InlinePolishScenarioLimits {
+	switch strings.ToLower(strings.TrimSpace(scenario)) {
+	case InlinePolishScenarioLessonPlan:
+		return InlinePolishScenarioLimits{MaxInputRunes: 8000, MaxOutputTokens: 2048, TeacherOnly: true}
+	case InlinePolishScenarioAnnouncement:
+		return InlinePolishScenarioLimits{MaxInputRunes: 4000, MaxOutputTokens: 1200, TeacherOnly: true}
+	case InlinePolishScenarioGradingFeedback:
+		return InlinePolishScenarioLimits{MaxInputRunes: 3000, MaxOutputTokens: 1000, TeacherOnly: true}
+	case InlinePolishScenarioReturnReason:
+		return InlinePolishScenarioLimits{MaxInputRunes: 2000, MaxOutputTokens: 800, TeacherOnly: true}
+	case InlinePolishScenarioDirectMessage:
+		return InlinePolishScenarioLimits{MaxInputRunes: 2000, MaxOutputTokens: 800, TeacherOnly: false}
+	case InlinePolishScenarioBatchMessage:
+		return InlinePolishScenarioLimits{MaxInputRunes: 3000, MaxOutputTokens: 1000, TeacherOnly: true}
+	default:
+		return InlinePolishScenarioLimits{
+			MaxInputRunes:   defaultInlinePolishMaxInputRunes,
+			MaxOutputTokens: defaultInlinePolishMaxOutputTokens,
+			TeacherOnly:     false,
+		}
+	}
+}
+
+// ValidateInlinePolishRoleScenario 校验调用者角色是否有权使用指定行内润色场景，禁止学生与家长调用纯教师场景。
+func ValidateInlinePolishRoleScenario(role, scenario string) error {
+	normScenario := strings.ToLower(strings.TrimSpace(scenario))
+	if normScenario == "" {
+		return nil
+	}
+	limits := GetInlinePolishScenarioLimits(normScenario)
+	normRole := strings.ToLower(strings.TrimSpace(role))
+	if limits.TeacherOnly && normRole != "teacher" && normRole != "admin" {
+		return apierror.Forbidden(
+			"INLINE_POLISH_SCENARIO_FORBIDDEN",
+			fmt.Sprintf("当前角色无权使用行内润色场景 %q，该场景仅限教师或管理员使用。", normScenario),
+		)
+	}
+	return nil
+}
+
+// ClampInlinePolishMaxTokens 将客户端传入的 MaxTokens 严格裁剪在场景硬上限内；未传或非法时使用场景上限。
+func ClampInlinePolishMaxTokens(scenario string, requested int) int {
+	limit := GetInlinePolishScenarioLimits(scenario).MaxOutputTokens
+	if limit <= 0 {
+		limit = defaultInlinePolishMaxOutputTokens
+	}
+	if requested <= 0 || requested > limit {
+		return limit
+	}
+	return requested
+}
 
 // InlinePolishOptions carries whitelisted, structured inline-writing polish parameters
 // sent from the client in place of untrusted client-side system messages.
@@ -190,6 +252,9 @@ func BuildInlinePolishSystemPrompt(role, locale string, opts *InlinePolishOption
 			)
 		}
 		scenario = normScenario
+		if err := ValidateInlinePolishRoleScenario(role, scenario); err != nil {
+			return "", err
+		}
 	}
 
 	safeHint := SanitizeInlinePolishContextHint(opts.ContextHint)
