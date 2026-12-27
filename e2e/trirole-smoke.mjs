@@ -407,7 +407,8 @@ export function computeSmokeExitCode(summary, gateMode = { failOnContrast: false
     const contrastFailed = Number(
       summary?.contrastEntriesFailed ?? summary?.contrastChecksFailed ?? 0,
     );
-    if (contrastFailed > 0) return 1;
+    const contrastUnparseable = Number(summary?.contrastUnparseableColorCount ?? 0);
+    if (contrastFailed > 0 || contrastUnparseable > 0) return 1;
   }
   return 0;
 }
@@ -443,8 +444,10 @@ export function buildMarkdownSummary(report) {
     const cTotal = Number(summary.contrastEntriesTotal ?? 0);
     const cPassed = Number(summary.contrastEntriesPassed ?? 0);
     const cViolations = Number(summary.contrastViolationsTotal ?? 0);
+    const cUnparseable = Number(summary.contrastUnparseableColorCount ?? 0);
+    const unparseableSuffix = cUnparseable > 0 ? `，${cUnparseable} 个不可解析颜色` : "";
     lines.push(
-      `- **WCAG 2.1 AA 对比度审计**：${cPassed}/${cTotal} 入口达标（共 ${cViolations} 条违规）`,
+      `- **WCAG 2.1 AA 对比度审计**：${cPassed}/${cTotal} 入口达标（共 ${cViolations} 条违规${unparseableSuffix}）`,
     );
   }
 
@@ -699,11 +702,33 @@ async function runContrastAuditOnPage(page, viewportId, theme) {
       canvas.height = 1;
       const ctx = canvas.getContext("2d", { willReadFrequently: true });
 
+      let unparseableColorCount = 0;
+
       const parseColorToRgba = (cssColor) => {
-        if (!cssColor || cssColor === "transparent" || cssColor === "none" || !ctx) return null;
+        const raw = typeof cssColor === "string" ? cssColor.trim() : "";
+        if (!raw) return null;
+        const lower = raw.toLowerCase();
+        if (lower === "transparent" || lower === "none") return null;
+        if (!ctx) {
+          unparseableColorCount += 1;
+          return null;
+        }
+        ctx.fillStyle = "#010203";
+        const beforeA = ctx.fillStyle;
+        ctx.fillStyle = raw;
+        const afterA = ctx.fillStyle;
+        if (afterA === beforeA) {
+          ctx.fillStyle = "#040506";
+          const beforeB = ctx.fillStyle;
+          ctx.fillStyle = raw;
+          const afterB = ctx.fillStyle;
+          if (afterB === beforeB) {
+            unparseableColorCount += 1;
+            return null;
+          }
+        }
         ctx.clearRect(0, 0, 1, 1);
-        ctx.fillStyle = "rgba(0, 0, 0, 0)";
-        ctx.fillStyle = cssColor;
+        ctx.fillStyle = raw;
         ctx.fillRect(0, 0, 1, 1);
         const d = ctx.getImageData(0, 0, 1, 1).data;
         return { r: d[0], g: d[1], b: d[2], a: d[3] / 255 };
@@ -736,6 +761,124 @@ async function runContrastAuditOnPage(page, viewportId, theme) {
         return (hi + 0.05) / (lo + 0.05);
       };
 
+      const sampleInkSvgFillLayers = (hostEl) => {
+        const found = [];
+        for (const child of hostEl.children) {
+          if (child.tagName.toLowerCase() !== "svg" || !child.hasAttribute("data-ink")) continue;
+          const svgStyle = window.getComputedStyle(child);
+          if (svgStyle.display === "none" || svgStyle.visibility === "hidden") continue;
+          const svgOpacity = Number.parseFloat(svgStyle.opacity);
+          const baseOpacity = Number.isFinite(svgOpacity) ? svgOpacity : 1;
+          if (baseOpacity <= 0.02) continue;
+
+          const fillGroups = child.querySelectorAll("[data-part='fill']");
+          for (const group of fillGroups) {
+            let groupOpacity = baseOpacity;
+            let hidden = false;
+            let node = group;
+            while (node && node !== child) {
+              const gStyle = window.getComputedStyle(node);
+              if (gStyle.display === "none" || gStyle.visibility === "hidden") {
+                hidden = true;
+                break;
+              }
+              const gOp = Number.parseFloat(gStyle.opacity);
+              if (Number.isFinite(gOp)) groupOpacity *= gOp;
+              if (groupOpacity <= 0.02) {
+                hidden = true;
+                break;
+              }
+              node = node.parentElement;
+            }
+            if (hidden) continue;
+
+            const shapes = group.querySelectorAll("path, rect, polygon, circle, ellipse");
+            for (const shape of shapes) {
+              const shapeStyle = window.getComputedStyle(shape);
+              if (shapeStyle.display === "none" || shapeStyle.visibility === "hidden") continue;
+              const attrFill = (shape.getAttribute("fill") || "").trim();
+              if (attrFill && /^url\(/i.test(attrFill)) continue;
+              const useAttrLiteral =
+                attrFill.length > 0 &&
+                !/^var\(/i.test(attrFill) &&
+                attrFill.toLowerCase() !== "currentcolor";
+              const rawFill = useAttrLiteral ? attrFill : (shapeStyle.fill || attrFill);
+              if (!rawFill || /^url\(/i.test(rawFill)) continue;
+              const fillRgba = parseColorToRgba(rawFill);
+              if (!fillRgba) continue;
+              const fillOpacity = Number.parseFloat(
+                shapeStyle.fillOpacity ?? shape.getAttribute("fill-opacity") ?? "1",
+              );
+              const shapeOpacity = Number.parseFloat(shapeStyle.opacity ?? "1");
+              const effAlpha =
+                fillRgba.a *
+                (Number.isFinite(fillOpacity) ? fillOpacity : 1) *
+                (Number.isFinite(shapeOpacity) ? shapeOpacity : 1) *
+                groupOpacity;
+              if (effAlpha > 0.02) {
+                found.push({
+                  r: fillRgba.r,
+                  g: fillRgba.g,
+                  b: fillRgba.b,
+                  a: Math.min(1, effAlpha),
+                });
+              }
+            }
+          }
+        }
+        return found;
+      };
+
+      const samplePseudoBeforeLayer = (hostEl) => {
+        const beforeStyle = window.getComputedStyle(hostEl, "::before");
+        if (
+          !beforeStyle ||
+          !beforeStyle.content ||
+          beforeStyle.content === "none" ||
+          beforeStyle.display === "none" ||
+          beforeStyle.visibility === "hidden"
+        ) {
+          return null;
+        }
+        const beforeOpacity = Number.parseFloat(beforeStyle.opacity);
+        const effOpacity = Number.isFinite(beforeOpacity) ? beforeOpacity : 1;
+        if (effOpacity <= 0.02) return null;
+
+        const hostRect = hostEl.getBoundingClientRect();
+        if (hostRect.width > 0 && hostRect.height > 0) {
+          const bw = Number.parseFloat(beforeStyle.width);
+          const bh = Number.parseFloat(beforeStyle.height);
+          if (
+            Number.isFinite(bw) &&
+            Number.isFinite(bh) &&
+            (bw < hostRect.width * 0.5 || bh < hostRect.height * 0.5)
+          ) {
+            return null;
+          }
+        }
+
+        const parsed = parseColorToRgba(beforeStyle.backgroundColor);
+        if (!parsed) return null;
+        const a = Math.min(1, parsed.a * effOpacity);
+        return a > 0.02 ? { r: parsed.r, g: parsed.g, b: parsed.b, a } : null;
+      };
+
+      const samplePaperFaceLayer = (hostEl) => {
+        for (const child of hostEl.children) {
+          if (child.getAttribute("data-slot") !== "paper-face") continue;
+          const faceStyle = window.getComputedStyle(child);
+          if (faceStyle.display === "none" || faceStyle.visibility === "hidden") continue;
+          const faceOpacity = Number.parseFloat(faceStyle.opacity);
+          const effOpacity = Number.isFinite(faceOpacity) ? faceOpacity : 1;
+          if (effOpacity <= 0.02) continue;
+          const parsed = parseColorToRgba(faceStyle.backgroundColor);
+          if (!parsed) continue;
+          const a = Math.min(1, parsed.a * effOpacity);
+          if (a > 0.02) return { r: parsed.r, g: parsed.g, b: parsed.b, a };
+        }
+        return null;
+      };
+
       const resolveBg = (el) => {
         const layers = [];
         let cur = el;
@@ -745,6 +888,29 @@ async function runContrastAuditOnPage(page, viewportId, theme) {
           if (parsed && parsed.a > 0.02) {
             layers.push(parsed);
             if (parsed.a >= 0.99) break;
+          } else {
+            let opaqueHit = false;
+            const inkLayers = sampleInkSvgFillLayers(cur);
+            for (let i = inkLayers.length - 1; i >= 0; i -= 1) {
+              layers.push(inkLayers[i]);
+              if (inkLayers[i].a >= 0.99) {
+                opaqueHit = true;
+                break;
+              }
+            }
+            if (opaqueHit) break;
+
+            const beforeLayer = samplePseudoBeforeLayer(cur);
+            if (beforeLayer) {
+              layers.push(beforeLayer);
+              if (beforeLayer.a >= 0.99) break;
+            } else {
+              const faceLayer = samplePaperFaceLayer(cur);
+              if (faceLayer) {
+                layers.push(faceLayer);
+                if (faceLayer.a >= 0.99) break;
+              }
+            }
           }
           cur = cur.parentElement;
         }
@@ -802,8 +968,8 @@ async function runContrastAuditOnPage(page, viewportId, theme) {
         viewport,
         theme: activeTheme,
         checkedCount: checked,
-        unparseableColorCount: 0,
-        passed: violations.length === 0,
+        unparseableColorCount,
+        passed: violations.length === 0 && unparseableColorCount === 0,
         violations: violations.slice(0, 15),
       };
     },
@@ -914,7 +1080,11 @@ async function inspectSingleEntry({
     }
 
     const contrastViolations = contrastChecks.flatMap((c) => c.violations);
-    const contrastPassed = contrastViolations.length === 0;
+    const contrastUnparseableCount = contrastChecks.reduce(
+      (sum, c) => sum + Number(c.unparseableColorCount ?? 0),
+      0,
+    );
+    const contrastPassed = contrastViolations.length === 0 && contrastUnparseableCount === 0;
     const runtimePassed =
       !navigationError &&
       pageErrors.length === 0 &&

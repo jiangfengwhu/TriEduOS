@@ -123,10 +123,21 @@ describe("Looseleaf 设计系统完整性与零红线静态门禁", () => {
     expect(themeCss).toContain("PingFang SC");
     expect(themeCss).toContain('[data-theme="dark"]');
     expect(themeCss).toContain(".dark");
+    expect(themeCss).toContain('[data-theme="dark"] [data-ll-scope]');
+    expect(themeCss).toContain(".dark [data-ll-scope]");
     expect(themeCss).toContain("--ll-desk: #171a19");
     expect(themeCss).toContain("--ll-paper: #22201d");
     expect(themeCss).toContain("--ll-ink: #f3ede2");
+    expect(themeCss).toContain("--primary-foreground: #1b1714");
+    expect(themeCss).toContain("--destructive-foreground: #1b1714");
+    expect(themeCss).toContain("--sidebar-primary-foreground: #1b1714");
     expect(themeCss).toContain(".pdf-page-surface");
+
+    // 暗色模式下 [data-ll-scope] 严禁被 looseleaf.css 的浅色作用域重声明覆盖前景色令牌
+    expect(looseleafCss).toContain('[data-theme]:not([data-theme="dark"])');
+    expect(looseleafCss).toContain(
+      '[data-ll-scope]:not(:where([data-theme="dark"], .dark, [data-theme="dark"] *, .dark *))',
+    );
   });
 
   it("全站 src/client 零红线静态门禁：禁止 glass-panel、backdrop-blur、bg-gradient-to-* 与悬浮全局 AI 抽屉残留", () => {
