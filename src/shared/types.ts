@@ -3463,6 +3463,105 @@ export interface AgentAuditLogItem {
   createdAt: string;
 }
 
+export type AgentWorkflowTemplateType =
+  | "teacher_daily_missing_homework"
+  | "teacher_weekly_weakness_brief"
+  | "parent_weekly_growth_brief";
+
+export type AgentWorkflowRunStatus =
+  | "queued"
+  | "running"
+  | "awaiting_confirmation"
+  | "completed"
+  | "failed"
+  | "skipped_quota"
+  | "skipped_concurrency"
+  | "cancelled"
+  | "timed_out";
+
+export interface AgentWorkflowTemplateInfo {
+  templateType: AgentWorkflowTemplateType;
+  allowedRoles: UserRole[];
+  titleZh: string;
+  titleEn: string;
+  descriptionZh: string;
+  descriptionEn: string;
+  defaultCronExpr: string;
+  defaultTimezone: string;
+  scheduleHintZh: string;
+  scheduleHintEn: string;
+  requiresStudentId: boolean;
+  supportsClassScope: boolean;
+}
+
+export interface AgentWorkflowItem {
+  id: string;
+  schoolId: string;
+  userId: string;
+  role: UserRole;
+  studentId: string | null;
+  classId: string | null;
+  name: string;
+  templateType: AgentWorkflowTemplateType;
+  cronExpr: string;
+  timezone: string;
+  customPrompt: string;
+  enabled: boolean;
+  nextRunAt: string | null;
+  lastRunAt: string | null;
+  lastRunStatus: AgentWorkflowRunStatus | null;
+  lastRunId: string | null;
+  lastSessionId: string | null;
+  lastErrorMessage: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AgentWorkflowRunItem {
+  id: string;
+  workflowId: string;
+  schoolId: string;
+  userId: string;
+  scheduledFor: string;
+  triggerType: "scheduled" | "manual";
+  status: AgentWorkflowRunStatus;
+  sessionId: string | null;
+  runId: string | null;
+  errorCode: string | null;
+  errorMessage: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateAgentWorkflowRequest {
+  name?: string;
+  templateType: AgentWorkflowTemplateType;
+  cronExpr?: string;
+  timezone?: string;
+  studentId?: string | null;
+  classId?: string | null;
+  customPrompt?: string;
+  enabled?: boolean;
+}
+
+export interface UpdateAgentWorkflowRequest {
+  name?: string;
+  cronExpr?: string;
+  timezone?: string;
+  studentId?: string | null;
+  classId?: string | null;
+  customPrompt?: string;
+  enabled?: boolean;
+}
+
+export interface TriggerAgentWorkflowResponse {
+  workflow: AgentWorkflowItem;
+  workflowRun: AgentWorkflowRunItem;
+  session: AgentSessionItem;
+  run: AgentRunItem;
+  lastSeq: number;
+}
+
 // ==================== Wave 1 Teacher Core Workflows ====================
 
 export interface LessonPlanToAssignmentDraft {

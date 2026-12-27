@@ -72,6 +72,10 @@ type RuntimeService struct {
 	runTimeoutLoader     func(ctx context.Context, runID string) (time.Time, error)
 	executeRunHook       func(ctx context.Context, runID string, user *auth.AuthUser, opts RunExecutionOptions) (RunItem, error)
 	completionTxBeginner agentTxBeginner
+
+	// Built-in Cron workflow scheduler state & school quota checker.
+	workflowQuotaChecker     WorkflowQuotaChecker
+	workflowSchedulerRunning bool
 }
 
 func NewRuntimeService(
@@ -463,7 +467,8 @@ func (s *RuntimeService) ScheduleRunWithSlot(runID string, user *auth.AuthUser, 
 		if s.executeRunHook != nil {
 			execRun = s.executeRunHook
 		}
-		if _, err := execRun(runCtx, runID, &userCopy, opts); err != nil {
+		item, err := execRun(runCtx, runID, &userCopy, opts)
+		if err != nil {
 			redactedErr := observability.RedactString(err.Error(), observability.DefaultMaxMsgBytes)
 			slog.Default().LogAttrs(runCtx, slog.LevelError, "agent_background_run_failed",
 				slog.String("request_id", opts.RequestID),
@@ -490,6 +495,10 @@ func (s *RuntimeService) ScheduleRunWithSlot(runID string, user *auth.AuthUser, 
 					},
 				})
 			}
+			errText := redactedErr
+			s.syncWorkflowRunStatus(baseCtx, runID, "failed", &errText)
+		} else if strings.TrimSpace(item.Status) != "" {
+			s.syncWorkflowRunStatus(baseCtx, runID, item.Status, item.ErrorMessage)
 		}
 	})
 }

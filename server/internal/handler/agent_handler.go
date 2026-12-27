@@ -201,6 +201,16 @@ func (h *AgentHandler) RegisterRoutes(api *gin.RouterGroup) {
 
 		// Audit Logs
 		g.GET("/audit-logs", h.listAuditLogs)
+
+		// Scheduled Workflows
+		g.GET("/workflows/templates", h.listWorkflowTemplates)
+		g.GET("/workflows", h.listWorkflows)
+		g.POST("/workflows", h.createWorkflow)
+		g.PATCH("/workflows/:workflowId", h.updateWorkflow)
+		g.POST("/workflows/:workflowId/toggle", h.toggleWorkflow)
+		g.DELETE("/workflows/:workflowId", h.deleteWorkflow)
+		g.GET("/workflows/:workflowId/runs", h.listWorkflowRuns)
+		g.POST("/workflows/:workflowId/trigger", h.governMiddlewareAsync("agent.workflow.trigger"), h.triggerWorkflowNow)
 	}
 }
 
@@ -730,6 +740,93 @@ func (h *AgentHandler) listAuditLogs(c *gin.Context) {
 	limit := parsePositiveIntQuery(c, "limit", 50)
 	logs, err := h.runtime.ListAuditLogs(c.Request.Context(), user, runID, pendingActionID, limit)
 	h.writeJSON(c, http.StatusOK, gin.H{"logs": logs}, err)
+}
+
+func (h *AgentHandler) listWorkflowTemplates(c *gin.Context) {
+	user := h.currentUser(c)
+	templates, err := h.runtime.ListWorkflowTemplates(user)
+	h.writeJSON(c, http.StatusOK, gin.H{"templates": templates}, err)
+}
+
+func (h *AgentHandler) listWorkflows(c *gin.Context) {
+	user := h.currentUser(c)
+	var studentID *string
+	if raw := strings.TrimSpace(c.Query("studentId")); raw != "" {
+		studentID = &raw
+	}
+	workflows, err := h.runtime.ListWorkflows(c.Request.Context(), user, studentID)
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+	templates, _ := h.runtime.ListWorkflowTemplates(user)
+	c.JSON(http.StatusOK, gin.H{
+		"workflows": workflows,
+		"templates": templates,
+	})
+}
+
+func (h *AgentHandler) createWorkflow(c *gin.Context) {
+	user := h.currentUser(c)
+	var in agent.CreateWorkflowRequest
+	if !h.bindJSON(c, &in, false) {
+		return
+	}
+	workflow, err := h.runtime.CreateWorkflow(c.Request.Context(), user, in)
+	h.writeJSON(c, http.StatusCreated, gin.H{"workflow": workflow}, err)
+}
+
+func (h *AgentHandler) updateWorkflow(c *gin.Context) {
+	user := h.currentUser(c)
+	workflowID := strings.TrimSpace(c.Param("workflowId"))
+	var in agent.UpdateWorkflowRequest
+	if !h.bindJSON(c, &in, false) {
+		return
+	}
+	workflow, err := h.runtime.UpdateWorkflow(c.Request.Context(), user, workflowID, in)
+	h.writeJSON(c, http.StatusOK, gin.H{"workflow": workflow}, err)
+}
+
+func (h *AgentHandler) toggleWorkflow(c *gin.Context) {
+	user := h.currentUser(c)
+	workflowID := strings.TrimSpace(c.Param("workflowId"))
+	var in agent.ToggleWorkflowRequest
+	if !h.bindJSON(c, &in, false) {
+		return
+	}
+	workflow, err := h.runtime.ToggleWorkflow(c.Request.Context(), user, workflowID, in.Enabled)
+	h.writeJSON(c, http.StatusOK, gin.H{"workflow": workflow}, err)
+}
+
+func (h *AgentHandler) deleteWorkflow(c *gin.Context) {
+	user := h.currentUser(c)
+	workflowID := strings.TrimSpace(c.Param("workflowId"))
+	err := h.runtime.DeleteWorkflow(c.Request.Context(), user, workflowID)
+	h.writeJSON(c, http.StatusOK, gin.H{"deleted": true}, err)
+}
+
+func (h *AgentHandler) listWorkflowRuns(c *gin.Context) {
+	user := h.currentUser(c)
+	workflowID := strings.TrimSpace(c.Param("workflowId"))
+	limit := parsePositiveIntQuery(c, "limit", 20)
+	runs, err := h.runtime.ListWorkflowRuns(c.Request.Context(), user, workflowID, limit)
+	h.writeJSON(c, http.StatusOK, gin.H{"runs": runs}, err)
+}
+
+func (h *AgentHandler) triggerWorkflowNow(c *gin.Context) {
+	user := h.currentUser(c)
+	workflowID := strings.TrimSpace(c.Param("workflowId"))
+	releaseGovSlot := middleware.TakeAIGovernorRelease(c)
+	res, err := h.runtime.TriggerWorkflowNow(c.Request.Context(), user, workflowID, agent.RunExecutionOptions{
+		AllowFallback: true,
+		RequestID:     observability.RequestIDFromGin(c),
+		RequireBYOK:   ai.IsRequireBYOK(c.Request.Context()),
+	}, releaseGovSlot)
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+	c.JSON(http.StatusAccepted, res)
 }
 
 func isAgentRunTerminalOrPaused(status string) bool {

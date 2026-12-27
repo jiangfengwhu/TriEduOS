@@ -3,6 +3,7 @@ import {
   Archive,
   ArrowUpRight,
   Bot,
+  CalendarClock,
   Check,
   Copy,
   Crosshair,
@@ -112,6 +113,7 @@ import { AgentContextCapsule } from "./AgentContextCapsule";
 import { AgentExecutionTrace } from "./AgentExecutionTrace";
 import { AgentHitlActionCard } from "./AgentHitlActionCard";
 import { AgentResultCardView } from "./AgentResultCardView";
+import { AgentWorkflowsPanel } from "./AgentWorkflowsPanel";
 import {
   extractRunReasoning,
   extractRunSources,
@@ -133,8 +135,7 @@ export const GLOBAL_AGENT_DRAWER_Z_INDEX_CLASS = "z-[65]";
 const EMPTY_STEPS: AgentRunStepItem[] = [];
 const EMPTY_ACTIONS: AgentPendingActionItem[] = [];
 
-type AgentDrawerSubView = "chat" | "tasks" | "audit";
-const AGENT_SUB_VIEWS: readonly AgentDrawerSubView[] = ["chat", "tasks", "audit"];
+type AgentDrawerSubView = "chat" | "tasks" | "audit" | "workflows";
 
 function isRetryableRunStatus(status: AgentRunItem["status"]): boolean {
   return status === "failed" || status === "timed_out" || status === "cancelled";
@@ -974,11 +975,13 @@ function GlobalAgentDrawerContent({
     chat: null,
     tasks: null,
     audit: null,
+    workflows: null,
   });
   const mobileSubViewTabRefs = useRef<Record<AgentDrawerSubView, HTMLButtonElement | null>>({
     chat: null,
     tasks: null,
     audit: null,
+    workflows: null,
   });
   const studentModeTabRefs = useRef<Record<"agent" | "socratic", HTMLButtonElement | null>>({
     agent: null,
@@ -1008,27 +1011,39 @@ function GlobalAgentDrawerContent({
     [runs],
   );
 
+  const canManageWorkflows = role === "teacher" || role === "parent" || userRole === "admin";
+  const visibleSubViews = useMemo<AgentDrawerSubView[]>(() => {
+    const views: AgentDrawerSubView[] = ["chat"];
+    if (featureFlags.showAgentTasksAudit) {
+      views.push("tasks", "audit");
+    }
+    if (canManageWorkflows) {
+      views.push("workflows");
+    }
+    return views;
+  }, [featureFlags.showAgentTasksAudit, canManageWorkflows]);
+
   const handleSubViewTabKeyDown = useCallback(
     (e: ReactKeyboardEvent<HTMLDivElement>, variant: "desktop" | "mobile") => {
-      const currentIdx = AGENT_SUB_VIEWS.indexOf(agentSubView);
+      const currentIdx = visibleSubViews.indexOf(agentSubView);
       let nextIdx = -1;
       if (e.key === "ArrowRight") {
-        nextIdx = (currentIdx + 1) % AGENT_SUB_VIEWS.length;
+        nextIdx = (currentIdx + 1) % visibleSubViews.length;
       } else if (e.key === "ArrowLeft") {
-        nextIdx = (currentIdx - 1 + AGENT_SUB_VIEWS.length) % AGENT_SUB_VIEWS.length;
+        nextIdx = (currentIdx - 1 + visibleSubViews.length) % visibleSubViews.length;
       } else if (e.key === "Home") {
         nextIdx = 0;
       } else if (e.key === "End") {
-        nextIdx = AGENT_SUB_VIEWS.length - 1;
+        nextIdx = visibleSubViews.length - 1;
       }
       if (nextIdx < 0) return;
       e.preventDefault();
-      const nextView = AGENT_SUB_VIEWS[nextIdx];
+      const nextView = visibleSubViews[nextIdx];
       setAgentSubView(nextView);
       const refMap = variant === "desktop" ? desktopSubViewTabRefs.current : mobileSubViewTabRefs.current;
       refMap[nextView]?.focus();
     },
-    [agentSubView],
+    [agentSubView, visibleSubViews],
   );
 
   const latestResultCards = useMemo(() => {
@@ -1398,8 +1413,9 @@ function GlobalAgentDrawerContent({
     role === "student" && !featureFlags.enableDrawerSocraticMirror && drawerMode === "socratic"
       ? "agent"
       : drawerMode;
-  const effectiveAgentSubView =
-    !featureFlags.showAgentTasksAudit && agentSubView !== "chat" ? "chat" : agentSubView;
+  const effectiveAgentSubView: AgentDrawerSubView = visibleSubViews.includes(agentSubView)
+    ? agentSubView
+    : "chat";
 
   useEffect(() => {
     if (role === "student" && !featureFlags.enableDrawerSocraticMirror && drawerMode === "socratic") {
@@ -1408,10 +1424,10 @@ function GlobalAgentDrawerContent({
   }, [role, featureFlags.enableDrawerSocraticMirror, drawerMode, setDrawerMode]);
 
   useEffect(() => {
-    if (!featureFlags.showAgentTasksAudit && agentSubView !== "chat") {
+    if (!visibleSubViews.includes(agentSubView)) {
       setAgentSubView("chat");
     }
-  }, [featureFlags.showAgentTasksAudit, agentSubView]);
+  }, [visibleSubViews, agentSubView]);
 
   // Refresh background tasks or audit logs when switching sub-views
   useEffect(() => {
@@ -1555,8 +1571,8 @@ function GlobalAgentDrawerContent({
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
-            {/* 内联子视图切换（桌面端合并至顶栏减少纵向堆叠；学生与家长默认隐藏 tasks/audit） */}
-            {effectiveDrawerMode === "agent" && featureFlags.showAgentTasksAudit && (
+            {/* 内联子视图切换（桌面端合并至顶栏减少纵向堆叠；学生默认隐藏，家长展示对话与自动化计划） */}
+            {effectiveDrawerMode === "agent" && visibleSubViews.length > 1 && (
               <div
                 role="tablist"
                 aria-label={t.agent.drawerTitle}
@@ -1584,56 +1600,83 @@ function GlobalAgentDrawerContent({
                   <Bot className="h-3 w-3" aria-hidden="true" />
                   <span>{t.agent.viewTabChat}</span>
                 </button>
-                <button
-                  ref={(el) => {
-                    desktopSubViewTabRefs.current.tasks = el;
-                  }}
-                  id="agent-subview-tab-desktop-tasks"
-                  type="button"
-                  role="tab"
-                  tabIndex={agentSubView === "tasks" ? 0 : -1}
-                  aria-selected={agentSubView === "tasks"}
-                  aria-controls="agent-subview-panel-tasks"
-                  data-testid="agent-subview-tab-tasks"
-                  onClick={() => setAgentSubView("tasks")}
-                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
-                    agentSubView === "tasks"
-                      ? "bg-[var(--surface-card)] text-[var(--ink-primary)] shadow-[var(--shadow-card)]"
-                      : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                  }`}
-                >
-                  <ListTodo className="h-3 w-3" aria-hidden="true" />
-                  <span>{t.agent.viewTabTasks}</span>
-                  {runningCount > 0 && (
-                    <span
-                      data-testid="agent-tasks-tab-running-badge"
-                      className="rounded-full bg-[var(--tone-info-bg)] px-1.5 py-0.2 text-xs font-bold text-[var(--tone-info-ink)] tabular-nums"
+                {featureFlags.showAgentTasksAudit && (
+                  <>
+                    <button
+                      ref={(el) => {
+                        desktopSubViewTabRefs.current.tasks = el;
+                      }}
+                      id="agent-subview-tab-desktop-tasks"
+                      type="button"
+                      role="tab"
+                      tabIndex={agentSubView === "tasks" ? 0 : -1}
+                      aria-selected={agentSubView === "tasks"}
+                      aria-controls="agent-subview-panel-tasks"
+                      data-testid="agent-subview-tab-tasks"
+                      onClick={() => setAgentSubView("tasks")}
+                      className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                        agentSubView === "tasks"
+                          ? "bg-[var(--surface-card)] text-[var(--ink-primary)] shadow-[var(--shadow-card)]"
+                          : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                      }`}
                     >
-                      {runningCount}
-                    </span>
-                  )}
-                </button>
-                <button
-                  ref={(el) => {
-                    desktopSubViewTabRefs.current.audit = el;
-                  }}
-                  id="agent-subview-tab-desktop-audit"
-                  type="button"
-                  role="tab"
-                  tabIndex={agentSubView === "audit" ? 0 : -1}
-                  aria-selected={agentSubView === "audit"}
-                  aria-controls="agent-subview-panel-audit"
-                  data-testid="agent-subview-tab-audit"
-                  onClick={() => setAgentSubView("audit")}
-                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
-                    agentSubView === "audit"
-                      ? "bg-[var(--surface-card)] text-[var(--ink-primary)] shadow-[var(--shadow-card)]"
-                      : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                  }`}
-                >
-                  <FileText className="h-3 w-3" aria-hidden="true" />
-                  <span>{t.agent.viewTabAudit}</span>
-                </button>
+                      <ListTodo className="h-3 w-3" aria-hidden="true" />
+                      <span>{t.agent.viewTabTasks}</span>
+                      {runningCount > 0 && (
+                        <span
+                          data-testid="agent-tasks-tab-running-badge"
+                          className="rounded-full bg-[var(--tone-info-bg)] px-1.5 py-0.2 text-xs font-bold text-[var(--tone-info-ink)] tabular-nums"
+                        >
+                          {runningCount}
+                        </span>
+                      )}
+                    </button>
+                    <button
+                      ref={(el) => {
+                        desktopSubViewTabRefs.current.audit = el;
+                      }}
+                      id="agent-subview-tab-desktop-audit"
+                      type="button"
+                      role="tab"
+                      tabIndex={agentSubView === "audit" ? 0 : -1}
+                      aria-selected={agentSubView === "audit"}
+                      aria-controls="agent-subview-panel-audit"
+                      data-testid="agent-subview-tab-audit"
+                      onClick={() => setAgentSubView("audit")}
+                      className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                        agentSubView === "audit"
+                          ? "bg-[var(--surface-card)] text-[var(--ink-primary)] shadow-[var(--shadow-card)]"
+                          : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                      }`}
+                    >
+                      <FileText className="h-3 w-3" aria-hidden="true" />
+                      <span>{t.agent.viewTabAudit}</span>
+                    </button>
+                  </>
+                )}
+                {canManageWorkflows && (
+                  <button
+                    ref={(el) => {
+                      desktopSubViewTabRefs.current.workflows = el;
+                    }}
+                    id="agent-subview-tab-desktop-workflows"
+                    type="button"
+                    role="tab"
+                    tabIndex={agentSubView === "workflows" ? 0 : -1}
+                    aria-selected={agentSubView === "workflows"}
+                    aria-controls="agent-subview-panel-workflows"
+                    data-testid="agent-subview-tab-workflows"
+                    onClick={() => setAgentSubView("workflows")}
+                    className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                      agentSubView === "workflows"
+                        ? "bg-[var(--surface-card)] text-[var(--ink-primary)] shadow-[var(--shadow-card)]"
+                        : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                    }`}
+                  >
+                    <CalendarClock className="h-3 w-3" aria-hidden="true" />
+                    <span>{isEn ? "Schedules" : "自动化计划"}</span>
+                  </button>
+                )}
               </div>
             )}
 
@@ -1789,13 +1832,13 @@ function GlobalAgentDrawerContent({
           </div>
         )}
 
-        {/* 移动端 Agent Sub-view Switcher（桌面端已内联至顶栏；受 showAgentTasksAudit 开关控制） */}
-        {effectiveDrawerMode === "agent" && featureFlags.showAgentTasksAudit && (
+        {/* 移动端 Agent Sub-view Switcher（桌面端已内联至顶栏） */}
+        {effectiveDrawerMode === "agent" && visibleSubViews.length > 1 && (
           <div
             role="tablist"
             aria-label={t.agent.drawerTitle}
             onKeyDown={(e) => handleSubViewTabKeyDown(e, "mobile")}
-            className="flex items-center gap-1 border-b border-[var(--surface-border)] bg-[var(--surface-muted)]/30 px-4 py-1.5 lg:hidden"
+            className="flex flex-wrap items-center gap-1 border-b border-[var(--surface-border)] bg-[var(--surface-muted)]/30 px-4 py-1.5 lg:hidden"
           >
             <button
               ref={(el) => {
@@ -1817,57 +1860,83 @@ function GlobalAgentDrawerContent({
               <Bot className="h-3 w-3" aria-hidden="true" />
               <span>{t.agent.viewTabChat}</span>
             </button>
-            <button
-              ref={(el) => {
-                mobileSubViewTabRefs.current.tasks = el;
-              }}
-              id="agent-subview-tab-mobile-tasks"
-              type="button"
-              role="tab"
-              tabIndex={agentSubView === "tasks" ? 0 : -1}
-              aria-selected={agentSubView === "tasks"}
-              aria-controls="agent-subview-panel-tasks"
-              onClick={() => setAgentSubView("tasks")}
-              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
-                agentSubView === "tasks"
-                  ? "bg-[var(--role-primary)] text-[var(--role-primary-ink)]"
-                  : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-              }`}
-            >
-              <ListTodo className="h-3 w-3" aria-hidden="true" />
-              <span>{t.agent.viewTabTasks}</span>
-              {runningCount > 0 && (
-                <span
-                  className={`rounded-full px-1.5 py-0.2 text-xs font-bold tabular-nums ${
+            {featureFlags.showAgentTasksAudit && (
+              <>
+                <button
+                  ref={(el) => {
+                    mobileSubViewTabRefs.current.tasks = el;
+                  }}
+                  id="agent-subview-tab-mobile-tasks"
+                  type="button"
+                  role="tab"
+                  tabIndex={agentSubView === "tasks" ? 0 : -1}
+                  aria-selected={agentSubView === "tasks"}
+                  aria-controls="agent-subview-panel-tasks"
+                  onClick={() => setAgentSubView("tasks")}
+                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                     agentSubView === "tasks"
-                      ? "bg-[var(--role-primary-ink)]/20 text-[var(--role-primary-ink)]"
-                      : "bg-[var(--tone-info-bg)] text-[var(--tone-info-ink)]"
+                      ? "bg-[var(--role-primary)] text-[var(--role-primary-ink)]"
+                      : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                   }`}
                 >
-                  {runningCount}
-                </span>
-              )}
-            </button>
-            <button
-              ref={(el) => {
-                mobileSubViewTabRefs.current.audit = el;
-              }}
-              id="agent-subview-tab-mobile-audit"
-              type="button"
-              role="tab"
-              tabIndex={agentSubView === "audit" ? 0 : -1}
-              aria-selected={agentSubView === "audit"}
-              aria-controls="agent-subview-panel-audit"
-              onClick={() => setAgentSubView("audit")}
-              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
-                agentSubView === "audit"
-                  ? "bg-[var(--role-primary)] text-[var(--role-primary-ink)]"
-                  : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-              }`}
-            >
-              <FileText className="h-3 w-3" aria-hidden="true" />
-              <span>{t.agent.viewTabAudit}</span>
-            </button>
+                  <ListTodo className="h-3 w-3" aria-hidden="true" />
+                  <span>{t.agent.viewTabTasks}</span>
+                  {runningCount > 0 && (
+                    <span
+                      className={`rounded-full px-1.5 py-0.2 text-xs font-bold tabular-nums ${
+                        agentSubView === "tasks"
+                          ? "bg-[var(--role-primary-ink)]/20 text-[var(--role-primary-ink)]"
+                          : "bg-[var(--tone-info-bg)] text-[var(--tone-info-ink)]"
+                      }`}
+                    >
+                      {runningCount}
+                    </span>
+                  )}
+                </button>
+                <button
+                  ref={(el) => {
+                    mobileSubViewTabRefs.current.audit = el;
+                  }}
+                  id="agent-subview-tab-mobile-audit"
+                  type="button"
+                  role="tab"
+                  tabIndex={agentSubView === "audit" ? 0 : -1}
+                  aria-selected={agentSubView === "audit"}
+                  aria-controls="agent-subview-panel-audit"
+                  onClick={() => setAgentSubView("audit")}
+                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                    agentSubView === "audit"
+                      ? "bg-[var(--role-primary)] text-[var(--role-primary-ink)]"
+                      : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                  }`}
+                >
+                  <FileText className="h-3 w-3" aria-hidden="true" />
+                  <span>{t.agent.viewTabAudit}</span>
+                </button>
+              </>
+            )}
+            {canManageWorkflows && (
+              <button
+                ref={(el) => {
+                  mobileSubViewTabRefs.current.workflows = el;
+                }}
+                id="agent-subview-tab-mobile-workflows"
+                type="button"
+                role="tab"
+                tabIndex={agentSubView === "workflows" ? 0 : -1}
+                aria-selected={agentSubView === "workflows"}
+                aria-controls="agent-subview-panel-workflows"
+                onClick={() => setAgentSubView("workflows")}
+                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                  agentSubView === "workflows"
+                    ? "bg-[var(--role-primary)] text-[var(--role-primary-ink)]"
+                    : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                }`}
+              >
+                <CalendarClock className="h-3 w-3" aria-hidden="true" />
+                <span>{isEn ? "Schedules" : "自动化计划"}</span>
+              </button>
+            )}
           </div>
         )}
 
@@ -2409,6 +2478,18 @@ function GlobalAgentDrawerContent({
               </div>
             )}
           </div>
+        ) : canManageWorkflows && effectiveAgentSubView === "workflows" ? (
+          <AgentWorkflowsPanel
+            role={role}
+            userRole={userRole}
+            locale={locale}
+            selectedChildId={selectedChildId}
+            activeClassId={agentContext.classId ?? null}
+            onJumpToRun={(sessionId, runId) => {
+              void jumpToRun(sessionId, runId);
+              setAgentSubView("chat");
+            }}
+          />
         ) : (
           <div
             id="agent-subview-panel-chat"

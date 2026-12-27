@@ -150,6 +150,12 @@ func main() {
 			slog.Int("retention_days", recycleBinService.RetentionDays()),
 		)
 	}
+	if agentRuntime != nil {
+		agentRuntime.StartWorkflowSchedulerLoop(ctx, cfg.AgentWorkflowScanInterval)
+		logger.Info("agent scheduled workflow cron loop started",
+			slog.String("interval", cfg.AgentWorkflowScanInterval.String()),
+		)
+	}
 
 	go func() {
 		logger.Info("TriEduOS Go+Gin server listening",
