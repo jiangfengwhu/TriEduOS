@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import {
   BookOpen,
   ChevronDown,
@@ -7,10 +8,16 @@ import {
   FileText,
   FolderOpen,
   Layers,
+  Printer,
   Save,
   Sparkles,
   Trash2,
 } from "lucide-react";
+import {
+  buildLessonPlanPrintModel,
+  hasRichDocMarker,
+  type LessonPlanPrintSource,
+} from "@/lib/lesson-plan-document";
 import type {
   ClassMistakesAnalyticsResponse,
   LessonPlanItem,
@@ -113,6 +120,7 @@ export function TeacherLessonPrepView({
   const [saving, setSaving] = useState(false);
   const [generatingAI, setGeneratingAI] = useState(false);
   const [streamingRewrite, setStreamingRewrite] = useState(false);
+  const [printTimestamp, setPrintTimestamp] = useState("");
   const abortRef = useRef<AbortController | null>(null);
 
   const loadData = useCallback(async () => {
@@ -133,9 +141,27 @@ export function TeacherLessonPrepView({
         setDuration(String(first.durationMinutes || 45));
         if (first.objectives?.length) setObjectivesText(first.objectives.join("\n"));
         if (first.keyPoints?.length) setKeyPointsText(first.keyPoints.join("、"));
-        if (first.notes) {
-          setTierContent((prev) => ({ ...prev, general: first.notes }));
-        }
+        setTierContent((prev) => ({
+          ...prev,
+          general:
+            first.notes ||
+            (first.teachingFlow ?? [])
+              .map((s) => `【${s.phase} ${s.durationMinutes}min】${s.activity}`)
+              .join("\n") ||
+            prev.general,
+          foundation:
+            first.layeredPlan?.basic?.teachingFlowNotes ||
+            first.differentiatedExercises?.find((e) => e.level === "foundation")?.prompt ||
+            prev.foundation,
+          advanced:
+            first.layeredPlan?.standard?.teachingFlowNotes ||
+            first.differentiatedExercises?.find((e) => e.level === "standard")?.prompt ||
+            prev.advanced,
+          challenge:
+            first.layeredPlan?.challenge?.teachingFlowNotes ||
+            first.differentiatedExercises?.find((e) => e.level === "challenge")?.prompt ||
+            prev.challenge,
+        }));
       }
     }
     if (tbRes.status === "fulfilled") {
@@ -164,6 +190,18 @@ export function TeacherLessonPrepView({
         (plan.teachingFlow ?? [])
           .map((s) => `【${s.phase} ${s.durationMinutes}min】${s.activity}`)
           .join("\n"),
+      foundation:
+        plan.layeredPlan?.basic?.teachingFlowNotes ||
+        plan.differentiatedExercises?.find((e) => e.level === "foundation")?.prompt ||
+        prev.foundation,
+      advanced:
+        plan.layeredPlan?.standard?.teachingFlowNotes ||
+        plan.differentiatedExercises?.find((e) => e.level === "standard")?.prompt ||
+        prev.advanced,
+      challenge:
+        plan.layeredPlan?.challenge?.teachingFlowNotes ||
+        plan.differentiatedExercises?.find((e) => e.level === "challenge")?.prompt ||
+        prev.challenge,
     }));
     setSelectedTextbookId(plan.textbookId || "");
     setLibraryOpen(false);
@@ -344,10 +382,93 @@ export function TeacherLessonPrepView({
     }
   };
 
-  const weakPoints = mistakes?.knowledgeGroups ?? [];
+  const weakPoints = useMemo(() => mistakes?.knowledgeGroups ?? [], [mistakes]);
+  const activePlan = useMemo(
+    () => plans.find((p) => p.id === activePlanId) ?? null,
+    [plans, activePlanId],
+  );
+
+  const printSource = useMemo<LessonPlanPrintSource>(() => {
+    const parsedObjectives = objectivesText
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const parsedKeyPoints = keyPointsText
+      .split(/[、,，\n]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const parsedDifficultPoints =
+      weakPoints.length > 0
+        ? weakPoints.slice(0, 3).map((k) => k.knowledgePoint)
+        : (activePlan?.difficultPoints ?? []);
+
+    const isRichNotes = hasRichDocMarker(tierContent.general);
+    const useSavedStructuredFlow =
+      !isRichNotes &&
+      Boolean(activePlan?.teachingFlow && activePlan.teachingFlow.length > 1) &&
+      tierContent.general.trim() === (activePlan?.notes ?? "").trim();
+
+    return {
+      topic: topic.trim() || "未命名教案",
+      subject: subject.trim() || activeClass?.subject || "数学",
+      gradeLevel: activeClass?.gradeLevel ?? activePlan?.gradeLevel ?? 9,
+      className: activeClass?.className ?? "",
+      durationMinutes: Math.max(15, Number(duration) || 45),
+      objectives: parsedObjectives,
+      keyPoints: parsedKeyPoints,
+      difficultPoints: parsedDifficultPoints,
+      teachingFlow: useSavedStructuredFlow ? (activePlan?.teachingFlow ?? []) : [],
+      exercises: activePlan?.differentiatedExercises ?? [],
+      layeredPlan: {
+        basic: tierContent.foundation.trim()
+          ? {
+              objectives: activePlan?.layeredPlan?.basic?.objectives ?? [],
+              teachingFlowNotes: tierContent.foundation.trim(),
+            }
+          : (activePlan?.layeredPlan?.basic ?? null),
+        standard: tierContent.advanced.trim()
+          ? {
+              objectives: activePlan?.layeredPlan?.standard?.objectives ?? [],
+              teachingFlowNotes: tierContent.advanced.trim(),
+            }
+          : (activePlan?.layeredPlan?.standard ?? null),
+        challenge: tierContent.challenge.trim()
+          ? {
+              objectives: activePlan?.layeredPlan?.challenge?.objectives ?? [],
+              teachingFlowNotes: tierContent.challenge.trim(),
+            }
+          : (activePlan?.layeredPlan?.challenge ?? null),
+      },
+      notes: tierContent.general,
+    };
+  }, [
+    activeClass?.className,
+    activeClass?.gradeLevel,
+    activeClass?.subject,
+    activePlan,
+    duration,
+    keyPointsText,
+    objectivesText,
+    subject,
+    tierContent,
+    topic,
+    weakPoints,
+  ]);
+
+  const printModel = useMemo(() => buildLessonPlanPrintModel(printSource), [printSource]);
+
+  const handlePrintLessonPlan = () => {
+    flushSync(() => {
+      setPrintTimestamp(new Date().toLocaleDateString("zh-CN"));
+    });
+    if (typeof window !== "undefined" && typeof window.print === "function") {
+      window.print();
+    }
+  };
 
   return (
     <div className="flex flex-col gap-6">
+      <div className="print-hidden flex flex-col gap-6">
       <ClassContextBar
         classes={classes}
         selectedClassId={selectedClassId}
@@ -361,6 +482,16 @@ export function TeacherLessonPrepView({
             <Button type="button" size="sm" variant="outline" onClick={handleExportMarkdown}>
               <Download className="size-4" />
               <span>导出教案</span>
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-testid="lesson-prep-print-btn"
+              onClick={handlePrintLessonPlan}
+            >
+              <Printer className="size-4" />
+              <span>打印讲义 / PDF</span>
             </Button>
             <Button type="button" size="sm" disabled={saving} onClick={() => void handleSavePlan()}>
               <Save className="size-4" />
@@ -675,6 +806,156 @@ export function TeacherLessonPrepView({
           </div>
         </SheetContent>
       </Sheet>
+      </div>
+
+      {/* 专属打印讲义视图：屏幕态隐藏，@media print 下高对比度无损输出 */}
+      <article
+        className="lesson-plan-print-only"
+        data-testid="lesson-plan-print-only"
+        aria-label="教案打印讲义视图"
+      >
+        <header className="lesson-plan-print-header">
+          <h1 className="lesson-plan-print-title">{printModel.meta.topic}</h1>
+          <div className="lesson-plan-print-meta">
+            <span>学科：{printModel.meta.subject}</span>
+            {printModel.meta.gradeLabel ? <span>年级：{printModel.meta.gradeLabel}</span> : null}
+            {printModel.meta.className ? <span>班级：{printModel.meta.className}</span> : null}
+            <span>课时：{printModel.meta.durationMinutes} 分钟</span>
+            <span>状态：{activePlanId ? "已保存教案" : "草稿快照"}</span>
+          </div>
+        </header>
+
+        {printModel.isRichDocument ? (
+          <section className="lesson-plan-print-section">
+            <div
+              className="lesson-rich-prose"
+              dangerouslySetInnerHTML={{ __html: printModel.richBodyHtml }}
+            />
+          </section>
+        ) : (
+          <>
+            {printModel.objectivesHtml.length > 0 ? (
+              <section className="lesson-plan-print-section">
+                <h2 className="lesson-plan-print-section-title">一、教学目标</h2>
+                <ol className="lesson-plan-print-list">
+                  {printModel.objectivesHtml.map((html, idx) => (
+                    <li key={`obj-${idx}`} dangerouslySetInnerHTML={{ __html: html }} />
+                  ))}
+                </ol>
+              </section>
+            ) : null}
+
+            {printModel.keyPointsHtml.length > 0 || printModel.difficultPointsHtml.length > 0 ? (
+              <section className="lesson-plan-print-section">
+                <h2 className="lesson-plan-print-section-title">二、教学重难点</h2>
+                <div className="lesson-plan-print-grid">
+                  {printModel.keyPointsHtml.length > 0 ? (
+                    <div className="lesson-plan-print-card">
+                      <h3 className="lesson-plan-print-card-title">教学重点</h3>
+                      <ul className="lesson-plan-print-list">
+                        {printModel.keyPointsHtml.map((html, idx) => (
+                          <li key={`kp-${idx}`} dangerouslySetInnerHTML={{ __html: html }} />
+                        ))}
+                      </ul>
+                    </div>
+                  ) : null}
+                  {printModel.difficultPointsHtml.length > 0 ? (
+                    <div className="lesson-plan-print-card">
+                      <h3 className="lesson-plan-print-card-title">教学难点（学情薄弱点）</h3>
+                      <ul className="lesson-plan-print-list">
+                        {printModel.difficultPointsHtml.map((html, idx) => (
+                          <li key={`dp-${idx}`} dangerouslySetInnerHTML={{ __html: html }} />
+                        ))}
+                      </ul>
+                    </div>
+                  ) : null}
+                </div>
+              </section>
+            ) : null}
+
+            {printModel.teachingFlow.length > 0 ? (
+              <section className="lesson-plan-print-section">
+                <h2 className="lesson-plan-print-section-title">三、教学流程</h2>
+                {printModel.teachingFlow.map((step) => (
+                  <div key={`flow-${step.index}`} className="lesson-plan-print-flow-step">
+                    <h3 className="lesson-plan-print-card-title">
+                      {step.index}. {step.phase}（{step.durationMinutes} 分钟）
+                    </h3>
+                    <div
+                      className="lesson-rich-prose"
+                      dangerouslySetInnerHTML={{ __html: step.activityHtml }}
+                    />
+                  </div>
+                ))}
+              </section>
+            ) : null}
+
+            {printModel.notesHtml ? (
+              <section className="lesson-plan-print-section">
+                <h2 className="lesson-plan-print-section-title">
+                  {printModel.teachingFlow.length > 0 ? "教学反思与备注" : "三、教学流程与主教案"}
+                </h2>
+                <div
+                  className="lesson-rich-prose"
+                  dangerouslySetInnerHTML={{ __html: printModel.notesHtml }}
+                />
+              </section>
+            ) : null}
+          </>
+        )}
+
+        {printModel.layeredTiers.length > 0 ? (
+          <section className="lesson-plan-print-section">
+            <h2 className="lesson-plan-print-section-title">分层教学设计</h2>
+            {printModel.layeredTiers.map((tier) => (
+              <div key={`tier-${tier.key}`} className="lesson-plan-print-tier">
+                <h3 className="lesson-plan-print-card-title">{tier.label}</h3>
+                {tier.objectivesHtml.length > 0 ? (
+                  <ul className="lesson-plan-print-list">
+                    {tier.objectivesHtml.map((html, idx) => (
+                      <li key={`tier-obj-${tier.key}-${idx}`} dangerouslySetInnerHTML={{ __html: html }} />
+                    ))}
+                  </ul>
+                ) : null}
+                {tier.notesHtml ? (
+                  <div
+                    className="lesson-rich-prose"
+                    dangerouslySetInnerHTML={{ __html: tier.notesHtml }}
+                  />
+                ) : null}
+              </div>
+            ))}
+          </section>
+        ) : null}
+
+        {printModel.exercises.length > 0 ? (
+          <section className="lesson-plan-print-section">
+            <h2 className="lesson-plan-print-section-title">课堂练习与作业设计</h2>
+            {printModel.exercises.map((ex) => (
+              <div key={`ex-${ex.index}`} className="lesson-plan-print-exercise">
+                <h3 className="lesson-plan-print-card-title">
+                  {ex.index}. [{ex.levelLabel}]
+                </h3>
+                <div
+                  className="lesson-rich-prose"
+                  dangerouslySetInnerHTML={{ __html: ex.promptHtml }}
+                />
+                {ex.hintHtml ? (
+                  <p
+                    className="lesson-plan-print-hint"
+                    dangerouslySetInnerHTML={{ __html: `提示：${ex.hintHtml}` }}
+                  />
+                ) : null}
+              </div>
+            ))}
+          </section>
+        ) : null}
+
+        <footer className="lesson-plan-print-footer">
+          <span>三元教育活页备课讲义 · {printModel.meta.subject}</span>
+          <span>{printTimestamp ? `打印日期：${printTimestamp}` : "A4 讲义打印视图"}</span>
+        </footer>
+      </article>
     </div>
   );
 }
