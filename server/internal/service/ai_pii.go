@@ -2,7 +2,9 @@ package service
 
 import (
 	"cmp"
+	"encoding/json"
 	"fmt"
+	"io"
 	"regexp"
 	"slices"
 	"strings"
@@ -251,7 +253,80 @@ func (p *PIISanitizer) MaskSlice(items []string) []string {
 	return out
 }
 
-// MaskMessages returns a copy of chat messages with all content PII-masked.
+func (p *PIISanitizer) maskJSONValue(v any) any {
+	switch val := v.(type) {
+	case string:
+		return p.Mask(val)
+	case map[string]any:
+		if val == nil {
+			return nil
+		}
+		out := make(map[string]any, len(val))
+		for k, elem := range val {
+			out[k] = p.maskJSONValue(elem)
+		}
+		return out
+	case []any:
+		if val == nil {
+			return nil
+		}
+		out := make([]any, len(val))
+		for i, elem := range val {
+			out[i] = p.maskJSONValue(elem)
+		}
+		return out
+	case []string:
+		if val == nil {
+			return nil
+		}
+		out := make([]string, len(val))
+		for i, elem := range val {
+			out[i] = p.Mask(elem)
+		}
+		return out
+	default:
+		// Preserve booleans, numbers (float64/int/json.Number), and nil untouched.
+		return val
+	}
+}
+
+func (p *PIISanitizer) maskJSONMap(m map[string]any) map[string]any {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		out[k] = p.maskJSONValue(v)
+	}
+	return out
+}
+
+func (p *PIISanitizer) maskRawJSONArguments(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return raw
+	}
+	dec := json.NewDecoder(strings.NewReader(trimmed))
+	dec.UseNumber()
+	var parsed any
+	if err := dec.Decode(&parsed); err != nil {
+		return p.Mask(raw)
+	}
+	// Ensure no trailing non-whitespace tokens (malformed concatenated payload).
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return p.Mask(raw)
+	}
+	masked := p.maskJSONValue(parsed)
+	b, err := json.Marshal(masked)
+	if err != nil {
+		return p.Mask(raw)
+	}
+	return string(b)
+}
+
+// MaskMessages returns a copy of chat messages with all content and historical ToolCalls
+// (Arguments & RawArguments) PII-masked while preserving valid JSON structure, keys, and scalar types.
 func (p *PIISanitizer) MaskMessages(msgs []ai.Message) []ai.Message {
 	if p == nil || len(msgs) == 0 {
 		return msgs
@@ -259,6 +334,19 @@ func (p *PIISanitizer) MaskMessages(msgs []ai.Message) []ai.Message {
 	out := make([]ai.Message, len(msgs))
 	for i, m := range msgs {
 		m.Content = p.Mask(m.Content)
+		if len(m.ToolCalls) > 0 {
+			maskedCalls := make([]ai.ToolCall, len(m.ToolCalls))
+			for j, tc := range m.ToolCalls {
+				if tc.Arguments != nil {
+					tc.Arguments = p.maskJSONMap(tc.Arguments)
+				}
+				if tc.RawArguments != "" {
+					tc.RawArguments = p.maskRawJSONArguments(tc.RawArguments)
+				}
+				maskedCalls[j] = tc
+			}
+			m.ToolCalls = maskedCalls
+		}
 		out[i] = m
 	}
 	return out

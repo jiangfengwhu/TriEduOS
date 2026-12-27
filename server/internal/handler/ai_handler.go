@@ -1055,12 +1055,16 @@ func (h *AIHandler) sendTutorMessage(c *gin.Context) {
 		h.writeError(c, err)
 		return
 	}
-	imageDataURL, imgErr := ai.ResolveEffectiveImageDataURL(in.ImageDataURL, in.Attachments)
+	imageDataURLs, imgErr := ai.ResolveEffectiveImageDataURLs(in.ImageDataURL, in.Attachments)
 	if imgErr != nil {
 		h.writeError(c, imgErr)
 		return
 	}
-	in.ImageDataURL = imageDataURL
+	if len(imageDataURLs) > 0 {
+		in.ImageDataURL = imageDataURLs[0]
+	} else {
+		in.ImageDataURL = ""
+	}
 
 	turn, err := h.svc.PrepareTutorTurn(c.Request.Context(), user, c.Param("id"), in)
 	if err != nil {

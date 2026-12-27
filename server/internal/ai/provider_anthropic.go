@@ -138,21 +138,27 @@ func serializeAnthropicMessages(messages []Message) []map[string]any {
 			continue
 		}
 		if m.Role == "user" {
-			if mimeType, b64Data, ok := ParseImageDataURL(m.ImageDataURL); ok {
-				blocks := make([]any, 0, 2)
-				blocks = append(blocks, map[string]any{
-					"type": "image",
-					"source": map[string]any{
-						"type":       "base64",
-						"media_type": mimeType,
-						"data":       b64Data,
-					},
-				})
-				if m.Content != "" {
-					blocks = append(blocks, map[string]any{"type": "text", "text": m.Content})
+			if imgURLs := m.EffectiveImageDataURLs(); len(imgURLs) > 0 {
+				blocks := make([]any, 0, len(imgURLs)+1)
+				for _, imgURL := range imgURLs {
+					if mimeType, b64Data, ok := ParseImageDataURL(imgURL); ok {
+						blocks = append(blocks, map[string]any{
+							"type": "image",
+							"source": map[string]any{
+								"type":       "base64",
+								"media_type": mimeType,
+								"data":       b64Data,
+							},
+						})
+					}
 				}
-				out = appendAnthropicUserBlocks(out, blocks...)
-				continue
+				if len(blocks) > 0 {
+					if m.Content != "" {
+						blocks = append(blocks, map[string]any{"type": "text", "text": m.Content})
+					}
+					out = appendAnthropicUserBlocks(out, blocks...)
+					continue
+				}
 			}
 			if len(out) > 0 && out[len(out)-1]["role"] == "user" {
 				out = appendAnthropicUserBlocks(out, map[string]any{"type": "text", "text": m.Content})

@@ -67,6 +67,7 @@ type AIService struct {
 	loadAgentContextRefAnswersFn func(ctx context.Context, studentID string, agentCtx *ai.AgentContextPayload) []string
 	getMistakeByIDFn             func(ctx context.Context, id string) (*repository.MistakeRow, error)
 	savePracticeSessionFn        func(ctx context.Context, in repository.SavePracticeSessionInput) (*repository.PracticeSessionRow, error)
+	loadClassRosterNamesFn       func(ctx context.Context, schoolID, classID string) []string
 }
 
 // SetStorage 注入对象存储实例，用于读取学生作业拍照附件与整卷解析文档。
@@ -835,6 +836,7 @@ func (s *AIService) GenerateLessonPlan(ctx context.Context, user *auth.AuthUser,
 
 	// 自动拉取脱敏后的班级高频错题与 BKT 薄弱点上下文；无错题或查询失败时平滑降级，不阻断备课。
 	var classCtxSummary *ai.ClassLearningContextSummary
+	var rosterNames []string
 	if classID != "" && s.classMistakesProvider != nil {
 		analytics, aErr := s.classMistakesProvider.GetClassMistakesAnalytics(ctx, user, classID, ClassMistakesAnalyticsFilter{
 			TextbookID: tbID,
@@ -844,6 +846,7 @@ func (s *AIService) GenerateLessonPlan(ctx context.Context, user *auth.AuthUser,
 			Limit:      DefaultClassMistakesLimit,
 		})
 		if aErr == nil && analytics != nil {
+			rosterNames = append(rosterNames, analytics.StudentNames...)
 			sanitizedCtx, summary := BuildSanitizedLessonPrepClassContext(
 				analytics,
 				LessonPrepMaxWeakPoints,
@@ -853,6 +856,24 @@ func (s *AIService) GenerateLessonPlan(ctx context.Context, user *auth.AuthUser,
 			in.ClassLearningContext = sanitizedCtx
 			classCtxSummary = summary
 		}
+	}
+	if classID != "" && len(rosterNames) == 0 {
+		schoolID := ""
+		if user != nil {
+			schoolID = user.SchoolID
+		}
+		rosterNames = s.loadClassRosterStudentNames(ctx, schoolID, classID)
+	}
+
+	// 对保留的 AdditionalContext 强制执行班级花名册 PII 脱敏与 1,800 runes 预算裁剪
+	// （structured.go 中还会进一步通过 WrapUntrustedData 执行边界隔离与标签转义）。
+	if strings.TrimSpace(in.AdditionalContext) != "" {
+		pii := NewPIISanitizer()
+		if len(rosterNames) > 0 {
+			pii.RegisterStudentName(rosterNames...)
+		}
+		sanitizedAdditional := sanitizeClassPromptTextWithPII(in.AdditionalContext, pii)
+		in.AdditionalContext = truncateClassContextRunes(sanitizedAdditional, LessonPrepClassContextMaxRunes)
 	}
 
 	in.Subject = strings.TrimSpace(in.Subject)
@@ -872,6 +893,44 @@ func (s *AIService) GenerateLessonPlan(ctx context.Context, user *auth.AuthUser,
 	}
 	res.ClassContextSummary = classCtxSummary
 	return res, nil
+}
+
+func (s *AIService) loadClassRosterStudentNames(ctx context.Context, schoolID, classID string) []string {
+	if s == nil || strings.TrimSpace(classID) == "" {
+		return nil
+	}
+	if s.loadClassRosterNamesFn != nil {
+		return s.loadClassRosterNamesFn(ctx, schoolID, classID)
+	}
+	if s.aiRepo == nil || s.aiRepo.Pool() == nil {
+		return nil
+	}
+	rows, err := s.aiRepo.Pool().Query(
+		ctx,
+		`SELECT COALESCE(u.display_name, ''), COALESCE(u.display_name_en, '')
+		 FROM class_enrollments ce
+		 JOIN users u ON u.id = ce.student_user_id
+		 WHERE ce.class_id = $1 AND ($2 = '' OR u.school_id = $2)`,
+		classID,
+		strings.TrimSpace(schoolID),
+	)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var names []string
+	for rows.Next() {
+		var zhName, enName string
+		if rows.Scan(&zhName, &enName) == nil {
+			if n := strings.TrimSpace(zhName); n != "" {
+				names = append(names, n)
+			}
+			if n := strings.TrimSpace(enName); n != "" {
+				names = append(names, n)
+			}
+		}
+	}
+	return names
 }
 
 func (s *AIService) GenerateAssignment(ctx context.Context, user *auth.AuthUser, in ai.GenerateAssignmentInput) (ai.GenerateAssignmentResponse, error) {
@@ -1875,20 +1934,24 @@ func (s *AIService) PrepareTutorTurn(ctx context.Context, student *auth.AuthUser
 	if err := s.CheckExamAILock(ctx, student); err != nil {
 		return nil, err
 	}
-	imageDataURL, imgErr := ai.ResolveEffectiveImageDataURL(in.ImageDataURL, in.Attachments)
+	imageDataURLs, imgErr := ai.ResolveEffectiveImageDataURLs(in.ImageDataURL, in.Attachments)
 	if imgErr != nil {
 		return nil, imgErr
 	}
+	imageDataURL := ""
+	if len(imageDataURLs) > 0 {
+		imageDataURL = imageDataURLs[0]
+	}
 	content := strings.TrimSpace(in.Content)
-	if content == "" && imageDataURL == "" {
+	if content == "" && len(imageDataURLs) == 0 {
 		return nil, apierror.BadRequest("VALIDATION_ERROR", "Message content is required")
 	}
 	providerID, err := validateOptionalProvider(in.Provider)
 	if err != nil {
 		return nil, err
 	}
-	if imageDataURL != "" {
-		if err := s.registry.CheckVisionSupport(withUserCallMeta(ctx, student, "student.tutor.message"), providerID, in.APIKey, in.BaseURL); err != nil {
+	if len(imageDataURLs) > 0 {
+		if err := s.registry.CheckVisionSupport(withUserCallMeta(ctx, student, "student.tutor.message"), providerID, in.APIKey, in.BaseURL, in.Model); err != nil {
 			return nil, err
 		}
 	}
@@ -2019,6 +2082,7 @@ func (s *AIService) PrepareTutorTurn(ctx context.Context, student *auth.AuthUser
 			History:               history,
 			StudentMessage:        pii.Mask(content),
 			ImageDataURL:          imageDataURL,
+			ImageDataURLs:         imageDataURLs,
 			HintLevel:             displayHint,
 			MaxHintLevel:          MaxTutorHintLevel,
 			RequestHint:           in.RequestHint,
