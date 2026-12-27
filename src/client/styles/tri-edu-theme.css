@@ -13,6 +13,16 @@
   --font-sans: var(--font-hand);
 }
 
+/* Light warm-paper WCAG 2.1 AA (>= 4.5:1) subtle ink contrast refinement */
+:root,
+[data-theme="light"] {
+  --ll-ink-muted: #463f38;
+  --ll-pencil: #5b564f;
+  --ll-pencil-text: #4f4a43;
+  --ll-orange-text: #964420;
+  --primary-foreground: #1b1613;
+}
+
 /* Warm charcoal paper dark mode — WCAG 2.1 AA (>= 4.5:1) contrast verified */
 [data-theme="dark"],
 .dark {

@@ -369,7 +369,7 @@ export function AppShell({
             <header
               data-testid="app-shell-header"
               data-role={role}
-              className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 border-b border-line-soft bg-paper/92 px-4 py-2.5 backdrop-blur-xs sm:px-6"
+              className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 border-b border-line-soft bg-paper px-4 py-2.5 sm:px-6"
             >
               <div className="flex min-w-0 items-center gap-2.5">
                 <SidebarTrigger aria-label="展开或收起侧边活页目录" />

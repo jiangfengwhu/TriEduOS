@@ -160,11 +160,12 @@ export function ParentWorkbench({
         </Alert>
       ) : null}
 
-      {/* 未关联孩子时的温暖手账引导页 */}
+      {/* 未关联孩子时的温暖手账引导页（内置嵌入式上下文 AI 伴学向导） */}
       {!activeChild ? (
         <ParentUnlinkedGuide
           parentName={workspace?.currentUser.displayName ?? "家长"}
           schoolName={workspace?.school.name ?? "三元示范学校"}
+          activeTab={safeTab}
           onOpenLinkDialog={() => setLinkDialogOpen(true)}
         />
       ) : (

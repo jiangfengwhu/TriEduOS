@@ -1,0 +1,156 @@
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+
+const ROOT = resolve(process.cwd());
+const CLIENT_DIR = resolve(ROOT, "src/client");
+const UI_DIR = resolve(CLIENT_DIR, "components/ui");
+const INK_DIR = resolve(CLIENT_DIR, "lib/ink");
+const STYLES_DIR = resolve(CLIENT_DIR, "styles");
+
+function collectFiles(dir: string, exts: string[]): string[] {
+  const results: string[] = [];
+  if (!existsSync(dir)) return results;
+  for (const entry of readdirSync(dir)) {
+    const full = join(dir, entry);
+    const st = statSync(full);
+    if (st.isDirectory()) {
+      results.push(...collectFiles(full, exts));
+    } else if (exts.some((ext) => entry.endsWith(ext))) {
+      results.push(full);
+    }
+  }
+  return results;
+}
+
+describe("Looseleaf 设计系统完整性与零红线静态门禁", () => {
+  it("包含完整的 123 个原版 Looseleaf UI 组件与核心纸墨原语", () => {
+    const uiFiles = readdirSync(UI_DIR)
+      .filter((f) => f.endsWith(".tsx"))
+      .sort();
+
+    expect(uiFiles.length).toBe(123);
+
+    const requiredPrimitives = [
+      "alert.tsx",
+      "alert-dialog.tsx",
+      "avatar.tsx",
+      "badge.tsx",
+      "bubble.tsx",
+      "button.tsx",
+      "callout.tsx",
+      "collapsible.tsx",
+      "command.tsx",
+      "desk.tsx",
+      "dialog.tsx",
+      "doodle.tsx",
+      "dropdown-menu.tsx",
+      "empty.tsx",
+      "folder.tsx",
+      "highlight.tsx",
+      "index-card.tsx",
+      "input.tsx",
+      "label.tsx",
+      "message-scroller.tsx",
+      "notebook.tsx",
+      "paper.tsx",
+      "peel-corner.tsx",
+      "progress.tsx",
+      "prompt-input.tsx",
+      "seal.tsx",
+      "select.tsx",
+      "separator.tsx",
+      "sheet.tsx",
+      "sidebar.tsx",
+      "skeleton.tsx",
+      "sonner.tsx",
+      "stamp.tsx",
+      "sticky-note.tsx",
+      "switch.tsx",
+      "tabs.tsx",
+      "tally.tsx",
+      "textarea.tsx",
+      "tooltip.tsx",
+    ];
+    for (const file of requiredPrimitives) {
+      expect(uiFiles, `缺少关键 Looseleaf 组件: ${file}`).toContain(file);
+    }
+  });
+
+  it("完整保留 <svg data-ink> 手绘墨线引擎与材质生成模块", () => {
+    const requiredInkModules = [
+      "index.ts",
+      "builder.ts",
+      "paint.ts",
+      "pen.ts",
+      "pens.ts",
+      "shapes.ts",
+      "fills.ts",
+      "geom.ts",
+      "noise.ts",
+      "rng.ts",
+      "textures.ts",
+      "types.ts",
+    ];
+    for (const mod of requiredInkModules) {
+      expect(existsSync(join(INK_DIR, mod)), `缺少 ink 引擎模块: ${mod}`).toBe(true);
+    }
+
+    const inkHook = readFileSync(resolve(CLIENT_DIR, "hooks/use-mark-ink.tsx"), "utf8");
+    expect(inkHook).toContain("data-ink");
+  });
+
+  it("正确配置 looseleaf.css、fonts.css 与 tri-edu-theme.css 日间暖纸/夜间暖炭双主题", () => {
+    const looseleafCss = readFileSync(join(STYLES_DIR, "looseleaf.css"), "utf8");
+    const fontsCss = readFileSync(join(STYLES_DIR, "fonts.css"), "utf8");
+    const themeCss = readFileSync(join(STYLES_DIR, "tri-edu-theme.css"), "utf8");
+
+    expect(looseleafCss).toContain('@import "tailwindcss"');
+    expect(looseleafCss).toContain('@import "./fonts.css"');
+    expect(looseleafCss).toContain("--ll-desk:");
+    expect(looseleafCss).toContain("--ll-paper:");
+    expect(looseleafCss).toContain("--ll-ink:");
+    expect(looseleafCss).toContain('@custom-variant dark');
+    expect(looseleafCss).toContain('@custom-variant calm');
+    expect(looseleafCss).toContain('@custom-variant compact');
+
+    expect(fontsCss).toContain("Kevin Sans");
+    expect(existsSync(join(STYLES_DIR, "fonts/KevinSans-Regular.woff2"))).toBe(true);
+    expect(existsSync(join(STYLES_DIR, "fonts/KevinSans-Bold.woff2"))).toBe(true);
+
+    // 双主题与中文回退字体栈 + PDF 纯白纸面隔离
+    expect(themeCss).toContain("--font-hand:");
+    expect(themeCss).toContain("PingFang SC");
+    expect(themeCss).toContain('[data-theme="dark"]');
+    expect(themeCss).toContain(".dark");
+    expect(themeCss).toContain("--ll-desk: #171a19");
+    expect(themeCss).toContain("--ll-paper: #22201d");
+    expect(themeCss).toContain("--ll-ink: #f3ede2");
+    expect(themeCss).toContain(".pdf-page-surface");
+  });
+
+  it("全站 src/client 零红线静态门禁：禁止 glass-panel、backdrop-blur、bg-gradient-to-* 与悬浮全局 AI 抽屉残留", () => {
+    const sourceFiles = collectFiles(CLIENT_DIR, [".ts", ".tsx", ".css"]);
+    const forbiddenPatterns: Array<{ name: string; regex: RegExp }> = [
+      { name: "glass-panel", regex: /\bglass-panel\b/ },
+      { name: "backdrop-blur", regex: /\bbackdrop-blur(?:-[a-z0-9[\]]+)?\b/ },
+      { name: "bg-gradient-to-*", regex: /\bbg-gradient-to-[a-z]+\b/ },
+      { name: "#global-agent-drawer", regex: /#global-agent-drawer|id=["']global-agent-drawer["']/ },
+      { name: "global-agent-trigger", regex: /global-agent-trigger/ },
+      { name: "global-agent-dock", regex: /global-agent-dock/ },
+    ];
+
+    const violations: string[] = [];
+    for (const file of sourceFiles) {
+      const content = readFileSync(file, "utf8");
+      const rel = file.slice(ROOT.length + 1);
+      for (const rule of forbiddenPatterns) {
+        if (rule.regex.test(content)) {
+          violations.push(`${rel} 命中禁止模式 [${rule.name}]`);
+        }
+      }
+    }
+
+    expect(violations).toEqual([]);
+  });
+});
