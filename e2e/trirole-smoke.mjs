@@ -812,8 +812,30 @@ async function auditDesktopLayout(page, role, tabId) {
           errs.push(`teacher/lesson-prep #lp-subject text clipped: scrollWidth=${subjectInput.scrollWidth} > clientWidth=${subjectInput.clientWidth}`);
         }
         const classTrigger = document.querySelector("[aria-label='切换当前授课班级']");
-        if (classTrigger && classTrigger.scrollWidth > classTrigger.clientWidth + 2) {
-          errs.push(`teacher/lesson-prep ClassContextBar trigger clipped: scrollWidth=${classTrigger.scrollWidth} > clientWidth=${classTrigger.clientWidth}`);
+        if (classTrigger) {
+          // SelectTrigger hosts a Looseleaf useInk SVG overlay with pad=12px that intentionally bleeds
+          // past clientWidth, so check the inner [data-slot='select-value'] text box for real clipping.
+          const classValue = classTrigger.querySelector("[data-slot='select-value']");
+          if (classValue) {
+            if (
+              classValue.scrollWidth > classValue.clientWidth + 2 ||
+              classValue.scrollHeight > classValue.clientHeight + 2
+            ) {
+              errs.push(
+                `teacher/lesson-prep ClassContextBar trigger clipped: scroll=${classValue.scrollWidth}x${classValue.scrollHeight} > client=${classValue.clientWidth}x${classValue.clientHeight}`,
+              );
+            }
+            const classIcon = classTrigger.querySelector("[data-slot='select-icon']");
+            if (classIcon) {
+              const vr = classValue.getBoundingClientRect();
+              const ir = classIcon.getBoundingClientRect();
+              if (vr.right > ir.left + 1) {
+                errs.push(
+                  `teacher/lesson-prep ClassContextBar value overlaps icon: value.right=${Math.round(vr.right)} > icon.left=${Math.round(ir.left)}`,
+                );
+              }
+            }
+          }
         }
       }
 
