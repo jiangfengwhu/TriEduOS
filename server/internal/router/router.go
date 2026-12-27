@@ -288,6 +288,16 @@ func New(deps Dependencies) *gin.Engine {
 	)
 	authHandler.SetDemoLoginEnabled(deps.Config.EnableDemoLogin)
 	authHandler.SetSandboxTourEnabled(deps.Config.EnableSandboxTour)
+	staffRepo := repository.NewStaffRepository(deps.DB)
+	staffSvc := service.NewStaffService(
+		staffRepo,
+		authRepo,
+		mailer,
+		deps.Config.SchoolBootstrapToken,
+		deps.Config.ResetPasswordBaseURL(),
+	)
+	staffSvc.SetAuditService(auditSvc)
+	staffHandler := handler.NewStaffHandler(staffSvc, deps.Authenticator, isProd)
 	storageHandler := handler.NewStorageHandler(storageSvc, deps.Authenticator, isProd)
 	classHandler := handler.NewClassHandler(classSvc, deps.Authenticator, isProd)
 	attHandler := handler.NewAttendanceHandler(attSvc, deps.Authenticator, isProd)
@@ -379,6 +389,7 @@ func New(deps Dependencies) *gin.Engine {
 	{
 		api.GET("/health", healthHandler(deps.Config, dbHealth, deps.Storage))
 		authHandler.RegisterRoutes(api)
+		staffHandler.RegisterRoutes(api)
 		storageHandler.RegisterRoutes(api)
 		classHandler.RegisterRoutes(api)
 		attHandler.RegisterRoutes(api)

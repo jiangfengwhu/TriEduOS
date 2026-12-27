@@ -377,8 +377,10 @@ type AuthRateLimiters struct {
 	ForgotPassword gin.HandlerFunc
 	ResetPassword  gin.HandlerFunc
 	ChangePassword gin.HandlerFunc
-	JoinClass      gin.HandlerFunc
-	RedeemParent   gin.HandlerFunc
+	JoinClass       gin.HandlerFunc
+	RedeemParent    gin.HandlerFunc
+	SchoolBootstrap gin.HandlerFunc
+	TeacherActivate gin.HandlerFunc
 }
 
 // NewDefaultAuthRateLimiters builds production-ready dual-dimension rate limiters.
@@ -441,6 +443,20 @@ func NewDefaultAuthRateLimiters() *AuthRateLimiters {
 			TargetLimiter: NewBoundedRateLimiter(5, 15*time.Minute, DefaultMaxRateLimitEntries),
 			TargetKey:     AuthenticatedUserKey,
 			Message:       "Too many parent link code attempts. Please try again later.",
+		}),
+		SchoolBootstrap: RateLimitMiddleware(RateLimitConfig{
+			Scope:         "school-bootstrap",
+			IPLimiter:     NewBoundedRateLimiter(10, 15*time.Minute, DefaultMaxRateLimitEntries),
+			TargetLimiter: NewBoundedRateLimiter(5, 15*time.Minute, DefaultMaxRateLimitEntries),
+			TargetKey:     JSONEmailKey,
+			Message:       "Too many school initialization attempts. Please try again later.",
+		}),
+		TeacherActivate: RateLimitMiddleware(RateLimitConfig{
+			Scope:         "teacher-activate",
+			IPLimiter:     NewBoundedRateLimiter(20, 15*time.Minute, DefaultMaxRateLimitEntries),
+			TargetLimiter: NewBoundedRateLimiter(5, 15*time.Minute, DefaultMaxRateLimitEntries),
+			TargetKey:     JSONTokenDigestKey,
+			Message:       "Too many teacher activation attempts. Please try again later.",
 		}),
 	}
 }

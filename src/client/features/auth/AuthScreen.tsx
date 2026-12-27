@@ -1,14 +1,22 @@
 import { useEffect, useState, type SyntheticEvent } from "react";
-import { BookOpen, Eye, GraduationCap, HeartHandshake, IdCard, KeyRound, LogIn, Moon, Sparkles, Sun, UserPlus } from "lucide-react";
+import { ArrowLeft, BookOpen, Building2, CheckCircle2, Eye, GraduationCap, HeartHandshake, IdCard, KeyRound, LogIn, Moon, Sparkles, Sun, UserPlus } from "lucide-react";
 import type { AuthUser, WorkspaceRole } from "@shared/types";
 import {
+  bootstrapSchool,
   claimStudentAccount,
+  completeTeacherActivation,
+  extractTeacherActivationTokenFromLocation,
   getAuthRecoveryStatus,
   getLocalizedErrorInfo,
+  getSchoolOnboardingStatus,
+  inspectTeacherActivationToken,
   loginAccount,
   loginDemoAccount,
   registerAccount,
   startSandboxTour,
+  stripTeacherActivationTokenFromURL,
+  type SchoolOnboardingStatus,
+  type TeacherActivationPreview,
 } from "@/api";
 import { useI18n, useTheme } from "@/core";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -77,7 +85,28 @@ export function AuthScreen({
   const { theme, setTheme } = useTheme();
   const { t, locale } = useI18n();
   const [authTab, setAuthTab] = useState<"login" | "claim" | "register">("login");
+  const [panelMode, setPanelMode] = useState<"standard" | "bootstrap" | "activate">("standard");
+  const [onboardingStatus, setOnboardingStatus] = useState<SchoolOnboardingStatus | null>(null);
   const [probedDemoLoginEnabled, setProbedDemoLoginEnabled] = useState(false);
+
+  // School first-time bootstrap wizard state
+  const [bootSchoolName, setBootSchoolName] = useState("");
+  const [bootSchoolNameEn, setBootSchoolNameEn] = useState("");
+  const [bootSchoolCode, setBootSchoolCode] = useState("");
+  const [bootStageRange, setBootStageRange] = useState<"elementary" | "middle" | "high" | "k12">("k12");
+  const [bootTimezone, setBootTimezone] = useState("Asia/Shanghai");
+  const [bootDefaultLocale, setBootDefaultLocale] = useState<"zh-CN" | "en">("zh-CN");
+  const [bootToken, setBootToken] = useState("");
+  const [bootAdminName, setBootAdminName] = useState("");
+  const [bootAdminEmail, setBootAdminEmail] = useState("");
+  const [bootAdminPassword, setBootAdminPassword] = useState("");
+
+  // Teacher invite activation state
+  const [activationToken, setActivationToken] = useState("");
+  const [activationPreview, setActivationPreview] = useState<TeacherActivationPreview | null>(null);
+  const [activationInspecting, setActivationInspecting] = useState(false);
+  const [activationPassword, setActivationPassword] = useState("");
+  const [activationConfirmPassword, setActivationConfirmPassword] = useState("");
   const [identifier, setIdentifier] = useState("");
   const [classCode, setClassCode] = useState("");
   const [showOptionalClassCode, setShowOptionalClassCode] = useState(false);
@@ -96,6 +125,62 @@ export function AuthScreen({
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void getSchoolOnboardingStatus()
+      .then((res) => {
+        if (active) {
+          setOnboardingStatus(res);
+        }
+      })
+      .catch(() => {
+        if (active) setOnboardingStatus(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const rawToken = extractTeacherActivationTokenFromLocation(window.location);
+    if (!rawToken) return;
+
+    const cleanedUrl = stripTeacherActivationTokenFromURL(window.location.href);
+    if (cleanedUrl) {
+      window.history.replaceState(null, "", cleanedUrl);
+    }
+
+    setActivationToken(rawToken);
+    setPanelMode("activate");
+    setActivationInspecting(true);
+    setErrorMsg(null);
+    setErrorCode(null);
+
+    let active = true;
+    void inspectTeacherActivationToken(rawToken)
+      .then((preview) => {
+        if (active) {
+          setActivationPreview(preview);
+        }
+      })
+      .catch((err) => {
+        if (active) {
+          const info = getLocalizedErrorInfo(err, t, t.staffOnboarding.activateInvalidLink);
+          setActivationPreview(null);
+          setErrorCode(info.code ?? null);
+          setErrorMsg(info.message);
+        }
+      })
+      .finally(() => {
+        if (active) setActivationInspecting(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [t]);
 
   useEffect(() => {
     if (demoLoginEnabledProp !== undefined) return;
@@ -234,6 +319,74 @@ export function AuthScreen({
       onAuthenticated(res.user);
     } catch (err) {
       const info = getLocalizedErrorInfo(err, t, "注册失败，请稍后重试。");
+      setErrorCode(info.code ?? null);
+      setErrorMsg(info.message);
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleBootstrapSubmit(event: SyntheticEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!bootSchoolName.trim() || !bootSchoolCode.trim() || !bootAdminName.trim() || !bootAdminEmail.trim() || bootAdminPassword.length < 8) {
+      setErrorMsg("请完整填写学校名称、唯一学校代码、管理员姓名、邮箱及至少 8 位密码。");
+      setErrorCode("VALIDATION_ERROR");
+      return;
+    }
+    setErrorMsg(null);
+    setErrorCode(null);
+    setBusyKey("bootstrap");
+    try {
+      const res = await bootstrapSchool({
+        schoolName: bootSchoolName.trim(),
+        schoolNameEn: bootSchoolNameEn.trim() || undefined,
+        schoolCode: bootSchoolCode.trim().toUpperCase(),
+        stageRange: bootStageRange,
+        timezone: bootTimezone.trim() || "Asia/Shanghai",
+        defaultLocale: bootDefaultLocale,
+        adminName: bootAdminName.trim(),
+        adminEmail: bootAdminEmail.trim(),
+        adminPassword: bootAdminPassword,
+        bootstrapToken: bootToken.trim() || undefined,
+      });
+      onAuthenticated(res.user);
+    } catch (err) {
+      const info = getLocalizedErrorInfo(err, t, "建校初始化失败，请核对填写信息后重试。");
+      setErrorCode(info.code ?? null);
+      setErrorMsg(info.message);
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleTeacherActivationSubmit(event: SyntheticEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!activationToken) {
+      setErrorMsg(t.staffOnboarding.activateInvalidLink);
+      setErrorCode("INVALID_ACTIVATION_TOKEN");
+      return;
+    }
+    if (activationPassword.length < 8) {
+      setErrorMsg("密码至少需要 8 位字符。");
+      setErrorCode("WEAK_PASSWORD");
+      return;
+    }
+    if (activationPassword !== activationConfirmPassword) {
+      setErrorMsg(t.staffOnboarding.activatePasswordMismatch);
+      setErrorCode("VALIDATION_ERROR");
+      return;
+    }
+    setErrorMsg(null);
+    setErrorCode(null);
+    setBusyKey("activate");
+    try {
+      const res = await completeTeacherActivation({
+        token: activationToken,
+        password: activationPassword,
+      });
+      onAuthenticated(res.user);
+    } catch (err) {
+      const info = getLocalizedErrorInfo(err, t, t.staffOnboarding.activateInvalidLink);
       setErrorCode(info.code ?? null);
       setErrorMsg(info.message);
     } finally {
@@ -486,6 +639,323 @@ export function AuthScreen({
                 </Alert>
               ) : null}
 
+              {onboardingStatus && !onboardingStatus.initialized && panelMode === "standard" ? (
+                <Alert className="mb-4 border-amber-500/40 bg-amber-50/70 dark:bg-amber-950/30" data-testid="auth-school-bootstrap-banner">
+                  <Building2 className="size-4" />
+                  <AlertTitle>{t.staffOnboarding.bootstrapBannerTitle}</AlertTitle>
+                  <AlertDescription className="space-y-2.5">
+                    <p>{t.staffOnboarding.bootstrapBannerDesc}</p>
+                    <Button
+                      type="button"
+                      size="sm"
+                      data-testid="auth-open-bootstrap-btn"
+                      onClick={() => {
+                        setErrorMsg(null);
+                        setErrorCode(null);
+                        setPanelMode("bootstrap");
+                      }}
+                    >
+                      <Building2 className="size-3.5" />
+                      <span>{t.staffOnboarding.bootstrapOpenBtn}</span>
+                    </Button>
+                  </AlertDescription>
+                </Alert>
+              ) : null}
+
+              {panelMode === "activate" ? (
+                <div className="space-y-4" data-testid="auth-teacher-activate-panel">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <h2 className="font-hand text-xl font-bold text-ink">
+                        {t.staffOnboarding.activateTitle}
+                      </h2>
+                      <p className="text-xs text-ink-muted">
+                        {t.staffOnboarding.activateSubtitle}
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => {
+                        setPanelMode("standard");
+                        setErrorMsg(null);
+                        setErrorCode(null);
+                      }}
+                    >
+                      <ArrowLeft className="size-3.5" />
+                      <span>{t.staffOnboarding.activateBackToLogin}</span>
+                    </Button>
+                  </div>
+
+                  {activationInspecting ? (
+                    <div className="rounded-md border border-dashed border-ink/20 bg-paper-soft/50 p-4 text-sm text-ink-muted">
+                      {t.staffOnboarding.activateLoading}
+                    </div>
+                  ) : activationPreview ? (
+                    <form
+                      className="flex flex-col gap-3.5"
+                      data-testid="auth-teacher-activate-form"
+                      onSubmit={(e) => void handleTeacherActivationSubmit(e)}
+                    >
+                      <div className="rounded-md border border-ink/15 bg-paper-soft/60 p-3 text-xs space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-ink-muted">{t.staffOnboarding.activateSchoolLabel}</span>
+                          <span className="font-semibold text-ink">
+                            {activationPreview.schoolName} ({activationPreview.schoolCode})
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-ink-muted">{t.staffOnboarding.activateNameLabel}</span>
+                          <span className="font-semibold text-ink">{activationPreview.displayName}</span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-ink-muted">{t.staffOnboarding.activateEmailLabel}</span>
+                          <span className="font-mono text-ink">{activationPreview.email}</span>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-col gap-1.5">
+                        <Label htmlFor="auth-activate-password">
+                          {t.staffOnboarding.activatePasswordLabel}
+                        </Label>
+                        <Input
+                          id="auth-activate-password"
+                          type="password"
+                          autoComplete="new-password"
+                          data-testid="auth-activate-password-input"
+                          value={activationPassword}
+                          onChange={(e) => setActivationPassword(e.target.value)}
+                          disabled={isBusy}
+                          minLength={8}
+                          required
+                        />
+                      </div>
+
+                      <div className="flex flex-col gap-1.5">
+                        <Label htmlFor="auth-activate-confirm-password">
+                          {t.staffOnboarding.activateConfirmPasswordLabel}
+                        </Label>
+                        <Input
+                          id="auth-activate-confirm-password"
+                          type="password"
+                          autoComplete="new-password"
+                          data-testid="auth-activate-confirm-password-input"
+                          value={activationConfirmPassword}
+                          onChange={(e) => setActivationConfirmPassword(e.target.value)}
+                          disabled={isBusy}
+                          minLength={8}
+                          required
+                        />
+                      </div>
+
+                      <Button
+                        type="submit"
+                        className="mt-1 w-full"
+                        data-testid="auth-activate-submit-btn"
+                        disabled={isBusy}
+                      >
+                        <CheckCircle2 className="size-4" />
+                        <span>
+                          {busyKey === "activate"
+                            ? t.staffOnboarding.activateSubmittingBtn
+                            : t.staffOnboarding.activateSubmitBtn}
+                        </span>
+                      </Button>
+                    </form>
+                  ) : (
+                    <div className="rounded-md border border-dashed border-destructive/40 bg-destructive/5 p-4 text-sm text-destructive">
+                      {t.staffOnboarding.activateInvalidLink}
+                    </div>
+                  )}
+                </div>
+              ) : panelMode === "bootstrap" ? (
+                <div className="space-y-4" data-testid="auth-school-bootstrap-panel">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <h2 className="font-hand text-xl font-bold text-ink">
+                        {t.staffOnboarding.bootstrapTitle}
+                      </h2>
+                      <p className="text-xs text-ink-muted">
+                        {t.staffOnboarding.bootstrapSubtitle}
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => {
+                        setPanelMode("standard");
+                        setErrorMsg(null);
+                        setErrorCode(null);
+                      }}
+                    >
+                      <ArrowLeft className="size-3.5" />
+                      <span>{t.staffOnboarding.bootstrapBackToLogin}</span>
+                    </Button>
+                  </div>
+
+                  <form
+                    className="flex flex-col gap-3"
+                    data-testid="auth-school-bootstrap-form"
+                    onSubmit={(e) => void handleBootstrapSubmit(e)}
+                  >
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div className="flex flex-col gap-1.5">
+                        <Label htmlFor="boot-school-name">{t.staffOnboarding.schoolNameLabel}</Label>
+                        <Input
+                          id="boot-school-name"
+                          data-testid="boot-school-name-input"
+                          placeholder={locale === "en" ? "e.g. Maple Leaf School" : "例如：星河实验中学"}
+                          value={bootSchoolName}
+                          onChange={(e) => setBootSchoolName(e.target.value)}
+                          disabled={isBusy}
+                          required
+                        />
+                      </div>
+                      <div className="flex flex-col gap-1.5">
+                        <Label htmlFor="boot-school-code">{t.staffOnboarding.schoolCodeLabel}</Label>
+                        <Input
+                          id="boot-school-code"
+                          data-testid="boot-school-code-input"
+                          placeholder="e.g. XHSY01"
+                          value={bootSchoolCode}
+                          onChange={(e) => setBootSchoolCode(e.target.value.toUpperCase())}
+                          disabled={isBusy}
+                          required
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div className="flex flex-col gap-1.5">
+                        <Label htmlFor="boot-school-name-en">{t.staffOnboarding.schoolNameEnLabel}</Label>
+                        <Input
+                          id="boot-school-name-en"
+                          placeholder="Optional English Name"
+                          value={bootSchoolNameEn}
+                          onChange={(e) => setBootSchoolNameEn(e.target.value)}
+                          disabled={isBusy}
+                        />
+                      </div>
+                      <div className="flex flex-col gap-1.5">
+                        <Label htmlFor="boot-stage-range">{t.staffOnboarding.stageRangeLabel}</Label>
+                        <select
+                          id="boot-stage-range"
+                          className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+                          value={bootStageRange}
+                          onChange={(e) =>
+                            setBootStageRange(e.target.value as "elementary" | "middle" | "high" | "k12")
+                          }
+                          disabled={isBusy}
+                        >
+                          <option value="k12">K-12 全学段</option>
+                          <option value="elementary">小学 (Elementary)</option>
+                          <option value="middle">初中 (Middle School)</option>
+                          <option value="high">高中 (High School)</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div className="flex flex-col gap-1.5">
+                        <Label htmlFor="boot-timezone">{t.staffOnboarding.timezoneLabel}</Label>
+                        <Input
+                          id="boot-timezone"
+                          value={bootTimezone}
+                          onChange={(e) => setBootTimezone(e.target.value)}
+                          disabled={isBusy}
+                        />
+                      </div>
+                      <div className="flex flex-col gap-1.5">
+                        <Label htmlFor="boot-default-locale">{t.staffOnboarding.defaultLocaleLabel}</Label>
+                        <select
+                          id="boot-default-locale"
+                          className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+                          value={bootDefaultLocale}
+                          onChange={(e) => setBootDefaultLocale(e.target.value as "zh-CN" | "en")}
+                          disabled={isBusy}
+                        >
+                          <option value="zh-CN">简体中文 (zh-CN)</option>
+                          <option value="en">English (en)</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    {onboardingStatus?.requiresBootstrapToken ? (
+                      <div className="flex flex-col gap-1.5">
+                        <Label htmlFor="boot-token">{t.staffOnboarding.bootstrapTokenLabel}</Label>
+                        <Input
+                          id="boot-token"
+                          type="password"
+                          data-testid="boot-token-input"
+                          value={bootToken}
+                          onChange={(e) => setBootToken(e.target.value)}
+                          disabled={isBusy}
+                          required
+                        />
+                      </div>
+                    ) : null}
+
+                    <Separator className="my-1" />
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div className="flex flex-col gap-1.5">
+                        <Label htmlFor="boot-admin-name">{t.staffOnboarding.adminNameLabel}</Label>
+                        <Input
+                          id="boot-admin-name"
+                          data-testid="boot-admin-name-input"
+                          value={bootAdminName}
+                          onChange={(e) => setBootAdminName(e.target.value)}
+                          disabled={isBusy}
+                          required
+                        />
+                      </div>
+                      <div className="flex flex-col gap-1.5">
+                        <Label htmlFor="boot-admin-email">{t.staffOnboarding.adminEmailLabel}</Label>
+                        <Input
+                          id="boot-admin-email"
+                          type="email"
+                          data-testid="boot-admin-email-input"
+                          value={bootAdminEmail}
+                          onChange={(e) => setBootAdminEmail(e.target.value)}
+                          disabled={isBusy}
+                          required
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col gap-1.5">
+                      <Label htmlFor="boot-admin-password">{t.staffOnboarding.adminPasswordLabel}</Label>
+                      <Input
+                        id="boot-admin-password"
+                        type="password"
+                        autoComplete="new-password"
+                        data-testid="boot-admin-password-input"
+                        value={bootAdminPassword}
+                        onChange={(e) => setBootAdminPassword(e.target.value)}
+                        disabled={isBusy}
+                        minLength={8}
+                        required
+                      />
+                    </div>
+
+                    <Button
+                      type="submit"
+                      className="mt-1 w-full"
+                      data-testid="boot-submit-btn"
+                      disabled={isBusy}
+                    >
+                      <Building2 className="size-4" />
+                      <span>
+                        {busyKey === "bootstrap"
+                          ? t.staffOnboarding.bootstrapSubmittingBtn
+                          : t.staffOnboarding.bootstrapSubmitBtn}
+                      </span>
+                    </Button>
+                  </form>
+                </div>
+              ) : (
               <Tabs
                 value={authTab}
                 onValueChange={(v) => {
@@ -792,9 +1262,13 @@ export function AuthScreen({
                       <UserPlus className="size-4" />
                       <span>{busyKey === "register" ? "正在创建档案..." : "创建并进入工作台"}</span>
                     </Button>
+                    <p className="text-xs text-ink-muted" data-testid="teacher-admin-provision-notice">
+                      {t.auth.teacherAccountAdminOnlyHint}
+                    </p>
                   </form>
                 </TabsContent>
               </Tabs>
+              )}
             </Paper>
 
             {/* Quick Demo Accounts Folder (only rendered when backend explicitly enables demo login) */}

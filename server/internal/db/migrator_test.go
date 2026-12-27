@@ -40,8 +40,8 @@ func TestMigrationsStaticValidation(t *testing.T) {
 		t.Fatalf("ListMigrationFiles(embed) failed: %v", err)
 	}
 
-	if len(diskFiles) != 69 {
-		t.Fatalf("expected exactly 69 PostgreSQL migration files on disk, got %d: %v", len(diskFiles), diskFiles)
+	if len(diskFiles) != 70 {
+		t.Fatalf("expected exactly 70 PostgreSQL migration files on disk, got %d: %v", len(diskFiles), diskFiles)
 	}
 	if len(embedFiles) != len(diskFiles) {
 		t.Fatalf("embedded migrations count (%d) does not match disk count (%d)", len(embedFiles), len(diskFiles))
@@ -127,22 +127,22 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 
 	migrationsDir := filepath.Join("..", "..", "migrations")
 
-	// First run: all 69 migrations should apply cleanly in exact order.
+	// First run: all 70 migrations should apply cleanly in exact order.
 	firstRes, err := RunMigrations(ctx, pool, migrationsDir)
 	if err != nil {
 		t.Fatalf("first RunMigrations failed: %v", err)
 	}
-	if firstRes.Total != 69 {
-		t.Fatalf("expected 69 migration files, got %d", firstRes.Total)
+	if firstRes.Total != 70 {
+		t.Fatalf("expected 70 migration files, got %d", firstRes.Total)
 	}
-	if len(firstRes.Applied) != 69 {
-		t.Fatalf("expected 69 applied migrations on first run, got %d", len(firstRes.Applied))
+	if len(firstRes.Applied) != 70 {
+		t.Fatalf("expected 70 applied migrations on first run, got %d", len(firstRes.Applied))
 	}
 	if len(firstRes.Skipped) != 0 {
 		t.Fatalf("expected 0 skipped migrations on first run, got %d", len(firstRes.Skipped))
 	}
-	if firstRes.Applied[0] != "0001_initial_schema.sql" || firstRes.Applied[68] != "0069_ai_custom_instructions_and_prompts.sql" {
-		t.Fatalf("unexpected migration boundaries: first=%q last=%q", firstRes.Applied[0], firstRes.Applied[68])
+	if firstRes.Applied[0] != "0001_initial_schema.sql" || firstRes.Applied[69] != "0070_school_onboarding_and_teacher_invites.sql" {
+		t.Fatalf("unexpected migration boundaries: first=%q last=%q", firstRes.Applied[0], firstRes.Applied[69])
 	}
 
 	// Verify key tables from early, mid, and latest (0027) migrations exist in the isolated schema.
@@ -649,7 +649,29 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 		}
 	}
 
-	// Second run: must be completely idempotent (0 applied, 69 skipped).
+	// Verify 0070 created teacher_activation_tokens table and indexes.
+	for _, idxName := range []string{
+		"idx_schools_formal_lookup",
+		"idx_teacher_activation_tokens_user",
+		"idx_teacher_activation_tokens_school",
+		"idx_teacher_activation_tokens_active",
+		"idx_role_profiles_school_employee_no",
+	} {
+		var idxExists bool
+		if err := pool.QueryRow(
+			ctx,
+			`SELECT EXISTS (
+				SELECT 1 FROM pg_indexes
+				WHERE schemaname = $1 AND indexname = $2
+			)`,
+			schemaName,
+			idxName,
+		).Scan(&idxExists); err != nil || !idxExists {
+			t.Fatalf("expected index %q to exist after migration 0070 (exists=%v, err=%v)", idxName, idxExists, err)
+		}
+	}
+
+	// Second run: must be completely idempotent (0 applied, 70 skipped).
 	secondRes, err := RunMigrations(ctx, pool, migrationsDir)
 	if err != nil {
 		t.Fatalf("second RunMigrations failed: %v", err)
@@ -657,8 +679,8 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 	if len(secondRes.Applied) != 0 {
 		t.Fatalf("expected 0 migrations applied on idempotent re-run, got %d: %v", len(secondRes.Applied), secondRes.Applied)
 	}
-	if len(secondRes.Skipped) != 69 {
-		t.Fatalf("expected 69 skipped migrations on re-run, got %d", len(secondRes.Skipped))
+	if len(secondRes.Skipped) != 70 {
+		t.Fatalf("expected 70 skipped migrations on re-run, got %d", len(secondRes.Skipped))
 	}
 
 	// Also verify embedded FS re-run is idempotent.
@@ -666,8 +688,8 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunMigrationsFS re-run failed: %v", err)
 	}
-	if len(embedRes.Applied) != 0 || len(embedRes.Skipped) != 68 {
-		t.Fatalf("expected 0 applied and 68 skipped via embed.FS, got applied=%d skipped=%d", len(embedRes.Applied), len(embedRes.Skipped))
+	if len(embedRes.Applied) != 0 || len(embedRes.Skipped) != 70 {
+		t.Fatalf("expected 0 applied and 70 skipped via embed.FS, got applied=%d skipped=%d", len(embedRes.Applied), len(embedRes.Skipped))
 	}
 
 	// Verify CheckHealth works against the live PostgreSQL 16 pool.
