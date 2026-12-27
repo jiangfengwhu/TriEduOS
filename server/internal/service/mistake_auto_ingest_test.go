@@ -454,3 +454,278 @@ func TestMistakeAutoIngestPipeline_AllFourPathsAndIdempotency(t *testing.T) {
 		t.Fatalf("unexpected practice mistake metadata: kp=%q reason=%q", pracKP, pracErrReason)
 	}
 }
+
+type legacyOnlyMistakeIngestor struct {
+	calls []AutoIngestMistakesInput
+	err   error
+}
+
+func (l *legacyOnlyMistakeIngestor) AutoIngestMistakes(_ context.Context, in AutoIngestMistakesInput) (AutoIngestMistakesResult, error) {
+	l.calls = append(l.calls, in)
+	return AutoIngestMistakesResult{}, l.err
+}
+
+type mockBatchMistakeIngestor struct {
+	singleCalls int
+	batchCalls  int
+	lastBatch   []AutoIngestMistakesInput
+	err         error
+}
+
+func (m *mockBatchMistakeIngestor) AutoIngestMistakes(_ context.Context, _ AutoIngestMistakesInput) (AutoIngestMistakesResult, error) {
+	m.singleCalls++
+	return AutoIngestMistakesResult{}, m.err
+}
+
+func (m *mockBatchMistakeIngestor) AutoIngestMistakesBatch(_ context.Context, inputs []AutoIngestMistakesInput) (AutoIngestMistakesResult, error) {
+	m.batchCalls++
+	m.lastBatch = append([]AutoIngestMistakesInput(nil), inputs...)
+	return AutoIngestMistakesResult{}, m.err
+}
+
+func TestAutoIngestMistakesBatchBestEffort_FallbackAndBatchDispatch(t *testing.T) {
+	inputs := []AutoIngestMistakesInput{
+		{
+			StudentUserID: "stu_1",
+			SchoolID:      "sch_1",
+			Items:         []AutoIngestMistakeItem{{SourceType: "submission", QuestionText: "题目一"}},
+		},
+		{
+			StudentUserID: "",
+			SchoolID:      "sch_1",
+			Items:         []AutoIngestMistakeItem{{SourceType: "submission", QuestionText: "无效学生应跳过"}},
+		},
+		{
+			StudentUserID: "stu_2",
+			SchoolID:      "sch_1",
+			Items:         []AutoIngestMistakeItem{{SourceType: "submission", QuestionText: "题目二"}},
+		},
+	}
+
+	// 1. 仅实现旧 MistakeIngestor 接口时应平滑回退并逐条调用，失败不阻断后续学生
+	legacy := &legacyOnlyMistakeIngestor{err: errors.New("simulated legacy error")}
+	AutoIngestMistakesBatchBestEffort(context.Background(), legacy, inputs, "test_fallback")
+	if len(legacy.calls) != 2 {
+		t.Fatalf("仅实现 MistakeIngestor 时应回退调用 2 次，实际 %d 次", len(legacy.calls))
+	}
+
+	// 2. 实现 BatchMistakeIngestor 时应一次性批量调用，不走单条路径
+	batchMock := &mockBatchMistakeIngestor{err: errors.New("simulated batch error")}
+	AutoIngestMistakesBatchBestEffort(context.Background(), batchMock, inputs, "test_batch")
+	if batchMock.batchCalls != 1 || batchMock.singleCalls != 0 {
+		t.Fatalf("实现 BatchMistakeIngestor 时应仅调用批量方法 1 次，实际 batch=%d single=%d", batchMock.batchCalls, batchMock.singleCalls)
+	}
+	if len(batchMock.lastBatch) != 2 {
+		t.Fatalf("批量方法应过滤无效项后收到 2 名学生输入，实际 %d", len(batchMock.lastBatch))
+	}
+}
+
+func TestAutoIngestMistakesBatch_CrossStudentDedupeEnrichAndGuardrails_PG16(t *testing.T) {
+	testDSN := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
+	if testDSN == "" {
+		t.Skip("TEST_DATABASE_URL is not set; skipping PostgreSQL 16 batch mistake auto-ingest test")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	adminPool, err := db.OpenPostgres(ctx, db.PoolConfig{URL: testDSN, MaxConns: 2, MinConns: 1})
+	if err != nil {
+		t.Fatalf("OpenPostgres(admin) failed: %v", err)
+	}
+	defer adminPool.Close()
+
+	schemaName := fmt.Sprintf("test_mistake_batch_%d", time.Now().UTC().UnixNano())
+	if _, err := adminPool.Exec(ctx, fmt.Sprintf(`CREATE SCHEMA "%s"`, schemaName)); err != nil {
+		t.Fatalf("create isolated schema %s: %v", schemaName, err)
+	}
+	t.Cleanup(func() {
+		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cleanCancel()
+		_, _ = adminPool.Exec(cleanCtx, fmt.Sprintf(`DROP SCHEMA IF EXISTS "%s" CASCADE`, schemaName))
+	})
+
+	pool, err := db.OpenPostgres(ctx, db.PoolConfig{
+		URL:        testDSN,
+		MaxConns:   4,
+		MinConns:   1,
+		SearchPath: schemaName,
+	})
+	if err != nil {
+		t.Fatalf("OpenPostgres(schema=%s) failed: %v", schemaName, err)
+	}
+	defer pool.Close()
+
+	if _, err := db.RunMigrations(ctx, pool, filepath.Join("..", "..", "migrations")); err != nil {
+		t.Fatalf("RunMigrations failed: %v", err)
+	}
+
+	mistakeSvc := NewMistakeService(repository.NewMistakeRepository(pool))
+	asgID := "asg_batch_mst_01"
+	sub1 := "sub_batch_mst_01"
+	sub2 := "sub_batch_mst_02"
+	classID := "cls_mid_8a"
+	courseID := "crs_math_8a"
+
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO assignments (
+			id, course_id, class_id, teacher_user_id, title_zh, title_en,
+			description_zh, description_en, questions_json, rubric_json,
+			knowledge_points_json, due_at, max_score, status, assignment_type
+		) VALUES (
+			$1, $2, $3, 'usr_teacher_01', '批量错题测试卷', 'Batch Mistake Quiz',
+			'说明', 'Desc', '[]', '[]', '["勾股定理"]', NOW() + INTERVAL '2 days', 100, 'published', 'quiz'
+		)
+	`, asgID, courseID, classID); err != nil {
+		t.Fatalf("seed assignment failed: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO submissions (id, assignment_id, student_user_id, content, answers_json, status, score)
+		VALUES
+			($1, $3, 'usr_student_01', '作答1', '[]', 'graded', 60),
+			($2, $3, 'usr_student_02', '作答2', '[]', 'graded', 70)
+	`, sub1, sub2, asgID); err != nil {
+		t.Fatalf("seed submissions failed: %v", err)
+	}
+
+	// 第一次批量入库：含批内重复题目与两名不同学生
+	res1, err := mistakeSvc.AutoIngestMistakesBatch(ctx, []AutoIngestMistakesInput{
+		{
+			StudentUserID: "usr_student_01",
+			SchoolID:      "sch_triedu_01",
+			Items: []AutoIngestMistakeItem{
+				{
+					ClassID:        &classID,
+					CourseID:       &courseID,
+					AssignmentID:   &asgID,
+					SubmissionID:   &sub1,
+					SourceType:     "submission",
+					Subject:        "数学",
+					KnowledgePoint: "勾股定理",
+					QuestionText:   "批量题1：直角边为3和4求斜边",
+					StudentAnswer:  "6",
+					CorrectAnswer:  "",
+					ErrorReason:    defaultSubmissionMistakeErrorReason,
+				},
+				{
+					ClassID:        &classID,
+					CourseID:       &courseID,
+					AssignmentID:   &asgID,
+					SubmissionID:   &sub1,
+					SourceType:     "submission",
+					Subject:        "数学",
+					KnowledgePoint: "勾股定理",
+					QuestionText:   "批量题1：直角边为3和4求斜边",
+					StudentAnswer:  "6",
+					CorrectAnswer:  "",
+					ErrorReason:    defaultSubmissionMistakeErrorReason,
+				},
+			},
+		},
+		{
+			StudentUserID: "usr_student_02",
+			SchoolID:      "sch_triedu_01",
+			Items: []AutoIngestMistakeItem{
+				{
+					ClassID:        &classID,
+					CourseID:       &courseID,
+					AssignmentID:   &asgID,
+					SubmissionID:   &sub2,
+					SourceType:     "submission",
+					Subject:        "数学",
+					KnowledgePoint: "勾股定理",
+					QuestionText:   "批量题1：直角边为3和4求斜边",
+					StudentAnswer:  "7",
+					CorrectAnswer:  "5",
+					ErrorReason:    defaultSubmissionMistakeErrorReason,
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("AutoIngestMistakesBatch (1st) failed: %v", err)
+	}
+	if res1.CreatedCount != 2 || res1.SkippedCount != 1 {
+		t.Fatalf("首次批量入库期望 created=2 skipped=1，实际 %+v", res1)
+	}
+
+	// 将学生2的错题标记为已复习（fsrs_reps=2）并写入学生手写笔记
+	if _, err := pool.Exec(ctx, `
+		UPDATE student_mistakes
+		SET notes = '学生2手写错题笔记', fsrs_reps = 2, error_reason = ''
+		WHERE student_user_id = 'usr_student_02' AND submission_id = $1
+	`, sub2); err != nil {
+		t.Fatalf("update student2 mistake failed: %v", err)
+	}
+
+	// 第二次批量入库：学生1（fsrs_reps=0）应补充 error_reason 与 correct_answer；学生2（fsrs_reps=2）应完全跳过保护
+	res2, err := mistakeSvc.AutoIngestMistakesBatch(ctx, []AutoIngestMistakesInput{
+		{
+			StudentUserID: "usr_student_01",
+			SchoolID:      "sch_triedu_01",
+			Items: []AutoIngestMistakeItem{
+				{
+					ClassID:        &classID,
+					CourseID:       &courseID,
+					AssignmentID:   &asgID,
+					SubmissionID:   &sub1,
+					SourceType:     "submission",
+					Subject:        "数学",
+					KnowledgePoint: "勾股定理",
+					QuestionText:   "批量题1：直角边为3和4求斜边",
+					StudentAnswer:  "6",
+					CorrectAnswer:  "5",
+					ErrorReason:    "忘记对平方和开方",
+				},
+			},
+		},
+		{
+			StudentUserID: "usr_student_02",
+			SchoolID:      "sch_triedu_01",
+			Items: []AutoIngestMistakeItem{
+				{
+					ClassID:        &classID,
+					CourseID:       &courseID,
+					AssignmentID:   &asgID,
+					SubmissionID:   &sub2,
+					SourceType:     "submission",
+					Subject:        "数学",
+					KnowledgePoint: "勾股定理",
+					QuestionText:   "批量题1：直角边为3和4求斜边",
+					StudentAnswer:  "7",
+					CorrectAnswer:  "5",
+					ErrorReason:    "不应覆盖已复习错题",
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("AutoIngestMistakesBatch (2nd) failed: %v", err)
+	}
+	if res2.CreatedCount != 0 || res2.UpdatedCount != 1 || res2.SkippedCount != 1 {
+		t.Fatalf("二次批量入库期望 created=0 updated=1 skipped=1，实际 %+v", res2)
+	}
+
+	var stu1Reason, stu1Correct string
+	if err := pool.QueryRow(ctx, `
+		SELECT error_reason, correct_answer FROM student_mistakes
+		WHERE student_user_id = 'usr_student_01' AND submission_id = $1
+	`, sub1).Scan(&stu1Reason, &stu1Correct); err != nil {
+		t.Fatalf("query student1 mistake failed: %v", err)
+	}
+	if stu1Reason != "忘记对平方和开方" || stu1Correct != "5" {
+		t.Fatalf("学生1未复习错题应完成条件补全，实际 reason=%q correct=%q", stu1Reason, stu1Correct)
+	}
+
+	var stu2Notes, stu2Reason string
+	var stu2Reps int
+	if err := pool.QueryRow(ctx, `
+		SELECT notes, error_reason, fsrs_reps FROM student_mistakes
+		WHERE student_user_id = 'usr_student_02' AND submission_id = $1
+	`, sub2).Scan(&stu2Notes, &stu2Reason, &stu2Reps); err != nil {
+		t.Fatalf("query student2 mistake failed: %v", err)
+	}
+	if stu2Notes != "学生2手写错题笔记" || stu2Reason != "" || stu2Reps != 2 {
+		t.Fatalf("学生2已复习错题不得被覆盖，实际 notes=%q reason=%q reps=%d", stu2Notes, stu2Reason, stu2Reps)
+	}
+}

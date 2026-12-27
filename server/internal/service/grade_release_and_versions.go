@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
@@ -328,9 +330,73 @@ type releasedSubmissionSideEffect struct {
 	QuestionScoresJSON *string
 }
 
+// releasedGradeAssignmentMetaCache 按作业 ID 缓存作业级 JSON 反序列化结果，
+// 消除全班放分循环中对同一份作业重复解析 QuestionsJSON 与 KnowledgePtsJSON 的开销。
+type releasedGradeAssignmentMetaCache struct {
+	kpsByAssignment       map[string][]string
+	questionsByAssignment map[string][]AssignmentQuestion
+}
+
+func newReleasedGradeAssignmentMetaCache(capacity int) *releasedGradeAssignmentMetaCache {
+	if capacity < 1 {
+		capacity = 1
+	}
+	return &releasedGradeAssignmentMetaCache{
+		kpsByAssignment:       make(map[string][]string, capacity),
+		questionsByAssignment: make(map[string][]AssignmentQuestion, capacity),
+	}
+}
+
+func (c *releasedGradeAssignmentMetaCache) knowledgePoints(assignmentID, rawJSON string) []string {
+	if c == nil || assignmentID == "" {
+		return ExtractKnowledgePointsFromJSON(rawJSON)
+	}
+	if cached, ok := c.kpsByAssignment[assignmentID]; ok {
+		return cached
+	}
+	parsed := ExtractKnowledgePointsFromJSON(rawJSON)
+	c.kpsByAssignment[assignmentID] = parsed
+	return parsed
+}
+
+func (c *releasedGradeAssignmentMetaCache) primaryKnowledgePoint(assignmentID, rawJSON, fallbackTitle string) string {
+	for _, kp := range c.knowledgePoints(assignmentID, rawJSON) {
+		if trimmed := strings.TrimSpace(kp); trimmed != "" {
+			return trimmed
+		}
+	}
+	if title := strings.TrimSpace(fallbackTitle); title != "" {
+		return title
+	}
+	return "综合"
+}
+
+func (c *releasedGradeAssignmentMetaCache) questions(assignmentID, rawJSON string) []AssignmentQuestion {
+	if c == nil || assignmentID == "" {
+		var qs []AssignmentQuestion
+		_ = json.Unmarshal([]byte(rawJSON), &qs)
+		return qs
+	}
+	if cached, ok := c.questionsByAssignment[assignmentID]; ok {
+		return cached
+	}
+	var qs []AssignmentQuestion
+	_ = json.Unmarshal([]byte(rawJSON), &qs)
+	c.questionsByAssignment[assignmentID] = qs
+	return qs
+}
+
 func buildReleasedGradeBKTObservations(
 	teacher *auth.AuthUser,
 	items []releasedSubmissionSideEffect,
+) []KnowledgeObservationInput {
+	return buildReleasedGradeBKTObservationsWithCache(teacher, items, newReleasedGradeAssignmentMetaCache(1))
+}
+
+func buildReleasedGradeBKTObservationsWithCache(
+	teacher *auth.AuthUser,
+	items []releasedSubmissionSideEffect,
+	metaCache *releasedGradeAssignmentMetaCache,
 ) []KnowledgeObservationInput {
 	allObs := make([]KnowledgeObservationInput, 0, len(items)*2)
 	for _, it := range items {
@@ -342,7 +408,7 @@ func buildReleasedGradeBKTObservations(
 			targetSchoolID = teacher.SchoolID
 		}
 		passed := (it.Score / float64(it.MaxScore)) >= 0.7
-		kps := ExtractKnowledgePointsFromJSON(it.KnowledgePtsJSON)
+		kps := metaCache.knowledgePoints(it.AssignmentID, it.KnowledgePtsJSON)
 		if len(kps) == 0 && strings.TrimSpace(it.TitleZh) != "" {
 			kps = []string{strings.TrimSpace(it.TitleZh)}
 		}
@@ -378,7 +444,7 @@ func buildReleasedGradeBKTObservations(
 	return allObs
 }
 
-// dispatchReleasedGradeSideEffects 在成绩正式放分后，触发通知、幂等 BKT 写回与错题自动入库。
+// dispatchReleasedGradeSideEffects 在成绩正式放分后，批量预加载并聚合执行 BKT 写回、错题自动入库与学生/家长通知。
 func (s *AssignmentService) dispatchReleasedGradeSideEffects(
 	ctx context.Context,
 	teacher *auth.AuthUser,
@@ -387,20 +453,52 @@ func (s *AssignmentService) dispatchReleasedGradeSideEffects(
 	if len(items) == 0 {
 		return 0, 0
 	}
+
+	var pool *pgxpool.Pool
+	if s.repo != nil {
+		pool = s.repo.Pool()
+	}
+
+	metaCache := newReleasedGradeAssignmentMetaCache(1)
 	studentNotifCount := 0
 	parentNotifCount := 0
 	allNotifs := make([]repository.NotificationInput, 0, len(items)*2)
+	allMistakeInputs := make([]AutoIngestMistakesInput, 0, len(items))
 
 	// 1. 聚合全班幂等 BKT 知识点掌握度观测并统一批量写回（仅在正式放分时触发）
-	if allBKTObs := buildReleasedGradeBKTObservations(teacher, items); len(allBKTObs) > 0 {
-		RecordKnowledgeObservationsBestEffort(ctx, s.repo.Pool(), allBKTObs, "teacher_grade")
+	if pool != nil {
+		if allBKTObs := buildReleasedGradeBKTObservationsWithCache(teacher, items, metaCache); len(allBKTObs) > 0 {
+			RecordKnowledgeObservationsBestEffort(ctx, pool, allBKTObs, "teacher_grade")
+		}
 	}
 
+	// 2. 单次批量预加载全班学生关联的家长 ID 映射（失败时记录告警并降级为空映射，不阻断学生通知）
+	var parentsByStudent map[string][]string
+	if pool != nil {
+		studentIDs := make([]string, 0, len(items))
+		for _, it := range items {
+			if it.StudentID != "" {
+				studentIDs = append(studentIDs, it.StudentID)
+			}
+		}
+		if len(studentIDs) > 0 {
+			linked, err := repository.ListLinkedParentIDsByStudents(ctx, pool, studentIDs)
+			if err != nil {
+				slog.Warn(
+					"best-effort grade release parent link batch lookup failed",
+					"studentCount", len(studentIDs),
+					"error", err,
+				)
+			} else {
+				parentsByStudent = linked
+			}
+		}
+	}
+
+	// 3. 复用作业级缓存组装全班候选错题与学生/家长通知列表
 	for _, it := range items {
-		// 2. 幂等错题自动入库（正式放分后写入）
 		if s.mistakeIngestor != nil && it.StudentID != "" {
-			var questions []AssignmentQuestion
-			_ = json.Unmarshal([]byte(it.QuestionsJSON), &questions)
+			questions := metaCache.questions(it.AssignmentID, it.QuestionsJSON)
 			var effectiveQScores []QuestionScoreItem
 			if it.QuestionScoresJSON != nil && strings.TrimSpace(*it.QuestionScoresJSON) != "" {
 				_ = json.Unmarshal([]byte(*it.QuestionScoresJSON), &effectiveQScores)
@@ -428,7 +526,7 @@ func (s *AssignmentService) dispatchReleasedGradeSideEffects(
 					if targetSchoolID == "" && teacher != nil {
 						targetSchoolID = teacher.SchoolID
 					}
-					kp := resolveSubmissionKnowledgePoint("", it.KnowledgePtsJSON, it.TitleZh)
+					kp := metaCache.primaryKnowledgePoint(it.AssignmentID, it.KnowledgePtsJSON, it.TitleZh)
 					cid := it.ClassID
 					crsID := it.CourseID
 					asgID := it.AssignmentID
@@ -453,16 +551,15 @@ func (s *AssignmentService) dispatchReleasedGradeSideEffects(
 							Difficulty:     "medium",
 						})
 					}
-					AutoIngestMistakesBestEffort(ctx, s.mistakeIngestor, AutoIngestMistakesInput{
+					allMistakeInputs = append(allMistakeInputs, AutoIngestMistakesInput{
 						StudentUserID: it.StudentID,
 						SchoolID:      targetSchoolID,
 						Items:         mItems,
-					}, "release_grade")
+					})
 				}
 			}
 		}
 
-		// 3. 收集学生与关联家长通知
 		schoolID := it.StudentSchoolID
 		if teacher != nil && teacher.SchoolID != "" {
 			schoolID = teacher.SchoolID
@@ -483,32 +580,31 @@ func (s *AssignmentService) dispatchReleasedGradeSideEffects(
 		})
 		studentNotifCount++
 
-		pRows, err := s.repo.Pool().Query(ctx, `SELECT parent_user_id FROM parent_student_links WHERE student_user_id = $1`, it.StudentID)
-		if err == nil {
-			for pRows.Next() {
-				var pid string
-				if pRows.Scan(&pid) == nil {
-					allNotifs = append(allNotifs, repository.NotificationInput{
-						SchoolID: schoolID, UserID: pid, Role: "parent",
-						Category: "grade", Severity: "info",
-						Title:           fmt.Sprintf("孩子成绩已发布：%s（%.0f/%d 分）", it.TitleZh, it.Score, it.MaxScore),
-						TitleEn:         fmt.Sprintf("Grade Released: %s (%.0f/%d)", it.TitleZh, it.Score, it.MaxScore),
-						Body:            it.Feedback,
-						BodyEn:          it.Feedback,
-						TargetView:      "overview",
-						TargetEntityID:  &subID,
-						ChildStudentID:  &sid,
-						NormalizedScore: normalizedScore,
-					})
-					parentNotifCount++
-				}
-			}
-			pRows.Close()
+		for _, pid := range parentsByStudent[it.StudentID] {
+			allNotifs = append(allNotifs, repository.NotificationInput{
+				SchoolID: schoolID, UserID: pid, Role: "parent",
+				Category: "grade", Severity: "info",
+				Title:           fmt.Sprintf("孩子成绩已发布：%s（%.0f/%d 分）", it.TitleZh, it.Score, it.MaxScore),
+				TitleEn:         fmt.Sprintf("Grade Released: %s (%.0f/%d)", it.TitleZh, it.Score, it.MaxScore),
+				Body:            it.Feedback,
+				BodyEn:          it.Feedback,
+				TargetView:      "overview",
+				TargetEntityID:  &subID,
+				ChildStudentID:  &sid,
+				NormalizedScore: normalizedScore,
+			})
+			parentNotifCount++
 		}
 	}
 
-	if len(allNotifs) > 0 {
-		repository.DispatchNotifications(ctx, s.repo.Pool(), allNotifs)
+	// 4. 批量执行全班错题幂等查重与入库（兼容仅实现原 MistakeIngestor 的注入对象）
+	if len(allMistakeInputs) > 0 {
+		AutoIngestMistakesBatchBestEffort(ctx, s.mistakeIngestor, allMistakeInputs, "release_grade")
+	}
+
+	// 5. 批量分发学生与家长通知
+	if pool != nil && len(allNotifs) > 0 {
+		repository.DispatchNotifications(ctx, pool, allNotifs)
 	}
 	return studentNotifCount, parentNotifCount
 }

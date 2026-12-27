@@ -7,9 +7,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/db"
@@ -630,5 +632,410 @@ func TestManualGradeReleasePolicy_GradebookThreeChannelsAndStudentAnswerIsolatio
 	}
 	if qs, ok := detailReleased["questions"].([]AssignmentQuestion); !ok || len(qs) == 0 || qs[0].AnswerKey != "B" {
 		t.Fatalf("放分后 GetAssignmentDetail 应正常返回标准答案: %+v", detailReleased["questions"])
+	}
+}
+
+type gradeReleaseQueryTracer struct {
+	mu   sync.Mutex
+	sqls []string
+}
+
+func (tr *gradeReleaseQueryTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	tr.mu.Lock()
+	tr.sqls = append(tr.sqls, strings.TrimSpace(data.SQL))
+	tr.mu.Unlock()
+	return ctx
+}
+
+func (tr *gradeReleaseQueryTracer) TraceQueryEnd(_ context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+}
+
+func (tr *gradeReleaseQueryTracer) Reset() {
+	tr.mu.Lock()
+	tr.sqls = nil
+	tr.mu.Unlock()
+}
+
+func (tr *gradeReleaseQueryTracer) Snapshot() []string {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	out := make([]string, len(tr.sqls))
+	copy(out, tr.sqls)
+	return out
+}
+
+func TestDispatchReleasedGradeSideEffects_LegacyMistakeIngestorFallback(t *testing.T) {
+	legacy := &legacyOnlyMistakeIngestor{}
+	svc := &AssignmentService{mistakeIngestor: legacy}
+	teacher := &auth.AuthUser{ID: "tch_fallback_1", SchoolID: "sch_1", Role: "teacher"}
+
+	qsJSON, _ := json.Marshal([]AssignmentQuestion{
+		{ID: "q1", Prompt: "2 + 3 = ?", Points: 50, Type: "single_choice", Options: []string{"A. 4", "B. 5"}, AnswerKey: "B"},
+		{ID: "q2", Prompt: "3 + 4 = ?", Points: 50, Type: "single_choice", Options: []string{"A. 6", "B. 7"}, AnswerKey: "B"},
+	})
+	items := []releasedSubmissionSideEffect{
+		{
+			SubmissionID:     "sub_fb_1",
+			AssignmentID:     "asg_fb_1",
+			StudentID:        "stu_fb_1",
+			StudentSchoolID:  "sch_1",
+			ClassID:          "cls_1",
+			CourseID:         "crs_1",
+			TitleZh:          "回退测试作业",
+			CourseSubject:    "数学",
+			QuestionsJSON:    string(qsJSON),
+			KnowledgePtsJSON: `["有理数加法"]`,
+			MaxScore:         100,
+			SubAnswersJSON:   `[{"questionId":"q1","answer":"A"},{"questionId":"q2","answer":"B"}]`,
+			Score:            50,
+			Feedback:         "计算粗心",
+		},
+		{
+			SubmissionID:     "sub_fb_2",
+			AssignmentID:     "asg_fb_1",
+			StudentID:        "stu_fb_2",
+			StudentSchoolID:  "sch_1",
+			ClassID:          "cls_1",
+			CourseID:         "crs_1",
+			TitleZh:          "回退测试作业",
+			CourseSubject:    "数学",
+			QuestionsJSON:    string(qsJSON),
+			KnowledgePtsJSON: `["有理数加法"]`,
+			MaxScore:         100,
+			SubAnswersJSON:   `[{"questionId":"q1","answer":"B"},{"questionId":"q2","answer":"A"}]`,
+			Score:            50,
+			Feedback:         "注意进位",
+		},
+	}
+
+	stuNotifs, parentNotifs := svc.dispatchReleasedGradeSideEffects(context.Background(), teacher, items)
+	if stuNotifs != 2 || parentNotifs != 0 {
+		t.Fatalf("期望学生通知计数 2、家长通知计数 0，实际 student=%d parent=%d", stuNotifs, parentNotifs)
+	}
+	if len(legacy.calls) != 2 {
+		t.Fatalf("仅实现 MistakeIngestor 时应平滑回退并调用 2 次，实际 %d 次", len(legacy.calls))
+	}
+	if len(legacy.calls[0].Items) != 1 || legacy.calls[0].Items[0].KnowledgePoint != "有理数加法" {
+		t.Fatalf("回退调用应保留作业知识点与错题明细，实际 %+v", legacy.calls[0])
+	}
+}
+
+func TestReleaseAssignmentGrades_BatchSideEffectsQueryBudgetAndIdempotency_PG16(t *testing.T) {
+	testDSN := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
+	if testDSN == "" {
+		t.Skip("TEST_DATABASE_URL is not set; skipping PostgreSQL 16 batch grade release query-budget test")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	adminPool, err := db.OpenPostgres(ctx, db.PoolConfig{URL: testDSN, MaxConns: 2, MinConns: 1})
+	if err != nil {
+		t.Fatalf("OpenPostgres(admin) failed: %v", err)
+	}
+	defer adminPool.Close()
+
+	schemaName := fmt.Sprintf("test_release_batch_%d", time.Now().UTC().UnixNano())
+	if _, err := adminPool.Exec(ctx, fmt.Sprintf(`CREATE SCHEMA "%s"`, schemaName)); err != nil {
+		t.Fatalf("create isolated schema %s: %v", schemaName, err)
+	}
+	t.Cleanup(func() {
+		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cleanCancel()
+		_, _ = adminPool.Exec(cleanCtx, fmt.Sprintf(`DROP SCHEMA IF EXISTS "%s" CASCADE`, schemaName))
+	})
+
+	tracer := &gradeReleaseQueryTracer{}
+	poolCfg, err := pgxpool.ParseConfig(testDSN)
+	if err != nil {
+		t.Fatalf("ParseConfig failed: %v", err)
+	}
+	poolCfg.MaxConns = 6
+	poolCfg.MinConns = 1
+	poolCfg.ConnConfig.Tracer = tracer
+	if poolCfg.ConnConfig.RuntimeParams == nil {
+		poolCfg.ConnConfig.RuntimeParams = make(map[string]string)
+	}
+	poolCfg.ConnConfig.RuntimeParams["search_path"] = fmt.Sprintf(`"%s", public`, schemaName)
+
+	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
+	if err != nil {
+		t.Fatalf("pgxpool.NewWithConfig failed: %v", err)
+	}
+	t.Cleanup(func() { pool.Close() })
+
+	if _, err := db.RunMigrations(ctx, pool, filepath.Join("..", "..", "migrations")); err != nil {
+		t.Fatalf("RunMigrations failed: %v", err)
+	}
+
+	const (
+		studentCount = 50
+		kpCount      = 3
+		mistakesEach = 3
+	)
+	schoolID := "sch_rel_batch_50"
+	teacherID := "tch_rel_batch_50"
+	classID := "cls_rel_batch_50"
+	courseID := "crs_rel_batch_50"
+	asgID := "asg_rel_batch_50"
+
+	if _, err := pool.Exec(ctx, `INSERT INTO schools (id, name, name_en, code) VALUES ($1, '大班放分测试校', 'Batch Release School', 'BRS50')`, schoolID); err != nil {
+		t.Fatalf("seed school: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO users (id, school_id, email, display_name, display_name_en, role)
+		VALUES ($1, $2, 'tch_rel_batch_50@test.edu', '张老师', 'Teacher Zhang', 'teacher')
+	`, teacherID, schoolID); err != nil {
+		t.Fatalf("seed teacher: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO grades_classes (id, school_id, stage, grade_level, class_name, class_name_en, subject, academic_year, homeroom_teacher_id)
+		VALUES ($1, $2, 'middle', 8, '八年级1班', 'Grade 8 Class 1', '数学', '2026-2027', $3)
+	`, classID, schoolID, teacherID); err != nil {
+		t.Fatalf("seed class: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO subjects_courses (id, school_id, class_id, teacher_user_id, code, name_zh, name_en, stage)
+		VALUES ($1, $2, $3, $4, 'MATH8B', '数学', 'Math', 'middle')
+	`, courseID, schoolID, classID, teacherID); err != nil {
+		t.Fatalf("seed course: %v", err)
+	}
+
+	// 写入 3 个精确匹配的知识点节点
+	kpNames := []string{"批量放分知识点甲", "批量放分知识点乙", "批量放分知识点丙"}
+	kpNodeIDs := []string{"kn_rel_batch_1", "kn_rel_batch_2", "kn_rel_batch_3"}
+	for i := range kpNames {
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO knowledge_nodes (id, subject_code, subject_zh, subject_en, name_zh, name_en, stage, grade_level, difficulty)
+			VALUES ($1, 'math', '数学', 'Math', $2, $3, 'middle', 8, 'medium')
+		`, kpNodeIDs[i], kpNames[i], fmt.Sprintf("Batch Release KP %d", i+1)); err != nil {
+			t.Fatalf("seed knowledge node %d: %v", i, err)
+		}
+	}
+
+	// 写入 4 道题（1 道答对客观题 + 3 道答错题，确保每名学生产生 3 道错题）
+	questions := []AssignmentQuestion{
+		{ID: "q_ok", Prompt: "基础题：2 + 2 = ?", Points: 25, Type: "single_choice", Options: []string{"A. 3", "B. 4"}, AnswerKey: "B"},
+		{ID: "q_w1", Prompt: "错题1：解方程 2x - 6 = 0", Points: 25, Type: "single_choice", Options: []string{"A. 2", "B. 3"}, AnswerKey: "B"},
+		{ID: "q_w2", Prompt: "错题2：解方程 x^2 = 9 的正根", Points: 25, Type: "single_choice", Options: []string{"A. 2", "B. 3"}, AnswerKey: "B"},
+		{ID: "q_w3", Prompt: "错题3：已知直角边 6 和 8 求斜边", Points: 25, Type: "single_choice", Options: []string{"A. 9", "B. 10"}, AnswerKey: "B"},
+	}
+	qsJSON, _ := json.Marshal(questions)
+	kpJSON, _ := json.Marshal(kpNames)
+
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO assignments (
+			id, course_id, class_id, teacher_user_id, title_zh, title_en,
+			description_zh, description_en, questions_json, rubric_json,
+			knowledge_points_json, due_at, max_score, status, assignment_type, grade_release_policy
+		) VALUES (
+			$1, $2, $3, $4, '50人班级期中数学测试', '50-Student Midterm Math Quiz',
+			'测试说明', 'Quiz Desc', $5, '[]',
+			$6, NOW() + INTERVAL '2 days', 100, 'published', 'quiz', 'manual'
+		)
+	`, asgID, courseID, classID, teacherID, string(qsJSON), string(kpJSON)); err != nil {
+		t.Fatalf("seed assignment: %v", err)
+	}
+
+	studentIDs := make([]string, studentCount)
+	parentIDs := make([]string, studentCount)
+	submissionIDs := make([]string, studentCount)
+	wrongAnswersJSON := `[{"questionId":"q_ok","answer":"B"},{"questionId":"q_w1","answer":"A"},{"questionId":"q_w2","answer":"A"},{"questionId":"q_w3","answer":"A"}]`
+
+	for i := range studentCount {
+		stuID := fmt.Sprintf("stu_rel_batch_%02d", i+1)
+		parID := fmt.Sprintf("par_rel_batch_%02d", i+1)
+		subID := fmt.Sprintf("sub_rel_batch_%02d", i+1)
+		studentIDs[i] = stuID
+		parentIDs[i] = parID
+		submissionIDs[i] = subID
+
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO users (id, school_id, email, display_name, display_name_en, role)
+			VALUES
+				($1, $3, $4, $5, $6, 'student'),
+				($2, $3, $7, $8, $9, 'parent')
+		`, stuID, parID, schoolID,
+			stuID+"@test.edu", fmt.Sprintf("学生%02d", i+1), fmt.Sprintf("Student %02d", i+1),
+			parID+"@test.edu", fmt.Sprintf("家长%02d", i+1), fmt.Sprintf("Parent %02d", i+1),
+		); err != nil {
+			t.Fatalf("seed users %d: %v", i, err)
+		}
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO class_enrollments (id, class_id, student_user_id)
+			VALUES ($1, $2, $3)
+		`, fmt.Sprintf("enr_rel_batch_%02d", i+1), classID, stuID); err != nil {
+			t.Fatalf("seed enrollment %d: %v", i, err)
+		}
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO parent_student_links (id, parent_user_id, student_user_id, relationship)
+			VALUES ($1, $2, $3, 'mother')
+		`, fmt.Sprintf("psl_rel_batch_%02d", i+1), parID, stuID); err != nil {
+			t.Fatalf("seed parent link %d: %v", i, err)
+		}
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO submissions (
+				id, assignment_id, student_user_id, content, answers_json,
+				status, score, feedback, grade_release_status, revision_count
+			) VALUES (
+				$1, $2, $3, '学生作答内容', $4,
+				'graded', 75, '计算步骤需更规范', 'draft', 1
+			)
+		`, subID, asgID, stuID, wrongAnswersJSON); err != nil {
+			t.Fatalf("seed submission %d: %v", i, err)
+		}
+	}
+
+	asgRepo := repository.NewAssignmentRepository(pool)
+	classRepo := repository.NewClassRepository(pool)
+	commRepo := repository.NewCommunicationRepository(pool)
+	mistakeSvc := NewMistakeService(repository.NewMistakeRepository(pool))
+
+	svc := NewAssignmentService(asgRepo, classRepo, commRepo, nil)
+	svc.SetMistakeIngestor(mistakeSvc)
+	teacher := &auth.AuthUser{ID: teacherID, SchoolID: schoolID, Role: "teacher"}
+
+	// 执行全班批量放分并统计 SQL 次数
+	tracer.Reset()
+	relRes, err := svc.ReleaseAssignmentGrades(ctx, teacher, asgID)
+	if err != nil {
+		t.Fatalf("ReleaseAssignmentGrades failed: %v", err)
+	}
+	recordedSQLs := tracer.Snapshot()
+
+	// 拆分主放分事务（含提交）与后置副作用 SQL（commit 之后的所有 SQL）
+	sideEffectStart := -1
+	for i, q := range recordedSQLs {
+		if strings.EqualFold(strings.TrimSpace(q), "commit") {
+			sideEffectStart = i + 1
+			break
+		}
+	}
+	if sideEffectStart < 0 || sideEffectStart >= len(recordedSQLs) {
+		t.Fatalf("未能定位放分主事务 COMMIT，捕获 SQL 共 %d 条: %v", len(recordedSQLs), recordedSQLs)
+	}
+	sideEffectSQLs := recordedSQLs[sideEffectStart:]
+	sideEffectNonTxControl := 0
+	for _, q := range sideEffectSQLs {
+		upper := strings.ToUpper(strings.TrimSpace(q))
+		if upper == "BEGIN" || upper == "COMMIT" || upper == "ROLLBACK" {
+			continue
+		}
+		sideEffectNonTxControl++
+	}
+	t.Logf("50人班级批量放分总 SQL=%d 次，后置副作用 SQL=%d 次（非事务控制 %d 次）",
+		len(recordedSQLs), len(sideEffectSQLs), sideEffectNonTxControl)
+	if len(sideEffectSQLs) > 15 {
+		t.Fatalf("50人班级批量放分后置副作用总 SQL（含事务控制）超过 15 次：实际 %d 次（非事务控制 %d 次）\nSQLs:\n%s",
+			len(sideEffectSQLs), sideEffectNonTxControl, strings.Join(sideEffectSQLs, "\n---\n"))
+	}
+
+	// 校验返回体统计字段
+	if relRes["releasedCount"] != studentCount || relRes["notifiedStudents"] != studentCount || relRes["notifiedParents"] != studentCount {
+		t.Fatalf("批量放分返回统计异常: %+v", relRes)
+	}
+	if relRes["idempotentNoop"] != false {
+		t.Fatalf("首次放分 idempotentNoop 应为 false，实际 %+v", relRes)
+	}
+
+	// 校验 BKT、错题本、通知落库数量完全一致
+	var idempCount, masteryCount, masteryAttemptsSum, mistakeCount, notifCount int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM bkt_observation_idempotency WHERE school_id = $1`, schoolID).Scan(&idempCount); err != nil {
+		t.Fatalf("count bkt_observation_idempotency: %v", err)
+	}
+	if idempCount != studentCount*kpCount {
+		t.Fatalf("期望 bkt_observation_idempotency=%d，实际 %d", studentCount*kpCount, idempCount)
+	}
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*), COALESCE(SUM(attempts), 0) FROM student_knowledge_mastery WHERE school_id = $1`, schoolID).Scan(&masteryCount, &masteryAttemptsSum); err != nil {
+		t.Fatalf("count student_knowledge_mastery: %v", err)
+	}
+	if masteryCount != studentCount*kpCount || masteryAttemptsSum != studentCount*kpCount {
+		t.Fatalf("期望 student_knowledge_mastery 行数=%d 且总 attempts=%d，实际 rows=%d attempts=%d",
+			studentCount*kpCount, studentCount*kpCount, masteryCount, masteryAttemptsSum)
+	}
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM student_mistakes WHERE assignment_id = $1`, asgID).Scan(&mistakeCount); err != nil {
+		t.Fatalf("count student_mistakes: %v", err)
+	}
+	if mistakeCount != studentCount*mistakesEach {
+		t.Fatalf("期望 student_mistakes=%d，实际 %d", studentCount*mistakesEach, mistakeCount)
+	}
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM notifications WHERE school_id = $1 AND category = 'grade'`, schoolID).Scan(&notifCount); err != nil {
+		t.Fatalf("count notifications: %v", err)
+	}
+	if notifCount != studentCount*2 {
+		t.Fatalf("期望 notifications=%d（学生+家长），实际 %d", studentCount*2, notifCount)
+	}
+
+	// 为首名学生的首条错题写入手写笔记并设置 fsrs_reps=3，校验重复放分与直接重放副作用时的幂等与保护
+	var guardedMistakeID string
+	if err := pool.QueryRow(ctx, `
+		SELECT id FROM student_mistakes
+		WHERE student_user_id = $1 AND submission_id = $2
+		ORDER BY question_text ASC LIMIT 1
+	`, studentIDs[0], submissionIDs[0]).Scan(&guardedMistakeID); err != nil {
+		t.Fatalf("query guarded mistake id: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		UPDATE student_mistakes
+		SET notes = '我的手写错题反思', fsrs_reps = 3, error_reason = ''
+		WHERE id = $1
+	`, guardedMistakeID); err != nil {
+		t.Fatalf("protect mistake row: %v", err)
+	}
+
+	// 重复调用 ReleaseAssignmentGrades：严格幂等 noop
+	relRes2, err := svc.ReleaseAssignmentGrades(ctx, teacher, asgID)
+	if err != nil {
+		t.Fatalf("second ReleaseAssignmentGrades failed: %v", err)
+	}
+	if relRes2["idempotentNoop"] != true || relRes2["releasedCount"] != 0 || relRes2["notifiedStudents"] != 0 || relRes2["notifiedParents"] != 0 {
+		t.Fatalf("重复放分应为严格幂等 noop，实际 %+v", relRes2)
+	}
+
+	// 直接重放 dispatchReleasedGradeSideEffects（模拟极端重试场景），验证 BKT 与错题严格幂等、不覆盖已复习记录
+	replayItems := make([]releasedSubmissionSideEffect, 0, studentCount)
+	for i := range studentCount {
+		replayItems = append(replayItems, releasedSubmissionSideEffect{
+			SubmissionID:     submissionIDs[i],
+			AssignmentID:     asgID,
+			StudentID:        studentIDs[i],
+			StudentSchoolID:  schoolID,
+			ClassID:          classID,
+			CourseID:         courseID,
+			TitleZh:          "50人班级期中数学测试",
+			CourseSubject:    "数学",
+			QuestionsJSON:    string(qsJSON),
+			KnowledgePtsJSON: string(kpJSON),
+			MaxScore:         100,
+			RevisionCount:    1,
+			SubContent:       "学生作答内容",
+			SubAnswersJSON:   wrongAnswersJSON,
+			Score:            75,
+			Feedback:         "重放时不应覆盖已复习错题",
+		})
+	}
+	svc.dispatchReleasedGradeSideEffects(ctx, teacher, replayItems)
+
+	var afterIdemp, afterMasteryAttempts, afterMistakeCount int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM bkt_observation_idempotency WHERE school_id = $1`, schoolID).Scan(&afterIdemp); err != nil {
+		t.Fatalf("recheck bkt_observation_idempotency: %v", err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT COALESCE(SUM(attempts), 0) FROM student_knowledge_mastery WHERE school_id = $1`, schoolID).Scan(&afterMasteryAttempts); err != nil {
+		t.Fatalf("recheck student_knowledge_mastery: %v", err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM student_mistakes WHERE assignment_id = $1`, asgID).Scan(&afterMistakeCount); err != nil {
+		t.Fatalf("recheck student_mistakes: %v", err)
+	}
+	if afterIdemp != studentCount*kpCount || afterMasteryAttempts != studentCount*kpCount || afterMistakeCount != studentCount*mistakesEach {
+		t.Fatalf("重放副作用后应保持严格幂等：idemp=%d attempts=%d mistakes=%d", afterIdemp, afterMasteryAttempts, afterMistakeCount)
+	}
+
+	var notesAfter, reasonAfter string
+	var repsAfter int
+	if err := pool.QueryRow(ctx, `SELECT notes, error_reason, fsrs_reps FROM student_mistakes WHERE id = $1`, guardedMistakeID).Scan(&notesAfter, &reasonAfter, &repsAfter); err != nil {
+		t.Fatalf("recheck guarded mistake: %v", err)
+	}
+	if notesAfter != "我的手写错题反思" || reasonAfter != "" || repsAfter != 3 {
+		t.Fatalf("已复习错题记录与学生笔记不得被修改：notes=%q reason=%q reps=%d", notesAfter, reasonAfter, repsAfter)
 	}
 }
