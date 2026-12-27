@@ -336,6 +336,207 @@ function extractResponseRequestId(
   return undefined;
 }
 
+export interface RequestNonJsonInit extends Omit<RequestInit, "body"> {
+  fallbackErrorMessage?: string | ((status: number) => string);
+}
+
+interface BuildHttpErrorOptions {
+  path: string;
+  method: string;
+  startedAt: number;
+  fallbackMessage?: string;
+  unauthorizedExcludedPaths?: readonly string[];
+}
+
+async function buildAndReportHttpError(
+  response: Response,
+  options: BuildHttpErrorOptions,
+): Promise<ApiError> {
+  const text = await response.text().catch(() => "");
+  const fallbackMessage =
+    options.fallbackMessage ?? `Request failed with status ${response.status}`;
+  const { message, code, details } = parseErrorPayload(text, fallbackMessage);
+  const requestId = extractResponseRequestId(response, details);
+  const apiErr = new ApiError(response.status, message, code, details, requestId);
+
+  if (response.status >= 500) {
+    reportApiError({
+      path: `${API_BASE}${options.path}`,
+      method: options.method,
+      status: response.status,
+      code,
+      message,
+      requestId,
+      durationMs: Date.now() - options.startedAt,
+      error: apiErr,
+    });
+  }
+
+  const excludedPaths = options.unauthorizedExcludedPaths ?? UNAUTHORIZED_EXCLUDED_PATHS;
+  if (
+    response.status === 401 &&
+    unauthorizedHandler &&
+    !excludedPaths.some(
+      (excluded) => options.path === excluded || options.path.startsWith(`${excluded}?`),
+    )
+  ) {
+    unauthorizedHandler();
+  }
+
+  return apiErr;
+}
+
+function resolveFallbackErrorMessage(
+  fallbackErrorMessage: RequestNonJsonInit["fallbackErrorMessage"],
+  status: number,
+): string | undefined {
+  if (typeof fallbackErrorMessage === "function") {
+    return fallbackErrorMessage(status);
+  }
+  return fallbackErrorMessage;
+}
+
+export async function requestFormData<T>(
+  path: string,
+  formData: FormData,
+  init?: RequestNonJsonInit,
+): Promise<T> {
+  const startedAt = Date.now();
+  const { fallbackErrorMessage, ...fetchInit } = init ?? {};
+  const method = (fetchInit.method ?? "POST").toUpperCase();
+  const fullPath = `${API_BASE}${path}`;
+
+  let response: Response;
+  try {
+    response = await fetch(fullPath, {
+      credentials: "include",
+      ...fetchInit,
+      method,
+      body: formData,
+    });
+  } catch (err) {
+    if (!isAbortLikeError(err)) {
+      reportApiError({
+        path: fullPath,
+        method,
+        message: err instanceof Error ? err.message : "Network request failed",
+        durationMs: Date.now() - startedAt,
+        error: err,
+      });
+    }
+    throw err;
+  }
+
+  if (!response.ok) {
+    throw await buildAndReportHttpError(response, {
+      path,
+      method,
+      startedAt,
+      fallbackMessage: resolveFallbackErrorMessage(fallbackErrorMessage, response.status),
+    });
+  }
+
+  const text = await response.text();
+  return (text ? JSON.parse(text) : null) as T;
+}
+
+export async function requestBlob(
+  path: string,
+  init?: RequestNonJsonInit,
+): Promise<{ blob: Blob; response: Response; contentDisposition: string | null }> {
+  const startedAt = Date.now();
+  const { fallbackErrorMessage, ...fetchInit } = init ?? {};
+  const method = (fetchInit.method ?? "GET").toUpperCase();
+  const fullPath = `${API_BASE}${path}`;
+
+  let response: Response;
+  try {
+    response = await fetch(fullPath, {
+      credentials: "include",
+      ...fetchInit,
+      method,
+    });
+  } catch (err) {
+    if (!isAbortLikeError(err)) {
+      reportApiError({
+        path: fullPath,
+        method,
+        message: err instanceof Error ? err.message : "Network request failed",
+        durationMs: Date.now() - startedAt,
+        error: err,
+      });
+    }
+    throw err;
+  }
+
+  if (!response.ok) {
+    throw await buildAndReportHttpError(response, {
+      path,
+      method,
+      startedAt,
+      fallbackMessage: resolveFallbackErrorMessage(fallbackErrorMessage, response.status),
+    });
+  }
+
+  const blob = await response.blob();
+  return {
+    blob,
+    response,
+    contentDisposition: response.headers.get("Content-Disposition"),
+  };
+}
+
+async function readSseResponseStream(
+  body: ReadableStream<Uint8Array>,
+  onEvent: (eventName: string, parsed: Record<string, unknown>) => void,
+): Promise<void> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  const processBlock = (block: string) => {
+    const lines = block.split(/\r?\n/);
+    let eventName = "message";
+    const dataLines: string[] = [];
+    for (const line of lines) {
+      if (line.startsWith("event:")) {
+        eventName = line.slice(6).trim();
+      } else if (line.startsWith("data:")) {
+        dataLines.push(line.slice(5).trimStart());
+      }
+    }
+    if (dataLines.length === 0) return;
+    const rawData = dataLines.join("\n");
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(rawData) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+    onEvent(eventName, parsed);
+  };
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const parts = buffer.split(/\r?\n\r?\n/);
+      buffer = parts.pop() ?? "";
+      for (const part of parts) {
+        if (part.trim()) processBlock(part);
+      }
+    }
+    buffer += decoder.decode();
+    const trailingParts = buffer.split(/\r?\n\r?\n/);
+    for (const part of trailingParts) {
+      if (part.trim()) processBlock(part);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 export async function requestJson<T>(path: string, init?: RequestJsonInit): Promise<T> {
   const startedAt = Date.now();
   const method = (init?.method ?? "GET").toUpperCase();
@@ -436,36 +637,11 @@ export async function requestJson<T>(path: string, init?: RequestJsonInit): Prom
         continue;
       }
 
-      const text = await response.text();
-      const { message, code, details } = parseErrorPayload(
-        text,
-        `Request failed with status ${response.status}`,
-      );
-      const requestId = extractResponseRequestId(response, details);
-      const apiErr = new ApiError(response.status, message, code, details, requestId);
-
-      if (response.status >= 500) {
-        reportApiError({
-          path: `${API_BASE}${path}`,
-          method,
-          status: response.status,
-          code,
-          message,
-          requestId,
-          durationMs: Date.now() - startedAt,
-          error: apiErr,
-        });
-      }
-
-      if (
-        response.status === 401 &&
-        unauthorizedHandler &&
-        !UNAUTHORIZED_EXCLUDED_PATHS.some((excluded) => path === excluded || path.startsWith(`${excluded}?`))
-      ) {
-        unauthorizedHandler();
-      }
-
-      throw apiErr;
+      throw await buildAndReportHttpError(response, {
+        path,
+        method,
+        startedAt,
+      });
     }
     return (await response.json()) as T;
   }
@@ -508,42 +684,11 @@ async function streamSSEPost<TDone>(
   const responseRequestId = extractResponseRequestId(response);
 
   if (!response.ok) {
-    const text = await response.text();
-    let message = text || `Request failed with status ${response.status}`;
-    let code: string | undefined;
-    let details: Record<string, unknown> | undefined;
-    try {
-      const parsed = JSON.parse(text) as { error?: { code?: string; message?: string; [key: string]: unknown } };
-      if (parsed.error?.message) {
-        message = parsed.error.message;
-        code = parsed.error.code;
-        details = parsed.error;
-      }
-    } catch {
-      // keep raw text
-    }
-    const requestId = extractResponseRequestId(response, details);
-    const apiErr = new ApiError(response.status, message, code, details, requestId);
-    if (response.status >= 500) {
-      reportApiError({
-        path: `${API_BASE}${path}`,
-        method: "POST",
-        status: response.status,
-        code,
-        message,
-        requestId,
-        durationMs: Date.now() - startedAt,
-        error: apiErr,
-      });
-    }
-    if (
-      response.status === 401 &&
-      unauthorizedHandler &&
-      !UNAUTHORIZED_EXCLUDED_PATHS.some((excluded) => path === excluded || path.startsWith(`${excluded}?`))
-    ) {
-      unauthorizedHandler();
-    }
-    throw apiErr;
+    throw await buildAndReportHttpError(response, {
+      path,
+      method: "POST",
+      startedAt,
+    });
   }
 
   const contentType = response.headers.get("content-type") || "";
@@ -551,57 +696,21 @@ async function streamSSEPost<TDone>(
     return (await response.json()) as TDone;
   }
 
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
   let donePayload: TDone | null = null;
 
-  const processBlock = (block: string) => {
-    const lines = block.split(/\r?\n/);
-    let eventName = "message";
-    const dataLines: string[] = [];
-    for (const line of lines) {
-      if (line.startsWith("event:")) {
-        eventName = line.slice(6).trim();
-      } else if (line.startsWith("data:")) {
-        dataLines.push(line.slice(5).trimStart());
-      }
-    }
-    if (dataLines.length === 0) return;
-    const rawData = dataLines.join("\n");
-    let parsed: Record<string, unknown>;
-    try {
-      parsed = JSON.parse(rawData) as Record<string, unknown>;
-    } catch {
-      return;
-    }
-
-    if (eventName === "delta") {
-      if (typeof parsed.delta === "string" && parsed.delta) {
-        options.onDelta?.(parsed.delta);
-      }
-    } else if (eventName === "done") {
-      donePayload = parsed as unknown as TDone;
-    } else if (eventName === "error") {
-      const errObj = parsed.error as { code?: string; message?: string } | undefined;
-      throw new ApiError(502, errObj?.message || "AI stream error", errObj?.code || "AI_ERROR", undefined, responseRequestId);
-    }
-  };
-
   try {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const parts = buffer.split("\n\n");
-      buffer = parts.pop() ?? "";
-      for (const part of parts) {
-        if (part.trim()) processBlock(part);
+    await readSseResponseStream(response.body, (eventName, parsed) => {
+      if (eventName === "delta") {
+        if (typeof parsed.delta === "string" && parsed.delta) {
+          options.onDelta?.(parsed.delta);
+        }
+      } else if (eventName === "done") {
+        donePayload = parsed as unknown as TDone;
+      } else if (eventName === "error") {
+        const errObj = parsed.error as { code?: string; message?: string } | undefined;
+        throw new ApiError(502, errObj?.message || "AI stream error", errObj?.code || "AI_ERROR", undefined, responseRequestId);
       }
-    }
-    if (buffer.trim()) {
-      processBlock(buffer);
-    }
+    });
   } catch (err) {
     reportApiError({
       path: `${API_BASE}${path}`,
@@ -614,8 +723,6 @@ async function streamSSEPost<TDone>(
       error: err,
     });
     throw err;
-  } finally {
-    reader.releaseLock();
   }
 
   if (donePayload === null) {
@@ -1410,29 +1517,9 @@ export async function parseExamToAssignmentApi(
     headers["X-AI-BYOK"] = "1";
   }
 
-  const response = await fetch("/api/ai/assignments/parse-exam", {
-    method: "POST",
+  return requestFormData<ParseExamResponse>("/ai/assignments/parse-exam", formData, {
     headers,
-    body: formData,
-    credentials: "include",
   });
-  const text = await response.text();
-  let parsed: unknown = null;
-  try {
-    parsed = text ? JSON.parse(text) : null;
-  } catch {
-    parsed = null;
-  }
-  if (!response.ok) {
-    const errObj = (parsed as { error?: { code?: string; message?: string; requestId?: string } } | null)?.error;
-    const message = errObj?.message || `HTTP ${response.status}`;
-    const err = new Error(message) as Error & { code?: string; status?: number; requestId?: string };
-    err.code = errObj?.code;
-    err.status = response.status;
-    err.requestId = errObj?.requestId;
-    throw err;
-  }
-  return parsed as ParseExamResponse;
 }
 
 export function listClassAssignments(
@@ -3094,7 +3181,8 @@ export async function streamAgentRunEventsApi(
 }> {
   const startedAt = Date.now();
   const qs = afterSeq > 0 ? `?afterSeq=${Math.floor(afterSeq)}` : "";
-  const streamPath = `${API_BASE}/agent/runs/${encodeURIComponent(runId)}/events${qs}`;
+  const relativePath = `/agent/runs/${encodeURIComponent(runId)}/events${qs}`;
+  const streamPath = `${API_BASE}${relativePath}`;
   let response: Response;
   try {
     response = await fetch(
@@ -3121,38 +3209,13 @@ export async function streamAgentRunEventsApi(
 
   const responseRequestId = extractResponseRequestId(response);
 
-  if (response.status === 401 && unauthorizedHandler) {
-    unauthorizedHandler();
-  }
-
   if (!response.ok) {
-    const rawText = await response.text();
-    let message = `Request failed (${response.status})`;
-    let code: string | undefined;
-    let details: Record<string, unknown> | undefined;
-    try {
-      const parsed = JSON.parse(rawText) as { error?: { code?: string; message?: string; [key: string]: unknown } };
-      message = parsed.error?.message || message;
-      code = parsed.error?.code;
-      if (parsed.error) details = parsed.error;
-    } catch {
-      if (rawText) message = rawText;
-    }
-    const requestId = extractResponseRequestId(response, details);
-    const apiErr = new ApiError(response.status, message, code, details, requestId);
-    if (response.status >= 500) {
-      reportApiError({
-        path: streamPath,
-        method: "GET",
-        status: response.status,
-        code,
-        message,
-        requestId,
-        durationMs: Date.now() - startedAt,
-        error: apiErr,
-      });
-    }
-    throw apiErr;
+    throw await buildAndReportHttpError(response, {
+      path: relativePath,
+      method: "GET",
+      startedAt,
+      fallbackMessage: `Request failed (${response.status})`,
+    });
   }
 
   const contentType = response.headers.get("content-type") || "";
@@ -3179,132 +3242,94 @@ export async function streamAgentRunEventsApi(
     };
   }
 
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
   let latestSeq = afterSeq;
   let latestRun: AgentRunItem | undefined;
   let latestPendingActions: AgentPendingActionItem[] | undefined;
   let latestStatus: AgentRunItem["status"] | undefined;
 
-  const processBlock = (block: string) => {
-    const lines = block.split(/\r?\n/);
-    let eventName = "message";
-    const dataLines: string[] = [];
-    for (const line of lines) {
-      if (line.startsWith("event:")) {
-        eventName = line.slice(6).trim();
-      } else if (line.startsWith("data:")) {
-        dataLines.push(line.slice(5).trimStart());
-      }
-    }
-    if (dataLines.length === 0) return;
-    const rawData = dataLines.join("\n");
-    let parsed: Record<string, unknown>;
-    try {
-      parsed = JSON.parse(rawData) as Record<string, unknown>;
-    } catch {
-      return;
-    }
-
-    if (eventName === "snapshot") {
-      const snapPayload = parsed as unknown as {
-        run?: AgentRunItem;
-        pendingActions?: AgentPendingActionItem[];
-        lastSeq?: number;
-      };
-      if (snapPayload.run) {
-        latestRun = snapPayload.run;
-        latestStatus = snapPayload.run.status;
-        if (typeof snapPayload.run.lastSeq === "number") {
-          latestSeq = Math.max(latestSeq, snapPayload.run.lastSeq);
-        }
-        if (typeof snapPayload.lastSeq === "number") {
-          latestSeq = Math.max(latestSeq, snapPayload.lastSeq);
-        }
-        if (snapPayload.pendingActions) {
-          latestPendingActions = snapPayload.pendingActions;
-        }
-        handlers.onSnapshot?.({
-          run: snapPayload.run,
-          pendingActions: snapPayload.pendingActions,
-          lastSeq: snapPayload.lastSeq ?? snapPayload.run.lastSeq,
-        });
-      }
-    } else if (eventName === "delta") {
-      const deltaText = typeof parsed.delta === "string" ? parsed.delta : "";
-      if (deltaText) {
-        handlers.onDelta?.({
-          runId: typeof parsed.runId === "string" ? parsed.runId : runId,
-          delta: deltaText,
-          provider: typeof parsed.provider === "string" ? parsed.provider : undefined,
-          model: typeof parsed.model === "string" ? parsed.model : undefined,
-        });
-      }
-    } else if (eventName === "step") {
-      const step = parsed as unknown as AgentRunStepItem;
-      if (typeof step.seq === "number") {
-        latestSeq = Math.max(latestSeq, step.seq);
-      }
-      handlers.onStep?.(step);
-    } else if (eventName === "sync") {
-      const syncPayload = parsed as unknown as {
-        run: AgentRunItem;
-        pendingActions: AgentPendingActionItem[];
-        lastSeq: number;
-      };
-      latestRun = syncPayload.run;
-      latestPendingActions = syncPayload.pendingActions;
-      latestStatus = syncPayload.run?.status;
-      if (typeof syncPayload.lastSeq === "number") {
-        latestSeq = Math.max(latestSeq, syncPayload.lastSeq);
-      }
-      handlers.onSync?.(syncPayload);
-    } else if (eventName === "done") {
-      const donePayload = parsed as unknown as {
-        runId: string;
-        status: AgentRunItem["status"];
-        lastSeq: number;
-      };
-      latestStatus = donePayload.status;
-      if (typeof donePayload.lastSeq === "number") {
-        latestSeq = Math.max(latestSeq, donePayload.lastSeq);
-      }
-      handlers.onDone?.(donePayload);
-    } else if (eventName === "error") {
-      const errObj =
-        parsed.error && typeof parsed.error === "object"
-          ? (parsed.error as { code?: string; message?: string })
-          : undefined;
-      const flatMsg = typeof parsed.message === "string" ? parsed.message : undefined;
-      const flatCode = typeof parsed.code === "string" ? parsed.code : undefined;
-      const strErr = typeof parsed.error === "string" ? parsed.error : undefined;
-      throw new ApiError(
-        502,
-        errObj?.message || flatMsg || strErr || "Agent stream error",
-        errObj?.code || flatCode || "AI_ERROR",
-        undefined,
-        responseRequestId,
-      );
-    }
-  };
-
   try {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const parts = buffer.split(/\r?\n\r?\n/);
-      buffer = parts.pop() ?? "";
-      for (const part of parts) {
-        if (part.trim()) processBlock(part);
+    await readSseResponseStream(response.body, (eventName, parsed) => {
+      if (eventName === "snapshot") {
+        const snapPayload = parsed as unknown as {
+          run?: AgentRunItem;
+          pendingActions?: AgentPendingActionItem[];
+          lastSeq?: number;
+        };
+        if (snapPayload.run) {
+          latestRun = snapPayload.run;
+          latestStatus = snapPayload.run.status;
+          if (typeof snapPayload.run.lastSeq === "number") {
+            latestSeq = Math.max(latestSeq, snapPayload.run.lastSeq);
+          }
+          if (typeof snapPayload.lastSeq === "number") {
+            latestSeq = Math.max(latestSeq, snapPayload.lastSeq);
+          }
+          if (snapPayload.pendingActions) {
+            latestPendingActions = snapPayload.pendingActions;
+          }
+          handlers.onSnapshot?.({
+            run: snapPayload.run,
+            pendingActions: snapPayload.pendingActions,
+            lastSeq: snapPayload.lastSeq ?? snapPayload.run.lastSeq,
+          });
+        }
+      } else if (eventName === "delta") {
+        const deltaText = typeof parsed.delta === "string" ? parsed.delta : "";
+        if (deltaText) {
+          handlers.onDelta?.({
+            runId: typeof parsed.runId === "string" ? parsed.runId : runId,
+            delta: deltaText,
+            provider: typeof parsed.provider === "string" ? parsed.provider : undefined,
+            model: typeof parsed.model === "string" ? parsed.model : undefined,
+          });
+        }
+      } else if (eventName === "step") {
+        const step = parsed as unknown as AgentRunStepItem;
+        if (typeof step.seq === "number") {
+          latestSeq = Math.max(latestSeq, step.seq);
+        }
+        handlers.onStep?.(step);
+      } else if (eventName === "sync") {
+        const syncPayload = parsed as unknown as {
+          run: AgentRunItem;
+          pendingActions: AgentPendingActionItem[];
+          lastSeq: number;
+        };
+        latestRun = syncPayload.run;
+        latestPendingActions = syncPayload.pendingActions;
+        latestStatus = syncPayload.run?.status;
+        if (typeof syncPayload.lastSeq === "number") {
+          latestSeq = Math.max(latestSeq, syncPayload.lastSeq);
+        }
+        handlers.onSync?.(syncPayload);
+      } else if (eventName === "done") {
+        const donePayload = parsed as unknown as {
+          runId: string;
+          status: AgentRunItem["status"];
+          lastSeq: number;
+        };
+        latestStatus = donePayload.status;
+        if (typeof donePayload.lastSeq === "number") {
+          latestSeq = Math.max(latestSeq, donePayload.lastSeq);
+        }
+        handlers.onDone?.(donePayload);
+      } else if (eventName === "error") {
+        const errObj =
+          parsed.error && typeof parsed.error === "object"
+            ? (parsed.error as { code?: string; message?: string })
+            : undefined;
+        const flatMsg = typeof parsed.message === "string" ? parsed.message : undefined;
+        const flatCode = typeof parsed.code === "string" ? parsed.code : undefined;
+        const strErr = typeof parsed.error === "string" ? parsed.error : undefined;
+        throw new ApiError(
+          502,
+          errObj?.message || flatMsg || strErr || "Agent stream error",
+          errObj?.code || flatCode || "AI_ERROR",
+          undefined,
+          responseRequestId,
+        );
       }
-    }
-    buffer += decoder.decode();
-    const trailingParts = buffer.split(/\r?\n\r?\n/);
-    for (const part of trailingParts) {
-      if (part.trim()) processBlock(part);
-    }
+    });
   } catch (err) {
     reportApiError({
       path: streamPath,
@@ -3317,8 +3342,6 @@ export async function streamAgentRunEventsApi(
       error: err,
     });
     throw err;
-  } finally {
-    reader.releaseLock();
   }
 
   return {

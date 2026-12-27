@@ -1,17 +1,12 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import { n } from '@client/lib/ink/paint'
-import { highlight } from '@client/lib/ink/fills'
-import { underline } from '@client/lib/ink/shapes'
-import { defineRecipe } from '@client/lib/ink/recipes'
-import { faceMark } from '@client/lib/ink/paper/faces'
-import { contactShadow, farShadow, type SheetShadowKind } from '@client/lib/ink/paper/shadows'
-import { stockOf, type StockName } from '@client/lib/ink/paper/stocks'
-import type { Rng } from '@client/lib/ink/rng'
-import type { Pt } from '@client/lib/ink/types'
+import { n } from '@/lib/ink/paint'
+import { highlight } from '@/lib/ink/fills'
+import { underline } from '@/lib/ink/shapes'
+import { defineRecipe } from '@/lib/ink/recipes'
+import { faceMark } from '@/lib/ink/paper/faces'
+import { contactShadow, farShadow, type SheetShadowKind } from '@/lib/ink/paper/shadows'
+import { stockOf, type StockName } from '@/lib/ink/paper/stocks'
+import type { Rng } from '@/lib/ink/rng'
+import type { Pt } from '@/lib/ink/types'
 
 export const tok = (name: string) => `var(--ll-${name})`
 export const num = (v: number) => n(v, 10)

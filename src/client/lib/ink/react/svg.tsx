@@ -1,14 +1,9 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
 import * as React from "react"
 
-import { inkViewBox } from "@client/lib/ink/builder"
-import type { Frame } from "@client/lib/ink/react/cache"
+import { inkViewBox } from "@/lib/ink/builder"
+import type { Frame } from "@/lib/ink/react/cache"
 
-export function InkSvg({ kind, frame, still, overlay, ref }: { kind: string; frame: Frame | null; still?: boolean; overlay?: boolean; ref?: React.Ref<SVGSVGElement> }) {
+export function InkSvg({ kind, frame, still, ref }: { kind: string; frame: Frame | null; still?: boolean; ref?: React.Ref<SVGSVGElement> }) {
   const pad = frame?.pad ?? 0
   return (
     <svg
@@ -28,7 +23,7 @@ export function InkSvg({ kind, frame, still, overlay, ref }: { kind: string; fra
         width: `calc(100% + ${2 * pad}px)`,
         height: `calc(100% + ${2 * pad}px)`,
         overflow: "visible",
-        zIndex: overlay ? 1 : -1,
+        zIndex: -1,
       }}
     >
       {frame?.layers.map((name) => (

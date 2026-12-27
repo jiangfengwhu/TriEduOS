@@ -1,14 +1,9 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import type { Ink } from '@client/lib/ink/builder'
-import { box } from '@client/lib/ink/shapes'
-import { defineRecipe } from '@client/lib/ink/recipes'
-import { MIRROR, holePunch, litEdge, num, pathTag, reinforcement, stackSvg, tok, type PathAttrs } from '@client/lib/ink/recipes/paper-set-ink'
-import { shadowMark } from '@client/lib/ink/paper/faces'
-import type { Accent } from '@client/lib/ink/paper/props'
+import type { Ink } from '@/lib/ink/builder'
+import { box } from '@/lib/ink/shapes'
+import { defineRecipe } from '@/lib/ink/recipes'
+import { MIRROR, holePunch, litEdge, num, pathTag, reinforcement, stackSvg, tok, type PathAttrs } from '@/lib/ink/recipes/paper-set-ink'
+import { shadowMark } from '@/lib/ink/paper/faces'
+import type { Accent } from '@/lib/ink/paper/props'
 
 export type NotebookBinding = 'spiral' | 'rings' | 'stitched' | 'none'
 export type NotebookSide = 'start' | 'top'

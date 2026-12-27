@@ -1,15 +1,10 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import type { Ink } from '@client/lib/ink/builder'
-import { bandFill, blobFill, rough } from '@client/lib/ink/fills'
-import { TIERS, roundRectPoly, smoothClosed } from '@client/lib/ink/geom'
-import { n, type PaintKey } from '@client/lib/ink/paint'
-import { defineRecipe } from '@client/lib/ink/recipes'
-import { clamp } from '@client/lib/ink/rng'
-import { box, focusRing, loop } from '@client/lib/ink/shapes'
+import type { Ink } from '@/lib/ink/builder'
+import { bandFill, blobFill, rough } from '@/lib/ink/fills'
+import { TIERS, roundRectPoly, smoothClosed } from '@/lib/ink/geom'
+import { n, type PaintKey } from '@/lib/ink/paint'
+import { defineRecipe } from '@/lib/ink/recipes'
+import { clamp } from '@/lib/ink/rng'
+import { box, focusRing, loop } from '@/lib/ink/shapes'
 
 export const CORK_FRAME = 12
 const TILE = 128

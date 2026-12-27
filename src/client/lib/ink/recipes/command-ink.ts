@@ -1,10 +1,5 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import { defineRecipe } from '@client/lib/ink/recipes'
-import { line } from '@client/lib/ink/shapes'
+import { defineRecipe } from '@/lib/ink/recipes'
+import { line } from '@/lib/ink/shapes'
 
 export const commandInputRecipe = defineRecipe<Record<string, never>>({
   id: 'command-input',

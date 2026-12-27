@@ -1,20 +1,15 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import type { Ink } from '@client/lib/ink/builder'
-import { Ink as InkBuilder } from '@client/lib/ink/builder'
-import type { InkResult } from '@client/lib/ink/builder'
-import { n } from '@client/lib/ink/paint'
-import { defineRecipe } from '@client/lib/ink/recipes'
-import { curlMarkup } from '@client/lib/ink/paper/props'
-import { ruleGeometry, STICKY_VEIL, stockOf, type StockName } from '@client/lib/ink/paper/stocks'
-import { edgeInset, outlinePath, sheetOutline, sideInsets, type EdgeSpec, type Outline } from '@client/lib/ink/paper/edges'
-import { faceMark, renderFaces, type FaceSvgOptions } from '@client/lib/ink/paper/faces'
-import { contactShadow, farShadow, type SheetShadowKind } from '@client/lib/ink/paper/shadows'
-import type { Pt, Tier } from '@client/lib/ink/types'
-import { RULER } from '@client/lib/ink/shapes'
+import type { Ink } from '@/lib/ink/builder'
+import { Ink as InkBuilder } from '@/lib/ink/builder'
+import type { InkResult } from '@/lib/ink/builder'
+import { n } from '@/lib/ink/paint'
+import { defineRecipe } from '@/lib/ink/recipes'
+import { curlMarkup } from '@/lib/ink/paper/props'
+import { ruleGeometry, STICKY_VEIL, stockOf, type StockName } from '@/lib/ink/paper/stocks'
+import { edgeInset, outlinePath, sheetOutline, sideInsets, type EdgeSpec, type Outline } from '@/lib/ink/paper/edges'
+import { faceMark, renderFaces, type FaceSvgOptions } from '@/lib/ink/paper/faces'
+import { contactShadow, farShadow, type SheetShadowKind } from '@/lib/ink/paper/shadows'
+import type { Pt, Tier } from '@/lib/ink/types'
+import { RULER } from '@/lib/ink/shapes'
 
 export interface SheetParams {
   stock: StockName

@@ -870,6 +870,153 @@ func (r *AuthRepository) FindReusableParentLinkCode(
 	return &item, nil
 }
 
+type ParentLinkCodeCreateItem struct {
+	ID            string
+	StudentUserID string
+	Code          string
+}
+
+func (r *AuthRepository) FindReusableParentLinkCodesByStudents(
+	ctx context.Context,
+	studentUserIDs []string,
+	maxUses int,
+	now time.Time,
+) (map[string]*ParentLinkCodeInfo, error) {
+	result := make(map[string]*ParentLinkCodeInfo)
+	if len(studentUserIDs) == 0 {
+		return result, nil
+	}
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+
+	uniqueIDs := make([]string, 0, len(studentUserIDs))
+	seen := make(map[string]struct{}, len(studentUserIDs))
+	for _, sid := range studentUserIDs {
+		if sid == "" {
+			continue
+		}
+		if _, ok := seen[sid]; !ok {
+			seen[sid] = struct{}{}
+			uniqueIDs = append(uniqueIDs, sid)
+		}
+	}
+	if len(uniqueIDs) == 0 {
+		return result, nil
+	}
+
+	rows, err := r.pool.Query(
+		ctx,
+		`SELECT DISTINCT ON (student_user_id)
+		        id, student_user_id, code, is_used, max_uses, use_count, expires_at, created_at
+		 FROM parent_link_codes
+		 WHERE student_user_id = ANY($1)
+		   AND is_used = 0
+		   AND use_count < max_uses
+		   AND max_uses = $2
+		   AND expires_at > $3
+		 ORDER BY student_user_id, created_at DESC`,
+		uniqueIDs, maxUses, now.UTC(),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var (
+			item      ParentLinkCodeInfo
+			isUsedInt int
+			expiresAt time.Time
+			createdAt time.Time
+		)
+		if err := rows.Scan(
+			&item.ID, &item.StudentUserID, &item.Code, &isUsedInt,
+			&item.MaxUses, &item.UseCount, &expiresAt, &createdAt,
+		); err != nil {
+			return nil, err
+		}
+		item.IsUsed = isUsedInt == 1 || item.UseCount >= item.MaxUses
+		item.RemainingUses = max(item.MaxUses-item.UseCount, 0)
+		item.ExpiresAt = FormatISO(expiresAt)
+		item.CreatedAt = FormatISO(createdAt)
+		cp := item
+		result[cp.StudentUserID] = &cp
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func (r *AuthRepository) BatchCreateParentLinkCodes(
+	ctx context.Context,
+	items []ParentLinkCodeCreateItem,
+	createdBy string,
+	maxUses int,
+	expiresAt time.Time,
+) ([]ParentLinkCodeInfo, error) {
+	if len(items) == 0 {
+		return []ParentLinkCodeInfo{}, nil
+	}
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	if maxUses < 1 {
+		maxUses = 1
+	}
+	if maxUses > 4 {
+		maxUses = 4
+	}
+
+	ids := make([]string, len(items))
+	studentUserIDs := make([]string, len(items))
+	codes := make([]string, len(items))
+	for i, item := range items {
+		ids[i] = item.ID
+		studentUserIDs[i] = item.StudentUserID
+		codes[i] = item.Code
+	}
+
+	rows, err := r.pool.Query(
+		ctx,
+		`INSERT INTO parent_link_codes (id, student_user_id, code, created_by, is_used, max_uses, use_count, expires_at)
+		 SELECT t.id, t.student_user_id, t.code, $1, 0, $2, 0, $3
+		 FROM UNNEST($4::text[], $5::text[], $6::text[]) AS t(id, student_user_id, code)
+		 RETURNING id, student_user_id, code, is_used, max_uses, use_count, expires_at, created_at`,
+		createdBy, maxUses, expiresAt.UTC(), ids, studentUserIDs, codes,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]ParentLinkCodeInfo, 0, len(items))
+	for rows.Next() {
+		var (
+			item      ParentLinkCodeInfo
+			isUsedInt int
+			expAt     time.Time
+			createdAt time.Time
+		)
+		if err := rows.Scan(
+			&item.ID, &item.StudentUserID, &item.Code, &isUsedInt,
+			&item.MaxUses, &item.UseCount, &expAt, &createdAt,
+		); err != nil {
+			return nil, err
+		}
+		item.IsUsed = isUsedInt == 1 || item.UseCount >= item.MaxUses
+		item.RemainingUses = max(item.MaxUses-item.UseCount, 0)
+		item.ExpiresAt = FormatISO(expAt)
+		item.CreatedAt = FormatISO(createdAt)
+		out = append(out, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (r *AuthRepository) ListActiveParentLinkCodes(
 	ctx context.Context,
 	studentUserID string,

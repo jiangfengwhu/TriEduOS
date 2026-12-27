@@ -26,6 +26,23 @@ export const zhCN: TranslationDictionary = {
     focusModeEnter: "专注模式",
     focusModeExit: "退出专注",
   },
+  workspaceModules: {
+    menuEntry: "工作台模块",
+    drawerTitle: "工作台模块",
+    drawerSubtitle: "按需开启或收起进阶工作台模块，变更即时生效",
+    localOnlyNotice: "仅对当前账号（{name}）本地生效，登出公用电脑时自动清理",
+    defaultOnBadge: "默认开启",
+    customizedBadge: "已自定义",
+    toggleAriaLabel: "切换{module}",
+    resetDefaultsBtn: "恢复角色默认",
+    doneBtn: "完成",
+    emptyState: "当前角色暂无可切换的进阶模块",
+    parentTextbooksDisabledTitle: "「教材与学情标准」模块当前未开启",
+    parentTextbooksDisabledDesc:
+      "为保持日常伴学界面简洁，家长端默认收起了教材与学情标准目录。您可以返回今日总览，或为当前账号一键开启此模块。",
+    parentTextbooksBackToOverviewBtn: "返回今日总览",
+    parentTextbooksEnableModuleBtn: "开启教材与课标模块",
+  },
   locale: {
     label: "语言",
     zhCN: "中文",

@@ -1,14 +1,9 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import type { BBox, GrainKind, LayerName, Line, Material, PenName, PenSpec, Pt, StrokeOpts, StrokeResult, Tier } from '@client/lib/ink/types'
-import { BLEND, esc, n, paint, type PaintKey } from '@client/lib/ink/paint'
-import { hashSeed, makeRng, type Rng } from '@client/lib/ink/rng'
-import { TIERS, smoothClosed } from '@client/lib/ink/geom'
-import { dot as penDot, stroke as penStroke } from '@client/lib/ink/pen'
-import { pen as resolvePen } from '@client/lib/ink/pens'
+import type { BBox, GrainKind, LayerName, Line, Material, PenName, PenSpec, Pt, StrokeOpts, StrokeResult, Tier } from '@/lib/ink/types'
+import { BLEND, esc, n, paint, type PaintKey } from '@/lib/ink/paint'
+import { hashSeed, makeRng, type Rng } from '@/lib/ink/rng'
+import { TIERS, smoothClosed } from '@/lib/ink/geom'
+import { dot as penDot, stroke as penStroke } from '@/lib/ink/pen'
+import { pen as resolvePen } from '@/lib/ink/pens'
 
 export const GRAINS: readonly GrainKind[] = ['felt', 'marker', 'graphite', 'waxy', 'stamp']
 

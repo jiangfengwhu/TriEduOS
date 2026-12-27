@@ -1,9 +1,4 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import { makeRng } from '@client/lib/ink/rng'
+import { makeRng } from '@/lib/ink/rng'
 
 export type SheetShadowKind = 'hair' | 'loose' | 'lift' | 'slip' | 'card' | 'pad' | 'check' | 'paper' | 'sticky'
 

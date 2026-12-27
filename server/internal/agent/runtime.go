@@ -26,11 +26,12 @@ import (
 )
 
 const (
-	DefaultMaxConcurrentRuns     = 8
-	DefaultMaxUserConcurrentRuns = 2
-	runContextTimeoutBuffer      = 30 * time.Second
-	runTimeoutLookupTimeout      = 3 * time.Second
-	minScheduledRunTimeout       = 2 * time.Second
+	DefaultMaxConcurrentRuns         = 8
+	DefaultMaxUserConcurrentRuns     = 2
+	DefaultMaxBackgroundWorkflowRuns = 2
+	runContextTimeoutBuffer          = 30 * time.Second
+	runTimeoutLookupTimeout          = 3 * time.Second
+	minScheduledRunTimeout           = 2 * time.Second
 )
 
 type activeRunCancel struct {
@@ -60,11 +61,13 @@ type RuntimeService struct {
 	subscribers      map[string]map[chan struct{}]struct{}
 	deltaSubscribers map[string]map[chan RunDeltaEvent]struct{}
 	eventBus         *runEventBus
-	runSem           chan struct{}
-	maxGlobalRuns    int
-	maxUserRuns      int
-	activeGlobalRuns int
-	activeUserRuns   map[string]int
+	runSem               chan struct{}
+	maxGlobalRuns        int
+	maxUserRuns          int
+	maxBackgroundRuns    int
+	activeGlobalRuns     int
+	activeBackgroundRuns int
+	activeUserRuns       map[string]int
 
 	// 仅用于无 PostgreSQL 依赖的单测覆盖考中锁定校验。
 	examLockChecker func(ctx context.Context, user *auth.AuthUser) error
@@ -73,9 +76,14 @@ type RuntimeService struct {
 	executeRunHook       func(ctx context.Context, runID string, user *auth.AuthUser, opts RunExecutionOptions) (RunItem, error)
 	completionTxBeginner agentTxBeginner
 
-	// Built-in Cron workflow scheduler state & school quota checker.
-	workflowQuotaChecker     WorkflowQuotaChecker
-	workflowSchedulerRunning bool
+	// Built-in Cron workflow scheduler state, quota/admission control & governance limits.
+	workflowQuotaChecker            WorkflowQuotaChecker
+	workflowAdmissionController     WorkflowAdmissionController
+	workflowSchedulerRunning        bool
+	maxWorkflowsPerUser             int
+	maxWorkflowsPerSchool           int
+	minWorkflowInterval             time.Duration
+	workflowCircuitBreakerThreshold int
 }
 
 func NewRuntimeService(
@@ -105,10 +113,15 @@ func NewRuntimeService(
 		subscribers:      make(map[string]map[chan struct{}]struct{}),
 		deltaSubscribers: make(map[string]map[chan RunDeltaEvent]struct{}),
 		eventBus:         newRunEventBus(),
-		runSem:           make(chan struct{}, DefaultMaxConcurrentRuns),
-		maxGlobalRuns:    DefaultMaxConcurrentRuns,
-		maxUserRuns:      DefaultMaxUserConcurrentRuns,
-		activeUserRuns:   make(map[string]int),
+		runSem:                          make(chan struct{}, DefaultMaxConcurrentRuns),
+		maxGlobalRuns:                   DefaultMaxConcurrentRuns,
+		maxUserRuns:                     DefaultMaxUserConcurrentRuns,
+		maxBackgroundRuns:               DefaultMaxBackgroundWorkflowRuns,
+		activeUserRuns:                  make(map[string]int),
+		maxWorkflowsPerUser:             DefaultMaxWorkflowsPerUser,
+		maxWorkflowsPerSchool:           DefaultMaxWorkflowsPerSchool,
+		minWorkflowInterval:             DefaultMinWorkflowInterval,
+		workflowCircuitBreakerThreshold: DefaultWorkflowCircuitBreakerThreshold,
 	}
 }
 
@@ -152,6 +165,81 @@ func (s *RuntimeService) SetMaxUserConcurrentRuns(limit int) {
 	s.mu.Lock()
 	s.maxUserRuns = limit
 	s.mu.Unlock()
+}
+
+// SetMaxBackgroundWorkflowRuns configures the dedicated concurrency sub-budget reserved for
+// scheduled background workflows so interactive foreground chats always retain reserved slots.
+func (s *RuntimeService) SetMaxBackgroundWorkflowRuns(limit int) {
+	if limit <= 0 {
+		limit = DefaultMaxBackgroundWorkflowRuns
+	}
+	s.mu.Lock()
+	s.maxBackgroundRuns = limit
+	s.mu.Unlock()
+}
+
+// TryReserveBackgroundWorkflowSlot atomically checks the dedicated background workflow sub-budget,
+// global concurrency cap, and per-user concurrency cap, reserving a slot without starving interactive
+// Agent conversations.
+func (s *RuntimeService) TryReserveBackgroundWorkflowSlot(userID string) (func(), error) {
+	uid := strings.TrimSpace(userID)
+	s.mu.Lock()
+	if s.maxGlobalRuns <= 0 {
+		s.maxGlobalRuns = DefaultMaxConcurrentRuns
+	}
+	if s.maxUserRuns <= 0 {
+		s.maxUserRuns = DefaultMaxUserConcurrentRuns
+	}
+	maxBg := s.maxBackgroundRuns
+	if maxBg <= 0 {
+		maxBg = DefaultMaxBackgroundWorkflowRuns
+	}
+	if s.maxGlobalRuns > 1 && maxBg >= s.maxGlobalRuns {
+		maxBg = s.maxGlobalRuns - 1
+	}
+	if s.activeUserRuns == nil {
+		s.activeUserRuns = make(map[string]int)
+	}
+	if s.activeBackgroundRuns >= maxBg {
+		s.mu.Unlock()
+		return nil, apierror.TooManyRequests("AGENT_BACKGROUND_CONCURRENCY_LIMITED", "当前后台定时工作流并发槽位已满，本次定时工作流已顺延至下一周期。")
+	}
+	if s.activeGlobalRuns >= s.maxGlobalRuns {
+		s.mu.Unlock()
+		return nil, apierror.TooManyRequests("AGENT_CONCURRENCY_LIMITED", "后台 AI 助手全局并发已满，本次定时工作流已顺延至下一周期。")
+	}
+	if uid != "" && s.activeUserRuns[uid] >= s.maxUserRuns {
+		s.mu.Unlock()
+		return nil, apierror.TooManyRequests("AGENT_USER_CONCURRENCY_LIMITED", "当前用户同时执行的 AI 助手任务过多，本次定时工作流已顺延至下一周期。")
+	}
+	s.activeGlobalRuns++
+	s.activeBackgroundRuns++
+	if uid != "" {
+		s.activeUserRuns[uid]++
+	}
+	s.mu.Unlock()
+
+	var once sync.Once
+	release := func() {
+		once.Do(func() {
+			s.mu.Lock()
+			if s.activeGlobalRuns > 0 {
+				s.activeGlobalRuns--
+			}
+			if s.activeBackgroundRuns > 0 {
+				s.activeBackgroundRuns--
+			}
+			if uid != "" {
+				if s.activeUserRuns[uid] <= 1 {
+					delete(s.activeUserRuns, uid)
+				} else {
+					s.activeUserRuns[uid]--
+				}
+			}
+			s.mu.Unlock()
+		})
+	}
+	return release, nil
 }
 
 // TryReserveRunSlot atomically checks global and per-user concurrency caps and reserves a worker slot.
@@ -314,7 +402,7 @@ func (s *RuntimeService) ScheduleRunWithSlot(runID string, user *auth.AuthUser, 
 	// Store ephemeral provider credentials & structured AgentContext in memory for HITL resumption
 	incomingReqID := strings.TrimSpace(opts.RequestID)
 	s.mu.Lock()
-	if opts.APIKey != "" || opts.BaseURL != "" || opts.Provider != "" || opts.Model != "" || opts.MaxSteps > 0 || opts.AgentContext != nil || incomingReqID != "" || opts.RequireBYOK {
+	if opts.APIKey != "" || opts.BaseURL != "" || opts.Provider != "" || opts.Model != "" || opts.MaxSteps > 0 || opts.AgentContext != nil || incomingReqID != "" || opts.RequireBYOK || strings.TrimSpace(opts.Endpoint) != "" {
 		if saved, ok := s.ephemeralOpts[runID]; ok {
 			if opts.APIKey == "" {
 				opts.APIKey = saved.APIKey
@@ -336,6 +424,9 @@ func (s *RuntimeService) ScheduleRunWithSlot(runID string, user *auth.AuthUser, 
 			}
 			if opts.RequestID == "" {
 				opts.RequestID = saved.RequestID
+			}
+			if strings.TrimSpace(opts.Endpoint) == "" {
+				opts.Endpoint = saved.Endpoint
 			}
 			opts.RequireBYOK = opts.RequireBYOK || saved.RequireBYOK
 		}
@@ -1880,11 +1971,15 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 	defer closeDeltaWriter()
 
 	runStartedAt := time.Now()
+	callEndpoint := strings.TrimSpace(opts.Endpoint)
+	if callEndpoint == "" {
+		callEndpoint = AgentRunEndpointInteractive
+	}
 	aiCallCtx := ai.WithCallMeta(ctx, ai.CallMeta{
 		SchoolID:   user.SchoolID,
 		UserID:     user.ID,
 		Role:       user.Role,
-		Endpoint:   "agent.run",
+		Endpoint:   callEndpoint,
 		AgentRunID: runID,
 		SessionID:  initialRow.SessionID,
 		Locale:     locale,
@@ -2120,6 +2215,9 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 				}
 				if policy.WorkspaceTarget != nil {
 					confirmPayload["workspaceTarget"] = policy.WorkspaceTarget
+				}
+				if len(policy.RefreshDomains) > 0 {
+					confirmPayload["refreshDomains"] = policy.RefreshDomains
 				}
 				confirmStep, err := repo.appendStepTx(stepCtx, tx, runID, &curSeq, "confirmation_required", preview.Title, confirmPayload, createdNow)
 				if err != nil {
@@ -4008,6 +4106,9 @@ func (s *RuntimeService) InvokeCardTool(
 			}
 			if policy.WorkspaceTarget != nil {
 				confirmPayload["workspaceTarget"] = policy.WorkspaceTarget
+			}
+			if len(policy.RefreshDomains) > 0 {
+				confirmPayload["refreshDomains"] = policy.RefreshDomains
 			}
 			confirmStep, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "confirmation_required", preview.Title, confirmPayload, now)
 			if err != nil {

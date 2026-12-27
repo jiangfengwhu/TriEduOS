@@ -1,11 +1,6 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import { n } from '@client/lib/ink/paint'
-import { defineRecipe } from '@client/lib/ink/recipes'
-import { clamp } from '@client/lib/ink/rng'
+import { n } from '@/lib/ink/paint'
+import { defineRecipe } from '@/lib/ink/recipes'
+import { clamp } from '@/lib/ink/rng'
 
 export type BindingEdge = 'left' | 'right' | 'top' | 'bottom'
 export type BindingKind = 'spiral' | 'holes'

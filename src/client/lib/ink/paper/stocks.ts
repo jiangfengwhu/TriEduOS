@@ -1,10 +1,5 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import type { EdgeSpec } from '@client/lib/ink/paper/edges'
-import { sheetShadow, type SheetShadowKind } from '@client/lib/ink/paper/shadows'
+import type { EdgeSpec } from '@/lib/ink/paper/edges'
+import { sheetShadow, type SheetShadowKind } from '@/lib/ink/paper/shadows'
 
 export type StockName =
   | 'paper' | 'card' | 'slip' | 'index-card' | 'graph' | 'dot-grid' | 'check' | 'ledger' | 'pad' | 'kraft' | 'napkin'

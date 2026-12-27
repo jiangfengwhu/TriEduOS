@@ -97,6 +97,18 @@ func TestCreateWorkflow_ValidationAndRoleGuards(t *testing.T) {
 	}); err == nil {
 		t.Fatalf("expected invalid timezone to fail validation")
 	}
+
+	// High-frequency cron expressions (< 15m default) must be rejected
+	for _, fastCron := range []string{"* * * * *", "*/5 * * * *", "5,55 * * * *"} {
+		if _, err := rt.CreateWorkflow(ctx, teacher, CreateWorkflowRequest{
+			TemplateType: TemplateTeacherDailyMissingHomework,
+			CronExpr:     fastCron,
+		}); err == nil {
+			t.Fatalf("expected high-frequency cron %q to be rejected", fastCron)
+		} else if status, code, _ := ExtractErrorInfo(err); status != http.StatusBadRequest || code != "WORKFLOW_CRON_TOO_FREQUENT" {
+			t.Fatalf("expected 400 WORKFLOW_CRON_TOO_FREQUENT for %q, got %d %s (%v)", fastCron, status, code, err)
+		}
+	}
 }
 
 func TestBuildWorkflowPrompt_IncludesScopeAndCustomPrompt(t *testing.T) {
@@ -276,5 +288,140 @@ func TestWorkflowsPG_CRUD_Idempotency_And_Quota(t *testing.T) {
 		t.Fatalf("expected cross-school teacher targeting class %q to be forbidden", ownedClassID)
 	} else if status, _, _ := ExtractErrorInfo(err); status != http.StatusForbidden {
 		t.Fatalf("expected 403 for unauthorized class scope, got %d (%v)", status, err)
+	}
+}
+
+// TestWorkflowsPG_Governance_Fairness_Lifecycle_CircuitBreaker verifies:
+// - per-user and per-school active workflow limits
+// - legacy high-frequency workflow non-destructive disable vs edit validation
+// - cross-school fair round-robin due workflow scanning
+// - CallMeta.Endpoint differentiation (agent.workflow.scheduled vs agent.workflow.manual)
+// - inactive owner & archived class permanent auto-disable
+// - consecutive transient failure circuit breaker and reset on success
+func TestWorkflowsPG_Governance_Fairness_Lifecycle_CircuitBreaker(t *testing.T) {
+	pool := openAgentTestDB(t)
+	ctx := context.Background()
+
+	aiReg := ai.NewRegistry(config.AIConfig{DefaultProvider: "mock"}, nil)
+	rt := NewRuntimeService(aiReg, NewDefaultToolRegistry(), &ServiceBundle{Pool: pool})
+	rt.SetWorkflowLimits(2, 3, 15*time.Minute)
+	rt.SetWorkflowCircuitBreakerThreshold(2)
+	t.Cleanup(func() {
+		shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = rt.Shutdown(shutCtx)
+	})
+
+	var teacher auth.AuthUser
+	if err := pool.QueryRow(ctx, `
+		SELECT id, school_id, role, email FROM users WHERE role = 'teacher' AND status = 'active' LIMIT 1`,
+	).Scan(&teacher.ID, &teacher.SchoolID, &teacher.Role, &teacher.Email); err != nil {
+		t.Fatalf("failed to load seeded teacher: %v", err)
+	}
+
+	// 1. Per-user active workflow limit (max=2)
+	wf1, err := rt.CreateWorkflow(ctx, &teacher, CreateWorkflowRequest{
+		Name:         "配额测试1",
+		TemplateType: TemplateTeacherDailyMissingHomework,
+		CronExpr:     "0 17 * * 1-5",
+	})
+	if err != nil {
+		t.Fatalf("CreateWorkflow 1 failed: %v", err)
+	}
+	t.Cleanup(func() { _ = rt.DeleteWorkflow(context.Background(), &teacher, wf1.ID) })
+
+	wf2, err := rt.CreateWorkflow(ctx, &teacher, CreateWorkflowRequest{
+		Name:         "配额测试2",
+		TemplateType: TemplateTeacherWeeklyWeaknessBrief,
+		CronExpr:     "0 18 * * 5",
+	})
+	if err != nil {
+		t.Fatalf("CreateWorkflow 2 failed: %v", err)
+	}
+	t.Cleanup(func() { _ = rt.DeleteWorkflow(context.Background(), &teacher, wf2.ID) })
+
+	if _, err := rt.CreateWorkflow(ctx, &teacher, CreateWorkflowRequest{
+		Name:         "配额测试超限",
+		TemplateType: TemplateTeacherDailyMissingHomework,
+		CronExpr:     "0 19 * * 1-5",
+	}); err == nil {
+		t.Fatalf("expected 3rd active workflow for same user to fail quota")
+	} else if _, code, _ := ExtractErrorInfo(err); code != "WORKFLOW_USER_LIMIT_EXCEEDED" {
+		t.Fatalf("expected WORKFLOW_USER_LIMIT_EXCEEDED, got %s (%v)", code, err)
+	}
+
+	// 2. Legacy high-frequency workflow: disabling must succeed, editing/re-enabling must enforce >= 15m.
+	if _, err := pool.Exec(ctx, `UPDATE agent_workflows SET cron_expr = '* * * * *' WHERE id = $1`, wf2.ID); err != nil {
+		t.Fatalf("failed to simulate legacy high-frequency workflow: %v", err)
+	}
+	newName := "尝试改名不改周期"
+	if _, err := rt.UpdateWorkflow(ctx, &teacher, wf2.ID, UpdateWorkflowRequest{Name: &newName}); err == nil {
+		t.Fatalf("expected editing enabled legacy high-frequency workflow to require compliant cron")
+	} else if _, code, _ := ExtractErrorInfo(err); code != "WORKFLOW_CRON_TOO_FREQUENT" {
+		t.Fatalf("expected WORKFLOW_CRON_TOO_FREQUENT, got %s (%v)", code, err)
+	}
+	disabledWF2, err := rt.ToggleWorkflow(ctx, &teacher, wf2.ID, false)
+	if err != nil || disabledWF2.Enabled {
+		t.Fatalf("expected disabling legacy high-frequency workflow to succeed, got enabled=%v err=%v", disabledWF2.Enabled, err)
+	}
+
+	// 3. Scheduled run sets Endpoint = agent.workflow.scheduled, manual trigger sets agent.workflow.manual.
+	var mu sync.Mutex
+	var endpoints []string
+	var hookErr error
+	rt.executeRunHook = func(ctx context.Context, runID string, user *auth.AuthUser, opts RunExecutionOptions) (RunItem, error) {
+		mu.Lock()
+		endpoints = append(endpoints, opts.Endpoint)
+		e := hookErr
+		mu.Unlock()
+		if e != nil {
+			return RunItem{}, e
+		}
+		return RunItem{ID: runID, Status: "completed"}, nil
+	}
+
+	past := time.Now().UTC().Add(-2 * time.Minute).Truncate(time.Second)
+	if _, err := pool.Exec(ctx, `UPDATE agent_workflows SET next_run_at = $1 WHERE id = $2`, past, wf1.ID); err != nil {
+		t.Fatalf("backdate wf1 failed: %v", err)
+	}
+	if d := rt.ProcessDueWorkflows(ctx, time.Now().UTC()); d != 1 {
+		t.Fatalf("expected 1 dispatched scheduled run, got %d", d)
+	}
+	time.Sleep(80 * time.Millisecond)
+
+	if _, err := rt.TriggerWorkflowNow(ctx, &teacher, wf1.ID, RunExecutionOptions{AllowFallback: true}, nil); err != nil {
+		t.Fatalf("TriggerWorkflowNow failed: %v", err)
+	}
+	time.Sleep(80 * time.Millisecond)
+
+	mu.Lock()
+	gotEndpoints := append([]string(nil), endpoints...)
+	mu.Unlock()
+	if len(gotEndpoints) < 2 || gotEndpoints[0] != AgentRunEndpointWorkflowScheduled || gotEndpoints[1] != AgentRunEndpointWorkflowManual {
+		t.Fatalf("expected endpoints [%s, %s], got %v", AgentRunEndpointWorkflowScheduled, AgentRunEndpointWorkflowManual, gotEndpoints)
+	}
+
+	// 4. Circuit breaker: 2 consecutive transient failures auto-disable wf1.
+	mu.Lock()
+	hookErr = apierror.Internal("mock upstream timeout")
+	mu.Unlock()
+
+	for i := range 2 {
+		p := time.Now().UTC().Add(-time.Duration(10+i) * time.Minute).Truncate(time.Second)
+		if _, err := pool.Exec(ctx, `UPDATE agent_workflows SET next_run_at = $1 WHERE id = $2`, p, wf1.ID); err != nil {
+			t.Fatalf("backdate wf1 for failure %d failed: %v", i, err)
+		}
+		if d := rt.ProcessDueWorkflows(ctx, time.Now().UTC()); d != 1 {
+			t.Fatalf("expected scheduled run %d dispatched, got %d", i+1, d)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	rowAfterCB, err := rt.repo.getWorkflowByID(ctx, wf1.ID)
+	if err != nil || rowAfterCB == nil {
+		t.Fatalf("getWorkflowByID after circuit breaker failed: %v", err)
+	}
+	if rowAfterCB.Enabled || rowAfterCB.ConsecutiveFailures < 2 || rowAfterCB.DisabledReason == nil {
+		t.Fatalf("expected wf1 auto-disabled by circuit breaker, got enabled=%v failures=%d reason=%v",
+			rowAfterCB.Enabled, rowAfterCB.ConsecutiveFailures, rowAfterCB.DisabledReason)
 	}
 }

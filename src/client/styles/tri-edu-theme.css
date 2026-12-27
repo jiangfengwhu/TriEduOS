@@ -1,0 +1,99 @@
+/*
+ * TriEduOS × Looseleaf Adaptation Layer
+ * - Preserves 100% of authentic kevintngo/looseleaf spacing, radii, shadows, and <svg data-ink> physics.
+ * - Appends clean Simplified Chinese fallback fonts after Kevin Sans without altering the hand-drawn rhythm.
+ * - Adds WCAG 2.1 AA (>= 4.5:1) warm charcoal paper dark mode tokens.
+ */
+
+@theme inline {
+  --font-hand: "Kevin Sans Hand", "Kevin Sans", "Kalam", "Bradley Hand", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", cursive, sans-serif;
+  --font-script: "Kevin Sans Script", "Kevin Sans", "Caveat", "Bradley Hand", "KaiTi", "STKaiti", "Songti SC", cursive, serif;
+  --font-type: "Kevin Sans Type", "Kevin Sans", "Special Elite", "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", monospace, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, "PingFang SC", "Microsoft YaHei", monospace;
+  --font-sans: var(--font-hand);
+}
+
+/* Warm charcoal paper dark mode — WCAG 2.1 AA (>= 4.5:1) contrast verified */
+[data-theme="dark"],
+.dark {
+  color-scheme: dark;
+
+  --ll-desk: #171a19;
+  --ll-desk-deep: #111413;
+  --ll-paper: #22201d;
+  --ll-paper-shade: #2b2824;
+  --ll-slip: #262420;
+  --ll-card: #282521;
+  --ll-graph: #1f2420;
+  --ll-kraft: #383024;
+  --ll-check: #202822;
+  --ll-pad: #24211c;
+  --ll-photo: #2b2824;
+
+  --ll-rule-blue: #4c6482;
+  --ll-rule-red: #8e4c44;
+  --ll-pad-rule: #455264;
+  --ll-check-rule: #4b684b;
+
+  --ll-sticky-yellow: #463c1c;
+  --ll-sticky-green: #253827;
+  --ll-sticky-orange: #472e1e;
+  --ll-sticky-pink: #462528;
+  --ll-sticky-blue: #1e3248;
+
+  --ll-ink: #f3ede2;
+  --ll-ink-soft: #dfd7c9;
+  --ll-ink-muted: #c8bfb0;
+  --ll-ink-you: #8ec0ff;
+  --ll-pencil: #b3aa9c;
+  --ll-pencil-text: #bdb4a5;
+  --ll-pencil-mark: #70685e;
+  --ll-red: #f28273;
+  --ll-green: #7dd194;
+  --ll-marker: #f0885c;
+  --ll-orange-text: #f3a179;
+  --ll-hi: #806814;
+  --ll-hi-deep: #e6c656;
+  --ll-focus: #8ec0ff;
+  --ll-link-hover: #b2d4ff;
+  --ll-check-ink: #82d49a;
+  --ll-check-no: #f28273;
+
+  --ll-tape: rgb(110 104 92 / 0.42);
+  --ll-tape-edge: rgb(175 168 152 / 0.28);
+  --ll-wet-ink-from: #faf6ee;
+
+  --ll-shade: 0 0 0;
+  --ll-blend: screen;
+  --ll-paper-light: linear-gradient(135deg, rgb(255 255 255 / 0.05), rgb(255 255 255 / 0) 45%, rgb(0 0 0 / 0.14));
+  --ll-sticky-sheen: linear-gradient(to bottom, rgb(255 250 230 / 0.06), transparent 35%, transparent 78%, rgb(0 0 0 / 0.18));
+
+  /* Re-bind shadcn/Looseleaf semantic tokens inside .dark */
+  --background: var(--ll-desk);
+  --foreground: var(--ll-ink);
+  --card: var(--ll-paper);
+  --card-foreground: var(--ll-ink);
+  --popover: var(--ll-slip);
+  --popover-foreground: var(--ll-ink);
+  --primary: var(--ll-marker);
+  --primary-foreground: #1b1714;
+  --secondary: color-mix(in srgb, var(--ll-hi) 42%, var(--ll-paper));
+  --secondary-foreground: var(--ll-ink);
+  --muted: var(--ll-paper-shade);
+  --muted-foreground: var(--ll-ink-muted);
+  --accent: color-mix(in srgb, var(--ll-hi) 58%, var(--ll-paper));
+  --accent-foreground: var(--ll-ink);
+  --destructive: var(--ll-red);
+  --destructive-foreground: #1b1714;
+  --border: var(--ll-pencil-mark);
+  --input: var(--ll-pencil-mark);
+  --ring: var(--ll-focus);
+  --sidebar: var(--ll-pad);
+  --sidebar-foreground: var(--ll-ink);
+  --sidebar-primary: var(--ll-marker);
+  --sidebar-primary-foreground: #1b1714;
+  --sidebar-accent: color-mix(in srgb, var(--ll-hi) 48%, var(--ll-pad));
+  --sidebar-accent-foreground: var(--ll-ink);
+  --sidebar-border: var(--ll-pad-rule);
+  --sidebar-ring: var(--ll-focus);
+}

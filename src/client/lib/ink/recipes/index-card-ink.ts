@@ -1,11 +1,6 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import { defineRecipe } from '@client/lib/ink/recipes'
-import { holePunch, mirrorX, num, pathTag, stackSvg, tok } from '@client/lib/ink/recipes/paper-set-ink'
-import type { Accent } from '@client/lib/ink/paper/props'
+import { defineRecipe } from '@/lib/ink/recipes'
+import { holePunch, mirrorX, num, pathTag, stackSvg, tok } from '@/lib/ink/recipes/paper-set-ink'
+import type { Accent } from '@/lib/ink/paper/props'
 
 export interface IndexCardParams {
   hole: boolean

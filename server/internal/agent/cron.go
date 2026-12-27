@@ -8,8 +8,10 @@ import (
 )
 
 const (
-	DefaultWorkflowTimezone = "Asia/Shanghai"
-	maxCronSearchYears      = 4
+	DefaultWorkflowTimezone    = "Asia/Shanghai"
+	DefaultMinWorkflowInterval = 15 * time.Minute
+	maxCronSearchYears         = 4
+	maxCronIntervalSamples     = 128
 )
 
 // CronSchedule represents a parsed standard 5-field cron expression:
@@ -144,6 +146,78 @@ func (s *CronSchedule) Next(after time.Time, loc *time.Location) (time.Time, err
 	}
 
 	return time.Time{}, fmt.Errorf("cron expression %q has no matching execution time within %d years", s.expr, maxCronSearchYears)
+}
+
+// MinInterval computes the minimum duration between consecutive execution times
+// of this cron schedule starting from `from` in `loc`. It inspects intra-hour minute gaps
+// as well as up to maxCronIntervalSamples consecutive occurrences (covering cross-hour
+// and cross-day wrap-arounds).
+func (s *CronSchedule) MinInterval(from time.Time, loc *time.Location) (time.Duration, error) {
+	if s == nil {
+		return 0, fmt.Errorf("cron schedule is nil")
+	}
+	if loc == nil {
+		loc = time.UTC
+	}
+
+	var minGap time.Duration
+	// Fast check: intra-hour gaps between set minutes.
+	prevMin := -1
+	for m := range 60 {
+		if s.minutes[m] {
+			if prevMin >= 0 {
+				gap := time.Duration(m-prevMin) * time.Minute
+				if minGap == 0 || gap < minGap {
+					minGap = gap
+				}
+			}
+			prevMin = m
+		}
+	}
+
+	first, err := s.Next(from, loc)
+	if err != nil {
+		return 0, err
+	}
+	prev := first
+	for range maxCronIntervalSamples {
+		next, err := s.Next(prev, loc)
+		if err != nil {
+			break
+		}
+		gap := next.Sub(prev)
+		if gap > 0 && (minGap == 0 || gap < minGap) {
+			minGap = gap
+		}
+		if minGap == time.Minute {
+			return minGap, nil
+		}
+		if next.Sub(first) > 366*24*time.Hour {
+			break
+		}
+		prev = next
+	}
+	return minGap, nil
+}
+
+// ValidateMinInterval returns an error if consecutive triggers of the cron schedule
+// occur more frequently than minInterval.
+func (s *CronSchedule) ValidateMinInterval(minInterval time.Duration, from time.Time, loc *time.Location) error {
+	if minInterval <= 0 {
+		minInterval = DefaultMinWorkflowInterval
+	}
+	gap, err := s.MinInterval(from, loc)
+	if err != nil {
+		return err
+	}
+	if gap > 0 && gap < minInterval {
+		mins := int(minInterval / time.Minute)
+		if mins <= 0 {
+			mins = 1
+		}
+		return fmt.Errorf("cron interval %s is shorter than minimum allowed interval %dm", gap, mins)
+	}
+	return nil
 }
 
 func (s *CronSchedule) matchesDay(t time.Time) bool {

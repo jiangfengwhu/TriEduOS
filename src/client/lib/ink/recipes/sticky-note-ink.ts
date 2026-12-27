@@ -1,13 +1,8 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import { box } from '@client/lib/ink/shapes'
-import { checkLines } from '@client/lib/ink/shapes'
-import { defineRecipe } from '@client/lib/ink/recipes'
-import { reveal, revealId } from '@client/lib/ink/recipes/draw-on-ink'
-import { MIRROR } from '@client/lib/ink/recipes/paper-set-ink'
+import { box } from '@/lib/ink/shapes'
+import { checkLines } from '@/lib/ink/shapes'
+import { defineRecipe } from '@/lib/ink/recipes'
+import { reveal, revealId } from '@/lib/ink/recipes/draw-on-ink'
+import { MIRROR } from '@/lib/ink/recipes/paper-set-ink'
 
 export const STICKY_BOX = { size: 17, inset: 11, top: 10 } as const
 

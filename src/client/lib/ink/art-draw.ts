@@ -1,28 +1,23 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import { Ink, type InkResult, type Knobs } from '@client/lib/ink/builder'
-import { flatFill } from '@client/lib/ink/fills'
-import { PathWriter, TIERS, smoothClosed } from '@client/lib/ink/geom'
-import { noise1 } from '@client/lib/ink/noise'
-import { n, type PaintKey } from '@client/lib/ink/paint'
-import { pen as penSpec } from '@client/lib/ink/pens'
-import { clamp, hashSeed, type Rng } from '@client/lib/ink/rng'
-import type { BBox, Pt, Tier } from '@client/lib/ink/types'
-import { parsePath, polygonsOf, kindOfDef, type Sub } from '@client/lib/ink/art/dsl'
-import { capHeight, textPath } from '@client/lib/ink/art/glyph-text'
-import { isGen, type ArtAccent, type ArtColour, type ArtDef, type ArtKind, type Hand, type Part, type StickerDef } from '@client/lib/ink/art/types'
+import { Ink, type InkResult, type Knobs } from '@/lib/ink/builder'
+import { flatFill } from '@/lib/ink/fills'
+import { PathWriter, TIERS, smoothClosed } from '@/lib/ink/geom'
+import { noise1 } from '@/lib/ink/noise'
+import { n, type PaintKey } from '@/lib/ink/paint'
+import { pen as penSpec } from '@/lib/ink/pens'
+import { clamp, hashSeed, type Rng } from '@/lib/ink/rng'
+import type { BBox, Pt, Tier } from '@/lib/ink/types'
+import { parsePath, polygonsOf, kindOfDef, type Sub } from '@/lib/ink/art/dsl'
+import { capHeight, textPath } from '@/lib/ink/art/glyph-text'
+import { isGen, type ArtAccent, type ArtColour, type ArtDef, type ArtKind, type Hand, type Part, type StickerDef } from '@/lib/ink/art/types'
 
-import { badgeSkeleton } from '@client/lib/ink/art/badge-gen'
-import { stamp } from '@client/lib/ink/art/rubber-stamp'
+import { badgeSkeleton } from '@/lib/ink/art/badge-gen'
+import { stamp } from '@/lib/ink/art/rubber-stamp'
 export { badgeSkeleton }
-export type { BadgeOpts } from '@client/lib/ink/art/badge-gen'
+export type { BadgeOpts } from '@/lib/ink/art/badge-gen'
 export { stamp }
-export type { StampOpts } from '@client/lib/ink/art/rubber-stamp'
-export { measureText, textPath } from '@client/lib/ink/art/glyph-text'
-export type { ArtDef, ArtKind, Part } from '@client/lib/ink/art/types'
+export type { StampOpts } from '@/lib/ink/art/rubber-stamp'
+export { measureText, textPath } from '@/lib/ink/art/glyph-text'
+export type { ArtDef, ArtKind, Part } from '@/lib/ink/art/types'
 
 export type Variant = 'micro' | 'small' | 'master' | 'hi'
 

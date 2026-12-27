@@ -1,11 +1,6 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import { tileOffsets, type SheetShadowKind } from '@client/lib/ink/paper/shadows'
-import { STICKY_VEIL, TOOTH_TILES, stockOf, type StockName } from '@client/lib/ink/paper/stocks'
-import type { PaperTileName } from '@client/lib/ink/textures'
+import { tileOffsets, type SheetShadowKind } from '@/lib/ink/paper/shadows'
+import { STICKY_VEIL, TOOTH_TILES, stockOf, type StockName } from '@/lib/ink/paper/stocks'
+import type { PaperTileName } from '@/lib/ink/textures'
 
 export interface FaceSpec {
   d: string
@@ -119,15 +114,8 @@ export function translatePath(d: string, dx: number, dy: number): string {
       if (cmd === cmd.toUpperCase() || (k === 0 && cmd === 'm')) {
         if (L === 'h') a[0] += dx
         else if (L === 'v') a[0] += dy
-        else if (L === 'a') {
-          a[5] += dx
-          a[6] += dy
-        } else {
-          for (let j = 0; j < a.length; j += 2) {
-            a[j] += dx
-            a[j + 1] += dy
-          }
-        }
+        else if (L === 'a') (a[5] += dx), (a[6] += dy)
+        else for (let j = 0; j < a.length; j += 2) (a[j] += dx), (a[j + 1] += dy)
       }
       const same = cmd === last && L !== 'm'
       last = cmd
@@ -199,10 +187,7 @@ export function pathBox(d: string): [number, number, number, number] {
       x = ox + args[args.length - 2]
       y = oy + args[args.length - 1]
     }
-    if (L === 'm') {
-      sx = x
-      sy = y
-    }
+    if (L === 'm') (sx = x), (sy = y)
     see(x, y)
   }
   return Number.isFinite(x0) ? [x0, y0, x1, y1] : [0, 0, 0, 0]

@@ -26,6 +26,23 @@ export const en: TranslationDictionary = {
     focusModeEnter: "Focus Mode",
     focusModeExit: "Exit Focus",
   },
+  workspaceModules: {
+    menuEntry: "Workspace Modules",
+    drawerTitle: "Workspace Modules",
+    drawerSubtitle: "Enable or collapse optional workspace modules on demand; changes apply immediately",
+    localOnlyNotice: "Saved locally for {name} only and cleared automatically when signing out on shared devices",
+    defaultOnBadge: "Default On",
+    customizedBadge: "Customized",
+    toggleAriaLabel: "Toggle {module}",
+    resetDefaultsBtn: "Reset Role Defaults",
+    doneBtn: "Done",
+    emptyState: "No optional modules available for this role",
+    parentTextbooksDisabledTitle: "Textbooks & Standards Module Is Currently Off",
+    parentTextbooksDisabledDesc:
+      "To keep daily companion navigation focused, Textbooks & Standards is hidden by default for parents. You can return to Today's Overview or enable this module for your account.",
+    parentTextbooksBackToOverviewBtn: "Back to Overview",
+    parentTextbooksEnableModuleBtn: "Enable Textbooks & Standards",
+  },
   locale: {
     label: "Language",
     zhCN: "中文",

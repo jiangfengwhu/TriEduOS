@@ -1,9 +1,4 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import type { Rng } from '@client/lib/ink/rng'
+import type { Rng } from '@/lib/ink/rng'
 
 export function noise1(rng: Rng, length: number, wavelength: number): (s: number) => number {
   const n = Math.max(6, Math.ceil(length / wavelength) + 6)

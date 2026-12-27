@@ -122,24 +122,38 @@ func DetectDAGCycle(existingEdges []DAGEdge, newSource, newTarget string) bool {
 	return false
 }
 
-// FindWeakPrerequisites traces all prerequisite ancestor nodes whose pKnow < threshold.
-func FindWeakPrerequisites(targetNodeID string, edges []DAGEdge, masteryMap map[string]float64, threshold float64) []string {
+func buildReverseAdj(edges []DAGEdge) map[string][]string {
 	reverseAdj := make(map[string][]string, len(edges))
 	for _, e := range edges {
 		reverseAdj[e.TargetNodeID] = append(reverseAdj[e.TargetNodeID], e.SourceNodeID)
 	}
+	return reverseAdj
+}
 
-	visited := make(map[string]struct{})
-	weak := make([]string, 0)
-	queue := append([]string(nil), reverseAdj[targetNodeID]...)
+func collectWeakPrerequisites(
+	targetNodeID string,
+	reverseAdj map[string][]string,
+	masteryMap map[string]float64,
+	threshold float64,
+	visited map[string]int,
+	round int,
+	queue []string,
+) ([]string, []string) {
+	parents := reverseAdj[targetNodeID]
+	if len(parents) == 0 {
+		return nil, queue[:0]
+	}
 
-	for len(queue) > 0 {
-		nodeID := queue[0]
-		queue = queue[1:]
-		if _, seen := visited[nodeID]; seen {
+	queue = append(queue[:0], parents...)
+	var weak []string
+
+	for head := 0; head < len(queue); head++ {
+		nodeID := queue[head]
+		if visited[nodeID] == round {
 			continue
 		}
-		visited[nodeID] = struct{}{}
+		visited[nodeID] = round
+
 		pKnow, ok := masteryMap[nodeID]
 		if !ok {
 			pKnow = DefaultBKTPInit
@@ -148,12 +162,58 @@ func FindWeakPrerequisites(targetNodeID string, edges []DAGEdge, masteryMap map[
 			weak = append(weak, nodeID)
 		}
 		for _, parent := range reverseAdj[nodeID] {
-			if _, seen := visited[parent]; !seen {
+			if visited[parent] != round {
 				queue = append(queue, parent)
 			}
 		}
 	}
+	return weak, queue[:0]
+}
+
+// FindWeakPrerequisites traces all prerequisite ancestor nodes whose pKnow < threshold.
+func FindWeakPrerequisites(targetNodeID string, edges []DAGEdge, masteryMap map[string]float64, threshold float64) []string {
+	if len(edges) == 0 {
+		return make([]string, 0)
+	}
+	reverseAdj := buildReverseAdj(edges)
+	if len(reverseAdj[targetNodeID]) == 0 {
+		return make([]string, 0)
+	}
+	visited := make(map[string]int, len(reverseAdj))
+	weak, _ := collectWeakPrerequisites(targetNodeID, reverseAdj, masteryMap, threshold, visited, 1, nil)
+	if weak == nil {
+		return make([]string, 0)
+	}
 	return weak
+}
+
+// FindAllWeakPrerequisites traces weak prerequisite ancestor nodes (pKnow < threshold)
+// for all targetNodeIDs in a single batch by prebuilding the reverse adjacency list
+// once and reusing round-stamped visitation state and a head-indexed BFS queue.
+// Only target nodes with at least one weak prerequisite are included in the returned map.
+func FindAllWeakPrerequisites(targetNodeIDs []string, edges []DAGEdge, masteryMap map[string]float64, threshold float64) map[string][]string {
+	result := make(map[string][]string)
+	if len(targetNodeIDs) == 0 || len(edges) == 0 {
+		return result
+	}
+
+	reverseAdj := buildReverseAdj(edges)
+	visited := make(map[string]int, len(reverseAdj))
+	queue := make([]string, 0, len(reverseAdj))
+	round := 0
+
+	for _, targetID := range targetNodeIDs {
+		if len(reverseAdj[targetID]) == 0 {
+			continue
+		}
+		round++
+		var weak []string
+		weak, queue = collectWeakPrerequisites(targetID, reverseAdj, masteryMap, threshold, visited, round, queue)
+		if len(weak) > 0 {
+			result[targetID] = weak
+		}
+	}
+	return result
 }
 
 // Unified mastery thresholds matching src/shared/bkt-engine.ts.

@@ -609,9 +609,13 @@ func (s *TextbookService) GetStudentKnowledgeGraphWithOptions(ctx context.Contex
 	}
 	masteryMap := make(map[string]float64, len(filteredNodes))
 	masteredCnt, developingCnt, weakCnt := 0, 0, 0
+	unmasteredIDs := make([]string, 0, len(filteredNodes))
 	for i := range filteredNodes {
 		filteredNodes[i].MasteryBand = ClassifyMasteryBand(filteredNodes[i].PKnow)
 		masteryMap[filteredNodes[i].ID] = filteredNodes[i].PKnow
+		if filteredNodes[i].PKnow < MasteryThresholdMastered {
+			unmasteredIDs = append(unmasteredIDs, filteredNodes[i].ID)
+		}
 		switch filteredNodes[i].MasteryBand {
 		case "mastered":
 			masteredCnt++
@@ -623,15 +627,7 @@ func (s *TextbookService) GetStudentKnowledgeGraphWithOptions(ctx context.Contex
 	}
 
 	// Weak prerequisites recommendations for weak/developing nodes within the filtered graph
-	weakPrereqs := make(map[string][]string)
-	for _, n := range filteredNodes {
-		if n.PKnow < MasteryThresholdMastered {
-			wp := FindWeakPrerequisites(n.ID, dagEdges, masteryMap, WeakPrerequisiteThreshold)
-			if len(wp) > 0 {
-				weakPrereqs[n.ID] = wp
-			}
-		}
-	}
+	weakPrereqs := FindAllWeakPrerequisites(unmasteredIDs, dagEdges, masteryMap, WeakPrerequisiteThreshold)
 
 	return map[string]any{
 		"nodes":             filteredNodes,

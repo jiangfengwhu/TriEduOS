@@ -82,7 +82,17 @@ describe("Parent P1 Insight 1 — Notification routing & multi-child isolation",
     expect(resolveParentNotificationTab("weekly-reports")).toBe("weekly-reports");
     expect(resolveParentNotificationTab("attendance")).toBe("attendance");
     expect(resolveParentNotificationTab("communication")).toBe("communication");
-    expect(resolveParentNotificationTab("textbooks")).toBe("textbooks");
+    expect(resolveParentNotificationTab("textbooks")).toBe("overview");
+    expect(
+      resolveParentNotificationTab("textbooks", {
+        featureFlags: { enableParentTextbooksNav: false },
+      }),
+    ).toBe("overview");
+    expect(
+      resolveParentNotificationTab("textbooks", {
+        featureFlags: { enableParentTextbooksNav: true },
+      }),
+    ).toBe("textbooks");
     expect(resolveParentNotificationTab("reports")).toBe("weekly-reports");
     expect(resolveParentNotificationTab("announcements")).toBe("overview");
     expect(resolveParentNotificationTab("unknown-tab")).toBe("overview");

@@ -116,3 +116,51 @@ func TestParseCron_InvalidExpressions(t *testing.T) {
 		t.Fatalf("expected invalid timezone to fail")
 	}
 }
+
+func TestCronMinIntervalAndValidation(t *testing.T) {
+	base := time.Date(2026, 12, 26, 8, 0, 0, 0, time.UTC)
+
+	tooFrequent := []struct {
+		expr    string
+		wantGap time.Duration
+	}{
+		{"* * * * *", time.Minute},
+		{"*/5 * * * *", 5 * time.Minute},
+		{"0,10 * * * *", 10 * time.Minute},
+		{"5,55 * * * *", 10 * time.Minute}, // cross-hour boundary: :55 -> next hour :05
+		{"0,14 9 * * 1", 14 * time.Minute},
+	}
+	for _, tc := range tooFrequent {
+		sched, err := ParseCron(tc.expr)
+		if err != nil {
+			t.Fatalf("ParseCron(%q) failed: %v", tc.expr, err)
+		}
+		gap, err := sched.MinInterval(base, time.UTC)
+		if err != nil {
+			t.Fatalf("MinInterval(%q) failed: %v", tc.expr, err)
+		}
+		if gap != tc.wantGap {
+			t.Errorf("MinInterval(%q) = %s, want %s", tc.expr, gap, tc.wantGap)
+		}
+		if err := sched.ValidateMinInterval(DefaultMinWorkflowInterval, base, time.UTC); err == nil {
+			t.Errorf("expected ValidateMinInterval(%q, 15m) to fail, but succeeded", tc.expr)
+		}
+	}
+
+	allowed := []string{
+		"*/15 * * * *",
+		"0,15,30,45 * * * *",
+		"0 17 * * 1-5",
+		"0 18 * * 5",
+		"30 8,12,18 * * *",
+	}
+	for _, expr := range allowed {
+		sched, err := ParseCron(expr)
+		if err != nil {
+			t.Fatalf("ParseCron(%q) failed: %v", expr, err)
+		}
+		if err := sched.ValidateMinInterval(DefaultMinWorkflowInterval, base, time.UTC); err != nil {
+			t.Errorf("expected ValidateMinInterval(%q, 15m) to succeed, got %v", expr, err)
+		}
+	}
+}

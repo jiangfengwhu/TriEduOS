@@ -3,8 +3,7 @@ import type {
   K12Stage,
   SchoolClassSummary,
 } from "../../shared/types";
-import { API_BASE, ApiError, parseErrorPayload, requestJson } from "./api";
-import { reportApiError } from "./errorReporter";
+import { requestBlob, requestJson } from "./api";
 
 export type ClassTeacherRole = "homeroom" | "subject_teacher" | "assistant";
 export type ClassStatusFilter = "active" | "archived" | "all";
@@ -234,52 +233,15 @@ export async function exportClassStudentsCsv(
   classId: string,
   fallbackName = "class-roster.csv",
 ): Promise<{ blob: Blob; filename: string }> {
-  const startedAt = Date.now();
-  const path = `${API_BASE}/classes/${encodeURIComponent(classId)}/students/export`;
-  let response: Response;
-  try {
-    response = await fetch(path, {
+  const { blob, contentDisposition } = await requestBlob(
+    `/classes/${encodeURIComponent(classId)}/students/export`,
+    {
       method: "GET",
-      credentials: "include",
-    });
-  } catch (err) {
-    reportApiError({
-      path,
-      method: "GET",
-      message: err instanceof Error ? err.message : "Export network error",
-      durationMs: Date.now() - startedAt,
-      error: err,
-    });
-    throw err;
-  }
-  if (!response.ok) {
-    const text = await response.text().catch(() => "");
-    const { message, code, details } = parseErrorPayload(
-      text,
-      `Export failed (${response.status})`,
-    );
-    const headerId =
-      response.headers.get("X-Request-ID") || response.headers.get("x-request-id");
-    const detailId = typeof details?.requestId === "string" ? details.requestId.trim() : undefined;
-    const requestId = headerId?.trim() || detailId || undefined;
-    const apiErr = new ApiError(response.status, message, code, details, requestId);
-    if (response.status >= 500) {
-      reportApiError({
-        path,
-        method: "GET",
-        status: response.status,
-        code,
-        message,
-        requestId,
-        durationMs: Date.now() - startedAt,
-        error: apiErr,
-      });
-    }
-    throw apiErr;
-  }
-  const blob = await response.blob();
+      fallbackErrorMessage: (status) => `Export failed (${status})`,
+    },
+  );
   const filename = parseFilenameFromContentDisposition(
-    response.headers.get("Content-Disposition"),
+    contentDisposition,
     fallbackName,
   );
   return { blob, filename };

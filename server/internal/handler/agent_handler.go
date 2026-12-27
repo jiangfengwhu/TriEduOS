@@ -210,7 +210,7 @@ func (h *AgentHandler) RegisterRoutes(api *gin.RouterGroup) {
 		g.POST("/workflows/:workflowId/toggle", h.toggleWorkflow)
 		g.DELETE("/workflows/:workflowId", h.deleteWorkflow)
 		g.GET("/workflows/:workflowId/runs", h.listWorkflowRuns)
-		g.POST("/workflows/:workflowId/trigger", h.governMiddlewareAsync("agent.workflow.trigger"), h.triggerWorkflowNow)
+		g.POST("/workflows/:workflowId/trigger", h.governMiddlewareAsync(agent.AgentRunEndpointWorkflowManual), h.triggerWorkflowNow)
 	}
 }
 
@@ -821,6 +821,7 @@ func (h *AgentHandler) triggerWorkflowNow(c *gin.Context) {
 		AllowFallback: true,
 		RequestID:     observability.RequestIDFromGin(c),
 		RequireBYOK:   ai.IsRequireBYOK(c.Request.Context()),
+		Endpoint:      agent.AgentRunEndpointWorkflowManual,
 	}, releaseGovSlot)
 	if err != nil {
 		h.writeError(c, err)

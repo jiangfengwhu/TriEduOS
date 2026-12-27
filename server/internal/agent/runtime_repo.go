@@ -306,6 +306,7 @@ func mapPendingActionRow(r pendingActionRow) PendingActionItem {
 		EditableFields:  editable,
 		EditedParams:    edited,
 		WorkspaceTarget: wsTarget,
+		RefreshDomains:  BuildWorkspaceRefreshDomains(r.ToolName),
 		IdempotencyKey:  r.IdempotencyKey,
 		Status:         r.Status,
 		ExpiresAt:      formatTime(r.ExpiresAt),

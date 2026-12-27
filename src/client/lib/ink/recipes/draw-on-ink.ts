@@ -1,13 +1,8 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import type { Ink } from '@client/lib/ink/builder'
-import { paint } from '@client/lib/ink/paint'
-import { hashSeed } from '@client/lib/ink/rng'
-import type { Box } from '@client/lib/ink/recipes'
-import type { Line, PenName, Pt } from '@client/lib/ink/types'
+import type { Ink } from '@/lib/ink/builder'
+import { paint } from '@/lib/ink/paint'
+import { hashSeed } from '@/lib/ink/rng'
+import type { Box } from '@/lib/ink/recipes'
+import type { Line, PenName, Pt } from '@/lib/ink/types'
 
 export const REVEAL_DASH = '[&>svg_[data-part=reveal]]:[stroke-dasharray:1]'
 export const REVEAL_WHEN_CHECKED = 'data-touched:data-[state=checked]:[&>svg_[data-part=reveal]]:animate-[ll-draw_var(--ll-dur-sheet)_var(--ll-ease-out)_both]'
