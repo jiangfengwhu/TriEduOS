@@ -194,11 +194,76 @@ func (s *AIService) saveOCRPage(ctx context.Context, docID string, chapterID *st
 	return s.aiRepo.SaveOCRPageText(ctx, docID, chapterID, pageNumber, ocrText)
 }
 
-func (s *AIService) getDocumentDetail(ctx context.Context, user *auth.AuthUser, docID string) (map[string]any, error) {
+func (s *AIService) getDocumentMetadataForOCR(ctx context.Context, user *auth.AuthUser, docID string) (*repository.TextbookDocumentItem, error) {
 	if s.getDocDetailFn != nil {
-		return s.getDocDetailFn(ctx, user, docID)
+		detail, err := s.getDocDetailFn(ctx, user, docID)
+		if err != nil {
+			return nil, err
+		}
+		switch d := detail["document"].(type) {
+		case *repository.TextbookDocumentItem:
+			if d == nil {
+				return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to run OCR on this document")
+			}
+			return d, nil
+		case repository.TextbookDocumentItem:
+			cp := d
+			return &cp, nil
+		default:
+			return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to run OCR on this document")
+		}
 	}
-	return s.textbookSvc.GetDocumentDetail(ctx, user, docID)
+	if s.textbookSvc == nil {
+		return nil, apierror.Internal("Textbook service is unavailable")
+	}
+	return s.textbookSvc.GetDocumentMetadata(ctx, user, docID)
+}
+
+func (s *AIService) getDocumentOCRPageResponse(ctx context.Context, user *auth.AuthUser, docID string, pageNumber int, ocrText string) (map[string]any, error) {
+	if s.getDocDetailFn != nil {
+		detail, err := s.getDocDetailFn(ctx, user, docID)
+		if err != nil {
+			return nil, err
+		}
+		if detail == nil {
+			detail = make(map[string]any)
+		}
+		if _, hasOCR := detail["ocrText"]; !hasOCR {
+			detail["ocrText"] = ocrText
+		}
+		if _, hasPage := detail["pageNumber"]; !hasPage {
+			detail["pageNumber"] = pageNumber
+		}
+		return detail, nil
+	}
+	if s.textbookSvc == nil {
+		return nil, apierror.Internal("Textbook service is unavailable")
+	}
+	updatedDoc, err := s.textbookSvc.GetDocumentMetadata(ctx, user, docID)
+	if err != nil {
+		return nil, err
+	}
+	pageRes, err := s.textbookSvc.ListDocumentChunks(ctx, user, docID, repository.DocumentChunksQuery{
+		Page:  pageNumber,
+		Limit: 20,
+	})
+	if err != nil {
+		return nil, err
+	}
+	res := map[string]any{
+		"document":   updatedDoc,
+		"pageNumber": pageNumber,
+		"ocrText":    ocrText,
+		"chunks":     pageRes.Chunks,
+		"chunkCount": pageRes.ChunkCount,
+	}
+	if len(pageRes.Chunks) > 0 {
+		res["chunk"] = pageRes.Chunks[0]
+	}
+	if updatedDoc.PDFURL != "" {
+		res["pdfUrl"] = updatedDoc.PDFURL
+	}
+	return res, nil
 }
 
 func NewAIService(
@@ -2789,24 +2854,12 @@ func (s *AIService) SubmitDocumentOCRPage(ctx context.Context, user *auth.AuthUs
 		return nil, err
 	}
 
-	// Verify document exists and user has access via TextbookService
-	detail, err := s.getDocumentDetail(ctx, user, docID)
+	// Verify document exists and user has access via lightweight metadata lookup (no full-book chunks load)
+	doc, err := s.getDocumentMetadataForOCR(ctx, user, docID)
 	if err != nil {
 		return nil, err
 	}
-	var doc repository.TextbookDocumentItem
-	switch d := detail["document"].(type) {
-	case *repository.TextbookDocumentItem:
-		if d == nil {
-			return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to run OCR on this document")
-		}
-		doc = *d
-	case repository.TextbookDocumentItem:
-		doc = d
-	default:
-		return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to run OCR on this document")
-	}
-	if user == nil || storage.IsBuiltinTextbookKey(doc.R2Key) || strings.TrimSpace(doc.SchoolID) == "" || doc.SchoolID != user.SchoolID || (user.Role != "admin" && doc.UploaderID != user.ID) {
+	if user == nil || doc == nil || storage.IsBuiltinTextbookKey(doc.R2Key) || strings.TrimSpace(doc.SchoolID) == "" || doc.SchoolID != user.SchoolID || (user.Role != "admin" && doc.UploaderID != user.ID) {
 		return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to run OCR on this document")
 	}
 	chapterID := doc.ChapterID
@@ -2865,7 +2918,7 @@ func (s *AIService) SubmitDocumentOCRPage(ctx context.Context, user *auth.AuthUs
 	if err := s.saveOCRPage(ctx, docID, chapterID, pageNumber, ocrText); err != nil {
 		return nil, apierror.Internal("Failed to save OCR page text")
 	}
-	return s.getDocumentDetail(ctx, user, docID)
+	return s.getDocumentOCRPageResponse(ctx, user, docID, pageNumber, ocrText)
 }
 
 func derefStr(p *string) string {

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
@@ -60,6 +61,7 @@ func (h *TextbookHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.POST("/documents/parse", teacherOrAdmin, h.parseDocument)
 	api.POST("/documents/reparse", teacherOrAdmin, h.reparseDocument)
 	api.GET("/documents/:id", anyAuth, h.getDocumentDetail)
+	api.GET("/documents/:id/chunks", anyAuth, h.listDocumentChunks)
 	api.DELETE("/documents/:id", teacherOrAdmin, h.deleteDocument)
 	api.POST("/documents/:id/annotations", anyAuth, h.createAnnotation)
 	api.DELETE("/documents/:id/annotations/:annotationId", anyAuth, h.deleteAnnotation)
@@ -157,7 +159,12 @@ func (h *TextbookHandler) serveTextbookPDF(c *gin.Context) {
 
 func (h *TextbookHandler) openTextbookReader(c *gin.Context) {
 	user := h.currentUser(c)
-	detail, err := h.svc.OpenBuiltinTextbookReader(c.Request.Context(), user, c.Param("id"))
+	opts, err := parseDocumentDetailOptions(c)
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+	detail, err := h.svc.OpenBuiltinTextbookReaderWithOptions(c.Request.Context(), user, c.Param("id"), opts)
 	h.writeJSON(c, http.StatusOK, detail, err)
 }
 
@@ -271,10 +278,84 @@ func (h *TextbookHandler) reparseDocument(c *gin.Context) {
 	h.writeJSON(c, http.StatusOK, detail, err)
 }
 
+func parseOptionalNonNegativeInt(c *gin.Context, names ...string) (int, error) {
+	for _, name := range names {
+		raw := strings.TrimSpace(c.Query(name))
+		if raw == "" {
+			continue
+		}
+		v, err := strconv.Atoi(raw)
+		if err != nil || v < 0 {
+			return 0, apierror.BadRequest("VALIDATION_ERROR", "Invalid integer query parameter: "+name)
+		}
+		return v, nil
+	}
+	return 0, nil
+}
+
+func parseDocumentDetailOptions(c *gin.Context) (service.DocumentDetailOptions, error) {
+	var opts service.DocumentDetailOptions
+	rawInc := strings.TrimSpace(c.Query("include_chunks"))
+	if rawInc == "" {
+		rawInc = strings.TrimSpace(c.Query("includeChunks"))
+	}
+	if rawInc != "" {
+		switch strings.ToLower(rawInc) {
+		case "true", "1":
+			v := true
+			opts.IncludeChunks = &v
+		case "false", "0":
+			v := false
+			opts.IncludeChunks = &v
+		default:
+			return service.DocumentDetailOptions{}, apierror.BadRequest("VALIDATION_ERROR", "Invalid boolean query parameter: include_chunks")
+		}
+	}
+	var err error
+	if opts.Page, err = parseOptionalNonNegativeInt(c, "page"); err != nil {
+		return service.DocumentDetailOptions{}, err
+	}
+	if opts.PageStart, err = parseOptionalNonNegativeInt(c, "pageStart", "page_start"); err != nil {
+		return service.DocumentDetailOptions{}, err
+	}
+	if opts.PageEnd, err = parseOptionalNonNegativeInt(c, "pageEnd", "page_end"); err != nil {
+		return service.DocumentDetailOptions{}, err
+	}
+	if opts.Limit, err = parseOptionalNonNegativeInt(c, "limit"); err != nil {
+		return service.DocumentDetailOptions{}, err
+	}
+	if opts.Offset, err = parseOptionalNonNegativeInt(c, "offset"); err != nil {
+		return service.DocumentDetailOptions{}, err
+	}
+	return opts, nil
+}
+
 func (h *TextbookHandler) getDocumentDetail(c *gin.Context) {
 	user := h.currentUser(c)
-	detail, err := h.svc.GetDocumentDetail(c.Request.Context(), user, c.Param("id"))
+	opts, err := parseDocumentDetailOptions(c)
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+	detail, err := h.svc.GetDocumentDetailWithOptions(c.Request.Context(), user, c.Param("id"), opts)
 	h.writeJSON(c, http.StatusOK, detail, err)
+}
+
+func (h *TextbookHandler) listDocumentChunks(c *gin.Context) {
+	user := h.currentUser(c)
+	opts, err := parseDocumentDetailOptions(c)
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+	res, err := h.svc.ListDocumentChunks(c.Request.Context(), user, c.Param("id"), repository.DocumentChunksQuery{
+		Page:      opts.Page,
+		PageStart: opts.PageStart,
+		PageEnd:   opts.PageEnd,
+		Limit:     opts.Limit,
+		Offset:    opts.Offset,
+	})
+	h.writeJSON(c, http.StatusOK, res, err)
 }
 
 func (h *TextbookHandler) deleteDocument(c *gin.Context) {
