@@ -279,12 +279,16 @@ func (h *AgentHandler) handleCreateRun(c *gin.Context, sessionIDOverride string)
 		in.SessionID = sessionIDOverride
 	}
 
-	imageDataURL, imgErr := ai.ResolveEffectiveImageDataURL(in.ImageDataURL, in.Attachments)
+	imageDataURLs, imgErr := ai.ResolveEffectiveImageDataURLs(in.ImageDataURL, in.Attachments)
 	if imgErr != nil {
 		h.writeError(c, imgErr)
 		return
 	}
-	in.ImageDataURL = imageDataURL
+	if len(imageDataURLs) > 0 {
+		in.ImageDataURL = imageDataURLs[0]
+	} else {
+		in.ImageDataURL = ""
+	}
 
 	var providerID ai.ProviderID
 	if trimmedProvider := strings.TrimSpace(in.Provider); trimmedProvider != "" {

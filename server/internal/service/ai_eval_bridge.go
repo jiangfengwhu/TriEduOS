@@ -184,9 +184,10 @@ func (s *AIService) EvaluateSocraticTutorTurn(
 		history := make([]ai.Message, 0, len(in.History))
 		for _, m := range in.History {
 			history = append(history, ai.Message{
-				Role:         m.Role,
-				Content:      pii.Mask(m.Content),
-				ImageDataURL: m.ImageDataURL,
+				Role:          m.Role,
+				Content:       pii.Mask(m.Content),
+				ImageDataURL:  m.ImageDataURL,
+				ImageDataURLs: append([]string(nil), m.ImageDataURLs...),
 			})
 		}
 		maskedIn.History = history
