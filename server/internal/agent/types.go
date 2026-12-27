@@ -571,6 +571,7 @@ type RunExecutionOptions struct {
 	BaseURL       string
 	AllowFallback bool
 	MaxSteps      int
+	DisableTools  bool
 	AgentContext  *ai.AgentContextPayload
 	RequestID     string
 	RequireBYOK   bool

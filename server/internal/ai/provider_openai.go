@@ -446,10 +446,15 @@ func invokeOpenAICompatibleChatStream(ctx context.Context, p openAICompatParams,
 					})
 				}
 				if reply != "" || len(toolCalls) > 0 {
-					var ttftMs int64
+					upstreamTTFTMs := elapsedTTFTMs(streamStartedAt)
+					var clientTTFTMs int64
 					if reply != "" && len(toolCalls) == 0 {
-						ttftMs = elapsedTTFTMs(streamStartedAt)
+						clientTTFTMs = upstreamTTFTMs
 						EmitTextInChunks(ctx, reply, 24, onDelta)
+					}
+					ttftMs := clientTTFTMs
+					if ttftMs == 0 {
+						ttftMs = upstreamTTFTMs
 					}
 					cachedTokens, reasoningTokens := parsed.Usage.details()
 					res := buildInvocationResult(
@@ -463,6 +468,8 @@ func invokeOpenAICompatibleChatStream(ctx context.Context, p openAICompatParams,
 						mapOpenAIFinishReason(ch.FinishReason, len(toolCalls) > 0),
 					)
 					res.TTFTMs = ttftMs
+					res.UpstreamTTFTMs = upstreamTTFTMs
+					res.ClientTTFTMs = clientTTFTMs
 					res.CachedTokens = cachedTokens
 					res.ReasoningTokens = reasoningTokens
 					if streamOptionsDegraded {
@@ -481,13 +488,11 @@ func invokeOpenAICompatibleChatStream(ctx context.Context, p openAICompatParams,
 		args strings.Builder
 	}
 	streamedToolCalls := make(map[int]*streamedToolCall)
-	bufferLeadingText := shouldBufferToolLeadingText(p.Tools, p.ToolChoice)
-	var bufferedDeltas []string
 
 	var sb strings.Builder
 	var promptTokens, completionTokens, totalTokens int
 	var cachedTokens, reasoningTokens int
-	var ttftMs int64
+	var upstreamTTFTMs, clientTTFTMs int64
 	rawFinishReason := ""
 	err = consumeSSEStream(ctx, resp.Body, p.ErrorLabel+" stream error", func(eventType, data string) error {
 		var chunk struct {
@@ -528,6 +533,9 @@ func invokeOpenAICompatibleChatStream(ctx context.Context, p openAICompatParams,
 		if strings.EqualFold(eventType, "error") {
 			return fmt.Errorf("%s stream error: %s", p.ErrorLabel, SanitizeSecrets(data, secrets...))
 		}
+		if upstreamTTFTMs == 0 {
+			upstreamTTFTMs = elapsedTTFTMs(streamStartedAt)
+		}
 		if chunk.Usage != nil {
 			promptTokens = chunk.Usage.PromptTokens
 			completionTokens = chunk.Usage.CompletionTokens
@@ -561,26 +569,23 @@ func invokeOpenAICompatibleChatStream(ctx context.Context, p openAICompatParams,
 					entry.args.WriteString(tc.Function.Arguments)
 				}
 			}
-			if bufferLeadingText && len(streamedToolCalls) > 0 && len(bufferedDeltas) > 0 {
-				bufferedDeltas = nil
-			}
 			if ch.Delta.Content != "" {
-				if ttftMs == 0 {
-					ttftMs = elapsedTTFTMs(streamStartedAt)
-				}
 				delta := ch.Delta.Content
 				sb.WriteString(delta)
 				if onDelta != nil && len(streamedToolCalls) == 0 {
-					if bufferLeadingText {
-						bufferedDeltas = append(bufferedDeltas, delta)
-					} else {
-						onDelta(delta)
+					if clientTTFTMs == 0 {
+						clientTTFTMs = elapsedTTFTMs(streamStartedAt)
 					}
+					onDelta(delta)
 				}
 			}
 		}
 		return nil
 	})
+	ttftMs := clientTTFTMs
+	if ttftMs == 0 {
+		ttftMs = upstreamTTFTMs
+	}
 	if err != nil {
 		partialReply := strings.TrimSpace(sb.String())
 		if partialReply != "" || promptTokens > 0 || completionTokens > 0 || totalTokens > 0 || cachedTokens > 0 || reasoningTokens > 0 || ttftMs > 0 || len(streamedToolCalls) > 0 {
@@ -590,6 +595,8 @@ func invokeOpenAICompatibleChatStream(ctx context.Context, p openAICompatParams,
 			}
 			partial := buildInvocationResult(partialReply, p.Model, p.Messages, promptTokens, completionTokens, effectiveTotal, nil, "")
 			partial.TTFTMs = ttftMs
+			partial.UpstreamTTFTMs = upstreamTTFTMs
+			partial.ClientTTFTMs = clientTTFTMs
 			partial.CachedTokens = cachedTokens
 			partial.ReasoningTokens = reasoningTokens
 			if streamOptionsDegraded {
@@ -631,15 +638,11 @@ func invokeOpenAICompatibleChatStream(ctx context.Context, p openAICompatParams,
 	if reply == "" && len(toolCalls) == 0 {
 		return InvocationResult{}, fmt.Errorf("%s", p.EmptyReplyMessage)
 	}
-	// 流已正常结束且确认未触发工具调用，将缓冲的前导文本按序发射给回调。
-	if bufferLeadingText && len(toolCalls) == 0 && onDelta != nil {
-		for _, delta := range bufferedDeltas {
-			onDelta(delta)
-		}
-	}
 	finishReason := mapOpenAIFinishReason(rawFinishReason, len(toolCalls) > 0)
 	res := buildInvocationResult(reply, p.Model, p.Messages, promptTokens, completionTokens, totalTokens, toolCalls, finishReason)
 	res.TTFTMs = ttftMs
+	res.UpstreamTTFTMs = upstreamTTFTMs
+	res.ClientTTFTMs = clientTTFTMs
 	res.CachedTokens = cachedTokens
 	res.ReasoningTokens = reasoningTokens
 	if streamOptionsDegraded {

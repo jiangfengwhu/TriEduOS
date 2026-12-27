@@ -420,6 +420,26 @@ func (g *StudentStreamGuard) Push(delta string) {
 	}
 }
 
+// FlushBoundary safely flushes any buffered partial text at a structured phase boundary
+// (such as transitioning from leading thinking text to a tool call) while still enforcing
+// PII restoration, minor safety, and Socratic anti-answer-leakage guardrails.
+func (g *StudentStreamGuard) FlushBoundary() {
+	if g == nil || g.triggered {
+		return
+	}
+	if tail := g.restorer.Flush(); tail != "" {
+		g.pending.WriteString(tail)
+		g.accumRaw.WriteString(tail)
+	}
+	if g.pending.Len() == 0 {
+		return
+	}
+	if g.checkViolation(g.accumRaw.String()) {
+		return
+	}
+	g.flushPendingSafe()
+}
+
 // Finalize flushes remaining buffered content, runs final safety & anti-leakage checks,
 // and returns the final guarded reply that matches what was streamed.
 func (g *StudentStreamGuard) Finalize(fullUpstreamReply string) string {
