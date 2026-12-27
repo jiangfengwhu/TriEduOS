@@ -9,6 +9,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 )
 
 type WorkflowTemplateType string
@@ -251,29 +252,11 @@ func (s *RuntimeService) verifyWorkflowClassAccess(ctx context.Context, user *au
 	if err != nil {
 		return nil, err
 	}
-	var allowed bool
-	if user.Role == "admin" {
-		err = repo.pool.QueryRow(ctx, `
-			SELECT EXISTS(SELECT 1 FROM classes WHERE id = $1 AND school_id = $2)`,
-			trimmed, user.SchoolID,
-		).Scan(&allowed)
-	} else {
-		err = repo.pool.QueryRow(ctx, `
-			SELECT EXISTS(
-				SELECT 1 FROM classes c
-				WHERE c.id = $1 AND c.school_id = $2
-				  AND (
-					c.teacher_id = $3
-					OR EXISTS (
-						SELECT 1 FROM class_collaborators cc
-						WHERE cc.class_id = c.id AND cc.teacher_id = $3
-					)
-				  )
-			)`,
-			trimmed, user.SchoolID, user.ID,
-		).Scan(&allowed)
+	allowed, err := repository.NewClassAccessScope(repo.pool).CanTeacherReadClass(ctx, user, trimmed, true)
+	if err != nil {
+		return nil, err
 	}
-	if err != nil || !allowed {
+	if !allowed {
 		return nil, apierror.Forbidden("FORBIDDEN", "无权为该班级配置定时工作流。")
 	}
 	return &trimmed, nil
