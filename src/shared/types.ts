@@ -2151,6 +2151,8 @@ export interface StudentKnowledgeMasteryNode {
   attempts: number;
   correctCount: number;
   lastEventAt?: string;
+  textbookId?: string | null;
+  chapterId?: string | null;
 }
 
 export interface StudentSubjectBKTSummary {
@@ -2825,11 +2827,23 @@ export interface KnowledgeGraphEdge {
   weight: number;
 }
 
+export interface KnowledgeGraphSubjectOption {
+  code: string;
+  nameZh: string;
+  nameEn: string;
+  count: number;
+}
+
 export interface KnowledgeGraphResponse {
   nodes: KnowledgeGraphNode[];
   edges: KnowledgeGraphEdge[];
   weakPrerequisites?: Record<string, string[]>;
   weakRootCauses?: Record<string, string[]>;
+  studentStage?: K12Stage | string;
+  studentGradeLevel?: number;
+  appliedStage?: K12Stage | string;
+  appliedGradeLevel?: number;
+  availableSubjects?: KnowledgeGraphSubjectOption[];
   summary?: {
     totalNodes: number;
     mastered: number;

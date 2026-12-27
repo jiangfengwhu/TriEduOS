@@ -2,6 +2,7 @@ package handler
 
 import (
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -178,7 +179,17 @@ func (h *TextbookHandler) upsertStudentChapterProgress(c *gin.Context) {
 
 func (h *TextbookHandler) getStudentKnowledgeGraph(c *gin.Context) {
 	user := h.currentUser(c)
-	res, err := h.svc.GetStudentKnowledgeGraph(c.Request.Context(), user, c.Query("subject"))
+	gradeLevel := 0
+	if rawGrade := strings.TrimSpace(c.Query("grade")); rawGrade != "" {
+		if parsed, err := strconv.Atoi(rawGrade); err == nil && parsed > 0 {
+			gradeLevel = parsed
+		}
+	}
+	res, err := h.svc.GetStudentKnowledgeGraphWithOptions(c.Request.Context(), user.ID, service.KnowledgeGraphFilterOptions{
+		Subject:    c.Query("subject"),
+		Stage:      c.Query("stage"),
+		GradeLevel: gradeLevel,
+	})
 	h.writeJSON(c, http.StatusOK, res, err)
 }
 

@@ -894,6 +894,33 @@ func (r *TextbookRepository) ListKnowledgeNodesAndEdges(ctx context.Context, stu
 	return nodes, edges, nil
 }
 
+// GetStudentDefaultStageAndGrade returns the student's active enrolled class stage and grade level.
+// If the student is not enrolled in any active class, it returns ("", 0, nil).
+func (r *TextbookRepository) GetStudentDefaultStageAndGrade(ctx context.Context, studentID string) (string, int, error) {
+	if r == nil || r.pool == nil || strings.TrimSpace(studentID) == "" {
+		return "", 0, nil
+	}
+	var stage string
+	var gradeLevel int
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT gc.stage, gc.grade_level
+		 FROM class_enrollments ce
+		 JOIN grades_classes gc ON gc.id = ce.class_id
+		 WHERE ce.student_user_id = $1 AND gc.archived_at IS NULL
+		 ORDER BY gc.academic_year DESC, ce.enrolled_at DESC
+		 LIMIT 1`,
+		studentID,
+	).Scan(&stage, &gradeLevel)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", 0, nil
+		}
+		return "", 0, err
+	}
+	return strings.TrimSpace(stage), gradeLevel, nil
+}
+
 func (r *TextbookRepository) ListAllPrerequisiteEdges(ctx context.Context) ([]KnowledgeEdgeRow, error) {
 	if err := RequirePool(r.pool); err != nil {
 		return nil, err

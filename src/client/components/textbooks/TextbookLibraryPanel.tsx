@@ -755,6 +755,44 @@ export function TextbookLibraryPanel({
     });
   }, [workbenchHasPdfOnly, workbenchItems, workbenchSearchQuery, workbenchSubjectFilter]);
 
+  const hasActiveWorkbenchFilter =
+    workbenchHasPdfOnly ||
+    Boolean(workbenchSubjectFilter) ||
+    Boolean(workbenchSearchQuery.trim());
+
+  const resetWorkbenchFilters = useCallback(() => {
+    setWorkbenchSearchQuery("");
+    setWorkbenchSubjectFilter("");
+    setWorkbenchHasPdfOnly(false);
+  }, []);
+
+  useEffect(() => {
+    if (loadingWorkbench) return;
+    if (filteredWorkbenchItems.length === 0) {
+      if (hasActiveWorkbenchFilter || (workbenchItems.length === 0 && !initialTextbookId)) {
+        if (selectedTextbookId !== "") {
+          setSelectedTextbookId("");
+        }
+        setDetail(null);
+        setDetailError(null);
+      }
+      return;
+    }
+    const stillVisible =
+      selectedTextbookId !== "" &&
+      filteredWorkbenchItems.some((item) => item.textbook.id === selectedTextbookId);
+    if (!stillVisible && (hasActiveWorkbenchFilter || selectedTextbookId === "")) {
+      setSelectedTextbookId(filteredWorkbenchItems[0].textbook.id);
+    }
+  }, [
+    filteredWorkbenchItems,
+    hasActiveWorkbenchFilter,
+    initialTextbookId,
+    loadingWorkbench,
+    selectedTextbookId,
+    workbenchItems.length,
+  ]);
+
   async function handleAddToWorkbench(textbookIds: string[]) {
     const uniqueIds = Array.from(new Set(textbookIds.filter(Boolean)));
     if (uniqueIds.length === 0) return;
@@ -1911,10 +1949,34 @@ export function TextbookLibraryPanel({
           {loadingDetail ? (
             <CardListSkeleton count={3} className="py-4" />
           ) : !detail ? (
-            <div className="flex min-h-[300px] flex-col items-center justify-center gap-2 text-center text-sm text-[var(--ink-muted)]">
-              <BookOpen className="h-8 w-8 text-[var(--ink-muted)]/60" />
-              <p>{t.textbooks.selectTextbookPrompt}</p>
-            </div>
+            workbenchItems.length > 0 && filteredWorkbenchItems.length === 0 ? (
+              <div data-testid="textbook-detail-filter-empty" className="py-6">
+                <EmptyState
+                  illustration="assignments"
+                  title={isEn ? "No Matching Textbooks" : "暂无符合筛选条件的教材"}
+                  description={
+                    isEn
+                      ? "No textbooks in your workbench match the current filter criteria. Reset filters to view all textbooks."
+                      : "当前筛选条件下暂无匹配教材，请重置筛选以恢复完整教材列表与详情。"
+                  }
+                  action={
+                    <button
+                      type="button"
+                      data-testid="textbook-detail-reset-filters"
+                      onClick={resetWorkbenchFilters}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-3.5 py-2 text-xs font-semibold text-[var(--ink-primary)] transition hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                    >
+                      {isEn ? "Reset Filters" : "重置筛选"}
+                    </button>
+                  }
+                />
+              </div>
+            ) : (
+              <div className="flex min-h-[300px] flex-col items-center justify-center gap-2 text-center text-sm text-[var(--ink-muted)]">
+                <BookOpen className="h-8 w-8 text-[var(--ink-muted)]/60" />
+                <p>{t.textbooks.selectTextbookPrompt}</p>
+              </div>
+            )
           ) : (
             <ContentFadeIn className="space-y-5">
               {/* Metadata Header */}

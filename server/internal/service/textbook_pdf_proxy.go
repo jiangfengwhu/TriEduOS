@@ -68,6 +68,17 @@ func newPDFProxyHTTPClient(dialTimeout, tlsTimeout, respHeaderTimeout time.Durat
 	}
 }
 
+type textbookPDFSourceFinder interface {
+	GetTextbookPDFSource(ctx context.Context, id string) (*repository.TextbookPDFSource, error)
+}
+
+func (s *TextbookService) resolvePDFSource(ctx context.Context, id string) (*repository.TextbookPDFSource, error) {
+	if s.pdfSourceFinder != nil {
+		return s.pdfSourceFinder.GetTextbookPDFSource(ctx, id)
+	}
+	return s.repo.GetTextbookPDFSource(ctx, id)
+}
+
 type streamPutter interface {
 	PutStream(
 		ctx context.Context,
@@ -146,20 +157,50 @@ func buildControlledMirrorURL(mirrorBaseURL, textbookID, sourceType, sourceID st
 }
 
 func (s *TextbookService) resolveUpstreamPDFURL(src *repository.TextbookPDFSource) (string, error) {
+	urls, err := s.resolveUpstreamPDFURLs(src)
+	if err != nil {
+		return "", err
+	}
+	if len(urls) == 0 {
+		return "", apierror.BadRequest("UNSUPPORTED_PDF_SOURCE", "Unsupported textbook PDF source type")
+	}
+	return urls[0], nil
+}
+
+func (s *TextbookService) resolveUpstreamPDFURLs(src *repository.TextbookPDFSource) ([]string, error) {
 	srcType := strings.ToLower(strings.TrimSpace(src.PDFSourceType))
 	mirrorBase := s.resolvePDFMirrorBaseURL()
 
 	switch srcType {
 	case "oss", "mirror", "https":
-		return buildControlledMirrorURL(mirrorBase, src.ID, srcType, src.PDFSourceID)
-	case "gdrive":
-		// Domestic mirror takes precedence over overseas Google Drive when configured.
-		if mirrorBase != "" {
-			return buildControlledMirrorURL(mirrorBase, src.ID, srcType, src.PDFSourceID)
+		u, err := buildControlledMirrorURL(mirrorBase, src.ID, srcType, src.PDFSourceID)
+		if err != nil {
+			return nil, err
 		}
-		return buildControlledGDriveURL(s.resolveGDriveBaseURL(), strings.TrimSpace(src.PDFSourceID))
+		return []string{u}, nil
+	case "gdrive":
+		gdriveURL, gdriveErr := buildControlledGDriveURL(s.resolveGDriveBaseURL(), strings.TrimSpace(src.PDFSourceID))
+		// Domestic mirror takes precedence over overseas Google Drive when configured,
+		// with controlled fallback to the original gdrive source on failure.
+		if mirrorBase != "" {
+			mirrorURL, mirrorErr := buildControlledMirrorURL(mirrorBase, src.ID, srcType, src.PDFSourceID)
+			if mirrorErr != nil {
+				if gdriveErr == nil {
+					return []string{gdriveURL}, nil
+				}
+				return nil, mirrorErr
+			}
+			if gdriveErr != nil {
+				return []string{mirrorURL}, nil
+			}
+			return []string{mirrorURL, gdriveURL}, nil
+		}
+		if gdriveErr != nil {
+			return nil, gdriveErr
+		}
+		return []string{gdriveURL}, nil
 	default:
-		return "", apierror.BadRequest("UNSUPPORTED_PDF_SOURCE", "Unsupported textbook PDF source type")
+		return nil, apierror.BadRequest("UNSUPPORTED_PDF_SOURCE", "Unsupported textbook PDF source type")
 	}
 }
 
@@ -210,7 +251,7 @@ func validatePDFMagic(sample []byte) error {
 // It serves from local disk cache (builtin-textbooks/<id>.pdf) when available, and otherwise
 // proxies through a strictly validated Google Drive URL while warming the local cache in the background.
 func (s *TextbookService) ServeTextbookPDF(ctx context.Context, w http.ResponseWriter, r *http.Request, textbookID string) error {
-	src, err := s.repo.GetTextbookPDFSource(ctx, strings.TrimSpace(textbookID))
+	src, err := s.resolvePDFSource(ctx, strings.TrimSpace(textbookID))
 	if err != nil {
 		return err
 	}
@@ -254,7 +295,7 @@ func (s *TextbookService) ServeTextbookPDF(ctx context.Context, w http.ResponseW
 		return apierror.NotFound("TEXTBOOK_PDF_NOT_CACHED", "Local textbook PDF is not available on disk")
 	}
 
-	upstreamURL, err := s.resolveUpstreamPDFURL(src)
+	upstreamURLs, err := s.resolveUpstreamPDFURLs(src)
 	if err != nil {
 		return err
 	}
@@ -263,33 +304,85 @@ func (s *TextbookService) ServeTextbookPDF(ctx context.Context, w http.ResponseW
 	if r.Method == http.MethodHead {
 		method = http.MethodHead
 	}
-	upReq, err := http.NewRequestWithContext(ctx, method, upstreamURL, nil)
-	if err != nil {
-		return apierror.Internal("Failed to construct upstream PDF request")
-	}
-	if rng := strings.TrimSpace(r.Header.Get("Range")); rng != "" {
-		upReq.Header.Set("Range", rng)
-	}
-	upReq.Header.Set("User-Agent", "TriEduOS-TextbookProxy/1.0")
 
-	resp, err := s.getPDFHTTPClient().Do(upReq)
-	if err != nil {
+	var (
+		resp        *http.Response
+		selectedURL string
+		lastErr     error
+	)
+	for idx, candidateURL := range upstreamURLs {
+		upReq, reqErr := http.NewRequestWithContext(ctx, method, candidateURL, nil)
+		if reqErr != nil {
+			lastErr = apierror.Internal("Failed to construct upstream PDF request")
+			if idx < len(upstreamURLs)-1 {
+				continue
+			}
+			return lastErr
+		}
+		if rng := strings.TrimSpace(r.Header.Get("Range")); rng != "" {
+			upReq.Header.Set("Range", rng)
+		}
+		upReq.Header.Set("User-Agent", "TriEduOS-TextbookProxy/1.0")
+
+		candidateResp, doErr := s.getPDFHTTPClient().Do(upReq)
+		if doErr != nil {
+			lastErr = apierror.New(http.StatusBadGateway, "UPSTREAM_PDF_UNAVAILABLE", "Failed to fetch textbook PDF from upstream source")
+			if idx < len(upstreamURLs)-1 {
+				slog.WarnContext(ctx, "textbook_pdf_mirror_fallback",
+					slog.String("textbookId", src.ID),
+					slog.String("reason", "network_error"),
+					slog.Any("error", doErr),
+				)
+				continue
+			}
+			return lastErr
+		}
+
+		if candidateResp.StatusCode != http.StatusOK && candidateResp.StatusCode != http.StatusPartialContent {
+			statusCode := candidateResp.StatusCode
+			_ = candidateResp.Body.Close()
+			lastErr = apierror.New(http.StatusBadGateway, "UPSTREAM_PDF_ERROR", fmt.Sprintf("Upstream textbook PDF source returned HTTP %d", statusCode))
+			if idx < len(upstreamURLs)-1 {
+				slog.WarnContext(ctx, "textbook_pdf_mirror_fallback",
+					slog.String("textbookId", src.ID),
+					slog.String("reason", "bad_status"),
+					slog.Int("status", statusCode),
+				)
+				continue
+			}
+			return lastErr
+		}
+
+		upCT := strings.ToLower(strings.TrimSpace(candidateResp.Header.Get("Content-Type")))
+		if strings.HasPrefix(upCT, "text/html") {
+			_ = candidateResp.Body.Close()
+			lastErr = apierror.New(http.StatusBadGateway, "UPSTREAM_PDF_INVALID_CONTENT", "Upstream source returned HTML instead of PDF")
+			if idx < len(upstreamURLs)-1 {
+				slog.WarnContext(ctx, "textbook_pdf_mirror_fallback",
+					slog.String("textbookId", src.ID),
+					slog.String("reason", "html_content"),
+					slog.String("contentType", upCT),
+				)
+				continue
+			}
+			return lastErr
+		}
+
+		resp = candidateResp
+		selectedURL = candidateURL
+		break
+	}
+	if resp == nil {
+		if lastErr != nil {
+			return lastErr
+		}
 		return apierror.New(http.StatusBadGateway, "UPSTREAM_PDF_UNAVAILABLE", "Failed to fetch textbook PDF from upstream source")
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
-		return apierror.New(http.StatusBadGateway, "UPSTREAM_PDF_ERROR", fmt.Sprintf("Upstream textbook PDF source returned HTTP %d", resp.StatusCode))
-	}
-
-	upCT := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type")))
-	if strings.HasPrefix(upCT, "text/html") {
-		return apierror.New(http.StatusBadGateway, "UPSTREAM_PDF_INVALID_CONTENT", "Upstream source returned HTML instead of PDF")
-	}
-
-	// Trigger deduplicated background full download cache warmup.
+	// Trigger deduplicated background full download cache warmup with the working upstream URL.
 	if s.store != nil {
-		s.triggerTextbookPDFWarmup(ctx, src.ID, cacheKey, upstreamURL, filename)
+		s.triggerTextbookPDFWarmup(ctx, src.ID, cacheKey, selectedURL, filename)
 	}
 
 	w.Header().Set("Cache-Control", "private, max-age=86400")

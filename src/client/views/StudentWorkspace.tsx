@@ -1375,6 +1375,39 @@ export function StudentWorkspace({
             <StudentProgressPanel
               knowledgeMastery={hub?.knowledgeMastery}
               onOpenMistakes={() => onChangeTab?.("mistakes")}
+              onPracticeWeakPoint={(item) => {
+                if (item.textbookId || item.chapterId) {
+                  setTargetTextbookSelection({
+                    textbookId: item.textbookId ?? null,
+                    chapterId: item.chapterId ?? null,
+                    subjectCode: item.subjectCode ?? null,
+                    autoOpenReader: Boolean(item.textbookId),
+                  });
+                  onChangeTab?.("textbooks");
+                  return;
+                }
+                if (item.nodeId) {
+                  setFocusedMistakeTarget({
+                    kind: "practice",
+                    id: item.nodeId,
+                    label: pick(item.titleZh, item.titleEn),
+                  });
+                  setTargetMistakeViewMode("due");
+                  onChangeTab?.("mistakes");
+                  return;
+                }
+                if (item.subjectCode) {
+                  setTargetTextbookSelection({
+                    textbookId: null,
+                    chapterId: null,
+                    subjectCode: item.subjectCode,
+                    autoOpenReader: false,
+                  });
+                  onChangeTab?.("textbooks");
+                  return;
+                }
+                onChangeTab?.("mistakes");
+              }}
               onOpenTextbookChapter={({ textbookId, chapterId, subjectCode }) => {
                 setTargetTextbookSelection({
                   textbookId: textbookId ?? null,
