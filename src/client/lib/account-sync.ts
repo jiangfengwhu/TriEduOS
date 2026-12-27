@@ -30,10 +30,6 @@ function generateTabId(): string {
 
 const CURRENT_TAB_ID = generateTabId();
 
-export function getCurrentTabId(): string {
-  return CURRENT_TAB_ID;
-}
-
 export function isValidAccountSyncMessage(raw: unknown): raw is AccountSyncMessage {
   if (!raw || typeof raw !== "object") return false;
   const msg = raw as Record<string, unknown>;

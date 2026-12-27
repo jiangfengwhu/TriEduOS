@@ -14,12 +14,6 @@ export interface BktParameters {
   pSlip: number;
 }
 
-export interface BktState extends BktParameters {
-  pKnow: number;
-  attempts: number;
-  correctCount: number;
-}
-
 export const DEFAULT_BKT_PARAMS: BktParameters = {
   pInit: 0.25,
   pTransit: 0.15,
