@@ -34,6 +34,7 @@ import {
 } from "@/components/ui/prompt-input";
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
+import { InlineTextAssistTrigger } from "@/features/agent/InlineTextAssistTrigger";
 import { formatParentDate, useParentSandboxWriteGuard } from "./shared";
 
 export interface ParentMessagesViewProps {
@@ -383,7 +384,15 @@ export function ParentMessagesView({
                     />
                   </PromptInputBody>
                   <PromptInputFooter>
-                    <PromptInputTools>
+                    <PromptInputTools className="flex-wrap gap-2">
+                      <InlineTextAssistTrigger
+                        role="parent"
+                        scenario="parent_message"
+                        value={draft}
+                        onChange={setDraft}
+                        contextHint={`学生 ${activeChild.displayName} 的家长致 ${selectedTeacher.displayName} 老师（${selectedTeacher.className}）的家校私信`}
+                        testIdPrefix="parent-direct-msg-assist"
+                      />
                       <span className="text-xs text-ink-muted">
                         关于 {activeChild.displayName} 的家校私信
                       </span>
