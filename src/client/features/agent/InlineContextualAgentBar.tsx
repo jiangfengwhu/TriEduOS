@@ -10,7 +10,6 @@ import {
   Sparkles,
 } from "lucide-react";
 import type {
-  AIProviderId,
   AgentContextPayload,
   AgentFocusedEntity,
   AgentPendingActionItem,
@@ -32,15 +31,12 @@ import {
   invokeAgentCardToolApi,
   loadClientAISettings,
   openAISettingsModal,
-  saveClientAISettings,
   streamAgentRunEventsApi,
 } from "@/api";
 import { StreamAIChatError, streamContextualAIChat, useIsSandbox } from "@/core";
 import { Bubble, BubbleContent, BubbleGroup } from "@/components/ui/bubble";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import {
   MessageScroller,
   MessageScrollerButton,
@@ -99,7 +95,6 @@ interface InlineAIErrorState {
 }
 
 type InlineAIErrorKind = "exam-locked" | "quota-byok" | "scope-conflict" | "generic";
-type ExternalBYOKProvider = Exclude<AIProviderId, "mock">;
 
 export const AGENT_WORKSPACE_ACTION_EVENT = "trieduos:agent-workspace-action";
 
@@ -111,17 +106,6 @@ export interface AgentWorkspaceActionEventDetail {
   label: string;
   payload: Record<string, unknown>;
 }
-
-const BYOK_PROVIDER_OPTIONS: Array<{
-  id: ExternalBYOKProvider;
-  label: string;
-  defaultModel: string;
-}> = [
-  { id: "openai", label: "OpenAI", defaultModel: "gpt-4o-mini" },
-  { id: "gemini", label: "Google Gemini", defaultModel: "gemini-2.0-flash" },
-  { id: "anthropic", label: "Anthropic Claude", defaultModel: "claude-3-5-sonnet-latest" },
-  { id: "custom", label: "自定义兼容接口", defaultModel: "gpt-4o-mini" },
-];
 
 export function isSessionStudentScopeConflictError(err: InlineAIErrorState): boolean {
   const code = (err.code ?? "").toUpperCase();
@@ -239,11 +223,6 @@ export function InlineContextualAgentBar({
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [status, setStatus] = useState<"ready" | "submitted" | "streaming" | "error">("ready");
   const [errorState, setErrorState] = useState<InlineAIErrorState | null>(null);
-  const [byokFormOpen, setByokFormOpen] = useState(false);
-  const [byokProvider, setByokProvider] = useState<ExternalBYOKProvider>("openai");
-  const [byokApiKey, setByokApiKey] = useState("");
-  const [byokBaseUrl, setByokBaseUrl] = useState("");
-  const [byokModel, setByokModel] = useState("gpt-4o-mini");
   const [sessionId, setSessionId] = useState<string | undefined>(undefined);
   const [traceSteps, setTraceSteps] = useState<AgentRunStepItem[]>(initialTraceSteps);
   const [resultCards, setResultCards] = useState<AgentResultCard[]>(initialResultCards);
@@ -292,7 +271,6 @@ export function InlineContextualAgentBar({
       setErrorState(null);
       setDraft("");
       setLastPrompt("");
-      setByokFormOpen(false);
       setInvokingActionId(null);
       setStatus("ready");
     }
@@ -312,17 +290,8 @@ export function InlineContextualAgentBar({
   }, []);
 
   const openByokRecovery = useCallback(() => {
-    const saved = loadClientAISettings(userId);
-    const active: ExternalBYOKProvider =
-      saved.activeProvider === "mock" ? "openai" : saved.activeProvider;
-    const cfg = saved.providers[active];
-    setByokProvider(active);
-    setByokApiKey(cfg?.apiKey ?? "");
-    setByokBaseUrl(cfg?.baseUrl ?? "");
-    setByokModel(cfg?.model || "gpt-4o-mini");
-    setByokFormOpen((prev) => !prev);
     openAISettingsModal("personal");
-  }, [userId]);
+  }, []);
 
   const buildAgentContextPayload = useCallback((): AgentContextPayload => {
     return {
@@ -380,7 +349,6 @@ export function InlineContextualAgentBar({
       setTurns((prev) => [...prev, userTurn, { id: assistantId, role: "assistant", content: "" }]);
       setDraft("");
       setErrorState(null);
-      setByokFormOpen(false);
       setExpanded(true);
       setStatus("streaming");
 
@@ -613,32 +581,6 @@ export function InlineContextualAgentBar({
       userId,
     ],
   );
-
-  const handleSaveByokAndRetry = useCallback(() => {
-    const trimmedKey = byokApiKey.trim();
-    if (!trimmedKey) return;
-    const saved = loadClientAISettings(userId);
-    saveClientAISettings(
-      {
-        activeProvider: byokProvider,
-        providers: {
-          ...saved.providers,
-          [byokProvider]: {
-            apiKey: trimmedKey,
-            model: byokModel.trim() || "gpt-4o-mini",
-            baseUrl: byokBaseUrl.trim(),
-          },
-        },
-      },
-      userId,
-    );
-    setByokFormOpen(false);
-    setErrorState(null);
-    const retryText = lastPrompt || draft.trim();
-    if (retryText) {
-      void handleSend(retryText);
-    }
-  }, [byokApiKey, byokBaseUrl, byokModel, byokProvider, draft, handleSend, lastPrompt, userId]);
 
   const resumeRunEventStream = useCallback(
     async (runId: string, afterSeq: number) => {
@@ -999,7 +941,6 @@ export function InlineContextualAgentBar({
                   setResultCards([]);
                   setPendingActions([]);
                   setErrorState(null);
-                  setByokFormOpen(false);
                   setInvokingActionId(null);
                 }}
               >
@@ -1193,7 +1134,7 @@ export function InlineContextualAgentBar({
                       onClick={openByokRecovery}
                     >
                       <KeyRound className="size-3.5" />
-                      <span>{byokFormOpen ? "收起密钥配置" : "配置个人 BYOK 密钥"}</span>
+                      <span>配置个人 BYOK 密钥</span>
                     </Button>
                     {lastPrompt ? (
                       <Button
@@ -1234,97 +1175,6 @@ export function InlineContextualAgentBar({
                   </>
                 )}
               </div>
-
-              {errorKind === "quota-byok" && byokFormOpen ? (
-                <div
-                  data-testid="inline-ai-byok-form"
-                  className="space-y-2.5 rounded-sm border border-line-soft bg-paper-shade/40 p-3"
-                >
-                  <p className="text-xs text-ink-muted">
-                    个人 API Key 仅保存在当前浏览器会话（sessionStorage），退出登录或关闭标签页后自动清除，请求时将自动附带 X-AI-BYOK 恢复流式辅导。
-                  </p>
-                  <div className="grid gap-2 sm:grid-cols-2">
-                    <div className="space-y-1">
-                      <Label htmlFor={`byok-provider-${role}`} className="text-xs">
-                        服务商
-                      </Label>
-                      <select
-                        id={`byok-provider-${role}`}
-                        value={byokProvider}
-                        onChange={(e) => {
-                          const next = e.target.value as ExternalBYOKProvider;
-                          setByokProvider(next);
-                          const opt = BYOK_PROVIDER_OPTIONS.find((item) => item.id === next);
-                          if (opt) setByokModel(opt.defaultModel);
-                        }}
-                        className="h-8 w-full rounded-sm border border-line bg-paper px-2 text-xs text-ink"
-                      >
-                        {BYOK_PROVIDER_OPTIONS.map((opt) => (
-                          <option key={opt.id} value={opt.id}>
-                            {opt.label}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="space-y-1">
-                      <Label htmlFor={`byok-model-${role}`} className="text-xs">
-                        模型名称（可选）
-                      </Label>
-                      <Input
-                        id={`byok-model-${role}`}
-                        value={byokModel}
-                        onChange={(e) => setByokModel(e.target.value)}
-                        placeholder="gpt-4o-mini"
-                        className="h-8 text-xs"
-                      />
-                    </div>
-                    <div className="space-y-1 sm:col-span-2">
-                      <Label htmlFor={`byok-key-${role}`} className="text-xs">
-                        个人 API Key
-                      </Label>
-                      <Input
-                        id={`byok-key-${role}`}
-                        type="password"
-                        autoComplete="off"
-                        value={byokApiKey}
-                        onChange={(e) => setByokApiKey(e.target.value)}
-                        placeholder="sk-..."
-                        className="h-8 text-xs"
-                      />
-                    </div>
-                    <div className="space-y-1 sm:col-span-2">
-                      <Label htmlFor={`byok-baseurl-${role}`} className="text-xs">
-                        自定义 Base URL（可选）
-                      </Label>
-                      <Input
-                        id={`byok-baseurl-${role}`}
-                        value={byokBaseUrl}
-                        onChange={(e) => setByokBaseUrl(e.target.value)}
-                        placeholder="https://api.openai.com/v1"
-                        className="h-8 text-xs"
-                      />
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Button
-                      type="button"
-                      size="sm"
-                      disabled={!byokApiKey.trim()}
-                      onClick={handleSaveByokAndRetry}
-                    >
-                      保存会话密钥并重试
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => setByokFormOpen(false)}
-                    >
-                      取消
-                    </Button>
-                  </div>
-                </div>
-              ) : null}
             </div>
           ) : null}
 

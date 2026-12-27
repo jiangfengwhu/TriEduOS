@@ -41,7 +41,7 @@ describe("新版认证页（AuthScreen）、全局外壳（AppShell）与嵌入�
     expect(src).toContain("Notebook");
   });
 
-  it("AppShell 提供侧边活页导航、密度切换、双主题切换、⌘K 快捷命令、功能开关抽屉与个人 AI 设置", () => {
+  it("AppShell 提供侧边活页导航、账号菜单密度与双主题切换、按角色隔离顶栏、⌘K 快捷命令与全局个人 AI 设置", () => {
     const src = readFeature("shell/AppShell.tsx");
 
     const requiredTestIds = [
@@ -51,7 +51,6 @@ describe("新版认证页（AuthScreen）、全局外壳（AppShell）与嵌入�
       'data-testid="app-shell-account-menu"',
       'data-testid="app-shell-header"',
       'data-testid="app-shell-command-trigger"',
-      'data-testid="app-shell-flags-trigger"',
       'data-testid="app-shell-theme-toggle"',
       'data-testid="app-shell-main"',
     ];
@@ -59,14 +58,17 @@ describe("新版认证页（AuthScreen）、全局外壳（AppShell）与嵌入�
       expect(src, `AppShell 缺少语义标识: ${id}`).toContain(id);
     }
 
-    // 排版密度、快捷键、只读沙盒横幅、个人 AI 弹窗
+    // 排版密度、快捷键、只读沙盒横幅、全局个人 AI 弹窗与事件监听
     expect(src).toContain('value: "calm"');
     expect(src).toContain('value: "default"');
     expect(src).toContain('value: "compact"');
     expect(src).toContain("CommandDialog");
     expect(src).toContain("PersonalAISettingsDialog");
+    expect(src).toContain("OPEN_AI_SETTINGS_EVENT");
     expect(src).toContain("SANDBOX_READ_ONLY");
-    expect(src).toContain("useFeatureFlags");
+    // Wave 56B：下线空转功能开关抽屉与侧栏重复书桌偏好组
+    expect(src).not.toContain('data-testid="app-shell-flags-trigger"');
+    expect(src).not.toContain("useFeatureFlags");
     expect(src).not.toContain("backdrop-blur");
   });
 

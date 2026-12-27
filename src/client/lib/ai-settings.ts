@@ -61,9 +61,9 @@ const VALID_PROVIDERS: ReadonlySet<AIProviderId> = new Set([
 
 export const DEFAULT_PROVIDER_MODELS: Record<Exclude<AIProviderId, "mock">, string> = {
   openai: "gpt-4o-mini",
-  gemini: "gemini-2.0-flash",
+  gemini: "gemini-2.5-flash",
   anthropic: "claude-3-5-sonnet-latest",
-  custom: "gpt-4o-mini",
+  custom: "deepseek-chat",
 };
 
 export function createDefaultAISettings(): ClientAISettings {

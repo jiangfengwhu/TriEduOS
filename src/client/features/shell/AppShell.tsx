@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import {
   BookOpen,
   Bot,
@@ -11,19 +11,14 @@ import {
   LogOut,
   Moon,
   RefreshCw,
-  Search,
   SlidersHorizontal,
   Sun,
   Trash2,
   Users,
 } from "lucide-react";
 import type { AuthUser, SavedAccountItem, WorkspaceRole } from "@shared/types";
+import { OPEN_AI_SETTINGS_EVENT, type AISettingsModalTab } from "@/api";
 import {
-  clearStoredFeatureFlagOverrides,
-  FEATURE_FLAG_METADATA,
-  getToggleableFeatureFlagKeysForRole,
-  setStoredFeatureFlagOverride,
-  useFeatureFlags,
   useIsSandbox,
   useSandbox,
   useTheme,
@@ -54,13 +49,6 @@ import {
 import { Seal } from "@/components/ui/seal";
 import { Separator } from "@/components/ui/separator";
 import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet";
-import {
   Sidebar,
   SidebarContent,
   SidebarFooter,
@@ -79,7 +67,6 @@ import {
   SidebarTrigger,
 } from "@/components/ui/sidebar";
 import { Stamp } from "@/components/ui/stamp";
-import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 
 const PersonalAISettingsDialog = lazy(() =>
@@ -140,6 +127,13 @@ const DENSITY_OPTIONS: Array<{ value: VisualDensity; label: string; hint: string
   { value: "compact", label: "紧凑", hint: "一屏容纳更多教务信息" },
 ];
 
+export function shouldShowTopbarStaffControls(
+  role: WorkspaceRole,
+  userRole?: AuthUser["role"] | string | null,
+): boolean {
+  return role === "teacher" || userRole === "admin";
+}
+
 function getInitials(name: string): string {
   const trimmed = name.trim();
   if (!trimmed) return "U";
@@ -168,15 +162,9 @@ export function AppShell({
   const isSandbox = useIsSandbox();
   const { onUpgradeToAuth } = useSandbox();
   const [commandOpen, setCommandOpen] = useState(false);
-  const [flagsOpen, setFlagsOpen] = useState(false);
   const [aiSettingsOpen, setAiSettingsOpen] = useState(false);
 
-  const effectiveFlagRole = user.role === "admin" ? "admin" : role;
-  const featureFlags = useFeatureFlags(effectiveFlagRole, user.id);
-  const toggleableKeys = useMemo(
-    () => getToggleableFeatureFlagKeysForRole(effectiveFlagRole),
-    [effectiveFlagRole],
-  );
+  const showTopbarStaffControls = shouldShowTopbarStaffControls(role, user.role);
 
   // Global ⌘K / Ctrl+K shortcut
   useEffect(() => {
@@ -188,6 +176,19 @@ export function AppShell({
     }
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
+  }, []);
+
+  // Global OPEN_AI_SETTINGS_EVENT listener (trieduos:open-ai-settings)
+  useEffect(() => {
+    function handleOpenAISettings(event: Event) {
+      const customEvent = event as CustomEvent<{ tab?: AISettingsModalTab }>;
+      const tab = customEvent.detail?.tab ?? "personal";
+      if (tab === "personal") {
+        setAiSettingsOpen(true);
+      }
+    }
+    window.addEventListener(OPEN_AI_SETTINGS_EVENT, handleOpenAISettings);
+    return () => window.removeEventListener(OPEN_AI_SETTINGS_EVENT, handleOpenAISettings);
   }, []);
 
   const activeNav = navItems.find((item) => item.id === activeTab) ?? navItems[0];
@@ -249,43 +250,6 @@ export function AppShell({
                     ))}
                   </SidebarMenu>
                 </nav>
-              </SidebarGroupContent>
-            </SidebarGroup>
-
-            <SidebarSeparator />
-
-            <SidebarGroup>
-              <SidebarGroupLabel>书桌偏好</SidebarGroupLabel>
-              <SidebarGroupContent>
-                <SidebarMenu>
-                  <SidebarMenuItem>
-                    <SidebarMenuButton
-                      tooltip="快捷命令面板 (⌘K)"
-                      onClick={() => setCommandOpen(true)}
-                    >
-                      <Search className="size-4" />
-                      <span>快捷命令 (⌘K)</span>
-                    </SidebarMenuButton>
-                  </SidebarMenuItem>
-                  <SidebarMenuItem>
-                    <SidebarMenuButton
-                      tooltip="渐进式功能开关"
-                      onClick={() => setFlagsOpen(true)}
-                    >
-                      <SlidersHorizontal className="size-4" />
-                      <span>功能开关抽屉</span>
-                    </SidebarMenuButton>
-                  </SidebarMenuItem>
-                  <SidebarMenuItem>
-                    <SidebarMenuButton
-                      tooltip="个人 BYOK AI 配置"
-                      onClick={() => setAiSettingsOpen(true)}
-                    >
-                      <Bot className="size-4" />
-                      <span>个人 AI 配置</span>
-                    </SidebarMenuButton>
-                  </SidebarMenuItem>
-                </SidebarMenu>
               </SidebarGroupContent>
             </SidebarGroup>
           </SidebarContent>
@@ -363,6 +327,39 @@ export function AppShell({
                 )}
 
                 <DropdownMenuSeparator />
+                <DropdownMenuLabel className="text-xs text-ink-muted">
+                  纸面与排版偏好
+                </DropdownMenuLabel>
+                <DropdownMenuItem
+                  data-testid="app-shell-theme-toggle"
+                  onSelect={() => setTheme(theme === "dark" ? "light" : "dark")}
+                >
+                  {theme === "dark" ? <Sun className="size-4" /> : <Moon className="size-4" />}
+                  <span>切换为{theme === "dark" ? "日间暖纸" : "夜间暖炭"}模式</span>
+                </DropdownMenuItem>
+                {DENSITY_OPTIONS.map((opt) => (
+                  <DropdownMenuItem
+                    key={opt.value}
+                    data-testid={`app-shell-density-${opt.value}`}
+                    className="flex items-center justify-between gap-2"
+                    onSelect={() => setDensity(opt.value)}
+                  >
+                    <div className="flex items-center gap-2">
+                      <SlidersHorizontal className="size-3.5 text-ink-muted" />
+                      <span>排版密度：{opt.label}</span>
+                    </div>
+                    {density === opt.value ? <Check className="size-4 text-green" /> : null}
+                  </DropdownMenuItem>
+                ))}
+                <DropdownMenuItem
+                  data-testid="app-shell-account-ai-settings"
+                  onSelect={() => setAiSettingsOpen(true)}
+                >
+                  <Bot className="size-4" />
+                  <span>个人 AI 配置与配额</span>
+                </DropdownMenuItem>
+
+                <DropdownMenuSeparator />
                 <DropdownMenuItem onSelect={onLogout}>
                   <LogOut className="size-4" />
                   <span>退出当前账号</span>
@@ -413,83 +410,43 @@ export function AppShell({
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                {/* ⌘K Trigger */}
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  data-testid="app-shell-command-trigger"
-                  onClick={() => setCommandOpen(true)}
-                  aria-label="打开快捷命令面板"
-                >
-                  <CommandIcon className="size-3.5" />
-                  <span className="hidden sm:inline">快捷命令</span>
-                  <kbd className="rounded bg-paper-shade px-1.5 py-0.5 font-mono text-xs text-ink-muted">
-                    ⌘K
-                  </kbd>
-                </Button>
+                {showTopbarStaffControls ? (
+                  <>
+                    {/* ⌘K Trigger (Teacher / Admin only) */}
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      data-testid="app-shell-command-trigger"
+                      onClick={() => setCommandOpen(true)}
+                      aria-label="打开快捷命令面板"
+                    >
+                      <CommandIcon className="size-3.5" />
+                      <span className="hidden sm:inline">快捷命令</span>
+                      <kbd className="rounded bg-paper-shade px-1.5 py-0.5 font-mono text-xs text-ink-muted">
+                        ⌘K
+                      </kbd>
+                    </Button>
 
-                {/* Density Switcher */}
-                <div
-                  className="hidden items-center gap-1 rounded-sm border border-line-soft bg-paper-shade/60 p-0.5 md:flex"
-                  role="group"
-                  aria-label="排版密度切换"
-                >
-                  {DENSITY_OPTIONS.map((opt) => (
-                    <Tooltip key={opt.value}>
+                    {/* Topbar Personal AI Settings Trigger (Teacher / Admin only) */}
+                    <Tooltip>
                       <TooltipTrigger asChild>
                         <Button
                           type="button"
+                          variant="outline"
                           size="sm"
-                          variant={density === opt.value ? "secondary" : "ghost"}
-                          className="h-7 px-2.5 text-xs"
-                          onClick={() => setDensity(opt.value)}
+                          data-testid="app-shell-topbar-ai-settings"
+                          onClick={() => setAiSettingsOpen(true)}
+                          aria-label="打开个人 BYOK AI 配置"
                         >
-                          {opt.label}
+                          <Bot className="size-4" />
+                          <span className="hidden lg:inline">个人 AI</span>
                         </Button>
                       </TooltipTrigger>
-                      <TooltipContent>{opt.hint}</TooltipContent>
+                      <TooltipContent>个人 BYOK AI 配置与配额</TooltipContent>
                     </Tooltip>
-                  ))}
-                </div>
-
-                {/* Feature Flags Drawer Button */}
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      data-testid="app-shell-flags-trigger"
-                      onClick={() => setFlagsOpen(true)}
-                      aria-label="打开渐进式功能开关抽屉"
-                    >
-                      <SlidersHorizontal className="size-4" />
-                      <span className="hidden lg:inline">功能开关</span>
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent>渐进式披露高级教学模块</TooltipContent>
-                </Tooltip>
-
-                {/* Theme Toggle */}
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      data-testid="app-shell-theme-toggle"
-                      onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
-                      aria-label={theme === "dark" ? "切换到日间暖纸模式" : "切换到夜间暖炭模式"}
-                    >
-                      {theme === "dark" ? <Sun className="size-4" /> : <Moon className="size-4" />}
-                      <span className="hidden sm:inline">
-                        {theme === "dark" ? "暖纸" : "暖炭"}
-                      </span>
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent>切换日间暖纸 / 夜间暖炭纸面</TooltipContent>
-                </Tooltip>
+                  </>
+                ) : null}
 
                 {onRefresh ? (
                   <Tooltip>
@@ -581,7 +538,7 @@ export function AppShell({
           description={
             commandGroups && commandGroups.length > 0
               ? "搜索班级、学生、作业、高频教务动作、活页栏目或排版偏好"
-              : "快速切换活页栏目、主题纸面、排版密度或打开功能开关"
+              : "快速切换活页栏目、主题纸面、排版密度或个人 AI 配置"
           }
         >
           <CommandInput
@@ -672,15 +629,6 @@ export function AppShell({
               <CommandItem
                 onSelect={() => {
                   setCommandOpen(false);
-                  setFlagsOpen(true);
-                }}
-              >
-                <SlidersHorizontal className="size-4" />
-                <span>打开渐进式功能开关抽屉</span>
-              </CommandItem>
-              <CommandItem
-                onSelect={() => {
-                  setCommandOpen(false);
                   setAiSettingsOpen(true);
                 }}
               >
@@ -690,62 +638,6 @@ export function AppShell({
             </CommandGroup>
           </CommandList>
         </CommandDialog>
-
-        {/* Progressive Feature Flags Sheet Drawer */}
-        <Sheet open={flagsOpen} onOpenChange={setFlagsOpen}>
-          <SheetContent side="right" className="w-full overflow-y-auto sm:max-w-md">
-            <SheetHeader>
-              <SheetTitle>渐进式功能开关</SheetTitle>
-              <SheetDescription>
-                默认仅展开高频核心模块，保持书桌舒朗克制；按需开启以下进阶教研或学习工具。
-              </SheetDescription>
-            </SheetHeader>
-
-            <div className="mt-6 flex flex-col gap-4 px-1">
-              {toggleableKeys.length === 0 ? (
-                <p className="text-sm text-ink-muted">当前角色暂无可单独切换的进阶开关。</p>
-              ) : (
-                toggleableKeys.map((key) => {
-                  const meta = FEATURE_FLAG_METADATA[key];
-                  const enabled = Boolean(featureFlags[key]);
-                  return (
-                    <div
-                      key={key}
-                      className="flex items-start justify-between gap-4 border-b border-line-soft pb-3.5"
-                    >
-                      <div className="space-y-0.5">
-                        <p className="font-hand text-sm font-bold text-ink">
-                          {meta?.titleZh ?? key}
-                        </p>
-                        <p className="text-xs leading-relaxed text-ink-muted">
-                          {meta?.descriptionZh ?? "按需启用此扩展模块。"}
-                        </p>
-                      </div>
-                      <Switch
-                        checked={enabled}
-                        aria-label={`切换 ${meta?.titleZh ?? key}`}
-                        onCheckedChange={(checked) =>
-                          setStoredFeatureFlagOverride(key, checked, user.id)
-                        }
-                      />
-                    </div>
-                  );
-                })
-              )}
-
-              <div className="pt-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => clearStoredFeatureFlagOverrides(user.id)}
-                >
-                  恢复默认推荐配置
-                </Button>
-              </div>
-            </div>
-          </SheetContent>
-        </Sheet>
 
         {/* Global Personal BYOK AI Settings Dialog */}
         {aiSettingsOpen ? (

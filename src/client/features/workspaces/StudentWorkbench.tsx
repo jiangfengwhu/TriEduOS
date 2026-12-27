@@ -12,6 +12,7 @@ import {
   fetchStudentEncouragements,
   fetchStudentHub,
   markNotificationReadApi,
+  openAISettingsModal,
 } from "@/api";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -23,7 +24,6 @@ import {
 } from "@/features/student/StudentOverviewView";
 import {
   JoinClassDialog,
-  StudentSettingsDialog,
   type StudentTabId,
   type TutorLaunchContext,
 } from "@/features/student/shared";
@@ -124,7 +124,6 @@ export function StudentWorkbench({
   );
   const [tutorLaunchCtx, setTutorLaunchCtx] = useState<TutorLaunchContext | null>(null);
   const [joinClassOpen, setJoinClassOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
 
   const loadStudentData = useCallback(async () => {
     const [hubRes, encRes, notifRes] = await Promise.allSettled([
@@ -314,7 +313,7 @@ export function StudentWorkbench({
             announcements={effectiveAnnouncements}
             encouragements={encouragements}
             onOpenJoinClass={() => setJoinClassOpen(true)}
-            onOpenSettings={() => setSettingsOpen(true)}
+            onOpenSettings={() => openAISettingsModal("personal")}
             onRefreshHub={handleRefreshAll}
           />
         ) : (
@@ -329,7 +328,7 @@ export function StudentWorkbench({
             onOpenMistakeReview={handleOpenMistakeReview}
             onLaunchTutor={handleLaunchTutor}
             onOpenJoinClass={() => setJoinClassOpen(true)}
-            onOpenSettings={() => setSettingsOpen(true)}
+            onOpenSettings={() => openAISettingsModal("personal")}
             onRefreshHub={handleRefreshAll}
           />
         )}
@@ -340,13 +339,6 @@ export function StudentWorkbench({
         open={joinClassOpen}
         onOpenChange={setJoinClassOpen}
         onJoined={handleRefreshAll}
-      />
-
-      {/* 全局个人 BYOK AI 配置弹窗 */}
-      <StudentSettingsDialog
-        open={settingsOpen}
-        onOpenChange={setSettingsOpen}
-        userId={workspace?.currentUser?.id ?? "student-local"}
       />
     </div>
   );

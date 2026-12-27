@@ -23,14 +23,14 @@ import {
   fetchObservabilityErrorGroupDetailApi,
   fetchObservabilityErrorGroupsApi,
   fetchSchoolAISettings,
+  isBrowserConfigured,
   listRecycleBin,
   loadClientAISettings,
+  openAISettingsModal,
   permanentDeleteRecycleBinItem,
   purgeExpiredRecycleBin,
   restoreRecycleBinItem,
-  saveClientAISettings,
   saveSchoolAISettings,
-  testAIConnection,
   testSchoolAISettings,
   updateObservabilityErrorGroupStatusApi,
   type AIQuotaPolicy,
@@ -104,6 +104,11 @@ import {
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { formatShortDate, useSandboxWriteGuard } from "./shared";
+import {
+  AI_SETTINGS_UPDATED_EVENT,
+  BYOK_PROVIDERS,
+  getDefaultModelForProvider,
+} from "../shell/PersonalAISettingsDialog";
 
 export interface TeacherSystemSettingsViewProps {
   userId: string;
@@ -1418,12 +1423,8 @@ export function TeacherSystemSettingsView({
   const { guardWrite } = useSandboxWriteGuard();
   const isAdmin = userRole === "admin";
 
-  // Personal BYOK
-  const [byokProvider, setByokProvider] = useState<ExternalProvider>("openai");
-  const [byokModel, setByokModel] = useState("gpt-4o-mini");
-  const [byokApiKey, setByokApiKey] = useState("");
-  const [byokBaseUrl, setByokBaseUrl] = useState("");
-  const [testingByok, setTestingByok] = useState(false);
+  // Personal BYOK read-only summary (managed via global PersonalAISettingsDialog)
+  const [personalByok, setPersonalByok] = useState(() => loadClientAISettings(userId));
 
   // School AI settings (Admin)
   const [schoolAI, setSchoolAI] = useState<SchoolAISettingsView | null>(null);
@@ -1444,14 +1445,14 @@ export function TeacherSystemSettingsView({
   const [openErrorsTotal, setOpenErrorsTotal] = useState<number>(0);
 
   useEffect(() => {
-    const saved = loadClientAISettings(userId);
-    const active: ExternalProvider =
-      saved.activeProvider === "mock" ? "openai" : saved.activeProvider;
-    setByokProvider(active);
-    const cfg = saved.providers[active];
-    setByokModel(cfg?.model || "gpt-4o-mini");
-    setByokApiKey(cfg?.apiKey || "");
-    setByokBaseUrl(cfg?.baseUrl || "");
+    const refreshPersonalByok = () => {
+      setPersonalByok(loadClientAISettings(userId));
+    };
+    refreshPersonalByok();
+    window.addEventListener(AI_SETTINGS_UPDATED_EVENT, refreshPersonalByok);
+    return () => {
+      window.removeEventListener(AI_SETTINGS_UPDATED_EVENT, refreshPersonalByok);
+    };
   }, [userId]);
 
   const loadSystemData = useCallback(async () => {
@@ -1494,45 +1495,14 @@ export function TeacherSystemSettingsView({
     void loadSystemData();
   }, [loadSystemData]);
 
-  const handleSavePersonalByok = () => {
-    const current = loadClientAISettings(userId);
-    const next = {
-      ...current,
-      activeProvider: byokProvider,
-      providers: {
-        ...current.providers,
-        [byokProvider]: {
-          apiKey: byokApiKey.trim(),
-          model: byokModel.trim(),
-          baseUrl: byokBaseUrl.trim(),
-        },
-      },
-    };
-    saveClientAISettings(next, userId);
-    toast.success(`已保存个人 BYOK 模型配置（${byokProvider} / ${byokModel}）`);
-  };
-
-  const handleTestPersonalByok = async () => {
-    if (!guardWrite("测试个人 AI 引擎连通性")) return;
-    setTestingByok(true);
-    try {
-      const res = await testAIConnection({
-        provider: byokProvider,
-        model: byokModel.trim() || undefined,
-        apiKey: byokApiKey.trim() || undefined,
-        baseUrl: byokBaseUrl.trim() || undefined,
-      });
-      if (res.ok) {
-        toast.success(`连通性测试通过（延迟 ${res.latencyMs ?? 0}ms）`);
-      } else {
-        toast.error(res.error || "连通性测试未通过");
-      }
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "测试失败");
-    } finally {
-      setTestingByok(false);
-    }
-  };
+  const activePersonalProvider: ExternalProvider =
+    personalByok.activeProvider === "mock" ? "openai" : personalByok.activeProvider;
+  const activePersonalConfig = personalByok.providers[activePersonalProvider];
+  const activePersonalProviderLabel =
+    BYOK_PROVIDERS.find((p) => p.id === activePersonalProvider)?.label ?? activePersonalProvider;
+  const activePersonalModel =
+    activePersonalConfig?.model?.trim() || getDefaultModelForProvider(activePersonalProvider);
+  const personalByokConfigured = isBrowserConfigured(activePersonalProvider, personalByok);
 
   const handleSaveSchoolAI = async () => {
     if (!isAdmin || !guardWrite("保存学校级 AI 配置")) return;
@@ -1648,73 +1618,70 @@ export function TeacherSystemSettingsView({
         {/* BYOK 与学校 AI 配置 */}
         <TabsContent value="ai-settings" className="mt-4">
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-            <Paper stock="paper" seed="byok-personal-paper" className="space-y-4 p-5">
-              <div className="flex items-center justify-between">
+            <Paper
+              stock="paper"
+              seed="byok-personal-paper"
+              data-testid="teacher-personal-byok-summary"
+              className="space-y-4 p-5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="flex items-center gap-1.5 font-hand text-lg font-bold text-ink">
                   <Bot className="size-5 text-ink-you" />
                   <span>个人浏览器 BYOK 配置</span>
                 </h3>
-                <Badge variant="outline">仅存本地浏览器</Badge>
+                <Badge variant={personalByokConfigured ? "secondary" : "outline"}>
+                  {personalByokConfigured ? "已配置个人通道" : "未配置 · 使用学校通道"}
+                </Badge>
               </div>
-              <div className="grid gap-3">
-                <div className="grid gap-1.5">
-                  <Label>模型提供商</Label>
-                  <Select
-                    value={byokProvider}
-                    onValueChange={(v) => {
-                      const p = v as Exclude<AIProviderId, "mock">;
-                      setByokProvider(p);
-                      const spec = PROVIDERS.find((x) => x.id === p);
-                      if (spec) setByokModel(spec.defaultModel);
-                    }}
-                  >
-                    <SelectTrigger>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {PROVIDERS.map((p) => (
-                        <SelectItem key={p.id} value={p.id}>{p.label}</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+              <p className="text-xs leading-relaxed text-ink-muted">
+                个人 AI 密钥已统一收口至全局配置弹窗，按当前账号隔离保存在本机浏览器中，不写入学校公共配置。
+              </p>
+              <div className="space-y-2 rounded-sm border border-line-soft bg-paper-shade/40 p-3.5 text-sm">
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-xs text-ink-muted">当前模型提供商</span>
+                  <span className="font-hand font-bold text-ink">
+                    {activePersonalProviderLabel}
+                  </span>
                 </div>
-                <div className="grid gap-1.5">
-                  <Label htmlFor="byok-model">模型名称</Label>
-                  <Input id="byok-model" value={byokModel} onChange={(e) => setByokModel(e.target.value)} />
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-xs text-ink-muted">当前默认模型</span>
+                  <span className="font-mono text-xs text-ink">{activePersonalModel}</span>
                 </div>
-                <div className="grid gap-1.5">
-                  <Label htmlFor="byok-key">API Key（留空则优先使用学校配置）</Label>
-                  <Input
-                    id="byok-key"
-                    type="password"
-                    value={byokApiKey}
-                    onChange={(e) => setByokApiKey(e.target.value)}
-                    placeholder="sk-..."
-                  />
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-xs text-ink-muted">个人 API Key</span>
+                  <span className="text-xs text-ink">
+                    {activePersonalConfig?.apiKey?.trim()
+                      ? "已配置（仅存本机浏览器）"
+                      : "未填写（自动使用学校默认 AI 通道）"}
+                  </span>
                 </div>
-                <div className="grid gap-1.5">
-                  <Label htmlFor="byok-url">自定义 Base URL（选填）</Label>
-                  <Input
-                    id="byok-url"
-                    value={byokBaseUrl}
-                    onChange={(e) => setByokBaseUrl(e.target.value)}
-                    placeholder="https://api.deepseek.com/v1"
-                  />
-                </div>
+                {activePersonalProvider === "custom" && activePersonalConfig?.baseUrl?.trim() ? (
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-xs text-ink-muted">自定义 Base URL</span>
+                    <span className="truncate font-mono text-xs text-ink">
+                      {activePersonalConfig.baseUrl.trim()}
+                    </span>
+                  </div>
+                ) : null}
+                {myQuota ? (
+                  <div className="flex items-center justify-between gap-3 border-t border-line-soft pt-2">
+                    <span className="text-xs text-ink-muted">今日学校配额</span>
+                    <span className="text-xs text-ink">
+                      已用 {myQuota.todayPlatformTokens ?? 0} Tokens
+                      {myQuota.unlimited ? " · 不限额" : ` / 上限 ${myQuota.dailyTokenLimit} Tokens`}
+                    </span>
+                  </div>
+                ) : null}
               </div>
               <div className="flex flex-wrap items-center gap-2 pt-1">
-                <Button type="button" size="sm" onClick={handleSavePersonalByok}>
-                  保存个人配置
-                </Button>
                 <Button
                   type="button"
                   size="sm"
-                  variant="outline"
-                  disabled={testingByok}
-                  onClick={() => void handleTestPersonalByok()}
+                  data-testid="teacher-manage-personal-ai-btn"
+                  onClick={() => openAISettingsModal("personal")}
                 >
-                  <CheckCircle2 className="size-3.5" />
-                  <span>{testingByok ? "检测中..." : "测试连通性"}</span>
+                  <KeyRound className="size-3.5" />
+                  <span>管理个人 AI 配置</span>
                 </Button>
               </div>
             </Paper>
