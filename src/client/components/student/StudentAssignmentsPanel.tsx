@@ -259,7 +259,7 @@ export function StudentAssignmentsPanel({
   const [showWrittenFormula, setShowWrittenFormula] = useState(false);
   const [writtenFormulaDraft, setWrittenFormulaDraft] = useState("");
   const [writtenViewMode, setWrittenViewMode] = useState<"edit" | "preview">("edit");
-  const featureFlags = useFeatureFlags("student");
+  const featureFlags = useFeatureFlags("student", currentUserId);
   const [stemDrawerOpen, setStemDrawerOpen] = useState(false);
   const writtenTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const writtenSelectionRef = useRef<{ start: number; end: number }>({ start: 0, end: 0 });

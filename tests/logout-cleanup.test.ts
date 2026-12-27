@@ -21,12 +21,19 @@ import {
   AI_SETTINGS_STORAGE_KEY,
   clearSensitiveClientStorage,
   clearSensitiveClientStorageForUser,
+  FEATURE_FLAGS_STORAGE_KEY,
+  FEATURE_FLAGS_STORAGE_KEY_PREFIX,
   isSensitiveKeyForUser,
   isSensitiveLocalStorageKey,
   PARENT_WEEKLY_CHECKLIST_KEY_PREFIX,
   PENDING_JOIN_CODE_SESSION_KEY,
   STUDENT_DRAFT_KEY_PREFIX,
 } from "../src/client/lib/logout-cleanup";
+import {
+  buildFeatureFlagsStorageKey,
+  getFeatureFlags,
+  setFeatureFlagOverrides,
+} from "../src/client/lib/featureFlags";
 
 function createMemoryStorage(initial: Record<string, string> = {}): Storage {
   const store = new Map<string, string>(Object.entries(initial));
@@ -447,6 +454,72 @@ describe("logout-cleanup: shared-device privacy cleanup on sign-out", () => {
       expect(agentProviderSource).toContain("isChatDraftCancelledForUser");
       expect(tutorPanelSource).toContain("draftWriterRef.current?.cancel()");
       expect(tutorPanelSource).toContain("isChatDraftCancelledForKey");
+    });
+  });
+
+  describe("feature flag storage and runtime cache cleanup on sign-out", () => {
+    it("classifies legacy global key and per-user feature flag keys as sensitive and clears them on full sign-out", () => {
+      const userAKey = buildFeatureFlagsStorageKey("usr_teacher_a")!;
+      const userBKey = buildFeatureFlagsStorageKey("usr_teacher_b")!;
+
+      expect(isSensitiveLocalStorageKey(FEATURE_FLAGS_STORAGE_KEY)).toBe(true);
+      expect(isSensitiveLocalStorageKey(userAKey)).toBe(true);
+      expect(isSensitiveKeyForUser(userAKey, "usr_teacher_a")).toBe(true);
+      expect(isSensitiveKeyForUser(userBKey, "usr_teacher_a")).toBe(false);
+      expect(isSensitiveKeyForUser(`${FEATURE_FLAGS_STORAGE_KEY_PREFIX}usr_teacher_a1`, "usr_teacher_a")).toBe(false);
+
+      const local = createMemoryStorage({
+        [FEATURE_FLAGS_STORAGE_KEY]: JSON.stringify({ enableOerJsonImport: true }),
+        [userAKey]: JSON.stringify({ enableOerJsonImport: true }),
+        [userBKey]: JSON.stringify({ enableSchoolAutoSchedule: true }),
+        trieduos_locale: "zh-CN",
+        trieduos_theme: "light",
+      });
+
+      setFeatureFlagOverrides({ enableOerJsonImport: true });
+      expect(getFeatureFlags("teacher").enableOerJsonImport).toBe(true);
+
+      const result = clearSensitiveClientStorage({
+        localStorage: local,
+        sessionStorage: createMemoryStorage(),
+      });
+
+      expect(local.getItem(FEATURE_FLAGS_STORAGE_KEY)).toBeNull();
+      expect(local.getItem(userAKey)).toBeNull();
+      expect(local.getItem(userBKey)).toBeNull();
+      expect(result.removedLocalKeys).toEqual(
+        expect.arrayContaining([FEATURE_FLAGS_STORAGE_KEY, userAKey, userBKey]),
+      );
+      // In-memory runtime overrides are also cleared
+      expect(getFeatureFlags("teacher").enableOerJsonImport).toBe(false);
+      // Non-sensitive UI preferences remain intact
+      expect(local.getItem("trieduos_locale")).toBe("zh-CN");
+      expect(local.getItem("trieduos_theme")).toBe("light");
+    });
+
+    it("clears only departing user feature flag key and legacy global key on per-user sign-out while preserving other accounts", () => {
+      const userAKey = buildFeatureFlagsStorageKey("usr_a")!;
+      const userBKey = buildFeatureFlagsStorageKey("usr_b")!;
+      const local = createMemoryStorage({
+        [FEATURE_FLAGS_STORAGE_KEY]: JSON.stringify({ enableOerJsonImport: true }),
+        [userAKey]: JSON.stringify({ enableOerJsonImport: true }),
+        [userBKey]: JSON.stringify({ enableParentTextbooksNav: true }),
+        trieduos_theme: "dark",
+      });
+
+      const result = clearSensitiveClientStorageForUser("usr_a", {
+        localStorage: local,
+        sessionStorage: createMemoryStorage(),
+      });
+
+      expect(local.getItem(userAKey)).toBeNull();
+      expect(local.getItem(FEATURE_FLAGS_STORAGE_KEY)).toBeNull();
+      expect(local.getItem(userBKey)).not.toBeNull();
+      expect(local.getItem("trieduos_theme")).toBe("dark");
+      expect(result.removedLocalKeys).toEqual(
+        expect.arrayContaining([userAKey, FEATURE_FLAGS_STORAGE_KEY]),
+      );
+      expect(result.removedLocalKeys).not.toContain(userBKey);
     });
   });
 });

@@ -56,6 +56,7 @@ import {
   type LocalizedErrorInfo,
 } from "./lib/errors";
 import { setErrorReporterContext } from "./lib/errorReporter";
+import { setActiveFeatureFlagUserId } from "./lib/featureFlags";
 import {
   clearInFlightRequests,
   isMessagingTabActiveForRole,
@@ -363,6 +364,11 @@ function TriEduOSAppInner() {
       document.documentElement.dataset.role = role;
     }
   }, [role]);
+
+  // Sync active user ID to per-user feature flag store
+  useEffect(() => {
+    setActiveFeatureFlagUserId(authUser?.id ?? null);
+  }, [authUser?.id]);
 
   // Sync non-sensitive observability context (role, activeTab, route, locale — never PII/tokens)
   useEffect(() => {
@@ -1127,7 +1133,9 @@ function TriEduOSAppInner() {
     item?: NotificationItem,
   ) {
     if (targetView === "ai_assistant") return;
-    const nav = resolveNotificationNavigation(role, targetView, childStudentId, item);
+    const nav = resolveNotificationNavigation(role, targetView, childStudentId, item, {
+      userId: authUser?.id,
+    });
     if (role === "parent" && nav.childStudentId) {
       setSelectedChildId(nav.childStudentId);
     }
