@@ -115,7 +115,7 @@ func TestContract_NewWriteToolsHaveWorkspacePrefillTargets(t *testing.T) {
 		"collect_questions_to_bank":       {tab: "grading", formKey: "question_bank_collect"},
 		"create_teacher_comment_template": {tab: "grading", formKey: "comment_template"},
 		"update_class_gradebook_weights":  {tab: "gradebook", formKey: "gradebook_weights"},
-		"acknowledge_parent_announcement": {tab: "communication", formKey: "announcement_ack"},
+		"acknowledge_parent_announcement": {tab: "attendance", formKey: "announcement_ack"},
 	}
 
 	for name, want := range expected {
@@ -179,6 +179,72 @@ func TestContract_MapPendingActionRowDeserializesWorkspaceTarget(t *testing.T) {
 	legacy := mapPendingActionRow(row)
 	if legacy.WorkspaceTarget != nil {
 		t.Fatalf("expected nil WorkspaceTarget for legacy NULL column, got %+v", legacy.WorkspaceTarget)
+	}
+	if len(legacy.RefreshDomains) == 0 || legacy.RefreshDomains[0] != "gradebook" {
+		t.Fatalf("expected mapPendingActionRow to derive RefreshDomains=[gradebook] for legacy row, got %+v", legacy.RefreshDomains)
+	}
+
+	// Legacy serialized PendingActionItem JSON without refreshDomains must deserialize cleanly
+	legacyJSON := `{"id":"agact_legacy_1","runId":"agrun_1","sessionId":"agsess_1","stepSeq":1,"schoolId":"sch_1","actorUserId":"usr_1","actorRole":"teacher","toolName":"create_class_assignment","toolCallId":"tc_1","riskLevel":"write","title":"t","summary":"s","impactSummary":"i","paramsSnapshot":{},"editableFields":[],"editedParams":null,"idempotencyKey":"k","status":"pending","expiresAt":"2099-01-01T00:00:00Z","decidedBy":null,"decidedAt":null,"confirmedAt":null,"executedAt":null,"result":null,"errorMessage":null,"createdAt":"2026-12-26T00:00:00Z","updatedAt":"2026-12-26T00:00:00Z"}`
+	var parsedLegacy PendingActionItem
+	if err := json.Unmarshal([]byte(legacyJSON), &parsedLegacy); err != nil {
+		t.Fatalf("expected legacy PendingActionItem JSON without refreshDomains to unmarshal cleanly: %v", err)
+	}
+	if parsedLegacy.RefreshDomains != nil {
+		t.Fatalf("expected nil RefreshDomains for legacy JSON without field, got %+v", parsedLegacy.RefreshDomains)
+	}
+}
+
+func TestContract_AllConfirmableWriteToolsDeclareRefreshDomains(t *testing.T) {
+	reg := NewDefaultToolRegistry()
+	writeArgs := map[string]any{
+		"classId":               "cls_1",
+		"studentId":             "stu_1",
+		"assignmentId":          "asg_1",
+		"submissionId":          "sub_1",
+		"announcementId":        "ann_1",
+		"requestId":             "lv_1",
+		"mistakeId":             "mst_1",
+		"markAllRead":           true,
+		"records":               []any{map[string]any{"studentId": "stu_1", "status": "present"}},
+		"weights":               map[string]any{"homework": 50, "exam": 50},
+		"missingCategoryPolicy": "normalize",
+	}
+
+	if len(toolEditableFieldWhitelist) != 20 {
+		t.Fatalf("expected 20 tools in toolEditableFieldWhitelist, got %d", len(toolEditableFieldWhitelist))
+	}
+	if len(toolWorkspacePrefillTargets) != 12 {
+		t.Fatalf("expected 12 tools in toolWorkspacePrefillTargets, got %d", len(toolWorkspacePrefillTargets))
+	}
+
+	confirmableCount := 0
+	for _, tool := range reg.ListAll() {
+		decision := EvaluateHitlPolicy(tool, writeArgs)
+		if !decision.RequiresConfirmation {
+			continue
+		}
+		confirmableCount++
+		if len(decision.RefreshDomains) == 0 {
+			t.Errorf("confirmable tool %q is missing RefreshDomains in EvaluateHitlPolicy", tool.Name)
+		}
+		if len(BuildWorkspaceRefreshDomains(tool.Name)) == 0 {
+			t.Errorf("confirmable tool %q is missing entry in toolWorkspaceRefreshDomains", tool.Name)
+		}
+	}
+
+	if confirmableCount != len(toolEditableFieldWhitelist) {
+		t.Fatalf("expected %d confirmable write tools in registry, got %d", len(toolEditableFieldWhitelist), confirmableCount)
+	}
+
+	for toolName := range toolEditableFieldWhitelist {
+		if len(BuildWorkspaceRefreshDomains(toolName)) == 0 {
+			t.Errorf("whitelisted HITL write tool %q missing non-empty RefreshDomains", toolName)
+		}
+	}
+
+	if target := BuildWorkspacePrefillTarget("acknowledge_parent_announcement"); target == nil || target.Tab != "attendance" || target.FormKey != "announcement_ack" {
+		t.Fatalf("expected acknowledge_parent_announcement target tab=attendance formKey=announcement_ack, got %+v", target)
 	}
 }
 

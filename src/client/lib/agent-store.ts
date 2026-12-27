@@ -825,7 +825,28 @@ export type AgentWorkspaceRefreshDomain =
   | "announcements"
   | "assignments"
   | "mistakes"
-  | "messages";
+  | "messages"
+  | "lesson_plans"
+  | "gradebook"
+  | "behavior"
+  | "notifications"
+  | "question_bank"
+  | "comment_templates";
+
+export const VALID_WORKSPACE_REFRESH_DOMAINS: ReadonlySet<AgentWorkspaceRefreshDomain> = new Set<AgentWorkspaceRefreshDomain>([
+  "attendance",
+  "leaves",
+  "announcements",
+  "assignments",
+  "mistakes",
+  "messages",
+  "lesson_plans",
+  "gradebook",
+  "behavior",
+  "notifications",
+  "question_bank",
+  "comment_templates",
+]);
 
 export const AGENT_WORKSPACE_REFRESH_EVENT = "trieduos:agent-workspace-refresh";
 
@@ -845,32 +866,68 @@ export function isTerminalPendingActionStatus(
 }
 
 /**
- * 将 HITL 工具名映射到受影响的主工作区刷新域，用于确认落库后触发对应面板静默刷新。
+ * 优先解析服务端下发的 refreshDomains（校验并去重），若为空则回退至本地工具名兜底映射。
+ */
+export function normalizeWorkspaceRefreshDomains(
+  serverDomains?: readonly string[] | null,
+  fallbackToolName?: string,
+): AgentWorkspaceRefreshDomain[] {
+  if (Array.isArray(serverDomains) && serverDomains.length > 0) {
+    const normalized: AgentWorkspaceRefreshDomain[] = [];
+    const seen = new Set<AgentWorkspaceRefreshDomain>();
+    for (const raw of serverDomains) {
+      if (typeof raw !== "string") continue;
+      const trimmed = raw.trim() as AgentWorkspaceRefreshDomain;
+      if (VALID_WORKSPACE_REFRESH_DOMAINS.has(trimmed) && !seen.has(trimmed)) {
+        seen.add(trimmed);
+        normalized.push(trimmed);
+      }
+    }
+    if (normalized.length > 0) {
+      return normalized;
+    }
+  }
+  return fallbackToolName ? resolveWorkspaceRefreshDomains(fallbackToolName) : [];
+}
+
+/**
+ * 将 HITL 工具名映射到受影响的主工作区刷新域，作为历史记录或未下发 refreshDomains 时的兜底映射。
  */
 export function resolveWorkspaceRefreshDomains(
   toolName: string,
 ): AgentWorkspaceRefreshDomain[] {
   switch (toolName.trim()) {
     case "review_leave_request":
-    case "submit_leave_request":
-    case "cancel_leave_request":
+    case "create_parent_leave_request":
     case "record_class_attendance":
-    case "record_timetable_override":
+    case "create_timetable_date_override":
       return ["attendance", "leaves"];
     case "publish_announcement":
     case "remind_unread_parents":
     case "acknowledge_parent_announcement":
       return ["announcements"];
+    case "create_class_assignment":
     case "grade_assignment_submission":
     case "remind_missing_submissions":
-    case "create_and_publish_assignment":
       return ["assignments"];
     case "add_student_mistake":
-    case "submit_mistake_review":
-    case "update_mistake_mastery":
+    case "schedule_mistake_review":
       return ["mistakes"];
     case "send_home_school_message":
+    case "send_batch_parent_messages":
       return ["messages"];
+    case "create_and_save_lesson_plan":
+      return ["lesson_plans"];
+    case "update_class_gradebook_weights":
+      return ["gradebook"];
+    case "award_class_behavior":
+      return ["behavior"];
+    case "list_and_ack_notifications":
+      return ["notifications"];
+    case "collect_questions_to_bank":
+      return ["question_bank"];
+    case "create_teacher_comment_template":
+      return ["comment_templates"];
     default:
       return [];
   }
@@ -1016,7 +1073,7 @@ const TAG_LIST_FIELD_NAMES = new Set([
 const DATE_FIELD_NAMES = new Set(["recordDate", "attendanceDate", "startDate", "endDate"]);
 const DATETIME_FIELD_NAMES = new Set(["dueAt", "publishAt"]);
 
-const FALLBACK_WORKSPACE_TARGETS: Record<string, HitlWorkspacePrefillTarget> = {
+export const FALLBACK_WORKSPACE_TARGETS: Record<string, HitlWorkspacePrefillTarget> = {
   create_and_save_lesson_plan: {
     tab: "lesson-prep",
     formKey: "lesson_plan",
@@ -1071,6 +1128,34 @@ const FALLBACK_WORKSPACE_TARGETS: Record<string, HitlWorkspacePrefillTarget> = {
     formKey: "student_mistake",
     labelZh: "错题本录入",
     labelEn: "Mistake Notebook Form",
+    supportsDraft: true,
+  },
+  collect_questions_to_bank: {
+    tab: "grading",
+    formKey: "question_bank_collect",
+    labelZh: "校本题库收录",
+    labelEn: "School Question Bank",
+    supportsDraft: true,
+  },
+  create_teacher_comment_template: {
+    tab: "grading",
+    formKey: "comment_template",
+    labelZh: "高频评语模板库",
+    labelEn: "Comment Templates",
+    supportsDraft: true,
+  },
+  update_class_gradebook_weights: {
+    tab: "gradebook",
+    formKey: "gradebook_weights",
+    labelZh: "成绩册权重配置",
+    labelEn: "Gradebook Weights",
+    supportsDraft: true,
+  },
+  acknowledge_parent_announcement: {
+    tab: "attendance",
+    formKey: "announcement_ack",
+    labelZh: "学校公告回执",
+    labelEn: "Announcement Receipt",
     supportsDraft: true,
   },
 };

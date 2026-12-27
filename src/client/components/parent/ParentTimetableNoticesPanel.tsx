@@ -213,7 +213,8 @@ export function ParentTimetableNoticesPanel({
     sourceId: "parent-timetable-notices",
     contextLayer: null,
     targetTab: "attendance",
-    formKeys: ["leave_request"],
+    formKeys: ["leave_request", "announcement_ack"],
+    isReady: Boolean(hub),
     captureSnapshot: () => ({
       leaveModalOpen,
       leaveType,
@@ -221,6 +222,7 @@ export function ParentTimetableNoticesPanel({
       endDate,
       reason,
       selectedLeaveClassId,
+      highlightedEntityId,
     }),
     restoreSnapshot: (snap) => {
       setLeaveModalOpen(snap.leaveModalOpen);
@@ -229,8 +231,29 @@ export function ParentTimetableNoticesPanel({
       setEndDate(snap.endDate);
       setReason(snap.reason);
       setSelectedLeaveClassId(snap.selectedLeaveClassId);
+      setHighlightedEntityId(snap.highlightedEntityId);
     },
-    onApplyDraft: (values) => {
+    onApplyDraft: (values, meta) => {
+      if (meta.formKey === "announcement_ack") {
+        const annId =
+          typeof values.announcementId === "string" ? values.announcementId.trim() : "";
+        const targetAnnId =
+          annId ||
+          hub?.announcements.find((a) => !a.acknowledgedByMe && !localAckMap[a.id])?.id ||
+          hub?.announcements[0]?.id ||
+          "";
+        if (!targetAnnId) {
+          return false;
+        }
+        setHighlightedEntityId(targetAnnId);
+        window.setTimeout(() => {
+          safeScrollIntoView(document.getElementById(`parent-announcement-${targetAnnId}`), {
+            behavior: "smooth",
+            block: "center",
+          });
+        }, 80);
+        return true;
+      }
       setLeaveModalOpen(true);
       if (values.leaveType === "sick" || values.leaveType === "personal") {
         setLeaveType(values.leaveType);

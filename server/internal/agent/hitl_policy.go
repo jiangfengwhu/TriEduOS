@@ -18,6 +18,7 @@ type HitlPolicyDecision struct {
 	EditableFields       []EditableField
 	ImpactSummary        string
 	WorkspaceTarget      *WorkspacePrefillTarget
+	RefreshDomains       []string
 }
 
 var toolEditableFieldWhitelist = map[string][]string{
@@ -496,9 +497,46 @@ var toolWorkspacePrefillTargets = map[string]WorkspacePrefillTarget{
 		LabelZh: "成绩册权重配置", LabelEn: "Gradebook Weights", SupportsDraft: true,
 	},
 	"acknowledge_parent_announcement": {
-		Tab: "communication", FormKey: "announcement_ack",
+		Tab: "attendance", FormKey: "announcement_ack",
 		LabelZh: "学校公告回执", LabelEn: "Announcement Receipt", SupportsDraft: true,
 	},
+}
+
+// toolWorkspaceRefreshDomains is the single source of truth mapping every HITL write tool
+// to the frontend workspace refresh domains that should silently reload upon execution.
+var toolWorkspaceRefreshDomains = map[string][]string{
+	"publish_announcement":            {"announcements"},
+	"remind_unread_parents":           {"announcements"},
+	"acknowledge_parent_announcement": {"announcements"},
+	"create_class_assignment":         {"assignments"},
+	"grade_assignment_submission":     {"assignments"},
+	"remind_missing_submissions":      {"assignments"},
+	"record_class_attendance":         {"attendance", "leaves"},
+	"review_leave_request":            {"attendance", "leaves"},
+	"create_parent_leave_request":     {"attendance", "leaves"},
+	"create_timetable_date_override":  {"attendance", "leaves"},
+	"send_home_school_message":        {"messages"},
+	"send_batch_parent_messages":      {"messages"},
+	"list_and_ack_notifications":      {"notifications"},
+	"schedule_mistake_review":         {"mistakes"},
+	"add_student_mistake":             {"mistakes"},
+	"create_and_save_lesson_plan":     {"lesson_plans"},
+	"collect_questions_to_bank":       {"question_bank"},
+	"create_teacher_comment_template": {"comment_templates"},
+	"update_class_gradebook_weights":  {"gradebook"},
+	"award_class_behavior":            {"behavior"},
+}
+
+// BuildWorkspaceRefreshDomains returns a copy of the workspace refresh domains
+// associated with the given HITL write tool, or nil if none are declared.
+func BuildWorkspaceRefreshDomains(toolName string) []string {
+	domains, ok := toolWorkspaceRefreshDomains[strings.TrimSpace(toolName)]
+	if !ok || len(domains) == 0 {
+		return nil
+	}
+	copied := make([]string, len(domains))
+	copy(copied, domains)
+	return copied
 }
 
 // BuildWorkspacePrefillTarget returns optional main-workspace prefill target metadata
@@ -805,10 +843,12 @@ func EvaluateHitlPolicy(tool *ToolDefinition, args map[string]any) HitlPolicyDec
 	var editable []EditableField
 	var impact string
 	var wsTarget *WorkspacePrefillTarget
+	var refreshDomains []string
 	if requiresConf {
 		editable = BuildEditableFields(tool)
 		impact = BuildImpactSummary(tool, args, effectiveRisk)
 		wsTarget = BuildWorkspacePrefillTarget(tool.Name)
+		refreshDomains = BuildWorkspaceRefreshDomains(tool.Name)
 	}
 
 	return HitlPolicyDecision{
@@ -818,6 +858,7 @@ func EvaluateHitlPolicy(tool *ToolDefinition, args map[string]any) HitlPolicyDec
 		EditableFields:       editable,
 		ImpactSummary:        impact,
 		WorkspaceTarget:      wsTarget,
+		RefreshDomains:       refreshDomains,
 	}
 }
 

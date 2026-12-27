@@ -26,6 +26,7 @@ import type {
   StudentBehaviorTotal,
 } from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
+import { useAgentWorkspaceRefresh } from "../../agent/useWorkspaceDraftConsumer";
 import {
   awardClassroomBehavior,
   createBehaviorRule,
@@ -525,6 +526,16 @@ export function ClassroomToolkitDrawer({
       }
     }
   }, [open, classId, loadBehaviorSummary, loadStudyGroups, initialStudyGroups]);
+
+  useAgentWorkspaceRefresh(
+    ["behavior"],
+    () => {
+      if (classId) {
+        void loadBehaviorSummary();
+      }
+    },
+    Boolean(open && classId),
+  );
 
   const validStudentIdSet = useMemo(
     () => new Set(students.map((s) => s.studentId)),

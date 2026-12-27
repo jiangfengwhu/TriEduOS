@@ -20,7 +20,10 @@ import type {
   HomeSchoolContactParent,
   SchoolClassSummary,
 } from "../../../shared/types";
-import { useWorkspaceDraftConsumer } from "../../agent/useWorkspaceDraftConsumer";
+import {
+  useAgentWorkspaceRefresh,
+  useWorkspaceDraftConsumer,
+} from "../../agent/useWorkspaceDraftConsumer";
 import { AiPrefillBanner } from "../agent/AiPrefillBanner";
 import { InlineContextualAgentBar } from "../agent/InlineContextualAgentBar";
 import { InlineAIPolishTextarea } from "../common/InlineAIPolishTextarea";
@@ -533,6 +536,10 @@ export function TeacherMessagesPanel({
   }, [selectedClassId, activeStudentId, activeParentId, loadContacts, loadMessages]);
 
   useVisibilityPolling(syncSilent, 15_000, true);
+
+  useAgentWorkspaceRefresh(["messages"], () => {
+    syncSilent();
+  });
 
   const relationshipLabel = (rel: "mother" | "father" | "guardian") => {
     if (rel === "mother") return t.parent.relMother;

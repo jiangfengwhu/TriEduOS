@@ -44,7 +44,10 @@ import type {
   StorageObjectSummary,
   TextbookDocumentItem,
 } from "../../../shared/types";
-import { useWorkspaceDraftConsumer } from "../../agent/useWorkspaceDraftConsumer";
+import {
+  useAgentWorkspaceRefresh,
+  useWorkspaceDraftConsumer,
+} from "../../agent/useWorkspaceDraftConsumer";
 import { AiPrefillBanner } from "../agent/AiPrefillBanner";
 import { useI18n } from "../../i18n/context";
 import { getActiveProviderRequestConfig } from "../../lib/ai-settings";
@@ -653,6 +656,10 @@ export function LessonPrepStudio({
     void loadPlans(controller.signal);
     return () => controller.abort();
   }, [loadPlans]);
+
+  useAgentWorkspaceRefresh(["lesson_plans"], () => {
+    void loadPlans();
+  });
 
   // Fetch cached parse status for all available courseware materials
   useEffect(() => {

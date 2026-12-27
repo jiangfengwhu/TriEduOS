@@ -3388,6 +3388,7 @@ export interface AgentPendingActionItem {
   editableFields: AgentEditableField[];
   editedParams: Record<string, unknown> | null;
   workspaceTarget?: HitlWorkspacePrefillTarget | null;
+  refreshDomains?: string[] | null;
   idempotencyKey: string;
   status: AgentPendingActionStatus;
   expiresAt: string;
