@@ -75,6 +75,7 @@ import { safeScrollIntoView, useOverlayA11y } from "../../lib/motion";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { Dialog } from "../ui/Dialog";
 import { EmptyState } from "../ui/EmptyState";
+import { DividerRule, FolderTab, Paper, Stamp, StickyNote } from "../looseleaf";
 
 // Configure self-hosted PDF.js worker (bundled by Vite as a separate worker chunk).
 // Note: pdfjs-dist v5 initializes workerSrc to the bare specifier "pdf.worker.mjs",
@@ -2346,7 +2347,11 @@ export default function PdfAnnotatorViewer({
       panelClassName="k12-modal-enter relative flex h-[94vh] w-full max-w-[1440px] flex-col overflow-hidden rounded-[var(--ll-radius-sheet)] border border-[var(--ll-border-strong)] bg-[var(--ll-paper)] text-[var(--ll-ink)] shadow-[var(--ll-shadow-sheet)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2"
     >
       {/* Top Minimalist Looseleaf Study Toolbar */}
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--ll-border)] bg-[var(--ll-paper)] px-3 py-2 sm:px-4">
+      <Paper
+        variant="plain"
+        elevation="flat"
+        className="flex flex-wrap items-center justify-between gap-2 rounded-none border-0 border-b border-[var(--ll-border)] bg-[var(--ll-paper)] px-3 py-2 sm:px-4"
+      >
         <div className="flex min-w-0 items-center gap-2">
           {/* Mobile TOC button */}
           <button
@@ -2392,10 +2397,10 @@ export default function PdfAnnotatorViewer({
                   </span>
                 )}
                 {detail.document.isScanned && (
-                  <span className="inline-flex items-center gap-1 rounded bg-[var(--tone-warning-bg)] px-1.5 py-0.5 text-xs font-semibold text-[var(--tone-warning-ink)]">
+                  <Stamp tone="amber" className="gap-1">
                     <AlertTriangle className="h-3 w-3" />
                     {isEn ? "Scanned" : "扫描页"}
-                  </span>
+                  </Stamp>
                 )}
               </p>
             )}
@@ -2562,7 +2567,7 @@ export default function PdfAnnotatorViewer({
             <X className="h-4 w-4" />
           </button>
         </div>
-      </header>
+      </Paper>
 
       {error && (
         <div className="border-b border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-4 py-2 text-xs font-medium text-[var(--tone-danger-ink)]">
@@ -2619,17 +2624,23 @@ export default function PdfAnnotatorViewer({
 
           {/* Left Sidebar: PDF Bookmarks & Textbook Outline (Desktop, Collapsible) */}
           {leftSidebarOpen && (
-            <aside className="hidden min-h-0 flex-col border-r border-[var(--ll-border)] bg-[var(--ll-paper-2)] p-3 lg:col-span-3 lg:flex">
+            <Paper
+              variant="pad"
+              elevation="flat"
+              role="complementary"
+              className="hidden min-h-0 flex-col rounded-none border-0 border-r border-[var(--ll-border)] bg-[var(--ll-paper-2)] p-3 lg:col-span-3 lg:flex"
+            >
               <div className="mb-2 flex items-center justify-between">
                 <p className="text-xs font-bold text-[var(--ll-ink-muted)]">
                   {isEn ? "Outline & Bookmarks" : "目录与书签"}
                 </p>
-                <span className="font-mono text-xs text-[var(--ll-ink-muted)] tabular-nums">
+                <Stamp tone="ink" className="font-mono tabular-nums">
                   {activeOutlineItems.length}
-                </span>
+                </Stamp>
               </div>
+              <DividerRule className="mb-2" />
               <div className="min-h-0 flex-1">{renderOutlineContent(false)}</div>
-            </aside>
+            </Paper>
           )}
 
           {/* Center: Continuous Vertical Multi-Page PDF Reader OR Parsed Text/Slide Reader */}
@@ -2720,7 +2731,12 @@ export default function PdfAnnotatorViewer({
                               top: toolbarPos.topCss,
                               left: toolbarPos.leftCss,
                             }}
-                            className="ll-paper-slip absolute z-20 flex max-w-[92vw] -translate-x-1/2 flex-wrap items-center gap-1 rounded-[var(--ll-radius-sm)] border border-[var(--ll-border-strong)] bg-[var(--ll-paper)] px-2.5 py-1.5 shadow-[var(--ll-shadow-sheet)]"
+                            className="absolute z-20 max-w-[92vw] -translate-x-1/2"
+                          >
+                          <Paper
+                            variant="plain"
+                            elevation="slip"
+                            className="flex flex-wrap items-center gap-1 rounded-[var(--ll-radius-sm)] border border-[var(--ll-border-strong)] bg-[var(--ll-paper)] px-2.5 py-1.5 shadow-[var(--ll-shadow-sheet)]"
                           >
                             {(Object.keys(COLOR_STYLES) as AnnotationColor[]).map((c) => (
                               <button
@@ -2778,6 +2794,7 @@ export default function PdfAnnotatorViewer({
                             >
                               <X className="h-3.5 w-3.5" />
                             </button>
+                          </Paper>
                           </div>
                         );
                       }
@@ -2886,55 +2903,39 @@ export default function PdfAnnotatorViewer({
 
                 {/* Scope & Author Filters */}
                 <div className="flex flex-wrap items-center justify-between gap-1.5 text-xs">
-                  <div className="inline-flex rounded-lg bg-[var(--surface-muted)] p-0.5">
-                    <button
-                      type="button"
+                  <div className="inline-flex items-center gap-1">
+                    <FolderTab
+                      active={pageScope === "page"}
                       onClick={() => setPageScope("page")}
-                      className={`rounded-md px-2 py-0.5 font-medium transition ${
-                        pageScope === "page"
-                          ? "bg-[var(--surface-card)] text-[var(--role-soft-ink)] shadow-2xs"
-                          : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                      }`}
+                      className="px-2 py-0.5 text-xs"
                     >
                       {isEn ? "This Page" : "本页"}
-                    </button>
-                    <button
-                      type="button"
+                    </FolderTab>
+                    <FolderTab
+                      active={pageScope === "all"}
                       onClick={() => setPageScope("all")}
-                      className={`rounded-md px-2 py-0.5 font-medium transition ${
-                        pageScope === "all"
-                          ? "bg-[var(--surface-card)] text-[var(--role-soft-ink)] shadow-2xs"
-                          : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                      }`}
+                      className="px-2 py-0.5 text-xs"
                     >
                       {isEn ? "All" : "全书"} ({totalAnnotationsCount})
-                    </button>
+                    </FolderTab>
                   </div>
 
                   {currentUserId && (
-                    <div className="inline-flex rounded-lg bg-[var(--surface-muted)] p-0.5">
-                      <button
-                        type="button"
+                    <div className="inline-flex items-center gap-1">
+                      <FolderTab
+                        active={authorScope === "all"}
                         onClick={() => setAuthorScope("all")}
-                        className={`rounded-md px-2 py-0.5 font-medium transition ${
-                          authorScope === "all"
-                            ? "bg-[var(--surface-card)] text-[var(--role-soft-ink)] shadow-2xs"
-                            : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                        }`}
+                        className="px-2 py-0.5 text-xs"
                       >
                         {isEn ? "All" : "全部"}
-                      </button>
-                      <button
-                        type="button"
+                      </FolderTab>
+                      <FolderTab
+                        active={authorScope === "mine"}
                         onClick={() => setAuthorScope("mine")}
-                        className={`rounded-md px-2 py-0.5 font-medium transition ${
-                          authorScope === "mine"
-                            ? "bg-[var(--surface-card)] text-[var(--role-soft-ink)] shadow-2xs"
-                            : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                        }`}
+                        className="px-2 py-0.5 text-xs"
                       >
                         {isEn ? "Mine" : "仅看我的"}
-                      </button>
+                      </FolderTab>
                     </div>
                   )}
                 </div>
@@ -2997,11 +2998,15 @@ export default function PdfAnnotatorViewer({
                         ref={(el) => {
                           cardRefs.current[ann.id] = el;
                         }}
+                      >
+                      <StickyNote
+                        color={ann.color}
+                        tape={false}
                         onClick={() => handleFocusAnnotationCard(ann)}
-                        className={`relative cursor-pointer overflow-hidden rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-2.5 pl-3.5 text-xs transition ${
+                        className={`relative cursor-pointer overflow-hidden p-2.5 pl-3.5 text-xs transition ${
                           isActive
                             ? "ring-2 ring-[var(--role-primary)]"
-                            : "hover:bg-[var(--surface-muted)]/60"
+                            : "hover:opacity-95"
                         }`}
                       >
                         <span
@@ -3010,9 +3015,9 @@ export default function PdfAnnotatorViewer({
                         />
                         <div className="mb-1 flex items-center justify-between gap-2 text-xs text-[var(--ink-muted)]">
                           <div className="flex items-center gap-1.5">
-                            <span className="rounded bg-[var(--surface-muted)] px-1.5 py-0.5 font-mono font-semibold text-[var(--ink-secondary)] tabular-nums">
+                            <Stamp tone="ink" className="font-mono tabular-nums">
                               P{ann.pageNumber}
-                            </span>
+                            </Stamp>
                             <span className="font-medium text-[var(--ink-muted)]">
                               {isEn ? style.labelEn : style.labelZh}
                             </span>
@@ -3065,6 +3070,7 @@ export default function PdfAnnotatorViewer({
                             )}
                           </div>
                         </div>
+                      </StickyNote>
                       </div>
                     );
                   })
@@ -3159,11 +3165,11 @@ export default function PdfAnnotatorViewer({
                   {isEn ? "Save Selection to Mistake Notebook" : "收录摘录到错题本"}
                 </h3>
               </div>
-              <span className="rounded-full bg-[var(--role-soft)] px-2.5 py-0.5 text-xs font-semibold text-[var(--role-soft-ink)]">
+              <Stamp tone="blue">
                 {isEn
                   ? `Page ${mistakeModalDraft.pageNumber}`
                   : `第 ${mistakeModalDraft.pageNumber} 页`}
-              </span>
+              </Stamp>
             </div>
 
             <div className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-2.5 text-xs text-[var(--ink-secondary)] line-clamp-3">

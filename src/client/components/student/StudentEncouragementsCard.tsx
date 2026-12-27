@@ -4,7 +4,7 @@ import type { StudentEncouragementsResponse } from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
 import { fetchStudentEncouragements } from "../../lib/api";
 import { formatLocalDateTime } from "../../lib/datetime";
-import { IndexCard, Stamp } from "../looseleaf";
+import { IndexCard, Stamp, StickyNote } from "../looseleaf";
 
 interface StudentEncouragementsCardProps {
   initialData?: StudentEncouragementsResponse | null;
@@ -115,10 +115,12 @@ export function StudentEncouragementsCard({ initialData }: StudentEncouragements
                 const teacherLabel = pick(item.teacherName, item.teacherNameEn || item.teacherName);
                 const latestNote = enc?.recentNotes?.[0];
                 return (
-                  <article
+                  <StickyNote
                     key={item.id}
+                    color="yellow"
+                    tape={false}
                     data-testid={`student-highlight-item-${item.id}`}
-                    className="ll-sticky rounded-lg border border-[var(--ll-sticky-yellow-border)] bg-[var(--ll-sticky-yellow)] p-3"
+                    className="p-3"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <Stamp tone="amber" className="tabular-nums">
@@ -169,7 +171,7 @@ export function StudentEncouragementsCard({ initialData }: StudentEncouragements
                         <span>{latestNote.note}</span>
                       </div>
                     )}
-                  </article>
+                  </StickyNote>
                 );
               })}
             </div>
@@ -181,15 +183,17 @@ export function StudentEncouragementsCard({ initialData }: StudentEncouragements
                 {t.parent.studentHighlightsFamilyNotesLabel}
               </p>
               {familyNotes.slice(0, 3).map((enc) => (
-                <div
+                <StickyNote
                   key={enc.id}
-                  className="ll-sticky rounded-lg border border-[var(--ll-sticky-yellow-border)] bg-[var(--ll-sticky-yellow)] px-3 py-2 text-xs text-[var(--ll-ink)]"
+                  color="yellow"
+                  tape={false}
+                  className="px-3 py-2 text-xs text-[var(--ll-ink)]"
                 >
                   <span className="font-semibold text-[var(--ll-pen)]">
                     {pick(enc.parentName, enc.parentNameEn || enc.parentName)}：
                   </span>
                   <span>{enc.note}</span>
-                </div>
+                </StickyNote>
               ))}
             </div>
           )}

@@ -87,7 +87,7 @@ import { EmptyState } from "../ui/EmptyState";
 import { FileUploadDropzone } from "../ui/FileUploadDropzone";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
 import { CardListSkeleton, ContentFadeIn } from "../ui/Skeleton";
-import { Stamp } from "../looseleaf";
+import { DividerRule, FolderTab, IndexCard, Paper, Stamp } from "../looseleaf";
 
 const LazyPdfAnnotatorViewer = lazy(() => import("./PdfAnnotatorViewer"));
 
@@ -377,8 +377,8 @@ export function TextbookLibraryPanel({
 
   const surfaceClass =
     role === "parent"
-      ? "ll-paper parent-editorial-card"
-      : "ll-paper k12-card-surface";
+      ? "parent-editorial-card"
+      : "k12-card-surface";
 
   useEffect(() => {
     if (!targetClassId && classes.length > 0) {
@@ -1339,7 +1339,7 @@ export function TextbookLibraryPanel({
   return (
     <div className="space-y-5">
       {/* Compact Role-Aware Looseleaf Paper Header */}
-      <div className={`${surfaceClass} p-5`}>
+      <Paper variant="plain" elevation="paper" className={`${surfaceClass} p-5`}>
         <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
           <div>
             <Stamp tone="green" className="gap-1.5">
@@ -1369,7 +1369,7 @@ export function TextbookLibraryPanel({
             </div>
           </div>
         </div>
-      </div>
+      </Paper>
 
       {feedback && (
         <div
@@ -1385,7 +1385,7 @@ export function TextbookLibraryPanel({
 
       {/* Bound Class Textbooks Banner (shown when current role has class bindings) */}
       {bindings.length > 0 && (
-        <div className={`${surfaceClass} p-4 sm:p-5`}>
+        <Paper variant="plain" elevation="paper" className={`${surfaceClass} p-4 sm:p-5`}>
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Link2 className="h-4 w-4 text-[var(--role-primary)]" />
@@ -1489,44 +1489,34 @@ export function TextbookLibraryPanel({
               );
             })}
           </div>
-        </div>
+        </Paper>
       )}
 
       {/* Compact Workbench Filter Bar (filters only the user's converged textbooks) */}
-      <div className={`${surfaceClass} space-y-3 p-4`}>
+      <Paper variant="plain" elevation="paper" className={`${surfaceClass} space-y-3 p-4`}>
         {workbenchSubjects.length > 1 && (
           <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              aria-pressed={workbenchSubjectFilter === ""}
+            <FolderTab
+              active={workbenchSubjectFilter === ""}
               onClick={() => setWorkbenchSubjectFilter("")}
-              className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
-                workbenchSubjectFilter === ""
-                  ? "border-[var(--role-primary)] bg-[var(--role-soft)] font-semibold text-[var(--role-soft-ink)]"
-                  : "border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-              }`}
             >
               {t.textbooks.allSubjects}
-            </button>
+            </FolderTab>
             {workbenchSubjects.map((subj) => {
               const active = workbenchSubjectFilter === subj.code;
               return (
-                <button
+                <FolderTab
                   key={subj.code}
-                  type="button"
-                  aria-pressed={active}
+                  active={active}
                   onClick={() => setWorkbenchSubjectFilter(active ? "" : subj.code)}
-                  className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
-                    active
-                      ? "border-[var(--role-primary)] bg-[var(--role-soft)] font-semibold text-[var(--role-soft-ink)]"
-                      : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                  }`}
+                  badge={
+                    <span className="text-xs text-[var(--ink-muted)] tabular-nums">
+                      {subj.count}
+                    </span>
+                  }
                 >
-                  <span>{isEn ? subj.en : subj.zh}</span>
-                  <span className="text-xs text-[var(--ink-muted)] tabular-nums">
-                    {subj.count}
-                  </span>
-                </button>
+                  {isEn ? subj.en : subj.zh}
+                </FolderTab>
               );
             })}
           </div>
@@ -1561,45 +1551,33 @@ export function TextbookLibraryPanel({
           </button>
 
           {/* Bookshelf / Compact List View Toggle */}
-          <div className="inline-flex rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-0.5">
-            <button
-              type="button"
+          <div className="inline-flex items-center gap-1">
+            <FolderTab
               data-testid="textbook-view-shelf"
-              aria-pressed={viewMode === "shelf"}
+              active={viewMode === "shelf"}
               onClick={() => setViewMode("shelf")}
-              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
-                viewMode === "shelf"
-                  ? "bg-[var(--surface-card)] text-[var(--ink-primary)] shadow-2xs"
-                  : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-              }`}
+              icon={<LayoutGrid className="h-3.5 w-3.5" />}
               title={isEn ? "Bookshelf card view" : "书架卡片视图"}
             >
-              <LayoutGrid className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">{isEn ? "Bookshelf" : "书架"}</span>
-            </button>
-            <button
-              type="button"
+            </FolderTab>
+            <FolderTab
               data-testid="textbook-view-list"
-              aria-pressed={viewMode === "list"}
+              active={viewMode === "list"}
               onClick={() => setViewMode("list")}
-              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
-                viewMode === "list"
-                  ? "bg-[var(--surface-card)] text-[var(--ink-primary)] shadow-2xs"
-                  : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-              }`}
+              icon={<List className="h-3.5 w-3.5" />}
               title={isEn ? "Compact list view" : "紧凑列表视图"}
             >
-              <List className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">{isEn ? "List" : "列表"}</span>
-            </button>
+            </FolderTab>
           </div>
         </div>
-      </div>
+      </Paper>
 
       {/* Main Split: Converged Role Workbench Bookshelf + Detail & Chapter Workflow Panel */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         {/* Left: Converged Workbench Bookshelf Grid or Compact List */}
-        <div className={`${surfaceClass} min-w-0 p-4 lg:col-span-6`}>
+        <Paper variant="plain" elevation="paper" className={`${surfaceClass} min-w-0 p-4 lg:col-span-6`}>
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-sm font-semibold text-[var(--ink-primary)]">
               {t.textbooks.workbenchListTitle}
@@ -1690,11 +1668,22 @@ export function TextbookLibraryPanel({
                     const isOpeningThis = openingReaderId === tb.id;
                     const isRemovingThis = shelfActionBusyId === tb.id;
 
+                    const cardRibbon =
+                      tb.subjectCode === "chinese"
+                        ? "red"
+                        : tb.subjectCode === "english" || tb.subjectCode === "biology" || tb.subjectCode === "chemistry"
+                          ? "green"
+                          : tb.subjectCode === "history" || tb.subjectCode === "art" || tb.subjectCode === "morality_politics"
+                            ? "amber"
+                            : "pen";
+
                     return (
-                      <article
+                      <IndexCard
                         key={tb.id}
+                        ribbon={cardRibbon}
+                        ruled={false}
                         data-testid={`workbench-textbook-card-${tb.id}`}
-                        className={`ll-index-card group relative flex flex-col justify-between overflow-hidden bg-[var(--ll-paper)] transition ${
+                        className={`group relative flex flex-col justify-between overflow-hidden bg-[var(--ll-paper)] transition [&>div:last-child]:flex [&>div:last-child]:flex-1 [&>div:last-child]:flex-col [&>div:last-child]:justify-between [&>div:last-child]:p-0 ${
                           selected
                             ? "border-[var(--role-primary)] ring-1 ring-[var(--role-primary)]/40"
                             : "border-[var(--ll-border)] hover:border-[var(--ll-border-strong)]"
@@ -1822,7 +1811,7 @@ export function TextbookLibraryPanel({
                             </button>
                           )}
                         </div>
-                      </article>
+                      </IndexCard>
                     );
                   })}
                 </div>
@@ -1934,10 +1923,11 @@ export function TextbookLibraryPanel({
               )}
             </ContentFadeIn>
           )}
-        </div>
+        </Paper>
 
         {/* Right: Detail & Hierarchical Chapter Tree */}
-        <div ref={detailRef} className={`${surfaceClass} min-w-0 p-5 lg:col-span-6`}>
+        <div ref={detailRef} className="min-w-0 lg:col-span-6">
+        <Paper variant="plain" elevation="paper" className={`${surfaceClass} min-w-0 p-5 lg:col-span-6`}>
           {detailError && (
             <div className="mb-4">
               <InlineErrorAlert
@@ -1984,19 +1974,19 @@ export function TextbookLibraryPanel({
           ) : (
             <ContentFadeIn className="space-y-5">
               {/* Metadata Header */}
-              <div className="border-b border-[var(--surface-border)] pb-4">
+              <div className="pb-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="rounded-full bg-[var(--role-soft)] px-2.5 py-0.5 text-xs font-semibold text-[var(--role-soft-ink)]">
+                    <Stamp tone="green">
                       {pick(detail.textbook.regionNameZh, detail.textbook.regionNameEn)}
-                    </span>
-                    <span className="rounded-full bg-[var(--surface-muted)] px-2.5 py-0.5 text-xs font-semibold text-[var(--ink-secondary)]">
+                    </Stamp>
+                    <Stamp tone="ink">
                       {formatSchoolSystem(detail.textbook.schoolSystem)}
-                    </span>
-                    <span className="rounded-full bg-[var(--tone-info-bg)] px-2.5 py-0.5 text-xs font-semibold text-[var(--tone-info-ink)]">
+                    </Stamp>
+                    <Stamp tone="blue">
                       {t.stages[detail.textbook.stage]} · {formatGrade(detail.textbook.gradeLevel)}{" "}
                       · {pick(detail.textbook.semester, detail.textbook.semesterEn)}
-                    </span>
+                    </Stamp>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
@@ -2053,6 +2043,7 @@ export function TextbookLibraryPanel({
                       : ""}
                   </div>
                 </div>
+                <DividerRule className="mt-4" />
 
                 <div className="mt-3 rounded-xl border border-[var(--role-border)] bg-[var(--role-soft)]/50 p-3 text-xs text-[var(--ink-primary)]">
                   <div className="flex items-center gap-1.5 font-semibold text-[var(--role-soft-ink)]">
@@ -2591,6 +2582,7 @@ export function TextbookLibraryPanel({
               </div>
             </ContentFadeIn>
           )}
+        </Paper>
         </div>
       </div>
 

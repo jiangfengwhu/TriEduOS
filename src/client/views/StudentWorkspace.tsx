@@ -1147,13 +1147,14 @@ export function StudentWorkspace({
                         .replace("{total}", String(motivational.totalGoal))}
                     </span>
                     {motivational.isGoalCompleted && (
-                      <span
+                      <Stamp
+                        tone="green"
                         data-testid="student-goal-completed-badge"
-                        className="inline-flex items-center gap-0.5 rounded-full bg-[var(--tone-success-bg)] px-2 py-0.5 text-xs font-semibold text-[var(--tone-success-ink)]"
+                        className="gap-0.5"
                       >
                         <Sparkles className="h-3 w-3" />
                         {locale === "en" ? "Goal met!" : "已达成"}
-                      </span>
+                      </Stamp>
                     )}
                   </p>
                 )}

@@ -8,6 +8,7 @@ import {
 } from "../../agent/GlobalAgentProvider";
 import { useI18n } from "../../i18n/context";
 import { InlineContextualAgentBar } from "../agent/InlineContextualAgentBar";
+import { DividerRule, Paper, Stamp, StickyNote } from "../looseleaf";
 
 const LazySocraticTutorPanel = lazy(() =>
   import("../student/SocraticTutorPanel").then((m) => ({
@@ -79,49 +80,64 @@ export function InlineReadingCompanionOverlay({
   }
 
   return (
-    <aside
+    <Paper
+      variant="plain"
+      elevation="slip"
       data-testid="inline-reading-companion-overlay"
       data-inline-contextual-ai="true"
       role="complementary"
       aria-label={isEn ? "Textbook Reading AI Companion" : "教材伴读 AI 助手"}
-      className="ll-paper-slip fixed top-14 right-3 bottom-3 z-[60] flex w-[min(430px,calc(100vw-24px))] flex-col overflow-hidden rounded-[var(--ll-radius-sheet)] border border-[var(--ll-border-strong)] bg-[var(--ll-paper)] shadow-[var(--ll-shadow-sheet)]"
+      className="fixed top-14 right-3 bottom-3 z-[60] flex w-[min(430px,calc(100vw-24px))] flex-col overflow-hidden rounded-[var(--ll-radius-sheet)] border border-[var(--ll-border-strong)] bg-[var(--ll-paper)] shadow-[var(--ll-shadow-sheet)]"
     >
-      <div className="flex items-center justify-between gap-2 border-b border-[var(--ll-border)] bg-[var(--ll-sticky-yellow)] px-3.5 py-2.5">
-        <div className="flex min-w-0 items-center gap-2">
-          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--ll-radius-xs)] border border-[var(--ll-border-strong)] bg-[var(--ll-paper)] text-[var(--role-accent-fg)]">
-            {role === "student" ? (
-              <BookOpen className="h-3.5 w-3.5" />
-            ) : (
-              <Sparkles className="h-3.5 w-3.5" />
-            )}
+      <StickyNote
+        color="yellow"
+        tape={false}
+        className="rounded-none border-0 border-b border-[var(--ll-border)] px-3.5 py-2.5"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--ll-radius-xs)] border border-[var(--ll-border-strong)] bg-[var(--ll-paper)] text-[var(--role-accent-fg)]">
+              {role === "student" ? (
+                <BookOpen className="h-3.5 w-3.5" />
+              ) : (
+                <Sparkles className="h-3.5 w-3.5" />
+              )}
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <h2 className="truncate text-xs font-semibold text-[var(--ll-ink)]">
+                  {role === "student"
+                    ? isEn
+                      ? "Reading Socratic Companion"
+                      : "教材伴读 · 书页便签导学"
+                    : isEn
+                      ? "Reading AI Companion"
+                      : "教材研读 AI 伴读便签"}
+                </h2>
+                <Stamp tone="amber" className="shrink-0">
+                  {isEn ? "Note" : "伴读"}
+                </Stamp>
+              </div>
+              {(socraticContext?.title || activeDocEntity?.label) && (
+                <p className="truncate text-xs text-[var(--ll-ink-muted)]">
+                  {socraticContext?.title ?? activeDocEntity?.label}
+                </p>
+              )}
+            </div>
           </div>
-          <div className="min-w-0">
-            <h2 className="truncate text-xs font-semibold text-[var(--ll-ink)]">
-              {role === "student"
-                ? isEn
-                  ? "Reading Socratic Companion"
-                  : "教材伴读 · 书页便签导学"
-                : isEn
-                  ? "Reading AI Companion"
-                  : "教材研读 AI 伴读便签"}
-            </h2>
-            {(socraticContext?.title || activeDocEntity?.label) && (
-              <p className="truncate text-xs text-[var(--ll-ink-muted)]">
-                {socraticContext?.title ?? activeDocEntity?.label}
-              </p>
-            )}
-          </div>
+          <button
+            type="button"
+            data-testid="inline-reading-companion-close"
+            onClick={() => actions?.closeDrawer()}
+            aria-label={isEn ? "Close reading companion" : "关闭教材伴读助手"}
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--ll-radius-xs)] border border-[var(--ll-border)] bg-[var(--ll-paper)] text-[var(--ll-ink-soft)] transition hover:bg-[var(--ll-paper-2)] hover:text-[var(--ll-ink)]"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
         </div>
-        <button
-          type="button"
-          data-testid="inline-reading-companion-close"
-          onClick={() => actions?.closeDrawer()}
-          aria-label={isEn ? "Close reading companion" : "关闭教材伴读助手"}
-          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--ll-radius-xs)] border border-[var(--ll-border)] bg-[var(--ll-paper)] text-[var(--ll-ink-soft)] transition hover:bg-[var(--ll-paper-2)] hover:text-[var(--ll-ink)]"
-        >
-          <X className="h-3.5 w-3.5" />
-        </button>
-      </div>
+      </StickyNote>
+
+      <DividerRule className="sr-only" />
 
       <div className="min-h-0 flex-1 overflow-y-auto bg-[var(--ll-paper)] p-3">
         {role === "student" && aiSettings ? (
@@ -187,6 +203,6 @@ export function InlineReadingCompanionOverlay({
           />
         )}
       </div>
-    </aside>
+    </Paper>
   );
 }
