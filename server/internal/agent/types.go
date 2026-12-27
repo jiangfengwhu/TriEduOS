@@ -531,7 +531,7 @@ type ConfirmActionOutcome struct {
 	Action           PendingActionItem `json:"action"`
 	Result           map[string]any    `json:"result"`
 	Run              RunItem           `json:"run"`
-	ShouldResumeRun  bool              `json:"-"`
+	ShouldResumeRun  bool              `json:"shouldResumeRun"`
 }
 
 type CancelActionRequest struct {

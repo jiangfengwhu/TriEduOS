@@ -129,6 +129,14 @@ export function StudentTutorView({
     void loadSessions();
   }, [loadSessions]);
 
+  // 组件卸载时中止可能仍在进行的流式助教请求
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
+  }, []);
+
   // Handle cross-view launch context (e.g. from Overview / Mistakes / Knowledge Graph)
   useEffect(() => {
     if (!launchContext) return;
