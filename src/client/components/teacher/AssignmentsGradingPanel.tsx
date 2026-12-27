@@ -17,6 +17,7 @@ import {
   Layers,
   ListChecks,
   Loader2,
+  Lock,
   MessageSquarePlus,
   Paperclip,
   Pencil,
@@ -67,6 +68,8 @@ import { AiPrefillBanner } from "../agent/AiPrefillBanner";
 import { InlineContextualAgentBar } from "../agent/InlineContextualAgentBar";
 import { InlineAIPolishTextarea } from "../common/InlineAIPolishTextarea";
 import { useI18n } from "../../i18n/context";
+import { useIsSandbox } from "../../context/SandboxContext";
+import { SandboxWriteGuard } from "../SandboxWriteGuard";
 import { EmptyState } from "../ui/EmptyState";
 import { getActiveProviderRequestConfig } from "../../lib/ai-settings";
 import { type AIDegradationInfo, extractAIDegradation } from "../../lib/ai-settings-api";
@@ -256,6 +259,7 @@ export function AssignmentsGradingPanel({
   currentUserRole,
 }: AssignmentsGradingPanelProps) {
   const { locale, t, pick } = useI18n();
+  const isSandbox = useIsSandbox();
   const confirm = useConfirm();
   const drawerTitleId = useId();
   const onConsumeInitialTargetRef = useRef(onConsumeInitialTarget);
@@ -2500,17 +2504,24 @@ export function AssignmentsGradingPanel({
               </span>
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => {
-              resetForm();
-              setDrawerOpen(true);
-            }}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-3.5 py-1.5 text-xs font-semibold text-white shadow-2xs transition hover:bg-[var(--role-primary-hover)]"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span>{t.teacher.asgNewDrawerBtn}</span>
-          </button>
+          <SandboxWriteGuard hint={t.auth.sandboxReadOnlyCreateAssignmentHint}>
+            <button
+              type="button"
+              data-testid="asg-new-drawer-btn"
+              disabled={isSandbox}
+              aria-disabled={isSandbox || undefined}
+              onClick={() => {
+                resetForm();
+                setDrawerOpen(true);
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-3.5 py-1.5 text-xs font-semibold text-white shadow-2xs transition hover:bg-[var(--role-primary-hover)] disabled:opacity-55 ${
+                isSandbox ? "pointer-events-none" : ""
+              }`}
+            >
+              {isSandbox ? <Lock className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
+              <span>{t.teacher.asgNewDrawerBtn}</span>
+            </button>
+          </SandboxWriteGuard>
         </div>
       </div>
 
@@ -2550,17 +2561,23 @@ export function AssignmentsGradingPanel({
             title={t.teacher.asgEmptyList}
             compact
             action={
-              <button
-                type="button"
-                onClick={() => {
-                  resetForm();
-                  setDrawerOpen(true);
-                }}
-                className="inline-flex items-center gap-1 rounded-lg bg-[var(--role-primary)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--role-primary-hover)]"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                <span>{t.teacher.asgNewDrawerBtn}</span>
-              </button>
+              <SandboxWriteGuard hint={t.auth.sandboxReadOnlyCreateAssignmentHint}>
+                <button
+                  type="button"
+                  disabled={isSandbox}
+                  aria-disabled={isSandbox || undefined}
+                  onClick={() => {
+                    resetForm();
+                    setDrawerOpen(true);
+                  }}
+                  className={`inline-flex items-center gap-1 rounded-lg bg-[var(--role-primary)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--role-primary-hover)] disabled:opacity-55 ${
+                    isSandbox ? "pointer-events-none" : ""
+                  }`}
+                >
+                  {isSandbox ? <Lock className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
+                  <span>{t.teacher.asgNewDrawerBtn}</span>
+                </button>
+              </SandboxWriteGuard>
             }
           />
         ) : (

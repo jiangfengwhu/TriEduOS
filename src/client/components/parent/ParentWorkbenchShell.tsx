@@ -47,6 +47,7 @@ import { useTheme, type AppearanceTheme } from "../../theme/context";
 import { AccountSwitcherSection } from "../AccountSwitcherSection";
 import type { NavItem } from "../AppShell";
 import { NotificationCenterPopover } from "../NotificationCenterPopover";
+import { SandboxReadOnlyBanner } from "../SandboxReadOnlyBanner";
 import { WorkspaceBreadcrumbs } from "../WorkspaceBreadcrumbs";
 
 const LazyCommandCenterDialog = lazy(() =>
@@ -60,6 +61,7 @@ export interface ParentWorkbenchShellProps {
   authUser: AuthUser;
   role: WorkspaceRole;
   onSwitchDemoRole: (role: WorkspaceRole) => void;
+  onUpgradeFromSandbox?: () => void;
   onSignOut: () => void;
   onSignOutAll?: () => void;
   savedAccounts?: SavedAccountItem[];
@@ -98,6 +100,7 @@ export function ParentWorkbenchShell({
   authUser,
   role,
   onSwitchDemoRole,
+  onUpgradeFromSandbox,
   onSignOut,
   onSignOutAll,
   savedAccounts = [],
@@ -734,17 +737,31 @@ export function ParentWorkbenchShell({
                   <div className="border-b border-[var(--surface-border)] px-3.5 py-2.5">
                     <div className="flex items-center justify-between gap-2">
                       <p className="truncate font-semibold text-[var(--ink-primary)]">{displayName}</p>
-                      <span className="shrink-0 rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-0.5 text-xs font-semibold text-[var(--role-soft-ink)]">
-                        {t.roles.parent}
-                      </span>
+                      <div className="flex shrink-0 items-center gap-1">
+                        {authUser.isSandbox ? (
+                          <span
+                            data-testid="parent-sandbox-badge"
+                            className="shrink-0 rounded-full border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2 py-0.5 text-xs font-semibold text-[var(--tone-warning-ink)]"
+                          >
+                            {t.auth.sandboxBadge}
+                          </span>
+                        ) : authUser.isDemo ? (
+                          <span className="shrink-0 rounded-full border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2 py-0.5 text-xs font-semibold text-[var(--tone-warning-ink)]">
+                            {t.auth.demoBadge}
+                          </span>
+                        ) : null}
+                        <span className="shrink-0 rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-0.5 text-xs font-semibold text-[var(--role-soft-ink)]">
+                          {t.roles.parent}
+                        </span>
+                      </div>
                     </div>
                     <p className="mt-0.5 truncate text-xs text-[var(--ink-muted)]">
                       {authUser.email}
                     </p>
                   </div>
 
-                  {/* Demo Mode Role Switcher (Converged into Avatar Menu) */}
-                  {authUser.isDemo && (
+                  {/* Demo / Sandbox Mode Role Switcher (Converged into Avatar Menu) */}
+                  {(authUser.isDemo || authUser.isSandbox) && (
                     <div
                       data-testid="parent-demo-role-switcher"
                       className="border-b border-[var(--surface-border)] px-3.5 py-2.5"
@@ -1035,6 +1052,16 @@ export function ParentWorkbenchShell({
           </nav>
         </div>
       </header>
+
+      {/* Global Read-Only Sandbox Banner (with inline 3-role quick switcher for Parent Shell) */}
+      {authUser.isSandbox && (
+        <SandboxReadOnlyBanner
+          role={role}
+          onSwitchRole={onSwitchDemoRole}
+          onUpgradeToAuth={onUpgradeFromSandbox ?? onSignOut}
+          showRoleSwitcher
+        />
+      )}
 
       {/* Main Magazine Editorial Reading Stream (No Static 288px Left Sidebar) */}
       <main

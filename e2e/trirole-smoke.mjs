@@ -1149,7 +1149,11 @@ async function inspectAuthContrast({ browser, baseUrl, timeoutMs, settleMs, scre
 
 async function loginDemoRole(page, baseUrl, roleSpec, timeoutMs, settleMs) {
   await page.goto(baseUrl, { waitUntil: "domcontentloaded", timeout: timeoutMs });
+  const demoToggle = page.getByTestId("auth-demo-accounts-toggle");
   const demoBtn = page.getByRole("button", { name: roleSpec.demoButtonPattern }).first();
+  if ((await demoToggle.count()) > 0 && !(await demoBtn.isVisible().catch(() => false))) {
+    await demoToggle.click();
+  }
   await demoBtn.waitFor({ state: "visible", timeout: timeoutMs });
   await demoBtn.click();
 

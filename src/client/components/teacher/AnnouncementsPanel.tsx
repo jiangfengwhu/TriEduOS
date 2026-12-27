@@ -3,6 +3,7 @@ import {
   CheckCircle2,
   Download,
   Eye,
+  Lock,
   Megaphone,
   Paperclip,
   Pencil,
@@ -27,6 +28,8 @@ import {
 } from "../../agent/useWorkspaceDraftConsumer";
 import { AiPrefillBanner } from "../agent/AiPrefillBanner";
 import { useI18n } from "../../i18n/context";
+import { useIsSandbox } from "../../context/SandboxContext";
+import { SandboxWriteGuard } from "../SandboxWriteGuard";
 import {
   buildStorageDownloadUrl,
   createAnnouncement,
@@ -74,6 +77,7 @@ export function AnnouncementsPanel({
   schoolId,
 }: AnnouncementsPanelProps) {
   const { locale, t, pick } = useI18n();
+  const isSandbox = useIsSandbox();
   const confirm = useConfirm();
   const receiptsTitleId = useId();
 
@@ -662,13 +666,24 @@ export function AnnouncementsPanel({
             </p>
           )}
 
-          <button
-            type="submit"
-            disabled={publishing || !annTitle.trim() || !annBody.trim()}
-            className="w-full rounded-xl bg-[var(--role-primary)] px-4 py-2.5 text-sm font-medium text-white transition hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
+          <SandboxWriteGuard
+            hint={t.auth.sandboxReadOnlyPublishAnnouncementHint}
+            tooltipAlign="left"
+            className="w-full"
           >
-            {publishing ? t.common.saving : t.teacher.publishAnnouncement}
-          </button>
+            <button
+              type="submit"
+              data-testid="publish-announcement-btn"
+              disabled={isSandbox || publishing || !annTitle.trim() || !annBody.trim()}
+              aria-disabled={isSandbox || undefined}
+              className={`inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-4 py-2.5 text-sm font-medium text-white transition hover:bg-[var(--role-primary-hover)] disabled:opacity-50 ${
+                isSandbox ? "pointer-events-none" : ""
+              }`}
+            >
+              {isSandbox && <Lock className="h-3.5 w-3.5" aria-hidden="true" />}
+              <span>{publishing ? t.common.saving : t.teacher.publishAnnouncement}</span>
+            </button>
+          </SandboxWriteGuard>
         </form>
       </section>
 

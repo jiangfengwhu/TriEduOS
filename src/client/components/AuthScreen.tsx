@@ -5,6 +5,7 @@ import {
   BarChart3,
   BookOpen,
   CheckCircle2,
+  ChevronDown,
   ChevronRight,
   Eye,
   EyeOff,
@@ -151,6 +152,7 @@ export function AuthScreen({
   const [submitting, setSubmitting] = useState(false);
   const [demoLoading, setDemoLoading] = useState<WorkspaceRole | null>(null);
   const [sandboxLoading, setSandboxLoading] = useState<WorkspaceRole | null>(null);
+  const [demoAccountsExpanded, setDemoAccountsExpanded] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const displayNameId = useId();
@@ -1622,11 +1624,86 @@ export function AuthScreen({
                           );
                         })}
                       </div>
+                      {/* Secondary collapsible writable demo accounts when both sandbox & demo are enabled */}
+                      {demoLoginEnabled && (
+                        <details
+                          data-testid="auth-demo-accounts-details"
+                          open={demoAccountsExpanded}
+                          onToggle={(e) => setDemoAccountsExpanded(e.currentTarget.open)}
+                          className="group/demo mt-3 border-t border-[var(--surface-border-subtle)] pt-2.5"
+                        >
+                          <summary
+                            data-testid="auth-demo-accounts-toggle"
+                            className="flex cursor-pointer list-none items-center justify-between gap-2 rounded-lg px-1.5 py-1 text-left text-xs font-medium text-[var(--ink-muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] [&::-webkit-details-marker]:hidden"
+                          >
+                            <span>
+                              {demoAccountsExpanded
+                                ? t.auth.sandboxDemoAccountsToggleHide
+                                : t.auth.sandboxDemoAccountsToggleShow}
+                            </span>
+                            <ChevronDown
+                              className={cn(
+                                "h-3.5 w-3.5 shrink-0 transition-transform",
+                                demoAccountsExpanded && "rotate-180",
+                              )}
+                            />
+                          </summary>
+                          <div
+                            data-testid="auth-demo-accounts-panel"
+                            className="mt-2 space-y-2"
+                          >
+                            <div className="flex items-center justify-between gap-2 px-1">
+                              <span className="text-xs text-[var(--ink-muted)]">
+                                {t.auth.sandboxDemoAccountsHint}
+                              </span>
+                              <Badge variant="neutral" className="text-xs">
+                                {t.auth.demoBadge}
+                              </Badge>
+                            </div>
+                            <div className="space-y-1.5">
+                              {demoEntries.map(({ role: targetRole, label, icon: Icon, badgeTone }) => {
+                                const isThisLoading = demoLoading === targetRole;
+                                return (
+                                  <button
+                                    key={targetRole}
+                                    type="button"
+                                    data-testid={`auth-demo-login-${targetRole}`}
+                                    disabled={demoLoading !== null}
+                                    onClick={() => void handleDemoLogin(targetRole)}
+                                    className="group flex w-full items-center justify-between gap-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-2 text-left transition duration-150 hover:border-[var(--role-primary)] hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:opacity-60"
+                                  >
+                                    <div className="flex min-w-0 items-center gap-2.5">
+                                      <span
+                                        className={cn(
+                                          "flex h-7 w-7 shrink-0 items-center justify-center rounded-lg shadow-2xs",
+                                          badgeTone,
+                                        )}
+                                      >
+                                        <Icon className="h-3.5 w-3.5" />
+                                      </span>
+                                      <span className="truncate text-[13px] font-semibold text-[var(--ink-primary)]">
+                                        {label}
+                                      </span>
+                                    </div>
+                                    {isThisLoading ? (
+                                      <span className="shrink-0 text-[13px] font-medium text-[var(--role-soft-ink)]">
+                                        {t.auth.signingIn}
+                                      </span>
+                                    ) : (
+                                      <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)] transition group-hover:translate-x-0.5 group-hover:text-[var(--ink-primary)]" />
+                                    )}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        </details>
+                      )}
                     </div>
                   )}
 
-                  {/* Quick Demo Mode Access (preserved when demoLoginEnabled is true) */}
-                  {demoLoginEnabled && (
+                  {/* Quick Demo Mode Access (standalone fallback only when sandboxTourEnabled is false) */}
+                  {!sandboxTourEnabled && demoLoginEnabled && (
                     <div className="mt-5 border-t border-[var(--surface-border)] pt-4">
                       <div className="mb-2.5 flex items-center justify-between gap-2">
                         <span className="text-[13px] font-semibold text-[var(--ink-secondary)]">

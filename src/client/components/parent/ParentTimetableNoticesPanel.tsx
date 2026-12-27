@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Download,
   FilePlus2,
+  Lock,
   Megaphone,
   Pin,
   X,
@@ -23,6 +24,8 @@ import {
 } from "../../agent/useWorkspaceDraftConsumer";
 import { AiPrefillBanner } from "../agent/AiPrefillBanner";
 import { useI18n } from "../../i18n/context";
+import { useIsSandbox } from "../../context/SandboxContext";
+import { SandboxWriteGuard } from "../SandboxWriteGuard";
 import {
   acknowledgeAnnouncement,
   buildStorageDownloadUrl,
@@ -156,6 +159,7 @@ export function ParentTimetableNoticesPanel({
   onConsumeFocusEntity,
 }: ParentTimetableNoticesPanelProps) {
   const { locale, t, pick } = useI18n();
+  const isSandbox = useIsSandbox();
   const confirm = useConfirm();
   const l9 = t.loop9;
   const leaveModalTitleId = useId();
@@ -562,18 +566,28 @@ export function ParentTimetableNoticesPanel({
             <span className="text-xs text-[var(--ink-muted)]">· {l9.leaveEmpty}</span>
           )}
         </div>
-        <button
-          type="button"
-          data-testid="request-leave-button"
-          onClick={() => {
-            setLeaveError(null);
-            setLeaveModalOpen(true);
-          }}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-3.5 py-1.5 text-xs font-semibold text-[var(--role-primary-ink)] transition hover:bg-[var(--role-primary-hover)]"
-        >
-          <FilePlus2 className="h-3.5 w-3.5" />
-          <span>{l9.leaveRequestBtn}</span>
-        </button>
+        <SandboxWriteGuard hint={t.auth.sandboxReadOnlyRequestLeaveHint}>
+          <button
+            type="button"
+            data-testid="request-leave-button"
+            disabled={isSandbox}
+            aria-disabled={isSandbox || undefined}
+            onClick={() => {
+              setLeaveError(null);
+              setLeaveModalOpen(true);
+            }}
+            className={`inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-3.5 py-1.5 text-xs font-semibold text-[var(--role-primary-ink)] transition hover:bg-[var(--role-primary-hover)] disabled:opacity-55 ${
+              isSandbox ? "pointer-events-none" : ""
+            }`}
+          >
+            {isSandbox ? (
+              <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+            ) : (
+              <FilePlus2 className="h-3.5 w-3.5" />
+            )}
+            <span>{l9.leaveRequestBtn}</span>
+          </button>
+        </SandboxWriteGuard>
       </div>
 
       {leaveNotice && (

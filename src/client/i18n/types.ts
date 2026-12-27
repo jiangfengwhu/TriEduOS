@@ -305,6 +305,17 @@ export interface TranslationDictionary {
     sandboxTourTeacherBtn: string;
     sandboxTourStudentBtn: string;
     sandboxTourParentBtn: string;
+    sandboxBadge: string;
+    sandboxBannerMessage: string;
+    sandboxSignInRegisterCta: string;
+    sandboxReadOnlyActionHint: string;
+    sandboxReadOnlyCreateAssignmentHint: string;
+    sandboxReadOnlyPublishAnnouncementHint: string;
+    sandboxReadOnlySubmitAssignmentHint: string;
+    sandboxReadOnlyRequestLeaveHint: string;
+    sandboxDemoAccountsToggleShow: string;
+    sandboxDemoAccountsToggleHide: string;
+    sandboxDemoAccountsHint: string;
     previewTeacherTitle: string;
     previewTeacherTag: string;
     previewTeacherMetric: string;

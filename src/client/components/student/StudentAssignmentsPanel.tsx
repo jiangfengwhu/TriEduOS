@@ -37,6 +37,8 @@ import type { QuizAnswerItem, StudentAssignmentDetail } from "../../../shared/ty
 import { useOptionalGlobalAgentActions } from "../../agent/GlobalAgentProvider";
 import { InlineContextualAgentBar } from "../agent/InlineContextualAgentBar";
 import { useI18n } from "../../i18n/context";
+import { useIsSandbox } from "../../context/SandboxContext";
+import { SandboxWriteGuard } from "../SandboxWriteGuard";
 import { safeScrollIntoView } from "../../lib/motion";
 import {
   buildStorageDownloadUrl,
@@ -187,6 +189,7 @@ export function StudentAssignmentsPanel({
   timedQuizGuard,
 }: StudentAssignmentsPanelProps) {
   const { locale, t, pick } = useI18n();
+  const isSandbox = useIsSandbox();
   const confirm = useConfirm();
   const agentActions = useOptionalGlobalAgentActions();
   const [filter, setFilter] = useState<StatusFilter>("all");
@@ -2966,36 +2969,49 @@ export function StudentAssignmentsPanel({
                           <span>{t.loop7.unsubmitBtn}</span>
                         </button>
                       )}
-                      <button
-                        type="button"
-                        data-testid="submit-assignment-btn"
-                        disabled={
-                          submitting || !(policyEval?.canSubmit ?? !lateLockState.isLocked)
-                        }
-                        title={
-                          policyEval?.lockReason
-                            ? formatLatePolicyLockMessage(
-                                policyEval.lockReason,
-                                effectiveSelected,
-                                locale,
-                                "submit",
-                              )
-                            : undefined
-                        }
-                        onClick={() => void handleSubmit()}
-                        className="btn-3d-emerald inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-xs font-semibold text-white disabled:opacity-50"
-                      >
-                        <Send className="h-3.5 w-3.5" />
-                        <span>
-                          {submitting
-                            ? t.student.submittingWork
-                            : effectiveSelected.submissionStatus === "returned"
-                              ? t.loop7.resubmitBtn
-                              : effectiveSelected.submissionStatus === "pending"
-                                ? t.student.submitWorkBtn
-                                : t.student.resubmitWorkBtn}
-                        </span>
-                      </button>
+                      <SandboxWriteGuard hint={t.auth.sandboxReadOnlySubmitAssignmentHint}>
+                        <button
+                          type="button"
+                          data-testid="submit-assignment-btn"
+                          disabled={
+                            isSandbox ||
+                            submitting ||
+                            !(policyEval?.canSubmit ?? !lateLockState.isLocked)
+                          }
+                          aria-disabled={isSandbox || undefined}
+                          title={
+                            isSandbox
+                              ? t.auth.sandboxReadOnlySubmitAssignmentHint
+                              : policyEval?.lockReason
+                                ? formatLatePolicyLockMessage(
+                                    policyEval.lockReason,
+                                    effectiveSelected,
+                                    locale,
+                                    "submit",
+                                  )
+                                : undefined
+                          }
+                          onClick={() => void handleSubmit()}
+                          className={`btn-3d-emerald inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-xs font-semibold text-white disabled:opacity-50 ${
+                            isSandbox ? "pointer-events-none" : ""
+                          }`}
+                        >
+                          {isSandbox ? (
+                            <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                          ) : (
+                            <Send className="h-3.5 w-3.5" />
+                          )}
+                          <span>
+                            {submitting
+                              ? t.student.submittingWork
+                              : effectiveSelected.submissionStatus === "returned"
+                                ? t.loop7.resubmitBtn
+                                : effectiveSelected.submissionStatus === "pending"
+                                  ? t.student.submitWorkBtn
+                                  : t.student.resubmitWorkBtn}
+                          </span>
+                        </button>
+                      </SandboxWriteGuard>
                     </div>
                   </div>
                   </>
