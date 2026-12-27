@@ -10,6 +10,7 @@ import (
 	"math"
 	"mime"
 	"mime/multipart"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -1084,11 +1085,13 @@ func (g *AIGovernor) middleware(endpoint string, asyncHandoff bool) gin.HandlerF
 								}
 							} else {
 								retryAfter := secondsUntilNextUTCDay(now)
-								g.abortTooManyRequests(
+								quotaMsg, quotaDetails := buildDailyQuotaExceededError(role, now)
+								g.abortTooManyRequestsWithDetails(
 									c,
 									"AI_DAILY_QUOTA_EXCEEDED",
 									retryAfter,
-									"当前学校或角色今日平台 AI Token 配额已用尽，请明日再试或在设置中配置自有 API Key（BYOK）。",
+									quotaMsg,
+									quotaDetails,
 								)
 								return
 							}
@@ -1312,9 +1315,74 @@ func (g *AIGovernor) acquireConcurrencyLease(ctx context.Context, userKey string
 }
 
 func (g *AIGovernor) abortTooManyRequests(c *gin.Context, code string, retryAfter time.Duration, message string) {
+	g.abortTooManyRequestsWithDetails(c, code, retryAfter, message, nil)
+}
+
+func (g *AIGovernor) abortTooManyRequestsWithDetails(
+	c *gin.Context,
+	code string,
+	retryAfter time.Duration,
+	message string,
+	details map[string]any,
+) {
 	secs := max(int(math.Ceil(retryAfter.Seconds())), 1)
 	c.Header("Retry-After", strconv.Itoa(secs))
+	if len(details) > 0 {
+		apierror.WriteError(c, apierror.WithDetails(http.StatusTooManyRequests, code, message, details), g.isProd)
+		return
+	}
 	apierror.WriteError(c, apierror.TooManyRequests(code, message), g.isProd)
+}
+
+// buildDailyQuotaExceededError 按请求者角色生成差异化的 AI 配额超限提示与结构化恢复动作。
+// 学生与家长文案中严禁出现 BYOK 或 API Key 引导，避免 K-12 终端用户遭遇技术凭据死胡同。
+func buildDailyQuotaExceededError(role string, now time.Time) (string, map[string]any) {
+	utc := now.UTC()
+	nextReset := time.Date(utc.Year(), utc.Month(), utc.Day()+1, 0, 0, 0, 0, time.UTC).Format(time.RFC3339)
+	normalizedRole := strings.ToLower(strings.TrimSpace(role))
+
+	switch normalizedRole {
+	case "student":
+		return "今日学校 AI 学习额度已用完，将于明日 00:00（UTC）自动重置。您可以一键向学校申请扩容，或先继续离线浏览作业与教材。",
+			map[string]any{
+				"role":           "student",
+				"recoveryAction": "request_expansion",
+				"allowByok":      false,
+				"resetAt":        nextReset,
+			}
+	case "parent":
+		return "今日学校 AI 辅导额度已用完，将于明日 00:00（UTC）自动重置。您可以一键向学校申请扩容或联系任课老师，稍后再试。",
+			map[string]any{
+				"role":           "parent",
+				"recoveryAction": "request_expansion",
+				"allowByok":      false,
+				"resetAt":        nextReset,
+			}
+	case "teacher":
+		return "当前教师角色或学校今日平台 AI 配额已用尽，将于明日 00:00（UTC）自动重置。建议向学校管理员申请临时扩容，或在高级设置中按需使用个人模型密钥。",
+			map[string]any{
+				"role":           "teacher",
+				"recoveryAction": "request_expansion",
+				"allowByok":      true,
+				"resetAt":        nextReset,
+			}
+	case "admin":
+		return "本校今日平台 AI Token 配额已用尽，将于明日 00:00（UTC）自动重置。您可在「系统设置 - AI 配额与系统诊断」中升级学校套餐、调整角色限额或配置学校级 API Key。",
+			map[string]any{
+				"role":           "admin",
+				"recoveryAction": "manage_plan_or_byok",
+				"allowByok":      true,
+				"resetAt":        nextReset,
+			}
+	default:
+		return "今日平台 AI Token 配额已用尽，将于明日 00:00（UTC）自动重置，请明日再试。",
+			map[string]any{
+				"role":           normalizedRole,
+				"recoveryAction": "wait_reset",
+				"allowByok":      false,
+				"resetAt":        nextReset,
+			}
+	}
 }
 
 func secondsUntilNextUTCDay(now time.Time) time.Duration {

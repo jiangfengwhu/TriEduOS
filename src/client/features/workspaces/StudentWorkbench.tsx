@@ -59,7 +59,7 @@ const TAB_LABELS: Record<string, string> = {
   overview: "学习书桌",
   assignments: "活页作业",
   mistakes: "错题与学情",
-  tutor: "苏格拉底导学",
+  tutor: "苏格拉底助教",
   textbooks: "教材阅读台",
   schedule: "课表与公告",
 };
@@ -132,7 +132,7 @@ export function StudentWorkbench({
   const [examLocked, setExamLocked] = useState(false);
   const [joinClassOpen, setJoinClassOpen] = useState(false);
 
-  // 兼容路由回退：历史状态传入 knowledge-graph 落到 mistakes 的知识掌握子页签
+  // 兼容路由回退：历史状态传入 knowledge-graph 自动落入 mistakes 的「知识掌握」子页签
   useEffect(() => {
     if (activeTab === "knowledge-graph") {
       setPendingMistakeMode("knowledge");
@@ -422,8 +422,8 @@ export function StudentWorkbench({
         ) : normalizedTab === "tutor" ? (
           <StudentTutorView
             variant="page"
-            activeTab={tutorLaunchCtx?.sourceTab ?? "tutor"}
-            activeTabLabel={tutorLaunchCtx?.sourceLabel ?? "苏格拉底导学"}
+            activeTab={normalizedTab}
+            activeTabLabel={activeTabLabel}
             examLocked={examLocked}
             launchContext={tutorLaunchCtx}
             onClearLaunchContext={() => setTutorLaunchCtx(null)}

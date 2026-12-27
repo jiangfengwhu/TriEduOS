@@ -109,6 +109,7 @@ import {
   BYOK_PROVIDERS,
   getDefaultModelForProvider,
 } from "../shell/PersonalAISettingsDialog";
+import { SchoolPlanAndQuotaPanel } from "./SchoolPlanAndQuotaPanel";
 
 export interface TeacherSystemSettingsViewProps {
   userId: string;
@@ -1861,6 +1862,15 @@ export function TeacherSystemSettingsView({
               </IndexCardContent>
             </IndexCard>
           </div>
+
+          <SchoolPlanAndQuotaPanel
+            userRole={userRole}
+            myQuota={myQuota}
+            usageReport={usageReport}
+            quotas={quotas}
+            guardWrite={guardWrite}
+            onRefreshParent={loadSystemData}
+          />
 
           {isAdmin ? (
             <AdminObservabilityWorkbench

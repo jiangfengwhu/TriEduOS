@@ -36,6 +36,7 @@ type AIHandler struct {
 	svc               *service.AIService
 	schoolSettingsSvc *service.SchoolAISettingsService
 	meteringStore     repository.AIMeteringStore
+	meteringSvc       *service.AIMeteringService
 	now               func() time.Time
 	testLimiter       atomic.Pointer[middleware.BoundedRateLimiter]
 	chatLimiter       atomic.Pointer[middleware.BoundedRateLimiter]
@@ -61,6 +62,14 @@ func (h *AIHandler) SetMeteringStore(store repository.AIMeteringStore) {
 		return
 	}
 	h.meteringStore = store
+}
+
+// SetMeteringService 注入 AI 计量、学校套餐与配额扩容申请服务。
+func (h *AIHandler) SetMeteringService(svc *service.AIMeteringService) {
+	if h == nil {
+		return
+	}
+	h.meteringSvc = svc
 }
 
 // SetSchoolSettingsService 注入学校级加密 AI 配置服务。
@@ -330,6 +339,8 @@ func (h *AIHandler) RegisterRoutes(api *gin.RouterGroup) {
 	// Core AI provider discovery, public/auth status, personal quota status, school encrypted settings, connectivity check, and general chat (JSON + SSE)
 	api.GET("/ai/status", h.authenticator.OptionalAuth(), h.getAIStatus)
 	api.GET("/ai/quota/me", quotaRoles, h.getMyAIQuota)
+	api.POST("/ai/quota/requests", quotaRoles, h.submitQuotaExpansionRequest)
+	api.GET("/ai/quota/requests/me", quotaRoles, h.listMyQuotaExpansionRequests)
 	api.GET("/ai/providers", requireAuth, h.listProviders)
 	api.GET("/school/ai-settings", adminOnly, h.getSchoolAISettings)
 	api.PUT("/school/ai-settings", adminOnly, h.upsertSchoolAISettings)
@@ -541,18 +552,21 @@ func (h *AIHandler) getAIStatus(c *gin.Context) {
 // MyAIQuotaResponse 表示当前登录用户所属学校与自身角色生效的聚合 AI 平台配额状态。
 // 严禁包含其他用户或全校明细数据。
 type MyAIQuotaResponse struct {
-	Role                string `json:"role"`
-	PolicyRole          string `json:"policyRole"`
-	Enabled             bool   `json:"enabled"`
-	Unlimited           bool   `json:"unlimited"`
-	DailyTokenLimit     int64  `json:"dailyTokenLimit"`
-	TodayPlatformTokens int64  `json:"todayPlatformTokens"`
-	RemainingTokens     *int64 `json:"remainingTokens"`
-	Exceeded            bool   `json:"exceeded"`
-	RPMLimit            int    `json:"rpmLimit"`
-	MaxConcurrent       int    `json:"maxConcurrent"`
-	ResetAt             string `json:"resetAt"`
-	Degraded            bool   `json:"degraded,omitempty"`
+	Role                    string                            `json:"role"`
+	PolicyRole              string                            `json:"policyRole"`
+	Enabled                 bool                              `json:"enabled"`
+	Unlimited               bool                              `json:"unlimited"`
+	DailyTokenLimit         int64                             `json:"dailyTokenLimit"`
+	TodayPlatformTokens     int64                             `json:"todayPlatformTokens"`
+	RemainingTokens         *int64                            `json:"remainingTokens"`
+	Exceeded                bool                              `json:"exceeded"`
+	RPMLimit                int                               `json:"rpmLimit"`
+	MaxConcurrent           int                               `json:"maxConcurrent"`
+	ResetAt                 string                            `json:"resetAt"`
+	Degraded                bool                              `json:"degraded,omitempty"`
+	CanUsePersonalBYOK      bool                              `json:"canUsePersonalByok"`
+	SchoolPlan              *service.SchoolPlanSummary        `json:"schoolPlan,omitempty"`
+	PendingExpansionRequest *repository.QuotaExpansionRequest `json:"pendingExpansionRequest,omitempty"`
 }
 
 func nextUTCMidnightRFC3339(now time.Time) string {
@@ -576,9 +590,15 @@ func (h *AIHandler) getMyAIQuota(c *gin.Context) {
 	}
 
 	resp := MyAIQuotaResponse{
-		Role:      role,
-		Unlimited: true,
-		ResetAt:   nextUTCMidnightRFC3339(now),
+		Role:               role,
+		Unlimited:          true,
+		ResetAt:            nextUTCMidnightRFC3339(now),
+		CanUsePersonalBYOK: role == "teacher" || role == "admin",
+	}
+	if h != nil && h.meteringSvc != nil && user != nil && schoolID != "" {
+		planSummary, pendingReq := h.meteringSvc.GetMemberPlanAndPendingSummary(c.Request.Context(), user, now)
+		resp.SchoolPlan = planSummary
+		resp.PendingExpansionRequest = pendingReq
 	}
 
 	// 无有效 schoolId 或未注入 meteringStore 时优雅降级，不阻断客户端设置弹窗打开。
@@ -643,6 +663,36 @@ func (h *AIHandler) getMyAIQuota(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, resp)
+}
+
+func (h *AIHandler) submitQuotaExpansionRequest(c *gin.Context) {
+	if h == nil || h.meteringSvc == nil {
+		h.writeError(c, apierror.ServiceUnavailable("AI_QUOTA_REQUEST_UNAVAILABLE", "扩容申请服务暂未启用"))
+		return
+	}
+	var in service.SubmitQuotaExpansionRequestInput
+	if !h.bindJSON(c, &in, true) {
+		return
+	}
+	res, err := h.meteringSvc.SubmitQuotaExpansionRequest(c.Request.Context(), h.currentUser(c), in)
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+	status := http.StatusCreated
+	if res.Deduplicated {
+		status = http.StatusOK
+	}
+	c.JSON(status, res)
+}
+
+func (h *AIHandler) listMyQuotaExpansionRequests(c *gin.Context) {
+	if h == nil || h.meteringSvc == nil {
+		c.JSON(http.StatusOK, gin.H{"requests": []repository.QuotaExpansionRequest{}})
+		return
+	}
+	items, err := h.meteringSvc.ListMyQuotaExpansionRequests(c.Request.Context(), h.currentUser(c))
+	h.writeJSON(c, http.StatusOK, gin.H{"requests": items}, err)
 }
 
 func (h *AIHandler) getSchoolAISettings(c *gin.Context) {

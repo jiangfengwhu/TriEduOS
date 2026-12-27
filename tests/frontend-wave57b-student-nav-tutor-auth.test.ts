@@ -16,8 +16,8 @@ function readServer(relPath: string): string {
   return readFileSync(resolve(ROOT, "server", relPath), "utf8");
 }
 
-describe("Wave 57B + 两分法 AI 架构：学生端 6 项导航、沉浸式苏格拉底导学、零双抽屉与登录页去重回归", () => {
-  it("1. App.tsx 学生端导航合并知识掌握后为 6 项（保留沉浸式苏格拉底导学），且不改动教师端与家长端导航", () => {
+describe("Wave 57B：学生端导航收口（保留专项苏格拉底导学空间）与登录页去重回归", () => {
+  it("1. App.tsx 学生端导航从 7 项精简为 6 项（保留 tutor，合并 knowledge-graph），且不改动教师端与家长端导航", () => {
     const appSrc = readClient("App.tsx");
     const studentBlockMatch = appSrc.match(
       /if \(role === "student"\) \{([\s\S]*?)return \[([\s\S]*?)\];\s*\}/,
@@ -26,8 +26,16 @@ describe("Wave 57B + 两分法 AI 架构：学生端 6 项导航、沉浸式苏�
     const studentNavBlock = studentBlockMatch?.[2] ?? "";
 
     const navIds = Array.from(studentNavBlock.matchAll(/id:\s*"([^"]+)"/g)).map((m) => m[1]);
-    expect(navIds).toEqual(["overview", "assignments", "mistakes", "tutor", "textbooks", "schedule"]);
+    expect(navIds).toEqual([
+      "overview",
+      "assignments",
+      "mistakes",
+      "tutor",
+      "textbooks",
+      "schedule",
+    ]);
     expect(navIds).not.toContain("knowledge-graph");
+    expect(navIds).toContain("tutor");
 
     // 教师端与家长端导航入口保持不变
     expect(appSrc).toContain('id: "classes"');
@@ -37,18 +45,22 @@ describe("Wave 57B + 两分法 AI 架构：学生端 6 项导航、沉浸式苏�
     expect(appSrc).toContain('id: "messages"');
   });
 
-  it("2. StudentWorkbench 保留 knowledge-graph 兼容路由回退、移除竞争性 StudentTutorDrawer，并以沉浸式 StudentTutorView 承载专项导学", () => {
+  it("2. StudentWorkbench 保留 knowledge-graph 兼容回退与 StudentTutorView 专项空间，不新建独立助教抽屉", () => {
     const wbSrc = readClient("features/workspaces/StudentWorkbench.tsx");
     expect(wbSrc).toContain('activeTab === "knowledge-graph"');
     expect(wbSrc).toContain('normalizedTab === "tutor"');
+    expect(wbSrc).toContain("<StudentTutorView");
+    expect(wbSrc).not.toContain("StudentTutorDrawer");
+    expect(
+      existsSync(resolve(ROOT, "src/client/features/student/StudentTutorDrawer.tsx")),
+      "不应存在独立的 StudentTutorDrawer.tsx 抽屉组件",
+    ).toBe(false);
     expect(wbSrc).toContain('data-testid="student-workbench-utility-bar"');
     expect(wbSrc).toContain('data-testid="student-workbench-join-class-btn"');
     expect(wbSrc).toContain('data-testid="student-workbench-ai-settings-btn"');
-    expect(wbSrc).toContain("<StudentTutorView");
-    expect(wbSrc).not.toContain("StudentTutorDrawer");
-    expect(wbSrc).not.toContain('data-testid="student-tutor-trigger"');
     expect(wbSrc).toContain("activeTutorSessionId");
     expect(wbSrc).toContain("examLocked");
+    expect(wbSrc).toContain("useRegisterAssistantContext");
   });
 
   it("3. StudentOverviewView 精简为今日摘要与快捷入口，StudentScheduleNoticesView 成为课表/公告回执/鼓励墙唯一宿主", () => {
@@ -84,12 +96,7 @@ describe("Wave 57B + 两分法 AI 架构：学生端 6 项导航、沉浸式苏�
     expect(graphSrc).toContain('data-testid="knowledge-launch-tutor-btn"');
   });
 
-  it("5. 已彻底移除竞争性 StudentTutorDrawer，沉浸式 StudentTutorView 保留防泄题考试锁与只读沙盒守卫", () => {
-    expect(
-      existsSync(resolve(ROOT, "src/client/features/student/StudentTutorDrawer.tsx")),
-      "不应残留竞争性右侧抽屉 StudentTutorDrawer.tsx",
-    ).toBe(false);
-
+  it("5. StudentTutorView 专项空间保留防泄题考试锁与只读沙盒守卫，且学生端各视图零残留 InlineContextualAgentBar", () => {
     const tutorSrc = readClient("features/student/StudentTutorView.tsx");
     const assignmentsSrc = readClient("features/student/StudentAssignmentsView.tsx");
 
@@ -100,6 +107,20 @@ describe("Wave 57B + 两分法 AI 架构：学生端 6 项导航、沉浸式苏�
     expect(assignmentsSrc).toContain("onExamLockChange");
     expect(assignmentsSrc).toContain('data-testid="assignment-launch-tutor-btn"');
     expect(assignmentsSrc).toContain('data-exam-lock="true"');
+
+    const views = [
+      "features/student/StudentOverviewView.tsx",
+      "features/student/StudentAssignmentsView.tsx",
+      "features/student/StudentMistakesView.tsx",
+      "features/student/StudentKnowledgeGraphView.tsx",
+      "features/student/StudentTextbooksView.tsx",
+      "features/student/StudentScheduleNoticesView.tsx",
+    ];
+    for (const file of views) {
+      expect(readClient(file), `${file} 不应残留 InlineContextualAgentBar`).not.toContain(
+        "<InlineContextualAgentBar",
+      );
+    }
   });
 
   it("6. AuthScreen 在 demoLoginEnabled=false 时零演示按钮，demoLoginEnabled=true 时显示演示快捷登录，且移除关于页签与技术栈文案", () => {

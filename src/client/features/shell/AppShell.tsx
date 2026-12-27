@@ -429,7 +429,11 @@ function AppShellInner({
                   onSelect={() => setAiSettingsOpen(true)}
                 >
                   <Bot className="size-4" />
-                  <span>个人 AI 配置与配额</span>
+                  <span>
+                    {user.role === "student" || user.role === "parent"
+                      ? "AI 额度与扩容申请"
+                      : "个人 AI 配置与配额"}
+                  </span>
                 </DropdownMenuItem>
 
                 <DropdownMenuSeparator />
@@ -807,13 +811,14 @@ function AppShellInner({
           </CommandList>
         </CommandDialog>
 
-        {/* Global Personal BYOK AI Settings Dialog */}
+        {/* Global Personal BYOK AI Settings / Quota Dialog */}
         {aiSettingsOpen ? (
           <Suspense fallback={null}>
             <PersonalAISettingsDialog
               open={aiSettingsOpen}
               onOpenChange={setAiSettingsOpen}
               userId={user.id}
+              userRole={user.role}
             />
           </Suspense>
         ) : null}

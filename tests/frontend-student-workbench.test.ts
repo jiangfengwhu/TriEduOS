@@ -8,8 +8,8 @@ function readClient(relPath: string): string {
   return readFileSync(resolve(ROOT, "src/client", relPath), "utf8");
 }
 
-describe("学生端工作台（StudentWorkbench）6 大核心场景与两分法 AI 交互架构", () => {
-  it("App.tsx 与 StudentWorkbench.tsx 对齐 6 个学生端顶层导航入口、知识掌握合并与沉浸式苏格拉底导学", () => {
+describe("学生端工作台（StudentWorkbench）6 大核心场景与两分法 AI 架构", () => {
+  it("App.tsx 与 StudentWorkbench.tsx 对齐 6 个学生端顶层导航入口（保留专项苏格拉底助教空间）与语义标识", () => {
     const appSrc = readClient("App.tsx");
     const wbSrc = readClient("features/workspaces/StudentWorkbench.tsx");
 
@@ -49,7 +49,7 @@ describe("学生端工作台（StudentWorkbench）6 大核心场景与两分法 
     expect(textbooksSrc).toContain('data-student-view="textbook-reader"');
   });
 
-  it("学生端学习视图零残留 InlineContextualAgentBar 与竞争性 StudentTutorDrawer，统一接入全局个人助手上下文与考试锁定", () => {
+  it("学生端学习视图零残留 InlineContextualAgentBar，保留 StudentTutorView 专项空间并接入全局个人助手上下文与考试锁定", () => {
     const studentViews = [
       "features/student/StudentOverviewView.tsx",
       "features/student/StudentAssignmentsView.tsx",
@@ -69,7 +69,6 @@ describe("学生端工作台（StudentWorkbench）6 大核心场景与两分法 
     expect(wbSrc).toContain("handleStudentAgentCardAction");
     expect(wbSrc).toContain("<StudentTutorView");
     expect(wbSrc).not.toContain("StudentTutorDrawer");
-    expect(wbSrc).not.toContain('data-testid="student-tutor-trigger"');
 
     const assignmentsSrc = readClient("features/student/StudentAssignmentsView.tsx");
     expect(assignmentsSrc).toContain("useRegisterAssistantContext");
