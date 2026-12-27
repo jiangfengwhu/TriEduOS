@@ -294,7 +294,7 @@ func (h *AIHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.POST("/school/ai-settings/test", adminOnly, h.rateLimitMiddleware(&h.testLimiter), h.testSchoolAISettings)
 	api.POST("/ai/test", quotaRoles, h.rateLimitMiddleware(&h.testLimiter), h.governMiddleware("ai.test"), h.testConnection)
 	api.POST("/ai/chat", requireAuth, h.rateLimitMiddleware(&h.chatLimiter), h.governMiddleware("ai.chat"), h.chat)
-	api.POST("/ai/inline-polish", requireAuth, h.rateLimitMiddleware(&h.chatLimiter), h.governMiddleware("ai.inline_polish"), h.inlinePolish)
+	api.POST("/ai/inline-polish", teacherOrAdmin, h.rateLimitMiddleware(&h.chatLimiter), h.governMiddleware("ai.inline_polish"), h.inlinePolish)
 
 	// Teacher AI endpoints
 	api.POST("/teacher/lesson-plans/generate", teacherOrAdmin, h.governMiddleware("teacher.lesson_plan"), h.generateLessonPlan)
@@ -956,7 +956,11 @@ func (h *AIHandler) recognizeMistakePhoto(c *gin.Context) {
 		h.writeError(c, err)
 		return
 	}
-	res := h.svc.RecognizeMistakePhoto(c.Request.Context(), user, in)
+	res, err := h.svc.RecognizeMistakePhoto(c.Request.Context(), user, in)
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
 	c.JSON(http.StatusOK, res)
 }
 

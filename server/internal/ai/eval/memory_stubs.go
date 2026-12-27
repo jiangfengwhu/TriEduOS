@@ -98,6 +98,7 @@ func (s *InMemoryTextbookRAGStore) GetTextbookChapterContext(
 func (s *InMemoryTextbookRAGStore) BuildCoursewareContext(
 	_ context.Context,
 	_ string,
+	_ string,
 	_ []string,
 	textbookID, chapterID string,
 	maxChars int,

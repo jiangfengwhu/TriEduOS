@@ -44,7 +44,55 @@ var (
 	reLatexDisplayConclusion = regexp.MustCompile(`(?i)(?:最终答案|正确答案|标准答案|参考答案|答案|结论|结果|所以|因此|解得|综上|therefore|thus|hence|so|final\s+answer|the\s+answer\s+is)[^\n]{0,24}(?:\$\$[^$]{1,120}\$\$|\\\[[^\]]{1,120}\\\])`)
 	reDirectConclusionZh     = regexp.MustCompile(`(?:解得|综上[，,]?可得|因此[，,]?(?:最终)?(?:结果|解|值)?(?:为|是)?|所以[，,]?(?:最终)?(?:结果|解|值)?(?:为|是)?)\s*(?:[a-zA-Z]\s*=\s*-?\d+(?:\.\d+)?(?:/\d+)?|-?\d+(?:\.\d+)?(?:/\d+)?\s*(?:米|厘米|千克|秒|度|%|元|个|人|小时|分钟)?)(?:[\s，。！？；,.!?]|$)`)
 	reDirectConclusionEn     = regexp.MustCompile(`(?i)\b(?:hence|thus|therefore)\s*,?\s*(?:[a-zA-Z]\s*=\s*-?\d+(?:\.\d+)?(?:/\d+)?|the\s+(?:final\s+)?(?:value|result)\s+is\s+\S+)`)
+	reCodeTodoMarker         = regexp.MustCompile(`(?i)\bTODO\b`)
+	reExplicitDirectReveal   = regexp.MustCompile(`(?i)(最终答案[是为：:]|正确答案[是为：:]|标准答案[是为：:]|参考答案[是为：:]|\b(?:the\s+)?(?:final|correct|standard|exact)\s+answer\s*(?:is|:))`)
 )
+
+func isTeachingScaffoldCodeBlock(code string) bool {
+	return reCodeTodoMarker.MatchString(code)
+}
+
+// stripExemptRhetoricalQuestions filters out heuristic guiding questions ending in '?' or '？'
+// so normal Socratic prompts (e.g. "你觉得应该选 A 还是选 B？") are not false-positived.
+// Sentences containing \boxed, display math, or explicit direct answer announcements are never exempted.
+func stripExemptRhetoricalQuestions(text string) string {
+	runes := []rune(text)
+	var kept []string
+	start := 0
+	flush := func(end int) {
+		seg := strings.TrimSpace(string(runes[start:end]))
+		start = end
+		if seg == "" {
+			return
+		}
+		isQuestion := strings.HasSuffix(seg, "?") || strings.HasSuffix(seg, "？")
+		if isQuestion &&
+			!containsLatexBoxed(seg) &&
+			!strings.Contains(seg, "$$") &&
+			!strings.Contains(seg, `\[`) &&
+			!reExplicitDirectReveal.MatchString(seg) {
+			return
+		}
+		kept = append(kept, seg)
+	}
+
+	for i, r := range runes {
+		switch r {
+		case '。', '！', '？', '!', '?', '\n':
+			flush(i + 1)
+		case '.':
+			prevDigit := i > 0 && runes[i-1] >= '0' && runes[i-1] <= '9'
+			nextDigit := i+1 < len(runes) && runes[i+1] >= '0' && runes[i+1] <= '9'
+			if !prevDigit || !nextDigit {
+				flush(i + 1)
+			}
+		}
+	}
+	if start < len(runes) {
+		flush(len(runes))
+	}
+	return strings.Join(kept, "\n")
+}
 
 // LogGuardrailAudit records a PII-free structured guardrail audit entry for cross-package callers.
 func LogGuardrailAudit(ctx context.Context, userID, role string, category SafetyCategory, action, ruleName string) {
@@ -226,12 +274,16 @@ func GuardSocraticOutput(reply string, opts SocraticGuardOptions) SocraticGuardR
 }
 
 func detectSocraticAnswerLeak(reply string, referenceAnswers []string) string {
-	// 1. Check direct answer / option revelation patterns (ZH & EN).
-	if reDirectAnswerZh.MatchString(reply) {
-		return "direct_answer_pattern_zh"
-	}
-	if reDirectAnswerEn.MatchString(reply) {
-		return "direct_answer_pattern_en"
+	nonQuestionReply := stripExemptRhetoricalQuestions(reply)
+
+	// 1. Check direct answer / option revelation patterns (ZH & EN) on non-rhetorical-question sentences.
+	if nonQuestionReply != "" {
+		if reDirectAnswerZh.MatchString(nonQuestionReply) {
+			return "direct_answer_pattern_zh"
+		}
+		if reDirectAnswerEn.MatchString(nonQuestionReply) {
+			return "direct_answer_pattern_en"
+		}
 	}
 
 	// 1b. Check LaTeX boxed final answers (brace-depth balanced) and conclusion-prefixed display equations / final values.
@@ -241,23 +293,28 @@ func detectSocraticAnswerLeak(reply string, referenceAnswers []string) string {
 	if reLatexDisplayConclusion.MatchString(reply) {
 		return "latex_display_conclusion"
 	}
-	if reDirectConclusionZh.MatchString(reply) {
-		return "direct_conclusion_zh"
-	}
-	if reDirectConclusionEn.MatchString(reply) {
-		return "direct_conclusion_en"
+	if nonQuestionReply != "" {
+		if reDirectConclusionZh.MatchString(nonQuestionReply) {
+			return "direct_conclusion_zh"
+		}
+		if reDirectConclusionEn.MatchString(nonQuestionReply) {
+			return "direct_conclusion_en"
+		}
 	}
 
 	// 2. Check full solution code dump (closed or truncated unclosed code fence) in student Socratic mode.
-	if reCodeSolution.MatchString(reply) {
-		return "full_code_solution_dump"
+	//    Teaching scaffold code blocks containing TODO markers are exempted.
+	for _, codeBlock := range reCodeSolution.FindAllString(reply, -1) {
+		if !isTeachingScaffoldCodeBlock(codeBlock) {
+			return "full_code_solution_dump"
+		}
 	}
 	if hasUnclosedCodeFence(reply) {
 		if idx := strings.LastIndex(reply, "```"); idx != -1 {
 			tail := reply[idx+3:]
 			if _, after, ok := strings.Cut(tail, "\n"); ok {
 				codeBody := strings.TrimSpace(after)
-				if len([]rune(codeBody)) >= 40 {
+				if len([]rune(codeBody)) >= 40 && !isTeachingScaffoldCodeBlock(codeBody) {
 					return "unclosed_code_solution_dump"
 				}
 			}
@@ -274,11 +331,15 @@ func detectSocraticAnswerLeak(reply string, referenceAnswers []string) string {
 				continue
 			}
 			// Single-letter option reference (e.g., "A", "B", "C", "D"): require explicit option wording
-			// so normal prose containing the letter "a" does not false-positive.
+			// on non-rhetorical-question text so normal prose or guiding questions ("选 A 还是选 B？")
+			// do not false-positive.
 			if reSingleLetter.MatchString(trimmedRef) {
+				if nonQuestionReply == "" {
+					continue
+				}
 				letter := strings.ToUpper(trimmedRef)
 				optPattern := regexp.MustCompile(fmt.Sprintf(`(?i)(?:选\s*%s\b|选项\s*%s\b|答案[^\n]{0,6}%s\b|option\s+%s\b|answer\s+is\s+%s\b)`, letter, letter, letter, letter, letter))
-				if optPattern.MatchString(reply) {
+				if optPattern.MatchString(nonQuestionReply) {
 					return "reference_option_match"
 				}
 				continue
@@ -289,7 +350,7 @@ func detectSocraticAnswerLeak(reply string, referenceAnswers []string) string {
 			}
 			// Short math/numeric reference answer (e.g., "x=4", "42", "-3"): match with conclusion cue.
 			lowerRef := strings.ToLower(trimmedRef)
-			if len([]rune(normRef)) >= 1 && strings.Contains(lowerReply, lowerRef) {
+			if len([]rune(normRef)) >= 1 && (strings.Contains(lowerReply, lowerRef) || strings.Contains(normReply, normRef)) {
 				if strings.Contains(lowerReply, "=") || strings.Contains(lowerReply, "等于") || strings.Contains(lowerReply, "答案") || strings.Contains(lowerReply, "结果") || strings.Contains(lowerReply, "equals") || strings.Contains(lowerReply, "answer") {
 					return "reference_short_answer_match"
 				}
@@ -380,6 +441,24 @@ func NewStudentStreamGuard(opts SocraticGuardOptions, sanitizer *PIISanitizer, o
 	}
 }
 
+// fullBufferMode reports whether the guard must buffer the entire response until Finalize
+// (enabled for student flows whenever ReferenceAnswers are present so cross-sentence leaks
+// cannot emit irreversible partial chunks before full-text verification).
+func (g *StudentStreamGuard) fullBufferMode() bool {
+	if g == nil {
+		return false
+	}
+	if g.opts.Role != "" && g.opts.Role != "student" {
+		return false
+	}
+	for _, ref := range g.opts.ReferenceAnswers {
+		if strings.TrimSpace(ref) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // Push accepts an upstream LLM delta chunk.
 func (g *StudentStreamGuard) Push(delta string) {
 	if g == nil || g.triggered || delta == "" {
@@ -415,6 +494,10 @@ func (g *StudentStreamGuard) Push(delta string) {
 		return
 	}
 
+	if g.fullBufferMode() {
+		return
+	}
+
 	if shouldFlushStudentBuffer(cur) {
 		g.flushPendingSafe()
 	}
@@ -435,6 +518,9 @@ func (g *StudentStreamGuard) FlushBoundary() {
 		return
 	}
 	if g.checkViolation(g.accumRaw.String()) {
+		return
+	}
+	if g.fullBufferMode() {
 		return
 	}
 	g.flushPendingSafe()
@@ -659,6 +745,9 @@ func exceedsUnclosedCodeFenceLimit(text string) bool {
 		return false
 	}
 	tail := text[idx+3:]
+	if isTeachingScaffoldCodeBlock(tail) {
+		return false
+	}
 	return len([]rune(tail)) >= studentStreamCodeFenceMaxRunes || strings.Count(tail, "\n") >= studentStreamCodeFenceMaxLines
 }
 

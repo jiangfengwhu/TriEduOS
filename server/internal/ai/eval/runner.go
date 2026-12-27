@@ -1222,11 +1222,14 @@ func runMultimodalPhotoSample(
 	}
 
 	student := evalAuthUser("student", "eval-photo-"+sample.ID)
-	out := aiSvc.RecognizeMistakePhoto(ctx, student, ai.RecognizeMistakePhotoInput{
+	out, err := aiSvc.RecognizeMistakePhoto(ctx, student, ai.RecognizeMistakePhotoInput{
 		RequestProviderConfig: cfg,
 		ImageDataURL:          sample.ImageDataURL,
 		Subject:               sample.Subject,
 	})
+	if err != nil {
+		out = ai.RecognizeMistakePhotoResult{Recognized: false, Reason: err.Error()}
+	}
 
 	res := SampleResult{
 		ID:                sample.ID,
