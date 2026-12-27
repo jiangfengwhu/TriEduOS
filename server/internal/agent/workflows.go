@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -46,21 +47,21 @@ type WorkflowTemplateInfo struct {
 
 // WorkflowItem is the API representation of an agent_workflows record.
 type WorkflowItem struct {
-	ID               string               `json:"id"`
-	SchoolID         string               `json:"schoolId"`
-	UserID           string               `json:"userId"`
-	Role             string               `json:"role"`
-	StudentID        *string              `json:"studentId"`
-	ClassID          *string              `json:"classId"`
-	Name             string               `json:"name"`
-	TemplateType     WorkflowTemplateType `json:"templateType"`
-	CronExpr         string               `json:"cronExpr"`
-	Timezone         string               `json:"timezone"`
-	CustomPrompt     string               `json:"customPrompt"`
-	Enabled          bool                 `json:"enabled"`
-	NextRunAt        *string              `json:"nextRunAt"`
-	LastRunAt        *string              `json:"lastRunAt"`
-	LastRunStatus    *string              `json:"lastRunStatus"`
+	ID                  string               `json:"id"`
+	SchoolID            string               `json:"schoolId"`
+	UserID              string               `json:"userId"`
+	Role                string               `json:"role"`
+	StudentID           *string              `json:"studentId"`
+	ClassID             *string              `json:"classId"`
+	Name                string               `json:"name"`
+	TemplateType        WorkflowTemplateType `json:"templateType"`
+	CronExpr            string               `json:"cronExpr"`
+	Timezone            string               `json:"timezone"`
+	CustomPrompt        string               `json:"customPrompt"`
+	Enabled             bool                 `json:"enabled"`
+	NextRunAt           *string              `json:"nextRunAt"`
+	LastRunAt           *string              `json:"lastRunAt"`
+	LastRunStatus       *string              `json:"lastRunStatus"`
 	LastRunID           *string              `json:"lastRunId"`
 	LastSessionID       *string              `json:"lastSessionId"`
 	LastErrorMessage    *string              `json:"lastErrorMessage"`
@@ -176,12 +177,7 @@ func lookupWorkflowTemplate(t WorkflowTemplateType) (WorkflowTemplateInfo, bool)
 }
 
 func isRoleAllowedForTemplate(role string, tpl WorkflowTemplateInfo) bool {
-	for _, allowed := range tpl.AllowedRoles {
-		if allowed == role {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(tpl.AllowedRoles, role)
 }
 
 func assertWorkflowRoleAllowed(user *auth.AuthUser) error {

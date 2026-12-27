@@ -326,10 +326,7 @@ func AggregateClassMistakes(rows []ClassMistakeRawRow, totalStudents int, limit 
 		}
 	}
 
-	denom := totalStudents
-	if denom < len(allAffected) {
-		denom = len(allAffected)
-	}
+	denom := max(totalStudents, len(allAffected))
 
 	groups := make([]ClassMistakeKnowledgeGroup, 0, len(kpMap))
 	for _, ka := range kpMap {
@@ -573,10 +570,7 @@ func (s *TeacherWorkflowService) GetClassMistakesAnalytics(
 		bktIdx++
 	}
 
-	bktLimit := limit
-	if bktLimit > 10 {
-		bktLimit = 10
-	}
+	bktLimit := min(limit, 10)
 	bktArgs = append(bktArgs, bktLimit)
 
 	bktQuery := fmt.Sprintf(`

@@ -22,20 +22,20 @@ import (
 )
 
 const (
-	defaultObsQueueSize           = 256
-	defaultObsBackendBatchSize    = 32
-	defaultObsWriteTimeout        = 2 * time.Second
-	defaultObsEventRetentionDays  = 30
-	defaultObsGroupRetentionDays  = 90
-	defaultObsCleanupBatchSize    = 500
-	defaultObsCleanupBudget       = 30 * time.Second
-	defaultObsSamplingWindow      = 1 * time.Minute
-	defaultObsSamplingBurst       = 5
-	defaultObsSamplingInterval    = 10
-	defaultObsSamplingMaxPerWin   = 20
-	defaultObsSamplerMaxKeys      = 10000
-	defaultObsSamplerLazyEvicts   = 4
-	defaultObsDropWarnInterval    = 1 * time.Minute
+	defaultObsQueueSize          = 256
+	defaultObsBackendBatchSize   = 32
+	defaultObsWriteTimeout       = 2 * time.Second
+	defaultObsEventRetentionDays = 30
+	defaultObsGroupRetentionDays = 90
+	defaultObsCleanupBatchSize   = 500
+	defaultObsCleanupBudget      = 30 * time.Second
+	defaultObsSamplingWindow     = 1 * time.Minute
+	defaultObsSamplingBurst      = 5
+	defaultObsSamplingInterval   = 10
+	defaultObsSamplingMaxPerWin  = 20
+	defaultObsSamplerMaxKeys     = 10000
+	defaultObsSamplerLazyEvicts  = 4
+	defaultObsDropWarnInterval   = 1 * time.Minute
 )
 
 var (
@@ -556,8 +556,8 @@ func normalizeStackLocation(loc string, keepLine bool) string {
 	}
 	if idx := strings.Index(s, "://"); idx >= 0 {
 		rest := s[idx+3:]
-		if slash := strings.IndexByte(rest, '/'); slash >= 0 {
-			s = rest[slash+1:]
+		if _, after, ok := strings.Cut(rest, "/"); ok {
+			s = after
 		}
 	}
 	if qIdx := strings.IndexByte(s, '?'); qIdx >= 0 {
@@ -620,7 +620,7 @@ func ExtractStackTopFrame(stack string) string {
 		return ""
 	}
 	var fallback string
-	for _, rawLine := range strings.Split(trimmed, "\n") {
+	for rawLine := range strings.SplitSeq(trimmed, "\n") {
 		line := strings.TrimSpace(rawLine)
 		if line == "" || strings.HasPrefix(line, "goroutine ") {
 			continue

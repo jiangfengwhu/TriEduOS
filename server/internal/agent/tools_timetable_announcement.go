@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"strings"
 	"time"
@@ -865,9 +866,7 @@ func acknowledgeParentAnnouncementTool() *ToolDefinition {
 				return ToolHandlerResult{}, err
 			}
 			data := make(map[string]any, len(res)+1)
-			for k, v := range res {
-				data[k] = v
-			}
+			maps.Copy(data, res)
 			if sid != "" {
 				data["studentId"] = sid
 			}

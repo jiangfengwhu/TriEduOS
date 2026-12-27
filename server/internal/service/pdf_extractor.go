@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"maps"
 	"regexp"
 	"strconv"
 	"strings"
@@ -178,9 +179,7 @@ func extractPDFTextPagesLightweight(data []byte, maxPages int) PDFExtractionResu
 					if globalCMap == nil {
 						globalCMap = make(map[uint32]string, len(cm))
 					}
-					for k, v := range cm {
-						globalCMap[k] = v
-					}
+					maps.Copy(globalCMap, cm)
 				}
 			}
 		} else if bytes.Contains(body, []byte("/Filter")) && bytes.Contains(body, []byte("/FlateDecode")) {
@@ -191,9 +190,7 @@ func extractPDFTextPagesLightweight(data []byte, maxPages int) PDFExtractionResu
 						if globalCMap == nil {
 							globalCMap = make(map[uint32]string, len(cm))
 						}
-						for k, v := range cm {
-							globalCMap[k] = v
-						}
+						maps.Copy(globalCMap, cm)
 					}
 				}
 			}
@@ -224,7 +221,7 @@ func extractPDFTextPagesLightweight(data []byte, maxPages int) PDFExtractionResu
 	scannedPages := make([]int, 0)
 	totalWords := 0
 
-	for i := 0; i < parseLimit; i++ {
+	for i := range parseLimit {
 		pageNum := i + 1
 		pageBody := objects[pageObjNums[i]]
 		var streamBuf bytes.Buffer

@@ -1,12 +1,12 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -373,11 +373,11 @@ func (s *TextbookService) ListWorkbenchTextbooks(ctx context.Context, user *auth
 	for _, it := range byID {
 		result = append(result, *it)
 	}
-	sort.Slice(result, func(i, j int) bool {
-		if result[i].UpdatedAt != result[j].UpdatedAt {
-			return result[i].UpdatedAt > result[j].UpdatedAt
+	slices.SortFunc(result, func(a, b WorkbenchTextbookItem) int {
+		if c := cmp.Compare(b.UpdatedAt, a.UpdatedAt); c != 0 {
+			return c
 		}
-		return result[i].Textbook.ID < result[j].Textbook.ID
+		return cmp.Compare(a.Textbook.ID, b.Textbook.ID)
 	})
 	return result, nil
 }

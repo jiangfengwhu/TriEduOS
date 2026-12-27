@@ -98,7 +98,7 @@ func TestAggregateClassMistakes_IncludesLegacyNullClassIDAndRanks(t *testing.T) 
 func TestBuildSanitizedLessonPrepClassContext_PrivacyAndBudget(t *testing.T) {
 	// 构造包含 8 个薄弱点、8 道超长且含 PII（邮箱/手机号/学号/姓名标签）的聚合结果
 	weakNodes := make([]ClassWeakKnowledgeNode, 0, 8)
-	for i := 0; i < 8; i++ {
+	for i := range 8 {
 		weakNodes = append(weakNodes, ClassWeakKnowledgeNode{
 			NodeID:       "kn_" + string(rune('a'+i)),
 			NameZh:       "知识点_" + string(rune('A'+i)) + " 联系学生姓名：张三 zhangsan@school.edu.cn",
@@ -108,7 +108,7 @@ func TestBuildSanitizedLessonPrepClassContext_PrivacyAndBudget(t *testing.T) {
 	}
 	longStem := strings.Repeat("已知抛物线与直线相交于两点，求参数取值范围并说明理由。", 15)
 	mistakes := make([]ClassFrequentMistakeItem, 0, 8)
-	for i := 0; i < 8; i++ {
+	for i := range 8 {
 		mistakes = append(mistakes, ClassFrequentMistakeItem{
 			ID:             "m_" + string(rune('a'+i)),
 			KnowledgePoint: "二次函数综合应用",
@@ -167,8 +167,7 @@ func TestGetClassMistakesAnalytics_AuthGuard(t *testing.T) {
 	if _, err := svc.GetClassMistakesAnalytics(ctx, &auth.AuthUser{ID: "t1", Role: "teacher", SchoolID: "sch1"}, "  ", ClassMistakesAnalyticsFilter{}); err == nil {
 		t.Fatalf("expected 400 for empty classId")
 	} else {
-		var appErr *apierror.AppError
-		if !errors.As(err, &appErr) || appErr.Status != http.StatusBadRequest {
+		if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Status != http.StatusBadRequest {
 			t.Fatalf("expected 400 BadRequest, got %v", err)
 		}
 	}
@@ -176,8 +175,7 @@ func TestGetClassMistakesAnalytics_AuthGuard(t *testing.T) {
 	// 学生或家长角色返回 403
 	for _, role := range []string{"student", "parent"} {
 		_, err := svc.GetClassMistakesAnalytics(ctx, &auth.AuthUser{ID: "u1", Role: role, SchoolID: "sch1"}, "cls_01", ClassMistakesAnalyticsFilter{})
-		var appErr *apierror.AppError
-		if !errors.As(err, &appErr) || appErr.Status != http.StatusForbidden {
+		if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Status != http.StatusForbidden {
 			t.Fatalf("expected 403 Forbidden for role %q, got %v", role, err)
 		}
 	}
@@ -282,8 +280,8 @@ func TestGenerateLessonPlan_InjectsClassContextAndDegradesGracefully(t *testing.
 		Subject:               "数学",
 		Topic:                 "一次函数专题复习",
 		GradeLevel:            8,
-		TextbookID:            strPtr("tb_math_g8"),
-		ChapterID:             strPtr("ch_01"),
+		TextbookID:            new("tb_math_g8"),
+		ChapterID:             new("ch_01"),
 	})
 	if err != nil {
 		t.Fatalf("GenerateLessonPlan failed: %v", err)
@@ -329,8 +327,7 @@ func TestGenerateLessonPlan_InjectsClassContextAndDegradesGracefully(t *testing.
 		Subject:               "数学",
 		Topic:                 "越权测试",
 	})
-	var appErr *apierror.AppError
-	if !errors.As(err, &appErr) || appErr.Status != http.StatusForbidden {
+	if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Status != http.StatusForbidden {
 		t.Fatalf("expected 403 Forbidden for unauthorized classId, got %v", err)
 	}
 }
