@@ -751,6 +751,53 @@ func sendHomeSchoolMessageTool() *ToolDefinition {
 	}
 }
 
+const maxNotificationAckActions = 5
+
+func buildNotificationAckActions(notifications []repository.NotificationItem, unreadCount int) []ResultCardAction {
+	if unreadCount <= 0 {
+		return nil
+	}
+	actions := make([]ResultCardAction, 0, maxNotificationAckActions+1)
+	for _, n := range notifications {
+		if n.IsRead || strings.TrimSpace(n.ID) == "" {
+			continue
+		}
+		if len(actions) >= maxNotificationAckActions {
+			break
+		}
+		title := truncateRunes(strings.TrimSpace(n.Title), 18)
+		label := "标记已读"
+		if title != "" {
+			label = fmt.Sprintf("标记已读：%s", title)
+		}
+		actions = append(actions, ResultCardAction{
+			ID:      "ack-notification-" + n.ID,
+			Label:   label,
+			Kind:    "invoke_tool",
+			Variant: "secondary",
+			Payload: map[string]any{
+				"toolName": "list_and_ack_notifications",
+				"args": map[string]any{
+					"ackNotificationId": n.ID,
+				},
+			},
+		})
+	}
+	actions = append(actions, ResultCardAction{
+		ID:      "ack-all-notifications",
+		Label:   "全部标为已读",
+		Kind:    "invoke_tool",
+		Variant: "primary",
+		Payload: map[string]any{
+			"toolName": "list_and_ack_notifications",
+			"args": map[string]any{
+				"markAllRead": true,
+			},
+		},
+	})
+	return actions
+}
+
 func listAndAckNotificationsTool() *ToolDefinition {
 	return &ToolDefinition{
 		Name:         "list_and_ack_notifications",
@@ -849,6 +896,7 @@ func listAndAckNotificationsTool() *ToolDefinition {
 					{Label: "通知总数", Value: list.Total},
 				},
 				Items:      items,
+				Actions:    buildNotificationAckActions(list.Notifications, list.UnreadCount),
 				TotalCount: &total,
 				Truncated:  truncated || list.Total > len(items),
 				Data: map[string]any{
