@@ -433,7 +433,28 @@ describe("Wave 53A：默认启用持久化 Agent 运行时、三端上下文与 
           expectedMounts: 1,
           requiredTokens: ['activeTab="assignments"', "classId=", "classNameLabel=", "userId=", "entities=", "onCardAction=", "onActionUpdated="],
         },
-        // 家长端 2 处（学生端已于 Wave 57B 统一收口至 StudentTutorDrawer，不再挂载 InlineContextualAgentBar）
+        // 学生端 5 处（4 文件，其中 StudentAssignmentsView 有 2 处）
+        {
+          relPath: "features/student/StudentOverviewView.tsx",
+          expectedMounts: 1,
+          requiredTokens: ['activeTab="overview"', "userId=", "studentId=", "entities=", "onCardAction=", "onActionUpdated="],
+        },
+        {
+          relPath: "features/student/StudentKnowledgeGraphView.tsx",
+          expectedMounts: 1,
+          requiredTokens: ['activeTab="knowledge-graph"', "userId=", "studentId=", "entities=", "onCardAction=", "onActionUpdated="],
+        },
+        {
+          relPath: "features/student/StudentMistakesView.tsx",
+          expectedMounts: 1,
+          requiredTokens: ['activeTab="mistakes"', "userId=", "studentId=", "entities=", "onCardAction=", "onActionUpdated="],
+        },
+        {
+          relPath: "features/student/StudentAssignmentsView.tsx",
+          expectedMounts: 2,
+          requiredTokens: ['activeTab="assignments"', "userId=", "studentId=", "entities=", "onCardAction=", "onActionUpdated="],
+        },
+        // 家长端 2 处
         {
           relPath: "features/parent/ParentOverviewView.tsx",
           expectedMounts: 1,
@@ -468,7 +489,7 @@ describe("Wave 53A：默认启用持久化 Agent 运行时、三端上下文与 
         }
       }
 
-      expect(totalMounts).toBe(9);
+      expect(totalMounts).toBe(14);
     });
   });
 });

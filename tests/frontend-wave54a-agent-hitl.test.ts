@@ -277,14 +277,19 @@ describe("Wave 54A：前后端流式生命周期加固与 HITL 审批卡片原�
     });
   });
 
-  describe("3. StudentTextbooksView 统一伴学入口与 StudentTutorView 卸载中止清理契约", () => {
-    it("StudentTextbooksView 移除独立 InlineReadingCompanionOverlay 并改由统一 onLaunchTutor 唤起苏格拉底助教", () => {
+  describe("3. StudentTextbooksView 页边伴学浮层与 StudentTutorView 卸载中止清理契约", () => {
+    it("InlineReadingCompanionOverlay 引入 AbortController 并在关闭、翻页、卸载时中止", () => {
       const src = readClient("features/student/StudentTextbooksView.tsx");
-      expect(src).not.toContain("InlineReadingCompanionOverlay");
-      expect(src).not.toContain("streamContextualAIChat");
-      expect(src).toContain('data-testid="textbook-launch-tutor-btn"');
-      expect(src).toContain('data-testid="textbook-excerpt-launch-tutor-btn"');
-      expect(src).toContain("onLaunchTutor");
+      const overlayStart = src.indexOf("export function InlineReadingCompanionOverlay");
+      const overlayEnd = src.indexOf("</Popover>", overlayStart);
+      expect(overlayStart).toBeGreaterThan(-1);
+      expect(overlayEnd).toBeGreaterThan(overlayStart);
+      const overlaySrc = src.slice(overlayStart, overlayEnd);
+      expect(overlaySrc).toContain("new AbortController()");
+      expect(overlaySrc).toContain("signal: controller.signal");
+      expect(overlaySrc).toContain("abortActiveRequest()");
+      expect(overlaySrc).toContain("[currentPage, abortActiveRequest]");
+      expect(overlaySrc).toContain("abortRef.current?.abort()");
     });
 
     it("StudentTutorView 在组件卸载时中止 abortRef", () => {

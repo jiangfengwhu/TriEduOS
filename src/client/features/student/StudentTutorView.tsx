@@ -4,15 +4,10 @@ import {
   BookmarkPlus,
   History,
   Lightbulb,
-  Lock,
   Plus,
   Sparkles,
   Trash2,
 } from "lucide-react";
-import {
-  EXAM_IN_PROGRESS_AI_LOCKED_CODE,
-  isExamInProgressAILockedError,
-} from "@shared/error-codes";
 import type {
   TutorMessageItem,
   TutorScaffoldStage,
@@ -26,7 +21,6 @@ import {
   listTutorSessions,
   streamTutorMessage,
 } from "@/api";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Bubble, BubbleContent, BubbleGroup } from "@/components/ui/bubble";
 import { Button } from "@/components/ui/button";
@@ -75,14 +69,8 @@ import {
 } from "./shared";
 
 export interface StudentTutorViewProps {
-  variant?: "page" | "drawer";
-  activeTab?: string;
-  activeTabLabel?: string;
-  examLocked?: boolean;
   launchContext?: TutorLaunchContext | null;
   onClearLaunchContext?: () => void;
-  activeSessionId?: string | null;
-  onActiveSessionChange?: (sessionId: string | null) => void;
 }
 
 const SUBJECT_OPTIONS = ["数学", "物理", "化学", "语文", "英语", "历史", "地理", "生物"] as const;
@@ -101,14 +89,8 @@ const QUICK_STARTERS = [
 ];
 
 export function StudentTutorView({
-  variant = "page",
-  activeTab = "overview",
-  activeTabLabel = "学习书桌",
-  examLocked = false,
   launchContext,
   onClearLaunchContext,
-  activeSessionId,
-  onActiveSessionChange,
 }: StudentTutorViewProps) {
   const { isSandbox, guardWrite } = useStudentSandboxWriteGuard();
   const [sessions, setSessions] = useState<TutorSessionItem[]>([]);
@@ -119,15 +101,10 @@ export function StudentTutorView({
 
   const [subject, setSubject] = useState("数学");
   const [knowledgePoint, setKnowledgePoint] = useState("");
-  const [contextSourceLabel, setContextSourceLabel] = useState<string | null>(null);
-  const [contextExcerpt, setContextExcerpt] = useState<string | null>(null);
-  const [contextPageSnippet, setContextPageSnippet] = useState<string | null>(null);
-  const [serverExamLocked, setServerExamLocked] = useState(false);
   const [draft, setDraft] = useState("");
   const [status, setStatus] = useState<"ready" | "submitted" | "streaming" | "error">("ready");
   const [savedNotes, setSavedNotes] = useState<Record<string, boolean>>({});
   const abortRef = useRef<AbortController | null>(null);
-  const effectiveExamLocked = examLocked || serverExamLocked;
 
   const loadSessions = useCallback(async () => {
     try {
@@ -135,20 +112,18 @@ export function StudentTutorView({
       const list = res.sessions ?? [];
       setSessions(list);
       if (list.length > 0 && !activeSession) {
-        const preferred =
-          (activeSessionId ? list.find((s) => s.id === activeSessionId) : null) ?? list[0];
-        setActiveSession(preferred);
-        onActiveSessionChange?.(preferred.id);
-        setSubject(preferred.subject || "数学");
-        setKnowledgePoint(preferred.knowledgePoint || "");
-        const detail = await fetchTutorSessionDetail(preferred.id);
+        const first = list[0];
+        setActiveSession(first);
+        setSubject(first.subject || "数学");
+        setKnowledgePoint(first.knowledgePoint || "");
+        const detail = await fetchTutorSessionDetail(first.id);
         setMessages(detail.messages ?? []);
         if (detail.scaffoldStage) setScaffoldStage(detail.scaffoldStage);
       }
     } catch {
       // keep clean empty state if unavailable
     }
-  }, [activeSession, activeSessionId, onActiveSessionChange]);
+  }, [activeSession]);
 
   useEffect(() => {
     void loadSessions();
@@ -162,21 +137,17 @@ export function StudentTutorView({
     };
   }, []);
 
-  // Handle cross-view launch context (e.g. from Overview / Assignments / Mistakes / Knowledge Mastery / Textbooks)
+  // Handle cross-view launch context (e.g. from Overview / Mistakes / Knowledge Graph)
   useEffect(() => {
     if (!launchContext) return;
     if (launchContext.subject) setSubject(launchContext.subject);
     if (launchContext.knowledgePoint) setKnowledgePoint(launchContext.knowledgePoint);
-    if (launchContext.sourceLabel) setContextSourceLabel(launchContext.sourceLabel);
-    if (launchContext.excerpt) setContextExcerpt(launchContext.excerpt);
-    if (launchContext.pageContext) setContextPageSnippet(launchContext.pageContext);
     if (launchContext.prompt) setDraft(launchContext.prompt);
     onClearLaunchContext?.();
   }, [launchContext, onClearLaunchContext]);
 
   const handleSelectSession = async (session: TutorSessionItem) => {
     setActiveSession(session);
-    onActiveSessionChange?.(session.id);
     setSubject(session.subject || "数学");
     setKnowledgePoint(session.knowledgePoint || "");
     setHistoryOpen(false);
@@ -190,34 +161,20 @@ export function StudentTutorView({
   };
 
   const handleCreateSession = async () => {
-    if (effectiveExamLocked) {
-      toast.warning("限时测验进行中，AI 助教已锁定。");
-      return;
-    }
     if (!guardWrite("新建苏格拉底启发对话")) return;
     try {
       const detail = await createTutorSession({
-        title: knowledgePoint.trim()
-          ? `${subject} · ${knowledgePoint.trim()}`
-          : contextSourceLabel
-            ? `${subject} · ${contextSourceLabel}`
-            : `${subject}启发自习`,
+        title: knowledgePoint.trim() ? `${subject} · ${knowledgePoint.trim()}` : `${subject}启发自习`,
         subject,
         knowledgePoint: knowledgePoint.trim() || undefined,
         locale: "zh-CN",
       });
       setActiveSession(detail.session);
-      onActiveSessionChange?.(detail.session.id);
       setMessages(detail.messages ?? []);
       setScaffoldStage(detail.scaffoldStage ?? "understand");
       setSessions((prev) => [detail.session, ...prev]);
       toast.success("已铺好一张新的启发对话活页纸");
     } catch (err) {
-      if (isExamInProgressAILockedError(err)) {
-        setServerExamLocked(true);
-        toast.warning("限时测验进行中，AI 助教已锁定（" + EXAM_IN_PROGRESS_AI_LOCKED_CODE + "）。");
-        return;
-      }
       toast.error(err instanceof Error ? err.message : "创建对话失败");
     }
   };
@@ -229,7 +186,6 @@ export function StudentTutorView({
       setSessions((prev) => prev.filter((s) => s.id !== sessionId));
       if (activeSession?.id === sessionId) {
         setActiveSession(null);
-        onActiveSessionChange?.(null);
         setMessages([]);
       }
       toast.success("已删除该历史对话");
@@ -247,24 +203,7 @@ export function StudentTutorView({
   const handleSend = async (rawText: string, requestHint = false) => {
     const content = rawText.trim();
     if (!content) return;
-    if (effectiveExamLocked) {
-      toast.warning("限时测验进行中，交卷前 AI 助教已锁定。");
-      return;
-    }
     if (!guardWrite("向苏格拉底助教发送提问")) return;
-
-    const contextLines: string[] = [];
-    if (contextSourceLabel) {
-      contextLines.push(`学习来源：${contextSourceLabel}（${activeTabLabel || activeTab}）`);
-    }
-    if (contextExcerpt) {
-      contextLines.push(`选中摘录：「${contextExcerpt.slice(0, 240)}」`);
-    }
-    if (contextPageSnippet) {
-      contextLines.push(`页面上下文参考：${contextPageSnippet.slice(0, 420)}`);
-    }
-    const payloadContent =
-      contextLines.length > 0 ? `${contextLines.join("\n")}\n\n${content}` : content;
 
     abortRef.current?.abort();
     const controller = new AbortController();
@@ -275,18 +214,13 @@ export function StudentTutorView({
     try {
       if (!targetSession) {
         const created = await createTutorSession({
-          title: knowledgePoint.trim()
-            ? `${subject} · ${knowledgePoint.trim()}`
-            : contextSourceLabel
-              ? `${subject} · ${contextSourceLabel}`
-              : `${subject}启发自习`,
+          title: knowledgePoint.trim() ? `${subject} · ${knowledgePoint.trim()}` : `${subject}启发自习`,
           subject,
           knowledgePoint: knowledgePoint.trim() || undefined,
           locale: "zh-CN",
         });
         targetSession = created.session;
         setActiveSession(created.session);
-        onActiveSessionChange?.(created.session.id);
         setSessions((prev) => [created.session, ...prev]);
       }
 
@@ -318,14 +252,11 @@ export function StudentTutorView({
         },
       ]);
       setDraft("");
-      // 消耗一次性的教材摘录/页面上下文，避免后续每轮重复拼接
-      setContextExcerpt(null);
-      setContextPageSnippet(null);
 
       const res = await streamTutorMessage(
         targetSession.id,
         {
-          content: payloadContent,
+          content,
           requestHint,
           stream: true,
         },
@@ -357,12 +288,6 @@ export function StudentTutorView({
         setStatus("ready");
         return;
       }
-      if (isExamInProgressAILockedError(err)) {
-        setServerExamLocked(true);
-        setStatus("ready");
-        toast.warning("限时测验进行中，AI 助教已锁定。");
-        return;
-      }
       setStatus("error");
       toast.error(err instanceof Error ? err.message : "苏格拉底助教暂时无法连接");
     } finally {
@@ -390,95 +315,39 @@ export function StudentTutorView({
   };
 
   return (
-    <div className="flex flex-col gap-4" data-student-view="tutor">
-      {effectiveExamLocked ? (
-        <Alert variant="destructive" data-testid="student-tutor-exam-lock-alert">
-          <Lock className="size-4" />
-          <AlertTitle>限时测验防作弊锁已开启</AlertTitle>
-          <AlertDescription className="text-xs">
-            当前存在进行中的限时测验，交卷前已锁定苏格拉底助教提问与新会话创建，请独立完成作答。
-          </AlertDescription>
-        </Alert>
-      ) : null}
-
+    <div className="flex flex-col gap-6" data-student-view="tutor">
       {/* 顶部纸眉与学科上下文 */}
-      <Paper stock="paper" rules="ruled" fastener="clip" seed="student-tutor-header" className="space-y-3 p-4 sm:p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          {variant === "page" ? (
-            <div className="space-y-1">
-              <h1 className="flex items-center gap-2 font-hand text-xl font-bold text-ink sm:text-2xl">
-                <Sparkles className="size-5 text-marker" />
-                <span>苏格拉底启发式 AI 助教</span>
-              </h1>
-              <p className="text-xs text-ink-muted sm:text-sm">
-                绝不直接剧透答案，用分步提问带你亲手推导出结论
-              </p>
-            </div>
-          ) : (
-            <div className="flex flex-wrap items-center gap-2">
-              <Badge variant="secondary" className="text-xs">
-                {activeSession ? activeSession.title : "新启发会话"}
-              </Badge>
-              {contextSourceLabel ? (
-                <Badge variant="outline" className="text-xs" data-testid="tutor-context-source">
-                  上下文：{contextSourceLabel}
-                </Badge>
-              ) : null}
-            </div>
-          )}
+      <Paper stock="paper" rules="ruled" fastener="clip" seed="student-tutor-header" className="space-y-4 p-6">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="space-y-1">
+            <h1 className="flex items-center gap-2 font-hand text-2xl font-bold text-ink">
+              <Sparkles className="size-5 text-marker" />
+              <span>苏格拉底启发式 AI 助教</span>
+            </h1>
+            <p className="text-sm text-ink-muted">
+              绝不直接剧透答案，而是像耐心的同桌与导师一样，用分步提问带你亲手推导出结论
+            </p>
+          </div>
           <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              data-testid="tutor-history-btn"
-              onClick={() => setHistoryOpen(true)}
-            >
+            <Button type="button" size="sm" variant="outline" onClick={() => setHistoryOpen(true)}>
               <History className="size-4" />
               <span>历史对话 ({sessions.length})</span>
             </Button>
-            <Button
-              type="button"
-              size="sm"
-              disabled={effectiveExamLocked}
-              data-testid="tutor-new-session-btn"
-              onClick={() => void handleCreateSession()}
-            >
+            <Button type="button" size="sm" onClick={() => void handleCreateSession()}>
               <Plus className="size-4" />
               <span>新开一页</span>
             </Button>
-            {variant === "page" ? (
-              <Seal
-                variant="scallop"
-                text="Q&A"
-                tone="ink-you"
-                size={46}
-                seed="tutor-brand-seal"
-              />
-            ) : null}
+            <Seal
+              variant="scallop"
+              text="Q&A"
+              tone="ink-you"
+              size={50}
+              seed="tutor-brand-seal"
+            />
           </div>
         </div>
 
-        {contextExcerpt ? (
-          <div
-            className="flex items-start justify-between gap-2 rounded-sm border border-line-soft bg-paper-shade/50 px-3 py-2 text-xs text-ink-soft"
-            data-testid="tutor-context-excerpt"
-          >
-            <p className="line-clamp-2">已携带摘录：「{contextExcerpt}」</p>
-            <button
-              type="button"
-              className="shrink-0 text-xs text-ink-muted underline"
-              onClick={() => {
-                setContextExcerpt(null);
-                setContextPageSnippet(null);
-              }}
-            >
-              清除
-            </button>
-          </div>
-        ) : null}
-
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-12">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
           <div className="sm:col-span-3">
             <Select value={subject} onValueChange={setSubject}>
               <SelectTrigger aria-label="选择提问学科">
@@ -503,19 +372,11 @@ export function StudentTutorView({
           </div>
           <div className="flex items-center justify-end gap-1.5 sm:col-span-3">
             <Stamp
-              text={
-                effectiveExamLocked
-                  ? "LOCKED"
-                  : isSandbox
-                    ? "READONLY"
-                    : status === "streaming"
-                      ? "THINKING"
-                      : "SOCRATIC"
-              }
+              text={isSandbox ? "READONLY" : status === "streaming" ? "THINKING" : "SOCRATIC"}
               shape="rect"
-              ink={effectiveExamLocked ? "red" : isSandbox ? "ink" : "ink-you"}
-              w={84}
-              h={26}
+              ink={isSandbox ? "ink" : "ink-you"}
+              w={86}
+              h={28}
               tilt={-2}
               seed="tutor-status-stamp"
             />
@@ -537,16 +398,16 @@ export function StudentTutorView({
       </Paper>
 
       {/* 纸质问答对话纸面 */}
-      <div className={variant === "page" ? "grid grid-cols-1 gap-6 lg:grid-cols-12" : "flex flex-col gap-4"}>
-        <div className={variant === "page" ? "lg:col-span-9" : "w-full"}>
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        <div className="lg:col-span-9">
           <Paper
             stock="paper"
             rules="ruled"
             seed="student-tutor-canvas"
-            className="flex min-h-[24rem] flex-col justify-between gap-4 p-4 sm:p-5"
+            className="flex min-h-[28rem] flex-col justify-between gap-4 p-5 sm:p-6"
           >
             {messages.length === 0 ? (
-              <div className="my-auto space-y-4 py-4">
+              <div className="my-auto space-y-4 py-6">
                 <Empty>
                   <EmptyHeader>
                     <EmptyTitle>把你的卡壳点写在下面，我们一步步拆开</EmptyTitle>
@@ -562,7 +423,6 @@ export function StudentTutorView({
                       type="button"
                       variant="outline"
                       size="sm"
-                      disabled={effectiveExamLocked}
                       className="h-auto whitespace-normal py-1.5 text-left text-xs"
                       onClick={() => {
                         setDraft(q);
@@ -576,7 +436,7 @@ export function StudentTutorView({
               </div>
             ) : (
               <MessageScrollerProvider>
-                <MessageScroller className="relative max-h-[24rem] pr-1">
+                <MessageScroller className="relative max-h-[26rem] pr-1">
                   <MessageScrollerViewport>
                     <MessageScrollerContent className="flex flex-col gap-4">
                       {messages.map((msg) => (
@@ -638,12 +498,7 @@ export function StudentTutorView({
             >
               <PromptInputBody>
                 <PromptInputTextarea
-                  disabled={effectiveExamLocked}
-                  placeholder={
-                    effectiveExamLocked
-                      ? "限时测验进行中，交卷后恢复启发问答..."
-                      : "写下你的解题思路、疑惑点，或者回答助教刚才的提问..."
-                  }
+                  placeholder="写下你的解题思路、疑惑点，或者回答助教刚才的提问..."
                   aria-label="向苏格拉底助教输入想法"
                 />
               </PromptInputBody>
@@ -653,7 +508,7 @@ export function StudentTutorView({
                     type="button"
                     size="sm"
                     variant="outline"
-                    disabled={status === "streaming" || effectiveExamLocked}
+                    disabled={status === "streaming"}
                     onClick={() =>
                       void handleSend(
                         draft.trim() || "我有点卡住了，可以给我一步小提示引导我往下想吗？",
@@ -665,32 +520,30 @@ export function StudentTutorView({
                     <span>给我一步小提示</span>
                   </Button>
                 </PromptInputTools>
-                <PromptInputSubmit disabled={effectiveExamLocked} />
+                <PromptInputSubmit />
               </PromptInputFooter>
             </PromptInput>
           </Paper>
         </div>
 
-        {/* 右侧启发方法便签（仅全屏/宽屏模式显示） */}
-        {variant === "page" ? (
-          <div className="flex flex-col gap-4 lg:col-span-3">
-            <StickyNote color="yellow" seed="tutor-tip-1" tilt>
-              <StickyNoteTitle className="text-base font-bold">三步提问法</StickyNoteTitle>
-              <StickyNoteContent className="space-y-1.5 text-xs leading-relaxed">
-                <p>1. 先说出题目给了哪些已知条件；</p>
-                <p>2. 说出你卡在哪一步转化；</p>
-                <p>3. 跟着助教的追问自己算出结论，记忆深度提升 3 倍！</p>
-              </StickyNoteContent>
-            </StickyNote>
+        {/* 右侧启发方法便签 */}
+        <div className="flex flex-col gap-4 lg:col-span-3">
+          <StickyNote color="yellow" seed="tutor-tip-1" tilt>
+            <StickyNoteTitle className="text-base font-bold">三步提问法</StickyNoteTitle>
+            <StickyNoteContent className="space-y-1.5 text-xs leading-relaxed">
+              <p>1. 先说出题目给了哪些已知条件；</p>
+              <p>2. 说出你卡在哪一步转化；</p>
+              <p>3. 跟着助教的追问自己算出结论，记忆深度提升 3 倍！</p>
+            </StickyNoteContent>
+          </StickyNote>
 
-            <StickyNote color="blue" seed="tutor-tip-2" tilt>
-              <StickyNoteTitle className="text-base font-bold">笔记一键沉淀</StickyNoteTitle>
-              <StickyNoteContent className="text-xs leading-relaxed">
-                遇到醍醐灌顶的启发步骤，点击气泡右下角「一键收藏启发笔记」，即可自动写入活页错题本。
-              </StickyNoteContent>
-            </StickyNote>
-          </div>
-        ) : null}
+          <StickyNote color="blue" seed="tutor-tip-2" tilt>
+            <StickyNoteTitle className="text-base font-bold">笔记一键沉淀</StickyNoteTitle>
+            <StickyNoteContent className="text-xs leading-relaxed">
+              遇到醍醐灌顶的启发步骤，点击气泡右下角「一键收藏启发笔记」，即可自动写入活页错题本。
+            </StickyNoteContent>
+          </StickyNote>
+        </div>
       </div>
 
       {/* 历史对话切换 Sheet */}

@@ -8,12 +8,12 @@ function readClient(relPath: string): string {
   return readFileSync(resolve(ROOT, "src/client", relPath), "utf8");
 }
 
-describe("学生端工作台（StudentWorkbench）5 大核心场景与统一苏格拉底助教抽屉", () => {
-  it("App.tsx 与 StudentWorkbench.tsx 对齐 5 个学生端顶层导航入口、兼容回退与统一助教抽屉", () => {
+describe("学生端工作台（StudentWorkbench）6 大核心场景", () => {
+  it("App.tsx 与 StudentWorkbench.tsx 对齐 6 个学生端顶层导航入口（保留专项苏格拉底助教空间）与语义标识", () => {
     const appSrc = readClient("App.tsx");
     const wbSrc = readClient("features/workspaces/StudentWorkbench.tsx");
 
-    const expectedTabs = ["overview", "assignments", "mistakes", "textbooks", "schedule"];
+    const expectedTabs = ["overview", "assignments", "mistakes", "tutor", "textbooks", "schedule"];
     for (const tab of expectedTabs) {
       expect(appSrc, `App.tsx 学生导航缺少入口: ${tab}`).toContain(`id: "${tab}"`);
     }
@@ -22,7 +22,7 @@ describe("学生端工作台（StudentWorkbench）5 大核心场景与统一苏�
     expect(wbSrc).toContain("StudentOverviewView");
     expect(wbSrc).toContain("StudentAssignmentsView");
     expect(wbSrc).toContain("StudentMistakesView");
-    expect(wbSrc).toContain("StudentTutorDrawer");
+    expect(wbSrc).toContain("StudentTutorView");
     expect(wbSrc).toContain("StudentTextbooksView");
     expect(wbSrc).toContain("StudentScheduleNoticesView");
   });
@@ -48,25 +48,18 @@ describe("学生端工作台（StudentWorkbench）5 大核心场景与统一苏�
     expect(textbooksSrc).toContain('data-student-view="textbook-reader"');
   });
 
-  it("学生端统一收口到 StudentTutorDrawer，零残留 InlineContextualAgentBar 且保留只读沙盒写守卫", () => {
-    const studentViews = [
+  it("学生端核心学习视图保留既有 InlineContextualAgentBar 且共享守卫拦截只读沙盒写操作", () => {
+    const inlineViews = [
       "features/student/StudentOverviewView.tsx",
       "features/student/StudentAssignmentsView.tsx",
       "features/student/StudentMistakesView.tsx",
       "features/student/StudentKnowledgeGraphView.tsx",
-      "features/student/StudentTextbooksView.tsx",
-      "features/student/StudentScheduleNoticesView.tsx",
     ];
-    for (const file of studentViews) {
+    for (const file of inlineViews) {
       const src = readClient(file);
-      expect(src, `${file} 不应再重复挂载 InlineContextualAgentBar`).not.toContain(
-        "<InlineContextualAgentBar",
-      );
+      expect(src, `${file} 未挂载 InlineContextualAgentBar`).toContain("<InlineContextualAgentBar");
+      expect(src).toContain('role="student"');
     }
-
-    const wbSrc = readClient("features/workspaces/StudentWorkbench.tsx");
-    expect(wbSrc).toContain("<StudentTutorDrawer");
-    expect(wbSrc).toContain('data-testid="student-tutor-trigger"');
 
     const sharedSrc = readClient("features/student/shared.tsx");
     expect(sharedSrc).toContain("useIsSandbox");
