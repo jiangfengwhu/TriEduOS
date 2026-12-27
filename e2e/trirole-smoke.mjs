@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
- * TriEduOS Looseleaf 三端 20 入口 Playwright E2E 冒烟与 WCAG 2.1 AA 对比度审计脚本
+ * TriEduOS Looseleaf 三端 19 入口 Playwright E2E 冒烟与 WCAG 2.1 AA 对比度审计脚本
  *
- * 覆盖教师端（9 入口）、学生端（7 入口）、家长端（4 入口）共 20 个新版 Looseleaf 工作台入口：
+ * 覆盖教师端（9 入口）、学生端（6 入口：知识掌握已合入错题与学情，保留沉浸式苏格拉底导学）、家长端（4 入口）共 19 个新版 Looseleaf 工作台入口：
  *   - 支持本地/CI 演示登录（npm run test:smoke）与线上真实账密模式（npm run test:smoke:live）；
  *   - 兼容未绑定孩子的线上家长冷启动账号（cold-start）；
  *   - 运行时门禁断言：0 pageerror、0 console.error、0 HTTP 5xx、0 ErrorBoundary、
@@ -45,6 +45,7 @@ export const DETACHED_GLOBAL_AGENT_SELECTORS = [
   "[data-testid='global-agent-trigger']",
   "[data-testid='global-agent-dock']",
   "#global-agent-drawer",
+  "[data-testid='student-tutor-drawer']",
 ];
 
 export const GLOBAL_ASSISTANT_TRIGGER_SELECTOR = "[data-testid='app-shell-assistant-trigger']";
@@ -94,9 +95,8 @@ export const TRI_ROLE_ENTRIES = [
     navItems: [
       { id: "overview", labelZh: "学习书桌", labelEn: "Study Desk" },
       { id: "assignments", labelZh: "活页作业", labelEn: "Assignments" },
-      { id: "mistakes", labelZh: "错题活页本", labelEn: "Mistake Notebook" },
-      { id: "knowledge-graph", labelZh: "知识图谱", labelEn: "Knowledge Graph" },
-      { id: "tutor", labelZh: "苏格拉底助教", labelEn: "Socratic AI Tutor" },
+      { id: "mistakes", labelZh: "错题与学情", labelEn: "Mistakes & Mastery" },
+      { id: "tutor", labelZh: "苏格拉底导学", labelEn: "Socratic Tutor" },
       { id: "textbooks", labelZh: "教材阅读台", labelEn: "Textbooks Reader" },
       { id: "schedule", labelZh: "课表与公告", labelEn: "Schedule & Notices" },
     ],
@@ -430,8 +430,9 @@ export function buildMarkdownSummary(report) {
   const statusIcon = exitCode === 0 ? "✅" : "❌";
   const durationSec = ((Number(report?.durationMs ?? 0)) / 1000).toFixed(2);
 
+  const totalEntriesCount = TRI_ROLE_ENTRIES.reduce((sum, r) => sum + r.navItems.length, 0);
   const lines = [
-    `## ${statusIcon} TriEduOS 三端 20 入口巡检报告`,
+    `## ${statusIcon} TriEduOS 三端 ${totalEntriesCount} 入口巡检报告`,
     "",
     `- **目标地址**：\`${report?.baseUrl ?? ""}\``,
     `- **门禁模式**：\`${summary.mode ?? report?.mode ?? "availability"}\`（contrast=${checkContrast ? "on" : "off"}, failOnContrast=${failOnContrast ? "on" : "off"}）`,
@@ -1039,7 +1040,30 @@ async function loginRole(page, baseUrl, roleSpec, roleAuth, timeoutMs, settleMs)
         await toggle.click();
       }
     }
-    await demoBtn.waitFor({ state: "visible", timeout: timeoutMs });
+    const demoReady = await demoBtn
+      .waitFor({ state: "visible", timeout: Math.min(timeoutMs, 8000) })
+      .then(() => true)
+      .catch(() => false);
+    if (!demoReady) {
+      const sessionInfo = await page
+        .evaluate(async () => {
+          try {
+            const res = await fetch("/api/auth/session", { credentials: "include" });
+            return await res.json();
+          } catch {
+            return null;
+          }
+        })
+        .catch(() => null);
+      const demoFlag = sessionInfo?.capabilities?.demoLoginEnabled;
+      const err = new Error(
+        demoFlag === false
+          ? `Demo login button [data-testid="${roleSpec.demoTestId}"] is hidden because server capabilities.demoLoginEnabled=false; pass --live with SMOKE_ACCOUNT credentials or enable demo login on the test server.`
+          : `Demo login button [data-testid="${roleSpec.demoTestId}"] did not become visible within timeout.`,
+      );
+      if (demoFlag === false) err.nonTransient = true;
+      throw err;
+    }
     await demoBtn.click();
   }
 
@@ -1438,10 +1462,11 @@ export async function runTriRoleSmoke(argv = process.argv.slice(2), env = proces
 
   if (!authPlan.ok) {
     console.error(authPlan.errorMessage);
+    const totalEntriesCount = TRI_ROLE_ENTRIES.reduce((acc, r) => acc + r.navItems.length, 0);
     if (env.GITHUB_STEP_SUMMARY) {
       appendFileSync(
         env.GITHUB_STEP_SUMMARY,
-        `## ❌ TriEduOS 三端 20 入口冒烟未执行：凭据配置校验失败\n\n- **目标地址**：\`${baseUrl}\`\n\n\`\`\`text\n${authPlan.errorMessage}\n\`\`\`\n`,
+        `## ❌ TriEduOS 三端 ${totalEntriesCount} 入口冒烟未执行：凭据配置校验失败\n\n- **目标地址**：\`${baseUrl}\`\n\n\`\`\`text\n${authPlan.errorMessage}\n\`\`\`\n`,
         "utf8",
       );
     }
@@ -1450,8 +1475,9 @@ export async function runTriRoleSmoke(argv = process.argv.slice(2), env = proces
 
   const startedAt = new Date();
   const launchOptions = resolveChromiumLaunchOptions(env);
+  const totalEntriesCount = TRI_ROLE_ENTRIES.reduce((acc, r) => acc + r.navItems.length, 0);
   console.log(
-    `[smoke] Starting TriEduOS 20-entry Looseleaf smoke against ${baseUrl} (mode=${gateMode.mode}, checkContrast=${checkContrast}, failOnContrast=${failOnContrast})`,
+    `[smoke] Starting TriEduOS ${totalEntriesCount}-entry Looseleaf smoke against ${baseUrl} (mode=${gateMode.mode}, checkContrast=${checkContrast}, failOnContrast=${failOnContrast})`,
   );
 
   const browser = await chromium.launch(launchOptions);

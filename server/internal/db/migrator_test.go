@@ -40,8 +40,8 @@ func TestMigrationsStaticValidation(t *testing.T) {
 		t.Fatalf("ListMigrationFiles(embed) failed: %v", err)
 	}
 
-	if len(diskFiles) != 66 {
-		t.Fatalf("expected exactly 66 PostgreSQL migration files on disk, got %d: %v", len(diskFiles), diskFiles)
+	if len(diskFiles) != 67 {
+		t.Fatalf("expected exactly 67 PostgreSQL migration files on disk, got %d: %v", len(diskFiles), diskFiles)
 	}
 	if len(embedFiles) != len(diskFiles) {
 		t.Fatalf("embedded migrations count (%d) does not match disk count (%d)", len(embedFiles), len(diskFiles))

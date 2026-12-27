@@ -54,6 +54,24 @@ export function extractErrorRequestId(error: unknown): string | undefined {
   return undefined;
 }
 
+export function getRoleAwareQuotaExceededMessage(
+  role: string | undefined,
+  t: TranslationDictionary,
+): string {
+  switch ((role ?? "").toLowerCase()) {
+    case "student":
+      return t.ai.quotaExceededStudent;
+    case "parent":
+      return t.ai.quotaExceededParent;
+    case "teacher":
+      return t.ai.quotaExceededTeacher;
+    case "admin":
+      return t.ai.quotaExceededAdmin;
+    default:
+      return t.errors.AI_DAILY_QUOTA_EXCEEDED;
+  }
+}
+
 export function getLocalizedErrorMessage(
   error: unknown,
   t: TranslationDictionary,

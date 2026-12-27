@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
-import { Bell, Heart, Lock, Plus, Settings2, Sparkles } from "lucide-react";
+import { Bell, Heart, Lock, Plus, Settings2 } from "lucide-react";
 import type {
   NotificationItem,
   StudentAssignmentDetail,
@@ -59,9 +59,9 @@ const TAB_LABELS: Record<string, string> = {
   overview: "学习书桌",
   assignments: "活页作业",
   mistakes: "错题与学情",
+  tutor: "苏格拉底助教",
   textbooks: "教材阅读台",
   schedule: "课表与公告",
-  tutor: "苏格拉底导学",
 };
 
 function StudentViewFallback() {
@@ -132,16 +132,13 @@ export function StudentWorkbench({
   const [examLocked, setExamLocked] = useState(false);
   const [joinClassOpen, setJoinClassOpen] = useState(false);
 
-  // 兼容路由回退：历史状态传入 knowledge-graph 落到 mistakes 的知识掌握子页签；
-  // 定时测验防作弊锁激活时禁止停留在苏格拉底导学页
+  // 兼容路由回退：历史状态传入 knowledge-graph 自动落入 mistakes 的「知识掌握」子页签
   useEffect(() => {
     if (activeTab === "knowledge-graph") {
       setPendingMistakeMode("knowledge");
       onSelectTab("mistakes");
-    } else if (activeTab === "tutor" && examLocked) {
-      onSelectTab("assignments");
     }
-  }, [activeTab, examLocked, onSelectTab]);
+  }, [activeTab, onSelectTab]);
 
   // 离开作业页时释放局部测验锁状态
   useEffect(() => {
@@ -191,15 +188,9 @@ export function StudentWorkbench({
         onSelectTab("mistakes");
         return;
       }
-      if (tab === "tutor") {
-        if (!examLocked) {
-          onSelectTab("tutor");
-        }
-        return;
-      }
       onSelectTab(tab);
     },
-    [examLocked, onSelectTab],
+    [onSelectTab],
   );
 
   const handleOpenAssignment = useCallback(
@@ -325,7 +316,7 @@ export function StudentWorkbench({
       data-active-tab={normalizedTab}
       data-student-workbench="looseleaf-m3"
     >
-      {/* 学生端统一固定快捷操作栏：单一入口承载苏格拉底助教、加入班级与个人 AI 配置 */}
+      {/* 学生端统一固定快捷操作栏：单一入口承载加入班级与个人 AI 配置 */}
       <Paper
         stock="slip"
         seed="student-workbench-utility-bar"
@@ -343,17 +334,6 @@ export function StudentWorkbench({
           ) : null}
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Button
-            type="button"
-            size="sm"
-            variant={examLocked ? "outline" : normalizedTab === "tutor" ? "secondary" : "default"}
-            disabled={examLocked}
-            data-testid="student-tutor-trigger"
-            onClick={() => handleLaunchTutor()}
-          >
-            {examLocked ? <Lock className="size-4" /> : <Sparkles className="size-4" />}
-            <span>{examLocked ? "测验中导学已锁" : "苏格拉底导学"}</span>
-          </Button>
           <Button
             type="button"
             size="sm"
@@ -439,17 +419,6 @@ export function StudentWorkbench({
             onNavigateTab={handleNavigateTab}
             onRefreshHub={handleRefreshAll}
           />
-        ) : normalizedTab === "textbooks" ? (
-          <StudentTextbooksView onLaunchTutor={handleLaunchTutor} />
-        ) : normalizedTab === "schedule" ? (
-          <StudentScheduleNoticesView
-            timetable={hub?.timetable ?? []}
-            announcements={effectiveAnnouncements}
-            encouragements={encouragements}
-            notificationFocus={effectiveNotificationFocus}
-            onClearNotificationFocus={handleClearFocus}
-            onRefreshHub={handleRefreshAll}
-          />
         ) : normalizedTab === "tutor" ? (
           <StudentTutorView
             variant="page"
@@ -460,6 +429,17 @@ export function StudentWorkbench({
             onClearLaunchContext={() => setTutorLaunchCtx(null)}
             activeSessionId={activeTutorSessionId}
             onActiveSessionChange={setActiveTutorSessionId}
+          />
+        ) : normalizedTab === "textbooks" ? (
+          <StudentTextbooksView onLaunchTutor={handleLaunchTutor} />
+        ) : normalizedTab === "schedule" ? (
+          <StudentScheduleNoticesView
+            timetable={hub?.timetable ?? []}
+            announcements={effectiveAnnouncements}
+            encouragements={encouragements}
+            notificationFocus={effectiveNotificationFocus}
+            onClearNotificationFocus={handleClearFocus}
+            onRefreshHub={handleRefreshAll}
           />
         ) : (
           <StudentOverviewView

@@ -3,6 +3,87 @@ import { requestJson } from "./api";
 export const AI_QUOTA_ROLES = ["*", "teacher", "student", "parent", "admin"] as const;
 export type AIQuotaRole = (typeof AI_QUOTA_ROLES)[number];
 
+export type SchoolPlanCode = "free" | "trial" | "campus_standard" | "campus_pro";
+export type SchoolPlanStatus = "active" | "trialing" | "expired" | "suspended";
+export type QuotaExpansionStatus = "pending" | "approved" | "rejected";
+
+export interface SchoolPlanSummary {
+  planCode: SchoolPlanCode | string;
+  planName: string;
+  status: SchoolPlanStatus | string;
+  maxSeats: number;
+  defaultDailyTokenLimit: number;
+  trialEndsAt?: string | null;
+  isDefault?: boolean;
+}
+
+export interface SchoolPlanRecord extends SchoolPlanSummary {
+  schoolId: string;
+  updatedBy?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface SchoolPlanOverviewResponse {
+  plan: SchoolPlanRecord;
+  activeSeats: number;
+  todayPlatformTokens: number;
+  pendingRequestsCount: number;
+}
+
+export interface UpsertSchoolPlanInput {
+  planCode: SchoolPlanCode;
+  planName?: string;
+  maxSeats: number;
+  defaultDailyTokenLimit: number;
+  trialEndsAt?: string | null;
+  status?: SchoolPlanStatus;
+}
+
+export interface QuotaExpansionRequestItem {
+  id: string;
+  schoolId: string;
+  requesterId: string;
+  requesterName: string;
+  requesterRole: string;
+  targetRole: string;
+  currentDailyLimit: number;
+  requestedExtraTokens: number;
+  reason: string;
+  status: QuotaExpansionStatus;
+  requestDay: string;
+  approvedDailyLimit?: number | null;
+  reviewerId?: string | null;
+  reviewerNote?: string;
+  reviewedAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SubmitQuotaExpansionInput {
+  targetRole?: AIQuotaRole;
+  requestedExtraTokens?: number;
+  reason?: string;
+}
+
+export interface SubmitQuotaExpansionResponse {
+  request: QuotaExpansionRequestItem;
+  deduplicated: boolean;
+  notifiedCount: number;
+}
+
+export interface ReviewQuotaExpansionInput {
+  status: "approved" | "rejected";
+  applyQuotaUpdate?: boolean;
+  newDailyTokenLimit?: number;
+  reviewerNote?: string;
+}
+
+export interface ReviewQuotaExpansionResponse {
+  request: QuotaExpansionRequestItem;
+  updatedPolicy?: AIQuotaPolicy | null;
+}
+
 export interface MyAIQuotaResponse {
   role: string;
   policyRole: string;
@@ -16,6 +97,9 @@ export interface MyAIQuotaResponse {
   maxConcurrent: number;
   resetAt: string;
   degraded?: boolean;
+  canUsePersonalByok?: boolean;
+  schoolPlan?: SchoolPlanSummary | null;
+  pendingExpansionRequest?: QuotaExpansionRequestItem | null;
 }
 
 export interface AIUsageFilterParams {
@@ -243,5 +327,71 @@ export function deleteAdminAIQuota(
   return requestJson<{ deleted: boolean; role: string }>(
     `/admin/ai/quotas/${encodeURIComponent(role)}`,
     { method: "DELETE" },
+  );
+}
+
+/** 校内成员一键提交 AI 配额扩容申请（同 UTC 自然日内自动幂等防重）。 */
+export function submitQuotaExpansionRequest(
+  input: SubmitQuotaExpansionInput = {},
+): Promise<SubmitQuotaExpansionResponse> {
+  return requestJson<SubmitQuotaExpansionResponse>("/ai/quota/requests", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+/** 查询当前登录用户提交的扩容申请历史。 */
+export function fetchMyQuotaExpansionRequests(
+  signal?: AbortSignal,
+): Promise<{ requests: QuotaExpansionRequestItem[] }> {
+  return requestJson<{ requests: QuotaExpansionRequestItem[] }>("/ai/quota/requests/me", {
+    method: "GET",
+    signal,
+  });
+}
+
+/** 管理员获取本校套餐档位、活跃席位、当日 AI 额度消耗及待审批申请数。 */
+export function fetchAdminSchoolPlan(
+  signal?: AbortSignal,
+): Promise<SchoolPlanOverviewResponse> {
+  return requestJson<SchoolPlanOverviewResponse>("/admin/ai/plan", {
+    method: "GET",
+    signal,
+  });
+}
+
+/** 管理员更新本校轻量套餐档位与容量参数。 */
+export function upsertAdminSchoolPlan(
+  input: UpsertSchoolPlanInput,
+): Promise<{ plan: SchoolPlanRecord }> {
+  return requestJson<{ plan: SchoolPlanRecord }>("/admin/ai/plan", {
+    method: "PUT",
+    body: JSON.stringify(input),
+  });
+}
+
+/** 管理员获取本校成员扩容申请列表。 */
+export function fetchAdminQuotaExpansionRequests(
+  status?: QuotaExpansionStatus | "all",
+  signal?: AbortSignal,
+): Promise<{ requests: QuotaExpansionRequestItem[] }> {
+  const qs = status ? `?status=${encodeURIComponent(status)}` : "";
+  return requestJson<{ requests: QuotaExpansionRequestItem[] }>(
+    `/admin/ai/quota-requests${qs}`,
+    { method: "GET", signal },
+  );
+}
+
+/** 管理员审批成员扩容申请，批准时可自动回写角色日配额并实时生效。 */
+export function reviewAdminQuotaExpansionRequest(
+  requestId: string,
+  input: ReviewQuotaExpansionInput,
+): Promise<ReviewQuotaExpansionResponse> {
+  return requestJson<ReviewQuotaExpansionResponse>(
+    `/admin/ai/quota-requests/${encodeURIComponent(requestId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    },
   );
 }
