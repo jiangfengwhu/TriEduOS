@@ -1091,18 +1091,31 @@ func listTimetableOverridesTool() *ToolDefinition {
 				summary = fmt.Sprintf("%s 暂无单日临时调课、代课或停课记录。", rangeText)
 			}
 
+			artifact := BuildTimetableOverridesPayload(
+				classID,
+				fromDate,
+				toDate,
+				overrides,
+				execCtx.User.Role,
+			)
+
 			return ToolHandlerResult{
-				CardType: "timetable_overrides",
-				Title:    "单日临时调代课记录",
-				Summary:  summary,
+				SchemaVersion: artifact.SchemaVersion,
+				CardType:      "timetable_overrides",
+				UIComponent:   artifact.UIComponent,
+				Title:         "单日临时调代课记录",
+				Summary:       summary,
 				Metrics: []ResultCardMetric{
 					{Label: "调代课总数", Value: total, Unit: "条"},
 					{Label: "调课/代课", Value: adjustCount, Unit: "条"},
 					{Label: "停课取消", Value: cancelCount, Unit: "条"},
 				},
-				Items:      items,
-				TotalCount: &tCopy,
-				Truncated:  truncated,
+				Items:         items,
+				Actions:       artifact.Actions,
+				FollowUpChips: artifact.FollowUpChips,
+				UIPayload:     artifact.UIPayload,
+				TotalCount:    &tCopy,
+				Truncated:     truncated,
 				Data: map[string]any{
 					"classId":   classID,
 					"fromDate":  fromDate,

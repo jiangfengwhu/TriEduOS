@@ -812,6 +812,11 @@ func TestAllCardBuilders_InvokeToolActionsPassSchemaAndRoleWhitelist(t *testing.
 			role: "parent",
 			art:  BuildTimetableOverridesPayload("stu_1", "2026-05-01", "2026-05-07", nil, "parent"),
 		},
+		{
+			name: "timetable_overrides_teacher",
+			role: "teacher",
+			art:  BuildTimetableOverridesPayload("cls_1", "2026-05-01", "2026-05-07", nil, "teacher"),
+		},
 	}
 
 	for _, tc := range cases {
@@ -840,6 +845,128 @@ func TestAllCardBuilders_InvokeToolActionsPassSchemaAndRoleWhitelist(t *testing.
 				}
 			}
 		})
+	}
+}
+
+func TestBuildTimetableOverridesPayload_TeacherRoleIsolationAndClassScope(t *testing.T) {
+	overrides := []repository.TimetableDateOverride{
+		{
+			ID:           "ov_1",
+			ClassID:      "cls_math_1",
+			ClassName:    "高一1班",
+			OverrideDate: "2026-05-08",
+			OverrideType: "substitute",
+			PeriodLabel:  "第2节",
+			StartTime:    "09:00",
+			EndTime:      "09:45",
+			Subject:      "数学",
+			TeacherName:  "张老师",
+			Room:         "203",
+			Reason:       "原任课教师外出教研",
+		},
+		{
+			ID:           "ov_2",
+			ClassID:      "cls_math_1",
+			ClassName:    "高一1班",
+			OverrideDate: "2026-05-09",
+			OverrideType: "cancelled",
+			PeriodLabel:  "第4节",
+			Subject:      "体育",
+			Reason:       "校运会彩排",
+		},
+	}
+
+	art := BuildTimetableOverridesPayload("cls_math_1", "2026-05-08", "2026-05-14", overrides, "teacher")
+	if art.UIComponent != UIComponentTimetableOverrides {
+		t.Fatalf("expected UIComponent=%q, got %q", UIComponentTimetableOverrides, art.UIComponent)
+	}
+	if art.SchemaVersion != DefaultResultCardSchemaVersion {
+		t.Fatalf("expected schemaVersion=%q, got %q", DefaultResultCardSchemaVersion, art.SchemaVersion)
+	}
+	if len(art.Actions) != 0 {
+		t.Fatalf("teacher role must not leak parent-only actions, got %+v", art.Actions)
+	}
+	if art.UIPayload["classId"] != "cls_math_1" || art.UIPayload["scope"] != "class" {
+		t.Fatalf("expected classId=cls_math_1 and scope=class in uiPayload, got %+v", art.UIPayload)
+	}
+	if _, hasStudentID := art.UIPayload["studentId"]; hasStudentID {
+		t.Fatalf("teacher timetable_overrides payload should not include studentId, got %+v", art.UIPayload)
+	}
+	if len(art.FollowUpChips) < 2 {
+		t.Fatalf("expected teacher follow-up chips, got %+v", art.FollowUpChips)
+	}
+	for _, chip := range art.FollowUpChips {
+		if strings.Contains(chip.Prompt, "孩子") || strings.Contains(chip.Label, "孩子") {
+			t.Fatalf("teacher follow-up chip must not contain parent phrasing: %+v", chip)
+		}
+	}
+
+	// School-wide teacher query (empty classID)
+	schoolArt := BuildTimetableOverridesPayload("", "2026-05-08", "2026-05-14", nil, "teacher")
+	if schoolArt.UIPayload["scope"] != "school" {
+		t.Fatalf("expected scope=school when classID is empty, got %+v", schoolArt.UIPayload)
+	}
+}
+
+func TestBuildNotificationAckActions_UnreadCapAndAllRead(t *testing.T) {
+	reg := NewDefaultToolRegistry()
+	toolDef := reg.Get("list_and_ack_notifications")
+	if toolDef == nil {
+		t.Fatalf("list_and_ack_notifications tool not registered")
+	}
+
+	// 1. All read -> empty actions
+	allRead := []repository.NotificationItem{
+		{ID: "n_read_1", Title: "已读通知", IsRead: true},
+	}
+	if acts := buildNotificationAckActions(allRead, 0); len(acts) != 0 {
+		t.Fatalf("expected 0 actions when unreadCount=0, got %+v", acts)
+	}
+
+	// 2. 7 unread + 1 read -> capped at first 5 unread per-item actions + 1 markAllRead action = 6
+	mixed := make([]repository.NotificationItem, 0, 8)
+	mixed = append(mixed, repository.NotificationItem{ID: "n_read", Title: "已读旧消息", IsRead: true})
+	for i := 1; i <= 7; i++ {
+		mixed = append(mixed, repository.NotificationItem{
+			ID:     fmt.Sprintf("n_unread_%d", i),
+			Title:  fmt.Sprintf("未读通知 %d", i),
+			IsRead: false,
+		})
+	}
+	acts := buildNotificationAckActions(mixed, 7)
+	if len(acts) != 6 {
+		t.Fatalf("expected 5 per-item ack actions + 1 mark-all-read = 6, got %d (%+v)", len(acts), acts)
+	}
+
+	for i := 0; i < 5; i++ {
+		act := acts[i]
+		if act.Kind != "invoke_tool" {
+			t.Fatalf("action %d expected kind=invoke_tool, got %q", i, act.Kind)
+		}
+		if act.Payload["toolName"] != "list_and_ack_notifications" {
+			t.Fatalf("action %d expected toolName=list_and_ack_notifications, got %+v", i, act.Payload)
+		}
+		args, _ := act.Payload["args"].(map[string]any)
+		expectedID := fmt.Sprintf("n_unread_%d", i+1)
+		if args["ackNotificationId"] != expectedID {
+			t.Fatalf("action %d expected ackNotificationId=%q, got %+v", i, expectedID, args)
+		}
+		val := ValidateJSONSchema(toolDef.InputSchema, args)
+		if !val.OK {
+			t.Fatalf("action %d args failed schema validation: %s", i, val.Message)
+		}
+	}
+
+	last := acts[5]
+	if last.ID != "ack-all-notifications" || last.Kind != "invoke_tool" {
+		t.Fatalf("expected last action to be ack-all-notifications invoke_tool, got %+v", last)
+	}
+	lastArgs, _ := last.Payload["args"].(map[string]any)
+	if lastArgs["markAllRead"] != true {
+		t.Fatalf("expected last action markAllRead=true, got %+v", lastArgs)
+	}
+	if val := ValidateJSONSchema(toolDef.InputSchema, lastArgs); !val.OK {
+		t.Fatalf("markAllRead args failed schema validation: %s", val.Message)
 	}
 }
 

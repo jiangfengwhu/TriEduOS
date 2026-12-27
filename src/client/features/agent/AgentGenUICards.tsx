@@ -166,7 +166,7 @@ export function AgentGenUICards({
   };
 
   return (
-    <div className="flex flex-col gap-3" data-agent-genui-cards="true">
+    <div className="flex flex-col gap-3" aria-live="polite" data-agent-genui-cards="true">
       {cards.map((card, index) => {
         const cardId = card.cardId ?? `genui-card-${index}`;
         const title = card.title || card.name || "助教结构化便签";

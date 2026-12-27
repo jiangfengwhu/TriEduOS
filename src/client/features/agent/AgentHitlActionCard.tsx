@@ -857,6 +857,10 @@ export function AgentHitlActionCard({
 
   return (
     <Paper
+      role="region"
+      aria-live="polite"
+      aria-busy={busy}
+      aria-label={`待人工审批：${action.title}`}
       stock="slip"
       tape="top"
       seed={`hitl-card-${action.id}`}

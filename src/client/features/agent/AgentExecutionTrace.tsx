@@ -44,6 +44,9 @@ export function AgentExecutionTrace({
 
   return (
     <div
+      role="status"
+      aria-live="polite"
+      aria-busy={isRunning}
       className="rounded-sm border border-line-soft bg-paper-shade/45 px-3 py-2.5"
       data-agent-execution-trace="true"
     >
