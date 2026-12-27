@@ -227,6 +227,9 @@ export interface TranslationDictionary {
     claimCodePlaceholder: string;
     claimStudentNoLabel: string;
     claimStudentNoPlaceholder: string;
+    claimPersonalCodeLabel: string;
+    claimPersonalCodePlaceholder: string;
+    claimPersonalCodeHint: string;
     claimOptionalEmailLabel: string;
     claimSubmitButton: string;
     claimingButton: string;

@@ -170,10 +170,13 @@ func New(deps Dependencies) *gin.Engine {
 	auditRepo := repository.NewAuditRepository(deps.DB)
 	auditSvc := service.NewAuditService(auditRepo)
 
+	claimCodeCipher := auth.NewClaimCodeCipher(deps.Config.JWTSecret)
 	authSvc := service.NewAuthService(authRepo, classRepo)
 	authSvc.SetAuditService(auditSvc)
+	authSvc.SetClaimCodeCipher(claimCodeCipher)
 	classSvc := service.NewClassService(classRepo)
 	classSvc.SetAuditService(auditSvc)
+	classSvc.SetClaimCodeCipher(claimCodeCipher)
 	attSvc := service.NewAttendanceService(attRepo, classRepo, authRepo)
 	attSvc.SetTimetableRepository(ttRepo)
 	ttSvc := service.NewTimetableService(ttRepo, classRepo)

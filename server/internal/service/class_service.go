@@ -30,11 +30,16 @@ type ClassService struct {
 	classRepo           *repository.ClassRepository
 	studentPasswordRepo classStudentPasswordStore
 	auditSvc            *AuditService
+	claimCipher         *auth.ClaimCodeCipher
 	now                 func() time.Time
 }
 
 func (s *ClassService) SetAuditService(auditSvc *AuditService) {
 	s.auditSvc = auditSvc
+}
+
+func (s *ClassService) SetClaimCodeCipher(cipher *auth.ClaimCodeCipher) {
+	s.claimCipher = cipher
 }
 
 func (s *ClassService) SetStudentPasswordStore(store classStudentPasswordStore) {
@@ -710,25 +715,47 @@ func (s *ClassService) BatchImportClassStudentRows(ctx context.Context, user *au
 		// Create a new unclaimed placeholder student account and enroll into class.
 		userID := auth.NewID("usr_student", 8)
 		placeholderEmail := fmt.Sprintf("unclaimed+%s@placeholder.trieduos.local", userID)
+		claimCode, err := auth.GenerateStudentClaimCode()
+		if err != nil {
+			return nil, err
+		}
+		claimCodeHash := auth.HashStudentClaimCode(claimCode)
+		var claimCodeCiphertext string
+		if s.claimCipher != nil {
+			ct, encErr := s.claimCipher.Encrypt(claimCode)
+			if encErr != nil {
+				return nil, encErr
+			}
+			claimCodeCiphertext = ct
+		}
+		claimCodeExpiresAt := s.now().Add(studentClaimCodeTTL)
 		unclaimedToCreate = append(unclaimedToCreate, repository.UnclaimedStudentImportRow{
-			UserID:        userID,
-			ProfileID:     auth.NewID("prf", 10),
-			EnrollmentID:  auth.NewID("enr", 10),
-			Email:         placeholderEmail,
-			DisplayName:   item.displayName,
-			DisplayNameEn: item.displayName,
-			StudentNo:     item.studentNo,
-			ParentPhone:   item.parentPhone,
+			UserID:               userID,
+			ProfileID:            auth.NewID("prf", 10),
+			EnrollmentID:         auth.NewID("enr", 10),
+			Email:                placeholderEmail,
+			DisplayName:          item.displayName,
+			DisplayNameEn:        item.displayName,
+			StudentNo:            item.studentNo,
+			ParentPhone:          item.parentPhone,
+			ClaimCodeID:          auth.NewID("scc", 10),
+			ClaimCodeHash:        claimCodeHash,
+			ClaimCodeCiphertext:  claimCodeCiphertext,
+			ClaimCodeExpiresAt:   claimCodeExpiresAt,
+			ClaimCodeMaxAttempts: studentClaimCodeMaxAttempts,
+			ClaimCodeCreatedBy:   user.ID,
 		})
 		summary := repository.ClassStudentSummary{
-			StudentID:     userID,
-			DisplayName:   item.displayName,
-			DisplayNameEn: item.displayName,
-			Email:         placeholderEmail,
-			StudentNo:     item.studentNo,
-			Status:        "unclaimed",
-			ParentPhone:   item.parentPhone,
-			EnrolledAt:    nowISO,
+			StudentID:          userID,
+			DisplayName:        item.displayName,
+			DisplayNameEn:      item.displayName,
+			Email:              placeholderEmail,
+			StudentNo:          item.studentNo,
+			Status:             "unclaimed",
+			ParentPhone:        item.parentPhone,
+			EnrolledAt:         nowISO,
+			ClaimCode:          claimCode,
+			ClaimCodeExpiresAt: claimCodeExpiresAt.UTC().Format(time.RFC3339),
 		}
 		enrolledSet[userID] = struct{}{}
 		added = append(added, summary)

@@ -31,6 +31,10 @@ const (
 	claimRateMaxRequests        = 5
 	resetConfirmRateWindow      = 15 * time.Minute
 	resetConfirmRateMaxRequests = 5
+	studentClaimCodeTTL         = 30 * 24 * time.Hour
+	studentClaimCodeMaxAttempts = 5
+	claimVerificationFailedCode = "CLAIM_VERIFICATION_FAILED"
+	claimVerificationFailedMsg  = "Unable to claim student account. Please check your class/school code, name, student number, and personal claim code, or ask your teacher to reset it."
 )
 
 var (
@@ -94,6 +98,66 @@ type phoneAndClaimAuthStore interface {
 	ClaimUnclaimedStudentAccount(ctx context.Context, userID, optionalEmail, preferredLocale string, cred auth.PasswordHashResult, now time.Time) (*auth.AuthUser, error)
 }
 
+type studentClaimCodeAuthStore interface {
+	ClaimUnclaimedStudentAccountWithCode(
+		ctx context.Context,
+		userID, rawClaimCode, optionalEmail, preferredLocale string,
+		cred auth.PasswordHashResult,
+		now time.Time,
+	) (*auth.AuthUser, bool, error)
+	ListActiveClaimCodesByStudents(
+		ctx context.Context,
+		studentUserIDs []string,
+		now time.Time,
+	) (map[string]*repository.StudentClaimCodeRecord, error)
+	BatchUpsertStudentClaimCodes(
+		ctx context.Context,
+		schoolID, createdBy string,
+		items []repository.StudentClaimCodeCreateItem,
+		now time.Time,
+	) error
+	RotateStudentClaimCode(
+		ctx context.Context,
+		schoolID, classID, studentUserID, createdBy string,
+		item repository.StudentClaimCodeCreateItem,
+		now time.Time,
+	) (*repository.UnclaimedStudentRecord, error)
+}
+
+type ClassStudentClaimCodeItem struct {
+	StudentID      string `json:"studentId"`
+	DisplayName    string `json:"displayName"`
+	DisplayNameEn  string `json:"displayNameEn"`
+	StudentNo      string `json:"studentNo,omitempty"`
+	AccountStatus  string `json:"accountStatus"`
+	ClaimCode      string `json:"claimCode"`
+	ExpiresAt      string `json:"expiresAt"`
+	FailedAttempts int    `json:"failedAttempts"`
+	MaxAttempts    int    `json:"maxAttempts"`
+	Status         string `json:"status"`
+	Reused         bool   `json:"reused"`
+}
+
+type BatchClassClaimCodesResult struct {
+	ClassID     string                      `json:"classId"`
+	ClassName   string                      `json:"className"`
+	ClassNameEn string                      `json:"classNameEn"`
+	Items       []ClassStudentClaimCodeItem `json:"items"`
+	IssuedCount int                         `json:"issuedCount"`
+	ReusedCount int                         `json:"reusedCount"`
+}
+
+type RotatedStudentClaimCodeResult struct {
+	StudentID     string `json:"studentId"`
+	DisplayName   string `json:"displayName"`
+	DisplayNameEn string `json:"displayNameEn"`
+	StudentNo     string `json:"studentNo,omitempty"`
+	ClaimCode     string `json:"claimCode"`
+	ExpiresAt     string `json:"expiresAt"`
+	MaxAttempts   int    `json:"maxAttempts"`
+	Status        string `json:"status"`
+}
+
 type atomicParentPhoneRegisterStore interface {
 	CreateParentUserAndRedeemLinkCode(
 		ctx context.Context,
@@ -152,9 +216,10 @@ type StudentPasswordResetAuditEntry struct {
 // AuthService implements authentication, session lifecycle, profile management,
 // password reset/change, and parent-child link management.
 type AuthService struct {
-	authRepo  AuthStore
-	classRepo ClassAuthzStore
-	auditSvc  *AuditService
+	authRepo    AuthStore
+	classRepo   ClassAuthzStore
+	auditSvc    *AuditService
+	claimCipher *auth.ClaimCodeCipher
 
 	resetRateLimiter        *middleware.BoundedRateLimiter
 	loginRateLimiter        *middleware.BoundedRateLimiter
@@ -167,6 +232,10 @@ type AuthService struct {
 
 func (s *AuthService) SetAuditService(auditSvc *AuditService) {
 	s.auditSvc = auditSvc
+}
+
+func (s *AuthService) SetClaimCodeCipher(cipher *auth.ClaimCodeCipher) {
+	s.claimCipher = cipher
 }
 
 // SetClock overrides the time source for AuthService and all internal rate limiters.
@@ -235,6 +304,7 @@ type ClaimStudentAccountInput struct {
 	SchoolCode      string `json:"schoolCode,omitempty"`
 	DisplayName     string `json:"displayName"`
 	StudentNo       string `json:"studentNo"`
+	ClaimCode       string `json:"claimCode"`
 	Password        string `json:"password"`
 	Email           string `json:"email,omitempty"`
 	PreferredLocale string `json:"preferredLocale,omitempty"`
@@ -598,29 +668,28 @@ func (s *AuthService) Login(ctx context.Context, input LoginInput) (*auth.AuthUs
 	return &rec.User, token, nil
 }
 
+func claimVerificationFailedError() error {
+	return apierror.Unauthorized(claimVerificationFailedCode, claimVerificationFailedMsg)
+}
+
 // ClaimStudentAccount lets a student claim an unclaimed placeholder account using
-// (joinCode OR schoolCode) + displayName + studentNo and set a login password.
+// (joinCode OR schoolCode) + displayName + studentNo + per-student one-time claimCode
+// and set a login password.
 // Existing class enrollments and parent_student_links are preserved because users.id does not change.
+// All identity/code verification failures return a uniform 401 CLAIM_VERIFICATION_FAILED response
+// with constant-work PBKDF2 hashing to prevent account status enumeration and timing side channels.
 func (s *AuthService) ClaimStudentAccount(ctx context.Context, input ClaimStudentAccountInput) (*auth.AuthUser, string, error) {
 	joinCode := strings.ToUpper(strings.TrimSpace(input.JoinCode))
 	schoolCode := strings.ToUpper(strings.TrimSpace(input.SchoolCode))
 	displayName := strings.TrimSpace(input.DisplayName)
 	studentNo := strings.TrimSpace(input.StudentNo)
+	claimCode := auth.NormalizeStudentClaimCode(input.ClaimCode)
 	optionalEmail := strings.ToLower(strings.TrimSpace(input.Email))
 	locale := "zh-CN"
 	if input.PreferredLocale == "en" {
 		locale = "en"
 	}
 
-	if joinCode == "" && schoolCode == "" {
-		return nil, "", apierror.BadRequest("INVALID_CODE", "Class join code or school code is required")
-	}
-	if displayName == "" {
-		return nil, "", apierror.BadRequest("INVALID_NAME", "Display name is required")
-	}
-	if studentNo == "" {
-		return nil, "", apierror.BadRequest("VALIDATION_ERROR", "Student number is required")
-	}
 	if len(input.Password) < 8 {
 		return nil, "", apierror.BadRequest("WEAK_PASSWORD", "Password must be at least 8 characters long")
 	}
@@ -638,13 +707,24 @@ func (s *AuthService) ClaimStudentAccount(ctx context.Context, input ClaimStuden
 		}
 	}
 
+	// Precompute PBKDF2 password hash before any lookup so invalid class/school/student/code
+	// paths exhibit uniform latency and do not leak student existence via timing.
+	cred, err := auth.HashPassword(input.Password)
+	if err != nil {
+		return nil, "", err
+	}
+
+	if (joinCode == "" && schoolCode == "") || displayName == "" || studentNo == "" || claimCode == "" {
+		return nil, "", claimVerificationFailedError()
+	}
+
 	claimClassStore, ok := s.classRepo.(studentClaimClassStore)
 	if !ok {
 		return nil, "", apierror.Internal("Student claim class lookup unavailable")
 	}
-	claimAuthStore, ok := s.authRepo.(phoneAndClaimAuthStore)
+	claimCodeStore, ok := s.authRepo.(studentClaimCodeAuthStore)
 	if !ok {
-		return nil, "", apierror.Internal("Student claim auth store unavailable")
+		return nil, "", apierror.Internal("Student claim verification store unavailable")
 	}
 
 	var (
@@ -657,7 +737,7 @@ func (s *AuthService) ClaimStudentAccount(ctx context.Context, input ClaimStuden
 			return nil, "", err
 		}
 		if inv == nil || inv.ClassArchived {
-			return nil, "", apierror.NotFound("INVALID_INVITE_CODE", "Class invite code is invalid or inactive")
+			return nil, "", claimVerificationFailedError()
 		}
 		schoolID = inv.SchoolID
 		classID = inv.ClassID
@@ -668,7 +748,7 @@ func (s *AuthService) ClaimStudentAccount(ctx context.Context, input ClaimStuden
 			return nil, "", err
 		}
 		if schoolID == "" {
-			return nil, "", apierror.NotFound("SCHOOL_NOT_FOUND", "School code not found")
+			return nil, "", claimVerificationFailedError()
 		}
 	}
 
@@ -676,32 +756,40 @@ func (s *AuthService) ClaimStudentAccount(ctx context.Context, input ClaimStuden
 	if err != nil {
 		return nil, "", err
 	}
-	if target == nil {
-		return nil, "", apierror.NotFound("UNCLAIMED_STUDENT_NOT_FOUND", "No matching unclaimed student account was found")
-	}
-	if target.Status != "unclaimed" {
-		return nil, "", apierror.Conflict("STUDENT_ALREADY_CLAIMED", "This student account has already been claimed")
+	if target == nil || target.Status != "unclaimed" {
+		return nil, "", claimVerificationFailedError()
 	}
 
-	if optionalEmail != "" {
-		exists, err := s.authRepo.EmailExists(ctx, optionalEmail)
-		if err != nil {
-			return nil, "", err
-		}
-		if exists {
+	claimedUser, lockedNow, err := claimCodeStore.ClaimUnclaimedStudentAccountWithCode(
+		ctx,
+		target.UserID,
+		claimCode,
+		optionalEmail,
+		locale,
+		cred,
+		s.now(),
+	)
+	if lockedNow && s.auditSvc != nil {
+		_ = s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:     target.SchoolID,
+			ActorID:      target.UserID,
+			ActorRole:    "student",
+			Action:       "auth.student_claim_code_locked",
+			ResourceType: "student_claim_code",
+			ResourceID:   target.UserID,
+			AfterSnapshot: map[string]any{
+				"studentNoMasked": MaskStudentNoForLog(studentNo),
+				"classId":         classID,
+				"maxAttempts":     studentClaimCodeMaxAttempts,
+			},
+		})
+	}
+	if err != nil {
+		if errors.Is(err, repository.ErrClaimEmailAlreadyExists) {
 			return nil, "", apierror.Conflict("EMAIL_EXISTS", "An account with this email already exists")
 		}
-	}
-
-	cred, err := auth.HashPassword(input.Password)
-	if err != nil {
-		return nil, "", err
-	}
-
-	claimedUser, err := claimAuthStore.ClaimUnclaimedStudentAccount(ctx, target.UserID, optionalEmail, locale, cred, s.now())
-	if err != nil {
-		if errors.Is(err, repository.ErrStudentAlreadyClaimed) {
-			return nil, "", apierror.Conflict("STUDENT_ALREADY_CLAIMED", "This student account has already been claimed")
+		if errors.Is(err, repository.ErrClaimVerificationFailed) || errors.Is(err, repository.ErrStudentAlreadyClaimed) {
+			return nil, "", claimVerificationFailedError()
 		}
 		return nil, "", err
 	}
@@ -725,6 +813,279 @@ func (s *AuthService) ClaimStudentAccount(ctx context.Context, input ClaimStuden
 		})
 	}
 	return claimedUser, token, nil
+}
+
+// BatchIssueClassClaimCodes returns (and issues/backfills) per-student one-time claim codes
+// for all unclaimed students in a class managed by the teacher or same-school admin.
+// Already-active students are skipped. Plaintext codes are never written to audit logs.
+func (s *AuthService) BatchIssueClassClaimCodes(
+	ctx context.Context,
+	actor *auth.AuthUser,
+	classID string,
+	regenerate bool,
+) (*BatchClassClaimCodesResult, error) {
+	if actor == nil || (actor.Role != "teacher" && actor.Role != "admin") {
+		return nil, apierror.Forbidden("FORBIDDEN", "Only teachers and school administrators can manage student claim codes")
+	}
+	rosterStore, ok := s.classRepo.(classRosterLookupStore)
+	if !ok {
+		return nil, apierror.Internal("Class roster lookup unavailable")
+	}
+	claimCodeStore, ok := s.authRepo.(studentClaimCodeAuthStore)
+	if !ok {
+		return nil, apierror.Internal("Student claim code store unavailable")
+	}
+	allowed, err := rosterStore.IsTeacherOfClass(ctx, actor, classID)
+	if err != nil {
+		return nil, err
+	}
+	if !allowed {
+		return nil, apierror.Forbidden("FORBIDDEN", "You do not manage this class")
+	}
+	cls, err := rosterStore.GetClassSummaryByID(ctx, classID)
+	if err != nil {
+		return nil, err
+	}
+	if cls == nil {
+		return nil, apierror.NotFound("CLASS_NOT_FOUND", "Class not found")
+	}
+
+	students, err := rosterStore.ListClassStudents(ctx, classID)
+	if err != nil {
+		return nil, err
+	}
+
+	unclaimed := make([]repository.ClassStudentSummary, 0, len(students))
+	unclaimedIDs := make([]string, 0, len(students))
+	for _, stu := range students {
+		if stu.Status != "unclaimed" {
+			continue
+		}
+		unclaimed = append(unclaimed, stu)
+		unclaimedIDs = append(unclaimedIDs, stu.StudentID)
+	}
+
+	now := s.now()
+	expiresAt := now.Add(studentClaimCodeTTL)
+	expiresAtISO := expiresAt.UTC().Format(time.RFC3339)
+
+	existingByStudent := make(map[string]*repository.StudentClaimCodeRecord)
+	if !regenerate && len(unclaimedIDs) > 0 {
+		existingByStudent, err = claimCodeStore.ListActiveClaimCodesByStudents(ctx, unclaimedIDs, now)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	reusedPlaintext := make(map[string]string, len(unclaimed))
+	toCreate := make([]repository.StudentClaimCodeCreateItem, 0, len(unclaimed))
+	createdPlaintext := make(map[string]string, len(unclaimed))
+
+	for _, stu := range unclaimed {
+		if !regenerate {
+			if rec := existingByStudent[stu.StudentID]; rec != nil && rec.Status == "active" && now.Before(rec.ExpiresAt) && rec.CodeCiphertext != "" && s.claimCipher != nil {
+				if plain, decErr := s.claimCipher.Decrypt(rec.CodeCiphertext); decErr == nil && plain != "" {
+					reusedPlaintext[stu.StudentID] = plain
+					continue
+				}
+			}
+		}
+
+		plainCode, genErr := auth.GenerateStudentClaimCode()
+		if genErr != nil {
+			return nil, genErr
+		}
+		var ciphertext string
+		if s.claimCipher != nil {
+			ct, encErr := s.claimCipher.Encrypt(plainCode)
+			if encErr != nil {
+				return nil, encErr
+			}
+			ciphertext = ct
+		}
+		toCreate = append(toCreate, repository.StudentClaimCodeCreateItem{
+			ID:             auth.NewID("scc", 10),
+			StudentUserID:  stu.StudentID,
+			CodeHash:       auth.HashStudentClaimCode(plainCode),
+			CodeCiphertext: ciphertext,
+			MaxAttempts:    studentClaimCodeMaxAttempts,
+			ExpiresAt:      expiresAt,
+		})
+		createdPlaintext[stu.StudentID] = plainCode
+	}
+
+	if len(toCreate) > 0 {
+		if err := claimCodeStore.BatchUpsertStudentClaimCodes(ctx, actor.SchoolID, actor.ID, toCreate, now); err != nil {
+			return nil, err
+		}
+	}
+
+	items := make([]ClassStudentClaimCodeItem, 0, len(unclaimed))
+	reusedCount := 0
+	issuedCount := 0
+	for _, stu := range unclaimed {
+		if plain, ok := reusedPlaintext[stu.StudentID]; ok {
+			rec := existingByStudent[stu.StudentID]
+			reusedCount++
+			items = append(items, ClassStudentClaimCodeItem{
+				StudentID:      stu.StudentID,
+				DisplayName:    stu.DisplayName,
+				DisplayNameEn:  stu.DisplayNameEn,
+				StudentNo:      stu.StudentNo,
+				AccountStatus:  stu.Status,
+				ClaimCode:      plain,
+				ExpiresAt:      rec.ExpiresAt.UTC().Format(time.RFC3339),
+				FailedAttempts: rec.FailedAttempts,
+				MaxAttempts:    rec.MaxAttempts,
+				Status:         rec.Status,
+				Reused:         true,
+			})
+			continue
+		}
+		if plain, ok := createdPlaintext[stu.StudentID]; ok {
+			issuedCount++
+			items = append(items, ClassStudentClaimCodeItem{
+				StudentID:      stu.StudentID,
+				DisplayName:    stu.DisplayName,
+				DisplayNameEn:  stu.DisplayNameEn,
+				StudentNo:      stu.StudentNo,
+				AccountStatus:  stu.Status,
+				ClaimCode:      plain,
+				ExpiresAt:      expiresAtISO,
+				FailedAttempts: 0,
+				MaxAttempts:    studentClaimCodeMaxAttempts,
+				Status:         "active",
+				Reused:         false,
+			})
+		}
+	}
+
+	if s.auditSvc != nil && issuedCount > 0 {
+		if err := s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:     actor.SchoolID,
+			ActorID:      actor.ID,
+			ActorRole:    actor.Role,
+			Action:       "auth.student_claim_codes_batch_issued",
+			ResourceType: "class_claim_codes",
+			ResourceID:   classID,
+			AfterSnapshot: map[string]any{
+				"classId":     classID,
+				"issuedCount": issuedCount,
+				"reusedCount": reusedCount,
+				"regenerate":  regenerate,
+			},
+		}); err != nil {
+			return nil, err
+		}
+	}
+
+	return &BatchClassClaimCodesResult{
+		ClassID:     cls.ID,
+		ClassName:   cls.ClassName,
+		ClassNameEn: cls.ClassNameEn,
+		Items:       items,
+		IssuedCount: issuedCount,
+		ReusedCount: reusedCount,
+	}, nil
+}
+
+// RotateStudentClaimCode revokes any active claim code for a single unclaimed student in the class
+// and issues a fresh high-entropy one-time claim code. Already-active students are rejected with 409.
+func (s *AuthService) RotateStudentClaimCode(
+	ctx context.Context,
+	actor *auth.AuthUser,
+	classID, studentID string,
+) (*RotatedStudentClaimCodeResult, error) {
+	if actor == nil || (actor.Role != "teacher" && actor.Role != "admin") {
+		return nil, apierror.Forbidden("FORBIDDEN", "Only teachers and school administrators can rotate student claim codes")
+	}
+	rosterStore, ok := s.classRepo.(classRosterLookupStore)
+	if !ok {
+		return nil, apierror.Internal("Class roster lookup unavailable")
+	}
+	claimCodeStore, ok := s.authRepo.(studentClaimCodeAuthStore)
+	if !ok {
+		return nil, apierror.Internal("Student claim code store unavailable")
+	}
+	allowed, err := rosterStore.IsTeacherOfClass(ctx, actor, classID)
+	if err != nil {
+		return nil, err
+	}
+	if !allowed {
+		return nil, apierror.Forbidden("FORBIDDEN", "You do not manage this class")
+	}
+	cls, err := rosterStore.GetClassSummaryByID(ctx, classID)
+	if err != nil {
+		return nil, err
+	}
+	if cls == nil {
+		return nil, apierror.NotFound("CLASS_NOT_FOUND", "Class not found")
+	}
+
+	plainCode, err := auth.GenerateStudentClaimCode()
+	if err != nil {
+		return nil, err
+	}
+	var ciphertext string
+	if s.claimCipher != nil {
+		ct, encErr := s.claimCipher.Encrypt(plainCode)
+		if encErr != nil {
+			return nil, encErr
+		}
+		ciphertext = ct
+	}
+	now := s.now()
+	expiresAt := now.Add(studentClaimCodeTTL)
+	item := repository.StudentClaimCodeCreateItem{
+		ID:             auth.NewID("scc", 10),
+		StudentUserID:  studentID,
+		CodeHash:       auth.HashStudentClaimCode(plainCode),
+		CodeCiphertext: ciphertext,
+		MaxAttempts:    studentClaimCodeMaxAttempts,
+		ExpiresAt:      expiresAt,
+	}
+
+	target, err := claimCodeStore.RotateStudentClaimCode(ctx, actor.SchoolID, classID, studentID, actor.ID, item, now)
+	if err != nil {
+		if errors.Is(err, repository.ErrStudentNotInClass) {
+			return nil, apierror.NotFound("STUDENT_NOT_FOUND", "Student not found in this class")
+		}
+		if errors.Is(err, repository.ErrStudentAlreadyClaimed) {
+			return nil, apierror.Conflict("STUDENT_ALREADY_CLAIMED", "Cannot issue a claim code for an already activated student account")
+		}
+		return nil, err
+	}
+
+	expiresAtISO := expiresAt.UTC().Format(time.RFC3339)
+	if s.auditSvc != nil {
+		if err := s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:     actor.SchoolID,
+			ActorID:      actor.ID,
+			ActorRole:    actor.Role,
+			Action:       "auth.student_claim_code_rotated",
+			ResourceType: "student_claim_code",
+			ResourceID:   studentID,
+			AfterSnapshot: map[string]any{
+				"classId":         classID,
+				"studentId":       studentID,
+				"studentNoMasked": MaskStudentNoForLog(target.StudentNo),
+				"expiresAt":       expiresAtISO,
+			},
+		}); err != nil {
+			return nil, err
+		}
+	}
+
+	return &RotatedStudentClaimCodeResult{
+		StudentID:     target.UserID,
+		DisplayName:   target.DisplayName,
+		DisplayNameEn: target.DisplayNameEn,
+		StudentNo:     target.StudentNo,
+		ClaimCode:     plainCode,
+		ExpiresAt:     expiresAtISO,
+		MaxAttempts:   studentClaimCodeMaxAttempts,
+		Status:        "active",
+	}, nil
 }
 
 // RegisterParentWithPhone lets a parent register using phone + password + displayName + linkCode

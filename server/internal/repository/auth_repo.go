@@ -223,7 +223,442 @@ func (r *AuthRepository) FindUserWithCredentialsByPhone(ctx context.Context, nor
 	return &res, nil
 }
 
-var ErrStudentAlreadyClaimed = errors.New("student account already claimed")
+var (
+	ErrStudentAlreadyClaimed   = errors.New("student account already claimed")
+	ErrClaimVerificationFailed = errors.New("student claim verification failed")
+	ErrClaimEmailAlreadyExists = errors.New("claim email already exists")
+	ErrStudentNotInClass       = errors.New("student not in class")
+)
+
+type StudentClaimCodeRecord struct {
+	ID             string
+	SchoolID       string
+	StudentUserID  string
+	CodeHash       string
+	CodeCiphertext string
+	Status         string
+	FailedAttempts int
+	MaxAttempts    int
+	ExpiresAt      time.Time
+}
+
+type StudentClaimCodeCreateItem struct {
+	ID             string
+	StudentUserID  string
+	CodeHash       string
+	CodeCiphertext string
+	MaxAttempts    int
+	ExpiresAt      time.Time
+}
+
+// ClaimUnclaimedStudentAccountWithCode verifies a student's one-time claim code inside a
+// FOR UPDATE transaction, increments failed_attempts / auto-locks on mismatch (committing the counter),
+// and atomically consumes the claim code + activates users.id on success.
+func (r *AuthRepository) ClaimUnclaimedStudentAccountWithCode(
+	ctx context.Context,
+	userID, rawClaimCode, optionalEmail, preferredLocale string,
+	cred auth.PasswordHashResult,
+	now time.Time,
+) (*auth.AuthUser, bool, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, false, err
+	}
+	var (
+		claimed   *auth.AuthUser
+		lockedNow bool
+		claimErr  error
+	)
+	nowUTC := now.UTC()
+	txErr := WithTx(ctx, r.pool, func(tx pgx.Tx) error {
+		var status string
+		err := tx.QueryRow(
+			ctx,
+			`SELECT status FROM users WHERE id = $1 FOR UPDATE`,
+			userID,
+		).Scan(&status)
+		if errors.Is(err, pgx.ErrNoRows) {
+			claimErr = ErrClaimVerificationFailed
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if status != "unclaimed" {
+			claimErr = ErrClaimVerificationFailed
+			return nil
+		}
+
+		var (
+			codeID         string
+			codeHash       string
+			failedAttempts int
+			maxAttempts    int
+			expiresAt      time.Time
+		)
+		err = tx.QueryRow(
+			ctx,
+			`SELECT id, code_hash, failed_attempts, max_attempts, expires_at
+			 FROM student_claim_codes
+			 WHERE student_user_id = $1 AND status = 'active'
+			 ORDER BY created_at DESC
+			 LIMIT 1
+			 FOR UPDATE`,
+			userID,
+		).Scan(&codeID, &codeHash, &failedAttempts, &maxAttempts, &expiresAt)
+		if errors.Is(err, pgx.ErrNoRows) {
+			claimErr = ErrClaimVerificationFailed
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+
+		if maxAttempts <= 0 {
+			maxAttempts = 5
+		}
+		if !nowUTC.Before(expiresAt.UTC()) {
+			if _, err := tx.Exec(
+				ctx,
+				`UPDATE student_claim_codes
+				 SET status = 'revoked',
+				     code_ciphertext = NULL,
+				     revoked_at = $2,
+				     updated_at = $2
+				 WHERE id = $1`,
+				codeID, nowUTC,
+			); err != nil {
+				return err
+			}
+			claimErr = ErrClaimVerificationFailed
+			return nil
+		}
+
+		if !auth.VerifyStudentClaimCodeHash(rawClaimCode, codeHash) {
+			nextFailed := failedAttempts + 1
+			if nextFailed >= maxAttempts {
+				if _, err := tx.Exec(
+					ctx,
+					`UPDATE student_claim_codes
+					 SET failed_attempts = $2,
+					     status = 'locked',
+					     code_ciphertext = NULL,
+					     updated_at = $3
+					 WHERE id = $1`,
+					codeID, nextFailed, nowUTC,
+				); err != nil {
+					return err
+				}
+				lockedNow = true
+			} else {
+				if _, err := tx.Exec(
+					ctx,
+					`UPDATE student_claim_codes
+					 SET failed_attempts = $2,
+					     updated_at = $3
+					 WHERE id = $1`,
+					codeID, nextFailed, nowUTC,
+				); err != nil {
+					return err
+				}
+			}
+			claimErr = ErrClaimVerificationFailed
+			return nil
+		}
+
+		trimmedEmail := strings.ToLower(strings.TrimSpace(optionalEmail))
+		if trimmedEmail != "" {
+			var emailTaken bool
+			if err := tx.QueryRow(
+				ctx,
+				`SELECT EXISTS(SELECT 1 FROM users WHERE LOWER(email) = $1 AND id <> $2)`,
+				trimmedEmail, userID,
+			).Scan(&emailTaken); err != nil {
+				return err
+			}
+			if emailTaken {
+				claimErr = ErrClaimEmailAlreadyExists
+				return nil
+			}
+		}
+
+		if _, err := tx.Exec(
+			ctx,
+			`UPDATE student_claim_codes
+			 SET status = 'used',
+			     used_at = $2,
+			     code_ciphertext = NULL,
+			     updated_at = $2
+			 WHERE id = $1`,
+			codeID, nowUTC,
+		); err != nil {
+			return err
+		}
+
+		if trimmedEmail != "" {
+			_, err = tx.Exec(
+				ctx,
+				`UPDATE users
+				 SET status = 'active',
+				     email = $2,
+				     preferred_locale = $3,
+				     claimed_at = $4,
+				     updated_at = $4
+				 WHERE id = $1`,
+				userID, trimmedEmail, preferredLocale, nowUTC,
+			)
+		} else {
+			_, err = tx.Exec(
+				ctx,
+				`UPDATE users
+				 SET status = 'active',
+				     preferred_locale = $2,
+				     claimed_at = $3,
+				     updated_at = $3
+				 WHERE id = $1`,
+				userID, preferredLocale, nowUTC,
+			)
+		}
+		if err != nil {
+			return err
+		}
+
+		if _, err := tx.Exec(
+			ctx,
+			`INSERT INTO user_credentials (user_id, password_hash, password_salt, iterations)
+			 VALUES ($1, $2, $3, $4)
+			 ON CONFLICT (user_id) DO UPDATE
+			   SET password_hash = EXCLUDED.password_hash,
+			       password_salt = EXCLUDED.password_salt,
+			       iterations = EXCLUDED.iterations,
+			       updated_at = NOW()`,
+			userID, cred.Hash, cred.Salt, cred.Iterations,
+		); err != nil {
+			return err
+		}
+
+		var u auth.AuthUser
+		if err := tx.QueryRow(
+			ctx,
+			`SELECT id, school_id, email, COALESCE(phone, ''), COALESCE(avatar_key, ''),
+			        display_name, display_name_en, role, preferred_locale
+			 FROM users WHERE id = $1`,
+			userID,
+		).Scan(
+			&u.ID, &u.SchoolID, &u.Email, &u.Phone, &u.AvatarKey,
+			&u.DisplayName, &u.DisplayNameEn, &u.Role, &u.PreferredLocale,
+		); err != nil {
+			return err
+		}
+		u.IsDemo = auth.IsDemoUserID(u.ID)
+		claimed = &u
+		return nil
+	})
+	if txErr != nil {
+		return nil, false, txErr
+	}
+	if claimErr != nil {
+		return nil, lockedNow, claimErr
+	}
+	return claimed, false, nil
+}
+
+func (r *AuthRepository) ListActiveClaimCodesByStudents(
+	ctx context.Context,
+	studentUserIDs []string,
+	now time.Time,
+) (map[string]*StudentClaimCodeRecord, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	result := make(map[string]*StudentClaimCodeRecord, len(studentUserIDs))
+	if len(studentUserIDs) == 0 {
+		return result, nil
+	}
+	rows, err := r.pool.Query(
+		ctx,
+		`SELECT id, school_id, student_user_id, code_hash, COALESCE(code_ciphertext, ''),
+		        status, failed_attempts, max_attempts, expires_at
+		 FROM student_claim_codes
+		 WHERE student_user_id = ANY($1::text[])
+		   AND status = 'active'
+		   AND expires_at > $2`,
+		studentUserIDs, now.UTC(),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var rec StudentClaimCodeRecord
+		if err := rows.Scan(
+			&rec.ID, &rec.SchoolID, &rec.StudentUserID, &rec.CodeHash, &rec.CodeCiphertext,
+			&rec.Status, &rec.FailedAttempts, &rec.MaxAttempts, &rec.ExpiresAt,
+		); err != nil {
+			return nil, err
+		}
+		cp := rec
+		result[rec.StudentUserID] = &cp
+	}
+	return result, rows.Err()
+}
+
+func (r *AuthRepository) BatchUpsertStudentClaimCodes(
+	ctx context.Context,
+	schoolID, createdBy string,
+	items []StudentClaimCodeCreateItem,
+	now time.Time,
+) error {
+	if len(items) == 0 {
+		return nil
+	}
+	if err := RequirePool(r.pool); err != nil {
+		return err
+	}
+	nowUTC := now.UTC()
+	return WithTx(ctx, r.pool, func(tx pgx.Tx) error {
+		studentIDs := make([]string, len(items))
+		ids := make([]string, len(items))
+		hashes := make([]string, len(items))
+		ciphertexts := make([]*string, len(items))
+		maxAttempts := make([]int32, len(items))
+		expiresAt := make([]time.Time, len(items))
+
+		for i, item := range items {
+			studentIDs[i] = item.StudentUserID
+			ids[i] = item.ID
+			hashes[i] = item.CodeHash
+			if strings.TrimSpace(item.CodeCiphertext) != "" {
+				ct := strings.TrimSpace(item.CodeCiphertext)
+				ciphertexts[i] = &ct
+			}
+			ma := item.MaxAttempts
+			if ma <= 0 {
+				ma = 5
+			}
+			maxAttempts[i] = int32(ma)
+			expiresAt[i] = item.ExpiresAt.UTC()
+		}
+
+		if _, err := tx.Exec(
+			ctx,
+			`UPDATE student_claim_codes
+			 SET status = 'revoked',
+			     code_ciphertext = NULL,
+			     revoked_at = $2,
+			     updated_at = $2
+			 WHERE student_user_id = ANY($1::text[])
+			   AND status = 'active'`,
+			studentIDs, nowUTC,
+		); err != nil {
+			return err
+		}
+
+		var createdByPtr *string
+		if strings.TrimSpace(createdBy) != "" {
+			cb := strings.TrimSpace(createdBy)
+			createdByPtr = &cb
+		}
+		_, err := tx.Exec(
+			ctx,
+			`INSERT INTO student_claim_codes (
+			   id, school_id, student_user_id, code_hash, code_ciphertext,
+			   status, failed_attempts, max_attempts, expires_at, created_by, created_at, updated_at
+			 )
+			 SELECT id, $1, student_user_id, code_hash, code_ciphertext,
+			        'active', 0, max_attempts, expires_at, $2, $3, $3
+			 FROM UNNEST($4::text[], $5::text[], $6::text[], $7::text[], $8::int[], $9::timestamptz[])
+			      AS t(id, student_user_id, code_hash, code_ciphertext, max_attempts, expires_at)`,
+			schoolID, createdByPtr, nowUTC, ids, studentIDs, hashes, ciphertexts, maxAttempts, expiresAt,
+		)
+		return err
+	})
+}
+
+func (r *AuthRepository) RotateStudentClaimCode(
+	ctx context.Context,
+	schoolID, classID, studentUserID, createdBy string,
+	item StudentClaimCodeCreateItem,
+	now time.Time,
+) (*UnclaimedStudentRecord, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	nowUTC := now.UTC()
+	var target UnclaimedStudentRecord
+	err := WithTx(ctx, r.pool, func(tx pgx.Tx) error {
+		err := tx.QueryRow(
+			ctx,
+			`SELECT u.id, u.school_id, u.email, u.display_name, u.display_name_en,
+			        COALESCE(rp.student_no, ''), u.status
+			 FROM class_enrollments ce
+			 JOIN users u ON u.id = ce.student_user_id
+			 LEFT JOIN role_profiles rp ON rp.user_id = u.id
+			 WHERE ce.class_id = $1
+			   AND u.id = $2
+			   AND u.school_id = $3
+			   AND u.role = 'student'
+			 LIMIT 1
+			 FOR UPDATE OF u`,
+			classID, studentUserID, schoolID,
+		).Scan(
+			&target.UserID, &target.SchoolID, &target.Email,
+			&target.DisplayName, &target.DisplayNameEn, &target.StudentNo, &target.Status,
+		)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrStudentNotInClass
+		}
+		if err != nil {
+			return err
+		}
+		if target.Status != "unclaimed" {
+			return ErrStudentAlreadyClaimed
+		}
+
+		if _, err := tx.Exec(
+			ctx,
+			`UPDATE student_claim_codes
+			 SET status = 'revoked',
+			     code_ciphertext = NULL,
+			     revoked_at = $2,
+			     updated_at = $2
+			 WHERE student_user_id = $1
+			   AND status = 'active'`,
+			studentUserID, nowUTC,
+		); err != nil {
+			return err
+		}
+
+		var ciphertextPtr *string
+		if strings.TrimSpace(item.CodeCiphertext) != "" {
+			ct := strings.TrimSpace(item.CodeCiphertext)
+			ciphertextPtr = &ct
+		}
+		var createdByPtr *string
+		if strings.TrimSpace(createdBy) != "" {
+			cb := strings.TrimSpace(createdBy)
+			createdByPtr = &cb
+		}
+		maxAtt := item.MaxAttempts
+		if maxAtt <= 0 {
+			maxAtt = 5
+		}
+		_, err = tx.Exec(
+			ctx,
+			`INSERT INTO student_claim_codes (
+			   id, school_id, student_user_id, code_hash, code_ciphertext,
+			   status, failed_attempts, max_attempts, expires_at, created_by, created_at, updated_at
+			 )
+			 VALUES ($1, $2, $3, $4, $5, 'active', 0, $6, $7, $8, $9, $9)`,
+			item.ID, schoolID, studentUserID, item.CodeHash, ciphertextPtr,
+			maxAtt, item.ExpiresAt.UTC(), createdByPtr, nowUTC,
+		)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &target, nil
+}
 
 func (r *AuthRepository) ClaimUnclaimedStudentAccount(
 	ctx context.Context,

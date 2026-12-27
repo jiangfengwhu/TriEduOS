@@ -94,6 +94,8 @@ func (h *AuthHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.GET("/parent-links/codes", h.authenticator.RequireAuth("student", "teacher", "admin"), h.ListParentLinkCodes)
 	api.POST("/parent-links/redeem", h.authenticator.RequireAuth("parent"), rl.RedeemParent, h.RedeemParentLinkCode)
 	api.POST("/classes/:classId/parent-links/batch", h.authenticator.RequireAuth("teacher", "admin"), h.BatchGenerateClassParentLinks)
+	api.POST("/classes/:classId/claim-codes/batch", h.authenticator.RequireAuth("teacher", "admin"), h.BatchIssueClassClaimCodes)
+	api.POST("/classes/:classId/students/:studentId/claim-code/rotate", h.authenticator.RequireAuth("teacher", "admin"), h.RotateStudentClaimCode)
 	api.GET("/parent/children", h.authenticator.RequireAuth("parent"), h.ListLinkedChildren)
 	api.PATCH("/parent/children/:studentId", h.authenticator.RequireAuth("parent"), h.UpdateChildRelationship)
 	api.DELETE("/parent/children/:studentId", h.authenticator.RequireAuth("parent"), h.UnlinkChild)
@@ -682,6 +684,24 @@ func (h *AuthHandler) BatchGenerateClassParentLinks(c *gin.Context) {
 		return
 	}
 	res, err := h.authSvc.BatchGenerateClassParentLinks(c.Request.Context(), user, c.Param("classId"), body.MaxUses)
+	h.writeJSON(c, http.StatusOK, res, err)
+}
+
+func (h *AuthHandler) BatchIssueClassClaimCodes(c *gin.Context) {
+	user := h.currentUser(c)
+	var body struct {
+		Regenerate bool `json:"regenerate"`
+	}
+	if !h.bindJSON(c, &body, true) {
+		return
+	}
+	res, err := h.authSvc.BatchIssueClassClaimCodes(c.Request.Context(), user, c.Param("classId"), body.Regenerate)
+	h.writeJSON(c, http.StatusOK, res, err)
+}
+
+func (h *AuthHandler) RotateStudentClaimCode(c *gin.Context) {
+	user := h.currentUser(c)
+	res, err := h.authSvc.RotateStudentClaimCode(c.Request.Context(), user, c.Param("classId"), c.Param("studentId"))
 	h.writeJSON(c, http.StatusOK, res, err)
 }
 
