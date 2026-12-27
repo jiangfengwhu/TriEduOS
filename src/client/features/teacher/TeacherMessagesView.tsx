@@ -80,6 +80,7 @@ import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import { InlineTextAssistTrigger } from "@/features/agent/InlineTextAssistTrigger";
 import {
   ClassContextBar,
   formatShortDate,
@@ -522,7 +523,15 @@ export function TeacherMessagesView({
                         <PromptInputTextarea placeholder="写一封温暖简洁的家校信笺（Enter 发送）..." />
                       </PromptInputBody>
                       <PromptInputFooter>
-                        <PromptInputTools>
+                        <PromptInputTools className="flex-wrap gap-2">
+                          <InlineTextAssistTrigger
+                            role="teacher"
+                            scenario="direct_message"
+                            value={messageDraft}
+                            onChange={setMessageDraft}
+                            contextHint={`发送给 ${activeContact.parentName}（${activeContact.studentName}家长，${activeContact.className}）的家校私信`}
+                            testIdPrefix="teacher-direct-msg-assist"
+                          />
                           <span className="text-xs text-ink-muted">家校加密书信 · 支持消息撤回</span>
                         </PromptInputTools>
                         <PromptInputSubmit />
@@ -628,7 +637,17 @@ export function TeacherMessagesView({
               />
             </div>
             <div className="grid gap-1.5">
-              <Label htmlFor="ann-body">公告正文</Label>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Label htmlFor="ann-body">公告正文</Label>
+                <InlineTextAssistTrigger
+                  role="teacher"
+                  scenario="announcement"
+                  value={annBody}
+                  onChange={setAnnBody}
+                  contextHint={`${activeClass?.className ?? "班级"}公告${annTitle.trim() ? `，标题：${annTitle.trim()}` : ""}`}
+                  testIdPrefix="teacher-ann-body-assist"
+                />
+              </div>
               <Textarea
                 id="ann-body"
                 rows={5}
@@ -656,12 +675,28 @@ export function TeacherMessagesView({
             <DialogTitle>批量发送家校通知 ({contacts.length} 位家长)</DialogTitle>
             <DialogDescription>将以独立私信形式发送给当前班级的每位已绑定家长，彼此互不可见。</DialogDescription>
           </DialogHeader>
-          <Textarea
-            rows={5}
-            value={batchBody}
-            onChange={(e) => setBatchBody(e.target.value)}
-            placeholder="各位家长好，提醒孩子今晚带齐圆规和直尺，明天课堂进行几何作图探究..."
-          />
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Label htmlFor="batch-notify-body" className="text-xs text-ink-muted">
+                群发通知内容
+              </Label>
+              <InlineTextAssistTrigger
+                role="teacher"
+                scenario="batch_message"
+                value={batchBody}
+                onChange={setBatchBody}
+                contextHint={`向 ${activeClass?.className ?? "当前班级"} 共 ${contacts.length} 位家长批量发送家校通知`}
+                testIdPrefix="teacher-batch-msg-assist"
+              />
+            </div>
+            <Textarea
+              id="batch-notify-body"
+              rows={5}
+              value={batchBody}
+              onChange={(e) => setBatchBody(e.target.value)}
+              placeholder="各位家长好，提醒孩子今晚带齐圆规和直尺，明天课堂进行几何作图探究..."
+            />
+          </div>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setBatchOpen(false)}>
               取消

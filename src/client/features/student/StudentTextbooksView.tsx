@@ -99,6 +99,7 @@ import {
   useStudentSandboxWriteGuard,
   type TutorLaunchContext,
 } from "./shared";
+import { TextbookInlineAnalysisCard } from "./TextbookInlineAnalysisCard";
 
 export interface StudentTextbooksViewProps {
   onLaunchTutor?: (ctx?: TutorLaunchContext) => void;
@@ -630,8 +631,8 @@ export function StudentTextbooksView({ onLaunchTutor }: StudentTextbooksViewProp
           <StudentSectionSkeleton rows={2} />
         ) : (
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-            {/* 中央 PDF 实体纸面渲染画布（保持 .pdf-page-surface 清晰白底） */}
-            <div className="lg:col-span-8">
+            {/* 中央 PDF 实体纸面渲染画布（保持 .pdf-page-surface 清晰白底） + 原位解析浮卡 */}
+            <div className="space-y-4 lg:col-span-8">
               <div className="overflow-x-auto rounded-sm border border-line-soft bg-paper-shade/40 p-4 sm:p-6">
                 <article
                   className="pdf-page-surface mx-auto min-h-[34rem] max-w-3xl rounded-sm border border-line-soft p-6 sm:p-10"
@@ -691,6 +692,19 @@ export function StudentTextbooksView({ onLaunchTutor }: StudentTextbooksViewProp
                   </div>
                 </article>
               </div>
+
+              {/* 划词 / 选页原位解析浮卡：概念拆解 / 考点提炼 / 一键收错题 / 转至全局助手 */}
+              <TextbookInlineAnalysisCard
+                textbookId={activeBook.id}
+                textbookTitle={activeBook.titleZh}
+                subject={activeBook.subjectZh || "综合"}
+                chapterId={activeChapter?.id ?? null}
+                chapterTitle={activeChapter?.titleZh}
+                currentPage={currentPage}
+                selectedExcerpt={selectedExcerpt}
+                pageContent={pageTextForCompanion}
+                onClearExcerpt={() => setSelectedExcerpt("")}
+              />
             </div>
 
             {/* 右侧单栏统一批注区：支持「本页批注 / 全书笔记」切换 */}

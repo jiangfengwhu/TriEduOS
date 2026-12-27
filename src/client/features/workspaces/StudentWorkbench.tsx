@@ -49,9 +49,9 @@ const StudentTextbooksView = lazy(() =>
     default: m.StudentTextbooksView,
   })),
 );
-const StudentTutorDrawer = lazy(() =>
-  import("@/features/student/StudentTutorDrawer").then((m) => ({
-    default: m.StudentTutorDrawer,
+const StudentTutorView = lazy(() =>
+  import("@/features/student/StudentTutorView").then((m) => ({
+    default: m.StudentTutorView,
   })),
 );
 
@@ -61,6 +61,7 @@ const TAB_LABELS: Record<string, string> = {
   mistakes: "错题与学情",
   textbooks: "教材阅读台",
   schedule: "课表与公告",
+  tutor: "苏格拉底导学",
 };
 
 function StudentViewFallback() {
@@ -126,31 +127,21 @@ export function StudentWorkbench({
   const [pendingMistakeMode, setPendingMistakeMode] = useState<
     "catalog" | "review" | "knowledge" | undefined
   >(undefined);
-  const [tutorDrawerOpen, setTutorDrawerOpen] = useState(false);
   const [tutorLaunchCtx, setTutorLaunchCtx] = useState<TutorLaunchContext | null>(null);
   const [activeTutorSessionId, setActiveTutorSessionId] = useState<string | null>(null);
   const [examLocked, setExamLocked] = useState(false);
   const [joinClassOpen, setJoinClassOpen] = useState(false);
 
-  // 兼容路由回退：历史状态传入 knowledge-graph 落到 mistakes 的知识掌握子页签；传入 tutor 自动打开统一助教抽屉
+  // 兼容路由回退：历史状态传入 knowledge-graph 落到 mistakes 的知识掌握子页签；
+  // 定时测验防作弊锁激活时禁止停留在苏格拉底导学页
   useEffect(() => {
     if (activeTab === "knowledge-graph") {
       setPendingMistakeMode("knowledge");
       onSelectTab("mistakes");
-    } else if (activeTab === "tutor") {
-      if (!examLocked) {
-        setTutorDrawerOpen(true);
-      }
-      onSelectTab("overview");
+    } else if (activeTab === "tutor" && examLocked) {
+      onSelectTab("assignments");
     }
   }, [activeTab, examLocked, onSelectTab]);
-
-  // 定时测验防作弊锁激活时立即关闭助教抽屉
-  useEffect(() => {
-    if (examLocked && tutorDrawerOpen) {
-      setTutorDrawerOpen(false);
-    }
-  }, [examLocked, tutorDrawerOpen]);
 
   // 离开作业页时释放局部测验锁状态
   useEffect(() => {
@@ -190,12 +181,7 @@ export function StudentWorkbench({
     return workspace?.announcements ?? [];
   }, [hub?.announcements, workspace?.announcements]);
 
-  const normalizedTab =
-    activeTab === "knowledge-graph"
-      ? "mistakes"
-      : activeTab === "tutor"
-        ? "overview"
-        : activeTab;
+  const normalizedTab = activeTab === "knowledge-graph" ? "mistakes" : activeTab;
   const activeTabLabel = TAB_LABELS[normalizedTab] ?? "学习书桌";
 
   const handleNavigateTab = useCallback(
@@ -207,7 +193,7 @@ export function StudentWorkbench({
       }
       if (tab === "tutor") {
         if (!examLocked) {
-          setTutorDrawerOpen(true);
+          onSelectTab("tutor");
         }
         return;
       }
@@ -244,9 +230,9 @@ export function StudentWorkbench({
           sourceLabel: ctx.sourceLabel ?? activeTabLabel,
         });
       }
-      setTutorDrawerOpen(true);
+      onSelectTab("tutor");
     },
-    [activeTabLabel, examLocked, normalizedTab],
+    [activeTabLabel, examLocked, normalizedTab, onSelectTab],
   );
 
   const handleRefreshAll = useCallback(() => {
@@ -360,13 +346,13 @@ export function StudentWorkbench({
           <Button
             type="button"
             size="sm"
-            variant={examLocked ? "outline" : "default"}
+            variant={examLocked ? "outline" : normalizedTab === "tutor" ? "secondary" : "default"}
             disabled={examLocked}
             data-testid="student-tutor-trigger"
             onClick={() => handleLaunchTutor()}
           >
             {examLocked ? <Lock className="size-4" /> : <Sparkles className="size-4" />}
-            <span>{examLocked ? "测验中助教已锁" : "苏格拉底助教"}</span>
+            <span>{examLocked ? "测验中导学已锁" : "苏格拉底导学"}</span>
           </Button>
           <Button
             type="button"
@@ -464,6 +450,17 @@ export function StudentWorkbench({
             onClearNotificationFocus={handleClearFocus}
             onRefreshHub={handleRefreshAll}
           />
+        ) : normalizedTab === "tutor" ? (
+          <StudentTutorView
+            variant="page"
+            activeTab={normalizedTab}
+            activeTabLabel={activeTabLabel}
+            examLocked={examLocked}
+            launchContext={tutorLaunchCtx}
+            onClearLaunchContext={() => setTutorLaunchCtx(null)}
+            activeSessionId={activeTutorSessionId}
+            onActiveSessionChange={setActiveTutorSessionId}
+          />
         ) : (
           <StudentOverviewView
             workspace={workspace}
@@ -477,23 +474,6 @@ export function StudentWorkbench({
           />
         )}
       </Suspense>
-
-      {/* 统一上下文感知持久化苏格拉底助教抽屉 */}
-      {tutorDrawerOpen ? (
-        <Suspense fallback={null}>
-          <StudentTutorDrawer
-            open={tutorDrawerOpen}
-            onOpenChange={setTutorDrawerOpen}
-            activeTab={normalizedTab}
-            activeTabLabel={activeTabLabel}
-            examLocked={examLocked}
-            launchContext={tutorLaunchCtx}
-            onClearLaunchContext={() => setTutorLaunchCtx(null)}
-            activeSessionId={activeTutorSessionId}
-            onActiveSessionChange={setActiveTutorSessionId}
-          />
-        </Suspense>
-      ) : null}
 
       {/* 全局加入班级邀请码弹窗 */}
       <JoinClassDialog

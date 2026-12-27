@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -46,7 +46,8 @@ describe("Wave 57B：学生端导航精简、统一苏格拉底助教抽屉与�
     expect(wbSrc).toContain('data-testid="student-tutor-trigger"');
     expect(wbSrc).toContain('data-testid="student-workbench-join-class-btn"');
     expect(wbSrc).toContain('data-testid="student-workbench-ai-settings-btn"');
-    expect(wbSrc).toContain("<StudentTutorDrawer");
+    expect(wbSrc).toContain("<StudentTutorView");
+    expect(wbSrc).not.toContain("<StudentTutorDrawer");
     expect(wbSrc).toContain("activeTutorSessionId");
     expect(wbSrc).toContain("examLocked");
   });
@@ -84,22 +85,20 @@ describe("Wave 57B：学生端导航精简、统一苏格拉底助教抽屉与�
     expect(graphSrc).toContain('data-testid="knowledge-launch-tutor-btn"');
   });
 
-  it("5. 统一苏格拉底助教抽屉保留防泄题考试锁与只读沙盒守卫，且不触发设计系统禁用 ID", () => {
-    const drawerSrc = readClient("features/student/StudentTutorDrawer.tsx");
+  it("5. 移除竞争性 StudentTutorDrawer 避免与全局助手双抽屉重叠，沉浸式 StudentTutorView 保留防泄题考试锁与只读沙盒守卫", () => {
+    expect(existsSync(resolve(ROOT, "src/client/features/student/StudentTutorDrawer.tsx"))).toBe(
+      false,
+    );
     const tutorSrc = readClient("features/student/StudentTutorView.tsx");
     const assignmentsSrc = readClient("features/student/StudentAssignmentsView.tsx");
-
-    expect(drawerSrc).toContain('data-testid="student-tutor-drawer"');
-    expect(drawerSrc).toContain('data-testid="student-tutor-expand-toggle"');
-    expect(drawerSrc).toContain("Sheet");
-    expect(drawerSrc).not.toContain("global-agent-drawer");
-    expect(drawerSrc).not.toContain("global-agent-trigger");
-    expect(drawerSrc).not.toContain("global-agent-dock");
-    expect(drawerSrc).not.toContain("fixed inset-0");
 
     expect(tutorSrc).toContain("EXAM_IN_PROGRESS_AI_LOCKED_CODE");
     expect(tutorSrc).toContain("isExamInProgressAILockedError");
     expect(tutorSrc).toContain("useStudentSandboxWriteGuard");
+    expect(tutorSrc).not.toContain("global-agent-drawer");
+    expect(tutorSrc).not.toContain("global-agent-trigger");
+    expect(tutorSrc).not.toContain("global-agent-dock");
+    expect(tutorSrc).not.toContain("fixed inset-0");
 
     expect(assignmentsSrc).toContain("onExamLockChange");
     expect(assignmentsSrc).toContain('data-testid="assignment-launch-tutor-btn"');

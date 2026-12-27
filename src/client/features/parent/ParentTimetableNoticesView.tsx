@@ -67,6 +67,7 @@ import {
 } from "@/components/ui/table";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import { InlineTextAssistTrigger } from "@/features/agent/InlineTextAssistTrigger";
 import { formatParentDate, useParentSandboxWriteGuard } from "./shared";
 
 export const LEAVE_TYPE_OPTIONS: Array<{ value: LeaveType; label: string }> = [
@@ -822,7 +823,17 @@ export function ParentTimetableNoticesView({
             </div>
 
             <div className="space-y-2">
-              <Label htmlFor="leave-reason-input">请假事由</Label>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Label htmlFor="leave-reason-input">请假事由</Label>
+                <InlineTextAssistTrigger
+                  role="parent"
+                  scenario="leave_reason"
+                  value={reason}
+                  onChange={setReason}
+                  contextHint={`为 ${activeChild.displayName} 申请${leaveType === "sick" ? "病假" : "事假"}（${startDate} 至 ${endDate}）`}
+                  testIdPrefix="parent-leave-reason-assist"
+                />
+              </div>
               <div
                 className="flex flex-wrap items-center gap-1.5"
                 data-testid="leave-reason-chips"

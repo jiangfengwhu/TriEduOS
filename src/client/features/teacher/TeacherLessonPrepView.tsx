@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { flushSync } from "react-dom";
 import {
   BookOpen,
@@ -31,7 +31,6 @@ import {
   fetchWorkbenchTextbooks,
   generateLessonPlanAI,
   listLessonPlans,
-  streamAIChat,
   updateLessonPlan,
 } from "@/api";
 import { useRegisterAssistantContext } from "@/features/agent/GlobalAssistantContext";
@@ -61,6 +60,7 @@ import {
 } from "@/components/ui/sticky-note";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import { LessonInlineEditor } from "./LessonInlineEditor";
 import {
   ClassContextBar,
   formatShortDate,
@@ -127,9 +127,7 @@ export function TeacherLessonPrepView({
 
   const [saving, setSaving] = useState(false);
   const [generatingAI, setGeneratingAI] = useState(false);
-  const [streamingRewrite, setStreamingRewrite] = useState(false);
   const [printTimestamp, setPrintTimestamp] = useState("");
-  const abortRef = useRef<AbortController | null>(null);
 
   const lessonPrepAssistantContext = useMemo(
     () => ({
@@ -329,44 +327,6 @@ export function TeacherLessonPrepView({
       toast.error(err instanceof Error ? err.message : "AI 备课生成失败");
     } finally {
       setGeneratingAI(false);
-    }
-  };
-
-  const handleStreamRewrite = async () => {
-    if (!guardWrite("AI 流式润色当前分层教案")) return;
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
-    setStreamingRewrite(true);
-
-    const currentText = tierContent[tierTab];
-    let streamed = "";
-    try {
-      await streamAIChat(
-        {
-          role: "teacher",
-          messages: [
-            {
-              role: "user",
-              content: `请作为资深教研员，将以下「${TIER_META[tierTab].label}」教案内容润色得更清晰、可执行，直接输出正文：\n课题：${topic}\n内容：\n${currentText}`,
-            },
-          ],
-        },
-        {
-          signal: controller.signal,
-          onDelta: (delta) => {
-            streamed += delta;
-            setTierContent((prev) => ({ ...prev, [tierTab]: streamed }));
-          },
-        },
-      );
-      toast.success("已完成 AI 流式润色");
-    } catch (err) {
-      if (!(err instanceof Error && err.name === "AbortError")) {
-        toast.error(err instanceof Error ? err.message : "流式润色失败");
-      }
-    } finally {
-      setStreamingRewrite(false);
     }
   };
 
@@ -646,16 +606,9 @@ export function TeacherLessonPrepView({
                   <Layers className="size-4 text-ink-you" />
                   <span>分层教学活页正文</span>
                 </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={streamingRewrite}
-                  onClick={() => void handleStreamRewrite()}
-                >
-                  <Sparkles className="size-3.5" />
-                  <span>{streamingRewrite ? "流式改写中..." : "AI 润色当前层"}</span>
-                </Button>
+                <Badge variant="outline" className="text-xs">
+                  支持划词浮条与 / 斜杠原位生成
+                </Badge>
               </div>
 
               <Tabs value={tierTab} onValueChange={(v) => setTierTab(v as TierKey)}>
@@ -670,14 +623,20 @@ export function TeacherLessonPrepView({
                 {(Object.keys(TIER_META) as TierKey[]).map((key) => (
                   <TabsContent key={key} value={key} className="mt-3 space-y-2">
                     <p className="text-xs text-ink-muted">{TIER_META[key].hint}</p>
-                    <Textarea
-                      rows={10}
+                    <LessonInlineEditor
                       value={tierContent[key]}
-                      onChange={(e) =>
-                        setTierContent((prev) => ({ ...prev, [key]: e.target.value }))
+                      onChange={(nextVal) =>
+                        setTierContent((prev) => ({ ...prev, [key]: nextVal }))
                       }
-                      className="font-hand text-sm leading-7"
-                      placeholder={`在此撰写${TIER_META[key].label}教学流程、板书与练习...`}
+                      tierLabel={TIER_META[key].label}
+                      context={{
+                        subject: subject.trim() || "数学",
+                        gradeLevel: activeClass?.gradeLevel ?? 9,
+                        topic: topic.trim() || "未命名课题",
+                        durationMinutes: Math.max(15, Number(duration) || 45),
+                      }}
+                      testIdPrefix={`lesson-inline-editor-${key}`}
+                      placeholder={`在此撰写${TIER_META[key].label}教学流程、板书与练习（行首输入 / 唤起 AI 模块）...`}
                     />
                   </TabsContent>
                 ))}
