@@ -23,15 +23,25 @@ function readSource(relPath: string): string {
 }
 
 describe("Looseleaf Phase 3: Student Workbench & Textbook Reader Contract", () => {
-  it("adopts Looseleaf primitives or semantic tokens across all Phase 3 target files", () => {
+  it("imports and renders real Looseleaf primitive components across ALL Phase 3 target files", () => {
     for (const file of PHASE3_FILES) {
       const content = readSource(file);
       expect(
-        /(from\s+["']\.\.\/looseleaf["']|ll-paper|ll-index-card|ll-sticky|ll-stamp|var\(--ll-)/.test(
+        /from\s+["'](?:\.\.\/|\.\.\/components\/)looseleaf["']/.test(content),
+        `${file} must import real Looseleaf components from looseleaf/`,
+      ).toBe(true);
+      expect(
+        /<(?:Paper|IndexCard|StickyNote|Stamp|FolderTab|DividerRule)\b/.test(content),
+        `${file} must render at least one Looseleaf primitive component`,
+      ).toBe(true);
+      // Forbid raw ll-paper / ll-index-card / ll-sticky / ll-paper-graph / ll-paper-slip CSS classes
+      // in favor of the actual Looseleaf components so Phase 1B <svg data-ink> upgrades apply everywhere.
+      expect(
+        /(?<!-)\bll-(?:paper(?:-(?:ruled|graph|pad|kraft|slip))?|index-card|sticky|stamp|folder-tab)\b/.test(
           content,
         ),
-        `${file} should adopt Looseleaf primitives or --ll-* semantic tokens`,
-      ).toBe(true);
+        `${file} must use Looseleaf components instead of raw ll-* primitive classes`,
+      ).toBe(false);
     }
   });
 
@@ -83,24 +93,29 @@ describe("Looseleaf Phase 3: Student Workbench & Textbook Reader Contract", () =
     expect(mistakes).toContain("punchedMargin");
 
     const kg = readSource("src/client/components/student/KnowledgeGraphPanel.tsx");
-    expect(kg).toContain("ll-paper-graph");
+    expect(kg).toContain('variant="graph"');
+    expect(kg).toContain("StickyNote");
     expect(kg).toContain('data-testid="kg-graph-paper-canvas"');
 
     const textbook = readSource("src/client/components/textbooks/TextbookLibraryPanel.tsx");
-    expect(textbook).toContain("ll-paper");
-    expect(textbook).toContain("ll-index-card");
+    expect(textbook).toContain("<Paper");
+    expect(textbook).toContain("<IndexCard");
+    expect(textbook).toContain("<FolderTab");
     expect(textbook).toContain('data-testid="textbook-bookshelf-grid"');
 
     const pdf = readSource("src/client/components/textbooks/PdfAnnotatorViewer.tsx");
     expect(pdf).toContain("bg-[var(--ll-desk)]");
-    expect(pdf).toContain("ll-paper-slip");
+    expect(pdf).toContain("<Paper");
+    expect(pdf).toContain("<StickyNote");
+    expect(pdf).toContain("<FolderTab");
     expect(pdf).toContain('data-testid="pdf-toggle-right-sidebar"');
 
     const companion = readSource(
       "src/client/components/textbooks/InlineReadingCompanionOverlay.tsx",
     );
-    expect(companion).toContain("ll-paper-slip");
-    expect(companion).toContain("bg-[var(--ll-sticky-yellow)]");
+    expect(companion).toContain("<Paper");
+    expect(companion).toContain("<StickyNote");
+    expect(companion).toContain("<Stamp");
     expect(companion).toContain('data-testid="inline-reading-companion-overlay"');
   });
 });

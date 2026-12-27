@@ -55,7 +55,7 @@ import {
   type DebouncedDraftWriter,
 } from "../../lib/chat-draft-storage";
 import { AIFallbackBanner } from "../AIFallbackBanner";
-import { Paper } from "../looseleaf";
+import { DividerRule, Paper, Stamp } from "../looseleaf";
 import {
   createTutorMasteryCheck,
   createTutorSession,
@@ -165,10 +165,10 @@ const TutorMessageRow = memo(function TutorMessageRow({
           }`}
         >
           {!isUser && msg.hintLevel > 0 && (
-            <span className="mb-1.5 inline-flex items-center gap-1 rounded-full border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2 py-0.5 text-xs font-semibold text-[var(--tone-warning-ink)]">
+            <Stamp tone="amber" className="mb-1.5 gap-1">
               <Lightbulb className="h-3 w-3" />
               {hintLevelBadge} #{msg.hintLevel}
-            </span>
+            </Stamp>
           )}
           <MessageImageAttachments attachments={displayAttachments} inverted={isUser} isEn={isEn} />
           <RichContentRenderer content={msg.content} inverted={isUser} />
@@ -1070,15 +1070,18 @@ export function SocraticTutorPanel({
     >
       {/* Left Sidebar: Persistent Tutor Sessions (Looseleaf Index Sidebar) */}
       {showSidebar && (
-      <aside
+      <Paper
+        variant="plain"
+        elevation="slip"
+        role="complementary"
         data-testid="socratic-sessions-sidebar"
         className={
           compact
-            ? "ll-paper-slip p-2.5"
-            : "ll-paper-slip flex max-h-[calc(100vh-11rem)] flex-col overflow-y-auto p-3.5 lg:col-span-4"
+            ? "p-2.5"
+            : "flex max-h-[calc(100vh-11rem)] flex-col overflow-y-auto p-3.5 lg:col-span-4"
         }
       >
-        <div className="flex items-center justify-between gap-2 pb-3">
+        <div className="flex items-center justify-between gap-2 pb-2.5">
           <h2 className="text-sm font-bold text-[var(--ink-primary)]">{t.student.tutorSessionsTitle}</h2>
           <button
             type="button"
@@ -1089,6 +1092,7 @@ export function SocraticTutorPanel({
             {t.student.tutorNewSessionBtn}
           </button>
         </div>
+        <DividerRule className="mb-3" />
 
         {/* New Session Context Picker */}
         {showNewForm && (
@@ -1231,7 +1235,7 @@ export function SocraticTutorPanel({
             })}
           </ContentFadeIn>
         )}
-      </aside>
+      </Paper>
       )}
 
       {/* Right Main Panel: Socratic Paper Scratchpad Dialogue */}
@@ -1325,14 +1329,14 @@ export function SocraticTutorPanel({
               </div>
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
-              <span className="hidden rounded-full bg-[var(--role-soft)] px-2 py-0.5 text-xs font-semibold text-[var(--role-soft-ink)] sm:inline-flex">
+              <Stamp tone="blue" className="hidden sm:inline-flex">
                 {compact ? t.student.tutorModeSideBadge : t.student.tutorModeFocusBadge}
-              </span>
-              <span className="rounded-full border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2 py-0.5 text-xs font-semibold text-[var(--tone-warning-ink)] tabular-nums">
+              </Stamp>
+              <Stamp tone="amber" className="tabular-nums">
                 {t.student.tutorHintCounterLabel
                   .replace("{used}", String(hintsUsed))
                   .replace("{max}", String(maxHintLevel))}
-              </span>
+              </Stamp>
             </div>
           </div>
 

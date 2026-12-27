@@ -28,7 +28,7 @@ import { useTheme, type AppearanceTheme } from "../../theme/context";
 import { EChartsBox } from "../charts/EChartsBox";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
 import { CardListSkeleton, ContentFadeIn } from "../ui/Skeleton";
-import { FolderTab, IndexCard, Paper, Stamp } from "../looseleaf";
+import { DividerRule, FolderTab, IndexCard, Paper, Stamp } from "../looseleaf";
 import type { TutorLaunchContext } from "./SocraticTutorPanel";
 
 const KnowledgeGraphPanel = lazy(() => import("./KnowledgeGraphPanel"));
@@ -486,31 +486,33 @@ export function StudentProgressPanel({
 
           {/* Anonymous Class Benchmark Bar (Privacy-Safe Aggregated Stats) */}
           {progress.classAnonymousDistribution && (
-            <div
+            <Paper
+              variant="pad"
+              elevation="flat"
               data-testid="class-anonymous-benchmark"
-              className="flex flex-wrap items-center gap-2 rounded-2xl border border-[var(--role-border)] bg-[var(--role-soft)] px-4 py-2.5 text-xs text-[var(--ink-secondary)] tabular-nums"
+              className="flex flex-wrap items-center gap-2 border-[var(--role-border)] bg-[var(--role-soft)] px-4 py-2.5 text-xs text-[var(--ink-secondary)] tabular-nums"
             >
               <span className="font-semibold text-[var(--role-soft-ink)]">
                 {isEn ? "Anonymous Class Benchmark" : "班级匿名参考分布"}:
               </span>
-              <span className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-0.5 text-[var(--ink-primary)] shadow-2xs">
+              <Stamp tone="ink">
                 P25: <strong>{progress.classAnonymousDistribution.q1}%</strong>
-              </span>
-              <span className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-0.5 text-[var(--ink-primary)] shadow-2xs">
+              </Stamp>
+              <Stamp tone="blue">
                 {isEn ? "Median" : "中位数"}: <strong>{progress.classAnonymousDistribution.median}%</strong>
-              </span>
-              <span className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-0.5 text-[var(--ink-primary)] shadow-2xs">
+              </Stamp>
+              <Stamp tone="ink">
                 P75: <strong>{progress.classAnonymousDistribution.q3}%</strong>
-              </span>
-              <span className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-0.5 text-[var(--ink-primary)] shadow-2xs">
+              </Stamp>
+              <Stamp tone="ink">
                 {isEn ? "Mean" : "均值"}: <strong>{progress.classAnonymousDistribution.mean}%</strong>
-              </span>
-            </div>
+              </Stamp>
+            </Paper>
           )}
 
           {/* Subject Mastery Radar Chart & Score Trend Line Chart (ECharts) */}
           <div className="grid gap-6 lg:grid-cols-2">
-            <section className="rounded-2xl border border-[var(--student-soft-border)] bg-[var(--surface-card)] p-5 shadow-2xs">
+            <Paper variant="plain" elevation="paper" className="p-5">
               <div className="mb-4 flex items-center gap-2">
                 <TrendingUp className="h-5 w-5 text-emerald-600" />
                 <div>
@@ -529,6 +531,7 @@ export function StudentProgressPanel({
                     items={subjectMastery}
                     getLabel={(item) => pick(item.subject, item.subjectEn)}
                   />
+                  <DividerRule dashed />
                   <div className="grid gap-2 sm:grid-cols-2">
                     {subjectMastery.map((item) => (
                       <div
@@ -543,18 +546,18 @@ export function StudentProgressPanel({
                             {t.student.masteryMastered}: {item.mistakesMastered}/{item.mistakesTotal}
                           </p>
                         </div>
-                        <span className="shrink-0 rounded-full bg-emerald-100 px-2.5 py-0.5 font-bold text-emerald-800 tabular-nums">
+                        <Stamp tone="green" className="shrink-0 tabular-nums">
                           {item.masteryPercent}%
-                        </span>
+                        </Stamp>
                       </div>
                     ))}
                   </div>
                 </div>
               )}
-            </section>
+            </Paper>
 
             {/* Score Trend Line Chart */}
-            <section className="rounded-2xl border border-[var(--student-soft-border)] bg-[var(--surface-card)] p-5 shadow-2xs">
+            <Paper variant="plain" elevation="paper" className="p-5">
               <div className="mb-4 flex items-center gap-2">
                 <Award className="h-5 w-5 text-teal-600" />
                 <div>
@@ -577,6 +580,7 @@ export function StudentProgressPanel({
                     formatDate={(iso) => formatLocalMonthDay(iso, locale)}
                     classMedian={progress.classAnonymousDistribution?.median}
                   />
+                  <DividerRule dashed />
                   <div className="space-y-2">
                     {scoreTrend.map((point) => (
                       <div
@@ -599,12 +603,12 @@ export function StudentProgressPanel({
                   </div>
                 </div>
               )}
-            </section>
+            </Paper>
           </div>
 
           {/* Mistake Mastery Breakdown & Attendance Summary */}
           <div className="grid gap-6 lg:grid-cols-2">
-            <section className="rounded-2xl border border-[var(--student-soft-border)] bg-[var(--surface-card)] p-5 shadow-2xs">
+            <Paper variant="plain" elevation="paper" className="p-5">
               <div className="mb-4 flex items-center gap-2">
                 <BookMarked className="h-5 w-5 text-amber-600" />
                 <h2 className="text-base font-bold text-[var(--ink-primary)]">
@@ -637,9 +641,9 @@ export function StudentProgressPanel({
                   {mistakesSummary.practiceSessionsCompleted}
                 </span>
               </p>
-            </section>
+            </Paper>
 
-            <section className="rounded-2xl border border-[var(--student-soft-border)] bg-[var(--surface-card)] p-5 shadow-2xs">
+            <Paper variant="plain" elevation="paper" className="p-5">
               <div className="mb-4 flex items-center gap-2">
                 <CalendarCheck2 className="h-5 w-5 text-teal-600" />
                 <h2 className="text-base font-bold text-[var(--ink-primary)]">
@@ -681,7 +685,7 @@ export function StudentProgressPanel({
                   })}
                 </div>
               )}
-            </section>
+            </Paper>
           </div>
         </>
       )}
@@ -1045,13 +1049,13 @@ function KpiCard({
   sub: string;
 }) {
   return (
-    <div className="rounded-2xl border border-[var(--student-soft-border)] bg-[var(--surface-card)] p-4 shadow-2xs">
+    <Paper variant="plain" elevation="slip" className="p-4">
       <div className="flex items-center justify-between">
         <span className="text-xs font-medium text-[var(--ink-muted)]">{label}</span>
         {icon}
       </div>
       <p className="mt-2 text-2xl font-bold text-[var(--ink-primary)] tabular-nums">{value}</p>
       <p className="mt-0.5 text-xs text-[var(--ink-muted)] tabular-nums">{sub}</p>
-    </div>
+    </Paper>
   );
 }

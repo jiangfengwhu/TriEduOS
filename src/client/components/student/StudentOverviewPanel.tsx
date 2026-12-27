@@ -46,7 +46,7 @@ import {
 } from "../../lib/student-daily-flow";
 import { StudentHeroMathVisual } from "../common/EduIllustrations";
 import { InlineContextualAgentBar } from "../agent/InlineContextualAgentBar";
-import { IndexCard, Paper, Stamp, StickyNote } from "../looseleaf";
+import { DividerRule, IndexCard, Paper, Stamp, StickyNote } from "../looseleaf";
 import { EmptyState } from "../ui/EmptyState";
 import { CardListSkeleton, ContentFadeIn } from "../ui/Skeleton";
 import type { TutorLaunchContext } from "./SocraticTutorPanel";
@@ -544,8 +544,10 @@ export function StudentOverviewPanel({
                           };
 
                 return (
-                  <article
+                  <Paper
                     key={asg.id}
+                    variant="plain"
+                    elevation="slip"
                     onClick={() => onOpenAssignment(asg.id)}
                     role="button"
                     tabIndex={0}
@@ -555,7 +557,7 @@ export function StudentOverviewPanel({
                         onOpenAssignment(asg.id);
                       }
                     }}
-                    className={`ll-paper-slip ll-pressable cursor-pointer p-4 transition ${
+                    className={`ll-pressable cursor-pointer p-4 transition ${
                       isReturned
                         ? "border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)]/55 hover:border-[var(--ll-stamp-red)]"
                         : isPending
@@ -665,11 +667,13 @@ export function StudentOverviewPanel({
                         </div>
                       </div>
                     )}
-                  </article>
+                  </Paper>
                 );
               })}
               {assignments.length > todayTasks.length && (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--ll-border)] bg-[var(--ll-paper-2)] px-3.5 py-2 text-xs text-[var(--ll-ink-soft)]">
+                <>
+                  <DividerRule dashed className="my-1" />
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--ll-border)] bg-[var(--ll-paper-2)] px-3.5 py-2 text-xs text-[var(--ll-ink-soft)]">
                   <span className="tabular-nums">
                     {locale === "en"
                       ? `Showing top ${todayTasks.length} of ${assignments.length} assignments (sorted by due date)`
@@ -683,6 +687,7 @@ export function StudentOverviewPanel({
                     {t.student.viewAllTasks} →
                   </button>
                 </div>
+                </>
               )}
             </ContentFadeIn>
           )}

@@ -36,7 +36,7 @@ import {
 import type { QuizAnswerItem, StudentAssignmentDetail } from "../../../shared/types";
 import { useOptionalGlobalAgentActions } from "../../agent/GlobalAgentProvider";
 import { InlineContextualAgentBar } from "../agent/InlineContextualAgentBar";
-import { FolderTab, Paper, Stamp } from "../looseleaf";
+import { DividerRule, FolderTab, IndexCard, Paper, Stamp } from "../looseleaf";
 import { useI18n } from "../../i18n/context";
 import { useIsSandbox } from "../../context/SandboxContext";
 import { SandboxWriteGuard } from "../SandboxWriteGuard";
@@ -1384,12 +1384,29 @@ export function StudentAssignmentsPanel({
                 isGradePendingReleaseForViewer(asg),
               );
               const isSelected = effectiveSelected?.id === asg.id;
+              const ribbonTone =
+                asg.submissionStatus === "graded"
+                  ? "green"
+                  : asg.submissionStatus === "returned" || asg.submissionStatus === "late" || asg.isOverdue
+                    ? "red"
+                    : asg.submissionStatus === "submitted"
+                      ? "pen"
+                      : "amber";
               return (
-                <button
+                <IndexCard
                   key={asg.id}
-                  type="button"
+                  ribbon={ribbonTone}
+                  ruled={false}
+                  role="button"
+                  tabIndex={0}
                   onClick={() => void selectAssignment(asg)}
-                  className={`ll-index-card ll-pressable w-full p-4 text-left transition ${
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      void selectAssignment(asg);
+                    }
+                  }}
+                  className={`ll-pressable w-full cursor-pointer text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ll-focus)] ${
                     isSelected
                       ? "border-[var(--ll-pen)] ring-1 ring-[var(--ll-pen)]/30"
                       : "hover:border-[var(--ll-pen)]/60"
@@ -1449,7 +1466,8 @@ export function StudentAssignmentsPanel({
                       {badge.label}
                     </Stamp>
                   </div>
-                  <div className="mt-3 flex flex-wrap items-center justify-between gap-1.5 text-xs text-[var(--ll-ink-muted)] tabular-nums">
+                  <DividerRule className="my-2.5" />
+                  <div className="flex flex-wrap items-center justify-between gap-1.5 text-xs text-[var(--ll-ink-muted)] tabular-nums">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span>
                         {t.common.dueDate}: {formatStudentDueDateTime(asg.dueAt, locale)}
@@ -1485,7 +1503,7 @@ export function StudentAssignmentsPanel({
                       </span>
                     )}
                   </div>
-                </button>
+                </IndexCard>
               );
             })}
           </div>

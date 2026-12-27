@@ -47,7 +47,7 @@ import { evaluateSymbolicEquivalence } from "../../lib/symbolic-grader";
 import { LazyMathFormulaInput } from "../stem/LazyMathFormulaInput";
 import { Dialog } from "../ui/Dialog";
 import { RichContentRenderer } from "../ui/RichContentRenderer";
-import { IndexCard, Paper, Stamp } from "../looseleaf";
+import { DividerRule, IndexCard, Paper, Stamp, StickyNote } from "../looseleaf";
 import type { TutorLaunchContext } from "./SocraticTutorPanel";
 
 export interface KnowledgeGraphPanelProps {
@@ -749,9 +749,11 @@ export default function KnowledgeGraphPanel({
 
       {/* Weak Prerequisite Diagnosis Banner (compact Top-5 with expandable toggle) */}
       {weakPrerequisites.length > 0 && (
-        <div
+        <StickyNote
+          color="pink"
+          tape={false}
           data-testid="kg-weak-prerequisites-banner"
-          className="rounded-xl border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-4 py-2.5"
+          className="px-4 py-2.5"
         >
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
@@ -805,7 +807,7 @@ export default function KnowledgeGraphPanel({
               </button>
             )}
           </div>
-        </div>
+        </StickyNote>
       )}
 
       {/* Interactive Knowledge Map Canvas (Looseleaf Graph Paper) */}
@@ -845,9 +847,11 @@ export default function KnowledgeGraphPanel({
           </div>
         </div>
 
-        <div
+        <Paper
+          variant="graph"
+          elevation="flat"
           data-testid="kg-graph-paper-canvas"
-          className="ll-paper-graph h-[380px] w-full lg:h-[420px]"
+          className="h-[380px] w-full rounded-none border-0 lg:h-[420px]"
         >
           <ReactFlow
             nodes={nodes}
@@ -859,7 +863,7 @@ export default function KnowledgeGraphPanel({
             <Background gap={18} size={1} color="var(--ll-border-subtle)" />
             <Controls showInteractive={false} />
           </ReactFlow>
-        </div>
+        </Paper>
 
         {selectedNode && !drawerOpen && (
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--ll-border)] bg-[var(--ll-paper-note)] px-4 py-3 text-xs">
@@ -1126,9 +1130,11 @@ export default function KnowledgeGraphPanel({
                     : currentSingle.trim().length > 0;
 
                   return (
-                    <article
+                    <Paper
                       key={q.id}
-                      className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-4 shadow-2xs"
+                      variant="plain"
+                      elevation="slip"
+                      className="p-4"
                     >
                       <div className="flex items-center justify-between gap-2 text-xs">
                         <span className="font-bold text-emerald-600">
@@ -1320,7 +1326,8 @@ export default function KnowledgeGraphPanel({
                           )}
                         </div>
                       )}
-                    </article>
+                      <DividerRule className="sr-only" />
+                    </Paper>
                   );
                 })
               )}

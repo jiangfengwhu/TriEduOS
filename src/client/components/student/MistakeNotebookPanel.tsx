@@ -57,7 +57,7 @@ import {
   useWorkspaceDraftConsumer,
 } from "../../agent/useWorkspaceDraftConsumer";
 import { AiPrefillBanner } from "../agent/AiPrefillBanner";
-import { FolderTab, Paper, Stamp } from "../looseleaf";
+import { DividerRule, FolderTab, IndexCard, Paper, Stamp } from "../looseleaf";
 import { useI18n } from "../../i18n/context";
 import { getActiveProviderRequestConfig } from "../../lib/ai-settings";
 import { type AIDegradationInfo, extractAIDegradation } from "../../lib/ai-settings-api";
@@ -502,9 +502,18 @@ const MistakeFlipCard = memo(function MistakeFlipCard({
     },
   ];
 
+  const cardRibbon =
+    mst.masteryStatus === "mastered"
+      ? "green"
+      : mst.masteryStatus === "reviewing"
+        ? "amber"
+        : "red";
+
   return (
-    <article
-      className={`ll-index-card flex flex-col justify-between p-5 transition ${
+    <IndexCard
+      ribbon={cardRibbon}
+      ruled
+      className={`flex flex-col justify-between transition ${
         isRevealed
           ? "border-[var(--ll-pen)]"
           : "hover:border-[var(--ll-pen)]/60"
@@ -733,7 +742,8 @@ const MistakeFlipCard = memo(function MistakeFlipCard({
         </div>
       </div>
 
-      <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--surface-border-subtle)] pt-3">
+      <DividerRule className="mt-4" />
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-3">
         <span className="text-xs text-[var(--ink-muted)] tabular-nums">
           {labels.practiceCountLabel}: {mst.practiceCount}
         </span>
@@ -772,7 +782,7 @@ const MistakeFlipCard = memo(function MistakeFlipCard({
           </button>
         </div>
       </div>
-    </article>
+    </IndexCard>
   );
 });
 
