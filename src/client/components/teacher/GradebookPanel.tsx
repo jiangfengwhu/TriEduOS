@@ -51,6 +51,7 @@ import {
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import { shouldShowDispersionStats, shouldShowGradebookCharts } from "../../lib/ui-semantics";
 import { isAbortError } from "../../lib/useAsyncResource";
+import { Stamp } from "../looseleaf";
 import type { EChartsCoreOption } from "echarts/core";
 import { EChartsBox } from "../charts/EChartsBox";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
@@ -1013,7 +1014,7 @@ export function GradebookPanel({
   return (
     <div className="space-y-3">
       {/* Unified Filter Toolbar & Single-Row Horizontal Summary Strip */}
-      <section className="overflow-hidden rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] shadow-2xs">
+      <section className="ll-paper overflow-hidden rounded-xl border border-[var(--ll-border)] shadow-2xs">
         <div className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5">
           <div className="flex flex-wrap items-center gap-2">
             <select
@@ -1098,7 +1099,7 @@ export function GradebookPanel({
         {gradebook && gradebook.students.length > 0 && (
           <div
             data-testid="gradebook-summary-strip"
-            className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--surface-border)] bg-[var(--surface-muted)]/60 px-3.5 py-2"
+            className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--ll-border)] bg-[var(--ll-paper-pad)]/75 px-3.5 py-2"
           >
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
               <div className="flex items-baseline gap-1.5">
@@ -1140,9 +1141,9 @@ export function GradebookPanel({
                 </>
               )}
               {outlierCount > 0 && canShowCharts && (
-                <span className="rounded-md border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-2 py-0.5 text-xs font-semibold text-[var(--tone-danger-ink)] tabular-nums">
+                <Stamp tone="red" className="tabular-nums">
                   {isEn ? `Outliers: ${outlierCount}` : `异常预警 ${outlierCount} 人`}
-                </span>
+                </Stamp>
               )}
             </div>
 
@@ -1264,7 +1265,7 @@ export function GradebookPanel({
                 </div>
 
                 <div className="grid gap-3 lg:grid-cols-2">
-                  <section className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-3.5 shadow-2xs">
+                  <section className="ll-paper rounded-xl border border-[var(--ll-border)] p-3.5 shadow-2xs">
                     <h3 className="mb-2 text-xs font-semibold text-[var(--ink-primary)]">
                       {isEn ? "Score Distribution Histogram" : "班级成绩分段分布直方图"}
                     </h3>
@@ -1274,7 +1275,7 @@ export function GradebookPanel({
                       ariaLabel={isEn ? "Score distribution histogram" : "成绩分布直方图"}
                     />
                   </section>
-                  <section className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-3.5 shadow-2xs">
+                  <section className="ll-paper rounded-xl border border-[var(--ll-border)] p-3.5 shadow-2xs">
                     <h3 className="mb-2 text-xs font-semibold text-[var(--ink-primary)]">
                       {isEn ? "Avg Score vs Completion (Outliers)" : "均分与完成率散点图（异常预警）"}
                     </h3>
@@ -1297,8 +1298,8 @@ export function GradebookPanel({
             />
           ) : (
             /* Heatmap Score Matrix with Sticky Header & Sticky Student Column */
-            <section className="overflow-hidden rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] shadow-2xs">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--surface-border)] bg-[var(--surface-muted)]/40 px-4 py-1.5 text-xs text-[var(--ink-muted)]">
+            <section className="ll-paper overflow-hidden rounded-2xl border border-[var(--ll-border)] shadow-2xs">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--ll-border)] bg-[var(--ll-paper-pad)]/60 px-4 py-1.5 text-xs text-[var(--ink-muted)]">
                 <span>
                   {isEn
                     ? "Tip: Click any cell to enter a score or EX (excused). Press Enter to move down, Arrow keys to navigate, double-click for notes."
@@ -1318,9 +1319,9 @@ export function GradebookPanel({
               </div>
               <div className="max-h-[540px] overflow-auto">
                 <table className="w-full min-w-[680px] border-collapse text-left text-xs">
-                  <thead className="sticky top-0 z-20 border-b border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)] shadow-2xs">
+                  <thead className="sticky top-0 z-20 border-b border-[var(--ll-border)] bg-[var(--ll-paper-pad)] text-[var(--ink-secondary)] shadow-2xs">
                     <tr>
-                      <th className="sticky left-0 z-30 min-w-[110px] whitespace-nowrap bg-[var(--surface-muted)] px-4 py-3 font-semibold shadow-[1px_0_0_0_var(--surface-border)]">
+                      <th className="sticky left-0 z-30 min-w-[110px] whitespace-nowrap bg-[var(--ll-paper-pad)] px-4 py-3 font-semibold shadow-[1px_0_0_0_var(--ll-border)]">
                         {t.teacher.gbStudentCol}
                       </th>
                       {gradebook.assignments.map((asg) => {
