@@ -52,12 +52,13 @@ func (s *SandboxSessionStore) Issue(role string) (*AuthUser, string, time.Durati
 	if normalizedRole == "" {
 		normalizedRole = "teacher"
 	}
-	demoUser, ok := DemoUsersByRole[normalizedRole]
+	sandboxUser, ok := SandboxUsersByRole[normalizedRole]
 	if !ok {
 		return nil, "", 0, fmt.Errorf("invalid sandbox role: %s", role)
 	}
-	demoUser.IsDemo = true
-	demoUser.IsSandbox = true
+	sandboxUser.SchoolID = SandboxSchoolID
+	sandboxUser.IsDemo = true
+	sandboxUser.IsSandbox = true
 
 	var raw [24]byte
 	if _, err := rand.Read(raw[:]); err != nil {
@@ -92,10 +93,10 @@ func (s *SandboxSessionStore) Issue(role string) (*AuthUser, string, time.Durati
 	}
 
 	s.entries[token] = sandboxSessionEntry{
-		user:      demoUser,
+		user:      sandboxUser,
 		expiresAt: now.Add(s.ttl),
 	}
-	userCopy := demoUser
+	userCopy := sandboxUser
 	return &userCopy, token, s.ttl, nil
 }
 
@@ -118,6 +119,7 @@ func (s *SandboxSessionStore) Resolve(token string) *AuthUser {
 		return nil
 	}
 	userCopy := entry.user
+	userCopy.SchoolID = SandboxSchoolID
 	userCopy.IsSandbox = true
 	userCopy.IsDemo = true
 	return &userCopy

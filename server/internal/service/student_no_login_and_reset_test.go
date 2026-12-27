@@ -258,6 +258,9 @@ func TestStudentNoLogin_DedicatedRateLimitAndRace(t *testing.T) {
 	}
 	store.byClassStudent["CLS-RL01:S202501"] = &stu
 	store.byClassStudent["CLS-RL02:S202501"] = &stu
+	otherStu := stu
+	otherStu.User.ID = "usr_stu_rl_02"
+	store.byClassStudent["CLS-RL02:S202502"] = &otherStu
 
 	svc := NewAuthServiceWithStores(store, &fakeClassAuthzStore{})
 
@@ -284,14 +287,22 @@ func TestStudentNoLogin_DedicatedRateLimitAndRace(t *testing.T) {
 	})
 	assertAppError(t, err, http.StatusTooManyRequests, "RATE_LIMITED")
 
-	// Independent rate limit key: CLS-RL02:S202501 is NOT blocked by CLS-RL01 attempts
-	u, tok, err := svc.Login(context.Background(), LoginInput{
+	// Unified bucket: switching classCode to CLS-RL02 for the same studentNo S202501 is STILL rate limited (429)
+	_, _, err = svc.Login(context.Background(), LoginInput{
 		StudentNo: "S202501",
 		ClassCode: "CLS-RL02",
 		Password:  "RightPassword123!",
 	})
+	assertAppError(t, err, http.StatusTooManyRequests, "RATE_LIMITED")
+
+	// Independent student number: S202502 is NOT blocked by S202501 attempts
+	u, tok, err := svc.Login(context.Background(), LoginInput{
+		StudentNo: "S202502",
+		ClassCode: "CLS-RL02",
+		Password:  "RightPassword123!",
+	})
 	if err != nil || u == nil || tok == "" {
-		t.Fatalf("expected independent scope rate limit key to succeed, got err=%v", err)
+		t.Fatalf("expected distinct studentNo rate limit key to succeed, got err=%v", err)
 	}
 }
 

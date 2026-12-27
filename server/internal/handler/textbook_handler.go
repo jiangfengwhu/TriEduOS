@@ -67,12 +67,30 @@ func (h *TextbookHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.DELETE("/documents/:id/annotations/:annotationId", anyAuth, h.deleteAnnotation)
 }
 
+func (h *TextbookHandler) guardSandboxRead(c *gin.Context) (isSandbox bool, aborted bool) {
+	user := h.currentUser(c)
+	if user == nil || !user.IsSandbox {
+		return false, false
+	}
+	if strings.TrimSpace(user.SchoolID) != auth.SandboxSchoolID {
+		h.writeError(c, apierror.Forbidden("SANDBOX_TENANT_FORBIDDEN", "Sandbox session cannot access non-sandbox school resources"))
+		return true, true
+	}
+	return true, false
+}
+
 func (h *TextbookHandler) listRegions(c *gin.Context) {
 	regions, err := h.svc.ListRegions(c.Request.Context())
 	h.writeJSON(c, http.StatusOK, gin.H{"regions": regions}, err)
 }
 
 func (h *TextbookHandler) listWorkbenchTextbooks(c *gin.Context) {
+	if isSandbox, aborted := h.guardSandboxRead(c); aborted {
+		return
+	} else if isSandbox {
+		c.JSON(http.StatusOK, gin.H{"items": []any{}, "total": 0})
+		return
+	}
 	user := h.currentUser(c)
 	items, err := h.svc.ListWorkbenchTextbooks(c.Request.Context(), user, c.Query("studentId"))
 	h.writeJSON(c, http.StatusOK, gin.H{"items": items, "total": len(items)}, err)
@@ -100,6 +118,12 @@ func (h *TextbookHandler) removeWorkbenchTextbook(c *gin.Context) {
 }
 
 func (h *TextbookHandler) listBindings(c *gin.Context) {
+	if isSandbox, aborted := h.guardSandboxRead(c); aborted {
+		return
+	} else if isSandbox {
+		c.JSON(http.StatusOK, gin.H{"bindings": []any{}})
+		return
+	}
 	user := h.currentUser(c)
 	bindings, err := h.svc.ListBindings(c.Request.Context(), user, c.Query("classId"), c.Query("studentId"))
 	h.writeJSON(c, http.StatusOK, gin.H{"bindings": bindings}, err)
@@ -122,6 +146,12 @@ func (h *TextbookHandler) deleteBinding(c *gin.Context) {
 }
 
 func (h *TextbookHandler) listTextbooks(c *gin.Context) {
+	if isSandbox, aborted := h.guardSandboxRead(c); aborted {
+		return
+	} else if isSandbox {
+		c.JSON(http.StatusOK, gin.H{"textbooks": []any{}, "facets": gin.H{}})
+		return
+	}
 	grade := parseIntQuery(c, "grade", 0)
 	schoolSys := c.Query("school_system")
 	if schoolSys == "" {
@@ -147,11 +177,23 @@ func (h *TextbookHandler) listTextbooks(c *gin.Context) {
 }
 
 func (h *TextbookHandler) getTextbookDetail(c *gin.Context) {
+	if isSandbox, aborted := h.guardSandboxRead(c); aborted {
+		return
+	} else if isSandbox {
+		h.writeError(c, apierror.Forbidden("SANDBOX_READ_ONLY", "Sandbox session cannot access production textbook details"))
+		return
+	}
 	detail, err := h.svc.GetTextbookDetail(c.Request.Context(), c.Param("id"))
 	h.writeJSON(c, http.StatusOK, detail, err)
 }
 
 func (h *TextbookHandler) serveTextbookPDF(c *gin.Context) {
+	if isSandbox, aborted := h.guardSandboxRead(c); aborted {
+		return
+	} else if isSandbox {
+		h.writeError(c, apierror.Forbidden("SANDBOX_READ_ONLY", "Sandbox session cannot download production textbook PDFs"))
+		return
+	}
 	if err := h.svc.ServeTextbookPDF(c.Request.Context(), c.Writer, c.Request, c.Param("id")); err != nil {
 		h.writeError(c, err)
 	}
@@ -245,6 +287,12 @@ func (h *TextbookHandler) attemptOERQuestion(c *gin.Context) {
 }
 
 func (h *TextbookHandler) listDocuments(c *gin.Context) {
+	if isSandbox, aborted := h.guardSandboxRead(c); aborted {
+		return
+	} else if isSandbox {
+		c.JSON(http.StatusOK, gin.H{"documents": []any{}})
+		return
+	}
 	user := h.currentUser(c)
 	var r2Keys []string
 	if raw := strings.TrimSpace(c.Query("r2Keys")); raw != "" {
@@ -331,6 +379,12 @@ func parseDocumentDetailOptions(c *gin.Context) (service.DocumentDetailOptions, 
 }
 
 func (h *TextbookHandler) getDocumentDetail(c *gin.Context) {
+	if isSandbox, aborted := h.guardSandboxRead(c); aborted {
+		return
+	} else if isSandbox {
+		h.writeError(c, apierror.Forbidden("SANDBOX_READ_ONLY", "Sandbox session cannot access production documents"))
+		return
+	}
 	user := h.currentUser(c)
 	opts, err := parseDocumentDetailOptions(c)
 	if err != nil {
@@ -342,6 +396,12 @@ func (h *TextbookHandler) getDocumentDetail(c *gin.Context) {
 }
 
 func (h *TextbookHandler) listDocumentChunks(c *gin.Context) {
+	if isSandbox, aborted := h.guardSandboxRead(c); aborted {
+		return
+	} else if isSandbox {
+		h.writeError(c, apierror.Forbidden("SANDBOX_READ_ONLY", "Sandbox session cannot access production document chunks"))
+		return
+	}
 	user := h.currentUser(c)
 	opts, err := parseDocumentDetailOptions(c)
 	if err != nil {

@@ -21,6 +21,7 @@ const (
 	SessionMaxAgeSeconds = 60 * 60 * 24 * 7 // 7 days
 	shareCodeAlphabet    = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 	DefaultSchoolID      = "sch_triedu_01"
+	SandboxSchoolID      = "sch_sandbox_tour"
 )
 
 // DemoUserIDs matches DEMO_USER_IDS in src/worker/auth/service.ts.
@@ -70,6 +71,44 @@ var DemoUsersByRole = map[string]AuthUser{
 		Role:            "parent",
 		PreferredLocale: "zh-CN",
 		IsDemo:          true,
+	},
+}
+
+// SandboxUsersByRole defines dedicated read-only sandbox visitor identities strictly
+// isolated from the default production school tenant (DefaultSchoolID).
+var SandboxUsersByRole = map[string]AuthUser{
+	"teacher": {
+		ID:              "usr_sandbox_teacher_01",
+		SchoolID:        SandboxSchoolID,
+		Email:           "sandbox.teacher@sandbox.trieduos.local",
+		DisplayName:     "林梅老师（沙盒体验）",
+		DisplayNameEn:   "Ms. Mei Lin (Sandbox)",
+		Role:            "teacher",
+		PreferredLocale: "zh-CN",
+		IsDemo:          true,
+		IsSandbox:       true,
+	},
+	"student": {
+		ID:              "usr_sandbox_student_01",
+		SchoolID:        SandboxSchoolID,
+		Email:           "sandbox.student@sandbox.trieduos.local",
+		DisplayName:     "张宇涵（沙盒体验）",
+		DisplayNameEn:   "Yuhan Zhang (Sandbox)",
+		Role:            "student",
+		PreferredLocale: "zh-CN",
+		IsDemo:          true,
+		IsSandbox:       true,
+	},
+	"parent": {
+		ID:              "usr_sandbox_parent_01",
+		SchoolID:        SandboxSchoolID,
+		Email:           "sandbox.parent@sandbox.trieduos.local",
+		DisplayName:     "张伟家长（沙盒体验）",
+		DisplayNameEn:   "Wei Zhang (Sandbox Parent)",
+		Role:            "parent",
+		PreferredLocale: "zh-CN",
+		IsDemo:          true,
+		IsSandbox:       true,
 	},
 }
 

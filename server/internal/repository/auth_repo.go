@@ -135,6 +135,43 @@ func (r *AuthRepository) PhoneExists(ctx context.Context, normalizedPhone string
 	return true, nil
 }
 
+func createUserWithCredentialsTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	user auth.AuthUser,
+	profileID string,
+	cred auth.PasswordHashResult,
+) error {
+	var phonePtr *string
+	if p := strings.TrimSpace(user.Phone); p != "" {
+		phonePtr = &p
+	}
+	if _, err := tx.Exec(
+		ctx,
+		`INSERT INTO users (id, school_id, email, phone, display_name, display_name_en, role, preferred_locale)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+		user.ID, user.SchoolID, user.Email, phonePtr, user.DisplayName, user.DisplayNameEn, user.Role, user.PreferredLocale,
+	); err != nil {
+		return err
+	}
+
+	if _, err := tx.Exec(
+		ctx,
+		`INSERT INTO role_profiles (id, school_id, user_id, role) VALUES ($1, $2, $3, $4)`,
+		profileID, user.SchoolID, user.ID, user.Role,
+	); err != nil {
+		return err
+	}
+
+	_, err := tx.Exec(
+		ctx,
+		`INSERT INTO user_credentials (user_id, password_hash, password_salt, iterations)
+		 VALUES ($1, $2, $3, $4)`,
+		user.ID, cred.Hash, cred.Salt, cred.Iterations,
+	)
+	return err
+}
+
 func (r *AuthRepository) CreateUserWithCredentials(
 	ctx context.Context,
 	user auth.AuthUser,
@@ -142,34 +179,7 @@ func (r *AuthRepository) CreateUserWithCredentials(
 	cred auth.PasswordHashResult,
 ) error {
 	return WithTx(ctx, r.pool, func(tx pgx.Tx) error {
-		var phonePtr *string
-		if p := strings.TrimSpace(user.Phone); p != "" {
-			phonePtr = &p
-		}
-		if _, err := tx.Exec(
-			ctx,
-			`INSERT INTO users (id, school_id, email, phone, display_name, display_name_en, role, preferred_locale)
-			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-			user.ID, user.SchoolID, user.Email, phonePtr, user.DisplayName, user.DisplayNameEn, user.Role, user.PreferredLocale,
-		); err != nil {
-			return err
-		}
-
-		if _, err := tx.Exec(
-			ctx,
-			`INSERT INTO role_profiles (id, school_id, user_id, role) VALUES ($1, $2, $3, $4)`,
-			profileID, user.SchoolID, user.ID, user.Role,
-		); err != nil {
-			return err
-		}
-
-		_, err := tx.Exec(
-			ctx,
-			`INSERT INTO user_credentials (user_id, password_hash, password_salt, iterations)
-			 VALUES ($1, $2, $3, $4)`,
-			user.ID, cred.Hash, cred.Salt, cred.Iterations,
-		)
-		return err
+		return createUserWithCredentialsTx(ctx, tx, user, profileID, cred)
 	})
 }
 
@@ -1395,98 +1405,127 @@ func (r *AuthRepository) EnsureDefaultParentWeeklyWorkflowsBackfill(ctx context.
 	return tag.RowsAffected(), nil
 }
 
+func redeemParentLinkCodeTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	linkID, codeID, parentUserID, studentUserID, relationship string,
+	now time.Time,
+) error {
+	var schoolID string
+	err := tx.QueryRow(
+		ctx,
+		`SELECT p.school_id
+		 FROM users p
+		 JOIN users s ON s.id = $2
+		 WHERE p.id = $1
+		   AND COALESCE(p.school_id, '') <> ''
+		   AND p.school_id = s.school_id
+		 LIMIT 1`,
+		parentUserID, studentUserID,
+	).Scan(&schoolID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrParentLinkCrossSchool
+	}
+	if err != nil {
+		return err
+	}
+
+	// Idempotent check: if this parent is already linked to the student, do not burn another use.
+	var existingLinkID string
+	err = tx.QueryRow(
+		ctx,
+		`SELECT id FROM parent_student_links
+		 WHERE parent_user_id = $1 AND student_user_id = $2
+		 LIMIT 1`,
+		parentUserID, studentUserID,
+	).Scan(&existingLinkID)
+	if err == nil && existingLinkID != "" {
+		if _, updErr := tx.Exec(
+			ctx,
+			`UPDATE parent_student_links SET relationship = $1 WHERE id = $2`,
+			relationship, existingLinkID,
+		); updErr != nil {
+			return updErr
+		}
+		return ensureDefaultParentWeeklyWorkflowTx(ctx, tx, schoolID, parentUserID, studentUserID, now)
+	}
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+
+	nowUTC := now.UTC()
+	tag, err := tx.Exec(
+		ctx,
+		`UPDATE parent_link_codes
+		 SET use_count = use_count + 1,
+		     is_used = CASE WHEN use_count + 1 >= max_uses THEN 1 ELSE 0 END,
+		     used_by_parent_id = $1,
+		     used_at = $2
+		 WHERE id = $3
+		   AND is_used = 0
+		   AND use_count < max_uses
+		   AND expires_at > $2`,
+		parentUserID, nowUTC, codeID,
+	)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		var (
+			maxUses   int
+			useCount  int
+			expiresAt time.Time
+		)
+		checkErr := tx.QueryRow(
+			ctx,
+			`SELECT max_uses, use_count, expires_at FROM parent_link_codes WHERE id = $1`,
+			codeID,
+		).Scan(&maxUses, &useCount, &expiresAt)
+		if checkErr == nil && expiresAt.After(nowUTC) && useCount >= maxUses {
+			return ErrParentLinkCodeLimitReached
+		}
+		return ErrParentLinkCodeAlreadyUsedOrExpired
+	}
+
+	if _, err = tx.Exec(
+		ctx,
+		`INSERT INTO parent_student_links (id, parent_user_id, student_user_id, relationship, is_primary)
+		 VALUES ($1, $2, $3, $4, 1)
+		 ON CONFLICT (parent_user_id, student_user_id) DO NOTHING`,
+		linkID, parentUserID, studentUserID, relationship,
+	); err != nil {
+		return err
+	}
+	return ensureDefaultParentWeeklyWorkflowTx(ctx, tx, schoolID, parentUserID, studentUserID, now)
+}
+
 func (r *AuthRepository) RedeemParentLinkCode(
 	ctx context.Context,
 	linkID, codeID, parentUserID, studentUserID, relationship string,
 	now time.Time,
 ) error {
 	return WithTx(ctx, r.pool, func(tx pgx.Tx) error {
-		var schoolID string
-		err := tx.QueryRow(
-			ctx,
-			`SELECT p.school_id
-			 FROM users p
-			 JOIN users s ON s.id = $2
-			 WHERE p.id = $1
-			   AND COALESCE(p.school_id, '') <> ''
-			   AND p.school_id = s.school_id
-			 LIMIT 1`,
-			parentUserID, studentUserID,
-		).Scan(&schoolID)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrParentLinkCrossSchool
-		}
-		if err != nil {
-			return err
-		}
+		return redeemParentLinkCodeTx(ctx, tx, linkID, codeID, parentUserID, studentUserID, relationship, now)
+	})
+}
 
-		// Idempotent check: if this parent is already linked to the student, do not burn another use.
-		var existingLinkID string
-		err = tx.QueryRow(
-			ctx,
-			`SELECT id FROM parent_student_links
-			 WHERE parent_user_id = $1 AND student_user_id = $2
-			 LIMIT 1`,
-			parentUserID, studentUserID,
-		).Scan(&existingLinkID)
-		if err == nil && existingLinkID != "" {
-			if _, updErr := tx.Exec(
-				ctx,
-				`UPDATE parent_student_links SET relationship = $1 WHERE id = $2`,
-				relationship, existingLinkID,
-			); updErr != nil {
-				return updErr
-			}
-			return ensureDefaultParentWeeklyWorkflowTx(ctx, tx, schoolID, parentUserID, studentUserID, now)
-		}
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+// CreateParentUserAndRedeemLinkCode atomically creates a parent user account with credentials
+// and redeems the parent-student link code in a single database transaction. If redemption fails
+// (e.g., concurrent exhaustion, expiration, or cross-school mismatch), the entire transaction rolls
+// back so no orphan parent account or occupied phone number is left behind.
+func (r *AuthRepository) CreateParentUserAndRedeemLinkCode(
+	ctx context.Context,
+	user auth.AuthUser,
+	profileID string,
+	cred auth.PasswordHashResult,
+	linkID, codeID, studentUserID, relationship string,
+	now time.Time,
+) error {
+	return WithTx(ctx, r.pool, func(tx pgx.Tx) error {
+		if err := createUserWithCredentialsTx(ctx, tx, user, profileID, cred); err != nil {
 			return err
 		}
-
-		nowUTC := now.UTC()
-		tag, err := tx.Exec(
-			ctx,
-			`UPDATE parent_link_codes
-			 SET use_count = use_count + 1,
-			     is_used = CASE WHEN use_count + 1 >= max_uses THEN 1 ELSE 0 END,
-			     used_by_parent_id = $1,
-			     used_at = $2
-			 WHERE id = $3
-			   AND is_used = 0
-			   AND use_count < max_uses
-			   AND expires_at > $2`,
-			parentUserID, nowUTC, codeID,
-		)
-		if err != nil {
-			return err
-		}
-		if tag.RowsAffected() != 1 {
-			var (
-				maxUses   int
-				useCount  int
-				expiresAt time.Time
-			)
-			checkErr := tx.QueryRow(
-				ctx,
-				`SELECT max_uses, use_count, expires_at FROM parent_link_codes WHERE id = $1`,
-				codeID,
-			).Scan(&maxUses, &useCount, &expiresAt)
-			if checkErr == nil && expiresAt.After(nowUTC) && useCount >= maxUses {
-				return ErrParentLinkCodeLimitReached
-			}
-			return ErrParentLinkCodeAlreadyUsedOrExpired
-		}
-
-		if _, err = tx.Exec(
-			ctx,
-			`INSERT INTO parent_student_links (id, parent_user_id, student_user_id, relationship, is_primary)
-			 VALUES ($1, $2, $3, $4, 1)
-			 ON CONFLICT (parent_user_id, student_user_id) DO NOTHING`,
-			linkID, parentUserID, studentUserID, relationship,
-		); err != nil {
-			return err
-		}
-		return ensureDefaultParentWeeklyWorkflowTx(ctx, tx, schoolID, parentUserID, studentUserID, now)
+		return redeemParentLinkCodeTx(ctx, tx, linkID, codeID, user.ID, studentUserID, relationship, now)
 	})
 }
 

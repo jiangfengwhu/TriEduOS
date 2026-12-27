@@ -22,6 +22,9 @@ func TestSandboxReadOnlyMiddleware_AllowlistAndBlocking(t *testing.T) {
 	if sandboxUser == nil || sandboxToken == "" || !sandboxUser.IsSandbox {
 		t.Fatalf("unexpected sandbox session: user=%+v token=%q", sandboxUser, sandboxToken)
 	}
+	if sandboxUser.SchoolID != auth.SandboxSchoolID || sandboxUser.SchoolID == auth.DefaultSchoolID {
+		t.Fatalf("expected sandbox user SchoolID=%q (not %q), got %q", auth.SandboxSchoolID, auth.DefaultSchoolID, sandboxUser.SchoolID)
+	}
 
 	engine := gin.New()
 	engine.Use(func(c *gin.Context) {
@@ -39,6 +42,11 @@ func TestSandboxReadOnlyMiddleware_AllowlistAndBlocking(t *testing.T) {
 	api.GET("/classes", okHandler)
 	api.HEAD("/classes", okHandler)
 	api.OPTIONS("/classes", okHandler)
+	// Sensitive unisolated read-only endpoints blocked for sandbox sessions
+	api.GET("/search", okHandler)
+	api.GET("/documents/:id/chunks", okHandler)
+	api.GET("/textbooks/:id/pdf", okHandler)
+	api.HEAD("/textbooks/:id/pdf", okHandler)
 
 	// Allowlisted auth lifecycle & upgrade endpoints
 	allowlistedPaths := []string{
@@ -124,6 +132,57 @@ func TestSandboxReadOnlyMiddleware_AllowlistAndBlocking(t *testing.T) {
 		if body.Error.RequestID != "req_sandbox_test_001" {
 			t.Fatalf("expected requestId propagation for %s %s, got %q", tc.method, tc.path, body.Error.RequestID)
 		}
+	}
+
+	// 4. Sensitive unisolated read-only endpoints are blocked for sandbox sessions
+	sensitiveReadCases := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/search?q=math"},
+		{http.MethodGet, "/api/documents/doc_1/chunks"},
+		{http.MethodGet, "/api/textbooks/tb_1/pdf"},
+		{http.MethodHead, "/api/textbooks/tb_1/pdf"},
+	}
+	for _, tc := range sensitiveReadCases {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		req.Header.Set("Authorization", "Bearer "+sandboxToken)
+		engine.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for sensitive read %s %s in sandbox mode, got %d: %s", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestSandboxReadOnlyMiddleware_RejectsDefaultSchoolSandboxTenant(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	engine := gin.New()
+	api := engine.Group("/api")
+	// Simulate a misconfigured/forged sandbox user pointing to production DefaultSchoolID
+	api.Use(func(c *gin.Context) {
+		c.Set(auth.ContextUserKey, &auth.AuthUser{
+			ID:        "usr_forged_sandbox",
+			SchoolID:  auth.DefaultSchoolID,
+			Role:      "teacher",
+			IsSandbox: true,
+		})
+		c.Next()
+	})
+	api.Use(SandboxReadOnlyMiddleware(nil))
+	api.GET("/classes", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	})
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/classes", nil)
+	engine.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for sandbox user bound to DefaultSchoolID, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !bytes.Contains(rec.Body.Bytes(), []byte("SANDBOX_TENANT_FORBIDDEN")) {
+		t.Fatalf("expected SANDBOX_TENANT_FORBIDDEN error code, got: %s", rec.Body.String())
 	}
 }
 

@@ -94,6 +94,17 @@ type phoneAndClaimAuthStore interface {
 	ClaimUnclaimedStudentAccount(ctx context.Context, userID, optionalEmail, preferredLocale string, cred auth.PasswordHashResult, now time.Time) (*auth.AuthUser, error)
 }
 
+type atomicParentPhoneRegisterStore interface {
+	CreateParentUserAndRedeemLinkCode(
+		ctx context.Context,
+		user auth.AuthUser,
+		profileID string,
+		cred auth.PasswordHashResult,
+		linkID, codeID, studentUserID, relationship string,
+		now time.Time,
+	) error
+}
+
 type studentNoLoginAuthStore interface {
 	FindStudentWithCredentialsByStudentNoInClass(ctx context.Context, upperClassCode, studentNo string) (*repository.UserWithCredentials, error)
 	FindStudentWithCredentialsByStudentNoInSchool(ctx context.Context, upperSchoolCode, studentNo string) (*repository.UserWithCredentials, error)
@@ -437,7 +448,7 @@ func (s *AuthService) lookupStudentCredentialsByStudentNo(
 		scope = "school:" + upperSchoolCode
 	}
 	if s.loginRateLimiter != nil {
-		rateKey := "login:student_no:" + scope + ":" + strings.ToLower(normalizedStudentNo)
+		rateKey := "login:student_no:" + strings.ToLower(normalizedStudentNo)
 		if allowed, _ := s.loginRateLimiter.Allow(rateKey); !allowed {
 			slog.Default().WarnContext(ctx, "student_no_login_rate_limited",
 				slog.String("scope", scope),
@@ -796,14 +807,90 @@ func (s *AuthService) RegisterParentWithPhone(ctx context.Context, input Registe
 		PreferredLocale: locale,
 		IsDemo:          false,
 	}
-	profileID := auth.NewID("prf", 10)
-	if err := s.authRepo.CreateUserWithCredentials(ctx, user, profileID, cred); err != nil {
-		return nil, "", nil, err
+	validRel := "guardian"
+	if input.Relationship == "mother" || input.Relationship == "father" || input.Relationship == "guardian" {
+		validRel = input.Relationship
 	}
 
-	linkedChild, err := s.RedeemParentLinkCode(ctx, &user, code, input.Relationship)
-	if err != nil {
-		return nil, "", nil, err
+	profileID := auth.NewID("prf", 10)
+	var linkedChild *repository.LinkedChildSummary
+	if atomicStore, ok := s.authRepo.(atomicParentPhoneRegisterStore); ok {
+		if err := atomicStore.CreateParentUserAndRedeemLinkCode(
+			ctx,
+			user,
+			profileID,
+			cred,
+			auth.NewID("psl", 10),
+			rec.ID,
+			rec.StudentUserID,
+			validRel,
+			now,
+		); err != nil {
+			if isPgUniqueViolation(err) {
+				return nil, "", nil, apierror.Conflict("PHONE_EXISTS", "An account with this phone number already exists")
+			}
+			if errors.Is(err, repository.ErrParentLinkCrossSchool) {
+				return nil, "", nil, apierror.New(http.StatusNotFound, "INVALID_LINK_CODE", "Link code is invalid, used, or expired")
+			}
+			if errors.Is(err, repository.ErrParentLinkCodeLimitReached) {
+				return nil, "", nil, apierror.BadRequest("LINK_CODE_LIMIT_REACHED", "Parent link code usage limit has been reached")
+			}
+			if errors.Is(err, repository.ErrParentLinkCodeAlreadyUsedOrExpired) {
+				return nil, "", nil, apierror.New(http.StatusNotFound, "INVALID_LINK_CODE", "Link code is invalid, used, or expired")
+			}
+			return nil, "", nil, err
+		}
+
+		if s.auditSvc != nil {
+			if err := s.auditSvc.Record(ctx, AuditRecordInput{
+				SchoolID:     user.SchoolID,
+				ActorID:      user.ID,
+				ActorRole:    user.Role,
+				Action:       "parent_link.bind",
+				ResourceType: "parent_student_link",
+				ResourceID:   user.ID + ":" + rec.StudentUserID,
+				BeforeSnapshot: map[string]any{
+					"parentUserId":  user.ID,
+					"studentUserId": rec.StudentUserID,
+					"linked":        false,
+				},
+				AfterSnapshot: map[string]any{
+					"parentUserId":  user.ID,
+					"studentUserId": rec.StudentUserID,
+					"relationship":  validRel,
+					"linked":        true,
+					"linkedAt":      repository.FormatISO(now),
+				},
+			}); err != nil {
+				return nil, "", nil, err
+			}
+		}
+
+		children, err := s.authRepo.ListLinkedChildren(ctx, user.ID)
+		if err != nil {
+			return nil, "", nil, err
+		}
+		for i := range children {
+			if children[i].StudentID == rec.StudentUserID {
+				linkedChild = &children[i]
+				break
+			}
+		}
+		if linkedChild == nil {
+			return nil, "", nil, apierror.NotFound("STUDENT_NOT_FOUND", "Linked student not found")
+		}
+	} else {
+		if err := s.authRepo.CreateUserWithCredentials(ctx, user, profileID, cred); err != nil {
+			if isPgUniqueViolation(err) {
+				return nil, "", nil, apierror.Conflict("PHONE_EXISTS", "An account with this phone number already exists")
+			}
+			return nil, "", nil, err
+		}
+
+		linkedChild, err = s.RedeemParentLinkCode(ctx, &user, code, validRel)
+		if err != nil {
+			return nil, "", nil, err
+		}
 	}
 
 	token, err := s.createSession(ctx, user.ID)

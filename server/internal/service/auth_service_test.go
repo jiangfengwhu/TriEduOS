@@ -822,3 +822,202 @@ func TestAuthService_BatchGenerateClassParentLinks(t *testing.T) {
 		}
 	})
 }
+
+type studentNoRateLimitAuthStore struct {
+	AuthStore
+}
+
+func (s *studentNoRateLimitAuthStore) FindStudentWithCredentialsByStudentNoInClass(_ context.Context, _, _ string) (*repository.UserWithCredentials, error) {
+	return nil, nil
+}
+func (s *studentNoRateLimitAuthStore) FindStudentWithCredentialsByStudentNoInSchool(_ context.Context, _, _ string) (*repository.UserWithCredentials, error) {
+	return nil, nil
+}
+func (s *studentNoRateLimitAuthStore) FindStudentsWithCredentialsByStudentNo(_ context.Context, _ string, _ int) ([]repository.UserWithCredentials, error) {
+	return nil, nil
+}
+
+func TestAuthService_StudentNoLoginUnifiedRateLimitBucket(t *testing.T) {
+	now := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
+	svc := NewAuthServiceWithStores(&studentNoRateLimitAuthStore{}, &fakeClassAuthzStore{})
+	svc.SetClock(func() time.Time { return now })
+
+	variants := []LoginInput{
+		{StudentNo: "S20250901", Password: "WrongPassword123"},
+		{StudentNo: "s20250901", SchoolCode: "SCH01", Password: "WrongPassword123"},
+		{StudentNo: "S20250901", ClassCode: "CLS01", Password: "WrongPassword123"},
+		{Identifier: "SCH02:S20250901", Password: "WrongPassword123"},
+		{StudentNo: " S20250901 ", ClassCode: "CLS02", Password: "WrongPassword123"},
+	}
+
+	// Across all 10 allowed attempts alternating scope/format, all share one bucket
+	for i := range loginRateMaxRequests {
+		in := variants[i%len(variants)]
+		_, _, err := svc.Login(context.Background(), in)
+		assertAppError(t, err, http.StatusUnauthorized, "INVALID_CREDENTIALS")
+	}
+
+	// 11th attempt under a brand-new schoolCode/classCode must still be blocked with 429 RATE_LIMITED
+	_, _, err := svc.Login(context.Background(), LoginInput{
+		StudentNo:  "S20250901",
+		SchoolCode: "SCH_NEW_99",
+		Password:   "WrongPassword123",
+	})
+	assertAppError(t, err, http.StatusTooManyRequests, "RATE_LIMITED")
+}
+
+type atomicParentRegStore struct {
+	AuthStore
+	linkCode     *repository.ParentLinkCodeRecord
+	atomicErr    error
+	usersByPhone map[string]auth.AuthUser
+	linkedChild  *repository.LinkedChildSummary
+	atomicCalls  int
+	legacyCalls  int
+}
+
+func (s *atomicParentRegStore) PhoneExists(_ context.Context, normalizedPhone string) (bool, error) {
+	_, ok := s.usersByPhone[normalizedPhone]
+	return ok, nil
+}
+func (s *atomicParentRegStore) FindUserWithCredentialsByPhone(_ context.Context, _ string) (*repository.UserWithCredentials, error) {
+	return nil, nil
+}
+func (s *atomicParentRegStore) ClaimUnclaimedStudentAccount(_ context.Context, _, _, _ string, _ auth.PasswordHashResult, _ time.Time) (*auth.AuthUser, error) {
+	return nil, nil
+}
+func (s *atomicParentRegStore) FindParentLinkCodeByCode(_ context.Context, _ string) (*repository.ParentLinkCodeRecord, error) {
+	return s.linkCode, nil
+}
+func (s *atomicParentRegStore) CreateUserWithCredentials(_ context.Context, _ auth.AuthUser, _ string, _ auth.PasswordHashResult) error {
+	s.legacyCalls++
+	return nil
+}
+func (s *atomicParentRegStore) CreateParentUserAndRedeemLinkCode(
+	_ context.Context,
+	user auth.AuthUser,
+	_ string,
+	_ auth.PasswordHashResult,
+	_, _, _, _ string,
+	_ time.Time,
+) error {
+	s.atomicCalls++
+	if s.atomicErr != nil {
+		// Simulate transaction rollback: do not persist user into usersByPhone
+		return s.atomicErr
+	}
+	s.usersByPhone[user.Phone] = user
+	return nil
+}
+func (s *atomicParentRegStore) ListLinkedChildren(_ context.Context, _ string) ([]repository.LinkedChildSummary, error) {
+	if s.linkedChild == nil {
+		return nil, nil
+	}
+	return []repository.LinkedChildSummary{*s.linkedChild}, nil
+}
+func (s *atomicParentRegStore) CreateSession(_ context.Context, _, _, _ string, _ time.Time) error {
+	return nil
+}
+
+func TestAuthService_RegisterParentWithPhoneAtomicRollbackAndErrors(t *testing.T) {
+	now := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
+	validCode := &repository.ParentLinkCodeRecord{
+		ID:              "plc_atomic_1",
+		StudentUserID:   "usr_stu_01",
+		StudentSchoolID: "sch_01",
+		MaxUses:         2,
+		UseCount:        0,
+		IsUsed:          false,
+		ExpiresAt:       now.Add(24 * time.Hour),
+	}
+
+	cases := []struct {
+		name       string
+		atomicErr  error
+		wantStatus int
+		wantCode   string
+	}{
+		{
+			name:       "concurrent limit reached rolls back without orphan user",
+			atomicErr:  repository.ErrParentLinkCodeLimitReached,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   "LINK_CODE_LIMIT_REACHED",
+		},
+		{
+			name:       "concurrent expired or used rolls back without orphan user",
+			atomicErr:  repository.ErrParentLinkCodeAlreadyUsedOrExpired,
+			wantStatus: http.StatusNotFound,
+			wantCode:   "INVALID_LINK_CODE",
+		},
+		{
+			name:       "cross-school mismatch rolls back without orphan user",
+			atomicErr:  repository.ErrParentLinkCrossSchool,
+			wantStatus: http.StatusNotFound,
+			wantCode:   "INVALID_LINK_CODE",
+		},
+		{
+			name:       "concurrent phone unique violation maps to 409 PHONE_EXISTS",
+			atomicErr:  &pgconn.PgError{Code: "23505"},
+			wantStatus: http.StatusConflict,
+			wantCode:   "PHONE_EXISTS",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &atomicParentRegStore{
+				linkCode:     validCode,
+				atomicErr:    tc.atomicErr,
+				usersByPhone: map[string]auth.AuthUser{},
+			}
+			svc := NewAuthServiceWithStores(store, &fakeClassAuthzStore{})
+			svc.SetClock(func() time.Time { return now })
+
+			_, _, _, err := svc.RegisterParentWithPhone(context.Background(), RegisterParentPhoneInput{
+				Phone:        "13900139000",
+				Password:     "StrongPass123!",
+				DisplayName:  "测试家长",
+				LinkCode:     "LNK-ATOMIC",
+				Relationship: "mother",
+			})
+			assertAppError(t, err, tc.wantStatus, tc.wantCode)
+			if store.atomicCalls != 1 || store.legacyCalls != 0 {
+				t.Fatalf("expected 1 atomic call and 0 legacy calls, got atomic=%d legacy=%d", store.atomicCalls, store.legacyCalls)
+			}
+			if len(store.usersByPhone) != 0 {
+				t.Fatalf("expected rolled-back transaction to leave 0 orphan users, got %d", len(store.usersByPhone))
+			}
+		})
+	}
+
+	t.Run("success persists parent and returns linked child and session token", func(t *testing.T) {
+		store := &atomicParentRegStore{
+			linkCode:     validCode,
+			usersByPhone: map[string]auth.AuthUser{},
+			linkedChild: &repository.LinkedChildSummary{
+				StudentID:    "usr_stu_01",
+				DisplayName:  "张宇涵",
+				Relationship: "father",
+			},
+		}
+		svc := NewAuthServiceWithStores(store, &fakeClassAuthzStore{})
+		svc.SetClock(func() time.Time { return now })
+
+		user, token, child, err := svc.RegisterParentWithPhone(context.Background(), RegisterParentPhoneInput{
+			Phone:        "13900139001",
+			Password:     "StrongPass123!",
+			DisplayName:  "张伟家长",
+			LinkCode:     "LNK-ATOMIC",
+			Relationship: "father",
+		})
+		if err != nil {
+			t.Fatalf("expected atomic registration success, got err: %v", err)
+		}
+		if user == nil || token == "" || child == nil || child.StudentID != "usr_stu_01" {
+			t.Fatalf("unexpected registration result: user=%+v token=%q child=%+v", user, token, child)
+		}
+		if len(store.usersByPhone) != 1 {
+			t.Fatalf("expected 1 persisted parent user, got %d", len(store.usersByPhone))
+		}
+	})
+}

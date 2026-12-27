@@ -41,6 +41,14 @@ func (h *SearchHandler) Search(c *gin.Context) {
 		h.writeError(c, apierror.New(http.StatusUnauthorized, "UNAUTHORIZED", "Authentication required"))
 		return
 	}
+	if user.IsSandbox {
+		if strings.TrimSpace(user.SchoolID) != auth.SandboxSchoolID {
+			h.writeError(c, apierror.Forbidden("SANDBOX_TENANT_FORBIDDEN", "Sandbox session cannot access non-sandbox school resources"))
+			return
+		}
+		h.writeError(c, apierror.Forbidden("SANDBOX_READ_ONLY", "Global search is unavailable in read-only sandbox mode"))
+		return
+	}
 
 	rawQuery := strings.TrimSpace(c.Query("q"))
 	if utf8.RuneCountInString(rawQuery) > repository.MaxSearchQueryLength {

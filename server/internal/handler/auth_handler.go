@@ -19,6 +19,7 @@ type AuthHandler struct {
 	baseHandler
 	authSvc               *service.AuthService
 	enableDemoLogin       bool
+	enableSandboxTour     bool
 	mailer                mail.Mailer
 	appBaseURL            string
 	onPasswordResetIssued func(email, token string)
@@ -37,6 +38,7 @@ func NewAuthHandler(
 		baseHandler:           newBaseHandler(authenticator, isProduction),
 		authSvc:               authSvc,
 		enableDemoLogin:       !isProduction,
+		enableSandboxTour:     !isProduction,
 		mailer:                mailer,
 		appBaseURL:            strings.TrimRight(strings.TrimSpace(appBaseURL), "/"),
 		onPasswordResetIssued: onPasswordResetIssued,
@@ -48,6 +50,13 @@ func NewAuthHandler(
 func (h *AuthHandler) SetDemoLoginEnabled(enabled bool) {
 	if h != nil {
 		h.enableDemoLogin = enabled
+	}
+}
+
+// SetSandboxTourEnabled overrides whether POST /api/auth/sandbox-tour is permitted.
+func (h *AuthHandler) SetSandboxTourEnabled(enabled bool) {
+	if h != nil {
+		h.enableSandboxTour = enabled
 	}
 }
 
@@ -231,6 +240,13 @@ func (h *AuthHandler) LoginDemo(c *gin.Context) {
 // StartSandboxTour issues a short-lived, strictly read-only guest sandbox token so visitors
 // can explore the teacher/student/parent workspaces in 30 seconds without registration or DB writes.
 func (h *AuthHandler) StartSandboxTour(c *gin.Context) {
+	if !h.enableSandboxTour {
+		h.writeError(
+			c,
+			apierror.Forbidden("SANDBOX_TOUR_DISABLED", "Sandbox tour is disabled in this environment"),
+		)
+		return
+	}
 	var body struct {
 		Role string `json:"role"`
 	}
@@ -509,7 +525,7 @@ func (h *AuthHandler) RecoveryStatus(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"emailResetEnabled":  h.isEmailResetAvailable(),
 		"demoLoginEnabled":   h.enableDemoLogin,
-		"sandboxTourEnabled": true,
+		"sandboxTourEnabled": h.enableSandboxTour,
 	})
 }
 

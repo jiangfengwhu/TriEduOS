@@ -124,6 +124,7 @@ type Config struct {
 	JWTSecret             string
 	SessionCookieName     string
 	EnableDemoLogin       bool
+	EnableSandboxTour     bool
 	TrustedProxies        []string
 	CORSAllowOrigins      []string
 	LogLevel              string
@@ -160,6 +161,7 @@ func Load() Config {
 	sessionCookieName := firstNonEmpty(os.Getenv("SESSION_COOKIE_NAME"), DefaultSessionCookieName)
 	isProd := strings.EqualFold(strings.TrimSpace(appEnv), "production") || strings.EqualFold(ginMode, "release")
 	enableDemoLogin := parseBool(os.Getenv("ENABLE_DEMO_LOGIN"), !isProd)
+	enableSandboxTour := parseBool(os.Getenv("ENABLE_SANDBOX_TOUR"), !isProd)
 	trustedProxies := parseCSV(os.Getenv("TRUSTED_PROXIES"))
 
 	corsOrigins := parseCSV(os.Getenv("CORS_ALLOW_ORIGINS"))
@@ -247,6 +249,7 @@ func Load() Config {
 		JWTSecret:             jwtSecret,
 		SessionCookieName:     sessionCookieName,
 		EnableDemoLogin:       enableDemoLogin,
+		EnableSandboxTour:     enableSandboxTour,
 		TrustedProxies:        trustedProxies,
 		CORSAllowOrigins:      corsOrigins,
 		LogLevel:              logLevel,

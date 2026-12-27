@@ -278,6 +278,7 @@ func New(deps Dependencies) *gin.Engine {
 		deps.OnPasswordResetIssued,
 	)
 	authHandler.SetDemoLoginEnabled(deps.Config.EnableDemoLogin)
+	authHandler.SetSandboxTourEnabled(deps.Config.EnableSandboxTour)
 	storageHandler := handler.NewStorageHandler(storageSvc, deps.Authenticator, isProd)
 	classHandler := handler.NewClassHandler(classSvc, deps.Authenticator, isProd)
 	attHandler := handler.NewAttendanceHandler(attSvc, deps.Authenticator, isProd)
