@@ -41,6 +41,52 @@ func TestAssertCanReadClass_DBUnavailableExplicitError(t *testing.T) {
 	}
 }
 
+func TestGuardsNilContextAndServiceDefensiveChecks(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("AssertClassInSchool_nil_execCtx", func(t *testing.T) {
+		_, err := AssertClassInSchool(ctx, nil, "cls_1")
+		status, code, _ := ExtractErrorInfo(err)
+		if status != http.StatusServiceUnavailable || code != "DB_UNAVAILABLE" {
+			t.Fatalf("expected 503 DB_UNAVAILABLE, got status=%d code=%s err=%v", status, code, err)
+		}
+	})
+
+	t.Run("AssertTeacherOwnsClass_nil_execCtx", func(t *testing.T) {
+		err := AssertTeacherOwnsClass(ctx, nil, "cls_1")
+		status, code, _ := ExtractErrorInfo(err)
+		if status != http.StatusUnauthorized || code != "UNAUTHORIZED" {
+			t.Fatalf("expected 401 UNAUTHORIZED, got status=%d code=%s err=%v", status, code, err)
+		}
+	})
+
+	t.Run("AssertTeacherOwnsClass_nil_services", func(t *testing.T) {
+		err := AssertTeacherOwnsClass(ctx, &ToolExecutionContext{
+			User: &auth.AuthUser{ID: "t1", SchoolID: "sch_1", Role: "teacher"},
+		}, "cls_1")
+		status, code, _ := ExtractErrorInfo(err)
+		if status != http.StatusServiceUnavailable || code != "DB_UNAVAILABLE" {
+			t.Fatalf("expected 503 DB_UNAVAILABLE, got status=%d code=%s err=%v", status, code, err)
+		}
+	})
+
+	t.Run("AssertParentLinkedToChild_nil_execCtx", func(t *testing.T) {
+		err := AssertParentLinkedToChild(ctx, nil, "stu_1")
+		status, code, _ := ExtractErrorInfo(err)
+		if status != http.StatusUnauthorized || code != "UNAUTHORIZED" {
+			t.Fatalf("expected 401 UNAUTHORIZED, got status=%d code=%s err=%v", status, code, err)
+		}
+	})
+
+	t.Run("AssertStudentTargetAccess_nil_execCtx", func(t *testing.T) {
+		_, err := AssertStudentTargetAccess(ctx, nil, "stu_1")
+		status, code, _ := ExtractErrorInfo(err)
+		if status != http.StatusUnauthorized || code != "UNAUTHORIZED" {
+			t.Fatalf("expected 401 UNAUTHORIZED, got status=%d code=%s err=%v", status, code, err)
+		}
+	})
+}
+
 func TestAgentGuardsCollaboratorAccess_PGIntegration(t *testing.T) {
 	dsn := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
 	if dsn == "" {
@@ -204,6 +250,16 @@ func TestAgentGuardsCollaboratorAccess_PGIntegration(t *testing.T) {
 		status, code, _ := ExtractErrorInfo(err)
 		if status != http.StatusForbidden || code != "FORBIDDEN" {
 			t.Errorf("AssertStudentTargetAccess(%s) 应返回 403 FORBIDDEN，实际 status=%d code=%s err=%v", tc.name, status, code, err)
+		}
+	}
+
+	// 4. AssertTeacherOwnsClass 在 Pool 可用但 ClassSvc 未注入时必须返回 503 SERVICE_UNAVAILABLE 而非 panic
+	if err := AssertTeacherOwnsClass(ctx, mkCtx(homeroomID, schoolA), classA); err == nil {
+		t.Fatalf("ClassSvc 为 nil 时 AssertTeacherOwnsClass 必须返回错误")
+	} else {
+		status, code, _ := ExtractErrorInfo(err)
+		if status != http.StatusServiceUnavailable || code != "SERVICE_UNAVAILABLE" {
+			t.Fatalf("ClassSvc 为 nil 时应返回 503 SERVICE_UNAVAILABLE，实际 status=%d code=%s err=%v", status, code, err)
 		}
 	}
 }
