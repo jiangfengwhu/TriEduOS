@@ -357,13 +357,13 @@ export function AdminAIGovernancePanel({ isAdmin }: AdminAIGovernancePanelProps)
       <div className="rounded-2xl border border-[var(--role-border)] bg-[var(--role-primary)] p-5 text-white shadow-sm">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="flex min-w-0 flex-1 items-start gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/15">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-black/20">
               <Gauge className="h-5 w-5" />
             </div>
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-base font-bold tracking-tight">{g.headerTitle}</h2>
-                <span className="rounded-full bg-white/15 px-2.5 py-0.5 text-xs font-semibold">
+                <span className="rounded-full bg-black/20 px-2.5 py-0.5 text-xs font-semibold">
                   {g.adminOnlyBadge}
                 </span>
               </div>
@@ -372,7 +372,7 @@ export function AdminAIGovernancePanel({ isAdmin }: AdminAIGovernancePanelProps)
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <div className="rounded-xl bg-white/12 px-3 py-1.5 text-right">
+            <div className="rounded-xl bg-black/20 px-3 py-1.5 text-right">
               <p className="text-xs text-white/80">{g.todaySchoolTokensLabel}</p>
               <p
                 data-testid="governance-today-platform-tokens"
@@ -389,7 +389,7 @@ export function AdminAIGovernancePanel({ isAdmin }: AdminAIGovernancePanelProps)
                 void loadQuotas();
               }}
               disabled={usageLoading || quotasLoading}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-white/25 bg-white/10 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-white/20 disabled:opacity-60"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-white/25 bg-black/20 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-black/30 disabled:opacity-60"
             >
               <RefreshCw
                 className={`h-3.5 w-3.5 ${usageLoading || quotasLoading ? "animate-spin" : ""}`}

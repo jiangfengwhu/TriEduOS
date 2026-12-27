@@ -221,7 +221,7 @@ export function CommentBankModal({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg bg-slate-800 px-4 py-1.5 text-xs font-medium text-white hover:bg-slate-700"
+            className="rounded-lg bg-[var(--role-primary)] px-4 py-1.5 text-xs font-medium text-white hover:bg-[var(--role-primary-hover)]"
           >
             {zh ? "完成" : "Done"}
           </button>

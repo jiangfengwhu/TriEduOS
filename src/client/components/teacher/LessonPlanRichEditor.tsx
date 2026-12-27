@@ -656,14 +656,14 @@ export function LessonPlanRichEditor({
   return (
     <div
       data-testid="lesson-rich-editor-wrapper"
-      className="overflow-hidden rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] shadow-2xs"
+      className="ll-paper overflow-hidden"
     >
-      {/* 顶部克制格式化工具栏 */}
+      {/* 顶部克制格式化工具栏（活页纸垫栏） */}
       <div
         role="toolbar"
         aria-label={isEn ? "Lesson plan formatting toolbar" : "教案富文本排版工具栏"}
         data-testid="lesson-rich-editor-toolbar"
-        className="flex flex-wrap items-center gap-0.5 border-b border-[var(--surface-border)] bg-[var(--surface-muted)]/75 px-2.5 py-1.5"
+        className="ll-paper-pad flex flex-wrap items-center gap-0.5 border-b px-2.5 py-1.5"
       >
         {/* 标题层级 H1 / H2 / H3 */}
         <button
@@ -915,8 +915,19 @@ export function LessonPlanRichEditor({
         </div>
       </div>
 
-      {/* 编辑器画布区域（含划词气泡与斜杠命令浮层） */}
-      <div ref={canvasWrapRef} className="relative bg-[var(--surface-card)]">
+      {/* 活页教案纸画布区域（打孔红线装订边 + 居中舒适行宽 + 划词气泡与斜杠命令浮层） */}
+      <div
+        ref={canvasWrapRef}
+        className="ll-punched-margin relative bg-[var(--ll-paper-note)] pl-3 sm:pl-12"
+      >
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-6 left-2.5 hidden flex-col justify-between sm:flex"
+        >
+          <span className="h-3 w-3 rounded-full border border-[var(--ll-punch-rim)] bg-[var(--ll-punch-hole)]" />
+          <span className="h-3 w-3 rounded-full border border-[var(--ll-punch-rim)] bg-[var(--ll-punch-hole)]" />
+          <span className="h-3 w-3 rounded-full border border-[var(--ll-punch-rim)] bg-[var(--ll-punch-hole)]" />
+        </span>
         {/* 划词气泡 / 选区 AI 工具栏 */}
         {selectionBubble.open && !aiPreview.open && !disabled && (
           <div
@@ -1001,7 +1012,9 @@ export function LessonPlanRichEditor({
           </div>
         )}
 
-        <EditorContent editor={editor} />
+        <div className="mx-auto max-w-3xl">
+          <EditorContent editor={editor} />
+        </div>
       </div>
 
       {/* 原位流式 AI 预览与可控落盘面板 */}

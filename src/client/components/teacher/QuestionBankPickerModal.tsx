@@ -529,7 +529,7 @@ export function QuestionBankPickerModal({
                   if (sourceTab === "school") void loadSchoolQuestions();
                   else void loadOerData();
                 }}
-                className="rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-700"
+                className="rounded-lg bg-[var(--role-primary)] px-3 py-1.5 text-xs font-medium text-white hover:bg-[var(--role-primary-hover)]"
               >
                 {zh ? "筛选" : "Filter"}
               </button>

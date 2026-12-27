@@ -2182,7 +2182,7 @@ export function AttendanceTimetablePanel({
           {/* Full-Width 2D Weekly Timetable Matrix Grid */}
           <section
             data-testid="weekly-timetable-section"
-            className="min-w-0 rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-5 shadow-2xs"
+            className="ll-paper-graph min-w-0 rounded-2xl border border-[var(--ll-border)] p-5 shadow-2xs"
           >
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
@@ -2247,7 +2247,7 @@ export function AttendanceTimetablePanel({
                     }`}
                   >
                     <thead>
-                      <tr className="border-b border-[var(--surface-border)] bg-[var(--surface-muted)]/80 text-[var(--ink-secondary)]">
+                      <tr className="border-b border-[var(--ll-border)] bg-[var(--ll-paper-pad)]/85 text-[var(--ink-secondary)]">
                         <th className="w-20 px-2 py-2 font-semibold">
                           <Clock className="inline h-3.5 w-3.5 text-[var(--role-soft-ink)]" />
                         </th>
@@ -2258,10 +2258,10 @@ export function AttendanceTimetablePanel({
                         ))}
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-[var(--surface-border)]">
+                    <tbody className="divide-y divide-[var(--ll-border)]">
                       {timeRows.map((row) => (
                         <tr key={`${row.startTime}-${row.endTime}`} className="align-top">
-                          <td className="border-r border-[var(--surface-border-subtle)] bg-[var(--surface-muted)]/50 px-2 py-2.5 tabular-nums">
+                          <td className="border-r border-[var(--ll-border)] bg-[var(--ll-paper-pad)]/65 px-2 py-2.5 tabular-nums">
                             {row.periodLabel && (
                               <p className="text-xs font-semibold text-[var(--ink-primary)]">
                                 {row.periodLabel}
