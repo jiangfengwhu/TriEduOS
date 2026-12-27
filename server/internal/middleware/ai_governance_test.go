@@ -655,3 +655,197 @@ func TestAIGovernorBackgroundAdmission_ReservationRPMConcurrencyAndFailClosed(t 
 		t.Fatalf("expected CheckBackgroundQuota to fail closed on daily usage lookup error")
 	}
 }
+
+func TestRequestHasBYOKKey_BoundedBufferingChunkedAndCloserPropagation(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("zero_content_length_returns_false_with_zero_reads", func(t *testing.T) {
+		body := &trackingReadCloser{r: strings.NewReader(`{"apiKey":"sk-never-read"}`)}
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		req := httptest.NewRequest(http.MethodPost, "/ai/chat", body)
+		req.ContentLength = 0
+		req.Header.Set("Content-Type", "application/json")
+		c.Request = req
+
+		if requestHasBYOKKey(c) {
+			t.Fatalf("expected false for ContentLength == 0")
+		}
+		if body.readCalls.Load() != 0 {
+			t.Fatalf("expected 0 reads for ContentLength == 0, got %d", body.readCalls.Load())
+		}
+	})
+
+	t.Run("oversized_content_length_returns_false_with_zero_reads", func(t *testing.T) {
+		body := &trackingReadCloser{r: strings.NewReader(`{"apiKey":"sk-oversized"}`)}
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		req := httptest.NewRequest(http.MethodPost, "/ai/chat", body)
+		req.ContentLength = defaultGovernancePeekBytes + 1
+		req.Header.Set("Content-Type", "application/json")
+		c.Request = req
+
+		if requestHasBYOKKey(c) {
+			t.Fatalf("expected false for ContentLength > defaultGovernancePeekBytes")
+		}
+		if body.readCalls.Load() != 0 {
+			t.Fatalf("expected 0 reads for oversized ContentLength, got %d", body.readCalls.Load())
+		}
+	})
+
+	t.Run("known_content_length_restores_body_and_propagates_close", func(t *testing.T) {
+		payload := `{"content":"hello","apiKey":"sk-known-len"}`
+		body := &trackingReadCloser{r: strings.NewReader(payload)}
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		req := httptest.NewRequest(http.MethodPost, "/ai/chat", body)
+		req.ContentLength = int64(len(payload))
+		req.Header.Set("Content-Type", "application/json")
+		c.Request = req
+
+		if !requestHasBYOKKey(c) {
+			t.Fatalf("expected true for valid apiKey with known ContentLength")
+		}
+		restored, err := io.ReadAll(c.Request.Body)
+		if err != nil {
+			t.Fatalf("failed reading restored body: %v", err)
+		}
+		if string(restored) != payload {
+			t.Fatalf("restored body mismatch: got %q want %q", string(restored), payload)
+		}
+		if err := c.Request.Body.Close(); err != nil {
+			t.Fatalf("Close failed: %v", err)
+		}
+		if body.closeCalls.Load() != 1 {
+			t.Fatalf("expected original Body.Close() called once, got %d", body.closeCalls.Load())
+		}
+	})
+
+	t.Run("chunked_within_limit_detects_key_and_propagates_close", func(t *testing.T) {
+		payload := `{"messages":[{"role":"user","content":"hi"}],"apiKey":"sk-chunked-ok"}`
+		body := &trackingReadCloser{r: strings.NewReader(payload)}
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		req := httptest.NewRequest(http.MethodPost, "/ai/chat", body)
+		req.ContentLength = -1 // chunked transfer encoding
+		req.Header.Set("Content-Type", "application/json")
+		c.Request = req
+
+		if !requestHasBYOKKey(c) {
+			t.Fatalf("expected true for chunked request within peek limit")
+		}
+		restored, err := io.ReadAll(c.Request.Body)
+		if err != nil {
+			t.Fatalf("failed reading restored chunked body: %v", err)
+		}
+		if string(restored) != payload {
+			t.Fatalf("restored chunked body mismatch: got %q want %q", string(restored), payload)
+		}
+		_ = c.Request.Body.Close()
+		if body.closeCalls.Load() != 1 {
+			t.Fatalf("expected original Body.Close() called once for chunked body, got %d", body.closeCalls.Load())
+		}
+	})
+
+	t.Run("chunked_exceeding_limit_restores_full_stream_and_propagates_close", func(t *testing.T) {
+		prefix := `{"data":"`
+		middle := strings.Repeat("B", int(defaultGovernancePeekBytes)+128)
+		suffix := `","apiKey":"sk-after-limit"}`
+		fullPayload := prefix + middle + suffix
+
+		body := &trackingReadCloser{r: strings.NewReader(fullPayload)}
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		req := httptest.NewRequest(http.MethodPost, "/ai/chat", body)
+		req.ContentLength = -1 // chunked transfer encoding
+		req.Header.Set("Content-Type", "application/json")
+		c.Request = req
+
+		if requestHasBYOKKey(c) {
+			t.Fatalf("expected false when chunked body exceeds defaultGovernancePeekBytes")
+		}
+		if body.bytesRead.Load() > defaultGovernancePeekBytes+1 {
+			t.Fatalf("expected bounded peek <= %d bytes, got %d", defaultGovernancePeekBytes+1, body.bytesRead.Load())
+		}
+
+		restored, err := io.ReadAll(c.Request.Body)
+		if err != nil {
+			t.Fatalf("failed reading restored oversized chunked body: %v", err)
+		}
+		if len(restored) != len(fullPayload) || string(restored) != fullPayload {
+			t.Fatalf("lossless restoration failed for oversized chunked body: got len=%d want len=%d", len(restored), len(fullPayload))
+		}
+		_ = c.Request.Body.Close()
+		if body.closeCalls.Load() != 1 {
+			t.Fatalf("expected original Body.Close() called once for oversized chunked body, got %d", body.closeCalls.Load())
+		}
+	})
+}
+
+func TestAIGovernor_ExhaustedQuotaFallbackScanEdgeCases(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	authenticator := newGovTestAuth()
+
+	gov := NewAIGovernor(AIGovernanceConfig{
+		QuotaProvider: &stubQuotaProvider{
+			policy: &repository.AIQuotaPolicy{
+				SchoolID:        "sch_fb",
+				Role:            "student",
+				DailyTokenLimit: 1000,
+				RPMLimit:        50,
+				MaxConcurrent:   4,
+				Enabled:         true,
+			},
+			dailyUsed: 2000, // exhausted
+		},
+	})
+
+	var (
+		seenBody        string
+		seenRequireBYOK bool
+	)
+	r := gin.New()
+	r.POST("/ai/chat", authenticator.RequireAuth(), gov.Middleware("ai.chat"), func(c *gin.Context) {
+		seenRequireBYOK = ai.IsRequireBYOK(c.Request.Context())
+		raw, _ := io.ReadAll(c.Request.Body)
+		seenBody = string(raw)
+		_ = c.Request.Body.Close()
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	})
+
+	t.Run("oversized_content_length_rejected_without_reading_body", func(t *testing.T) {
+		body := &trackingReadCloser{r: strings.NewReader(`{"apiKey":"sk-huge"}`)}
+		req := httptest.NewRequest(http.MethodPost, "/ai/chat", body)
+		req.ContentLength = defaultGovernancePeekBytes + 1024
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer tok:stu_fb_1:sch_fb:student")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+
+		if w.Code != http.StatusTooManyRequests || !strings.Contains(w.Body.String(), "AI_DAILY_QUOTA_EXCEEDED") {
+			t.Fatalf("expected 429 AI_DAILY_QUOTA_EXCEEDED for oversized ContentLength, got %d body=%s", w.Code, w.Body.String())
+		}
+		if body.readCalls.Load() != 0 {
+			t.Fatalf("expected 0 body reads for oversized ContentLength, got %d", body.readCalls.Load())
+		}
+	})
+
+	t.Run("chunked_valid_apikey_passes_and_closes_original_body", func(t *testing.T) {
+		payload := `{"apiKey":"sk-chunked-valid","message":"hello"}`
+		body := &trackingReadCloser{r: strings.NewReader(payload)}
+		req := httptest.NewRequest(http.MethodPost, "/ai/chat", body)
+		req.ContentLength = -1
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer tok:stu_fb_2:sch_fb:student")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200 for chunked valid apiKey, got %d body=%s", w.Code, w.Body.String())
+		}
+		if !seenRequireBYOK {
+			t.Fatalf("expected ai.IsRequireBYOK == true for chunked valid apiKey")
+		}
+		if seenBody != payload {
+			t.Fatalf("expected restored chunked body %q, got %q", payload, seenBody)
+		}
+		if body.closeCalls.Load() != 1 {
+			t.Fatalf("expected original Body.Close() propagated once, got %d", body.closeCalls.Load())
+		}
+	})
+}
