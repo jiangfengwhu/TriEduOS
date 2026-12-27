@@ -5,11 +5,15 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { AgentCitationItem, AgentResultCard, AgentRunStepItem } from "../src/shared/types";
 import {
+  AGENT_CITATION_WORKSPACE_ACTION_EVENT,
   buildCitationNavigationPayload,
+  dispatchCitationNavigation,
   extractCitationsFromSteps,
   extractRunSources,
   resolveRoleSafeTargetTab,
 } from "../src/client/features/agent/agentCitations";
+import { AgentGenUICards } from "../src/client/features/agent/AgentGenUICards";
+import { AgentMessageBubble } from "../src/client/features/agent/AgentMessageBubble";
 import { AgentSourcesBar } from "../src/client/features/agent/AgentSourcesBar";
 import { InlineContextualAgentBar } from "../src/client/features/agent/InlineContextualAgentBar";
 
@@ -259,12 +263,151 @@ describe("Wave 57C：AI 结构化引用契约与可点击深链来源胶囊", ()
     });
 
     it("新增前端组件严格遵守 Looseleaf 视觉与排版护栏（无 <12px、无 bg-white/backdrop-blur/gradient）", () => {
-      const sourcesBarSrc = readFileSync(
-        resolve(ROOT, "src/client/features/agent/AgentSourcesBar.tsx"),
-        "utf-8",
+      for (const relPath of [
+        "src/client/features/agent/AgentSourcesBar.tsx",
+        "src/client/features/agent/AgentMessageBubble.tsx",
+      ]) {
+        const src = readFileSync(resolve(ROOT, relPath), "utf-8");
+        expect(src).not.toMatch(/text-\[(10|11)px\]|backdrop-blur|bg-gradient-to-|bg-white|slate-/);
+        expect(src).not.toContain("transition-all");
+      }
+    });
+  });
+
+  describe("4. 共享消息/卡片渲染层解耦（供全局个人助手与 StudentTutorView 直接复用）", () => {
+    it("AgentMessageBubble 支持助教消息渲染来源胶囊与自定义 footer，用户消息不渲染来源胶囊", () => {
+      const assistantHtml = renderToStaticMarkup(
+        createElement(AgentMessageBubble, {
+          role: "assistant",
+          content: "这道二次函数题可以参考教材第 24 页的配方法步骤。",
+          workspaceRole: "student",
+          citations: [
+            {
+              citationId: "cit_stu_tb1",
+              entityType: "textbook",
+              entityId: "tb_math_9",
+              label: "九年级数学上册",
+              sublabel: "第二十二章 二次函数",
+              snippet: "配方时注意提取二次项系数后再加减一次项系数一半的平方。",
+              targetTab: "textbooks",
+              pageNumber: 24,
+              textbookId: "tb_math_9",
+            },
+          ],
+          footer: createElement("div", { "data-tutor-footer": "true" }, "一键收藏启发笔记"),
+        }),
       );
-      expect(sourcesBarSrc).not.toMatch(/text-\[(10|11)px\]|backdrop-blur|bg-gradient-to-|bg-white|slate-/);
-      expect(sourcesBarSrc).not.toContain("transition-all");
+
+      expect(assistantHtml).toContain("这道二次函数题可以参考教材第 24 页的配方法步骤。");
+      expect(assistantHtml).toContain('data-agent-sources-bar="true"');
+      expect(assistantHtml).toContain('data-source-pill="navigable"');
+      expect(assistantHtml).toContain('data-target-tab="textbooks"');
+      expect(assistantHtml).toContain("九年级数学上册");
+      expect(assistantHtml).toContain("第 24 页");
+      expect(assistantHtml).toContain('data-tutor-footer="true"');
+
+      const userHtml = renderToStaticMarkup(
+        createElement(AgentMessageBubble, {
+          role: "user",
+          content: "帮我看看这题哪里算错了",
+          workspaceRole: "student",
+          citations: [
+            {
+              citationId: "cit_ignored",
+              entityType: "mistake",
+              entityId: "m1",
+              label: "不应出现在用户气泡中的引用",
+            },
+          ],
+        }),
+      );
+
+      expect(userHtml).toContain("帮我看看这题哪里算错了");
+      expect(userHtml).not.toContain('data-agent-sources-bar="true"');
+    });
+
+    it("AgentGenUICards 支持通过可选 citations 属性在共享卡片层直接渲染可点击来源胶囊", () => {
+      const html = renderToStaticMarkup(
+        createElement(AgentGenUICards, {
+          cards: [
+            {
+              cardId: "card_1",
+              cardType: "assignment",
+              title: "八年级(1)班作业进度",
+              summary: "已批改 30/32 份",
+              status: "ok",
+              riskLevel: "read",
+            },
+          ],
+          role: "teacher",
+          citations: [
+            {
+              citationId: "cit_card_asg1",
+              entityType: "assignment",
+              entityId: "asg_card_1",
+              label: "二次函数巩固练习",
+              targetTab: "assignments",
+              assignmentId: "asg_card_1",
+            },
+          ],
+        }),
+      );
+
+      expect(html).toContain('data-agent-genui-cards="true"');
+      expect(html).toContain("八年级(1)班作业进度");
+      expect(html).toContain('data-agent-sources-bar="true"');
+      expect(html).toContain('data-source-pill="navigable"');
+      expect(html).toContain("二次函数巩固练习");
+    });
+
+    it("dispatchCitationNavigation 支持自定义拦截与角色安全深链校验，不依赖 InlineContextualAgentBar", () => {
+      const source = extractRunSources({
+        citations: [
+          {
+            citationId: "cit_parent_1",
+            entityType: "assignment",
+            entityId: "asg_p1",
+            label: "周末阅读打卡",
+            targetTab: "overview",
+            studentId: "stu_a",
+          },
+        ],
+        role: "parent",
+      })[0]!;
+
+      let capturedLabel = "";
+      const intercepted = dispatchCitationNavigation({
+        source,
+        role: "parent",
+        activeStudentId: "stu_a",
+        onSelectSource: (s) => {
+          capturedLabel = s.label;
+          return true;
+        },
+      });
+      expect(intercepted).toBe(true);
+      expect(capturedLabel).toBe("周末阅读打卡");
+
+      // 家长端跨子女边界仍被严格拦截
+      const blocked = dispatchCitationNavigation({
+        source,
+        role: "parent",
+        activeStudentId: "stu_other",
+      });
+      expect(blocked).toBe(false);
+      expect(AGENT_CITATION_WORKSPACE_ACTION_EVENT).toBe("trieduos:agent-workspace-action");
+    });
+
+    it("共享引用/消息/卡片渲染层对 InlineContextualAgentBar 与 AppShell 零反向耦合", () => {
+      for (const relPath of [
+        "src/client/features/agent/agentCitations.ts",
+        "src/client/features/agent/AgentSourcesBar.tsx",
+        "src/client/features/agent/AgentMessageBubble.tsx",
+        "src/client/features/agent/AgentGenUICards.tsx",
+      ]) {
+        const src = readFileSync(resolve(ROOT, relPath), "utf-8");
+        expect(src).not.toMatch(/from\s+["'][^"']*(InlineContextualAgentBar|AppShell)["']/);
+      }
     });
   });
 });
