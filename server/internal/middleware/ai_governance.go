@@ -852,79 +852,85 @@ func (g *AIGovernor) AcquireBackgroundAdmission(
 		}
 	}
 
-	// 3. Acquire shared user & school concurrency lease BEFORE consuming RPM/TPM.
+	// 3. Unified atomic admission: concurrency leases + sliding-window RPM & TPM budgets in a single transaction.
+	// On rejection or error, the transaction rolls back cleanly and we release the daily quota reservation.
 	userKey := ""
 	if uid != "" {
 		userKey = "user:" + uid
 	}
-	leaseID, rejCode, rejMsg, leaseErr := g.store.AcquireConcurrencyLease(ctx, userKey, userMaxConcurr, sid, schoolMaxConcurr, g.leaseTTL, now)
-	if leaseErr != nil {
+	rateChecks := make([]AdmissionRateCheck, 0, 4)
+	if userKey != "" {
+		rateChecks = append(rateChecks, AdmissionRateCheck{
+			ScopeKey:        "rpm:" + userKey,
+			Delta:           1,
+			Limit:           int64(userRPMLimit),
+			Window:          g.rpmWindow,
+			RejectedCode:    "AI_RPM_LIMITED",
+			RejectedMessage: "当前用户 AI 请求频率已达上限，本次定时工作流已顺延至下一周期。",
+		})
+		if userTPMLimit > 0 {
+			rateChecks = append(rateChecks, AdmissionRateCheck{
+				ScopeKey:        "tpm:" + userKey,
+				Delta:           est,
+				Limit:           userTPMLimit,
+				Window:          g.rpmWindow,
+				RejectedCode:    "AI_TPM_LIMITED",
+				RejectedMessage: "当前用户 AI 每分钟令牌速率已达上限，本次定时工作流已顺延至下一周期。",
+			})
+		}
+	}
+	if sid != "" {
+		rateChecks = append(rateChecks, AdmissionRateCheck{
+			ScopeKey:        "rpm:school:" + sid,
+			Delta:           1,
+			Limit:           int64(schoolRPMLimit),
+			Window:          g.rpmWindow,
+			RejectedCode:    "AI_SCHOOL_RPM_LIMITED",
+			RejectedMessage: "当前学校 AI 请求频率已达上限，本次定时工作流已顺延至下一周期。",
+		})
+		if schoolTPMLimit > 0 {
+			rateChecks = append(rateChecks, AdmissionRateCheck{
+				ScopeKey:        "tpm:school:" + sid,
+				Delta:           est,
+				Limit:           schoolTPMLimit,
+				Window:          g.rpmWindow,
+				RejectedCode:    "AI_SCHOOL_TPM_LIMITED",
+				RejectedMessage: "当前学校 AI 每分钟令牌速率已达上限，本次定时工作流已顺延至下一周期。",
+			})
+		}
+	}
+
+	admRes, admErr := g.store.AcquireAdmission(ctx, AdmissionRequest{
+		UserKey:     userKey,
+		UserLimit:   userMaxConcurr,
+		SchoolID:    sid,
+		SchoolLimit: schoolMaxConcurr,
+		LeaseTTL:    g.leaseTTL,
+		RateChecks:  rateChecks,
+		Now:         now,
+	})
+	if admErr != nil {
 		releaseReservation()
-		slog.WarnContext(ctx, "ai_background_concurrency_lease_failed",
+		slog.WarnContext(ctx, "ai_background_admission_failed",
 			slog.String("school_id", sid),
-			slog.String("error", leaseErr.Error()),
+			slog.String("error", admErr.Error()),
 		)
 		return nil, apierror.ServiceUnavailable(
 			"AI_QUOTA_UNAVAILABLE",
-			"学校 AI 并发槽状态异常，本次定时工作流已安全跳过。",
+			"学校 AI 准入状态异常，本次定时工作流已安全跳过。",
 		)
 	}
-	if rejCode != "" {
+	if !admRes.Allowed {
 		releaseReservation()
-		return nil, apierror.TooManyRequests(rejCode, rejMsg)
+		return nil, apierror.TooManyRequests(admRes.RejectedCode, admRes.RejectedMessage)
 	}
 
+	leaseID := admRes.LeaseID
 	releaseLeaseAndReservation := func() {
 		if leaseID != "" {
 			_ = g.store.ReleaseConcurrencyLease(context.Background(), leaseID)
 		}
 		releaseReservation()
-	}
-
-	// 4. Consume shared sliding-window RPM & TPM budgets (on rejection, release lease & reservation).
-	if userKey != "" {
-		allowed, _, err := g.store.ConsumeRateBudget(ctx, "rpm:"+userKey, 1, int64(userRPMLimit), g.rpmWindow, now)
-		if err != nil {
-			releaseLeaseAndReservation()
-			return nil, apierror.ServiceUnavailable("AI_QUOTA_UNAVAILABLE", "学校 AI 频控状态异常，本次定时工作流已安全跳过。")
-		}
-		if !allowed {
-			releaseLeaseAndReservation()
-			return nil, apierror.TooManyRequests("AI_RPM_LIMITED", "当前用户 AI 请求频率已达上限，本次定时工作流已顺延至下一周期。")
-		}
-		if userTPMLimit > 0 {
-			tpmAllowed, _, err := g.store.ConsumeRateBudget(ctx, "tpm:"+userKey, est, userTPMLimit, g.rpmWindow, now)
-			if err != nil {
-				releaseLeaseAndReservation()
-				return nil, apierror.ServiceUnavailable("AI_QUOTA_UNAVAILABLE", "学校 AI 令牌速率状态异常，本次定时工作流已安全跳过。")
-			}
-			if !tpmAllowed {
-				releaseLeaseAndReservation()
-				return nil, apierror.TooManyRequests("AI_TPM_LIMITED", "当前用户 AI 每分钟令牌速率已达上限，本次定时工作流已顺延至下一周期。")
-			}
-		}
-	}
-	if sid != "" {
-		allowed, _, err := g.store.ConsumeRateBudget(ctx, "rpm:school:"+sid, 1, int64(schoolRPMLimit), g.rpmWindow, now)
-		if err != nil {
-			releaseLeaseAndReservation()
-			return nil, apierror.ServiceUnavailable("AI_QUOTA_UNAVAILABLE", "学校 AI 频控状态异常，本次定时工作流已安全跳过。")
-		}
-		if !allowed {
-			releaseLeaseAndReservation()
-			return nil, apierror.TooManyRequests("AI_SCHOOL_RPM_LIMITED", "当前学校 AI 请求频率已达上限，本次定时工作流已顺延至下一周期。")
-		}
-		if schoolTPMLimit > 0 {
-			tpmAllowed, _, err := g.store.ConsumeRateBudget(ctx, "tpm:school:"+sid, est, schoolTPMLimit, g.rpmWindow, now)
-			if err != nil {
-				releaseLeaseAndReservation()
-				return nil, apierror.ServiceUnavailable("AI_QUOTA_UNAVAILABLE", "学校 AI 令牌速率状态异常，本次定时工作流已安全跳过。")
-			}
-			if !tpmAllowed {
-				releaseLeaseAndReservation()
-				return nil, apierror.TooManyRequests("AI_SCHOOL_TPM_LIMITED", "当前学校 AI 每分钟令牌速率已达上限，本次定时工作流已顺延至下一周期。")
-			}
-		}
 	}
 
 	var once sync.Once
@@ -1101,43 +1107,67 @@ func (g *AIGovernor) middleware(endpoint string, asyncHandoff bool) gin.HandlerF
 			}
 		}
 
-		// 2. Shared In-Flight Concurrency Lease Acquisition BEFORE RPM/TPM (rejected requests do not waste RPM).
+		// 2. Unified Single-Transaction Atomic Admission: concurrency leases + RPM writes + read-only TPM pre-checks.
+		// Rejection on any dimension rolls back the entire transaction without leaking leases or consuming RPM.
 		userKey := "ip:" + strings.TrimSpace(c.ClientIP())
 		if userID != "" {
 			userKey = "user:" + userID
 		}
-		release, code, msg := g.acquireConcurrencyLease(reqCtx, userKey, userMaxConcurr, schoolID, schoolMaxConcurr)
-		if code != "" {
-			g.abortTooManyRequests(c, code, 3*time.Second, msg)
-			return
-		}
-
-		// 3. Shared Sliding-Window RPM & TPM Checks (on rejection, release concurrency lease immediately).
-		if allowed, retryAfter := g.consumeRate(reqCtx, "rpm:"+userKey, 1, int64(userRPMLimit)); !allowed {
-			release()
-			g.abortTooManyRequests(c, "AI_RPM_LIMITED", retryAfter, "AI 请求过于频繁，请稍后再试。")
-			return
-		}
+		rateChecks := make([]AdmissionRateCheck, 0, 4)
+		rateChecks = append(rateChecks, AdmissionRateCheck{
+			ScopeKey:        "rpm:" + userKey,
+			Delta:           1,
+			Limit:           int64(userRPMLimit),
+			Window:          g.rpmWindow,
+			RejectedCode:    "AI_RPM_LIMITED",
+			RejectedMessage: "AI 请求过于频繁，请稍后再试。",
+		})
 		if schoolID != "" {
-			if allowed, retryAfter := g.consumeRate(reqCtx, "rpm:school:"+schoolID, 1, int64(schoolRPMLimit)); !allowed {
-				release()
-				g.abortTooManyRequests(c, "AI_SCHOOL_RPM_LIMITED", retryAfter, "当前学校 AI 请求频率已达上限，请稍后再试。")
-				return
-			}
+			rateChecks = append(rateChecks, AdmissionRateCheck{
+				ScopeKey:        "rpm:school:" + schoolID,
+				Delta:           1,
+				Limit:           int64(schoolRPMLimit),
+				Window:          g.rpmWindow,
+				RejectedCode:    "AI_SCHOOL_RPM_LIMITED",
+				RejectedMessage: "当前学校 AI 请求频率已达上限，请稍后再试。",
+			})
 		}
 		if userTPMLimit > 0 {
-			if allowed, retryAfter := g.consumeRate(reqCtx, "tpm:"+userKey, 0, userTPMLimit); !allowed {
-				release()
-				g.abortTooManyRequests(c, "AI_TPM_LIMITED", retryAfter, "当前用户 AI 每分钟令牌速率已达上限，请稍后再试。")
-				return
-			}
+			rateChecks = append(rateChecks, AdmissionRateCheck{
+				ScopeKey:        "tpm:" + userKey,
+				Delta:           0,
+				Limit:           userTPMLimit,
+				Window:          g.rpmWindow,
+				RejectedCode:    "AI_TPM_LIMITED",
+				RejectedMessage: "当前用户 AI 每分钟令牌速率已达上限，请稍后再试。",
+			})
 		}
 		if schoolID != "" && schoolTPMLimit > 0 {
-			if allowed, retryAfter := g.consumeRate(reqCtx, "tpm:school:"+schoolID, 0, schoolTPMLimit); !allowed {
-				release()
-				g.abortTooManyRequests(c, "AI_SCHOOL_TPM_LIMITED", retryAfter, "当前学校 AI 每分钟令牌速率已达上限，请稍后再试。")
-				return
+			rateChecks = append(rateChecks, AdmissionRateCheck{
+				ScopeKey:        "tpm:school:" + schoolID,
+				Delta:           0,
+				Limit:           schoolTPMLimit,
+				Window:          g.rpmWindow,
+				RejectedCode:    "AI_SCHOOL_TPM_LIMITED",
+				RejectedMessage: "当前学校 AI 每分钟令牌速率已达上限，请稍后再试。",
+			})
+		}
+
+		release, code, msg, retryAfter := g.acquireAdmission(reqCtx, AdmissionRequest{
+			UserKey:     userKey,
+			UserLimit:   userMaxConcurr,
+			SchoolID:    schoolID,
+			SchoolLimit: schoolMaxConcurr,
+			LeaseTTL:    g.leaseTTL,
+			RateChecks:  rateChecks,
+			Now:         g.now(),
+		})
+		if code != "" {
+			if retryAfter <= 0 {
+				retryAfter = defaultConcurrencyRetryAfter
 			}
+			g.abortTooManyRequests(c, code, retryAfter, msg)
+			return
 		}
 
 		if asyncHandoff {
@@ -1260,6 +1290,45 @@ func (g *AIGovernor) acquireConcurrency(userKey string, userLimit int, schoolID 
 		})
 	}
 	return release, "", ""
+}
+
+func (g *AIGovernor) acquireAdmission(ctx context.Context, req AdmissionRequest) (func(), string, string, time.Duration) {
+	if req.Now.IsZero() {
+		req.Now = g.now()
+	}
+	activeStore := g.store
+	res, err := activeStore.AcquireAdmission(ctx, req)
+	if err != nil {
+		slog.WarnContext(ctx, "ai_governance_store_admission_error",
+			slog.String("user_key", req.UserKey),
+			slog.String("school_id", req.SchoolID),
+			slog.String("error", err.Error()),
+		)
+		if g.failOpenToLocal && g.fallbackStore != nil {
+			activeStore = g.fallbackStore
+			res, err = activeStore.AcquireAdmission(ctx, req)
+		}
+		if err != nil {
+			return nil, "AI_CONCURRENCY_UNAVAILABLE", "AI 并发治理服务暂不可用，请稍后重试。", defaultConcurrencyRetryAfter
+		}
+	}
+	if !res.Allowed {
+		retryAfter := res.RetryAfter
+		if retryAfter <= 0 {
+			retryAfter = defaultConcurrencyRetryAfter
+		}
+		return nil, res.RejectedCode, res.RejectedMessage, retryAfter
+	}
+	leaseID := res.LeaseID
+	var once sync.Once
+	release := func() {
+		once.Do(func() {
+			if leaseID != "" {
+				_ = activeStore.ReleaseConcurrencyLease(context.Background(), leaseID)
+			}
+		})
+	}
+	return release, "", "", 0
 }
 
 func (g *AIGovernor) consumeRate(ctx context.Context, scopeKey string, delta, limit int64) (bool, time.Duration) {

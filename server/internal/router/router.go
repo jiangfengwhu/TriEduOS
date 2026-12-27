@@ -37,7 +37,8 @@ type Dependencies struct {
 	ObservabilityStore    repository.ObservabilityStore     // Optional override for observability store testing.
 	OnObservabilityReady  func(*service.ObservabilityService) // Optional hook to capture ObservabilityService for TTL cleanup & graceful shutdown.
 	AIMeteringStore       repository.AIMeteringStore        // Optional override for AI metering & quota store testing.
-	OnAIMeteringReady     func(*service.AIMeteringService)  // Optional hook to capture AIMeteringService for graceful shutdown.
+	OnAIMeteringReady      func(*service.AIMeteringService)        // Optional hook to capture AIMeteringService for graceful shutdown.
+	OnGovernanceStoreReady func(*middleware.PostgresGovernanceStore) // Optional hook to capture PostgresGovernanceStore for background TTL cleanup & graceful shutdown.
 	OnAssignmentReady     func(*service.AssignmentService)  // Optional hook to capture AssignmentService for background auto-reminders & graceful shutdown.
 	OnRecycleBinReady     func(*service.RecycleBinService)  // Optional hook to capture RecycleBinService for 30-day TTL cleanup & graceful shutdown.
 	SchoolAISettingsStore repository.SchoolAISettingsStore  // Optional override for school AI settings testing.
@@ -240,7 +241,11 @@ func New(deps Dependencies) *gin.Engine {
 	}
 	var govStore middleware.GovernanceStore
 	if deps.DB != nil {
-		govStore = middleware.NewPostgresGovernanceStore(deps.DB)
+		pgGovStore := middleware.NewPostgresGovernanceStore(deps.DB)
+		govStore = pgGovStore
+		if deps.OnGovernanceStoreReady != nil {
+			deps.OnGovernanceStoreReady(pgGovStore)
+		}
 	}
 	aiGovernor := middleware.NewAIGovernor(middleware.AIGovernanceConfig{
 		QuotaProvider: aiMeteringStore,
