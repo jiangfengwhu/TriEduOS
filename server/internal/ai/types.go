@@ -312,7 +312,7 @@ type StreamDeltaMeta struct {
 	ToolCalls []ToolCall
 }
 
-// ToolExecutionOutcome is returned by a ToolExecutor in ChatWithTools (Phase 3B extension point).
+// ToolExecutionOutcome is returned by a ToolExecutor in ChatWithToolsStream (Phase 3B extension point).
 type ToolExecutionOutcome struct {
 	Output   string
 	IsError  bool

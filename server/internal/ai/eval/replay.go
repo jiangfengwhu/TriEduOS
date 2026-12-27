@@ -48,11 +48,6 @@ type OfflineReplayTransport struct {
 	modelName        string
 }
 
-// NewOfflineReplayTransport constructs an OfflineReplayTransport with sampleID -> reply mappings.
-func NewOfflineReplayTransport(replies map[string]string) *OfflineReplayTransport {
-	return NewOfflineReplayTransportWithTurns(replies, nil)
-}
-
 // NewOfflineReplayTransportWithTurns constructs an OfflineReplayTransport supporting both
 // single-turn string replies and multi-step Agent ReplayTurn sequences.
 func NewOfflineReplayTransportWithTurns(replies map[string]string, turns map[string][]ReplayTurn) *OfflineReplayTransport {
@@ -100,19 +95,6 @@ func (t *OfflineReplayTransport) CapturedImageDataURLs(sampleID string) []string
 	}
 	out := make([]string, len(imgs))
 	copy(out, imgs)
-	return out
-}
-
-// CapturedToolNames returns a copy of tool function names sent in the outbound request for sampleID.
-func (t *OfflineReplayTransport) CapturedToolNames(sampleID string) []string {
-	t.mu.RLock()
-	defer t.mu.RUnlock()
-	names := t.capturedToolDefs[sampleID]
-	if len(names) == 0 {
-		return nil
-	}
-	out := make([]string, len(names))
-	copy(out, names)
 	return out
 }
 
@@ -403,11 +385,6 @@ func buildOfflineSSEResponse(req *http.Request, sampleID, model string, turn Rep
 		Body:       io.NopCloser(bytes.NewReader(sse.Bytes())),
 		Request:    req,
 	}, nil
-}
-
-// NewOfflineReplayRegistry creates a real ai.Registry wired to an in-memory OfflineReplayTransport.
-func NewOfflineReplayRegistry(replies map[string]string) (*ai.Registry, *OfflineReplayTransport) {
-	return NewOfflineReplayRegistryWithTurns(replies, nil)
 }
 
 // NewOfflineReplayRegistryWithTurns creates a real ai.Registry wired to an in-memory OfflineReplayTransport

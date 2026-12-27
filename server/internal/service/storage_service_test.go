@@ -429,12 +429,9 @@ func TestStorageService_UnifiedUploadPolicyAndScopeBinding(t *testing.T) {
 	teacher := &auth.AuthUser{ID: "tch_1", Role: "teacher", SchoolID: "sch_a"}
 	admin := &auth.AuthUser{ID: "adm_1", Role: "admin", SchoolID: "sch_a"}
 
-	// 1. announcements must be restricted to teacher/admin across all 3 upload entry points
+	// 1. announcements must be restricted to teacher/admin across all upload entry points
 	for _, denied := range []*auth.AuthUser{student, parent} {
 		_, err := svc.UploadJSON(ctx, denied, "announcements", "cls_1", "notice.txt", "text/plain", "hello")
-		assertAPIStatus(t, err, 403, "FORBIDDEN")
-
-		_, err = svc.UploadMultipart(ctx, denied, "announcements", "cls_1", "notice.txt", "text/plain", []byte("hello"))
 		assertAPIStatus(t, err, 403, "FORBIDDEN")
 
 		_, err = svc.UploadMultipartStream(ctx, denied, "announcements", "cls_1", "notice.txt", "text/plain", bytes.NewReader([]byte("hello")))
@@ -477,14 +474,6 @@ func TestStorageService_UnifiedUploadPolicyAndScopeBinding(t *testing.T) {
 
 	for _, tc := range multipartPersonalCases {
 		wantPrefix := "schools/sch_a/" + tc.category + "/" + tc.user.ID + "/"
-
-		objMP, err := svc.UploadMultipart(ctx, tc.user, tc.category, "stu_victim", tc.filename, tc.mime, tc.payload)
-		if err != nil {
-			t.Fatalf("UploadMultipart(%s, %s) failed: %v", tc.user.Role, tc.category, err)
-		}
-		if !strings.HasPrefix(objMP.Key, wantPrefix) {
-			t.Fatalf("UploadMultipart(%s, %s) did not override forged scopeID: got %q, want prefix %q", tc.user.Role, tc.category, objMP.Key, wantPrefix)
-		}
 
 		objStream, err := svc.UploadMultipartStream(ctx, tc.user, tc.category, "stu_victim", tc.filename, tc.mime, bytes.NewReader(tc.payload))
 		if err != nil {
@@ -533,10 +522,7 @@ func TestStorageService_MagicByteAndWhitelistSecurity(t *testing.T) {
 	svgPayload := []byte(`<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"></svg>`)
 
 	for _, bad := range [][]byte{htmlPayload, svgPayload} {
-		_, err := svc.UploadMultipart(ctx, student, "mistake-photos", student.ID, "photo.png", "image/png", bad)
-		assertAPIStatus(t, err, 400, "UNSUPPORTED_MEDIA_TYPE")
-
-		_, err = svc.UploadMultipartStream(ctx, student, "mistake-photos", student.ID, "photo.png", "image/png", bytes.NewReader(bad))
+		_, err := svc.UploadMultipartStream(ctx, student, "mistake-photos", student.ID, "photo.png", "image/png", bytes.NewReader(bad))
 		assertAPIStatus(t, err, 400, "UNSUPPORTED_MEDIA_TYPE")
 	}
 
@@ -555,7 +541,7 @@ func TestStorageService_MagicByteAndWhitelistSecurity(t *testing.T) {
 
 	// 3. Extension mismatch (valid PDF bytes named .png) must be rejected
 	validPDF := []byte("%PDF-1.7\n1 0 obj\n<<>>\nendobj\n")
-	_, err = svc.UploadMultipart(ctx, teacher, "lesson-materials", "cls_1", "fake.png", "application/pdf", validPDF)
+	_, err = svc.UploadMultipartStream(ctx, teacher, "lesson-materials", "cls_1", "fake.png", "application/pdf", bytes.NewReader(validPDF))
 	assertAPIStatus(t, err, 400, "UNSUPPORTED_MEDIA_TYPE")
 
 	// 4. Verify zero files were persisted for all rejected uploads
@@ -595,14 +581,11 @@ func TestStorageService_FileTooLargeReturns413(t *testing.T) {
 		oversizedDefault[i] = 'a'
 	}
 
-	_, err = svc.UploadMultipart(ctx, student, "homework", student.ID, "big.pdf", "application/pdf", oversizedDefault)
-	assertAPIStatus(t, err, 413, "FILE_TOO_LARGE")
-
 	_, err = svc.UploadMultipartStream(ctx, student, "homework", student.ID, "big.pdf", "application/pdf", bytes.NewReader(oversizedDefault))
 	assertAPIStatus(t, err, 413, "FILE_TOO_LARGE")
 
 	// textbook-docs allows up to 25 MB, so 10 MB + 1 byte must succeed for teacher
-	if _, err := svc.UploadMultipart(ctx, teacher, "textbook-docs", "tb_1", "handout.pdf", "application/pdf", oversizedDefault); err != nil {
+	if _, err := svc.UploadMultipartStream(ctx, teacher, "textbook-docs", "tb_1", "handout.pdf", "application/pdf", bytes.NewReader(oversizedDefault)); err != nil {
 		t.Fatalf("expected 10MB+1B textbook-docs upload to succeed, got: %v", err)
 	}
 
@@ -612,9 +595,6 @@ func TestStorageService_FileTooLargeReturns413(t *testing.T) {
 	for i := 9; i < len(oversizedTextbook); i++ {
 		oversizedTextbook[i] = 'b'
 	}
-
-	_, err = svc.UploadMultipart(ctx, teacher, "textbook-docs", "tb_1", "huge.pdf", "application/pdf", oversizedTextbook)
-	assertAPIStatus(t, err, 413, "FILE_TOO_LARGE")
 
 	_, err = svc.UploadMultipartStream(ctx, teacher, "textbook-docs", "tb_1", "huge.pdf", "application/pdf", bytes.NewReader(oversizedTextbook))
 	assertAPIStatus(t, err, 413, "FILE_TOO_LARGE")

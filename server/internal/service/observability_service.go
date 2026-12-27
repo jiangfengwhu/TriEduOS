@@ -1447,12 +1447,6 @@ func (s *ObservabilityService) SummarizeErrorGroups(ctx context.Context, filter 
 	return s.store.SummarizeErrorGroups(ctx, filter)
 }
 
-// GetErrorGroupDetail returns a single error group along with its recent sampled events,
-// strictly enforcing school-level tenant isolation (cross-school lookup returns 404).
-func (s *ObservabilityService) GetErrorGroupDetail(ctx context.Context, schoolID, groupID string, eventLimit int) (*ErrorGroupDetailResponse, error) {
-	return s.GetErrorGroupDetailScoped(ctx, schoolID, false, groupID, eventLimit, 0)
-}
-
 // GetErrorGroupDetailScoped returns a single error group along with paginated sampled events,
 // allowing system-level (school_id = "") records only when allowSystemScope is explicitly true.
 func (s *ObservabilityService) GetErrorGroupDetailScoped(
