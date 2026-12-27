@@ -29,12 +29,14 @@ type TextbookService struct {
 	pdfHTTPClient    *http.Client
 	gdriveBaseURL    string
 	pdfMirrorBaseURL string
-	warmupMu         sync.Mutex
-	warmupInFlight   map[string]struct{}
-	indexMu          sync.Mutex
-	indexInFlight    map[string]struct{}
-	recorderMu       sync.RWMutex
-	errorRecorder    observability.ErrorRecorder
+	warmupMu              sync.Mutex
+	warmupInFlight        map[string]struct{}
+	indexMu               sync.Mutex
+	indexInFlight         map[string]struct{}
+	indexPending          map[string][]builtinDocTarget
+	extractPDFTextPagesFn func(data []byte, maxPages int) PDFExtractionResult
+	recorderMu            sync.RWMutex
+	errorRecorder         observability.ErrorRecorder
 }
 
 // SetErrorRecorder attaches an optional observability.ErrorRecorder for background
@@ -85,6 +87,7 @@ func NewTextbookService(repo *repository.TextbookRepository, classRepo *reposito
 		store:          store,
 		warmupInFlight: make(map[string]struct{}),
 		indexInFlight:  make(map[string]struct{}),
+		indexPending:   make(map[string][]builtinDocTarget),
 	}
 }
 
@@ -1048,6 +1051,26 @@ func (s *TextbookService) RegisterAndParseDocument(ctx context.Context, user *au
 		classIDPtr = &cid
 	}
 
+	// Lightweight read-only ownership pre-check before reading/parsing up to 40 MiB outside tx.
+	if s.repo != nil && s.repo.Pool() != nil {
+		var (
+			preSchoolID   string
+			preUploaderID string
+		)
+		preErr := s.repo.Pool().QueryRow(
+			ctx,
+			`SELECT school_id, uploader_user_id FROM textbook_documents WHERE school_id = $1 AND r2_key = $2`,
+			user.SchoolID, r2Key,
+		).Scan(&preSchoolID, &preUploaderID)
+		if preErr == nil {
+			if preSchoolID != user.SchoolID || (user.Role != "admin" && preUploaderID != user.ID) {
+				return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to overwrite this document")
+			}
+		} else if !errors.Is(preErr, pgx.ErrNoRows) {
+			return nil, apierror.Internal("Failed to verify existing document ownership")
+		}
+	}
+
 	filename := strings.TrimSpace(in.Filename)
 	if filename == "" {
 		parts := strings.Split(r2Key, "/")
@@ -1124,6 +1147,24 @@ func (s *TextbookService) RegisterAndParseDocument(ctx context.Context, user *au
 		isScannedInt = 1
 	}
 
+	// Pre-build chunk insert rows outside the transaction to minimize FOR UPDATE lock duration.
+	chunkRows := make([]documentChunkInsertRow, len(parsed.Chunks))
+	for i, ch := range parsed.Chunks {
+		pn := ch.PageNumber
+		if pn <= 0 {
+			pn = i + 1
+		}
+		chunkRows[i] = documentChunkInsertRow{
+			ID:         auth.NewID("dch", 10),
+			ChunkIndex: i,
+			PageNumber: pn,
+			ChapterID:  in.ChapterID,
+			Heading:    ch.Heading,
+			Content:    ch.Content,
+			NotesText:  ch.NotesText,
+		}
+	}
+
 	var docID string
 	if err := repository.WithTxInternal(
 		ctx,
@@ -1194,19 +1235,8 @@ func (s *TextbookService) RegisterAndParseDocument(ctx context.Context, user *au
 			if _, err := tx.Exec(ctx, `DELETE FROM textbook_document_chunks WHERE document_id = $1`, docID); err != nil {
 				return apierror.Internal("Failed to replace document chunks")
 			}
-			for i, ch := range parsed.Chunks {
-				pn := ch.PageNumber
-				if pn <= 0 {
-					pn = i + 1
-				}
-				if _, err := tx.Exec(
-					ctx,
-					`INSERT INTO textbook_document_chunks (id, document_id, chunk_index, page_number, chapter_id, heading, content, notes_text, is_ocr, created_at)
-					 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, $9)`,
-					auth.NewID("dch", 10), docID, i, pn, in.ChapterID, ch.Heading, ch.Content, ch.NotesText, now,
-				); err != nil {
-					return apierror.Internal("Failed to insert document chunk")
-				}
+			if err := bulkInsertDocumentChunks(ctx, tx, docID, chunkRows, now); err != nil {
+				return apierror.Internal("Failed to insert document chunk")
 			}
 			return nil
 		},
