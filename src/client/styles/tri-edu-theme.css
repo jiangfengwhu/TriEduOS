@@ -115,3 +115,313 @@
   box-shadow: 0 2px 10px rgb(0 0 0 / 0.14);
 }
 
+/* Dedicated print handout container: hidden on screen, revealed exclusively in @media print */
+.lesson-plan-print-only {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 14mm 16mm;
+  }
+
+  html,
+  body,
+  [data-theme="dark"],
+  .dark {
+    background: #ffffff !important;
+    color: #111111 !important;
+    color-scheme: light !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .print-hidden,
+  [data-testid="app-shell-sidebar"],
+  [data-testid="app-shell-header"],
+  [data-slot="sidebar"],
+  [data-slot="sidebar-gap"],
+  [data-slot="sidebar-rail"],
+  [data-sonner-toaster],
+  nav,
+  aside {
+    display: none !important;
+  }
+
+  [data-testid="app-shell-main"],
+  [data-slot="sidebar-inset"] {
+    margin: 0 !important;
+    padding: 0 !important;
+    max-width: none !important;
+    width: 100% !important;
+    background: #ffffff !important;
+    box-shadow: none !important;
+  }
+
+  .lesson-plan-print-only {
+    display: block !important;
+    width: 100%;
+    color: #111111 !important;
+    background: #ffffff !important;
+    font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", serif;
+    font-size: 11pt;
+    line-height: 1.65;
+  }
+
+  .lesson-plan-print-header {
+    border-bottom: 2px solid #111111;
+    padding-bottom: 10pt;
+    margin-bottom: 14pt;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .lesson-plan-print-title {
+    margin: 0 0 6pt;
+    font-size: 18pt;
+    font-weight: 700;
+    line-height: 1.3;
+    color: #000000 !important;
+  }
+
+  .lesson-plan-print-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6pt 16pt;
+    font-size: 10pt;
+    color: #222222 !important;
+  }
+
+  .lesson-plan-print-section {
+    margin-top: 14pt;
+  }
+
+  .lesson-plan-print-section-title {
+    margin: 0 0 8pt;
+    padding-bottom: 3pt;
+    border-bottom: 1px solid #333333;
+    font-size: 13pt;
+    font-weight: 700;
+    color: #000000 !important;
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  .lesson-plan-print-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220pt, 1fr));
+    gap: 10pt;
+  }
+
+  .lesson-plan-print-card,
+  .lesson-plan-print-flow-step,
+  .lesson-plan-print-tier,
+  .lesson-plan-print-exercise {
+    border: 1px solid #333333;
+    border-radius: 3pt;
+    padding: 8pt 10pt;
+    margin-bottom: 8pt;
+    background: #ffffff !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .lesson-plan-print-card-title {
+    margin: 0 0 5pt;
+    font-size: 11.5pt;
+    font-weight: 700;
+    color: #000000 !important;
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  .lesson-plan-print-list {
+    margin: 0;
+    padding-left: 16pt;
+  }
+
+  .lesson-plan-print-list li {
+    margin-bottom: 3pt;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .lesson-plan-print-hint {
+    margin: 4pt 0 0;
+    font-size: 9.5pt;
+    color: #333333 !important;
+  }
+
+  .lesson-plan-print-footer {
+    margin-top: 16pt;
+    padding-top: 6pt;
+    border-top: 1px dashed #666666;
+    font-size: 9pt;
+    color: #444444 !important;
+    display: flex;
+    justify-content: space-between;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  /* Rich-text prose typography for lossless Markdown print rendering */
+  .lesson-rich-prose {
+    color: #111111 !important;
+    font-size: 10.5pt;
+    line-height: 1.65;
+  }
+
+  .lesson-rich-prose h1,
+  .lesson-rich-prose h2,
+  .lesson-rich-prose h3 {
+    color: #000000 !important;
+    font-weight: 700;
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  .lesson-rich-prose h1 {
+    font-size: 15pt;
+    margin: 12pt 0 6pt;
+  }
+
+  .lesson-rich-prose h2 {
+    font-size: 12.5pt;
+    margin: 10pt 0 5pt;
+    padding-bottom: 2pt;
+    border-bottom: 1px solid #444444;
+  }
+
+  .lesson-rich-prose h3 {
+    font-size: 11pt;
+    margin: 8pt 0 4pt;
+  }
+
+  .lesson-rich-prose p {
+    margin: 0 0 6pt;
+    orphans: 3;
+    widows: 3;
+  }
+
+  .lesson-rich-prose ul,
+  .lesson-rich-prose ol {
+    margin: 4pt 0 8pt;
+    padding-left: 18pt;
+  }
+
+  .lesson-rich-prose li {
+    margin-bottom: 3pt;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .lesson-rich-prose li > p {
+    margin: 0;
+  }
+
+  .lesson-rich-prose ul[data-type="taskList"] {
+    list-style: none;
+    padding-left: 0;
+  }
+
+  .lesson-rich-prose ul[data-type="taskList"] li[data-type="taskItem"] {
+    position: relative;
+    padding-left: 16pt;
+    margin-bottom: 4pt;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .lesson-rich-prose ul[data-type="taskList"] li[data-type="taskItem"]::before {
+    content: "☐";
+    position: absolute;
+    left: 0;
+    top: 0;
+    font-weight: 700;
+    color: #111111;
+  }
+
+  .lesson-rich-prose ul[data-type="taskList"] li[data-type="taskItem"][data-checked="true"]::before {
+    content: "☑";
+  }
+
+  .lesson-rich-prose table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 8pt 0;
+    font-size: 10pt;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .lesson-rich-prose tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .lesson-rich-prose th,
+  .lesson-rich-prose td {
+    border: 1px solid #222222;
+    padding: 5pt 7pt;
+    text-align: left;
+    vertical-align: top;
+    color: #111111 !important;
+  }
+
+  .lesson-rich-prose th {
+    background: #efefef !important;
+    font-weight: 700;
+  }
+
+  .lesson-rich-prose th > p,
+  .lesson-rich-prose td > p {
+    margin: 0;
+  }
+
+  .lesson-rich-prose blockquote {
+    margin: 6pt 0;
+    padding: 6pt 10pt;
+    border-left: 3px solid #222222;
+    background: #f6f6f6 !important;
+    color: #111111 !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .lesson-rich-prose blockquote > p:last-child {
+    margin-bottom: 0;
+  }
+
+  .lesson-rich-prose code {
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 9.5pt;
+    padding: 0 3pt;
+    border: 1px solid #bbbbbb;
+    border-radius: 2pt;
+    background: #f5f5f5 !important;
+    color: #111111 !important;
+  }
+
+  .lesson-rich-prose hr {
+    border: 0;
+    border-top: 1px solid #333333;
+    margin: 10pt 0;
+  }
+
+  .lesson-rich-prose strong {
+    font-weight: 700;
+    color: #000000 !important;
+  }
+
+  .lesson-rich-prose u {
+    text-decoration: underline;
+    text-underline-offset: 2pt;
+  }
+
+  .lesson-rich-prose s {
+    text-decoration: line-through;
+  }
+}
+
+
