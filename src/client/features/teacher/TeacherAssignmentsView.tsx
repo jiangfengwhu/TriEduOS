@@ -35,6 +35,7 @@ import type {
   TextbookSummary,
 } from "@shared/types";
 import {
+  buildStorageDownloadUrl,
   createClassAssignment,
   deleteAssignment,
   fetchClassMistakesAnalyticsApi,
@@ -57,11 +58,17 @@ import {
   requestAIGradeSuggestion,
   returnSubmissionForRevision,
   updateAssignment,
+  uploadStorageFile,
 } from "@/api";
 import { useTeacherDraftGuard } from "@/hooks/useTeacherDraftGuard";
 import { InlineStructuredDraftShell } from "@/features/agent/InlineStructuredDraftShell";
 import { ClassCommentThread } from "@/features/shared/ClassCommentThread";
 import { PrintableWorksheetDialog } from "@/features/shared/PrintableWorksheetDialog";
+import { VoiceAudioBubble } from "@/features/shared/VoiceAudioBubble";
+import {
+  VoiceRecorderBar,
+  type RecordedVoicePayload,
+} from "@/features/shared/VoiceRecorderBar";
 import { PaperScanArchiveDialog } from "./PaperScanArchiveDialog";
 import type { PrintWorksheetItemSnapshot } from "@/lib/paper-scan-worksheet-api";
 import {
@@ -455,6 +462,8 @@ export function TeacherAssignmentsView({
   const [activeSubId, setActiveSubId] = useState<string | null>(null);
   const [scoreInput, setScoreInput] = useState<number>(85);
   const [feedbackInput, setFeedbackInput] = useState<string>("");
+  const [recordedVoice, setRecordedVoice] = useState<RecordedVoicePayload | null>(null);
+  const [clearSavedVoice, setClearSavedVoice] = useState(false);
   const [rubricScores, setRubricScores] = useState<Record<string, number>>({});
   const [commentTemplates, setCommentTemplates] = useState<TeacherCommentTemplate[]>([]);
   const [versions, setVersions] = useState<SubmissionVersionItem[]>([]);
@@ -593,6 +602,11 @@ export function TeacherAssignmentsView({
           Math.round(((gradingAssignment?.maxScore ?? 100) * 85) / 100),
       );
       setFeedbackInput(sub.feedback ?? "");
+      setRecordedVoice((prev) => {
+        if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
+        return null;
+      });
+      setClearSavedVoice(false);
       setPolishedDraft(null);
       setFeedbackUndoSnapshot(null);
       const map: Record<string, number> = {};
@@ -619,15 +633,69 @@ export function TeacherAssignmentsView({
               maxPoints: r.maxPoints,
             }))
           : undefined;
-      await gradeSubmission(activeSubmission.id, {
+      let voiceFeedbackKey: string | null | undefined = undefined;
+      let voiceFeedbackMime: string | null | undefined = undefined;
+      let voiceFeedbackDurationSec: number | null | undefined = undefined;
+      let clearVoiceFeedback = false;
+
+      if (recordedVoice) {
+        const uploaded = await uploadStorageFile({
+          file: recordedVoice.file,
+          category: "homework",
+          scopeId: currentUserId || "teacher",
+        });
+        voiceFeedbackKey = uploaded.object.key;
+        voiceFeedbackMime = uploaded.object.contentType || recordedVoice.mime;
+        voiceFeedbackDurationSec = recordedVoice.durationSec;
+      } else if (clearSavedVoice) {
+        clearVoiceFeedback = true;
+      }
+
+      const gradedRes = await gradeSubmission(activeSubmission.id, {
         score: scoreInput,
         feedback: feedbackInput.trim(),
+        voiceFeedbackKey,
+        voiceFeedbackMime,
+        voiceFeedbackDurationSec,
+        clearVoiceFeedback,
         rubricScores: rubricPayload,
       });
+      const nextVoiceKey =
+        gradedRes.submission?.voiceFeedbackKey !== undefined
+          ? gradedRes.submission.voiceFeedbackKey
+          : clearVoiceFeedback
+            ? null
+            : voiceFeedbackKey ?? activeSubmission.voiceFeedbackKey ?? null;
+      const nextVoiceMime =
+        gradedRes.submission?.voiceFeedbackMime !== undefined
+          ? gradedRes.submission.voiceFeedbackMime
+          : clearVoiceFeedback
+            ? null
+            : voiceFeedbackMime ?? activeSubmission.voiceFeedbackMime ?? null;
+      const nextVoiceDur =
+        gradedRes.submission?.voiceFeedbackDurationSec !== undefined
+          ? gradedRes.submission.voiceFeedbackDurationSec
+          : clearVoiceFeedback
+            ? null
+            : voiceFeedbackDurationSec ?? activeSubmission.voiceFeedbackDurationSec ?? null;
+
+      if (recordedVoice?.previewUrl) {
+        URL.revokeObjectURL(recordedVoice.previewUrl);
+      }
+      setRecordedVoice(null);
+      setClearSavedVoice(false);
       setSubmissions((prev) =>
         prev.map((s) =>
           s.id === activeSubmission.id
-            ? { ...s, score: scoreInput, feedback: feedbackInput.trim(), status: "graded" }
+            ? {
+                ...s,
+                score: scoreInput,
+                feedback: feedbackInput.trim(),
+                voiceFeedbackKey: nextVoiceKey,
+                voiceFeedbackMime: nextVoiceMime,
+                voiceFeedbackDurationSec: nextVoiceDur,
+                status: "graded",
+              }
             : s,
         ),
       );
@@ -637,7 +705,17 @@ export function TeacherAssignmentsView({
     } finally {
       setSavingGrade(false);
     }
-  }, [activeSubmission, feedbackInput, gradingAssignment, guardWrite, rubricScores, scoreInput]);
+  }, [
+    activeSubmission,
+    clearSavedVoice,
+    currentUserId,
+    feedbackInput,
+    gradingAssignment,
+    guardWrite,
+    recordedVoice,
+    rubricScores,
+    scoreInput,
+  ]);
 
   // Keyboard shortcuts: J / K switch submissions, Cmd/Ctrl+Enter save grade
   useEffect(() => {
@@ -1771,6 +1849,47 @@ export function TeacherAssignmentsView({
                 onChange={(e) => setFeedbackInput(e.target.value)}
                 placeholder="写下鼓励与订正要点（⌘/Ctrl+Enter 快速保存，J/K 切换下一份答卷）..."
               />
+              {/* 语音批改评语录制与试听 */}
+              <div
+                className="space-y-1.5 rounded-sm border border-line-soft bg-paper/70 p-2.5"
+                data-testid="grading-voice-feedback-section"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-ink">口述语音评语（可选）</span>
+                  {activeSubmission?.voiceFeedbackKey && !clearSavedVoice && !recordedVoice ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="h-6 gap-1 px-1.5 text-xs text-ink-muted hover:text-red"
+                      data-testid="grading-voice-clear-saved-btn"
+                      onClick={() => setClearSavedVoice(true)}
+                    >
+                      <Trash2 className="size-3" />
+                      <span>移除已保存语音</span>
+                    </Button>
+                  ) : null}
+                </div>
+                {activeSubmission?.voiceFeedbackKey && !clearSavedVoice && !recordedVoice ? (
+                  <VoiceAudioBubble
+                    src={buildStorageDownloadUrl(activeSubmission.voiceFeedbackKey, "inline")}
+                    durationSec={activeSubmission.voiceFeedbackDurationSec}
+                    compact
+                    testId="grading-saved-voice-player"
+                  />
+                ) : null}
+                <VoiceRecorderBar
+                  value={recordedVoice}
+                  onChange={(next) => {
+                    setRecordedVoice(next);
+                    if (next) setClearSavedVoice(false);
+                  }}
+                  disabled={savingGrade || !activeSubmission}
+                  filenamePrefix="voice-feedback"
+                  compact
+                  testIdPrefix="grading-voice-recorder"
+                />
+              </div>
               {polishedDraft !== null ? (
                 <Paper
                   stock="slip"

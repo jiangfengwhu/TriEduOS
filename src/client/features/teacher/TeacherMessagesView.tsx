@@ -6,6 +6,7 @@ import {
   Mail,
   Megaphone,
   MessageSquare,
+  Mic,
   Pin,
   Plus,
   Search,
@@ -22,6 +23,7 @@ import type {
   SchoolClassSummary,
 } from "@shared/types";
 import {
+  buildStorageDownloadUrl,
   createAnnouncement,
   createBatchIdempotencyKey,
   deleteAnnouncement,
@@ -35,6 +37,7 @@ import {
   sendTeacherThreadMessageApi,
   toggleAnnouncementPin,
   updateAnnouncement,
+  uploadStorageFile,
 } from "@/api";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
@@ -84,6 +87,9 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { InlineTextAssistTrigger } from "@/features/agent/InlineTextAssistTrigger";
 import { ClassCommentThread } from "@/features/shared/ClassCommentThread";
+import { VoiceAudioBubble } from "@/features/shared/VoiceAudioBubble";
+import { VoiceRecorderBar, type RecordedVoicePayload } from "@/features/shared/VoiceRecorderBar";
+import { isAudioAttachmentMime } from "@/lib/messaging-utils";
 import {
   formatShortDate,
   useSandboxWriteGuard,
@@ -130,6 +136,9 @@ export function TeacherMessagesView({
   const [threadMessages, setThreadMessages] = useState<HomeSchoolThreadMessage[]>([]);
   const [messageDraft, setMessageDraft] = useState("");
   const [sendingMsg, setSendingMsg] = useState(false);
+  const [showVoiceRecorder, setShowVoiceRecorder] = useState(false);
+  const [recordedVoice, setRecordedVoice] = useState<RecordedVoicePayload | null>(null);
+  const [sendingVoice, setSendingVoice] = useState(false);
 
   // Batch Notify Dialog & Module Recycle Bin
   const [batchOpen, setBatchOpen] = useState(false);
@@ -200,6 +209,8 @@ export function TeacherMessagesView({
   }, []);
 
   useEffect(() => {
+    setShowVoiceRecorder(false);
+    setRecordedVoice(null);
     if (activeContact) {
       void loadThread(activeContact);
     }
@@ -235,12 +246,60 @@ export function TeacherMessagesView({
     }
   };
 
+  const handleSendVoiceMessage = async () => {
+    if (!recordedVoice || !activeContact) return;
+    if (!guardWrite("发送家校语音消息")) return;
+    setSendingVoice(true);
+    try {
+      const uploaded = await uploadStorageFile({
+        file: recordedVoice.file,
+        category: "messages",
+        scopeId: currentUserId,
+      });
+      const res = await sendTeacherThreadMessageApi(activeContact.studentId, activeContact.parentId, {
+        body: "",
+        classId: activeContact.classId || activeClass?.id,
+        attachmentKey: uploaded.object.key,
+        attachmentName: uploaded.object.filename || recordedVoice.file.name,
+        attachmentMime: uploaded.object.contentType || recordedVoice.mime,
+        attachmentSize: uploaded.object.size || recordedVoice.file.size,
+      });
+      setThreadMessages((prev) => [...prev, res.message]);
+      setContacts((prev) =>
+        prev.map((c) =>
+          c.studentId === activeContact.studentId && c.parentId === activeContact.parentId
+            ? { ...c, lastMessagePreview: "[语音消息]" }
+            : c,
+        ),
+      );
+      setRecordedVoice(null);
+      setShowVoiceRecorder(false);
+      toast.success("已发送语音消息");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "发送语音消息失败");
+    } finally {
+      setSendingVoice(false);
+    }
+  };
+
   const handleRecallMessage = async (msgId: string) => {
     if (!guardWrite("撤回家校消息")) return;
     try {
       await recallMessageApi(msgId);
       setThreadMessages((prev) =>
-        prev.map((m) => (m.id === msgId ? { ...m, isRecalled: true, body: "（已撤回一条消息）" } : m)),
+        prev.map((m) =>
+          m.id === msgId
+            ? {
+                ...m,
+                isRecalled: true,
+                body: "（已撤回一条消息）",
+                attachmentKey: null,
+                attachmentMime: null,
+                attachmentName: null,
+                attachmentSize: null,
+              }
+            : m,
+        ),
       );
       toast.success("已撤回消息");
     } catch (err) {
@@ -518,6 +577,10 @@ export function TeacherMessagesView({
                               ) : (
                                 threadMessages.map((msg) => {
                                   const isMine = msg.senderId === currentUserId || msg.senderRole === "teacher";
+                                  const isVoiceMessage =
+                                    !msg.isRecalled &&
+                                    Boolean(msg.attachmentKey) &&
+                                    isAudioAttachmentMime(msg.attachmentMime, msg.attachmentName);
                                   return (
                                     <MessageScrollerItem key={msg.id}>
                                       <BubbleGroup>
@@ -526,8 +589,18 @@ export function TeacherMessagesView({
                                           variant={isMine ? "secondary" : "tinted"}
                                           shape={isMine ? "cloud" : "note"}
                                         >
-                                          <BubbleContent className="space-y-1">
-                                            <p className="whitespace-pre-wrap text-sm">{msg.body}</p>
+                                          <BubbleContent className="space-y-1.5">
+                                            {isVoiceMessage && msg.attachmentKey ? (
+                                              <VoiceAudioBubble
+                                                src={buildStorageDownloadUrl(msg.attachmentKey, "inline")}
+                                                compact
+                                                label="语音消息"
+                                                testId={`teacher-msg-voice-${msg.id}`}
+                                              />
+                                            ) : null}
+                                            {msg.isRecalled || msg.body.trim().length > 0 ? (
+                                              <p className="whitespace-pre-wrap text-sm">{msg.body}</p>
+                                            ) : null}
                                             <div className="flex items-center justify-between gap-3 text-xs text-ink-muted">
                                               <span>{formatShortDate(msg.createdAt)}</span>
                                               {isMine && !msg.isRecalled ? (
@@ -557,6 +630,41 @@ export function TeacherMessagesView({
                       </MessageScrollerProvider>
                     </div>
 
+                    {showVoiceRecorder ? (
+                      <div className="mb-2 space-y-2">
+                        <VoiceRecorderBar
+                          value={recordedVoice}
+                          onChange={setRecordedVoice}
+                          disabled={sendingVoice}
+                          testIdPrefix="teacher-msg-voice-recorder"
+                        />
+                        <div className="flex items-center justify-end gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            disabled={sendingVoice}
+                            onClick={() => {
+                              setRecordedVoice(null);
+                              setShowVoiceRecorder(false);
+                            }}
+                          >
+                            取消
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={sendingVoice || !recordedVoice}
+                            data-testid="teacher-msg-voice-send-btn"
+                            onClick={() => void handleSendVoiceMessage()}
+                          >
+                            <Send className="size-3.5" />
+                            <span>{sendingVoice ? "发送中..." : "发送语音"}</span>
+                          </Button>
+                        </div>
+                      </div>
+                    ) : null}
+
                     <PromptInput
                       value={messageDraft}
                       onValueChange={setMessageDraft}
@@ -571,6 +679,17 @@ export function TeacherMessagesView({
                       </PromptInputBody>
                       <PromptInputFooter>
                         <PromptInputTools className="flex-wrap gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={showVoiceRecorder ? "secondary" : "outline"}
+                            className="h-7 gap-1 px-2 text-xs"
+                            data-testid="teacher-msg-voice-toggle-btn"
+                            onClick={() => setShowVoiceRecorder((prev) => !prev)}
+                          >
+                            <Mic className="size-3.5" />
+                            <span>{showVoiceRecorder ? "收起语音" : "语音消息"}</span>
+                          </Button>
                           <InlineTextAssistTrigger
                             role="teacher"
                             scenario="direct_message"

@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowLeft, Lock, Mail, RotateCcw, UserCheck } from "lucide-react";
+import { ArrowLeft, Lock, Mail, Mic, RotateCcw, Send, UserCheck } from "lucide-react";
 import type {
   HomeSchoolContactTeacher,
   HomeSchoolThreadMessage,
   LinkedChildSummary,
 } from "@shared/types";
 import {
+  buildStorageDownloadUrl,
   fetchParentThreadMessages,
   recallMessageApi,
   sendParentThreadMessageApi,
+  uploadStorageFile,
 } from "@/api";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
@@ -35,6 +37,9 @@ import {
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
 import { InlineTextAssistTrigger } from "@/features/agent/InlineTextAssistTrigger";
+import { VoiceAudioBubble } from "@/features/shared/VoiceAudioBubble";
+import { VoiceRecorderBar, type RecordedVoicePayload } from "@/features/shared/VoiceRecorderBar";
+import { isAudioAttachmentMime } from "@/lib/messaging-utils";
 import { formatParentDate, useParentSandboxWriteGuard } from "./shared";
 
 export interface ParentMessagesViewProps {
@@ -59,6 +64,9 @@ export function ParentMessagesView({
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
+  const [showVoiceRecorder, setShowVoiceRecorder] = useState(false);
+  const [recordedVoice, setRecordedVoice] = useState<RecordedVoicePayload | null>(null);
+  const [sendingVoice, setSendingVoice] = useState(false);
 
   const threadReqSeqRef = useRef<number>(0);
   const activeStudentIdRef = useRef<string>(activeChild.studentId);
@@ -73,6 +81,9 @@ export function ParentMessagesView({
     setLoadingMessages(false);
     setDraft("");
     setSending(false);
+    setShowVoiceRecorder(false);
+    setRecordedVoice(null);
+    setSendingVoice(false);
   }, [activeChild.studentId]);
 
   const selectedTeacher =
@@ -102,6 +113,8 @@ export function ParentMessagesView({
   const activeTeacherId = selectedTeacher?.teacherId ?? null;
 
   useEffect(() => {
+    setShowVoiceRecorder(false);
+    setRecordedVoice(null);
     if (!activeTeacherId) {
       threadReqSeqRef.current += 1;
       setMessages([]);
@@ -149,12 +162,66 @@ export function ParentMessagesView({
     }
   };
 
+  const handleSendVoiceMessage = async () => {
+    if (!recordedVoice || !selectedTeacher) return;
+    if (!guardWrite("发送家校语音消息")) return;
+
+    const targetStudentId = activeChild.studentId;
+    const targetTeacherId = selectedTeacher.teacherId;
+
+    setSendingVoice(true);
+    try {
+      const uploaded = await uploadStorageFile({
+        file: recordedVoice.file,
+        category: "messages",
+        scopeId: currentUserId,
+      });
+      const res = await sendParentThreadMessageApi(
+        targetStudentId,
+        targetTeacherId,
+        {
+          classId: selectedTeacher.classId,
+          body: "",
+          attachmentKey: uploaded.object.key,
+          attachmentName: uploaded.object.filename || recordedVoice.file.name,
+          attachmentMime: uploaded.object.contentType || recordedVoice.mime,
+          attachmentSize: uploaded.object.size || recordedVoice.file.size,
+        },
+      );
+      if (activeStudentIdRef.current === targetStudentId) {
+        setMessages((prev) => [...prev, res.message]);
+        setRecordedVoice(null);
+        setShowVoiceRecorder(false);
+      }
+      toast.success(`已向 ${selectedTeacher.displayName} 老师发送语音消息`);
+      onRefreshThreads?.();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "发送语音消息失败");
+    } finally {
+      if (activeStudentIdRef.current === targetStudentId) {
+        setSendingVoice(false);
+      }
+    }
+  };
+
   const handleRecall = async (messageId: string) => {
     if (!guardWrite("撤回已发送消息")) return;
     try {
       await recallMessageApi(messageId);
       setMessages((prev) =>
-        prev.map((m) => (m.id === messageId ? { ...m, isRecalled: true, body: "" } : m)),
+        prev.map((m) =>
+          m.id === messageId
+            ? {
+                ...m,
+                isRecalled: true,
+                body: "",
+                attachmentKey: null,
+                attachmentMime: null,
+                attachmentName: null,
+                attachmentSize: null,
+              }
+            : m,
+        ),
       );
       toast.success("已撤回该条留言");
     } catch (err) {
@@ -317,6 +384,10 @@ export function ParentMessagesView({
                         ) : (
                           messages.map((msg) => {
                             const isMine = msg.senderId === currentUserId;
+                            const isVoiceMessage =
+                              !msg.isRecalled &&
+                              Boolean(msg.attachmentKey) &&
+                              isAudioAttachmentMime(msg.attachmentMime, msg.attachmentName);
                             return (
                               <MessageScrollerItem key={msg.id}>
                                 <BubbleGroup>
@@ -334,9 +405,21 @@ export function ParentMessagesView({
                                           （此条留言已撤回）
                                         </p>
                                       ) : (
-                                        <p className="whitespace-pre-wrap text-sm text-ink">
-                                          {msg.body}
-                                        </p>
+                                        <>
+                                          {isVoiceMessage && msg.attachmentKey ? (
+                                            <VoiceAudioBubble
+                                              src={buildStorageDownloadUrl(msg.attachmentKey, "inline")}
+                                              compact
+                                              label="语音消息"
+                                              testId={`parent-msg-voice-${msg.id}`}
+                                            />
+                                          ) : null}
+                                          {msg.body.trim().length > 0 ? (
+                                            <p className="whitespace-pre-wrap text-sm text-ink">
+                                              {msg.body}
+                                            </p>
+                                          ) : null}
+                                        </>
                                       )}
                                       {isMine && !msg.isRecalled ? (
                                         <div className="flex justify-end">
@@ -372,6 +455,41 @@ export function ParentMessagesView({
                   </div>
                 ) : null}
 
+                {showVoiceRecorder ? (
+                  <div className="space-y-2">
+                    <VoiceRecorderBar
+                      value={recordedVoice}
+                      onChange={setRecordedVoice}
+                      disabled={sendingVoice || isSandbox}
+                      testIdPrefix="parent-msg-voice-recorder"
+                    />
+                    <div className="flex items-center justify-end gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        disabled={sendingVoice}
+                        onClick={() => {
+                          setRecordedVoice(null);
+                          setShowVoiceRecorder(false);
+                        }}
+                      >
+                        取消
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={sendingVoice || !recordedVoice || isSandbox}
+                        data-testid="parent-msg-voice-send-btn"
+                        onClick={() => void handleSendVoiceMessage()}
+                      >
+                        <Send className="size-3.5" />
+                        <span>{sendingVoice ? "发送中..." : "发送语音"}</span>
+                      </Button>
+                    </div>
+                  </div>
+                ) : null}
+
                 <PromptInput
                   value={draft}
                   onValueChange={setDraft}
@@ -389,6 +507,18 @@ export function ParentMessagesView({
                   </PromptInputBody>
                   <PromptInputFooter>
                     <PromptInputTools className="flex-wrap gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={showVoiceRecorder ? "secondary" : "outline"}
+                        className="h-7 gap-1 px-2 text-xs"
+                        disabled={isSandbox}
+                        data-testid="parent-msg-voice-toggle-btn"
+                        onClick={() => setShowVoiceRecorder((prev) => !prev)}
+                      >
+                        <Mic className="size-3.5" />
+                        <span>{showVoiceRecorder ? "收起语音" : "语音消息"}</span>
+                      </Button>
                       <InlineTextAssistTrigger
                         role="parent"
                         scenario="parent_message"

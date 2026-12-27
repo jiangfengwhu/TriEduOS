@@ -18,6 +18,7 @@ import {
   streamAIChat,
 } from "@/api";
 import { openGlobalAssistant } from "@/features/agent/GlobalAssistantContext";
+import { ReadAloudButton } from "@/features/shared/ReadAloudButton";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Paper } from "@/components/ui/paper";
@@ -364,6 +365,11 @@ export function TextbookInlineAnalysisCard({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          <ReadAloudButton
+            text={targetSnippet}
+            label="朗读正文"
+            testId="textbook-read-aloud-excerpt"
+          />
           <Button
             type="button"
             size="sm"
@@ -449,6 +455,18 @@ export function TextbookInlineAnalysisCard({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h4 className="font-hand text-base font-bold text-ink">{analysis.title}</h4>
             <div className="flex flex-wrap items-center gap-1.5">
+              <ReadAloudButton
+                text={[
+                  analysis.title,
+                  analysis.coreDefinition,
+                  ...analysis.pitfalls,
+                  analysis.exampleHint,
+                ]
+                  .filter(Boolean)
+                  .join("。")}
+                label="朗读解析"
+                testId="textbook-read-aloud-analysis"
+              />
               {analysis.examTags.map((tag, idx) => (
                 <Badge key={`${tag}-${idx}`} variant="secondary" className="text-xs">
                   #{tag}

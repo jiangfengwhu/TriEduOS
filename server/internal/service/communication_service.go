@@ -850,9 +850,14 @@ func (s *CommunicationService) SendParentThreadMessage(
 
 	notifBody := body
 	notifBodyEn := body
-	if notifBody == "" && in.AttachmentName != nil {
-		notifBody = "[附件] " + *in.AttachmentName
-		notifBodyEn = "[Attachment] " + *in.AttachmentName
+	if notifBody == "" {
+		if in.AttachmentMime != nil && strings.HasPrefix(strings.ToLower(strings.TrimSpace(*in.AttachmentMime)), "audio/") {
+			notifBody = "[语音消息]"
+			notifBodyEn = "[Voice message]"
+		} else if in.AttachmentName != nil {
+			notifBody = "[附件] " + *in.AttachmentName
+			notifBodyEn = "[Attachment] " + *in.AttachmentName
+		}
 	}
 	senderNameEn := parent.DisplayNameEn
 	if strings.TrimSpace(senderNameEn) == "" {
@@ -938,9 +943,14 @@ func (s *CommunicationService) SendTeacherThreadMessage(
 
 	notifBody := body
 	notifBodyEn := body
-	if notifBody == "" && in.AttachmentName != nil {
-		notifBody = "[附件] " + *in.AttachmentName
-		notifBodyEn = "[Attachment] " + *in.AttachmentName
+	if notifBody == "" {
+		if in.AttachmentMime != nil && strings.HasPrefix(strings.ToLower(strings.TrimSpace(*in.AttachmentMime)), "audio/") {
+			notifBody = "[语音消息]"
+			notifBodyEn = "[Voice message]"
+		} else if in.AttachmentName != nil {
+			notifBody = "[附件] " + *in.AttachmentName
+			notifBodyEn = "[Attachment] " + *in.AttachmentName
+		}
 	}
 	teacherNameEn := teacher.DisplayNameEn
 	if strings.TrimSpace(teacherNameEn) == "" {
@@ -2036,7 +2046,9 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 				        COALESCE(NULLIF(BTRIM(a.target_student_ids_json), ''), '[]'),
 				        gc.class_name, gc.class_name_en,
 				        sc.name_zh, sc.name_en,
-				        s.status, s.score, s.feedback, s.ai_suggested_score, s.ai_feedback_json,
+				        s.status, s.score, s.feedback,
+				        s.voice_feedback_key, s.voice_feedback_mime, s.voice_feedback_duration_sec,
+				        s.ai_suggested_score, s.ai_feedback_json,
 				        s.submitted_at, s.graded_at, COALESCE(s.grade_release_status, 'released'), COALESCE(s.is_late, FALSE)
 				 FROM assignments a
 				 JOIN grades_classes gc ON gc.id = a.class_id
@@ -2055,8 +2067,9 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 						id, cid, courseID, tzh, ten, atype, status, latePolicy, targetIDsJSON, cname, cnameEn string
 						dueAt                                                                                 time.Time
 						maxScore, lateWindowMinutes, lateDeductPercent                                        int
-						cnzh, cnen, subStatus, feedback, aiFBJSON                                             *string
-						score, aiSuggested                                                                    *float64
+						cnzh, cnen, subStatus, feedback, voiceKey, voiceMime, aiFBJSON *string
+						voiceDuration                                                  *int
+						score, aiSuggested                                             *float64
 						subAt, gradAt                                                                         *time.Time
 						gradeReleaseStatus                                                                    *string
 						isLateFlag                                                                            bool
@@ -2065,7 +2078,7 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 						&id, &cid, &courseID, &tzh, &ten, &atype, &dueAt, &maxScore, &status,
 						&latePolicy, &lateWindowMinutes, &lateDeductPercent, &targetIDsJSON,
 						&cname, &cnameEn, &cnzh, &cnen,
-						&subStatus, &score, &feedback, &aiSuggested, &aiFBJSON, &subAt, &gradAt,
+						&subStatus, &score, &feedback, &voiceKey, &voiceMime, &voiceDuration, &aiSuggested, &aiFBJSON, &subAt, &gradAt,
 						&gradeReleaseStatus, &isLateFlag,
 					) == nil {
 						rawSt := "pending"
@@ -2076,6 +2089,9 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 						if gradePendingRelease {
 							score = nil
 							feedback = nil
+							voiceKey = nil
+							voiceMime = nil
+							voiceDuration = nil
 							aiSuggested = nil
 							aiFBJSON = nil
 							gradAt = nil
@@ -2118,7 +2134,8 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 							"lateDeductPercent": policyMeta.LateDeductPercent, "lateCutoffAt": policyMeta.LateCutoffAt,
 							"isTargeted":       policyMeta.IsTargeted,
 							"submissionStatus": st, "score": score, "feedback": feedback,
-							"gradeReleaseStatus":  NormalizeGradeReleaseStatus(derefStr(gradeReleaseStatus)),
+							"voiceFeedbackKey": voiceKey, "voiceFeedbackMime": voiceMime, "voiceFeedbackDurationSec": voiceDuration,
+							"gradeReleaseStatus": NormalizeGradeReleaseStatus(derefStr(gradeReleaseStatus)),
 							"gradePendingRelease": gradePendingRelease,
 							"aiSuggestedScore":    aiSuggested, "aiFeedback": aiFB,
 							"submittedAt": repository.FormatISOPtr(subAt), "gradedAt": repository.FormatISOPtr(gradAt),

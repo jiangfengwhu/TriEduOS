@@ -40,8 +40,8 @@ func TestMigrationsStaticValidation(t *testing.T) {
 		t.Fatalf("ListMigrationFiles(embed) failed: %v", err)
 	}
 
-	if len(diskFiles) != 72 {
-		t.Fatalf("expected exactly 72 PostgreSQL migration files on disk, got %d: %v", len(diskFiles), diskFiles)
+	if len(diskFiles) != 73 {
+		t.Fatalf("expected exactly 73 PostgreSQL migration files on disk, got %d: %v", len(diskFiles), diskFiles)
 	}
 	if len(embedFiles) != len(diskFiles) {
 		t.Fatalf("embedded migrations count (%d) does not match disk count (%d)", len(embedFiles), len(diskFiles))
@@ -127,22 +127,22 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 
 	migrationsDir := filepath.Join("..", "..", "migrations")
 
-	// First run: all 72 migrations should apply cleanly in exact order.
+	// First run: all 73 migrations should apply cleanly in exact order.
 	firstRes, err := RunMigrations(ctx, pool, migrationsDir)
 	if err != nil {
 		t.Fatalf("first RunMigrations failed: %v", err)
 	}
-	if firstRes.Total != 72 {
-		t.Fatalf("expected 72 migration files, got %d", firstRes.Total)
+	if firstRes.Total != 73 {
+		t.Fatalf("expected 73 migration files, got %d", firstRes.Total)
 	}
-	if len(firstRes.Applied) != 72 {
-		t.Fatalf("expected 72 applied migrations on first run, got %d", len(firstRes.Applied))
+	if len(firstRes.Applied) != 73 {
+		t.Fatalf("expected 73 applied migrations on first run, got %d", len(firstRes.Applied))
 	}
 	if len(firstRes.Skipped) != 0 {
 		t.Fatalf("expected 0 skipped migrations on first run, got %d", len(firstRes.Skipped))
 	}
-	if firstRes.Applied[0] != "0001_initial_schema.sql" || firstRes.Applied[71] != "0072_paper_scan_and_print_worksheets.sql" {
-		t.Fatalf("unexpected migration boundaries: first=%q last=%q", firstRes.Applied[0], firstRes.Applied[71])
+	if firstRes.Applied[0] != "0001_initial_schema.sql" || firstRes.Applied[72] != "0073_voice_feedback_and_audio_support.sql" {
+		t.Fatalf("unexpected migration boundaries: first=%q last=%q", firstRes.Applied[0], firstRes.Applied[72])
 	}
 
 	// Verify key tables from early, mid, and latest (0027) migrations exist in the isolated schema.
@@ -349,6 +349,7 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 		"idx_print_worksheet_batches_school_creator",
 		"idx_print_worksheet_batches_student",
 		"idx_print_worksheet_batches_class",
+		"idx_submissions_voice_feedback_key",
 	}
 	for _, idxName := range requiredIndexes {
 		var exists bool
@@ -385,7 +386,7 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 			t.Fatalf("expected redundant index %q to be dropped in schema %s (exists=%v, err=%v)", droppedIdx, schemaName, exists, err)
 		}
 	}
-	for _, migFile := range []string{"0032_hub_progress_composite_indexes.sql", "0033_observability_school_isolation.sql", "0034_teacher_message_batches.sql", "0035_school_ai_settings.sql", "0036_class_pre_invites_and_parent_link_reuse.sql", "0037_assignment_targeting_and_deadline_policy.sql", "0038_global_search_trgm_indexes.sql", "0039_period_attendance_timetable_overrides_behavior.sql", "0040_pep_grade9_textbooks_and_reader.sql", "0041_class_collaborators_and_lifecycle.sql", "0042_multimodal_chat_attachments.sql", "0043_parent_weekly_checklist.sql", "0044_ai_metering_cost_and_token_details.sql", "0045_user_textbook_shelf.sql", "0047_observability_group_triage_and_event_id_index.sql", "0048_ai_guardrail_events.sql", "0049_student_mistakes_auto_ingest.sql", "0050_quiz_policy_regrade_draft.sql", "0051_grade9_textbook_kg_rag_and_deeplink.sql", "0052_class_mistakes_analytics_index.sql", "0053_gradebook_ledger_excused_drop_lowest.sql", "0054_k12_unclaimed_roster_and_student_no.sql", "0057_agent_pending_action_workspace_target.sql", "0058_parent_encouragements.sql", "0059_agent_workflows.sql", "0060_knowledge_nodes_indexes.sql", "0061_agent_workflows_governance.sql", "0062_lower_email_functional_indexes.sql", "0063_bkt_fsrs_integrity_and_pagination.sql", "0064_observability_indexes_and_cleanup_tuning.sql", "0065_ai_governance_shared_state.sql", "0066_student_claim_codes.sql", "0067_school_plans_and_quota_requests.sql", "0068_school_custom_textbooks_and_k12_catalog.sql", "0069_ai_custom_instructions_and_prompts.sql", "0070_school_onboarding_and_teacher_invites.sql", "0071_class_comments.sql", "0072_paper_scan_and_print_worksheets.sql"} {
+	for _, migFile := range []string{"0032_hub_progress_composite_indexes.sql", "0033_observability_school_isolation.sql", "0034_teacher_message_batches.sql", "0035_school_ai_settings.sql", "0036_class_pre_invites_and_parent_link_reuse.sql", "0037_assignment_targeting_and_deadline_policy.sql", "0038_global_search_trgm_indexes.sql", "0039_period_attendance_timetable_overrides_behavior.sql", "0040_pep_grade9_textbooks_and_reader.sql", "0041_class_collaborators_and_lifecycle.sql", "0042_multimodal_chat_attachments.sql", "0043_parent_weekly_checklist.sql", "0044_ai_metering_cost_and_token_details.sql", "0045_user_textbook_shelf.sql", "0047_observability_group_triage_and_event_id_index.sql", "0048_ai_guardrail_events.sql", "0049_student_mistakes_auto_ingest.sql", "0050_quiz_policy_regrade_draft.sql", "0051_grade9_textbook_kg_rag_and_deeplink.sql", "0052_class_mistakes_analytics_index.sql", "0053_gradebook_ledger_excused_drop_lowest.sql", "0054_k12_unclaimed_roster_and_student_no.sql", "0057_agent_pending_action_workspace_target.sql", "0058_parent_encouragements.sql", "0059_agent_workflows.sql", "0060_knowledge_nodes_indexes.sql", "0061_agent_workflows_governance.sql", "0062_lower_email_functional_indexes.sql", "0063_bkt_fsrs_integrity_and_pagination.sql", "0064_observability_indexes_and_cleanup_tuning.sql", "0065_ai_governance_shared_state.sql", "0066_student_claim_codes.sql", "0067_school_plans_and_quota_requests.sql", "0068_school_custom_textbooks_and_k12_catalog.sql", "0069_ai_custom_instructions_and_prompts.sql", "0070_school_onboarding_and_teacher_invites.sql", "0071_class_comments.sql", "0072_paper_scan_and_print_worksheets.sql", "0073_voice_feedback_and_audio_support.sql"} {
 		rawMig, err := fs.ReadFile(embeddedmigrations.FS, migFile)
 		if err != nil {
 			t.Fatalf("read embedded %s migration: %v", migFile, err)
@@ -730,7 +731,23 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 		t.Fatalf("expected valid print_worksheet_batches insert to succeed after migration 0072: %v", err)
 	}
 
-	// Second run: must be completely idempotent (0 applied, 72 skipped).
+	// Verify 0073 added voice_feedback_key, voice_feedback_mime, and voice_feedback_duration_sec to submissions.
+	for _, colName := range []string{"voice_feedback_key", "voice_feedback_mime", "voice_feedback_duration_sec"} {
+		var colExists bool
+		if err := pool.QueryRow(
+			ctx,
+			`SELECT EXISTS (
+				SELECT 1 FROM information_schema.columns
+				WHERE table_schema = $1 AND table_name = 'submissions' AND column_name = $2
+			)`,
+			schemaName,
+			colName,
+		).Scan(&colExists); err != nil || !colExists {
+			t.Fatalf("expected submissions.%s column to exist after migration 0073 (exists=%v, err=%v)", colName, colExists, err)
+		}
+	}
+
+	// Second run: must be completely idempotent (0 applied, 73 skipped).
 	secondRes, err := RunMigrations(ctx, pool, migrationsDir)
 	if err != nil {
 		t.Fatalf("second RunMigrations failed: %v", err)
@@ -738,8 +755,8 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 	if len(secondRes.Applied) != 0 {
 		t.Fatalf("expected 0 migrations applied on idempotent re-run, got %d: %v", len(secondRes.Applied), secondRes.Applied)
 	}
-	if len(secondRes.Skipped) != 72 {
-		t.Fatalf("expected 72 skipped migrations on re-run, got %d", len(secondRes.Skipped))
+	if len(secondRes.Skipped) != 73 {
+		t.Fatalf("expected 73 skipped migrations on re-run, got %d", len(secondRes.Skipped))
 	}
 
 	// Also verify embedded FS re-run is idempotent.
@@ -747,8 +764,8 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunMigrationsFS re-run failed: %v", err)
 	}
-	if len(embedRes.Applied) != 0 || len(embedRes.Skipped) != 72 {
-		t.Fatalf("expected 0 applied and 72 skipped via embed.FS, got applied=%d skipped=%d", len(embedRes.Applied), len(embedRes.Skipped))
+	if len(embedRes.Applied) != 0 || len(embedRes.Skipped) != 73 {
+		t.Fatalf("expected 0 applied and 73 skipped via embed.FS, got applied=%d skipped=%d", len(embedRes.Applied), len(embedRes.Skipped))
 	}
 
 	// Verify CheckHealth works against the live PostgreSQL 16 pool.

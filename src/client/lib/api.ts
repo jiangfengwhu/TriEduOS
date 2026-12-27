@@ -1856,6 +1856,10 @@ export function gradeSubmission(
   payload: {
     score?: number;
     feedback?: string;
+    voiceFeedbackKey?: string | null;
+    voiceFeedbackMime?: string | null;
+    voiceFeedbackDurationSec?: number | null;
+    clearVoiceFeedback?: boolean;
     rubricScores?: RubricScoreItem[];
     questionScores?: QuestionScoreItem[];
   },

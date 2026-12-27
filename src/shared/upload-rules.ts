@@ -59,6 +59,22 @@ const TEXTBOOK_DOC_EXTENSIONS = [
   ".txt",
 ] as const;
 
+const AUDIO_MIME_TYPES = [
+  "audio/webm",
+  "audio/ogg",
+  "audio/mp4",
+  "audio/mpeg",
+  "audio/wav",
+] as const;
+
+const AUDIO_EXTENSIONS = [
+  ".webm",
+  ".ogg",
+  ".m4a",
+  ".mp3",
+  ".wav",
+] as const;
+
 const ALL_BACKEND_MIME_TYPES = [
   "application/pdf",
   "application/vnd.ms-powerpoint",
@@ -87,6 +103,16 @@ const ALL_BACKEND_EXTENSIONS = [
   ".pptx",
 ] as const;
 
+const HOMEWORK_AND_MESSAGE_MIME_TYPES = [
+  ...ALL_BACKEND_MIME_TYPES,
+  ...AUDIO_MIME_TYPES,
+] as const;
+
+const HOMEWORK_AND_MESSAGE_EXTENSIONS = [
+  ...ALL_BACKEND_EXTENSIONS,
+  ...AUDIO_EXTENSIONS,
+] as const;
+
 function buildAcceptString(extensions: readonly string[]): string {
   return extensions.join(",");
 }
@@ -95,9 +121,9 @@ export const UPLOAD_RULES: Readonly<Record<StorageCategory, UploadCategoryRule>>
   homework: {
     category: "homework",
     maxBytes: DEFAULT_MAX_UPLOAD_BYTES,
-    mimeTypes: ALL_BACKEND_MIME_TYPES,
-    extensions: ALL_BACKEND_EXTENSIONS,
-    accept: buildAcceptString(ALL_BACKEND_EXTENSIONS),
+    mimeTypes: HOMEWORK_AND_MESSAGE_MIME_TYPES,
+    extensions: HOMEWORK_AND_MESSAGE_EXTENSIONS,
+    accept: buildAcceptString(HOMEWORK_AND_MESSAGE_EXTENSIONS),
   },
   "lesson-materials": {
     category: "lesson-materials",
@@ -144,9 +170,10 @@ export const UPLOAD_RULES: Readonly<Record<StorageCategory, UploadCategoryRule>>
   messages: {
     category: "messages",
     maxBytes: DEFAULT_MAX_UPLOAD_BYTES,
-    mimeTypes: ALL_BACKEND_MIME_TYPES,
-    extensions: ALL_BACKEND_EXTENSIONS,
-    accept: "image/png,image/jpeg,image/webp,application/pdf,.doc,.docx,.ppt,.pptx,.txt,.md,.markdown",
+    mimeTypes: HOMEWORK_AND_MESSAGE_MIME_TYPES,
+    extensions: HOMEWORK_AND_MESSAGE_EXTENSIONS,
+    accept:
+      "image/png,image/jpeg,image/webp,application/pdf,.doc,.docx,.ppt,.pptx,.txt,.md,.markdown,.webm,.ogg,.m4a,.mp3,.wav",
   },
 };
 
@@ -184,6 +211,14 @@ const MIME_TO_EXTENSIONS: Readonly<Record<string, readonly string[]>> = {
   "application/vnd.ms-powerpoint": [".ppt"],
   "text/plain": [".txt", ".md", ".markdown"],
   "text/markdown": [".md", ".markdown", ".txt"],
+  "audio/webm": [".webm"],
+  "audio/ogg": [".ogg"],
+  "audio/mp4": [".m4a"],
+  "audio/x-m4a": [".m4a"],
+  "audio/mpeg": [".mp3"],
+  "audio/wav": [".wav"],
+  "audio/x-wav": [".wav"],
+  "audio/wave": [".wav"],
 };
 
 function extractExtension(filename: string): string {
@@ -220,7 +255,13 @@ export function validateUploadFile(
     }
   }
 
-  const mime = (file.type || "").split(";")[0].trim().toLowerCase();
+  const rawMime = (file.type || "").split(";")[0].trim().toLowerCase();
+  const mime =
+    rawMime === "audio/x-m4a"
+      ? "audio/mp4"
+      : rawMime === "audio/x-wav" || rawMime === "audio/wave"
+        ? "audio/wav"
+        : rawMime;
   const ext = extractExtension(file.name);
   const extAllowed = ext !== "" && rule.extensions.includes(ext);
   const mimeAllowed = mime !== "" && rule.mimeTypes.includes(mime);
