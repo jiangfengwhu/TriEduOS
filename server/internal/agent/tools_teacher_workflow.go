@@ -125,6 +125,17 @@ func getStudentProfile360Tool() *ToolDefinition {
 			}
 
 			artifact := BuildStudentProfile360Payload(classID, className, studentID, stuName, profile, execCtx.User.Role)
+			citations := []CitationItem{{
+				EntityType: "student",
+				EntityID:   studentID,
+				Label:      stuName,
+				Sublabel:   fmt.Sprintf("%s · 360° 学情画像", fallbackText(className, classID)),
+				Snippet:    fmt.Sprintf("近期作业 %d 次，未攻克错题 %d 道，薄弱知识点 %d 个", len(recentScores), len(mistakes), len(weakNodes)),
+				TargetTab:  resolveCitationTargetTab(execCtx.User.Role, "student"),
+				ClassID:    classID,
+				StudentID:  studentID,
+				ToolName:   "get_student_profile_360",
+			}}
 
 			return ToolHandlerResult{
 				SchemaVersion: artifact.SchemaVersion,
@@ -146,6 +157,7 @@ func getStudentProfile360Tool() *ToolDefinition {
 				FollowUpChips: artifact.FollowUpChips,
 				UIPayload:     artifact.UIPayload,
 				Data:          profile,
+				Citations:     citations,
 			}, nil
 		},
 	}

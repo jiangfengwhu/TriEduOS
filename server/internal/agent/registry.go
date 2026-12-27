@@ -110,7 +110,7 @@ func (r *ToolRegistry) Execute(ctx context.Context, toolName string, rawArgs any
 	auditID := CreateAuditID()
 	ts := startedAt.UTC().Format(time.RFC3339)
 
-	finalize := func(status string, card ResultCard, category ToolCategory, risk RiskLevel, errCode, llmSummary string, data any, piiEntities *ToolPIIEntities) ToolExecutionResult {
+	finalize := func(status string, card ResultCard, category ToolCategory, risk RiskLevel, errCode, llmSummary string, data any, piiEntities *ToolPIIEntities, citations []CitationItem) ToolExecutionResult {
 		uid, urole, sid := "anonymous", "anonymous", "unknown"
 		if opts.User != nil {
 			uid = opts.User.ID
@@ -138,6 +138,17 @@ func (r *ToolRegistry) Execute(ctx context.Context, toolName string, rawArgs any
 		if llmSummary == "" {
 			llmSummary = BuildCompactLLMSummary(card)
 		}
+		var normalizedCitations []CitationItem
+		if len(citations) > 0 {
+			stamped := make([]CitationItem, 0, len(citations))
+			for _, c := range citations {
+				if strings.TrimSpace(c.ToolName) == "" {
+					c.ToolName = toolName
+				}
+				stamped = append(stamped, c)
+			}
+			normalizedCitations = dedupeAndCapCitations(DefaultMaxRunCitations, stamped)
+		}
 		return ToolExecutionResult{
 			OK:          status == "ok",
 			ToolName:    toolName,
@@ -147,6 +158,7 @@ func (r *ToolRegistry) Execute(ctx context.Context, toolName string, rawArgs any
 			Data:        data,
 			Audit:       audit,
 			PIIEntities: piiEntities,
+			Citations:   normalizedCitations,
 		}
 	}
 
@@ -163,7 +175,7 @@ func (r *ToolRegistry) Execute(ctx context.Context, toolName string, rawArgs any
 			ErrorCode: "TOOL_NOT_FOUND",
 			AuditID:   auditID,
 		}
-		return finalize("error", card, "unknown", RiskRead, "TOOL_NOT_FOUND", "", nil, nil)
+		return finalize("error", card, "unknown", RiskRead, "TOOL_NOT_FOUND", "", nil, nil, nil)
 	}
 
 	// 2. RBAC
@@ -180,7 +192,7 @@ func (r *ToolRegistry) Execute(ctx context.Context, toolName string, rawArgs any
 			ErrorCode: code,
 			AuditID:   auditID,
 		}
-		return finalize("error", card, tool.Category, tool.RiskLevel, code, "", nil, nil)
+		return finalize("error", card, tool.Category, tool.RiskLevel, code, "", nil, nil, nil)
 	}
 
 	// 3. Context-aware parameter completion + JSON Schema validation
@@ -198,7 +210,7 @@ func (r *ToolRegistry) Execute(ctx context.Context, toolName string, rawArgs any
 			ValidationErrors: validation.Errors,
 			AuditID:          auditID,
 		}
-		return finalize("error", card, tool.Category, tool.RiskLevel, "VALIDATION_ERROR", "", nil, nil)
+		return finalize("error", card, tool.Category, tool.RiskLevel, "VALIDATION_ERROR", "", nil, nil, nil)
 	}
 
 	locale := opts.Locale
@@ -238,7 +250,7 @@ func (r *ToolRegistry) Execute(ctx context.Context, toolName string, rawArgs any
 				ErrorCode: code,
 				AuditID:   auditID,
 			}
-			return finalize("error", card, tool.Category, tool.RiskLevel, code, "", nil, nil)
+			return finalize("error", card, tool.Category, tool.RiskLevel, code, "", nil, nil, nil)
 		}
 	}
 
@@ -287,7 +299,7 @@ func (r *ToolRegistry) Execute(ctx context.Context, toolName string, rawArgs any
 			},
 			AuditID: auditID,
 		}
-		return finalize("pending_confirmation", card, tool.Category, tool.RiskLevel, "", "", nil, nil)
+		return finalize("pending_confirmation", card, tool.Category, tool.RiskLevel, "", "", nil, nil, nil)
 	}
 
 	// 6. Domain service execution
@@ -304,7 +316,7 @@ func (r *ToolRegistry) Execute(ctx context.Context, toolName string, rawArgs any
 			ErrorCode: code,
 			AuditID:   auditID,
 		}
-		return finalize("error", card, tool.Category, tool.RiskLevel, code, "", nil, nil)
+		return finalize("error", card, tool.Category, tool.RiskLevel, code, "", nil, nil, nil)
 	}
 
 	// 7. Truncation & card assembly
@@ -348,7 +360,7 @@ func (r *ToolRegistry) Execute(ctx context.Context, toolName string, rawArgs any
 		AuditID:       auditID,
 	}
 
-	return finalize("ok", card, tool.Category, tool.RiskLevel, "", res.LLMSummary, res.Data, res.PIIEntities)
+	return finalize("ok", card, tool.Category, tool.RiskLevel, "", res.LLMSummary, res.Data, res.PIIEntities, res.Citations)
 }
 
 // NewDefaultToolRegistry creates a ToolRegistry pre-loaded with all core education Agent tools.

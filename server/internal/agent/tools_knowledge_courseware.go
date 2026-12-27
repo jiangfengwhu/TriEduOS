@@ -146,6 +146,25 @@ func queryStudentKnowledgeGraphTool() *ToolDefinition {
 				graph,
 				execCtx.User.Role,
 			)
+			citations := make([]CitationItem, 0, 6)
+			for _, n := range nodes {
+				if len(citations) >= 5 {
+					break
+				}
+				if n.id == "" || n.nameZh == "" {
+					continue
+				}
+				citations = append(citations, CitationItem{
+					EntityType: "knowledge_node",
+					EntityID:   n.id,
+					Label:      n.nameZh,
+					Sublabel:   fmt.Sprintf("%s · 掌握度 %d%%", n.subjectZh, int(math.Round(n.pKnow*100))),
+					Snippet:    fmt.Sprintf("错题 %d 道，练习 %d 次（状态：%s）", n.mistakeCount, n.attempts, n.masteryBand),
+					TargetTab:  resolveCitationTargetTab(execCtx.User.Role, "knowledge_node"),
+					StudentID:  targetStudent.ID,
+					ToolName:   "query_student_knowledge_graph",
+				})
+			}
 			return ToolHandlerResult{
 				SchemaVersion: uiArtifact.SchemaVersion,
 				CardType:      "knowledge_graph",
@@ -171,6 +190,7 @@ func queryStudentKnowledgeGraphTool() *ToolDefinition {
 					"weakPrerequisites": graph["weakPrerequisites"],
 					"oerQuestions":      oerQuestions,
 				},
+				Citations: citations,
 			}, nil
 		},
 	}
@@ -227,6 +247,9 @@ func searchTextbookCurriculumTool() *ToolDefinition {
 			}
 
 			mapped := make([]ResultCardItem, 0, len(bindings))
+			citations := make([]CitationItem, 0, len(bindings)+1)
+			studentArg := strArg(args, "studentId")
+			tbTargetTab := resolveCitationTargetTab(execCtx.User.Role, "textbook")
 			for _, b := range bindings {
 				tbTitle := b.TitleZh
 				if tbTitle == "" {
@@ -238,6 +261,46 @@ func searchTextbookCurriculumTool() *ToolDefinition {
 					Subtitle: fmt.Sprintf("%s · %s", b.ClassName, b.EditionName),
 					Badge:    b.Semester,
 					Meta:     map[string]any{"textbookId": b.TextbookID, "classId": b.ClassID},
+				})
+				if b.TextbookID != "" {
+					citations = append(citations, CitationItem{
+						EntityType: "textbook",
+						EntityID:   b.TextbookID,
+						Label:      tbTitle,
+						Sublabel:   fmt.Sprintf("%s · %s", b.SubjectZh, b.EditionName),
+						Snippet:    fmt.Sprintf("%s（%s）绑定教材", b.ClassName, b.Semester),
+						TargetTab:  tbTargetTab,
+						ClassID:    b.ClassID,
+						StudentID:  studentArg,
+						TextbookID: b.TextbookID,
+						ChapterID:  chID,
+						ToolName:   "search_textbook_curriculum",
+					})
+				}
+			}
+			if chapterContext != nil && tbID != "" {
+				chLabel := mapStr(chapterContext, "titleZh")
+				if chLabel == "" {
+					chLabel = tbID
+				}
+				entityType := "textbook"
+				entityID := tbID
+				if chID != "" {
+					entityType = "chapter"
+					entityID = chID
+				}
+				citations = append(citations, CitationItem{
+					EntityType: entityType,
+					EntityID:   entityID,
+					Label:      chLabel,
+					Sublabel:   mapStr(chapterContext, "editionName"),
+					Snippet:    truncateRunes(mapStr(chapterContext, "curriculumStandard"), 120),
+					TargetTab:  resolveCitationTargetTab(execCtx.User.Role, entityType),
+					ClassID:    strArg(args, "classId"),
+					StudentID:  studentArg,
+					TextbookID: tbID,
+					ChapterID:  chID,
+					ToolName:   "search_textbook_curriculum",
 				})
 			}
 
@@ -264,6 +327,7 @@ func searchTextbookCurriculumTool() *ToolDefinition {
 					"bindings":       bindings,
 					"chapterContext": chapterContext,
 				},
+				Citations: citations,
 			}, nil
 		},
 	}
@@ -340,6 +404,9 @@ func searchCoursewareDocumentsTool() *ToolDefinition {
 			}
 
 			mapped := make([]ResultCardItem, 0, len(docs))
+			citations := make([]CitationItem, 0, len(docs))
+			cwTargetTab := resolveCitationTargetTab(execCtx.User.Role, "courseware")
+			argChapterID := strArg(args, "chapterId")
 			for _, d := range docs {
 				mapped = append(mapped, ResultCardItem{
 					ID:       d.ID,
@@ -347,6 +414,29 @@ func searchCoursewareDocumentsTool() *ToolDefinition {
 					Subtitle: fmt.Sprintf("%s · %s · %d 字", d.SourceType, d.ParseStatus, d.WordCount),
 					Badge:    d.ParseStatus,
 					Meta:     map[string]any{"r2Key": d.R2Key, "textbookId": d.TextbookID},
+				})
+				docEntityType := "courseware"
+				if strings.EqualFold(strings.TrimSpace(d.SourceType), "textbook") {
+					docEntityType = "textbook"
+				}
+				tbVal := ""
+				if d.TextbookID != nil {
+					tbVal = *d.TextbookID
+				}
+				chVal := argChapterID
+				if d.ChapterID != nil && strings.TrimSpace(*d.ChapterID) != "" {
+					chVal = strings.TrimSpace(*d.ChapterID)
+				}
+				citations = append(citations, CitationItem{
+					EntityType: docEntityType,
+					EntityID:   d.ID,
+					Label:      d.Filename,
+					Sublabel:   fmt.Sprintf("%s · %d 字", d.SourceType, d.WordCount),
+					Snippet:    truncateRunes(d.SummaryText, 120),
+					TargetTab:  cwTargetTab,
+					TextbookID: tbVal,
+					ChapterID:  chVal,
+					ToolName:   "search_courseware_documents",
 				})
 			}
 
@@ -371,6 +461,7 @@ func searchCoursewareDocumentsTool() *ToolDefinition {
 					"documents": docs,
 					"aiContext": aiContext,
 				},
+				Citations: citations,
 			}, nil
 		},
 	}
