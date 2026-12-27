@@ -487,18 +487,51 @@ func (s *AssignmentService) DeleteLessonPlan(ctx context.Context, user *auth.Aut
 
 // ==================== Assignments CRUD & Distribution ====================
 
+func isTimedQuizQuestionsLocked(
+	a repository.AssignmentRecord,
+	user *auth.AuthUser,
+	submissionStatus string,
+	startedAt *time.Time,
+) bool {
+	if user == nil || user.Role != "student" {
+		return false
+	}
+	if a.TimeLimitMinutes == nil || *a.TimeLimitMinutes <= 0 {
+		return false
+	}
+	if startedAt != nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(submissionStatus)) {
+	case "submitted", "late", "graded":
+		return false
+	default:
+		return true
+	}
+}
+
 func (s *AssignmentService) formatAssignmentForUser(
 	a repository.AssignmentRecord,
 	user *auth.AuthUser,
 	submissionStatus string,
 ) map[string]any {
-	return s.formatAssignmentForUserAt(a, user, submissionStatus, time.Now().UTC())
+	return s.formatAssignmentForUserAt(a, user, submissionStatus, nil, time.Now().UTC())
+}
+
+func (s *AssignmentService) formatAssignmentForUserWithAttempt(
+	a repository.AssignmentRecord,
+	user *auth.AuthUser,
+	submissionStatus string,
+	startedAt *time.Time,
+) map[string]any {
+	return s.formatAssignmentForUserAt(a, user, submissionStatus, startedAt, time.Now().UTC())
 }
 
 func (s *AssignmentService) formatAssignmentForUserAt(
 	a repository.AssignmentRecord,
 	user *auth.AuthUser,
 	submissionStatus string,
+	startedAt *time.Time,
 	now time.Time,
 ) map[string]any {
 	if now.IsZero() {
@@ -511,6 +544,9 @@ func (s *AssignmentService) formatAssignmentForUserAt(
 			questions = make([]AssignmentQuestion, 0)
 		}
 	}
+	questionCount := len(questions)
+	questionsLocked := isTimedQuizQuestionsLocked(a, user, submissionStatus, startedAt)
+
 	answerReleasePolicy := NormalizeAnswerReleasePolicy(a.AnswerReleasePolicy)
 	gradeReleasePolicy := NormalizeGradeReleasePolicy(a.GradeReleasePolicy)
 	multiSelectScoring := NormalizeMultiSelectScoring(a.MultiSelectScoring)
@@ -519,12 +555,17 @@ func (s *AssignmentService) formatAssignmentForUserAt(
 		graceSec = DefaultTimeLimitGraceSeconds
 	}
 	answersReleased := true
-	// CRITICAL: Enforce delayed answer release & deterministic shuffling for students!
-	if user.Role == "student" {
-		answersReleased = CanRevealAnswersForStudent(a, submissionStatus, now)
-		questions = StripAnswerKeysForStudent(questions, answersReleased)
-		if a.ShuffleQuestions || a.ShuffleOptions {
-			questions = ShuffleQuestionsForStudent(questions, a.ID, user.ID, a.ShuffleQuestions, a.ShuffleOptions)
+	// CRITICAL: Enforce unstarted timed-quiz masking, delayed answer release & deterministic shuffling for students!
+	if user != nil && user.Role == "student" {
+		if questionsLocked {
+			answersReleased = false
+			questions = make([]AssignmentQuestion, 0)
+		} else {
+			answersReleased = CanRevealAnswersForStudent(a, submissionStatus, now)
+			questions = StripAnswerKeysForStudent(questions, answersReleased)
+			if a.ShuffleQuestions || a.ShuffleOptions {
+				questions = ShuffleQuestionsForStudent(questions, a.ID, user.ID, a.ShuffleQuestions, a.ShuffleOptions)
+			}
 		}
 	}
 
@@ -567,6 +608,8 @@ func (s *AssignmentService) formatAssignmentForUserAt(
 		"status":                  a.Status,
 		"assignmentType":          a.AssignmentType,
 		"questions":               questions,
+		"questionCount":           questionCount,
+		"questionsLocked":         questionsLocked,
 		"rubric":                  rubric,
 		"textbookId":              a.TextbookID,
 		"chapterId":               a.ChapterID,
@@ -733,8 +776,9 @@ func (s *AssignmentService) ListClassAssignments(ctx context.Context, user *auth
 		records = filtered
 	}
 
-	// If student, fetch their submission statuses & grade release statuses for accurate answerKey stripping
+	// If student, fetch their submission statuses, attempt start times & grade release statuses for accurate masking & answerKey stripping
 	subStatusByAsg := make(map[string]string)
+	subStartedAtByAsg := make(map[string]*time.Time)
 	if user.Role == "student" && len(records) > 0 {
 		ids := make([]string, len(records))
 		for i, r := range records {
@@ -742,7 +786,7 @@ func (s *AssignmentService) ListClassAssignments(ctx context.Context, user *auth
 		}
 		sRows, err := s.repo.Pool().Query(
 			ctx,
-			`SELECT assignment_id, status, COALESCE(grade_release_status, 'released'), COALESCE(is_late, FALSE)
+			`SELECT assignment_id, status, COALESCE(grade_release_status, 'released'), COALESCE(is_late, FALSE), started_at
 			 FROM submissions
 			 WHERE student_user_id = $1 AND assignment_id = ANY($2)`,
 			user.ID, ids,
@@ -751,9 +795,11 @@ func (s *AssignmentService) ListClassAssignments(ctx context.Context, user *auth
 			for sRows.Next() {
 				var aid, st, relSt string
 				var isLate bool
-				if sRows.Scan(&aid, &st, &relSt, &isLate) == nil {
+				var startedAt *time.Time
+				if sRows.Scan(&aid, &st, &relSt, &isLate, &startedAt) == nil {
 					effectiveSt, _ := EffectiveStatusForStudentOrParent(st, relSt, isLate)
 					subStatusByAsg[aid] = effectiveSt
+					subStartedAtByAsg[aid] = startedAt
 				}
 			}
 			sRows.Close()
@@ -762,7 +808,11 @@ func (s *AssignmentService) ListClassAssignments(ctx context.Context, user *auth
 
 	out := make([]map[string]any, 0, len(records))
 	for _, rec := range records {
-		item := s.formatAssignmentForUser(rec.record, user, subStatusByAsg[rec.record.ID])
+		startedAt := subStartedAtByAsg[rec.record.ID]
+		item := s.formatAssignmentForUserWithAttempt(rec.record, user, subStatusByAsg[rec.record.ID], startedAt)
+		if user.Role == "student" {
+			item["startedAt"] = repository.FormatISOPtr(startedAt)
+		}
 		totalStudents := rec.totalStudents
 		if targets := parseTargetIDsJSON(rec.record.TargetStudentIDsJSON); len(targets) > 0 {
 			totalStudents = len(targets)
@@ -1744,10 +1794,12 @@ func (s *AssignmentService) StartAssignmentAttempt(ctx context.Context, student 
 		return nil, err
 	}
 	var (
-		subID       string
-		startedAt   time.Time
-		status      string
-		flaggedJSON *string
+		subID              string
+		startedAt          time.Time
+		status             string
+		gradeReleaseStatus string
+		isLate             bool
+		flaggedJSON        *string
 	)
 	err = s.repo.Pool().QueryRow(
 		ctx,
@@ -1755,9 +1807,9 @@ func (s *AssignmentService) StartAssignmentAttempt(ctx context.Context, student 
 		 VALUES ($1, $2, $3, '', 'pending', $4)
 		 ON CONFLICT (assignment_id, student_user_id) DO UPDATE SET
 		   started_at = COALESCE(submissions.started_at, EXCLUDED.started_at)
-		 RETURNING id, COALESCE(started_at, $4), status, flagged_question_ids_json`,
+		 RETURNING id, COALESCE(started_at, $4), status, COALESCE(grade_release_status, 'released'), COALESCE(is_late, FALSE), flagged_question_ids_json`,
 		auth.NewID("sub", 10), assignmentID, student.ID, now,
-	).Scan(&subID, &startedAt, &status, &flaggedJSON)
+	).Scan(&subID, &startedAt, &status, &gradeReleaseStatus, &isLate, &flaggedJSON)
 	if err != nil {
 		return nil, apierror.Internal("Failed to start assignment attempt")
 	}
@@ -1775,6 +1827,8 @@ func (s *AssignmentService) StartAssignmentAttempt(ctx context.Context, student 
 		exp := repository.FormatISO(startedAt.Add(time.Duration(*rec.TimeLimitMinutes) * time.Minute))
 		expiresAt = &exp
 	}
+	effectiveStatus, _ := EffectiveStatusForStudentOrParent(status, gradeReleaseStatus, isLate)
+	unlockedPayload := s.formatAssignmentForUserAt(*rec, student, effectiveStatus, &startedAt, now)
 	return map[string]any{
 		"submissionId":       subID,
 		"assignmentId":       assignmentID,
@@ -1785,6 +1839,9 @@ func (s *AssignmentService) StartAssignmentAttempt(ctx context.Context, student 
 		"timeLimitMinutes":   rec.TimeLimitMinutes,
 		"flaggedQuestionIds": flagged,
 		"status":             status,
+		"questions":          unlockedPayload["questions"],
+		"questionCount":      unlockedPayload["questionCount"],
+		"questionsLocked":    unlockedPayload["questionsLocked"],
 	}, nil
 }
 
@@ -3237,7 +3294,7 @@ func (s *AssignmentService) BuildStudentAssignmentItem(p StudentAssignmentRowPar
 		now = time.Now().UTC()
 	}
 
-	item := s.formatAssignmentForUserAt(p.Assignment, p.Student, st, now)
+	item := s.formatAssignmentForUserAt(p.Assignment, p.Student, st, p.StartedAt, now)
 	item["serverNow"] = repository.FormatISO(now)
 	item["className"] = p.ClassName
 	item["classNameEn"] = p.ClassNameEn

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"regexp"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/jackc/pgx/v5"
@@ -42,6 +43,10 @@ type MinorSafetyResult struct {
 const (
 	// ErrCodeExamInProgressAILocked 表示学生处于限时测验倒计时期间，禁止调用 AI 辅导与全局 Agent。
 	ErrCodeExamInProgressAILocked = "EXAM_IN_PROGRESS_AI_LOCKED"
+	// ErrCodeExamLockCheckUnavailable 表示考试 AI 锁状态校验异常或超时，按 Fail-Closed 策略拒绝放行。
+	ErrCodeExamLockCheckUnavailable = "EXAM_LOCK_CHECK_UNAVAILABLE"
+
+	examLockCheckTimeout = 2 * time.Second
 
 	// legacyGuardrailPrefix is the predictable prefix used by downstream layers.
 	// Clients must never be able to spoof it to short-circuit server guardrails.
@@ -629,9 +634,15 @@ func CheckStudentActiveTimedQuizLock(ctx context.Context, pool *pgxpool.Pool, us
 	if pool == nil {
 		return nil
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	queryCtx, cancel := context.WithTimeout(ctx, examLockCheckTimeout)
+	defer cancel()
+
 	var assignmentID string
 	err := pool.QueryRow(
-		ctx,
+		queryCtx,
 		`SELECT a.id
 		 FROM submissions s
 		 JOIN assignments a ON a.id = s.assignment_id
@@ -651,11 +662,14 @@ func CheckStudentActiveTimedQuizLock(ctx context.Context, pool *pgxpool.Pool, us
 		return nil
 	}
 	if err != nil {
-		slog.WarnContext(ctx, "exam_lock_check_query_failed",
+		timedOut := errors.Is(err, context.DeadlineExceeded) || errors.Is(queryCtx.Err(), context.DeadlineExceeded)
+		slog.ErrorContext(ctx, "exam_lock_check_query_failed",
 			slog.String("user_id", user.ID),
+			slog.Bool("timed_out", timedOut),
 			slog.String("error", err.Error()),
 		)
-		return nil
+		logGuardrailAudit(ctx, user.ID, user.Role, SafetyCategoryAnswerLeak, "block_exam_lock_check_unavailable", ErrCodeExamLockCheckUnavailable)
+		return apierror.ServiceUnavailable(ErrCodeExamLockCheckUnavailable, "考试防作弊锁状态校验暂不可用，请稍后重试。")
 	}
 	logGuardrailAudit(ctx, user.ID, user.Role, SafetyCategoryAnswerLeak, "block_exam_in_progress_ai", ErrCodeExamInProgressAILocked)
 	return apierror.Forbidden(ErrCodeExamInProgressAILocked, "限时测验进行中，AI 助手已锁定。请先完成并提交测验后再使用 AI 辅导。")
