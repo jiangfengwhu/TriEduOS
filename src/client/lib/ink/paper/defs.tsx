@@ -2,12 +2,22 @@
 
 import * as React from "react"
 
+import { useInkTextureSchedule, useIdleReady } from "@/lib/ink/react/idle"
 import { svgPatternDefs, type PaperTileName } from "@/lib/ink/textures"
 
 export const PAPER_DEF_TILES: readonly PaperTileName[] = ["fibre", "relief", "slip", "kraft", "cloud"]
 
-export function PaperDefs({ tiles = PAPER_DEF_TILES }: { tiles?: readonly PaperTileName[] }) {
-  const html = React.useMemo(() => svgPatternDefs({ tiles }), [tiles])
+export function PaperDefs({
+  tiles = PAPER_DEF_TILES,
+  defer = false,
+}: {
+  tiles?: readonly PaperTileName[]
+  defer?: boolean
+}) {
+  const schedule = useInkTextureSchedule()
+  const idleReady = useIdleReady(defer, !schedule.ready)
+  const html = React.useMemo(() => (idleReady ? svgPatternDefs({ tiles }) : ""), [idleReady, tiles])
+  if (!idleReady) return null
   return (
     <svg data-ll-paper-defs="" width={0} height={0} style={{ position: "absolute" }} aria-hidden="true" focusable="false">
       <defs dangerouslySetInnerHTML={{ __html: html }} />

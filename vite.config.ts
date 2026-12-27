@@ -65,13 +65,6 @@ export function resolveBuildSourcemap(
 }
 
 export function resolveManualChunk(id: string): string | undefined {
-  if (
-    id.includes("/src/client/lib/ink/textures.generated") ||
-    id.includes("/src/client/lib/ink/textures-paper.generated") ||
-    id.includes("/src/client/lib/ink/typography-tiles.generated")
-  ) {
-    return "ink-textures";
-  }
   if (id.includes("/src/client/i18n/dictionaries/zh-CN")) {
     return "i18n-zh";
   }
@@ -83,15 +76,27 @@ export function resolveManualChunk(id: string): string | undefined {
     id.includes("node_modules/tiny-invariant/") ||
     id.includes("node_modules/clsx/") ||
     id.includes("node_modules/tailwind-merge/") ||
-    id.includes("node_modules/class-variance-authority/")
+    id.includes("node_modules/class-variance-authority/") ||
+    id.includes("node_modules/@radix-ui/react-slot/") ||
+    id.includes("node_modules/@radix-ui/react-compose-refs/") ||
+    id.includes("node_modules/@radix-ui/utils/")
   ) {
     return "react-vendor";
   }
-  if (id.includes("node_modules/radix-ui/") || id.includes("node_modules/@radix-ui/") || id.includes("node_modules/@floating-ui/")) {
+  if (
+    id.includes("node_modules/@radix-ui/") ||
+    id.includes("node_modules/@floating-ui/")
+  ) {
     return "vendor-radix";
   }
-  if (id.includes("node_modules/cmdk/") || id.includes("node_modules/sonner/") || id.includes("node_modules/vaul/")) {
-    return "vendor-ui";
+  if (id.includes("node_modules/cmdk/")) {
+    return "vendor-cmdk";
+  }
+  if (id.includes("node_modules/sonner/")) {
+    return "vendor-sonner";
+  }
+  if (id.includes("node_modules/vaul/")) {
+    return "vendor-vaul";
   }
   if (id.includes("node_modules/lucide-react/")) {
     return "icons-vendor";

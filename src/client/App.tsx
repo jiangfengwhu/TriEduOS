@@ -51,12 +51,15 @@ import { Desk } from "@/components/ui/desk";
 import { Paper } from "@/components/ui/paper";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Toaster, toast } from "@/components/ui/sonner";
-import { AppShell, type ShellCommandGroup, type ShellNavItem } from "@/features/shell/AppShell";
+import type { ShellCommandGroup, ShellNavItem } from "@/features/shell/types";
 import {
   AGENT_WORKSPACE_ACTION_EVENT,
   type AgentWorkspaceActionEventDetail,
 } from "@/features/agent/GlobalAssistantContext";
 
+const AppShell = lazy(() =>
+  import("@/features/shell/AppShell").then((m) => ({ default: m.AppShell })),
+);
 const AuthScreen = lazy(() =>
   import("@/features/auth/AuthScreen").then((m) => ({ default: m.AuthScreen })),
 );
@@ -69,6 +72,18 @@ const StudentWorkbench = lazy(() =>
 const ParentWorkbench = lazy(() =>
   import("@/features/workspaces/ParentWorkbench").then((m) => ({ default: m.ParentWorkbench })),
 );
+
+function ShellFallback() {
+  return (
+    <Desk as="main" seed="shell-boot-desk" className="flex min-h-svh items-center justify-center p-6">
+      <Paper stock="paper" seed="shell-boot-paper" className="w-full max-w-md space-y-4 p-6">
+        <Skeleton className="h-7 w-48" />
+        <Skeleton className="h-4 w-full" />
+        <Skeleton className="h-4 w-3/4" />
+      </Paper>
+    </Desk>
+  );
+}
 
 function WorkbenchFallback() {
   return (
@@ -505,7 +520,13 @@ function AppContent() {
   }, []);
 
   return (
-    <InkProvider defs textures density={density === "default" ? "comfortable" : density}>
+    <InkProvider
+      defs
+      textures
+      deferTextures
+      suspendTextures={booting}
+      density={density === "default" ? "comfortable" : density}
+    >
       <SandboxProvider isSandbox={isSandbox} onUpgradeToAuth={handleUpgradeToAuth}>
         {booting ? (
           <Desk as="main" seed="boot-desk" className="flex min-h-svh items-center justify-center p-6">
@@ -536,81 +557,83 @@ function AppContent() {
             </Suspense>
           </ErrorBoundary>
         ) : (
-          <AppShell
-            user={user}
-            role={role}
-            schoolName={workspace?.school.name ?? "三元示范学校"}
-            navItems={navItems}
-            activeTab={activeTab}
-            onSelectTab={setActiveTab}
-            savedAccounts={savedAccounts}
-            onSwitchAccount={handleSwitchAccountSync}
-            onRemoveSavedAccount={handleRemoveSavedAccountSync}
-            onSwitchSandboxRole={isSandbox ? handleSwitchSandboxRoleSync : undefined}
-            onLogout={handleLogoutSync}
-            onLogoutAll={handleLogoutAllSync}
-            onRefresh={handleRefreshCurrentWorkspace}
-            isRefreshing={loadingWorkspace}
-            commandGroups={role === "teacher" ? teacherCommandGroups : undefined}
-          >
-            <Suspense fallback={<WorkbenchFallback />}>
-              {role === "student" ? (
-                <ErrorBoundary
-                  scope="student-workbench"
-                  variant="section"
-                  title="学生工作台渲染异常"
-                  resetKeys={[user.id, role, activeTab]}
-                  onReset={handleRefreshCurrentWorkspace}
-                  onGoHome={handleGoHome}
-                >
-                  <StudentWorkbench
-                    key={user.id}
-                    workspace={workspace}
-                    activeTab={activeTab}
-                    onSelectTab={setActiveTab}
-                    onRefreshWorkspace={handleRefreshCurrentWorkspace}
-                    notificationFocus={notificationFocus}
-                    onClearNotificationFocus={handleClearNotificationFocus}
-                  />
-                </ErrorBoundary>
-              ) : role === "parent" ? (
-                <ErrorBoundary
-                  scope="parent-workbench"
-                  variant="section"
-                  title="家长工作台渲染异常"
-                  resetKeys={[user.id, role, activeTab]}
-                  onReset={handleRefreshCurrentWorkspace}
-                  onGoHome={handleGoHome}
-                >
-                  <ParentWorkbench
-                    key={user.id}
-                    workspace={workspace}
-                    activeTab={activeTab}
-                    onSelectTab={setActiveTab}
-                    onRefreshWorkspace={handleRefreshCurrentWorkspace}
-                  />
-                </ErrorBoundary>
-              ) : (
-                <ErrorBoundary
-                  scope="teacher-workbench"
-                  variant="section"
-                  title="教师工作台渲染异常"
-                  resetKeys={[user.id, role, activeTab]}
-                  onReset={handleRefreshCurrentWorkspace}
-                  onGoHome={handleGoHome}
-                >
-                  <TeacherWorkbench
-                    key={user.id}
-                    workspace={workspace}
-                    activeTab={activeTab}
-                    onSelectTab={setActiveTab}
-                    onRefreshWorkspace={handleRefreshCurrentWorkspace}
-                    onCommandGroupsChange={setTeacherCommandGroups}
-                  />
-                </ErrorBoundary>
-              )}
-            </Suspense>
-          </AppShell>
+          <Suspense fallback={<ShellFallback />}>
+            <AppShell
+              user={user}
+              role={role}
+              schoolName={workspace?.school.name ?? "三元示范学校"}
+              navItems={navItems}
+              activeTab={activeTab}
+              onSelectTab={setActiveTab}
+              savedAccounts={savedAccounts}
+              onSwitchAccount={handleSwitchAccountSync}
+              onRemoveSavedAccount={handleRemoveSavedAccountSync}
+              onSwitchSandboxRole={isSandbox ? handleSwitchSandboxRoleSync : undefined}
+              onLogout={handleLogoutSync}
+              onLogoutAll={handleLogoutAllSync}
+              onRefresh={handleRefreshCurrentWorkspace}
+              isRefreshing={loadingWorkspace}
+              commandGroups={role === "teacher" ? teacherCommandGroups : undefined}
+            >
+              <Suspense fallback={<WorkbenchFallback />}>
+                {role === "student" ? (
+                  <ErrorBoundary
+                    scope="student-workbench"
+                    variant="section"
+                    title="学生工作台渲染异常"
+                    resetKeys={[user.id, role, activeTab]}
+                    onReset={handleRefreshCurrentWorkspace}
+                    onGoHome={handleGoHome}
+                  >
+                    <StudentWorkbench
+                      key={user.id}
+                      workspace={workspace}
+                      activeTab={activeTab}
+                      onSelectTab={setActiveTab}
+                      onRefreshWorkspace={handleRefreshCurrentWorkspace}
+                      notificationFocus={notificationFocus}
+                      onClearNotificationFocus={handleClearNotificationFocus}
+                    />
+                  </ErrorBoundary>
+                ) : role === "parent" ? (
+                  <ErrorBoundary
+                    scope="parent-workbench"
+                    variant="section"
+                    title="家长工作台渲染异常"
+                    resetKeys={[user.id, role, activeTab]}
+                    onReset={handleRefreshCurrentWorkspace}
+                    onGoHome={handleGoHome}
+                  >
+                    <ParentWorkbench
+                      key={user.id}
+                      workspace={workspace}
+                      activeTab={activeTab}
+                      onSelectTab={setActiveTab}
+                      onRefreshWorkspace={handleRefreshCurrentWorkspace}
+                    />
+                  </ErrorBoundary>
+                ) : (
+                  <ErrorBoundary
+                    scope="teacher-workbench"
+                    variant="section"
+                    title="教师工作台渲染异常"
+                    resetKeys={[user.id, role, activeTab]}
+                    onReset={handleRefreshCurrentWorkspace}
+                    onGoHome={handleGoHome}
+                  >
+                    <TeacherWorkbench
+                      key={user.id}
+                      workspace={workspace}
+                      activeTab={activeTab}
+                      onSelectTab={setActiveTab}
+                      onRefreshWorkspace={handleRefreshCurrentWorkspace}
+                      onCommandGroupsChange={setTeacherCommandGroups}
+                    />
+                  </ErrorBoundary>
+                )}
+              </Suspense>
+            </AppShell>
+          </Suspense>
         )}
         <Toaster position="bottom-right" />
       </SandboxProvider>
