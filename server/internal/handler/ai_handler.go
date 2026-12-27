@@ -33,9 +33,10 @@ const (
 
 type AIHandler struct {
 	baseHandler
-	svc               *service.AIService
-	schoolSettingsSvc *service.SchoolAISettingsService
-	meteringStore     repository.AIMeteringStore
+	svc                   *service.AIService
+	schoolSettingsSvc     *service.SchoolAISettingsService
+	customInstructionsSvc *service.AICustomInstructionsService
+	meteringStore         repository.AIMeteringStore
 	meteringSvc       *service.AIMeteringService
 	now               func() time.Time
 	testLimiter       atomic.Pointer[middleware.BoundedRateLimiter]
@@ -78,6 +79,14 @@ func (h *AIHandler) SetSchoolSettingsService(svc *service.SchoolAISettingsServic
 		return
 	}
 	h.schoolSettingsSvc = svc
+}
+
+// SetCustomInstructionsService 注入个人与班级自定义教学指令及斜杠提示词模板服务。
+func (h *AIHandler) SetCustomInstructionsService(svc *service.AICustomInstructionsService) {
+	if h == nil {
+		return
+	}
+	h.customInstructionsSvc = svc
 }
 
 func setAIObservabilityHeaders(c *gin.Context, provider, model string, degraded bool) {
@@ -349,6 +358,18 @@ func (h *AIHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.POST("/ai/test", quotaRoles, h.rateLimitMiddleware(&h.testLimiter), h.governMiddleware("ai.test"), h.testConnection)
 	api.POST("/ai/chat", requireAuth, h.rateLimitMiddleware(&h.chatLimiter), h.governMiddleware("ai.chat"), h.chat)
 	api.POST("/ai/inline-polish", teacherOrAdmin, h.rateLimitMiddleware(&h.chatLimiter), h.governMiddleware("ai.inline_polish"), h.inlinePolish)
+
+	// Custom AI Instructions (user & class scope) & Custom Slash Prompt Templates
+	api.GET("/ai/instructions", requireAuth, h.listCustomInstructions)
+	api.PUT("/ai/instructions/personal", requireAuth, h.upsertPersonalInstruction)
+	api.DELETE("/ai/instructions/personal", requireAuth, h.deletePersonalInstruction)
+	api.PUT("/ai/instructions/classes/:classId", teacherOrAdmin, h.upsertClassInstruction)
+	api.DELETE("/ai/instructions/classes/:classId", teacherOrAdmin, h.deleteClassInstruction)
+	api.GET("/ai/prompt-templates", requireAuth, h.listPromptTemplates)
+	api.POST("/ai/prompt-templates", requireAuth, h.createPromptTemplate)
+	api.PUT("/ai/prompt-templates/:id", requireAuth, h.updatePromptTemplate)
+	api.DELETE("/ai/prompt-templates/:id", requireAuth, h.deletePromptTemplate)
+	api.POST("/ai/prompt-templates/:id/use", requireAuth, h.recordPromptTemplateUse)
 
 	// Teacher AI endpoints
 	api.POST("/teacher/lesson-plans/generate", teacherOrAdmin, h.governMiddleware("teacher.lesson_plan"), h.generateLessonPlan)

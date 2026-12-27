@@ -2613,6 +2613,12 @@ func isWorkspaceContextSystemMessage(content string) bool {
 		strings.HasPrefix(trimmed, "[Workspace Context]")
 }
 
+func isCustomInstructionsSystemMessage(content string) bool {
+	trimmed := strings.TrimSpace(content)
+	return strings.HasPrefix(trimmed, "[TriEduOS 个性化教学指令]") ||
+		strings.HasPrefix(trimmed, "[TriEduOS Custom Instructions]")
+}
+
 func injectK12SystemPrompt(messages []Message, role, locale string) []Message {
 	// Idempotency: avoid duplicating the leading guardrail across multi-step ChatWithToolsStream turns.
 	if len(messages) > 0 && messages[0].Role == "system" && strings.HasPrefix(messages[0].Content, k12GuardrailMarker) {
@@ -2621,7 +2627,7 @@ func injectK12SystemPrompt(messages []Message, role, locale string) []Message {
 
 	hasNonContextSystem := false
 	for _, m := range messages {
-		if m.Role == "system" && !isWorkspaceContextSystemMessage(m.Content) {
+		if m.Role == "system" && !isWorkspaceContextSystemMessage(m.Content) && !isCustomInstructionsSystemMessage(m.Content) {
 			hasNonContextSystem = true
 			break
 		}

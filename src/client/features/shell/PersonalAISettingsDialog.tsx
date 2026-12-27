@@ -8,10 +8,12 @@ import {
   KeyRound,
   Lock,
   Send,
+  SlidersHorizontal,
   Sparkles,
 } from "lucide-react";
 import type { AIProviderId, UserRole } from "@shared/types";
 import {
+  consumePendingAISettingsTab,
   fetchMyAIQuota,
   loadClientAISettings,
   saveClientAISettings,
@@ -20,6 +22,7 @@ import {
   type MyAIQuotaResponse,
   type QuotaExpansionRequestItem,
 } from "@/api";
+import { AIInstructionsAndPromptsTab } from "./AIInstructionsAndPromptsTab";
 import { useIsSandbox } from "@/core";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -107,6 +110,7 @@ export function PersonalAISettingsDialog({
   const [testing, setTesting] = useState(false);
   const [quota, setQuota] = useState<MyAIQuotaResponse | null>(null);
   const [showTeacherByok, setShowTeacherByok] = useState(userRole === "admin");
+  const [activeTab, setActiveTab] = useState<"quota" | "instructions">("quota");
 
   // 扩容申请状态
   const [expansionReason, setExpansionReason] = useState("");
@@ -115,6 +119,8 @@ export function PersonalAISettingsDialog({
 
   useEffect(() => {
     if (!open) return;
+    const requestedTab = consumePendingAISettingsTab();
+    setActiveTab(requestedTab === "instructions" ? "instructions" : "quota");
     setShowTeacherByok(userRole === "admin");
     setExpansionReason("");
 
@@ -238,21 +244,65 @@ export function PersonalAISettingsDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg" data-testid="personal-ai-settings-dialog">
+      <DialogContent
+        className="max-h-[88vh] overflow-y-auto sm:max-w-2xl"
+        data-testid="personal-ai-settings-dialog"
+      >
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 font-hand text-xl">
             <Bot className="size-5 text-ink-you" />
             <span>
-              {isStudentOrParent ? "学校 AI 额度与扩容申请" : "个人 AI 配额与模型设置"}
+              {isStudentOrParent ? "学校 AI 额度与个性化设置" : "个人 AI 配额、指令与提示词"}
             </span>
           </DialogTitle>
           <DialogDescription>
             {isStudentOrParent
-              ? "查看今日学校为您分配的 AI 学习与辅导额度；额度不足时可一键向学校管理员申请扩容。"
-              : "查看所属学校套餐与今日平台 AI 配额；可一键向管理员申请扩容，或按需配置本机浏览器隔离的个人密钥。"}
+              ? "查看今日学校 AI 额度、申请扩容，或配置个人学习偏好与自定义 / 快捷提示词。"
+              : "查看所属学校套餐与今日 AI 配额，配置个人与班级级教学人设、自定义 / 提示词库或个人密钥。"}
           </DialogDescription>
         </DialogHeader>
 
+        {/* 页签切换：配额与模型 / 指令与提示词 */}
+        <div
+          className="flex items-center gap-1.5 rounded-sm border border-line-soft bg-paper-shade/40 p-1"
+          role="tablist"
+          aria-label="AI 设置页签"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "quota"}
+            data-testid="ai-dialog-tab-quota"
+            onClick={() => setActiveTab("quota")}
+            className={
+              activeTab === "quota"
+                ? "flex flex-1 items-center justify-center gap-1.5 rounded-sm bg-paper px-3 py-1.5 text-xs font-medium text-ink shadow-xs"
+                : "flex flex-1 items-center justify-center gap-1.5 rounded-sm px-3 py-1.5 text-xs text-ink-muted hover:text-ink"
+            }
+          >
+            <Sparkles className="size-3.5" />
+            <span>配额与模型</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "instructions"}
+            data-testid="ai-dialog-tab-instructions"
+            onClick={() => setActiveTab("instructions")}
+            className={
+              activeTab === "instructions"
+                ? "flex flex-1 items-center justify-center gap-1.5 rounded-sm bg-paper px-3 py-1.5 text-xs font-medium text-ink shadow-xs"
+                : "flex flex-1 items-center justify-center gap-1.5 rounded-sm px-3 py-1.5 text-xs text-ink-muted hover:text-ink"
+            }
+          >
+            <SlidersHorizontal className="size-3.5" />
+            <span>指令与提示词</span>
+          </button>
+        </div>
+
+        {activeTab === "instructions" ? (
+          <AIInstructionsAndPromptsTab userRole={userRole} isSandbox={isSandbox} />
+        ) : (
         <div className="space-y-4">
           {/* 全角色透明额度进度条与所属学校套餐 */}
           <div
@@ -470,12 +520,13 @@ export function PersonalAISettingsDialog({
             </div>
           ) : null}
         </div>
+        )}
 
         <DialogFooter>
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
-            {isStudentOrParent ? "返回继续学习" : "取消"}
+            {activeTab === "instructions" ? "关闭" : isStudentOrParent ? "返回继续学习" : "取消"}
           </Button>
-          {canUseByok && showTeacherByok ? (
+          {activeTab === "quota" && canUseByok && showTeacherByok ? (
             <Button type="button" onClick={handleSave}>
               <CheckCircle2 className="size-4" />
               <span>保存个人配置</span>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -10,9 +10,11 @@ import {
   Lock,
   PanelRightClose,
   Pencil,
+  Pin,
   RefreshCw,
   RotateCcw,
   Send,
+  SlidersHorizontal,
   Sparkles,
 } from "lucide-react";
 import type {
@@ -32,18 +34,22 @@ import {
   EXAM_LOCK_ERROR_MESSAGES,
 } from "@shared/error-codes";
 import {
+  AI_CUSTOM_PROMPTS_UPDATED_EVENT,
   cancelAgentRunApi,
   createAgentRunApi,
   createAgentSessionApi,
   fetchAgentRunDetailApi,
   fetchAgentSessionDetailApi,
+  fetchAIPromptTemplates,
   getActiveProviderRequestConfig,
   invokeAgentCardToolApi,
   listAgentSessionsApi,
   loadClientAISettings,
   openAISettingsModal,
+  recordAIPromptTemplateUse,
   streamAgentRunEventsApi,
   submitQuotaExpansionRequest,
+  type AIPromptTemplateItem,
 } from "@/api";
 import { StreamAIChatError, streamContextualAIChat, useIsSandbox } from "@/core";
 import {
@@ -54,6 +60,11 @@ import {
   type AgentMarkdownRound,
 } from "@/lib/agent-markdown-export";
 import { isRunActiveStatus } from "@/lib/agent-store";
+import {
+  formatSlashCommandDisplay,
+  mergeSlashCommands,
+  type SlashCommandItem,
+} from "@/lib/composer-commands";
 import { Badge } from "@/components/ui/badge";
 import { Bubble, BubbleContent, BubbleGroup } from "@/components/ui/bubble";
 import { Button } from "@/components/ui/button";
@@ -70,8 +81,11 @@ import {
   PromptInputBody,
   PromptInputFooter,
   PromptInputSubmit,
+  PromptInputSuggestion,
+  PromptInputSuggestions,
   PromptInputTextarea,
   PromptInputTools,
+  type PromptInputActiveTrigger,
 } from "@/components/ui/prompt-input";
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
@@ -359,6 +373,8 @@ export function GlobalPersonalAssistant({
   const [exportingSessionId, setExportingSessionId] = useState<string | null>(null);
   const [highlightedRunId, setHighlightedRunId] = useState<string | null>(null);
   const [highlightedActionId, setHighlightedActionId] = useState<string | null>(null);
+  const [customTemplates, setCustomTemplates] = useState<AIPromptTemplateItem[]>([]);
+  const [slashTrigger, setSlashTrigger] = useState<PromptInputActiveTrigger | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -448,6 +464,72 @@ export function GlobalPersonalAssistant({
   const openByokRecovery = useCallback(() => {
     openAISettingsModal("personal");
   }, []);
+
+  const openInstructionsManager = useCallback(() => {
+    openAISettingsModal("instructions");
+  }, []);
+
+  // 加载用户自定义 / 提示词模板，并监听模板库更新事件实时同步
+  const loadCustomTemplates = useCallback(async () => {
+    if (isSandbox) {
+      setCustomTemplates([]);
+      return;
+    }
+    try {
+      const res = await fetchAIPromptTemplates();
+      setCustomTemplates(res.items ?? []);
+    } catch {
+      // 容忍接口失败，静默降级至内置 SLASH_COMMANDS
+    }
+  }, [isSandbox]);
+
+  useEffect(() => {
+    if (!open) return;
+    void loadCustomTemplates();
+  }, [open, userId, role, loadCustomTemplates]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handler = () => {
+      void loadCustomTemplates();
+    };
+    window.addEventListener(AI_CUSTOM_PROMPTS_UPDATED_EVENT, handler);
+    return () => window.removeEventListener(AI_CUSTOM_PROMPTS_UPDATED_EVENT, handler);
+  }, [loadCustomTemplates]);
+
+  const mergedSlashCommands = useMemo(
+    () => mergeSlashCommands(role, locale, slashTrigger?.query ?? "", customTemplates),
+    [role, locale, slashTrigger?.query, customTemplates],
+  );
+  const customSlashCommands = useMemo(
+    () => mergedSlashCommands.filter((cmd) => cmd.source === "custom"),
+    [mergedSlashCommands],
+  );
+  const builtinSlashCommands = useMemo(
+    () => mergedSlashCommands.filter((cmd) => cmd.source !== "custom"),
+    [mergedSlashCommands],
+  );
+
+  const handleSelectSlashCommand = useCallback(
+    (cmd: SlashCommandItem) => {
+      const tplText = locale === "en" ? cmd.templateEn : cmd.templateZh;
+      if (slashTrigger) {
+        const before = draft.slice(0, slashTrigger.from);
+        const after = draft.slice(slashTrigger.to);
+        setDraft(`${before}${tplText}${after}`);
+      } else {
+        setDraft(tplText);
+      }
+      setSlashTrigger(null);
+      if (cmd.source === "custom" && cmd.templateId && !isSandbox) {
+        void recordAIPromptTemplateUse(cmd.templateId).catch(() => {});
+      }
+      requestAnimationFrame(() => {
+        textareaRef.current?.focus();
+      });
+    },
+    [draft, isSandbox, locale, slashTrigger],
+  );
 
   const handleRequestQuotaExpansion = useCallback(async () => {
     if (isSandbox) {
@@ -2208,10 +2290,103 @@ export function GlobalPersonalAssistant({
           status={status}
           onStop={handleStop}
           onSubmit={(val) => void handleSend(val)}
+          triggers={["/"]}
+          onTriggerChange={(t) => setSlashTrigger(t?.char === "/" ? t : null)}
           stock="paper"
           seed={`global-prompt-input-${role}`}
           className="w-full"
         >
+          <PromptInputSuggestions trigger="/" data-testid="assistant-slash-popover">
+            {customSlashCommands.length > 0 ? (
+              <div className="space-y-0.5 pb-1" data-testid="assistant-slash-my-templates">
+                <div className="px-2.5 py-1 text-xs font-medium text-ink-muted">
+                  {locale === "en" ? "My Templates" : "我的模板"}
+                </div>
+                {customSlashCommands.map((cmd) => (
+                  <PromptInputSuggestion
+                    key={cmd.id}
+                    onSelect={() => handleSelectSlashCommand(cmd)}
+                    data-testid={`slash-cmd-${cmd.id}`}
+                    className="flex-col items-start gap-0.5 rounded-sm py-1.5"
+                  >
+                    <div className="flex w-full items-center justify-between gap-2">
+                      <span className="font-mono text-xs font-semibold text-ink">
+                        {formatSlashCommandDisplay(cmd, locale)}
+                      </span>
+                      <div className="flex items-center gap-1">
+                        {cmd.isPinned ? (
+                          <span className="inline-flex items-center gap-0.5 rounded bg-paper-shade px-1.5 py-0.5 text-xs font-medium text-ink">
+                            <Pin className="size-2.5" />
+                            {locale === "en" ? "Pinned" : "置顶"}
+                          </span>
+                        ) : null}
+                        <span className="text-xs font-medium text-ink">
+                          {locale === "en" ? cmd.labelEn : cmd.labelZh}
+                        </span>
+                      </div>
+                    </div>
+                    <span className="line-clamp-1 text-xs text-ink-muted">
+                      {locale === "en" ? cmd.descriptionEn : cmd.descriptionZh}
+                    </span>
+                  </PromptInputSuggestion>
+                ))}
+              </div>
+            ) : null}
+
+            {builtinSlashCommands.length > 0 ? (
+              <div className="space-y-0.5" data-testid="assistant-slash-builtin-commands">
+                <div className="px-2.5 py-1 text-xs font-medium text-ink-muted">
+                  {locale === "en" ? "Built-in Commands" : "内置指令"}
+                </div>
+                {builtinSlashCommands.map((cmd) => (
+                  <PromptInputSuggestion
+                    key={cmd.id}
+                    onSelect={() => handleSelectSlashCommand(cmd)}
+                    data-testid={`slash-cmd-${cmd.id}`}
+                    className="flex-col items-start gap-0.5 rounded-sm py-1.5"
+                  >
+                    <div className="flex w-full items-center justify-between gap-2">
+                      <span className="font-mono text-xs font-semibold text-ink">
+                        {formatSlashCommandDisplay(cmd, locale)}
+                      </span>
+                      <span className="text-xs font-medium text-ink">
+                        {locale === "en" ? cmd.labelEn : cmd.labelZh}
+                      </span>
+                    </div>
+                    <span className="line-clamp-1 text-xs text-ink-muted">
+                      {locale === "en" ? cmd.descriptionEn : cmd.descriptionZh}
+                    </span>
+                  </PromptInputSuggestion>
+                ))}
+              </div>
+            ) : null}
+
+            {mergedSlashCommands.length === 0 ? (
+              <div className="px-3 py-2 text-xs text-ink-muted">
+                {locale === "en"
+                  ? "No matching slash commands. Create a custom template below."
+                  : "未找到匹配的斜杠指令，可点击下方按钮新建自定义模板。"}
+              </div>
+            ) : null}
+
+            <div className="mt-1 border-t border-line-soft pt-1">
+              <button
+                type="button"
+                className="flex w-full items-center gap-1.5 rounded-sm px-2.5 py-1.5 text-left text-xs font-medium text-ink-you hover:bg-paper-shade/60"
+                data-testid="assistant-slash-manage-btn"
+                onClick={() => {
+                  setSlashTrigger(null);
+                  openInstructionsManager();
+                }}
+              >
+                <SlidersHorizontal className="size-3.5" />
+                <span>
+                  {locale === "en" ? "Manage Instructions & Prompts" : "管理指令与模板"}
+                </span>
+              </button>
+            </div>
+          </PromptInputSuggestions>
+
           <PromptInputBody>
             <PromptInputTextarea
               ref={textareaRef}
@@ -2219,17 +2394,28 @@ export function GlobalPersonalAssistant({
               placeholder={
                 isExamLocked
                   ? "限时测验进行中，交卷后恢复提问..."
-                  : `结合「${sectionLabel}」向全局个人助手提问（Enter 发送）...`
+                  : `结合「${sectionLabel}」向全局个人助手提问（输入 / 调用模板，Enter 发送）...`
               }
               aria-label="向全局个人助手提问"
             />
           </PromptInputBody>
           <PromptInputFooter>
             <PromptInputTools>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-6 gap-1 px-1.5 text-xs text-ink-muted hover:text-ink"
+                data-testid="assistant-manage-instructions-btn"
+                onClick={openInstructionsManager}
+              >
+                <SlidersHorizontal className="size-3" />
+                <span>{locale === "en" ? "Instructions" : "指令与模板"}</span>
+              </Button>
               <span className="text-xs text-ink-muted">
                 {role === "student"
-                  ? "跨页助手 · 深度导学请前往「苏格拉底助教」"
-                  : "跨页连续会话 · ⌘J 随时呼出或收起"}
+                  ? "跨页助手 · 输入 / 唤起模板"
+                  : "跨页连续会话 · 输入 / 唤起模板 · ⌘J 呼出"}
               </span>
             </PromptInputTools>
             <PromptInputSubmit disabled={isExamLocked} />

@@ -65,6 +65,7 @@ type AIService struct {
 	tutorReviewStore      TutorReviewStore
 	textbookRAGStore      TextbookRAGStore
 	classMistakesProvider ClassMistakesAnalyticsProvider
+	customInstructionsSvc *AICustomInstructionsService
 
 	// Optional hooks for deterministic unit testing without PostgreSQL.
 	persistTutorMessagesFn       func(ctx context.Context, studentID, sessionID, userContent, assistantContent string, hintLevel int, provider, model string) (repository.TutorSessionItem, repository.TutorMessageItem, repository.TutorMessageItem, error)
@@ -110,6 +111,14 @@ func (s *AIService) SetClassMistakesAnalyticsProvider(provider ClassMistakesAnal
 		return
 	}
 	s.classMistakesProvider = provider
+}
+
+// SetCustomInstructionsService 注入个人与班级自定义教学指令服务，用于通用对话自动注入安全清洗后的偏好段落。
+func (s *AIService) SetCustomInstructionsService(svc *AICustomInstructionsService) {
+	if s == nil {
+		return
+	}
+	s.customInstructionsSvc = svc
 }
 
 // SetTutorReviewStore overrides the tutor review & guardrail event store (primarily for unit testing).
@@ -583,6 +592,15 @@ func (s *AIService) PrepareChatWithOptions(ctx context.Context, authUser *auth.A
 
 	systemMsgs := []ai.Message{
 		{Role: "system", Content: BuildAuthoritativeSystemPrompt(role, locale)},
+	}
+	if inlinePolish == nil && s.customInstructionsSvc != nil && authUser != nil {
+		classIDForInstr := ""
+		if req.AgentContext != nil {
+			classIDForInstr = strings.TrimSpace(req.AgentContext.ClassID)
+		}
+		if instrMsg := s.customInstructionsSvc.ResolveEffectiveInstructionsBlock(ctx, authUser, role, locale, classIDForInstr); instrMsg != "" {
+			systemMsgs = append(systemMsgs, ai.Message{Role: "system", Content: instrMsg})
+		}
 	}
 	if inlinePolish != nil {
 		polishPrompt, err := BuildInlinePolishSystemPrompt(role, locale, inlinePolish)
