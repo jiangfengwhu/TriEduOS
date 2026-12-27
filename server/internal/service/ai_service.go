@@ -2101,10 +2101,12 @@ func (s *AIService) GenerateTutorMasteryCheck(
 	q.Points = 100
 
 	title := fmt.Sprintf("「%s」同类变式自测", kp)
+	tutorSessID := strings.TrimSpace(sessionID)
 	saved, err := s.aiRepo.SavePracticeSession(ctx, repository.SavePracticeSessionInput{
 		SchoolID:       student.SchoolID,
 		StudentUserID:  student.ID,
 		MistakeID:      detail.Session.MistakeID,
+		TutorSessionID: &tutorSessID,
 		TextbookID:     detail.Session.TextbookID,
 		ChapterID:      detail.Session.ChapterID,
 		Subject:        subject,
@@ -2136,13 +2138,42 @@ type SubmitTutorMasteryCheckRequest struct {
 }
 
 type SubmitTutorMasteryCheckResponse struct {
-	PracticeSession map[string]any              `json:"practiceSession"`
-	IsCorrect       bool                        `json:"isCorrect"`
-	Score           float64                     `json:"score"`
-	Feedback        string                      `json:"feedback"`
-	ReferenceAnswer string                      `json:"referenceAnswer"`
-	Explanation     string                      `json:"explanation"`
-	BKTUpdate       *repository.BKTUpdateResult `json:"bktUpdate,omitempty"`
+	PracticeSession  map[string]any              `json:"practiceSession"`
+	IsCorrect        bool                        `json:"isCorrect"`
+	Score            float64                     `json:"score"`
+	Feedback         string                      `json:"feedback"`
+	ReferenceAnswer  string                      `json:"referenceAnswer"`
+	Explanation      string                      `json:"explanation"`
+	AlreadyCompleted bool                        `json:"alreadyCompleted,omitempty"`
+	BKTUpdate        *repository.BKTUpdateResult `json:"bktUpdate,omitempty"`
+}
+
+func buildCompletedTutorMasteryCheckResponse(sess *repository.PracticeSessionRow, q PracticeQuestionItem) SubmitTutorMasteryCheckResponse {
+	var storedAnswers []struct {
+		IsCorrect bool   `json:"isCorrect"`
+		Feedback  string `json:"feedback"`
+	}
+	_ = json.Unmarshal([]byte(sess.AnswersJSON), &storedAnswers)
+	var isCorrect bool
+	var feedback string
+	if len(storedAnswers) > 0 {
+		isCorrect = storedAnswers[0].IsCorrect
+		feedback = storedAnswers[0].Feedback
+	}
+	var score float64
+	if sess.Score != nil {
+		score = *sess.Score
+	}
+	return SubmitTutorMasteryCheckResponse{
+		PracticeSession:  repository.FormatPracticeSessionJSON(*sess),
+		IsCorrect:        isCorrect,
+		Score:            score,
+		Feedback:         feedback,
+		ReferenceAnswer:  q.ReferenceAnswer,
+		Explanation:      q.Explanation,
+		AlreadyCompleted: true,
+		BKTUpdate:        &repository.BKTUpdateResult{Matched: false},
+	}
 }
 
 func (s *AIService) SubmitTutorMasteryCheck(
@@ -2155,8 +2186,7 @@ func (s *AIService) SubmitTutorMasteryCheck(
 		return SubmitTutorMasteryCheckResponse{}, err
 	}
 	ctx = withUserCallMeta(ctx, student, "student.tutor.mastery_submit")
-	detail, err := s.aiRepo.GetTutorSessionDetail(ctx, student.ID, sessionID)
-	if err != nil {
+	if _, err := s.aiRepo.GetTutorSessionDetail(ctx, student.ID, sessionID); err != nil {
 		return SubmitTutorMasteryCheckResponse{}, err
 	}
 	sess, err := s.mistakeRepo.GetPracticeSessionByID(ctx, practiceID)
@@ -2166,6 +2196,9 @@ func (s *AIService) SubmitTutorMasteryCheck(
 	if sess.StudentUserID != student.ID {
 		return SubmitTutorMasteryCheckResponse{}, apierror.Forbidden("FORBIDDEN", "Not authorized to submit this mastery check")
 	}
+	if sess.TutorSessionID == nil || strings.TrimSpace(*sess.TutorSessionID) == "" || strings.TrimSpace(*sess.TutorSessionID) != strings.TrimSpace(sessionID) {
+		return SubmitTutorMasteryCheckResponse{}, apierror.Forbidden("PRACTICE_SESSION_MISMATCH", "Mastery check does not belong to this tutor session")
+	}
 
 	var questions []PracticeQuestionItem
 	_ = json.Unmarshal([]byte(sess.QuestionsJSON), &questions)
@@ -2173,6 +2206,10 @@ func (s *AIService) SubmitTutorMasteryCheck(
 		return SubmitTutorMasteryCheckResponse{}, apierror.BadRequest("INVALID_PRACTICE", "No question found in mastery check session")
 	}
 	q := questions[0]
+	if sess.Status == "completed" {
+		return buildCompletedTutorMasteryCheckResponse(sess, q), nil
+	}
+
 	studentAns := strings.TrimSpace(in.Answer)
 	pts := q.Points
 	if pts <= 0 {
@@ -2224,34 +2261,29 @@ func (s *AIService) SubmitTutorMasteryCheck(
 	}}
 	ansJSON, _ := json.Marshal(gradedAnswers)
 	now := time.Now().UTC()
-	_, err = s.mistakeRepo.Pool().Exec(
+	tag, err := s.mistakeRepo.Pool().Exec(
 		ctx,
 		`UPDATE student_practice_sessions
 		 SET answers_json = $1, score = $2, status = 'completed', completed_at = $3
-		 WHERE id = $4`,
+		 WHERE id = $4 AND status <> 'completed'`,
 		string(ansJSON), score, now, practiceID,
 	)
 	if err != nil {
 		return SubmitTutorMasteryCheckResponse{}, apierror.Internal("Failed to persist mastery check submission")
 	}
+	if tag.RowsAffected() == 0 {
+		existing, fetchErr := s.mistakeRepo.GetPracticeSessionByID(ctx, practiceID)
+		if fetchErr != nil {
+			return SubmitTutorMasteryCheckResponse{}, fetchErr
+		}
+		return buildCompletedTutorMasteryCheckResponse(existing, q), nil
+	}
 
 	kp := strings.TrimSpace(sess.KnowledgePoint)
-	if kp == "" {
-		kp = strings.TrimSpace(detail.Session.KnowledgePoint)
-	}
 	bktUpdate := &repository.BKTUpdateResult{Matched: false}
 	tbID := derefStr(sess.TextbookID)
-	if tbID == "" {
-		tbID = derefStr(detail.Session.TextbookID)
-	}
 	chID := derefStr(sess.ChapterID)
-	if chID == "" {
-		chID = derefStr(detail.Session.ChapterID)
-	}
 	subj := strings.TrimSpace(sess.Subject)
-	if subj == "" {
-		subj = strings.TrimSpace(detail.Session.Subject)
-	}
 	if (kp != "" || chID != "") && !safetyBlocked {
 		if obs, obsErr := RecordKnowledgeObservation(ctx, s.mistakeRepo.Pool(), KnowledgeObservationInput{
 			StudentID:          student.ID,
@@ -2260,6 +2292,7 @@ func (s *AIService) SubmitTutorMasteryCheck(
 			Subject:            subj,
 			TextbookID:         tbID,
 			ChapterID:          chID,
+			IdempotencyKey:     "tutor_mastery_check:" + practiceID,
 			Source:             "tutor_mastery_check",
 			IsCorrect:          isCorrect,
 		}); obsErr == nil && obs != nil {
