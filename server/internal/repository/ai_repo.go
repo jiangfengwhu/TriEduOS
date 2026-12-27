@@ -1220,7 +1220,9 @@ func (r *AIRepository) GetChildAIContextSummary(ctx context.Context, user *auth.
 	// Assignments
 	if len(classIDs) > 0 {
 		aRows, err := r.pool.Query(ctx,
-			`SELECT COALESCE(s.status, 'pending'), s.score, a.max_score
+			`SELECT COALESCE(s.status, 'pending'),
+			        CASE WHEN `+parentReleasedSubmissionGradePredicateSQL+` THEN s.score ELSE NULL END,
+			        a.max_score
 			 FROM assignments a
 			 LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_user_id = $1
 			 WHERE a.class_id = ANY($2) AND a.deleted_at IS NULL AND a.status != 'draft'
@@ -1265,6 +1267,11 @@ func (r *AIRepository) GetChildAIContextSummary(ctx context.Context, user *auth.
 const parentVisibleAssignmentFilterSQL = `AND (a.publish_at IS NULL OR a.publish_at <= NOW())
 			   AND (COALESCE(NULLIF(BTRIM(a.target_student_ids_json), ''), '[]') = '[]'
 			        OR COALESCE(NULLIF(BTRIM(a.target_student_ids_json), ''), '[]')::jsonb ? $1)`
+
+// parentReleasedSubmissionGradePredicateSQL ensures parent-facing AI context and weekly report
+// queries only aggregate released grades/feedback (historical NULL values default to 'released'),
+// while keeping assignment completion counts and returned-for-revision notes intact.
+const parentReleasedSubmissionGradePredicateSQL = `COALESCE(s.grade_release_status, 'released') = 'released'`
 
 type PeriodAggregation struct {
 	AttendanceRate         float64
@@ -1423,7 +1430,10 @@ func (r *AIRepository) AggregateWeeklyPeriodData(ctx context.Context, studentID 
 		aRows, err := r.pool.Query(ctx,
 			`SELECT COALESCE(a.title_zh, ''), COALESCE(a.title_en, ''),
 			        COALESCE(c.name_zh, ''), COALESCE(c.name_en, ''),
-			        COALESCE(s.status, 'pending'), s.score, a.max_score, COALESCE(s.feedback, '')
+			        COALESCE(s.status, 'pending'),
+			        CASE WHEN `+parentReleasedSubmissionGradePredicateSQL+` THEN s.score ELSE NULL END,
+			        a.max_score,
+			        CASE WHEN s.status = 'returned' OR `+parentReleasedSubmissionGradePredicateSQL+` THEN COALESCE(s.feedback, '') ELSE '' END
 			 FROM assignments a
 			 LEFT JOIN subjects_courses c ON c.id = a.course_id
 			 LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_user_id = $1

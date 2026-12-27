@@ -1086,6 +1086,8 @@ export interface GradebookAssignmentSummary {
   maxScore: number;
   dueAt: string;
   status: "draft" | "published" | "closed";
+  gradeReleasePolicy?: GradeReleasePolicy;
+  draftGradedCount?: number;
   textbookId?: string | null;
   chapterId?: string | null;
   averageScore: number | null;
@@ -1111,6 +1113,8 @@ export interface GradebookStudentRow {
       gradeNote?: string | null;
       isOfflineEntry?: boolean;
       hasRubricScores?: boolean;
+      gradeReleaseStatus?: GradeReleaseStatus;
+      isDraftGrade?: boolean;
     }
   >;
   averageScore: number | null;
@@ -1192,6 +1196,8 @@ export interface UpsertGradebookCellResponse {
     feedback?: string | null;
     gradeNote?: string | null;
     isOfflineEntry?: boolean;
+    gradeReleaseStatus?: GradeReleaseStatus;
+    isDraftGrade?: boolean;
   };
 }
 
