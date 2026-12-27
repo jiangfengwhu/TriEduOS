@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
-import { Bell, Heart, Lock, Plus, Settings2 } from "lucide-react";
+import { Bell, Heart, Lock, MessageSquare, Plus, Settings2 } from "lucide-react";
 import type {
   NotificationItem,
   StudentAssignmentDetail,
@@ -73,6 +73,74 @@ function StudentViewFallback() {
       <Skeleton className="h-4 w-2/3" />
     </Paper>
   );
+}
+
+export interface StudentNotificationRouteAction {
+  targetTab: "assignments" | "schedule";
+  assignmentId: string | null;
+  shouldFocusEncouragement: boolean;
+  badgeLabel: string;
+  actionLabel: string;
+}
+
+export function filterStudentStripNotifications(
+  notifications: NotificationItem[],
+): NotificationItem[] {
+  return notifications.filter((n) => {
+    if (n.isRead) return false;
+    if (n.category === "message") {
+      return n.targetView === "overview" || n.targetView === "schedule";
+    }
+    if (n.category === "assignment") {
+      return n.targetView === "assignments" || n.targetView === "schedule";
+    }
+    if (n.category === "announcement") {
+      return n.targetView === "schedule" || n.targetView === "overview";
+    }
+    return false;
+  });
+}
+
+export function resolveStudentNotificationAction(
+  notif: Pick<NotificationItem, "category" | "targetView" | "targetEntityId">,
+): StudentNotificationRouteAction {
+  if (
+    notif.targetView === "assignments" ||
+    (notif.category === "assignment" && notif.targetView !== "schedule")
+  ) {
+    return {
+      targetTab: "assignments",
+      assignmentId: notif.targetEntityId ?? null,
+      shouldFocusEncouragement: false,
+      badgeLabel: "作业回复提醒",
+      actionLabel: "查看作业详情",
+    };
+  }
+  if (notif.category === "assignment") {
+    return {
+      targetTab: "schedule",
+      assignmentId: null,
+      shouldFocusEncouragement: false,
+      badgeLabel: "班级答疑提醒",
+      actionLabel: "查看班级答疑",
+    };
+  }
+  if (notif.category === "announcement") {
+    return {
+      targetTab: "schedule",
+      assignmentId: null,
+      shouldFocusEncouragement: false,
+      badgeLabel: "公告回复提醒",
+      actionLabel: "查看公告与课表",
+    };
+  }
+  return {
+    targetTab: "schedule",
+    assignmentId: null,
+    shouldFocusEncouragement: true,
+    badgeLabel: "新鼓励提醒",
+    actionLabel: "定位查看鼓励",
+  };
 }
 
 export interface StudentWorkbenchProps {
@@ -232,15 +300,14 @@ export function StudentWorkbench({
     onRefreshWorkspace?.();
   }, [loadStudentData, onRefreshWorkspace]);
 
-  const encouragementNotifications = useMemo(
-    () =>
-      unreadNotifications.filter(
-        (n) =>
-          !n.isRead &&
-          n.category === "message" &&
-          (n.targetView === "overview" || n.targetView === "schedule"),
-      ),
+  const actionableNotifications = useMemo(
+    () => filterStudentStripNotifications(unreadNotifications),
     [unreadNotifications],
+  );
+  const topNotification = actionableNotifications[0] ?? null;
+  const topNotificationAction = useMemo(
+    () => (topNotification ? resolveStudentNotificationAction(topNotification) : null),
+    [topNotification],
   );
 
   const effectiveNotificationFocus = localNotificationFocus ?? notificationFocus ?? null;
@@ -264,15 +331,28 @@ export function StudentWorkbench({
     (notif: NotificationItem) => {
       setUnreadNotifications((prev) => prev.filter((item) => item.id !== notif.id));
       void markNotificationReadApi(notif.id).catch(() => {});
-      void fetchStudentEncouragements()
-        .then((res) => setEncouragements(res))
-        .catch(() => {});
-      onSelectTab("schedule");
-      setLocalNotificationFocus({
-        targetEntityId: notif.targetEntityId ?? null,
-        category: notif.category,
-        nonce: Date.now(),
-      });
+      const route = resolveStudentNotificationAction(notif);
+      if (route.targetTab === "assignments") {
+        if (route.assignmentId) {
+          setPendingAssignmentId(route.assignmentId);
+        }
+        setLocalNotificationFocus(null);
+        onSelectTab("assignments");
+        return;
+      }
+      if (route.shouldFocusEncouragement) {
+        void fetchStudentEncouragements()
+          .then((res) => setEncouragements(res))
+          .catch(() => {});
+        setLocalNotificationFocus({
+          targetEntityId: notif.targetEntityId ?? null,
+          category: notif.category,
+          nonce: Date.now(),
+        });
+      } else {
+        setLocalNotificationFocus(null);
+      }
+      onSelectTab(route.targetTab);
     },
     [onSelectTab],
   );
@@ -373,7 +453,7 @@ export function StudentWorkbench({
         </div>
       </Paper>
 
-      {encouragementNotifications.length > 0 ? (
+      {topNotification && topNotificationAction ? (
         <Paper
           stock="slip"
           seed="student-encouragement-notif-strip"
@@ -385,15 +465,19 @@ export function StudentWorkbench({
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <Badge variant="secondary" className="gap-1">
-                  <Heart className="size-3 text-red" />
-                  <span>新鼓励提醒</span>
+                  {topNotificationAction.shouldFocusEncouragement ? (
+                    <Heart className="size-3 text-red" />
+                  ) : (
+                    <MessageSquare className="size-3 text-ink-you" />
+                  )}
+                  <span>{topNotificationAction.badgeLabel}</span>
                 </Badge>
                 <span className="truncate text-sm font-bold text-ink">
-                  {encouragementNotifications[0].title}
+                  {topNotification.title}
                 </span>
               </div>
               <p className="truncate text-xs text-ink-muted">
-                {encouragementNotifications[0].body}
+                {topNotification.body}
               </p>
             </div>
           </div>
@@ -402,9 +486,9 @@ export function StudentWorkbench({
             size="sm"
             variant="outline"
             data-testid="student-notification-jump-btn"
-            onClick={() => handleOpenEncouragementNotification(encouragementNotifications[0])}
+            onClick={() => handleOpenEncouragementNotification(topNotification)}
           >
-            定位查看鼓励
+            {topNotificationAction.actionLabel}
           </Button>
         </Paper>
       ) : null}

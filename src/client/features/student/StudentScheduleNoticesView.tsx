@@ -323,6 +323,7 @@ export function StudentScheduleNoticesView({
                       </div>
                       <div className="pt-2">
                         <ClassCommentThread
+                          key={`announcement-${ann.id}`}
                           targetType="announcement"
                           targetId={ann.id}
                           variant="student"
@@ -449,6 +450,7 @@ export function StudentScheduleNoticesView({
       {/* 班级答疑讨论区：向老师与同学公开请教日常学习问题 */}
       {classId ? (
         <ClassCommentThread
+          key={`class_qa-${classId}`}
           targetType="class_qa"
           targetId={classId}
           variant="student"
