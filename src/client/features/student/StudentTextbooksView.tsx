@@ -1,0 +1,1088 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  ArrowLeft,
+  Bookmark,
+  BookmarkCheck,
+  BookOpen,
+  ChevronLeft,
+  ChevronRight,
+  FileUp,
+  Highlighter,
+  ListTree,
+  MessageSquarePlus,
+  Plus,
+  Sparkles,
+  StickyNote as StickyNoteIcon,
+  Trash2,
+  ZoomIn,
+  ZoomOut,
+} from "lucide-react";
+import type {
+  AnnotationColor,
+  ChapterProgressStatus,
+  StudentChapterProgressItem,
+  TextbookAnnotationItem,
+  TextbookChapterNode,
+  TextbookDocumentDetailResponse,
+  TextbookSummary,
+  WorkbenchTextbookItem,
+} from "@shared/types";
+import {
+  addWorkbenchTextbooks,
+  createDocumentAnnotationApi,
+  deleteDocumentAnnotationApi,
+  fetchStudentTextbookProgress,
+  fetchTextbookDetail,
+  fetchTextbooks,
+  fetchWorkbenchTextbooks,
+  openBuiltinTextbookReaderApi,
+  registerAndParseDocumentApi,
+  removeWorkbenchTextbook,
+  updateStudentChapterProgress,
+  uploadStorageFile,
+} from "@/api";
+import { streamContextualAIChat } from "@/core";
+import { Badge } from "@/components/ui/badge";
+import { Bubble, BubbleContent } from "@/components/ui/bubble";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import {
+  IndexCard,
+  IndexCardContent,
+  IndexCardFooter,
+  IndexCardHeader,
+  IndexCardTitle,
+} from "@/components/ui/index-card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Paper } from "@/components/ui/paper";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Progress } from "@/components/ui/progress";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Separator } from "@/components/ui/separator";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
+import { toast } from "@/components/ui/sonner";
+import { Stamp } from "@/components/ui/stamp";
+import {
+  StickyNote,
+  StickyNoteContent,
+  StickyNoteFooter,
+  StickyNoteTitle,
+} from "@/components/ui/sticky-note";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Textarea } from "@/components/ui/textarea";
+import { StudentSectionSkeleton, useStudentSandboxWriteGuard } from "./shared";
+
+interface InlineReadingCompanionOverlayProps {
+  textbookTitle: string;
+  currentPage: number;
+  selectedExcerpt: string;
+  pageContextText: string;
+}
+
+/**
+ * 页边伴学浮层（InlineReadingCompanionOverlay）：
+ * 基于 Looseleaf Popover + StickyNote + Bubble，贴合页边工具区，绝不遮挡正文阅读区。
+ */
+export function InlineReadingCompanionOverlay({
+  textbookTitle,
+  currentPage,
+  selectedExcerpt,
+  pageContextText,
+}: InlineReadingCompanionOverlayProps) {
+  const { isSandbox } = useStudentSandboxWriteGuard();
+  const [open, setOpen] = useState(false);
+  const [question, setQuestion] = useState("");
+  const [answer, setAnswer] = useState("");
+  const [streaming, setStreaming] = useState(false);
+
+  const handleAsk = async () => {
+    const q = question.trim() || `请用通俗的例子帮我解释第 ${currentPage} 页的核心概念。`;
+    if (isSandbox) {
+      setAnswer("当前处于只读沙盒模式，登录正式学生账号后即可开启页边伴学实时问答。");
+      return;
+    }
+    setStreaming(true);
+    setAnswer("");
+    try {
+      await streamContextualAIChat({
+        messages: [
+          {
+            role: "user",
+            content: `${selectedExcerpt ? `划词摘录：「${selectedExcerpt}」\n` : ""}教材页码：${textbookTitle} 第 ${currentPage} 页\n页面内容参考：${pageContextText.slice(0, 500)}\n我的问题：${q}`,
+          },
+        ],
+        context: {
+          role: "student",
+          section: "教材页边伴学",
+          summary: `${textbookTitle} · 第 ${currentPage} 页`,
+        },
+        onToken: (delta) => setAnswer((prev) => prev + delta),
+      });
+    } catch (err) {
+      setAnswer(err instanceof Error ? err.message : "页边伴学暂时无法连接，请稍后重试。");
+    } finally {
+      setStreaming(false);
+    }
+  };
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <Button type="button" size="sm" variant="outline" data-reading-companion="true">
+          <Sparkles className="size-4 text-marker" />
+          <span>页边伴学</span>
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="w-80 p-0 sm:w-96">
+        <StickyNote color="blue" seed="reading-companion-note" tilt={false} className="w-full">
+          <StickyNoteTitle className="flex items-center justify-between text-base font-bold">
+            <span className="flex items-center gap-1.5">
+              <Sparkles className="size-4 text-ink-you" />
+              <span>页边伴学小纸条</span>
+            </span>
+            <Badge variant="outline">P.{currentPage}</Badge>
+          </StickyNoteTitle>
+          <StickyNoteContent className="space-y-3 pt-1">
+            {selectedExcerpt ? (
+              <p className="rounded-sm border border-line-soft bg-paper/70 px-2.5 py-1.5 text-xs text-ink-soft">
+                已选中摘录：「{selectedExcerpt.slice(0, 80)}」
+              </p>
+            ) : null}
+
+            <Textarea
+              rows={2}
+              value={question}
+              onChange={(e) => setQuestion(e.target.value)}
+              placeholder={`对第 ${currentPage} 页哪里不理解？写下来问同桌助教...`}
+              className="text-xs"
+            />
+
+            <div className="flex justify-end">
+              <Button
+                type="button"
+                size="sm"
+                disabled={streaming}
+                onClick={() => void handleAsk()}
+              >
+                {streaming ? "思考中..." : "按页启发提问"}
+              </Button>
+            </div>
+
+            {answer ? (
+              <Bubble align="start" variant="tinted" shape="note">
+                <BubbleContent className="max-h-40 overflow-y-auto whitespace-pre-wrap text-xs leading-relaxed">
+                  {answer}
+                </BubbleContent>
+              </Bubble>
+            ) : null}
+          </StickyNoteContent>
+        </StickyNote>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+const ANNOTATION_COLOR_MAP: Record<AnnotationColor, "yellow" | "green" | "blue" | "pink"> = {
+  yellow: "yellow",
+  green: "green",
+  blue: "blue",
+  pink: "pink",
+};
+
+function flattenChapters(nodes: TextbookChapterNode[]): TextbookChapterNode[] {
+  const result: TextbookChapterNode[] = [];
+  for (const n of nodes) {
+    result.push(n);
+    if (n.children?.length) {
+      result.push(...flattenChapters(n.children));
+    }
+  }
+  return result;
+}
+
+export function StudentTextbooksView() {
+  const { guardWrite } = useStudentSandboxWriteGuard();
+  const [loading, setLoading] = useState(true);
+  const [shelfItems, setShelfItems] = useState<WorkbenchTextbookItem[]>([]);
+  const [subjectTab, setSubjectTab] = useState("all");
+
+  // Add / Upload textbook Dialog
+  const [addDialogOpen, setAddDialogOpen] = useState(false);
+  const [catalogBooks, setCatalogBooks] = useState<TextbookSummary[]>([]);
+  const [catalogQuery, setCatalogQuery] = useState("");
+  const [uploadingPdf, setUploadingPdf] = useState(false);
+  const uploadInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Active PDF Reader state
+  const [activeBook, setActiveBook] = useState<TextbookSummary | null>(null);
+  const [readerLoading, setReaderLoading] = useState(false);
+  const [chapters, setChapters] = useState<TextbookChapterNode[]>([]);
+  const [chapterProgress, setChapterProgress] = useState<
+    Record<string, StudentChapterProgressItem>
+  >({});
+  const [docDetail, setDocDetail] = useState<TextbookDocumentDetailResponse | null>(null);
+  const [annotations, setAnnotations] = useState<TextbookAnnotationItem[]>([]);
+
+  // Reader toolbar state
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageInput, setPageInput] = useState("1");
+  const [zoom, setZoom] = useState(100);
+  const [highlightMode, setHighlightMode] = useState(false);
+  const [tocOpen, setTocOpen] = useState(false);
+  const [notesSheetOpen, setNotesSheetOpen] = useState(false);
+  const [selectedExcerpt, setSelectedExcerpt] = useState("");
+
+  // Add annotation form
+  const [noteContent, setNoteContent] = useState("");
+  const [noteColor, setNoteColor] = useState<AnnotationColor>("yellow");
+  const [savingNote, setSavingNote] = useState(false);
+
+  const loadShelf = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await fetchWorkbenchTextbooks();
+      setShelfItems(res.items ?? []);
+    } catch {
+      setShelfItems([]);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadShelf();
+  }, [loadShelf]);
+
+  const openAddDialog = async () => {
+    setAddDialogOpen(true);
+    try {
+      const res = await fetchTextbooks();
+      setCatalogBooks(res.textbooks ?? []);
+    } catch {
+      setCatalogBooks([]);
+    }
+  };
+
+  const handleAddToShelf = async (textbookId: string) => {
+    if (!guardWrite("添加教材到书架")) return;
+    try {
+      await addWorkbenchTextbooks({ textbookId });
+      toast.success("已将教材摆放到你的书架上");
+      void loadShelf();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "添加教材失败");
+    }
+  };
+
+  const handleRemoveFromShelf = async (textbookId: string) => {
+    if (!guardWrite("从书架移除教材")) return;
+    try {
+      await removeWorkbenchTextbook(textbookId);
+      setShelfItems((prev) => prev.filter((item) => item.textbook.id !== textbookId));
+      toast.success("已从书架移除该教材");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "移除教材失败");
+    }
+  };
+
+  const handleUploadCustomPdf = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!guardWrite("上传个人 PDF 教材")) return;
+    setUploadingPdf(true);
+    try {
+      const uploaded = await uploadStorageFile({
+        file,
+        category: "textbook-docs",
+        scopeId: `student-tb-${Date.now()}`,
+      });
+      await registerAndParseDocumentApi({
+        r2Key: uploaded.object.key,
+        filename: file.name,
+        mimeType: file.type || "application/pdf",
+        fileSize: file.size,
+        sourceType: "textbook",
+      });
+      toast.success(`已上传并解析教材文档：${file.name}`);
+      setAddDialogOpen(false);
+      void loadShelf();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "上传 PDF 失败");
+    } finally {
+      setUploadingPdf(false);
+      if (uploadInputRef.current) uploadInputRef.current.value = "";
+    }
+  };
+
+  const handleOpenReader = async (book: TextbookSummary) => {
+    setActiveBook(book);
+    setReaderLoading(true);
+    setCurrentPage(1);
+    setPageInput("1");
+    setZoom(100);
+    setSelectedExcerpt("");
+    try {
+      const [detailRes, progRes, readerRes] = await Promise.allSettled([
+        fetchTextbookDetail(book.id),
+        fetchStudentTextbookProgress(book.id),
+        openBuiltinTextbookReaderApi(book.id),
+      ]);
+      if (detailRes.status === "fulfilled") {
+        setChapters(detailRes.value.chapters ?? []);
+      }
+      if (progRes.status === "fulfilled") {
+        setChapterProgress(progRes.value.chapters ?? {});
+      }
+      if (readerRes.status === "fulfilled") {
+        setDocDetail(readerRes.value);
+        setAnnotations(readerRes.value.annotations ?? []);
+      } else {
+        setDocDetail(null);
+        setAnnotations([]);
+      }
+    } finally {
+      setReaderLoading(false);
+    }
+  };
+
+  const flatChapters = useMemo(() => flattenChapters(chapters), [chapters]);
+  const totalPages = Math.max(
+    1,
+    docDetail?.document?.pageCount ??
+      docDetail?.chunks?.length ??
+      flatChapters.length ??
+      12,
+  );
+
+  const goToPage = (target: number) => {
+    const clamped = Math.max(1, Math.min(totalPages, target));
+    setCurrentPage(clamped);
+    setPageInput(String(clamped));
+  };
+
+  const handleToggleChapterBookmark = async (chapter: TextbookChapterNode) => {
+    if (!activeBook) return;
+    if (!guardWrite("更新章节书签与阅读进度")) return;
+    const prev = chapterProgress[chapter.id];
+    const nextBookmark = !prev?.isBookmarked;
+    const nextStatus: ChapterProgressStatus = prev?.status ?? "in_progress";
+    try {
+      const res = await updateStudentChapterProgress(activeBook.id, chapter.id, {
+        status: nextStatus,
+        isBookmarked: nextBookmark,
+      });
+      setChapterProgress((map) => ({ ...map, [chapter.id]: res.progress }));
+      toast.success(nextBookmark ? `已为「${chapter.titleZh}」贴上书签` : "已取消章节书签");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "保存书签失败");
+    }
+  };
+
+  const handleCreateAnnotation = async (e: React.SyntheticEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!noteContent.trim()) {
+      toast.error("请写下你的批注笔记内容");
+      return;
+    }
+    if (!guardWrite("添加教材便签批注")) return;
+    setSavingNote(true);
+    try {
+      const docId = docDetail?.document?.id;
+      if (docId) {
+        const res = await createDocumentAnnotationApi(docId, {
+          pageNumber: currentPage,
+          highlightText: selectedExcerpt.trim() || `第 ${currentPage} 页重点摘录`,
+          noteContent: noteContent.trim(),
+          color: noteColor,
+        });
+        setAnnotations((prev) => [res.annotation, ...prev]);
+      } else {
+        // Local optimistic note when textbook has no parsed document ID yet
+        const now = new Date().toISOString();
+        setAnnotations((prev) => [
+          {
+            id: `local-ann-${Date.now()}`,
+            documentId: activeBook?.id ?? "local",
+            schoolId: "",
+            userId: "",
+            pageNumber: currentPage,
+            highlightText: selectedExcerpt.trim() || `第 ${currentPage} 页重点摘录`,
+            noteContent: noteContent.trim(),
+            color: noteColor,
+            rect: null,
+            createdAt: now,
+            updatedAt: now,
+          },
+          ...prev,
+        ]);
+      }
+      setNoteContent("");
+      setSelectedExcerpt("");
+      toast.success(`已在第 ${currentPage} 页贴上批注便签`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "保存批注失败");
+    } finally {
+      setSavingNote(false);
+    }
+  };
+
+  const handleDeleteAnnotation = async (ann: TextbookAnnotationItem) => {
+    if (!guardWrite("删除教材批注便签")) return;
+    try {
+      if (docDetail?.document?.id && !ann.id.startsWith("local-ann-")) {
+        await deleteDocumentAnnotationApi(docDetail.document.id, ann.id);
+      }
+      setAnnotations((prev) => prev.filter((item) => item.id !== ann.id));
+      toast.success("已撕下该批注便签");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "删除批注失败");
+    }
+  };
+
+  const pageAnnotations = useMemo(
+    () => annotations.filter((a) => a.pageNumber === currentPage),
+    [annotations, currentPage],
+  );
+
+  const activeChunk = useMemo(() => {
+    const chunks = docDetail?.chunks ?? [];
+    return chunks.find((c) => c.pageNumber === currentPage) ?? chunks[currentPage - 1] ?? null;
+  }, [currentPage, docDetail?.chunks]);
+
+  const activeChapter = useMemo(() => {
+    return (
+      flatChapters.find(
+        (ch) =>
+          typeof ch.startPage === "number" &&
+          typeof ch.endPage === "number" &&
+          currentPage >= ch.startPage &&
+          currentPage <= ch.endPage,
+      ) ?? flatChapters[Math.min(flatChapters.length - 1, currentPage - 1)]
+    );
+  }, [currentPage, flatChapters]);
+
+  const subjects = useMemo(() => {
+    const set = new Set<string>();
+    for (const item of shelfItems) {
+      if (item.textbook.subjectZh) set.add(item.textbook.subjectZh);
+    }
+    return Array.from(set);
+  }, [shelfItems]);
+
+  const filteredShelf = useMemo(() => {
+    if (subjectTab === "all") return shelfItems;
+    return shelfItems.filter((item) => item.textbook.subjectZh === subjectTab);
+  }, [shelfItems, subjectTab]);
+
+  // =================== 无干扰 PDF 批注阅读器 ===================
+  if (activeBook) {
+    const pageTextForCompanion =
+      activeChunk?.content ||
+      activeChapter?.learningObjectives ||
+      `${activeBook.titleZh} 第 ${currentPage} 页`;
+
+    return (
+      <div className="flex flex-col gap-4" data-student-view="textbook-reader">
+        {/* 顶部极简阅读工具条 */}
+        <Paper
+          stock="slip"
+          edge="cut"
+          tilt={false}
+          seed="pdf-reader-toolbar"
+          className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5"
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={() => setActiveBook(null)}
+            >
+              <ArrowLeft className="size-4" />
+              <span>返回书架</span>
+            </Button>
+            <Separator orientation="vertical" className="hidden h-5 sm:block" />
+            <Button type="button" size="sm" variant="outline" onClick={() => setTocOpen(true)}>
+              <ListTree className="size-4" />
+              <span>章节目录</span>
+            </Button>
+            <span className="max-w-52 truncate font-hand text-base font-bold text-ink">
+              {activeBook.titleZh}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button
+              type="button"
+              size="icon"
+              variant="outline"
+              aria-label="上一页"
+              disabled={currentPage <= 1}
+              onClick={() => goToPage(currentPage - 1)}
+            >
+              <ChevronLeft className="size-4" />
+            </Button>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const parsed = Number.parseInt(pageInput, 10);
+                if (!Number.isNaN(parsed)) goToPage(parsed);
+              }}
+              className="flex items-center gap-1"
+            >
+              <Input
+                value={pageInput}
+                onChange={(e) => setPageInput(e.target.value)}
+                className="h-8 w-14 text-center text-xs"
+                aria-label="当前页码"
+              />
+              <span className="text-xs text-ink-muted">/ {totalPages}</span>
+            </form>
+            <Button
+              type="button"
+              size="icon"
+              variant="outline"
+              aria-label="下一页"
+              disabled={currentPage >= totalPages}
+              onClick={() => goToPage(currentPage + 1)}
+            >
+              <ChevronRight className="size-4" />
+            </Button>
+
+            <Separator orientation="vertical" className="mx-1 hidden h-5 sm:block" />
+
+            <Button
+              type="button"
+              size="icon"
+              variant="outline"
+              aria-label="缩小页面"
+              onClick={() => setZoom((z) => Math.max(75, z - 10))}
+            >
+              <ZoomOut className="size-4" />
+            </Button>
+            <span className="min-w-10 text-center text-xs text-ink-muted">{zoom}%</span>
+            <Button
+              type="button"
+              size="icon"
+              variant="outline"
+              aria-label="放大页面"
+              onClick={() => setZoom((z) => Math.min(140, z + 10))}
+            >
+              <ZoomIn className="size-4" />
+            </Button>
+
+            <Button
+              type="button"
+              size="sm"
+              variant={highlightMode ? "default" : "outline"}
+              onClick={() => setHighlightMode((v) => !v)}
+            >
+              <Highlighter className="size-4" />
+              <span>{highlightMode ? "批注模式已开" : "批注高亮"}</span>
+            </Button>
+
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => setNotesSheetOpen(true)}
+            >
+              <StickyNoteIcon className="size-4" />
+              <span>笔记 ({annotations.length})</span>
+            </Button>
+
+            <InlineReadingCompanionOverlay
+              textbookTitle={activeBook.titleZh}
+              currentPage={currentPage}
+              selectedExcerpt={selectedExcerpt}
+              pageContextText={pageTextForCompanion}
+            />
+          </div>
+        </Paper>
+
+        {/* 主阅读区 + 页边批注区 */}
+        {readerLoading ? (
+          <StudentSectionSkeleton rows={2} />
+        ) : (
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+            {/* 中央 PDF 实体纸面渲染画布（保持 .pdf-page-surface 清晰白底） */}
+            <div className="lg:col-span-8">
+              <div className="overflow-x-auto rounded-sm border border-line-soft bg-paper-shade/40 p-4 sm:p-6">
+                <article
+                  className="pdf-page-surface mx-auto min-h-[34rem] max-w-3xl rounded-sm border border-line-soft p-6 sm:p-10"
+                  style={{ fontSize: `${Math.round((zoom / 100) * 15)}px` }}
+                  onMouseUp={() => {
+                    if (typeof window === "undefined") return;
+                    const sel = window.getSelection()?.toString().trim();
+                    if (sel) setSelectedExcerpt(sel);
+                  }}
+                >
+                  <div className="mb-5 flex flex-wrap items-center justify-between gap-2 border-b pb-3 text-xs opacity-75">
+                    <span>
+                      {activeBook.publisher} · {activeBook.editionName}
+                    </span>
+                    <span>
+                      {activeChapter ? `${activeChapter.code} ${activeChapter.titleZh}` : activeBook.subjectZh} · 第{" "}
+                      {currentPage} 页
+                    </span>
+                  </div>
+
+                  <div className="space-y-4 leading-relaxed">
+                    <h2 className="text-xl font-bold">
+                      {activeChunk?.heading ||
+                        activeChapter?.titleZh ||
+                        `${activeBook.titleZh} — 第 ${currentPage} 页`}
+                    </h2>
+
+                    {activeChunk?.content ? (
+                      <p className="whitespace-pre-wrap">{activeChunk.content}</p>
+                    ) : (
+                      <div className="space-y-4">
+                        <p>
+                          <strong>本节学习目标：</strong>
+                          {activeChapter?.learningObjectives ||
+                            "理解本节核心定义与推导方法，能够结合例题独立完成迁移应用。"}
+                        </p>
+                        {activeChapter?.keyPoints?.length ? (
+                          <div className="space-y-1.5">
+                            <p className="font-bold">核心知识点梳理：</p>
+                            <ul className="list-disc space-y-1 pl-5">
+                              {activeChapter.keyPoints.map((kp, i) => (
+                                <li key={i}>{kp}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        ) : (
+                          <p>
+                            请结合课堂板书与例题推导，用鼠标划选本页任意文字即可贴上荧光便签批注，或点击右上角「页边伴学」随时提问。
+                          </p>
+                        )}
+                      </div>
+                    )}
+
+                    {highlightMode ? (
+                      <div className="mt-6 rounded-sm border border-dashed p-3 text-xs opacity-85">
+                        批注高亮模式已开启：划选上方正文文字会自动填入右侧便签摘录，随时记录心得。
+                      </div>
+                    ) : null}
+                  </div>
+                </article>
+              </div>
+            </div>
+
+            {/* 右侧页边便签批注栏 */}
+            <div className="flex flex-col gap-4 lg:col-span-4">
+              <Paper stock="index-card" seed="pdf-margin-form" className="space-y-3 p-4">
+                <div className="flex items-center justify-between">
+                  <h3 className="flex items-center gap-1.5 font-hand text-base font-bold text-ink">
+                    <MessageSquarePlus className="size-4 text-marker" />
+                    <span>第 {currentPage} 页便签批注</span>
+                  </h3>
+                  <Badge variant="outline">{pageAnnotations.length} 条</Badge>
+                </div>
+
+                <form onSubmit={(e) => void handleCreateAnnotation(e)} className="space-y-2.5">
+                  {selectedExcerpt ? (
+                    <div className="rounded-sm border border-line-soft bg-paper-shade/50 px-2.5 py-1.5 text-xs text-ink-soft">
+                      摘录：「{selectedExcerpt.slice(0, 70)}」
+                    </div>
+                  ) : null}
+
+                  <Textarea
+                    rows={3}
+                    value={noteContent}
+                    onChange={(e) => setNoteContent(e.target.value)}
+                    placeholder="记下你的重点理解、推导步骤或疑问..."
+                  />
+
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <Select
+                      value={noteColor}
+                      onValueChange={(v) => setNoteColor(v as AnnotationColor)}
+                    >
+                      <SelectTrigger className="h-8 w-28 text-xs" aria-label="便签颜色">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="yellow">暖黄便签</SelectItem>
+                        <SelectItem value="blue">天蓝便签</SelectItem>
+                        <SelectItem value="green">青绿便签</SelectItem>
+                        <SelectItem value="pink">浅粉便签</SelectItem>
+                      </SelectContent>
+                    </Select>
+
+                    <Button type="submit" size="sm" disabled={savingNote}>
+                      {savingNote ? "保存中..." : "贴上便签"}
+                    </Button>
+                  </div>
+                </form>
+              </Paper>
+
+              <div className="space-y-3">
+                {pageAnnotations.length === 0 ? (
+                  <p className="text-center text-xs text-ink-muted">
+                    本页暂无批注便签，写一条学习笔记贴在页边吧。
+                  </p>
+                ) : (
+                  pageAnnotations.map((ann) => (
+                    <StickyNote
+                      key={ann.id}
+                      color={ANNOTATION_COLOR_MAP[ann.color] ?? "yellow"}
+                      seed={`pdf-ann-${ann.id}`}
+                      tilt={false}
+                    >
+                      <StickyNoteTitle className="flex items-center justify-between text-xs font-bold">
+                        <span className="truncate">{ann.highlightText || `P.${ann.pageNumber}`}</span>
+                        <Button
+                          type="button"
+                          size="icon"
+                          variant="ghost"
+                          className="size-6"
+                          aria-label="删除批注"
+                          onClick={() => void handleDeleteAnnotation(ann)}
+                        >
+                          <Trash2 className="size-3.5 text-red" />
+                        </Button>
+                      </StickyNoteTitle>
+                      <StickyNoteContent className="text-sm leading-relaxed">
+                        {ann.noteContent}
+                      </StickyNoteContent>
+                      <StickyNoteFooter className="text-xs text-ink-muted">
+                        第 {ann.pageNumber} 页批注
+                      </StickyNoteFooter>
+                    </StickyNote>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* 章节目录抽屉 Sheet */}
+        <Sheet open={tocOpen} onOpenChange={setTocOpen}>
+          <SheetContent side="left" className="w-full overflow-y-auto sm:max-w-md">
+            <SheetHeader>
+              <SheetTitle className="font-hand text-xl">教材章节目录与书签</SheetTitle>
+              <SheetDescription>点击章节快速跳页，随时贴上或取消章节书签。</SheetDescription>
+            </SheetHeader>
+            <div className="mt-5 space-y-2.5">
+              {flatChapters.length === 0 ? (
+                <p className="text-sm text-ink-muted">本书暂无结构化目录，可直接使用页码跳转。</p>
+              ) : (
+                flatChapters.map((ch, idx) => {
+                  const prog = chapterProgress[ch.id];
+                  const targetPage = ch.startPage ?? idx + 1;
+                  return (
+                    <Paper
+                      key={ch.id}
+                      stock="slip"
+                      seed={`toc-${ch.id}`}
+                      className="flex items-center justify-between gap-2 p-3"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          goToPage(targetPage);
+                          setTocOpen(false);
+                        }}
+                        className="min-w-0 flex-1 text-left"
+                      >
+                        <p className="truncate font-hand text-sm font-bold text-ink">
+                          {ch.code} {ch.titleZh}
+                        </p>
+                        <p className="text-xs text-ink-muted">第 {targetPage} 页起</p>
+                      </button>
+                      <Button
+                        type="button"
+                        size="icon"
+                        variant="ghost"
+                        aria-label={`切换 ${ch.titleZh} 书签`}
+                        onClick={() => void handleToggleChapterBookmark(ch)}
+                      >
+                        {prog?.isBookmarked ? (
+                          <BookmarkCheck className="size-4 text-marker" />
+                        ) : (
+                          <Bookmark className="size-4 text-ink-muted" />
+                        )}
+                      </Button>
+                    </Paper>
+                  );
+                })
+              )}
+            </div>
+          </SheetContent>
+        </Sheet>
+
+        {/* 全书笔记抽屉 Sheet */}
+        <Sheet open={notesSheetOpen} onOpenChange={setNotesSheetOpen}>
+          <SheetContent side="right" className="w-full overflow-y-auto sm:max-w-md">
+            <SheetHeader>
+              <SheetTitle className="font-hand text-xl">全书批注便签汇总</SheetTitle>
+              <SheetDescription>共 {annotations.length} 条批注，点击即可跳回对应页码。</SheetDescription>
+            </SheetHeader>
+            <div className="mt-5 space-y-3">
+              {annotations.length === 0 ? (
+                <p className="text-sm text-ink-muted">还没有写下批注笔记。</p>
+              ) : (
+                annotations.map((ann) => (
+                  <Paper
+                    key={ann.id}
+                    stock="slip"
+                    seed={`all-ann-${ann.id}`}
+                    className="space-y-1.5 p-3.5"
+                  >
+                    <div className="flex items-center justify-between">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className="h-7 px-2 text-xs font-bold text-ink-you"
+                        onClick={() => {
+                          goToPage(ann.pageNumber);
+                          setNotesSheetOpen(false);
+                        }}
+                      >
+                        跳转第 {ann.pageNumber} 页
+                      </Button>
+                      <Button
+                        type="button"
+                        size="icon"
+                        variant="ghost"
+                        className="size-7"
+                        onClick={() => void handleDeleteAnnotation(ann)}
+                      >
+                        <Trash2 className="size-3.5 text-red" />
+                      </Button>
+                    </div>
+                    <p className="text-xs text-ink-muted">{ann.highlightText}</p>
+                    <p className="text-sm text-ink">{ann.noteContent}</p>
+                  </Paper>
+                ))
+              )}
+            </div>
+          </SheetContent>
+        </Sheet>
+      </div>
+    );
+  }
+
+  // =================== 教材书架态 ===================
+  return (
+    <div className="flex flex-col gap-6" data-student-view="textbooks">
+      <Paper stock="paper" rules="ruled" fastener="clip" seed="student-bookshelf-header" className="space-y-4 p-6">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="space-y-1">
+            <h1 className="flex items-center gap-2 font-hand text-2xl font-bold text-ink">
+              <BookOpen className="size-5 text-ink-you" />
+              <span>我的电子教材书架与批注阅读台</span>
+            </h1>
+            <p className="text-sm text-ink-muted">
+              按学科整齐摆放课本，点开即可进入无干扰实体纸面阅读、页边贴便签与划词伴学
+            </p>
+          </div>
+          <Button type="button" size="sm" onClick={() => void openAddDialog()}>
+            <Plus className="size-4" />
+            <span>添加 / 上传教材</span>
+          </Button>
+        </div>
+
+        <Tabs value={subjectTab} onValueChange={setSubjectTab}>
+          <TabsList>
+            <TabsTrigger value="all">全部教材 ({shelfItems.length})</TabsTrigger>
+            {subjects.map((sub) => (
+              <TabsTrigger key={sub} value={sub}>
+                {sub}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+        </Tabs>
+      </Paper>
+
+      {loading ? (
+        <StudentSectionSkeleton rows={3} />
+      ) : filteredShelf.length === 0 ? (
+        <Paper stock="index-card" seed="bookshelf-empty" className="p-8">
+          <Empty>
+            <EmptyHeader>
+              <EmptyTitle>书架上还没有摆放教材</EmptyTitle>
+              <EmptyDescription>
+                点击右上角「添加 / 上传教材」，从校本教材库挑选课本或上传你的个人 PDF 讲义。
+              </EmptyDescription>
+            </EmptyHeader>
+          </Empty>
+        </Paper>
+      ) : (
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+          {filteredShelf.map((item) => {
+            const book = item.textbook;
+            return (
+              <IndexCard key={book.id} seed={`book-card-${book.id}`} hole>
+                <IndexCardHeader className="h-auto min-h-[49px] flex-row items-start justify-between gap-2 pt-2 pb-2.5">
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge variant="outline">{book.subjectZh}</Badge>
+                      <Badge variant="secondary">{book.gradeLevel} 年级</Badge>
+                    </div>
+                    <IndexCardTitle className="font-hand text-base leading-snug font-bold text-ink">
+                      {book.titleZh}
+                    </IndexCardTitle>
+                  </div>
+                  <Stamp
+                    text={
+                      book.semester?.includes("上")
+                        ? "TERM 1"
+                        : book.semester?.includes("下")
+                          ? "TERM 2"
+                          : "BOOK"
+                    }
+                    shape="rect"
+                    ink="ink-you"
+                    w={66}
+                    h={26}
+                    tilt={-3}
+                    seed={`book-stamp-${book.id}`}
+                  />
+                </IndexCardHeader>
+
+                <IndexCardContent className="space-y-2.5 pt-2 text-xs text-ink-muted">
+                  <p>
+                    {book.publisher} · {book.editionName}
+                  </p>
+                  <p>共 {book.chapterCount || 8} 个章节目录</p>
+                  <Progress value={35} />
+                </IndexCardContent>
+
+                <IndexCardFooter className="flex items-center justify-between gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => void handleOpenReader(book)}
+                  >
+                    <BookOpen className="size-4" />
+                    <span>打开批注阅读</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => void handleRemoveFromShelf(book.id)}
+                  >
+                    移出书架
+                  </Button>
+                </IndexCardFooter>
+              </IndexCard>
+            );
+          })}
+        </div>
+      )}
+
+      {/* 添加 / 上传教材 Dialog */}
+      <Dialog open={addDialogOpen} onOpenChange={setAddDialogOpen}>
+        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-xl">
+          <DialogHeader>
+            <DialogTitle className="font-hand text-xl">添加教材到书架或上传 PDF</DialogTitle>
+            <DialogDescription>
+              可以从内置教材目录一键关联，也可以上传你自己的 PDF 学习讲义进行批注阅读。
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper-shade/40 p-3">
+              <div className="text-xs text-ink-soft">
+                <p className="font-bold text-ink">上传个人 PDF 教材 / 复习讲义</p>
+                <p className="text-ink-muted">上传后自动解析页码并支持页边便签批注</p>
+              </div>
+              <input
+                ref={uploadInputRef}
+                type="file"
+                accept="application/pdf"
+                className="hidden"
+                onChange={(e) => void handleUploadCustomPdf(e)}
+              />
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={uploadingPdf}
+                onClick={() => uploadInputRef.current?.click()}
+              >
+                <FileUp className="size-4" />
+                <span>{uploadingPdf ? "解析中..." : "上传 PDF"}</span>
+              </Button>
+            </div>
+
+            <div className="space-y-2">
+              <Label htmlFor="catalog-search">筛选教材库</Label>
+              <Input
+                id="catalog-search"
+                value={catalogQuery}
+                onChange={(e) => setCatalogQuery(e.target.value)}
+                placeholder="搜索书名、学科或出版社..."
+              />
+            </div>
+
+            <div className="max-h-64 space-y-2 overflow-y-auto pr-1">
+              {catalogBooks
+                .filter((b) => {
+                  const q = catalogQuery.trim().toLowerCase();
+                  if (!q) return true;
+                  return `${b.titleZh} ${b.subjectZh} ${b.publisher}`.toLowerCase().includes(q);
+                })
+                .slice(0, 12)
+                .map((b) => (
+                  <Paper
+                    key={b.id}
+                    stock="slip"
+                    seed={`cat-${b.id}`}
+                    className="flex items-center justify-between gap-2 p-3"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate font-hand text-sm font-bold text-ink">{b.titleZh}</p>
+                      <p className="text-xs text-ink-muted">
+                        {b.subjectZh} · {b.gradeLevel}年级 · {b.publisher}
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => void handleAddToShelf(b.id)}
+                    >
+                      加入书架
+                    </Button>
+                  </Paper>
+                ))}
+            </div>
+          </div>
+
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setAddDialogOpen(false)}>
+              完成
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

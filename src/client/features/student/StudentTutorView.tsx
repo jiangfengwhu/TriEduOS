@@ -1,0 +1,593 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  BookmarkCheck,
+  BookmarkPlus,
+  History,
+  Lightbulb,
+  Plus,
+  Sparkles,
+  Trash2,
+} from "lucide-react";
+import type {
+  TutorMessageItem,
+  TutorScaffoldStage,
+  TutorSessionItem,
+} from "@shared/types";
+import {
+  createStudentMistake,
+  createTutorSession,
+  deleteTutorSession,
+  fetchTutorSessionDetail,
+  listTutorSessions,
+  streamTutorMessage,
+} from "@/api";
+import { Badge } from "@/components/ui/badge";
+import { Bubble, BubbleContent, BubbleGroup } from "@/components/ui/bubble";
+import { Button } from "@/components/ui/button";
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Input } from "@/components/ui/input";
+import {
+  MessageScroller,
+  MessageScrollerButton,
+  MessageScrollerContent,
+  MessageScrollerItem,
+  MessageScrollerProvider,
+  MessageScrollerViewport,
+} from "@/components/ui/message-scroller";
+import { Paper } from "@/components/ui/paper";
+import {
+  PromptInput,
+  PromptInputBody,
+  PromptInputFooter,
+  PromptInputSubmit,
+  PromptInputTextarea,
+  PromptInputTools,
+} from "@/components/ui/prompt-input";
+import { Seal } from "@/components/ui/seal";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Separator } from "@/components/ui/separator";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
+import { toast } from "@/components/ui/sonner";
+import { Stamp } from "@/components/ui/stamp";
+import { StickyNote, StickyNoteContent, StickyNoteTitle } from "@/components/ui/sticky-note";
+import {
+  formatShortDate,
+  useStudentSandboxWriteGuard,
+  type TutorLaunchContext,
+} from "./shared";
+
+export interface StudentTutorViewProps {
+  launchContext?: TutorLaunchContext | null;
+  onClearLaunchContext?: () => void;
+}
+
+const SUBJECT_OPTIONS = ["数学", "物理", "化学", "语文", "英语", "历史", "地理", "生物"] as const;
+
+const SCAFFOLD_STAGES: Array<{ id: TutorScaffoldStage; label: string }> = [
+  { id: "understand", label: "1. 审题理解" },
+  { id: "plan", label: "2. 思路规划" },
+  { id: "derive", label: "3. 分步推导" },
+  { id: "verify", label: "4. 检验反思" },
+];
+
+const QUICK_STARTERS = [
+  "这道二次函数求最值我配完方总算错符号，能一步步问我吗？",
+  "欧姆定律串联分压我老记混，请用生活例子启发我理解",
+  "英语完形填空如何通过上下文逻辑排除干扰项？",
+];
+
+export function StudentTutorView({
+  launchContext,
+  onClearLaunchContext,
+}: StudentTutorViewProps) {
+  const { isSandbox, guardWrite } = useStudentSandboxWriteGuard();
+  const [sessions, setSessions] = useState<TutorSessionItem[]>([]);
+  const [activeSession, setActiveSession] = useState<TutorSessionItem | null>(null);
+  const [messages, setMessages] = useState<TutorMessageItem[]>([]);
+  const [scaffoldStage, setScaffoldStage] = useState<TutorScaffoldStage>("understand");
+  const [historyOpen, setHistoryOpen] = useState(false);
+
+  const [subject, setSubject] = useState("数学");
+  const [knowledgePoint, setKnowledgePoint] = useState("");
+  const [draft, setDraft] = useState("");
+  const [status, setStatus] = useState<"ready" | "submitted" | "streaming" | "error">("ready");
+  const [savedNotes, setSavedNotes] = useState<Record<string, boolean>>({});
+  const abortRef = useRef<AbortController | null>(null);
+
+  const loadSessions = useCallback(async () => {
+    try {
+      const res = await listTutorSessions();
+      const list = res.sessions ?? [];
+      setSessions(list);
+      if (list.length > 0 && !activeSession) {
+        const first = list[0];
+        setActiveSession(first);
+        setSubject(first.subject || "数学");
+        setKnowledgePoint(first.knowledgePoint || "");
+        const detail = await fetchTutorSessionDetail(first.id);
+        setMessages(detail.messages ?? []);
+        if (detail.scaffoldStage) setScaffoldStage(detail.scaffoldStage);
+      }
+    } catch {
+      // keep clean empty state if unavailable
+    }
+  }, [activeSession]);
+
+  useEffect(() => {
+    void loadSessions();
+  }, [loadSessions]);
+
+  // Handle cross-view launch context (e.g. from Overview / Mistakes / Knowledge Graph)
+  useEffect(() => {
+    if (!launchContext) return;
+    if (launchContext.subject) setSubject(launchContext.subject);
+    if (launchContext.knowledgePoint) setKnowledgePoint(launchContext.knowledgePoint);
+    if (launchContext.prompt) setDraft(launchContext.prompt);
+    onClearLaunchContext?.();
+  }, [launchContext, onClearLaunchContext]);
+
+  const handleSelectSession = async (session: TutorSessionItem) => {
+    setActiveSession(session);
+    setSubject(session.subject || "数学");
+    setKnowledgePoint(session.knowledgePoint || "");
+    setHistoryOpen(false);
+    try {
+      const detail = await fetchTutorSessionDetail(session.id);
+      setMessages(detail.messages ?? []);
+      if (detail.scaffoldStage) setScaffoldStage(detail.scaffoldStage);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "加载历史对话失败");
+    }
+  };
+
+  const handleCreateSession = async () => {
+    if (!guardWrite("新建苏格拉底启发对话")) return;
+    try {
+      const detail = await createTutorSession({
+        title: knowledgePoint.trim() ? `${subject} · ${knowledgePoint.trim()}` : `${subject}启发自习`,
+        subject,
+        knowledgePoint: knowledgePoint.trim() || undefined,
+        locale: "zh-CN",
+      });
+      setActiveSession(detail.session);
+      setMessages(detail.messages ?? []);
+      setScaffoldStage(detail.scaffoldStage ?? "understand");
+      setSessions((prev) => [detail.session, ...prev]);
+      toast.success("已铺好一张新的启发对话活页纸");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "创建对话失败");
+    }
+  };
+
+  const handleDeleteSession = async (sessionId: string) => {
+    if (!guardWrite("删除历史启发对话")) return;
+    try {
+      await deleteTutorSession(sessionId);
+      setSessions((prev) => prev.filter((s) => s.id !== sessionId));
+      if (activeSession?.id === sessionId) {
+        setActiveSession(null);
+        setMessages([]);
+      }
+      toast.success("已删除该历史对话");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "删除对话失败");
+    }
+  };
+
+  const handleStop = () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setStatus("ready");
+  };
+
+  const handleSend = async (rawText: string, requestHint = false) => {
+    const content = rawText.trim();
+    if (!content) return;
+    if (!guardWrite("向苏格拉底助教发送提问")) return;
+
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setStatus("streaming");
+
+    let targetSession = activeSession;
+    try {
+      if (!targetSession) {
+        const created = await createTutorSession({
+          title: knowledgePoint.trim() ? `${subject} · ${knowledgePoint.trim()}` : `${subject}启发自习`,
+          subject,
+          knowledgePoint: knowledgePoint.trim() || undefined,
+          locale: "zh-CN",
+        });
+        targetSession = created.session;
+        setActiveSession(created.session);
+        setSessions((prev) => [created.session, ...prev]);
+      }
+
+      const tempUserId = `temp-u-${Date.now()}`;
+      const tempAssistantId = `temp-a-${Date.now() + 1}`;
+      const nowIso = new Date().toISOString();
+
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: tempUserId,
+          sessionId: targetSession!.id,
+          role: "user",
+          content,
+          hintLevel: 0,
+          aiProvider: null,
+          aiModel: null,
+          createdAt: nowIso,
+        },
+        {
+          id: tempAssistantId,
+          sessionId: targetSession!.id,
+          role: "assistant",
+          content: "",
+          hintLevel: requestHint ? 1 : 0,
+          aiProvider: null,
+          aiModel: null,
+          createdAt: nowIso,
+        },
+      ]);
+      setDraft("");
+
+      const res = await streamTutorMessage(
+        targetSession.id,
+        {
+          content,
+          requestHint,
+          stream: true,
+        },
+        {
+          signal: controller.signal,
+          onDelta: (delta) => {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === tempAssistantId ? { ...m, content: m.content + delta } : m,
+              ),
+            );
+          },
+        },
+      );
+
+      if (res?.assistantMessage) {
+        setMessages((prev) =>
+          prev.map((m) => {
+            if (m.id === tempUserId && res.userMessage) return res.userMessage;
+            if (m.id === tempAssistantId) return res.assistantMessage;
+            return m;
+          }),
+        );
+      }
+      if (res?.scaffoldStage) setScaffoldStage(res.scaffoldStage);
+      setStatus("ready");
+    } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") {
+        setStatus("ready");
+        return;
+      }
+      setStatus("error");
+      toast.error(err instanceof Error ? err.message : "苏格拉底助教暂时无法连接");
+    } finally {
+      if (abortRef.current === controller) abortRef.current = null;
+    }
+  };
+
+  const handleSaveInspirationNote = async (msg: TutorMessageItem) => {
+    if (savedNotes[msg.id]) return;
+    if (!guardWrite("收藏启发笔记到错题本")) return;
+    try {
+      await createStudentMistake({
+        subject: activeSession?.subject || subject || "数学",
+        knowledgePoint: activeSession?.knowledgePoint || knowledgePoint.trim() || "苏格拉底启发笔记",
+        questionText: activeSession?.title || "启发式问答思路整理",
+        correctAnswer: msg.content.slice(0, 400),
+        notes: "来自苏格拉底启发式助教的一键收藏笔记",
+        difficulty: "medium",
+      });
+      setSavedNotes((prev) => ({ ...prev, [msg.id]: true }));
+      toast.success("已将该启发笔记一键收藏到活页错题本");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "收藏启发笔记失败");
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-6" data-student-view="tutor">
+      {/* 顶部纸眉与学科上下文 */}
+      <Paper stock="paper" rules="ruled" fastener="clip" seed="student-tutor-header" className="space-y-4 p-6">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="space-y-1">
+            <h1 className="flex items-center gap-2 font-hand text-2xl font-bold text-ink">
+              <Sparkles className="size-5 text-marker" />
+              <span>苏格拉底启发式 AI 助教</span>
+            </h1>
+            <p className="text-sm text-ink-muted">
+              绝不直接剧透答案，而是像耐心的同桌与导师一样，用分步提问带你亲手推导出结论
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="button" size="sm" variant="outline" onClick={() => setHistoryOpen(true)}>
+              <History className="size-4" />
+              <span>历史对话 ({sessions.length})</span>
+            </Button>
+            <Button type="button" size="sm" onClick={() => void handleCreateSession()}>
+              <Plus className="size-4" />
+              <span>新开一页</span>
+            </Button>
+            <Seal
+              variant="scallop"
+              text="Q&A"
+              tone="ink-you"
+              size={50}
+              seed="tutor-brand-seal"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
+          <div className="sm:col-span-3">
+            <Select value={subject} onValueChange={setSubject}>
+              <SelectTrigger aria-label="选择提问学科">
+                <SelectValue placeholder="选择学科" />
+              </SelectTrigger>
+              <SelectContent>
+                {SUBJECT_OPTIONS.map((sub) => (
+                  <SelectItem key={sub} value={sub}>
+                    {sub}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="sm:col-span-6">
+            <Input
+              value={knowledgePoint}
+              onChange={(e) => setKnowledgePoint(e.target.value)}
+              placeholder="输入当前卡壳的知识点（例如：二次函数配方法、欧姆定律）"
+              aria-label="当前知识点"
+            />
+          </div>
+          <div className="flex items-center justify-end gap-1.5 sm:col-span-3">
+            <Stamp
+              text={isSandbox ? "READONLY" : status === "streaming" ? "THINKING" : "SOCRATIC"}
+              shape="rect"
+              ink={isSandbox ? "ink" : "ink-you"}
+              w={86}
+              h={28}
+              tilt={-2}
+              seed="tutor-status-stamp"
+            />
+          </div>
+        </div>
+
+        {/* 思维脚手架阶段条 */}
+        <div className="flex flex-wrap items-center gap-2">
+          {SCAFFOLD_STAGES.map((st) => (
+            <Badge
+              key={st.id}
+              variant={scaffoldStage === st.id ? "default" : "outline"}
+              className="text-xs"
+            >
+              {st.label}
+            </Badge>
+          ))}
+        </div>
+      </Paper>
+
+      {/* 纸质问答对话纸面 */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        <div className="lg:col-span-9">
+          <Paper
+            stock="paper"
+            rules="ruled"
+            seed="student-tutor-canvas"
+            className="flex min-h-[28rem] flex-col justify-between gap-4 p-5 sm:p-6"
+          >
+            {messages.length === 0 ? (
+              <div className="my-auto space-y-4 py-6">
+                <Empty>
+                  <EmptyHeader>
+                    <EmptyTitle>把你的卡壳点写在下面，我们一步步拆开</EmptyTitle>
+                    <EmptyDescription>
+                      可以描述题目条件、你已经想到的第一步，或者点选下面的示范开场白。
+                    </EmptyDescription>
+                  </EmptyHeader>
+                </Empty>
+                <div className="flex flex-wrap justify-center gap-2">
+                  {QUICK_STARTERS.map((q) => (
+                    <Button
+                      key={q}
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-auto whitespace-normal py-1.5 text-left text-xs"
+                      onClick={() => {
+                        setDraft(q);
+                        void handleSend(q, false);
+                      }}
+                    >
+                      {q}
+                    </Button>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <MessageScrollerProvider>
+                <MessageScroller className="relative max-h-[26rem] pr-1">
+                  <MessageScrollerViewport>
+                    <MessageScrollerContent className="flex flex-col gap-4">
+                      {messages.map((msg) => (
+                        <MessageScrollerItem key={msg.id}>
+                          <BubbleGroup>
+                            <Bubble
+                              align={msg.role === "user" ? "end" : "start"}
+                              variant={msg.role === "user" ? "secondary" : "tinted"}
+                              shape={msg.role === "user" ? "cloud" : "note"}
+                            >
+                              <BubbleContent className="space-y-2 whitespace-pre-wrap text-sm leading-relaxed">
+                                <p>{msg.content || "正在整理启发问题，请稍候..."}</p>
+                                {msg.role === "assistant" && msg.content.trim().length > 0 ? (
+                                  <div className="flex justify-end pt-1">
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="ghost"
+                                      className="h-7 px-2 text-xs"
+                                      onClick={() => void handleSaveInspirationNote(msg)}
+                                    >
+                                      {savedNotes[msg.id] ? (
+                                        <>
+                                          <BookmarkCheck className="size-3.5 text-green" />
+                                          <span>已收藏笔记</span>
+                                        </>
+                                      ) : (
+                                        <>
+                                          <BookmarkPlus className="size-3.5" />
+                                          <span>一键收藏启发笔记</span>
+                                        </>
+                                      )}
+                                    </Button>
+                                  </div>
+                                ) : null}
+                              </BubbleContent>
+                            </Bubble>
+                          </BubbleGroup>
+                        </MessageScrollerItem>
+                      ))}
+                    </MessageScrollerContent>
+                  </MessageScrollerViewport>
+                  <MessageScrollerButton />
+                </MessageScroller>
+              </MessageScrollerProvider>
+            )}
+
+            <Separator />
+
+            <PromptInput
+              value={draft}
+              onValueChange={setDraft}
+              status={status}
+              onStop={handleStop}
+              onSubmit={(val) => void handleSend(val, false)}
+              stock="slip"
+              seed="student-tutor-prompt"
+              className="w-full"
+            >
+              <PromptInputBody>
+                <PromptInputTextarea
+                  placeholder="写下你的解题思路、疑惑点，或者回答助教刚才的提问..."
+                  aria-label="向苏格拉底助教输入想法"
+                />
+              </PromptInputBody>
+              <PromptInputFooter>
+                <PromptInputTools>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={status === "streaming"}
+                    onClick={() =>
+                      void handleSend(
+                        draft.trim() || "我有点卡住了，可以给我一步小提示引导我往下想吗？",
+                        true,
+                      )
+                    }
+                  >
+                    <Lightbulb className="size-3.5 text-marker" />
+                    <span>给我一步小提示</span>
+                  </Button>
+                </PromptInputTools>
+                <PromptInputSubmit />
+              </PromptInputFooter>
+            </PromptInput>
+          </Paper>
+        </div>
+
+        {/* 右侧启发方法便签 */}
+        <div className="flex flex-col gap-4 lg:col-span-3">
+          <StickyNote color="yellow" seed="tutor-tip-1" tilt>
+            <StickyNoteTitle className="text-base font-bold">三步提问法</StickyNoteTitle>
+            <StickyNoteContent className="space-y-1.5 text-xs leading-relaxed">
+              <p>1. 先说出题目给了哪些已知条件；</p>
+              <p>2. 说出你卡在哪一步转化；</p>
+              <p>3. 跟着助教的追问自己算出结论，记忆深度提升 3 倍！</p>
+            </StickyNoteContent>
+          </StickyNote>
+
+          <StickyNote color="blue" seed="tutor-tip-2" tilt>
+            <StickyNoteTitle className="text-base font-bold">笔记一键沉淀</StickyNoteTitle>
+            <StickyNoteContent className="text-xs leading-relaxed">
+              遇到醍醐灌顶的启发步骤，点击气泡右下角「一键收藏启发笔记」，即可自动写入活页错题本。
+            </StickyNoteContent>
+          </StickyNote>
+        </div>
+      </div>
+
+      {/* 历史对话切换 Sheet */}
+      <Sheet open={historyOpen} onOpenChange={setHistoryOpen}>
+        <SheetContent side="right" className="w-full overflow-y-auto sm:max-w-md">
+          <SheetHeader>
+            <SheetTitle className="font-hand text-xl">历史启发对话活页</SheetTitle>
+            <SheetDescription>随时切换回之前的思考记录，继续追问或复盘。</SheetDescription>
+          </SheetHeader>
+
+          <div className="mt-5 space-y-3">
+            {sessions.length === 0 ? (
+              <p className="text-sm text-ink-muted">暂无历史对话记录。</p>
+            ) : (
+              sessions.map((s) => (
+                <Paper
+                  key={s.id}
+                  stock="slip"
+                  seed={`tutor-hist-${s.id}`}
+                  className="flex items-start justify-between gap-2 p-3.5"
+                >
+                  <button
+                    type="button"
+                    onClick={() => void handleSelectSession(s)}
+                    className="min-w-0 flex-1 text-left"
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <Badge variant="outline">{s.subject || "综合"}</Badge>
+                      {activeSession?.id === s.id ? <Badge variant="secondary">当前</Badge> : null}
+                    </div>
+                    <p className="mt-1 truncate font-hand text-base font-bold text-ink">
+                      {s.title}
+                    </p>
+                    <p className="text-xs text-ink-muted">
+                      {s.messageCount} 条对话 · {formatShortDate(s.updatedAt)}
+                    </p>
+                  </button>
+                  <Button
+                    type="button"
+                    size="icon"
+                    variant="ghost"
+                    aria-label={`删除对话 ${s.title}`}
+                    onClick={() => void handleDeleteSession(s.id)}
+                  >
+                    <Trash2 className="size-4 text-red" />
+                  </Button>
+                </Paper>
+              ))
+            )}
+          </div>
+        </SheetContent>
+      </Sheet>
+    </div>
+  );
+}

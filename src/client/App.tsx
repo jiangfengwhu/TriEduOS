@@ -5,6 +5,7 @@ import {
   CalendarDays,
   ClipboardCheck,
   FileSpreadsheet,
+  GitBranch,
   HeartHandshake,
   LayoutGrid,
   Mail,
@@ -61,10 +62,13 @@ function toWorkspaceRole(role: AuthUser["role"]): WorkspaceRole {
 function buildNavItems(role: WorkspaceRole, unreadMessages: number): ShellNavItem[] {
   if (role === "student") {
     return [
-      { id: "overview", label: "自习首页", icon: <LayoutGrid className="size-4" /> },
-      { id: "assignments", label: "我的作业", icon: <NotebookPen className="size-4" /> },
-      { id: "textbooks", label: "电子教材", icon: <BookOpen className="size-4" /> },
+      { id: "overview", label: "学习书桌", icon: <LayoutGrid className="size-4" /> },
+      { id: "assignments", label: "活页作业", icon: <NotebookPen className="size-4" /> },
       { id: "mistakes", label: "错题活页本", icon: <BookMarked className="size-4" /> },
+      { id: "knowledge-graph", label: "知识图谱", icon: <GitBranch className="size-4" /> },
+      { id: "tutor", label: "苏格拉底助教", icon: <Sparkles className="size-4" /> },
+      { id: "textbooks", label: "教材阅读台", icon: <BookOpen className="size-4" /> },
+      { id: "schedule", label: "课表与公告", icon: <CalendarDays className="size-4" /> },
     ];
   }
   if (role === "parent") {
@@ -326,6 +330,7 @@ function AppContent() {
                 workspace={workspace}
                 activeTab={activeTab}
                 onSelectTab={setActiveTab}
+                onRefreshWorkspace={() => void refreshWorkspace(role)}
               />
             ) : role === "parent" ? (
               <ParentWorkbench
