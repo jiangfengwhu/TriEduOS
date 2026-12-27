@@ -1,0 +1,589 @@
+import { useMemo, useState } from "react";
+import {
+  ArrowRight,
+  Award,
+  BookOpenCheck,
+  CalendarHeart,
+  CheckCircle2,
+  Flower2,
+  HandHeart,
+  Heart,
+  MessageCircleHeart,
+  Sparkles,
+} from "lucide-react";
+import type {
+  ClassroomHighlightItem,
+  EncouragementReactionType,
+  LinkedChildSummary,
+  ParentChildHubResponse,
+  ParentTimelineEvent,
+  WorkspaceDashboardResponse,
+} from "@shared/types";
+import { sendParentEncouragement } from "@/api";
+import { InlineContextualAgentBar } from "@/features/agent/InlineContextualAgentBar";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Highlight } from "@/components/ui/highlight";
+import {
+  IndexCard,
+  IndexCardContent,
+  IndexCardFooter,
+  IndexCardHeader,
+  IndexCardTitle,
+} from "@/components/ui/index-card";
+import { Paper } from "@/components/ui/paper";
+import { Progress } from "@/components/ui/progress";
+import { Seal } from "@/components/ui/seal";
+import { Separator } from "@/components/ui/separator";
+import { toast } from "@/components/ui/sonner";
+import { Stamp } from "@/components/ui/stamp";
+import {
+  StickyNote,
+  StickyNoteContent,
+  StickyNoteFooter,
+  StickyNoteTitle,
+} from "@/components/ui/sticky-note";
+import { Tally } from "@/components/ui/tally";
+import { Textarea } from "@/components/ui/textarea";
+import {
+  formatParentDate,
+  relationshipLabel,
+  useParentSandboxWriteGuard,
+  type ParentTabId,
+} from "./shared";
+
+export interface ParentOverviewViewProps {
+  workspace: WorkspaceDashboardResponse | null;
+  activeChild: LinkedChildSummary;
+  hub: ParentChildHubResponse | null;
+  onNavigateTab: (tab: ParentTabId) => void;
+  onRefreshChildHub?: () => void;
+}
+
+const STICKY_COLORS: Array<"yellow" | "green" | "blue" | "pink"> = [
+  "yellow",
+  "green",
+  "blue",
+  "pink",
+];
+
+export function ParentOverviewView({
+  workspace,
+  activeChild,
+  hub,
+  onNavigateTab,
+  onRefreshChildHub,
+}: ParentOverviewViewProps) {
+  const { guardWrite } = useParentSandboxWriteGuard();
+  const [sendingId, setSendingId] = useState<string | null>(null);
+  const [optimisticReactions, setOptimisticReactions] = useState<
+    Record<string, { flower: number; clap: number; heart: number; note?: string }>
+  >({});
+  const [noteDialogHighlight, setNoteDialogHighlight] = useState<ClassroomHighlightItem | null>(
+    null,
+  );
+  const [noteDraft, setNoteDraft] = useState("");
+
+  const assignmentSummary = hub?.assignmentSummary ?? {
+    total: activeChild.totalAssignments ?? workspace?.childSummary?.totalAssignments ?? 0,
+    completed: activeChild.completedAssignments ?? workspace?.childSummary?.completedAssignments ?? 0,
+    graded: 0,
+    pending: Math.max(
+      0,
+      (activeChild.totalAssignments ?? 0) - (activeChild.completedAssignments ?? 0),
+    ),
+    averageScore: null,
+  };
+
+  const assignmentPercent =
+    assignmentSummary.total > 0
+      ? Math.round((assignmentSummary.completed / assignmentSummary.total) * 100)
+      : 100;
+
+  const attendanceRate = Math.round(
+    (hub?.attendanceSummary?.rate ??
+      activeChild.attendanceRate ??
+      workspace?.childSummary?.attendanceRate ??
+      1) * 100,
+  );
+
+  const mistakesSummary = hub?.mistakesSummary ?? {
+    total: 0,
+    mastered: 0,
+    reviewing: 0,
+    unmastered: 0,
+    masteryRate: 0,
+    bySubject: [],
+  };
+
+  const mistakePercent =
+    mistakesSummary.total > 0
+      ? Math.round((mistakesSummary.mastered / mistakesSummary.total) * 100)
+      : Math.round((mistakesSummary.masteryRate ?? 0) * 100);
+
+  const highlights: ClassroomHighlightItem[] = useMemo(() => {
+    return hub?.classroomHighlights?.items ?? [];
+  }, [hub?.classroomHighlights?.items]);
+
+  const timeline: ParentTimelineEvent[] = useMemo(() => {
+    return (hub?.timeline ?? []).slice(0, 6);
+  }, [hub?.timeline]);
+
+  const weeklyPraiseCount =
+    hub?.classroomHighlights?.weeklyPraiseCount ?? highlights.length;
+
+  const handleQuickReaction = async (
+    item: ClassroomHighlightItem,
+    reactionType: EncouragementReactionType,
+    customNote?: string,
+  ) => {
+    if (!guardWrite("给孩子发送温暖鼓励")) return;
+    setSendingId(`${item.id}-${reactionType}`);
+    try {
+      const res = await sendParentEncouragement(activeChild.studentId, {
+        targetType: "behavior_log",
+        targetId: item.id,
+        reactionType,
+        note: customNote?.trim() || undefined,
+      });
+      setOptimisticReactions((prev) => ({
+        ...prev,
+        [item.id]: {
+          flower: res.summary.flowerCount,
+          clap: res.summary.clapCount,
+          heart: res.summary.heartCount,
+          note: customNote?.trim() || prev[item.id]?.note,
+        },
+      }));
+      toast.success(
+        reactionType === "flower"
+          ? `已给 ${activeChild.displayName} 送出一朵小红花！`
+          : reactionType === "clap"
+            ? `已为 ${activeChild.displayName} 鼓掌点赞！`
+            : `鼓励便签已贴到 ${activeChild.displayName} 的书桌！`,
+      );
+      onRefreshChildHub?.();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "发送鼓励失败，请稍后重试");
+    } finally {
+      setSendingId(null);
+    }
+  };
+
+  const handleSendNoteSubmit = async () => {
+    if (!noteDialogHighlight) return;
+    if (!noteDraft.trim()) {
+      toast.error("请先写一句温暖的鼓励话语");
+      return;
+    }
+    await handleQuickReaction(noteDialogHighlight, "heart", noteDraft);
+    setNoteDraft("");
+    setNoteDialogHighlight(null);
+  };
+
+  const contextSummary = `${activeChild.displayName}（${activeChild.className || "在读班级"}）· 本周出勤 ${attendanceRate}% · 作业完成 ${assignmentSummary.completed}/${assignmentSummary.total} · 课堂闪光点 ${weeklyPraiseCount} 次`;
+
+  return (
+    <div className="flex flex-col gap-6" data-parent-view="overview">
+      {/* 顶部横线活页欢迎纸眉 */}
+      <Paper stock="paper" rules="ruled" seed={`parent-hero-${activeChild.studentId}`} className="p-5 sm:p-6">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="space-y-1.5">
+            <p className="text-sm text-ink-muted">
+              {workspace?.school.name ?? "三元示范学校"} ·{" "}
+              {relationshipLabel(activeChild.relationship)}的伴学手账
+            </p>
+            <h2 className="font-hand text-2xl font-bold text-ink sm:text-3xl">
+              {workspace?.currentUser.displayName ?? "家长"}，看看{" "}
+              <Highlight tone="yellow" cover="under" seed="parent-child-name-hi">
+                {activeChild.displayName}
+              </Highlight>{" "}
+              这周的闪光足迹
+            </h2>
+            <p className="text-sm text-ink-soft">
+              {activeChild.className || "所在班级"} · 专注记录日常进步、习惯养成与课堂高光时刻
+            </p>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <Seal
+              variant="scallop"
+              text="WARM"
+              tone="green"
+              size={44}
+              seed="parent-overview-seal"
+              decorative
+            />
+            <Stamp
+              text="WARM HUB"
+              shape="rect"
+              ink="green"
+              w={88}
+              h={30}
+              tilt={-2}
+              seed="parent-overview-stamp"
+            />
+          </div>
+        </div>
+
+        <Separator className="my-5" />
+
+        {/* 今日伴学快照 3 张 IndexCard */}
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+          <IndexCard seed="parent-kpi-assignments" hole>
+            <IndexCardHeader>
+              <IndexCardTitle className="flex items-center justify-between text-sm text-ink-muted">
+                <span className="flex items-center gap-1.5">
+                  <BookOpenCheck className="size-4 text-ink-you" />
+                  <span>作业与批改进度</span>
+                </span>
+                <Badge variant="secondary">{assignmentPercent}%</Badge>
+              </IndexCardTitle>
+            </IndexCardHeader>
+            <IndexCardContent className="space-y-2.5">
+              <div className="flex items-baseline gap-2">
+                <span className="font-hand text-3xl font-bold text-ink">
+                  {assignmentSummary.completed}/{assignmentSummary.total}
+                </span>
+                <span className="text-xs text-ink-muted">
+                  已批改 {assignmentSummary.graded} 份
+                </span>
+              </div>
+              <Progress value={assignmentPercent} aria-label="作业完成进度" />
+            </IndexCardContent>
+            <IndexCardFooter className="text-xs text-ink-muted">
+              {assignmentSummary.pending > 0
+                ? `还有 ${assignmentSummary.pending} 项作业待完成，可温和提醒`
+                : "本周作业已全部按时完成，节奏很稳！"}
+            </IndexCardFooter>
+          </IndexCard>
+
+          <IndexCard seed="parent-kpi-attendance" hole>
+            <IndexCardHeader>
+              <IndexCardTitle className="flex items-center justify-between text-sm text-ink-muted">
+                <span className="flex items-center gap-1.5">
+                  <CalendarHeart className="size-4 text-green" />
+                  <span>近期出勤状态</span>
+                </span>
+                <Tally
+                  count={Math.max(1, Math.min(15, hub?.attendanceSummary?.present ?? 5))}
+                  size="sm"
+                  tone="green"
+                  seed="parent-attendance-tally"
+                />
+              </IndexCardTitle>
+            </IndexCardHeader>
+            <IndexCardContent className="space-y-2.5">
+              <div className="flex items-baseline gap-2">
+                <span className="font-hand text-3xl font-bold text-ink">{attendanceRate}%</span>
+                <span className="text-xs text-ink-muted">
+                  正常出勤 {hub?.attendanceSummary?.present ?? 0} 次
+                </span>
+              </div>
+              <Progress value={attendanceRate} aria-label="出勤率" />
+            </IndexCardContent>
+            <IndexCardFooter className="flex items-center justify-between text-xs text-ink-muted">
+              <span>请假 {hub?.attendanceSummary?.excused ?? 0} 次</span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-6 px-2 text-xs"
+                onClick={() => onNavigateTab("timetable")}
+              >
+                去课表/请假
+              </Button>
+            </IndexCardFooter>
+          </IndexCard>
+
+          <IndexCard seed="parent-kpi-mistakes" hole>
+            <IndexCardHeader>
+              <IndexCardTitle className="flex items-center justify-between text-sm text-ink-muted">
+                <span className="flex items-center gap-1.5">
+                  <Sparkles className="size-4 text-marker" />
+                  <span>错题巩固进度</span>
+                </span>
+                <Tally
+                  count={Math.max(0, Math.min(15, mistakesSummary.mastered))}
+                  size="sm"
+                  tone="blue"
+                  seed="parent-mistakes-tally"
+                />
+              </IndexCardTitle>
+            </IndexCardHeader>
+            <IndexCardContent className="space-y-2.5">
+              <div className="flex items-baseline gap-2">
+                <span className="font-hand text-3xl font-bold text-ink">
+                  {mistakesSummary.mastered}/{mistakesSummary.total}
+                </span>
+                <span className="text-xs text-ink-muted">巩固中 {mistakesSummary.reviewing} 题</span>
+              </div>
+              <Progress value={mistakePercent} aria-label="错题巩固率" />
+            </IndexCardContent>
+            <IndexCardFooter className="text-xs text-ink-muted">
+              每一次错题复盘，都是在为下一次自信答题铺路
+            </IndexCardFooter>
+          </IndexCard>
+        </div>
+      </Paper>
+
+      {/* 嵌入式上下文 AI 助教条 */}
+      <InlineContextualAgentBar
+        role="parent"
+        sectionLabel="家校伴学手账"
+        contextSummary={contextSummary}
+        studentId={activeChild.studentId}
+        usePersistentAgent
+      />
+
+      {/* 课堂闪光点与表扬便签墙 */}
+      <Paper stock="kraft" seed={`parent-praise-wall-${activeChild.studentId}`} className="space-y-4 p-5 sm:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-1">
+            <h3 className="flex items-center gap-2 font-hand text-xl font-bold text-ink">
+              <Award className="size-5 text-marker" />
+              <span>课堂闪光点与表扬便签墙</span>
+            </h3>
+            <p className="text-sm text-ink-soft">
+              本周共收获 {weeklyPraiseCount} 次老师表扬，点一点下方按钮给孩子送出小红花或手写鼓励便签
+            </p>
+          </div>
+          <Seal
+            variant="starburst"
+            text="STAR"
+            tone="marker"
+            size={44}
+            seed="parent-praise-wall-seal"
+            decorative
+          />
+        </div>
+
+        {highlights.length === 0 ? (
+          <Paper stock="paper" seed="parent-praise-empty" className="p-6">
+            <Empty>
+              <EmptyHeader>
+                <EmptyTitle>等待本周的第一朵小红花</EmptyTitle>
+                <EmptyDescription>
+                  老师在课堂上为 {activeChild.displayName} 点赞表扬后，闪光便签会第一时间贴在这里。
+                </EmptyDescription>
+              </EmptyHeader>
+            </Empty>
+          </Paper>
+        ) : (
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+            {highlights.slice(0, 6).map((item, idx) => {
+              const color = STICKY_COLORS[idx % STICKY_COLORS.length];
+              const opt = optimisticReactions[item.id];
+              const flowerCount = opt?.flower ?? item.encouragement.flowerCount;
+              const clapCount = opt?.clap ?? item.encouragement.clapCount;
+              const heartCount = opt?.heart ?? item.encouragement.heartCount;
+              const myNote = opt?.note ?? item.encouragement.myNote;
+
+              return (
+                <StickyNote
+                  key={item.id}
+                  color={color}
+                  seed={`praise-note-${item.id}`}
+                  tilt={idx % 2 === 0}
+                  className="w-full max-w-none"
+                >
+                  <StickyNoteTitle className="flex items-center justify-between gap-2 text-base font-bold">
+                    <span>{item.labelZh}</span>
+                    <Badge variant="secondary">+{Math.abs(item.delta || 1)}</Badge>
+                  </StickyNoteTitle>
+                  <StickyNoteContent className="space-y-2 text-sm leading-relaxed">
+                    <p>{item.comment || `${item.teacherName} 老师在课堂上表扬了 ${activeChild.displayName} 的出色表现。`}</p>
+                    <p className="text-xs text-ink-muted">
+                      {item.teacherName} 老师 · {item.subject || item.className} ·{" "}
+                      {formatParentDate(item.createdAt)}
+                    </p>
+                    {myNote ? (
+                      <p className="rounded-sm border border-line-soft bg-paper/70 px-2.5 py-1.5 font-hand text-xs text-ink-you">
+                        我的鼓励：「{myNote}」
+                      </p>
+                    ) : null}
+                  </StickyNoteContent>
+                  <StickyNoteFooter className="flex flex-wrap items-center gap-1.5 pt-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-7 px-2 text-xs"
+                      disabled={sendingId === `${item.id}-flower`}
+                      onClick={() => void handleQuickReaction(item, "flower")}
+                    >
+                      <Flower2 className="size-3.5 text-marker" />
+                      <span>小红花 ({flowerCount})</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-7 px-2 text-xs"
+                      disabled={sendingId === `${item.id}-clap`}
+                      onClick={() => void handleQuickReaction(item, "clap")}
+                    >
+                      <HandHeart className="size-3.5 text-green" />
+                      <span>鼓掌 ({clapCount})</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 px-2 text-xs"
+                      onClick={() => {
+                        setNoteDialogHighlight(item);
+                        setNoteDraft(myNote ?? "");
+                      }}
+                    >
+                      <MessageCircleHeart className="size-3.5 text-ink-you" />
+                      <span>写便签 ({heartCount})</span>
+                    </Button>
+                  </StickyNoteFooter>
+                </StickyNote>
+              );
+            })}
+          </div>
+        )}
+      </Paper>
+
+      {/* AI 成长周报直达入口卡 + 近期伴学时间轴 */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        <div className="lg:col-span-5">
+          <IndexCard seed="parent-weekly-entry-card" hole className="flex h-full flex-col justify-between">
+            <IndexCardHeader>
+              <IndexCardTitle className="flex items-center justify-between gap-2 font-hand text-xl font-bold text-ink">
+                <span className="flex items-center gap-2">
+                  <Heart className="size-5 text-marker" />
+                  <span>印制家校成长周报</span>
+                </span>
+                <Stamp
+                  text="WEEKLY"
+                  shape="rect"
+                  ink="ink-you"
+                  w={74}
+                  h={26}
+                  tilt={-2}
+                  seed="weekly-entry-stamp"
+                />
+              </IndexCardTitle>
+            </IndexCardHeader>
+            <IndexCardContent className="space-y-3 text-sm leading-relaxed text-ink-soft">
+              <p>
+                每周为 <span className="font-bold text-ink">{activeChild.displayName}</span>{" "}
+                整理一封活页信纸质感的成长周报：包含多周学习节奏趋势图、老师评语、以及 3 条低焦虑家庭对话开场白。
+              </p>
+              <ul className="space-y-1.5 text-xs text-ink-muted">
+                <li className="flex items-center gap-1.5">
+                  <CheckCircle2 className="size-3.5 text-green" />
+                  <span>支持历史周报翻阅与家庭陪伴清单勾选</span>
+                </li>
+                <li className="flex items-center gap-1.5">
+                  <CheckCircle2 className="size-3.5 text-green" />
+                  <span>预留装订孔留白，可直接打印珍藏</span>
+                </li>
+              </ul>
+            </IndexCardContent>
+            <IndexCardFooter className="flex flex-wrap items-center justify-between gap-2">
+              <Button type="button" onClick={() => onNavigateTab("weekly-report")}>
+                <span>翻开本周成长周报</span>
+                <ArrowRight className="size-4" />
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => onNavigateTab("messages")}
+              >
+                给班主任写信
+              </Button>
+            </IndexCardFooter>
+          </IndexCard>
+        </div>
+
+        <div className="lg:col-span-7">
+          <Paper stock="paper" seed="parent-timeline-sheet" className="h-full space-y-4 p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="font-hand text-xl font-bold text-ink">近期伴学时间轴</h3>
+              <Badge variant="outline">{timeline.length} 条动态</Badge>
+            </div>
+
+            {timeline.length === 0 ? (
+              <p className="text-sm text-ink-muted">
+                近期家校动态平稳有序，新的作业反馈、课堂表扬与班级公告将按时间汇聚于此。
+              </p>
+            ) : (
+              <div className="space-y-3">
+                {timeline.map((ev) => (
+                  <Paper
+                    key={ev.id}
+                    stock="slip"
+                    seed={`p-tl-${ev.id}`}
+                    className="flex flex-wrap items-start justify-between gap-2 p-3.5"
+                  >
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-hand text-base font-bold text-ink">
+                          {ev.titleZh}
+                        </span>
+                        {ev.badgeZh ? <Badge variant="secondary">{ev.badgeZh}</Badge> : null}
+                      </div>
+                      <p className="text-sm text-ink-soft">{ev.detailZh}</p>
+                    </div>
+                    <span className="shrink-0 text-xs text-ink-muted">
+                      {formatParentDate(ev.timestamp)}
+                    </span>
+                  </Paper>
+                ))}
+              </div>
+            )}
+          </Paper>
+        </div>
+      </div>
+
+      {/* 手写鼓励便签弹窗 */}
+      <Dialog
+        open={Boolean(noteDialogHighlight)}
+        onOpenChange={(open) => {
+          if (!open) setNoteDialogHighlight(null);
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="font-hand text-xl">
+              给 {activeChild.displayName} 写一张鼓励便签
+            </DialogTitle>
+            <DialogDescription>
+              针对「{noteDialogHighlight?.labelZh}」写一句具体的肯定，孩子打开学习书桌就能看到。
+            </DialogDescription>
+          </DialogHeader>
+          <Textarea
+            value={noteDraft}
+            onChange={(e) => setNoteDraft(e.target.value)}
+            placeholder="例如：看到你在数学课主动举手发言，爸爸妈妈为你感到骄傲！"
+            rows={4}
+            maxLength={200}
+          />
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setNoteDialogHighlight(null)}>
+              取消
+            </Button>
+            <Button type="button" onClick={() => void handleSendNoteSubmit()}>
+              <Heart className="size-4" />
+              <span>贴到孩子书桌</span>
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

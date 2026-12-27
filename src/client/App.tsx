@@ -73,8 +73,9 @@ function buildNavItems(role: WorkspaceRole, unreadMessages: number): ShellNavIte
   }
   if (role === "parent") {
     return [
-      { id: "overview", label: "陪伴首页", icon: <HeartHandshake className="size-4" /> },
-      { id: "reports", label: "成长周报", icon: <CalendarDays className="size-4" /> },
+      { id: "overview", label: "伴学手账", icon: <HeartHandshake className="size-4" /> },
+      { id: "weekly-report", label: "成长周报", icon: <FileSpreadsheet className="size-4" /> },
+      { id: "timetable", label: "课表与通知", icon: <CalendarDays className="size-4" /> },
       {
         id: "messages",
         label: "家校信箱",
@@ -337,6 +338,7 @@ function AppContent() {
                 workspace={workspace}
                 activeTab={activeTab}
                 onSelectTab={setActiveTab}
+                onRefreshWorkspace={() => void refreshWorkspace(role)}
               />
             ) : (
               <TeacherWorkbench

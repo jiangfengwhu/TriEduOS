@@ -1,6 +1,13 @@
 import { useCallback, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, RotateCcw, Sparkles } from "lucide-react";
-import type { WorkspaceRole } from "@shared/types";
+import type {
+  AgentPendingActionItem,
+  AgentResultCard,
+  AgentResultCardAction,
+  AgentRunStepItem,
+  WorkspaceRole,
+} from "@shared/types";
+import { createAgentRunApi, streamAgentRunEventsApi } from "@/api";
 import { streamContextualAIChat, useIsSandbox } from "@/core";
 import { Bubble, BubbleContent, BubbleGroup } from "@/components/ui/bubble";
 import { Button } from "@/components/ui/button";
@@ -23,6 +30,9 @@ import {
   PromptInputTools,
 } from "@/components/ui/prompt-input";
 import { Stamp } from "@/components/ui/stamp";
+import { AgentExecutionTrace } from "./AgentExecutionTrace";
+import { AgentGenUICards } from "./AgentGenUICards";
+import { AgentHitlActionCard } from "./AgentHitlActionCard";
 
 export interface InlineContextualAgentBarProps {
   role: WorkspaceRole;
@@ -30,6 +40,13 @@ export interface InlineContextualAgentBarProps {
   contextSummary?: string;
   quickPrompts?: string[];
   defaultExpanded?: boolean;
+  studentId?: string | null;
+  usePersistentAgent?: boolean;
+  initialResultCards?: AgentResultCard[];
+  initialPendingActions?: AgentPendingActionItem[];
+  initialTraceSteps?: AgentRunStepItem[];
+  onCardAction?: (card: AgentResultCard, action: AgentResultCardAction) => void;
+  onActionUpdated?: (action: AgentPendingActionItem) => void;
 }
 
 interface ChatTurn {
@@ -62,6 +79,13 @@ export function InlineContextualAgentBar({
   contextSummary,
   quickPrompts: customQuickPrompts,
   defaultExpanded = true,
+  studentId = null,
+  usePersistentAgent = false,
+  initialResultCards = [],
+  initialPendingActions = [],
+  initialTraceSteps = [],
+  onCardAction,
+  onActionUpdated,
 }: InlineContextualAgentBarProps) {
   const isSandbox = useIsSandbox();
   const [expanded, setExpanded] = useState(defaultExpanded);
@@ -69,11 +93,17 @@ export function InlineContextualAgentBar({
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [status, setStatus] = useState<"ready" | "submitted" | "streaming" | "error">("ready");
   const [errorText, setErrorText] = useState<string | null>(null);
+  const [sessionId, setSessionId] = useState<string | undefined>(undefined);
+  const [traceSteps, setTraceSteps] = useState<AgentRunStepItem[]>(initialTraceSteps);
+  const [resultCards, setResultCards] = useState<AgentResultCard[]>(initialResultCards);
+  const [pendingActions, setPendingActions] =
+    useState<AgentPendingActionItem[]>(initialPendingActions);
   const abortRef = useRef<AbortController | null>(null);
 
-  const quickPrompts = customQuickPrompts && customQuickPrompts.length > 0
-    ? customQuickPrompts
-    : ROLE_QUICK_PROMPTS[role];
+  const quickPrompts =
+    customQuickPrompts && customQuickPrompts.length > 0
+      ? customQuickPrompts
+      : ROLE_QUICK_PROMPTS[role];
 
   const handleStop = useCallback(() => {
     abortRef.current?.abort();
@@ -87,7 +117,9 @@ export function InlineContextualAgentBar({
       if (!prompt) return;
 
       if (isSandbox) {
-        setErrorText("当前处于 30 秒只读沙盒模式，AI 实时生成已暂停；登录正式账号即可开启完整 SSE 对话。");
+        setErrorText(
+          "当前处于 30 秒只读沙盒模式（SANDBOX_READ_ONLY），AI 实时生成已暂停；登录正式账号即可开启完整 SSE 对话与工具推演。",
+        );
         setStatus("error");
         return;
       }
@@ -114,6 +146,61 @@ export function InlineContextualAgentBar({
       setStatus("streaming");
 
       try {
+        if (usePersistentAgent) {
+          try {
+            const created = await createAgentRunApi({
+              sessionId,
+              studentId,
+              message: prompt,
+              locale: "zh-CN",
+              allowFallback: true,
+            });
+            setSessionId(created.session.id);
+
+            await streamAgentRunEventsApi(created.run.id, created.lastSeq ?? 0, {
+              signal: controller.signal,
+              onDelta: ({ delta }) => {
+                setTurns((prev) =>
+                  prev.map((item) =>
+                    item.id === assistantId ? { ...item, content: item.content + delta } : item,
+                  ),
+                );
+              },
+              onStep: (step) => {
+                setTraceSteps((prev) =>
+                  prev.some((s) => s.id === step.id) ? prev : [...prev, step],
+                );
+              },
+              onSync: ({ run, pendingActions: nextPending }) => {
+                if (run.resultCards && run.resultCards.length > 0) {
+                  setResultCards(run.resultCards);
+                }
+                if (nextPending && nextPending.length > 0) {
+                  setPendingActions(nextPending);
+                }
+                if (run.finalOutput) {
+                  setTurns((prev) =>
+                    prev.map((item) =>
+                      item.id === assistantId ? { ...item, content: run.finalOutput } : item,
+                    ),
+                  );
+                }
+              },
+              onDone: () => {
+                setStatus("ready");
+              },
+            });
+            setStatus("ready");
+            return;
+          } catch (agentErr) {
+            if (agentErr instanceof Error && agentErr.name === "AbortError") {
+              setStatus("ready");
+              return;
+            }
+            // Fall back to lightweight contextual chat SSE if persistent agent run is unavailable
+          }
+        }
+
         await streamContextualAIChat({
           messages: historyForApi,
           context: {
@@ -157,8 +244,24 @@ export function InlineContextualAgentBar({
         }
       }
     },
-    [contextSummary, isSandbox, role, sectionLabel, turns],
+    [contextSummary, isSandbox, role, sectionLabel, sessionId, studentId, turns, usePersistentAgent],
   );
+
+  const handleActionStateUpdate = useCallback(
+    (updated: AgentPendingActionItem) => {
+      setPendingActions((prev) =>
+        prev.map((item) => (item.id === updated.id ? updated : item)),
+      );
+      onActionUpdated?.(updated);
+    },
+    [onActionUpdated],
+  );
+
+  const hasInteractiveContent =
+    turns.length > 0 ||
+    traceSteps.length > 0 ||
+    resultCards.length > 0 ||
+    pendingActions.length > 0;
 
   return (
     <Paper
@@ -188,7 +291,7 @@ export function InlineContextualAgentBar({
           </div>
 
           <div className="flex items-center gap-1.5">
-            {turns.length > 0 ? (
+            {hasInteractiveContent ? (
               <Button
                 type="button"
                 variant="ghost"
@@ -196,6 +299,9 @@ export function InlineContextualAgentBar({
                 onClick={() => {
                   handleStop();
                   setTurns([]);
+                  setTraceSteps([]);
+                  setResultCards([]);
+                  setPendingActions([]);
                   setErrorText(null);
                 }}
               >
@@ -246,6 +352,10 @@ export function InlineContextualAgentBar({
             ))}
           </div>
 
+          {traceSteps.length > 0 ? (
+            <AgentExecutionTrace steps={traceSteps} isRunning={status === "streaming"} />
+          ) : null}
+
           {turns.length > 0 ? (
             <MessageScrollerProvider>
               <MessageScroller className="relative max-h-64 rounded-sm border border-line-soft bg-paper/70 p-3">
@@ -271,6 +381,29 @@ export function InlineContextualAgentBar({
                 <MessageScrollerButton />
               </MessageScroller>
             </MessageScrollerProvider>
+          ) : null}
+
+          {resultCards.length > 0 ? (
+            <AgentGenUICards
+              cards={resultCards}
+              onFollowUp={(prompt) => {
+                setDraft(prompt);
+                void handleSend(prompt);
+              }}
+              onCardAction={onCardAction}
+            />
+          ) : null}
+
+          {pendingActions.length > 0 ? (
+            <div className="flex flex-col gap-3" data-agent-hitl-list="true">
+              {pendingActions.map((act) => (
+                <AgentHitlActionCard
+                  key={act.id}
+                  action={act}
+                  onUpdated={handleActionStateUpdate}
+                />
+              ))}
+            </div>
           ) : null}
 
           {errorText ? (
