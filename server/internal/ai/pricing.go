@@ -60,7 +60,7 @@ var DefaultModelPricingRules = []ModelPricingRule{
 
 var defaultPricingCatalog = newDefaultPricingCatalog()
 
-func newDefaultPricingCatalog() *PricingCatalog {
+func buildDefaultPricingRules() []ModelPricingRule {
 	rules := make([]ModelPricingRule, 0, len(DefaultModelPricingRules))
 	if raw := strings.TrimSpace(os.Getenv("AI_MODEL_PRICING_JSON")); raw != "" {
 		var envRules []ModelPricingRule
@@ -73,7 +73,27 @@ func newDefaultPricingCatalog() *PricingCatalog {
 		}
 	}
 	rules = append(rules, DefaultModelPricingRules...)
-	return &PricingCatalog{rules: rules}
+	return rules
+}
+
+func newDefaultPricingCatalog() *PricingCatalog {
+	return &PricingCatalog{rules: buildDefaultPricingRules()}
+}
+
+// DefaultPricingCatalog returns the shared production pricing catalog initialized from
+// AI_MODEL_PRICING_JSON overrides and DefaultModelPricingRules.
+func DefaultPricingCatalog() *PricingCatalog {
+	return defaultPricingCatalog
+}
+
+// ReloadDefaultPricingCatalog refreshes the shared default pricing catalog from the current
+// AI_MODEL_PRICING_JSON environment variable and DefaultModelPricingRules.
+func ReloadDefaultPricingCatalog() *PricingCatalog {
+	rules := buildDefaultPricingRules()
+	defaultPricingCatalog.mu.Lock()
+	defaultPricingCatalog.rules = rules
+	defaultPricingCatalog.mu.Unlock()
+	return defaultPricingCatalog
 }
 
 // NewPricingCatalog builds an isolated PricingCatalog from explicit rules (useful for tests or custom configs).

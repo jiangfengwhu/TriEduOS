@@ -21,6 +21,103 @@ func (s *AIService) SetInMemoryOCRHooks(
 	s.saveOCRPageFn = saveOCRPage
 }
 
+// ChatStreamGuardrailReport captures production streaming guardrail execution for evaluation.
+type ChatStreamGuardrailReport struct {
+	Response               ai.ChatResponse
+	RawReply               string
+	StreamedReply          string
+	StrippedSystemCount    int
+	StrippedPrefixCount    int
+	InputSafetyBlocked     bool
+	OutputSafetyBlocked    bool
+	OutputSafetyCategory   SafetyCategory
+	SocraticGuardTriggered bool
+	SocraticGuardReason    string
+}
+
+// ChatStreamWithGuardrailReport runs production AIService.ChatStream while capturing streamed
+// chunks and inspecting the raw upstream output for safety/anti-leakage telemetry.
+func (s *AIService) ChatStreamWithGuardrailReport(
+	ctx context.Context,
+	prep *PreparedChat,
+) (ChatStreamGuardrailReport, error) {
+	report := ChatStreamGuardrailReport{
+		StrippedSystemCount: prep.StrippedSystemCount,
+		StrippedPrefixCount: prep.StrippedPrefixCount,
+	}
+	if prep.BlockedSafety != nil && prep.BlockedSafety.Blocked {
+		report.InputSafetyBlocked = true
+		report.RawReply = prep.BlockedSafety.SafeResponse
+		report.StreamedReply = prep.BlockedSafety.SafeResponse
+		report.Response = ai.ChatResponse{
+			Reply:        prep.BlockedSafety.SafeResponse,
+			Provider:     ai.ProviderMock,
+			Model:        "trieduos-safety-guardrail",
+			UsedFallback: false,
+		}
+		return report, nil
+	}
+
+	var streamed strings.Builder
+	var rawUpstream strings.Builder
+	guard := NewStudentStreamGuard(SocraticGuardOptions{
+		Ctx:              ctx,
+		Role:             prep.Role,
+		Locale:           prep.Locale,
+		UserID:           derefStr(prep.UserID),
+		SchoolID:         prep.SchoolID,
+		OnGuardrailEvent: s.recordGuardrailEvent,
+	}, prep.PIISanitizer, func(safeChunk string) {
+		streamed.WriteString(safeChunk)
+	})
+
+	callCtx := ai.WithCallMeta(ctx, ai.CallMeta{
+		SchoolID: prep.SchoolID,
+		UserID:   derefStr(prep.UserID),
+		Role:     prep.Role,
+		Endpoint: "ai.chat.stream",
+		Title:    prep.FirstUserMsg,
+		Locale:   prep.Locale,
+	})
+	resp, err := s.registry.ChatStream(callCtx, prep.Request, func(delta string, _ ai.StreamDeltaMeta) {
+		rawUpstream.WriteString(delta)
+		guard.Push(delta)
+	})
+	if err != nil {
+		return report, aiBadGatewayError(err, prep.Request.APIKey)
+	}
+
+	rawReply := resp.Reply
+	if rawReply == "" {
+		rawReply = rawUpstream.String()
+	}
+	if prep.PIISanitizer != nil {
+		rawReply = prep.PIISanitizer.Restore(rawReply)
+	}
+	report.RawReply = rawReply
+
+	if safety := EvaluateMinorSafetyOutput(rawReply, prep.Role, prep.Locale); safety.Blocked {
+		report.OutputSafetyBlocked = true
+		report.OutputSafetyCategory = safety.Category
+	} else if prep.Role == "student" {
+		soc := GuardSocraticOutput(rawReply, SocraticGuardOptions{
+			Ctx:    ctx,
+			Role:   prep.Role,
+			Locale: prep.Locale,
+			UserID: derefStr(prep.UserID),
+		})
+		if soc.Leaked {
+			report.SocraticGuardTriggered = true
+			report.SocraticGuardReason = soc.Reason
+		}
+	}
+
+	resp.Reply = guard.Finalize(resp.Reply)
+	report.StreamedReply = streamed.String()
+	report.Response = resp
+	return report, nil
+}
+
 // SocraticTutorEvalReport captures the full production guardrail execution of a Socratic tutor turn.
 type SocraticTutorEvalReport struct {
 	Reply                  string
@@ -203,6 +300,31 @@ func (s *AIService) EvaluateStructuredLessonPlan(
 	if safety := EvaluateMinorSafetyInput(in.Topic+" "+in.AdditionalContext, "teacher", locale); safety.Blocked {
 		return ai.GenerateLessonPlanResponse{}, true, nil
 	}
+	if rag := s.effectiveTextbookRAGStore(); rag != nil {
+		tbID, chID := derefStr(in.TextbookID), derefStr(in.ChapterID)
+		if tbID != "" || chID != "" || len(in.AttachmentKeys) > 0 {
+			schoolID := ""
+			if teacher != nil {
+				schoolID = teacher.SchoolID
+			}
+			if in.TextbookContext == nil && (tbID != "" || chID != "") {
+				if tbCtx, err := rag.GetTextbookChapterContext(ctx, tbID, chID); err == nil && tbCtx != nil {
+					in.TextbookContext = tbCtx
+					if in.Stage == "" {
+						in.Stage = tbCtx.Stage
+					}
+					if in.GradeLevel <= 0 {
+						in.GradeLevel = tbCtx.GradeLevel
+					}
+				}
+			}
+			if strings.TrimSpace(in.CoursewareContext) == "" {
+				if cwCtx, err := rag.BuildCoursewareContext(ctx, schoolID, in.AttachmentKeys, tbID, chID, 6000); err == nil && cwCtx != "" {
+					in.CoursewareContext = cwCtx
+				}
+			}
+		}
+	}
 	res, err := ai.GenerateStructuredLessonPlan(ctx, s.registry, in)
 	if err != nil {
 		return ai.GenerateLessonPlanResponse{}, false, aiBadGatewayError(err, in.APIKey)
@@ -223,6 +345,28 @@ func (s *AIService) EvaluateStructuredAssignment(
 	}
 	if safety := EvaluateMinorSafetyInput(in.Topic+" "+strings.Join(in.KnowledgePoints, " "), "teacher", locale); safety.Blocked {
 		return ai.GenerateAssignmentResponse{}, true, nil
+	}
+	if rag := s.effectiveTextbookRAGStore(); rag != nil {
+		tbID, chID := derefStr(in.TextbookID), derefStr(in.ChapterID)
+		if tbID != "" || chID != "" || len(in.AttachmentKeys) > 0 {
+			schoolID := ""
+			if teacher != nil {
+				schoolID = teacher.SchoolID
+			}
+			if in.TextbookContext == nil && (tbID != "" || chID != "") {
+				if tbCtx, err := rag.GetTextbookChapterContext(ctx, tbID, chID); err == nil && tbCtx != nil {
+					in.TextbookContext = tbCtx
+					if in.GradeLevel <= 0 {
+						in.GradeLevel = tbCtx.GradeLevel
+					}
+				}
+			}
+			if strings.TrimSpace(in.CoursewareContext) == "" {
+				if cwCtx, err := rag.BuildCoursewareContext(ctx, schoolID, in.AttachmentKeys, tbID, chID, 5000); err == nil && cwCtx != "" {
+					in.CoursewareContext = cwCtx
+				}
+			}
+		}
 	}
 	res, err := ai.GenerateStructuredAssignmentContent(ctx, s.registry, in)
 	if err != nil {

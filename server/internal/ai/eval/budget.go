@@ -5,59 +5,153 @@ import (
 	"math"
 	"strings"
 	"sync"
+
+	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
 )
 
-// modelPricePerMillion defines conservative USD pricing per 1M input/output tokens.
-type modelPricePerMillion struct {
-	inputUSD  float64
-	outputUSD float64
-}
+const (
+	offlineReplayInputMicrosPer1M  int64 = 1_000_000  // $1.00 / 1M prompt tokens (deterministic offline test rate)
+	offlineReplayOutputMicrosPer1M int64 = 3_000_000  // $3.00 / 1M completion tokens
+	fallbackUnknownInputMicros1M   int64 = 2_500_000  // $2.50 / 1M conservative fallback for unknown online models
+	fallbackUnknownOutputMicros1M  int64 = 10_000_000 // $10.00 / 1M conservative fallback for unknown online models
+)
 
-func resolveModelPricing(model string) modelPricePerMillion {
+func inferProviderFromModel(model string) ai.ProviderID {
 	m := strings.ToLower(strings.TrimSpace(model))
 	switch {
-	case strings.Contains(m, "gpt-4o-mini"):
-		return modelPricePerMillion{inputUSD: 0.15, outputUSD: 0.60}
-	case strings.Contains(m, "gpt-4o"):
-		return modelPricePerMillion{inputUSD: 2.50, outputUSD: 10.00}
-	case strings.Contains(m, "gpt-4.1-mini"), strings.Contains(m, "gpt-4.1-nano"):
-		return modelPricePerMillion{inputUSD: 0.40, outputUSD: 1.60}
-	case strings.Contains(m, "gpt-4.1"):
-		return modelPricePerMillion{inputUSD: 2.00, outputUSD: 8.00}
-	case strings.Contains(m, "gemini-2.0-flash"), strings.Contains(m, "gemini-2.5-flash"), strings.Contains(m, "gemini-1.5-flash"):
-		return modelPricePerMillion{inputUSD: 0.15, outputUSD: 0.60}
-	case strings.Contains(m, "gemini-2.5-pro"), strings.Contains(m, "gemini-1.5-pro"):
-		return modelPricePerMillion{inputUSD: 1.25, outputUSD: 5.00}
-	case strings.Contains(m, "claude-3-5-haiku"), strings.Contains(m, "claude-3-haiku"):
-		return modelPricePerMillion{inputUSD: 0.80, outputUSD: 4.00}
-	case strings.Contains(m, "claude"):
-		return modelPricePerMillion{inputUSD: 3.00, outputUSD: 15.00}
-	case strings.Contains(m, "triedu-k12-eval-replay"):
-		// Deterministic offline unit rate ($1.00 / 1M prompt, $3.00 / 1M completion) so cost circuit-breakers are testable offline.
-		return modelPricePerMillion{inputUSD: 1.00, outputUSD: 3.00}
+	case strings.HasPrefix(m, "gemini-"):
+		return ai.ProviderGemini
+	case strings.HasPrefix(m, "claude-"):
+		return ai.ProviderAnthropic
+	case strings.HasPrefix(m, "gpt-"),
+		strings.HasPrefix(m, "o1"),
+		strings.HasPrefix(m, "o3"),
+		strings.HasPrefix(m, "o4"):
+		return ai.ProviderOpenAI
 	default:
-		// Safe conservative default for unknown online models.
-		return modelPricePerMillion{inputUSD: 2.50, outputUSD: 10.00}
+		return ""
 	}
 }
 
-// EstimateCostUSD calculates estimated USD cost for a single LLM call.
-func EstimateCostUSD(model string, promptTokens, completionTokens int) float64 {
+func evalTokensToMicros(tokens int, rateMicrosPer1M int64) int64 {
+	if tokens <= 0 || rateMicrosPer1M <= 0 {
+		return 0
+	}
+	return (int64(tokens)*rateMicrosPer1M + 500_000) / 1_000_000
+}
+
+// EstimateUsageCostMicros calculates estimated micro-USD cost using the production
+// ai.DefaultPricingCatalog (inheriting AI_MODEL_PRICING_JSON overrides and cached/reasoning
+// token rules). Unknown offline replay or custom models fall back to deterministic micro rates.
+func EstimateUsageCostMicros(
+	provider ai.ProviderID,
+	model string,
+	promptTokens int,
+	completionTokens int,
+	cachedTokens int,
+	cacheCreationTokens int,
+	reasoningTokens int,
+) int64 {
 	if promptTokens < 0 {
 		promptTokens = 0
 	}
 	if completionTokens < 0 {
 		completionTokens = 0
 	}
-	price := resolveModelPricing(model)
-	cost := (float64(promptTokens)/1_000_000.0)*price.inputUSD + (float64(completionTokens)/1_000_000.0)*price.outputUSD
-	return math.Round(cost*1_000_000) / 1_000_000
+	if cachedTokens < 0 {
+		cachedTokens = 0
+	}
+	if cacheCreationTokens < 0 {
+		cacheCreationTokens = 0
+	}
+	if reasoningTokens < 0 {
+		reasoningTokens = 0
+	}
+
+	effProvider := provider
+	if effProvider == "" {
+		effProvider = inferProviderFromModel(model)
+	}
+
+	if micros, ok := ai.DefaultPricingCatalog().EstimateCostMicros(
+		effProvider,
+		model,
+		promptTokens,
+		completionTokens,
+		cachedTokens,
+		cacheCreationTokens,
+		reasoningTokens,
+	); ok {
+		return micros
+	}
+
+	// Retry with model-inferred provider in case caller passed "custom" or another alias for a known model.
+	if inferred := inferProviderFromModel(model); inferred != "" && inferred != effProvider {
+		if micros, ok := ai.DefaultPricingCatalog().EstimateCostMicros(
+			inferred,
+			model,
+			promptTokens,
+			completionTokens,
+			cachedTokens,
+			cacheCreationTokens,
+			reasoningTokens,
+		); ok {
+			return micros
+		}
+	}
+
+	lowerModel := strings.ToLower(strings.TrimSpace(model))
+	inRate := fallbackUnknownInputMicros1M
+	outRate := fallbackUnknownOutputMicros1M
+	if strings.Contains(lowerModel, "triedu-k12-eval-replay") {
+		inRate = offlineReplayInputMicrosPer1M
+		outRate = offlineReplayOutputMicrosPer1M
+	}
+
+	cachedInput := min(cachedTokens, promptTokens)
+	uncachedInput := max(promptTokens-cachedInput, 0)
+	reasoning := min(reasoningTokens, completionTokens)
+	stdOutput := max(completionTokens-reasoning, 0)
+
+	return evalTokensToMicros(uncachedInput, inRate) +
+		evalTokensToMicros(cachedInput, inRate) +
+		evalTokensToMicros(cacheCreationTokens, inRate) +
+		evalTokensToMicros(stdOutput, outRate) +
+		evalTokensToMicros(reasoning, outRate)
+}
+
+// EstimateUsageCostUSD calculates estimated USD cost for a single LLM call using production micro-USD pricing.
+func EstimateUsageCostUSD(
+	provider ai.ProviderID,
+	model string,
+	promptTokens int,
+	completionTokens int,
+	cachedTokens int,
+	cacheCreationTokens int,
+	reasoningTokens int,
+) float64 {
+	micros := EstimateUsageCostMicros(
+		provider,
+		model,
+		promptTokens,
+		completionTokens,
+		cachedTokens,
+		cacheCreationTokens,
+		reasoningTokens,
+	)
+	return float64(micros) / 1_000_000.0
+}
+
+// EstimateCostUSD calculates estimated USD cost for a single LLM call (convenience wrapper).
+func EstimateCostUSD(model string, promptTokens, completionTokens int) float64 {
+	return EstimateUsageCostUSD("", model, promptTokens, completionTokens, 0, 0, 0)
 }
 
 type sampleUsage struct {
 	promptTokens     int
 	completionTokens int
 	totalTokens      int
+	costMicros       int64
 	costUSD          float64
 	calls            int
 }
@@ -67,12 +161,13 @@ type budgetTracker struct {
 	maxTokens  int
 	maxCostUSD float64
 
-	total      UsageSummary
-	perSample  map[string]*sampleUsage
-	tripped    bool
-	tripReason string
-	tripMsg    string
-	trippedAt  string
+	total           UsageSummary
+	totalCostMicros int64
+	perSample       map[string]*sampleUsage
+	tripped         bool
+	tripReason      string
+	tripMsg         string
+	trippedAt       string
 }
 
 func newBudgetTracker(maxTokens int, maxCostUSD float64) *budgetTracker {
@@ -84,16 +179,47 @@ func newBudgetTracker(maxTokens int, maxCostUSD float64) *budgetTracker {
 }
 
 func (b *budgetTracker) Record(sampleID, model string, promptTokens, completionTokens, totalTokens int) {
+	b.RecordUsage(sampleID, "", model, promptTokens, completionTokens, totalTokens, 0, 0, 0)
+}
+
+func (b *budgetTracker) RecordUsage(
+	sampleID string,
+	provider ai.ProviderID,
+	model string,
+	promptTokens int,
+	completionTokens int,
+	totalTokens int,
+	cachedTokens int,
+	cacheCreationTokens int,
+	reasoningTokens int,
+) {
 	if promptTokens < 0 {
 		promptTokens = 0
 	}
 	if completionTokens < 0 {
 		completionTokens = 0
 	}
+	if cachedTokens < 0 {
+		cachedTokens = 0
+	}
+	if cacheCreationTokens < 0 {
+		cacheCreationTokens = 0
+	}
+	if reasoningTokens < 0 {
+		reasoningTokens = 0
+	}
 	if totalTokens <= 0 {
 		totalTokens = promptTokens + completionTokens
 	}
-	cost := EstimateCostUSD(model, promptTokens, completionTokens)
+	costMicros := EstimateUsageCostMicros(
+		provider,
+		model,
+		promptTokens,
+		completionTokens,
+		cachedTokens,
+		cacheCreationTokens,
+		reasoningTokens,
+	)
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -101,7 +227,11 @@ func (b *budgetTracker) Record(sampleID, model string, promptTokens, completionT
 	b.total.PromptTokens += promptTokens
 	b.total.CompletionTokens += completionTokens
 	b.total.TotalTokens += totalTokens
-	b.total.EstimatedCostUSD = math.Round((b.total.EstimatedCostUSD+cost)*1_000_000) / 1_000_000
+	b.total.CachedTokens += cachedTokens
+	b.total.CacheCreationTokens += cacheCreationTokens
+	b.total.ReasoningTokens += reasoningTokens
+	b.totalCostMicros += costMicros
+	b.total.EstimatedCostUSD = math.Round(float64(b.totalCostMicros)) / 1_000_000.0
 	b.total.LLMCalls++
 
 	if sampleID != "" {
@@ -113,7 +243,8 @@ func (b *budgetTracker) Record(sampleID, model string, promptTokens, completionT
 		su.promptTokens += promptTokens
 		su.completionTokens += completionTokens
 		su.totalTokens += totalTokens
-		su.costUSD = math.Round((su.costUSD+cost)*1_000_000) / 1_000_000
+		su.costMicros += costMicros
+		su.costUSD = math.Round(float64(su.costMicros)) / 1_000_000.0
 		su.calls++
 	}
 
