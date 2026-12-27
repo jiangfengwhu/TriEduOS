@@ -305,6 +305,8 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 		"idx_knowledge_nodes_name_zh",
 		"idx_knowledge_nodes_lower_name_en",
 		"idx_knowledge_nodes_chapter_id",
+		"idx_agent_workflows_school_enabled",
+		"idx_agent_workflows_due_school_fair",
 		"idx_users_lower_email",
 		"idx_class_pre_invites_lower_email_status",
 	}
@@ -510,6 +512,22 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 		VALUES ('agwfr_mig59_2', 'agwf_mig59_1', 'sch_triedu_01', 'usr_teacher_01', '2026-12-27T09:00:00Z')
 	`); err == nil {
 		t.Fatalf("expected duplicate (workflow_id, scheduled_for) to fail idx_agent_workflow_runs_idempotent")
+	}
+
+	// Verify 0061 added governance circuit-breaker metadata columns to agent_workflows.
+	for _, colName := range []string{"consecutive_failures", "disabled_reason", "disabled_at"} {
+		var colExists bool
+		if err := pool.QueryRow(
+			ctx,
+			`SELECT EXISTS (
+				SELECT 1 FROM information_schema.columns
+				WHERE table_schema = $1 AND table_name = 'agent_workflows' AND column_name = $2
+			)`,
+			schemaName,
+			colName,
+		).Scan(&colExists); err != nil || !colExists {
+			t.Fatalf("expected agent_workflows.%s column to exist after migration 0061 (exists=%v, err=%v)", colName, colExists, err)
+		}
 	}
 
 	// Second run: must be completely idempotent (0 applied, 62 skipped).
