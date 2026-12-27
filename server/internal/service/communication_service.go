@@ -1810,6 +1810,96 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 		return nil
 	})
 
+	// 并行查询当前子女的课堂正向行为表扬记录（仅限本人，不暴露全班排名；失败时安全降级为空）
+	type hubBehaviorPraiseRow struct {
+		id            string
+		classID       string
+		className     string
+		classNameEn   string
+		subject       string
+		teacherName   string
+		teacherNameEn string
+		labelZh       string
+		labelEn       string
+		category      string
+		delta         int
+		comment       string
+		createdAt     time.Time
+	}
+	var behaviorPraiseRows []hubBehaviorPraiseRow
+	wave1.Go(func() error {
+		localLogs := make([]hubBehaviorPraiseRow, 0)
+		bRows, err := pool.Query(
+			wave1Ctx,
+			`SELECT l.id, l.class_id,
+			        COALESCE(gc.class_name, ''), COALESCE(gc.class_name_en, ''), COALESCE(gc.subject, ''),
+			        COALESCE(t.display_name, ''), COALESCE(t.display_name_en, ''),
+			        l.label_zh, l.label_en, l.category, l.delta, l.comment, l.created_at
+			 FROM classroom_behavior_logs l
+			 LEFT JOIN grades_classes gc ON gc.id = l.class_id
+			 LEFT JOIN users t ON t.id = l.teacher_user_id
+			 WHERE l.student_user_id = $1 AND l.category = 'positive'
+			 ORDER BY l.created_at DESC
+			 LIMIT 30`,
+			studentID,
+		)
+		if err == nil {
+			for bRows.Next() {
+				var row hubBehaviorPraiseRow
+				if bRows.Scan(
+					&row.id, &row.classID,
+					&row.className, &row.classNameEn, &row.subject,
+					&row.teacherName, &row.teacherNameEn,
+					&row.labelZh, &row.labelEn, &row.category, &row.delta, &row.comment, &row.createdAt,
+				) == nil {
+					localLogs = append(localLogs, row)
+				}
+			}
+			bRows.Close()
+		}
+		behaviorPraiseRows = localLogs
+		return nil
+	})
+
+	// 并行查询当前子女收到的家长鼓励贴纸与暖心短评（失败时安全降级为空）
+	var studentEncouragements []repository.ParentEncouragement
+	wave1.Go(func() error {
+		localEncs := make([]repository.ParentEncouragement, 0)
+		eRows, err := pool.Query(
+			wave1Ctx,
+			`SELECT e.id, e.school_id, e.student_user_id, e.parent_user_id,
+			        COALESCE(p.display_name, ''), COALESCE(p.display_name_en, ''),
+			        e.target_type, e.target_id, e.reaction_type, e.note, e.created_at, e.updated_at
+			 FROM parent_encouragements e
+			 LEFT JOIN users p ON p.id = e.parent_user_id
+			 WHERE e.student_user_id = $1
+			 ORDER BY e.updated_at DESC, e.created_at DESC
+			 LIMIT 120`,
+			studentID,
+		)
+		if err == nil {
+			for eRows.Next() {
+				var (
+					enc       repository.ParentEncouragement
+					createdAt time.Time
+					updatedAt time.Time
+				)
+				if eRows.Scan(
+					&enc.ID, &enc.SchoolID, &enc.StudentUserID, &enc.ParentUserID,
+					&enc.ParentName, &enc.ParentNameEn,
+					&enc.TargetType, &enc.TargetID, &enc.ReactionType, &enc.Note, &createdAt, &updatedAt,
+				) == nil {
+					enc.CreatedAt = repository.FormatISO(createdAt)
+					enc.UpdatedAt = repository.FormatISO(updatedAt)
+					localEncs = append(localEncs, enc)
+				}
+			}
+			eRows.Close()
+		}
+		studentEncouragements = localEncs
+		return nil
+	})
+
 	if err := wave1.Wait(); err != nil {
 		return nil, err
 	}
@@ -2095,8 +2185,127 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 	_ = wave2.Wait()
 	avgScore := ComputeNormalizedAverageScore(scoreItems)
 
-	// Unified chronological timeline (attendance, graded/returned assignments, announcements)
+	// Group parent encouragements by target (behavior_log / assignment)
+	encByTarget := make(map[string][]repository.ParentEncouragement)
+	totalFlowerCount := 0
+	for _, enc := range studentEncouragements {
+		if enc.ReactionType == "flower" {
+			totalFlowerCount++
+		}
+		key := enc.TargetType + ":" + enc.TargetID
+		encByTarget[key] = append(encByTarget[key], enc)
+	}
+
+	// Build first-screen Classroom Highlights summary (positive praises only, never needs_work)
+	nowUTC := time.Now().UTC()
+	todayDateKey := nowUTC.Format("2006-01-02")
+	weekCutoff := nowUTC.AddDate(0, 0, -7)
+	weeklyPraiseCount := 0
+	todayPraiseCount := 0
+	highlightItems := make([]map[string]any, 0, len(behaviorPraiseRows))
+	for _, row := range behaviorPraiseRows {
+		if row.category != "positive" {
+			continue
+		}
+		if !row.createdAt.Before(weekCutoff) {
+			weeklyPraiseCount++
+		}
+		if row.createdAt.UTC().Format("2006-01-02") == todayDateKey {
+			todayPraiseCount++
+		}
+		encSummary := repository.BuildEncouragementSummary(encByTarget["behavior_log:"+row.id], parent.ID)
+		if len(highlightItems) < 15 {
+			highlightItems = append(highlightItems, map[string]any{
+				"id":            row.id,
+				"classId":       row.classID,
+				"className":     row.className,
+				"classNameEn":   row.classNameEn,
+				"subject":       row.subject,
+				"teacherName":   row.teacherName,
+				"teacherNameEn": row.teacherNameEn,
+				"labelZh":       row.labelZh,
+				"labelEn":       row.labelEn,
+				"delta":         row.delta,
+				"comment":       row.comment,
+				"createdAt":     repository.FormatISO(row.createdAt),
+				"encouragement": encSummary,
+			})
+		}
+	}
+
+	// Unified chronological timeline (praise, attendance, graded/returned assignments, announcements)
 	timeline := make([]map[string]any, 0)
+	for i := 0; i < len(behaviorPraiseRows) && i < 15; i++ {
+		row := behaviorPraiseRows[i]
+		if row.category != "positive" {
+			continue
+		}
+		labelEn := strings.TrimSpace(row.labelEn)
+		if labelEn == "" {
+			labelEn = row.labelZh
+		}
+		teacherZh := strings.TrimSpace(row.teacherName)
+		teacherEn := strings.TrimSpace(row.teacherNameEn)
+		if teacherEn == "" {
+			teacherEn = teacherZh
+		}
+		subjectZh := strings.TrimSpace(row.subject)
+		joinMeta := func(parts ...string) string {
+			out := make([]string, 0, len(parts))
+			for _, p := range parts {
+				if trimmed := strings.TrimSpace(p); trimmed != "" {
+					out = append(out, trimmed)
+				}
+			}
+			return strings.Join(out, " · ")
+		}
+		prefixZh := joinMeta(subjectZh, teacherZh)
+		prefixEn := joinMeta(subjectZh, teacherEn)
+		detailZh := strings.TrimSpace(row.comment)
+		if detailZh == "" {
+			if prefixZh != "" {
+				detailZh = fmt.Sprintf("%s在课堂中表扬了孩子「%s」。", prefixZh, row.labelZh)
+			} else {
+				detailZh = fmt.Sprintf("老师在课堂中表扬了孩子「%s」。", row.labelZh)
+			}
+		} else if prefixZh != "" {
+			detailZh = fmt.Sprintf("%s：%s", prefixZh, detailZh)
+		}
+		detailEn := strings.TrimSpace(row.comment)
+		if detailEn == "" {
+			if prefixEn != "" {
+				detailEn = fmt.Sprintf("%s recognized your child for %s in class.", prefixEn, labelEn)
+			} else {
+				detailEn = fmt.Sprintf("Teacher recognized your child for %s in class.", labelEn)
+			}
+		} else if prefixEn != "" {
+			detailEn = fmt.Sprintf("%s: %s", prefixEn, detailEn)
+		}
+		encSummary := repository.BuildEncouragementSummary(encByTarget["behavior_log:"+row.id], parent.ID)
+		timeline = append(timeline, map[string]any{
+			"id":            "tl_praise_" + row.id,
+			"type":          "praise",
+			"timestamp":     repository.FormatISO(row.createdAt),
+			"titleZh":       fmt.Sprintf("课堂表扬：%s", row.labelZh),
+			"titleEn":       fmt.Sprintf("Classroom Praise: %s", labelEn),
+			"detailZh":      detailZh,
+			"detailEn":      detailEn,
+			"badgeZh":       fmt.Sprintf("+%d 闪光点", row.delta),
+			"badgeEn":       fmt.Sprintf("+%d Highlight", row.delta),
+			"tone":          "amber",
+			"classId":       row.classID,
+			"className":     row.className,
+			"classNameEn":   row.classNameEn,
+			"subject":       row.subject,
+			"behaviorLogId": row.id,
+			"targetType":    "behavior_log",
+			"targetId":      row.id,
+			"delta":         row.delta,
+			"teacherName":   teacherZh,
+			"teacherNameEn": teacherEn,
+			"encouragement": encSummary,
+		})
+	}
 	for i := 0; i < len(attRecordMetas) && i < 10; i++ {
 		meta := attRecordMetas[i]
 		att := meta.record
@@ -2202,19 +2411,23 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 				detailEn = fmt.Sprintf("%s graded: %s.", courseEn, badge)
 			}
 			tone := "emerald"
+			asgID := asg["id"].(string)
 			ev := map[string]any{
-				"id":        "tl_asg_" + asg["id"].(string),
-				"type":      "grade",
-				"timestamp": ts,
-				"titleZh":   titleZh,
-				"titleEn":   titleEn,
-				"detailZh":  detailZh,
-				"detailEn":  detailEn,
-				"badgeZh":   badge,
-				"badgeEn":   badge,
-				"tone":      tone,
-				"classId":   asg["classId"],
-				"subject":   courseZh,
+				"id":            "tl_asg_" + asgID,
+				"type":          "grade",
+				"timestamp":     ts,
+				"titleZh":       titleZh,
+				"titleEn":       titleEn,
+				"detailZh":      detailZh,
+				"detailEn":      detailEn,
+				"badgeZh":       badge,
+				"badgeEn":       badge,
+				"tone":          tone,
+				"classId":       asg["classId"],
+				"subject":       courseZh,
+				"targetType":    "assignment",
+				"targetId":      asgID,
+				"encouragement": repository.BuildEncouragementSummary(encByTarget["assignment:"+asgID], parent.ID),
 			}
 			if isBelowGradeThreshold(*scorePtr, maxSc, parentGradeThreshold) {
 				ev["tone"] = "rose"
@@ -2286,7 +2499,13 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 		"timetable":          timetable,
 		"timetableOverrides": timetableOverrides,
 		"announcements":      announcements,
-		"timeline":           timeline,
+		"classroomHighlights": map[string]any{
+			"weeklyPraiseCount": weeklyPraiseCount,
+			"todayPraiseCount":  todayPraiseCount,
+			"totalFlowerCount":  totalFlowerCount,
+			"items":             highlightItems,
+		},
+		"timeline": timeline,
 	}, nil
 }
 

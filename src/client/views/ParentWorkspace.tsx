@@ -1054,6 +1054,10 @@ export function ParentWorkspace({
           onQuickLeave={handleQuickLeave}
           onAskAiForAssignment={handleAskAiForAssignment}
           onAnnouncementAcknowledged={handleAnnouncementAcknowledged}
+          focusEntityId={
+            notificationFocus?.tab === "overview" ? notificationFocus.targetEntityId : null
+          }
+          onConsumeFocusEntity={onConsumeNotificationFocus}
         />
       )}
 

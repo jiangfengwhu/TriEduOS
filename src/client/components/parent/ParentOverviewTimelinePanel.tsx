@@ -17,9 +17,11 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type {
+  EncouragementTargetType,
   ParentChildAssignmentItem,
   ParentChildBehaviorResponse,
   ParentChildHubResponse,
+  ParentEncouragementSummary,
   ParentTimelineEvent,
   ParentUnifiedFeedResponse,
   TimetableOverrideType,
@@ -45,6 +47,11 @@ import { InlineContextualAgentBar } from "../agent/InlineContextualAgentBar";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
 import { ContentFadeIn, TimelineSkeleton } from "../ui/Skeleton";
 import { TutorReviewSection } from "../tutor/TutorReviewSection";
+import {
+  ClassroomHighlightsCard,
+  ParentEncouragementBar,
+  encouragementTargetKey,
+} from "./ClassroomHighlightsCard";
 import { ParentUnlinkedGuard } from "./ParentUnlinkedGuard";
 import type { ParentMessagingDraft } from "./ParentMessagingPanel";
 
@@ -101,8 +108,11 @@ export function ParentOverviewTimelinePanel({
 }: ParentOverviewTimelinePanelProps) {
   const { locale, t, pick } = useI18n();
   const [timelineFilter, setTimelineFilter] = useState<
-    "all" | "attendance" | "grade" | "announcement"
+    "all" | "praise" | "attendance" | "grade" | "announcement"
   >("all");
+  const [encouragementOverrides, setEncouragementOverrides] = useState<
+    Record<string, ParentEncouragementSummary>
+  >({});
   const [unifiedChildFilter, setUnifiedChildFilter] = useState<string>("all");
   const [expandedSubjects, setExpandedSubjects] = useState<Record<string, boolean>>({});
   const [mistakesDetailsExpanded, setMistakesDetailsExpanded] = useState(false);
@@ -134,7 +144,19 @@ export function ParentOverviewTimelinePanel({
     setAckError(null);
     setAckErrorInfo(null);
     setHighlightedEntityId(null);
+    setEncouragementOverrides({});
   }, [studentId]);
+
+  const handleEncouragementSummaryChange = (
+    targetType: EncouragementTargetType,
+    targetId: string,
+    next: ParentEncouragementSummary,
+  ) => {
+    setEncouragementOverrides((prev) => ({
+      ...prev,
+      [encouragementTargetKey(targetType, targetId)]: next,
+    }));
+  };
 
   useEffect(() => {
     if (!studentId) {
@@ -197,7 +219,11 @@ export function ParentOverviewTimelinePanel({
       return;
     }
     const matchedTimeline = hub.timeline.find(
-      (ev) => ev.id === focusEntityId || ev.announcementId === focusEntityId,
+      (ev) =>
+        ev.id === focusEntityId ||
+        ev.announcementId === focusEntityId ||
+        ev.behaviorLogId === focusEntityId ||
+        ev.id === `tl_praise_${focusEntityId}`,
     );
     if (matchedTimeline) {
       setTimelineFilter("all");
@@ -208,18 +234,43 @@ export function ParentOverviewTimelinePanel({
           block: "center",
         });
       }, 80);
+      window.setTimeout(() => {
+        setHighlightedEntityId((curr) => (curr === matchedTimeline.id ? null : curr));
+      }, 4500);
+      onConsumeFocusEntity?.();
+      return;
+    }
+    const matchedHighlight = hub.classroomHighlights?.items.find((item) => item.id === focusEntityId);
+    if (matchedHighlight) {
+      setHighlightedEntityId(matchedHighlight.id);
+      window.setTimeout(() => {
+        safeScrollIntoView(document.getElementById("parent-classroom-highlights"), {
+          behavior: "smooth",
+          block: "center",
+        });
+      }, 80);
+      window.setTimeout(() => {
+        setHighlightedEntityId((curr) => (curr === matchedHighlight.id ? null : curr));
+      }, 4500);
       onConsumeFocusEntity?.();
       return;
     }
     const matchedClass = hub.enrolledClasses.some((c) => c.id === focusEntityId);
     if (matchedClass) {
-      setHighlightedEntityId("parent-behavior-section");
+      const targetId =
+        (hub.classroomHighlights?.items.length ?? 0) > 0
+          ? "parent-classroom-highlights"
+          : "parent-behavior-section";
+      setHighlightedEntityId(targetId);
       window.setTimeout(() => {
-        safeScrollIntoView(document.getElementById("parent-behavior-section"), {
+        safeScrollIntoView(document.getElementById(targetId), {
           behavior: "smooth",
           block: "center",
         });
       }, 80);
+      window.setTimeout(() => {
+        setHighlightedEntityId((curr) => (curr === targetId ? null : curr));
+      }, 4500);
       onConsumeFocusEntity?.();
       return;
     }
@@ -303,6 +354,9 @@ export function ParentOverviewTimelinePanel({
   };
 
   const timelineIcon = (type: ParentTimelineEvent["type"], tone: ParentTimelineEvent["tone"]) => {
+    if (type === "praise") {
+      return <Sparkles className="h-3.5 w-3.5 text-[var(--role-primary)]" />;
+    }
     if (type === "attendance") {
       return (
         <CalendarCheck
@@ -777,6 +831,7 @@ export function ParentOverviewTimelinePanel({
                     {(
                       [
                         { id: "all", label: t.parent.timelineFilterAll },
+                        { id: "praise", label: t.parent.timelineFilterPraise },
                         { id: "attendance", label: t.parent.timelineFilterAttendance },
                         { id: "grade", label: t.parent.timelineFilterGrades },
                         { id: "announcement", label: t.parent.timelineFilterAnnouncements },
@@ -1228,11 +1283,31 @@ export function ParentOverviewTimelinePanel({
             </section>
           )}
 
+          {/* Today's Classroom Highlights & Parent Encouragement Card */}
+          <ClassroomHighlightsCard
+            studentId={hub.child.studentId}
+            childDisplayName={pick(hub.child.displayName, hub.child.displayNameEn)}
+            highlights={hub.classroomHighlights}
+            encouragementOverrides={encouragementOverrides}
+            highlightedLogId={highlightedEntityId}
+            onSummaryChange={handleEncouragementSummaryChange}
+            onFilterTimelinePraise={() => {
+              setTimelineFilter("praise");
+              safeScrollIntoView(document.getElementById("parent-timeline-section"), {
+                behavior: "smooth",
+                block: "start",
+              });
+            }}
+          />
+
           {inlineAiBar}
 
           <div className="grid gap-6 xl:grid-cols-12">
           {/* Left Column (7/12): Grouped Growth Timeline with Vertical Rail */}
-          <section className="parent-editorial-card min-w-0 rounded-2xl p-5 sm:p-6 xl:col-span-7">
+          <section
+            id="parent-timeline-section"
+            className="parent-editorial-card min-w-0 rounded-2xl p-5 sm:p-6 xl:col-span-7"
+          >
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2">
                 <Clock className="h-4 w-4 text-[var(--role-primary)]" />
@@ -1243,6 +1318,7 @@ export function ParentOverviewTimelinePanel({
                 {(
                   [
                     { id: "all", label: t.parent.timelineFilterAll },
+                    { id: "praise", label: t.parent.timelineFilterPraise },
                     { id: "attendance", label: t.parent.timelineFilterAttendance },
                     { id: "grade", label: t.parent.timelineFilterGrades },
                     { id: "announcement", label: t.parent.timelineFilterAnnouncements },
@@ -1294,22 +1370,35 @@ export function ParentOverviewTimelinePanel({
                     <div className="relative space-y-3 pl-6 before:absolute before:top-2 before:bottom-2 before:left-[9px] before:w-[2px] before:bg-[var(--role-border)]">
                       {group.items.map((event) => {
                         const isAbnormal = Boolean(event.actionHint);
+                        const isPraise = event.type === "praise";
                         const isLowScore =
                           event.actionHint === "low_score" ||
                           (event.type === "grade" && event.tone === "rose");
                         const isHighRisk = event.tone === "rose";
+                        const canEncourage =
+                          Boolean(event.targetType && event.targetId) &&
+                          (isPraise || (event.type === "grade" && event.tone === "emerald"));
+                        const resolvedEncSummary =
+                          event.targetType && event.targetId
+                            ? (encouragementOverrides[
+                                encouragementTargetKey(event.targetType, event.targetId)
+                              ] ?? event.encouragement)
+                            : undefined;
                         return (
                           <article
                             key={event.id}
                             id={`parent-timeline-${event.id}`}
+                            data-testid={`parent-timeline-item-${event.id}`}
                             className={`relative rounded-xl border p-3.5 transition ${
                               highlightedEntityId === event.id
-                                ? "border-[var(--role-primary)] bg-[var(--role-soft)] ring-2 ring-[var(--role-primary)]/30"
-                                : isHighRisk
-                                  ? "border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)]"
-                                  : event.tone === "amber"
-                                    ? "border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)]"
-                                    : "border-[var(--surface-border)] bg-[var(--parent-card-sub)]"
+                                ? "border-[var(--role-primary)] bg-[var(--role-soft)] ring-2 ring-[var(--role-primary)]/40"
+                                : isPraise
+                                  ? "border-[var(--role-border)] bg-[var(--role-soft)]"
+                                  : isHighRisk
+                                    ? "border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)]"
+                                    : event.tone === "amber"
+                                      ? "border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)]"
+                                      : "border-[var(--surface-border)] bg-[var(--parent-card-sub)]"
                             }`}
                           >
                             {/* Timeline Rail Dot */}
@@ -1388,6 +1477,18 @@ export function ParentOverviewTimelinePanel({
                                 )}
                               </div>
                             </div>
+                            {canEncourage && event.targetType && event.targetId && (
+                              <div className="mt-2.5 border-t border-[var(--surface-border)] pt-2.5">
+                                <ParentEncouragementBar
+                                  studentId={hub.child.studentId}
+                                  targetType={event.targetType}
+                                  targetId={event.targetId}
+                                  summary={resolvedEncSummary}
+                                  compact
+                                  onSummaryChange={handleEncouragementSummaryChange}
+                                />
+                              </div>
+                            )}
                           </article>
                         );
                       })}

@@ -49,6 +49,7 @@ import { InlineContextualAgentBar } from "../agent/InlineContextualAgentBar";
 import { EmptyState } from "../ui/EmptyState";
 import { CardListSkeleton, ContentFadeIn } from "../ui/Skeleton";
 import type { TutorLaunchContext } from "./SocraticTutorPanel";
+import { StudentEncouragementsCard } from "./StudentEncouragementsCard";
 
 interface StudentOverviewPanelProps {
   dashboard: WorkspaceDashboardResponse;
@@ -379,6 +380,9 @@ export function StudentOverviewPanel({
           </div>
         </section>
       )}
+
+      {/* Classroom Highlights & Family Encouragement Journal */}
+      {!showColdStartJoinCard && <StudentEncouragementsCard />}
 
       {/* In-Place Contextual AI Today's Study Plan & Weak-Point Action Card */}
       <InlineContextualAgentBar
