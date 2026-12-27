@@ -239,6 +239,7 @@ type ServiceBundle struct {
 	MistakeSvc         *service.MistakeService
 	AISvc              *service.AIService
 	TeacherWorkflowSvc *service.TeacherWorkflowService
+	RecycleBinSvc      *service.RecycleBinService
 }
 
 type ToolExecutionContext struct {
