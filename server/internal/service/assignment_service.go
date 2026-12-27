@@ -631,6 +631,7 @@ func (s *AssignmentService) formatAssignmentForUserAt(
 		"shuffleOptions":          a.ShuffleOptions,
 		"timeLimitGraceSeconds":   graceSec,
 		"multiSelectScoring":      multiSelectScoring,
+		"allowComments":           a.AllowComments,
 		"serverNow":               repository.FormatISO(now),
 		"createdAt":               repository.FormatISO(a.CreatedAt),
 	}
@@ -657,6 +658,7 @@ func (s *AssignmentService) ListClassAssignments(ctx context.Context, user *auth
 			       a.answer_release_policy, a.answers_released_at, a.shuffle_questions, a.shuffle_options,
 			       a.time_limit_grace_seconds, a.multi_select_scoring,
 			       COALESCE(a.grade_release_policy, 'immediate') AS grade_release_policy, a.grades_released_at,
+			       COALESCE(a.allow_comments, TRUE) AS allow_comments,
 			       a.created_at
 			FROM assignments a
 			WHERE a.class_id = $1 AND a.deleted_at IS NULL%s
@@ -692,6 +694,7 @@ func (s *AssignmentService) ListClassAssignments(ctx context.Context, user *auth
 		       sa.answer_release_policy, sa.answers_released_at, sa.shuffle_questions, sa.shuffle_options,
 		       sa.time_limit_grace_seconds, sa.multi_select_scoring,
 		       sa.grade_release_policy, sa.grades_released_at,
+		       sa.allow_comments,
 		       sa.created_at,
 		       COALESCE(sub_counts.submitted_count, 0) AS submitted_count,
 		       COALESCE(sub_counts.draft_graded_count, 0) AS draft_graded_count,
@@ -742,6 +745,7 @@ func (s *AssignmentService) ListClassAssignments(ctx context.Context, user *auth
 			&a.AnswerReleasePolicy, &a.AnswersReleasedAt, &a.ShuffleQuestions, &a.ShuffleOptions,
 			&a.TimeLimitGraceSeconds, &a.MultiSelectScoring,
 			&a.GradeReleasePolicy, &a.GradesReleasedAt,
+			&a.AllowComments,
 			&a.CreatedAt,
 			&row.submittedCount, &row.draftGradedCount, &row.releasedGradedCount, &row.totalStudents,
 			&row.courseNameZh, &row.courseNameEn,
@@ -866,6 +870,7 @@ type CreateAssignmentInput struct {
 	ShuffleOptions          *bool                `json:"shuffleOptions"`
 	TimeLimitGraceSeconds   *int                 `json:"timeLimitGraceSeconds"`
 	MultiSelectScoring      string               `json:"multiSelectScoring"`
+	AllowComments           *bool                `json:"allowComments"`
 }
 
 func (s *AssignmentService) CreateClassAssignment(ctx context.Context, user *auth.AuthUser, classID string, in CreateAssignmentInput) (map[string]any, []map[string]any, error) {
@@ -1006,6 +1011,10 @@ func (s *AssignmentService) CreateClassAssignment(ctx context.Context, user *aut
 			tGrpJSON = []byte("[]")
 		}
 
+		allowComments := true
+		if in.AllowComments != nil {
+			allowComments = *in.AllowComments
+		}
 		id := auth.NewID("asg", 10)
 		now := time.Now().UTC()
 		_, err := s.repo.Pool().Exec(
@@ -1019,8 +1028,8 @@ func (s *AssignmentService) CreateClassAssignment(ctx context.Context, user *aut
 			   late_window_minutes, late_deduct_percent, auto_remind_before_minutes,
 			   answer_release_policy, shuffle_questions, shuffle_options,
 			   time_limit_grace_seconds, multi_select_scoring, grade_release_policy,
-			   created_at
-			 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33)`,
+			   allow_comments, created_at
+			 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34)`,
 			id, courseID, cid, user.ID, titleZh, titleEn, descZh, descEn,
 			validatedAttachmentKey, dueAt, publishAt, maxScore, status, asgType,
 			string(qsJSON), string(rubJSON), in.TextbookID, in.ChapterID, string(kpJSON),
@@ -1029,7 +1038,7 @@ func (s *AssignmentService) CreateClassAssignment(ctx context.Context, user *aut
 			lateWindowMin, lateDeductPct, autoRemindMin,
 			answerReleasePolicy, shuffleQuestions, shuffleOptions,
 			graceSec, multiSelectScoring, gradeReleasePolicy,
-			now,
+			allowComments, now,
 		)
 		if err != nil {
 			return nil, nil, apierror.Internal("Failed to create assignment")
@@ -1238,6 +1247,10 @@ func (s *AssignmentService) UpdateAssignment(ctx context.Context, user *auth.Aut
 	if in.ShuffleOptions != nil {
 		shuffleOptions = *in.ShuffleOptions
 	}
+	allowComments := rec.AllowComments
+	if in.AllowComments != nil {
+		allowComments = *in.AllowComments
+	}
 
 	_, err = s.repo.Pool().Exec(
 		ctx,
@@ -1250,15 +1263,16 @@ func (s *AssignmentService) UpdateAssignment(ctx context.Context, user *auth.Aut
 		   late_policy = $17, late_window_minutes = $18, late_deduct_percent = $19,
 		   auto_remind_before_minutes = $20, auto_reminded_at = $21,
 		   answer_release_policy = $22, shuffle_questions = $23, shuffle_options = $24,
-		   time_limit_grace_seconds = $25, multi_select_scoring = $26, grade_release_policy = $27
-		 WHERE id = $28`,
+		   time_limit_grace_seconds = $25, multi_select_scoring = $26, grade_release_policy = $27,
+		   allow_comments = $28
+		 WHERE id = $29`,
 		titleZh, titleEn, descZh, descEn, attachKey, dueAt, publishAt, maxScore,
 		status, asgType, qsJSON, rubJSON, kpJSON, timeLimit,
 		targetStudentsJSON, targetGroupsJSON,
 		latePolicy, lateWindowMin, lateDeductPct,
 		autoRemindMin, autoRemindedAt,
 		answerReleasePolicy, shuffleQuestions, shuffleOptions,
-		graceSec, multiSelectScoring, gradeReleasePolicy, assignmentID,
+		graceSec, multiSelectScoring, gradeReleasePolicy, allowComments, assignmentID,
 	)
 	if err != nil {
 		return nil, apierror.Internal("Failed to update assignment")
@@ -3435,6 +3449,7 @@ func (s *AssignmentService) ListStudentAssignments(ctx context.Context, student 
 		        a.answer_release_policy, a.answers_released_at, a.shuffle_questions, a.shuffle_options,
 		        a.time_limit_grace_seconds, a.multi_select_scoring,
 		        COALESCE(a.grade_release_policy, 'immediate'), a.grades_released_at,
+		        COALESCE(a.allow_comments, TRUE),
 		        a.created_at,
 		        gc.class_name, gc.class_name_en,
 		        COALESCE(sc.name_zh, ''), COALESCE(sc.name_en, ''),
@@ -3493,6 +3508,7 @@ func (s *AssignmentService) ListStudentAssignments(ctx context.Context, student 
 			&a.AnswerReleasePolicy, &a.AnswersReleasedAt, &a.ShuffleQuestions, &a.ShuffleOptions,
 			&a.TimeLimitGraceSeconds, &a.MultiSelectScoring,
 			&a.GradeReleasePolicy, &a.GradesReleasedAt,
+			&a.AllowComments,
 			&a.CreatedAt,
 			&cname, &cnameEn, &courseNameZh, &courseNameEn,
 			&subID, &subStatus, &score, &fb, &subContent, &subAttKey,

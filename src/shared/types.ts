@@ -570,6 +570,7 @@ export interface AssignmentItem {
   multiSelectScoring?: MultiSelectScoringMode;
   isLate?: boolean;
   latePenaltyApplied?: number;
+  allowComments?: boolean;
 }
 
 export interface AttendanceItem {
@@ -596,6 +597,7 @@ export interface AnnouncementItem {
   bodyEn: string;
   priority: "normal" | "important" | "urgent";
   isPinned?: boolean;
+  allowComments?: boolean;
   authorId?: string;
   authorName: string;
   authorNameEn: string;
@@ -618,9 +620,56 @@ export interface UpdateAnnouncementRequest {
   bodyEn?: string;
   priority?: "normal" | "important" | "urgent";
   audience?: "all" | "teachers" | "students" | "parents";
+  allowComments?: boolean;
   attachmentKey?: string | null;
   attachmentName?: string | null;
   attachmentMime?: string | null;
+}
+
+export type ClassCommentTargetType = "assignment" | "submission" | "announcement" | "class_qa";
+export type ClassCommentVisibility = "public" | "private";
+
+export interface ClassCommentItem {
+  id: string;
+  schoolId: string;
+  classId?: string | null;
+  targetType: ClassCommentTargetType;
+  targetId: string;
+  visibility: ClassCommentVisibility;
+  parentCommentId?: string | null;
+  authorUserId: string;
+  authorRole: "teacher" | "student" | "parent" | "admin";
+  authorName: string;
+  authorNameEn: string;
+  body: string;
+  isPinned: boolean;
+  isResolved: boolean;
+  resolvedAt?: string | null;
+  resolvedBy?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  canDelete: boolean;
+  canManage: boolean;
+}
+
+export interface ClassCommentListResponse {
+  targetType: ClassCommentTargetType;
+  targetId: string;
+  visibility: ClassCommentVisibility;
+  allowComments: boolean;
+  canPost: boolean;
+  canManage: boolean;
+  comments: ClassCommentItem[];
+}
+
+export interface CreateClassCommentRequest {
+  body: string;
+  parentCommentId?: string | null;
+}
+
+export interface UpdateClassCommentRequest {
+  isPinned?: boolean;
+  isResolved?: boolean;
 }
 
 export interface RemindAnnouncementUnreadResponse {
@@ -885,6 +934,7 @@ export interface CreateAssignmentRequest {
   multiSelectScoring?: MultiSelectScoringMode;
   maxScore?: number;
   status?: "draft" | "published" | "closed";
+  allowComments?: boolean;
   attachmentKey?: string | null;
   questions?: AssignmentQuestion[];
   rubric?: AssignmentRubricItem[];

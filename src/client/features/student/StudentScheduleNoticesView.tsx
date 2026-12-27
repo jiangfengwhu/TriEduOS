@@ -34,6 +34,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Tally } from "@/components/ui/tally";
+import { ClassCommentThread } from "@/features/shared/ClassCommentThread";
 import {
   ENCOURAGEMENT_HIGHLIGHT_DURATION_MS,
   formatShortDate,
@@ -47,6 +48,7 @@ export interface StudentScheduleNoticesViewProps {
   timetable: StudentTimetableSlot[];
   announcements: AnnouncementItem[];
   encouragements: StudentEncouragementsResponse | null;
+  classId?: string | null;
   notificationFocus?: StudentNotificationFocus | null;
   onClearNotificationFocus?: () => void;
   onRefreshHub?: () => void;
@@ -64,6 +66,7 @@ export function StudentScheduleNoticesView({
   timetable,
   announcements,
   encouragements,
+  classId,
   notificationFocus,
   onClearNotificationFocus,
   onRefreshHub,
@@ -318,6 +321,18 @@ export function StudentScheduleNoticesView({
                           </Button>
                         )}
                       </div>
+                      <div className="pt-2">
+                        <ClassCommentThread
+                          targetType="announcement"
+                          targetId={ann.id}
+                          variant="student"
+                          title="公告追问"
+                          defaultExpanded={false}
+                          initialAllowComments={ann.allowComments ?? true}
+                          guardWrite={guardWrite}
+                          testIdPrefix={`student-ann-comments-${ann.id}`}
+                        />
+                      </div>
                     </Paper>
                   );
                 })}
@@ -430,6 +445,20 @@ export function StudentScheduleNoticesView({
           </Paper>
         </div>
       </div>
+
+      {/* 班级答疑讨论区：向老师与同学公开请教日常学习问题 */}
+      {classId ? (
+        <ClassCommentThread
+          targetType="class_qa"
+          targetId={classId}
+          variant="student"
+          title="班级答疑讨论区"
+          subtitle="遇到课堂疑问或知识点困惑？发在这里，任课老师与同班同学都能一起解答。"
+          defaultExpanded={false}
+          guardWrite={guardWrite}
+          testIdPrefix="student-class-qa"
+        />
+      ) : null}
     </div>
   );
 }

@@ -1211,6 +1211,7 @@ export function createAnnouncement(payload: {
   bodyEn?: string;
   audience: "all" | "teachers" | "students" | "parents";
   priority: "normal" | "important" | "urgent";
+  allowComments?: boolean;
   attachmentKey?: string | null;
   attachmentName?: string | null;
   attachmentMime?: string | null;

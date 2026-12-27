@@ -69,6 +69,7 @@ import {
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { InlineTextAssistTrigger } from "@/features/agent/InlineTextAssistTrigger";
+import { ClassCommentThread } from "@/features/shared/ClassCommentThread";
 import { formatParentDate, useParentSandboxWriteGuard } from "./shared";
 
 export const LEAVE_TYPE_OPTIONS: Array<{ value: LeaveType; label: string }> = [
@@ -716,6 +717,19 @@ export function ParentTimetableNoticesView({
                         </Button>
                       )}
                     </div>
+                  </div>
+                  <div className="pt-2 print:hidden">
+                    <ClassCommentThread
+                      targetType="announcement"
+                      targetId={ann.id}
+                      variant="parent"
+                      title="公告追问与老师回复"
+                      defaultExpanded={false}
+                      initialAllowComments={ann.allowComments ?? true}
+                      guardWrite={guardWrite}
+                      emptyHint="对通知时间或准备物品有疑问？可在这里温和追问老师。"
+                      testIdPrefix={`parent-ann-comments-${ann.id}`}
+                    />
                   </div>
                 </Paper>
               );

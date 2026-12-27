@@ -458,6 +458,7 @@ type AnnouncementItem struct {
 	AuthorNameEn      string  `json:"authorNameEn"`
 	PublishedAt       string  `json:"publishedAt"`
 	IsPinned          bool    `json:"isPinned"`
+	AllowComments     bool    `json:"allowComments"`
 	AttachmentKey     *string `json:"attachmentKey"`
 	AttachmentName    *string `json:"attachmentName"`
 	AttachmentMime    *string `json:"attachmentMime"`
@@ -500,6 +501,7 @@ type AnnouncementRecord struct {
 	Audience       string
 	Priority       string
 	IsPinned       int
+	AllowComments  bool
 	AttachmentKey  *string
 	AttachmentName *string
 	AttachmentMime *string
@@ -516,14 +518,14 @@ func (r *CommunicationRepository) GetAnnouncementByID(ctx context.Context, id st
 	err := r.pool.QueryRow(
 		ctx,
 		`SELECT id, school_id, class_id, author_user_id, title_zh, title_en, body_zh, body_en,
-		        audience, priority, is_pinned, attachment_key, attachment_name, attachment_mime,
+		        audience, priority, is_pinned, COALESCE(allow_comments, TRUE), attachment_key, attachment_name, attachment_mime,
 		        published_at, updated_at, last_reminded_at
 		 FROM announcements WHERE id = $1 AND deleted_at IS NULL LIMIT 1`,
 		id,
 	).Scan(
 		&rec.ID, &rec.SchoolID, &rec.ClassID, &rec.AuthorUserID,
 		&rec.TitleZh, &rec.TitleEn, &rec.BodyZh, &rec.BodyEn,
-		&rec.Audience, &rec.Priority, &rec.IsPinned,
+		&rec.Audience, &rec.Priority, &rec.IsPinned, &rec.AllowComments,
 		&rec.AttachmentKey, &rec.AttachmentName, &rec.AttachmentMime,
 		&rec.PublishedAt, &rec.UpdatedAt, &rec.LastRemindedAt,
 	)
@@ -548,7 +550,7 @@ func (r *CommunicationRepository) ListAnnouncements(ctx context.Context, user *a
 	baseSelect := `
 		SELECT a.id, a.class_id, gc.class_name, gc.class_name_en, a.author_user_id,
 		       a.title_zh, a.title_en, a.body_zh, a.body_en, a.audience, a.priority,
-		       u.display_name, u.display_name_en, a.published_at, a.is_pinned,
+		       u.display_name, u.display_name_en, a.published_at, a.is_pinned, COALESCE(a.allow_comments, TRUE),
 		       a.attachment_key, a.attachment_name, a.attachment_mime, a.updated_at, a.last_reminded_at,
 		       ar.acknowledged_at
 		FROM announcements a
@@ -633,7 +635,7 @@ func (r *CommunicationRepository) ListAnnouncements(ctx context.Context, user *a
 		if err := rows.Scan(
 			&it.ID, &it.ClassID, &it.ClassName, &it.ClassNameEn, &authorID,
 			&it.TitleZh, &it.TitleEn, &it.BodyZh, &it.BodyEn, &it.Audience, &it.Priority,
-			&it.AuthorName, &it.AuthorNameEn, &pubAt, &isPinnedInt,
+			&it.AuthorName, &it.AuthorNameEn, &pubAt, &isPinnedInt, &it.AllowComments,
 			&it.AttachmentKey, &it.AttachmentName, &it.AttachmentMime, &updatedAt, &lastRemindedAt,
 			&ackAt,
 		); err != nil {
@@ -690,7 +692,7 @@ func (r *CommunicationRepository) ListAnnouncementsForClasses(ctx context.Contex
 	baseSelect := `
 		SELECT a.id, a.class_id, gc.class_name, gc.class_name_en, a.author_user_id,
 		       a.title_zh, a.title_en, a.body_zh, a.body_en, a.audience, a.priority,
-		       u.display_name, u.display_name_en, a.published_at, a.is_pinned,
+		       u.display_name, u.display_name_en, a.published_at, a.is_pinned, COALESCE(a.allow_comments, TRUE),
 		       a.attachment_key, a.attachment_name, a.attachment_mime, a.updated_at, a.last_reminded_at,
 		       ar.acknowledged_at
 		FROM announcements a
@@ -743,7 +745,7 @@ func (r *CommunicationRepository) ListAnnouncementsForClasses(ctx context.Contex
 		if err := rows.Scan(
 			&it.ID, &it.ClassID, &it.ClassName, &it.ClassNameEn, &authorID,
 			&it.TitleZh, &it.TitleEn, &it.BodyZh, &it.BodyEn, &it.Audience, &it.Priority,
-			&it.AuthorName, &it.AuthorNameEn, &pubAt, &isPinnedInt,
+			&it.AuthorName, &it.AuthorNameEn, &pubAt, &isPinnedInt, &it.AllowComments,
 			&it.AttachmentKey, &it.AttachmentName, &it.AttachmentMime, &updatedAt, &lastRemindedAt,
 			&ackAt,
 		); err != nil {
@@ -766,6 +768,7 @@ func (r *CommunicationRepository) CreateAnnouncement(
 	author *auth.AuthUser,
 	classID *string,
 	titleZh, titleEn, bodyZh, bodyEn, audience, priority string,
+	allowComments bool,
 	attachmentKey, attachmentName, attachmentMime *string,
 ) (AnnouncementItem, error) {
 	if err := RequirePool(r.pool); err != nil {
@@ -777,10 +780,10 @@ func (r *CommunicationRepository) CreateAnnouncement(
 		ctx,
 		`INSERT INTO announcements (
 		   id, school_id, class_id, author_user_id, title_zh, title_en, body_zh, body_en,
-		   audience, priority, published_at, is_pinned, attachment_key, attachment_name, attachment_mime
-		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 0, $12, $13, $14)`,
+		   audience, priority, published_at, is_pinned, allow_comments, attachment_key, attachment_name, attachment_mime
+		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 0, $12, $13, $14, $15)`,
 		id, author.SchoolID, classID, author.ID, titleZh, titleEn, bodyZh, bodyEn,
-		audience, priority, now, attachmentKey, attachmentName, attachmentMime,
+		audience, priority, now, allowComments, attachmentKey, attachmentName, attachmentMime,
 	)
 	if err != nil {
 		return AnnouncementItem{}, apierror.Internal("Failed to create announcement")
@@ -801,6 +804,7 @@ func (r *CommunicationRepository) CreateAnnouncement(
 		AuthorNameEn:   author.DisplayNameEn,
 		PublishedAt:    FormatISO(now),
 		IsPinned:       false,
+		AllowComments:  allowComments,
 		AttachmentKey:  attachmentKey,
 		AttachmentName: attachmentName,
 		AttachmentMime: attachmentMime,
@@ -811,6 +815,7 @@ func (r *CommunicationRepository) UpdateAnnouncement(
 	ctx context.Context,
 	id string,
 	titleZh, titleEn, bodyZh, bodyEn, audience, priority string,
+	allowComments bool,
 	attachmentKey, attachmentName, attachmentMime *string,
 ) (*AnnouncementItem, error) {
 	if err := RequirePool(r.pool); err != nil {
@@ -821,11 +826,11 @@ func (r *CommunicationRepository) UpdateAnnouncement(
 		ctx,
 		`UPDATE announcements
 		 SET title_zh = $1, title_en = $2, body_zh = $3, body_en = $4,
-		     audience = $5, priority = $6,
-		     attachment_key = $7, attachment_name = $8, attachment_mime = $9,
-		     updated_at = $10
-		 WHERE id = $11 AND deleted_at IS NULL`,
-		titleZh, titleEn, bodyZh, bodyEn, audience, priority,
+		     audience = $5, priority = $6, allow_comments = $7,
+		     attachment_key = $8, attachment_name = $9, attachment_mime = $10,
+		     updated_at = $11
+		 WHERE id = $12 AND deleted_at IS NULL`,
+		titleZh, titleEn, bodyZh, bodyEn, audience, priority, allowComments,
 		attachmentKey, attachmentName, attachmentMime, now, id,
 	)
 	if err != nil {
@@ -844,7 +849,7 @@ func (r *CommunicationRepository) UpdateAnnouncement(
 		ctx,
 		`SELECT a.id, a.class_id, gc.class_name, gc.class_name_en, a.author_user_id,
 		        a.title_zh, a.title_en, a.body_zh, a.body_en, a.audience, a.priority,
-		        u.display_name, u.display_name_en, a.published_at, a.is_pinned,
+		        u.display_name, u.display_name_en, a.published_at, a.is_pinned, COALESCE(a.allow_comments, TRUE),
 		        a.attachment_key, a.attachment_name, a.attachment_mime, a.updated_at, a.last_reminded_at
 		 FROM announcements a
 		 JOIN users u ON u.id = a.author_user_id
@@ -854,7 +859,7 @@ func (r *CommunicationRepository) UpdateAnnouncement(
 	).Scan(
 		&it.ID, &it.ClassID, &it.ClassName, &it.ClassNameEn, &authorID,
 		&it.TitleZh, &it.TitleEn, &it.BodyZh, &it.BodyEn, &it.Audience, &it.Priority,
-		&it.AuthorName, &it.AuthorNameEn, &pubAt, &isPinnedInt,
+		&it.AuthorName, &it.AuthorNameEn, &pubAt, &isPinnedInt, &it.AllowComments,
 		&it.AttachmentKey, &it.AttachmentName, &it.AttachmentMime, &updatedAt, &lastRemindedAt,
 	)
 	if err != nil {

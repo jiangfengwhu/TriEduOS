@@ -154,6 +154,7 @@ func New(deps Dependencies) *gin.Engine {
 
 	// Phase 2B repositories
 	commRepo := repository.NewCommunicationRepository(deps.DB)
+	classCommentRepo := repository.NewClassCommentRepository(deps.DB)
 	textbookRepo := repository.NewTextbookRepository(deps.DB)
 	asgRepo := repository.NewAssignmentRepository(deps.DB)
 	mistakeRepo := repository.NewMistakeRepository(deps.DB)
@@ -188,6 +189,7 @@ func New(deps Dependencies) *gin.Engine {
 	// Phase 2B services
 	commSvc := service.NewCommunicationService(commRepo, classRepo, authRepo)
 	commSvc.SetTimetableRepository(ttRepo)
+	classCommentSvc := service.NewClassCommentService(classCommentRepo)
 	mistakeSvc := service.NewMistakeService(mistakeRepo, aiRegistry)
 	textbookSvc := service.NewTextbookService(textbookRepo, classRepo, deps.Storage)
 	textbookSvc.SetErrorRecorder(obsSvc)
@@ -382,6 +384,7 @@ func New(deps Dependencies) *gin.Engine {
 		searchStore = repository.NewSearchRepository(deps.DB)
 	}
 	searchHandler := handler.NewSearchHandler(searchStore, deps.Authenticator, isProd)
+	classCommentHandler := handler.NewClassCommentHandler(classCommentSvc, deps.Authenticator, isProd)
 
 	api := engine.Group("/api")
 	api.Use(middleware.SandboxReadOnlyMiddleware(deps.Authenticator))
@@ -396,6 +399,7 @@ func New(deps Dependencies) *gin.Engine {
 		ttHandler.RegisterRoutes(api)
 		behaviorHandler.RegisterRoutes(api)
 		commHandler.RegisterRoutes(api)
+		classCommentHandler.RegisterRoutes(api)
 		textbookHandler.RegisterRoutes(api)
 		asgHandler.RegisterRoutes(api)
 		mistakeHandler.RegisterRoutes(api)

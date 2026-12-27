@@ -515,7 +515,7 @@ func TestInsertRemindMessages_BulkInsertAndQueryCount(t *testing.T) {
 	commRepo := NewCommunicationRepository(pool)
 	teacher := &auth.AuthUser{ID: "usr_teacher_01", SchoolID: "sch_triedu_01", Role: "teacher"}
 	cls := "cls_mid_8a"
-	ann, err := commRepo.CreateAnnouncement(ctx, teacher, &cls, "催读测试公告", "Remind Test", "正文", "Body", "parents", "normal", nil, nil, nil)
+	ann, err := commRepo.CreateAnnouncement(ctx, teacher, &cls, "催读测试公告", "Remind Test", "正文", "Body", "parents", "normal", true, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("CreateAnnouncement failed: %v", err)
 	}
