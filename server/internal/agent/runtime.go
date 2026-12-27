@@ -616,6 +616,34 @@ func classifyRunExecutionError(ctxErr error, chatErr error, timeoutAt time.Time,
 	return "failed", "RUN_EXECUTION_FAILED"
 }
 
+// resolveRunToolOptions 根据当前运行阶段显式控制工具选项：
+// 当显式禁用工具、无可用工具、或历史消息中已完成工具轮次已达到步数上限（进入最终总结轮）时，
+// 显式清空工具列表并传入 ToolChoice: "none"，从契约层杜绝总结轮进入工具调用循环。
+func resolveRunToolOptions(
+	aiTools []ai.ToolDefinition,
+	workingMessages []ai.Message,
+	maxSteps int,
+	opts RunExecutionOptions,
+) (tools []ai.ToolDefinition, toolChoice any, remainingSteps int) {
+	if maxSteps <= 0 {
+		maxSteps = 6
+	}
+	if opts.DisableTools || len(aiTools) == 0 {
+		return nil, "none", 1
+	}
+	completedToolTurns := 0
+	for _, msg := range workingMessages {
+		if msg.Role == "assistant" && len(msg.ToolCalls) > 0 {
+			completedToolTurns++
+		}
+	}
+	if completedToolTurns >= maxSteps {
+		return nil, "none", 1
+	}
+	remaining := max(maxSteps-completedToolTurns, 1)
+	return aiTools, "auto", remaining
+}
+
 func extractAssistantDeltaText(payloads []string) string {
 	var buf strings.Builder
 	for _, payloadJSON := range payloads {
@@ -1870,10 +1898,12 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 	var studentStreamGuard *service.StudentStreamGuard
 	var nonStudentPIIRestorer *service.PIIStreamRestorer
 	var studentSocraticOpts service.SocraticGuardOptions
+	var clientTTFTMs atomic.Int64
 	emitGuardedDelta := func(chunk string, providerName string) {
 		if chunk == "" || pausedForConfirmation.Load() || cancelledDuringLoop.Load() || ctx.Err() != nil {
 			return
 		}
+		clientTTFTMs.CompareAndSwap(0, max(time.Since(runStartedAt).Milliseconds(), 1))
 		s.publishRunDelta(runID, RunDeltaEvent{
 			RunID:    runID,
 			Delta:    chunk,
@@ -1899,6 +1929,8 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 		nonStudentPIIRestorer = service.NewPIIStreamRestorer(pii)
 	}
 
+	resolvedTools, resolvedToolChoice, remainingSteps := resolveRunToolOptions(aiTools, workingMessages, maxSteps, opts)
+
 	chatResp, chatErr := s.aiRegistry.ChatWithToolsStream(aiCallCtx, ai.ChatRequest{
 		Provider:      provider,
 		Model:         model,
@@ -1910,8 +1942,9 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 		Locale:        locale,
 		AgentContext:  outboundAgentCtx,
 		Messages:      outboundMessages,
-		Tools:         aiTools,
-		MaxSteps:      maxSteps,
+		Tools:         resolvedTools,
+		ToolChoice:    resolvedToolChoice,
+		MaxSteps:      remainingSteps,
 	}, func(stepCtx context.Context, tc ai.ToolCall, step int, _ string) (ai.ToolExecutionOutcome, error) {
 		if isRunCancelled() {
 			cancelledDuringLoop.Store(true)
@@ -2224,15 +2257,42 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 			IsError: !toolRes.OK,
 		}, nil
 	}, func(delta string, meta ai.StreamDeltaMeta) {
-		if delta == "" || pausedForConfirmation.Load() || cancelledDuringLoop.Load() || ctx.Err() != nil {
+		if pausedForConfirmation.Load() || cancelledDuringLoop.Load() || ctx.Err() != nil {
+			return
+		}
+		if meta.Provider != "" {
+			deltaWriter.SetProvider(string(meta.Provider))
+		}
+		if meta.Stage == ai.StreamStageToolTransition {
+			if studentStreamGuard != nil {
+				studentStreamGuard.FlushBoundary()
+			} else if nonStudentPIIRestorer != nil {
+				if tail := nonStudentPIIRestorer.Flush(); tail != "" {
+					emitGuardedDelta(tail, deltaWriter.Provider())
+				}
+			}
+			_ = deltaWriter.Flush(ctx)
+			toolNames := make([]string, 0, len(meta.ToolCalls))
+			for _, tc := range meta.ToolCalls {
+				if strings.TrimSpace(tc.Name) != "" {
+					toolNames = append(toolNames, tc.Name)
+				}
+			}
+			_, _ = repo.appendStep(ctx, runID, "stream_stage", "思考前导完成，进入工具调用", map[string]any{
+				"stage":     ai.StreamStageToolTransition,
+				"step":      meta.Step,
+				"toolNames": toolNames,
+				"provider":  string(meta.Provider),
+			})
+			s.notifyRun(runID)
+			return
+		}
+		if delta == "" {
 			return
 		}
 		safeDelta := ai.SanitizeSecret(delta, opts.APIKey)
 		if safeDelta == "" {
 			return
-		}
-		if meta.Provider != "" {
-			deltaWriter.SetProvider(string(meta.Provider))
 		}
 		if studentStreamGuard != nil {
 			studentStreamGuard.Push(safeDelta)
@@ -2284,6 +2344,14 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 			return mapRunRow(*latest), nil
 		}
 		return RunItem{}, chatErr
+	}
+
+	if observedClientTTFT := clientTTFTMs.Load(); observedClientTTFT > 0 {
+		chatResp.Usage.ClientTTFTMs = observedClientTTFT
+		chatResp.Usage.TTFTMs = observedClientTTFT
+	}
+	if chatResp.Usage.UpstreamTTFTMs <= 0 && chatResp.Usage.TTFTMs > 0 {
+		chatResp.Usage.UpstreamTTFTMs = chatResp.Usage.TTFTMs
 	}
 
 	if pausedForConfirmation.Load() || cancelledDuringLoop.Load() || isRunCancelled() {
@@ -2369,6 +2437,16 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 		return RunItem{}, commitErr
 	}
 	if committed {
+		slog.InfoContext(ctx, "agent_run_completed_metrics",
+			slog.String("run_id", runID),
+			slog.String("provider", string(chatResp.Provider)),
+			slog.String("model", chatResp.Model),
+			slog.Int64("upstream_ttft_ms", chatResp.Usage.UpstreamTTFTMs),
+			slog.Int64("client_ttft_ms", chatResp.Usage.ClientTTFTMs),
+			slog.Int64("ttft_ms", chatResp.Usage.TTFTMs),
+			slog.Int64("latency_ms", max(time.Since(runStartedAt).Milliseconds(), 1)),
+			slog.Bool("tools_disabled", len(resolvedTools) == 0),
+		)
 		s.cleanupEphemeralOpts(runID)
 		s.notifyRun(runID)
 	}

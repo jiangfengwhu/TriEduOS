@@ -418,14 +418,12 @@ func (p *GeminiProvider) ChatStream(ctx context.Context, req ChatRequest, onDelt
 	}
 	defer resp.Body.Close()
 
-	bufferLeadingText := shouldBufferToolLeadingText(req.Tools, req.ToolChoice)
-	var bufferedDeltas []string
 	var toolCalls []ToolCall
 
 	secrets := collectRequestSecrets(apiKey, []string{p.apiKey})
 	var sb strings.Builder
 	var pt, ct, tt, cachedTokens, reasoningTokens int
-	var ttftMs int64
+	var upstreamTTFTMs, clientTTFTMs int64
 	rawFinishReason := ""
 	err = consumeSSEStream(ctx, resp.Body, "Gemini stream error", func(eventType, dataStr string) error {
 		var chunk geminiResponsePayload
@@ -447,6 +445,9 @@ func (p *GeminiProvider) ChatStream(ctx context.Context, req ChatRequest, onDelt
 		}
 		if strings.EqualFold(eventType, "error") {
 			return fmt.Errorf("Gemini stream error: %s", SanitizeSecrets(dataStr, secrets...))
+		}
+		if upstreamTTFTMs == 0 {
+			upstreamTTFTMs = elapsedTTFTMs(streamStartedAt)
 		}
 		if chunk.UsageMetadata != nil {
 			if chunk.UsageMetadata.PromptTokenCount > 0 {
@@ -478,27 +479,24 @@ func (p *GeminiProvider) ChatStream(ctx context.Context, req ChatRequest, onDelt
 						Arguments:    args,
 						RawArguments: rawArgs,
 					})
-					if bufferLeadingText && len(bufferedDeltas) > 0 {
-						bufferedDeltas = nil
-					}
 				}
 				if part.Text != "" {
-					if ttftMs == 0 {
-						ttftMs = elapsedTTFTMs(streamStartedAt)
-					}
 					sb.WriteString(part.Text)
 					if onDelta != nil && len(toolCalls) == 0 {
-						if bufferLeadingText {
-							bufferedDeltas = append(bufferedDeltas, part.Text)
-						} else {
-							onDelta(part.Text)
+						if clientTTFTMs == 0 {
+							clientTTFTMs = elapsedTTFTMs(streamStartedAt)
 						}
+						onDelta(part.Text)
 					}
 				}
 			}
 		}
 		return nil
 	})
+	ttftMs := clientTTFTMs
+	if ttftMs == 0 {
+		ttftMs = upstreamTTFTMs
+	}
 	if err != nil {
 		partialReply := strings.TrimSpace(sb.String())
 		if partialReply != "" || pt > 0 || ct > 0 || tt > 0 || cachedTokens > 0 || reasoningTokens > 0 || ttftMs > 0 || len(toolCalls) > 0 {
@@ -508,6 +506,8 @@ func (p *GeminiProvider) ChatStream(ctx context.Context, req ChatRequest, onDelt
 			}
 			partial := buildInvocationResult(partialReply, model, req.Messages, pt, ct, effectiveTT, nil, "")
 			partial.TTFTMs = ttftMs
+			partial.UpstreamTTFTMs = upstreamTTFTMs
+			partial.ClientTTFTMs = clientTTFTMs
 			partial.CachedTokens = cachedTokens
 			partial.ReasoningTokens = reasoningTokens
 			return partial, err
@@ -519,14 +519,11 @@ func (p *GeminiProvider) ChatStream(ctx context.Context, req ChatRequest, onDelt
 	if reply == "" && len(toolCalls) == 0 {
 		return InvocationResult{}, fmt.Errorf("Gemini returned an empty response")
 	}
-	if bufferLeadingText && len(toolCalls) == 0 && onDelta != nil {
-		for _, delta := range bufferedDeltas {
-			onDelta(delta)
-		}
-	}
 	finishReason := mapGeminiFinishReason(rawFinishReason, len(toolCalls) > 0)
 	res := buildInvocationResult(reply, model, req.Messages, pt, ct, tt, toolCalls, finishReason)
 	res.TTFTMs = ttftMs
+	res.UpstreamTTFTMs = upstreamTTFTMs
+	res.ClientTTFTMs = clientTTFTMs
 	res.CachedTokens = cachedTokens
 	res.ReasoningTokens = reasoningTokens
 	return res, nil
