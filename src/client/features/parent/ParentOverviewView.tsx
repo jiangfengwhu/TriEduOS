@@ -2,16 +2,20 @@ import { useEffect, useMemo, useState } from "react";
 import {
   ArrowRight,
   Award,
+  Bell,
   BookOpenCheck,
   CalendarHeart,
+  CheckCheck,
   CheckCircle2,
   Flower2,
   HandHeart,
   Heart,
   MessageCircleHeart,
+  Pin,
   Sparkles,
 } from "lucide-react";
 import type {
+  AnnouncementItem,
   ClassroomHighlightItem,
   EncouragementReactionType,
   LinkedChildSummary,
@@ -19,19 +23,11 @@ import type {
   ParentTimelineEvent,
   WorkspaceDashboardResponse,
 } from "@shared/types";
-import { sendParentEncouragement } from "@/api";
+import { acknowledgeAnnouncement, sendParentEncouragement } from "@/api";
 import { scopeParentHubForChild } from "@/lib/parent-hub";
 import { InlineContextualAgentBar } from "@/features/agent/InlineContextualAgentBar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Highlight } from "@/components/ui/highlight";
 import {
@@ -91,16 +87,20 @@ export function ParentOverviewView({
   const [optimisticReactions, setOptimisticReactions] = useState<
     Record<string, { flower: number; clap: number; heart: number; note?: string }>
   >({});
-  const [noteDialogHighlight, setNoteDialogHighlight] = useState<ClassroomHighlightItem | null>(
-    null,
-  );
+  const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [noteDraft, setNoteDraft] = useState("");
+  const [ackedNoticeIds, setAckedNoticeIds] = useState<Record<string, boolean>>({});
+  const [ackingNoticeId, setAckingNoticeId] = useState<string | null>(null);
+  const [batchAckingNotices, setBatchAckingNotices] = useState(false);
 
   useEffect(() => {
     setSendingId(null);
     setOptimisticReactions({});
-    setNoteDialogHighlight(null);
+    setEditingNoteId(null);
     setNoteDraft("");
+    setAckedNoticeIds({});
+    setAckingNoticeId(null);
+    setBatchAckingNotices(false);
   }, [activeChild.studentId]);
 
   const scopedHub = useMemo(
@@ -153,6 +153,14 @@ export function ParentOverviewView({
     return (scopedHub?.timeline ?? []).slice(0, 6);
   }, [scopedHub?.timeline]);
 
+  const announcements: AnnouncementItem[] = useMemo(() => {
+    return scopedHub?.announcements ?? [];
+  }, [scopedHub?.announcements]);
+
+  const unreadAnnouncements = useMemo(() => {
+    return announcements.filter((ann) => !ann.acknowledgedByMe && !ackedNoticeIds[ann.id]);
+  }, [ackedNoticeIds, announcements]);
+
   const weeklyPraiseCount =
     scopedHub?.classroomHighlights?.weeklyPraiseCount ?? highlights.length;
 
@@ -160,8 +168,8 @@ export function ParentOverviewView({
     item: ClassroomHighlightItem,
     reactionType: EncouragementReactionType,
     customNote?: string,
-  ) => {
-    if (!guardWrite("给孩子发送温暖鼓励")) return;
+  ): Promise<boolean> => {
+    if (!guardWrite("给孩子发送温暖鼓励")) return false;
     setSendingId(`${item.id}-${reactionType}`);
     try {
       const res = await sendParentEncouragement(activeChild.studentId, {
@@ -187,22 +195,75 @@ export function ParentOverviewView({
             : `鼓励便签已贴到 ${activeChild.displayName} 的书桌！`,
       );
       onRefreshChildHub?.();
+      return true;
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "发送鼓励失败，请稍后重试");
+      return false;
     } finally {
       setSendingId(null);
     }
   };
 
-  const handleSendNoteSubmit = async () => {
-    if (!noteDialogHighlight) return;
+  const handleSendNoteSubmit = async (item: ClassroomHighlightItem) => {
     if (!noteDraft.trim()) {
       toast.error("请先写一句温暖的鼓励话语");
       return;
     }
-    await handleQuickReaction(noteDialogHighlight, "heart", noteDraft);
-    setNoteDraft("");
-    setNoteDialogHighlight(null);
+    const ok = await handleQuickReaction(item, "heart", noteDraft);
+    if (ok) {
+      setNoteDraft("");
+      setEditingNoteId(null);
+    }
+  };
+
+  const handleAckSingleNotice = async (id: string) => {
+    if (!guardWrite("确认班级通知已读回执")) return;
+    setAckingNoticeId(id);
+    try {
+      await acknowledgeAnnouncement(id);
+      setAckedNoticeIds((prev) => ({ ...prev, [id]: true }));
+      toast.success("已提交通知已读回执");
+      onRefreshChildHub?.();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "提交回执失败");
+    } finally {
+      setAckingNoticeId(null);
+    }
+  };
+
+  const handleAckAllNotices = async () => {
+    if (unreadAnnouncements.length === 0) return;
+    if (!guardWrite("一键确认全部通知已读回执")) return;
+    setBatchAckingNotices(true);
+    try {
+      const results = await Promise.allSettled(
+        unreadAnnouncements.map(async (ann) => {
+          await acknowledgeAnnouncement(ann.id);
+          return ann.id;
+        }),
+      );
+      const succeededIds = results
+        .filter((r): r is PromiseFulfilledResult<string> => r.status === "fulfilled")
+        .map((r) => r.value);
+      const failedCount = results.length - succeededIds.length;
+      if (succeededIds.length > 0) {
+        setAckedNoticeIds((prev) => {
+          const next = { ...prev };
+          for (const id of succeededIds) next[id] = true;
+          return next;
+        });
+        onRefreshChildHub?.();
+      }
+      if (failedCount === 0) {
+        toast.success(`已一次性确认 ${succeededIds.length} 条通知回执`);
+      } else if (succeededIds.length > 0) {
+        toast.warning(`已确认 ${succeededIds.length} 条通知，另有 ${failedCount} 条失败，请稍后重试`);
+      } else {
+        toast.error("批量提交回执失败，请稍后重试");
+      }
+    } finally {
+      setBatchAckingNotices(false);
+    }
   };
 
   const contextSummary = `${activeChild.displayName}（${activeChild.className || "在读班级"}）· 本周出勤 ${attendanceRate}% · 作业完成 ${assignmentSummary.completed}/${assignmentSummary.total} · 课堂闪光点 ${weeklyPraiseCount} 次`;
@@ -446,42 +507,111 @@ export function ParentOverviewView({
                       </p>
                     ) : null}
                   </StickyNoteContent>
-                  <StickyNoteFooter className="flex flex-wrap items-center gap-1.5 pt-2">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      className="h-7 px-2 text-xs"
-                      disabled={sendingId === `${item.id}-flower`}
-                      onClick={() => void handleQuickReaction(item, "flower")}
-                    >
-                      <Flower2 className="size-3.5 text-marker" />
-                      <span>小红花 ({flowerCount})</span>
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      className="h-7 px-2 text-xs"
-                      disabled={sendingId === `${item.id}-clap`}
-                      onClick={() => void handleQuickReaction(item, "clap")}
-                    >
-                      <HandHeart className="size-3.5 text-green" />
-                      <span>鼓掌 ({clapCount})</span>
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      className="h-7 px-2 text-xs"
-                      onClick={() => {
-                        setNoteDialogHighlight(item);
-                        setNoteDraft(myNote ?? "");
-                      }}
-                    >
-                      <MessageCircleHeart className="size-3.5 text-ink-you" />
-                      <span>写便签 ({heartCount})</span>
-                    </Button>
+                  <StickyNoteFooter className="flex flex-col items-stretch gap-2 pt-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-7 px-2 text-xs"
+                        disabled={sendingId === `${item.id}-flower`}
+                        onClick={() => void handleQuickReaction(item, "flower")}
+                      >
+                        <Flower2 className="size-3.5 text-marker" />
+                        <span>小红花 ({flowerCount})</span>
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-7 px-2 text-xs"
+                        disabled={sendingId === `${item.id}-clap`}
+                        onClick={() => void handleQuickReaction(item, "clap")}
+                      >
+                        <HandHeart className="size-3.5 text-green" />
+                        <span>鼓掌 ({clapCount})</span>
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={editingNoteId === item.id ? "secondary" : "ghost"}
+                        className="h-7 px-2 text-xs"
+                        data-testid={`praise-write-note-${item.id}`}
+                        aria-expanded={editingNoteId === item.id}
+                        onClick={() => {
+                          if (editingNoteId === item.id) {
+                            setEditingNoteId(null);
+                            setNoteDraft("");
+                          } else {
+                            setEditingNoteId(item.id);
+                            setNoteDraft(myNote ?? "");
+                          }
+                        }}
+                      >
+                        <MessageCircleHeart className="size-3.5 text-ink-you" />
+                        <span>写便签 ({heartCount})</span>
+                      </Button>
+                    </div>
+
+                    {editingNoteId === item.id ? (
+                      <div
+                        className="space-y-2 rounded-sm border border-line-soft bg-paper/90 p-2.5 print:hidden"
+                        data-testid={`inline-note-editor-${item.id}`}
+                        data-inline-note-editor="true"
+                      >
+                        <Textarea
+                          value={noteDraft}
+                          onChange={(e) => setNoteDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Escape") {
+                              e.preventDefault();
+                              setEditingNoteId(null);
+                              setNoteDraft("");
+                            } else if (
+                              e.key === "Enter" &&
+                              !e.shiftKey &&
+                              !e.nativeEvent.isComposing
+                            ) {
+                              e.preventDefault();
+                              void handleSendNoteSubmit(item);
+                            }
+                          }}
+                          placeholder={`给 ${activeChild.displayName} 写一句具体肯定（回车快速发送）`}
+                          aria-label={`给 ${activeChild.displayName} 写鼓励便签`}
+                          rows={2}
+                          maxLength={200}
+                          autoFocus
+                          className="min-h-14 resize-none bg-paper text-xs"
+                        />
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs text-ink-muted">{noteDraft.length}/200</span>
+                          <div className="flex items-center gap-1.5">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              className="h-7 px-2 text-xs"
+                              onClick={() => {
+                                setEditingNoteId(null);
+                                setNoteDraft("");
+                              }}
+                            >
+                              取消
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              className="h-7 px-2.5 text-xs"
+                              disabled={sendingId === `${item.id}-heart`}
+                              onClick={() => void handleSendNoteSubmit(item)}
+                            >
+                              <Heart className="size-3.5" />
+                              <span>{sendingId === `${item.id}-heart` ? "贴纸中..." : "贴到书桌"}</span>
+                            </Button>
+                          </div>
+                        </div>
+                      </div>
+                    ) : null}
                   </StickyNoteFooter>
                 </StickyNote>
               );
@@ -490,57 +620,172 @@ export function ParentOverviewView({
         )}
       </Paper>
 
-      {/* AI 成长周报直达入口卡 + 近期伴学时间轴 */}
+      {/* 待回执通知与快捷直达卡 + 近期伴学时间轴 */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         <div className="lg:col-span-5">
-          <IndexCard seed="parent-weekly-entry-card" hole className="flex h-full flex-col justify-between">
-            <IndexCardHeader>
-              <IndexCardTitle className="flex items-center justify-between gap-2 font-hand text-xl font-bold text-ink">
-                <span className="flex items-center gap-2">
-                  <Heart className="size-5 text-marker" />
-                  <span>印制家校成长周报</span>
-                </span>
-                <Stamp
-                  text="WEEKLY"
-                  shape="rect"
-                  ink="ink-you"
-                  w={74}
-                  h={26}
-                  tilt={-2}
-                  seed="weekly-entry-stamp"
-                />
-              </IndexCardTitle>
-            </IndexCardHeader>
-            <IndexCardContent className="space-y-3 text-sm leading-relaxed text-ink-soft">
-              <p>
-                每周为 <span className="font-bold text-ink">{activeChild.displayName}</span>{" "}
-                整理一封活页信纸质感的成长周报：包含多周学习节奏趋势图、老师评语、以及 3 条低焦虑家庭对话开场白。
-              </p>
-              <ul className="space-y-1.5 text-xs text-ink-muted">
-                <li className="flex items-center gap-1.5">
-                  <CheckCircle2 className="size-3.5 text-green" />
-                  <span>支持历史周报翻阅与家庭陪伴清单勾选</span>
-                </li>
-                <li className="flex items-center gap-1.5">
-                  <CheckCircle2 className="size-3.5 text-green" />
-                  <span>预留装订孔留白，可直接打印珍藏</span>
-                </li>
-              </ul>
-            </IndexCardContent>
-            <IndexCardFooter className="flex flex-wrap items-center justify-between gap-2">
-              <Button type="button" onClick={() => onNavigateTab("weekly-report")}>
-                <span>翻开本周成长周报</span>
-                <ArrowRight className="size-4" />
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => onNavigateTab("messages")}
-              >
-                给班主任写信
-              </Button>
-            </IndexCardFooter>
+          <IndexCard
+            seed="parent-notices-entry-card"
+            hole
+            className="flex h-full flex-col justify-between"
+            data-testid="parent-overview-notices-card"
+          >
+            {unreadAnnouncements.length > 0 ? (
+              <>
+                <IndexCardHeader>
+                  <IndexCardTitle className="flex flex-wrap items-center justify-between gap-2 font-hand text-xl font-bold text-ink">
+                    <span className="flex items-center gap-2">
+                      <Bell className="size-5 text-marker" />
+                      <span>待回执通知</span>
+                      <Badge variant="secondary" data-testid="parent-overview-unread-count">
+                        {unreadAnnouncements.length} 条未读
+                      </Badge>
+                    </span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      className="h-7 px-2.5 text-xs print:hidden"
+                      data-testid="parent-overview-ack-all-btn"
+                      disabled={batchAckingNotices}
+                      onClick={() => void handleAckAllNotices()}
+                    >
+                      <CheckCheck className="size-3.5" />
+                      <span>{batchAckingNotices ? "确认中..." : "一键全部确认已读"}</span>
+                    </Button>
+                  </IndexCardTitle>
+                </IndexCardHeader>
+                <IndexCardContent className="space-y-2.5">
+                  {unreadAnnouncements.slice(0, 3).map((ann) => (
+                    <Paper
+                      key={ann.id}
+                      stock="slip"
+                      seed={`ov-notice-${ann.id}`}
+                      className="space-y-1.5 p-3"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {ann.isPinned ? (
+                              <Badge variant="default" className="gap-0.5 px-1.5 py-0 text-xs">
+                                <Pin className="size-3" />
+                                <span>置顶</span>
+                              </Badge>
+                            ) : null}
+                            <p className="truncate font-hand text-sm font-bold text-ink">
+                              {ann.titleZh}
+                            </p>
+                          </div>
+                          <p className="line-clamp-2 text-xs leading-relaxed text-ink-soft">
+                            {ann.bodyZh}
+                          </p>
+                          <p className="text-xs text-ink-muted">
+                            {formatParentDate(ann.publishedAt)}
+                          </p>
+                        </div>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="h-7 shrink-0 px-2 text-xs print:hidden"
+                          data-testid={`parent-overview-ack-${ann.id}`}
+                          disabled={ackingNoticeId === ann.id || batchAckingNotices}
+                          onClick={() => void handleAckSingleNotice(ann.id)}
+                        >
+                          <CheckCircle2 className="size-3.5 text-green" />
+                          <span>{ackingNoticeId === ann.id ? "提交中" : "确认已读"}</span>
+                        </Button>
+                      </div>
+                    </Paper>
+                  ))}
+                  {unreadAnnouncements.length > 3 ? (
+                    <p className="text-xs text-ink-muted">
+                      还有 {unreadAnnouncements.length - 3} 条待回执通知，可点击下方查看全部。
+                    </p>
+                  ) : null}
+                </IndexCardContent>
+                <IndexCardFooter className="flex flex-wrap items-center justify-between gap-2 print:hidden">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 px-2 text-xs"
+                    onClick={() => onNavigateTab("timetable")}
+                  >
+                    <span>查看全部通知</span>
+                    <ArrowRight className="size-3.5" />
+                  </Button>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-7 px-2.5 text-xs"
+                      onClick={() => onNavigateTab("weekly-report")}
+                    >
+                      成长周报
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-7 px-2.5 text-xs"
+                      onClick={() => onNavigateTab("messages")}
+                    >
+                      联系班主任
+                    </Button>
+                  </div>
+                </IndexCardFooter>
+              </>
+            ) : (
+              <>
+                <IndexCardHeader>
+                  <IndexCardTitle className="flex items-center justify-between gap-2 font-hand text-xl font-bold text-ink">
+                    <span className="flex items-center gap-2">
+                      <CheckCircle2 className="size-5 text-green" />
+                      <span>家校通知与伴学直达</span>
+                    </span>
+                    <Stamp
+                      text="ALL CLEAR"
+                      shape="rect"
+                      ink="green"
+                      w={86}
+                      h={26}
+                      tilt={-2}
+                      seed="notices-all-clear-stamp"
+                    />
+                  </IndexCardTitle>
+                </IndexCardHeader>
+                <IndexCardContent
+                  className="space-y-3 text-sm leading-relaxed text-ink-soft"
+                  data-testid="parent-overview-notices-all-clear"
+                >
+                  <div className="rounded-sm border border-line-soft bg-paper-shade/40 p-3">
+                    <p className="font-hand text-base font-bold text-ink">暂无待回执通知</p>
+                    <p className="mt-1 text-xs text-ink-muted">
+                      学校与班级通知已全部确认，家校同步平稳安心。
+                    </p>
+                  </div>
+                  <p className="text-xs text-ink-muted">
+                    随时可翻阅{" "}
+                    <span className="font-bold text-ink">{activeChild.displayName}</span>{" "}
+                    的本周成长周报与家庭对话开场白，或直接给班主任留言沟通。
+                  </p>
+                </IndexCardContent>
+                <IndexCardFooter className="flex flex-wrap items-center justify-between gap-2 print:hidden">
+                  <Button type="button" size="sm" onClick={() => onNavigateTab("weekly-report")}>
+                    <span>翻开本周成长周报</span>
+                    <ArrowRight className="size-4" />
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => onNavigateTab("messages")}
+                  >
+                    给班主任写信
+                  </Button>
+                </IndexCardFooter>
+              </>
+            )}
           </IndexCard>
         </div>
 
@@ -583,41 +828,6 @@ export function ParentOverviewView({
           </Paper>
         </div>
       </div>
-
-      {/* 手写鼓励便签弹窗 */}
-      <Dialog
-        open={Boolean(noteDialogHighlight)}
-        onOpenChange={(open) => {
-          if (!open) setNoteDialogHighlight(null);
-        }}
-      >
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle className="font-hand text-xl">
-              给 {activeChild.displayName} 写一张鼓励便签
-            </DialogTitle>
-            <DialogDescription>
-              针对「{noteDialogHighlight?.labelZh}」写一句具体的肯定，孩子打开学习书桌就能看到。
-            </DialogDescription>
-          </DialogHeader>
-          <Textarea
-            value={noteDraft}
-            onChange={(e) => setNoteDraft(e.target.value)}
-            placeholder="例如：看到你在数学课主动举手发言，爸爸妈妈为你感到骄傲！"
-            rows={4}
-            maxLength={200}
-          />
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setNoteDialogHighlight(null)}>
-              取消
-            </Button>
-            <Button type="button" onClick={() => void handleSendNoteSubmit()}>
-              <Heart className="size-4" />
-              <span>贴到孩子书桌</span>
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </div>
   );
 }

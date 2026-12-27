@@ -294,67 +294,108 @@ export function ParentWorkbench({
         />
       ) : (
         <>
-          {/* 多子女伴学顶部切换器 */}
-          <Paper
-            stock="kraft"
-            seed="parent-child-switcher"
-            className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 print:hidden"
-            data-testid="parent-child-switcher"
-            data-parent-child-switcher="true"
-          >
-            <div className="flex min-w-0 flex-wrap items-center gap-3">
-              <div className="flex items-center gap-1.5 text-sm font-bold text-ink">
-                <Users className="size-4 text-green" />
-                <span className="font-hand">伴学子女：</span>
+          {/* 多子女伴学顶部切换器（>=2 名子女保留完整切换条；单子女瘦身为轻量单行信息条释放首屏空间） */}
+          {childrenList.length > 1 ? (
+            <Paper
+              stock="kraft"
+              seed="parent-child-switcher"
+              className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 print:hidden"
+              data-testid="parent-child-switcher"
+              data-parent-child-switcher="true"
+            >
+              <div className="flex min-w-0 flex-wrap items-center gap-3">
+                <div className="flex items-center gap-1.5 text-sm font-bold text-ink">
+                  <Users className="size-4 text-green" />
+                  <span className="font-hand">伴学子女：</span>
+                </div>
+
+                <Tabs
+                  value={activeChild.studentId}
+                  onValueChange={handleSelectChild}
+                  className="max-w-full overflow-x-auto"
+                >
+                  <TabsList>
+                    {childrenList.map((child) => {
+                      const unread = unreadByChild[child.studentId] ?? 0;
+                      return (
+                        <TabsTrigger
+                          key={child.studentId}
+                          value={child.studentId}
+                          className="gap-2"
+                        >
+                          <span className="font-hand font-bold">{child.displayName}</span>
+                          <span className="hidden text-xs text-ink-muted sm:inline">
+                            {child.className || relationshipLabel(child.relationship)}
+                          </span>
+                          {unread > 0 ? (
+                            <Stamp
+                              text={`${unread}`}
+                              shape="round"
+                              ink="red"
+                              w={22}
+                              h={22}
+                              tilt={0}
+                              seed={`child-unread-${child.studentId}`}
+                            />
+                          ) : null}
+                        </TabsTrigger>
+                      );
+                    })}
+                  </TabsList>
+                </Tabs>
               </div>
 
-              <Tabs
-                value={activeChild.studentId}
-                onValueChange={handleSelectChild}
-                className="max-w-full overflow-x-auto"
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                data-testid="parent-link-child-button"
+                onClick={() => setLinkDialogOpen(true)}
               >
-                <TabsList>
-                  {childrenList.map((child) => {
-                    const unread = unreadByChild[child.studentId] ?? 0;
-                    return (
-                      <TabsTrigger
-                        key={child.studentId}
-                        value={child.studentId}
-                        className="gap-2"
-                      >
-                        <span className="font-hand font-bold">{child.displayName}</span>
-                        <span className="hidden text-xs text-ink-muted sm:inline">
-                          {child.className || relationshipLabel(child.relationship)}
-                        </span>
-                        {unread > 0 ? (
-                          <Stamp
-                            text={`${unread}`}
-                            shape="round"
-                            ink="red"
-                            w={22}
-                            h={22}
-                            tilt={0}
-                            seed={`child-unread-${child.studentId}`}
-                          />
-                        ) : null}
-                      </TabsTrigger>
-                    );
-                  })}
-                </TabsList>
-              </Tabs>
-            </div>
-
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              data-testid="parent-link-child-button"
-              onClick={() => setLinkDialogOpen(true)}
+                <UserPlus className="size-4" />
+                <span>关联孩子</span>
+              </Button>
+            </Paper>
+          ) : (
+            <div
+              className="-mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-line-soft/70 pb-2 text-xs text-ink-muted print:hidden"
+              data-testid="parent-single-child-bar"
+              data-parent-single-child-bar="true"
             >
-              <UserPlus className="size-4" />
-              <span>关联孩子</span>
-            </Button>
-          </Paper>
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <Users className="size-3.5 shrink-0 text-green" />
+                <span className="font-hand text-sm font-bold text-ink">
+                  {activeChild.displayName}
+                </span>
+                <span className="truncate text-ink-muted">
+                  {activeChild.className || relationshipLabel(activeChild.relationship)}
+                </span>
+                {(unreadByChild[activeChild.studentId] ?? 0) > 0 ? (
+                  <Stamp
+                    text={`${unreadByChild[activeChild.studentId]}`}
+                    shape="round"
+                    ink="red"
+                    w={20}
+                    h={20}
+                    tilt={0}
+                    seed={`child-unread-${activeChild.studentId}`}
+                  />
+                ) : null}
+              </div>
+
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="h-7 px-2 text-xs text-ink-muted hover:text-ink"
+                data-testid="parent-link-child-button"
+                onClick={() => setLinkDialogOpen(true)}
+              >
+                <UserPlus className="size-3.5" />
+                <span>关联孩子</span>
+              </Button>
+            </div>
+          )}
 
           {/* 4 大核心子场景分发（按 activeChild.studentId 严格隔离实例生命周期） */}
           <Suspense fallback={<ParentViewFallback />}>

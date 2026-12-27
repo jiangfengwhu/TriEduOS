@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
   Bell,
   CalendarDays,
+  CheckCheck,
   CheckCircle2,
   ClipboardPlus,
   Lock,
@@ -51,23 +52,9 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
-import {
-  IndexCard,
-  IndexCardContent,
-  IndexCardFooter,
-  IndexCardHeader,
-  IndexCardTitle,
-} from "@/components/ui/index-card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Paper } from "@/components/ui/paper";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
 import {
@@ -81,6 +68,47 @@ import {
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { formatParentDate, useParentSandboxWriteGuard } from "./shared";
+
+export const LEAVE_TYPE_OPTIONS: Array<{ value: LeaveType; label: string }> = [
+  { value: "sick", label: "病假" },
+  { value: "personal", label: "事假" },
+];
+
+export const LEAVE_DURATION_OPTIONS: Array<{ value: LeaveDurationSlot; label: string }> = [
+  { value: "full_day", label: "全天" },
+  { value: "morning", label: "上午" },
+  { value: "afternoon", label: "下午" },
+];
+
+export const LEAVE_REASON_QUICK_CHIPS: readonly string[] = [
+  "发烧/感冒就医",
+  "复诊检查",
+  "身体不适居家休息",
+  "家中急事",
+  "提前离校",
+];
+
+/**
+ * 根据课程开始时间（HH:MM）推断请假时段：12:00 及以后为下午，之前为上午。
+ */
+export function resolveTimetableSlotLeaveDuration(
+  startTime?: string | null,
+): LeaveDurationSlot {
+  const match = /^(\d{1,2}):/.exec((startTime ?? "").trim());
+  if (!match) return "morning";
+  const hour = Number(match[1]);
+  return Number.isFinite(hour) && hour >= 12 ? "afternoon" : "morning";
+}
+
+/**
+ * 将快捷事由芯片一键填入或去重追加至当前请假事由文本。
+ */
+export function applyLeaveReasonChip(currentReason: string, chip: string): string {
+  const trimmed = currentReason.trim();
+  if (!trimmed) return chip;
+  if (trimmed.includes(chip)) return currentReason;
+  return `${trimmed}，${chip}`;
+}
 
 export interface ParentTimetableNoticesViewProps {
   activeChild: LinkedChildSummary;
@@ -129,6 +157,7 @@ export function ParentTimetableNoticesView({
 
   const [noticeFilter, setNoticeFilter] = useState<"all" | "unread" | "pinned">("all");
   const [ackedIds, setAckedIds] = useState<Record<string, boolean>>({});
+  const [batchAcking, setBatchAcking] = useState(false);
   const [leaveDialogOpen, setLeaveDialogOpen] = useState(false);
   const [leaveType, setLeaveType] = useState<LeaveType>("sick");
   const [durationSlot, setDurationSlot] = useState<LeaveDurationSlot>("full_day");
@@ -144,6 +173,7 @@ export function ParentTimetableNoticesView({
   useEffect(() => {
     setNoticeFilter("all");
     setAckedIds({});
+    setBatchAcking(false);
     setLeaveDialogOpen(false);
     setLeaveType("sick");
     setDurationSlot("full_day");
@@ -213,6 +243,10 @@ export function ParentTimetableNoticesView({
     return map;
   }, [effectiveSlotsByDay]);
 
+  const unreadAnnouncements = useMemo(() => {
+    return announcements.filter((ann) => !ann.acknowledgedByMe && !ackedIds[ann.id]);
+  }, [ackedIds, announcements]);
+
   const filteredAnnouncements = useMemo(() => {
     return announcements.filter((ann) => {
       const isAcked = Boolean(ann.acknowledgedByMe || ackedIds[ann.id]);
@@ -221,6 +255,15 @@ export function ParentTimetableNoticesView({
       return true;
     });
   }, [ackedIds, announcements, noticeFilter]);
+
+  const openLeaveDialogForDate = (dateKey: string, slot: LeaveDurationSlot) => {
+    setStartDate(dateKey);
+    setEndDate(dateKey);
+    setStartDateDirty(true);
+    setEndDateDirty(true);
+    setDurationSlot(slot);
+    setLeaveDialogOpen(true);
+  };
 
   const handleAckAnnouncement = async (id: string) => {
     if (!guardWrite("确认班级通知已读回执")) return;
@@ -231,6 +274,41 @@ export function ParentTimetableNoticesView({
       onRefreshChildHub?.();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "提交回执失败");
+    }
+  };
+
+  const handleAckAllAnnouncements = async () => {
+    if (unreadAnnouncements.length === 0) return;
+    if (!guardWrite("一键确认全部通知已读回执")) return;
+    setBatchAcking(true);
+    try {
+      const results = await Promise.allSettled(
+        unreadAnnouncements.map(async (ann) => {
+          await acknowledgeAnnouncement(ann.id);
+          return ann.id;
+        }),
+      );
+      const succeededIds = results
+        .filter((r): r is PromiseFulfilledResult<string> => r.status === "fulfilled")
+        .map((r) => r.value);
+      const failedCount = results.length - succeededIds.length;
+      if (succeededIds.length > 0) {
+        setAckedIds((prev) => {
+          const next = { ...prev };
+          for (const id of succeededIds) next[id] = true;
+          return next;
+        });
+        onRefreshChildHub?.();
+      }
+      if (failedCount === 0) {
+        toast.success(`已一次性确认 ${succeededIds.length} 条通知回执`);
+      } else if (succeededIds.length > 0) {
+        toast.warning(`已确认 ${succeededIds.length} 条通知，另有 ${failedCount} 条失败，请稍后重试`);
+      } else {
+        toast.error("批量提交回执失败，请稍后重试");
+      }
+    } finally {
+      setBatchAcking(false);
     }
   };
 
@@ -286,9 +364,6 @@ export function ParentTimetableNoticesView({
     }
   };
 
-  const att = scopedHub?.attendanceSummary;
-  const attendanceRate = Math.round((att?.rate ?? activeChild.attendanceRate ?? 1) * 100);
-
   return (
     <div
       className="flex flex-col gap-6"
@@ -304,17 +379,21 @@ export function ParentTimetableNoticesView({
               <span>{activeChild.displayName} 的五日课表、考勤请假与班级通知</span>
             </h2>
             <p className="text-sm text-ink-muted">
-              方格纸课表自动标注临时调代课与停课印章；在线递交请假条并追踪班主任审批回执
+              方格纸课表自动标注临时调代课与停课印章；点击星期表头或课程格即可快速发起对应时段请假
             </p>
           </div>
-          <Button type="button" onClick={() => setLeaveDialogOpen(true)}>
+          <Button
+            type="button"
+            className="print:hidden"
+            onClick={() => openLeaveDialogForDate(todayDateKey, "full_day")}
+          >
             <ClipboardPlus className="size-4" />
             <span>发起请假申请</span>
           </Button>
         </div>
       </Paper>
 
-      {/* 五日方格纸周课表 */}
+      {/* 五日方格纸周课表（支持点击表头/课程单元格快速请假） */}
       <Paper
         stock="graph"
         rules="graph"
@@ -322,7 +401,12 @@ export function ParentTimetableNoticesView({
         className="space-y-4 p-5 sm:p-6"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="font-hand text-xl font-bold text-ink">周一至周五方格纸课表</h3>
+          <div className="space-y-0.5">
+            <h3 className="font-hand text-xl font-bold text-ink">周一至周五方格纸课表</h3>
+            <p className="text-xs text-ink-muted print:hidden">
+              轻点星期表头可申请当天全天请假，轻点上午/下午课程格可预填对应时段
+            </p>
+          </div>
           <Stamp
             text="GRAPH WEEK"
             shape="rect"
@@ -348,7 +432,16 @@ export function ParentTimetableNoticesView({
                       data-date-key={dateKey}
                       data-is-today={isToday ? "true" : "false"}
                     >
-                      <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        data-testid={`timetable-day-leave-${day.key}`}
+                        data-leave-date={dateKey}
+                        data-leave-slot="full_day"
+                        aria-label={`为 ${day.label}（${dateKey}）发起全天请假`}
+                        title={`点击为 ${day.label}（${dateKey}）发起全天请假`}
+                        onClick={() => openLeaveDialogForDate(dateKey, "full_day")}
+                        className="flex w-full items-center gap-1.5 rounded-sm px-1 py-0.5 text-left transition-colors hover:bg-paper-shade/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring print:pointer-events-none"
+                      >
                         <span>{day.label}</span>
                         <span className="text-xs font-normal text-ink-muted">
                           {dateKey.slice(5)}
@@ -358,7 +451,7 @@ export function ParentTimetableNoticesView({
                             今日
                           </Badge>
                         ) : null}
-                      </div>
+                      </button>
                     </TableHead>
                   );
                 })}
@@ -369,6 +462,7 @@ export function ParentTimetableNoticesView({
                 <TableRow key={period}>
                   <TableCell className="font-hand font-bold">{period}</TableCell>
                   {WEEKDAYS.map((day) => {
+                    const dateKey = weekDateKeys[day.key];
                     const slot = slotMap.get(`${day.key}-${period}`);
                     if (!slot) {
                       return (
@@ -377,39 +471,56 @@ export function ParentTimetableNoticesView({
                         </TableCell>
                       );
                     }
+                    const inferredDuration = resolveTimetableSlotLeaveDuration(slot.startTime);
+                    const durationLabel = inferredDuration === "afternoon" ? "下午" : "上午";
                     return (
                       <TableCell key={day.key} className="min-w-32 align-top">
-                        <Paper stock="slip" seed={`p-tt-${slot.id}`} className="space-y-1 p-2.5">
-                          <div className="flex items-start justify-between gap-1">
-                            <span className="font-hand text-sm font-bold text-ink">
-                              {slot.subject}
-                            </span>
-                            {slot.overrideType ? (
-                              <Stamp
-                                text={
-                                  slot.overrideType === "cancelled"
-                                    ? "CANCEL"
-                                    : slot.overrideType === "substitute"
-                                      ? "SUB"
-                                      : "SHIFT"
-                                }
-                                shape="rect"
-                                ink="red"
-                                w={54}
-                                h={22}
-                                tilt={-3}
-                                seed={`p-ovr-${slot.id}`}
-                              />
-                            ) : null}
-                          </div>
-                          <p className="text-xs text-ink-muted">
-                            {slot.startTime}-{slot.endTime}
-                          </p>
-                          <p className="text-xs text-ink-soft">
-                            {slot.overrideTeacherName || slot.teacherName || "任课老师"} ·{" "}
-                            {slot.room || "本班"}
-                          </p>
-                        </Paper>
+                        <button
+                          type="button"
+                          data-testid={`timetable-slot-leave-${day.key}-${slot.id}`}
+                          data-leave-date={dateKey}
+                          data-leave-slot={inferredDuration}
+                          aria-label={`针对 ${day.label} ${slot.subject}（${durationLabel}）发起请假`}
+                          title={`点击针对 ${day.label} ${durationLabel}（${slot.subject}）发起请假`}
+                          onClick={() => openLeaveDialogForDate(dateKey, inferredDuration)}
+                          className="block w-full rounded-sm text-left transition-transform hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring print:pointer-events-none"
+                        >
+                          <Paper
+                            stock="slip"
+                            seed={`p-tt-${slot.id}`}
+                            className="space-y-1 p-2.5 transition-colors hover:border-ink-you/60"
+                          >
+                            <div className="flex items-start justify-between gap-1">
+                              <span className="font-hand text-sm font-bold text-ink">
+                                {slot.subject}
+                              </span>
+                              {slot.overrideType ? (
+                                <Stamp
+                                  text={
+                                    slot.overrideType === "cancelled"
+                                      ? "CANCEL"
+                                      : slot.overrideType === "substitute"
+                                        ? "SUB"
+                                        : "SHIFT"
+                                  }
+                                  shape="rect"
+                                  ink="red"
+                                  w={54}
+                                  h={22}
+                                  tilt={-3}
+                                  seed={`p-ovr-${slot.id}`}
+                                />
+                              ) : null}
+                            </div>
+                            <p className="text-xs text-ink-muted">
+                              {slot.startTime}-{slot.endTime}
+                            </p>
+                            <p className="text-xs text-ink-soft">
+                              {slot.overrideTeacherName || slot.teacherName || "任课老师"} ·{" "}
+                              {slot.room || "本班"}
+                            </p>
+                          </Paper>
+                        </button>
                       </TableCell>
                     );
                   })}
@@ -420,120 +531,93 @@ export function ParentTimetableNoticesView({
         </div>
       </Paper>
 
-      {/* 考勤统计 IndexCard + 请假审批进度卡片 */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        <div className="space-y-4 lg:col-span-5">
-          <IndexCard seed="parent-att-summary-card" hole>
-            <IndexCardHeader>
-              <IndexCardTitle className="font-hand text-lg font-bold text-ink">
-                近期考勤统计卡
-              </IndexCardTitle>
-            </IndexCardHeader>
-            <IndexCardContent className="grid grid-cols-2 gap-3">
-              <div className="rounded-sm border border-line-soft bg-paper-shade/40 p-3">
-                <p className="text-xs text-ink-muted">出勤率</p>
-                <p className="font-hand text-2xl font-bold text-green">{attendanceRate}%</p>
-              </div>
-              <div className="rounded-sm border border-line-soft bg-paper-shade/40 p-3">
-                <p className="text-xs text-ink-muted">正常出勤</p>
-                <p className="font-hand text-2xl font-bold text-ink">{att?.present ?? 0} 次</p>
-              </div>
-              <div className="rounded-sm border border-line-soft bg-paper-shade/40 p-3">
-                <p className="text-xs text-ink-muted">已请假</p>
-                <p className="font-hand text-2xl font-bold text-ink-you">{att?.excused ?? 0} 次</p>
-              </div>
-              <div className="rounded-sm border border-line-soft bg-paper-shade/40 p-3">
-                <p className="text-xs text-ink-muted">迟到提醒</p>
-                <p className="font-hand text-2xl font-bold text-ink">{att?.late ?? 0} 次</p>
-              </div>
-            </IndexCardContent>
-            <IndexCardFooter className="text-xs text-ink-muted">
-              若孩子因病或家事需请假，可随时在线递交请假条，审批通过后自动同步考勤。
-            </IndexCardFooter>
-          </IndexCard>
+      {/* 请假审批进度（移除重复考勤四宫格，宽幅展示审批状态） */}
+      <Paper
+        stock="paper"
+        seed="parent-leave-list"
+        className="space-y-4 p-5 sm:p-6"
+        data-testid="parent-leave-progress-section"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="space-y-0.5">
+            <h3 className="font-hand text-xl font-bold text-ink">请假审批进度</h3>
+            <p className="text-xs text-ink-muted">
+              审批通过后将自动同步至班级考勤记录，也可随时在待审批阶段撤回
+            </p>
+          </div>
+          <Badge variant="secondary">{leaveRequests.length} 条记录</Badge>
         </div>
 
-        <div className="lg:col-span-7">
-          <Paper stock="paper" seed="parent-leave-list" className="space-y-4 p-5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="font-hand text-xl font-bold text-ink">请假审批进度</h3>
-              <Badge variant="secondary">{leaveRequests.length} 条记录</Badge>
-            </div>
-
-            {leaveRequests.length === 0 ? (
-              <Empty>
-                <EmptyHeader>
-                  <EmptyTitle>暂无请假记录</EmptyTitle>
-                  <EmptyDescription>
-                    孩子近期全勤表现平稳，如有事假或病假需求，点击右上角「发起请假申请」即可。
-                  </EmptyDescription>
-                </EmptyHeader>
-              </Empty>
-            ) : (
-              <div className="space-y-3">
-                {leaveRequests.map((req) => {
-                  const meta = LEAVE_STATUS_META[req.status] ?? LEAVE_STATUS_META.pending;
-                  return (
-                    <Paper
-                      key={req.id}
-                      stock="slip"
-                      seed={`leave-card-${req.id}`}
-                      className="space-y-2 p-4"
-                    >
-                      <div className="flex flex-wrap items-start justify-between gap-2">
-                        <div className="space-y-0.5">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-hand text-base font-bold text-ink">
-                              {req.leaveType === "sick" ? "病假" : "事假"} · {req.startDate}
-                              {req.endDate !== req.startDate ? ` 至 ${req.endDate}` : ""}
-                            </span>
-                            <Badge variant="outline" className="text-xs">
-                              {meta.label}
-                            </Badge>
-                          </div>
-                          <p className="text-sm text-ink-soft">{req.reason}</p>
-                        </div>
-                        <Stamp
-                          text={meta.stamp}
-                          shape="rect"
-                          ink={meta.ink}
-                          w={82}
-                          h={26}
-                          tilt={-2}
-                          seed={`leave-stamp-${req.id}`}
-                        />
+        {leaveRequests.length === 0 ? (
+          <Empty>
+            <EmptyHeader>
+              <EmptyTitle>暂无请假记录</EmptyTitle>
+              <EmptyDescription>
+                孩子近期全勤表现平稳，如有事假或病假需求，可直接点击上方课表日期或右上角「发起请假申请」。
+              </EmptyDescription>
+            </EmptyHeader>
+          </Empty>
+        ) : (
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            {leaveRequests.map((req) => {
+              const meta = LEAVE_STATUS_META[req.status] ?? LEAVE_STATUS_META.pending;
+              return (
+                <Paper
+                  key={req.id}
+                  stock="slip"
+                  seed={`leave-card-${req.id}`}
+                  className="space-y-2 p-4"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-hand text-base font-bold text-ink">
+                          {req.leaveType === "sick" ? "病假" : "事假"} · {req.startDate}
+                          {req.endDate !== req.startDate ? ` 至 ${req.endDate}` : ""}
+                        </span>
+                        <Badge variant="outline" className="text-xs">
+                          {meta.label}
+                        </Badge>
                       </div>
+                      <p className="text-sm text-ink-soft">{req.reason}</p>
+                    </div>
+                    <Stamp
+                      text={meta.stamp}
+                      shape="rect"
+                      ink={meta.ink}
+                      w={82}
+                      h={26}
+                      tilt={-2}
+                      seed={`leave-stamp-${req.id}`}
+                    />
+                  </div>
 
-                      {req.reviewNote ? (
-                        <p className="text-xs text-ink-muted">
-                          班主任批复：{req.reviewNote}
-                        </p>
-                      ) : null}
+                  {req.reviewNote ? (
+                    <p className="text-xs text-ink-muted">班主任批复：{req.reviewNote}</p>
+                  ) : null}
 
-                      {req.status === "pending" ? (
-                        <div className="flex justify-end pt-1">
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="ghost"
-                            className="h-7 text-xs text-red"
-                            onClick={() => setCancelTarget(req)}
-                          >
-                            <XCircle className="size-3.5" />
-                            <span>撤回申请</span>
-                          </Button>
-                        </div>
-                      ) : null}
-                    </Paper>
-                  );
-                })}
-              </div>
-            )}
-          </Paper>
-        </div>
-      </div>
+                  {req.status === "pending" ? (
+                    <div className="flex justify-end pt-1 print:hidden">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className="h-7 text-xs text-red"
+                        onClick={() => setCancelTarget(req)}
+                      >
+                        <XCircle className="size-3.5" />
+                        <span>撤回申请</span>
+                      </Button>
+                    </div>
+                  ) : null}
+                </Paper>
+              );
+            })}
+          </div>
+        )}
+      </Paper>
 
-      {/* 学校与班级通知列表（Tabs 筛选 + 一键确认已读回执） */}
+      {/* 学校与班级通知列表（Tabs 筛选 + 一键全部确认已读回执） */}
       <Paper stock="paper" seed="parent-notices-sheet" className="space-y-4 p-5 sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h3 className="flex items-center gap-2 font-hand text-xl font-bold text-ink">
@@ -541,21 +625,37 @@ export function ParentTimetableNoticesView({
             <span>学校与班级通知回执</span>
           </h3>
 
-          <Tabs
-            value={noticeFilter}
-            onValueChange={(v) => setNoticeFilter(v as "all" | "unread" | "pinned")}
-          >
-            <TabsList>
-              <TabsTrigger value="all">全部 ({announcements.length})</TabsTrigger>
-              <TabsTrigger value="unread">
-                待回执 (
-                {announcements.filter((a) => !a.acknowledgedByMe && !ackedIds[a.id]).length})
-              </TabsTrigger>
-              <TabsTrigger value="pinned">
-                置顶 ({announcements.filter((a) => a.isPinned).length})
-              </TabsTrigger>
-            </TabsList>
-          </Tabs>
+          <div className="flex flex-wrap items-center gap-2 print:hidden">
+            {unreadAnnouncements.length > 0 ? (
+              <Button
+                type="button"
+                size="sm"
+                data-testid="timetable-ack-all-notices-btn"
+                disabled={batchAcking}
+                onClick={() => void handleAckAllAnnouncements()}
+              >
+                <CheckCheck className="size-3.5" />
+                <span>
+                  {batchAcking
+                    ? "确认中..."
+                    : `一键全部确认已读 (${unreadAnnouncements.length})`}
+                </span>
+              </Button>
+            ) : null}
+
+            <Tabs
+              value={noticeFilter}
+              onValueChange={(v) => setNoticeFilter(v as "all" | "unread" | "pinned")}
+            >
+              <TabsList>
+                <TabsTrigger value="all">全部 ({announcements.length})</TabsTrigger>
+                <TabsTrigger value="unread">待回执 ({unreadAnnouncements.length})</TabsTrigger>
+                <TabsTrigger value="pinned">
+                  置顶 ({announcements.filter((a) => a.isPinned).length})
+                </TabsTrigger>
+              </TabsList>
+            </Tabs>
+          </div>
         </div>
 
         {filteredAnnouncements.length === 0 ? (
@@ -630,33 +730,65 @@ export function ParentTimetableNoticesView({
           <form onSubmit={(e) => void handleCreateLeave(e)} className="space-y-4">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
-                <Label htmlFor="leave-type-select">请假类型</Label>
-                <Select value={leaveType} onValueChange={(v) => setLeaveType(v as LeaveType)}>
-                  <SelectTrigger id="leave-type-select">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="sick">病假</SelectItem>
-                    <SelectItem value="personal">事假</SelectItem>
-                  </SelectContent>
-                </Select>
+                <Label id="leave-type-label">请假类型</Label>
+                <div
+                  role="radiogroup"
+                  aria-labelledby="leave-type-label"
+                  data-testid="leave-type-segmented"
+                  className="inline-flex w-full rounded-full border border-line-soft bg-paper-shade/60 p-0.5"
+                >
+                  {LEAVE_TYPE_OPTIONS.map((opt) => {
+                    const selected = leaveType === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        data-testid={`leave-type-option-${opt.value}`}
+                        onClick={() => setLeaveType(opt.value)}
+                        className={`flex-1 rounded-full px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                          selected
+                            ? "bg-ink text-paper shadow-xs"
+                            : "text-ink-soft hover:text-ink"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               <div className="space-y-1.5">
-                <Label htmlFor="leave-slot-select">请假时段</Label>
-                <Select
-                  value={durationSlot}
-                  onValueChange={(v) => setDurationSlot(v as LeaveDurationSlot)}
+                <Label id="leave-slot-label">请假时段</Label>
+                <div
+                  role="radiogroup"
+                  aria-labelledby="leave-slot-label"
+                  data-testid="leave-slot-segmented"
+                  className="inline-flex w-full rounded-full border border-line-soft bg-paper-shade/60 p-0.5"
                 >
-                  <SelectTrigger id="leave-slot-select">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="full_day">全天</SelectItem>
-                    <SelectItem value="morning">上午</SelectItem>
-                    <SelectItem value="afternoon">下午</SelectItem>
-                  </SelectContent>
-                </Select>
+                  {LEAVE_DURATION_OPTIONS.map((opt) => {
+                    const selected = durationSlot === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        data-testid={`leave-slot-option-${opt.value}`}
+                        onClick={() => setDurationSlot(opt.value)}
+                        className={`flex-1 rounded-full px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                          selected
+                            ? "bg-ink text-paper shadow-xs"
+                            : "text-ink-soft hover:text-ink"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             </div>
 
@@ -689,13 +821,30 @@ export function ParentTimetableNoticesView({
               </div>
             </div>
 
-            <div className="space-y-1.5">
+            <div className="space-y-2">
               <Label htmlFor="leave-reason-input">请假事由</Label>
+              <div
+                className="flex flex-wrap items-center gap-1.5"
+                data-testid="leave-reason-chips"
+                aria-label="常用请假事由快捷选项"
+              >
+                {LEAVE_REASON_QUICK_CHIPS.map((chip, idx) => (
+                  <button
+                    key={chip}
+                    type="button"
+                    data-testid={`leave-reason-chip-${idx}`}
+                    onClick={() => setReason((prev) => applyLeaveReasonChip(prev, chip))}
+                    className="rounded-full border border-line-soft bg-paper-shade/60 px-2.5 py-1 text-xs text-ink-soft transition-colors hover:border-ink-you/60 hover:bg-paper hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    {chip}
+                  </button>
+                ))}
+              </div>
               <Textarea
                 id="leave-reason-input"
                 value={reason}
                 onChange={(e) => setReason(e.target.value)}
-                placeholder="例如：昨晚轻微发烧，今日上午带孩子复诊，下午视情况返校。"
+                placeholder="可点击上方常用事由一键填入，或补充具体说明。"
                 rows={3}
                 required
               />
