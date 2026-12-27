@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
+  CheckCircle2,
+  Clock,
   KeyRound,
   Lock,
   PanelRightClose,
   RefreshCw,
   RotateCcw,
+  Send,
   Sparkles,
 } from "lucide-react";
 import type {
@@ -32,6 +35,7 @@ import {
   loadClientAISettings,
   openAISettingsModal,
   streamAgentRunEventsApi,
+  submitQuotaExpansionRequest,
 } from "@/api";
 import { StreamAIChatError, streamContextualAIChat, useIsSandbox } from "@/core";
 import { Badge } from "@/components/ui/badge";
@@ -94,6 +98,7 @@ export interface GlobalPersonalAssistantProps {
   initialResultCards?: AgentResultCard[];
   initialPendingActions?: AgentPendingActionItem[];
   initialTraceSteps?: AgentRunStepItem[];
+  initialErrorState?: InlineAIErrorState | null;
   initialCitations?: AgentCitationItem[];
   onCardAction?: (card: AgentResultCard, action: AgentResultCardAction) => boolean | void;
   onSelectSource?: (source: AgentSourcePillItem) => boolean | void;
@@ -107,11 +112,69 @@ interface ChatTurn {
   citations?: AgentCitationItem[];
 }
 
-interface InlineAIErrorState {
+export interface InlineAIErrorState {
   code?: string;
   message: string;
   status?: number;
   requestId?: string;
+  recoveryAction?: string;
+  allowByok?: boolean;
+  resetAt?: string;
+}
+
+export interface RoleQuotaErrorGuidance {
+  title: string;
+  description: string;
+  stampText: string;
+  showExpansionCta: boolean;
+  showByokCta: boolean;
+  resetLabel: string;
+}
+
+export function resolveQuotaErrorGuidance(
+  role: WorkspaceRole | "admin",
+  err: InlineAIErrorState,
+): RoleQuotaErrorGuidance {
+  const isStudentOrParent = role === "student" || role === "parent";
+  const resetLabel = err.resetAt
+    ? (() => {
+        const d = new Date(err.resetAt);
+        if (Number.isNaN(d.getTime())) return err.resetAt;
+        return d.toLocaleString("zh-CN", {
+          month: "2-digit",
+          day: "2-digit",
+          hour: "2-digit",
+          minute: "2-digit",
+        });
+      })()
+    : "明日 00:00（UTC）";
+
+  if (isStudentOrParent) {
+    return {
+      title: "今日学校 AI 额度已用完",
+      description:
+        err.message && !/BYOK|API Key|密钥/i.test(err.message)
+          ? err.message
+          : role === "student"
+            ? "今日学校 AI 学习额度已用完，将于明日自动重置。您可以一键向学校申请扩容，或先继续离线浏览作业与教材。"
+            : "今日学校 AI 辅导额度已用完，将于明日自动重置。您可以一键向学校申请扩容或联系任课老师。",
+      stampText: "QUOTA",
+      showExpansionCta: true,
+      showByokCta: false,
+      resetLabel,
+    };
+  }
+
+  return {
+    title: "今日平台 AI 配额已用尽",
+    description:
+      err.message ||
+      "当前教师或学校今日平台 AI 配额已用尽，建议向学校管理员申请临时扩容，或按需使用个人 BYOK 密钥恢复。",
+    stampText: "QUOTA",
+    showExpansionCta: true,
+    showByokCta: err.allowByok !== false,
+    resetLabel,
+  };
 }
 
 type InlineAIErrorKind = "exam-locked" | "quota-byok" | "scope-conflict" | "generic";
@@ -157,11 +220,15 @@ export function shouldBlockPersistentAgentFallback(err: unknown, hasPartialOutpu
 
 function extractInlineAIErrorState(err: unknown): InlineAIErrorState {
   if (err instanceof StreamAIChatError) {
+    const details = err.details;
     return {
       code: err.code,
       message: err.message || "AI 助手暂时无法连接，请稍后重试。",
       status: err.status,
       requestId: err.requestId,
+      recoveryAction: typeof details?.recoveryAction === "string" ? details.recoveryAction : undefined,
+      allowByok: typeof details?.allowByok === "boolean" ? details.allowByok : undefined,
+      resetAt: typeof details?.resetAt === "string" ? details.resetAt : undefined,
     };
   }
   if (err && typeof err === "object") {
@@ -170,7 +237,9 @@ function extractInlineAIErrorState(err: unknown): InlineAIErrorState {
       message?: unknown;
       status?: unknown;
       requestId?: unknown;
+      details?: Record<string, unknown>;
     };
+    const details = candidate.details;
     return {
       code: typeof candidate.code === "string" ? candidate.code : undefined,
       message:
@@ -179,6 +248,9 @@ function extractInlineAIErrorState(err: unknown): InlineAIErrorState {
           : "AI 助手暂时无法连接，请稍后重试。",
       status: typeof candidate.status === "number" ? candidate.status : undefined,
       requestId: typeof candidate.requestId === "string" ? candidate.requestId : undefined,
+      recoveryAction: typeof details?.recoveryAction === "string" ? details.recoveryAction : undefined,
+      allowByok: typeof details?.allowByok === "boolean" ? details.allowByok : undefined,
+      resetAt: typeof details?.resetAt === "string" ? details.resetAt : undefined,
     };
   }
   return {
@@ -226,6 +298,7 @@ export function GlobalPersonalAssistant({
   initialResultCards = [],
   initialPendingActions = [],
   initialTraceSteps = [],
+  initialErrorState = null,
   initialCitations = [],
   onCardAction,
   onSelectSource,
@@ -235,8 +308,12 @@ export function GlobalPersonalAssistant({
   const [draft, setDraft] = useState("");
   const [lastPrompt, setLastPrompt] = useState("");
   const [turns, setTurns] = useState<ChatTurn[]>([]);
-  const [status, setStatus] = useState<"ready" | "submitted" | "streaming" | "error">("ready");
-  const [errorState, setErrorState] = useState<InlineAIErrorState | null>(null);
+  const [status, setStatus] = useState<"ready" | "submitted" | "streaming" | "error">(
+    initialErrorState ? "error" : "ready",
+  );
+  const [errorState, setErrorState] = useState<InlineAIErrorState | null>(initialErrorState);
+  const [expansionSubmitting, setExpansionSubmitting] = useState(false);
+  const [expansionSubmittedMsg, setExpansionSubmittedMsg] = useState<string | null>(null);
   const [sessionId, setSessionId] = useState<string | undefined>(undefined);
   const [traceSteps, setTraceSteps] = useState<AgentRunStepItem[]>(initialTraceSteps);
   const [resultCards, setResultCards] = useState<AgentResultCard[]>(initialResultCards);
@@ -308,6 +385,30 @@ export function GlobalPersonalAssistant({
   const openByokRecovery = useCallback(() => {
     openAISettingsModal("personal");
   }, []);
+
+  const handleRequestQuotaExpansion = useCallback(async () => {
+    if (isSandbox) {
+      setExpansionSubmittedMsg("只读沙盒模式暂不支持提交学校扩容申请。");
+      return;
+    }
+    setExpansionSubmitting(true);
+    try {
+      const res = await submitQuotaExpansionRequest({
+        reason: `在「${sectionLabel}」使用 AI 助教时触达当日配额上限，申请临时扩容。`,
+      });
+      setExpansionSubmittedMsg(
+        res.deduplicated
+          ? "您今日已提交扩容申请，学校管理员正在处理中；您可先继续离线浏览作业与教材。"
+          : "已通知学校管理员，您可先继续离线浏览作业与教材。",
+      );
+    } catch (err) {
+      setExpansionSubmittedMsg(
+        err instanceof Error ? err.message : "提交扩容申请失败，请稍后重试。",
+      );
+    } finally {
+      setExpansionSubmitting(false);
+    }
+  }, [isSandbox, sectionLabel]);
 
   const buildAgentContextPayload = useCallback((): AgentContextPayload => {
     return {
@@ -1007,6 +1108,8 @@ export function GlobalPersonalAssistant({
       : [];
 
   const errorKind = errorState ? classifyInlineAIError(errorState) : null;
+  const quotaGuidance =
+    errorState && errorKind === "quota-byok" ? resolveQuotaErrorGuidance(role, errorState) : null;
 
   return (
     <aside
@@ -1279,7 +1382,11 @@ export function GlobalPersonalAssistant({
                 {errorKind === "exam-locked" ? (
                   <Lock className="mt-0.5 size-4 shrink-0 text-marker" />
                 ) : errorKind === "quota-byok" ? (
-                  <KeyRound className="mt-0.5 size-4 shrink-0 text-marker" />
+                  quotaGuidance?.showByokCta ? (
+                    <KeyRound className="mt-0.5 size-4 shrink-0 text-marker" />
+                  ) : (
+                    <Clock className="mt-0.5 size-4 shrink-0 text-marker" />
+                  )
                 ) : (
                   <AlertTriangle className="mt-0.5 size-4 shrink-0 text-red" />
                 )}
@@ -1287,8 +1394,8 @@ export function GlobalPersonalAssistant({
                   <p className="font-hand text-sm font-bold text-ink">
                     {errorKind === "exam-locked"
                       ? "限时测验进行中 · AI 助手已锁定"
-                      : errorKind === "quota-byok"
-                        ? "今日平台 AI 配额已用尽 · 可使用个人 BYOK 密钥恢复"
+                      : errorKind === "quota-byok" && quotaGuidance
+                        ? quotaGuidance.title
                         : errorKind === "scope-conflict"
                           ? "当前孩子上下文已切换 · 会话已自动重置"
                           : "AI 助手响应异常"}
@@ -1296,8 +1403,27 @@ export function GlobalPersonalAssistant({
                   <p className="text-xs leading-relaxed text-ink-muted">
                     {errorKind === "exam-locked"
                       ? errorState.message || EXAM_LOCK_ERROR_MESSAGES["zh-CN"]
-                      : errorState.message}
+                      : errorKind === "quota-byok" && quotaGuidance
+                        ? quotaGuidance.description
+                        : errorState.message}
                   </p>
+                  {errorKind === "quota-byok" && quotaGuidance?.resetLabel ? (
+                    <p
+                      data-testid="inline-ai-quota-reset"
+                      className="text-xs font-medium text-ink"
+                    >
+                      预计重置时间：{quotaGuidance.resetLabel}
+                    </p>
+                  ) : null}
+                  {errorKind === "quota-byok" && expansionSubmittedMsg ? (
+                    <p
+                      data-testid="inline-ai-expansion-feedback"
+                      className="flex items-center gap-1.5 text-xs font-medium text-ink"
+                    >
+                      <CheckCircle2 className="size-3.5 shrink-0 text-marker" />
+                      <span>{expansionSubmittedMsg}</span>
+                    </p>
+                  ) : null}
                   {errorState.code || errorState.requestId ? (
                     <p className="font-mono text-xs text-ink-muted">
                       {errorState.code ? `错误码：${errorState.code}` : ""}
@@ -1312,8 +1438,8 @@ export function GlobalPersonalAssistant({
                 text={
                   errorKind === "exam-locked"
                     ? "EXAM LOCK"
-                    : errorKind === "quota-byok"
-                      ? "BYOK"
+                    : errorKind === "quota-byok" && quotaGuidance
+                      ? quotaGuidance.stampText
                       : errorKind === "scope-conflict"
                         ? "SCOPE"
                         : "NOTICE"
@@ -1340,18 +1466,33 @@ export function GlobalPersonalAssistant({
                 >
                   知道了，先完成并提交测验
                 </Button>
-              ) : errorKind === "quota-byok" ? (
+              ) : errorKind === "quota-byok" && quotaGuidance ? (
                 <>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="default"
-                    data-testid="inline-ai-byok-trigger"
-                    onClick={openByokRecovery}
-                  >
-                    <KeyRound className="size-3.5" />
-                    <span>配置个人 BYOK 密钥</span>
-                  </Button>
+                  {quotaGuidance.showExpansionCta ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="default"
+                      data-testid="inline-ai-request-expansion-btn"
+                      disabled={expansionSubmitting}
+                      onClick={() => void handleRequestQuotaExpansion()}
+                    >
+                      <Send className="size-3.5" />
+                      <span>{expansionSubmitting ? "提交中..." : "向学校申请扩容"}</span>
+                    </Button>
+                  ) : null}
+                  {quotaGuidance.showByokCta ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      data-testid="inline-ai-byok-trigger"
+                      onClick={openByokRecovery}
+                    >
+                      <KeyRound className="size-3.5" />
+                      <span>配置个人 BYOK 密钥</span>
+                    </Button>
+                  ) : null}
                   {lastPrompt ? (
                     <Button
                       type="button"
