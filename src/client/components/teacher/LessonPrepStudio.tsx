@@ -49,7 +49,7 @@ import {
   useWorkspaceDraftConsumer,
 } from "../../agent/useWorkspaceDraftConsumer";
 import { AiPrefillBanner } from "../agent/AiPrefillBanner";
-import { FolderTab, Stamp, StickyNote } from "../looseleaf";
+import { DividerRule, FolderTab, Paper, Stamp, StickyNote } from "../looseleaf";
 import { useI18n } from "../../i18n/context";
 import { getActiveProviderRequestConfig } from "../../lib/ai-settings";
 import { type AIDegradationInfo, extractAIDegradation } from "../../lib/ai-settings-api";
@@ -1417,11 +1417,13 @@ export function LessonPrepStudio({
       />
       <div className="print-hidden">
         {/* Full-Width Immersive Looseleaf Lesson Plan Sheet */}
-        <section
+        <Paper
+          variant="plain"
+          elevation="paper"
           data-testid="lesson-prep-editor-canvas"
-          className="ll-paper p-4 sm:p-5"
+          className="p-4 sm:p-5"
         >
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--ll-border-subtle)] pb-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-2">
               <Sparkles className="h-4 w-4 shrink-0 text-[var(--ll-pen)]" />
               <h2 className="truncate text-sm font-semibold text-[var(--ll-ink)] sm:text-base">
@@ -1474,6 +1476,7 @@ export function LessonPrepStudio({
               </button>
             </div>
           </div>
+          <DividerRule className="my-3" />
 
           <form onSubmit={handleSavePlan} className="space-y-3">
             {lessonDraftGuard.pendingDraft && (
@@ -1807,7 +1810,11 @@ export function LessonPrepStudio({
             />
 
             {/* 编辑器视图模式切换（默认：富文本 AI 教案编辑器；支持无缝切换结构化字段） */}
-            <div className="ll-paper-pad flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2">
+            <Paper
+              variant="pad"
+              elevation="flat"
+              className="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
+            >
               <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--ll-ink)]">
                 <FileEdit className="h-3.5 w-3.5 text-[var(--ll-pen)]" aria-hidden="true" />
                 <span>{locale === "zh-CN" ? "教案正文编辑器" : "Lesson Plan Editor"}</span>
@@ -1849,7 +1856,7 @@ export function LessonPrepStudio({
                   {locale === "zh-CN" ? "结构化字段" : "Structured"}
                 </FolderTab>
               </div>
-            </div>
+            </Paper>
 
             {editorMode === "rich" ? (
               <LessonPlanRichEditor
@@ -2402,7 +2409,7 @@ export function LessonPrepStudio({
               </div>
             </div>
           </form>
-        </section>
+        </Paper>
       </div>
 
       {/* On-Demand Slide-Over Drawer for Saved Lesson Plans & Courseware Upload */}

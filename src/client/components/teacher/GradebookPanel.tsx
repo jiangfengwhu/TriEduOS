@@ -51,7 +51,7 @@ import {
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import { shouldShowDispersionStats, shouldShowGradebookCharts } from "../../lib/ui-semantics";
 import { isAbortError } from "../../lib/useAsyncResource";
-import { Stamp } from "../looseleaf";
+import { DividerRule, IndexCard, Paper, Stamp } from "../looseleaf";
 import type { EChartsCoreOption } from "echarts/core";
 import { EChartsBox } from "../charts/EChartsBox";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
@@ -1014,7 +1014,7 @@ export function GradebookPanel({
   return (
     <div className="space-y-3">
       {/* Unified Filter Toolbar & Single-Row Horizontal Summary Strip */}
-      <section className="ll-paper overflow-hidden rounded-xl border border-[var(--ll-border)] shadow-2xs">
+      <Paper variant="plain" elevation="paper" className="overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5">
           <div className="flex flex-wrap items-center gap-2">
             <select
@@ -1097,9 +1097,11 @@ export function GradebookPanel({
 
         {/* Single-Row Horizontal Summary Strip */}
         {gradebook && gradebook.students.length > 0 && (
+          <>
+          <DividerRule />
           <div
             data-testid="gradebook-summary-strip"
-            className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--ll-border)] bg-[var(--ll-paper-pad)]/75 px-3.5 py-2"
+            className="flex flex-wrap items-center justify-between gap-3 bg-[var(--ll-paper-pad)]/75 px-3.5 py-2"
           >
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
               <div className="flex items-baseline gap-1.5">
@@ -1185,8 +1187,9 @@ export function GradebookPanel({
               </span>
             )}
           </div>
+          </>
         )}
-      </section>
+      </Paper>
 
       {loadError && (
         <InlineErrorAlert
@@ -1265,7 +1268,7 @@ export function GradebookPanel({
                 </div>
 
                 <div className="grid gap-3 lg:grid-cols-2">
-                  <section className="ll-paper rounded-xl border border-[var(--ll-border)] p-3.5 shadow-2xs">
+                  <IndexCard ribbon="pen" ruled={false}>
                     <h3 className="mb-2 text-xs font-semibold text-[var(--ink-primary)]">
                       {isEn ? "Score Distribution Histogram" : "班级成绩分段分布直方图"}
                     </h3>
@@ -1274,8 +1277,8 @@ export function GradebookPanel({
                       height={200}
                       ariaLabel={isEn ? "Score distribution histogram" : "成绩分布直方图"}
                     />
-                  </section>
-                  <section className="ll-paper rounded-xl border border-[var(--ll-border)] p-3.5 shadow-2xs">
+                  </IndexCard>
+                  <IndexCard ribbon="amber" ruled={false}>
                     <h3 className="mb-2 text-xs font-semibold text-[var(--ink-primary)]">
                       {isEn ? "Avg Score vs Completion (Outliers)" : "均分与完成率散点图（异常预警）"}
                     </h3>
@@ -1284,7 +1287,7 @@ export function GradebookPanel({
                       height={200}
                       ariaLabel={isEn ? "Score vs completion scatter plot" : "均分与完成率散点图"}
                     />
-                  </section>
+                  </IndexCard>
                 </div>
               </div>
             );
@@ -1298,7 +1301,7 @@ export function GradebookPanel({
             />
           ) : (
             /* Heatmap Score Matrix with Sticky Header & Sticky Student Column */
-            <section className="ll-paper overflow-hidden rounded-2xl border border-[var(--ll-border)] shadow-2xs">
+            <Paper variant="plain" elevation="paper" className="overflow-hidden">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--ll-border)] bg-[var(--ll-paper-pad)]/60 px-4 py-1.5 text-xs text-[var(--ink-muted)]">
                 <span>
                   {isEn
@@ -1707,11 +1710,11 @@ export function GradebookPanel({
                   </tbody>
                 </table>
               </div>
-            </section>
+            </Paper>
           )}
 
           {/* Weak-Point & Mastery Insights */}
-          <section className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-5 shadow-2xs">
+          <Paper variant="ruled" elevation="card" className="p-5">
             <div className="mb-3 flex items-center gap-2">
               <AlertTriangle className="h-5 w-5 text-amber-500" />
               <h3 className="text-base font-semibold text-[var(--ink-primary)]">
@@ -1790,7 +1793,7 @@ export function GradebookPanel({
                 ))}
               </div>
             )}
-          </section>
+          </Paper>
 
           {/* 全班高频错题聚合分析与一键讲评卷/补救教案面板 */}
           {selectedClassId && (

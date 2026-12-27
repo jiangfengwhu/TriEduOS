@@ -35,7 +35,7 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type SubmitEvent } from "react";
-import { IndexCard, Paper, Stamp, StickyNote } from "../looseleaf";
+import { DividerRule, IndexCard, Paper, Stamp, StickyNote } from "../looseleaf";
 import type {
   AgentFocusedEntity,
   AIGradeSuggestion,
@@ -2654,9 +2654,11 @@ export function AssignmentsGradingPanel({
 
       {/* View 1: Clean Assignments Directory Grid */}
       {(workspaceView === "list" || !activeAssignment) && (
-      <section
+      <Paper
+        variant="plain"
+        elevation="paper"
         data-testid="assignments-view-list"
-        className="ll-paper rounded-2xl border border-[var(--ll-border)] p-4 shadow-2xs"
+        className="p-4"
       >
         {loading ? (
           <CardListSkeleton count={3} />
@@ -2708,23 +2710,23 @@ export function AssignmentsGradingPanel({
                     <div className="flex items-center justify-between gap-1.5">
                       <div className="flex items-center gap-1.5">
                         {statusBadge(asg.status)}
-                        <span className="rounded bg-[var(--role-soft)] px-1.5 py-0.5 text-xs font-medium text-[var(--role-soft-ink)]">
+                        <Stamp tone="ink">
                           {getAssignmentCategoryLabel(asg.assignmentType, locale === "zh-CN")}
-                        </span>
+                        </Stamp>
                         {asg.isScheduled && (
-                          <span className="inline-flex items-center gap-0.5 rounded-full bg-violet-100 px-2 py-0.5 text-xs font-semibold text-violet-700">
+                          <Stamp tone="amber" className="inline-flex items-center gap-0.5">
                             <Clock className="h-2.5 w-2.5" />
                             {t.loop7.scheduledBadge}
-                          </span>
+                          </Stamp>
                         )}
                         {asg.targetStudentIds && asg.targetStudentIds.length > 0 && (
-                          <span className="inline-flex items-center gap-0.5 rounded-full bg-sky-100 px-2 py-0.5 text-xs font-semibold text-sky-700">
+                          <Stamp tone="blue" className="inline-flex items-center gap-0.5">
                             <Users className="h-2.5 w-2.5" />
                             {t.assignmentPolicy.targetingBadge.replace(
                               "{count}",
                               String(asg.targetStudentIds.length),
                             )}
-                          </span>
+                          </Stamp>
                         )}
                       </div>
                       <div
@@ -2821,7 +2823,8 @@ export function AssignmentsGradingPanel({
                       </div>
                     )}
                   </div>
-                  <div className="mt-2 flex items-center justify-between text-xs text-[var(--ink-muted)] tabular-nums">
+                  <DividerRule className="my-2" />
+                  <div className="flex items-center justify-between text-xs text-[var(--ink-muted)] tabular-nums">
                     <span>{formatLocalDate(asg.dueAt, locale)}</span>
                     <span
                       data-testid="assignment-card-submitted-badge"
@@ -2835,7 +2838,7 @@ export function AssignmentsGradingPanel({
             })}
           </ContentFadeIn>
         )}
-      </section>
+      </Paper>
       )}
 
       {/* View 2: Immersive Split-Pane Grading Workspace (Per-Student or Per-Question Mode) */}
