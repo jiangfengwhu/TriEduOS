@@ -8,6 +8,8 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"mime"
+	"mime/multipart"
 	"strconv"
 	"strings"
 	"sync"
@@ -870,9 +872,8 @@ func requestHasBYOKHeader(c *gin.Context) bool {
 }
 
 // requestHasBYOKKey scans up to defaultGovernancePeekBytes (10 MiB, matching LargePayloadMaxJSONBodyBytes)
-// of a JSON request body (restoring c.Request.Body losslessly for downstream handlers) and returns true
-// when a non-empty top-level caller-supplied "apiKey" field is present.
-// Uses a zero-allocation byte scanner so multi-megabyte base64 imageDataUrl payloads are skipped in-place.
+// of a JSON or multipart/form-data request body (restoring c.Request.Body losslessly for downstream handlers)
+// and returns true when a non-empty caller-supplied "apiKey" field is present.
 func requestHasBYOKKey(c *gin.Context) bool {
 	if requestHasBYOKHeader(c) {
 		return true
@@ -880,8 +881,11 @@ func requestHasBYOKKey(c *gin.Context) bool {
 	if c == nil || c.Request == nil || c.Request.Body == nil {
 		return false
 	}
-	ct := strings.ToLower(c.GetHeader("Content-Type"))
-	if ct != "" && !strings.Contains(ct, "application/json") {
+	rawCT := c.GetHeader("Content-Type")
+	ct := strings.ToLower(rawCT)
+	isJSON := ct == "" || strings.Contains(ct, "application/json")
+	isMultipart := strings.Contains(ct, "multipart/form-data")
+	if !isJSON && !isMultipart {
 		return false
 	}
 	raw, err := io.ReadAll(io.LimitReader(c.Request.Body, defaultGovernancePeekBytes+1))
@@ -893,7 +897,38 @@ func requestHasBYOKKey(c *gin.Context) bool {
 		return false
 	}
 	c.Request.Body = io.NopCloser(bytes.NewReader(raw))
+	if isMultipart {
+		return scanMultipartFormAPIKey(rawCT, raw)
+	}
 	return scanTopLevelJSONAPIKey(raw)
+}
+
+func scanMultipartFormAPIKey(contentType string, raw []byte) bool {
+	mediaType, params, err := mime.ParseMediaType(contentType)
+	if err != nil || !strings.HasPrefix(strings.ToLower(mediaType), "multipart/") {
+		return false
+	}
+	boundary := strings.TrimSpace(params["boundary"])
+	if boundary == "" {
+		return false
+	}
+	mr := multipart.NewReader(bytes.NewReader(raw), boundary)
+	for {
+		part, err := mr.NextPart()
+		if err != nil {
+			break
+		}
+		if part.FormName() == "apiKey" {
+			val, _ := io.ReadAll(io.LimitReader(part, 4096))
+			_ = part.Close()
+			if strings.TrimSpace(string(val)) != "" {
+				return true
+			}
+			continue
+		}
+		_ = part.Close()
+	}
+	return false
 }
 
 func skipJSONWhitespace(b []byte, i int) int {

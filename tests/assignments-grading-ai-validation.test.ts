@@ -28,9 +28,12 @@ describe("AssignmentsGradingPanel AI grading validation & fallback protection", 
     ).toBe(88);
   });
 
-  it("blocks auto-applying fallback AI templates during batch pre-grading", () => {
+  it("blocks auto-applying fallback, degraded, and empty-submission guard suggestions during batch pre-grading", () => {
     expect(shouldAutoApplyBatchSuggestion({ usedFallback: true })).toBe(false);
     expect(shouldAutoApplyBatchSuggestion({ usedFallback: false })).toBe(true);
+    expect(shouldAutoApplyBatchSuggestion({ usedFallback: false, emptySubmissionGuard: true })).toBe(false);
+    expect(shouldAutoApplyBatchSuggestion({ usedFallback: false, model: "deterministic-empty-guard" })).toBe(false);
+    expect(shouldAutoApplyBatchSuggestion({ usedFallback: false, degraded: true })).toBe(false);
     expect(shouldAutoApplyBatchSuggestion(null)).toBe(false);
     expect(shouldAutoApplyBatchSuggestion(undefined)).toBe(false);
   });
