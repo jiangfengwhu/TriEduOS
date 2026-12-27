@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/mail"
@@ -58,6 +59,8 @@ type AuthStore interface {
 	UpdatePasswordAndRevokeOthers(ctx context.Context, userID string, cred auth.PasswordHashResult, keepTokenHash string, now time.Time) error
 	CreateParentLinkCode(ctx context.Context, id, studentUserID, code, createdBy string, maxUses int, expiresAt time.Time) (*repository.ParentLinkCodeInfo, error)
 	FindReusableParentLinkCode(ctx context.Context, studentUserID string, maxUses int, now time.Time) (*repository.ParentLinkCodeInfo, error)
+	FindReusableParentLinkCodesByStudents(ctx context.Context, studentUserIDs []string, maxUses int, now time.Time) (map[string]*repository.ParentLinkCodeInfo, error)
+	BatchCreateParentLinkCodes(ctx context.Context, items []repository.ParentLinkCodeCreateItem, createdBy string, maxUses int, expiresAt time.Time) ([]repository.ParentLinkCodeInfo, error)
 	ListActiveParentLinkCodes(ctx context.Context, studentUserID string, now time.Time) ([]repository.ParentLinkCodeInfo, error)
 	FindParentLinkCodeByCode(ctx context.Context, upperCode string) (*repository.ParentLinkCodeRecord, error)
 	RedeemParentLinkCode(ctx context.Context, linkID, codeID, parentUserID, studentUserID, relationship string, now time.Time) error
@@ -1515,49 +1518,107 @@ func (s *AuthService) BatchGenerateClassParentLinks(
 	createdCount := 0
 	reusedCount := 0
 
-	for _, stu := range students {
-		existing, err := s.authRepo.FindReusableParentLinkCode(ctx, stu.StudentID, maxUses, now)
+	if len(students) > 0 {
+		studentIDs := make([]string, 0, len(students))
+		for _, stu := range students {
+			studentIDs = append(studentIDs, stu.StudentID)
+		}
+
+		reusableByStudent, err := s.authRepo.FindReusableParentLinkCodesByStudents(ctx, studentIDs, maxUses, now)
 		if err != nil {
 			return nil, err
 		}
-		if existing != nil {
-			reusedCount++
+
+		missingStudentIDs := make([]string, 0, len(students))
+		queuedMissing := make(map[string]struct{}, len(students))
+		for _, stu := range students {
+			if existing := reusableByStudent[stu.StudentID]; existing != nil {
+				continue
+			}
+			if _, ok := queuedMissing[stu.StudentID]; !ok {
+				queuedMissing[stu.StudentID] = struct{}{}
+				missingStudentIDs = append(missingStudentIDs, stu.StudentID)
+			}
+		}
+
+		createdByStudent := make(map[string]*repository.ParentLinkCodeInfo, len(missingStudentIDs))
+		if len(missingStudentIDs) > 0 {
+			const maxUniqueCollisionRetries = 2
+			var createdRows []repository.ParentLinkCodeInfo
+			for attempt := 0; attempt <= maxUniqueCollisionRetries; attempt++ {
+				toCreate := make([]repository.ParentLinkCodeCreateItem, 0, len(missingStudentIDs))
+				usedCodes := make(map[string]struct{}, len(missingStudentIDs))
+				for _, sid := range missingStudentIDs {
+					var code string
+					for {
+						c, genErr := auth.GenerateShareCode("LNK", 6)
+						if genErr != nil {
+							return nil, genErr
+						}
+						if _, dup := usedCodes[c]; !dup {
+							usedCodes[c] = struct{}{}
+							code = c
+							break
+						}
+					}
+					toCreate = append(toCreate, repository.ParentLinkCodeCreateItem{
+						ID:            auth.NewID("plc", 10),
+						StudentUserID: sid,
+						Code:          code,
+					})
+				}
+
+				createdRows, err = s.authRepo.BatchCreateParentLinkCodes(ctx, toCreate, actor.ID, maxUses, expiresAt)
+				if err == nil {
+					break
+				}
+				if isPgUniqueViolation(err) && attempt < maxUniqueCollisionRetries {
+					continue
+				}
+				return nil, err
+			}
+			for i := range createdRows {
+				row := createdRows[i]
+				createdByStudent[row.StudentUserID] = &row
+			}
+		}
+
+		for _, stu := range students {
+			if existing := reusableByStudent[stu.StudentID]; existing != nil {
+				reusedCount++
+				items = append(items, BatchParentLinkItem{
+					StudentID:     stu.StudentID,
+					DisplayName:   stu.DisplayName,
+					DisplayNameEn: stu.DisplayNameEn,
+					AccountStatus: stu.Status,
+					Code:          existing.Code,
+					MaxUses:       existing.MaxUses,
+					UseCount:      existing.UseCount,
+					RemainingUses: existing.RemainingUses,
+					ExpiresAt:     existing.ExpiresAt,
+					Reused:        true,
+				})
+				continue
+			}
+
+			created := createdByStudent[stu.StudentID]
+			if created == nil {
+				return nil, apierror.Internal("Failed to create parent link code for student")
+			}
+			createdCount++
 			items = append(items, BatchParentLinkItem{
 				StudentID:     stu.StudentID,
 				DisplayName:   stu.DisplayName,
 				DisplayNameEn: stu.DisplayNameEn,
 				AccountStatus: stu.Status,
-				Code:          existing.Code,
-				MaxUses:       existing.MaxUses,
-				UseCount:      existing.UseCount,
-				RemainingUses: existing.RemainingUses,
-				ExpiresAt:     existing.ExpiresAt,
-				Reused:        true,
+				Code:          created.Code,
+				MaxUses:       created.MaxUses,
+				UseCount:      created.UseCount,
+				RemainingUses: created.RemainingUses,
+				ExpiresAt:     created.ExpiresAt,
+				Reused:        false,
 			})
-			continue
 		}
-
-		code, err := auth.GenerateShareCode("LNK", 6)
-		if err != nil {
-			return nil, err
-		}
-		created, err := s.authRepo.CreateParentLinkCode(ctx, auth.NewID("plc", 10), stu.StudentID, code, actor.ID, maxUses, expiresAt)
-		if err != nil {
-			return nil, err
-		}
-		createdCount++
-		items = append(items, BatchParentLinkItem{
-			StudentID:     stu.StudentID,
-			DisplayName:   stu.DisplayName,
-			DisplayNameEn: stu.DisplayNameEn,
-			AccountStatus: stu.Status,
-			Code:          created.Code,
-			MaxUses:       created.MaxUses,
-			UseCount:      created.UseCount,
-			RemainingUses: created.RemainingUses,
-			ExpiresAt:     created.ExpiresAt,
-			Reused:        false,
-		})
 	}
 
 	if s.auditSvc != nil && actor != nil {
@@ -1588,6 +1649,11 @@ func (s *AuthService) BatchGenerateClassParentLinks(
 		MaxUses:     maxUses,
 		Items:       items,
 	}, nil
+}
+
+func isPgUniqueViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }
 
 func (s *AuthService) ListParentLinkCodes(ctx context.Context, actor *auth.AuthUser, requestedStudentID string) ([]repository.ParentLinkCodeInfo, error) {
