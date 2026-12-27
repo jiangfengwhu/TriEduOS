@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -216,7 +217,7 @@ func TestAIService_ParseExamToAssignment_PDFDocxAndVisionImage(t *testing.T) {
 	}
 
 	// 3. Image exam without vision provider -> clear actionable error, no fake questions
-	pngHeader := []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D}
+	pngHeader, _ := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
 	_, err = svc.ParseExamToAssignment(context.Background(), teacher, ParseExamRequest{
 		FileName:  "photo_exam.png",
 		MimeType:  "image/png",

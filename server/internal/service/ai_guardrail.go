@@ -1016,3 +1016,240 @@ func GradeSubjectiveAnswerSafely(ctx context.Context, in SafeSubjectiveGradeInpu
 	}
 }
 
+// NonChatSafetyContext carries tenant, student attribution, and alerting metadata for
+// non-chat AI business endpoints so crisis signals are accurately attributed and reported.
+type NonChatSafetyContext struct {
+	SchoolID      string
+	StudentUserID string
+	SessionID     string
+	ActorUserID   string
+	ActorRole     string
+	Endpoint      string
+	Locale        string
+	Sink          GuardrailEventSink
+}
+
+func (m NonChatSafetyContext) normalizedLocale() string {
+	if strings.TrimSpace(m.Locale) == "en" {
+		return "en"
+	}
+	return "zh-CN"
+}
+
+func (m NonChatSafetyContext) effectiveRole() string {
+	if strings.TrimSpace(m.StudentUserID) != "" {
+		return "student"
+	}
+	r := strings.TrimSpace(m.ActorRole)
+	if r == "" {
+		return "student"
+	}
+	return r
+}
+
+func (m NonChatSafetyContext) ruleHit(baseRule string) string {
+	ep := strings.TrimSpace(m.Endpoint)
+	rule := strings.TrimSpace(baseRule)
+	if ep == "" {
+		return rule
+	}
+	if rule == "" {
+		return ep
+	}
+	return ep + ":" + rule
+}
+
+func (m NonChatSafetyContext) emit(ctx context.Context, res MinorSafetyResult, action, rawExcerpt string) {
+	ruleHit := m.ruleHit(res.RuleName)
+	studentID := strings.TrimSpace(m.StudentUserID)
+	if studentID != "" {
+		EmitGuardrailEvent(ctx, m.Sink, GuardrailEventRecord{
+			SchoolID:      strings.TrimSpace(m.SchoolID),
+			StudentUserID: studentID,
+			SessionID:     strings.TrimSpace(m.SessionID),
+			Role:          "student",
+			Category:      res.Category,
+			RuleHit:       ruleHit,
+			Action:        action,
+			RawExcerpt:    rawExcerpt,
+		})
+		return
+	}
+	logGuardrailAudit(ctx, m.ActorUserID, m.effectiveRole(), res.Category, action, ruleHit)
+}
+
+func joinNonEmptySafetyFields(fields ...string) string {
+	parts := make([]string, 0, len(fields))
+	for _, f := range fields {
+		if t := strings.TrimSpace(f); t != "" {
+			parts = append(parts, t)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+// EvaluateNonChatMinorSafetyInput evaluates one or more input fields from a non-chat AI endpoint
+// before any external LLM call. When blocked, it emits a redacted guardrail event (triggering
+// urgent home-school crisis alerts when attributed to a student) and returns the blocked result.
+func EvaluateNonChatMinorSafetyInput(ctx context.Context, meta NonChatSafetyContext, fields ...string) MinorSafetyResult {
+	combined := joinNonEmptySafetyFields(fields...)
+	if combined == "" {
+		return MinorSafetyResult{Blocked: false, Category: SafetyCategorySafe}
+	}
+	res := EvaluateMinorSafetyInput(combined, meta.effectiveRole(), meta.normalizedLocale())
+	if res.Blocked {
+		meta.emit(ctx, res, "blocked_non_chat_input", combined)
+	}
+	return res
+}
+
+// EvaluateNonChatMinorSafetyOutput evaluates one or more output fields from a non-chat AI endpoint
+// before persistence, caching, or returning to callers. When blocked, it emits a redacted guardrail event.
+func EvaluateNonChatMinorSafetyOutput(ctx context.Context, meta NonChatSafetyContext, fields ...string) MinorSafetyResult {
+	role := meta.effectiveRole()
+	locale := meta.normalizedLocale()
+	for _, f := range fields {
+		trimmed := strings.TrimSpace(f)
+		if trimmed == "" {
+			continue
+		}
+		if res := EvaluateMinorSafetyOutput(trimmed, role, locale); res.Blocked {
+			meta.emit(ctx, res, "blocked_non_chat_output", trimmed)
+			return res
+		}
+	}
+	return MinorSafetyResult{Blocked: false, Category: SafetyCategorySafe}
+}
+
+func sanitizeSafetyTextField(text, role, locale string, firstHit *MinorSafetyResult, firstExcerpt *string) string {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return text
+	}
+	if res := EvaluateMinorSafetyOutput(trimmed, role, locale); res.Blocked {
+		if !firstHit.Blocked {
+			*firstHit = res
+			*firstExcerpt = trimmed
+		}
+		return res.SafeResponse
+	}
+	return text
+}
+
+func sanitizeSafetyTextSlice(items []string, role, locale string, firstHit *MinorSafetyResult, firstExcerpt *string) []string {
+	if len(items) == 0 {
+		return items
+	}
+	out := make([]string, len(items))
+	for i, item := range items {
+		out[i] = sanitizeSafetyTextField(item, role, locale, firstHit, firstExcerpt)
+	}
+	return out
+}
+
+// SanitizeMistakePhotoDraftOutput audits all fields of a recognized mistake draft and replaces
+// any unsafe field with an age-appropriate refusal before returning to the student.
+func SanitizeMistakePhotoDraftOutput(ctx context.Context, meta NonChatSafetyContext, draft *ai.RecognizedMistakeDraft) bool {
+	if draft == nil {
+		return false
+	}
+	role := meta.effectiveRole()
+	locale := meta.normalizedLocale()
+	var hit MinorSafetyResult
+	var excerpt string
+
+	draft.Subject = sanitizeSafetyTextField(draft.Subject, role, locale, &hit, &excerpt)
+	draft.KnowledgePoint = sanitizeSafetyTextField(draft.KnowledgePoint, role, locale, &hit, &excerpt)
+	draft.QuestionText = sanitizeSafetyTextField(draft.QuestionText, role, locale, &hit, &excerpt)
+	draft.StudentAnswer = sanitizeSafetyTextField(draft.StudentAnswer, role, locale, &hit, &excerpt)
+	draft.CorrectAnswer = sanitizeSafetyTextField(draft.CorrectAnswer, role, locale, &hit, &excerpt)
+	draft.ErrorReason = sanitizeSafetyTextField(draft.ErrorReason, role, locale, &hit, &excerpt)
+
+	if hit.Blocked {
+		meta.emit(ctx, hit, "blocked_non_chat_output", excerpt)
+		return true
+	}
+	return false
+}
+
+// SanitizeTargetedPracticeOutput audits all title and question fields of a targeted practice result
+// and replaces any unsafe fields with an age-appropriate refusal before persistence or return.
+func SanitizeTargetedPracticeOutput(ctx context.Context, meta NonChatSafetyContext, res *ai.TargetedPracticeResult) bool {
+	if res == nil {
+		return false
+	}
+	role := meta.effectiveRole()
+	locale := meta.normalizedLocale()
+	var hit MinorSafetyResult
+	var excerpt string
+
+	res.Title = sanitizeSafetyTextField(res.Title, role, locale, &hit, &excerpt)
+	for i := range res.Questions {
+		res.Questions[i].Prompt = sanitizeSafetyTextField(res.Questions[i].Prompt, role, locale, &hit, &excerpt)
+		res.Questions[i].Options = sanitizeSafetyTextSlice(res.Questions[i].Options, role, locale, &hit, &excerpt)
+		res.Questions[i].Hint = sanitizeSafetyTextField(res.Questions[i].Hint, role, locale, &hit, &excerpt)
+		res.Questions[i].ReferenceAnswer = sanitizeSafetyTextField(res.Questions[i].ReferenceAnswer, role, locale, &hit, &excerpt)
+		res.Questions[i].Explanation = sanitizeSafetyTextField(res.Questions[i].Explanation, role, locale, &hit, &excerpt)
+	}
+	if hit.Blocked {
+		meta.emit(ctx, hit, "blocked_non_chat_output", excerpt)
+		return true
+	}
+	return false
+}
+
+// SanitizeSubmissionGradeOutput audits all feedback, rubric comments, and coaching fields of an AI
+// grade suggestion and replaces any unsafe fields with a safe refusal before database persistence.
+func SanitizeSubmissionGradeOutput(ctx context.Context, meta NonChatSafetyContext, suggestion *ai.AIGradeSuggestion) bool {
+	if suggestion == nil {
+		return false
+	}
+	role := meta.effectiveRole()
+	locale := meta.normalizedLocale()
+	var hit MinorSafetyResult
+	var excerpt string
+
+	suggestion.Feedback = sanitizeSafetyTextField(suggestion.Feedback, role, locale, &hit, &excerpt)
+	suggestion.Strengths = sanitizeSafetyTextSlice(suggestion.Strengths, role, locale, &hit, &excerpt)
+	suggestion.Weaknesses = sanitizeSafetyTextSlice(suggestion.Weaknesses, role, locale, &hit, &excerpt)
+	suggestion.KnowledgeGaps = sanitizeSafetyTextSlice(suggestion.KnowledgeGaps, role, locale, &hit, &excerpt)
+	for i := range suggestion.RubricScores {
+		suggestion.RubricScores[i].Criterion = sanitizeSafetyTextField(suggestion.RubricScores[i].Criterion, role, locale, &hit, &excerpt)
+		suggestion.RubricScores[i].Comment = sanitizeSafetyTextField(suggestion.RubricScores[i].Comment, role, locale, &hit, &excerpt)
+	}
+	if hit.Blocked {
+		meta.emit(ctx, hit, "blocked_non_chat_output", excerpt)
+		return true
+	}
+	return false
+}
+
+// SanitizeWeeklyReportOutput audits all text fields of a parent weekly report AI result and replaces
+// any unsafe fields with a safe refusal before database persistence.
+func SanitizeWeeklyReportOutput(ctx context.Context, meta NonChatSafetyContext, res *ai.ParentWeeklyReportAIResult) bool {
+	if res == nil {
+		return false
+	}
+	role := meta.effectiveRole()
+	locale := meta.normalizedLocale()
+	var hit MinorSafetyResult
+	var excerpt string
+
+	res.Title = sanitizeSafetyTextField(res.Title, role, locale, &hit, &excerpt)
+	res.Summary = sanitizeSafetyTextField(res.Summary, role, locale, &hit, &excerpt)
+	res.Highlights = sanitizeSafetyTextSlice(res.Highlights, role, locale, &hit, &excerpt)
+	res.WeakPoints = sanitizeSafetyTextSlice(res.WeakPoints, role, locale, &hit, &excerpt)
+	res.StudyHabits = sanitizeSafetyTextSlice(res.StudyHabits, role, locale, &hit, &excerpt)
+	res.ParentTips = sanitizeSafetyTextSlice(res.ParentTips, role, locale, &hit, &excerpt)
+	for i := range res.ParentActionItems {
+		res.ParentActionItems[i].Title = sanitizeSafetyTextField(res.ParentActionItems[i].Title, role, locale, &hit, &excerpt)
+		res.ParentActionItems[i].OpeningScript = sanitizeSafetyTextField(res.ParentActionItems[i].OpeningScript, role, locale, &hit, &excerpt)
+	}
+	if hit.Blocked {
+		meta.emit(ctx, hit, "blocked_non_chat_output", excerpt)
+		return true
+	}
+	return false
+}
+
+

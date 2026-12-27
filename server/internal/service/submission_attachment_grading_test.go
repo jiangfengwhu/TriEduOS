@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"io"
 	"net/http"
@@ -283,8 +284,8 @@ func TestAIService_GenerateSubmissionAIGrade_AttachmentPreprocessingAndErrorIsol
 		}, failingVisionSrv.Client())
 
 		saveCalled := false
-		// Minimal valid PNG header + IHDR bytes
-		pngBytes := []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52}
+		// Minimal valid 1x1 PNG bytes
+		pngBytes, _ := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
 		svc := NewAIService(failingReg, nil, nil, nil, nil)
 		svc.SetStorage(&stubAttachmentStore{
 			getFn: func(context.Context, string) (*storage.ObjectData, error) {
