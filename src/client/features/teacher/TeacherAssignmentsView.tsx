@@ -10,11 +10,13 @@ import {
   History,
   MessageSquareQuote,
   Plus,
+  RefreshCw,
   RotateCcw,
   Search,
   Send,
   Sparkles,
   Trash2,
+  Undo2,
 } from "lucide-react";
 import type {
   AssignmentItem,
@@ -28,12 +30,15 @@ import type {
 import {
   createClassAssignment,
   deleteAssignment,
+  generateAssignmentAI,
+  getActiveProviderRequestConfig,
   gradeSubmission,
   listAssignmentSubmissions,
   listClassAssignments,
   listCommentTemplatesApi,
   listSchoolQuestionsApi,
   listSubmissionVersions,
+  loadClientAISettings,
   parseExamToAssignmentApi,
   releaseAssignmentGrades,
   remindMissingSubmissions,
@@ -41,6 +46,20 @@ import {
   returnSubmissionForRevision,
   updateAssignment,
 } from "@/api";
+import { InlineStructuredDraftShell } from "@/features/agent/InlineStructuredDraftShell";
+import {
+  buildPreGradeDraft,
+  cleanPolishedComment,
+  convertAssignmentQuestionsToDrafts,
+  formatQuestionsToAssignmentDescription,
+  parseExamQuestionsDraft,
+  parseRubricDraft,
+  QUESTION_TYPE_LABELS,
+  requestStructuredAIDraft,
+  type PreGradeDraft,
+  type StructuredQuestionDraft,
+  type StructuredQuestionType,
+} from "@/features/agent/structuredDraftParsers";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -53,7 +72,6 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Callout } from "@/components/ui/callout";
 import { Collapsible, CollapsibleContent } from "@/components/ui/collapsible";
 import {
   Dialog,
@@ -148,6 +166,7 @@ export function TeacherAssignmentsView({
   initialAssignments,
   selectedClassId,
   onSelectClassId,
+  currentUserId,
   initialGradingAssignmentId,
   onClearInitialGrading,
   initialAction,
@@ -183,9 +202,12 @@ export function TeacherAssignmentsView({
   const [selectedBankIds, setSelectedBankIds] = useState<string[]>([]);
   const [loadingBank, setLoadingBank] = useState(false);
 
-  // Built-in AI Exam Parse slot state
+  // Built-in AI Exam Parse & Structured Split slot state
   const [examFile, setExamFile] = useState<File | null>(null);
-  const [parsingExam, setParsingExam] = useState(false);
+  const [examPasteText, setExamPasteText] = useState("");
+  const [examParsedTitleHint, setExamParsedTitleHint] = useState("");
+  const [questionDraftNonce, setQuestionDraftNonce] = useState(0);
+  const [rubricDraftNonce, setRubricDraftNonce] = useState(0);
 
   // Delete Assignment AlertDialog
   const [deleteTarget, setDeleteTarget] = useState<AssignmentItem | null>(null);
@@ -202,12 +224,15 @@ export function TeacherAssignmentsView({
   const [commentTemplates, setCommentTemplates] = useState<TeacherCommentTemplate[]>([]);
   const [versions, setVersions] = useState<SubmissionVersionItem[]>([]);
   const [versionsOpen, setVersionsOpen] = useState(false);
-  const [aiSuggestionText, setAiSuggestionText] = useState<string | null>(null);
-  const [loadingAISuggestion, setLoadingAISuggestion] = useState(false);
   const [savingGrade, setSavingGrade] = useState(false);
   const [releaseDialogOpen, setReleaseDialogOpen] = useState(false);
   const [returnDialogOpen, setReturnDialogOpen] = useState(false);
   const [returnReason, setReturnReason] = useState("请补充关键推导步骤后重新提交。");
+
+  // Inline grading comment AI polish state (采纳 / 重写 / 撤销)
+  const [polishingComment, setPolishingComment] = useState(false);
+  const [polishedDraft, setPolishedDraft] = useState<string | null>(null);
+  const [feedbackUndoSnapshot, setFeedbackUndoSnapshot] = useState<string | null>(null);
 
   const loadAssignments = useCallback(async (classId: string) => {
     if (!classId) return;
@@ -231,7 +256,8 @@ export function TeacherAssignmentsView({
   const openGradingWorkbench = useCallback(async (asg: AssignmentItem) => {
     setGradingAssignment(asg);
     setLoadingSubs(true);
-    setAiSuggestionText(null);
+    setPolishedDraft(null);
+    setFeedbackUndoSnapshot(null);
     setVersions([]);
     setVersionsOpen(false);
     try {
@@ -295,7 +321,8 @@ export function TeacherAssignmentsView({
           Math.round(((gradingAssignment?.maxScore ?? 100) * 85) / 100),
       );
       setFeedbackInput(sub.feedback ?? "");
-      setAiSuggestionText(sub.aiFeedback?.feedback ?? null);
+      setPolishedDraft(null);
+      setFeedbackUndoSnapshot(null);
       const map: Record<string, number> = {};
       for (const rs of sub.rubricScores ?? []) {
         map[rs.criterion] = rs.score;
@@ -378,25 +405,88 @@ export function TeacherAssignmentsView({
     }
   };
 
-  const handleRequestAIGrade = async () => {
-    if (!activeSubmission || !guardWrite("请求 AI 辅助批改建议")) return;
-    setLoadingAISuggestion(true);
-    try {
-      const res = await requestAIGradeSuggestion(activeSubmission.id, {});
-      const sug = res.suggestion;
-      if (sug) {
-        setAiSuggestionText(
-          `建议分：${sug.suggestedScore} 分 · ${sug.feedback}${sug.strengths?.length ? `\n亮点：${sug.strengths.join("；")}` : ""}`,
-        );
-        if (typeof sug.suggestedScore === "number") setScoreInput(sug.suggestedScore);
-        if (sug.feedback && !feedbackInput.trim()) setFeedbackInput(sug.feedback);
-      }
-      toast.success("已生成 AI 红笔批改建议");
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "AI 批改建议获取失败");
-    } finally {
-      setLoadingAISuggestion(false);
+  const handleGeneratePreGradeDraft = async (): Promise<PreGradeDraft> => {
+    if (!activeSubmission || !gradingAssignment) {
+      throw new Error("请先选择一份学生答卷");
     }
+    if (!guardWrite("请求 AI 智能预批草稿")) {
+      throw new Error("当前为体验沙盒模式，请登录后使用 AI 智能预批");
+    }
+    const aiConfig = getActiveProviderRequestConfig(loadClientAISettings(currentUserId));
+    const res = await requestAIGradeSuggestion(activeSubmission.id, aiConfig);
+    if (!res.suggestion) {
+      throw new Error("未获取到 AI 预批建议，请重试");
+    }
+    return buildPreGradeDraft(res.suggestion, gradingAssignment.maxScore || 100);
+  };
+
+  const handleConfirmPreGradeDraft = (draft: PreGradeDraft) => {
+    const maxScore = gradingAssignment?.maxScore || 100;
+    const boundedScore = Math.max(0, Math.min(maxScore, Math.round(draft.suggestedScore)));
+    setScoreInput(boundedScore);
+    if (draft.rubricScores.length > 0) {
+      const nextMap: Record<string, number> = { ...rubricScores };
+      for (const item of draft.rubricScores) {
+        nextMap[item.criterion] = Math.max(0, Math.min(item.maxPoints, Math.round(item.score)));
+      }
+      setRubricScores(nextMap);
+    }
+    if (draft.feedback.trim()) {
+      setFeedbackUndoSnapshot(feedbackInput);
+      setFeedbackInput(draft.feedback.trim());
+    }
+    toast.success(`已落位 AI 预批草稿：${boundedScore} 分与红笔评语`);
+  };
+
+  const handlePolishFeedback = async () => {
+    if (!activeSubmission || !gradingAssignment) return;
+    if (!guardWrite("AI 润色红笔评语")) return;
+    const baseText = feedbackInput.trim();
+    setPolishingComment(true);
+    try {
+      const polished = await requestStructuredAIDraft<string>({
+        role: "teacher",
+        activeTab: "assignments",
+        tabLabel: "红笔批改",
+        userId: currentUserId,
+        classId: activeClass?.id,
+        systemPrompt:
+          "你是一位温暖且专业的中学任课教师。请将教师的作业评语润色为清晰、具体、先肯定亮点再给可执行改进建议的简体中文红笔评语，字数控制在 60-140 字。直接返回润色后的纯文本，不要使用 Markdown 标题或多余引号。",
+        userPrompt: baseText
+          ? `作业：《${gradingAssignment.titleZh}》，学生：${activeSubmission.studentName}，当前得分：${scoreInput}/${gradingAssignment.maxScore || 100}。\n教师原评语：${baseText}\n请直接输出润色后的评语。`
+          : `作业：《${gradingAssignment.titleZh}》，学生：${activeSubmission.studentName}，当前得分：${scoreInput}/${gradingAssignment.maxScore || 100}，学生作答摘录：${(activeSubmission.content || "").slice(0, 200)}。\n请起草一段鼓励且具针对性的红笔评语。`,
+        parse: cleanPolishedComment,
+      });
+      if (!polished) {
+        toast.error("未生成有效润色内容，请重试");
+        return;
+      }
+      setPolishedDraft(polished);
+      toast.success("已生成评语润色草稿，可采纳、重写或撤销");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "AI 润色评语失败，请稍后重试");
+    } finally {
+      setPolishingComment(false);
+    }
+  };
+
+  const handleAcceptPolishedFeedback = () => {
+    if (!polishedDraft) return;
+    setFeedbackUndoSnapshot(feedbackInput);
+    setFeedbackInput(polishedDraft);
+    setPolishedDraft(null);
+    toast.success("已采纳润色后的红笔评语");
+  };
+
+  const handleUndoFeedbackPolish = () => {
+    if (feedbackUndoSnapshot !== null) {
+      setFeedbackInput(feedbackUndoSnapshot);
+      setFeedbackUndoSnapshot(null);
+      setPolishedDraft(null);
+      toast.success("已撤销至润色前的评语");
+      return;
+    }
+    setPolishedDraft(null);
   };
 
   const handleReleaseGrades = async () => {
@@ -451,6 +541,8 @@ export function TeacherAssignmentsView({
       setSelectedBankIds([]);
       setBankSearchQuery("");
       setExamFile(null);
+      setExamPasteText("");
+      setExamParsedTitleHint("");
       setDrawerSlot(initialSlot);
       setEditorOpen(true);
       if (initialSlot === "bank") {
@@ -560,23 +652,159 @@ export function TeacherAssignmentsView({
     setSelectedBankIds([]);
   };
 
-  const handleParseExam = async () => {
-    if (!activeClass || !examFile || !guardWrite("AI 试卷解析导入")) return;
-    setParsingExam(true);
-    try {
+  const handleGenerateStructuredQuestionsDraft = async ({
+    signal,
+    setProgressText,
+  }: {
+    signal: AbortSignal;
+    setProgressText: (text: string) => void;
+  }): Promise<StructuredQuestionDraft[]> => {
+    if (!activeClass) {
+      throw new Error("请先选择目标班级");
+    }
+    if (!guardWrite("AI 结构化拆题")) {
+      throw new Error("当前为体验沙盒模式，请登录后使用 AI 结构化拆题");
+    }
+    const aiConfig = getActiveProviderRequestConfig(loadClientAISettings(currentUserId));
+    if (examFile) {
       const res = await parseExamToAssignmentApi({
         file: examFile,
         subject: activeClass.subject || "数学",
         gradeLevel: activeClass.gradeLevel || 9,
+        maxScore: Math.max(10, Number(formMaxScore) || 100),
+        provider: aiConfig.provider,
+        model: aiConfig.model,
+        apiKey: aiConfig.apiKey,
+        baseUrl: aiConfig.baseUrl,
       });
-      setFormTitle(res.titleZh || examFile.name.replace(/\.[^.]+$/, ""));
-      setFormDesc(res.descriptionZh || "由 AI 试卷解析自动导入。");
-      toast.success("已完成 AI 试卷解析，已直接回填至当前作业表单");
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "试卷解析失败");
-    } finally {
-      setParsingExam(false);
+      if (res.titleZh) {
+        setExamParsedTitleHint(res.titleZh);
+      }
+      if (res.questions && res.questions.length > 0) {
+        return convertAssignmentQuestionsToDrafts(res.questions);
+      }
+      const fallbackDrafts = parseExamQuestionsDraft(res.descriptionZh || "", examFile.name);
+      if (fallbackDrafts.length > 0) {
+        return fallbackDrafts;
+      }
+      return [
+        {
+          id: "q-draft-1",
+          type: "problem_solving",
+          points: Math.max(10, Number(formMaxScore) || 100),
+          prompt: res.descriptionZh || `请完成《${examFile.name}》中的全部题目并写明步骤。`,
+          answerKey: "",
+        },
+      ];
     }
+
+    const sourceText = examPasteText.trim() || formDesc.trim();
+    if (!sourceText) {
+      throw new Error("请先在下方粘贴题干文本，或上传试卷文件后再点击「AI 结构化拆题」");
+    }
+
+    const drafts = await requestStructuredAIDraft<StructuredQuestionDraft[]>({
+      role: "teacher",
+      activeTab: "assignments",
+      tabLabel: "作业与拆题",
+      userId: currentUserId,
+      classId: activeClass.id,
+      signal,
+      onProgress: setProgressText,
+      systemPrompt:
+        '你是中学教学命题助手。请将教师提供的试卷/题干拆解为结构化题目 JSON 数组，不要输出多余说明。严格返回 JSON：{"questions":[{"type":"single_choice|multiple_choice|fill_blank|short_answer|problem_solving","points":10,"prompt":"完整题干","answerKey":"简要参考答案"}]}。',
+      userPrompt: `学科：${activeClass.subject || "综合"}，年级：${activeClass.gradeLevel || 9}，期望总分：${formMaxScore || 100}。\n原始题干如下：\n${sourceText}`,
+      parse: (raw) => parseExamQuestionsDraft(raw, sourceText),
+    });
+
+    if (drafts.length === 0) {
+      throw new Error("未能从文本中识别出有效题目，请检查题干内容后重试");
+    }
+    return drafts;
+  };
+
+  const handleConfirmStructuredQuestions = (drafts: StructuredQuestionDraft[]) => {
+    const valid = drafts.filter((q) => q.prompt.trim().length > 0);
+    if (valid.length === 0) {
+      toast.error("请至少保留 1 道非空题目");
+      return;
+    }
+    const formatted = formatQuestionsToAssignmentDescription(valid);
+    setFormDesc((prev) => (prev.trim() ? `${prev.trim()}\n\n${formatted}` : formatted));
+    if (!formTitle.trim() && examParsedTitleHint.trim()) {
+      setFormTitle(examParsedTitleHint.trim());
+    }
+    const totalPoints = valid.reduce((acc, q) => acc + (Number(q.points) || 0), 0);
+    if (totalPoints >= 10) {
+      setFormMaxScore(String(totalPoints));
+    }
+    toast.success(`已将 ${valid.length} 道结构化题目写入作业表单（共 ${totalPoints} 分）`);
+  };
+
+  const handleGenerateRubricDraft = async ({
+    signal,
+    setProgressText,
+  }: {
+    signal: AbortSignal;
+    setProgressText: (text: string) => void;
+  }): Promise<AssignmentRubricItem[]> => {
+    if (!activeClass) {
+      throw new Error("请先选择目标班级");
+    }
+    if (!guardWrite("AI 生成评分量规")) {
+      throw new Error("当前为体验沙盒模式，请登录后使用 AI 生成评分量规");
+    }
+    const maxScoreNum = Math.max(10, Number(formMaxScore) || 100);
+    const topic = formTitle.trim() || formDesc.trim().slice(0, 80) || `${activeClass.subject || "学科"}综合练习`;
+    const aiConfig = getActiveProviderRequestConfig(loadClientAISettings(currentUserId));
+
+    try {
+      const generated = await generateAssignmentAI({
+        subject: activeClass.subject || "数学",
+        topic,
+        gradeLevel: activeClass.gradeLevel || 9,
+        maxScore: maxScoreNum,
+        provider: aiConfig.provider,
+        model: aiConfig.model,
+        apiKey: aiConfig.apiKey,
+        baseUrl: aiConfig.baseUrl,
+      });
+      if (generated.rubric && generated.rubric.length > 0) {
+        return generated.rubric.map((item) => ({
+          criterion: item.criterion,
+          maxPoints: Math.max(1, Math.round(Number(item.maxPoints) || 20)),
+          description: item.description || "",
+        }));
+      }
+    } catch {
+      // 回退到统一流式结构化生成接口
+    }
+
+    return requestStructuredAIDraft<AssignmentRubricItem[]>({
+      role: "teacher",
+      activeTab: "assignments",
+      tabLabel: "评分量规",
+      userId: currentUserId,
+      classId: activeClass.id,
+      signal,
+      onProgress: setProgressText,
+      systemPrompt:
+        '你是中学教研员。请为当前作业生成 3~4 项可落地的评分量规（Rubric），各维度分值之和等于作业满分。严格返回 JSON：{"rubric":[{"criterion":"维度名称","maxPoints":30,"description":"清晰可量化的评分细则"}]}。',
+      userPrompt: `学科：${activeClass.subject || "综合"}，作业标题：${topic}，作业说明：${formDesc.trim().slice(0, 300) || "无"}，总分：${maxScoreNum}。`,
+      parse: (raw) => parseRubricDraft(raw, maxScoreNum),
+    });
+  };
+
+  const handleConfirmRubricDraft = (draft: AssignmentRubricItem[]) => {
+    const valid = draft.filter((item) => item.criterion.trim().length > 0);
+    if (valid.length === 0) {
+      toast.error("请至少保留 1 项评分维度");
+      return;
+    }
+    setFormRubric(valid);
+    setRubricExpanded(true);
+    const total = valid.reduce((sum, item) => sum + (Number(item.maxPoints) || 0), 0);
+    toast.success(`已填充 ${valid.length} 项评分量规（合计 ${total} 分）`);
   };
 
   const handleRemindMissing = async (asg: AssignmentItem) => {
@@ -817,64 +1045,176 @@ export function TeacherAssignmentsView({
               </div>
             ) : null}
 
-            {/* AI 辅助批改建议 Callout */}
+            {/* AI 智能预批原位结构化草稿 */}
             <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-ink">AI 辅助批改建议</span>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={loadingAISuggestion || !activeSubmission}
-                  onClick={() => void handleRequestAIGrade()}
-                >
-                  <Sparkles className="size-3.5" />
-                  <span>{loadingAISuggestion ? "分析中..." : "生成 AI 建议"}</span>
-                </Button>
-              </div>
-              {aiSuggestionText ? (
-                <Callout direction="left" tone="red" arrow={false} className="max-w-none whitespace-pre-wrap text-xs">
-                  {aiSuggestionText}
-                </Callout>
-              ) : null}
+              <InlineStructuredDraftShell<PreGradeDraft>
+                key={`pregrade-${activeSubmission?.id ?? "none"}`}
+                title="AI 智能预批草稿"
+                description="可直接在下方微调建议得分、分项分值与评语，点击「确认落位」写入红笔批改框"
+                triggerLabel="AI 智能预批"
+                confirmLabel="确认落位到评分框"
+                loadingLabel="正在结合答卷与量规生成预批草稿..."
+                disabled={!activeSubmission}
+                seed={`pregrade-draft-${activeSubmission?.id ?? "none"}`}
+                testIdPrefix="grading-pregrade-draft"
+                onGenerate={handleGeneratePreGradeDraft}
+                onConfirm={handleConfirmPreGradeDraft}
+                renderDraft={(draft, updateDraft) => (
+                  <div className="space-y-2.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <Label htmlFor="pregrade-draft-score" className="text-xs font-bold text-ink">
+                        建议得分（满分 {draft.maxScore}）
+                      </Label>
+                      <Input
+                        id="pregrade-draft-score"
+                        type="number"
+                        min={0}
+                        max={draft.maxScore}
+                        value={draft.suggestedScore}
+                        data-testid="grading-pregrade-score-input"
+                        onChange={(e) =>
+                          updateDraft((prev) => ({
+                            ...prev,
+                            suggestedScore: Math.max(
+                              0,
+                              Math.min(prev.maxScore, Number(e.target.value) || 0),
+                            ),
+                          }))
+                        }
+                        className="h-8 w-24 text-right font-mono tabular-nums"
+                      />
+                    </div>
+
+                    {draft.strengths.length > 0 ? (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-ink-muted">答卷亮点：</span>
+                        {draft.strengths.slice(0, 3).map((s, idx) => (
+                          <Badge key={idx} variant="secondary" className="text-xs">
+                            {s}
+                          </Badge>
+                        ))}
+                      </div>
+                    ) : null}
+
+                    {draft.rubricScores.length > 0 ? (
+                      <div className="space-y-1.5 rounded-sm border border-line-soft bg-paper/70 p-2">
+                        <p className="font-hand text-xs font-bold text-ink">量规分项建议</p>
+                        {draft.rubricScores.map((item, idx) => (
+                          <div key={`${item.criterion}-${idx}`} className="flex items-center justify-between gap-2">
+                            <span className="truncate text-ink-soft">{item.criterion}</span>
+                            <div className="flex items-center gap-1">
+                              <Input
+                                type="number"
+                                min={0}
+                                max={item.maxPoints}
+                                value={item.score}
+                                onChange={(e) => {
+                                  const nextVal = Math.max(
+                                    0,
+                                    Math.min(item.maxPoints, Number(e.target.value) || 0),
+                                  );
+                                  updateDraft((prev) => {
+                                    const nextRubric = prev.rubricScores.map((r, i) =>
+                                      i === idx ? { ...r, score: nextVal } : r,
+                                    );
+                                    const sum = nextRubric.reduce((acc, r) => acc + r.score, 0);
+                                    return {
+                                      ...prev,
+                                      rubricScores: nextRubric,
+                                      suggestedScore: Math.min(prev.maxScore, sum),
+                                    };
+                                  });
+                                }}
+                                className="h-7 w-16 text-right font-mono text-xs tabular-nums"
+                              />
+                              <span className="text-ink-muted">/ {item.maxPoints}</span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
+
+                    <div className="space-y-1">
+                      <Label htmlFor="pregrade-draft-feedback" className="text-xs font-bold text-ink">
+                        建议评语草稿
+                      </Label>
+                      <Textarea
+                        id="pregrade-draft-feedback"
+                        rows={3}
+                        value={draft.feedback}
+                        data-testid="grading-pregrade-feedback-input"
+                        onChange={(e) =>
+                          updateDraft((prev) => ({ ...prev, feedback: e.target.value }))
+                        }
+                        className="text-xs"
+                      />
+                    </div>
+                  </div>
+                )}
+              />
             </div>
 
-            {/* 红笔评语 + 评语库 Popover */}
+            {/* 红笔评语 + AI 润色（采纳 / 重写 / 撤销）+ 评语库 Popover */}
             <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
                 <Label htmlFor="redpen-feedback" className="text-xs font-bold text-ink">
                   红笔评语
                 </Label>
-                <Popover>
-                  <PopoverTrigger asChild>
-                    <Button type="button" size="sm" variant="ghost">
-                      <MessageSquareQuote className="size-3.5" />
-                      <span>评语库</span>
+                <div className="flex flex-wrap items-center gap-1">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    disabled={polishingComment || !activeSubmission}
+                    data-testid="grading-ai-polish-btn"
+                    onClick={() => void handlePolishFeedback()}
+                  >
+                    <Sparkles className="size-3.5 text-marker" />
+                    <span>{polishingComment ? "润色中..." : "AI 润色"}</span>
+                  </Button>
+                  {feedbackUndoSnapshot !== null && !polishedDraft ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      data-testid="grading-polish-undo-btn"
+                      onClick={handleUndoFeedbackPolish}
+                    >
+                      <Undo2 className="size-3.5" />
+                      <span>撤销</span>
                     </Button>
-                  </PopoverTrigger>
-                  <PopoverContent className="w-72 space-y-1.5 p-2.5">
-                    <p className="font-hand text-xs font-bold text-ink">点击插入常用红笔评语</p>
-                    {(commentTemplates.length > 0
-                      ? commentTemplates.map((t) => t.content)
-                      : [
-                          "解题思路清晰，步骤规范工整，继续保持！",
-                          "配方法符号变换处有小疏漏，已标出，请订正。",
-                          "结论正确，建议补充关键辅助线说明。",
-                        ]
-                    ).map((text, i) => (
-                      <button
-                        key={i}
-                        type="button"
-                        onClick={() =>
-                          setFeedbackInput((prev) => (prev ? `${prev}\n${text}` : text))
-                        }
-                        className="block w-full rounded-sm px-2 py-1.5 text-left text-xs text-ink hover:bg-paper-shade"
-                      >
-                        {text}
-                      </button>
-                    ))}
-                  </PopoverContent>
-                </Popover>
+                  ) : null}
+                  <Popover>
+                    <PopoverTrigger asChild>
+                      <Button type="button" size="sm" variant="ghost">
+                        <MessageSquareQuote className="size-3.5" />
+                        <span>评语库</span>
+                      </Button>
+                    </PopoverTrigger>
+                    <PopoverContent className="w-72 space-y-1.5 p-2.5">
+                      <p className="font-hand text-xs font-bold text-ink">点击插入常用红笔评语</p>
+                      {(commentTemplates.length > 0
+                        ? commentTemplates.map((t) => t.content)
+                        : [
+                            "解题思路清晰，步骤规范工整，继续保持！",
+                            "配方法符号变换处有小疏漏，已标出，请订正。",
+                            "结论正确，建议补充关键辅助线说明。",
+                          ]
+                      ).map((text, i) => (
+                        <button
+                          key={i}
+                          type="button"
+                          onClick={() =>
+                            setFeedbackInput((prev) => (prev ? `${prev}\n${text}` : text))
+                          }
+                          className="block w-full rounded-sm px-2 py-1.5 text-left text-xs text-ink hover:bg-paper-shade"
+                        >
+                          {text}
+                        </button>
+                      ))}
+                    </PopoverContent>
+                  </Popover>
+                </div>
               </div>
               <Textarea
                 id="redpen-feedback"
@@ -883,6 +1223,59 @@ export function TeacherAssignmentsView({
                 onChange={(e) => setFeedbackInput(e.target.value)}
                 placeholder="写下鼓励与订正要点（⌘/Ctrl+Enter 快速保存，J/K 切换下一份答卷）..."
               />
+              {polishedDraft !== null ? (
+                <Paper
+                  stock="slip"
+                  edge="cut"
+                  tilt={false}
+                  seed="grading-polish-preview"
+                  data-testid="grading-polish-preview"
+                  className="space-y-2 p-3"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-hand text-xs font-bold text-ink">AI 评语润色草稿</span>
+                    <Badge variant="secondary" className="text-xs">可微调</Badge>
+                  </div>
+                  <Textarea
+                    rows={3}
+                    value={polishedDraft}
+                    onChange={(e) => setPolishedDraft(e.target.value)}
+                    className="text-xs"
+                  />
+                  <div className="flex flex-wrap items-center justify-end gap-1.5">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      data-testid="grading-polish-undo-btn"
+                      onClick={handleUndoFeedbackPolish}
+                    >
+                      <Undo2 className="size-3.5" />
+                      <span>撤销</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={polishingComment}
+                      data-testid="grading-polish-rewrite-btn"
+                      onClick={() => void handlePolishFeedback()}
+                    >
+                      <RefreshCw className="size-3.5" />
+                      <span>重写</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      data-testid="grading-polish-accept-btn"
+                      onClick={handleAcceptPolishedFeedback}
+                    >
+                      <CheckCircle2 className="size-3.5" />
+                      <span>采纳</span>
+                    </Button>
+                  </div>
+                </Paper>
+              ) : null}
             </div>
           </StickyNoteContent>
 
@@ -1242,14 +1635,173 @@ export function TeacherAssignmentsView({
               </div>
 
               <div className="grid gap-1.5">
-                <Label htmlFor="asg-desc">作业要求与题目说明</Label>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <Label htmlFor="asg-desc">作业要求与题目说明</Label>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    data-testid="assignment-ai-split-questions-btn"
+                    onClick={() => setQuestionDraftNonce((n) => n + 1)}
+                  >
+                    <Sparkles className="size-3.5 text-marker" />
+                    <span>AI 结构化拆题</span>
+                  </Button>
+                </div>
                 <Textarea
                   id="asg-desc"
                   data-testid="assignment-desc-input"
                   rows={6}
                   value={formDesc}
                   onChange={(e) => setFormDesc(e.target.value)}
-                  placeholder="填写解题步骤要求、提交格式或附带题干；也可从右侧题库/AI解析直接回填..."
+                  placeholder="填写解题步骤要求、直接粘贴多道题干点击「AI 结构化拆题」，或从右侧题库/试卷解析回填..."
+                />
+
+                {/* 原位结构化拆题草稿区 */}
+                <InlineStructuredDraftShell<StructuredQuestionDraft[]>
+                  title="AI 结构化拆题草稿"
+                  description="逐题微调题型、分值、题干与参考答案，确认后一键写入作业表单"
+                  triggerLabel="AI 结构化拆题"
+                  confirmLabel="确认写入作业"
+                  loadingLabel="正在将试卷/题干拆解为结构化题目草稿..."
+                  seed="assignment-question-split-draft"
+                  testIdPrefix="assignment-question-draft"
+                  hideTriggerWhenIdle
+                  externalTriggerNonce={questionDraftNonce}
+                  onGenerate={handleGenerateStructuredQuestionsDraft}
+                  onConfirm={handleConfirmStructuredQuestions}
+                  renderDraft={(questions, updateQuestions) => (
+                    <div className="space-y-2.5">
+                      <div className="flex items-center justify-between text-xs text-ink-muted">
+                        <span>
+                          共拆出 {questions.length} 题 · 合计{" "}
+                          {questions.reduce((acc, q) => acc + (Number(q.points) || 0), 0)} 分
+                        </span>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          onClick={() =>
+                            updateQuestions((prev) => [
+                              ...prev,
+                              {
+                                id: `q-draft-${prev.length + 1}-${Date.now()}`,
+                                type: "short_answer",
+                                points: 10,
+                                prompt: "",
+                                answerKey: "",
+                              },
+                            ])
+                          }
+                        >
+                          <Plus className="size-3.5" />
+                          <span>新增一题</span>
+                        </Button>
+                      </div>
+                      <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
+                        {questions.map((q, idx) => (
+                          <Paper
+                            key={q.id}
+                            stock="paper"
+                            edge="cut"
+                            tilt={false}
+                            seed={`q-draft-card-${idx}`}
+                            className="space-y-2 p-2.5"
+                          >
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Badge variant="outline" className="text-xs">
+                                第 {idx + 1} 题
+                              </Badge>
+                              <Select
+                                value={q.type}
+                                onValueChange={(v) =>
+                                  updateQuestions((prev) =>
+                                    prev.map((item, i) =>
+                                      i === idx
+                                        ? { ...item, type: v as StructuredQuestionType }
+                                        : item,
+                                    ),
+                                  )
+                                }
+                              >
+                                <SelectTrigger className="h-8 w-28 text-xs">
+                                  <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  {(Object.keys(QUESTION_TYPE_LABELS) as StructuredQuestionType[]).map(
+                                    (t) => (
+                                      <SelectItem key={t} value={t}>
+                                        {QUESTION_TYPE_LABELS[t]}
+                                      </SelectItem>
+                                    ),
+                                  )}
+                                </SelectContent>
+                              </Select>
+                              <div className="flex items-center gap-1">
+                                <Input
+                                  type="number"
+                                  min={1}
+                                  max={200}
+                                  value={q.points}
+                                  aria-label={`第 ${idx + 1} 题分值`}
+                                  onChange={(e) =>
+                                    updateQuestions((prev) =>
+                                      prev.map((item, i) =>
+                                        i === idx
+                                          ? { ...item, points: Math.max(1, Number(e.target.value) || 1) }
+                                          : item,
+                                      ),
+                                    )
+                                  }
+                                  className="h-8 w-16 text-right font-mono text-xs tabular-nums"
+                                />
+                                <span className="text-xs text-ink-muted">分</span>
+                              </div>
+                              {questions.length > 1 ? (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="ghost"
+                                  aria-label="移除该草稿题"
+                                  className="ml-auto h-7 px-2 text-ink-muted hover:text-red"
+                                  onClick={() =>
+                                    updateQuestions((prev) => prev.filter((_, i) => i !== idx))
+                                  }
+                                >
+                                  <Trash2 className="size-3.5" />
+                                </Button>
+                              ) : null}
+                            </div>
+                            <Textarea
+                              rows={2}
+                              value={q.prompt}
+                              placeholder="题干内容..."
+                              onChange={(e) =>
+                                updateQuestions((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx ? { ...item, prompt: e.target.value } : item,
+                                  ),
+                                )
+                              }
+                              className="text-xs"
+                            />
+                            <Input
+                              value={q.answerKey}
+                              placeholder="参考答案或评分要点（选填）"
+                              onChange={(e) =>
+                                updateQuestions((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx ? { ...item, answerKey: e.target.value } : item,
+                                  ),
+                                )
+                              }
+                              className="h-8 text-xs"
+                            />
+                          </Paper>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 />
               </div>
 
@@ -1292,32 +1844,151 @@ export function TeacherAssignmentsView({
                 </div>
               </div>
 
-              {/* 可折叠高级评分量规区域 */}
-              <div className="rounded-sm border border-line-soft bg-paper-shade/40 p-3">
-                <button
-                  type="button"
-                  data-testid="assignment-rubric-toggle"
-                  onClick={() => setRubricExpanded((prev) => !prev)}
-                  className="flex w-full items-center justify-between gap-2 text-left"
-                >
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-hand text-sm font-bold text-ink">
-                      高级评分量规（Rubric）
-                    </span>
-                    <Badge variant="outline" className="tabular-nums text-xs">
-                      {formRubric.length} 项 · 共 {rubricTotalPoints} 分
-                    </Badge>
-                  </div>
-                  <ChevronDown
-                    className={`size-4 text-ink-muted transition-transform ${rubricExpanded ? "rotate-180" : ""}`}
-                  />
-                </button>
+              {/* 可折叠高级评分量规区域 + AI 生成评分量规 */}
+              <div className="rounded-sm border border-line-soft bg-paper-shade/40 p-3 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    data-testid="assignment-rubric-toggle"
+                    onClick={() => setRubricExpanded((prev) => !prev)}
+                    className="flex flex-1 items-center justify-between gap-2 text-left"
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-hand text-sm font-bold text-ink">
+                        高级评分量规（Rubric）
+                      </span>
+                      <Badge variant="outline" className="tabular-nums text-xs">
+                        {formRubric.length} 项 · 共 {rubricTotalPoints} 分
+                      </Badge>
+                    </div>
+                    <ChevronDown
+                      className={`size-4 text-ink-muted transition-transform ${rubricExpanded ? "rotate-180" : ""}`}
+                    />
+                  </button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    data-testid="assignment-ai-rubric-btn"
+                    onClick={() => {
+                      setRubricExpanded(true);
+                      setRubricDraftNonce((n) => n + 1);
+                    }}
+                  >
+                    <Sparkles className="size-3.5 text-marker" />
+                    <span>AI 生成评分量规</span>
+                  </Button>
+                </div>
+
+                <InlineStructuredDraftShell<AssignmentRubricItem[]>
+                  title="AI 评分量规（Rubric）草稿"
+                  description="可微调各评分维度、分值与细则，确认后直接填充至下方量规"
+                  triggerLabel="AI 生成评分量规"
+                  confirmLabel="确认填充量规"
+                  loadingLabel="正在结合学科与题干生成评分量规草稿..."
+                  seed="assignment-rubric-draft"
+                  testIdPrefix="assignment-rubric-draft"
+                  hideTriggerWhenIdle
+                  externalTriggerNonce={rubricDraftNonce}
+                  onGenerate={handleGenerateRubricDraft}
+                  onConfirm={handleConfirmRubricDraft}
+                  renderDraft={(items, updateItems) => (
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between text-xs text-ink-muted">
+                        <span>
+                          合计 {items.reduce((sum, r) => sum + (Number(r.maxPoints) || 0), 0)} 分（目标满分 {formMaxScore || 100}）
+                        </span>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          onClick={() =>
+                            updateItems((prev) => [
+                              ...prev,
+                              { criterion: `维度 ${prev.length + 1}`, maxPoints: 20, description: "" },
+                            ])
+                          }
+                        >
+                          <Plus className="size-3.5" />
+                          <span>加一项</span>
+                        </Button>
+                      </div>
+                      {items.map((item, idx) => (
+                        <Paper
+                          key={`rubric-draft-${idx}`}
+                          stock="paper"
+                          edge="cut"
+                          tilt={false}
+                          seed={`rubric-draft-item-${idx}`}
+                          className="space-y-1.5 p-2.5"
+                        >
+                          <div className="flex items-center gap-2">
+                            <Input
+                              value={item.criterion}
+                              placeholder="评分维度名称"
+                              onChange={(e) =>
+                                updateItems((prev) =>
+                                  prev.map((r, i) =>
+                                    i === idx ? { ...r, criterion: e.target.value } : r,
+                                  ),
+                                )
+                              }
+                              className="h-8 flex-1 text-xs"
+                            />
+                            <Input
+                              type="number"
+                              min={1}
+                              max={200}
+                              value={item.maxPoints}
+                              onChange={(e) =>
+                                updateItems((prev) =>
+                                  prev.map((r, i) =>
+                                    i === idx
+                                      ? { ...r, maxPoints: Math.max(1, Number(e.target.value) || 1) }
+                                      : r,
+                                  ),
+                                )
+                              }
+                              className="h-8 w-20 text-right font-mono text-xs tabular-nums"
+                            />
+                            {items.length > 1 ? (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                aria-label="移除该维度草稿"
+                                className="h-7 px-2 text-ink-muted hover:text-red"
+                                onClick={() =>
+                                  updateItems((prev) => prev.filter((_, i) => i !== idx))
+                                }
+                              >
+                                <Trash2 className="size-3.5" />
+                              </Button>
+                            ) : null}
+                          </div>
+                          <Input
+                            value={item.description}
+                            placeholder="评分细则说明..."
+                            onChange={(e) =>
+                              updateItems((prev) =>
+                                prev.map((r, i) =>
+                                  i === idx ? { ...r, description: e.target.value } : r,
+                                ),
+                              )
+                            }
+                            className="h-8 text-xs"
+                          />
+                        </Paper>
+                      ))}
+                    </div>
+                  )}
+                />
 
                 <Collapsible open={rubricExpanded} onOpenChange={setRubricExpanded}>
-                  <CollapsibleContent className="mt-3 space-y-2 border-t border-line-soft pt-3">
+                  <CollapsibleContent className="mt-1 space-y-2 border-t border-line-soft pt-3">
                     <div className="flex items-center justify-between">
                       <span className="text-xs text-ink-muted">
-                        自定义各维度名称与分值，批改时支持逐项打分
+                        自定义各维度名称、分值与评分细则，批改时支持逐项打分
                       </span>
                       <Button
                         type="button"
@@ -1335,44 +2006,58 @@ export function TeacherAssignmentsView({
                       </Button>
                     </div>
                     {formRubric.map((r, idx) => (
-                      <div key={`${r.criterion}-${idx}`} className="flex items-center gap-2">
-                        <Input
-                          value={r.criterion}
-                          onChange={(e) =>
-                            setFormRubric((prev) =>
-                              prev.map((item, i) =>
-                                i === idx ? { ...item, criterion: e.target.value } : item,
-                              ),
-                            )
-                          }
-                          className="flex-1"
-                        />
-                        <Input
-                          type="number"
-                          value={r.maxPoints}
-                          onChange={(e) =>
-                            setFormRubric((prev) =>
-                              prev.map((item, i) =>
-                                i === idx ? { ...item, maxPoints: Number(e.target.value) || 0 } : item,
-                              ),
-                            )
-                          }
-                          className="w-20 tabular-nums"
-                        />
-                        {formRubric.length > 1 ? (
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="ghost"
-                            aria-label="移除评分维度"
-                            className="px-2 text-ink-muted hover:text-red"
-                            onClick={() =>
-                              setFormRubric((prev) => prev.filter((_, i) => i !== idx))
+                      <div key={`${r.criterion}-${idx}`} className="space-y-1.5 rounded-sm border border-line-soft/60 bg-paper/60 p-2">
+                        <div className="flex items-center gap-2">
+                          <Input
+                            value={r.criterion}
+                            onChange={(e) =>
+                              setFormRubric((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx ? { ...item, criterion: e.target.value } : item,
+                                ),
+                              )
                             }
-                          >
-                            <Trash2 className="size-3.5" />
-                          </Button>
-                        ) : null}
+                            className="flex-1"
+                          />
+                          <Input
+                            type="number"
+                            value={r.maxPoints}
+                            onChange={(e) =>
+                              setFormRubric((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx ? { ...item, maxPoints: Number(e.target.value) || 0 } : item,
+                                ),
+                              )
+                            }
+                            className="w-20 tabular-nums"
+                          />
+                          {formRubric.length > 1 ? (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              aria-label="移除评分维度"
+                              className="px-2 text-ink-muted hover:text-red"
+                              onClick={() =>
+                                setFormRubric((prev) => prev.filter((_, i) => i !== idx))
+                              }
+                            >
+                              <Trash2 className="size-3.5" />
+                            </Button>
+                          ) : null}
+                        </div>
+                        <Input
+                          value={r.description}
+                          placeholder="评分细则（选填）"
+                          onChange={(e) =>
+                            setFormRubric((prev) =>
+                              prev.map((item, i) =>
+                                i === idx ? { ...item, description: e.target.value } : item,
+                              ),
+                            )
+                          }
+                          className="h-8 text-xs"
+                        />
                       </div>
                     ))}
                   </CollapsibleContent>
@@ -1485,7 +2170,7 @@ export function TeacherAssignmentsView({
               </Paper>
             ) : null}
 
-            {/* 右侧内置插槽：AI 试卷解析 */}
+            {/* 右侧内置插槽：AI 试卷解析与粘贴拆题 */}
             {drawerSlot === "exam" ? (
               <Paper
                 stock="slip"
@@ -1496,15 +2181,15 @@ export function TeacherAssignmentsView({
                 className="flex flex-col gap-3 p-4 lg:col-span-5"
               >
                 <div>
-                  <p className="font-hand text-base font-bold text-ink">AI 试卷解析导入</p>
+                  <p className="font-hand text-base font-bold text-ink">AI 试卷解析与结构化拆题</p>
                   <p className="text-xs text-ink-muted">
-                    上传试卷图片、PDF 或 Word 文档，解析结果将直接回填至左侧标题与作业说明，无需切换窗口。
+                    上传试卷文件或直接粘贴题干，AI 将在左侧编辑区生成可逐题微调的结构化草稿，确认后一键写入。
                   </p>
                 </div>
 
                 <div className="space-y-2 rounded-sm border border-line-soft bg-paper/75 p-3">
                   <Label htmlFor="asg-exam-file" className="text-xs">
-                    选择试卷文件（PDF / Word / 图片）
+                    方式一：上传试卷文件（PDF / Word / 图片）
                   </Label>
                   <Input
                     id="asg-exam-file"
@@ -1517,15 +2202,30 @@ export function TeacherAssignmentsView({
                   ) : null}
                 </div>
 
+                <div className="space-y-2 rounded-sm border border-line-soft bg-paper/75 p-3">
+                  <Label htmlFor="asg-exam-paste" className="text-xs">
+                    方式二：粘贴原始题干文本
+                  </Label>
+                  <Textarea
+                    id="asg-exam-paste"
+                    rows={5}
+                    value={examPasteText}
+                    data-testid="assignment-exam-paste-input"
+                    onChange={(e) => setExamPasteText(e.target.value)}
+                    placeholder="例如：1. 已知二次函数 y=x^2-4x+3，求顶点坐标（10分）&#10;2. 解方程 x^2-5x+6=0（10分）"
+                    className="text-xs"
+                  />
+                </div>
+
                 <Button
                   type="button"
                   size="sm"
                   data-testid="assignment-exam-parse-btn"
-                  disabled={!examFile || parsingExam}
-                  onClick={() => void handleParseExam()}
+                  disabled={!examFile && !examPasteText.trim()}
+                  onClick={() => setQuestionDraftNonce((n) => n + 1)}
                 >
                   <Sparkles className="size-3.5" />
-                  <span>{parsingExam ? "AI 解析中..." : "开始解析并回填"}</span>
+                  <span>AI 结构化拆题</span>
                 </Button>
               </Paper>
             ) : null}

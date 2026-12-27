@@ -6,6 +6,7 @@ import {
   ChevronUp,
   Edit3,
   Filter,
+  Lock,
   Plus,
   RotateCcw,
   Sparkles,
@@ -86,6 +87,15 @@ import {
   type StudentTabId,
   type TutorLaunchContext,
 } from "./shared";
+import { useGlobalAssistant } from "@/features/agent/GlobalAssistantContext";
+import { InlineStructuredDraftShell } from "@/features/agent/InlineStructuredDraftShell";
+import {
+  formatMistakeDiagnosisForRecord,
+  MISTAKE_ERROR_TYPE_OPTIONS,
+  parseMistakeDiagnosisDraft,
+  requestStructuredAIDraft,
+  type MistakeDiagnosisDraft,
+} from "@/features/agent/structuredDraftParsers";
 
 const StudentKnowledgeGraphView = lazy(() =>
   import("./StudentKnowledgeGraphView").then((m) => ({
@@ -97,6 +107,7 @@ export interface StudentMistakesViewProps {
   userId?: string | null;
   studentId?: string | null;
   studentName?: string | null;
+  isExamLocked?: boolean;
   initialMode?: "catalog" | "review" | "knowledge";
   onClearInitialMode?: () => void;
   onLaunchTutor?: (ctx: TutorLaunchContext) => void;
@@ -329,11 +340,16 @@ const RATING_META: Array<{
 ];
 
 export function StudentMistakesView({
+  userId,
+  studentId,
+  isExamLocked,
   initialMode,
   onClearInitialMode,
   onLaunchTutor,
 }: StudentMistakesViewProps) {
   const { guardWrite } = useStudentSandboxWriteGuard();
+  const { context: assistantContext } = useGlobalAssistant();
+  const effectiveExamLocked = Boolean(isExamLocked ?? assistantContext.isExamLocked);
   const [mode, setMode] = useState<"catalog" | "review" | "knowledge">(initialMode ?? "catalog");
   const [loading, setLoading] = useState(true);
   const [mistakes, setMistakes] = useState<MistakeNotebookItem[]>([]);
@@ -368,6 +384,9 @@ export function StudentMistakesView({
   const [savingInlineNote, setSavingInlineNote] = useState(false);
   const cancelInlineNoteRef = useRef(false);
   const savingInlineNoteRef = useRef(false);
+
+  // Inline AI mistake diagnosis trigger state per card
+  const [diagnoseNonceMap, setDiagnoseNonceMap] = useState<Record<string, number>>({});
 
   // Form fields
   const [formSubject, setFormSubject] = useState("数学");
@@ -689,6 +708,169 @@ export function StudentMistakesView({
     }
   };
 
+  const requestMistakeDiagnosisDraft = async (
+    params: {
+      subject: string;
+      knowledgePoint: string;
+      questionText: string;
+      studentAnswer: string;
+      correctAnswer: string;
+    },
+    helpers: { signal: AbortSignal; setProgressText: (text: string) => void },
+  ): Promise<MistakeDiagnosisDraft> => {
+    if (effectiveExamLocked) {
+      throw new Error("考试锁定期间已暂停 AI 错因诊断功能，交卷后自动恢复。");
+    }
+    if (!guardWrite("生成 AI 错因诊断草稿")) {
+      throw new Error("当前为体验沙盒模式，请登录后使用 AI 错因诊断");
+    }
+    return requestStructuredAIDraft<MistakeDiagnosisDraft>({
+      role: "student",
+      activeTab: "mistakes",
+      tabLabel: "错题本错因诊断",
+      userId,
+      studentId,
+      signal: helpers.signal,
+      onProgress: helpers.setProgressText,
+      systemPrompt:
+        '你是中学学科诊断助教。请针对学生的错题直接输出结构化错因诊断 JSON，不要寒暄或展开对话。严格返回 JSON：{"errorType":"概念混淆|计算疏漏|审题偏差|思路断层|表达不规范","rootCause":"80字以内的根因剖析","knowledgeTags":["核心知识点1","核心知识点2"],"reviewSuggestions":"具体可执行的复习与变式练习建议"}。',
+      userPrompt: `学科：${params.subject || "综合"}\n知识点：${params.knowledgePoint || "未标注"}\n原题题干：${params.questionText}\n当时作答：${params.studentAnswer || "未填写"}\n参考正解：${params.correctAnswer || "未填写"}`,
+      parse: (raw) =>
+        parseMistakeDiagnosisDraft(raw, {
+          subject: params.subject,
+          knowledgePoint: params.knowledgePoint,
+          questionText: params.questionText,
+        }),
+    });
+  };
+
+  const handleConfirmCardDiagnosis = async (
+    item: MistakeNotebookItem,
+    draft: MistakeDiagnosisDraft,
+  ) => {
+    if (!guardWrite("确认保存错因诊断")) return;
+    const formatted = formatMistakeDiagnosisForRecord(draft);
+    const mergedNotes = formatted.notes || item.notes;
+    const res = await updateStudentMistake(item.id, {
+      errorReason: formatted.errorReason,
+      notes: mergedNotes,
+      ...(formatted.knowledgePoint && !item.knowledgePoint.trim()
+        ? { knowledgePoint: formatted.knowledgePoint }
+        : {}),
+    });
+    setMistakes((prev) => prev.map((m) => (m.id === item.id ? res.mistake : m)));
+    setDueQueue((prev) => prev.map((m) => (m.id === item.id ? res.mistake : m)));
+    toast.success("已将错因诊断保存至该错题记录");
+  };
+
+  const handleConfirmDialogDiagnosis = (draft: MistakeDiagnosisDraft) => {
+    const formatted = formatMistakeDiagnosisForRecord(draft);
+    setFormErrorReason(formatted.errorReason);
+    if (formatted.notes) {
+      setFormNotes(formatted.notes);
+    }
+    if (formatted.knowledgePoint && !formKnowledgePoint.trim()) {
+      setFormKnowledgePoint(formatted.knowledgePoint);
+    }
+    toast.success("已将错因诊断草稿填入表单，点击「保存错题卡」即可落库");
+  };
+
+  const renderDiagnosisDraftEditor = (
+    draft: MistakeDiagnosisDraft,
+    updateDraft: (
+      updater: MistakeDiagnosisDraft | ((prev: MistakeDiagnosisDraft) => MistakeDiagnosisDraft),
+    ) => void,
+    idPrefix: string,
+  ) => (
+    <div className="space-y-2.5 text-xs">
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+        <div className="space-y-1">
+          <Label htmlFor={`${idPrefix}-error-type`} className="text-xs font-bold text-ink">
+            错误类型
+          </Label>
+          <Select
+            value={
+              MISTAKE_ERROR_TYPE_OPTIONS.includes(
+                draft.errorType as (typeof MISTAKE_ERROR_TYPE_OPTIONS)[number],
+              )
+                ? draft.errorType
+                : "思路断层"
+            }
+            onValueChange={(v) => updateDraft((prev) => ({ ...prev, errorType: v }))}
+          >
+            <SelectTrigger id={`${idPrefix}-error-type`} className="h-8 text-xs">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {MISTAKE_ERROR_TYPE_OPTIONS.map((opt) => (
+                <SelectItem key={opt} value={opt}>
+                  {opt}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+
+        <div className="space-y-1">
+          <Label htmlFor={`${idPrefix}-tags`} className="text-xs font-bold text-ink">
+            知识点标签（顿号或逗号分隔）
+          </Label>
+          <Input
+            id={`${idPrefix}-tags`}
+            value={draft.knowledgeTags.join("、")}
+            onChange={(e) => {
+              const tags = e.target.value
+                .split(/[、，,]+/)
+                .map((t) => t.trim())
+                .filter(Boolean);
+              updateDraft((prev) => ({ ...prev, knowledgeTags: tags }));
+            }}
+            className="h-8 text-xs"
+            placeholder="例如：二次函数、配方法"
+          />
+        </div>
+      </div>
+
+      {draft.knowledgeTags.length > 0 ? (
+        <div className="flex flex-wrap gap-1.5">
+          {draft.knowledgeTags.map((tag, idx) => (
+            <Badge key={`${tag}-${idx}`} variant="secondary" className="text-xs">
+              #{tag}
+            </Badge>
+          ))}
+        </div>
+      ) : null}
+
+      <div className="space-y-1">
+        <Label htmlFor={`${idPrefix}-root-cause`} className="text-xs font-bold text-ink">
+          根因剖析
+        </Label>
+        <Textarea
+          id={`${idPrefix}-root-cause`}
+          rows={2}
+          value={draft.rootCause}
+          onChange={(e) => updateDraft((prev) => ({ ...prev, rootCause: e.target.value }))}
+          className="text-xs"
+        />
+      </div>
+
+      <div className="space-y-1">
+        <Label htmlFor={`${idPrefix}-review`} className="text-xs font-bold text-ink">
+          复习与变式建议
+        </Label>
+        <Textarea
+          id={`${idPrefix}-review`}
+          rows={2}
+          value={draft.reviewSuggestions}
+          onChange={(e) =>
+            updateDraft((prev) => ({ ...prev, reviewSuggestions: e.target.value }))
+          }
+          className="text-xs"
+        />
+      </div>
+    </div>
+  );
+
   const handleConfirmDelete = async () => {
     if (!deleteTarget) return;
     if (!guardWrite("删除错题记录")) {
@@ -1009,10 +1191,66 @@ export function StudentMistakesView({
                       <p className="text-xs text-ink-muted">
                         下次复习：{formatShortDate(item.dueAt || item.fsrs?.dueAt)}
                       </p>
+
+                      {/* 原位 AI 错因诊断结构化草稿区（无聊天气泡） */}
+                      <InlineStructuredDraftShell<MistakeDiagnosisDraft>
+                        title="AI 错因诊断草稿"
+                        description="微调错误类型、根因剖析、知识点标签与复习建议，确认后直接写入本条错题记录"
+                        triggerLabel="AI 错因诊断"
+                        confirmLabel="确认保存诊断"
+                        loadingLabel="正在原位剖析错因与薄弱知识点..."
+                        examLocked={effectiveExamLocked}
+                        examLockedHint="考试锁定期间已暂停 AI 错因诊断"
+                        seed={`mistake-diagnosis-card-${item.id}`}
+                        testIdPrefix={`mistake-diagnosis-${item.id}`}
+                        hideTriggerWhenIdle
+                        externalTriggerNonce={diagnoseNonceMap[item.id] ?? 0}
+                        onGenerate={(helpers) =>
+                          requestMistakeDiagnosisDraft(
+                            {
+                              subject: item.subject,
+                              knowledgePoint: item.knowledgePoint,
+                              questionText: item.questionText,
+                              studentAnswer: item.studentAnswer,
+                              correctAnswer: item.correctAnswer,
+                            },
+                            helpers,
+                          )
+                        }
+                        onConfirm={(draft) => handleConfirmCardDiagnosis(item, draft)}
+                        renderDraft={(draft, updateDraft) =>
+                          renderDiagnosisDraftEditor(draft, updateDraft, `card-diag-${item.id}`)
+                        }
+                      />
                     </IndexCardContent>
 
                     <IndexCardFooter className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-1.5">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={effectiveExamLocked}
+                          data-testid={`mistake-ai-diagnose-btn-${item.id}`}
+                          title={
+                            effectiveExamLocked
+                              ? "考试锁定期间已暂停 AI 错因诊断"
+                              : "原位生成结构化错因诊断草稿"
+                          }
+                          onClick={() =>
+                            setDiagnoseNonceMap((prev) => ({
+                              ...prev,
+                              [item.id]: (prev[item.id] ?? 0) + 1,
+                            }))
+                          }
+                        >
+                          {effectiveExamLocked ? (
+                            <Lock className="size-3.5 text-ink-muted" />
+                          ) : (
+                            <Sparkles className="size-3.5 text-marker" />
+                          )}
+                          <span>AI 错因诊断</span>
+                        </Button>
                         <Button
                           type="button"
                           size="sm"
@@ -1424,8 +1662,38 @@ export function StudentMistakesView({
               </div>
             </div>
 
-            <div className="space-y-1.5">
-              <Label htmlFor="mistake-reason">错因分析</Label>
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Label htmlFor="mistake-reason">错因分析</Label>
+                <InlineStructuredDraftShell<MistakeDiagnosisDraft>
+                  title="AI 错因诊断草稿"
+                  description="微调后点击确认，直接填入错因分析与避坑反思笔记"
+                  triggerLabel="AI 错因诊断"
+                  confirmLabel="确认填入表单"
+                  loadingLabel="正在剖析错因与知识点标签..."
+                  disabled={!formQuestionText.trim()}
+                  examLocked={effectiveExamLocked}
+                  examLockedHint="考试锁定期间已暂停 AI 错因诊断"
+                  seed="mistake-dialog-diagnosis"
+                  testIdPrefix="mistake-dialog-diagnosis"
+                  onGenerate={(helpers) =>
+                    requestMistakeDiagnosisDraft(
+                      {
+                        subject: formSubject,
+                        knowledgePoint: formKnowledgePoint,
+                        questionText: formQuestionText,
+                        studentAnswer: formStudentAnswer,
+                        correctAnswer: formCorrectAnswer,
+                      },
+                      helpers,
+                    )
+                  }
+                  onConfirm={handleConfirmDialogDiagnosis}
+                  renderDraft={(draft, updateDraft) =>
+                    renderDiagnosisDraftEditor(draft, updateDraft, "dialog-diag")
+                  }
+                />
+              </div>
               <Input
                 id="mistake-reason"
                 value={formErrorReason}
