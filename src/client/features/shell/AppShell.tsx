@@ -118,6 +118,15 @@ export function shouldShowTopbarStaffControls(
   return role === "teacher" || userRole === "admin";
 }
 
+export function isShellNavItemActive(item: ShellNavItem, activeTab: string): boolean {
+  if (item.id === activeTab) return true;
+  return Array.isArray(item.matchTabs) && item.matchTabs.includes(activeTab);
+}
+
+const SECONDARY_TAB_LABELS: Record<string, string> = {
+  gradebook: "教务成绩册",
+};
+
 function getInitials(name: string): string {
   const trimmed = name.trim();
   if (!trimmed) return "U";
@@ -192,7 +201,11 @@ function AppShellInner({
     return () => window.removeEventListener(OPEN_AI_SETTINGS_EVENT, handleOpenAISettings);
   }, []);
 
-  const activeNav = navItems.find((item) => item.id === activeTab) ?? navItems[0];
+  const primaryNavItems = navItems.filter((item) => item.group !== "admin");
+  const adminNavItems = navItems.filter((item) => item.group === "admin");
+  const activeNav =
+    navItems.find((item) => isShellNavItemActive(item, activeTab)) ?? navItems[0];
+  const headerTitle = SECONDARY_TAB_LABELS[activeTab] ?? activeNav?.label ?? ROLE_LABELS[role];
 
   return (
     <TooltipProvider>
@@ -232,10 +245,10 @@ function AppShellInner({
                   data-role={role}
                 >
                   <SidebarMenu>
-                    {navItems.map((item) => (
+                    {primaryNavItems.map((item) => (
                       <SidebarMenuItem key={item.id}>
                         <SidebarMenuButton
-                          isActive={activeTab === item.id}
+                          isActive={isShellNavItemActive(item, activeTab)}
                           tooltip={item.label}
                           data-testid={`nav-item-${role}-${item.id}`}
                           data-nav-id={item.id}
@@ -253,6 +266,38 @@ function AppShellInner({
                 </nav>
               </SidebarGroupContent>
             </SidebarGroup>
+
+            {adminNavItems.length > 0 ? (
+              <>
+                <SidebarSeparator />
+                <SidebarGroup data-testid="app-shell-admin-nav-group">
+                  <SidebarGroupLabel>管理员运维台</SidebarGroupLabel>
+                  <SidebarGroupContent>
+                    <nav aria-label="管理员运维导航" data-testid="app-shell-admin-nav">
+                      <SidebarMenu>
+                        {adminNavItems.map((item) => (
+                          <SidebarMenuItem key={item.id}>
+                            <SidebarMenuButton
+                              isActive={isShellNavItemActive(item, activeTab)}
+                              tooltip={item.label}
+                              data-testid={`nav-item-admin-${item.id}`}
+                              data-nav-id={item.id}
+                              onClick={() => onSelectTab(item.id)}
+                            >
+                              {item.icon}
+                              <span>{item.label}</span>
+                            </SidebarMenuButton>
+                            {item.badge && item.badge > 0 ? (
+                              <SidebarMenuBadge>{item.badge}</SidebarMenuBadge>
+                            ) : null}
+                          </SidebarMenuItem>
+                        ))}
+                      </SidebarMenu>
+                    </nav>
+                  </SidebarGroupContent>
+                </SidebarGroup>
+              </>
+            ) : null}
           </SidebarContent>
 
           <SidebarFooter className="p-2">
@@ -399,7 +444,7 @@ function AppShellInner({
                 <Separator orientation="vertical" className="h-5" />
                 <div className="min-w-0">
                   <h1 className="truncate font-hand text-lg font-bold text-ink">
-                    {activeNav?.label ?? ROLE_LABELS[role]}
+                    {headerTitle}
                   </h1>
                 </div>
                 <Stamp
@@ -632,8 +677,10 @@ function AppShellInner({
 }
 
 export function AppShell(props: AppShellProps) {
-  const activeNav = props.navItems.find((item) => item.id === props.activeTab) ?? props.navItems[0];
-  const sectionLabel = activeNav?.label ?? ROLE_LABELS[props.role];
+  const activeNav =
+    props.navItems.find((item) => isShellNavItemActive(item, props.activeTab)) ?? props.navItems[0];
+  const sectionLabel =
+    SECONDARY_TAB_LABELS[props.activeTab] ?? activeNav?.label ?? ROLE_LABELS[props.role];
 
   return (
     <GlobalAssistantProvider

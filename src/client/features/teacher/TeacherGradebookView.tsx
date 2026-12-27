@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Download, Loader2, Send, Upload } from "lucide-react";
+import { Download, FilePenLine, Loader2, Send, Upload } from "lucide-react";
 import type {
   GradebookResponse,
   GradebookStudentRow,
@@ -58,7 +58,6 @@ import {
 import { Tally } from "@/components/ui/tally";
 import { Textarea } from "@/components/ui/textarea";
 import {
-  ClassContextBar,
   LooseleafSectionSkeleton,
   useSandboxWriteGuard,
   type TeacherTabId,
@@ -70,6 +69,7 @@ export interface TeacherGradebookViewProps {
   onSelectClassId: (classId: string) => void;
   currentUserId?: string;
   onNavigateTab?: (tab: TeacherTabId) => void;
+  onOpenGradingCell?: (assignmentId: string, studentId: string, classId?: string) => void;
   onRefreshWorkspace?: () => void;
 }
 
@@ -339,7 +339,7 @@ const CHART_CONFIG: ChartConfig = {
 export function TeacherGradebookView({
   classes,
   selectedClassId,
-  onSelectClassId,
+  onOpenGradingCell,
 }: TeacherGradebookViewProps) {
   const { guardWrite } = useSandboxWriteGuard();
   const activeClass = useMemo(
@@ -579,27 +579,20 @@ export function TeacherGradebookView({
 
   return (
     <div className="flex flex-col gap-6">
-      <ClassContextBar
-        classes={classes}
-        selectedClassId={selectedClassId}
-        onSelectClassId={onSelectClassId}
-        extra={
-          <>
-            <Button type="button" size="sm" variant="outline" onClick={() => setCsvOpen(true)}>
-              <Upload className="size-4" />
-              <span>CSV 导入</span>
-            </Button>
-            <Button type="button" size="sm" variant="outline" onClick={handleExportCsv}>
-              <Download className="size-4" />
-              <span>导出成绩册</span>
-            </Button>
-            <Button type="button" size="sm" onClick={() => setReleaseDialogOpen(true)}>
-              <Send className="size-4" />
-              <span>一键发布草稿成绩</span>
-            </Button>
-          </>
-        }
-      />
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <Button type="button" size="sm" variant="outline" onClick={() => setCsvOpen(true)}>
+          <Upload className="size-4" />
+          <span>CSV 导入</span>
+        </Button>
+        <Button type="button" size="sm" variant="outline" onClick={handleExportCsv}>
+          <Download className="size-4" />
+          <span>导出成绩册</span>
+        </Button>
+        <Button type="button" size="sm" onClick={() => setReleaseDialogOpen(true)}>
+          <Send className="size-4" />
+          <span>一键发布草稿成绩</span>
+        </Button>
+      </div>
 
       {/* 教务账本主纸页 + 粘性首列成绩矩阵 */}
       <Paper stock="ledger" rules="ledger" seed="gradebook-ledger" className="p-5">
@@ -706,45 +699,61 @@ export function TeacherGradebookView({
                                 className="mx-auto h-7 w-16 text-center font-mono text-xs tabular-nums"
                               />
                             ) : (
-                              <button
-                                type="button"
-                                aria-busy={isSaving}
-                                onClick={() => {
-                                  skipBlurCommitRef.current = false;
-                                  setEditingCell({
-                                    studentId: stu.studentId,
-                                    assignmentId: asg.id,
-                                    value:
-                                      cell?.status === "excused"
-                                        ? "EX"
-                                        : cell?.score !== null && cell?.score !== undefined
-                                          ? String(cell.score)
-                                          : "",
-                                  });
-                                }}
-                                className={`inline-flex min-w-14 items-center justify-center gap-1 rounded-sm px-2 py-1 text-sm hover:bg-paper-shade ${
-                                  isSaving ? "opacity-80" : ""
-                                }`}
-                              >
-                                {cell?.status === "excused" ? (
-                                  <Stamp text="EX" shape="rect" ink="ink-you" w={36} h={20} seed={`ex-${stu.studentId}-${asg.id}`} />
-                                ) : cell?.score !== null && cell?.score !== undefined ? (
-                                  <>
-                                    <span className="font-mono font-bold text-ink">{cell.score}</span>
-                                    {cell.isDraftGrade ? (
-                                      <Stamp text="草稿" shape="rect" ink="red" w={38} h={18} seed={`dr-${stu.studentId}-${asg.id}`} />
-                                    ) : null}
-                                  </>
-                                ) : (
-                                  <span className="text-ink-muted">--</span>
-                                )}
-                                {isSaving ? (
-                                  <Loader2
-                                    className="size-3 animate-spin text-ink-muted"
-                                    aria-label="单元格保存中"
-                                  />
+                              <div className="inline-flex items-center justify-center gap-0.5">
+                                <button
+                                  type="button"
+                                  aria-busy={isSaving}
+                                  onClick={() => {
+                                    skipBlurCommitRef.current = false;
+                                    setEditingCell({
+                                      studentId: stu.studentId,
+                                      assignmentId: asg.id,
+                                      value:
+                                        cell?.status === "excused"
+                                          ? "EX"
+                                          : cell?.score !== null && cell?.score !== undefined
+                                            ? String(cell.score)
+                                            : "",
+                                    });
+                                  }}
+                                  className={`inline-flex min-w-12 items-center justify-center gap-1 rounded-sm px-2 py-1 text-sm hover:bg-paper-shade ${
+                                    isSaving ? "opacity-80" : ""
+                                  }`}
+                                >
+                                  {cell?.status === "excused" ? (
+                                    <Stamp text="EX" shape="rect" ink="ink-you" w={36} h={20} seed={`ex-${stu.studentId}-${asg.id}`} />
+                                  ) : cell?.score !== null && cell?.score !== undefined ? (
+                                    <>
+                                      <span className="font-mono font-bold text-ink">{cell.score}</span>
+                                      {cell.isDraftGrade ? (
+                                        <Stamp text="草稿" shape="rect" ink="red" w={38} h={18} seed={`dr-${stu.studentId}-${asg.id}`} />
+                                      ) : null}
+                                    </>
+                                  ) : (
+                                    <span className="text-ink-muted">--</span>
+                                  )}
+                                  {isSaving ? (
+                                    <Loader2
+                                      className="size-3 animate-spin text-ink-muted"
+                                      aria-label="单元格保存中"
+                                    />
+                                  ) : null}
+                                </button>
+                                {onOpenGradingCell ? (
+                                  <button
+                                    type="button"
+                                    title="查看并红笔批改该生答卷"
+                                    aria-label={`查看 ${stu.displayName} 的《${asg.titleZh}》批改卷面`}
+                                    data-testid={`gradebook-open-paper-${stu.studentId}-${asg.id}`}
+                                    onClick={() =>
+                                      onOpenGradingCell(asg.id, stu.studentId, activeClass?.id)
+                                    }
+                                    className="rounded-sm p-1 text-ink-muted hover:bg-paper-shade hover:text-red"
+                                  >
+                                    <FilePenLine className="size-3.5" />
+                                  </button>
                                 ) : null}
-                              </button>
+                              </div>
                             )}
                           </TableCell>
                         );

@@ -37,10 +37,10 @@ describe("Wave 57B：学生端导航收口（保留专项苏格拉底导学空�
     expect(navIds).not.toContain("knowledge-graph");
     expect(navIds).toContain("tutor");
 
-    // 教师端与家长端导航入口保持不变
+    // 教师端核心入口与家长端导航入口保持完整
     expect(appSrc).toContain('id: "classes"');
     expect(appSrc).toContain('id: "lesson-prep"');
-    expect(appSrc).toContain('id: "gradebook"');
+    expect(appSrc).toContain('matchTabs: ["assignments", "gradebook"]');
     expect(appSrc).toContain('id: "weekly-report"');
     expect(appSrc).toContain('id: "messages"');
   });

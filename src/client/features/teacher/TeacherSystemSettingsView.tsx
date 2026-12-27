@@ -1618,7 +1618,7 @@ export function TeacherSystemSettingsView({
 
         {/* BYOK 与学校 AI 配置 */}
         <TabsContent value="ai-settings" className="mt-4">
-          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+          <div className={isAdmin ? "grid grid-cols-1 gap-6 lg:grid-cols-2" : "max-w-2xl"}>
             <Paper
               stock="paper"
               seed="byok-personal-paper"
@@ -1687,74 +1687,73 @@ export function TeacherSystemSettingsView({
               </div>
             </Paper>
 
-            <Paper stock="paper" seed="school-ai-paper" className="space-y-4 p-5">
-              <div className="flex items-center justify-between">
-                <h3 className="flex items-center gap-1.5 font-hand text-lg font-bold text-ink">
-                  <ShieldAlert className="size-5 text-marker" />
-                  <span>学校级 AI 引擎配置</span>
-                </h3>
-                <Badge variant={schoolAI?.configured ? "secondary" : "outline"}>
-                  {schoolAI?.configured ? `已配置 (${schoolAI.keyHint || "加密"})` : "未配置"}
-                </Badge>
-              </div>
+            {isAdmin ? (
+              <Paper
+                stock="paper"
+                seed="school-ai-paper"
+                data-testid="admin-school-ai-card"
+                className="space-y-4 p-5"
+              >
+                <div className="flex items-center justify-between">
+                  <h3 className="flex items-center gap-1.5 font-hand text-lg font-bold text-ink">
+                    <ShieldAlert className="size-5 text-marker" />
+                    <span>学校级 AI 引擎配置</span>
+                  </h3>
+                  <Badge variant={schoolAI?.configured ? "secondary" : "outline"}>
+                    {schoolAI?.configured ? `已配置 (${schoolAI.keyHint || "加密"})` : "未配置"}
+                  </Badge>
+                </div>
 
-              {!isAdmin ? (
-                <p className="text-sm leading-relaxed text-ink-muted">
-                  学校级统一 AI 密钥由校级管理员在后端加密维护；您可在左侧配置个人 BYOK 密钥，或直接使用学校分配的默认教学配额。
-                </p>
-              ) : (
-                <>
-                  <div className="grid gap-3">
-                    <div className="grid gap-1.5">
-                      <Label>学校默认提供商</Label>
-                      <Select
-                        value={schoolProvider}
-                        onValueChange={(v) => setSchoolProvider(v as Exclude<AIProviderId, "mock">)}
-                      >
-                        <SelectTrigger>
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {PROVIDERS.map((p) => (
-                            <SelectItem key={p.id} value={p.id}>{p.label}</SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
-                    <div className="grid gap-1.5">
-                      <Label htmlFor="sch-model">默认模型</Label>
-                      <Input id="sch-model" value={schoolModel} onChange={(e) => setSchoolModel(e.target.value)} />
-                    </div>
-                    <div className="grid gap-1.5">
-                      <Label htmlFor="sch-key">新 API Key（后端 AES 加密存储）</Label>
-                      <Input
-                        id="sch-key"
-                        type="password"
-                        value={schoolApiKey}
-                        onChange={(e) => setSchoolApiKey(e.target.value)}
-                        placeholder={schoolAI?.keyHint || "输入新的学校 API Key"}
-                      />
-                    </div>
-                    <div className="grid gap-1.5">
-                      <Label htmlFor="sch-url">Base URL（选填）</Label>
-                      <Input
-                        id="sch-url"
-                        value={schoolBaseUrl}
-                        onChange={(e) => setSchoolBaseUrl(e.target.value)}
-                      />
-                    </div>
+                <div className="grid gap-3">
+                  <div className="grid gap-1.5">
+                    <Label>学校默认提供商</Label>
+                    <Select
+                      value={schoolProvider}
+                      onValueChange={(v) => setSchoolProvider(v as Exclude<AIProviderId, "mock">)}
+                    >
+                      <SelectTrigger>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {PROVIDERS.map((p) => (
+                          <SelectItem key={p.id} value={p.id}>{p.label}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
-                    <Button type="button" size="sm" disabled={savingSchoolAI} onClick={() => void handleSaveSchoolAI()}>
-                      {savingSchoolAI ? "保存中..." : "加密保存学校配置"}
-                    </Button>
-                    <Button type="button" size="sm" variant="outline" onClick={() => void handleTestSchoolAI()}>
-                      测试学校连通性
-                    </Button>
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="sch-model">默认模型</Label>
+                    <Input id="sch-model" value={schoolModel} onChange={(e) => setSchoolModel(e.target.value)} />
                   </div>
-                </>
-              )}
-            </Paper>
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="sch-key">新 API Key（后端 AES 加密存储）</Label>
+                    <Input
+                      id="sch-key"
+                      type="password"
+                      value={schoolApiKey}
+                      onChange={(e) => setSchoolApiKey(e.target.value)}
+                      placeholder={schoolAI?.keyHint || "输入新的学校 API Key"}
+                    />
+                  </div>
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="sch-url">Base URL（选填）</Label>
+                    <Input
+                      id="sch-url"
+                      value={schoolBaseUrl}
+                      onChange={(e) => setSchoolBaseUrl(e.target.value)}
+                    />
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <Button type="button" size="sm" disabled={savingSchoolAI} onClick={() => void handleSaveSchoolAI()}>
+                    {savingSchoolAI ? "保存中..." : "加密保存学校配置"}
+                  </Button>
+                  <Button type="button" size="sm" variant="outline" onClick={() => void handleTestSchoolAI()}>
+                    测试学校连通性
+                  </Button>
+                </div>
+              </Paper>
+            ) : null}
           </div>
         </TabsContent>
 
@@ -1834,7 +1833,7 @@ export function TeacherSystemSettingsView({
 
         {/* AI 配额治理与管理员可观测性处置工作台 */}
         <TabsContent value="governance" className="mt-4 space-y-5">
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+          <div className={isAdmin ? "grid grid-cols-1 gap-4 md:grid-cols-3" : "grid grid-cols-1 gap-4 md:max-w-sm"}>
             <IndexCard seed="gov-my-quota" hole>
               <IndexCardHeader>
                 <IndexCardTitle className="text-sm text-ink-muted">我的今日 AI 请求</IndexCardTitle>
@@ -1844,23 +1843,27 @@ export function TeacherSystemSettingsView({
               </IndexCardContent>
             </IndexCard>
 
-            <IndexCard seed="gov-total-req" hole>
-              <IndexCardHeader>
-                <IndexCardTitle className="text-sm text-ink-muted">全校周期 AI 调用</IndexCardTitle>
-              </IndexCardHeader>
-              <IndexCardContent className="font-hand text-3xl font-bold tabular-nums text-ink">
-                {usageReport?.summary?.totalRequests ?? 0}
-              </IndexCardContent>
-            </IndexCard>
+            {isAdmin ? (
+              <>
+                <IndexCard seed="gov-total-req" hole data-testid="admin-kpi-total-ai-requests">
+                  <IndexCardHeader>
+                    <IndexCardTitle className="text-sm text-ink-muted">全校周期 AI 调用</IndexCardTitle>
+                  </IndexCardHeader>
+                  <IndexCardContent className="font-hand text-3xl font-bold tabular-nums text-ink">
+                    {usageReport?.summary?.totalRequests ?? 0}
+                  </IndexCardContent>
+                </IndexCard>
 
-            <IndexCard seed="gov-open-errs" hole>
-              <IndexCardHeader>
-                <IndexCardTitle className="text-sm text-ink-muted">待排查运行异常</IndexCardTitle>
-              </IndexCardHeader>
-              <IndexCardContent className="font-hand text-3xl font-bold tabular-nums text-ink">
-                {openErrorsTotal}
-              </IndexCardContent>
-            </IndexCard>
+                <IndexCard seed="gov-open-errs" hole data-testid="admin-kpi-open-errors">
+                  <IndexCardHeader>
+                    <IndexCardTitle className="text-sm text-ink-muted">待排查运行异常</IndexCardTitle>
+                  </IndexCardHeader>
+                  <IndexCardContent className="font-hand text-3xl font-bold tabular-nums text-ink">
+                    {openErrorsTotal}
+                  </IndexCardContent>
+                </IndexCard>
+              </>
+            ) : null}
           </div>
 
           <SchoolPlanAndQuotaPanel

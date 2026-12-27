@@ -74,12 +74,9 @@ export const TRI_ROLE_ENTRIES = [
       { id: "overview", labelZh: "教学书桌", labelEn: "Teaching Desk" },
       { id: "classes", labelZh: "班级花名册", labelEn: "Class Roster" },
       { id: "lesson-prep", labelZh: "活页备课", labelEn: "Lesson Prep" },
-      { id: "assignments", labelZh: "作业与批改", labelEn: "Assignments & Grading" },
-      { id: "gradebook", labelZh: "教务成绩册", labelEn: "Gradebook" },
+      { id: "assignments", labelZh: "作业与成绩", labelEn: "Assignments & Grades" },
       { id: "timetable", labelZh: "课表与考勤", labelEn: "Timetable & Attendance" },
-      { id: "toolkit", labelZh: "课堂工具箱", labelEn: "Classroom Toolkit" },
       { id: "messages", labelZh: "家校书信", labelEn: "Home-School Messages" },
-      { id: "system", labelZh: "回收站与AI设置", labelEn: "Recycle Bin & AI Settings" },
     ],
   },
   {

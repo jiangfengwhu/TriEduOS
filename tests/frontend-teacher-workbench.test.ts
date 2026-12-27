@@ -8,26 +8,25 @@ function readClient(relPath: string): string {
   return readFileSync(resolve(ROOT, "src/client", relPath), "utf8");
 }
 
-describe("教师端工作台（TeacherWorkbench）9 大核心场景", () => {
-  it("App.tsx 与 TeacherWorkbench.tsx 对齐全部 9 个教师端导航入口与路由分发", () => {
+describe("教师端工作台（TeacherWorkbench）核心场景与导航收口", () => {
+  it("App.tsx 与 TeacherWorkbench.tsx 对齐 6 个教师端主导航入口、管理员独立分组及路由分发", () => {
     const appSrc = readClient("App.tsx");
     const wbSrc = readClient("features/workspaces/TeacherWorkbench.tsx");
 
-    const expectedTabs = [
+    const expectedPrimaryTabs = [
       "overview",
       "classes",
       "lesson-prep",
       "assignments",
-      "gradebook",
       "timetable",
-      "toolkit",
       "messages",
-      "system",
     ];
 
-    for (const tab of expectedTabs) {
+    for (const tab of expectedPrimaryTabs) {
       expect(appSrc, `App.tsx 教师导航缺少入口: ${tab}`).toContain(`id: "${tab}"`);
     }
+    expect(appSrc).toContain('group: "admin"');
+    expect(appSrc).not.toContain('id: "toolkit"');
 
     expect(wbSrc).toContain('data-testid="teacher-workbench"');
     expect(wbSrc).toContain("TeacherOverviewView");
@@ -36,9 +35,10 @@ describe("教师端工作台（TeacherWorkbench）9 大核心场景", () => {
     expect(wbSrc).toContain("TeacherAssignmentsView");
     expect(wbSrc).toContain("TeacherGradebookView");
     expect(wbSrc).toContain("TeacherAttendanceTimetableView");
-    expect(wbSrc).toContain("TeacherClassroomToolkit");
+    expect(wbSrc).toContain("TeacherClassroomToolkitSheet");
     expect(wbSrc).toContain("TeacherMessagesView");
     expect(wbSrc).toContain("TeacherSystemSettingsView");
+    expect(wbSrc).toContain("TeacherRecycleBinSheet");
   });
 
   it("教师端 7 大子视图均已移除页底 InlineContextualAgentBar，统一由工作台向全局个人助手注入实时上下文", () => {
