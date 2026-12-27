@@ -5,6 +5,7 @@ import {
   CheckCheck,
   Mail,
   Megaphone,
+  MessageSquare,
   Pin,
   Plus,
   Search,
@@ -82,6 +83,7 @@ import { Stamp } from "@/components/ui/stamp";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { InlineTextAssistTrigger } from "@/features/agent/InlineTextAssistTrigger";
+import { ClassCommentThread } from "@/features/shared/ClassCommentThread";
 import {
   formatShortDate,
   useSandboxWriteGuard,
@@ -141,6 +143,7 @@ export function TeacherMessagesView({
   const [editingAnn, setEditingAnn] = useState<AnnouncementItem | null>(null);
   const [annTitle, setAnnTitle] = useState("");
   const [annBody, setAnnBody] = useState("");
+  const [annAllowComments, setAnnAllowComments] = useState(true);
   const [savingAnn, setSavingAnn] = useState(false);
 
   // Receipts Sheet
@@ -280,6 +283,7 @@ export function TeacherMessagesView({
     setEditingAnn(ann);
     setAnnTitle(ann.titleZh);
     setAnnBody(ann.bodyZh);
+    setAnnAllowComments(ann.allowComments ?? true);
     setAnnDialogOpen(true);
   };
 
@@ -297,6 +301,7 @@ export function TeacherMessagesView({
           titleEn: annTitle.trim(),
           bodyZh: annBody.trim(),
           bodyEn: annBody.trim(),
+          allowComments: annAllowComments,
         });
         toast.success("已更新班级公告");
       } else {
@@ -306,8 +311,9 @@ export function TeacherMessagesView({
           titleEn: annTitle.trim(),
           bodyZh: annBody.trim(),
           bodyEn: annBody.trim(),
-          audience: "parents",
+          audience: "all",
           priority: "normal",
+          allowComments: annAllowComments,
         });
         toast.success("已发布班级公告");
       }
@@ -374,6 +380,10 @@ export function TeacherMessagesView({
           <TabsTrigger value="announcements" className="gap-1.5">
             <Megaphone className="size-4" />
             <span>班级公告 ({announcements.length})</span>
+          </TabsTrigger>
+          <TabsTrigger value="class-qa" className="gap-1.5" data-testid="teacher-class-qa-tab">
+            <MessageSquare className="size-4" />
+            <span>班级答疑区</span>
           </TabsTrigger>
         </TabsList>
 
@@ -648,11 +658,52 @@ export function TeacherMessagesView({
                     <p className="mt-2 whitespace-pre-wrap text-sm leading-relaxed text-ink-soft">
                       {ann.bodyZh}
                     </p>
+                    <div className="mt-3">
+                      <ClassCommentThread
+                        targetType="announcement"
+                        targetId={ann.id}
+                        variant="teacher"
+                        title="公告追问与回复"
+                        defaultExpanded={false}
+                        allowToggleComments
+                        initialAllowComments={ann.allowComments ?? true}
+                        onAllowCommentsChanged={(next) => {
+                          setAnnouncements((prev) =>
+                            prev.map((item) =>
+                              item.id === ann.id ? { ...item, allowComments: next } : item,
+                            ),
+                          );
+                        }}
+                        guardWrite={guardWrite}
+                        testIdPrefix={`teacher-ann-comments-${ann.id}`}
+                      />
+                    </div>
                   </Paper>
                 ))}
               </div>
             )}
           </Paper>
+        </TabsContent>
+
+        {/* 班级答疑讨论区 */}
+        <TabsContent value="class-qa" className="mt-4">
+          {activeClass ? (
+            <ClassCommentThread
+              targetType="class_qa"
+              targetId={activeClass.id}
+              variant="teacher"
+              title={`${activeClass.className} · 班级答疑讨论区`}
+              subtitle="集中解答本班学生的日常学科提问，支持置顶精华解答、标记已解决与移除不当内容。"
+              defaultExpanded
+              collapsible={false}
+              guardWrite={guardWrite}
+              testIdPrefix="teacher-class-qa"
+            />
+          ) : (
+            <Paper stock="paper" seed="teacher-qa-empty" className="p-6 text-center text-sm text-ink-muted">
+              请先选择或创建班级后再查看班级答疑讨论区。
+            </Paper>
+          )}
         </TabsContent>
       </Tabs>
 
@@ -692,6 +743,19 @@ export function TeacherMessagesView({
                 onChange={(e) => setAnnBody(e.target.value)}
                 placeholder="请清晰写明时间、地点及需要家长配合的事项..."
               />
+            </div>
+            <div className="flex items-center gap-2 pt-1">
+              <input
+                type="checkbox"
+                id="ann-allow-comments"
+                data-testid="ann-allow-comments-checkbox"
+                checked={annAllowComments}
+                onChange={(e) => setAnnAllowComments(e.target.checked)}
+                className="h-4 w-4 cursor-pointer rounded border-border accent-accent"
+              />
+              <Label htmlFor="ann-allow-comments" className="cursor-pointer text-sm text-ink">
+                允许班级成员在公告下方追问评论
+              </Label>
             </div>
           </div>
           <DialogFooter>

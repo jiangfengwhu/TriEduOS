@@ -9,6 +9,7 @@ export * from "../lib/ai-settings-api";
 export * from "../lib/ai-custom-instructions-api";
 export * from "../lib/ai-governance-api";
 export * from "../lib/batch-messaging-api";
+export * from "../lib/class-comments-api";
 export * from "../lib/class-lifecycle-api";
 export * from "../lib/recycle-bin-api";
 export * from "../lib/search-api";

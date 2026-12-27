@@ -1,0 +1,596 @@
+package repository
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+)
+
+// 评论目标类型与可见性常量。
+const (
+	CommentTargetAssignment   = "assignment"
+	CommentTargetSubmission   = "submission"
+	CommentTargetAnnouncement = "announcement"
+	CommentTargetClassQA      = "class_qa"
+
+	CommentVisibilityPublic  = "public"
+	CommentVisibilityPrivate = "private"
+)
+
+// ClassCommentItem 是返回给前端的评论流视图模型。
+type ClassCommentItem struct {
+	ID              string  `json:"id"`
+	SchoolID        string  `json:"schoolId"`
+	ClassID         *string `json:"classId,omitempty"`
+	TargetType      string  `json:"targetType"`
+	TargetID        string  `json:"targetId"`
+	Visibility      string  `json:"visibility"`
+	ParentCommentID *string `json:"parentCommentId,omitempty"`
+	AuthorUserID    string  `json:"authorUserId"`
+	AuthorRole      string  `json:"authorRole"`
+	AuthorName      string  `json:"authorName"`
+	AuthorNameEn    string  `json:"authorNameEn"`
+	Body            string  `json:"body"`
+	IsPinned        bool    `json:"isPinned"`
+	IsResolved      bool    `json:"isResolved"`
+	ResolvedAt      *string `json:"resolvedAt,omitempty"`
+	ResolvedBy      *string `json:"resolvedBy,omitempty"`
+	CreatedAt       string  `json:"createdAt"`
+	UpdatedAt       string  `json:"updatedAt"`
+	CanDelete       bool    `json:"canDelete"`
+	CanManage       bool    `json:"canManage"`
+}
+
+// ClassCommentRecord 是数据库 class_comments 表的原始记录。
+type ClassCommentRecord struct {
+	ID              string
+	SchoolID        string
+	ClassID         *string
+	TargetType      string
+	TargetID        string
+	Visibility      string
+	ParentCommentID *string
+	AuthorUserID    string
+	AuthorRole      string
+	Body            string
+	IsPinned        bool
+	IsResolved      bool
+	ResolvedAt      *time.Time
+	ResolvedBy      *string
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+}
+
+// AssignmentCommentContext 聚合评论权限校验所需的作业上下文。
+type AssignmentCommentContext struct {
+	AssignmentID         string
+	ClassID              string
+	SchoolID             string
+	TeacherUserID        string
+	TitleZh              string
+	TitleEn              string
+	Status               string
+	AllowComments        bool
+	TargetStudentIDsJSON string
+}
+
+// SubmissionCommentContext 聚合私密评论权限校验所需的提交上下文。
+type SubmissionCommentContext struct {
+	SubmissionID  string
+	AssignmentID  string
+	ClassID       string
+	SchoolID      string
+	StudentUserID string
+	TitleZh       string
+	TitleEn       string
+	AllowComments bool
+}
+
+// AnnouncementCommentContext 聚合公告评论权限校验所需的公告上下文。
+type AnnouncementCommentContext struct {
+	AnnouncementID string
+	SchoolID       string
+	ClassID        *string
+	AuthorUserID   string
+	Audience       string
+	TitleZh        string
+	TitleEn        string
+	AllowComments  bool
+}
+
+// ClassQAContext 聚合班级答疑区权限校验所需的班级上下文。
+type ClassQAContext struct {
+	ClassID     string
+	SchoolID    string
+	ClassName   string
+	ClassNameEn string
+}
+
+// CreateClassCommentRow 封装写入 class_comments 表所需的字段。
+type CreateClassCommentRow struct {
+	SchoolID        string
+	ClassID         *string
+	TargetType      string
+	TargetID        string
+	Visibility      string
+	ParentCommentID *string
+	AuthorUserID    string
+	AuthorRole      string
+	Body            string
+}
+
+// ClassCommentRepository 负责班级答疑讨论区与作业/公告评论流的 PostgreSQL 持久化。
+type ClassCommentRepository struct {
+	pool  *pgxpool.Pool
+	scope *ClassAccessScope
+}
+
+func NewClassCommentRepository(pool *pgxpool.Pool) *ClassCommentRepository {
+	return &ClassCommentRepository{
+		pool:  pool,
+		scope: NewClassAccessScope(pool),
+	}
+}
+
+func (r *ClassCommentRepository) Pool() *pgxpool.Pool {
+	return r.pool
+}
+
+func (r *ClassCommentRepository) Scope() *ClassAccessScope {
+	return r.scope
+}
+
+// GetAssignmentCommentContext 查询作业所属学校、班级与评论开关状态。
+func (r *ClassCommentRepository) GetAssignmentCommentContext(ctx context.Context, assignmentID string) (*AssignmentCommentContext, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	var out AssignmentCommentContext
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT a.id, a.class_id, gc.school_id, a.teacher_user_id,
+		        a.title_zh, a.title_en, a.status, COALESCE(a.allow_comments, TRUE),
+		        COALESCE(a.target_student_ids_json, '[]')
+		 FROM assignments a
+		 JOIN grades_classes gc ON gc.id = a.class_id
+		 WHERE a.id = $1 AND a.deleted_at IS NULL
+		 LIMIT 1`,
+		assignmentID,
+	).Scan(
+		&out.AssignmentID, &out.ClassID, &out.SchoolID, &out.TeacherUserID,
+		&out.TitleZh, &out.TitleEn, &out.Status, &out.AllowComments,
+		&out.TargetStudentIDsJSON,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, apierror.NotFound("NOT_FOUND", "作业不存在或已删除")
+		}
+		return nil, apierror.Internal("查询作业信息失败")
+	}
+	return &out, nil
+}
+
+// GetSubmissionCommentContext 查询作业提交所属学校、班级与提交人信息。
+func (r *ClassCommentRepository) GetSubmissionCommentContext(ctx context.Context, submissionID string) (*SubmissionCommentContext, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	var out SubmissionCommentContext
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT s.id, s.assignment_id, a.class_id, gc.school_id, s.student_user_id,
+		        a.title_zh, a.title_en, COALESCE(a.allow_comments, TRUE)
+		 FROM submissions s
+		 JOIN assignments a ON a.id = s.assignment_id
+		 JOIN grades_classes gc ON gc.id = a.class_id
+		 WHERE s.id = $1 AND a.deleted_at IS NULL
+		 LIMIT 1`,
+		submissionID,
+	).Scan(
+		&out.SubmissionID, &out.AssignmentID, &out.ClassID, &out.SchoolID, &out.StudentUserID,
+		&out.TitleZh, &out.TitleEn, &out.AllowComments,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, apierror.NotFound("NOT_FOUND", "作业提交记录不存在")
+		}
+		return nil, apierror.Internal("查询作业提交信息失败")
+	}
+	return &out, nil
+}
+
+// GetAnnouncementCommentContext 查询公告所属学校、班级、受众与评论开关状态。
+func (r *ClassCommentRepository) GetAnnouncementCommentContext(ctx context.Context, announcementID string) (*AnnouncementCommentContext, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	var out AnnouncementCommentContext
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT id, school_id, class_id, author_user_id, audience,
+		        title_zh, title_en, COALESCE(allow_comments, TRUE)
+		 FROM announcements
+		 WHERE id = $1 AND deleted_at IS NULL
+		 LIMIT 1`,
+		announcementID,
+	).Scan(
+		&out.AnnouncementID, &out.SchoolID, &out.ClassID, &out.AuthorUserID,
+		&out.Audience, &out.TitleZh, &out.TitleEn, &out.AllowComments,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, apierror.NotFound("NOT_FOUND", "公告不存在或已删除")
+		}
+		return nil, apierror.Internal("查询公告信息失败")
+	}
+	return &out, nil
+}
+
+// GetClassQAContext 查询班级答疑区对应的班级与学校信息。
+func (r *ClassCommentRepository) GetClassQAContext(ctx context.Context, classID string) (*ClassQAContext, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	var out ClassQAContext
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT id, school_id, class_name, class_name_en
+		 FROM grades_classes
+		 WHERE id = $1
+		 LIMIT 1`,
+		classID,
+	).Scan(&out.ClassID, &out.SchoolID, &out.ClassName, &out.ClassNameEn)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, apierror.NotFound("NOT_FOUND", "班级不存在")
+		}
+		return nil, apierror.Internal("查询班级信息失败")
+	}
+	return &out, nil
+}
+
+// IsStudentEnrolledInClass 校验学生是否在同校指定班级就读。
+func (r *ClassCommentRepository) IsStudentEnrolledInClass(ctx context.Context, schoolID, studentID, classID string) (bool, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return false, err
+	}
+	var ok bool
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT EXISTS(
+		   SELECT 1
+		   FROM class_enrollments ce
+		   JOIN grades_classes gc ON gc.id = ce.class_id
+		   WHERE ce.class_id = $1 AND ce.student_user_id = $2 AND gc.school_id = $3
+		 )`,
+		classID, studentID, schoolID,
+	).Scan(&ok)
+	if err != nil {
+		return false, apierror.Internal("校验学生班级归属失败")
+	}
+	return ok, nil
+}
+
+// IsParentLinkedToClass 校验家长是否关联了同校指定班级的学生。
+func (r *ClassCommentRepository) IsParentLinkedToClass(ctx context.Context, schoolID, parentID, classID string) (bool, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return false, err
+	}
+	var ok bool
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT EXISTS(
+		   SELECT 1
+		   FROM parent_student_links psl
+		   JOIN class_enrollments ce ON ce.student_user_id = psl.student_user_id
+		   JOIN grades_classes gc ON gc.id = ce.class_id
+		   WHERE psl.parent_user_id = $1 AND ce.class_id = $2 AND gc.school_id = $3
+		 )`,
+		parentID, classID, schoolID,
+	).Scan(&ok)
+	if err != nil {
+		return false, apierror.Internal("校验家长班级关联失败")
+	}
+	return ok, nil
+}
+
+// IsParentLinkedToStudent 校验家长是否与同校指定学生存在绑定关系。
+func (r *ClassCommentRepository) IsParentLinkedToStudent(ctx context.Context, schoolID, parentID, studentID string) (bool, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return false, err
+	}
+	var ok bool
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT EXISTS(
+		   SELECT 1
+		   FROM parent_student_links psl
+		   JOIN users u ON u.id = psl.student_user_id
+		   WHERE psl.parent_user_id = $1 AND psl.student_user_id = $2 AND u.school_id = $3
+		 )`,
+		parentID, studentID, schoolID,
+	).Scan(&ok)
+	if err != nil {
+		return false, apierror.Internal("校验亲子绑定关系失败")
+	}
+	return ok, nil
+}
+
+// ListComments 按置顶优先 + 时间正序查询目标下的有效评论列表。
+func (r *ClassCommentRepository) ListComments(
+	ctx context.Context,
+	schoolID, targetType, targetID, visibility string,
+) ([]ClassCommentItem, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	rows, err := r.pool.Query(
+		ctx,
+		`SELECT c.id, c.school_id, c.class_id, c.target_type, c.target_id, c.visibility,
+		        c.parent_comment_id, c.author_user_id, c.author_role,
+		        u.display_name, u.display_name_en,
+		        c.body, c.is_pinned, c.is_resolved, c.resolved_at, c.resolved_by,
+		        c.created_at, c.updated_at
+		 FROM class_comments c
+		 JOIN users u ON u.id = c.author_user_id
+		 WHERE c.school_id = $1
+		   AND c.target_type = $2
+		   AND c.target_id = $3
+		   AND c.visibility = $4
+		   AND c.deleted_at IS NULL
+		 ORDER BY c.is_pinned DESC, c.created_at ASC
+		 LIMIT 200`,
+		schoolID, targetType, targetID, visibility,
+	)
+	if err != nil {
+		return nil, apierror.Internal("加载评论列表失败")
+	}
+	defer rows.Close()
+
+	items := make([]ClassCommentItem, 0)
+	for rows.Next() {
+		var (
+			it         ClassCommentItem
+			resolvedAt *time.Time
+			createdAt  time.Time
+			updatedAt  time.Time
+		)
+		if err := rows.Scan(
+			&it.ID, &it.SchoolID, &it.ClassID, &it.TargetType, &it.TargetID, &it.Visibility,
+			&it.ParentCommentID, &it.AuthorUserID, &it.AuthorRole,
+			&it.AuthorName, &it.AuthorNameEn,
+			&it.Body, &it.IsPinned, &it.IsResolved, &resolvedAt, &it.ResolvedBy,
+			&createdAt, &updatedAt,
+		); err != nil {
+			return nil, apierror.Internal("解析评论数据失败")
+		}
+		it.ResolvedAt = FormatISOPtr(resolvedAt)
+		it.CreatedAt = FormatISO(createdAt)
+		it.UpdatedAt = FormatISO(updatedAt)
+		items = append(items, it)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, apierror.Internal("遍历评论列表失败")
+	}
+	return items, nil
+}
+
+// GetCommentByID 查询单条未删除评论的原始记录。
+func (r *ClassCommentRepository) GetCommentByID(ctx context.Context, id string) (*ClassCommentRecord, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	var rec ClassCommentRecord
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT id, school_id, class_id, target_type, target_id, visibility,
+		        parent_comment_id, author_user_id, author_role, body,
+		        is_pinned, is_resolved, resolved_at, resolved_by, created_at, updated_at
+		 FROM class_comments
+		 WHERE id = $1 AND deleted_at IS NULL
+		 LIMIT 1`,
+		id,
+	).Scan(
+		&rec.ID, &rec.SchoolID, &rec.ClassID, &rec.TargetType, &rec.TargetID, &rec.Visibility,
+		&rec.ParentCommentID, &rec.AuthorUserID, &rec.AuthorRole, &rec.Body,
+		&rec.IsPinned, &rec.IsResolved, &rec.ResolvedAt, &rec.ResolvedBy, &rec.CreatedAt, &rec.UpdatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, apierror.NotFound("NOT_FOUND", "评论不存在或已删除")
+		}
+		return nil, apierror.Internal("查询评论失败")
+	}
+	return &rec, nil
+}
+
+// CreateComment 写入一条新评论并返回完整视图对象。
+func (r *ClassCommentRepository) CreateComment(ctx context.Context, author *auth.AuthUser, row CreateClassCommentRow) (ClassCommentItem, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return ClassCommentItem{}, err
+	}
+	id := auth.NewID("cmt", 10)
+	now := time.Now().UTC()
+	_, err := r.pool.Exec(
+		ctx,
+		`INSERT INTO class_comments (
+		   id, school_id, class_id, target_type, target_id, visibility,
+		   parent_comment_id, author_user_id, author_role, body, created_at, updated_at
+		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11)`,
+		id, row.SchoolID, row.ClassID, row.TargetType, row.TargetID, row.Visibility,
+		row.ParentCommentID, row.AuthorUserID, row.AuthorRole, row.Body, now,
+	)
+	if err != nil {
+		return ClassCommentItem{}, apierror.Internal("发布评论失败")
+	}
+	return ClassCommentItem{
+		ID:              id,
+		SchoolID:        row.SchoolID,
+		ClassID:         row.ClassID,
+		TargetType:      row.TargetType,
+		TargetID:        row.TargetID,
+		Visibility:      row.Visibility,
+		ParentCommentID: row.ParentCommentID,
+		AuthorUserID:    row.AuthorUserID,
+		AuthorRole:      row.AuthorRole,
+		AuthorName:      author.DisplayName,
+		AuthorNameEn:    author.DisplayNameEn,
+		Body:            row.Body,
+		IsPinned:        false,
+		IsResolved:      false,
+		CreatedAt:       FormatISO(now),
+		UpdatedAt:       FormatISO(now),
+		CanDelete:       true,
+	}, nil
+}
+
+// UpdateCommentModeration 更新评论置顶与已解决状态。
+func (r *ClassCommentRepository) UpdateCommentModeration(
+	ctx context.Context,
+	id string,
+	isPinned bool,
+	isResolved bool,
+	resolvedBy *string,
+) (*ClassCommentItem, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	var resolvedAt *time.Time
+	var resolvedByVal *string
+	if isResolved {
+		resolvedAt = &now
+		resolvedByVal = resolvedBy
+	}
+	tag, err := r.pool.Exec(
+		ctx,
+		`UPDATE class_comments
+		 SET is_pinned = $1, is_resolved = $2, resolved_at = $3, resolved_by = $4, updated_at = $5
+		 WHERE id = $6 AND deleted_at IS NULL`,
+		isPinned, isResolved, resolvedAt, resolvedByVal, now, id,
+	)
+	if err != nil {
+		return nil, apierror.Internal("更新评论状态失败")
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, apierror.NotFound("NOT_FOUND", "评论不存在或已删除")
+	}
+
+	var (
+		it         ClassCommentItem
+		resAt      *time.Time
+		createdAt  time.Time
+		updatedAt  time.Time
+	)
+	err = r.pool.QueryRow(
+		ctx,
+		`SELECT c.id, c.school_id, c.class_id, c.target_type, c.target_id, c.visibility,
+		        c.parent_comment_id, c.author_user_id, c.author_role,
+		        u.display_name, u.display_name_en,
+		        c.body, c.is_pinned, c.is_resolved, c.resolved_at, c.resolved_by,
+		        c.created_at, c.updated_at
+		 FROM class_comments c
+		 JOIN users u ON u.id = c.author_user_id
+		 WHERE c.id = $1 AND c.deleted_at IS NULL
+		 LIMIT 1`,
+		id,
+	).Scan(
+		&it.ID, &it.SchoolID, &it.ClassID, &it.TargetType, &it.TargetID, &it.Visibility,
+		&it.ParentCommentID, &it.AuthorUserID, &it.AuthorRole,
+		&it.AuthorName, &it.AuthorNameEn,
+		&it.Body, &it.IsPinned, &it.IsResolved, &resAt, &it.ResolvedBy,
+		&createdAt, &updatedAt,
+	)
+	if err != nil {
+		return nil, apierror.Internal("查询更新后的评论失败")
+	}
+	it.ResolvedAt = FormatISOPtr(resAt)
+	it.CreatedAt = FormatISO(createdAt)
+	it.UpdatedAt = FormatISO(updatedAt)
+	return &it, nil
+}
+
+// SoftDeleteComment 执行评论软删除，保留 deleted_at 与 deleted_by 审计记录。
+func (r *ClassCommentRepository) SoftDeleteComment(ctx context.Context, id, deletedBy string) error {
+	if err := RequirePool(r.pool); err != nil {
+		return err
+	}
+	tag, err := r.pool.Exec(
+		ctx,
+		`UPDATE class_comments
+		 SET deleted_at = NOW(), deleted_by = $2, updated_at = NOW()
+		 WHERE id = $1 AND deleted_at IS NULL`,
+		id, strings.TrimSpace(deletedBy),
+	)
+	if err != nil {
+		return apierror.Internal("删除评论失败")
+	}
+	if tag.RowsAffected() == 0 {
+		return apierror.NotFound("NOT_FOUND", "评论不存在或已删除")
+	}
+	return nil
+}
+
+// SetAssignmentAllowComments 快捷切换单条作业的公开评论开关。
+func (r *ClassCommentRepository) SetAssignmentAllowComments(ctx context.Context, assignmentID string, allow bool) error {
+	if err := RequirePool(r.pool); err != nil {
+		return err
+	}
+	tag, err := r.pool.Exec(
+		ctx,
+		`UPDATE assignments SET allow_comments = $1 WHERE id = $2 AND deleted_at IS NULL`,
+		allow, assignmentID,
+	)
+	if err != nil {
+		return apierror.Internal("更新作业评论开关失败")
+	}
+	if tag.RowsAffected() == 0 {
+		return apierror.NotFound("NOT_FOUND", "作业不存在或已删除")
+	}
+	return nil
+}
+
+// ListRecentParticipantCommenters 返回目标下最近参与提问的非教师用户（用于教师回复通知）。
+func (r *ClassCommentRepository) ListRecentParticipantCommenters(
+	ctx context.Context,
+	schoolID, targetType, targetID string,
+	limit int,
+) ([]struct{ UserID, Role string }, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		limit = 10
+	}
+	rows, err := r.pool.Query(
+		ctx,
+		`SELECT DISTINCT author_user_id, author_role
+		 FROM class_comments
+		 WHERE school_id = $1
+		   AND target_type = $2
+		   AND target_id = $3
+		   AND author_role IN ('student', 'parent')
+		   AND deleted_at IS NULL
+		 LIMIT $4`,
+		schoolID, targetType, targetID, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]struct{ UserID, Role string }, 0)
+	for rows.Next() {
+		var row struct{ UserID, Role string }
+		if err := rows.Scan(&row.UserID, &row.Role); err == nil {
+			out = append(out, row)
+		}
+	}
+	return out, nil
+}

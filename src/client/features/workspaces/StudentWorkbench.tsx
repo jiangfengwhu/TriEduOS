@@ -245,6 +245,21 @@ export function StudentWorkbench({
 
   const effectiveNotificationFocus = localNotificationFocus ?? notificationFocus ?? null;
 
+  // 点击作业类通知（如教师回复私密评论/公开答疑）时自动定位打开对应作业详情与评论区
+  useEffect(() => {
+    if (
+      effectiveNotificationFocus?.category === "assignment" &&
+      effectiveNotificationFocus.targetEntityId
+    ) {
+      setPendingAssignmentId(effectiveNotificationFocus.targetEntityId);
+      if (normalizedTab !== "assignments") {
+        onSelectTab("assignments");
+      }
+      setLocalNotificationFocus(null);
+      onClearNotificationFocus?.();
+    }
+  }, [effectiveNotificationFocus, normalizedTab, onClearNotificationFocus, onSelectTab]);
+
   const handleOpenEncouragementNotification = useCallback(
     (notif: NotificationItem) => {
       setUnreadNotifications((prev) => prev.filter((item) => item.id !== notif.id));
@@ -439,6 +454,7 @@ export function StudentWorkbench({
               timetable={hub?.timetable ?? []}
               announcements={effectiveAnnouncements}
               encouragements={encouragements}
+              classId={currentClassId ?? hub?.enrolledClasses?.[0]?.id ?? null}
               notificationFocus={effectiveNotificationFocus}
               onClearNotificationFocus={handleClearFocus}
               onRefreshHub={handleRefreshAll}

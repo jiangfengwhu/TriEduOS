@@ -81,6 +81,7 @@ import {
 } from "@/components/ui/table";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import { ClassCommentThread } from "@/features/shared/ClassCommentThread";
 import {
   formatSecondsClock,
   formatShortDate,
@@ -982,6 +983,51 @@ export function StudentAssignmentsView({
               ) : null}
             </div>
           ) : null}
+
+          {/* 作业公开答疑与提交私密评论流（对标 Google Classroom 双通道答疑） */}
+          <div
+            className="grid grid-cols-1 gap-4 lg:grid-cols-2"
+            data-testid="student-assignment-comments-section"
+          >
+            <ClassCommentThread
+              targetType="assignment"
+              targetId={activeAssignment.id}
+              variant="student"
+              title="作业公开答疑"
+              subtitle="题干有疑问？发在这里，老师解答后全班同学都能参考。"
+              defaultExpanded={false}
+              initialAllowComments={activeAssignment.allowComments ?? true}
+              guardWrite={guardWrite}
+              testIdPrefix="student-asg-public-comments"
+            />
+            {activeAssignment.submissionId ? (
+              <ClassCommentThread
+                targetType="submission"
+                targetId={activeAssignment.submissionId}
+                variant="student"
+                title="提交私密评论"
+                subtitle="仅你与任课老师可见，适合就评分细则或评语进行多轮沟通。"
+                defaultExpanded={activeAssignment.submissionStatus === "graded"}
+                guardWrite={guardWrite}
+                testIdPrefix="student-asg-private-comments"
+              />
+            ) : (
+              <Paper
+                stock="slip"
+                seed={`priv-hint-${activeAssignment.id}`}
+                data-testid="student-asg-private-comments-locked"
+                className="flex flex-col justify-center gap-1.5 p-4"
+              >
+                <div className="flex items-center gap-2 font-hand text-base font-bold text-ink">
+                  <Lock className="size-4 text-ink-you" />
+                  <span>提交私密评论</span>
+                </div>
+                <p className="text-xs leading-relaxed text-ink-muted">
+                  提交本次作业后即可开启与任课老师的一对一私密评论流，其他同学不可见。
+                </p>
+              </Paper>
+            )}
+          </div>
 
           <Separator />
 

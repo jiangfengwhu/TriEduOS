@@ -57,6 +57,7 @@ import {
 } from "@/api";
 import { useTeacherDraftGuard } from "@/hooks/useTeacherDraftGuard";
 import { InlineStructuredDraftShell } from "@/features/agent/InlineStructuredDraftShell";
+import { ClassCommentThread } from "@/features/shared/ClassCommentThread";
 import {
   buildPreGradeDraft,
   cleanPolishedComment,
@@ -400,6 +401,7 @@ export function TeacherAssignmentsView({
   const [formDueAt, setFormDueAt] = useState(() => buildDefaultAssignmentDueAt());
   const [formMaxScore, setFormMaxScore] = useState("100");
   const [formStatus, setFormStatus] = useState<"draft" | "published" | "closed">("published");
+  const [formAllowComments, setFormAllowComments] = useState(true);
   const [formRubric, setFormRubric] = useState<AssignmentRubricItem[]>(DEFAULT_RUBRIC_ITEMS);
   const [gradeReleasePolicy, setGradeReleasePolicy] = useState<GradeReleasePolicy>("immediate");
   const [targetMode, setTargetMode] = useState<AssignmentTargetMode>("all");
@@ -986,6 +988,7 @@ export function TeacherAssignmentsView({
   const openEditEditor = (asg: AssignmentItem) => {
     const baseline = createAssignmentBaselineFromItem(asg);
     setEditingAsg(asg);
+    setFormAllowComments(asg.allowComments ?? true);
     applyDraftSnapshotToForm(baseline);
     setDraftBaseline(baseline);
     setRubricExpanded(Boolean(asg.rubric && asg.rubric.length > 0));
@@ -1055,6 +1058,7 @@ export function TeacherAssignmentsView({
           dueAt: dueIso,
           maxScore: maxScoreNum,
           status: formStatus,
+          allowComments: formAllowComments,
           rubric: formRubric,
           ...advancedPayload,
         });
@@ -1068,6 +1072,7 @@ export function TeacherAssignmentsView({
           dueAt: dueIso,
           maxScore: maxScoreNum,
           status: formStatus,
+          allowComments: formAllowComments,
           rubric: formRubric,
           ...advancedPayload,
         });
@@ -1756,6 +1761,42 @@ export function TeacherAssignmentsView({
             </Button>
           </StickyNoteFooter>
         </StickyNote>
+
+        {/* 学生提交私密评论流（仅任课教师与提交学生可见） */}
+        {activeSubmission?.id ? (
+          <ClassCommentThread
+            key={`sub-cmt-${activeSubmission.id}`}
+            targetType="submission"
+            targetId={activeSubmission.id}
+            variant="teacher"
+            title={`师生私密评论 · ${activeSubmission.studentName}`}
+            subtitle="一对一复核评分与过程反馈，回复后将自动推送站内提醒给该生。"
+            defaultExpanded
+            guardWrite={guardWrite}
+            testIdPrefix="teacher-sub-private-comments"
+          />
+        ) : null}
+
+        {/* 作业公开答疑评论流（含快捷开关与置顶/已解答管理） */}
+        <ClassCommentThread
+          key={`asg-cmt-${gradingAssignment.id}`}
+          targetType="assignment"
+          targetId={gradingAssignment.id}
+          variant="teacher"
+          title="作业公开答疑"
+          subtitle="全班学生均可查看的题干答疑区，可随时开关评论、置顶精华解答或软删除不当留言。"
+          defaultExpanded={false}
+          allowToggleComments
+          initialAllowComments={gradingAssignment.allowComments ?? true}
+          onAllowCommentsChanged={(next) => {
+            setGradingAssignment((prev) => (prev ? { ...prev, allowComments: next } : prev));
+            setAssignments((prev) =>
+              prev.map((a) => (a.id === gradingAssignment.id ? { ...a, allowComments: next } : a)),
+            );
+          }}
+          guardWrite={guardWrite}
+          testIdPrefix="teacher-asg-public-comments"
+        />
       </div>
     );
 
@@ -2350,6 +2391,19 @@ export function TeacherAssignmentsView({
                     </SelectContent>
                   </Select>
                 </div>
+              </div>
+
+              {/* 作业公开答疑评论开关 */}
+              <div className="flex items-center gap-2 rounded-sm border border-line-soft bg-paper-shade/30 px-3 py-2">
+                <Checkbox
+                  id="asg-allow-comments"
+                  data-testid="asg-allow-comments-checkbox"
+                  checked={formAllowComments}
+                  onCheckedChange={(checked) => setFormAllowComments(checked === true)}
+                />
+                <Label htmlFor="asg-allow-comments" className="cursor-pointer text-sm text-ink">
+                  允许学生在作业下方发起公开答疑评论（提交私密沟通默认始终可用）
+                </Label>
               </div>
 
               {/* 可折叠高级评分量规区域 + AI 生成评分量规 */}

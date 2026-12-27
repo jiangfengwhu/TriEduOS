@@ -243,6 +243,7 @@ type CreateAnnouncementInput struct {
 	BodyEn         string  `json:"bodyEn"`
 	Audience       string  `json:"audience"`
 	Priority       string  `json:"priority"`
+	AllowComments  *bool   `json:"allowComments"`
 	AttachmentKey  *string `json:"attachmentKey"`
 	AttachmentName *string `json:"attachmentName"`
 	AttachmentMime *string `json:"attachmentMime"`
@@ -299,9 +300,13 @@ func (s *CommunicationService) CreateAnnouncement(ctx context.Context, user *aut
 		attachKey = &validated
 	}
 
+	allowComments := true
+	if in.AllowComments != nil {
+		allowComments = *in.AllowComments
+	}
 	created, err := s.repo.CreateAnnouncement(
 		ctx, user, classID, titleZh, titleEn, bodyZh, bodyEn, audience, priority,
-		attachKey, in.AttachmentName, in.AttachmentMime,
+		allowComments, attachKey, in.AttachmentName, in.AttachmentMime,
 	)
 	if err != nil {
 		return repository.AnnouncementItem{}, err
@@ -462,6 +467,7 @@ type UpdateAnnouncementInput struct {
 	BodyEn         *string `json:"bodyEn"`
 	Audience       *string `json:"audience"`
 	Priority       *string `json:"priority"`
+	AllowComments  *bool   `json:"allowComments"`
 	AttachmentKey  *string `json:"attachmentKey"`
 	AttachmentName *string `json:"attachmentName"`
 	AttachmentMime *string `json:"attachmentMime"`
@@ -525,7 +531,12 @@ func (s *CommunicationService) UpdateAnnouncement(ctx context.Context, user *aut
 		attachMime = in.AttachmentMime
 	}
 
-	return s.repo.UpdateAnnouncement(ctx, annID, titleZh, titleEn, bodyZh, bodyEn, audience, priority, attachKey, attachName, attachMime)
+	allowComments := rec.AllowComments
+	if in.AllowComments != nil {
+		allowComments = *in.AllowComments
+	}
+
+	return s.repo.UpdateAnnouncement(ctx, annID, titleZh, titleEn, bodyZh, bodyEn, audience, priority, allowComments, attachKey, attachName, attachMime)
 }
 
 func (s *CommunicationService) SetAnnouncementPinned(ctx context.Context, user *auth.AuthUser, annID string, isPinned *bool) (map[string]any, error) {
