@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"encoding/csv"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"io"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -478,17 +480,17 @@ func (s *AssignmentService) BatchGradeAssignmentColumn(
 		"Failed to start transaction for batch column grading",
 		"Failed to commit batch column grading",
 		func(tx pgx.Tx) error {
-			existingByStudent := make(map[string]struct {
-				ID          string
-				Status      string
-				Score       *float64
-				SubmittedAt *time.Time
-			})
+			existingByStudent := make(map[string]gradebookExistingSubmission)
 			rows, err := tx.Query(
 				ctx,
-				`SELECT id, student_user_id, status, score, submitted_at
+				`WITH locked_assignment AS MATERIALIZED (
+				     SELECT pg_advisory_xact_lock(hashtextextended('gradebook_asg:' || $1::text, 0))
+				 )
+				 SELECT id, student_user_id, status, score, submitted_at
 				 FROM submissions
 				 WHERE assignment_id = $1
+				   AND EXISTS (SELECT 1 FROM locked_assignment)
+				 ORDER BY student_user_id ASC
 				 FOR UPDATE`,
 				assignmentID,
 			)
@@ -496,24 +498,33 @@ func (s *AssignmentService) BatchGradeAssignmentColumn(
 				return apierror.Internal("Failed to load assignment submissions for batch update")
 			}
 			for rows.Next() {
-				var id, stuID, st string
-				var sc *float64
-				var subAt *time.Time
-				if rows.Scan(&id, &stuID, &st, &sc, &subAt) == nil {
-					existingByStudent[stuID] = struct {
-						ID          string
-						Status      string
-						Score       *float64
-						SubmittedAt *time.Time
-					}{ID: id, Status: st, Score: sc, SubmittedAt: subAt}
+				var ex gradebookExistingSubmission
+				ex.AssignmentID = assignmentID
+				if err := rows.Scan(&ex.ID, &ex.StudentID, &ex.Status, &ex.Score, &ex.SubmittedAt); err != nil {
+					rows.Close()
+					return apierror.Internal("Failed to scan assignment submissions for batch update")
 				}
+				existingByStudent[ex.StudentID] = ex
+			}
+			if err := rows.Err(); err != nil {
+				rows.Close()
+				return apierror.Internal("Failed to iterate assignment submissions for batch update")
 			}
 			rows.Close()
+
+			seenStudents := make(map[string]struct{}, len(students))
+			toUpdate := make([]batchColumnUpdateRow, 0, len(students))
+			toInsert := make([]batchColumnInsertRow, 0, len(students))
 
 			for _, stu := range students {
 				if !targetSet.Contains(stu.StudentID) {
 					continue
 				}
+				if _, dup := seenStudents[stu.StudentID]; dup {
+					continue
+				}
+				seenStudents[stu.StudentID] = struct{}{}
+
 				ex, hasEx := existingByStudent[stu.StudentID]
 				if hasEx {
 					if ex.Status == "excused" {
@@ -538,36 +549,33 @@ func (s *AssignmentService) BatchGradeAssignmentColumn(
 						}
 					}
 
-					isOffline := ex.SubmittedAt == nil
-					if _, err := tx.Exec(
-						ctx,
-						`UPDATE submissions
-						 SET status = $1,
-						     score = $2,
-						     grade_note = COALESCE($3, grade_note),
-						     is_offline_entry = CASE WHEN is_offline_entry THEN TRUE ELSE $4 END,
-						     graded_at = $5,
-						     grade_release_status = $6,
-						     grade_released_at = $7,
-						     grade_released_by = $8
-						 WHERE id = $9`,
-						targetStatus, targetScore, notePtr, isOffline, now, releaseDecision.ReleaseStatus, releaseDecision.ReleasedAt, releaseDecision.ReleasedBy, ex.ID,
-					); err != nil {
-						return apierror.Internal("Failed to update submission in batch grade")
-					}
+					toUpdate = append(toUpdate, batchColumnUpdateRow{
+						ID:             ex.ID,
+						StudentID:      stu.StudentID,
+						IsOfflineEntry: ex.SubmittedAt == nil,
+					})
 					updatedIDs = append(updatedIDs, stu.StudentID)
 				} else {
-					newID := auth.NewID("sub", 10)
-					if _, err := tx.Exec(
-						ctx,
-						`INSERT INTO submissions (id, assignment_id, student_user_id, content, status, score, grade_note, is_offline_entry, graded_at, grade_release_status, grade_released_at, grade_released_by)
-						 VALUES ($1, $2, $3, '', $4, $5, $6, TRUE, $7, $8, $9, $10)`,
-						newID, assignmentID, stu.StudentID, targetStatus, targetScore, notePtr, now, releaseDecision.ReleaseStatus, releaseDecision.ReleasedAt, releaseDecision.ReleasedBy,
-					); err != nil {
-						return apierror.Internal("Failed to insert submission in batch grade")
-					}
+					toInsert = append(toInsert, batchColumnInsertRow{
+						ID:        auth.NewID("sub", 10),
+						StudentID: stu.StudentID,
+					})
 					updatedIDs = append(updatedIDs, stu.StudentID)
 				}
+			}
+
+			slices.SortFunc(toUpdate, func(a, b batchColumnUpdateRow) int {
+				return cmp.Compare(a.StudentID, b.StudentID)
+			})
+			slices.SortFunc(toInsert, func(a, b batchColumnInsertRow) int {
+				return cmp.Compare(a.StudentID, b.StudentID)
+			})
+
+			if err := execBatchColumnUpdates(ctx, tx, toUpdate, targetStatus, targetScore, notePtr, now, releaseDecision); err != nil {
+				return apierror.Internal("Failed to update submission in batch grade")
+			}
+			if err := execBatchColumnInserts(ctx, tx, assignmentID, toInsert, targetStatus, targetScore, notePtr, now, releaseDecision); err != nil {
+				return apierror.Internal("Failed to insert submission in batch grade")
 			}
 
 			if s.auditSvc != nil {
@@ -1178,14 +1186,9 @@ func (s *AssignmentService) CommitGradebookCSVImport(
 	for _, a := range assignments {
 		policyByAsg[a.ID] = NormalizeGradeReleasePolicy(a.GradeReleasePolicy)
 	}
-	var (
-		appliedCount        int
-		gradedCount         int
-		excusedCount        int
-		skippedCount        int
-		draftGradedCount    int
-		releasedGradedCount int
-	)
+	sortedKeys := collectSortedGradebookKeys(preview.allUpdates)
+
+	var stats csvGradebookCommitStats
 
 	if err := repository.WithTxInternal(
 		ctx,
@@ -1193,84 +1196,34 @@ func (s *AssignmentService) CommitGradebookCSVImport(
 		"Failed to start transaction for CSV gradebook import",
 		"Failed to commit CSV gradebook import",
 		func(tx pgx.Tx) error {
-			for _, upd := range preview.allUpdates {
-				var (
-					exID          string
-					exStatus      string
-					exScore       *float64
-					exSubmittedAt *time.Time
-					hasEx         bool
-				)
-				err := tx.QueryRow(
-					ctx,
-					`SELECT id, status, score, submitted_at
-					 FROM submissions
-					 WHERE assignment_id = $1 AND student_user_id = $2
-					 LIMIT 1 FOR UPDATE`,
-					upd.AssignmentID, upd.StudentID,
-				).Scan(&exID, &exStatus, &exScore, &exSubmittedAt)
-				if err == nil {
-					hasEx = true
-				} else if !errors.Is(err, pgx.ErrNoRows) {
-					return apierror.Internal("Failed to check existing submission during CSV import")
-				}
+			existingByKey, err := preloadAndLockGradebookSubmissions(ctx, tx, sortedKeys)
+			if err != nil {
+				return apierror.Internal("Failed to check existing submission during CSV import")
+			}
 
-				decision := DecideGradeReleaseForWrite(policyByAsg[upd.AssignmentID], upd.Status, teacher.ID, now)
+			toUpdate, toInsert, plannedStats := planCSVGradebookWrites(
+				preview.allUpdates,
+				sortedKeys,
+				existingByKey,
+				policyByAsg,
+				teacher.ID,
+				now,
+				overwriteGraded,
+				in.OverwriteExcused,
+			)
+			stats = plannedStats
 
-				if hasEx {
-					if exStatus == "excused" && upd.Status != "excused" && !in.OverwriteExcused {
-						skippedCount++
-						continue
-					}
-					if (exStatus == "graded" || exScore != nil) && !overwriteGraded {
-						skippedCount++
-						continue
-					}
-					isOffline := exSubmittedAt == nil
-					if _, err := tx.Exec(
-						ctx,
-						`UPDATE submissions
-						 SET status = $1,
-						     score = $2,
-						     is_offline_entry = CASE WHEN is_offline_entry THEN TRUE ELSE $3 END,
-						     graded_at = $4,
-						     grade_release_status = $5,
-						     grade_released_at = $6,
-						     grade_released_by = $7
-						 WHERE id = $8`,
-						upd.Status, upd.Score, isOffline, now, decision.ReleaseStatus, decision.ReleasedAt, decision.ReleasedBy, exID,
-					); err != nil {
-						return apierror.Internal("Failed to update submission during CSV import")
-					}
-				} else {
-					newID := auth.NewID("sub", 10)
-					if _, err := tx.Exec(
-						ctx,
-						`INSERT INTO submissions (id, assignment_id, student_user_id, content, status, score, is_offline_entry, graded_at, grade_release_status, grade_released_at, grade_released_by)
-						 VALUES ($1, $2, $3, '', $4, $5, TRUE, $6, $7, $8, $9)`,
-						newID, upd.AssignmentID, upd.StudentID, upd.Status, upd.Score, now, decision.ReleaseStatus, decision.ReleasedAt, decision.ReleasedBy,
-					); err != nil {
-						return apierror.Internal("Failed to insert submission during CSV import")
-					}
-				}
-
-				appliedCount++
-				if upd.Status == "excused" {
-					excusedCount++
-				} else {
-					gradedCount++
-					if decision.ReleaseStatus == GradeReleaseStatusDraft {
-						draftGradedCount++
-					} else {
-						releasedGradedCount++
-					}
-				}
+			if err := execCSVGradebookBatchUpdates(ctx, tx, toUpdate, now); err != nil {
+				return apierror.Internal("Failed to update submission during CSV import")
+			}
+			if err := execCSVGradebookBatchInserts(ctx, tx, toInsert, now); err != nil {
+				return apierror.Internal("Failed to insert submission during CSV import")
 			}
 
 			summaryReleaseStatus := GradeReleaseStatusReleased
-			if gradedCount > 0 && draftGradedCount == gradedCount {
+			if stats.GradedCount > 0 && stats.DraftGradedCount == stats.GradedCount {
 				summaryReleaseStatus = GradeReleaseStatusDraft
-			} else if draftGradedCount > 0 && releasedGradedCount > 0 {
+			} else if stats.DraftGradedCount > 0 && stats.ReleasedGradedCount > 0 {
 				summaryReleaseStatus = "mixed"
 			}
 
@@ -1284,13 +1237,13 @@ func (s *AssignmentService) CommitGradebookCSVImport(
 					ResourceID:   classID,
 					AfterSnapshot: map[string]any{
 						"classId":               classID,
-						"appliedCount":          appliedCount,
-						"gradedCount":           gradedCount,
-						"draftGradedCount":      draftGradedCount,
-						"releasedGradedCount":   releasedGradedCount,
+						"appliedCount":          stats.AppliedCount,
+						"gradedCount":           stats.GradedCount,
+						"draftGradedCount":      stats.DraftGradedCount,
+						"releasedGradedCount":   stats.ReleasedGradedCount,
 						"gradeReleaseStatus":    summaryReleaseStatus,
-						"excusedCount":          excusedCount,
-						"skippedCount":          skippedCount,
+						"excusedCount":          stats.ExcusedCount,
+						"skippedCount":          stats.SkippedCount,
 						"outOfRangeSkipped":     len(preview.OutOfRangeWarnings),
 						"unmatchedStudentCount": len(preview.UnmatchedStudents),
 						"overwriteGraded":       overwriteGraded,
@@ -1309,22 +1262,512 @@ func (s *AssignmentService) CommitGradebookCSVImport(
 	}
 
 	summaryReleaseStatus := GradeReleaseStatusReleased
-	if gradedCount > 0 && draftGradedCount == gradedCount {
+	if stats.GradedCount > 0 && stats.DraftGradedCount == stats.GradedCount {
 		summaryReleaseStatus = GradeReleaseStatusDraft
-	} else if draftGradedCount > 0 && releasedGradedCount > 0 {
+	} else if stats.DraftGradedCount > 0 && stats.ReleasedGradedCount > 0 {
 		summaryReleaseStatus = "mixed"
 	}
 
 	return map[string]any{
 		"classId":                classID,
-		"appliedCount":           appliedCount,
-		"gradedCount":            gradedCount,
-		"draftGradedCount":       draftGradedCount,
-		"releasedGradedCount":    releasedGradedCount,
+		"appliedCount":           stats.AppliedCount,
+		"gradedCount":            stats.GradedCount,
+		"draftGradedCount":       stats.DraftGradedCount,
+		"releasedGradedCount":    stats.ReleasedGradedCount,
 		"gradeReleaseStatus":     summaryReleaseStatus,
-		"excusedCount":           excusedCount,
-		"skippedCount":           skippedCount,
+		"excusedCount":           stats.ExcusedCount,
+		"skippedCount":           stats.SkippedCount,
 		"outOfRangeSkippedCount": len(preview.OutOfRangeWarnings),
 		"unmatchedStudentCount":  len(preview.UnmatchedStudents),
 	}, nil
+}
+
+const gradebookBulkBatchSize = 1000
+
+type gradebookSubmissionKey struct {
+	AssignmentID string
+	StudentID    string
+}
+
+type gradebookExistingSubmission struct {
+	ID           string
+	AssignmentID string
+	StudentID    string
+	Status       string
+	Score        *float64
+	SubmittedAt  *time.Time
+}
+
+type csvGradebookUpdateRow struct {
+	ID                 string
+	Status             string
+	Score              *float64
+	IsOfflineEntry     bool
+	GradeReleaseStatus string
+	GradeReleasedAt    *time.Time
+	GradeReleasedBy    *string
+}
+
+type csvGradebookInsertRow struct {
+	ID                 string
+	AssignmentID       string
+	StudentID          string
+	Status             string
+	Score              *float64
+	GradeReleaseStatus string
+	GradeReleasedAt    *time.Time
+	GradeReleasedBy    *string
+}
+
+type csvGradebookCommitStats struct {
+	AppliedCount        int
+	GradedCount         int
+	ExcusedCount        int
+	SkippedCount        int
+	DraftGradedCount    int
+	ReleasedGradedCount int
+}
+
+type batchColumnUpdateRow struct {
+	ID             string
+	StudentID      string
+	IsOfflineEntry bool
+}
+
+type batchColumnInsertRow struct {
+	ID        string
+	StudentID string
+}
+
+// collectSortedGradebookKeys deduplicates (assignment_id, student_user_id) keys from parsed CSV
+// updates and orders them lexicographically for deterministic FOR UPDATE locking.
+func collectSortedGradebookKeys(updates []CSVParsedCellUpdate) []gradebookSubmissionKey {
+	if len(updates) == 0 {
+		return nil
+	}
+	seen := make(map[gradebookSubmissionKey]struct{}, len(updates))
+	keys := make([]gradebookSubmissionKey, 0, len(updates))
+	for _, upd := range updates {
+		k := gradebookSubmissionKey{
+			AssignmentID: upd.AssignmentID,
+			StudentID:    upd.StudentID,
+		}
+		if _, ok := seen[k]; ok {
+			continue
+		}
+		seen[k] = struct{}{}
+		keys = append(keys, k)
+	}
+	slices.SortFunc(keys, func(a, b gradebookSubmissionKey) int {
+		return cmp.Or(
+			cmp.Compare(a.AssignmentID, b.AssignmentID),
+			cmp.Compare(a.StudentID, b.StudentID),
+		)
+	})
+	return keys
+}
+
+type csvCellWorkingState struct {
+	existedInDB    bool
+	id             string
+	status         string
+	score          *float64
+	submittedAt    *time.Time
+	releaseStatus  string
+	releasedAt     *time.Time
+	releasedBy     *string
+	dirty          bool
+}
+
+// planCSVGradebookWrites evaluates CSV updates in input order against preloaded submission rows,
+// preserving exact serial overwrite/skip/counter semantics for duplicate cells while collapsing
+// final persistence into deduplicated, deterministically ordered update and insert sets.
+func planCSVGradebookWrites(
+	updates []CSVParsedCellUpdate,
+	sortedKeys []gradebookSubmissionKey,
+	existingByKey map[gradebookSubmissionKey]gradebookExistingSubmission,
+	policyByAsg map[string]string,
+	teacherID string,
+	now time.Time,
+	overwriteGraded bool,
+	overwriteExcused bool,
+) ([]csvGradebookUpdateRow, []csvGradebookInsertRow, csvGradebookCommitStats) {
+	var stats csvGradebookCommitStats
+	if len(updates) == 0 {
+		return nil, nil, stats
+	}
+
+	stateByKey := make(map[gradebookSubmissionKey]*csvCellWorkingState, len(sortedKeys))
+	for key, ex := range existingByKey {
+		stateByKey[key] = &csvCellWorkingState{
+			existedInDB: true,
+			id:          ex.ID,
+			status:      ex.Status,
+			score:       ex.Score,
+			submittedAt: ex.SubmittedAt,
+		}
+	}
+
+	for _, upd := range updates {
+		key := gradebookSubmissionKey{
+			AssignmentID: upd.AssignmentID,
+			StudentID:    upd.StudentID,
+		}
+		decision := DecideGradeReleaseForWrite(policyByAsg[upd.AssignmentID], upd.Status, teacherID, now)
+
+		cur, hasCur := stateByKey[key]
+		if hasCur {
+			if cur.status == "excused" && upd.Status != "excused" && !overwriteExcused {
+				stats.SkippedCount++
+				continue
+			}
+			if (cur.status == "graded" || cur.score != nil) && !overwriteGraded {
+				stats.SkippedCount++
+				continue
+			}
+			cur.status = upd.Status
+			cur.score = upd.Score
+			cur.releaseStatus = decision.ReleaseStatus
+			cur.releasedAt = decision.ReleasedAt
+			cur.releasedBy = decision.ReleasedBy
+			cur.dirty = true
+		} else {
+			stateByKey[key] = &csvCellWorkingState{
+				existedInDB:   false,
+				status:        upd.Status,
+				score:         upd.Score,
+				releaseStatus: decision.ReleaseStatus,
+				releasedAt:    decision.ReleasedAt,
+				releasedBy:    decision.ReleasedBy,
+				dirty:         true,
+			}
+		}
+
+		stats.AppliedCount++
+		if upd.Status == "excused" {
+			stats.ExcusedCount++
+		} else {
+			stats.GradedCount++
+			if decision.ReleaseStatus == GradeReleaseStatusDraft {
+				stats.DraftGradedCount++
+			} else {
+				stats.ReleasedGradedCount++
+			}
+		}
+	}
+
+	toUpdate := make([]csvGradebookUpdateRow, 0)
+	toInsert := make([]csvGradebookInsertRow, 0)
+	for _, key := range sortedKeys {
+		st, ok := stateByKey[key]
+		if !ok || !st.dirty {
+			continue
+		}
+		if st.existedInDB {
+			toUpdate = append(toUpdate, csvGradebookUpdateRow{
+				ID:                 st.id,
+				Status:             st.status,
+				Score:              st.score,
+				IsOfflineEntry:     st.submittedAt == nil,
+				GradeReleaseStatus: st.releaseStatus,
+				GradeReleasedAt:    st.releasedAt,
+				GradeReleasedBy:    st.releasedBy,
+			})
+		} else {
+			toInsert = append(toInsert, csvGradebookInsertRow{
+				ID:                 auth.NewID("sub", 10),
+				AssignmentID:       key.AssignmentID,
+				StudentID:          key.StudentID,
+				Status:             st.status,
+				Score:              st.score,
+				GradeReleaseStatus: st.releaseStatus,
+				GradeReleasedAt:    st.releasedAt,
+				GradeReleasedBy:    st.releasedBy,
+			})
+		}
+	}
+
+	return toUpdate, toInsert, stats
+}
+
+func preloadAndLockGradebookSubmissions(
+	ctx context.Context,
+	tx pgx.Tx,
+	sortedKeys []gradebookSubmissionKey,
+) (map[gradebookSubmissionKey]gradebookExistingSubmission, error) {
+	existingByKey := make(map[gradebookSubmissionKey]gradebookExistingSubmission, len(sortedKeys))
+	if len(sortedKeys) == 0 {
+		return existingByKey, nil
+	}
+
+	for start := 0; start < len(sortedKeys); start += gradebookBulkBatchSize {
+		end := min(start+gradebookBulkBatchSize, len(sortedKeys))
+		chunk := sortedKeys[start:end]
+
+		asgIDs := make([]string, len(chunk))
+		stuIDs := make([]string, len(chunk))
+		for i, k := range chunk {
+			asgIDs[i] = k.AssignmentID
+			stuIDs[i] = k.StudentID
+		}
+
+		rows, err := tx.Query(
+			ctx,
+			`WITH locked_assignments AS MATERIALIZED (
+			     SELECT pg_advisory_xact_lock(hashtextextended('gradebook_asg:' || a.assignment_id, 0))
+			     FROM (
+			         SELECT DISTINCT u.assignment_id
+			         FROM UNNEST($1::text[]) AS u(assignment_id)
+			         ORDER BY u.assignment_id ASC
+			     ) a
+			 )
+			 SELECT s.id, s.assignment_id, s.student_user_id, s.status, s.score, s.submitted_at
+			 FROM submissions s
+			 JOIN UNNEST($1::text[], $2::text[]) AS k(assignment_id, student_user_id)
+			   ON s.assignment_id = k.assignment_id AND s.student_user_id = k.student_user_id
+			 WHERE EXISTS (SELECT 1 FROM locked_assignments)
+			 ORDER BY s.assignment_id ASC, s.student_user_id ASC
+			 FOR UPDATE OF s`,
+			asgIDs, stuIDs,
+		)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var ex gradebookExistingSubmission
+			if err := rows.Scan(&ex.ID, &ex.AssignmentID, &ex.StudentID, &ex.Status, &ex.Score, &ex.SubmittedAt); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			existingByKey[gradebookSubmissionKey{
+				AssignmentID: ex.AssignmentID,
+				StudentID:    ex.StudentID,
+			}] = ex
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
+	}
+
+	return existingByKey, nil
+}
+
+func execCSVGradebookBatchUpdates(
+	ctx context.Context,
+	tx pgx.Tx,
+	rows []csvGradebookUpdateRow,
+	now time.Time,
+) error {
+	for start := 0; start < len(rows); start += gradebookBulkBatchSize {
+		end := min(start+gradebookBulkBatchSize, len(rows))
+		chunk := rows[start:end]
+
+		ids := make([]string, len(chunk))
+		statuses := make([]string, len(chunk))
+		scores := make([]*float64, len(chunk))
+		isOfflines := make([]bool, len(chunk))
+		releaseStatuses := make([]string, len(chunk))
+		releasedAts := make([]*time.Time, len(chunk))
+		releasedBys := make([]*string, len(chunk))
+
+		for i, item := range chunk {
+			ids[i] = item.ID
+			statuses[i] = item.Status
+			scores[i] = item.Score
+			isOfflines[i] = item.IsOfflineEntry
+			releaseStatuses[i] = item.GradeReleaseStatus
+			releasedAts[i] = item.GradeReleasedAt
+			releasedBys[i] = item.GradeReleasedBy
+		}
+
+		if _, err := tx.Exec(
+			ctx,
+			`UPDATE submissions AS s
+			 SET status = v.status,
+			     score = v.score,
+			     is_offline_entry = CASE WHEN s.is_offline_entry THEN TRUE ELSE v.is_offline_entry END,
+			     graded_at = $1::timestamptz,
+			     grade_release_status = v.grade_release_status,
+			     grade_released_at = v.grade_released_at,
+			     grade_released_by = v.grade_released_by
+			 FROM UNNEST(
+			     $2::text[],
+			     $3::text[],
+			     $4::double precision[],
+			     $5::boolean[],
+			     $6::text[],
+			     $7::timestamptz[],
+			     $8::text[]
+			 ) AS v(id, status, score, is_offline_entry, grade_release_status, grade_released_at, grade_released_by)
+			 WHERE s.id = v.id`,
+			now, ids, statuses, scores, isOfflines, releaseStatuses, releasedAts, releasedBys,
+		); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func execCSVGradebookBatchInserts(
+	ctx context.Context,
+	tx pgx.Tx,
+	rows []csvGradebookInsertRow,
+	now time.Time,
+) error {
+	for start := 0; start < len(rows); start += gradebookBulkBatchSize {
+		end := min(start+gradebookBulkBatchSize, len(rows))
+		chunk := rows[start:end]
+
+		ids := make([]string, len(chunk))
+		asgIDs := make([]string, len(chunk))
+		stuIDs := make([]string, len(chunk))
+		statuses := make([]string, len(chunk))
+		scores := make([]*float64, len(chunk))
+		releaseStatuses := make([]string, len(chunk))
+		releasedAts := make([]*time.Time, len(chunk))
+		releasedBys := make([]*string, len(chunk))
+
+		for i, item := range chunk {
+			ids[i] = item.ID
+			asgIDs[i] = item.AssignmentID
+			stuIDs[i] = item.StudentID
+			statuses[i] = item.Status
+			scores[i] = item.Score
+			releaseStatuses[i] = item.GradeReleaseStatus
+			releasedAts[i] = item.GradeReleasedAt
+			releasedBys[i] = item.GradeReleasedBy
+		}
+
+		if _, err := tx.Exec(
+			ctx,
+			`INSERT INTO submissions (
+			     id, assignment_id, student_user_id, content, status, score,
+			     is_offline_entry, graded_at, grade_release_status, grade_released_at, grade_released_by
+			 )
+			 SELECT
+			     v.id, v.assignment_id, v.student_user_id, '', v.status, v.score,
+			     TRUE, $1::timestamptz, v.grade_release_status, v.grade_released_at, v.grade_released_by
+			 FROM UNNEST(
+			     $2::text[],
+			     $3::text[],
+			     $4::text[],
+			     $5::text[],
+			     $6::double precision[],
+			     $7::text[],
+			     $8::timestamptz[],
+			     $9::text[]
+			 ) AS v(id, assignment_id, student_user_id, status, score, grade_release_status, grade_released_at, grade_released_by)
+			 ON CONFLICT (assignment_id, student_user_id) DO UPDATE SET
+			     status = EXCLUDED.status,
+			     score = EXCLUDED.score,
+			     is_offline_entry = CASE WHEN submissions.is_offline_entry THEN TRUE ELSE (submissions.submitted_at IS NULL) END,
+			     graded_at = EXCLUDED.graded_at,
+			     grade_release_status = EXCLUDED.grade_release_status,
+			     grade_released_at = EXCLUDED.grade_released_at,
+			     grade_released_by = EXCLUDED.grade_released_by`,
+			now, ids, asgIDs, stuIDs, statuses, scores, releaseStatuses, releasedAts, releasedBys,
+		); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func execBatchColumnUpdates(
+	ctx context.Context,
+	tx pgx.Tx,
+	rows []batchColumnUpdateRow,
+	targetStatus string,
+	targetScore *float64,
+	notePtr *string,
+	now time.Time,
+	releaseDecision GradeReleaseWriteDecision,
+) error {
+	for start := 0; start < len(rows); start += gradebookBulkBatchSize {
+		end := min(start+gradebookBulkBatchSize, len(rows))
+		chunk := rows[start:end]
+
+		ids := make([]string, len(chunk))
+		isOfflines := make([]bool, len(chunk))
+		for i, item := range chunk {
+			ids[i] = item.ID
+			isOfflines[i] = item.IsOfflineEntry
+		}
+
+		if _, err := tx.Exec(
+			ctx,
+			`UPDATE submissions AS s
+			 SET status = $1::text,
+			     score = $2::double precision,
+			     grade_note = COALESCE($3::text, s.grade_note),
+			     is_offline_entry = CASE WHEN s.is_offline_entry THEN TRUE ELSE v.is_offline_entry END,
+			     graded_at = $4::timestamptz,
+			     grade_release_status = $5::text,
+			     grade_released_at = $6::timestamptz,
+			     grade_released_by = $7::text
+			 FROM UNNEST($8::text[], $9::boolean[]) AS v(id, is_offline_entry)
+			 WHERE s.id = v.id`,
+			targetStatus, targetScore, notePtr, now,
+			releaseDecision.ReleaseStatus, releaseDecision.ReleasedAt, releaseDecision.ReleasedBy,
+			ids, isOfflines,
+		); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func execBatchColumnInserts(
+	ctx context.Context,
+	tx pgx.Tx,
+	assignmentID string,
+	rows []batchColumnInsertRow,
+	targetStatus string,
+	targetScore *float64,
+	notePtr *string,
+	now time.Time,
+	releaseDecision GradeReleaseWriteDecision,
+) error {
+	for start := 0; start < len(rows); start += gradebookBulkBatchSize {
+		end := min(start+gradebookBulkBatchSize, len(rows))
+		chunk := rows[start:end]
+
+		ids := make([]string, len(chunk))
+		stuIDs := make([]string, len(chunk))
+		for i, item := range chunk {
+			ids[i] = item.ID
+			stuIDs[i] = item.StudentID
+		}
+
+		if _, err := tx.Exec(
+			ctx,
+			`INSERT INTO submissions (
+			     id, assignment_id, student_user_id, content, status, score,
+			     grade_note, is_offline_entry, graded_at,
+			     grade_release_status, grade_released_at, grade_released_by
+			 )
+			 SELECT
+			     v.id, $1::text, v.student_user_id, '', $2::text, $3::double precision,
+			     $4::text, TRUE, $5::timestamptz,
+			     $6::text, $7::timestamptz, $8::text
+			 FROM UNNEST($9::text[], $10::text[]) AS v(id, student_user_id)
+			 ON CONFLICT (assignment_id, student_user_id) DO UPDATE SET
+			     status = EXCLUDED.status,
+			     score = EXCLUDED.score,
+			     grade_note = COALESCE(EXCLUDED.grade_note, submissions.grade_note),
+			     is_offline_entry = CASE WHEN submissions.is_offline_entry THEN TRUE ELSE (submissions.submitted_at IS NULL) END,
+			     graded_at = EXCLUDED.graded_at,
+			     grade_release_status = EXCLUDED.grade_release_status,
+			     grade_released_at = EXCLUDED.grade_released_at,
+			     grade_released_by = EXCLUDED.grade_released_by`,
+			assignmentID, targetStatus, targetScore, notePtr, now,
+			releaseDecision.ReleaseStatus, releaseDecision.ReleasedAt, releaseDecision.ReleasedBy,
+			ids, stuIDs,
+		); err != nil {
+			return err
+		}
+	}
+	return nil
 }
