@@ -748,6 +748,7 @@ func (s *TextbookService) AttemptOERQuestion(ctx context.Context, user *auth.Aut
 			NodeID:             nodeID,
 			KnowledgePointName: fallbackName,
 			Subject:            q.SubjectCode,
+			IdempotencyKey:     "oer_attempt:" + user.ID + ":" + q.ID,
 			Source:             "oer_attempt",
 			IsCorrect:          isCorrect,
 		}); obsErr == nil {

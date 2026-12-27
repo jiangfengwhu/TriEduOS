@@ -230,13 +230,17 @@ func matchKnowledgeNodeCandidateWithName(candidates []knowledgeNodeCandidate, kn
 
 // MasteryUpdateResult holds the updated BKT mastery state after recording an observation.
 type MasteryUpdateResult struct {
-	NodeID       string  `json:"nodeId"`
-	NodeName     string  `json:"nodeName,omitempty"`
-	PKnowBefore  float64 `json:"pKnowBefore,omitempty"`
-	PKnow        float64 `json:"pKnow"`
-	MasteryBand  string  `json:"masteryBand"`
-	Attempts     int     `json:"attempts"`
-	CorrectCount int     `json:"correctCount"`
+	NodeID         string  `json:"nodeId"`
+	NodeName       string  `json:"nodeName,omitempty"`
+	PKnowBefore    float64 `json:"pKnowBefore,omitempty"`
+	PKnow          float64 `json:"pKnow"`
+	MasteryBand    string  `json:"masteryBand"`
+	Attempts       int     `json:"attempts"`
+	CorrectCount   int     `json:"correctCount"`
+	AttemptsBefore int     `json:"-"`
+	CorrectBefore  int     `json:"-"`
+	DedupKey       string  `json:"-"`
+	Deduplicated   bool    `json:"-"`
 }
 
 // NormalizeKnowledgePointName normalizes a knowledge point label for fallback matching.
@@ -952,13 +956,17 @@ func RecordKnowledgeObservation(ctx context.Context, pool *pgxpool.Pool, in Know
 					return nil
 				}
 				result = &MasteryUpdateResult{
-					NodeID:       nodeID,
-					NodeName:     nodeName,
-					PKnowBefore:  existing.PKnow,
-					PKnow:        existing.PKnow,
-					MasteryBand:  ClassifyMasteryBand(existing.PKnow),
-					Attempts:     existing.Attempts,
-					CorrectCount: existing.CorrectCount,
+					NodeID:         nodeID,
+					NodeName:       nodeName,
+					PKnowBefore:    existing.PKnow,
+					PKnow:          existing.PKnow,
+					MasteryBand:    ClassifyMasteryBand(existing.PKnow),
+					Attempts:       existing.Attempts,
+					CorrectCount:   existing.CorrectCount,
+					AttemptsBefore: existing.Attempts,
+					CorrectBefore:  existing.CorrectCount,
+					DedupKey:       dedupKey,
+					Deduplicated:   true,
 				}
 				return nil
 			}
@@ -974,6 +982,8 @@ func RecordKnowledgeObservation(ctx context.Context, pool *pgxpool.Pool, in Know
 			).Scan(&state.PKnow, &state.PInit, &state.PTransit, &state.PGuess, &state.PSlip, &state.Attempts, &state.CorrectCount)
 
 			pKnowBefore := state.PKnow
+			attemptsBefore := state.Attempts
+			correctBefore := state.CorrectCount
 			next := UpdateBKTMastery(state, in.IsCorrect)
 			now := time.Now().UTC()
 			if _, err := tx.Exec(
@@ -995,13 +1005,17 @@ func RecordKnowledgeObservation(ctx context.Context, pool *pgxpool.Pool, in Know
 				return err
 			}
 			result = &MasteryUpdateResult{
-				NodeID:       nodeID,
-				NodeName:     nodeName,
-				PKnowBefore:  pKnowBefore,
-				PKnow:        next.PKnow,
-				MasteryBand:  ClassifyMasteryBand(next.PKnow),
-				Attempts:     next.Attempts,
-				CorrectCount: next.CorrectCount,
+				NodeID:         nodeID,
+				NodeName:       nodeName,
+				PKnowBefore:    pKnowBefore,
+				PKnow:          next.PKnow,
+				MasteryBand:    ClassifyMasteryBand(next.PKnow),
+				Attempts:       next.Attempts,
+				CorrectCount:   next.CorrectCount,
+				AttemptsBefore: attemptsBefore,
+				CorrectBefore:  correctBefore,
+				DedupKey:       dedupKey,
+				Deduplicated:   false,
 			}
 			return nil
 		}); err != nil {

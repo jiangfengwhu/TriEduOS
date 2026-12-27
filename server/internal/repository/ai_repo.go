@@ -464,6 +464,7 @@ type SavePracticeSessionInput struct {
 	SchoolID       string
 	StudentUserID  string
 	MistakeID      *string
+	TutorSessionID *string
 	TextbookID     *string
 	ChapterID      *string
 	Subject        string
@@ -481,11 +482,11 @@ func (r *AIRepository) SavePracticeSession(ctx context.Context, in SavePracticeS
 
 	_, err := r.pool.Exec(ctx,
 		`INSERT INTO student_practice_sessions (
-		   id, school_id, student_user_id, mistake_id, textbook_id, chapter_id,
+		   id, school_id, student_user_id, mistake_id, tutor_session_id, textbook_id, chapter_id,
 		   subject, knowledge_point, title, questions_json, answers_json,
 		   max_score, status, ai_provider, ai_model, created_at
-		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, '[]', 100, 'in_progress', $11, $12, $13)`,
-		id, in.SchoolID, in.StudentUserID, in.MistakeID, in.TextbookID, in.ChapterID,
+		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, '[]', 100, 'in_progress', $12, $13, $14)`,
+		id, in.SchoolID, in.StudentUserID, in.MistakeID, in.TutorSessionID, in.TextbookID, in.ChapterID,
 		in.Subject, in.KnowledgePoint, in.Title, string(qJSON),
 		in.AIProvider, in.AIModel, now,
 	)
@@ -504,13 +505,13 @@ func (r *AIRepository) SavePracticeSession(ctx context.Context, in SavePracticeS
 
 	var p PracticeSessionRow
 	err = r.pool.QueryRow(ctx,
-		`SELECT id, school_id, student_user_id, mistake_id, textbook_id, chapter_id,
+		`SELECT id, school_id, student_user_id, mistake_id, tutor_session_id, textbook_id, chapter_id,
 		        subject, knowledge_point, title, questions_json, answers_json,
 		        score, max_score, status, ai_provider, ai_model, created_at, completed_at
 		 FROM student_practice_sessions WHERE id = $1 LIMIT 1`,
 		id,
 	).Scan(
-		&p.ID, &p.SchoolID, &p.StudentUserID, &p.MistakeID, &p.TextbookID, &p.ChapterID,
+		&p.ID, &p.SchoolID, &p.StudentUserID, &p.MistakeID, &p.TutorSessionID, &p.TextbookID, &p.ChapterID,
 		&p.Subject, &p.KnowledgePoint, &p.Title, &p.QuestionsJSON, &p.AnswersJSON,
 		&p.Score, &p.MaxScore, &p.Status, &p.AIProvider, &p.AIModel, &p.CreatedAt, &p.CompletedAt,
 	)
