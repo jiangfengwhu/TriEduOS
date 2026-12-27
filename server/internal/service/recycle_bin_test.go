@@ -2,12 +2,16 @@ package service
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 )
 
@@ -86,5 +90,97 @@ func TestRecycleBinServiceRBACRejectsStudentAndParent(t *testing.T) {
 		t.Fatalf("expected invalid entityType filter to return 400")
 	} else if appErr, ok := err.(*apierror.AppError); !ok || appErr.Status != http.StatusBadRequest {
 		t.Fatalf("expected 400 for invalid entityType, got %v", err)
+	}
+}
+
+func TestRecycleBinStartCleanupLoop_RecoversPanicContinuesAndLogsContext(t *testing.T) {
+	logBuf := &obsTestSyncBuffer{}
+	observability.InitLogger("production", "info", logBuf)
+
+	spy := &obsTestSpyRecorder{notify: make(chan struct{}, 2)}
+	prevRec := observability.DefaultErrorRecorder()
+	observability.SetDefaultErrorRecorder(spy)
+	t.Cleanup(func() {
+		observability.SetDefaultErrorRecorder(prevRec)
+	})
+
+	secret := "sk-recycle-secret-9876543210"
+	var ticks atomic.Int32
+	doneTicks := make(chan struct{}, 1)
+
+	svc := NewRecycleBinService(nil, nil)
+	svc.purgeFn = func(ctx context.Context) (repository.PurgeExpiredResult, error) {
+		switch ticks.Add(1) {
+		case 1:
+			panic("recycle purge panic with " + secret)
+		case 2:
+			return repository.PurgeExpiredResult{Total: 3, Assignments: 3}, nil
+		case 3:
+			select {
+			case doneTicks <- struct{}{}:
+			default:
+			}
+			return repository.PurgeExpiredResult{}, errors.New("temporary purge failure")
+		default:
+			return repository.PurgeExpiredResult{}, nil
+		}
+	}
+
+	parentCtx := observability.WithRequestID(context.Background(), "req-recycle-loop-1")
+	svc.StartCleanupLoop(parentCtx, 10*time.Millisecond)
+
+	select {
+	case <-spy.notify:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for GoroutinePanic from recycle_bin_cleanup")
+	}
+
+	select {
+	case <-doneTicks:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected recycle_bin_cleanup loop to continue running after single-round panic")
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := svc.Shutdown(shutdownCtx); err != nil {
+		t.Fatalf("RecycleBinService.Shutdown failed: %v", err)
+	}
+
+	records := spy.snapshot()
+	if len(records) != 1 || records[0].ErrorType != "GoroutinePanic" || records[0].Route != "goroutine/recycle_bin_cleanup" {
+		t.Fatalf("unexpected GoroutinePanic records: %+v", records)
+	}
+	if strings.TrimSpace(records[0].Stack) == "" || strings.Contains(records[0].Message, secret) {
+		t.Fatalf("expected non-empty redacted stack/message, got: %+v", records[0])
+	}
+
+	rawLogs := logBuf.String()
+	if strings.Contains(rawLogs, secret) {
+		t.Fatalf("logs leaked secret: %s", rawLogs)
+	}
+	entries := parseServiceJSONLogs(rawLogs)
+	var sawPanic, sawCompleted, sawFailed bool
+	for _, entry := range entries {
+		switch entry["msg"] {
+		case "goroutine_panic_recovered":
+			if entry["level"] == "ERROR" && entry["goroutine"] == "recycle_bin_cleanup" && entry["request_id"] == "req-recycle-loop-1" {
+				if stack, _ := entry["stack"].(string); strings.TrimSpace(stack) != "" {
+					sawPanic = true
+				}
+			}
+		case "recycle_bin_ttl_purge_completed":
+			if entry["request_id"] == "req-recycle-loop-1" && entry["trace_id"] == "req-recycle-loop-1" {
+				sawCompleted = true
+			}
+		case "recycle_bin_ttl_purge_failed":
+			if entry["request_id"] == "req-recycle-loop-1" && entry["trace_id"] == "req-recycle-loop-1" {
+				sawFailed = true
+			}
+		}
+	}
+	if !sawPanic || !sawCompleted || !sawFailed {
+		t.Fatalf("expected panic(ERROR), completed(with request_id), and failed(with request_id) logs; got sawPanic=%v sawCompleted=%v sawFailed=%v\n%s",
+			sawPanic, sawCompleted, sawFailed, rawLogs)
 	}
 }

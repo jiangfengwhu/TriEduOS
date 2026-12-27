@@ -484,7 +484,8 @@ func (s *AssignmentService) dispatchReleasedGradeSideEffects(
 		if len(studentIDs) > 0 {
 			linked, err := repository.ListLinkedParentIDsByStudents(ctx, pool, studentIDs)
 			if err != nil {
-				slog.Warn(
+				slog.WarnContext(
+					ctx,
 					"best-effort grade release parent link batch lookup failed",
 					"studentCount", len(studentIDs),
 					"error", err,

@@ -2,9 +2,14 @@ package ai
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 )
 
 func TestPricingCatalog_ExactPrefixAndUnknownFallback(t *testing.T) {
@@ -168,5 +173,64 @@ func TestPricingCatalog_MissLogsWarnAndInvalidEnvLogsError(t *testing.T) {
 	// Default rules must still work after env parse error
 	if _, ok := reloaded.Lookup(ProviderOpenAI, "gpt-4o"); !ok {
 		t.Fatalf("expected fallback to DefaultModelPricingRules when AI_MODEL_PRICING_JSON is invalid")
+	}
+}
+
+func TestPricingCatalog_MissWarnPropagatesContextAndRateLimitsByProviderModel(t *testing.T) {
+	var buf bytes.Buffer
+	prevLogger := slog.Default()
+	observability.InitLogger("production", "info", &buf)
+	t.Cleanup(func() {
+		slog.SetDefault(prevLogger)
+	})
+
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	cat := NewPricingCatalog(DefaultModelPricingRules)
+	cat.missWarnWindow = 5 * time.Minute
+	cat.now = func() time.Time { return now }
+
+	ctx1 := observability.WithRequestID(context.Background(), "req-price-miss-1")
+	// 5 rapid misses for the same (provider, model) must emit only 1 warning.
+	for range 5 {
+		if _, ok := cat.LookupContext(ctx1, ProviderCustom, "unknown-vendor/model-alpha"); ok {
+			t.Fatalf("expected unknown model to miss")
+		}
+	}
+
+	// A different model under the same provider must emit its own warning.
+	ctx2 := observability.WithRequestID(context.Background(), "req-price-miss-2")
+	if _, ok := cat.LookupContext(ctx2, ProviderCustom, "unknown-vendor/model-beta"); ok {
+		t.Fatalf("expected second unknown model to miss")
+	}
+
+	// Advance clock past window -> model-alpha may warn once more.
+	now = now.Add(6 * time.Minute)
+	ctx3 := observability.WithRequestID(context.Background(), "req-price-miss-3")
+	if _, ok := cat.LookupContext(ctx3, ProviderCustom, "unknown-vendor/model-alpha"); ok {
+		t.Fatalf("expected unknown model to miss after window")
+	}
+
+	var entries []map[string]any
+	for line := range strings.SplitSeq(buf.String(), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		var m map[string]any
+		if json.Unmarshal([]byte(line), &m) == nil && m["msg"] == "ai_pricing_rule_not_found" {
+			entries = append(entries, m)
+		}
+	}
+	if len(entries) != 3 {
+		t.Fatalf("expected exactly 3 rate-limited pricing miss warnings, got %d:\n%s", len(entries), buf.String())
+	}
+	if entries[0]["request_id"] != "req-price-miss-1" || entries[0]["trace_id"] != "req-price-miss-1" {
+		t.Fatalf("expected request_id/trace_id on first miss log, got %+v", entries[0])
+	}
+	if entries[1]["request_id"] != "req-price-miss-2" || entries[1]["model"] != "unknown-vendor/model-beta" {
+		t.Fatalf("unexpected second miss log: %+v", entries[1])
+	}
+	if entries[2]["request_id"] != "req-price-miss-3" || entries[2]["model"] != "unknown-vendor/model-alpha" {
+		t.Fatalf("unexpected third miss log after window: %+v", entries[2])
 	}
 }

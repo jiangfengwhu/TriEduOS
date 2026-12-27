@@ -461,7 +461,8 @@ func (r *AIRepository) RecordUsageEvent(ctx context.Context, ev ai.UsageEvent) e
 	costMicros := ev.EstimatedCostMicros
 	if costMicros <= 0 && ev.Provider != ai.ProviderMock &&
 		(ev.TotalTokens > 0 || ev.CachedTokens > 0 || ev.CacheCreationTokens > 0 || ev.ReasoningTokens > 0) {
-		costMicros, _ = ai.EstimateUsageCostMicros(
+		costMicros, _ = ai.EstimateUsageCostMicrosContext(
+			ctx,
 			ev.Provider,
 			ev.Model,
 			ev.PromptTokens,
@@ -812,7 +813,7 @@ func (r *AIRepository) QueryUsageReport(ctx context.Context, filter AIUsageFilte
 	for i := range report.ByModel {
 		m := &report.ByModel[i]
 		prov := ai.ProviderID(strings.TrimSpace(m.Provider))
-		m.PricingConfigured = ai.HasModelPricing(prov, m.Model)
+		m.PricingConfigured = ai.HasModelPricingContext(ctx, prov, m.Model)
 		if !m.PricingConfigured && prov != ai.ProviderMock {
 			s.UnpricedRequests += m.Requests
 			label := m.Model

@@ -1,11 +1,18 @@
 package ai
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"os"
 	"strings"
 	"sync"
+	"time"
+)
+
+const (
+	defaultPricingMissWarnWindow = 5 * time.Minute
+	maxPricingMissWarnEntries    = 1024
 )
 
 // ModelPricingRule defines per-1M-token unit prices in micro-USD (1 USD = 1,000,000 micros)
@@ -23,8 +30,12 @@ type ModelPricingRule struct {
 
 // PricingCatalog resolves model unit pricing rules and computes integer micro-USD cost estimates.
 type PricingCatalog struct {
-	mu    sync.RWMutex
-	rules []ModelPricingRule
+	mu             sync.RWMutex
+	rules          []ModelPricingRule
+	missWarnMu     sync.Mutex
+	missWarnLast   map[string]time.Time
+	missWarnWindow time.Duration
+	now            func() time.Time
 }
 
 // DefaultModelPricingRules provides built-in reference rates (micro-USD per 1M tokens)
@@ -240,8 +251,54 @@ func matchPricingRules(rules []ModelPricingRule, normProvider, normModel string)
 // Precedence: raw model match first, then vendor-prefix-stripped fallback (e.g. "openai/", "anthropic/", "google/", "models/").
 // Within each pass: exact provider > wildcard provider ("*"/empty); exact model > longest prefix match > wildcard "*".
 func (c *PricingCatalog) Lookup(provider ProviderID, model string) (ModelPricingRule, bool) {
+	return c.LookupContext(context.Background(), provider, model)
+}
+
+func (c *PricingCatalog) shouldLogPricingMiss(provider, model string) bool {
+	if c == nil {
+		return false
+	}
+	nowFn := c.now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	now := nowFn()
+	window := c.missWarnWindow
+	if window <= 0 {
+		window = defaultPricingMissWarnWindow
+	}
+	key := provider + "|" + model
+
+	c.missWarnMu.Lock()
+	defer c.missWarnMu.Unlock()
+	if c.missWarnLast == nil {
+		c.missWarnLast = make(map[string]time.Time)
+	}
+	if last, ok := c.missWarnLast[key]; ok && now.Sub(last) < window {
+		return false
+	}
+	if len(c.missWarnLast) >= maxPricingMissWarnEntries {
+		for k, ts := range c.missWarnLast {
+			if now.Sub(ts) >= window {
+				delete(c.missWarnLast, k)
+			}
+		}
+		if len(c.missWarnLast) >= maxPricingMissWarnEntries {
+			clear(c.missWarnLast)
+		}
+	}
+	c.missWarnLast[key] = now
+	return true
+}
+
+// LookupContext finds the most specific matching pricing rule for provider and model,
+// propagating ctx to structured warning logs and rate-limiting repeated miss alerts per (provider, model).
+func (c *PricingCatalog) LookupContext(ctx context.Context, provider ProviderID, model string) (ModelPricingRule, bool) {
 	if c == nil {
 		return ModelPricingRule{}, false
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	rawModel := strings.ToLower(strings.TrimSpace(model))
 	if rawModel == "" {
@@ -275,11 +332,13 @@ func (c *PricingCatalog) Lookup(provider ProviderID, model string) (ModelPricing
 		}
 	}
 
-	slog.Warn("ai_pricing_rule_not_found",
-		slog.String("provider", normProvider),
-		slog.String("model", rawModel),
-		slog.String("normalized_model", strippedModel),
-	)
+	if c.shouldLogPricingMiss(normProvider, rawModel) {
+		slog.WarnContext(ctx, "ai_pricing_rule_not_found",
+			slog.String("provider", normProvider),
+			slog.String("model", rawModel),
+			slog.String("normalized_model", strippedModel),
+		)
+	}
 	return ModelPricingRule{}, false
 }
 
@@ -302,10 +361,34 @@ func (c *PricingCatalog) EstimateCostMicros(
 	cacheCreationTokens int,
 	reasoningTokens int,
 ) (int64, bool) {
+	return c.EstimateCostMicrosContext(
+		context.Background(),
+		provider,
+		model,
+		promptTokens,
+		completionTokens,
+		cachedTokens,
+		cacheCreationTokens,
+		reasoningTokens,
+	)
+}
+
+// EstimateCostMicrosContext calculates the estimated cost in micro-USD for a single AI invocation,
+// propagating ctx to pricing miss logs.
+func (c *PricingCatalog) EstimateCostMicrosContext(
+	ctx context.Context,
+	provider ProviderID,
+	model string,
+	promptTokens int,
+	completionTokens int,
+	cachedTokens int,
+	cacheCreationTokens int,
+	reasoningTokens int,
+) (int64, bool) {
 	if provider == ProviderMock {
 		return 0, true
 	}
-	rule, ok := c.Lookup(provider, model)
+	rule, ok := c.LookupContext(ctx, provider, model)
 	if !ok {
 		return 0, false
 	}
@@ -382,7 +465,32 @@ func EstimateUsageCostMicros(
 	cacheCreationTokens int,
 	reasoningTokens int,
 ) (int64, bool) {
-	return defaultPricingCatalog.EstimateCostMicros(
+	return EstimateUsageCostMicrosContext(
+		context.Background(),
+		provider,
+		model,
+		promptTokens,
+		completionTokens,
+		cachedTokens,
+		cacheCreationTokens,
+		reasoningTokens,
+	)
+}
+
+// EstimateUsageCostMicrosContext computes micro-USD cost using the default pricing catalog
+// while propagating ctx to structured warning logs.
+func EstimateUsageCostMicrosContext(
+	ctx context.Context,
+	provider ProviderID,
+	model string,
+	promptTokens int,
+	completionTokens int,
+	cachedTokens int,
+	cacheCreationTokens int,
+	reasoningTokens int,
+) (int64, bool) {
+	return defaultPricingCatalog.EstimateCostMicrosContext(
+		ctx,
 		provider,
 		model,
 		promptTokens,
@@ -396,9 +504,15 @@ func EstimateUsageCostMicros(
 // HasModelPricing reports whether the default pricing catalog has a configured rate for provider/model.
 // Local mock provider is treated as intentionally free (true).
 func HasModelPricing(provider ProviderID, model string) bool {
+	return HasModelPricingContext(context.Background(), provider, model)
+}
+
+// HasModelPricingContext reports whether the default pricing catalog has a configured rate for provider/model,
+// propagating ctx to structured warning logs.
+func HasModelPricingContext(ctx context.Context, provider ProviderID, model string) bool {
 	if provider == ProviderMock {
 		return true
 	}
-	_, ok := defaultPricingCatalog.Lookup(provider, model)
+	_, ok := defaultPricingCatalog.LookupContext(ctx, provider, model)
 	return ok
 }

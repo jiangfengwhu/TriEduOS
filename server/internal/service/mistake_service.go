@@ -622,7 +622,7 @@ func (s *MistakeService) recordMistakeReviewBKT(
 		IsCorrect:          isCorrect,
 	})
 	if err != nil {
-		slog.Warn("bkt observation failed for mistake review", "logId", logID, "error", err)
+		slog.WarnContext(ctx, "bkt observation failed for mistake review", "logId", logID, "error", err)
 		return
 	}
 	if obs == nil || obs.Deduplicated || strings.TrimSpace(obs.DedupKey) == "" {
@@ -639,7 +639,7 @@ func (s *MistakeService) recordMistakeReviewBKT(
 		 WHERE id = $6`,
 		obs.DedupKey, obs.NodeID, obs.PKnowBefore, obs.AttemptsBefore, obs.CorrectBefore, logID,
 	); err != nil {
-		slog.Warn("failed to backfill BKT rollback snapshot on mistake_review_logs", "logId", logID, "error", err)
+		slog.WarnContext(ctx, "failed to backfill BKT rollback snapshot on mistake_review_logs", "logId", logID, "error", err)
 	}
 }
 
@@ -965,7 +965,8 @@ func AutoIngestMistakesBestEffort(ctx context.Context, ingestor MistakeIngestor,
 		return
 	}
 	if _, err := ingestor.AutoIngestMistakes(ctx, in); err != nil {
-		slog.Warn(
+		slog.WarnContext(
+			ctx,
 			"best-effort mistake auto-ingest failed",
 			"source", sourceTag,
 			"studentUserId", in.StudentUserID,
@@ -995,7 +996,8 @@ func AutoIngestMistakesBatchBestEffort(ctx context.Context, ingestor MistakeInge
 	}
 	if batchIngestor, ok := ingestor.(BatchMistakeIngestor); ok {
 		if _, err := batchIngestor.AutoIngestMistakesBatch(ctx, valid); err != nil {
-			slog.Warn(
+			slog.WarnContext(
+				ctx,
 				"best-effort batch mistake auto-ingest failed",
 				"source", sourceTag,
 				"batchCount", len(valid),

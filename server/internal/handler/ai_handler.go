@@ -127,9 +127,9 @@ func (h *AIHandler) beginSSE(c *gin.Context) *sseWriter {
 	}))
 }
 
-func (h *AIHandler) reportSSEError(c *gin.Context, logEvent, errCode, sanitizedMsg string, meta map[string]any) {
+func (h *AIHandler) reportSSEError(c *gin.Context, logEvent, errCode, sanitizedMsg string, meta map[string]any) (string, string) {
 	if c == nil {
-		return
+		return "", observability.RedactString(strings.TrimSpace(sanitizedMsg), observability.DefaultMaxMsgBytes)
 	}
 	reqCtx := context.Background()
 	method := ""
@@ -187,6 +187,7 @@ func (h *AIHandler) reportSSEError(c *gin.Context, logEvent, errCode, sanitizedM
 			Metadata:       recordMeta,
 		})
 	}
+	return reqID, safeMsg
 }
 
 func (h *AIHandler) governMiddleware(endpoint string) gin.HandlerFunc {
@@ -742,13 +743,14 @@ func (h *AIHandler) chat(c *gin.Context) {
 				errCode = ai.ErrCodeInvalidBaseURL
 				errMsg = "Invalid or restricted baseUrl"
 			}
-			h.reportSSEError(c, "ai_chat_stream_error", errCode, errMsg, map[string]any{
+			reqID, safeMsg := h.reportSSEError(c, "ai_chat_stream_error", errCode, errMsg, map[string]any{
 				"provider": strings.TrimSpace(string(in.Provider)),
 				"model":    strings.TrimSpace(in.Model),
 			})
 			sse.send("error", gin.H{"error": gin.H{
-				"code":    errCode,
-				"message": errMsg,
+				"code":      errCode,
+				"message":   safeMsg,
+				"requestId": reqID,
 			}})
 			return
 		}
@@ -796,15 +798,16 @@ func (h *AIHandler) inlinePolish(c *gin.Context) {
 				errCode = ai.ErrCodeInvalidBaseURL
 				errMsg = "Invalid or restricted baseUrl"
 			}
-			h.reportSSEError(c, "ai_inline_polish_stream_error", errCode, errMsg, map[string]any{
+			reqID, safeMsg := h.reportSSEError(c, "ai_inline_polish_stream_error", errCode, errMsg, map[string]any{
 				"provider": strings.TrimSpace(string(in.Provider)),
 				"model":    strings.TrimSpace(in.Model),
 				"action":   strings.TrimSpace(in.Action),
 				"scenario": strings.TrimSpace(in.Scenario),
 			})
 			sse.send("error", gin.H{"error": gin.H{
-				"code":    errCode,
-				"message": errMsg,
+				"code":      errCode,
+				"message":   safeMsg,
+				"requestId": reqID,
 			}})
 			return
 		}
@@ -1047,20 +1050,23 @@ func (h *AIHandler) sendTutorMessage(c *gin.Context) {
 		})
 		if err != nil {
 			errMsg := ai.SanitizeSecret(err.Error(), in.APIKey)
-			errPayload := gin.H{
-				"code":    "AI_ERROR",
-				"message": errMsg,
-			}
 			partialSaved := false
 			if interrupted, ok := errors.AsType[*service.TutorStreamInterruptedError](err); ok && interrupted != nil && interrupted.PartialSaved {
-				errPayload["partialSaved"] = true
 				partialSaved = true
 			}
-			h.reportSSEError(c, "ai_tutor_stream_error", "AI_ERROR", errMsg, map[string]any{
+			reqID, safeMsg := h.reportSSEError(c, "ai_tutor_stream_error", "AI_ERROR", errMsg, map[string]any{
 				"provider":      strings.TrimSpace(string(in.Provider)),
 				"model":         strings.TrimSpace(in.Model),
 				"partial_saved": partialSaved,
 			})
+			errPayload := gin.H{
+				"code":      "AI_ERROR",
+				"message":   safeMsg,
+				"requestId": reqID,
+			}
+			if partialSaved {
+				errPayload["partialSaved"] = true
+			}
 			sse.send("error", gin.H{"error": errPayload})
 			return
 		}

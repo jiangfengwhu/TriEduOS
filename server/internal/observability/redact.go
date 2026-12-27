@@ -95,10 +95,57 @@ var sensitiveKeyTokens = []string{
 	"examnumber",
 }
 
+// nonSensitiveTokenMetricKeys is a strict exact-match whitelist of known numeric token
+// usage/limit fields that would otherwise be falsely matched by the "token" or "prompt"
+// substring rules in sensitiveKeyTokens. Credentials (access_token, refresh_token, etc.)
+// and raw prompt text (prompt, system_prompt, etc.) MUST NEVER be added here.
+var nonSensitiveTokenMetricKeys = map[string]struct{}{
+	"prompt_tokens":          {},
+	"prompttokens":           {},
+	"completion_tokens":      {},
+	"completiontokens":       {},
+	"total_tokens":           {},
+	"totaltokens":            {},
+	"cached_tokens":          {},
+	"cachedtokens":           {},
+	"cache_creation_tokens":  {},
+	"cachecreationtokens":    {},
+	"reasoning_tokens":       {},
+	"reasoningtokens":        {},
+	"input_tokens":           {},
+	"inputtokens":            {},
+	"output_tokens":          {},
+	"outputtokens":           {},
+	"token_count":            {},
+	"tokencount":             {},
+	"prompt_token_count":     {},
+	"prompttokencount":       {},
+	"completion_token_count": {},
+	"completiontokencount":   {},
+	"total_token_count":      {},
+	"totaltokencount":        {},
+	"cached_token_count":     {},
+	"cachedtokencount":       {},
+	"reasoning_token_count":  {},
+	"reasoningtokencount":    {},
+	"max_tokens":             {},
+	"maxtokens":              {},
+	"daily_token_limit":      {},
+	"dailytokenlimit":        {},
+	"platform_tokens":        {},
+	"platformtokens":         {},
+	"estimated_tokens":       {},
+	"estimatedtokens":        {},
+}
+
 // IsSensitiveKey reports whether a field/header/query key name is considered sensitive.
 func IsSensitiveKey(key string) bool {
 	lower := strings.ToLower(strings.TrimSpace(key))
 	if lower == "" {
+		return false
+	}
+	normalized := strings.ReplaceAll(lower, "-", "_")
+	if _, whitelisted := nonSensitiveTokenMetricKeys[normalized]; whitelisted {
 		return false
 	}
 	for _, tok := range sensitiveKeyTokens {
