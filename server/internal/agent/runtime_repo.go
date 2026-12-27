@@ -127,10 +127,11 @@ type pendingActionRow struct {
 	Title              string
 	Summary            string
 	ImpactSummary      string
-	ParamsSnapshotJSON string
-	EditableFieldsJSON string
-	EditedParamsJSON   *string
-	IdempotencyKey     string
+	ParamsSnapshotJSON  string
+	EditableFieldsJSON  string
+	EditedParamsJSON    *string
+	WorkspaceTargetJSON *string
+	IdempotencyKey      string
 	Status             string
 	ExpiresAt          time.Time
 	DecidedBy          *string
@@ -276,28 +277,36 @@ func mapPendingActionRow(r pendingActionRow) PendingActionItem {
 	if r.EditedParamsJSON != nil && strings.TrimSpace(*r.EditedParamsJSON) != "" {
 		edited = safeJSONUnmarshal(*r.EditedParamsJSON, map[string]any{})
 	}
+	var wsTarget *WorkspacePrefillTarget
+	if r.WorkspaceTargetJSON != nil && strings.TrimSpace(*r.WorkspaceTargetJSON) != "" {
+		var parsed WorkspacePrefillTarget
+		if err := json.Unmarshal([]byte(*r.WorkspaceTargetJSON), &parsed); err == nil && (parsed.Tab != "" || parsed.FormKey != "") {
+			wsTarget = &parsed
+		}
+	}
 	var res map[string]any
 	if r.ResultJSON != nil && strings.TrimSpace(*r.ResultJSON) != "" {
 		res = safeJSONUnmarshal(*r.ResultJSON, map[string]any{})
 	}
 	return PendingActionItem{
-		ID:             r.ID,
-		RunID:          r.RunID,
-		SessionID:      r.SessionID,
-		StepSeq:        r.StepSeq,
-		SchoolID:       r.SchoolID,
-		ActorUserID:    r.ActorUserID,
-		ActorRole:      r.ActorRole,
-		ToolName:       r.ToolName,
-		ToolCallID:     r.ToolCallID,
-		RiskLevel:      RiskLevel(r.RiskLevel),
-		Title:          r.Title,
-		Summary:        r.Summary,
-		ImpactSummary:  r.ImpactSummary,
-		ParamsSnapshot: paramsSnap,
-		EditableFields: editable,
-		EditedParams:   edited,
-		IdempotencyKey: r.IdempotencyKey,
+		ID:              r.ID,
+		RunID:           r.RunID,
+		SessionID:       r.SessionID,
+		StepSeq:         r.StepSeq,
+		SchoolID:        r.SchoolID,
+		ActorUserID:     r.ActorUserID,
+		ActorRole:       r.ActorRole,
+		ToolName:        r.ToolName,
+		ToolCallID:      r.ToolCallID,
+		RiskLevel:       RiskLevel(r.RiskLevel),
+		Title:           r.Title,
+		Summary:         r.Summary,
+		ImpactSummary:   r.ImpactSummary,
+		ParamsSnapshot:  paramsSnap,
+		EditableFields:  editable,
+		EditedParams:    edited,
+		WorkspaceTarget: wsTarget,
+		IdempotencyKey:  r.IdempotencyKey,
 		Status:         r.Status,
 		ExpiresAt:      formatTime(r.ExpiresAt),
 		DecidedBy:      r.DecidedBy,
@@ -376,7 +385,7 @@ func scanPendingAction(row pgx.Row) (pendingActionRow, error) {
 		&r.ID, &r.RunID, &r.SessionID, &r.StepSeq, &r.SchoolID,
 		&r.ActorUserID, &r.ActorRole, &r.ToolName, &r.ToolCallID, &r.RiskLevel,
 		&r.Title, &r.Summary, &r.ImpactSummary, &r.ParamsSnapshotJSON, &r.EditableFieldsJSON,
-		&r.EditedParamsJSON, &r.IdempotencyKey, &r.Status, &r.ExpiresAt,
+		&r.EditedParamsJSON, &r.WorkspaceTargetJSON, &r.IdempotencyKey, &r.Status, &r.ExpiresAt,
 		&r.DecidedBy, &r.DecidedAt, &r.ConfirmedAt, &r.ExecutedAt,
 		&r.ResultJSON, &r.ErrorMessage, &r.CreatedAt, &r.UpdatedAt,
 	)
@@ -398,7 +407,7 @@ const (
 	sessionSelectCols = `id, school_id, user_id, role, student_id, title, status, last_run_id, created_at, updated_at`
 	runSelectCols     = `id, session_id, school_id, user_id, role, student_id, status, provider, model, locale, input_message, attachments_json, messages_json, final_output, result_cards_json, error_code, error_message, last_seq, prompt_tokens, completion_tokens, total_tokens, ttft_ms, latency_ms, llm_calls_count, heartbeat_at, timeout_at, started_at, completed_at, created_at, updated_at`
 	stepSelectCols    = `id, run_id, seq, step_type, title, payload_json, created_at`
-	actionSelectCols  = `id, run_id, session_id, step_seq, school_id, actor_user_id, actor_role, tool_name, tool_call_id, risk_level, title, summary, impact_summary, params_snapshot_json, editable_fields_json, edited_params_json, idempotency_key, status, expires_at, decided_by, decided_at, confirmed_at, executed_at, result_json, error_message, created_at, updated_at`
+	actionSelectCols  = `id, run_id, session_id, step_seq, school_id, actor_user_id, actor_role, tool_name, tool_call_id, risk_level, title, summary, impact_summary, params_snapshot_json, editable_fields_json, edited_params_json, workspace_target_json, idempotency_key, status, expires_at, decided_by, decided_at, confirmed_at, executed_at, result_json, error_message, created_at, updated_at`
 	auditSelectCols   = `id, school_id, actor_user_id, actor_role, session_id, run_id, pending_action_id, tool_name, risk_level, decision, params_before_json, params_after_json, outcome_status, error_code, error_message, idempotency_key, created_at`
 )
 

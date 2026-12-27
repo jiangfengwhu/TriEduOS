@@ -62,6 +62,18 @@ func recordClassAttendanceTool() *ToolDefinition {
 			}
 			return nil
 		},
+		BuildConfirmationPreview: func(_ context.Context, args map[string]any, _ *ToolExecutionContext) (ConfirmationPreview, error) {
+			classID := strArg(args, "classId")
+			recDate := strArg(args, "recordDate")
+			count := 0
+			if recs, ok := toAnySlice(args["records"]); ok {
+				count = len(recs)
+			}
+			return ConfirmationPreview{
+				Title:   fmt.Sprintf("确认录入 %s 班级考勤（%d 条）", recDate, count),
+				Summary: fmt.Sprintf("将为班级 %s 在 %s 批量写入 %d 条考勤记录，确认前不会修改考勤表。", classID, recDate, count),
+			}, nil
+		},
 		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
 			classID := strArg(args, "classId")
 			recDate := strArg(args, "recordDate")
@@ -221,7 +233,7 @@ func reviewLeaveRequestTool() *ToolDefinition {
 			studentName := "未知学生"
 			dateRange := "待确认"
 
-			if execCtx.Services != nil && execCtx.Services.Pool != nil {
+			if execCtx != nil && execCtx.Services != nil && execCtx.Services.Pool != nil {
 				var leaveType, startDate, endDate, reason, stuName string
 				err := execCtx.Services.Pool.QueryRow(ctx, `
 					SELECT lr.leave_type, lr.start_date, lr.end_date, lr.reason, u.display_name
@@ -343,6 +355,20 @@ func createParentLeaveRequestTool() *ToolDefinition {
 		},
 		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {
 			return AssertParentLinkedToChild(ctx, execCtx, strArg(args, "studentId"))
+		},
+		BuildConfirmationPreview: func(_ context.Context, args map[string]any, _ *ToolExecutionContext) (ConfirmationPreview, error) {
+			leaveType := "请假"
+			if strArg(args, "leaveType") == "sick" {
+				leaveType = "病假"
+			} else if strArg(args, "leaveType") == "personal" {
+				leaveType = "事假"
+			}
+			startDate := strArg(args, "startDate")
+			endDate := strArg(args, "endDate")
+			return ConfirmationPreview{
+				Title:   fmt.Sprintf("确认提交%s申请（%s 至 %s）", leaveType, startDate, endDate),
+				Summary: fmt.Sprintf("将为学生 %s 提交 %s 至 %s 的%s申请并通知班主任审批，确认前不会提交。", strArg(args, "studentId"), startDate, endDate, leaveType),
+			}, nil
 		},
 		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
 			leave, err := execCtx.Services.AttendanceSvc.CreateParentLeaveRequest(

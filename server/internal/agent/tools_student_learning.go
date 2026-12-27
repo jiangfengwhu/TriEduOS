@@ -232,6 +232,14 @@ func scheduleMistakeReviewTool() *ToolDefinition {
 				"elapsedMs": {Type: "integer", Minimum: new(0.0), Maximum: new(3600000.0), Description: "可选，本次复习耗时（毫秒）"},
 			},
 		},
+		BuildConfirmationPreview: func(_ context.Context, args map[string]any, _ *ToolExecutionContext) (ConfirmationPreview, error) {
+			mid := strArg(args, "mistakeId")
+			rating := intArg(args, "rating", 3)
+			return ConfirmationPreview{
+				Title:   fmt.Sprintf("确认记录错题 %s 复习反馈（评分 %d）", mid, rating),
+				Summary: fmt.Sprintf("将按评分 %d 更新错题 %s 的下次复习计划，确认前不会修改复习记录。", rating, mid),
+			}, nil
+		},
 		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
 			mistakeID := strArg(args, "mistakeId")
 			rating := intArg(args, "rating", 3)
@@ -510,6 +518,14 @@ func addStudentMistakeTool() *ToolDefinition {
 				"difficulty":     {Type: "string", Enum: []any{"easy", "medium", "hard"}, Description: "难度：easy / medium / hard"},
 				"notes":          {Type: "string", MaxLength: new(1000), Description: "可选，个人复盘笔记"},
 			},
+		},
+		BuildConfirmationPreview: func(_ context.Context, args map[string]any, _ *ToolExecutionContext) (ConfirmationPreview, error) {
+			subj := strArg(args, "subject")
+			kp := strArg(args, "knowledgePoint")
+			return ConfirmationPreview{
+				Title:   fmt.Sprintf("确认收录错题：%s · %s", subj, kp),
+				Summary: fmt.Sprintf("将把「%s · %s」录入个人错题本并安排复习计划，确认前不会写入数据库。", subj, kp),
+			}, nil
 		},
 		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
 			if execCtx.Services == nil || execCtx.Services.MistakeSvc == nil {

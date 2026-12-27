@@ -5,11 +5,14 @@ import type {
   AgentPendingActionItem,
   AgentRunItem,
   AgentRunStepItem,
+  HitlWorkspacePrefillTarget,
   Locale,
   NotificationItem,
   ParentAIChatContext,
   WorkspaceRole,
 } from "../../shared/types";
+
+export type { HitlWorkspacePrefillTarget };
 
 export type HitlFieldWidget =
   | "text"
@@ -21,19 +24,12 @@ export type HitlFieldWidget =
   | "date"
   | "datetime"
   | "tag_list"
-  | "attendance_records";
+  | "attendance_records"
+  | "gradebook_weights";
 
 export interface HitlLocalizedOptionLabel {
   zh: string;
   en: string;
-}
-
-export interface HitlWorkspacePrefillTarget {
-  tab: string;
-  formKey: string;
-  labelZh: string;
-  labelEn: string;
-  supportsDraft?: boolean;
 }
 
 export interface HitlEditableFieldMeta extends AgentEditableField {
@@ -56,11 +52,17 @@ export interface HitlAttendanceRecordDraft {
   noteEn?: string;
 }
 
+export interface HitlGradebookWeightRow {
+  category: string;
+  weight: string;
+}
+
 export type HitlDraftFieldValue =
   | string
   | boolean
   | string[]
   | HitlAttendanceRecordDraft[]
+  | HitlGradebookWeightRow[]
   | Record<string, unknown>;
 
 export type HitlDraftValues = Record<string, HitlDraftFieldValue>;
@@ -1098,6 +1100,7 @@ export function resolveHitlFieldWidget(field: HitlEditableFieldMeta): HitlFieldW
     "datetime",
     "tag_list",
     "attendance_records",
+    "gradebook_weights",
   ]);
   if (field.widget && validWidgets.has(field.widget)) {
     return field.widget as HitlFieldWidget;
@@ -1108,7 +1111,10 @@ export function resolveHitlFieldWidget(field: HitlEditableFieldMeta): HitlFieldW
     if (TAG_LIST_FIELD_NAMES.has(field.name)) return "tag_list";
     return "textarea";
   }
-  if (field.type === "object") return "textarea";
+  if (field.type === "object") {
+    if (field.name === "weights") return "gradebook_weights";
+    return "textarea";
+  }
   if (field.enum && field.enum.length > 0) {
     return field.enum.length <= 4 ? "segmented" : "select";
   }
@@ -1186,9 +1192,48 @@ function normalizeAttendanceRecord(item: unknown): HitlAttendanceRecordDraft | n
   };
 }
 
+function normalizeGradebookWeightRows(raw: unknown): HitlGradebookWeightRow[] {
+  if (Array.isArray(raw)) {
+    return raw
+      .map((item) => {
+        if (!item || typeof item !== "object" || Array.isArray(item)) return null;
+        const obj = item as Record<string, unknown>;
+        const category = typeof obj.category === "string" ? obj.category : "";
+        const weight =
+          typeof obj.weight === "number" || typeof obj.weight === "string"
+            ? String(obj.weight)
+            : "";
+        return { category, weight };
+      })
+      .filter((r): r is HitlGradebookWeightRow => r !== null);
+  }
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    return Object.entries(raw as Record<string, unknown>).map(([category, weightVal]) => ({
+      category,
+      weight:
+        weightVal !== undefined && weightVal !== null ? String(weightVal) : "",
+    }));
+  }
+  return [];
+}
+
+/**
+ * Computes the numeric sum of gradebook weight draft rows (ignoring non-finite entries).
+ */
+export function computeGradebookWeightsSum(rows: readonly HitlGradebookWeightRow[]): number {
+  let sum = 0;
+  for (const row of rows) {
+    const n = Number(row.weight);
+    if (Number.isFinite(n)) {
+      sum += n;
+    }
+  }
+  return Math.round(sum * 100) / 100;
+}
+
 /**
  * Builds initial typed form draft values for an AgentPendingActionItem's editableFields.
- * Supports native string[] for tag_list, structured rows for attendance_records,
+ * Supports native string[] for tag_list, structured rows for attendance_records & gradebook_weights,
  * booleans, and string representations for text/number/date/datetime/fallback fields.
  */
 export function buildInitialHitlDraftValues(
@@ -1228,6 +1273,11 @@ export function buildInitialHitlDraftValues(
       } else {
         draft[field.name] = [];
       }
+      continue;
+    }
+
+    if (widget === "gradebook_weights") {
+      draft[field.name] = normalizeGradebookWeightRows(rawVal);
       continue;
     }
 
@@ -1315,6 +1365,60 @@ export function parseHitlEditedParams(
         continue;
       }
       editedParams[field.name] = items;
+      continue;
+    }
+
+    // Structured gradebook_weights validation (sum must equal 100%)
+    if (widget === "gradebook_weights") {
+      const rows = normalizeGradebookWeightRows(raw);
+      if (rows.length === 0) {
+        if (field.required) {
+          return {
+            ok: false,
+            fieldName: field.name,
+            message: `${field.label} 至少需要包含 1 个权重分类`,
+          };
+        }
+        continue;
+      }
+      const weightsObj: Record<string, number> = {};
+      let sum = 0;
+      for (let i = 0; i < rows.length; i++) {
+        const cat = rows[i].category.trim();
+        if (!cat) {
+          return {
+            ok: false,
+            fieldName: field.name,
+            message: `${field.label} 第 ${i + 1} 行分类名称不能为空`,
+          };
+        }
+        if (Object.prototype.hasOwnProperty.call(weightsObj, cat)) {
+          return {
+            ok: false,
+            fieldName: field.name,
+            message: `${field.label} 存在重复的分类「${cat}」`,
+          };
+        }
+        const num = Number(rows[i].weight.trim());
+        if (!Number.isFinite(num) || num < 0 || num > 100) {
+          return {
+            ok: false,
+            fieldName: field.name,
+            message: `${field.label}「${cat}」的权重必须为 0 ~ 100 之间的有效数字`,
+          };
+        }
+        weightsObj[cat] = Math.round(num * 100) / 100;
+        sum += weightsObj[cat];
+      }
+      const roundedSum = Math.round(sum * 100) / 100;
+      if (Math.abs(roundedSum - 100) > 0.01) {
+        return {
+          ok: false,
+          fieldName: field.name,
+          message: `${field.label} 总和必须为 100%（当前为 ${roundedSum}%）`,
+        };
+      }
+      editedParams[field.name] = weightsObj;
       continue;
     }
 

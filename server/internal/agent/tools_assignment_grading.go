@@ -206,6 +206,14 @@ func createClassAssignmentTool() *ToolDefinition {
 			}
 			return nil
 		},
+		BuildConfirmationPreview: func(_ context.Context, args map[string]any, _ *ToolExecutionContext) (ConfirmationPreview, error) {
+			title := fallbackText(strArg(args, "titleZh"), fallbackText(strArg(args, "titleEn"), "未命名作业"))
+			cid := fallbackText(strArg(args, "classId"), "指定班级")
+			return ConfirmationPreview{
+				Title:   fmt.Sprintf("确认创建作业：《%s》", title),
+				Summary: fmt.Sprintf("将在班级 %s 创建作业《%s》并通知班级学生，确认前不会落库。", cid, title),
+			}, nil
+		},
 		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
 			classID := strArg(args, "classId")
 			asgType := strArg(args, "assignmentType")
@@ -358,6 +366,24 @@ func gradeAssignmentSubmissionTool() *ToolDefinition {
 			}
 			return AssertTeacherOwnsClass(ctx, execCtx, classID)
 		},
+		BuildConfirmationPreview: func(_ context.Context, args map[string]any, _ *ToolExecutionContext) (ConfirmationPreview, error) {
+			subID := strArg(args, "submissionId")
+			act := fallbackText(strArg(args, "action"), "grade")
+			if act == "return" {
+				return ConfirmationPreview{
+					Title:   fmt.Sprintf("确认打回作业提交 %s 订正", subID),
+					Summary: fmt.Sprintf("将把作业提交 %s 打回给学生订正并推送站内提醒，确认前不会修改状态。", subID),
+				}, nil
+			}
+			scoreText := "待定"
+			if sc, ok := args["score"]; ok && sc != nil {
+				scoreText = fmt.Sprintf("%v 分", sc)
+			}
+			return ConfirmationPreview{
+				Title:   fmt.Sprintf("确认批改作业提交 %s（%s）", subID, scoreText),
+				Summary: fmt.Sprintf("将为作业提交 %s 录入成绩（%s）并推送批改反馈，确认前不会落库。", subID, scoreText),
+			}, nil
+		},
 		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
 			action := strArg(args, "action")
 			if action == "" {
@@ -480,6 +506,18 @@ func remindMissingSubmissionsTool() *ToolDefinition {
 				return err
 			}
 			return AssertTeacherOwnsClass(ctx, execCtx, classID)
+		},
+		BuildConfirmationPreview: func(_ context.Context, args map[string]any, _ *ToolExecutionContext) (ConfirmationPreview, error) {
+			asgID := strArg(args, "assignmentId")
+			sids := strSliceArg(args, "studentIds")
+			targetDesc := "全部未提交学生"
+			if len(sids) > 0 {
+				targetDesc = fmt.Sprintf("指定的 %d 名未提交学生", len(sids))
+			}
+			return ConfirmationPreview{
+				Title:   fmt.Sprintf("确认向%s发送作业催交提醒", targetDesc),
+				Summary: fmt.Sprintf("将针对作业 %s 向%s发送温和的站内催交提醒，确认前不会发送。", asgID, targetDesc),
+			}, nil
 		},
 		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
 			res, err := execCtx.Services.AssignmentSvc.RemindMissingStudents(ctx, execCtx.User, strArg(args, "assignmentId"), strSliceArg(args, "studentIds"))

@@ -15,11 +15,17 @@ import {
   resolveAgentUIComponent,
 } from "../src/client/components/agent/AgentUIComponentRegistry";
 import ApprovalAndReminderCard from "../src/client/components/agent/cards/ApprovalAndReminderCard";
+import BehaviorPraiseCard from "../src/client/components/agent/cards/BehaviorPraiseCard";
+import CompanionOverviewCard from "../src/client/components/agent/cards/CompanionOverviewCard";
 import GradebookDistributionCard from "../src/client/components/agent/cards/GradebookDistributionCard";
 import KnowledgeGraphMiniCard from "../src/client/components/agent/cards/KnowledgeGraphMiniCard";
 import PracticeAndMistakeCard from "../src/client/components/agent/cards/PracticeAndMistakeCard";
+import QuestionAnalyticsCard from "../src/client/components/agent/cards/QuestionAnalyticsCard";
+import QuestionBankCard from "../src/client/components/agent/cards/QuestionBankCard";
 import SocraticTutorEntryCard from "../src/client/components/agent/cards/SocraticTutorEntryCard";
+import StudentProfile360Card from "../src/client/components/agent/cards/StudentProfile360Card";
 import TimetableConflictPreviewCard from "../src/client/components/agent/cards/TimetableConflictPreviewCard";
+import TimetableOverridesCard from "../src/client/components/agent/cards/TimetableOverridesCard";
 import type {
   AgentResultCard,
   AgentRunItem,
@@ -134,6 +140,12 @@ describe("AgentUIComponentRegistry Resolution & Fallback Validation", () => {
         "mistake_review",
         "mistake_created",
         "socratic_tutor",
+        "student_profile_360",
+        "question_analytics",
+        "question_bank",
+        "companion_overview",
+        "behavior_praise",
+        "timetable_overrides",
       ]),
     );
 
@@ -164,6 +176,44 @@ describe("AgentUIComponentRegistry Resolution & Fallback Validation", () => {
       resolveAgentUIComponent({
         uiComponent: "knowledge_graph_mini",
         uiPayload: { nodes: "invalid" },
+      }),
+    ).toBeNull();
+
+    // New 6 cards: malformed payloads must gracefully fall back (return null)
+    expect(
+      resolveAgentUIComponent({
+        uiComponent: "student_profile_360",
+        uiPayload: { studentId: "" },
+      }),
+    ).toBeNull();
+    expect(
+      resolveAgentUIComponent({
+        uiComponent: "question_analytics",
+        uiPayload: { questions: "not-an-array" },
+      }),
+    ).toBeNull();
+    expect(
+      resolveAgentUIComponent({
+        uiComponent: "question_bank",
+        uiPayload: {},
+      }),
+    ).toBeNull();
+    expect(
+      resolveAgentUIComponent({
+        uiComponent: "companion_overview",
+        uiPayload: { studentId: "stu_1" },
+      }),
+    ).toBeNull();
+    expect(
+      resolveAgentUIComponent({
+        uiComponent: "behavior_praise",
+        uiPayload: { logs: null },
+      }),
+    ).toBeNull();
+    expect(
+      resolveAgentUIComponent({
+        uiComponent: "timetable_overrides",
+        uiPayload: { overrides: "bad" },
       }),
     ).toBeNull();
   });
@@ -298,6 +348,160 @@ describe("Specialized Generative UI Cards & Semantic Theme Tokens", () => {
     );
     expect(barHtml).toContain("agent-card-action-a1");
     expect(barHtml).toContain("agent-card-chip-f1");
+  });
+
+  it("renders the 6 newly added teacher & parent specialized cards cleanly via SSR", () => {
+    const profileHtml = renderToStaticMarkup(
+      React.createElement(StudentProfile360Card, {
+        card: {
+          uiComponent: "student_profile_360",
+          title: "张小明 360° 学情画像",
+          uiPayload: {
+            studentId: "stu_1",
+            studentName: "张小明",
+            className: "高一1班",
+            attendance: { present: 18, late: 1, absent: 0, excused: 1 },
+            recentScores: [{ assignmentId: "a1", titleZh: "函数测验", score: 86, maxScore: 100 }],
+            weakNodes: [{ id: "kp_1", nameZh: "二次函数最值", pKnow: 0.42 }],
+            mistakes: [{ id: "m1", subject: "数学", knowledgePoint: "二次函数", questionText: "求最大值" }],
+            guardians: [{ parentId: "p1", displayName: "张女士", relationship: "母亲" }],
+          },
+        },
+      }),
+    );
+    expect(profileHtml).toContain("agent-card-student-profile-360");
+    expect(profileHtml).toContain("二次函数最值");
+    expect(profileHtml).toContain("张女士");
+
+    const qaHtml = renderToStaticMarkup(
+      React.createElement(QuestionAnalyticsCard, {
+        card: {
+          uiComponent: "question_analytics",
+          title: "函数单元测验逐题诊断",
+          uiPayload: {
+            assignmentId: "a1",
+            totalSubmissions: 32,
+            lowScoreCount: 1,
+            knowledgePoints: ["一次函数"],
+            questions: [
+              {
+                questionId: "q1",
+                index: 1,
+                prompt: "求直线斜率",
+                scoreRate: 48.5,
+                mostConfusingDistractor: "B",
+              },
+            ],
+          },
+        },
+      }),
+    );
+    expect(qaHtml).toContain("agent-card-question-analytics");
+    expect(qaHtml).toContain("高频干扰项：B");
+
+    const qbHtml = renderToStaticMarkup(
+      React.createElement(QuestionBankCard, {
+        card: {
+          uiComponent: "question_bank",
+          title: "校本题库检索结果",
+          uiPayload: {
+            totalCount: 12,
+            questions: [
+              {
+                id: "sq_1",
+                subjectCode: "math",
+                questionType: "single_choice",
+                difficulty: "hard",
+                prompt: "已知抛物线顶点坐标",
+                knowledgePoints: ["二次函数"],
+                usageCount: 4,
+              },
+            ],
+          },
+        },
+      }),
+    );
+    expect(qbHtml).toContain("agent-card-question-bank");
+    expect(qbHtml).toContain("已知抛物线顶点坐标");
+
+    const compHtml = renderToStaticMarkup(
+      React.createElement(CompanionOverviewCard, {
+        card: {
+          uiComponent: "companion_overview",
+          title: "张小明的伴学概览",
+          uiPayload: {
+            studentId: "stu_1",
+            childName: "张小明",
+            enrolledCount: 2,
+            attendanceRate: 98,
+            todayTimetable: [{ subject: "数学", startTime: "08:00" }],
+            actionableAssignments: [{ titleZh: "第3章练习", dueAt: "2026-12-30" }],
+            weakKnowledgePoints: [{ nameZh: "一次函数图像" }],
+            tutorSummary: { recentSessionCount: 3 },
+          },
+        },
+      }),
+    );
+    expect(compHtml).toContain("agent-card-companion-overview");
+    expect(compHtml).toContain("一次函数图像");
+
+    const praiseHtml = renderToStaticMarkup(
+      React.createElement(BehaviorPraiseCard, {
+        card: {
+          uiComponent: "behavior_praise",
+          title: "课堂表扬与成长点滴",
+          uiPayload: {
+            studentId: "stu_1",
+            totalPoints: 15,
+            positiveCount: 4,
+            needsWorkCount: 0,
+            logs: [
+              {
+                id: "b1",
+                labelZh: "主动帮助同学",
+                category: "positive",
+                delta: 3,
+                teacherName: "王老师",
+                comment: "热心讲解习题",
+                createdAt: "2026-12-25",
+              },
+            ],
+          },
+        },
+      }),
+    );
+    expect(praiseHtml).toContain("agent-card-behavior-praise");
+    expect(praiseHtml).toContain("主动帮助同学");
+
+    const ovHtml = renderToStaticMarkup(
+      React.createElement(TimetableOverridesCard, {
+        card: {
+          uiComponent: "timetable_overrides",
+          title: "本周临时调代课提醒",
+          uiPayload: {
+            studentId: "stu_1",
+            fromDate: "2026-12-28",
+            toDate: "2027-01-03",
+            totalCount: 1,
+            overrides: [
+              {
+                id: "ov_1",
+                overrideDate: "2026-12-29",
+                overrideType: "substitute",
+                typeLabel: "临时代课",
+                subject: "物理",
+                teacherName: "李老师",
+                room: "实验楼202",
+                reason: "原任课教师教研外出",
+              },
+            ],
+          },
+        },
+      }),
+    );
+    expect(ovHtml).toContain("agent-card-timetable-overrides");
+    expect(ovHtml).toContain("临时代课");
+    expect(ovHtml).toContain("实验楼202");
   });
 
   it("eliminates all hardcoded light Tailwind classes in AgentResultCardView.tsx in favor of --tone-* tokens", () => {

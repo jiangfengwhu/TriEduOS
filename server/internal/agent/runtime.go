@@ -2030,6 +2030,13 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 
 			paramsBytes, _ := json.Marshal(validation.Value)
 			editableBytes, _ := json.Marshal(policy.EditableFields)
+			var wsTargetJSON *string
+			if policy.WorkspaceTarget != nil {
+				if wsBytes, wsErr := json.Marshal(policy.WorkspaceTarget); wsErr == nil {
+					s := string(wsBytes)
+					wsTargetJSON = &s
+				}
+			}
 
 			workingMessages = append(workingMessages, ai.Message{
 				Role:      "assistant",
@@ -2057,7 +2064,7 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 					return errTxAbort
 				}
 
-				confirmStep, err := repo.appendStepTx(stepCtx, tx, runID, &curSeq, "confirmation_required", preview.Title, map[string]any{
+				confirmPayload := map[string]any{
 					"actionId":       actionID,
 					"toolName":       toolDef.Name,
 					"toolCallId":     tc.ID,
@@ -2068,7 +2075,11 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 					"editableFields": policy.EditableFields,
 					"idempotencyKey": idemKey,
 					"expiresAt":      formatTime(expiresAt),
-				}, createdNow)
+				}
+				if policy.WorkspaceTarget != nil {
+					confirmPayload["workspaceTarget"] = policy.WorkspaceTarget
+				}
+				confirmStep, err := repo.appendStepTx(stepCtx, tx, runID, &curSeq, "confirmation_required", preview.Title, confirmPayload, createdNow)
 				if err != nil {
 					return err
 				}
@@ -2077,12 +2088,12 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 					INSERT INTO agent_pending_actions (
 						id, run_id, session_id, step_seq, school_id, actor_user_id, actor_role,
 						tool_name, tool_call_id, risk_level, title, summary, impact_summary,
-						params_snapshot_json, editable_fields_json, edited_params_json,
+						params_snapshot_json, editable_fields_json, edited_params_json, workspace_target_json,
 						idempotency_key, status, expires_at, created_at, updated_at
-					) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,NULL,$16,'pending',$17,$18,$18)`,
+					) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,NULL,$16,$17,'pending',$18,$19,$19)`,
 					actionID, runID, initialRow.SessionID, confirmStep.Seq, user.SchoolID, user.ID, user.Role,
 					toolDef.Name, tc.ID, string(policy.EffectiveRiskLevel), preview.Title, preview.Summary, policy.ImpactSummary,
-					string(paramsBytes), string(editableBytes), idemKey, expiresAt, createdNow,
+					string(paramsBytes), string(editableBytes), wsTargetJSON, idemKey, expiresAt, createdNow,
 				); err != nil {
 					return err
 				}
@@ -3843,6 +3854,13 @@ func (s *RuntimeService) InvokeCardTool(
 
 		paramsBytes, _ := json.Marshal(validation.Value)
 		editableBytes, _ := json.Marshal(policy.EditableFields)
+		var wsTargetJSON *string
+		if policy.WorkspaceTarget != nil {
+			if wsBytes, wsErr := json.Marshal(policy.WorkspaceTarget); wsErr == nil {
+				s := string(wsBytes)
+				wsTargetJSON = &s
+			}
+		}
 
 		syntheticMessages := []ai.Message{
 			{Role: "user", Content: userInput},
@@ -3888,7 +3906,7 @@ func (s *RuntimeService) InvokeCardTool(
 			}
 			steps = append(steps, callStep)
 
-			confirmStep, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "confirmation_required", preview.Title, map[string]any{
+			confirmPayload := map[string]any{
 				"source":         "card_action",
 				"actionId":       actionID,
 				"toolName":       toolDef.Name,
@@ -3900,7 +3918,11 @@ func (s *RuntimeService) InvokeCardTool(
 				"editableFields": policy.EditableFields,
 				"idempotencyKey": idemKey,
 				"expiresAt":      formatTime(expiresAt),
-			}, now)
+			}
+			if policy.WorkspaceTarget != nil {
+				confirmPayload["workspaceTarget"] = policy.WorkspaceTarget
+			}
+			confirmStep, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "confirmation_required", preview.Title, confirmPayload, now)
 			if err != nil {
 				return err
 			}
@@ -3910,12 +3932,12 @@ func (s *RuntimeService) InvokeCardTool(
 				INSERT INTO agent_pending_actions (
 					id, run_id, session_id, step_seq, school_id, actor_user_id, actor_role,
 					tool_name, tool_call_id, risk_level, title, summary, impact_summary,
-					params_snapshot_json, editable_fields_json, edited_params_json,
+					params_snapshot_json, editable_fields_json, edited_params_json, workspace_target_json,
 					idempotency_key, status, expires_at, created_at, updated_at
-				) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,NULL,$16,'pending',$17,$18,$18)`,
+				) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,NULL,$16,$17,'pending',$18,$19,$19)`,
 				actionID, runID, sessRow.ID, confirmStep.Seq, user.SchoolID, user.ID, user.Role,
 				toolDef.Name, toolCallID, string(policy.EffectiveRiskLevel), preview.Title, preview.Summary, policy.ImpactSummary,
-				string(paramsBytes), string(editableBytes), idemKey, expiresAt, now,
+				string(paramsBytes), string(editableBytes), wsTargetJSON, idemKey, expiresAt, now,
 			); err != nil {
 				return err
 			}

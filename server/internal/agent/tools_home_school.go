@@ -349,11 +349,27 @@ func getChildCompanionOverviewTool() *ToolDefinition {
 				alertTone = "warning"
 			}
 
+			artifact := BuildCompanionOverviewPayload(
+				targetStudentID,
+				childName,
+				enrolledCount,
+				avgScore,
+				attRate,
+				todayTimetable,
+				actionableAssignments,
+				weakKnowledgePoints,
+				tutorSummary,
+				reportCount,
+				execCtx.User.Role,
+			)
+
 			return ToolHandlerResult{
-				CardType:   "companion_overview",
-				Title:      fmt.Sprintf("%s 的实时伴学概览", childName),
-				Summary:    summaryParts[0],
-				LLMSummary: strings.Join(summaryParts, "；"),
+				SchemaVersion: artifact.SchemaVersion,
+				CardType:      "companion_overview",
+				UIComponent:   artifact.UIComponent,
+				Title:         fmt.Sprintf("%s 的实时伴学概览", childName),
+				Summary:       summaryParts[0],
+				LLMSummary:    strings.Join(summaryParts, "；"),
 				Metrics: []ResultCardMetric{
 					{Label: "平均分", Value: avgScore},
 					{Label: "出勤率", Value: attRate, Unit: "%"},
@@ -364,9 +380,12 @@ func getChildCompanionOverviewTool() *ToolDefinition {
 					{Label: "提示阶梯消耗", Value: tutorSummary.TotalHintsUsed, Unit: "次"},
 					{Label: "未确认安全预警", Value: tutorSummary.UnacknowledgedAlertCount, Tone: alertTone},
 				},
-				Items:      items,
-				TotalCount: &tCopy,
-				Truncated:  truncated,
+				Items:         items,
+				Actions:       artifact.Actions,
+				FollowUpChips: artifact.FollowUpChips,
+				UIPayload:     artifact.UIPayload,
+				TotalCount:    &tCopy,
+				Truncated:     truncated,
 				Data: map[string]any{
 					"child":                 childHub["child"],
 					"assignmentSummary":     asgSummary,
@@ -582,6 +601,14 @@ func sendHomeSchoolMessageTool() *ToolDefinition {
 			}
 			return nil
 		},
+		BuildConfirmationPreview: func(_ context.Context, args map[string]any, _ *ToolExecutionContext) (ConfirmationPreview, error) {
+			subj := fallbackText(strArg(args, "subject"), "家校沟通消息")
+			bodyPreview := truncateRunes(strArg(args, "body"), 64)
+			return ConfirmationPreview{
+				Title:   fmt.Sprintf("确认发送家校消息：《%s》", subj),
+				Summary: fmt.Sprintf("将发送正式家校沟通消息（正文预览：%s），确认前不会发送或推送通知。", bodyPreview),
+			}, nil
+		},
 		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
 			var classPtr *string
 			if cid := strArg(args, "classId"); cid != "" {
@@ -658,6 +685,19 @@ func listAndAckNotificationsTool() *ToolDefinition {
 				"ackNotificationId": {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "可选，将指定通知 ID 标记为已读"},
 				"markAllRead":       {Type: "boolean", Description: "可选，为 true 时将当前用户所有未读通知标记为已读"},
 			},
+		},
+		BuildConfirmationPreview: func(_ context.Context, args map[string]any, _ *ToolExecutionContext) (ConfirmationPreview, error) {
+			if boolArg(args, "markAllRead", false) {
+				return ConfirmationPreview{
+					Title:   "确认将全部未读通知标记为已读",
+					Summary: "将把当前账号下所有未读站内通知批量标记为已读，确认前不会修改状态。",
+				}, nil
+			}
+			nid := strArg(args, "ackNotificationId")
+			return ConfirmationPreview{
+				Title:   fmt.Sprintf("确认标记通知 %s 为已读", nid),
+				Summary: fmt.Sprintf("将把站内通知 %s 标记为已读状态，确认前不会写入。", nid),
+			}, nil
 		},
 		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
 			var ackedID *string
@@ -849,35 +889,32 @@ func getChildBehaviorPraiseTool() *ToolDefinition {
 				needsTone = "warning"
 			}
 
+			artifact := BuildBehaviorPraisePayload(
+				resp.StudentID,
+				resp.TotalPoints,
+				resp.PositiveCount,
+				resp.NeedsWorkCount,
+				resp.Logs,
+				execCtx.User.Role,
+			)
+
 			return ToolHandlerResult{
-				CardType: "behavior_praise",
-				Title:    "近期课堂表扬与成长记录",
-				Summary:  summary,
+				SchemaVersion: artifact.SchemaVersion,
+				CardType:      "behavior_praise",
+				UIComponent:   artifact.UIComponent,
+				Title:         "近期课堂表扬与成长记录",
+				Summary:       summary,
 				Metrics: []ResultCardMetric{
 					{Label: "课堂表扬", Value: resp.PositiveCount, Unit: "次", Tone: "success"},
 					{Label: "成长提醒", Value: resp.NeedsWorkCount, Unit: "次", Tone: needsTone},
 					{Label: "个人成长分", Value: resp.TotalPoints, Unit: "分"},
 				},
-				Items:      items,
-				TotalCount: &tCopy,
-				Truncated:  truncated,
-				FollowUpChips: []ResultCardFollowUpChip{
-					{
-						ID:     "praise-encourage-script",
-						Label:  "生成亲子鼓励话术",
-						Prompt: "结合孩子最近的课堂表扬记录，给我 3 句具体真诚的家庭鼓励话术",
-					},
-					{
-						ID:     "check-week-overrides",
-						Label:  "核对本周临时调代课",
-						Prompt: "帮我核对孩子本周是否有临时调课、代课或停课安排",
-					},
-					{
-						ID:     "check-unread-announcements",
-						Label:  "确认未读学校公告回执",
-						Prompt: "帮我查看并确认未读的学校公告回执",
-					},
-				},
+				Items:         items,
+				Actions:       artifact.Actions,
+				FollowUpChips: artifact.FollowUpChips,
+				UIPayload:     artifact.UIPayload,
+				TotalCount:    &tCopy,
+				Truncated:     truncated,
 				Data: map[string]any{
 					"studentId":      resp.StudentID,
 					"totalPoints":    resp.TotalPoints,

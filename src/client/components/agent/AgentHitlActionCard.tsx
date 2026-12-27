@@ -15,6 +15,7 @@ import type { AgentPendingActionItem, WorkspaceRole } from "../../../shared/type
 import { useI18n } from "../../i18n/context";
 import {
   buildInitialHitlDraftValues,
+  computeGradebookWeightsSum,
   parseHitlEditedParams,
   resolveHitlEnumLabel,
   resolveHitlFieldLabel,
@@ -23,6 +24,7 @@ import {
   type HitlAttendanceRecordDraft,
   type HitlDraftValues,
   type HitlEditableFieldMeta,
+  type HitlGradebookWeightRow,
   type HitlPendingActionWithMeta,
   type HitlWorkspacePrefillTarget,
 } from "../../lib/agent-store";
@@ -408,6 +410,41 @@ export function AgentHitlActionCard({
     setDraftValues((prev) => {
       const current = Array.isArray(prev[fieldName])
         ? [...(prev[fieldName] as HitlAttendanceRecordDraft[])]
+        : [];
+      current.splice(index, 1);
+      return { ...prev, [fieldName]: current };
+    });
+  }
+
+  function addGradebookWeightRow(fieldName: string) {
+    setDraftValues((prev) => {
+      const current = Array.isArray(prev[fieldName])
+        ? [...(prev[fieldName] as HitlGradebookWeightRow[])]
+        : [];
+      current.push({ category: "", weight: "0" });
+      return { ...prev, [fieldName]: current };
+    });
+  }
+
+  function updateGradebookWeightRow(
+    fieldName: string,
+    index: number,
+    patch: Partial<HitlGradebookWeightRow>,
+  ) {
+    setDraftValues((prev) => {
+      const current = Array.isArray(prev[fieldName])
+        ? [...(prev[fieldName] as HitlGradebookWeightRow[])]
+        : [];
+      const existing = current[index] ?? { category: "", weight: "" };
+      current[index] = { ...existing, ...patch };
+      return { ...prev, [fieldName]: current };
+    });
+  }
+
+  function removeGradebookWeightRow(fieldName: string, index: number) {
+    setDraftValues((prev) => {
+      const current = Array.isArray(prev[fieldName])
+        ? [...(prev[fieldName] as HitlGradebookWeightRow[])]
         : [];
       current.splice(index, 1);
       return { ...prev, [fieldName]: current };
@@ -865,6 +902,117 @@ export function AgentHitlActionCard({
                       >
                         <Plus className="h-3 w-3" aria-hidden="true" />
                         <span>{isEn ? "Add Student Record" : "新增学生考勤行"}</span>
+                      </button>
+                    )}
+                  </div>
+                );
+              }
+
+              if (widget === "gradebook_weights") {
+                const rows = Array.isArray(val) ? (val as HitlGradebookWeightRow[]) : [];
+                const totalWeight = computeGradebookWeightsSum(rows);
+                const isBalanced = Math.abs(totalWeight - 100) <= 0.01;
+                return (
+                  <div
+                    key={field.name}
+                    data-testid={`hitl-field-${field.name}`}
+                    className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-2.5"
+                  >
+                    <div className="mb-2 flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-medium text-[var(--ink-secondary)]">
+                        {displayLabel}
+                        {field.required && (
+                          <span className="ml-0.5 text-[var(--tone-danger-ink)]">*</span>
+                        )}
+                      </span>
+                      <span
+                        data-testid={`hitl-weights-total-${field.name}`}
+                        data-weights-balanced={isBalanced ? "true" : "false"}
+                        className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold tabular-nums ${
+                          isBalanced
+                            ? "border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
+                            : "border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)]"
+                        }`}
+                      >
+                        {isEn
+                          ? `Total: ${totalWeight}%${isBalanced ? "" : " (must be 100%)"}`
+                          : `总计 ${totalWeight}%${isBalanced ? "（已配平）" : "（需等于 100%）"}`}
+                      </span>
+                    </div>
+
+                    {rows.length > 0 ? (
+                      <div className="space-y-1.5">
+                        {rows.map((row, idx) => (
+                          <div
+                            key={`${field.name}-weight-${idx}`}
+                            data-testid={`hitl-weight-row-${idx}`}
+                            className="flex items-center gap-1.5"
+                          >
+                            <input
+                              type="text"
+                              aria-label={isEn ? `Weight category #${idx + 1}` : `第 ${idx + 1} 项权重分类`}
+                              data-testid={`hitl-weight-category-${idx}`}
+                              disabled={disabledAll}
+                              value={row.category}
+                              placeholder={isEn ? "Category (e.g. homework)" : "分类名（如 homework）"}
+                              onChange={(e) =>
+                                updateGradebookWeightRow(field.name, idx, {
+                                  category: e.target.value,
+                                })
+                              }
+                              className={INPUT_BASE_CLASS}
+                            />
+                            <div className="relative w-24 shrink-0">
+                              <input
+                                type="number"
+                                min={0}
+                                max={100}
+                                step={1}
+                                aria-label={isEn ? `Weight percent #${idx + 1}` : `第 ${idx + 1} 项权重占比`}
+                                data-testid={`hitl-weight-value-${idx}`}
+                                disabled={disabledAll}
+                                value={row.weight}
+                                onChange={(e) =>
+                                  updateGradebookWeightRow(field.name, idx, {
+                                    weight: e.target.value,
+                                  })
+                                }
+                                className={`${INPUT_BASE_CLASS} pr-6 text-right tabular-nums`}
+                              />
+                              <span className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 text-[11px] text-[var(--ink-muted)]">
+                                %
+                              </span>
+                            </div>
+                            {isPending && (
+                              <button
+                                type="button"
+                                disabled={disabledAll}
+                                onClick={() => removeGradebookWeightRow(field.name, idx)}
+                                aria-label={isEn ? "Remove weight row" : "移除该权重分类"}
+                                className="shrink-0 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] p-1.5 text-[var(--ink-muted)] transition hover:border-[var(--tone-danger-border)] hover:bg-[var(--tone-danger-bg)] hover:text-[var(--tone-danger-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:opacity-50"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-[11px] text-[var(--ink-muted)]">
+                        {isEn ? "No weight categories yet." : "暂无权重分类，请点击下方新增。"}
+                      </p>
+                    )}
+
+                    {isPending && (
+                      <button
+                        type="button"
+                        data-testid={`hitl-weights-add-btn-${field.name}`}
+                        disabled={disabledAll}
+                        onClick={() => addGradebookWeightRow(field.name)}
+                        className="mt-2 inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--role-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:opacity-50"
+                      >
+                        <Plus className="h-3 w-3" aria-hidden="true" />
+                        <span>{isEn ? "Add Category" : "新增权重分类"}</span>
                       </button>
                     )}
                   </div>

@@ -124,26 +124,13 @@ func getStudentProfile360Tool() *ToolDefinition {
 				lateCnt = attSummary["late"]
 			}
 
-			actions := []ResultCardAction{
-				{
-					ID:    "focus-student-360",
-					Label: "在成绩册打开 360° 画像",
-					Kind:  "navigate",
-					Payload: map[string]any{
-						"tab":          "gradebook",
-						"actionType":   "focusEntity",
-						"entityType":   "student",
-						"entityId":     studentID,
-						"entityLabel":  stuName,
-						"classId":      classID,
-						"openProfile360": true,
-					},
-				},
-			}
+			artifact := BuildStudentProfile360Payload(classID, className, studentID, stuName, profile, execCtx.User.Role)
 
 			return ToolHandlerResult{
-				CardType: "student_profile_360",
-				Title:    fmt.Sprintf("%s · 学生 360° 学情画像", stuName),
+				SchemaVersion: artifact.SchemaVersion,
+				CardType:      "student_profile_360",
+				UIComponent:   artifact.UIComponent,
+				Title:         fmt.Sprintf("%s · 学生 360° 学情画像", stuName),
 				Summary: fmt.Sprintf(
 					"班级 %s：近期作业 %d 次、未攻克错题 %d 道、知识图谱薄弱节点 %d 个，考勤迟到 %d 次 / 缺勤 %d 次。",
 					className, len(recentScores), len(mistakes), len(weakNodes), lateCnt, absentCnt,
@@ -154,16 +141,11 @@ func getStudentProfile360Tool() *ToolDefinition {
 					{Label: "薄弱知识点", Value: len(weakNodes)},
 					{Label: "迟到/缺勤", Value: fmt.Sprintf("%d/%d", lateCnt, absentCnt)},
 				},
-				Items:   items,
-				Actions: actions,
-				UIPayload: map[string]any{
-					"classId":     classID,
-					"className":   className,
-					"studentId":   studentID,
-					"studentName": stuName,
-					"weakNodes":   weakNodes,
-				},
-				Data: profile,
+				Items:         items,
+				Actions:       artifact.Actions,
+				FollowUpChips: artifact.FollowUpChips,
+				UIPayload:     artifact.UIPayload,
+				Data:          profile,
 			}, nil
 		},
 	}
@@ -241,39 +223,35 @@ func getAssignmentQuestionAnalyticsTool() *ToolDefinition {
 			truncatedItems, total, truncated := TruncateItems(items, execCtx.MaxListItems)
 			tCopy := total
 
-			actions := []ResultCardAction{
-				{
-					ID:    "open-grading-panel",
-					Label: "在作业批改页查看",
-					Kind:  "navigate",
-					Payload: map[string]any{
-						"tab":          "grading",
-						"assignmentId": assignmentID,
-					},
-				},
-			}
+			artifact := BuildQuestionAnalyticsPayload(
+				assignmentID,
+				mapStr(analytics, "classId"),
+				titleZh,
+				totalSubs,
+				questions,
+				kps,
+				execCtx.User.Role,
+			)
+			_ = weakPrompts
 
 			return ToolHandlerResult{
-				CardType: "question_analytics",
-				Title:    fmt.Sprintf("逐题学情分析：%s", titleZh),
-				Summary:  fmt.Sprintf("共统计 %d 份提交、%d 道题目，其中 %d 道题目得分率低于 60%%，已按薄弱程度升序排列。", totalSubs, len(questions), lowScoreQuestions),
+				SchemaVersion: artifact.SchemaVersion,
+				CardType:      "question_analytics",
+				UIComponent:   artifact.UIComponent,
+				Title:         fmt.Sprintf("逐题学情分析：%s", titleZh),
+				Summary:       fmt.Sprintf("共统计 %d 份提交、%d 道题目，其中 %d 道题目得分率低于 60%%，已按薄弱程度升序排列。", totalSubs, len(questions), lowScoreQuestions),
 				Metrics: []ResultCardMetric{
 					{Label: "有效提交", Value: totalSubs},
 					{Label: "题目总数", Value: len(questions)},
 					{Label: "薄弱题数(<60%)", Value: lowScoreQuestions},
 				},
-				Items:      truncatedItems,
-				Actions:    actions,
-				TotalCount: &tCopy,
-				Truncated:  truncated,
-				UIPayload: map[string]any{
-					"assignmentId":    assignmentID,
-					"classId":         mapStr(analytics, "classId"),
-					"topic":           fmt.Sprintf("%s 讲评教案", titleZh),
-					"knowledgePoints": kps,
-					"difficultPoints": weakPrompts,
-				},
-				Data: analytics,
+				Items:         truncatedItems,
+				Actions:       artifact.Actions,
+				FollowUpChips: artifact.FollowUpChips,
+				TotalCount:    &tCopy,
+				Truncated:     truncated,
+				UIPayload:     artifact.UIPayload,
+				Data:          analytics,
 			}, nil
 		},
 	}
@@ -337,21 +315,31 @@ func searchSchoolQuestionBankTool() *ToolDefinition {
 			}
 			items, total, truncated := TruncateItems(mapped, limit)
 			tCopy := total
+			filters := map[string]any{
+				"subjectCode":    strArg(args, "subjectCode"),
+				"difficulty":     strArg(args, "difficulty"),
+				"questionType":   strArg(args, "questionType"),
+				"knowledgePoint": strArg(args, "knowledgePoint"),
+				"q":              strArg(args, "q"),
+			}
+			artifact := BuildQuestionBankPayload(filters, list[:min(len(list), limit)], total, execCtx.User.Role)
 			return ToolHandlerResult{
-				CardType: "question_bank",
-				Title:    "校本题库检索结果",
-				Summary:  fmt.Sprintf("在校本题库中共检索到 %d 道符合条件的题目。", total),
+				SchemaVersion: artifact.SchemaVersion,
+				CardType:      "question_bank",
+				UIComponent:   artifact.UIComponent,
+				Title:         "校本题库检索结果",
+				Summary:       fmt.Sprintf("在校本题库中共检索到 %d 道符合条件的题目。", total),
 				Metrics: []ResultCardMetric{
 					{Label: "匹配题数", Value: total},
 					{Label: "当前展示", Value: len(items)},
 				},
-				Items:      items,
-				TotalCount: &tCopy,
-				Truncated:  truncated,
-				UIPayload: map[string]any{
-					"questions": list[:min(len(list), limit)],
-				},
-				Data: map[string]any{"questions": list[:min(len(list), limit)], "totalCount": total},
+				Items:         items,
+				Actions:       artifact.Actions,
+				FollowUpChips: artifact.FollowUpChips,
+				TotalCount:    &tCopy,
+				Truncated:     truncated,
+				UIPayload:     artifact.UIPayload,
+				Data:          map[string]any{"questions": list[:min(len(list), limit)], "totalCount": total},
 			}, nil
 		},
 	}
@@ -503,6 +491,20 @@ func collectQuestionsToBankTool() *ToolDefinition {
 				"knowledgePoints": {Type: "array", Items: &JSONSchema{Type: "string"}, Description: "关联知识点列表"},
 			},
 		},
+		BuildConfirmationPreview: func(_ context.Context, args map[string]any, _ *ToolExecutionContext) (ConfirmationPreview, error) {
+			aid := strArg(args, "assignmentId")
+			subj := fallbackText(strArg(args, "subjectCode"), "自动识别学科")
+			diff := fallbackText(strArg(args, "difficulty"), "默认难度")
+			kps := strSliceArg(args, "knowledgePoints")
+			kpSummary := "按作业原题知识点归类"
+			if len(kps) > 0 {
+				kpSummary = "知识点：" + strings.Join(kps, "、")
+			}
+			return ConfirmationPreview{
+				Title:   fmt.Sprintf("确认收录作业 %s 题目至校本题库", aid),
+				Summary: fmt.Sprintf("将从作业 %s 批量提取题目并沉淀至本校校本题库（学科：%s，难度：%s，%s），确认前不会写入数据库。", aid, subj, diff, kpSummary),
+			}, nil
+		},
 		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
 			twSvc, err := requireTeacherWorkflowService(execCtx)
 			if err != nil {
@@ -555,6 +557,18 @@ func createTeacherCommentTemplateTool() *ToolDefinition {
 				"content":  {Type: "string", MinLength: new(1), MaxLength: new(500), Description: "评语正文内容"},
 				"isPinned": {Type: "boolean", Description: "是否置顶展示"},
 			},
+		},
+		BuildConfirmationPreview: func(_ context.Context, args map[string]any, _ *ToolExecutionContext) (ConfirmationPreview, error) {
+			cat := fallbackText(strArg(args, "category"), "general")
+			content := truncateRunes(strArg(args, "content"), 64)
+			pinText := "常规展示"
+			if boolArg(args, "isPinned", false) {
+				pinText = "置顶展示"
+			}
+			return ConfirmationPreview{
+				Title:   fmt.Sprintf("确认新增「%s」评语模板", cat),
+				Summary: fmt.Sprintf("将在个人高频评语库中新增模板（%s）：「%s」，确认前不会落库。", pinText, content),
+			}, nil
 		},
 		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
 			twSvc, err := requireTeacherWorkflowService(execCtx)
@@ -610,7 +624,27 @@ func updateClassGradebookWeightsTool() *ToolDefinition {
 			if classID == "" {
 				return NewGuardError(http.StatusBadRequest, "VALIDATION_ERROR", "classId is required")
 			}
-			return AssertCanReadClass(ctx, execCtx, classID)
+			return AssertTeacherOwnsClass(ctx, execCtx, classID)
+		},
+		BuildConfirmationPreview: func(_ context.Context, args map[string]any, _ *ToolExecutionContext) (ConfirmationPreview, error) {
+			classID := strArg(args, "classId")
+			policy := fallbackText(strArg(args, "missingCategoryPolicy"), "normalize")
+			parts := make([]string, 0, 4)
+			if rawWeights, ok := args["weights"].(map[string]any); ok {
+				for k, v := range rawWeights {
+					if f, ok := toFloat64(v); ok {
+						parts = append(parts, fmt.Sprintf("%s=%.0f%%", k, f))
+					}
+				}
+			}
+			weightsDesc := "自定义类别权重"
+			if len(parts) > 0 {
+				weightsDesc = strings.Join(parts, "、")
+			}
+			return ConfirmationPreview{
+				Title:   fmt.Sprintf("确认更新班级 %s 成绩册权重", classID),
+				Summary: fmt.Sprintf("将把班级 %s 的成绩册加权配置调整为 %s（缺失类别策略：%s），确认后将立即影响加权总分计算。", classID, weightsDesc, policy),
+			}, nil
 		},
 		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
 			twSvc, err := requireTeacherWorkflowService(execCtx)
