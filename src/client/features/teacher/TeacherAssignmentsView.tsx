@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   BellRing,
@@ -21,20 +21,29 @@ import {
 import type {
   AssignmentItem,
   AssignmentRubricItem,
+  ClassStudentSummary,
+  ClassStudyGroup,
+  GradeReleasePolicy,
   SchoolClassSummary,
   SchoolQuestionItem,
   SubmissionItem,
   SubmissionVersionItem,
   TeacherCommentTemplate,
+  TextbookChapterNode,
+  TextbookSummary,
 } from "@shared/types";
 import {
   createClassAssignment,
   deleteAssignment,
+  fetchTextbookDetail,
+  fetchTextbooks,
   generateAssignmentAI,
   getActiveProviderRequestConfig,
   gradeSubmission,
   listAssignmentSubmissions,
   listClassAssignments,
+  listClassStudents,
+  listClassStudyGroups,
   listCommentTemplatesApi,
   listSchoolQuestionsApi,
   listSubmissionVersions,
@@ -46,6 +55,7 @@ import {
   returnSubmissionForRevision,
   updateAssignment,
 } from "@/api";
+import { useTeacherDraftGuard } from "@/hooks/useTeacherDraftGuard";
 import { InlineStructuredDraftShell } from "@/features/agent/InlineStructuredDraftShell";
 import {
   buildPreGradeDraft,
@@ -72,6 +82,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Collapsible, CollapsibleContent } from "@/components/ui/collapsible";
 import {
   Dialog,
@@ -136,6 +147,7 @@ export interface TeacherAssignmentsViewProps {
   selectedClassId: string;
   onSelectClassId: (classId: string) => void;
   currentUserId?: string;
+  schoolId?: string;
   onNavigateTab?: (tab: TeacherTabId) => void;
   onRefreshWorkspace?: () => void;
   initialGradingAssignmentId?: string | null;
@@ -149,6 +161,26 @@ export interface TeacherAssignmentsViewProps {
 
 type StatusFilter = "all" | "published" | "draft" | "closed";
 type AssignmentDrawerSlot = "none" | "bank" | "exam";
+export type AssignmentTargetMode = "all" | "groups" | "students";
+
+export interface TeacherAssignmentDraftData {
+  titleZh: string;
+  descriptionZh: string;
+  dueAt: string;
+  maxScore: string;
+  status: "draft" | "published" | "closed";
+  rubric: AssignmentRubricItem[];
+  gradeReleasePolicy: GradeReleasePolicy;
+  targetMode: AssignmentTargetMode;
+  selectedTargetGroupIds: string[];
+  selectedTargetStudentIds: string[];
+  textbookId: string;
+  chapterId: string;
+  lateWindowMinutes: number;
+  lateDeductPercent: number;
+  timeLimitGraceSeconds: number;
+  attachmentKey: string;
+}
 
 const DEFAULT_RUBRIC_ITEMS: AssignmentRubricItem[] = [
   { criterion: "解题思路与步骤完整度", maxPoints: 50, description: "逻辑清晰、步骤规范" },
@@ -164,11 +196,179 @@ export function buildDefaultAssignmentDueAt(now = new Date()): string {
   return `${year}-${month}-${day}T21:00`;
 }
 
+export function buildAssignmentDraftEntityId(
+  editingId: string | null | undefined,
+  selectedClassId: string | null | undefined,
+): string {
+  const trimmedEditing = editingId?.trim();
+  if (trimmedEditing) return trimmedEditing;
+  const trimmedClass = selectedClassId?.trim();
+  return `new:${trimmedClass || "unassigned"}`;
+}
+
+function createEmptyAssignmentDraftBaseline(dueAt: string): TeacherAssignmentDraftData {
+  return {
+    titleZh: "",
+    descriptionZh: "",
+    dueAt,
+    maxScore: "100",
+    status: "published",
+    rubric: DEFAULT_RUBRIC_ITEMS,
+    gradeReleasePolicy: "immediate",
+    targetMode: "all",
+    selectedTargetGroupIds: [],
+    selectedTargetStudentIds: [],
+    textbookId: "",
+    chapterId: "",
+    lateWindowMinutes: 0,
+    lateDeductPercent: 0,
+    timeLimitGraceSeconds: 0,
+    attachmentKey: "",
+  };
+}
+
+function createAssignmentBaselineFromItem(asg: AssignmentItem): TeacherAssignmentDraftData {
+  const groupIds = Array.isArray(asg.targetGroupIds) ? asg.targetGroupIds : [];
+  const studentIds = Array.isArray(asg.targetStudentIds) ? asg.targetStudentIds : [];
+  const targetMode: AssignmentTargetMode =
+    groupIds.length > 0 ? "groups" : studentIds.length > 0 ? "students" : "all";
+  return {
+    titleZh: asg.titleZh,
+    descriptionZh: asg.descriptionZh,
+    dueAt: (asg.dueAt || new Date().toISOString()).slice(0, 16),
+    maxScore: String(asg.maxScore ?? 100),
+    status: asg.status,
+    rubric: asg.rubric && asg.rubric.length > 0 ? asg.rubric : DEFAULT_RUBRIC_ITEMS,
+    gradeReleasePolicy: asg.gradeReleasePolicy === "manual" ? "manual" : "immediate",
+    targetMode,
+    selectedTargetGroupIds: [...groupIds],
+    selectedTargetStudentIds: [...studentIds],
+    textbookId: asg.textbookId ?? "",
+    chapterId: asg.chapterId ?? "",
+    lateWindowMinutes: typeof asg.lateWindowMinutes === "number" ? asg.lateWindowMinutes : 0,
+    lateDeductPercent: typeof asg.lateDeductPercent === "number" ? asg.lateDeductPercent : 0,
+    timeLimitGraceSeconds:
+      typeof asg.timeLimitGraceSeconds === "number" ? asg.timeLimitGraceSeconds : 0,
+    attachmentKey: asg.attachmentKey ?? "",
+  };
+}
+
+function toStringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((item): item is string => typeof item === "string" && item.trim().length > 0);
+}
+
+function toNonNegativeNumber(value: unknown, fallback = 0): number {
+  const n = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
+
+/**
+ * Normalizes a restored localStorage draft (including legacy version: 1 drafts missing newer fields)
+ * with type guards and safe defaults.
+ */
+export function normalizeRestoredAssignmentDraft(
+  raw: Partial<TeacherAssignmentDraftData> | null | undefined,
+  fallbackDueAt: string,
+): TeacherAssignmentDraftData {
+  const base = createEmptyAssignmentDraftBaseline(fallbackDueAt);
+  if (!raw || typeof raw !== "object") return base;
+
+  const status =
+    raw.status === "draft" || raw.status === "published" || raw.status === "closed"
+      ? raw.status
+      : base.status;
+  const gradeReleasePolicy: GradeReleasePolicy =
+    raw.gradeReleasePolicy === "manual" || raw.gradeReleasePolicy === "immediate"
+      ? raw.gradeReleasePolicy
+      : base.gradeReleasePolicy;
+  const targetMode: AssignmentTargetMode =
+    raw.targetMode === "all" || raw.targetMode === "groups" || raw.targetMode === "students"
+      ? raw.targetMode
+      : base.targetMode;
+  const rubric =
+    Array.isArray(raw.rubric) && raw.rubric.length > 0
+      ? raw.rubric
+          .filter(
+            (item): item is AssignmentRubricItem =>
+              Boolean(item) &&
+              typeof item.criterion === "string" &&
+              typeof item.maxPoints === "number",
+          )
+          .map((item) => ({
+            criterion: item.criterion,
+            maxPoints: item.maxPoints,
+            description: typeof item.description === "string" ? item.description : "",
+          }))
+      : base.rubric;
+
+  return {
+    titleZh: typeof raw.titleZh === "string" ? raw.titleZh : base.titleZh,
+    descriptionZh: typeof raw.descriptionZh === "string" ? raw.descriptionZh : base.descriptionZh,
+    dueAt: typeof raw.dueAt === "string" && raw.dueAt.trim() ? raw.dueAt : base.dueAt,
+    maxScore:
+      typeof raw.maxScore === "string" && raw.maxScore.trim()
+        ? raw.maxScore
+        : typeof raw.maxScore === "number"
+          ? String(raw.maxScore)
+          : base.maxScore,
+    status,
+    rubric: rubric.length > 0 ? rubric : base.rubric,
+    gradeReleasePolicy,
+    targetMode,
+    selectedTargetGroupIds: toStringArray(raw.selectedTargetGroupIds),
+    selectedTargetStudentIds: toStringArray(raw.selectedTargetStudentIds),
+    textbookId: typeof raw.textbookId === "string" ? raw.textbookId : base.textbookId,
+    chapterId: typeof raw.chapterId === "string" ? raw.chapterId : base.chapterId,
+    lateWindowMinutes: toNonNegativeNumber(raw.lateWindowMinutes, base.lateWindowMinutes),
+    lateDeductPercent: toNonNegativeNumber(raw.lateDeductPercent, base.lateDeductPercent),
+    timeLimitGraceSeconds: toNonNegativeNumber(
+      raw.timeLimitGraceSeconds,
+      base.timeLimitGraceSeconds,
+    ),
+    attachmentKey: typeof raw.attachmentKey === "string" ? raw.attachmentKey : base.attachmentKey,
+  };
+}
+
+export function isAssignmentDraftDirty(
+  current: TeacherAssignmentDraftData,
+  baseline: TeacherAssignmentDraftData,
+): boolean {
+  return (
+    current.titleZh !== baseline.titleZh ||
+    current.descriptionZh !== baseline.descriptionZh ||
+    current.dueAt !== baseline.dueAt ||
+    current.maxScore !== baseline.maxScore ||
+    current.status !== baseline.status ||
+    current.gradeReleasePolicy !== baseline.gradeReleasePolicy ||
+    current.targetMode !== baseline.targetMode ||
+    current.textbookId !== baseline.textbookId ||
+    current.chapterId !== baseline.chapterId ||
+    current.lateWindowMinutes !== baseline.lateWindowMinutes ||
+    current.lateDeductPercent !== baseline.lateDeductPercent ||
+    current.timeLimitGraceSeconds !== baseline.timeLimitGraceSeconds ||
+    current.attachmentKey !== baseline.attachmentKey ||
+    JSON.stringify(current.selectedTargetGroupIds) !==
+      JSON.stringify(baseline.selectedTargetGroupIds) ||
+    JSON.stringify(current.selectedTargetStudentIds) !==
+      JSON.stringify(baseline.selectedTargetStudentIds) ||
+    JSON.stringify(current.rubric) !== JSON.stringify(baseline.rubric)
+  );
+}
+
+function formatDraftTimeLabel(iso: string | null): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+}
+
 export function TeacherAssignmentsView({
   classes,
   initialAssignments,
   selectedClassId,
   currentUserId,
+  schoolId,
   initialGradingAssignmentId,
   initialGradingStudentId,
   gradingReturnTab,
@@ -193,13 +393,33 @@ export function TeacherAssignmentsView({
   const [editingAsg, setEditingAsg] = useState<AssignmentItem | null>(null);
   const [drawerSlot, setDrawerSlot] = useState<AssignmentDrawerSlot>("none");
   const [rubricExpanded, setRubricExpanded] = useState(false);
+  const [advancedConfigExpanded, setAdvancedConfigExpanded] = useState(false);
   const [formTitle, setFormTitle] = useState("");
   const [formDesc, setFormDesc] = useState("");
   const [formDueAt, setFormDueAt] = useState(() => buildDefaultAssignmentDueAt());
   const [formMaxScore, setFormMaxScore] = useState("100");
   const [formStatus, setFormStatus] = useState<"draft" | "published" | "closed">("published");
   const [formRubric, setFormRubric] = useState<AssignmentRubricItem[]>(DEFAULT_RUBRIC_ITEMS);
+  const [gradeReleasePolicy, setGradeReleasePolicy] = useState<GradeReleasePolicy>("immediate");
+  const [targetMode, setTargetMode] = useState<AssignmentTargetMode>("all");
+  const [selectedTargetGroupIds, setSelectedTargetGroupIds] = useState<string[]>([]);
+  const [selectedTargetStudentIds, setSelectedTargetStudentIds] = useState<string[]>([]);
+  const [textbookId, setTextbookId] = useState("");
+  const [chapterId, setChapterId] = useState("");
+  const [lateWindowMinutes, setLateWindowMinutes] = useState(0);
+  const [lateDeductPercent, setLateDeductPercent] = useState(0);
+  const [timeLimitGraceSeconds, setTimeLimitGraceSeconds] = useState(0);
+  const [attachmentKey, setAttachmentKey] = useState("");
+  const [draftBaseline, setDraftBaseline] = useState<TeacherAssignmentDraftData>(() =>
+    createEmptyAssignmentDraftBaseline(buildDefaultAssignmentDueAt()),
+  );
   const [savingAsg, setSavingAsg] = useState(false);
+
+  // Contextual options for targeting & textbook binding
+  const [classStudyGroups, setClassStudyGroups] = useState<ClassStudyGroup[]>([]);
+  const [classStudents, setClassStudents] = useState<ClassStudentSummary[]>([]);
+  const [textbooks, setTextbooks] = useState<TextbookSummary[]>([]);
+  const [textbookChapters, setTextbookChapters] = useState<TextbookChapterNode[]>([]);
 
   // Built-in Question Bank slot state
   const [bankQuestions, setBankQuestions] = useState<SchoolQuestionItem[]>([]);
@@ -565,16 +785,180 @@ export function TeacherAssignmentsView({
     }
   }, [activeClass?.subject]);
 
+  const assignmentDraftData = useMemo<TeacherAssignmentDraftData>(
+    () => ({
+      titleZh: formTitle,
+      descriptionZh: formDesc,
+      dueAt: formDueAt,
+      maxScore: formMaxScore,
+      status: formStatus,
+      rubric: formRubric,
+      gradeReleasePolicy,
+      targetMode,
+      selectedTargetGroupIds,
+      selectedTargetStudentIds,
+      textbookId,
+      chapterId,
+      lateWindowMinutes,
+      lateDeductPercent,
+      timeLimitGraceSeconds,
+      attachmentKey,
+    }),
+    [
+      formTitle,
+      formDesc,
+      formDueAt,
+      formMaxScore,
+      formStatus,
+      formRubric,
+      gradeReleasePolicy,
+      targetMode,
+      selectedTargetGroupIds,
+      selectedTargetStudentIds,
+      textbookId,
+      chapterId,
+      lateWindowMinutes,
+      lateDeductPercent,
+      timeLimitGraceSeconds,
+      attachmentKey,
+    ],
+  );
+
+  const assignmentDraftDirty = useMemo(
+    () => isAssignmentDraftDirty(assignmentDraftData, draftBaseline),
+    [assignmentDraftData, draftBaseline],
+  );
+
+  const draftEntityId = useMemo(
+    () => buildAssignmentDraftEntityId(editingAsg?.id ?? null, selectedClassId || activeClass?.id),
+    [editingAsg?.id, selectedClassId, activeClass?.id],
+  );
+
+  const applyDraftSnapshotToForm = useCallback((snapshot: TeacherAssignmentDraftData) => {
+    setFormTitle(snapshot.titleZh);
+    setFormDesc(snapshot.descriptionZh);
+    setFormDueAt(snapshot.dueAt);
+    setFormMaxScore(snapshot.maxScore);
+    setFormStatus(snapshot.status);
+    setFormRubric(snapshot.rubric);
+    setGradeReleasePolicy(snapshot.gradeReleasePolicy);
+    setTargetMode(snapshot.targetMode);
+    setSelectedTargetGroupIds(snapshot.selectedTargetGroupIds);
+    setSelectedTargetStudentIds(snapshot.selectedTargetStudentIds);
+    setTextbookId(snapshot.textbookId);
+    setChapterId(snapshot.chapterId);
+    setLateWindowMinutes(snapshot.lateWindowMinutes);
+    setLateDeductPercent(snapshot.lateDeductPercent);
+    setTimeLimitGraceSeconds(snapshot.timeLimitGraceSeconds);
+    setAttachmentKey(snapshot.attachmentKey);
+  }, []);
+
+  const handleRestoreAssignmentDraft = useCallback(
+    (rawDraft: Partial<TeacherAssignmentDraftData>) => {
+      const normalized = normalizeRestoredAssignmentDraft(rawDraft, buildDefaultAssignmentDueAt());
+      applyDraftSnapshotToForm(normalized);
+      if (
+        normalized.gradeReleasePolicy !== "immediate" ||
+        normalized.targetMode !== "all" ||
+        normalized.textbookId ||
+        normalized.chapterId ||
+        normalized.lateWindowMinutes > 0 ||
+        normalized.lateDeductPercent > 0 ||
+        normalized.timeLimitGraceSeconds > 0 ||
+        normalized.attachmentKey
+      ) {
+        setAdvancedConfigExpanded(true);
+      }
+      toast.success("已恢复未提交的作业本地草稿");
+    },
+    [applyDraftSnapshotToForm],
+  );
+
+  const {
+    pendingDraft: pendingAssignmentDraft,
+    draftSavedAt: assignmentDraftSavedAt,
+    restorePendingDraft: restoreAssignmentDraft,
+    discardPendingDraft: discardAssignmentDraft,
+    clearDraft: clearAssignmentDraft,
+  } = useTeacherDraftGuard<TeacherAssignmentDraftData>({
+    enabled: editorOpen,
+    userId: currentUserId || "teacher-local",
+    schoolId: schoolId || "default",
+    entityType: "assignment",
+    entityId: draftEntityId,
+    data: assignmentDraftData,
+    isDirty: assignmentDraftDirty,
+    onRestore: handleRestoreAssignmentDraft,
+  });
+
+  // Reset clean form state when switching target class while creating a new assignment
+  const prevCreateClassIdRef = useRef(selectedClassId);
+  useEffect(() => {
+    if (prevCreateClassIdRef.current !== selectedClassId) {
+      prevCreateClassIdRef.current = selectedClassId;
+      if (editorOpen && !editingAsg) {
+        const baseline = createEmptyAssignmentDraftBaseline(buildDefaultAssignmentDueAt());
+        applyDraftSnapshotToForm(baseline);
+        setDraftBaseline(baseline);
+      }
+    }
+  }, [selectedClassId, editorOpen, editingAsg, applyDraftSnapshotToForm]);
+
+  // Load class groups, students, and textbooks when assignment drawer opens
+  useEffect(() => {
+    if (!editorOpen || !activeClass?.id) return;
+    let cancelled = false;
+    void Promise.allSettled([
+      listClassStudyGroups(activeClass.id),
+      listClassStudents(activeClass.id),
+      fetchTextbooks({ subject: activeClass.subject, grade: activeClass.gradeLevel }),
+    ]).then(([groupsRes, studentsRes, textbooksRes]) => {
+      if (cancelled) return;
+      if (groupsRes.status === "fulfilled") {
+        setClassStudyGroups(groupsRes.value.studyGroups ?? []);
+      }
+      if (studentsRes.status === "fulfilled") {
+        setClassStudents(studentsRes.value.students ?? []);
+      }
+      if (textbooksRes.status === "fulfilled") {
+        setTextbooks(textbooksRes.value.textbooks ?? []);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [editorOpen, activeClass?.id, activeClass?.subject, activeClass?.gradeLevel]);
+
+  // Load textbook chapters whenever a textbook is selected
+  useEffect(() => {
+    if (!editorOpen || !textbookId) {
+      setTextbookChapters([]);
+      return;
+    }
+    let cancelled = false;
+    void fetchTextbookDetail(textbookId)
+      .then((res) => {
+        if (!cancelled) {
+          setTextbookChapters(res.chapters ?? []);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setTextbookChapters([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [editorOpen, textbookId]);
+
   const openUnifiedCreateDrawer = useCallback(
     (initialSlot: AssignmentDrawerSlot = "none") => {
+      const defaultDue = buildDefaultAssignmentDueAt();
+      const baseline = createEmptyAssignmentDraftBaseline(defaultDue);
       setEditingAsg(null);
-      setFormTitle("");
-      setFormDesc("");
-      setFormDueAt(buildDefaultAssignmentDueAt());
-      setFormMaxScore("100");
-      setFormStatus("published");
-      setFormRubric(DEFAULT_RUBRIC_ITEMS);
+      applyDraftSnapshotToForm(baseline);
+      setDraftBaseline(baseline);
       setRubricExpanded(false);
+      setAdvancedConfigExpanded(false);
       setSelectedBankIds([]);
       setBankSearchQuery("");
       setExamFile(null);
@@ -586,7 +970,7 @@ export function TeacherAssignmentsView({
         void loadBankQuestions();
       }
     },
-    [loadBankQuestions],
+    [applyDraftSnapshotToForm, loadBankQuestions],
   );
 
   // Support deep action from ⌘K command center
@@ -599,14 +983,20 @@ export function TeacherAssignmentsView({
   }, [initialAction, onClearInitialAction, openUnifiedCreateDrawer]);
 
   const openEditEditor = (asg: AssignmentItem) => {
+    const baseline = createAssignmentBaselineFromItem(asg);
     setEditingAsg(asg);
-    setFormTitle(asg.titleZh);
-    setFormDesc(asg.descriptionZh);
-    setFormDueAt((asg.dueAt || new Date().toISOString()).slice(0, 16));
-    setFormMaxScore(String(asg.maxScore ?? 100));
-    setFormStatus(asg.status);
-    setFormRubric(asg.rubric && asg.rubric.length > 0 ? asg.rubric : DEFAULT_RUBRIC_ITEMS);
+    applyDraftSnapshotToForm(baseline);
+    setDraftBaseline(baseline);
     setRubricExpanded(Boolean(asg.rubric && asg.rubric.length > 0));
+    setAdvancedConfigExpanded(
+      baseline.gradeReleasePolicy !== "immediate" ||
+        baseline.targetMode !== "all" ||
+        Boolean(baseline.textbookId) ||
+        baseline.lateWindowMinutes > 0 ||
+        baseline.lateDeductPercent > 0 ||
+        baseline.timeLimitGraceSeconds > 0 ||
+        Boolean(baseline.attachmentKey),
+    );
     setDrawerSlot("none");
     setEditorOpen(true);
   };
@@ -644,6 +1034,17 @@ export function TeacherAssignmentsView({
     try {
       const dueIso = new Date(formDueAt).toISOString();
       const maxScoreNum = Math.max(10, Number(formMaxScore) || 100);
+      const advancedPayload = {
+        gradeReleasePolicy,
+        targetGroupIds: targetMode === "groups" ? selectedTargetGroupIds : [],
+        targetStudentIds: targetMode === "students" ? selectedTargetStudentIds : [],
+        textbookId: textbookId.trim() || null,
+        chapterId: chapterId.trim() || null,
+        lateWindowMinutes: lateWindowMinutes > 0 ? lateWindowMinutes : undefined,
+        lateDeductPercent: lateDeductPercent > 0 ? lateDeductPercent : undefined,
+        timeLimitGraceSeconds: timeLimitGraceSeconds > 0 ? timeLimitGraceSeconds : undefined,
+        attachmentKey: attachmentKey.trim() || null,
+      };
       if (editingAsg) {
         await updateAssignment(editingAsg.id, {
           titleZh: formTitle.trim(),
@@ -654,6 +1055,7 @@ export function TeacherAssignmentsView({
           maxScore: maxScoreNum,
           status: formStatus,
           rubric: formRubric,
+          ...advancedPayload,
         });
         toast.success("已更新作业详情");
       } else {
@@ -666,9 +1068,11 @@ export function TeacherAssignmentsView({
           maxScore: maxScoreNum,
           status: formStatus,
           rubric: formRubric,
+          ...advancedPayload,
         });
         toast.success("已发布新作业");
       }
+      clearAssignmentDraft();
       setEditorOpen(false);
       await loadAssignments(activeClass.id);
     } catch (err) {
@@ -1636,6 +2040,50 @@ export function TeacherAssignmentsView({
             </SheetDescription>
           </SheetHeader>
 
+          {/* 待恢复本地草稿提示横幅（未处理前暂停自动覆盖） */}
+          {pendingAssignmentDraft ? (
+            <Paper
+              stock="slip"
+              edge="cut"
+              tilt={false}
+              seed="assignment-draft-recovery-banner"
+              data-testid="assignment-draft-recovery-banner"
+              className="mt-4 flex flex-wrap items-center justify-between gap-3 border-ink-you/40 p-3"
+            >
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <p className="font-hand text-sm font-bold text-ink">
+                  检测到当前班级未提交的本地草稿
+                  {formatDraftTimeLabel(pendingAssignmentDraft.savedAt)
+                    ? `（保存于 ${formatDraftTimeLabel(pendingAssignmentDraft.savedAt)}）`
+                    : ""}
+                </p>
+                <p className="text-xs text-ink-muted">
+                  横幅未处理前已暂停自动覆盖，请先恢复草稿或忽略清除后再继续编辑。
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  data-testid="assignment-draft-restore-btn"
+                  onClick={restoreAssignmentDraft}
+                >
+                  <RotateCcw className="size-3.5" />
+                  <span>恢复草稿</span>
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  data-testid="assignment-draft-discard-btn"
+                  onClick={discardAssignmentDraft}
+                >
+                  忽略并清除
+                </Button>
+              </div>
+            </Paper>
+          ) : null}
+
           {/* 同屏辅助插槽切换条 */}
           <div className="mt-4 flex flex-wrap items-center gap-2 border-b border-line-soft pb-3">
             <Button
@@ -2119,18 +2567,292 @@ export function TeacherAssignmentsView({
                 </Collapsible>
               </div>
 
-              <div className="flex flex-wrap items-center justify-end gap-2 border-t border-line-soft pt-3">
-                <Button type="button" variant="outline" onClick={() => setEditorOpen(false)}>
-                  取消
-                </Button>
-                <Button
+              {/* 可折叠高级发布配置（放分策略 / 定向对象 / 教材章节 / 迟交与附件） */}
+              <div className="space-y-3 rounded-sm border border-line-soft bg-paper-shade/40 p-3">
+                <button
                   type="button"
-                  data-testid="assignment-submit-btn"
-                  disabled={savingAsg}
-                  onClick={() => void handleSaveAssignment()}
+                  data-testid="assignment-advanced-config-toggle"
+                  onClick={() => setAdvancedConfigExpanded((prev) => !prev)}
+                  className="flex w-full items-center justify-between gap-2 text-left"
                 >
-                  {savingAsg ? "保存中..." : editingAsg ? "保存修改" : "保存并发布"}
-                </Button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-hand text-sm font-bold text-ink">
+                      高级发布配置（放分 / 定向 / 教材 / 迟交）
+                    </span>
+                    <Badge variant="outline" className="text-xs">
+                      {gradeReleasePolicy === "manual" ? "手动放分" : "批改即公开"} ·{" "}
+                      {targetMode === "groups"
+                        ? `小组定向(${selectedTargetGroupIds.length})`
+                        : targetMode === "students"
+                          ? `学生定向(${selectedTargetStudentIds.length})`
+                          : "全班发布"}
+                    </Badge>
+                  </div>
+                  <ChevronDown
+                    className={`size-4 text-ink-muted transition-transform ${advancedConfigExpanded ? "rotate-180" : ""}`}
+                  />
+                </button>
+
+                <Collapsible open={advancedConfigExpanded} onOpenChange={setAdvancedConfigExpanded}>
+                  <CollapsibleContent className="space-y-3 border-t border-line-soft pt-3">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div className="grid gap-1.5">
+                        <Label className="text-xs">成绩放分策略</Label>
+                        <Select
+                          value={gradeReleasePolicy}
+                          onValueChange={(v) => setGradeReleasePolicy(v as GradeReleasePolicy)}
+                        >
+                          <SelectTrigger
+                            className="h-8 text-xs"
+                            data-testid="assignment-grade-release-select"
+                          >
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="immediate">批改后立即对学生公开</SelectItem>
+                            <SelectItem value="manual">教师统一审核后手动放分</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+
+                      <div className="grid gap-1.5">
+                        <Label className="text-xs">布置对象范围</Label>
+                        <Select
+                          value={targetMode}
+                          onValueChange={(v) => setTargetMode(v as AssignmentTargetMode)}
+                        >
+                          <SelectTrigger
+                            className="h-8 text-xs"
+                            data-testid="assignment-target-mode-select"
+                          >
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="all">全班学生</SelectItem>
+                            <SelectItem value="groups">按学习小组定向</SelectItem>
+                            <SelectItem value="students">按指定学生定向</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    </div>
+
+                    {targetMode === "groups" ? (
+                      <div className="space-y-1.5 rounded-sm border border-line-soft/70 bg-paper/65 p-2.5">
+                        <p className="text-xs font-medium text-ink">
+                          选择目标学习小组（已选 {selectedTargetGroupIds.length}）
+                        </p>
+                        {classStudyGroups.length === 0 ? (
+                          <p className="text-xs text-ink-muted">当前班级暂无学习小组</p>
+                        ) : (
+                          <div className="flex flex-wrap gap-2">
+                            {classStudyGroups.map((group) => {
+                              const checked = selectedTargetGroupIds.includes(group.id);
+                              return (
+                                <label
+                                  key={group.id}
+                                  className="flex cursor-pointer items-center gap-1.5 rounded-sm border border-line-soft bg-paper px-2 py-1 text-xs text-ink"
+                                >
+                                  <Checkbox
+                                    checked={checked}
+                                    onCheckedChange={(val) =>
+                                      setSelectedTargetGroupIds((prev) =>
+                                        val === true
+                                          ? prev.includes(group.id)
+                                            ? prev
+                                            : [...prev, group.id]
+                                          : prev.filter((id) => id !== group.id),
+                                      )
+                                    }
+                                  />
+                                  <span>{group.name}</span>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    ) : null}
+
+                    {targetMode === "students" ? (
+                      <div className="space-y-1.5 rounded-sm border border-line-soft/70 bg-paper/65 p-2.5">
+                        <p className="text-xs font-medium text-ink">
+                          选择定向学生（已选 {selectedTargetStudentIds.length}）
+                        </p>
+                        {classStudents.length === 0 ? (
+                          <p className="text-xs text-ink-muted">当前班级暂无可选学生名单</p>
+                        ) : (
+                          <div className="flex max-h-32 flex-wrap gap-2 overflow-y-auto">
+                            {classStudents.map((stu) => {
+                              const checked = selectedTargetStudentIds.includes(stu.studentId);
+                              return (
+                                <label
+                                  key={stu.studentId}
+                                  className="flex cursor-pointer items-center gap-1.5 rounded-sm border border-line-soft bg-paper px-2 py-1 text-xs text-ink"
+                                >
+                                  <Checkbox
+                                    checked={checked}
+                                    onCheckedChange={(val) =>
+                                      setSelectedTargetStudentIds((prev) =>
+                                        val === true
+                                          ? prev.includes(stu.studentId)
+                                            ? prev
+                                            : [...prev, stu.studentId]
+                                          : prev.filter((id) => id !== stu.studentId),
+                                      )
+                                    }
+                                  />
+                                  <span>{stu.displayName}</span>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    ) : null}
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div className="grid gap-1.5">
+                        <Label className="text-xs">关联教材（选填）</Label>
+                        <Select
+                          value={textbookId || "__none__"}
+                          onValueChange={(v) => {
+                            const nextId = v === "__none__" ? "" : v;
+                            setTextbookId(nextId);
+                            if (nextId !== textbookId) {
+                              setChapterId("");
+                            }
+                          }}
+                        >
+                          <SelectTrigger
+                            className="h-8 text-xs"
+                            data-testid="assignment-textbook-select"
+                          >
+                            <SelectValue placeholder="不关联教材" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="__none__">不关联教材</SelectItem>
+                            {textbooks.map((tb) => (
+                              <SelectItem key={tb.id} value={tb.id}>
+                                {tb.titleZh}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+
+                      <div className="grid gap-1.5">
+                        <Label className="text-xs">关联章节（选填）</Label>
+                        <Select
+                          value={chapterId || "__none__"}
+                          disabled={!textbookId}
+                          onValueChange={(v) => setChapterId(v === "__none__" ? "" : v)}
+                        >
+                          <SelectTrigger
+                            className="h-8 text-xs"
+                            data-testid="assignment-chapter-select"
+                          >
+                            <SelectValue placeholder="不关联具体章节" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="__none__">不关联具体章节</SelectItem>
+                            {textbookChapters.map((ch) => (
+                              <SelectItem key={ch.id} value={ch.id}>
+                                {ch.titleZh}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                      <div className="grid gap-1.5">
+                        <Label htmlFor="asg-late-window" className="text-xs">
+                          迟交宽限（分钟）
+                        </Label>
+                        <Input
+                          id="asg-late-window"
+                          type="number"
+                          min={0}
+                          value={lateWindowMinutes}
+                          onChange={(e) =>
+                            setLateWindowMinutes(Math.max(0, Number(e.target.value) || 0))
+                          }
+                          className="h-8 text-xs tabular-nums"
+                        />
+                      </div>
+                      <div className="grid gap-1.5">
+                        <Label htmlFor="asg-late-deduct" className="text-xs">
+                          迟交扣分比例（%）
+                        </Label>
+                        <Input
+                          id="asg-late-deduct"
+                          type="number"
+                          min={0}
+                          max={100}
+                          value={lateDeductPercent}
+                          onChange={(e) =>
+                            setLateDeductPercent(
+                              Math.max(0, Math.min(100, Number(e.target.value) || 0)),
+                            )
+                          }
+                          className="h-8 text-xs tabular-nums"
+                        />
+                      </div>
+                      <div className="grid gap-1.5">
+                        <Label htmlFor="asg-time-grace" className="text-xs">
+                          限时交卷宽限（秒）
+                        </Label>
+                        <Input
+                          id="asg-time-grace"
+                          type="number"
+                          min={0}
+                          value={timeLimitGraceSeconds}
+                          onChange={(e) =>
+                            setTimeLimitGraceSeconds(Math.max(0, Number(e.target.value) || 0))
+                          }
+                          className="h-8 text-xs tabular-nums"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid gap-1.5">
+                      <Label htmlFor="asg-attachment-key" className="text-xs">
+                        附件键（选填）
+                      </Label>
+                      <Input
+                        id="asg-attachment-key"
+                        value={attachmentKey}
+                        onChange={(e) => setAttachmentKey(e.target.value)}
+                        placeholder="已上传作业附件的对象键（选填）"
+                        className="h-8 text-xs"
+                      />
+                    </div>
+                  </CollapsibleContent>
+                </Collapsible>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line-soft pt-3">
+                <span className="text-xs text-ink-muted" data-testid="assignment-draft-status">
+                  {pendingAssignmentDraft
+                    ? "存在未处理草稿，自动保存已暂停"
+                    : assignmentDraftSavedAt
+                      ? `本地草稿已自动保存（${formatDraftTimeLabel(assignmentDraftSavedAt)}）`
+                      : "编辑内容将自动按班级暂存本地草稿"}
+                </span>
+                <div className="flex items-center gap-2">
+                  <Button type="button" variant="outline" onClick={() => setEditorOpen(false)}>
+                    取消
+                  </Button>
+                  <Button
+                    type="button"
+                    data-testid="assignment-submit-btn"
+                    disabled={savingAsg}
+                    onClick={() => void handleSaveAssignment()}
+                  >
+                    {savingAsg ? "保存中..." : editingAsg ? "保存修改" : "保存并发布"}
+                  </Button>
+                </div>
               </div>
             </div>
 
