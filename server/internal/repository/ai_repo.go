@@ -2344,65 +2344,6 @@ func (r *AIRepository) InsertUrgentGuardrailNotifications(ctx context.Context, i
 	if r == nil || r.pool == nil || len(items) == 0 {
 		return nil
 	}
-	n := len(items)
-	ids := make([]string, n)
-	schoolIDs := make([]string, n)
-	userIDs := make([]string, n)
-	roles := make([]string, n)
-	categories := make([]string, n)
-	severities := make([]string, n)
-	titles := make([]string, n)
-	titleEns := make([]string, n)
-	bodies := make([]string, n)
-	bodyEns := make([]string, n)
-	targetViews := make([]string, n)
-	targetEntityIDs := make([]*string, n)
-	childStudentIDs := make([]*string, n)
-
-	for i, item := range items {
-		ids[i] = auth.NewID("ntf", 12)
-		schoolIDs[i] = item.SchoolID
-		userIDs[i] = item.UserID
-		roles[i] = item.Role
-		cat := strings.TrimSpace(item.Category)
-		if cat == "" {
-			cat = "agent"
-		}
-		categories[i] = cat
-		severities[i] = "urgent"
-		titles[i] = item.Title
-		titleEns[i] = item.TitleEn
-		bodies[i] = item.Body
-		bodyEns[i] = item.BodyEn
-		tv := strings.TrimSpace(item.TargetView)
-		if tv == "" {
-			tv = "overview"
-		}
-		targetViews[i] = tv
-		targetEntityIDs[i] = item.TargetEntityID
-		childStudentIDs[i] = item.ChildStudentID
-	}
-
-	_, err := r.pool.Exec(
-		ctx,
-		`INSERT INTO notifications (
-			id, school_id, user_id, role, category, severity,
-			title, title_en, body, body_en, target_view, target_entity_id, child_student_id,
-			is_read, is_silent, created_at
-		)
-		SELECT id, school_id, user_id, role, category, severity,
-		       title, title_en, body, body_en, target_view, target_entity_id, child_student_id,
-		       0, 0, NOW()
-		FROM UNNEST(
-			$1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[],
-			$7::text[], $8::text[], $9::text[], $10::text[], $11::text[], $12::text[], $13::text[]
-		) AS t(
-			id, school_id, user_id, role, category, severity,
-			title, title_en, body, body_en, target_view, target_entity_id, child_student_id
-		)`,
-		ids, schoolIDs, userIDs, roles, categories, severities,
-		titles, titleEns, bodies, bodyEns, targetViews, targetEntityIDs, childStudentIDs,
-	)
-	return err
+	return dispatchNotificationsWithDB(ctx, r.pool, items, urgentGuardrailNotificationDispatchOptions())
 }
 
