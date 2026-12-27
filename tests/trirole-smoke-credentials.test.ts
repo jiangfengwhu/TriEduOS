@@ -65,9 +65,17 @@ interface SmokeModuleExports {
     argv?: string[],
     env?: Record<string, string | undefined>,
   ) => ResolvedAuthPlan;
+  loginDemoRole: (
+    page: unknown,
+    baseUrl: string,
+    roleSpec: { role: string; demoButtonPattern: RegExp },
+    timeoutMs: number,
+    settleMs: number,
+  ) => Promise<void>;
 }
 
 let resolveRoleAuthPlanFn: SmokeModuleExports["resolveRoleAuthPlan"];
+let loginDemoRoleFn: SmokeModuleExports["loginDemoRole"];
 let desktopNavSelector: string;
 let loginIdentifierSelector: string;
 let loginPasswordSelector: string;
@@ -122,6 +130,7 @@ describe("trirole-smoke credential auth & backward compatibility", () => {
     const moduleUrl = pathToFileURL(SMOKE_SCRIPT).href;
     const mod = (await import(moduleUrl)) as SmokeModuleExports;
     resolveRoleAuthPlanFn = mod.resolveRoleAuthPlan;
+    loginDemoRoleFn = mod.loginDemoRole;
     desktopNavSelector = mod.DESKTOP_NAV_SELECTOR;
     loginIdentifierSelector = mod.LOGIN_IDENTIFIER_SELECTOR;
     loginPasswordSelector = mod.LOGIN_PASSWORD_SELECTOR;
@@ -526,5 +535,139 @@ describe("trirole-smoke credential auth & backward compatibility", () => {
     expect(loginHtml).toContain('data-testid="auth-login-password-input"');
     expect(loginHtml).toContain('name="password"');
     expect(loginHtml).toContain('data-testid="auth-login-submit"');
+  });
+
+  it("waits for AuthScreen mount before expanding collapsed demo-accounts toggle in loginDemoRole", async () => {
+    let toggleMounted = false;
+    let demoExpanded = false;
+    let toggleClicks = 0;
+    let demoClicks = 0;
+
+    const demoToggleLocator = {
+      isVisible: async () => toggleMounted,
+      click: async () => {
+        toggleClicks += 1;
+        demoExpanded = true;
+      },
+      waitFor: async () => {
+        if (!toggleMounted) throw new Error("toggle not mounted");
+      },
+    };
+
+    const demoBtnLocator = {
+      first() {
+        return this;
+      },
+      or() {
+        return {
+          first() {
+            return {
+              waitFor: async () => {
+                // Simulate React mounting AuthScreen asynchronously after domcontentloaded
+                await new Promise((r) => setTimeout(r, 15));
+                toggleMounted = true;
+              },
+            };
+          },
+        };
+      },
+      isVisible: async () => demoExpanded,
+      waitFor: async () => {
+        if (!demoExpanded) {
+          throw new Error("demo button stayed hidden behind collapsed details");
+        }
+      },
+      click: async () => {
+        demoClicks += 1;
+      },
+    };
+
+    const desktopNavLocator = {
+      first() {
+        return this;
+      },
+      waitFor: async () => {},
+    };
+
+    const fakePage = {
+      goto: async () => {},
+      getByTestId: (id: string) => {
+        expect(id).toBe("auth-demo-accounts-toggle");
+        return demoToggleLocator;
+      },
+      getByRole: () => demoBtnLocator,
+      locator: () => desktopNavLocator,
+      waitForLoadState: async () => {},
+      waitForTimeout: async () => {},
+    };
+
+    await loginDemoRoleFn(
+      fakePage,
+      "http://127.0.0.1:8787",
+      { role: "teacher", demoButtonPattern: /演示教师|Demo Teacher/i },
+      5000,
+      10,
+    );
+
+    expect(toggleClicks).toBe(1);
+    expect(demoClicks).toBe(1);
+  });
+
+  it("clicks standalone demo button directly in loginDemoRole when sandbox disclosure toggle is absent", async () => {
+    let demoVisible = false;
+    let toggleClicks = 0;
+    let demoClicks = 0;
+
+    const demoToggleLocator = {
+      isVisible: async () => false,
+      click: async () => {
+        toggleClicks += 1;
+      },
+    };
+
+    const demoBtnLocator = {
+      first() {
+        return this;
+      },
+      or() {
+        return {
+          first() {
+            return {
+              waitFor: async () => {
+                await new Promise((r) => setTimeout(r, 10));
+                demoVisible = true;
+              },
+            };
+          },
+        };
+      },
+      isVisible: async () => demoVisible,
+      waitFor: async () => {
+        if (!demoVisible) throw new Error("demo button not visible");
+      },
+      click: async () => {
+        demoClicks += 1;
+      },
+    };
+
+    const fakePage = {
+      goto: async () => {},
+      getByTestId: () => demoToggleLocator,
+      getByRole: () => demoBtnLocator,
+      locator: () => ({ first: () => ({ waitFor: async () => {} }) }),
+      waitForLoadState: async () => {},
+      waitForTimeout: async () => {},
+    };
+
+    await loginDemoRoleFn(
+      fakePage,
+      "http://127.0.0.1:8787",
+      { role: "student", demoButtonPattern: /演示学生|Demo Student/i },
+      5000,
+      10,
+    );
+
+    expect(toggleClicks).toBe(0);
+    expect(demoClicks).toBe(1);
   });
 });
