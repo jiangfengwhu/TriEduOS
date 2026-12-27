@@ -301,3 +301,318 @@ func TestBuildMockReactPlanWithContext_NoBlindToolsZeroFallback(t *testing.T) {
 		t.Fatalf("expected plain-text stop reply for unmatched prompt, got %+v", parsed)
 	}
 }
+
+func buildParentDemoToolsFixture() []ToolDefinition {
+	return []ToolDefinition{
+		{
+			Name:        "get_timetable",
+			Description: "查询班级、学校或学生个人课表，支持按星期、班级、教室及日期范围筛选（传入 fromDate/toDate 时自动合并单日调代课记录）。仅返回当前登录用户有权限访问的课表数据。",
+			Parameters: ToolParameterSchema{
+				Type: "object",
+				Properties: map[string]map[string]any{
+					"studentId": {"type": "string"},
+				},
+			},
+		},
+		{
+			Name:        "get_child_timetable_overrides",
+			Description: "家长查询已绑定子女所在班级在指定日期区间内的单日临时调课、代课或停课覆盖记录。",
+			Parameters: ToolParameterSchema{
+				Type: "object",
+				Properties: map[string]map[string]any{
+					"studentId": {"type": "string"},
+				},
+			},
+		},
+		{
+			Name:        "acknowledge_parent_announcement",
+			Description: "经家长确认后提交指定学校或班级公告的正式已读回执，并返回回执确认时间。支持显式传入 studentId 或由当前家长会话上下文自动补齐已绑定子女 ID。",
+			Parameters: ToolParameterSchema{
+				Type:     "object",
+				Required: []string{"announcementId"},
+				Properties: map[string]map[string]any{
+					"announcementId": {"type": "string"},
+					"studentId":      {"type": "string"},
+				},
+			},
+		},
+		{
+			Name:        "get_child_companion_overview",
+			Description: "家长查询已绑定子女的实时全量伴学概览，包含今日课表、待完成/已打回作业、薄弱知识点与错题统计、近7天AI导师辅导卡点与安全预警、考勤与成长周报。",
+			Parameters: ToolParameterSchema{
+				Type: "object",
+				Properties: map[string]map[string]any{
+					"studentId":            {"type": "string"},
+					"includeWeeklyReports": {"type": "boolean"},
+				},
+			},
+		},
+		{
+			Name:        "get_child_behavior_praise",
+			Description: "家长查询已绑定子女近期课堂表扬与待改进记录，仅返回子女个人积分与明细，不暴露班级排名或其他学生数据。",
+			Parameters: ToolParameterSchema{
+				Type: "object",
+				Properties: map[string]map[string]any{
+					"studentId": {"type": "string"},
+					"limit":     {"type": "integer"},
+				},
+			},
+		},
+		{
+			Name:        "send_home_school_message",
+			Description: "家长向子女任课教师发送家校私信，或教师向本班学生家长发送家校私信。",
+			Parameters: ToolParameterSchema{
+				Type:     "object",
+				Required: []string{"studentId", "body"},
+				Properties: map[string]map[string]any{
+					"studentId": {"type": "string"},
+					"teacherId": {"type": "string"},
+					"classId":   {"type": "string"},
+					"subject":   {"type": "string"},
+					"body":      {"type": "string"},
+				},
+			},
+		},
+		{
+			Name:        "query_student_knowledge_graph",
+			Description: "查询学生 BKT 知识图谱掌握度，并可按知识点或难度检索配套 OER 开放练习题。",
+			Parameters: ToolParameterSchema{
+				Type: "object",
+				Properties: map[string]map[string]any{
+					"studentId": {"type": "string"},
+				},
+			},
+		},
+		{
+			Name:        "create_parent_leave_request",
+			Description: "家长为已绑定子女发起病假或事假申请，自动通知班主任审批。",
+			Parameters: ToolParameterSchema{
+				Type:     "object",
+				Required: []string{"studentId", "leaveType", "startDate", "endDate", "reason"},
+				Properties: map[string]map[string]any{
+					"studentId": {"type": "string"},
+					"leaveType": {"type": "string", "enum": []any{"sick", "personal"}},
+					"startDate": {"type": "string"},
+					"endDate":   {"type": "string"},
+					"reason":    {"type": "string"},
+				},
+			},
+		},
+	}
+}
+
+func TestBuildMockReactPlanWithContext_ParentQuickPromptsAndFallback(t *testing.T) {
+	tools := buildParentDemoToolsFixture()
+	boundParentCtx := &AgentContextPayload{
+		Role:      "parent",
+		ActiveTab: "overview",
+		StudentID: "stu-child-01",
+		ClassID:   "cls-mid-8a",
+	}
+	entityBoundParentCtx := &AgentContextPayload{
+		Role:      "parent",
+		ActiveTab: "overview",
+		Entities: []AgentFocusedEntity{
+			{Type: "student", ID: "stu-child-02", Label: "林小川"},
+		},
+	}
+	unboundParentCtx := &AgentContextPayload{
+		Role:      "parent",
+		ActiveTab: "overview",
+	}
+	teacherCtx := &AgentContextPayload{
+		Role:      "teacher",
+		ActiveTab: "overview",
+		StudentID: "stu-child-01",
+	}
+
+	cases := []struct {
+		name              string
+		prompt            string
+		agentCtx          *AgentContextPayload
+		expectToolName    string
+		expectStudentID   string
+		expectUnmatched   bool
+	}{
+		{
+			name:            "新版总览官方快捷词1-温暖鼓励解读学习亮点",
+			prompt:          "用温暖鼓励的口吻解读孩子本周的学习亮点",
+			agentCtx:        boundParentCtx,
+			expectToolName:  "get_child_behavior_praise",
+			expectStudentID: "stu-child-01",
+		},
+		{
+			name:            "新版总览官方快捷词2-今晚轻松学习话题",
+			prompt:          "今晚在家可以和孩子聊哪两个轻松的学习话题？",
+			agentCtx:        boundParentCtx,
+			expectToolName:  "get_child_companion_overview",
+			expectStudentID: "stu-child-01",
+		},
+		{
+			name:            "新版总览官方快捷词3-起草给班主任的礼貌请假留言",
+			prompt:          "帮我起草一条给班主任的礼貌请假留言",
+			agentCtx:        boundParentCtx,
+			expectToolName:  "send_home_school_message",
+			expectStudentID: "stu-child-01",
+		},
+		{
+			name:            "周报官方快捷词1-周末错题复盘",
+			prompt:          "如何安排初中生周末 30 分钟高效错题复盘？",
+			agentCtx:        boundParentCtx,
+			expectToolName:  "get_child_companion_overview",
+			expectStudentID: "stu-child-01",
+		},
+		{
+			name:            "周报官方快捷词2-期中测验前缓解考前焦虑",
+			prompt:          "期中测验前如何帮助孩子缓解考前焦虑？",
+			agentCtx:        boundParentCtx,
+			expectToolName:  "get_child_companion_overview",
+			expectStudentID: "stu-child-01",
+		},
+		{
+			name:            "总览时间轴快捷词-近期动态与晚间鼓励开场白",
+			prompt:          "帮我解读孩子近期动态，并给 2 句温和不施压的晚间鼓励开场白",
+			agentCtx:        boundParentCtx,
+			expectToolName:  "get_child_companion_overview",
+			expectStudentID: "stu-child-01",
+		},
+		{
+			name:            "总览时间轴快捷词-起草给任课老师的留言",
+			prompt:          "帮我起草一条给任课老师的留言",
+			agentCtx:        boundParentCtx,
+			expectToolName:  "send_home_school_message",
+			expectStudentID: "stu-child-01",
+		},
+		{
+			name:            "家长口语-查询课堂表扬与小红花",
+			prompt:          "看看孩子这周有哪些课堂表扬和小红花",
+			agentCtx:        boundParentCtx,
+			expectToolName:  "get_child_behavior_praise",
+			expectStudentID: "stu-child-01",
+		},
+		{
+			name:            "家长口语-薄弱点与周报伴学建议",
+			prompt:          "孩子周报里提到的薄弱点怎么在家温和伴学？",
+			agentCtx:        boundParentCtx,
+			expectToolName:  "get_child_companion_overview",
+			expectStudentID: "stu-child-01",
+		},
+		{
+			name:            "家长口语-私信沟通老师",
+			prompt:          "我想给老师发条私信沟通一下孩子最近的状态",
+			agentCtx:        boundParentCtx,
+			expectToolName:  "send_home_school_message",
+			expectStudentID: "stu-child-01",
+		},
+		{
+			name:            "家长自然口语无关键词-存在已绑定子女上下文默认走只读伴学概览兜底",
+			prompt:          "晚上孩子不太想说话，我该怎么开启亲子对话？",
+			agentCtx:        boundParentCtx,
+			expectToolName:  "get_child_companion_overview",
+			expectStudentID: "stu-child-01",
+		},
+		{
+			name:            "家长自然口语无关键词-通过Entities携带子女ID也走只读伴学概览兜底",
+			prompt:          "今天在学校过得开心吗？",
+			agentCtx:        entityBoundParentCtx,
+			expectToolName:  "get_child_companion_overview",
+			expectStudentID: "stu-child-02",
+		},
+		{
+			name:            "高分特定工具不被家长路由劫持-知识图谱掌握度",
+			prompt:          "帮我查询孩子的知识图谱掌握度",
+			agentCtx:        boundParentCtx,
+			expectToolName:  "query_student_knowledge_graph",
+			expectStudentID: "stu-child-01",
+		},
+		{
+			name:            "高分特定工具不被家长路由劫持-正式病假申请",
+			prompt:          "孩子发烧了，帮我发起病假申请，通知班主任审批",
+			agentCtx:        boundParentCtx,
+			expectToolName:  "create_parent_leave_request",
+			expectStudentID: "stu-child-01",
+		},
+		{
+			name:            "家长未绑定子女且无关键词-不盲目兜底",
+			prompt:          "晚上孩子不太想说话，我该怎么开启亲子对话？",
+			agentCtx:        unboundParentCtx,
+			expectUnmatched: true,
+		},
+		{
+			name:            "非家长角色不触发家长伴学兜底",
+			prompt:          "晚上孩子不太想说话，我该怎么开启亲子对话？",
+			agentCtx:        teacherCtx,
+			expectUnmatched: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			parsed := BuildMockReactPlanWithContext(
+				[]Message{{Role: "user", Content: tc.prompt}},
+				tools,
+				nil,
+				"zh-CN",
+				tc.agentCtx,
+			)
+			if tc.expectUnmatched {
+				if len(parsed.ToolCalls) != 0 || parsed.FinishReason != "stop" {
+					t.Fatalf("expected unmatched stop reply without tool calls, got %+v", parsed)
+				}
+				return
+			}
+			if parsed.FinishReason != "tool_calls" || len(parsed.ToolCalls) != 1 {
+				t.Fatalf("expected single tool call %q, got %+v", tc.expectToolName, parsed)
+			}
+			got := parsed.ToolCalls[0]
+			if got.Name != tc.expectToolName {
+				t.Fatalf("expected tool %q, got %q (args=%+v)", tc.expectToolName, got.Name, got.Arguments)
+			}
+			if tc.expectStudentID != "" && got.Arguments["studentId"] != tc.expectStudentID {
+				t.Fatalf("expected studentId=%q, got %+v", tc.expectStudentID, got.Arguments)
+			}
+		})
+	}
+}
+
+func TestChatWithTools_ParentWriteMessageRespectsHITLBoundary(t *testing.T) {
+	reg := NewRegistry(config.AIConfig{DefaultProvider: "mock"}, nil)
+	tools := buildParentDemoToolsFixture()
+
+	var executedTool string
+	var callCount int
+	resp, err := reg.ChatWithTools(context.Background(), ChatRequest{
+		Provider: ProviderMock,
+		Locale:   "zh-CN",
+		Role:     "parent",
+		Messages: []Message{{Role: "user", Content: "帮我起草一条给班主任的礼貌请假留言"}},
+		Tools:    tools,
+		AgentContext: &AgentContextPayload{
+			Role:      "parent",
+			ActiveTab: "overview",
+			StudentID: "stu-child-01",
+			ClassID:   "cls-mid-8a",
+		},
+	}, func(_ context.Context, tc ToolCall, _ int, _ string) (ToolExecutionOutcome, error) {
+		callCount++
+		executedTool = tc.Name
+		// Simulate HITL guardrail intercepting write tool before side effects occur.
+		return ToolExecutionOutcome{
+			Output:   `{"status":"awaiting_confirmation","message":"请家长确认后再发送家校私信"}`,
+			StopLoop: true,
+		}, nil
+	})
+	if err != nil {
+		t.Fatalf("ChatWithTools failed: %v", err)
+	}
+	if callCount != 1 || executedTool != "send_home_school_message" {
+		t.Fatalf("expected single planned send_home_school_message call, got count=%d tool=%q", callCount, executedTool)
+	}
+	if resp.FinishReason != "tool_calls" {
+		t.Fatalf("expected HITL StopLoop to halt with finishReason=tool_calls, got %q (reply=%q)", resp.FinishReason, resp.Reply)
+	}
+	if len(resp.ToolTrace) != 1 || resp.ToolTrace[0].ToolName != "send_home_school_message" {
+		t.Fatalf("expected single tool trace for send_home_school_message, got %+v", resp.ToolTrace)
+	}
+}
+
