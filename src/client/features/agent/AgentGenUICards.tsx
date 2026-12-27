@@ -1,24 +1,14 @@
 import {
   Award,
-  BookOpenCheck,
   CheckCircle2,
   ClipboardList,
-  ExternalLink,
   HeartHandshake,
   Sparkles,
 } from "lucide-react";
 import type { AgentResultCard, AgentResultCardAction, AgentResultCardItem, AgentResultCardMetric } from "@shared/types";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { Highlight } from "@/components/ui/highlight";
-import {
-  IndexCard,
-  IndexCardContent,
-  IndexCardFooter,
-  IndexCardHeader,
-  IndexCardTitle,
-} from "@/components/ui/index-card";
 import { Paper } from "@/components/ui/paper";
 import { Seal } from "@/components/ui/seal";
 import { Stamp } from "@/components/ui/stamp";
@@ -28,9 +18,16 @@ import {
   StickyNoteFooter,
   StickyNoteTitle,
 } from "@/components/ui/sticky-note";
+import {
+  CardActionsAndFollowUps,
+  CardMetricsGrid,
+  CardSourcesFooter,
+  resolveRegisteredCardComponent,
+} from "./AgentCardRegistry";
 
 export interface AgentGenUICardsProps {
   cards: AgentResultCard[];
+  invokingActionId?: string | null;
   onFollowUp?: (prompt: string) => void;
   onCardAction?: (card: AgentResultCard, action: AgentResultCardAction) => void;
 }
@@ -118,14 +115,9 @@ function resolveCardKind(card: AgentResultCard): "praise" | "companion" | "teach
   return "generic";
 }
 
-function formatMetricValue(metric: AgentResultCardMetric): string {
-  if (metric.value === null || metric.value === undefined) return "—";
-  const base = String(metric.value);
-  return metric.unit ? `${base}${metric.unit}` : base;
-}
-
 export function AgentGenUICards({
   cards,
+  invokingActionId = null,
   onFollowUp,
   onCardAction,
 }: AgentGenUICardsProps) {
@@ -135,7 +127,6 @@ export function AgentGenUICards({
     <div className="flex flex-col gap-3" data-agent-genui-cards="true">
       {cards.map((card, index) => {
         const cardId = card.cardId ?? `genui-card-${index}`;
-        const kind = resolveCardKind(card);
         const title = card.title || card.name || "助教结构化便签";
         const summary = card.summary || card.description;
         const metrics = normalizeMetrics(card.metrics);
@@ -143,6 +134,28 @@ export function AgentGenUICards({
         const sources = extractSources(card);
         const followUps = card.followUpChips ?? [];
         const actions = card.actions ?? [];
+
+        const RegisteredCard = resolveRegisteredCardComponent(card.uiComponent);
+        if (RegisteredCard) {
+          return (
+            <RegisteredCard
+              key={cardId}
+              card={card}
+              cardId={cardId}
+              title={title}
+              summary={summary}
+              metrics={metrics}
+              sources={sources}
+              actions={actions}
+              followUps={followUps}
+              invokingActionId={invokingActionId}
+              onFollowUp={onFollowUp}
+              onCardAction={onCardAction}
+            />
+          );
+        }
+
+        const kind = resolveCardKind(card);
 
         if (kind === "praise") {
           return (
@@ -152,6 +165,7 @@ export function AgentGenUICards({
               seed={`genui-praise-${cardId}`}
               tilt={false}
               className="w-full max-w-none"
+              data-genui-card-kind="praise"
             >
               <StickyNoteTitle className="flex flex-wrap items-center justify-between gap-2 text-base font-bold">
                 <span className="flex items-center gap-1.5">
@@ -167,8 +181,9 @@ export function AgentGenUICards({
                   decorative
                 />
               </StickyNoteTitle>
-              <StickyNoteContent className="space-y-2.5 text-sm leading-relaxed">
+              <StickyNoteContent className="space-y-3 text-sm leading-relaxed">
                 {summary ? <p>{summary}</p> : null}
+                <CardMetricsGrid cardId={cardId} metrics={metrics} />
                 {items.length > 0 ? (
                   <ul className="space-y-1.5">
                     {items.map((item) => (
@@ -179,30 +194,19 @@ export function AgentGenUICards({
                     ))}
                   </ul>
                 ) : null}
+                <CardActionsAndFollowUps
+                  card={card}
+                  cardId={cardId}
+                  actions={actions}
+                  followUps={followUps}
+                  invokingActionId={invokingActionId}
+                  onCardAction={onCardAction}
+                  onFollowUp={onFollowUp}
+                />
               </StickyNoteContent>
-              {sources.length > 0 || followUps.length > 0 ? (
+              {sources.length > 0 ? (
                 <StickyNoteFooter className="flex flex-wrap items-center justify-between gap-2 pt-2">
-                  {sources.length > 0 ? (
-                    <span className="text-xs text-ink-muted">来源：{sources.join(" · ")}</span>
-                  ) : (
-                    <span />
-                  )}
-                  {followUps.length > 0 && onFollowUp ? (
-                    <div className="flex flex-wrap gap-1.5">
-                      {followUps.map((chip, ci) => (
-                        <Button
-                          key={chip.id ?? `${cardId}-fu-${ci}`}
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          className="h-7 px-2 text-xs"
-                          onClick={() => onFollowUp(chip.prompt)}
-                        >
-                          {chip.label}
-                        </Button>
-                      ))}
-                    </div>
-                  ) : null}
+                  <span className="text-xs text-ink-muted">来源：{sources.join(" · ")}</span>
                 </StickyNoteFooter>
               ) : null}
             </StickyNote>
@@ -268,22 +272,8 @@ export function AgentGenUICards({
               />
             </div>
 
-            {metrics.length > 0 ? (
-              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-                {metrics.map((metric, mi) => (
-                  <IndexCard key={`${cardId}-m-${mi}`} seed={`genui-metric-${cardId}-${mi}`} className="p-0">
-                    <IndexCardHeader className="px-3 pt-2.5 pb-1">
-                      <IndexCardTitle className="text-xs text-ink-muted">
-                        {metric.label}
-                      </IndexCardTitle>
-                    </IndexCardHeader>
-                    <IndexCardContent className="px-3 pb-2.5 font-hand text-xl font-bold text-ink">
-                      {formatMetricValue(metric)}
-                    </IndexCardContent>
-                  </IndexCard>
-                ))}
-              </div>
-            ) : null}
+            {/* 通用降级卡片复用 IndexCard 指标与动作区 */}
+            <CardMetricsGrid cardId={cardId} metrics={metrics} />
 
             {items.length > 0 ? (
               <div className="space-y-1.5">
@@ -315,48 +305,17 @@ export function AgentGenUICards({
               </div>
             ) : null}
 
-            {actions.length > 0 || followUps.length > 0 ? (
-              <div className="flex flex-wrap items-center gap-2 pt-1">
-                {actions.map((action) => (
-                  <Button
-                    key={action.id}
-                    type="button"
-                    size="sm"
-                    variant={action.variant === "primary" ? "default" : "outline"}
-                    disabled={action.disabled}
-                    onClick={() => onCardAction?.(card, action)}
-                  >
-                    <ExternalLink className="size-3.5" />
-                    <span>{action.label}</span>
-                  </Button>
-                ))}
-                {followUps.map((chip, ci) => (
-                  <Button
-                    key={chip.id ?? `${cardId}-chip-${ci}`}
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    className="h-7 px-2.5 text-xs"
-                    onClick={() => onFollowUp?.(chip.prompt)}
-                  >
-                    <Sparkles className="size-3" />
-                    <span>{chip.label}</span>
-                  </Button>
-                ))}
-              </div>
-            ) : null}
+            <CardActionsAndFollowUps
+              card={card}
+              cardId={cardId}
+              actions={actions}
+              followUps={followUps}
+              invokingActionId={invokingActionId}
+              onCardAction={onCardAction}
+              onFollowUp={onFollowUp}
+            />
 
-            {sources.length > 0 ? (
-              <IndexCardFooter className="flex flex-wrap items-center gap-1.5 border-t border-line-soft px-0 pt-2 pb-0 text-xs text-ink-muted">
-                <BookOpenCheck className="size-3.5 shrink-0" />
-                <span>引用来源：</span>
-                {sources.map((src, si) => (
-                  <Badge key={`${cardId}-src-${si}`} variant="outline" className="text-xs font-normal">
-                    {src}
-                  </Badge>
-                ))}
-              </IndexCardFooter>
-            ) : null}
+            <CardSourcesFooter cardId={cardId} sources={sources} />
           </Paper>
         );
       })}
