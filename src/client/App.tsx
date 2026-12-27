@@ -36,6 +36,7 @@ import {
 import {
   broadcastAccountSyncEvent,
   clearSensitiveClientStorage,
+  clearSensitiveClientStorageForUser,
   I18nProvider,
   SandboxProvider,
   setActiveFeatureFlagUserId,
@@ -146,6 +147,7 @@ function AppContent() {
     nonce: number;
   } | null>(null);
   const mountedRef = useRef(true);
+  const activeUserIdRef = useRef<string | null>(null);
 
   const role: WorkspaceRole = user ? toWorkspaceRole(user.role) : "teacher";
   const isSandbox = Boolean(user?.isSandbox);
@@ -208,8 +210,12 @@ function AppContent() {
     let active = true;
     setUnauthorizedHandler(() => {
       if (!active) return;
+      clearSensitiveClientStorage();
+      activeUserIdRef.current = null;
       setUser(null);
       setWorkspace(null);
+      setUnreadMessages(0);
+      setActiveFeatureFlagUserId(null);
       setAuthNotice("登录状态已过期，请重新登录。");
     });
 
@@ -218,35 +224,60 @@ function AppContent() {
         const session = await fetchOptionalSession();
         if (!active) return;
         if (session?.authenticated && session.user) {
+          activeUserIdRef.current = session.user.id;
           setUser(session.user);
           setActiveFeatureFlagUserId(session.user.id);
           void refreshSavedAccounts();
           void refreshWorkspace(toWorkspaceRole(session.user.role));
         } else {
+          activeUserIdRef.current = null;
           setUser(null);
           setActiveFeatureFlagUserId(null);
         }
       } catch {
-        if (active) setUser(null);
+        if (active) {
+          activeUserIdRef.current = null;
+          setUser(null);
+        }
       } finally {
         if (active) setBooting(false);
       }
     })();
 
-    const unsubscribeSync = subscribeAccountSync(() => {
-      void fetchOptionalSession().then((s) => {
-        if (!active) return;
-        if (s?.authenticated && s.user) {
-          setUser(s.user);
-          setActiveFeatureFlagUserId(s.user.id);
-          void refreshSavedAccounts();
-          void refreshWorkspace(toWorkspaceRole(s.user.role));
-        } else {
-          setUser(null);
-          setWorkspace(null);
-          setActiveFeatureFlagUserId(null);
-        }
-      });
+    const unsubscribeSync = subscribeAccountSync((message) => {
+      if (message.type === "ACCOUNT_REMOVED" && message.removedUserId) {
+        clearSensitiveClientStorageForUser(message.removedUserId);
+      } else if (message.type === "SIGNED_OUT") {
+        clearSensitiveClientStorage();
+      }
+
+      void fetchOptionalSession()
+        .then((s) => {
+          if (!active) return;
+          if (s?.authenticated && s.user) {
+            const userChanged = activeUserIdRef.current !== s.user.id;
+            activeUserIdRef.current = s.user.id;
+            if (userChanged) {
+              setWorkspace(null);
+              setUnreadMessages(0);
+              setActiveTab("overview");
+            }
+            setUser(s.user);
+            setActiveFeatureFlagUserId(s.user.id);
+            void refreshSavedAccounts();
+            void refreshWorkspace(toWorkspaceRole(s.user.role));
+          } else {
+            clearSensitiveClientStorage();
+            activeUserIdRef.current = null;
+            setUser(null);
+            setWorkspace(null);
+            setUnreadMessages(0);
+            setActiveFeatureFlagUserId(null);
+          }
+        })
+        .catch(() => {
+          // ignore transient sync session check failures
+        });
     });
 
     return () => {
@@ -258,6 +289,9 @@ function AppContent() {
 
   const handleAuthenticated = useCallback(
     (nextUser: AuthUser) => {
+      activeUserIdRef.current = nextUser.id;
+      setWorkspace(null);
+      setUnreadMessages(0);
       setUser(nextUser);
       setAuthNotice(null);
       setActiveTab("overview");
@@ -285,14 +319,52 @@ function AppContent() {
   const handleRemoveSavedAccount = useCallback(
     async (userId: string) => {
       try {
-        await removeSavedAccount(userId);
-        void refreshSavedAccounts();
-        toast.success("已从本机移除该账号记录");
+        const res = await removeSavedAccount(userId);
+        clearSensitiveClientStorageForUser(userId);
+        if (res?.switchedToUser) {
+          const nextUser = res.switchedToUser;
+          activeUserIdRef.current = nextUser.id;
+          setWorkspace(null);
+          setUnreadMessages(0);
+          setUser(nextUser);
+          setAuthNotice(null);
+          setActiveTab("overview");
+          setActiveFeatureFlagUserId(nextUser.id);
+          broadcastAccountSyncEvent({
+            type: "ACCOUNT_REMOVED",
+            activeUserId: nextUser.id,
+            removedUserId: userId,
+          });
+          void refreshSavedAccounts();
+          void refreshWorkspace(toWorkspaceRole(nextUser.role));
+          toast.success(`已从本机移除该账号并切换至 ${nextUser.displayName}`);
+        } else if (activeUserIdRef.current === userId) {
+          activeUserIdRef.current = null;
+          setUser(null);
+          setWorkspace(null);
+          setUnreadMessages(0);
+          setActiveFeatureFlagUserId(null);
+          broadcastAccountSyncEvent({
+            type: "ACCOUNT_REMOVED",
+            activeUserId: null,
+            removedUserId: userId,
+          });
+          void refreshSavedAccounts();
+          toast.success("已从本机移除该账号记录");
+        } else {
+          broadcastAccountSyncEvent({
+            type: "ACCOUNT_REMOVED",
+            activeUserId: activeUserIdRef.current,
+            removedUserId: userId,
+          });
+          void refreshSavedAccounts();
+          toast.success("已从本机移除该账号记录");
+        }
       } catch (err) {
         toast.error(err instanceof Error ? err.message : "移除账号失败");
       }
     },
-    [refreshSavedAccounts],
+    [refreshSavedAccounts, refreshWorkspace],
   );
 
   const handleSwitchSandboxRole = useCallback(
@@ -314,8 +386,10 @@ function AppContent() {
       // proceed with client cleanup even if network fails
     }
     clearSensitiveClientStorage();
+    activeUserIdRef.current = null;
     setUser(null);
     setWorkspace(null);
+    setUnreadMessages(0);
     setActiveFeatureFlagUserId(null);
     broadcastAccountSyncEvent({ type: "SIGNED_OUT", activeUserId: null });
     toast.success("已安全退出当前账号");
@@ -328,9 +402,11 @@ function AppContent() {
       // proceed with client cleanup
     }
     clearSensitiveClientStorage();
+    activeUserIdRef.current = null;
     setSavedAccounts([]);
     setUser(null);
     setWorkspace(null);
+    setUnreadMessages(0);
     setActiveFeatureFlagUserId(null);
     broadcastAccountSyncEvent({ type: "SIGNED_OUT", activeUserId: null });
     toast.success("已退出全部已保存账号");
@@ -482,6 +558,7 @@ function AppContent() {
                   onGoHome={handleGoHome}
                 >
                   <StudentWorkbench
+                    key={user.id}
                     workspace={workspace}
                     activeTab={activeTab}
                     onSelectTab={setActiveTab}
@@ -500,6 +577,7 @@ function AppContent() {
                   onGoHome={handleGoHome}
                 >
                   <ParentWorkbench
+                    key={user.id}
                     workspace={workspace}
                     activeTab={activeTab}
                     onSelectTab={setActiveTab}
@@ -516,6 +594,7 @@ function AppContent() {
                   onGoHome={handleGoHome}
                 >
                   <TeacherWorkbench
+                    key={user.id}
                     workspace={workspace}
                     activeTab={activeTab}
                     onSelectTab={setActiveTab}
