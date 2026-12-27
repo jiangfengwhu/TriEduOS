@@ -133,6 +133,9 @@ func TestAIChatSSEError_LogsPersistsAndElevatesAccessLog(t *testing.T) {
 	if !strings.Contains(body, "event: error\n") || !strings.Contains(body, `"code":"AI_ERROR"`) {
 		t.Fatalf("expected SSE error event in response body, got:\n%s", body)
 	}
+	if !strings.Contains(body, `"requestId":"req-ai-sse-err-1"`) || w.Header().Get("X-Request-ID") != "req-ai-sse-err-1" {
+		t.Fatalf("expected SSE error payload requestId to match X-Request-ID header, header=%q body:\n%s", w.Header().Get("X-Request-ID"), body)
+	}
 	if strings.Contains(body, secretKey) {
 		t.Fatalf("SSE error payload leaked API key: %s", body)
 	}
@@ -285,8 +288,15 @@ func TestAgentSSEStreamError_LogsPersistsAndElevatesAccessLog(t *testing.T) {
 				t.Fatal("timed out waiting for agent SSE stream to terminate on error")
 			}
 
-			if !strings.Contains(w.Body.String(), "event: error\n") {
-				t.Fatalf("expected SSE error event, got:\n%s", w.Body.String())
+			body := w.Body.String()
+			if !strings.Contains(body, "event: error\n") {
+				t.Fatalf("expected SSE error event, got:\n%s", body)
+			}
+			if !strings.Contains(body, `"requestId":"`+tc.requestID+`"`) || w.Header().Get("X-Request-ID") != tc.requestID {
+				t.Fatalf("expected Agent SSE error payload requestId=%q matching header=%q, body:\n%s", tc.requestID, w.Header().Get("X-Request-ID"), body)
+			}
+			if strings.Contains(body, "sk-1234567890abcdef") {
+				t.Fatalf("Agent SSE error payload leaked raw secret: %s", body)
 			}
 
 			records := spy.snapshot()
@@ -362,5 +372,66 @@ func TestAISSEHeartbeatSafeGoRecordsPanicViaErrorRecorder(t *testing.T) {
 	records := spy.snapshot()
 	if len(records) != 1 || records[0].Route != "goroutine/ai_sse_heartbeat" || records[0].RequestID != "req-sse-hb-panic-1" {
 		t.Fatalf("unexpected heartbeat panic record: %+v", records)
+	}
+}
+
+func TestAIInlinePolishSSEError_IncludesRequestIDAndRedactsSecret(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	t.Cleanup(ai.EnableLoopbackForTest())
+
+	logBuf := &handlerSyncBuffer{}
+	observability.InitLogger("production", "info", logBuf)
+
+	secretKey := "sk-polish-supersecret-1234567890"
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":{"message":"polish failed for teacher@school.edu.cn key ` + secretKey + `"}}`))
+	}))
+	defer upstream.Close()
+
+	reg := ai.NewRegistryWithOptions(config.AIConfig{
+		DefaultProvider: "openai",
+		OpenAIAPIKey:    secretKey,
+		OpenAIBaseURL:   upstream.URL,
+		OpenAIModel:     "gpt-4o-mini",
+	}, upstream.Client(), ai.RegistryOptions{
+		RetryPolicy: &ai.RetryPolicy{MaxRetries: 0},
+	})
+	aiSvc := service.NewAIService(reg, nil, nil, nil, nil)
+	h := NewAIHandler(aiSvc, nil, true)
+	spy := &handlerSpyRecorder{}
+	h.SetErrorRecorder(spy)
+
+	r := gin.New()
+	r.Use(observability.RequestIDMiddleware(), observability.AccessLogMiddleware())
+	r.POST("/api/ai/inline-polish", func(c *gin.Context) {
+		c.Set(auth.ContextUserKey, &auth.AuthUser{
+			ID:       "usr_teacher_2",
+			Role:     "teacher",
+			SchoolID: "sch_test_2",
+		})
+		h.inlinePolish(c)
+	})
+
+	payload := `{"stream":true,"provider":"openai","apiKey":"` + secretKey + `","action":"polish","scenario":"announcement","text":"明天上午九点召开家长会"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/ai/inline-polish", strings.NewReader(payload))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream")
+	req.Header.Set("X-Request-ID", "req-ai-polish-sse-1")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected HTTP 200 for SSE stream, got %d body=%s", w.Code, w.Body.String())
+	}
+	body := w.Body.String()
+	if !strings.Contains(body, "event: error\n") || !strings.Contains(body, `"requestId":"req-ai-polish-sse-1"`) {
+		t.Fatalf("expected inlinePolish SSE error event with requestId, got:\n%s", body)
+	}
+	if w.Header().Get("X-Request-ID") != "req-ai-polish-sse-1" {
+		t.Fatalf("expected X-Request-ID header req-ai-polish-sse-1, got %q", w.Header().Get("X-Request-ID"))
+	}
+	if strings.Contains(body, secretKey) || strings.Contains(body, "teacher@school.edu.cn") {
+		t.Fatalf("inlinePolish SSE error payload leaked sensitive info: %s", body)
 	}
 }

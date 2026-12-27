@@ -7,9 +7,11 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 )
 
@@ -17,6 +19,10 @@ const (
 	DefaultWorkflowScanInterval = 30 * time.Second
 	defaultWorkflowScanBatch    = 20
 )
+
+// workflowSchedulerScanHook allows unit tests to override per-tick scan execution
+// (e.g. to inject a panic) without mutating RuntimeService fields in runtime.go.
+var workflowSchedulerScanHook atomic.Pointer[func(ctx context.Context, s *RuntimeService, now time.Time)]
 
 // WorkflowQuotaChecker checks whether a background scheduled workflow run is allowed
 // under the school's daily platform AI token quota policy.
@@ -86,12 +92,21 @@ func (s *RuntimeService) StartWorkflowSchedulerLoop(ctx context.Context, interva
 	s.workflowSchedulerRunning = true
 	s.mu.Unlock()
 
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	baseCtx := s.baseCtx
 	if baseCtx == nil {
 		baseCtx = context.Background()
 	}
 
-	s.wg.Go(func() {
+	s.wg.Add(1)
+	observability.SafeGo(baseCtx, "agent_workflow_scheduler", observability.ErrorRecorderFunc(func(recCtx context.Context, rec observability.ServerErrorRecord) {
+		if r := observability.DefaultErrorRecorder(); r != nil {
+			r.RecordBackendError(recCtx, rec)
+		}
+	}), func() {
+		defer s.wg.Done()
 		defer func() {
 			s.mu.Lock()
 			s.workflowSchedulerRunning = false
@@ -108,12 +123,26 @@ func (s *RuntimeService) StartWorkflowSchedulerLoop(ctx context.Context, interva
 			case <-baseCtx.Done():
 				return
 			case now := <-ticker.C:
-				scanCtx, cancel := context.WithTimeout(baseCtx, 25*time.Second)
-				s.ProcessDueWorkflows(scanCtx, now.UTC())
-				cancel()
+				s.runScheduledWorkflowScan(baseCtx, now.UTC())
 			}
 		}
 	})
+}
+
+func (s *RuntimeService) runScheduledWorkflowScan(baseCtx context.Context, now time.Time) {
+	scanCtx, cancel := context.WithTimeout(baseCtx, 25*time.Second)
+	defer cancel()
+	defer func() {
+		if r := recover(); r != nil {
+			observability.RecordRecoveredPanic(scanCtx, "agent_workflow_scheduler", observability.DefaultErrorRecorder(), r)
+		}
+	}()
+
+	if hook := workflowSchedulerScanHook.Load(); hook != nil && *hook != nil {
+		(*hook)(scanCtx, s, now)
+		return
+	}
+	s.ProcessDueWorkflows(scanCtx, now)
 }
 
 // ProcessDueWorkflows scans enabled workflows whose next_run_at <= now, atomically claims each

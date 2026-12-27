@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
@@ -15,8 +16,9 @@ import (
 )
 
 const (
-	defaultMeteringQueueSize    = 512
-	defaultMeteringWriteTimeout = 3 * time.Second
+	defaultMeteringQueueSize         = 512
+	defaultMeteringWriteTimeout      = 3 * time.Second
+	defaultMeteringErrorReportWindow = 30 * time.Second
 )
 
 type queuedUsageEvent struct {
@@ -45,6 +47,55 @@ type AIMeteringService struct {
 
 	recorderMu    sync.RWMutex
 	errorRecorder observability.ErrorRecorder
+
+	droppedCount       atomic.Int64
+	persistFailedCount atomic.Int64
+
+	errorReportMu     sync.Mutex
+	errorReportLast   map[string]time.Time
+	errorReportWindow time.Duration
+}
+
+// DroppedCount returns the cumulative number of AI usage events dropped due to a full queue.
+func (s *AIMeteringService) DroppedCount() int64 {
+	if s == nil {
+		return 0
+	}
+	return s.droppedCount.Load()
+}
+
+// PersistFailedCount returns the cumulative number of AI usage events that failed to persist.
+func (s *AIMeteringService) PersistFailedCount() int64 {
+	if s == nil {
+		return 0
+	}
+	return s.persistFailedCount.Load()
+}
+
+func (s *AIMeteringService) shouldReportMeteringError(kind string) bool {
+	if s == nil {
+		return false
+	}
+	nowFn := s.now
+	if nowFn == nil {
+		nowFn = func() time.Time { return time.Now().UTC() }
+	}
+	now := nowFn()
+	window := s.errorReportWindow
+	if window <= 0 {
+		window = defaultMeteringErrorReportWindow
+	}
+
+	s.errorReportMu.Lock()
+	defer s.errorReportMu.Unlock()
+	if s.errorReportLast == nil {
+		s.errorReportLast = make(map[string]time.Time)
+	}
+	if last, ok := s.errorReportLast[kind]; ok && now.Sub(last) < window {
+		return false
+	}
+	s.errorReportLast[kind] = now
+	return true
 }
 
 // SetErrorRecorder attaches an optional observability.ErrorRecorder for background
@@ -224,12 +275,32 @@ func (s *AIMeteringService) persistEvent(item queuedUsageEvent) {
 	defer cancel()
 	ctx = observability.WithRequestID(ctx, item.requestID)
 	if err := s.store.RecordUsageEvent(ctx, ev); err != nil {
+		failedTotal := s.persistFailedCount.Add(1)
 		slog.WarnContext(ctx, "ai_metering_persist_failed",
 			slog.String("school_id", ev.SchoolID),
 			slog.String("endpoint", ev.Endpoint),
 			slog.String("provider", string(ev.Provider)),
+			slog.Int64("persist_failed_count", failedTotal),
 			slog.String("error", err.Error()),
 		)
+		if s.shouldReportMeteringError("persist_failed") {
+			if rec := s.getErrorRecorder(); rec != nil {
+				rec.RecordBackendError(ctx, observability.ServerErrorRecord{
+					SchoolID:       ev.SchoolID,
+					RequestID:      item.requestID,
+					ErrorType:      "AIMeteringPersistFailed",
+					Message:        observability.RedactString(err.Error(), observability.DefaultMaxMsgBytes),
+					Route:          "background/ai_metering",
+					Role:           "system",
+					ReleaseVersion: observability.CurrentReleaseVersion(),
+					Metadata: map[string]any{
+						"endpoint":             ev.Endpoint,
+						"provider":             string(ev.Provider),
+						"persist_failed_count": failedTotal,
+					},
+				})
+			}
+		}
 		if ev.KeySource == ai.KeySourcePlatform && ev.TotalTokens > 0 {
 			s.notifyDailyUsageInvalidate(ev.SchoolID)
 		}
@@ -257,11 +328,32 @@ func (s *AIMeteringService) UsageHook() ai.UsageHook {
 		case s.queue <- item:
 			s.notifyPlatformTokens(ev)
 		default:
+			droppedTotal := s.droppedCount.Add(1)
 			slog.WarnContext(ctx, "ai_metering_queue_full_dropped",
 				slog.String("school_id", ev.SchoolID),
 				slog.String("endpoint", ev.Endpoint),
 				slog.String("provider", string(ev.Provider)),
+				slog.Int64("dropped_count", droppedTotal),
 			)
+			if s.shouldReportMeteringError("queue_full") {
+				if rec := s.getErrorRecorder(); rec != nil {
+					rec.RecordBackendError(ctx, observability.ServerErrorRecord{
+						SchoolID:       ev.SchoolID,
+						RequestID:      item.requestID,
+						ErrorType:      "AIMeteringQueueDropped",
+						Message:        "AI metering queue full; usage event dropped",
+						Route:          "background/ai_metering",
+						Role:           "system",
+						ReleaseVersion: observability.CurrentReleaseVersion(),
+						Metadata: map[string]any{
+							"endpoint":       ev.Endpoint,
+							"provider":       string(ev.Provider),
+							"dropped_count":  droppedTotal,
+							"queue_capacity": cap(s.queue),
+						},
+					})
+				}
+			}
 			if ev.KeySource == ai.KeySourcePlatform && ev.TotalTokens > 0 {
 				s.notifyDailyUsageInvalidate(ev.SchoolID)
 			}

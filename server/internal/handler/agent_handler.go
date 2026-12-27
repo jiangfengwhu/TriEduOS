@@ -530,8 +530,9 @@ func (h *AgentHandler) streamRunEvents(c *gin.Context) {
 
 			sse.send("error", gin.H{
 				"error": gin.H{
-					"code":    code,
-					"message": msg,
+					"code":      code,
+					"message":   safeMsg,
+					"requestId": reqID,
 				},
 			})
 			return

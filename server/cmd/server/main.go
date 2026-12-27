@@ -56,6 +56,7 @@ func main() {
 		MaxConnLifetime:   cfg.DBMaxConnLifetime,
 		MaxConnIdleTime:   cfg.DBMaxConnIdleTime,
 		HealthCheckPeriod: cfg.DBHealthCheckPeriod,
+		SQLSanitizer:      observability.RedactString,
 	})
 	initCancel()
 	if err != nil {

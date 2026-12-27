@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 )
 
@@ -1139,9 +1140,12 @@ func (s *TimetableService) dispatchTimetableOverrideNotifications(
 	run := func(runCtx context.Context) {
 		defer func() {
 			if r := recover(); r != nil {
-				slog.Default().LogAttrs(runCtx, slog.LevelWarn, "timetable_override_notifications_panic_recovered",
+				observability.RecordRecoveredPanic(
+					runCtx,
+					"timetable_override_notifications",
+					observability.DefaultErrorRecorder(),
+					r,
 					slog.String("override_id", ovCopy.ID),
-					slog.Any("panic", r),
 				)
 			}
 		}()
@@ -1233,8 +1237,12 @@ func (s *TimetableService) dispatchTimetableOverrideNotifications(
 	}
 
 	bgCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-	go func() {
+	observability.SafeGo(bgCtx, "timetable_override_notifications", observability.ErrorRecorderFunc(func(recCtx context.Context, rec observability.ServerErrorRecord) {
+		if r := observability.DefaultErrorRecorder(); r != nil {
+			r.RecordBackendError(recCtx, rec)
+		}
+	}), func() {
 		defer cancel()
 		run(bgCtx)
-	}()
+	})
 }

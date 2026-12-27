@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/storage"
 )
@@ -19,6 +20,7 @@ type RecycleBinService struct {
 	classRepo     *repository.ClassRepository
 	auditSvc      *AuditService
 	retentionDays int
+	purgeFn       func(ctx context.Context) (repository.PurgeExpiredResult, error)
 
 	mu       sync.Mutex
 	cancelFn context.CancelFunc
@@ -293,6 +295,9 @@ func (s *RecycleBinService) RunPurgeOnce(ctx context.Context) (repository.PurgeE
 
 // StartCleanupLoop starts a background ticker that purges expired recycle bin items.
 func (s *RecycleBinService) StartCleanupLoop(parent context.Context, interval time.Duration) {
+	if parent == nil {
+		parent = context.Background()
+	}
 	if interval <= 0 {
 		interval = 6 * time.Hour
 	}
@@ -306,7 +311,11 @@ func (s *RecycleBinService) StartCleanupLoop(parent context.Context, interval ti
 	s.cancelFn = cancel
 	s.doneCh = done
 
-	go func() {
+	observability.SafeGo(ctx, "recycle_bin_cleanup", observability.ErrorRecorderFunc(func(recCtx context.Context, rec observability.ServerErrorRecord) {
+		if r := observability.DefaultErrorRecorder(); r != nil {
+			r.RecordBackendError(recCtx, rec)
+		}
+	}), func() {
 		defer close(done)
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
@@ -316,23 +325,37 @@ func (s *RecycleBinService) StartCleanupLoop(parent context.Context, interval ti
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				runCtx, runCancel := context.WithTimeout(ctx, 30*time.Second)
-				res, err := s.RunPurgeOnce(runCtx)
-				runCancel()
-				if err != nil {
-					slog.Warn("recycle_bin_ttl_purge_failed", slog.String("error", err.Error()))
-				} else if res.Total > 0 {
-					slog.Info("recycle_bin_ttl_purge_completed",
-						slog.Int64("total", res.Total),
-						slog.Int64("assignments", res.Assignments),
-						slog.Int64("lesson_plans", res.LessonPlans),
-						slog.Int64("announcements", res.Announcements),
-						slog.Int64("textbook_documents", res.TextbookDocuments),
-					)
-				}
+				s.runCleanupTick(ctx)
 			}
 		}
+	})
+}
+
+func (s *RecycleBinService) runCleanupTick(parent context.Context) {
+	runCtx, runCancel := context.WithTimeout(parent, 30*time.Second)
+	defer runCancel()
+	defer func() {
+		if r := recover(); r != nil {
+			observability.RecordRecoveredPanic(runCtx, "recycle_bin_cleanup", observability.DefaultErrorRecorder(), r)
+		}
 	}()
+
+	purge := s.RunPurgeOnce
+	if s.purgeFn != nil {
+		purge = s.purgeFn
+	}
+	res, err := purge(runCtx)
+	if err != nil {
+		slog.WarnContext(runCtx, "recycle_bin_ttl_purge_failed", slog.String("error", err.Error()))
+	} else if res.Total > 0 {
+		slog.InfoContext(runCtx, "recycle_bin_ttl_purge_completed",
+			slog.Int64("total", res.Total),
+			slog.Int64("assignments", res.Assignments),
+			slog.Int64("lesson_plans", res.LessonPlans),
+			slog.Int64("announcements", res.Announcements),
+			slog.Int64("textbook_documents", res.TextbookDocuments),
+		)
+	}
 }
 
 // Shutdown stops the background cleanup loop and waits for it to exit within ctx.

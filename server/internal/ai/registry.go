@@ -1322,7 +1322,8 @@ func (r *Registry) TestConnection(ctx context.Context, req TestConnectionRequest
 		if prov == "" {
 			prov = ProviderID(req.Provider)
 		}
-		costMicros, _ := EstimateUsageCostMicros(
+		costMicros, _ := EstimateUsageCostMicrosContext(
+			ctx,
 			prov,
 			out.Model,
 			promptTokens,
