@@ -49,6 +49,31 @@ type dbQuerier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
+// persistRunUsageMetrics 将本次执行累计的 Token 用量、TTFT、耗时与 LLM 调用次数回写至 agent_runs。
+func persistRunUsageMetrics(ctx context.Context, db dbQuerier, runID string, usage ai.UsageMetrics, runLatencyMs int64) error {
+	if db == nil {
+		return nil
+	}
+	_, err := db.Exec(ctx, `
+		UPDATE agent_runs
+		SET prompt_tokens = prompt_tokens + $1,
+		    completion_tokens = completion_tokens + $2,
+		    total_tokens = total_tokens + $3,
+		    ttft_ms = CASE WHEN ttft_ms = 0 AND $4 > 0 THEN $4 ELSE ttft_ms END,
+		    latency_ms = latency_ms + $5,
+		    llm_calls_count = llm_calls_count + $6
+		WHERE id = $7`,
+		usage.PromptTokens,
+		usage.CompletionTokens,
+		usage.TotalTokens,
+		usage.TTFTMs,
+		runLatencyMs,
+		max(usage.LLMCallsCount, 1),
+		runID,
+	)
+	return err
+}
+
 type runtimeRepo struct {
 	pool *pgxpool.Pool
 }

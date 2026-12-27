@@ -586,14 +586,47 @@ func invokeOpenAICompatibleChatStream(ctx context.Context, p openAICompatParams,
 	if ttftMs == 0 {
 		ttftMs = upstreamTTFTMs
 	}
+	buildStreamedToolCalls := func(allowPartial bool) []ToolCall {
+		if len(streamedToolCalls) == 0 {
+			return nil
+		}
+		indices := make([]int, 0, len(streamedToolCalls))
+		for idx := range streamedToolCalls {
+			indices = append(indices, idx)
+		}
+		slices.Sort(indices)
+		var out []ToolCall
+		for _, idx := range indices {
+			entry := streamedToolCalls[idx]
+			name := strings.TrimSpace(entry.name)
+			rawArgStr := strings.TrimSpace(entry.args.String())
+			if name == "" && (!allowPartial || rawArgStr == "") {
+				continue
+			}
+			args, rawArgs := parseToolCallArgs(rawArgStr)
+			id := strings.TrimSpace(entry.id)
+			if id == "" {
+				id = fmt.Sprintf("openai_tc_%d_%s", idx, RandomHex(4))
+			}
+			out = append(out, ToolCall{
+				ID:           id,
+				Name:         name,
+				Arguments:    args,
+				RawArguments: rawArgs,
+			})
+		}
+		return out
+	}
+
 	if err != nil {
 		partialReply := strings.TrimSpace(sb.String())
-		if partialReply != "" || promptTokens > 0 || completionTokens > 0 || totalTokens > 0 || cachedTokens > 0 || reasoningTokens > 0 || ttftMs > 0 || len(streamedToolCalls) > 0 {
+		partialToolCalls := buildStreamedToolCalls(true)
+		if partialReply != "" || promptTokens > 0 || completionTokens > 0 || totalTokens > 0 || cachedTokens > 0 || reasoningTokens > 0 || ttftMs > 0 || len(partialToolCalls) > 0 {
 			effectiveTotal := totalTokens
-			if completionTokens <= 0 && partialReply != "" {
+			if completionTokens <= 0 && (partialReply != "" || len(partialToolCalls) > 0) {
 				effectiveTotal = 0
 			}
-			partial := buildInvocationResult(partialReply, p.Model, p.Messages, promptTokens, completionTokens, effectiveTotal, nil, "")
+			partial := buildInvocationResult(partialReply, p.Model, p.Messages, promptTokens, completionTokens, effectiveTotal, partialToolCalls, "")
 			partial.TTFTMs = ttftMs
 			partial.UpstreamTTFTMs = upstreamTTFTMs
 			partial.ClientTTFTMs = clientTTFTMs
@@ -607,32 +640,7 @@ func invokeOpenAICompatibleChatStream(ctx context.Context, p openAICompatParams,
 		return InvocationResult{}, err
 	}
 
-	var toolCalls []ToolCall
-	if len(streamedToolCalls) > 0 {
-		indices := make([]int, 0, len(streamedToolCalls))
-		for idx := range streamedToolCalls {
-			indices = append(indices, idx)
-		}
-		slices.Sort(indices)
-		for _, idx := range indices {
-			entry := streamedToolCalls[idx]
-			name := strings.TrimSpace(entry.name)
-			if name == "" {
-				continue
-			}
-			args, rawArgs := parseToolCallArgs(entry.args.String())
-			id := strings.TrimSpace(entry.id)
-			if id == "" {
-				id = fmt.Sprintf("openai_tc_%d_%s", idx, RandomHex(4))
-			}
-			toolCalls = append(toolCalls, ToolCall{
-				ID:           id,
-				Name:         name,
-				Arguments:    args,
-				RawArguments: rawArgs,
-			})
-		}
-	}
+	toolCalls := buildStreamedToolCalls(false)
 
 	reply := strings.TrimSpace(sb.String())
 	if reply == "" && len(toolCalls) == 0 {

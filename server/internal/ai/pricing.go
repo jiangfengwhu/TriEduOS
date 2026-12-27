@@ -2,6 +2,7 @@ package ai
 
 import (
 	"encoding/json"
+	"log/slog"
 	"os"
 	"strings"
 	"sync"
@@ -56,6 +57,75 @@ var DefaultModelPricingRules = []ModelPricingRule{
 	{Provider: "gemini", ModelPattern: "gemini-2.0-flash*", InputMicrosPer1M: 100_000, OutputMicrosPer1M: 400_000, CachedInputMicrosPer1M: 25_000},
 	{Provider: "gemini", ModelPattern: "gemini-1.5-flash*", InputMicrosPer1M: 75_000, OutputMicrosPer1M: 300_000, CachedInputMicrosPer1M: 18_750},
 	{Provider: "gemini", ModelPattern: "gemini-1.5-pro*", InputMicrosPer1M: 1_250_000, OutputMicrosPer1M: 5_000_000, CachedInputMicrosPer1M: 312_500},
+
+	// DeepSeek（兼容 OpenAI 协议与自定义网关，统一使用通配 provider "*"）
+	{Provider: "*", ModelPattern: "deepseek-reasoner*", InputMicrosPer1M: 550_000, OutputMicrosPer1M: 2_190_000, CachedInputMicrosPer1M: 140_000, ReasoningOutputMicrosPer1M: 2_190_000},
+	{Provider: "*", ModelPattern: "deepseek-r1*", InputMicrosPer1M: 550_000, OutputMicrosPer1M: 2_190_000, CachedInputMicrosPer1M: 140_000, ReasoningOutputMicrosPer1M: 2_190_000},
+	{Provider: "*", ModelPattern: "deepseek-chat*", InputMicrosPer1M: 270_000, OutputMicrosPer1M: 1_100_000, CachedInputMicrosPer1M: 70_000},
+	{Provider: "*", ModelPattern: "deepseek-v3*", InputMicrosPer1M: 270_000, OutputMicrosPer1M: 1_100_000, CachedInputMicrosPer1M: 70_000},
+
+	// Alibaba Qwen（通义千问）
+	{Provider: "*", ModelPattern: "qwen-max*", InputMicrosPer1M: 1_600_000, OutputMicrosPer1M: 6_400_000, CachedInputMicrosPer1M: 400_000},
+	{Provider: "*", ModelPattern: "qwen-plus*", InputMicrosPer1M: 400_000, OutputMicrosPer1M: 1_200_000, CachedInputMicrosPer1M: 100_000},
+	{Provider: "*", ModelPattern: "qwen-turbo*", InputMicrosPer1M: 50_000, OutputMicrosPer1M: 200_000, CachedInputMicrosPer1M: 12_500},
+	{Provider: "*", ModelPattern: "qwen-vl-max*", InputMicrosPer1M: 1_600_000, OutputMicrosPer1M: 4_800_000},
+	{Provider: "*", ModelPattern: "qwen-vl-plus*", InputMicrosPer1M: 400_000, OutputMicrosPer1M: 1_200_000},
+	{Provider: "*", ModelPattern: "qwq*", InputMicrosPer1M: 200_000, OutputMicrosPer1M: 600_000, ReasoningOutputMicrosPer1M: 600_000},
+	{Provider: "*", ModelPattern: "qwen3*", InputMicrosPer1M: 400_000, OutputMicrosPer1M: 1_200_000, CachedInputMicrosPer1M: 100_000},
+	{Provider: "*", ModelPattern: "qwen2.5*", InputMicrosPer1M: 200_000, OutputMicrosPer1M: 600_000},
+
+	// Zhipu GLM（智谱清言）
+	{Provider: "*", ModelPattern: "glm-4-plus*", InputMicrosPer1M: 700_000, OutputMicrosPer1M: 700_000},
+	{Provider: "*", ModelPattern: "glm-4-air*", InputMicrosPer1M: 140_000, OutputMicrosPer1M: 140_000},
+	{Provider: "*", ModelPattern: "glm-4-flash*", InputMicrosPer1M: 15_000, OutputMicrosPer1M: 15_000},
+	{Provider: "*", ModelPattern: "glm-4v*", InputMicrosPer1M: 700_000, OutputMicrosPer1M: 700_000},
+	{Provider: "*", ModelPattern: "glm-4*", InputMicrosPer1M: 700_000, OutputMicrosPer1M: 700_000},
+	{Provider: "*", ModelPattern: "glm-z1*", InputMicrosPer1M: 700_000, OutputMicrosPer1M: 700_000, ReasoningOutputMicrosPer1M: 700_000},
+
+	// ByteDance Doubao（字节豆包）
+	{Provider: "*", ModelPattern: "doubao-1-5-pro*", InputMicrosPer1M: 110_000, OutputMicrosPer1M: 280_000},
+	{Provider: "*", ModelPattern: "doubao-1.5-pro*", InputMicrosPer1M: 110_000, OutputMicrosPer1M: 280_000},
+	{Provider: "*", ModelPattern: "doubao-1-5-lite*", InputMicrosPer1M: 42_000, OutputMicrosPer1M: 84_000},
+	{Provider: "*", ModelPattern: "doubao-1.5-lite*", InputMicrosPer1M: 42_000, OutputMicrosPer1M: 84_000},
+	{Provider: "*", ModelPattern: "doubao-pro*", InputMicrosPer1M: 110_000, OutputMicrosPer1M: 280_000},
+	{Provider: "*", ModelPattern: "doubao-lite*", InputMicrosPer1M: 42_000, OutputMicrosPer1M: 84_000},
+	{Provider: "*", ModelPattern: "doubao-seed*", InputMicrosPer1M: 110_000, OutputMicrosPer1M: 280_000},
+	{Provider: "*", ModelPattern: "doubao-*", InputMicrosPer1M: 110_000, OutputMicrosPer1M: 280_000},
+}
+
+// NormalizeModelName 规范化模型名称：去首尾空白并转小写，剥离代理网关或官方路径中的厂商前缀
+// （例如 "openai/gpt-4o" -> "gpt-4o"、"anthropic/claude-sonnet-4" -> "claude-sonnet-4"、
+// "google/gemini-2.5-flash" -> "gemini-2.5-flash"、"models/gemini-2.5-flash" -> "gemini-2.5-flash"）。
+func NormalizeModelName(model string) string {
+	normalized := strings.ToLower(strings.TrimSpace(model))
+	if normalized == "" {
+		return ""
+	}
+	if slashIdx := strings.LastIndex(normalized, "/"); slashIdx >= 0 && slashIdx+1 < len(normalized) {
+		normalized = strings.TrimSpace(normalized[slashIdx+1:])
+	}
+	return normalized
+}
+
+func inferProviderFromModelPrefix(rawLowerModel string) (string, bool) {
+	slashIdx := strings.Index(rawLowerModel, "/")
+	if slashIdx <= 0 {
+		return "", false
+	}
+	prefix := strings.TrimSpace(rawLowerModel[:slashIdx])
+	switch prefix {
+	case "openai":
+		return string(ProviderOpenAI), true
+	case "anthropic":
+		return string(ProviderAnthropic), true
+	case "google", "gemini", "models":
+		return string(ProviderGemini), true
+	default:
+		if p, ok := NormalizeProviderID(prefix); ok {
+			return string(p), true
+		}
+		return "", false
+	}
 }
 
 var defaultPricingCatalog = newDefaultPricingCatalog()
@@ -64,7 +134,12 @@ func buildDefaultPricingRules() []ModelPricingRule {
 	rules := make([]ModelPricingRule, 0, len(DefaultModelPricingRules))
 	if raw := strings.TrimSpace(os.Getenv("AI_MODEL_PRICING_JSON")); raw != "" {
 		var envRules []ModelPricingRule
-		if err := json.Unmarshal([]byte(raw), &envRules); err == nil {
+		if err := json.Unmarshal([]byte(raw), &envRules); err != nil {
+			slog.Error("ai_pricing_env_parse_failed",
+				slog.String("env", "AI_MODEL_PRICING_JSON"),
+				slog.String("error", err.Error()),
+			)
+		} else {
 			for _, r := range envRules {
 				if strings.TrimSpace(r.ModelPattern) != "" {
 					rules = append(rules, r)
@@ -103,28 +178,7 @@ func NewPricingCatalog(rules []ModelPricingRule) *PricingCatalog {
 	return &PricingCatalog{rules: cp}
 }
 
-// Lookup finds the most specific matching pricing rule for provider and model.
-// Precedence: exact provider > wildcard provider ("*"/empty); exact model > longest prefix match > wildcard "*".
-func (c *PricingCatalog) Lookup(provider ProviderID, model string) (ModelPricingRule, bool) {
-	if c == nil {
-		return ModelPricingRule{}, false
-	}
-	normModel := strings.ToLower(strings.TrimSpace(model))
-	if normModel == "" {
-		return ModelPricingRule{}, false
-	}
-	normProvider := strings.ToLower(strings.TrimSpace(string(provider)))
-	if p, ok := NormalizeProviderID(normProvider); ok {
-		normProvider = string(p)
-	}
-	if normProvider == string(ProviderMock) {
-		return ModelPricingRule{}, false
-	}
-
-	c.mu.RLock()
-	rules := c.rules
-	c.mu.RUnlock()
-
+func matchPricingRules(rules []ModelPricingRule, normProvider, normModel string) (ModelPricingRule, bool) {
 	var (
 		bestRule  ModelPricingRule
 		bestScore int
@@ -180,6 +234,53 @@ func (c *PricingCatalog) Lookup(provider ProviderID, model string) (ModelPricing
 	}
 
 	return bestRule, matched
+}
+
+// Lookup finds the most specific matching pricing rule for provider and model.
+// Precedence: raw model match first, then vendor-prefix-stripped fallback (e.g. "openai/", "anthropic/", "google/", "models/").
+// Within each pass: exact provider > wildcard provider ("*"/empty); exact model > longest prefix match > wildcard "*".
+func (c *PricingCatalog) Lookup(provider ProviderID, model string) (ModelPricingRule, bool) {
+	if c == nil {
+		return ModelPricingRule{}, false
+	}
+	rawModel := strings.ToLower(strings.TrimSpace(model))
+	if rawModel == "" {
+		return ModelPricingRule{}, false
+	}
+	normProvider := strings.ToLower(strings.TrimSpace(string(provider)))
+	if p, ok := NormalizeProviderID(normProvider); ok {
+		normProvider = string(p)
+	}
+	if normProvider == string(ProviderMock) {
+		return ModelPricingRule{}, false
+	}
+
+	c.mu.RLock()
+	rules := c.rules
+	c.mu.RUnlock()
+
+	if rule, ok := matchPricingRules(rules, normProvider, rawModel); ok {
+		return rule, true
+	}
+
+	strippedModel := NormalizeModelName(rawModel)
+	if strippedModel != "" && strippedModel != rawModel {
+		if rule, ok := matchPricingRules(rules, normProvider, strippedModel); ok {
+			return rule, true
+		}
+		if inferredProv, ok := inferProviderFromModelPrefix(rawModel); ok && inferredProv != normProvider {
+			if rule, ok := matchPricingRules(rules, inferredProv, strippedModel); ok {
+				return rule, true
+			}
+		}
+	}
+
+	slog.Warn("ai_pricing_rule_not_found",
+		slog.String("provider", normProvider),
+		slog.String("model", rawModel),
+		slog.String("normalized_model", strippedModel),
+	)
+	return ModelPricingRule{}, false
 }
 
 func tokensToMicros(tokens int, rateMicrosPer1M int64) int64 {

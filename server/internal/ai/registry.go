@@ -697,6 +697,81 @@ func (r *Registry) prepareChatRequest(ctx context.Context, req ChatRequest) (pre
 	}, nil
 }
 
+func hasPartialInvocationUsage(emitted bool, res InvocationResult) bool {
+	return emitted ||
+		res.Reply != "" ||
+		len(res.ToolCalls) > 0 ||
+		res.PromptTokens > 0 ||
+		res.CompletionTokens > 0 ||
+		res.TotalTokens > 0 ||
+		res.CachedTokens > 0 ||
+		res.CacheCreationTokens > 0 ||
+		res.ReasoningTokens > 0 ||
+		res.TTFTMs > 0
+}
+
+func finalizePartialInvocationResult(
+	res InvocationResult,
+	emittedText string,
+	cand failoverCandidate,
+	firstDeltaTTFTMs int64,
+) InvocationResult {
+	if strings.TrimSpace(res.Reply) == "" {
+		res.Reply = strings.TrimSpace(emittedText)
+	}
+	if strings.TrimSpace(res.Model) == "" {
+		res.Model = strings.TrimSpace(cand.req.Model)
+		if res.Model == "" {
+			res.Model = cand.adapter.DefaultModel()
+		}
+	}
+	if res.PromptTokens <= 0 {
+		res.PromptTokens = EstimatePromptTokens(cand.req.Messages)
+		res.IsEstimated = true
+	}
+	if res.CompletionTokens <= 0 {
+		if res.Reply != "" {
+			res.CompletionTokens = EstimateTokens(res.Reply)
+			res.IsEstimated = true
+		} else if len(res.ToolCalls) > 0 {
+			if b, err := json.Marshal(res.ToolCalls); err == nil {
+				res.CompletionTokens = EstimateTokens(string(b))
+				res.IsEstimated = true
+			}
+		}
+	}
+	minTotal := res.PromptTokens + res.CompletionTokens
+	if cand.adapter.ID() == ProviderAnthropic {
+		minTotal += res.CacheCreationTokens + res.CachedTokens
+	}
+	if res.TotalTokens < minTotal {
+		res.TotalTokens = minTotal
+	}
+	if res.ClientTTFTMs <= 0 && firstDeltaTTFTMs > 0 {
+		res.ClientTTFTMs = firstDeltaTTFTMs
+	}
+	if res.UpstreamTTFTMs <= 0 && res.TTFTMs > 0 {
+		res.UpstreamTTFTMs = res.TTFTMs
+	}
+	if res.TTFTMs <= 0 && firstDeltaTTFTMs > 0 {
+		res.TTFTMs = firstDeltaTTFTMs
+	}
+	return res
+}
+
+func hasUsageMetrics(u UsageMetrics) bool {
+	return u.PromptTokens > 0 ||
+		u.CompletionTokens > 0 ||
+		u.TotalTokens > 0 ||
+		u.CachedTokens > 0 ||
+		u.CacheCreationTokens > 0 ||
+		u.ReasoningTokens > 0 ||
+		u.EstimatedCostMicros > 0 ||
+		u.TTFTMs > 0 ||
+		u.UpstreamTTFTMs > 0 ||
+		u.ClientTTFTMs > 0
+}
+
 func buildChatResponse(
 	sessionID string,
 	provider ProviderID,
@@ -1155,49 +1230,23 @@ func (r *Registry) ChatStream(
 				r.breakers.CancelProbeScoped(cand.adapter.ID(), cand.breakerKey)
 			}
 		}
+		if hasPartialInvocationUsage(emitted, res) {
+			res = finalizePartialInvocationResult(res, emittedText.String(), cand, firstDeltaTTFTMs)
+			partialUsageResp = buildChatResponse(
+				prep.sessionID,
+				cand.adapter.ID(),
+				prep.requestedProvider,
+				res,
+				!cand.isPrimary,
+				"",
+				prep.startedAt,
+				nil,
+			)
+		}
 		// Once any non-empty delta has been emitted, forbid same-provider retry or cross-provider failover.
 		if emitted || !prep.allowFallback || cand.adapter.ID() == ProviderMock || ctx.Err() != nil {
-			hasPartial := emitted || res.Reply != "" || res.PromptTokens > 0 || res.CompletionTokens > 0 || res.TotalTokens > 0 || res.CachedTokens > 0 || res.CacheCreationTokens > 0 || res.ReasoningTokens > 0 || res.TTFTMs > 0
-			if hasPartial {
-				if strings.TrimSpace(res.Reply) == "" {
-					res.Reply = strings.TrimSpace(emittedText.String())
-				}
-				if strings.TrimSpace(res.Model) == "" {
-					res.Model = strings.TrimSpace(cand.req.Model)
-					if res.Model == "" {
-						res.Model = cand.adapter.DefaultModel()
-					}
-				}
-				if res.PromptTokens <= 0 {
-					res.PromptTokens = EstimatePromptTokens(cand.req.Messages)
-					res.IsEstimated = true
-				}
-				if res.CompletionTokens <= 0 && res.Reply != "" {
-					res.CompletionTokens = EstimateTokens(res.Reply)
-					res.IsEstimated = true
-				}
-				if res.TotalTokens < res.PromptTokens+res.CompletionTokens {
-					res.TotalTokens = res.PromptTokens + res.CompletionTokens
-				}
-				if res.ClientTTFTMs <= 0 && firstDeltaTTFTMs > 0 {
-					res.ClientTTFTMs = firstDeltaTTFTMs
-				}
-				if res.UpstreamTTFTMs <= 0 && res.TTFTMs > 0 {
-					res.UpstreamTTFTMs = res.TTFTMs
-				}
-				if res.TTFTMs <= 0 && firstDeltaTTFTMs > 0 {
-					res.TTFTMs = firstDeltaTTFTMs
-				}
-				partialUsageResp = buildChatResponse(
-					prep.sessionID,
-					cand.adapter.ID(),
-					prep.requestedProvider,
-					res,
-					!cand.isPrimary,
-					"",
-					prep.startedAt,
-					nil,
-				)
+			if hasUsageMetrics(partialUsageResp.Usage) {
+				return partialUsageResp, fmt.Errorf("%s", safeReason)
 			}
 			return ChatResponse{}, fmt.Errorf("%s", safeReason)
 		}
@@ -1209,6 +1258,9 @@ func (r *Registry) ChatStream(
 		reason := r.sanitizeErrorText(strings.Join(failureReasons, "; "), req.APIKey, schoolSecret)
 		if reason == "" {
 			reason = fmt.Sprintf(`AI provider "%s" stream request failed`, prep.requestedProvider)
+		}
+		if hasUsageMetrics(partialUsageResp.Usage) {
+			return partialUsageResp, fmt.Errorf("%s", reason)
 		}
 		return ChatResponse{}, fmt.Errorf("%s", reason)
 	}
@@ -1426,6 +1478,8 @@ func (r *Registry) chatToolStep(
 	candidates := r.buildFailoverCandidates(prep, req)
 	var failureReasons []string
 	anyConfiguredReal := false
+	var lastPartialResp ChatResponse
+	hasLastPartial := false
 
 	for _, cand := range candidates {
 		if !cand.isConfigured {
@@ -1546,6 +1600,8 @@ func (r *Registry) chatToolStep(
 		var res InvocationResult
 		var chatErr error
 		emittedLive := false
+		var emittedText strings.Builder
+		var firstDeltaTTFTMs int64
 		canStreamTools := onDelta != nil && cand.adapter.Capabilities().Streaming &&
 			(cand.adapter.ID() == ProviderOpenAI ||
 				cand.adapter.ID() == ProviderCustom ||
@@ -1554,10 +1610,10 @@ func (r *Registry) chatToolStep(
 
 		if canStreamTools {
 			candStartedAt := time.Now()
-			var firstDeltaTTFTMs int64
 			emitChunk := func(chunk string) {
 				if chunk != "" {
 					emittedLive = true
+					emittedText.WriteString(chunk)
 					if firstDeltaTTFTMs == 0 {
 						firstDeltaTTFTMs = elapsedTTFTMs(candStartedAt)
 					}
@@ -1620,7 +1676,24 @@ func (r *Registry) chatToolStep(
 					r.breakers.CancelProbeScoped(cand.adapter.ID(), cand.breakerKey)
 				}
 			}
+			if hasPartialInvocationUsage(emittedLive, res) {
+				res = finalizePartialInvocationResult(res, emittedText.String(), cand, firstDeltaTTFTMs)
+				lastPartialResp = buildChatResponse(
+					prep.sessionID,
+					cand.adapter.ID(),
+					prep.requestedProvider,
+					res,
+					!cand.isPrimary,
+					"",
+					prep.startedAt,
+					nil,
+				)
+				hasLastPartial = true
+			}
 			if emittedLive || !prep.allowFallback || ctx.Err() != nil {
+				if hasLastPartial {
+					return lastPartialResp, false, emittedLive, fmt.Errorf("%s", safeReason)
+				}
 				return ChatResponse{}, false, emittedLive, fmt.Errorf("%s", safeReason)
 			}
 			failureReasons = append(failureReasons, safeReason)
@@ -1656,6 +1729,9 @@ func (r *Registry) chatToolStep(
 		reason := r.sanitizeErrorText(strings.Join(failureReasons, "; "), req.APIKey, schoolSecret)
 		if reason == "" {
 			reason = fmt.Sprintf(`AI provider "%s" tool request failed`, prep.requestedProvider)
+		}
+		if hasLastPartial {
+			return lastPartialResp, false, false, fmt.Errorf("%s", reason)
 		}
 		return ChatResponse{}, false, false, fmt.Errorf("%s", reason)
 	}
@@ -1846,7 +1922,67 @@ func (r *Registry) ChatWithToolsStream(
 		llmCallsCount++
 		stepResp, stepUsedReact, streamedLive, err := r.chatToolStep(ctx, stepReq, step, forceReactByProvider, wrappedOnDelta)
 		if err != nil {
-			return ChatResponse{}, err
+			if hasUsageMetrics(stepResp.Usage) {
+				totalPrompt += stepResp.Usage.PromptTokens
+				totalCompletion += stepResp.Usage.CompletionTokens
+				totalTokens += stepResp.Usage.TotalTokens
+				totalCached += stepResp.Usage.CachedTokens
+				totalCacheCreation += stepResp.Usage.CacheCreationTokens
+				totalReasoning += stepResp.Usage.ReasoningTokens
+				totalCostMicros += stepResp.Usage.EstimatedCostMicros
+				if firstUpstreamTTFTMs == 0 {
+					if stepResp.Usage.UpstreamTTFTMs > 0 {
+						firstUpstreamTTFTMs = stepResp.Usage.UpstreamTTFTMs
+					} else if stepResp.Usage.TTFTMs > 0 {
+						firstUpstreamTTFTMs = stepResp.Usage.TTFTMs
+					}
+				}
+				if firstClientTTFTMs == 0 && stepResp.Usage.ClientTTFTMs > 0 {
+					firstClientTTFTMs = stepResp.Usage.ClientTTFTMs
+				}
+				if firstTTFTMs == 0 {
+					if firstClientTTFTMs > 0 {
+						firstTTFTMs = firstClientTTFTMs
+					} else if stepResp.Usage.TTFTMs > 0 {
+						firstTTFTMs = stepResp.Usage.TTFTMs
+					}
+				}
+				if stepResp.Usage.IsEstimated {
+					anyEstimated = true
+				}
+				if stepResp.Provider != "" {
+					lastProvider = stepResp.Provider
+				}
+				if stepResp.Model != "" {
+					lastModel = stepResp.Model
+				}
+				if stepResp.UsedFallback {
+					usedFallback = true
+				}
+			}
+			partialOut := ChatResponse{
+				SessionID:         sessionID,
+				Provider:          lastProvider,
+				RequestedProvider: requested,
+				Model:             lastModel,
+				UsedFallback:      usedFallback,
+				Usage: UsageMetrics{
+					PromptTokens:        totalPrompt,
+					CompletionTokens:    totalCompletion,
+					TotalTokens:         totalTokens,
+					CachedTokens:        totalCached,
+					CacheCreationTokens: totalCacheCreation,
+					ReasoningTokens:     totalReasoning,
+					EstimatedCostMicros: totalCostMicros,
+					TTFTMs:              firstTTFTMs,
+					UpstreamTTFTMs:      firstUpstreamTTFTMs,
+					ClientTTFTMs:        firstClientTTFTMs,
+					LatencyMs:           maxLatency(startedAt),
+					IsEstimated:         anyEstimated,
+					LLMCallsCount:       llmCallsCount,
+				},
+			}
+			return partialOut, err
 		}
 		if stepUsedReact && stepResp.Provider != ProviderMock {
 			forceReactByProvider[stepResp.Provider] = true
