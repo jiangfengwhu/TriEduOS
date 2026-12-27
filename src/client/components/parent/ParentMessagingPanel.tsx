@@ -1,7 +1,10 @@
 import { ArrowLeft, MessageSquareHeart, RefreshCw, UserRound } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ClientAISettings, HomeSchoolContactTeacher } from "../../../shared/types";
-import { useWorkspaceDraftConsumer } from "../../agent/useWorkspaceDraftConsumer";
+import {
+  useAgentWorkspaceRefresh,
+  useWorkspaceDraftConsumer,
+} from "../../agent/useWorkspaceDraftConsumer";
 import { AiPrefillBanner } from "../agent/AiPrefillBanner";
 import { applyHomeSchoolDraftFields, useHomeSchoolMessaging } from "../../hooks/useHomeSchoolMessaging";
 import { useI18n } from "../../i18n/context";
@@ -250,6 +253,14 @@ export function ParentMessagingPanel({
   }, [studentId, selectedTeacherId, loadThreads, loadMessages]);
 
   useVisibilityPolling(syncSilent, 15_000, Boolean(studentId));
+
+  useAgentWorkspaceRefresh(
+    ["messages"],
+    () => {
+      syncSilent();
+    },
+    Boolean(studentId),
+  );
 
   const parentMsgDraftConsumer = useWorkspaceDraftConsumer({
     sourceId: "parent-messaging",

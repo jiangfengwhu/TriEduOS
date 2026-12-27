@@ -2088,6 +2088,9 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 				if policy.WorkspaceTarget != nil {
 					confirmPayload["workspaceTarget"] = policy.WorkspaceTarget
 				}
+				if len(policy.RefreshDomains) > 0 {
+					confirmPayload["refreshDomains"] = policy.RefreshDomains
+				}
 				confirmStep, err := repo.appendStepTx(stepCtx, tx, runID, &curSeq, "confirmation_required", preview.Title, confirmPayload, createdNow)
 				if err != nil {
 					return err
@@ -3930,6 +3933,9 @@ func (s *RuntimeService) InvokeCardTool(
 			}
 			if policy.WorkspaceTarget != nil {
 				confirmPayload["workspaceTarget"] = policy.WorkspaceTarget
+			}
+			if len(policy.RefreshDomains) > 0 {
+				confirmPayload["refreshDomains"] = policy.RefreshDomains
 			}
 			confirmStep, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "confirmation_required", preview.Title, confirmPayload, now)
 			if err != nil {

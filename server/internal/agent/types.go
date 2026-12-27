@@ -426,6 +426,7 @@ type PendingActionItem struct {
 	EditableFields  []EditableField         `json:"editableFields"`
 	EditedParams    map[string]any          `json:"editedParams"`
 	WorkspaceTarget *WorkspacePrefillTarget `json:"workspaceTarget,omitempty"`
+	RefreshDomains  []string                `json:"refreshDomains,omitempty"`
 	IdempotencyKey  string                  `json:"idempotencyKey"`
 	Status          string                  `json:"status"`
 	ExpiresAt       string                  `json:"expiresAt"`

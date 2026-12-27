@@ -107,8 +107,8 @@ import {
   localDateTimeInputToIsoUtc,
   matchStudyGroupsForLayer,
 } from "../../lib/assignment-deadline";
-import { CommentBankModal } from "./CommentBankModal";
-import { QuestionBankPickerModal } from "./QuestionBankPickerModal";
+import { CommentBankModal, type CommentBankPrefillDraft } from "./CommentBankModal";
+import { QuestionBankPickerModal, type QuestionBankPrefillDraft } from "./QuestionBankPickerModal";
 import { RubricLibraryModal } from "./RubricLibraryModal";
 import { StudyGroupsDrawer } from "./StudyGroupsDrawer";
 import { SubmissionVersionComparePanel } from "./SubmissionVersionComparePanel";
@@ -299,6 +299,12 @@ export function AssignmentsGradingPanel({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [assignmentType, setAssignmentType] = useState<AssignmentCategory>("homework");
   const [questionBankOpen, setQuestionBankOpen] = useState(false);
+  const [questionBankPrefillDraft, setQuestionBankPrefillDraft] =
+    useState<QuestionBankPrefillDraft | null>(null);
+  const [questionBankRefreshKey, setQuestionBankRefreshKey] = useState(0);
+  const [commentBankOpen, setCommentBankOpen] = useState(false);
+  const [commentBankPrefillDraft, setCommentBankPrefillDraft] =
+    useState<CommentBankPrefillDraft | null>(null);
   const [collectingToBank, setCollectingToBank] = useState(false);
   const [titleZh, setTitleZh] = useState("");
   const [titleEn, setTitleEn] = useState("");
@@ -560,7 +566,8 @@ export function AssignmentsGradingPanel({
     sourceId: "teacher-assignments-grading",
     contextLayer: gradingAgentContext,
     targetTab: "grading",
-    formKeys: ["assignment"],
+    formKeys: ["assignment", "question_bank_collect", "comment_template"],
+    isReady: classes.length > 0,
     captureSnapshot: () => ({
       drawerOpen,
       editingId,
@@ -574,6 +581,10 @@ export function AssignmentsGradingPanel({
       targetClassIds,
       maxScore,
       knowledgePointsText,
+      questionBankOpen,
+      questionBankPrefillDraft,
+      commentBankOpen,
+      commentBankPrefillDraft,
     }),
     restoreSnapshot: (snap) => {
       setDrawerOpen(snap.drawerOpen);
@@ -588,8 +599,70 @@ export function AssignmentsGradingPanel({
       setTargetClassIds(snap.targetClassIds);
       setMaxScore(snap.maxScore);
       setKnowledgePointsText(snap.knowledgePointsText);
+      setQuestionBankOpen(snap.questionBankOpen);
+      setQuestionBankPrefillDraft(snap.questionBankPrefillDraft);
+      setCommentBankOpen(snap.commentBankOpen);
+      setCommentBankPrefillDraft(snap.commentBankPrefillDraft);
     },
-    onApplyDraft: (values) => {
+    onApplyDraft: (values, meta) => {
+      if (meta.formKey === "question_bank_collect") {
+        const subjectCode =
+          typeof values.subjectCode === "string" && values.subjectCode.trim()
+            ? values.subjectCode.trim()
+            : selectedClass?.subject;
+        const difficulty =
+          values.difficulty === "easy" ||
+          values.difficulty === "medium" ||
+          values.difficulty === "hard"
+            ? values.difficulty
+            : undefined;
+        const knowledgePoints = Array.isArray(values.knowledgePoints)
+          ? values.knowledgePoints.map(String).map((s) => s.trim()).filter(Boolean)
+          : undefined;
+        const stem =
+          typeof values.questionText === "string" && values.questionText.trim()
+            ? values.questionText.trim()
+            : typeof values.stem === "string" && values.stem.trim()
+              ? values.stem.trim()
+              : undefined;
+        const answerKey =
+          typeof values.answerKey === "string" && values.answerKey.trim()
+            ? values.answerKey.trim()
+            : undefined;
+        const assignmentId =
+          typeof values.assignmentId === "string" && values.assignmentId.trim()
+            ? values.assignmentId.trim()
+            : undefined;
+        setQuestionBankPrefillDraft({
+          draftId: meta.draftId,
+          subjectCode,
+          difficulty,
+          knowledgePoints,
+          stem,
+          answerKey,
+          assignmentId,
+        });
+        setQuestionBankOpen(true);
+        return true;
+      }
+      if (meta.formKey === "comment_template") {
+        const category =
+          typeof values.category === "string" && values.category.trim()
+            ? values.category.trim()
+            : "general";
+        const content =
+          typeof values.content === "string" ? values.content : "";
+        const isPinned =
+          typeof values.isPinned === "boolean" ? values.isPinned : false;
+        setCommentBankPrefillDraft({
+          draftId: meta.draftId,
+          category,
+          content,
+          isPinned,
+        });
+        setCommentBankOpen(true);
+        return true;
+      }
       if (typeof values.classId === "string" && values.classId.trim()) {
         setSelectedClassId(values.classId.trim());
       }
@@ -683,7 +756,6 @@ export function AssignmentsGradingPanel({
   const [selectedQuestionId, setSelectedQuestionId] = useState<string | null>(null);
   const [savingPerQuestion, setSavingPerQuestion] = useState(false);
   const [commentTemplates, setCommentTemplates] = useState<TeacherCommentTemplate[]>([]);
-  const [commentBankOpen, setCommentBankOpen] = useState(false);
   const [aiSuggestions, setAiSuggestions] = useState<Record<string, AIGradeSuggestion>>({});
   const [gradeNotice, setGradeNotice] = useState<string | null>(null);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
@@ -1051,13 +1123,22 @@ export function AssignmentsGradingPanel({
   }, [selectedClassId, loadAssignments]);
 
   useAgentWorkspaceRefresh(
-    ["assignments"],
-    () => {
-      if (selectedClassId) {
+    ["assignments", "comment_templates", "question_bank"],
+    (detail) => {
+      if (detail.domains.includes("assignments") && selectedClassId) {
         void loadAssignments(selectedClassId);
       }
+      if (detail.domains.includes("comment_templates")) {
+        void listCommentTemplatesApi()
+          .then((res) => setCommentTemplates(res.templates || []))
+          .catch(() => {
+            // Non-blocking refresh
+          });
+      }
+      if (detail.domains.includes("question_bank")) {
+        setQuestionBankRefreshKey((k) => k + 1);
+      }
     },
-    Boolean(selectedClassId),
   );
 
   useEffect(() => {
@@ -5863,6 +5944,18 @@ export function AssignmentsGradingPanel({
         defaultSubject={selectedClass?.subject}
         currentUserId={currentUserId}
         currentUserRole={currentUserRole}
+        prefillDraft={questionBankPrefillDraft}
+        refreshKey={questionBankRefreshKey}
+        prefillBanner={
+          asgDraftConsumer.appliedDraft?.formKey === "question_bank_collect" ? (
+            <AiPrefillBanner
+              appliedDraft={asgDraftConsumer.appliedDraft}
+              canUndo={asgDraftConsumer.canUndo}
+              onUndo={asgDraftConsumer.undoDraft}
+              onDismiss={asgDraftConsumer.dismissBanner}
+            />
+          ) : null
+        }
         onClose={() => setQuestionBankOpen(false)}
         onImportQuestions={(picked) => {
           setQuestions((prev) => [...prev, ...picked]);
@@ -5882,6 +5975,17 @@ export function AssignmentsGradingPanel({
         open={commentBankOpen}
         locale={locale}
         templates={commentTemplates}
+        prefillDraft={commentBankPrefillDraft}
+        prefillBanner={
+          asgDraftConsumer.appliedDraft?.formKey === "comment_template" ? (
+            <AiPrefillBanner
+              appliedDraft={asgDraftConsumer.appliedDraft}
+              canUndo={asgDraftConsumer.canUndo}
+              onUndo={asgDraftConsumer.undoDraft}
+              onDismiss={asgDraftConsumer.dismissBanner}
+            />
+          ) : null
+        }
         onClose={() => setCommentBankOpen(false)}
         onTemplatesChange={setCommentTemplates}
       />
