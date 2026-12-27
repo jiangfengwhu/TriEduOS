@@ -8,12 +8,12 @@ function readClient(relPath: string): string {
   return readFileSync(resolve(ROOT, "src/client", relPath), "utf8");
 }
 
-describe("学生端工作台（StudentWorkbench）5 大核心场景与统一苏格拉底助教抽屉", () => {
-  it("App.tsx 与 StudentWorkbench.tsx 对齐 5 个学生端顶层导航入口、兼容回退与统一助教抽屉", () => {
+describe("学生端工作台（StudentWorkbench）6 大核心场景与两分法 AI 交互架构", () => {
+  it("App.tsx 与 StudentWorkbench.tsx 对齐 6 个学生端顶层导航入口、知识掌握合并与沉浸式苏格拉底导学", () => {
     const appSrc = readClient("App.tsx");
     const wbSrc = readClient("features/workspaces/StudentWorkbench.tsx");
 
-    const expectedTabs = ["overview", "assignments", "mistakes", "textbooks", "schedule"];
+    const expectedTabs = ["overview", "assignments", "mistakes", "tutor", "textbooks", "schedule"];
     for (const tab of expectedTabs) {
       expect(appSrc, `App.tsx 学生导航缺少入口: ${tab}`).toContain(`id: "${tab}"`);
     }
@@ -22,7 +22,8 @@ describe("学生端工作台（StudentWorkbench）5 大核心场景与统一苏�
     expect(wbSrc).toContain("StudentOverviewView");
     expect(wbSrc).toContain("StudentAssignmentsView");
     expect(wbSrc).toContain("StudentMistakesView");
-    expect(wbSrc).toContain("StudentTutorDrawer");
+    expect(wbSrc).toContain("StudentTutorView");
+    expect(wbSrc).not.toContain("StudentTutorDrawer");
     expect(wbSrc).toContain("StudentTextbooksView");
     expect(wbSrc).toContain("StudentScheduleNoticesView");
   });
@@ -48,7 +49,7 @@ describe("学生端工作台（StudentWorkbench）5 大核心场景与统一苏�
     expect(textbooksSrc).toContain('data-student-view="textbook-reader"');
   });
 
-  it("学生端学习视图零残留 InlineContextualAgentBar，统一收口到 StudentTutorDrawer 并接入全局个人助手上下文与考试锁定", () => {
+  it("学生端学习视图零残留 InlineContextualAgentBar 与竞争性 StudentTutorDrawer，统一接入全局个人助手上下文与考试锁定", () => {
     const studentViews = [
       "features/student/StudentOverviewView.tsx",
       "features/student/StudentAssignmentsView.tsx",
@@ -66,8 +67,9 @@ describe("学生端工作台（StudentWorkbench）5 大核心场景与统一苏�
     const wbSrc = readClient("features/workspaces/StudentWorkbench.tsx");
     expect(wbSrc).toContain("useRegisterAssistantContext");
     expect(wbSrc).toContain("handleStudentAgentCardAction");
-    expect(wbSrc).toContain("<StudentTutorDrawer");
-    expect(wbSrc).toContain('data-testid="student-tutor-trigger"');
+    expect(wbSrc).toContain("<StudentTutorView");
+    expect(wbSrc).not.toContain("StudentTutorDrawer");
+    expect(wbSrc).not.toContain('data-testid="student-tutor-trigger"');
 
     const assignmentsSrc = readClient("features/student/StudentAssignmentsView.tsx");
     expect(assignmentsSrc).toContain("useRegisterAssistantContext");

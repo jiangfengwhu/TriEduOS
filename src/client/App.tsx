@@ -91,6 +91,7 @@ function buildNavItems(role: WorkspaceRole, unreadMessages: number): ShellNavIte
       { id: "overview", label: "学习书桌", icon: <LayoutGrid className="size-4" /> },
       { id: "assignments", label: "活页作业", icon: <NotebookPen className="size-4" /> },
       { id: "mistakes", label: "错题与学情", icon: <BookMarked className="size-4" /> },
+      { id: "tutor", label: "苏格拉底导学", icon: <Sparkles className="size-4" /> },
       { id: "textbooks", label: "教材阅读台", icon: <BookOpen className="size-4" /> },
       { id: "schedule", label: "课表与公告", icon: <CalendarDays className="size-4" /> },
     ];
