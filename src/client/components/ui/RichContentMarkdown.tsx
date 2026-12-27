@@ -79,7 +79,7 @@ export const StemCanvasBlock = memo(function StemCanvasBlock({
             ? "Failed to parse STEM canvas config (showing raw config fallback)"
             : "学科画布配置解析失败（已降级展示原始配置）"}
         </p>
-        <pre className="mt-1.5 overflow-x-auto rounded bg-[var(--surface-card)] p-2 font-mono text-[11px] text-[var(--ink-primary)]">
+        <pre className="mt-1.5 overflow-x-auto rounded bg-[var(--surface-card)] p-2 font-mono text-xs text-[var(--ink-primary)]">
           {rawCode}
         </pre>
       </div>
@@ -99,7 +99,7 @@ export const StemCanvasBlock = memo(function StemCanvasBlock({
               ? "Geometry canvas config blocked by security validation (read-only fallback)"
               : "几何画布配置未通过安全校验（已安全降级为只读提示）"}
           </p>
-          <p className="mt-1 text-[11px] opacity-90">{jsxValidation?.error}</p>
+          <p className="mt-1 text-xs opacity-90">{jsxValidation?.error}</p>
         </div>
       );
     }

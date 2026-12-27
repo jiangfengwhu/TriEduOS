@@ -81,7 +81,7 @@ export default function GradebookDistributionCard({
           </h4>
         </div>
         {avg !== null && (
-          <span className="shrink-0 rounded-full bg-[var(--role-soft)] px-2 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--role-soft-ink)]">
+          <span className="shrink-0 rounded-full bg-[var(--role-soft)] px-2 py-0.5 text-xs font-semibold tabular-nums text-[var(--role-soft-ink)]">
             {t.agent.cardGradebookAvgLabel.replace("{avg}", String(avg))}
             {passRate !== null
               ? t.agent.cardGradebookPassRateSuffix.replace("{rate}", String(passRate))
@@ -100,7 +100,7 @@ export default function GradebookDistributionCard({
             const style = getBandBarStyle(band.tone);
             const width = Math.max(band.count > 0 ? 6 : 0, Math.min(100, band.percent));
             return (
-              <div key={band.key} className={`rounded-lg border px-2 py-1.5 text-[11px] ${style.box}`}>
+              <div key={band.key} className={`rounded-lg border px-2 py-1.5 text-xs ${style.box}`}>
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-medium">{band.label}</span>
                   <span className="font-semibold tabular-nums">
@@ -123,7 +123,7 @@ export default function GradebookDistributionCard({
 
       {atRisk.length > 0 && (
         <div className="mt-2 space-y-1.5 border-t border-[var(--surface-border)] pt-2">
-          <p className="inline-flex items-center gap-1 text-[10px] font-semibold text-[var(--ink-muted)]">
+          <p className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--ink-muted)]">
             <UserRoundSearch className="h-3 w-3" aria-hidden="true" />
             <span>
               {t.agent.cardGradebookAtRiskHeading.replace("{count}", String(atRisk.length))}
@@ -133,14 +133,14 @@ export default function GradebookDistributionCard({
             {visibleAtRisk.map((stu) => (
               <div
                 key={stu.studentId}
-                className="flex items-center justify-between gap-2 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-1 text-[11px]"
+                className="flex items-center justify-between gap-2 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-1 text-xs"
               >
                 <div className="min-w-0 flex-1">
                   <span className="truncate font-semibold text-[var(--ink-primary)]">
                     {stu.displayName || stu.studentId}
                   </span>
                   {typeof stu.average === "number" && (
-                    <span className="ml-1.5 text-[10px] font-medium tabular-nums text-[var(--tone-danger-ink)]">
+                    <span className="ml-1.5 text-xs font-medium tabular-nums text-[var(--tone-danger-ink)]">
                       {stu.average}%
                     </span>
                   )}
@@ -149,7 +149,7 @@ export default function GradebookDistributionCard({
                   <button
                     type="button"
                     onClick={() => void onAction(stu.action!, card)}
-                    className="shrink-0 rounded-md border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] px-2 py-0.5 text-[10px] font-medium text-[var(--tone-info-ink)] transition hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                    className="shrink-0 rounded-md border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] px-2 py-0.5 text-xs font-medium text-[var(--tone-info-ink)] transition hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                   >
                     {stu.action.label}
                   </button>
@@ -161,7 +161,7 @@ export default function GradebookDistributionCard({
             <button
               type="button"
               onClick={() => setShowAllAtRisk((v) => !v)}
-              className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--role-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              className="inline-flex items-center gap-1 text-xs font-medium text-[var(--role-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
             >
               {showAllAtRisk ? (
                 <>
@@ -182,7 +182,7 @@ export default function GradebookDistributionCard({
       )}
 
       {truncated && (
-        <p className="mt-2 text-[10px] text-[var(--ink-muted)]">
+        <p className="mt-2 text-xs text-[var(--ink-muted)]">
           {t.agent.cardGradebookTruncatedHint}
         </p>
       )}

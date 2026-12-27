@@ -26,7 +26,7 @@ export default function SocraticTutorEntryCard({
             {card.title || t.agent.cardSocraticTitle}
           </h4>
         </div>
-        <span className="shrink-0 rounded-full border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-2 py-0.5 text-[10px] font-medium text-[var(--tone-success-ink)]">
+        <span className="shrink-0 rounded-full border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-2 py-0.5 text-xs font-medium text-[var(--tone-success-ink)]">
           {t.agent.cardSocraticReadyBadge}
         </span>
       </div>
@@ -36,10 +36,10 @@ export default function SocraticTutorEntryCard({
       )}
 
       {firstItem && (
-        <div className="mt-2 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-1.5 text-[11px]">
+        <div className="mt-2 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-1.5 text-xs">
           <p className="font-semibold text-[var(--ink-primary)]">{String(firstItem.title ?? "")}</p>
           {typeof firstItem.subtitle === "string" && firstItem.subtitle && (
-            <p className="mt-0.5 text-[10px] text-[var(--ink-muted)]">{firstItem.subtitle}</p>
+            <p className="mt-0.5 text-xs text-[var(--ink-muted)]">{firstItem.subtitle}</p>
           )}
         </div>
       )}

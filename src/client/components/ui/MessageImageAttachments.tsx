@@ -53,7 +53,7 @@ export function MessageImageAttachments({
                 loading="lazy"
                 className="h-24 w-28 object-cover sm:h-28 sm:w-32"
               />
-              <span className="pointer-events-none absolute right-1.5 bottom-1.5 inline-flex items-center gap-1 rounded-md bg-black/60 px-1.5 py-0.5 text-[10px] font-medium text-white opacity-90 transition group-hover:opacity-100">
+              <span className="pointer-events-none absolute right-1.5 bottom-1.5 inline-flex items-center gap-1 rounded-md bg-black/60 px-1.5 py-0.5 text-xs font-medium text-white opacity-90 transition group-hover:opacity-100">
                 <Expand className="h-2.5 w-2.5" aria-hidden="true" />
                 <span>{isEn ? "Zoom" : "放大"}</span>
               </span>

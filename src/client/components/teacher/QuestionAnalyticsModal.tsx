@@ -197,7 +197,7 @@ export function QuestionAnalyticsModal({
                     <div className="flex flex-col items-end gap-1.5">
                       {renderRateBadge(q)}
                       {q.mostConfusingDistractor && (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-rose-50 px-2 py-0.5 text-[11px] font-medium text-rose-700 ring-1 ring-rose-200">
+                        <span className="inline-flex items-center gap-1 rounded-full bg-rose-50 px-2 py-0.5 text-xs font-medium text-rose-700 ring-1 ring-rose-200">
                           <AlertTriangle className="h-3 w-3" />
                           {zh
                             ? `最高干扰项：${q.mostConfusingDistractor}`
@@ -210,7 +210,7 @@ export function QuestionAnalyticsModal({
                   {/* Objective option distribution */}
                   {q.optionDistribution && q.optionDistribution.length > 0 && (
                     <div className="mt-3 space-y-1.5 rounded-lg bg-[var(--surface-muted)] p-3">
-                      <div className="text-[11px] font-medium text-[var(--ink-muted)]">
+                      <div className="text-xs font-medium text-[var(--ink-muted)]">
                         {zh ? "选项分布" : "Option Distribution"}
                         {q.answerKey ? (
                           <span className="ml-2 text-emerald-700">
@@ -238,7 +238,7 @@ export function QuestionAnalyticsModal({
                               style={{ width: `${Math.min(100, Math.max(0, opt.percent))}%` }}
                             />
                           </div>
-                          <div className="w-24 text-right text-[11px] text-[var(--ink-secondary)] tabular-nums">
+                          <div className="w-24 text-right text-xs text-[var(--ink-secondary)] tabular-nums">
                             {opt.count} {zh ? "人" : ""} ({opt.percent.toFixed(1)}%)
                           </div>
                         </div>
@@ -249,7 +249,7 @@ export function QuestionAnalyticsModal({
                   {/* Subjective error summary */}
                   {q.subjectiveErrorSummary && q.subjectiveErrorSummary.length > 0 && (
                     <div className="mt-3 rounded-lg border border-amber-200/80 bg-amber-50/50 p-3">
-                      <div className="text-[11px] font-semibold text-amber-900">
+                      <div className="text-xs font-semibold text-amber-900">
                         {zh ? "主观题低分共性问题摘要" : "Subjective Common Error Summary"}
                       </div>
                       <ul className="mt-1 list-disc space-y-0.5 pl-4 text-xs text-amber-800">
@@ -270,7 +270,7 @@ export function QuestionAnalyticsModal({
                           );
                           onClose();
                         }}
-                        className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                        className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-1 text-xs font-medium text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                       >
                         <Sparkles className="h-3 w-3" />
                         {zh ? "针对本题生成补救教案" : "Remediate this question"}

@@ -240,19 +240,19 @@ export function StudentProfile360Drawer({
                 <div className="mt-3 grid grid-cols-4 gap-2 text-center tabular-nums">
                   <div className="rounded-lg bg-[var(--surface-muted)] p-2">
                     <div className="text-lg font-bold text-emerald-700">{profile.attendance.present}</div>
-                    <div className="text-[11px] text-[var(--ink-muted)]">{zh ? "正常" : "Present"}</div>
+                    <div className="text-xs text-[var(--ink-muted)]">{zh ? "正常" : "Present"}</div>
                   </div>
                   <div className="rounded-lg bg-[var(--surface-muted)] p-2">
                     <div className="text-lg font-bold text-amber-600">{profile.attendance.late}</div>
-                    <div className="text-[11px] text-[var(--ink-muted)]">{zh ? "迟到" : "Late"}</div>
+                    <div className="text-xs text-[var(--ink-muted)]">{zh ? "迟到" : "Late"}</div>
                   </div>
                   <div className="rounded-lg bg-[var(--surface-muted)] p-2">
                     <div className="text-lg font-bold text-rose-600">{profile.attendance.absent}</div>
-                    <div className="text-[11px] text-[var(--ink-muted)]">{zh ? "缺勤" : "Absent"}</div>
+                    <div className="text-xs text-[var(--ink-muted)]">{zh ? "缺勤" : "Absent"}</div>
                   </div>
                   <div className="rounded-lg bg-[var(--surface-muted)] p-2">
                     <div className="text-lg font-bold text-[var(--role-soft-ink)]">{profile.attendance.excused}</div>
-                    <div className="text-[11px] text-[var(--ink-muted)]">{zh ? "请假" : "Excused"}</div>
+                    <div className="text-xs text-[var(--ink-muted)]">{zh ? "请假" : "Excused"}</div>
                   </div>
                 </div>
               </section>
@@ -293,19 +293,19 @@ export function StudentProfile360Drawer({
                     <div className="mt-3 grid grid-cols-3 gap-2 text-center tabular-nums">
                       <div className="rounded-lg bg-[var(--surface-muted)] p-2">
                         <div className="text-lg font-bold text-[var(--ink-primary)]">{totalLabel}</div>
-                        <div className="text-[11px] text-[var(--ink-muted)]">
+                        <div className="text-xs text-[var(--ink-muted)]">
                           {zh ? "课堂总分" : "Total Points"}
                         </div>
                       </div>
                       <div className="rounded-lg bg-[var(--surface-muted)] p-2">
                         <div className="text-lg font-bold text-emerald-700">{behavior.positiveCount}</div>
-                        <div className="text-[11px] text-[var(--ink-muted)]">
+                        <div className="text-xs text-[var(--ink-muted)]">
                           {zh ? "正向激励" : "Positive"}
                         </div>
                       </div>
                       <div className="rounded-lg bg-[var(--surface-muted)] p-2">
                         <div className="text-lg font-bold text-amber-600">{behavior.needsWorkCount}</div>
-                        <div className="text-[11px] text-[var(--ink-muted)]">
+                        <div className="text-xs text-[var(--ink-muted)]">
                           {zh ? "成长提醒" : "Growth Notes"}
                         </div>
                       </div>
@@ -335,17 +335,17 @@ export function StudentProfile360Drawer({
                                   {zh ? log.labelZh : log.labelEn || log.labelZh}
                                 </div>
                                 {log.comment && (
-                                  <p className="mt-0.5 text-[11px] text-[var(--ink-secondary)]">
+                                  <p className="mt-0.5 text-xs text-[var(--ink-secondary)]">
                                     {log.comment}
                                   </p>
                                 )}
-                                <p className="mt-0.5 text-[10px] text-[var(--ink-muted)] tabular-nums">
+                                <p className="mt-0.5 text-xs text-[var(--ink-muted)] tabular-nums">
                                   {teacherLabel ? `${teacherLabel} · ` : ""}
                                   {formatLocalDateTime(log.createdAt, locale)}
                                 </p>
                               </div>
                               <span
-                                className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-bold tabular-nums ${
+                                className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-bold tabular-nums ${
                                   isPositive
                                     ? "bg-emerald-100 text-emerald-700"
                                     : "bg-amber-100 text-amber-800"
@@ -424,7 +424,7 @@ export function StudentProfile360Drawer({
                     {zh ? "薄弱知识点（BKT 知识图谱）" : "Weak Knowledge Nodes (BKT)"}
                   </div>
                   {profile.knowledgeGraphSummary && (
-                    <span className="text-[11px] text-[var(--ink-muted)] tabular-nums">
+                    <span className="text-xs text-[var(--ink-muted)] tabular-nums">
                       {zh
                         ? `薄弱 ${profile.knowledgeGraphSummary.weak} / 巩固中 ${profile.knowledgeGraphSummary.developing}`
                         : `Weak ${profile.knowledgeGraphSummary.weak} / Dev ${profile.knowledgeGraphSummary.developing}`}
@@ -445,7 +445,7 @@ export function StudentProfile360Drawer({
                         <div className="font-medium text-amber-900">
                           {node.titleZh || node.nameZh || node.id}
                         </div>
-                        <div className="text-[11px] text-amber-700 tabular-nums">
+                        <div className="text-xs text-amber-700 tabular-nums">
                           {zh ? `掌握度 ${node.pKnow.toFixed(0)}%` : `Mastery ${node.pKnow.toFixed(0)}%`}
                         </div>
                       </div>
@@ -474,7 +474,7 @@ export function StudentProfile360Drawer({
                           <span className="font-medium text-rose-700">
                             {m.subject} · {m.knowledgePoint || (zh ? "综合" : "General")}
                           </span>
-                          <span className="rounded bg-[var(--surface-card)] px-1.5 py-0.5 text-[10px] text-[var(--ink-muted)]">
+                          <span className="rounded bg-[var(--surface-card)] px-1.5 py-0.5 text-xs text-[var(--ink-muted)]">
                             {m.masteryStatus === "reviewing"
                               ? zh
                                 ? "复习中"
@@ -486,7 +486,7 @@ export function StudentProfile360Drawer({
                         </div>
                         <p className="mt-1 line-clamp-2 text-[var(--ink-secondary)]">{m.questionText}</p>
                         {m.errorReason && (
-                          <p className="mt-1 text-[11px] text-[var(--ink-muted)]">
+                          <p className="mt-1 text-xs text-[var(--ink-muted)]">
                             {zh ? "错因：" : "Reason: "}
                             {m.errorReason}
                           </p>

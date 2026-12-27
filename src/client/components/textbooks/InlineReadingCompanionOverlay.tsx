@@ -106,7 +106,7 @@ export function InlineReadingCompanionOverlay({
                   : "教材研读 AI 伴读助手"}
             </h2>
             {(socraticContext?.title || activeDocEntity?.label) && (
-              <p className="truncate text-[11px] text-[var(--ink-muted)]">
+              <p className="truncate text-xs text-[var(--ink-muted)]">
                 {socraticContext?.title ?? activeDocEntity?.label}
               </p>
             )}

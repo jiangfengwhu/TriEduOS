@@ -177,11 +177,11 @@ export function CommentBankModal({
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">
-                        <span className="rounded bg-[var(--surface-muted)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)]">
+                        <span className="rounded bg-[var(--surface-muted)] px-1.5 py-0.5 text-xs font-medium text-[var(--ink-secondary)]">
                           {cat ? (zh ? cat.zh : cat.en) : tpl.category}
                         </span>
                         {tpl.isPinned && (
-                          <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700">
+                          <span className="rounded bg-amber-50 px-1.5 py-0.5 text-xs font-medium text-amber-700">
                             {zh ? "已置顶" : "Pinned"}
                           </span>
                         )}

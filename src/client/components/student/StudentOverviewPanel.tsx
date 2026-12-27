@@ -290,7 +290,7 @@ export function StudentOverviewPanel({
         >
           <div className="min-w-0 flex-1 space-y-2">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1 rounded-full bg-[var(--role-primary)] px-2.5 py-0.5 text-[11px] font-bold text-[var(--role-primary-ink)]">
+              <span className="inline-flex items-center gap-1 rounded-full bg-[var(--role-primary)] px-2.5 py-0.5 text-xs font-bold text-[var(--role-primary-ink)]">
                 <Sparkles className="h-3 w-3" />
                 {heroAssignment
                   ? locale === "en"
@@ -306,7 +306,7 @@ export function StudentOverviewPanel({
               </span>
               <span
                 data-testid="hero-xp-badge"
-                className="rounded-full border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2.5 py-0.5 text-[11px] font-bold text-[var(--tone-warning-ink)] tabular-nums"
+                className="rounded-full border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2.5 py-0.5 text-xs font-bold text-[var(--tone-warning-ink)] tabular-nums"
               >
                 {heroAssignment
                   ? `+${STUDENT_XP_REWARDS.assignment} XP`
@@ -469,7 +469,7 @@ export function StudentOverviewPanel({
               {locale === "en" ? "Knowledge Mastery Path (BKT)" : "知识点掌握路径"}
             </h2>
             {hub?.knowledgeMastery && hub.knowledgeMastery.totalNodes > 0 && (
-              <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 tabular-nums">
+              <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700 tabular-nums">
                 {locale === "en"
                   ? `${hub.knowledgeMastery.masteredCount}/${hub.knowledgeMastery.totalNodes} mastered`
                   : `已掌握 ${hub.knowledgeMastery.masteredCount}/${hub.knowledgeMastery.totalNodes}`}
@@ -533,13 +533,13 @@ export function StudentOverviewPanel({
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <span className="text-[11px] font-medium text-[var(--role-soft-ink)]">
+                      <span className="text-xs font-medium text-[var(--role-soft-ink)]">
                         {node.subjectLabel}
                       </span>
                       <p className="truncate text-xs font-bold text-[var(--ink-primary)]">{node.label}</p>
                     </div>
                     <span
-                      className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${badge.cls}`}
+                      className={`shrink-0 rounded-full border px-2 py-0.5 text-xs font-semibold ${badge.cls}`}
                     >
                       {badge.label}
                     </span>
@@ -550,7 +550,7 @@ export function StudentOverviewPanel({
                       style={{ width: `${Math.max(6, node.pKnowPercent)}%` }}
                     />
                   </div>
-                  <div className="mt-1.5 flex items-center justify-between text-[11px] text-[var(--ink-muted)] tabular-nums">
+                  <div className="mt-1.5 flex items-center justify-between text-xs text-[var(--ink-muted)] tabular-nums">
                     <span>
                       {locale === "en"
                         ? `Mastery ${node.pKnowPercent}%`
@@ -599,7 +599,7 @@ export function StudentOverviewPanel({
               {assignments.length > 0 && (
                 <span
                   data-testid="today-tasks-badge"
-                  className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold tabular-nums ${
+                  className={`rounded-full px-2.5 py-0.5 text-xs font-semibold tabular-nums ${
                     taskCounts.pendingCount > 0
                       ? "bg-amber-100 text-amber-800"
                       : "bg-emerald-50 text-emerald-700"
@@ -691,7 +691,7 @@ export function StudentOverviewPanel({
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="rounded-md border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)] shadow-2xs">
+                          <span className="rounded-md border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)] shadow-2xs">
                             {asg.assignmentType === "quiz"
                               ? t.student.quizBadge
                               : t.student.homeworkBadge}
@@ -700,7 +700,7 @@ export function StudentOverviewPanel({
                             {pick(asg.courseNameZh, asg.courseNameEn)}
                           </span>
                           {asg.isOverdue && (
-                            <span className="rounded-md border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-2 py-0.5 text-[11px] font-semibold text-[var(--tone-danger-ink)]">
+                            <span className="rounded-md border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-2 py-0.5 text-xs font-semibold text-[var(--tone-danger-ink)]">
                               {t.student.overdueBadge}
                             </span>
                           )}
@@ -844,14 +844,14 @@ export function StudentOverviewPanel({
                       </h3>
                       <div className="flex shrink-0 items-center gap-1">
                         {ann.isPinned && (
-                          <span className="inline-flex items-center gap-0.5 rounded-full bg-[var(--tone-warning-bg)] px-2 py-0.5 text-[10px] font-semibold text-[var(--tone-warning-ink)]">
+                          <span className="inline-flex items-center gap-0.5 rounded-full bg-[var(--tone-warning-bg)] px-2 py-0.5 text-xs font-semibold text-[var(--tone-warning-ink)]">
                             <Pin className="h-2.5 w-2.5" />
                             {t.teacher.annPinnedBadge}
                           </span>
                         )}
                         {ann.priority !== "normal" && (
                           <span
-                            className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                            className={`rounded-full px-2 py-0.5 text-xs font-semibold ${
                               ann.priority === "urgent"
                                 ? "bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)]"
                                 : "border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]"
@@ -867,7 +867,7 @@ export function StudentOverviewPanel({
                     <p className="mt-1.5 text-xs leading-relaxed text-[var(--ink-secondary)]">
                       {pick(ann.bodyZh, ann.bodyEn)}
                     </p>
-                    <p className="mt-2 text-[11px] text-[var(--ink-muted)] tabular-nums">
+                    <p className="mt-2 text-xs text-[var(--ink-muted)] tabular-nums">
                       {pick(ann.authorName, ann.authorNameEn)} ·{" "}
                       {formatLocalDate(ann.publishedAt, locale)}
                     </p>
@@ -887,7 +887,7 @@ export function StudentOverviewPanel({
                 </h2>
               </div>
               {todaySlots.length > 0 && (
-                <span className="text-[11px] font-medium text-[var(--ink-muted)] tabular-nums">
+                <span className="text-xs font-medium text-[var(--ink-muted)] tabular-nums">
                   {locale === "en" ? `${todaySlots.length} classes` : `共 ${todaySlots.length} 节`}
                 </span>
               )}
@@ -900,7 +900,7 @@ export function StudentOverviewPanel({
                 </p>
                 <p>{t.student.todayScheduleEmpty}</p>
                 {nextUpcomingSlot && (
-                  <p className="rounded-md border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-2.5 py-1.5 text-[11px] text-[var(--tone-success-ink)]">
+                  <p className="rounded-md border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-2.5 py-1.5 text-xs text-[var(--tone-success-ink)]">
                     <span className="font-semibold">
                       {locale === "en" ? "Next class: " : "下一次有课："}
                     </span>
@@ -942,7 +942,7 @@ export function StudentOverviewPanel({
                         <div className="min-w-0 flex-1 space-y-0.5">
                           <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
                             <span
-                              className={`font-mono text-[11px] font-semibold tabular-nums ${
+                              className={`font-mono text-xs font-semibold tabular-nums ${
                                 isCancelledSlot || status === "ended"
                                   ? "line-through text-[var(--ink-muted)]"
                                   : status === "in_progress"
@@ -953,7 +953,7 @@ export function StudentOverviewPanel({
                               {slot.startTime}–{slot.endTime}
                             </span>
                             {slot.room && (
-                              <span className="text-[11px] text-[var(--ink-muted)]">
+                              <span className="text-xs text-[var(--ink-muted)]">
                                 ·{" "}
                                 {slot.originalRoom && slot.originalRoom !== slot.room ? (
                                   <>
@@ -968,7 +968,7 @@ export function StudentOverviewPanel({
                             {ovMeta && (
                               <span
                                 data-testid={`timetable-override-${slot.overrideType}`}
-                                className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${ovMeta.cls}`}
+                                className={`rounded-full px-1.5 py-0.5 text-xs font-semibold ${ovMeta.cls}`}
                               >
                                 {ovMeta.label}
                               </span>
@@ -982,7 +982,7 @@ export function StudentOverviewPanel({
                             {formatBilingualText(locale, slot.subject)}
                           </p>
                           {(subTeacher || slot.overrideReason) && (
-                            <p className="text-[11px] text-[var(--ink-secondary)]">
+                            <p className="text-xs text-[var(--ink-secondary)]">
                               {subTeacher
                                 ? locale === "en"
                                   ? `Sub: ${subTeacher}`
@@ -994,7 +994,7 @@ export function StudentOverviewPanel({
                           )}
                         </div>
                         <span
-                          className={`mt-0.5 shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                          className={`mt-0.5 shrink-0 rounded-full px-2 py-0.5 text-xs font-semibold ${
                             isCancelledSlot
                               ? "bg-rose-100 text-rose-700"
                               : status === "in_progress"
@@ -1061,7 +1061,7 @@ export function StudentOverviewPanel({
             <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
               {t.student.weeklyTimetableTitle}
             </h2>
-            <span className="rounded-full border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)] tabular-nums">
+            <span className="rounded-full border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)] tabular-nums">
               {timetable.length}
             </span>
           </div>
@@ -1107,7 +1107,7 @@ export function StudentOverviewPanel({
                       {dayLabel[day]}
                     </p>
                     {isTodayColumn && (
-                      <span className="rounded-full bg-[var(--role-primary)] px-2 py-0.5 text-[10px] font-semibold text-[var(--role-primary-ink)]">
+                      <span className="rounded-full bg-[var(--role-primary)] px-2 py-0.5 text-xs font-semibold text-[var(--role-primary-ink)]">
                         {locale === "en" ? "Today" : "今天"}
                       </span>
                     )}
@@ -1134,7 +1134,7 @@ export function StudentOverviewPanel({
                           >
                             <div className="flex flex-wrap items-center justify-between gap-1">
                               <p
-                                className={`text-[11px] font-semibold tabular-nums ${
+                                className={`text-xs font-semibold tabular-nums ${
                                   slot.isCancelled
                                     ? "line-through text-rose-600"
                                     : "text-emerald-700"
@@ -1147,7 +1147,7 @@ export function StudentOverviewPanel({
                               </p>
                               {ovMeta && (
                                 <span
-                                  className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${ovMeta.cls}`}
+                                  className={`rounded-full px-1.5 py-0.5 text-xs font-semibold ${ovMeta.cls}`}
                                 >
                                   {ovMeta.label}
                                 </span>
@@ -1162,7 +1162,7 @@ export function StudentOverviewPanel({
                             >
                               {formatBilingualText(locale, slot.subject)}
                             </p>
-                            <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+                            <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
                               {slot.room ? `${t.common.roomLabel} ${slot.room}` : ""}
                               {slot.room && (subTeacher || slot.overrideReason || slot.note)
                                 ? " · "
@@ -1202,7 +1202,7 @@ export function StudentOverviewPanel({
             <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
               {t.student.classMaterialsTitle}
             </h2>
-            <span className="rounded-full border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)] tabular-nums">
+            <span className="rounded-full border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)] tabular-nums">
               {materials.length + r2Materials.length}
             </span>
           </div>
@@ -1226,7 +1226,7 @@ export function StudentOverviewPanel({
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
-                    <span className="rounded-md bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
+                    <span className="rounded-md bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-800">
                       {formatBilingualText(locale, lp.subject)}
                     </span>
                     <h3 className="mt-1.5 text-sm font-bold text-[var(--ink-primary)]">
@@ -1381,7 +1381,7 @@ export function StudentOverviewPanel({
                         <p className="text-xs font-semibold text-[var(--ink-primary)]">
                           {pick(cls.className, cls.classNameEn)}
                         </p>
-                        <p className="text-[11px] text-[var(--ink-muted)]">
+                        <p className="text-xs text-[var(--ink-muted)]">
                           {t.stages[cls.stage]} · {formatGradeLevel(cls.gradeLevel, locale)} ·{" "}
                           {cls.academicYear}
                         </p>
@@ -1426,7 +1426,7 @@ export function StudentOverviewPanel({
               {displayedLinkCode && (
                 <div className="mt-3 flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3">
                   <div>
-                    <p className="text-[11px] font-medium text-emerald-700">
+                    <p className="text-xs font-medium text-emerald-700">
                       {t.student.activeLinkCodeLabel}
                     </p>
                     <code className="mt-0.5 block font-mono text-base font-bold tracking-wider text-emerald-900 tabular-nums">

@@ -94,7 +94,7 @@ export function InlineErrorAlert({
               <span className="font-medium">{traceLabel}:</span>
               <code
                 data-testid="inline-error-request-id"
-                className="rounded-md border border-[var(--tone-danger-border)] bg-[var(--surface-card)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--ink-primary)]"
+                className="rounded-md border border-[var(--tone-danger-border)] bg-[var(--surface-card)] px-1.5 py-0.5 font-mono text-xs text-[var(--ink-primary)]"
               >
                 {trimmedRequestId}
               </code>

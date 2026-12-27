@@ -765,12 +765,12 @@ export function StudentWorkspace({
                         {formatCountdownClock(entry.remainingSec)}
                       </span>
                       {entry.alertLevel === "warn5m" && !isFailed && (
-                        <span className="rounded-full bg-[var(--tone-warning-ink)]/15 px-2 py-0.5 text-[11px] font-semibold">
+                        <span className="rounded-full bg-[var(--tone-warning-ink)]/15 px-2 py-0.5 text-xs font-semibold">
                           {locale === "en" ? "Under 5 min left" : "剩余不足 5 分钟"}
                         </span>
                       )}
                       {entry.alertLevel === "warn1m" && !isFailed && (
-                        <span className="rounded-full bg-[var(--tone-danger-ink)]/15 px-2 py-0.5 text-[11px] font-semibold">
+                        <span className="rounded-full bg-[var(--tone-danger-ink)]/15 px-2 py-0.5 text-xs font-semibold">
                           {locale === "en"
                             ? "Under 1 min — auto-submit soon"
                             : "剩余不足 1 分钟，即将自动交卷"}
@@ -783,7 +783,7 @@ export function StudentWorkspace({
                       )}
                     </div>
                     {isFailed && autoErr && (
-                      <p className="mt-0.5 text-[11px] font-medium">{autoErr}</p>
+                      <p className="mt-0.5 text-xs font-medium">{autoErr}</p>
                     )}
                   </div>
                 </div>
@@ -904,9 +904,9 @@ export function StudentWorkspace({
           className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--role-border)] bg-[var(--surface-card)] px-4 py-2 shadow-2xs print-hidden"
         >
           <div className="flex min-w-0 items-center gap-2.5">
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--role-soft-ink)]">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-0.5 text-xs font-semibold text-[var(--role-soft-ink)]">
               <span
-                className="h-2 w-2 rounded-full bg-[var(--role-primary)] motion-safe:animate-pulse"
+                className="h-2 w-2 rounded-full bg-[var(--role-primary)]"
                 aria-hidden="true"
               />
               {locale === "en" ? "Focus Mode" : "专注模式"}
@@ -916,7 +916,7 @@ export function StudentWorkspace({
             </h1>
           </div>
           <div className="flex items-center gap-2.5">
-            <span className="hidden text-[11px] text-[var(--ink-muted)] sm:inline">
+            <span className="hidden text-xs text-[var(--ink-muted)] sm:inline">
               {locale === "en" ? "Press Esc to exit" : "按 Esc 快速退出"}
             </span>
             <button
@@ -965,7 +965,7 @@ export function StudentWorkspace({
                 />
                 {t.student.streakLabel.replace("{days}", String(motivational.streakDays))}
                 {motivational.checkedInToday && (
-                  <span className="ml-0.5 text-[10px] font-bold">
+                  <span className="ml-0.5 text-xs font-bold">
                     · {locale === "en" ? "Lit today" : "今日已点亮"}
                   </span>
                 )}
@@ -973,7 +973,7 @@ export function StudentWorkspace({
               {motivational.streakProtected && (
                 <span
                   data-testid="student-streak-protection-hint"
-                  className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] px-2.5 py-1 text-[11px] font-medium text-[var(--tone-info-ink)]"
+                  className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] px-2.5 py-1 text-xs font-medium text-[var(--tone-info-ink)]"
                 >
                   <Sparkles className="h-3 w-3" />
                   {locale === "en"
@@ -1034,7 +1034,7 @@ export function StudentWorkspace({
                     className="flex flex-col items-center gap-0.5"
                   >
                     <span
-                      className={`flex h-6 w-6 items-center justify-center rounded-full border text-[10px] font-bold transition ${
+                      className={`flex h-6 w-6 items-center justify-center rounded-full border text-xs font-bold transition ${
                         day.checkedIn
                           ? "border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
                           : day.isToday
@@ -1050,7 +1050,7 @@ export function StudentWorkspace({
                         shortLabel
                       )}
                     </span>
-                    <span className="text-[10px] leading-none text-[var(--ink-muted)]">
+                    <span className="text-xs leading-none text-[var(--ink-muted)]">
                       {day.isToday ? (locale === "en" ? "Today" : "今") : shortLabel}
                     </span>
                   </div>
@@ -1119,15 +1119,15 @@ export function StudentWorkspace({
                         <button
                           type="button"
                           onClick={() => onChangeTab("mistakes")}
-                          className="text-[11px] font-semibold text-[var(--role-soft-ink)] hover:underline"
+                          className="text-xs font-semibold text-[var(--role-soft-ink)] hover:underline"
                         >
                           {locale === "en" ? "Review mistakes" : "复习错题"}
                         </button>
-                        <span className="text-[10px] text-[var(--ink-muted)]">·</span>
+                        <span className="text-xs text-[var(--ink-muted)]">·</span>
                         <button
                           type="button"
                           onClick={() => onChangeTab("textbooks")}
-                          className="text-[11px] font-semibold text-[var(--role-soft-ink)] hover:underline"
+                          className="text-xs font-semibold text-[var(--role-soft-ink)] hover:underline"
                         >
                           {locale === "en" ? "Preview textbooks" : "预习教材"}
                         </button>
@@ -1144,7 +1144,7 @@ export function StudentWorkspace({
                     {motivational.isGoalCompleted && (
                       <span
                         data-testid="student-goal-completed-badge"
-                        className="inline-flex items-center gap-0.5 rounded-full bg-[var(--tone-success-bg)] px-2 py-0.5 text-[10px] font-semibold text-[var(--tone-success-ink)]"
+                        className="inline-flex items-center gap-0.5 rounded-full bg-[var(--tone-success-bg)] px-2 py-0.5 text-xs font-semibold text-[var(--tone-success-ink)]"
                       >
                         <Sparkles className="h-3 w-3" />
                         {locale === "en" ? "Goal met!" : "已达成"}

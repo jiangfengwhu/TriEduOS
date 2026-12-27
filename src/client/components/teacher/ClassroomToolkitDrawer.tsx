@@ -863,7 +863,7 @@ export function ClassroomToolkitDrawer({
                     </p>
                     {!isRolling && rules.length > 0 && (
                       <div className="pt-2">
-                        <p className="mb-2 text-[11px] font-medium text-[var(--ink-muted)]">
+                        <p className="mb-2 text-xs font-medium text-[var(--ink-muted)]">
                           {t.classroomOps.randomQuickAward}
                         </p>
                         <div className="flex flex-wrap justify-center gap-1.5">
@@ -1047,7 +1047,7 @@ export function ClassroomToolkitDrawer({
                           }}
                           className="min-w-0 flex-1 rounded border border-transparent bg-transparent px-1 py-0.5 text-xs font-bold text-[var(--ink-primary)] hover:border-[var(--surface-border)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input)] focus-visible:outline-none"
                         />
-                        <span className="shrink-0 rounded-full bg-[var(--surface-muted)] px-2 py-0.5 text-[10px] font-semibold text-[var(--ink-secondary)] tabular-nums">
+                        <span className="shrink-0 rounded-full bg-[var(--surface-muted)] px-2 py-0.5 text-xs font-semibold text-[var(--ink-secondary)] tabular-nums">
                           {grp.length}
                         </span>
                       </div>
@@ -1067,7 +1067,7 @@ export function ClassroomToolkitDrawer({
                                 onChange={(e) =>
                                   moveStudentToGroup(stu.studentId, gIdx, Number(e.target.value))
                                 }
-                                className="rounded border border-[var(--surface-border)] bg-[var(--surface-input)] px-1 py-0.5 text-[10px] text-[var(--ink-secondary)]"
+                                className="rounded border border-[var(--surface-border)] bg-[var(--surface-input)] px-1 py-0.5 text-xs text-[var(--ink-secondary)]"
                               >
                                 {groups.map((_, targetIdx) => (
                                   <option key={targetIdx} value={targetIdx}>
@@ -1201,11 +1201,11 @@ export function ClassroomToolkitDrawer({
                     className="mb-2.5 rounded-lg border border-[var(--surface-border-subtle)] bg-[var(--surface-card)] p-2"
                   >
                     <div className="mb-1.5 flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--ink-secondary)]">
+                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--ink-secondary)]">
                         <Users className="h-3 w-3 text-[var(--role-soft-ink)]" />
                         <span>{t.classroomOps.behaviorStudyGroupQuickSelectLabel}</span>
                       </span>
-                      <span className="text-[10px] text-[var(--ink-muted)]">
+                      <span className="text-xs text-[var(--ink-muted)]">
                         {t.classroomOps.behaviorStudyGroupQuickSelectHint}
                       </span>
                     </div>
@@ -1228,7 +1228,7 @@ export function ClassroomToolkitDrawer({
                                 toggleStudyGroupSelection(prev, sg.studentIds, validStudentIdSet),
                               )
                             }
-                            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition ${
+                            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-semibold transition ${
                               allSelected
                                 ? "border-[var(--role-primary)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
                                 : "border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:border-[var(--surface-border-focus)]"
@@ -1268,7 +1268,7 @@ export function ClassroomToolkitDrawer({
                           {pick(stu.displayName, stu.displayNameEn || stu.displayName)}
                         </span>
                         <span
-                          className={`ml-1 shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
+                          className={`ml-1 shrink-0 rounded-full px-1.5 py-0.5 text-xs font-bold tabular-nums ${
                             total >= 0
                               ? "bg-emerald-100 text-emerald-700"
                               : "bg-amber-100 text-amber-800"
@@ -1351,7 +1351,7 @@ export function ClassroomToolkitDrawer({
 
                 {/* Add custom rule */}
                 <div className="mt-2 border-t border-[var(--surface-border-subtle)] pt-2.5">
-                  <p className="mb-1.5 text-[11px] font-semibold text-[var(--ink-secondary)]">
+                  <p className="mb-1.5 text-xs font-semibold text-[var(--ink-secondary)]">
                     {t.classroomOps.behaviorAddRuleTitle}
                   </p>
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -1420,7 +1420,7 @@ export function ClassroomToolkitDrawer({
                           )}
                         </div>
                         <span
-                          className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-bold tabular-nums ${
+                          className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-bold tabular-nums ${
                             log.delta >= 0
                               ? "bg-emerald-100 text-emerald-700"
                               : "bg-amber-100 text-amber-800"

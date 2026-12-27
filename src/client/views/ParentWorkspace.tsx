@@ -636,12 +636,12 @@ export function ParentWorkspace({
                 >
                   <div className="min-w-0">
                     <p className="text-xs font-semibold text-[var(--ink-primary)]">{childName}</p>
-                    <p className="text-[11px] text-[var(--ink-muted)]">
+                    <p className="text-xs text-[var(--ink-muted)]">
                       {pick(child.className, child.classNameEn)}
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
-                    <label className="text-[11px] font-medium text-[var(--ink-secondary)]">
+                    <label className="text-xs font-medium text-[var(--ink-secondary)]">
                       {t.loop9.relationshipLabel}
                     </label>
                     <select
@@ -697,7 +697,7 @@ export function ParentWorkspace({
           {/* Top Row: Calm Eyebrow, Personalized Title & Textbooks Quick-Entry Pill */}
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
-              <p className="text-[11px] font-medium tracking-wider text-[var(--ink-muted)]">
+              <p className="text-xs font-medium tracking-wider text-[var(--ink-muted)]">
                 {locale === "en" ? "Companion Journal · Weekly Overview" : "伴学手账 · 本周概览"}
               </p>
               <div className="mt-1 flex flex-wrap items-center gap-2">
@@ -758,7 +758,7 @@ export function ParentWorkspace({
               >
                 <Users className="h-3.5 w-3.5 shrink-0" />
                 <span>{t.parent.allChildrenTab}</span>
-                <span className="rounded-full bg-[var(--surface-card)] px-1.5 py-0.2 text-[10px] font-bold text-[var(--ink-secondary)] tabular-nums">
+                <span className="rounded-full bg-[var(--surface-card)] px-1.5 py-0.2 text-xs font-bold text-[var(--ink-secondary)] tabular-nums">
                   {linkedChildren.length}
                 </span>
               </button>
@@ -781,7 +781,7 @@ export function ParentWorkspace({
                     <UserCheck className="h-3 w-3 shrink-0" />
                     <span>{pick(child.displayName, child.displayNameEn)}</span>
                     {childUnread > 0 && (
-                      <span className="inline-flex min-w-[16px] items-center justify-center rounded-full bg-[var(--badge-unread-bg)] px-1 py-0.2 text-[10px] font-bold text-[var(--badge-unread-ink)] tabular-nums">
+                      <span className="inline-flex min-w-[16px] items-center justify-center rounded-full bg-[var(--badge-unread-bg)] px-1 py-0.2 text-xs font-bold text-[var(--badge-unread-ink)] tabular-nums">
                         {childUnread}
                       </span>
                     )}
@@ -802,7 +802,7 @@ export function ParentWorkspace({
               onClick={() => onChangeTab?.("attendance")}
               className="rounded-lg px-2 py-0.5 text-left transition hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] sm:px-3"
             >
-              <span className="block truncate text-[11px] text-[var(--ink-muted)]">
+              <span className="block truncate text-xs text-[var(--ink-muted)]">
                 {locale === "en" ? "Attendance" : "近一周出勤"}
               </span>
               <span className="mt-0.5 block text-[15px] font-semibold text-[var(--ink-primary)] tabular-nums sm:text-base">
@@ -818,7 +818,7 @@ export function ParentWorkspace({
               onClick={() => scrollToOverviewSection("parent-assignments-section")}
               className="rounded-lg px-2 py-0.5 text-left transition hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] sm:px-3"
             >
-              <span className="block truncate text-[11px] text-[var(--ink-muted)]">
+              <span className="block truncate text-xs text-[var(--ink-muted)]">
                 {isAllChildrenView
                   ? locale === "en"
                     ? "Pending Tasks"
@@ -840,7 +840,7 @@ export function ParentWorkspace({
               onClick={() => scrollToOverviewSection("parent-assignments-section")}
               className="rounded-lg px-2 py-0.5 text-left transition hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] sm:px-3"
             >
-              <span className="block truncate text-[11px] text-[var(--ink-muted)]">
+              <span className="block truncate text-xs text-[var(--ink-muted)]">
                 {isAllChildrenView
                   ? locale === "en"
                     ? "Unread Notices"
@@ -873,7 +873,7 @@ export function ParentWorkspace({
             {activeChildName && (
               <span
                 data-testid="parent-hero-child-badge"
-                className="rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--role-soft-ink)]"
+                className="rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-0.5 text-xs font-medium text-[var(--role-soft-ink)]"
               >
                 {activeChildName}
               </span>
@@ -934,7 +934,7 @@ export function ParentWorkspace({
                           <UserCheck className="h-3 w-3 shrink-0" />
                           <span>{pick(child.displayName, child.displayNameEn)}</span>
                           {childUnread > 0 && (
-                            <span className="inline-flex min-w-[16px] items-center justify-center rounded-full bg-[var(--badge-unread-bg)] px-1 py-0.2 text-[10px] font-bold text-[var(--badge-unread-ink)] tabular-nums">
+                            <span className="inline-flex min-w-[16px] items-center justify-center rounded-full bg-[var(--badge-unread-bg)] px-1 py-0.2 text-xs font-bold text-[var(--badge-unread-ink)] tabular-nums">
                               {childUnread}
                             </span>
                           )}
@@ -952,7 +952,7 @@ export function ParentWorkspace({
                     <UserCheck className="h-3 w-3 shrink-0" />
                     <span>{activeChildName}</span>
                     {activeChildClass && (
-                      <span className="hidden text-[11px] font-normal text-[var(--ink-secondary)] sm:inline">
+                      <span className="hidden text-xs font-normal text-[var(--ink-secondary)] sm:inline">
                         · {activeChildClass}
                       </span>
                     )}
@@ -961,7 +961,7 @@ export function ParentWorkspace({
               )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium tabular-nums">
+            <div className="flex flex-wrap items-center gap-1.5 text-xs font-medium tabular-nums">
               {supportsFocusMode && (
                 <button
                   type="button"

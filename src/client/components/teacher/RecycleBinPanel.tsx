@@ -286,7 +286,7 @@ export function RecycleBinPanel({ isAdmin = false, onDataChanged }: RecycleBinPa
               >
                 <span>{tab.label}</span>
                 <span
-                  className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                  className={`rounded-full px-1.5 py-0.5 text-xs font-bold ${
                     active
                       ? "bg-white/20 text-white"
                       : "bg-[var(--surface-card)] text-[var(--ink-muted)]"
@@ -377,19 +377,19 @@ export function RecycleBinPanel({ isAdmin = false, onDataChanged }: RecycleBinPa
               >
                 <div className="min-w-0 flex-1 space-y-1.5">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="inline-flex items-center gap-1 rounded-lg bg-[var(--role-tint)] px-2 py-0.5 text-[11px] font-semibold text-[var(--role-primary)]">
+                    <span className="inline-flex items-center gap-1 rounded-lg bg-[var(--role-tint)] px-2 py-0.5 text-xs font-semibold text-[var(--role-primary)]">
                       {renderEntityIcon(item.entityType)}
                       {entityLabel(item.entityType)}
                     </span>
 
                     {className && (
-                      <span className="inline-flex items-center rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)]">
+                      <span className="inline-flex items-center rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)]">
                         {className}
                       </span>
                     )}
 
                     <span
-                      className={`inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-semibold ${
+                      className={`inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-xs font-semibold ${
                         isExpiringSoon
                           ? "bg-amber-100 text-amber-900 dark:bg-amber-900/50 dark:text-amber-200"
                           : "bg-[var(--surface-card)] text-[var(--ink-secondary)]"
@@ -402,7 +402,7 @@ export function RecycleBinPanel({ isAdmin = false, onDataChanged }: RecycleBinPa
                     </span>
 
                     {item.entityType === "assignment" && submissionCount > 0 && (
-                      <span className="inline-flex items-center rounded-lg bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-900 dark:bg-emerald-900/40 dark:text-emerald-200">
+                      <span className="inline-flex items-center rounded-lg bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-900 dark:bg-emerald-900/40 dark:text-emerald-200">
                         {t.recycleBin.submissionCountLabel.replace("{count}", String(submissionCount))}
                       </span>
                     )}
@@ -416,7 +416,7 @@ export function RecycleBinPanel({ isAdmin = false, onDataChanged }: RecycleBinPa
                     <p className="line-clamp-1 text-xs text-[var(--ink-secondary)]">{item.subtitle}</p>
                   )}
 
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--ink-muted)]">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--ink-muted)]">
                     <span>
                       {t.recycleBin.deletedAtLabel}: {formatLocalDateTime(item.deletedAt, locale)}
                     </span>

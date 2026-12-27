@@ -70,7 +70,7 @@ export default function TimetableOverridesCard({
           </h4>
         </div>
         {(fromDate || toDate) && (
-          <span className="shrink-0 rounded-full bg-[var(--surface-muted)] px-2 py-0.5 text-[10px] font-medium tabular-nums text-[var(--ink-secondary)]">
+          <span className="shrink-0 rounded-full bg-[var(--surface-muted)] px-2 py-0.5 text-xs font-medium tabular-nums text-[var(--ink-secondary)]">
             {fromDate} ~ {toDate}
           </span>
         )}
@@ -90,7 +90,7 @@ export default function TimetableOverridesCard({
             return (
               <div
                 key={ov.id || `ov-${idx}`}
-                className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)]/60 px-2.5 py-2 text-[11px]"
+                className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)]/60 px-2.5 py-2 text-xs"
               >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex min-w-0 items-center gap-1.5">
@@ -103,13 +103,13 @@ export default function TimetableOverridesCard({
                       {ov.subject || ov.className || (isEn ? "Class" : "课程")}
                     </span>
                   </div>
-                  <span className={`shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] font-semibold ${badge.cls}`}>
+                  <span className={`shrink-0 rounded-full border px-1.5 py-0.5 text-xs font-semibold ${badge.cls}`}>
                     {badge.label}
                   </span>
                 </div>
 
                 {(timeSlot || ov.teacherName || ov.room) && (
-                  <p className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px] text-[var(--ink-secondary)]">
+                  <p className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-[var(--ink-secondary)]">
                     {timeSlot && (
                       <span className="inline-flex items-center gap-0.5 tabular-nums">
                         <Clock className="h-2.5 w-2.5" aria-hidden="true" />
@@ -122,14 +122,14 @@ export default function TimetableOverridesCard({
                 )}
 
                 {ov.reason && (
-                  <p className="mt-1 text-[10px] text-[var(--ink-muted)]">{ov.reason}</p>
+                  <p className="mt-1 text-xs text-[var(--ink-muted)]">{ov.reason}</p>
                 )}
               </div>
             );
           })}
         </div>
       ) : (
-        <div className="mt-2 flex items-center gap-1.5 rounded-lg border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-2.5 py-2 text-[11px] text-[var(--tone-success-ink)]">
+        <div className="mt-2 flex items-center gap-1.5 rounded-lg border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-2.5 py-2 text-xs text-[var(--tone-success-ink)]">
           <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span>
             {totalCount === 0
@@ -144,7 +144,7 @@ export default function TimetableOverridesCard({
       )}
 
       {truncated && (
-        <p className="mt-2 text-[10px] text-[var(--ink-muted)]">
+        <p className="mt-2 text-xs text-[var(--ink-muted)]">
           {isEn ? "Showing upcoming schedule changes." : "已展示近期主要临时调代课记录。"}
         </p>
       )}

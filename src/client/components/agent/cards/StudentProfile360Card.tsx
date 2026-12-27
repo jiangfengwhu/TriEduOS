@@ -89,7 +89,7 @@ export default function StudentProfile360Card({
           </h4>
         </div>
         {className && (
-          <span className="shrink-0 rounded-full bg-[var(--role-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--role-soft-ink)]">
+          <span className="shrink-0 rounded-full bg-[var(--role-soft)] px-2 py-0.5 text-xs font-semibold text-[var(--role-soft-ink)]">
             {className}
           </span>
         )}
@@ -105,19 +105,19 @@ export default function StudentProfile360Card({
         className="mt-2 grid grid-cols-4 gap-1.5"
       >
         <div className="rounded-lg border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-2 py-1 text-center">
-          <p className="text-[10px] text-[var(--tone-success-ink)]">{isEn ? "Present" : "出勤"}</p>
+          <p className="text-xs text-[var(--tone-success-ink)]">{isEn ? "Present" : "出勤"}</p>
           <p className="text-xs font-bold tabular-nums text-[var(--tone-success-ink)]">{present}</p>
         </div>
         <div className="rounded-lg border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2 py-1 text-center">
-          <p className="text-[10px] text-[var(--tone-warning-ink)]">{isEn ? "Late" : "迟到"}</p>
+          <p className="text-xs text-[var(--tone-warning-ink)]">{isEn ? "Late" : "迟到"}</p>
           <p className="text-xs font-bold tabular-nums text-[var(--tone-warning-ink)]">{late}</p>
         </div>
         <div className="rounded-lg border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-2 py-1 text-center">
-          <p className="text-[10px] text-[var(--tone-danger-ink)]">{isEn ? "Absent" : "缺勤"}</p>
+          <p className="text-xs text-[var(--tone-danger-ink)]">{isEn ? "Absent" : "缺勤"}</p>
           <p className="text-xs font-bold tabular-nums text-[var(--tone-danger-ink)]">{absent}</p>
         </div>
         <div className="rounded-lg border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] px-2 py-1 text-center">
-          <p className="text-[10px] text-[var(--tone-info-ink)]">{isEn ? "Excused" : "请假"}</p>
+          <p className="text-xs text-[var(--tone-info-ink)]">{isEn ? "Excused" : "请假"}</p>
           <p className="text-xs font-bold tabular-nums text-[var(--tone-info-ink)]">{excused}</p>
         </div>
       </div>
@@ -125,7 +125,7 @@ export default function StudentProfile360Card({
       {/* Recent Scores */}
       {recentScores.length > 0 && (
         <div className="mt-2.5 space-y-1 border-t border-[var(--surface-border)] pt-2">
-          <p className="inline-flex items-center gap-1 text-[10px] font-semibold text-[var(--ink-muted)]">
+          <p className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--ink-muted)]">
             <TrendingUp className="h-3 w-3" aria-hidden="true" />
             <span>{isEn ? `Recent Scores (${recentScores.length})` : `近期作业成绩（${recentScores.length}）`}</span>
           </p>
@@ -133,7 +133,7 @@ export default function StudentProfile360Card({
             {recentScores.slice(0, 5).map((item, idx) => (
               <div
                 key={item.assignmentId || `score-${idx}`}
-                className="flex items-center justify-between gap-2 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-1 text-[11px]"
+                className="flex items-center justify-between gap-2 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-1 text-xs"
               >
                 <span className="min-w-0 flex-1 truncate font-medium text-[var(--ink-primary)]">
                   {item.titleZh || (isEn ? "Assignment" : "作业")}
@@ -151,7 +151,7 @@ export default function StudentProfile360Card({
       {/* Weak Knowledge Nodes */}
       {weakNodes.length > 0 && (
         <div className="mt-2.5 space-y-1 border-t border-[var(--surface-border)] pt-2">
-          <p className="inline-flex items-center gap-1 text-[10px] font-semibold text-[var(--ink-muted)]">
+          <p className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--ink-muted)]">
             <AlertCircle className="h-3 w-3" aria-hidden="true" />
             <span>{isEn ? `Weak Knowledge Points (${weakNodes.length})` : `待巩固知识点（${weakNodes.length}）`}</span>
           </p>
@@ -162,7 +162,7 @@ export default function StudentProfile360Card({
               return (
                 <span
                   key={node.id || `weak-${idx}`}
-                  className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2 py-0.5 text-[10px] font-medium text-[var(--tone-warning-ink)]"
+                  className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2 py-0.5 text-xs font-medium text-[var(--tone-warning-ink)]"
                 >
                   <span>{node.nameZh || node.id}</span>
                   {pct !== null && <span className="tabular-nums opacity-85">{pct}%</span>}
@@ -176,7 +176,7 @@ export default function StudentProfile360Card({
       {/* Recent Mistakes */}
       {mistakes.length > 0 && (
         <div className="mt-2.5 space-y-1 border-t border-[var(--surface-border)] pt-2">
-          <p className="inline-flex items-center gap-1 text-[10px] font-semibold text-[var(--ink-muted)]">
+          <p className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--ink-muted)]">
             <BookOpen className="h-3 w-3" aria-hidden="true" />
             <span>{isEn ? `Recent Mistakes (${mistakes.length})` : `近期错题摘录（${mistakes.length}）`}</span>
           </p>
@@ -184,13 +184,13 @@ export default function StudentProfile360Card({
             {mistakes.slice(0, 3).map((m, idx) => (
               <div
                 key={m.id || `mistake-${idx}`}
-                className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-1 text-[11px]"
+                className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-1 text-xs"
               >
-                <div className="flex items-center justify-between gap-2 text-[10px] text-[var(--ink-muted)]">
+                <div className="flex items-center justify-between gap-2 text-xs text-[var(--ink-muted)]">
                   <span>{[m.subject, m.knowledgePoint].filter(Boolean).join(" · ")}</span>
                 </div>
                 {m.questionText && (
-                  <p className="mt-0.5 line-clamp-2 text-[11px] text-[var(--ink-primary)]">
+                  <p className="mt-0.5 line-clamp-2 text-xs text-[var(--ink-primary)]">
                     {m.questionText}
                   </p>
                 )}
@@ -202,7 +202,7 @@ export default function StudentProfile360Card({
 
       {/* Guardians */}
       {guardians.length > 0 && (
-        <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-[var(--surface-border)] pt-2 text-[10px] text-[var(--ink-muted)]">
+        <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-[var(--surface-border)] pt-2 text-xs text-[var(--ink-muted)]">
           <Users className="h-3 w-3 shrink-0" aria-hidden="true" />
           <span>{isEn ? "Guardians:" : "关联家长："}</span>
           {guardians.map((g, idx) => (
@@ -218,7 +218,7 @@ export default function StudentProfile360Card({
       )}
 
       {truncated && (
-        <p className="mt-2 inline-flex items-center gap-1 text-[10px] text-[var(--ink-muted)]">
+        <p className="mt-2 inline-flex items-center gap-1 text-xs text-[var(--ink-muted)]">
           <CalendarCheck2 className="h-3 w-3" aria-hidden="true" />
           <span>{isEn ? "Showing top records; open 360° profile for full details." : "已展示重点记录，可在成绩册 360° 画像中查看完整详情。"}</span>
         </p>

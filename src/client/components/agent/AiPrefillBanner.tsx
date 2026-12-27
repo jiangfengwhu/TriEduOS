@@ -47,7 +47,7 @@ export function AiPrefillBanner({
             type="button"
             data-testid={`ai-prefill-undo-${appliedDraft.formKey}`}
             onClick={onUndo}
-            className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--surface-card)] px-2.5 py-1 text-[11px] font-semibold text-[var(--ink-primary)] transition hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+            className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--surface-card)] px-2.5 py-1 text-xs font-semibold text-[var(--ink-primary)] transition hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
           >
             <RotateCcw className="h-3 w-3" aria-hidden="true" />
             <span>{isEn ? "Undo / Clear" : "一键撤销清空"}</span>

@@ -65,7 +65,7 @@ export function GlobalAgentDock({
         {primaryContextLabel && (
           <span
             data-testid="global-agent-dock-context"
-            className="hidden max-w-[132px] shrink-0 truncate rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--role-soft-ink)] sm:inline-block"
+            className="hidden max-w-[132px] shrink-0 truncate rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-0.5 text-xs font-semibold text-[var(--role-soft-ink)] sm:inline-block"
           >
             {primaryContextLabel}
           </span>
@@ -74,7 +74,7 @@ export function GlobalAgentDock({
         {runningCount > 0 && (
           <span
             data-testid="global-agent-dock-running"
-            className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--tone-info-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--tone-info-ink)] tabular-nums"
+            className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--tone-info-bg)] px-1.5 py-0.5 text-xs font-semibold text-[var(--tone-info-ink)] tabular-nums"
           >
             <Loader2
               className="h-2.5 w-2.5 animate-spin motion-reduce:animate-none"
@@ -87,14 +87,14 @@ export function GlobalAgentDock({
         {pendingActionCount > 0 && (
           <span
             data-testid="global-agent-dock-pending"
-            className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-[var(--tone-warning-bg)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--tone-warning-ink)] tabular-nums"
+            className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-[var(--tone-warning-bg)] px-1.5 py-0.5 text-xs font-bold text-[var(--tone-warning-ink)] tabular-nums"
           >
             <ShieldAlert className="h-2.5 w-2.5" aria-hidden="true" />
             {pendingActionCount}
           </span>
         )}
 
-        <kbd className="hidden shrink-0 rounded-md border border-[var(--surface-border)] bg-[var(--surface-muted)] px-1.5 py-0.5 font-sans text-[10px] font-semibold text-[var(--ink-secondary)] sm:inline-block">
+        <kbd className="hidden shrink-0 rounded-md border border-[var(--surface-border)] bg-[var(--surface-muted)] px-1.5 py-0.5 font-sans text-xs font-semibold text-[var(--ink-secondary)] sm:inline-block">
           ⌘J
         </kbd>
       </button>

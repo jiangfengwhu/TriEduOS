@@ -120,7 +120,7 @@ export const SelectLabel = forwardRef<
   <SelectPrimitive.Label
     ref={ref}
     className={cn(
-      "px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-[var(--ink-muted)]",
+"px-2.5 py-1.5 text-xs font-semibold text-[var(--ink-muted)]",
       className,
     )}
     {...props}

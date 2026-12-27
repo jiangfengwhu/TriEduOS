@@ -474,7 +474,6 @@ export function AuthScreen({
   ];
 
   const showcaseSlides: Array<{
-    indexLabel: string;
     role: WorkspaceRole;
     beamTone: "indigo" | "emerald" | "amber";
     dotClass: string;
@@ -495,7 +494,6 @@ export function AuthScreen({
     stat2Value: string;
   }> = [
     {
-      indexLabel: "01",
       role: "teacher",
       beamTone: "indigo",
       dotClass: "bg-zinc-200",
@@ -516,7 +514,6 @@ export function AuthScreen({
       stat2Value: t.auth.carouselTeacherStat2Value,
     },
     {
-      indexLabel: "02",
       role: "student",
       beamTone: "emerald",
       dotClass: "bg-emerald-400",
@@ -537,7 +534,6 @@ export function AuthScreen({
       stat2Value: t.auth.carouselStudentStat2Value,
     },
     {
-      indexLabel: "03",
       role: "parent",
       beamTone: "amber",
       dotClass: "bg-amber-300",
@@ -566,7 +562,7 @@ export function AuthScreen({
   } as CSSProperties;
 
   const renderUtilityControls = (compact = false) => (
-    <div className="flex shrink-0 items-center gap-2">
+    <div className={cn("flex shrink-0 items-center", compact ? "gap-1.5" : "gap-2.5")}>
       {/* 2-State Day / Dark Appearance Toggle */}
       <div
         role="group"
@@ -589,8 +585,8 @@ export function AuthScreen({
               aria-label={title}
               aria-pressed={active}
               className={cn(
-                "inline-flex h-7 items-center justify-center gap-1 rounded-full transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]",
-                compact ? "w-7" : "px-2.5 text-xs font-medium",
+                "inline-flex h-7 items-center justify-center gap-1.5 rounded-full transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]",
+                compact ? "w-7" : "px-3 text-[13px] font-medium",
                 active
                   ? compact
                     ? "bg-zinc-100/15 text-zinc-50"
@@ -610,10 +606,10 @@ export function AuthScreen({
       {/* Bilingual Language Switcher */}
       <div
         className={cn(
-          "inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-1.5 text-xs whitespace-nowrap",
+          "inline-flex shrink-0 items-center gap-1 rounded-full border text-[13px] whitespace-nowrap",
           compact
-            ? "auth-obsidian-badge"
-            : "border-[var(--surface-border)] bg-[var(--surface-card)]",
+            ? "auth-obsidian-badge px-2 py-1"
+            : "border-[var(--surface-border)] bg-[var(--surface-card)] px-3 py-1",
         )}
         aria-label={t.locale.label}
       >
@@ -676,21 +672,16 @@ export function AuthScreen({
         className="auth-obsidian-stage sticky top-0 z-30 border-b border-[var(--surface-hairline)] lg:hidden"
       >
         <div className="auth-obsidian-aurora" aria-hidden="true" />
-        <div className="relative z-10 flex h-16 items-center justify-between gap-2 px-4">
+        <div className="relative z-10 flex min-h-16 items-center justify-between gap-2.5 px-4 py-2.5">
           <div className="flex min-w-0 items-center gap-2.5">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-zinc-100/12 bg-zinc-100/[0.06] text-zinc-100">
               <GraduationCap className="h-5 w-5" />
             </div>
             <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                <span className="truncate text-[15px] font-bold tracking-tight text-white">
-                  {t.brand.name}
-                </span>
-                <Badge variant="obsidian" className="hidden px-2 py-0 text-[10px] sm:inline-flex">
-                  {t.brand.k12Badge}
-                </Badge>
+              <div className="text-[15px] leading-snug font-bold tracking-tight text-white">
+                {t.brand.name}
               </div>
-              <p className="truncate text-[11px] text-[var(--auth-obsidian-secondary)]">
+              <p className="text-[13px] leading-snug text-[var(--auth-obsidian-secondary)]">
                 {t.brand.subtitle}
               </p>
             </div>
@@ -721,23 +712,20 @@ export function AuthScreen({
           className="text-[var(--auth-obsidian-dots)] opacity-45 [mask-image:radial-gradient(540px_circle_at_32%_22%,white,transparent)]"
         />
 
-        <div className="relative z-10 mx-auto flex h-full w-full max-w-[560px] flex-col justify-between">
+        <div className="relative z-10 mx-auto flex h-full w-full max-w-[580px] flex-col justify-between">
           {/* Brand Bar */}
           <div className="flex items-center justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-zinc-100/12 bg-zinc-100/[0.06] text-zinc-100">
-                <GraduationCap className="h-4.5 w-4.5" />
+            <div className="flex items-center gap-3.5">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-zinc-100/12 bg-zinc-100/[0.06] text-zinc-100">
+                <GraduationCap className="h-5 w-5" />
               </div>
               <div>
-                <div className="flex items-center gap-2">
-                  <span className="text-[16px] font-semibold tracking-tight text-zinc-50">
-                    {t.brand.name}
-                  </span>
-                  <Badge variant="obsidian" className="text-[10px] font-medium">
-                    {t.brand.k12Badge}
-                  </Badge>
+                <div className="text-[16px] leading-snug font-bold tracking-tight text-zinc-50">
+                  {t.brand.name}
                 </div>
-                <p className="text-xs text-[var(--auth-obsidian-secondary)]">{t.brand.subtitle}</p>
+                <p className="mt-0.5 text-[13px] leading-snug text-[var(--auth-obsidian-secondary)]">
+                  {t.brand.subtitle}
+                </p>
               </div>
             </div>
 
@@ -749,11 +737,11 @@ export function AuthScreen({
                   ? `${aiStatus.provider}${aiStatus.model ? ` · ${aiStatus.model}` : ""}${aiStatus.degradeReason ? ` — ${aiStatus.degradeReason}` : ""}`
                   : undefined
               }
-              className="gap-2 px-2.5 py-1 text-[11px] font-medium"
+              className="gap-2 px-3.5 py-1.5 text-[13px] font-medium"
             >
               <span
                 className={cn(
-                  "h-1.5 w-1.5 rounded-full",
+                  "h-2 w-2 rounded-full",
                   !aiStatusLoaded
                     ? "bg-zinc-400"
                     : aiStatus?.ready && !aiStatus.degraded
@@ -773,16 +761,16 @@ export function AuthScreen({
           </div>
 
           {/* Vertically Centered Brand Narrative + Architectural Auto-Rotating Showcase Card */}
-          <div className="my-auto py-4">
+          <div className="my-auto py-6">
             <BlurFade delay={0.04} yOffset={6}>
-              <h1 className="max-w-lg text-[30px] leading-[1.18] font-semibold tracking-tight text-zinc-50 xl:text-[34px]">
+              <h1 className="max-w-lg text-[32px] leading-[1.2] font-bold tracking-tight text-zinc-50 xl:text-[36px]">
                 {t.auth.welcomeTitle}
                 <br />
                 <span className="text-[var(--auth-obsidian-secondary)]">
                   {t.auth.welcomeTitleLine2}
                 </span>
               </h1>
-              <p className="mt-2.5 max-w-md text-[13px] leading-relaxed text-[var(--auth-obsidian-secondary)]">
+              <p className="mt-3 max-w-md text-[14px] leading-relaxed text-[var(--auth-obsidian-secondary)]">
                 {t.auth.welcomeSubtitle}
               </p>
             </BlurFade>
@@ -802,40 +790,14 @@ export function AuthScreen({
                 onMouseLeave={() => setIsCarouselPaused(false)}
                 onFocus={() => setIsCarouselPaused(true)}
                 onBlur={() => setIsCarouselPaused(false)}
-                className="auth-bento-shell relative mt-6 overflow-hidden rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-300"
+                className="auth-bento-shell relative mt-7 overflow-hidden rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-300"
               >
                 <BorderBeam tone={activeSlide.beamTone} duration={9} />
-
-                {/* Minimal Architectural Header Strip */}
-                <div className="flex items-center justify-between border-b border-[var(--auth-obsidian-border)] px-5 py-3">
-                  <div className="flex items-center gap-2 text-[11px] font-medium text-[var(--auth-obsidian-secondary)]">
-                    <span
-                      className={cn(
-                        "h-1.5 w-1.5 rounded-full transition-colors duration-300",
-                        activeSlide.dotClass,
-                      )}
-                      aria-hidden="true"
-                    />
-                    <span>{t.brand.name}</span>
-                    <span className="text-[var(--auth-obsidian-muted)]" aria-hidden="true">
-                      /
-                    </span>
-                    <span className="text-zinc-200">{t.roles[activeShowcaseRole]}</span>
-                  </div>
-                  <div className="flex items-center gap-2.5 font-mono text-[10px] tracking-wider text-[var(--auth-obsidian-muted)] uppercase tabular-nums">
-                    <span>
-                      {isCarouselPaused && !shouldReduceMotion
-                        ? t.auth.carouselPausedLabel
-                        : "K12 · OS"}
-                    </span>
-                    <span className="text-zinc-300">{activeSlide.indexLabel} / 03</span>
-                  </div>
-                </div>
 
                 {/* Auto-Rotating Role Showcase Body */}
                 <div
                   data-testid="auth-role-carousel"
-                  className="relative min-h-[258px] p-5"
+                  className="relative min-h-[272px] p-6"
                 >
                   <AnimatePresence mode="wait" initial={false}>
                     <motion.div
@@ -853,29 +815,24 @@ export function AuthScreen({
                     >
                       {/* Slide Header & Core Narrative */}
                       <div>
-                        <div className="flex items-start justify-between gap-3">
-                          <div className="flex items-start gap-3">
+                        <div className="flex items-start justify-between gap-4">
+                          <div className="flex items-start gap-3.5">
                             <div
                               className={cn(
-                                "flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-zinc-100/[0.08] bg-zinc-100/[0.04]",
+                                "mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-zinc-100/[0.08] bg-zinc-100/[0.05]",
                                 activeSlide.iconClass,
                               )}
                             >
-                              <ActiveSlideIcon className="h-4.5 w-4.5" />
+                              <ActiveSlideIcon className="h-5 w-5" />
                             </div>
                             <div className="min-w-0">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <span className="font-mono text-[11px] font-semibold text-[var(--auth-obsidian-muted)] tabular-nums">
-                                  {activeSlide.indexLabel}
-                                </span>
-                                <h2 className="text-[14px] font-semibold tracking-tight text-zinc-100">
-                                  {activeSlide.title}
-                                </h2>
-                              </div>
+                              <h2 className="text-[16px] leading-snug font-semibold tracking-tight text-zinc-100">
+                                {activeSlide.title}
+                              </h2>
                               <div className="mt-1.5 flex items-center gap-2">
                                 <span
                                   className={cn(
-                                    "rounded-full border px-2 py-0.5 text-[10px] font-medium",
+                                    "rounded-full border px-2.5 py-0.5 text-[13px] font-medium",
                                     activeSlide.pillClass,
                                   )}
                                 >
@@ -886,7 +843,7 @@ export function AuthScreen({
                           </div>
                           <span
                             className={cn(
-                              "shrink-0 font-mono text-sm font-semibold tabular-nums",
+                              "shrink-0 text-[18px] font-semibold tabular-nums",
                               activeSlide.kpiClass,
                             )}
                           >
@@ -894,18 +851,18 @@ export function AuthScreen({
                           </span>
                         </div>
 
-                        <p className="mt-3 text-xs leading-relaxed text-[var(--auth-obsidian-secondary)]">
+                        <p className="mt-4 text-[14px] leading-relaxed text-[var(--auth-obsidian-secondary)]">
                           {activeSlide.detail}
                         </p>
                       </div>
 
-                      {/* Architectural Visual Telemetry Band (Uniform Height Across Slides) */}
-                      <div className="auth-obsidian-card flex h-[74px] flex-col justify-between rounded-xl px-4 py-3">
+                      {/* Architectural Visual Progress Band (Uniform Height Across Slides) */}
+                      <div className="auth-obsidian-card flex h-[80px] flex-col justify-between rounded-xl px-4 py-3.5">
                         <div className="flex items-center justify-between gap-3">
-                          <span className="truncate text-[11px] font-medium text-zinc-200">
+                          <span className="truncate text-[13px] font-medium text-zinc-200">
                             {activeSlide.visualHeading}
                           </span>
-                          <span className="shrink-0 text-[11px] font-medium text-[var(--auth-obsidian-secondary)] tabular-nums">
+                          <span className="shrink-0 text-[13px] text-[var(--auth-obsidian-secondary)] tabular-nums">
                             {activeSlide.metricLabel}
                           </span>
                         </div>
@@ -978,21 +935,21 @@ export function AuthScreen({
                         )}
                       </div>
 
-                      {/* Two-Column Structured Micro-Telemetry Tiles */}
-                      <div className="grid grid-cols-2 gap-2.5">
-                        <div className="auth-carousel-stat-tile rounded-xl px-3.5 py-2.5">
-                          <div className="text-[11px] text-[var(--auth-obsidian-muted)]">
+                      {/* Two-Column Structured Metric Tiles */}
+                      <div className="grid grid-cols-2 gap-3.5">
+                        <div className="auth-carousel-stat-tile rounded-xl px-4 py-3">
+                          <div className="text-[13px] text-[var(--auth-obsidian-muted)]">
                             {activeSlide.stat1Label}
                           </div>
-                          <div className="mt-0.5 font-mono text-xs font-semibold text-zinc-100 tabular-nums">
+                          <div className="mt-1 text-[15px] font-bold text-zinc-100 tabular-nums">
                             {activeSlide.stat1Value}
                           </div>
                         </div>
-                        <div className="auth-carousel-stat-tile rounded-xl px-3.5 py-2.5">
-                          <div className="text-[11px] text-[var(--auth-obsidian-muted)]">
+                        <div className="auth-carousel-stat-tile rounded-xl px-4 py-3">
+                          <div className="text-[13px] text-[var(--auth-obsidian-muted)]">
                             {activeSlide.stat2Label}
                           </div>
-                          <div className="mt-0.5 font-mono text-xs font-semibold text-zinc-100 tabular-nums">
+                          <div className="mt-1 text-[15px] font-bold text-zinc-100 tabular-nums">
                             {activeSlide.stat2Value}
                           </div>
                         </div>
@@ -1001,33 +958,37 @@ export function AuthScreen({
                   </AnimatePresence>
                 </div>
 
-                {/* Bottom Ultra-Thin Auto-Progress Strip & 01 / 02 / 03 Role Index */}
-                <div className="border-t border-[var(--auth-obsidian-border)] px-5 py-3">
-                  <div className="grid grid-cols-3 gap-3">
+                {/* Bottom Role Tabs & Auto-Progress Strip */}
+                <div className="border-t border-[var(--auth-obsidian-border)] px-6 py-4">
+                  <div className="grid grid-cols-3 gap-4" role="tablist" aria-label={t.auth.carouselAriaLabel}>
                     {showcaseSlides.map((slide, idx) => {
                       const isActive = idx === activeSlideIndex;
                       const isCompleted = idx < activeSlideIndex;
                       return (
-                        <div key={slide.role} className="space-y-1.5">
-                          <div className="flex items-center justify-between text-[10px]">
+                        <button
+                          key={slide.role}
+                          type="button"
+                          role="tab"
+                          aria-selected={isActive}
+                          onClick={() => setActiveSlideIndex(idx)}
+                          className="group space-y-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-300 rounded-sm"
+                        >
+                          <div className="flex items-center justify-between gap-2 text-[13px]">
                             <span
                               className={cn(
-                                "font-mono font-semibold tabular-nums transition-colors duration-200",
-                                isActive ? "text-zinc-100" : "text-[var(--auth-obsidian-muted)]",
-                              )}
-                            >
-                              {slide.indexLabel}
-                            </span>
-                            <span
-                              className={cn(
-                                "truncate transition-colors duration-200",
+                                "truncate font-medium transition-colors duration-200",
                                 isActive
-                                  ? "text-zinc-300"
-                                  : "text-[var(--auth-obsidian-muted)]",
+                                  ? "text-zinc-100"
+                                  : "text-[var(--auth-obsidian-muted)] group-hover:text-zinc-200",
                               )}
                             >
                               {t.roles[slide.role]}
                             </span>
+                            {isActive && isCarouselPaused && !shouldReduceMotion && (
+                              <span className="shrink-0 text-[13px] text-[var(--auth-obsidian-muted)]">
+                                {t.auth.carouselPausedLabel}
+                              </span>
+                            )}
                           </div>
                           <div className="auth-obsidian-progress-track h-[2px] w-full overflow-hidden rounded-full">
                             {isActive ? (
@@ -1049,7 +1010,7 @@ export function AuthScreen({
                               />
                             )}
                           </div>
-                        </div>
+                        </button>
                       );
                     })}
                   </div>
@@ -1059,17 +1020,17 @@ export function AuthScreen({
           </div>
 
           {/* Bottom Value Pillars */}
-          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-[var(--auth-obsidian-border)] pt-4 text-xs text-[var(--auth-obsidian-secondary)]">
-            <div className="inline-flex items-center gap-1.5">
-              <BookOpen className="h-3.5 w-3.5 text-zinc-300" />
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-[var(--auth-obsidian-border)] pt-5 text-[13px] text-[var(--auth-obsidian-secondary)]">
+            <div className="inline-flex items-center gap-2">
+              <BookOpen className="h-4 w-4 text-zinc-300" />
               <span>{t.brand.highlightTeacher}</span>
             </div>
-            <div className="inline-flex items-center gap-1.5">
-              <Lightbulb className="h-3.5 w-3.5 text-emerald-300/85" />
+            <div className="inline-flex items-center gap-2">
+              <Lightbulb className="h-4 w-4 text-emerald-300/85" />
               <span>{t.brand.highlightStudent}</span>
             </div>
-            <div className="inline-flex items-center gap-1.5">
-              <BarChart3 className="h-3.5 w-3.5 text-amber-300/85" />
+            <div className="inline-flex items-center gap-2">
+              <BarChart3 className="h-4 w-4 text-amber-300/85" />
               <span>{t.brand.highlightParent}</span>
             </div>
           </div>
@@ -1112,7 +1073,7 @@ export function AuthScreen({
                       type="button"
                       data-testid="auth-clear-invite-btn"
                       onClick={handleClearInvite}
-                      className="shrink-0 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-[11px] font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                      className="shrink-0 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                     >
                       {t.auth.clearInviteCodeBtn}
                     </button>
@@ -1145,14 +1106,14 @@ export function AuthScreen({
                 <>
                   {/* Card Heading */}
                   <div className="mb-5">
-                    <h2 className="text-lg font-bold tracking-tight text-[var(--ink-primary)] sm:text-xl">
+                    <h2 className="text-[22px] font-bold tracking-tight text-[var(--ink-primary)]">
                       {mode === "login"
                         ? t.auth.signInTab
                         : mode === "claim"
                           ? t.auth.claimStudentTitle
                           : t.auth.registerTab}
                     </h2>
-                    <p className="mt-1 text-xs text-[var(--ink-secondary)]">
+                    <p className="mt-1 text-[13px] text-[var(--ink-secondary)]">
                       {mode === "claim" ? t.auth.claimStudentSubtitle : t.brand.subtitle}
                     </p>
                   </div>
@@ -1229,7 +1190,7 @@ export function AuthScreen({
                           className="overflow-hidden"
                         >
                           <div className="pb-0.5">
-                            <span className="mb-1.5 block text-[11px] font-semibold tracking-tight text-[var(--ink-secondary)]">
+                            <span className="mb-1.5 block text-xs font-semibold tracking-tight text-[var(--ink-secondary)]">
                               {t.auth.selectRoleLabel}
                             </span>
                             {deepLinkLock.lockedRole ? (
@@ -1245,7 +1206,7 @@ export function AuthScreen({
                                       : t.auth.roleLockedParentHint}
                                   </span>
                                 </span>
-                                <span className="rounded-md bg-[var(--surface-card)] px-2 py-0.5 text-[11px] text-[var(--ink-primary)]">
+                                <span className="rounded-md bg-[var(--surface-card)] px-2 py-0.5 text-xs text-[var(--ink-primary)]">
                                   {deepLinkLock.lockedRole === "student"
                                     ? t.roles.student
                                     : t.roles.parent}
@@ -1262,7 +1223,7 @@ export function AuthScreen({
                                 />
                                 <p
                                   data-testid="teacher-admin-provision-notice"
-                                  className="mt-2 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)]/60 px-2.5 py-1.5 text-[11px] leading-relaxed text-[var(--ink-secondary)]"
+                                  className="mt-2 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)]/60 px-2.5 py-1.5 text-xs leading-relaxed text-[var(--ink-secondary)]"
                                 >
                                   {t.auth.teacherAccountAdminOnlyHint}
                                 </p>
@@ -1318,7 +1279,7 @@ export function AuthScreen({
                           </button>
                         </div>
                         {parentRegMethod === "phone" && (
-                          <p className="text-[11px] text-[var(--ink-muted)]">
+                          <p className="text-xs text-[var(--ink-muted)]">
                             {t.auth.parentPhoneRegisterHint}
                           </p>
                         )}
@@ -1451,7 +1412,7 @@ export function AuthScreen({
                       </>
                     ) : mode !== "claim" ? (
                       <div>
-                        <Label htmlFor={emailId} className="mb-1.5">
+                        <Label htmlFor={emailId} className="mb-1.5 text-[13px]">
                           {mode === "login" ? t.auth.emailOrPhoneLabel : t.auth.emailLabel}
                         </Label>
                         <Input
@@ -1475,13 +1436,13 @@ export function AuthScreen({
 
                     <div>
                       <div className="mb-1.5 flex items-center justify-between">
-                        <Label htmlFor={passwordId}>{t.auth.passwordLabel}</Label>
+                        <Label htmlFor={passwordId} className="text-[13px]">{t.auth.passwordLabel}</Label>
                         {mode === "login" && emailResetEnabled !== false && (
                           <button
                             type="button"
                             data-testid="auth-forgot-password-link"
                             onClick={() => switchMode("forgot")}
-                            className="rounded text-xs font-medium text-[var(--role-soft-ink)] transition hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                            className="rounded text-[13px] font-medium text-[var(--role-soft-ink)] transition hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                           >
                             {t.auth.forgotPasswordLink}
                           </button>
@@ -1495,9 +1456,9 @@ export function AuthScreen({
                               switchMode("reset");
                               setInfoNotice(t.auth.adminResetTokenHint);
                             }}
-                            className="inline-flex items-center gap-1 rounded text-xs font-medium text-[var(--ink-secondary)] transition hover:text-[var(--ink-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                            className="inline-flex items-center gap-1 rounded text-[13px] font-medium text-[var(--ink-secondary)] transition hover:text-[var(--ink-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                           >
-                            <KeyRound className="h-3 w-3" />
+                            <KeyRound className="h-3.5 w-3.5" />
                             <span>{t.auth.adminResetTokenLink}</span>
                           </button>
                         )}
@@ -1534,7 +1495,7 @@ export function AuthScreen({
                         }
                       />
                       {(mode === "register" || mode === "claim") && (
-                        <p className="mt-1.5 text-[11px] text-[var(--ink-muted)]">
+                        <p className="mt-1.5 text-xs text-[var(--ink-muted)]">
                           {t.auth.passwordMinLengthHint}
                         </p>
                       )}
@@ -1612,15 +1573,15 @@ export function AuthScreen({
                       className="mt-5 border-t border-[var(--surface-border)] pt-4"
                     >
                       <div className="mb-1.5 flex items-center justify-between gap-2">
-                        <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[var(--ink-primary)]">
+                        <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[var(--ink-primary)]">
                           <Sparkles className="h-3.5 w-3.5 text-[var(--role-primary)]" />
                           <span>{t.auth.sandboxTourTitle}</span>
                         </span>
-                        <Badge variant="neutral" className="text-[10px]">
+                        <Badge variant="neutral" className="text-[13px]">
                           {t.auth.sandboxTourBadge}
                         </Badge>
                       </div>
-                      <p className="mb-2.5 text-[11px] leading-relaxed text-[var(--ink-muted)]">
+                      <p className="mb-2.5 text-[13px] leading-relaxed text-[var(--ink-muted)]">
                         {t.auth.sandboxTourHint}
                       </p>
                       <div className="grid grid-cols-3 gap-1.5">
@@ -1654,7 +1615,7 @@ export function AuthScreen({
                               className="flex flex-col items-center justify-center gap-1 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-2 py-2 text-center transition duration-150 hover:border-[var(--role-primary)] hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:opacity-60"
                             >
                               <Icon className="h-3.5 w-3.5 text-[var(--role-soft-ink)]" />
-                              <span className="text-[11px] font-semibold leading-tight text-[var(--ink-primary)]">
+                              <span className="text-[13px] font-semibold leading-tight text-[var(--ink-primary)]">
                                 {isThisLoading ? t.auth.signingIn : label}
                               </span>
                             </button>
@@ -1668,10 +1629,10 @@ export function AuthScreen({
                   {demoLoginEnabled && (
                     <div className="mt-5 border-t border-[var(--surface-border)] pt-4">
                       <div className="mb-2.5 flex items-center justify-between gap-2">
-                        <span className="text-[11px] font-semibold text-[var(--ink-secondary)]">
+                        <span className="text-[13px] font-semibold text-[var(--ink-secondary)]">
                           {t.auth.quickDemoCompactTitle}
                         </span>
-                        <Badge variant="neutral" className="text-[10px]">
+                        <Badge variant="neutral" className="text-[13px]">
                           {t.auth.demoBadge}
                         </Badge>
                       </div>
@@ -1695,12 +1656,12 @@ export function AuthScreen({
                                 >
                                   <Icon className="h-3.5 w-3.5" />
                                 </span>
-                                <span className="truncate text-xs font-semibold text-[var(--ink-primary)]">
+                                <span className="truncate text-[13px] font-semibold text-[var(--ink-primary)]">
                                   {label}
                                 </span>
                               </div>
                               {isThisLoading ? (
-                                <span className="shrink-0 text-[11px] font-medium text-[var(--role-soft-ink)]">
+                                <span className="shrink-0 text-[13px] font-medium text-[var(--role-soft-ink)]">
                                   {t.auth.signingIn}
                                 </span>
                               ) : (

@@ -52,7 +52,7 @@ export function GlobalAgentFloatingTrigger({
       <span className="hidden sm:inline">{t.agent.floatingBtnLabel}</span>
 
       <kbd
-        className={`hidden rounded-md px-1.5 py-0.5 font-mono text-[10px] font-medium md:inline-block ${
+        className={`hidden rounded-md px-1.5 py-0.5 font-mono text-xs font-medium md:inline-block ${
           isOnAiTutorPage
             ? "border border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)]"
             : "border border-[var(--role-primary-ink)]/20 bg-black/20 text-[var(--role-primary-ink)]/90"
@@ -64,7 +64,7 @@ export function GlobalAgentFloatingTrigger({
       {runningCount > 0 && (
         <span
           data-testid="global-agent-running-badge"
-          className={`hidden items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums sm:inline-flex ${
+          className={`hidden items-center gap-1 rounded-full px-1.5 py-0.5 text-xs font-bold tabular-nums sm:inline-flex ${
             isOnAiTutorPage
               ? "bg-[var(--role-primary)] text-[var(--role-primary-ink)]"
               : "bg-[var(--role-primary-ink)]/20 text-[var(--role-primary-ink)]"
@@ -77,7 +77,7 @@ export function GlobalAgentFloatingTrigger({
       {pendingActionCount > 0 && (
         <span
           data-testid="global-agent-pending-badge"
-          className="hidden items-center gap-1 rounded-full border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--tone-warning-ink)] tabular-nums sm:inline-flex"
+          className="hidden items-center gap-1 rounded-full border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-1.5 py-0.5 text-xs font-bold text-[var(--tone-warning-ink)] tabular-nums sm:inline-flex"
         >
           <ShieldAlert className="h-3 w-3" />
           {pendingActionCount}
@@ -87,7 +87,7 @@ export function GlobalAgentFloatingTrigger({
       {totalBadgeCount > 0 && (
         <span
           aria-hidden="true"
-          className="absolute -top-1 -right-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-1 text-[9px] font-bold text-[var(--tone-warning-ink)] tabular-nums sm:hidden"
+          className="absolute -top-1 -right-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-1 text-xs font-bold text-[var(--tone-warning-ink)] tabular-nums sm:hidden"
         >
           {totalBadgeCount > 9 ? "9+" : totalBadgeCount}
         </span>

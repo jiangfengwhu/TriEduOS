@@ -178,7 +178,7 @@ export function ReAuthModal({
             <LogOut className="h-3.5 w-3.5" />
             <span>{t.auth.reauthSwitchAccount}</span>
           </button>
-          <p className="mt-1.5 text-center text-[11px] text-[var(--ink-muted)]">
+          <p className="mt-1.5 text-center text-xs text-[var(--ink-muted)]">
             {t.auth.reauthSwitchHint}
           </p>
         </div>

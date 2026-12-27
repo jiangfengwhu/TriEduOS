@@ -46,10 +46,10 @@ const THREAD_THEME_STYLES: Record<MessagingThemeVariant, ThreadThemeStyles> = {
     mineTranslationCard: "border-white/25 bg-black/15 text-amber-50",
     otherTranslationCard: "border-amber-200 bg-amber-50/70 text-[var(--ink-secondary)]",
     metaRow:
-      "mt-1 flex flex-wrap items-center gap-1.5 text-[10px] text-[var(--ink-muted)] tabular-nums",
+      "mt-1 flex flex-wrap items-center gap-1.5 text-xs text-[var(--ink-muted)] tabular-nums",
     readCheckIcon: "h-3 w-3 text-emerald-600",
     translateBtn:
-      "inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50",
+      "inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50",
   },
   teacher: {
     messagesArea: "flex-1 space-y-3 overflow-y-auto bg-[var(--surface-muted)]/40 p-5",
@@ -63,10 +63,10 @@ const THREAD_THEME_STYLES: Record<MessagingThemeVariant, ThreadThemeStyles> = {
     otherAttachmentLink: "border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]",
     mineTranslationCard: "border-white/25 bg-black/15 text-white/95",
     otherTranslationCard: "border-[var(--role-border)] bg-[var(--role-soft)]/80 text-[var(--ink-secondary)]",
-    metaRow: "mt-1 flex flex-wrap items-center gap-1.5 text-[10px] text-[var(--ink-muted)]",
+    metaRow: "mt-1 flex flex-wrap items-center gap-1.5 text-xs text-[var(--ink-muted)]",
     readCheckIcon: "h-3 w-3 text-emerald-500",
     translateBtn:
-      "inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[10px] font-medium text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50",
+      "inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-xs font-medium text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50",
   },
 };
 
@@ -188,7 +188,7 @@ export function HomeSchoolThreadView({
                         }`}
                       >
                         <div className="mb-0.5 flex items-center justify-between gap-2">
-                          <p className="text-[10px] font-semibold opacity-80">
+                          <p className="text-xs font-semibold opacity-80">
                             {l9.msgTranslationLabel}
                           </p>
                           <button
@@ -200,7 +200,7 @@ export function HomeSchoolThreadView({
                                 shownTranslation.locale === "zh-CN" ? "en" : "zh-CN",
                               )
                             }
-                            className="text-[10px] font-semibold underline opacity-85 hover:opacity-100 disabled:opacity-50"
+                            className="text-xs font-semibold underline opacity-85 hover:opacity-100 disabled:opacity-50"
                           >
                             {shownTranslation.locale === "zh-CN"
                               ? l9.msgTranslateSwitchToEn
@@ -255,7 +255,7 @@ export function HomeSchoolThreadView({
                       type="button"
                       disabled={messaging.recallingId === msg.id}
                       onClick={() => void messaging.handleRecall(msg)}
-                      className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[10px] font-medium text-rose-600 hover:bg-rose-50 disabled:opacity-50"
+                      className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-xs font-medium text-rose-600 hover:bg-rose-50 disabled:opacity-50"
                     >
                       <Undo2 className="h-3 w-3" />
                       <span>{l9.msgRecallBtn}</span>

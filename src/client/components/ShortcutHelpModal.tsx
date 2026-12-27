@@ -79,7 +79,7 @@ export function ShortcutHelpModal({ open, onClose, role }: ShortcutHelpModalProp
                 <h2 id={titleId} className="text-sm font-semibold text-[var(--ink-primary)]">
                   {t.shortcutHelp.title}
                 </h2>
-                <Badge variant="role" className="text-[10px]">
+                <Badge variant="role" className="text-xs">
                   {t.roles[role]}
                 </Badge>
               </div>
@@ -101,7 +101,7 @@ export function ShortcutHelpModal({ open, onClose, role }: ShortcutHelpModalProp
         <div className="k12-scroll-area space-y-4 overflow-y-auto px-5 py-4">
           {groups.map((group) => (
             <section key={group.title}>
-              <h3 className="mb-2 text-[11px] font-semibold tracking-wide text-[var(--ink-muted)] uppercase">
+              <h3 className="mb-2 text-xs font-semibold text-[var(--ink-muted)]">
                 {group.title}
               </h3>
               <ul className="divide-y divide-[var(--surface-border)] rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)]">
@@ -115,7 +115,7 @@ export function ShortcutHelpModal({ open, onClose, role }: ShortcutHelpModalProp
                       {row.keys.map((k, idx) => (
                         <kbd
                           key={`${k}-${idx}`}
-                          className="inline-flex min-w-[22px] items-center justify-center rounded-md border border-[var(--surface-border)] bg-[var(--surface-muted)] px-1.5 py-0.5 font-mono text-[11px] font-medium text-[var(--ink-primary)] shadow-2xs"
+                          className="inline-flex min-w-[22px] items-center justify-center rounded-md border border-[var(--surface-border)] bg-[var(--surface-muted)] px-1.5 py-0.5 font-mono text-xs font-medium text-[var(--ink-primary)] shadow-2xs"
                         >
                           {k}
                         </kbd>
@@ -138,9 +138,9 @@ export function ShortcutHelpModal({ open, onClose, role }: ShortcutHelpModalProp
         </div>
 
         {/* 底部提示 */}
-        <div className="flex items-center justify-between border-t border-[var(--surface-border)] bg-[var(--surface-muted)]/60 px-5 py-2.5 text-[11px] text-[var(--ink-muted)]">
+        <div className="flex items-center justify-between border-t border-[var(--surface-border)] bg-[var(--surface-muted)]/60 px-5 py-2.5 text-xs text-[var(--ink-muted)]">
           <span>{t.shortcutHelp.footerHint}</span>
-          <kbd className="rounded border border-[var(--surface-border)] bg-[var(--surface-card)] px-1.5 py-0.5 font-mono text-[10px]">
+          <kbd className="rounded border border-[var(--surface-border)] bg-[var(--surface-card)] px-1.5 py-0.5 font-mono text-xs">
             ESC
           </kbd>
         </div>

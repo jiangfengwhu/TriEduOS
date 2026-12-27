@@ -66,13 +66,13 @@ export function AgentReasoningBlock({
             {isStreaming ? t.agent.reasoningStreaming : t.agent.reasoningDone}
           </span>
         </span>
-        <span className="shrink-0 rounded-full border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-0.5 text-[10px] font-medium text-[var(--ink-muted)]">
+        <span className="shrink-0 rounded-full border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-0.5 text-xs font-medium text-[var(--ink-muted)]">
           {t.agent.reasoningTitle}
         </span>
       </button>
 
       {expanded && content.trim() && (
-        <div className="border-t border-[var(--surface-border)] bg-[var(--surface-card)]/60 px-3 py-2.5 text-[11px] leading-relaxed whitespace-pre-wrap text-[var(--ink-secondary)]">
+        <div className="border-t border-[var(--surface-border)] bg-[var(--surface-card)]/60 px-3 py-2.5 text-xs leading-relaxed whitespace-pre-wrap text-[var(--ink-secondary)]">
           {content}
         </div>
       )}

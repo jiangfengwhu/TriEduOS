@@ -349,7 +349,7 @@ export function StudentAssignmentsPanel({
     const label = formatLatePolicyBadgeText(asg, locale, { includeGraceDeadline });
     if (asg.latePolicy === "block") {
       return (
-        <span className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700">
+        <span className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-xs font-semibold text-rose-700">
           <Lock className="h-2.5 w-2.5" />
           {label}
         </span>
@@ -357,7 +357,7 @@ export function StudentAssignmentsPanel({
     }
     if (asg.latePolicy === "window" && (asg.lateWindowMinutes ?? 0) > 0) {
       return (
-        <span className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+        <span className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-xs font-semibold text-amber-800">
           <Clock className="h-2.5 w-2.5" />
           {label}
         </span>
@@ -365,14 +365,14 @@ export function StudentAssignmentsPanel({
     }
     if (asg.latePolicy === "deduct" && (asg.lateDeductPercent ?? 0) > 0) {
       return (
-        <span className="inline-flex items-center gap-1 rounded-md border border-orange-200 bg-orange-50 px-1.5 py-0.5 text-[10px] font-semibold text-orange-800">
+        <span className="inline-flex items-center gap-1 rounded-md border border-orange-200 bg-orange-50 px-1.5 py-0.5 text-xs font-semibold text-orange-800">
           <AlertTriangle className="h-2.5 w-2.5" />
           {label}
         </span>
       );
     }
     return (
-      <span className="inline-flex items-center gap-1 rounded-md border border-[var(--surface-border)] bg-[var(--surface-muted)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)]">
+      <span className="inline-flex items-center gap-1 rounded-md border border-[var(--surface-border)] bg-[var(--surface-muted)] px-1.5 py-0.5 text-xs font-medium text-[var(--ink-secondary)]">
         {label}
       </span>
     );
@@ -1240,7 +1240,7 @@ export function StudentAssignmentsPanel({
             <span className="font-semibold text-[var(--ink-primary)]">
               {pick(effectiveSelected.titleZh, effectiveSelected.titleEn)}
             </span>
-            <span className="ml-2 text-[11px] text-[var(--ink-muted)]">
+            <span className="ml-2 text-xs text-[var(--ink-muted)]">
               {pick(effectiveSelected.courseNameZh, effectiveSelected.courseNameEn)}
             </span>
           </div>
@@ -1393,18 +1393,18 @@ export function StudentAssignmentsPanel({
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="rounded-md bg-[var(--surface-muted)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)]">
+                        <span className="rounded-md bg-[var(--surface-muted)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)]">
                           {asg.assignmentType === "quiz"
                             ? t.student.quizBadge
                             : t.student.homeworkBadge}
                         </span>
                         {asg.isOverdue && (
-                          <span className="rounded-md bg-rose-100 px-2 py-0.5 text-[11px] font-semibold text-rose-700">
+                          <span className="rounded-md bg-rose-100 px-2 py-0.5 text-xs font-semibold text-rose-700">
                             {t.student.overdueBadge}
                           </span>
                         )}
                         {(asg.importedMistakeCount ?? 0) > 0 && (
-                          <span className="rounded-md bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                          <span className="rounded-md bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-800">
                             {t.student.alreadyImportedBadge}
                           </span>
                         )}
@@ -1420,7 +1420,7 @@ export function StudentAssignmentsPanel({
                         (asg.knowledgePoints?.length ?? 0) > 0) && (
                         <div className="mt-1.5 flex flex-wrap items-center gap-1">
                           {(asg.textbookTitle || asg.chapterTitle) && (
-                            <span className="max-w-full truncate rounded-md bg-teal-50 px-2 py-0.5 text-[11px] font-medium text-teal-800">
+                            <span className="max-w-full truncate rounded-md bg-teal-50 px-2 py-0.5 text-xs font-medium text-teal-800">
                               {[
                                 asg.textbookTitle
                                   ? pick(asg.textbookTitle, asg.textbookTitleEn)
@@ -1436,7 +1436,7 @@ export function StudentAssignmentsPanel({
                           {(asg.knowledgePoints ?? []).slice(0, 2).map((kp) => (
                             <span
                               key={kp}
-                              className="rounded-md bg-[var(--surface-muted)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)]"
+                              className="rounded-md bg-[var(--surface-muted)] px-1.5 py-0.5 text-xs font-medium text-[var(--ink-secondary)]"
                             >
                               {kp}
                             </span>
@@ -1456,7 +1456,7 @@ export function StudentAssignmentsPanel({
                         {t.common.dueDate}: {formatStudentDueDateTime(asg.dueAt, locale)}
                       </span>
                       {asg.status === "closed" && (
-                        <span className="inline-flex items-center gap-1 rounded-md border border-[var(--surface-border)] bg-[var(--surface-muted)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--ink-secondary)]">
+                        <span className="inline-flex items-center gap-1 rounded-md border border-[var(--surface-border)] bg-[var(--surface-muted)] px-1.5 py-0.5 text-xs font-semibold text-[var(--ink-secondary)]">
                           <Lock className="h-2.5 w-2.5" />
                           {locale === "en" ? "Closed" : "已关闭"}
                         </span>
@@ -1467,12 +1467,12 @@ export function StudentAssignmentsPanel({
                         return (
                           <>
                             {lateLabels.lateLabel && asg.submissionStatus !== "pending" && (
-                              <span className="rounded-md bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700">
+                              <span className="rounded-md bg-rose-100 px-1.5 py-0.5 text-xs font-semibold text-rose-700">
                                 {lateLabels.lateLabel}
                               </span>
                             )}
                             {lateLabels.penaltyLabel && (
-                              <span className="rounded-md bg-orange-100 px-1.5 py-0.5 text-[10px] font-semibold text-orange-800">
+                              <span className="rounded-md bg-orange-100 px-1.5 py-0.5 text-xs font-semibold text-orange-800">
                                 {lateLabels.penaltyLabel}
                               </span>
                             )}
@@ -1507,7 +1507,7 @@ export function StudentAssignmentsPanel({
                       {t.loop7.returnedBannerTitle}
                     </span>
                     {(effectiveSelected.revisionCount ?? 0) > 0 && (
-                      <span className="rounded-full bg-orange-100 px-2 py-0.5 text-[11px] font-semibold text-orange-800">
+                      <span className="rounded-full bg-orange-100 px-2 py-0.5 text-xs font-semibold text-orange-800">
                         {t.loop7.returnedRevisionCount.replace(
                           "{count}",
                           String(effectiveSelected.revisionCount),
@@ -1545,7 +1545,7 @@ export function StudentAssignmentsPanel({
                                   return (
                                     <div
                                       key={`orig-${q.id}`}
-                                      className="rounded-md bg-orange-50/60 px-2.5 py-1.5 text-[11px]"
+                                      className="rounded-md bg-orange-50/60 px-2.5 py-1.5 text-xs"
                                     >
                                       <span className="font-semibold text-[var(--ink-secondary)]">
                                         {locale === "en" ? `Q${qIdx + 1}: ` : `第 ${qIdx + 1} 题：`}
@@ -1560,7 +1560,7 @@ export function StudentAssignmentsPanel({
                             )}
                           {returnedSnapshots[effectiveSelected.id].content.trim().length > 0 && (
                             <div>
-                              <p className="text-[11px] font-semibold text-[var(--ink-secondary)]">
+                              <p className="text-xs font-semibold text-[var(--ink-secondary)]">
                                 {locale === "en" ? "Original written response:" : "原书面作答："}
                               </p>
                               <div className="mt-1 rounded-md bg-[var(--surface-muted)] p-2 text-[var(--ink-primary)]">
@@ -1571,7 +1571,7 @@ export function StudentAssignmentsPanel({
                             </div>
                           )}
                           {returnedSnapshots[effectiveSelected.id].attachmentKey && (
-                            <p className="text-[11px] text-[var(--ink-secondary)]">
+                            <p className="text-xs text-[var(--ink-secondary)]">
                               <span className="font-semibold">
                                 {locale === "en" ? "Original attachment: " : "原提交附件："}
                               </span>
@@ -1601,7 +1601,7 @@ export function StudentAssignmentsPanel({
                       setAttachmentTouched(false);
                       setFlaggedIds(buildServerFlaggedMap(effectiveSelected.flaggedQuestionIds));
                     }}
-                    className="rounded-lg border border-sky-200 bg-[var(--surface-card)] px-2 py-0.5 text-[11px] font-medium text-sky-700 hover:bg-sky-100"
+                    className="rounded-lg border border-sky-200 bg-[var(--surface-card)] px-2 py-0.5 text-xs font-medium text-sky-700 hover:bg-sky-100"
                   >
                     {t.loop7.draftClearBtn}
                   </button>
@@ -1623,7 +1623,7 @@ export function StudentAssignmentsPanel({
                       {t.common.dueDate}: {formatStudentDueDateTime(effectiveSelected.dueAt, locale)}
                     </span>
                     {effectiveSelected.status === "closed" && (
-                      <span className="inline-flex items-center gap-1 rounded-md border border-[var(--surface-border)] bg-[var(--surface-muted)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--ink-secondary)]">
+                      <span className="inline-flex items-center gap-1 rounded-md border border-[var(--surface-border)] bg-[var(--surface-muted)] px-1.5 py-0.5 text-xs font-semibold text-[var(--ink-secondary)]">
                         <Lock className="h-2.5 w-2.5" />
                         {locale === "en" ? "Closed" : "已关闭"}
                       </span>
@@ -1635,12 +1635,12 @@ export function StudentAssignmentsPanel({
                         <>
                           {lateLabels.lateLabel &&
                             effectiveSelected.submissionStatus !== "pending" && (
-                              <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-semibold text-rose-700">
+                              <span className="rounded-full bg-rose-100 px-2 py-0.5 text-xs font-semibold text-rose-700">
                                 {lateLabels.lateLabel}
                               </span>
                             )}
                           {lateLabels.penaltyLabel && (
-                            <span className="rounded-full bg-orange-100 px-2 py-0.5 text-[10px] font-semibold text-orange-800">
+                            <span className="rounded-full bg-orange-100 px-2 py-0.5 text-xs font-semibold text-orange-800">
                               {lateLabels.penaltyLabel}
                             </span>
                           )}
@@ -1653,7 +1653,7 @@ export function StudentAssignmentsPanel({
                     (effectiveSelected.knowledgePoints?.length ?? 0) > 0) && (
                     <div className="mt-2 flex flex-wrap items-center gap-1.5">
                       {(effectiveSelected.textbookTitle || effectiveSelected.chapterTitle) && (
-                        <span className="inline-flex items-center rounded-md bg-teal-50 px-2 py-0.5 text-[11px] font-medium text-teal-800">
+                        <span className="inline-flex items-center rounded-md bg-teal-50 px-2 py-0.5 text-xs font-medium text-teal-800">
                           {[
                             effectiveSelected.textbookTitle
                               ? pick(
@@ -1675,7 +1675,7 @@ export function StudentAssignmentsPanel({
                       {(effectiveSelected.knowledgePoints ?? []).map((kp) => (
                         <span
                           key={kp}
-                          className="rounded-md bg-[var(--surface-muted)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+                          className="rounded-md bg-[var(--surface-muted)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)]"
                         >
                           {kp}
                         </span>
@@ -1813,7 +1813,7 @@ export function StudentAssignmentsPanel({
                   <Clock className="h-4 w-4 shrink-0 text-amber-600" />
                   <div>
                     <p className="font-semibold">作业已批改 · 成绩待统一发布</p>
-                    <p className="mt-0.5 text-[11px] text-amber-800/90">
+                    <p className="mt-0.5 text-xs text-amber-800/90">
                       老师已完成批改，待全班统一放分后将为您展示最终成绩、逐项量规得分与老师评语。
                     </p>
                   </div>
@@ -1853,12 +1853,12 @@ export function StudentAssignmentsPanel({
                           : {effectiveSelected.score ?? 0} / {effectiveSelected.maxScore}
                         </span>
                         {effectiveSelected.isLate && (
-                          <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[11px] font-semibold text-rose-700">
+                          <span className="rounded-full bg-rose-100 px-2 py-0.5 text-xs font-semibold text-rose-700">
                             {t.assignmentPolicy.lateBadge}
                           </span>
                         )}
                         {(effectiveSelected.latePenaltyApplied ?? 0) > 0 && (
-                          <span className="rounded-full bg-orange-100 px-2 py-0.5 text-[11px] font-semibold text-orange-800 tabular-nums">
+                          <span className="rounded-full bg-orange-100 px-2 py-0.5 text-xs font-semibold text-orange-800 tabular-nums">
                             {t.assignmentPolicy.latePenaltyBadge.replace(
                               "{points}",
                               String(effectiveSelected.latePenaltyApplied),
@@ -1874,7 +1874,7 @@ export function StudentAssignmentsPanel({
                     {effectiveSelected.submissionStatus === "graded" && (
                       <div className="flex flex-wrap items-center gap-2">
                         {(effectiveSelected.importedMistakeCount ?? 0) > 0 && (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-1 text-[11px] font-semibold text-emerald-800">
+                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-semibold text-emerald-800">
                             <CheckCircle2 className="h-3.5 w-3.5" />
                             {t.student.alreadyImportedBadge}
                           </span>
@@ -1954,7 +1954,7 @@ export function StudentAssignmentsPanel({
               {/* Grading Rubric & Per-Criterion Scores */}
               {effectiveSelected.rubric.length > 0 && (
                 <div className="mt-4 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/70 p-3.5">
-                  <h4 className="mb-2 text-xs font-bold uppercase tracking-wide text-[var(--ink-secondary)]">
+                  <h4 className="mb-2 text-xs font-bold text-[var(--ink-secondary)]">
                     {t.student.rubricTitle}
                   </h4>
                   <div className="space-y-1.5">
@@ -1974,12 +1974,12 @@ export function StudentAssignmentsPanel({
                             <div className="min-w-0">
                               <p className="font-semibold text-[var(--ink-primary)]">{item.criterion}</p>
                               {item.description && (
-                                <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+                                <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
                                   {item.description}
                                 </p>
                               )}
                             </div>
-                            <span className="shrink-0 rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-700 tabular-nums">
+                            <span className="shrink-0 rounded-md bg-emerald-50 px-2 py-0.5 text-xs font-bold text-emerald-700 tabular-nums">
                               {earned
                                 ? `${t.student.rubricEarnedLabel} ${earned.score}/${item.maxPoints}`
                                 : `${item.maxPoints} ${t.teacher.asgPointsUnit}`}
@@ -1993,7 +1993,7 @@ export function StudentAssignmentsPanel({
                                   <span
                                     key={lIdx}
                                     title={lvl.description || undefined}
-                                    className={`rounded-md border px-2 py-0.5 text-[10px] ${
+                                    className={`rounded-md border px-2 py-0.5 text-xs ${
                                       matched
                                         ? "border-emerald-400 bg-emerald-50 font-semibold text-emerald-800"
                                         : "border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-muted)]"
@@ -2060,12 +2060,12 @@ export function StudentAssignmentsPanel({
                             {formatCountdownClock(remainingSec)}
                           </span>
                           {alertLevel === "warn5m" && (
-                            <span className="rounded-full bg-amber-200/70 px-2 py-0.5 text-[10px] font-bold text-amber-950">
+                            <span className="rounded-full bg-amber-200/70 px-2 py-0.5 text-xs font-bold text-amber-950">
                               {locale === "en" ? "Under 5 min left" : "剩余不足 5 分钟"}
                             </span>
                           )}
                           {alertLevel === "warn1m" && (
-                            <span className="rounded-full bg-rose-200/80 px-2 py-0.5 text-[10px] font-bold text-rose-950">
+                            <span className="rounded-full bg-rose-200/80 px-2 py-0.5 text-xs font-bold text-rose-950">
                               {locale === "en" ? "Under 1 min left" : "剩余不足 1 分钟"}
                             </span>
                           )}
@@ -2083,7 +2083,7 @@ export function StudentAssignmentsPanel({
                         {startLockReason && (
                           <span
                             data-testid="timed-quiz-start-disabled-reason"
-                            className="text-[11px] font-medium text-rose-700"
+                            className="text-xs font-medium text-rose-700"
                           >
                             {formatLatePolicyLockMessage(
                               startLockReason,
@@ -2141,7 +2141,7 @@ export function StudentAssignmentsPanel({
                 <div className="mt-4 space-y-3">
                   {/* Question Number Navigation Grid + Flag Status */}
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/80 px-3.5 py-2.5">
-                    <h4 className="text-xs font-bold uppercase tracking-wide text-[var(--ink-secondary)]">
+                    <h4 className="text-xs font-bold text-[var(--ink-secondary)]">
                       {t.student.quizQuestionsTitle} ({effectiveSelected.questions.length})
                     </h4>
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -2338,7 +2338,7 @@ export function StudentAssignmentsPanel({
                           <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
                             {qGrade?.isObjective && (
                               <span
-                                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-semibold ${
                                   qGrade.isCorrect
                                     ? "bg-emerald-100 text-emerald-800"
                                     : "bg-rose-100 text-rose-800"
@@ -2360,7 +2360,7 @@ export function StudentAssignmentsPanel({
                             )}
                             {hasSubjectiveScore && (
                               <span
-                                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums ${
+                                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums ${
                                   subjectiveFull
                                     ? "bg-emerald-100 text-emerald-800"
                                     : subjectiveZero
@@ -2394,7 +2394,7 @@ export function StudentAssignmentsPanel({
                                 onClick={() =>
                                   setFlaggedIds((prev) => ({ ...prev, [q.id]: !prev[q.id] }))
                                 }
-                                className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition ${
+                                className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-medium transition ${
                                   isFlagged
                                     ? "border-amber-300 bg-amber-100 text-amber-800"
                                     : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-muted)] hover:text-amber-700"
@@ -2420,7 +2420,7 @@ export function StudentAssignmentsPanel({
                                 type="button"
                                 data-testid={`question-ask-ai-btn-${q.id}`}
                                 onClick={launchSingleQuestionTutor}
-                                className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 transition hover:bg-emerald-100"
+                                className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-100"
                               >
                                 <Sparkles className="h-3 w-3" />
                                 <span>{locale === "en" ? "Ask AI" : "问 AI 这道题"}</span>
@@ -2434,7 +2434,7 @@ export function StudentAssignmentsPanel({
                                   onClick={() =>
                                     void handleImportMistake(effectiveSelected.submissionId!, q.id)
                                   }
-                                  className="rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-50"
+                                  className="rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-xs font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-50"
                                 >
                                   {importingKey === qImportKey
                                     ? t.student.importingMistake
@@ -2447,7 +2447,7 @@ export function StudentAssignmentsPanel({
                         {hasOptions ? (
                           <div className="mt-2.5 space-y-1.5">
                             {q.allowMultiple && (
-                              <p className="text-[11px] font-medium text-[var(--role-soft-ink)]">
+                              <p className="text-xs font-medium text-[var(--role-soft-ink)]">
                                 {locale === "en"
                                   ? "Multiple selection allowed"
                                   : "多选题（可选择多个选项）"}
@@ -2488,7 +2488,7 @@ export function StudentAssignmentsPanel({
                                     }}
                                     className="accent-emerald-600"
                                   />
-                                  <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[var(--surface-muted)] text-[11px] font-bold text-[var(--ink-secondary)]">
+                                  <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[var(--surface-muted)] text-xs font-bold text-[var(--ink-secondary)]">
                                     {letter}
                                   </span>
                                   <div className="min-w-0 flex-1">
@@ -2546,7 +2546,7 @@ export function StudentAssignmentsPanel({
                                     prev === q.id ? null : q.id,
                                   )
                                 }
-                                className={`inline-flex shrink-0 items-center gap-1 rounded-lg border px-2.5 py-2 text-[11px] font-semibold transition ${
+                                className={`inline-flex shrink-0 items-center gap-1 rounded-lg border px-2.5 py-2 text-xs font-semibold transition ${
                                   activeFormulaQuestionId === q.id
                                     ? "border-emerald-400 bg-emerald-50 text-emerald-700"
                                     : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:border-emerald-300 hover:text-emerald-700"
@@ -2582,7 +2582,7 @@ export function StudentAssignmentsPanel({
                                 data-testid={`short-answer-preview-${q.id}`}
                                 className="rounded-lg border border-[var(--role-border)] bg-[var(--surface-card)] px-3 py-2 text-xs text-[var(--ink-primary)]"
                               >
-                                <span className="mb-1 block text-[10px] font-semibold text-[var(--ink-muted)]">
+                                <span className="mb-1 block text-xs font-semibold text-[var(--ink-muted)]">
                                   {locale === "en" ? "Live Formula Preview" : "公式混排实时预览"}
                                 </span>
                                 <RichContentRenderer content={currentAnswer} compact />
@@ -2626,7 +2626,7 @@ export function StudentAssignmentsPanel({
                       ? "Timed quiz is locked until you start the timer."
                       : "限时测验尚未开考，作答区、附件上传与提交按钮已锁定。"}
                   </p>
-                  <p className="mt-1 text-[11px] opacity-85">
+                  <p className="mt-1 text-xs opacity-85">
                     {locale === "en"
                       ? 'Click "Start Timed Quiz" above to unlock questions, written response, and submission.'
                       : "请先点击上方“开始限时答题”按钮启动服务端计时，再开始作答并提交。"}
@@ -2652,7 +2652,7 @@ export function StudentAssignmentsPanel({
                           role="tab"
                           aria-selected={writtenViewMode === "edit"}
                           onClick={() => setWrittenViewMode("edit")}
-                          className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold transition ${
+                          className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-semibold transition ${
                             writtenViewMode === "edit"
                               ? "bg-[var(--surface-card)] text-emerald-700 shadow-2xs"
                               : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
@@ -2666,7 +2666,7 @@ export function StudentAssignmentsPanel({
                           role="tab"
                           aria-selected={writtenViewMode === "preview"}
                           onClick={() => setWrittenViewMode("preview")}
-                          className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold transition ${
+                          className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-semibold transition ${
                             writtenViewMode === "preview"
                               ? "bg-[var(--surface-card)] text-emerald-700 shadow-2xs"
                               : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
@@ -2680,7 +2680,7 @@ export function StudentAssignmentsPanel({
                       <button
                         type="button"
                         onClick={() => setShowWrittenFormula((v) => !v)}
-                        className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition ${
+                        className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
                           showWrittenFormula
                             ? "border-emerald-300 bg-emerald-50 text-emerald-700"
                             : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:border-emerald-300 hover:text-emerald-700"
@@ -2695,7 +2695,7 @@ export function StudentAssignmentsPanel({
                           type="button"
                           data-testid="open-stem-workbench-btn"
                           onClick={() => setStemDrawerOpen(true)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] px-2.5 py-1 text-[11px] font-semibold text-[var(--tone-info-ink)] transition hover:opacity-90"
+                          className="inline-flex items-center gap-1 rounded-lg border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] px-2.5 py-1 text-xs font-semibold text-[var(--tone-info-ink)] transition hover:opacity-90"
                         >
                           <Layers className="h-3 w-3" />
                           <span>{locale === "en" ? "STEM Canvas" : "STEM 画板"}</span>
@@ -2794,7 +2794,7 @@ export function StudentAssignmentsPanel({
                         type="button"
                         disabled={uploading}
                         onClick={() => setPhotoModalOpen(true)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
+                        className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
                       >
                         <Camera className="h-3 w-3" />
                         {t.student.takePhotoBtn}
@@ -2836,7 +2836,7 @@ export function StudentAssignmentsPanel({
                         {currentAttachmentKey.split("/").pop()}
                       </a>
                       {attachmentSize !== null && (
-                        <span className="shrink-0 rounded bg-[var(--surface-card)]/80 px-1.5 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)] tabular-nums">
+                        <span className="shrink-0 rounded bg-[var(--surface-card)]/80 px-1.5 py-0.5 text-xs font-medium text-[var(--ink-secondary)] tabular-nums">
                           {formatBytes(attachmentSize)}
                         </span>
                       )}
@@ -2845,7 +2845,7 @@ export function StudentAssignmentsPanel({
                       <button
                         type="button"
                         onClick={handleRemoveAttachment}
-                        className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-[var(--surface-card)] px-2 py-0.5 text-[11px] font-medium text-rose-600 hover:bg-rose-50"
+                        className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-[var(--surface-card)] px-2 py-0.5 text-xs font-medium text-rose-600 hover:bg-rose-50"
                       >
                         <Trash2 className="h-3 w-3" />
                         <span>{t.student.removeAttachmentBtn}</span>
@@ -2933,7 +2933,7 @@ export function StudentAssignmentsPanel({
                   <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
                     <div>
                       {draftSavedAt && (
-                        <span className="inline-flex items-center gap-1 text-[11px] text-[var(--ink-muted)]">
+                        <span className="inline-flex items-center gap-1 text-xs text-[var(--ink-muted)]">
                           <Save className="h-3 w-3 text-emerald-600" />
                           {t.loop7.draftSavedIndicator}
                         </span>

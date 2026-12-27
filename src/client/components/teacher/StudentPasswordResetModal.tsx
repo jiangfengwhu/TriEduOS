@@ -143,7 +143,7 @@ export function StudentPasswordResetModal({
                 <button
                   type="button"
                   onClick={() => handleCopy(issued.token, "token")}
-                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--role-soft-ink)] transition hover:bg-[var(--role-soft)]"
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-1 text-xs font-medium text-[var(--role-soft-ink)] transition hover:bg-[var(--role-soft)]"
                 >
                   {copiedField === "token" ? (
                     <Check className="h-3 w-3 text-emerald-600" />
@@ -170,7 +170,7 @@ export function StudentPasswordResetModal({
                 <button
                   type="button"
                   onClick={() => handleCopy(issued.resetUrl, "link")}
-                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)]"
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)]"
                 >
                   {copiedField === "link" ? (
                     <Check className="h-3 w-3 text-emerald-600" />
@@ -182,7 +182,7 @@ export function StudentPasswordResetModal({
                   </span>
                 </button>
               </div>
-              <div className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3.5 py-2.5 font-mono text-[11px] break-all text-[var(--ink-secondary)] select-all">
+              <div className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3.5 py-2.5 font-mono text-xs break-all text-[var(--ink-secondary)] select-all">
                 {issued.resetUrl}
               </div>
             </div>

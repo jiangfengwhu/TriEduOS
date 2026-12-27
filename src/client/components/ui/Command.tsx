@@ -54,7 +54,7 @@ export function CommandDialog({
         className,
       )}
     >
-      <Command className="[&_[cmdk-group-heading]]:px-3 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-[11px] [&_[cmdk-group-heading]]:font-semibold [&_[cmdk-group-heading]]:tracking-wide [&_[cmdk-group-heading]]:text-[var(--ink-muted)] [&_[cmdk-group-heading]]:uppercase">
+      <Command className="[&_[cmdk-group-heading]]:px-3 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-xs [&_[cmdk-group-heading]]:font-semibold [&_[cmdk-group-heading]]: [&_[cmdk-group-heading]]:text-[var(--ink-muted)] [&_[cmdk-group-heading]]:">
         {children}
       </Command>
     </Dialog>
@@ -151,7 +151,7 @@ export function CommandShortcut({ className, ...props }: HTMLAttributes<HTMLSpan
   return (
     <kbd
       className={cn(
-        "ml-auto inline-flex items-center gap-0.5 rounded-md border border-[var(--surface-border)] bg-[var(--surface-muted)] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--ink-muted)] tabular-nums",
+        "ml-auto inline-flex items-center gap-0.5 rounded-md border border-[var(--surface-border)] bg-[var(--surface-muted)] px-1.5 py-0.5 font-mono text-xs font-medium text-[var(--ink-muted)] tabular-nums",
         className,
       )}
       {...props}

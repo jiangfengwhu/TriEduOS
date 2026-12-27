@@ -386,7 +386,7 @@ export function StudyGroupsDrawer({
                       <div className="flex items-center gap-2">
                         <h4 className="text-sm font-semibold text-[var(--ink-primary)]">{group.name}</h4>
                         <span
-                          className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${getTierBadgeClasses(group.tier)}`}
+                          className={`rounded-full border px-2 py-0.5 text-xs font-semibold ${getTierBadgeClasses(group.tier)}`}
                         >
                           {getTierLabel(group.tier)}
                         </span>
@@ -418,14 +418,14 @@ export function StudyGroupsDrawer({
 
                   <div className="mt-2.5 flex flex-wrap gap-1.5">
                     {group.studentIds.length === 0 ? (
-                      <span className="text-[11px] text-[var(--ink-muted)]">
+                      <span className="text-xs text-[var(--ink-muted)]">
                         {t.assignmentPolicy.groupEmptyMembers}
                       </span>
                     ) : (
                       group.studentIds.map((sid) => (
                         <span
                           key={sid}
-                          className="rounded-md bg-[var(--surface-muted)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+                          className="rounded-md bg-[var(--surface-muted)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)]"
                         >
                           {studentNameMap.get(sid) ?? sid}
                         </span>

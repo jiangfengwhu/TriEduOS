@@ -147,12 +147,12 @@ export function AgentExecutionTrace({
           )}
           {statusMeta.icon}
           <span className="truncate">{t.agent.traceTitle}</span>
-          <span className="text-[11px] text-[var(--ink-muted)]">
+          <span className="text-xs text-[var(--ink-muted)]">
             ({t.agent.traceStepsCount.replace("{count}", String(visibleSteps.length))})
           </span>
         </span>
         <span
-          className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${statusMeta.pillClass}`}
+          className={`shrink-0 rounded-full border px-2 py-0.5 text-xs font-semibold ${statusMeta.pillClass}`}
         >
           {statusMeta.label}
         </span>
@@ -178,9 +178,9 @@ export function AgentExecutionTrace({
             return (
               <li
                 key={`${step.runId}-${step.seq}`}
-                className="flex items-start gap-2 text-[11px] leading-relaxed"
+                className="flex items-start gap-2 text-xs leading-relaxed"
               >
-                <span className="mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[var(--surface-card)] text-[9px] font-bold text-[var(--ink-muted)] ring-1 ring-[var(--surface-border)]">
+                <span className="mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[var(--surface-card)] text-xs font-bold text-[var(--ink-muted)] ring-1 ring-[var(--surface-border)]">
                   {step.seq}
                 </span>
                 <div className="min-w-0 flex-1">
@@ -200,12 +200,12 @@ export function AgentExecutionTrace({
                       {step.title}
                     </span>
                     {toolName && (
-                      <code className="rounded bg-[var(--surface-card)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-muted)]">
+                      <code className="rounded bg-[var(--surface-card)] px-1.5 py-0.5 font-mono text-xs text-[var(--ink-muted)]">
                         {toolName}
                       </code>
                     )}
                     {durationMs !== undefined && (
-                      <span className="text-[10px] text-[var(--ink-muted)] tabular-nums">
+                      <span className="text-xs text-[var(--ink-muted)] tabular-nums">
                         {durationMs}ms
                       </span>
                     )}
@@ -215,7 +215,7 @@ export function AgentExecutionTrace({
                         data-testid={`trace-step-payload-toggle-${step.seq}`}
                         aria-expanded={isPayloadOpen}
                         onClick={() => toggleStepPayload(step.seq)}
-                        className="ml-auto inline-flex items-center gap-0.5 rounded-md border border-[var(--surface-border)] bg-[var(--surface-card)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ink-muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                        className="ml-auto inline-flex items-center gap-0.5 rounded-md border border-[var(--surface-border)] bg-[var(--surface-card)] px-1.5 py-0.5 text-xs font-medium text-[var(--ink-muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                       >
                         {isPayloadOpen ? t.agent.traceHidePayloadBtn : t.agent.traceViewPayloadBtn}
                       </button>
@@ -224,7 +224,7 @@ export function AgentExecutionTrace({
                   {hasPayload && isPayloadOpen && (
                     <pre
                       data-testid={`trace-step-payload-${step.seq}`}
-                      className="mt-1.5 max-h-44 overflow-auto rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] p-2 font-mono text-[10px] leading-relaxed text-[var(--ink-secondary)]"
+                      className="mt-1.5 max-h-44 overflow-auto rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] p-2 font-mono text-xs leading-relaxed text-[var(--ink-secondary)]"
                     >
                       {formatStepPayloadPreview(step.payload)}
                     </pre>

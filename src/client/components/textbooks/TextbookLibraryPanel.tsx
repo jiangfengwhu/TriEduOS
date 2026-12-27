@@ -1143,7 +1143,7 @@ export function TextbookLibraryPanel({
           type="button"
           disabled={busy}
           onClick={() => void handleCycleChapterStatus(textbookId, chapterId)}
-          className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition hover:opacity-85 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${statusCls}`}
+          className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-semibold transition hover:opacity-85 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${statusCls}`}
           title={isEn ? "Click to cycle chapter status" : "点击切换章节学习状态"}
         >
           <CheckCircle2 className="h-3 w-3" />
@@ -1163,12 +1163,12 @@ export function TextbookLibraryPanel({
           <Star className={`h-3.5 w-3.5 ${bookmarked ? "fill-amber-400" : ""}`} />
         </button>
         {(item?.mistakeCount ?? 0) > 0 && (
-          <span className="rounded-md bg-[var(--tone-danger-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--tone-danger-ink)] tabular-nums">
+          <span className="rounded-md bg-[var(--tone-danger-bg)] px-1.5 py-0.5 text-xs font-semibold text-[var(--tone-danger-ink)] tabular-nums">
             {isEn ? `Mistakes ${item!.mistakeCount}` : `错题 ${item!.mistakeCount}`}
           </span>
         )}
         {(item?.assignmentCount ?? 0) > 0 && (
-          <span className="rounded-md bg-[var(--role-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--role-soft-ink)] tabular-nums">
+          <span className="rounded-md bg-[var(--role-soft)] px-1.5 py-0.5 text-xs font-semibold text-[var(--role-soft-ink)] tabular-nums">
             {isEn ? `Tasks ${item!.assignmentCount}` : `作业 ${item!.assignmentCount}`}
           </span>
         )}
@@ -1321,7 +1321,7 @@ export function TextbookLibraryPanel({
               <Plus className="h-4 w-4" />
               <span>{t.textbooks.openCatalogModalBtn}</span>
             </button>
-            <div className="flex items-start gap-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 text-[11px] leading-relaxed text-[var(--ink-secondary)] md:max-w-xs">
+            <div className="flex items-start gap-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 text-xs leading-relaxed text-[var(--ink-secondary)] md:max-w-xs">
               <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[var(--role-primary)]" />
               <span>{t.textbooks.copyrightNotice}</span>
             </div>
@@ -1398,11 +1398,11 @@ export function TextbookLibraryPanel({
                     className="rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="rounded-md bg-[var(--role-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--role-soft-ink)]">
+                      <span className="rounded-md bg-[var(--role-soft)] px-2 py-0.5 text-xs font-semibold text-[var(--role-soft-ink)]">
                         {pick(binding.className, binding.classNameEn)}
                       </span>
                       {metaRight && (
-                        <span className="text-[11px] font-medium text-[var(--ink-muted)]">
+                        <span className="text-xs font-medium text-[var(--ink-muted)]">
                           {metaRight}
                         </span>
                       )}
@@ -1420,7 +1420,7 @@ export function TextbookLibraryPanel({
                         type="button"
                         disabled={openingReaderId === tb.id}
                         onClick={() => void handleOpenBuiltinReader(tb)}
-                        className="inline-flex items-center gap-1 rounded-lg bg-[var(--role-primary)] px-2.5 py-1 text-[11px] font-semibold text-white transition hover:opacity-90 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                        className="inline-flex items-center gap-1 rounded-lg bg-[var(--role-primary)] px-2.5 py-1 text-xs font-semibold text-white transition hover:opacity-90 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                       >
                         {openingReaderId === tb.id ? (
                           <Loader2 className="h-3 w-3 animate-spin" />
@@ -1481,7 +1481,7 @@ export function TextbookLibraryPanel({
                   }`}
                 >
                   <span>{isEn ? subj.en : subj.zh}</span>
-                  <span className="text-[10px] text-[var(--ink-muted)] tabular-nums">
+                  <span className="text-xs text-[var(--ink-muted)] tabular-nums">
                     {subj.count}
                   </span>
                 </button>
@@ -1575,7 +1575,7 @@ export function TextbookLibraryPanel({
               <button
                 type="button"
                 onClick={() => setCatalogModalOpen(true)}
-                className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-1 text-[11px] font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-1 text-xs font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
               >
                 <Plus className="h-3 w-3" />
                 <span>{t.textbooks.addToWorkbenchBtn}</span>
@@ -1672,14 +1672,14 @@ export function TextbookLibraryPanel({
                         >
                           <div>
                             <div className="flex flex-wrap items-center justify-between gap-1.5">
-                              <span className="inline-flex items-center gap-1.5 rounded-md border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-0.5 text-[11px] font-semibold text-[var(--ink-primary)]">
+                              <span className="inline-flex items-center gap-1.5 rounded-md border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-0.5 text-xs font-semibold text-[var(--ink-primary)]">
                                 <span
                                   aria-hidden="true"
                                   className={`h-1.5 w-1.5 rounded-full ${accent.spine}`}
                                 />
                                 {pick(tb.subjectZh, tb.subjectEn)}
                               </span>
-                              <span className="rounded-md bg-[var(--surface-muted)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--ink-secondary)]">
+                              <span className="rounded-md bg-[var(--surface-muted)] px-1.5 py-0.5 text-xs font-semibold text-[var(--ink-secondary)]">
                                 {formatGrade(tb.gradeLevel)} · {pick(tb.semester, tb.semesterEn)}
                               </span>
                             </div>
@@ -1692,7 +1692,7 @@ export function TextbookLibraryPanel({
                             </h4>
 
                             {/* Source badges (class binding / shelf / child shelf / uploaded handout) */}
-                            <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[10px]">
+                            <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs">
                               {item.sources.includes("class_binding") && (
                                 <span className="inline-flex items-center gap-0.5 rounded bg-[var(--role-soft)] px-1.5 py-0.5 font-semibold text-[var(--role-soft-ink)]">
                                   <CheckCircle2 className="h-2.5 w-2.5" />
@@ -1728,7 +1728,7 @@ export function TextbookLibraryPanel({
                             </div>
                           </div>
 
-                          <p className="mt-3 text-[11px] text-[var(--ink-muted)]">
+                          <p className="mt-3 text-xs text-[var(--ink-muted)]">
                             {tb.publisher} · {tb.revisionYear}
                             {pdfSizeLabel ? ` · ${pdfSizeLabel}` : ""}
                           </p>
@@ -1743,14 +1743,14 @@ export function TextbookLibraryPanel({
                                 data-testid={`workbench-remove-btn-${tb.id}`}
                                 disabled={isRemovingThis}
                                 onClick={() => void handleRemoveFromWorkbench(item)}
-                                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--tone-danger-bg)] hover:text-[var(--tone-danger-ink)] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--tone-danger-bg)] hover:text-[var(--tone-danger-ink)] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                                 title={t.textbooks.removeFromWorkbenchBtn}
                               >
                                 <Trash2 className="h-3 w-3" />
                                 <span>{t.textbooks.removeFromWorkbenchBtn}</span>
                               </button>
                             ) : (
-                              <span className="truncate text-[10px] font-medium text-[var(--ink-muted)]">
+                              <span className="truncate text-xs font-medium text-[var(--ink-muted)]">
                                 {pick(tb.regionNameZh, tb.regionNameEn)}
                               </span>
                             )}
@@ -1761,7 +1761,7 @@ export function TextbookLibraryPanel({
                               data-testid={`textbook-read-btn-${tb.id}`}
                               disabled={isOpeningThis}
                               onClick={() => void handleOpenBuiltinReader(tb)}
-                              className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[var(--role-primary)] px-2.5 py-1 text-[11px] font-semibold text-white transition hover:opacity-90 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                              className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[var(--role-primary)] px-2.5 py-1 text-xs font-semibold text-white transition hover:opacity-90 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                             >
                               {isOpeningThis ? (
                                 <Loader2 className="h-3 w-3 animate-spin" />
@@ -1774,7 +1774,7 @@ export function TextbookLibraryPanel({
                             <button
                               type="button"
                               onClick={() => handleSelectTextbookCard(tb.id)}
-                              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-[11px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                             >
                               <span>{isEn ? "Outline" : "查看目录"}</span>
                             </button>
@@ -1817,30 +1817,30 @@ export function TextbookLibraryPanel({
                           className="min-w-0 flex-1 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                         >
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="inline-flex items-center gap-1 rounded border border-[var(--surface-border)] bg-[var(--surface-muted)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--ink-primary)]">
+                            <span className="inline-flex items-center gap-1 rounded border border-[var(--surface-border)] bg-[var(--surface-muted)] px-1.5 py-0.5 text-xs font-semibold text-[var(--ink-primary)]">
                               <span
                                 aria-hidden="true"
                                 className={`h-1.5 w-1.5 rounded-full ${accent.spine}`}
                               />
                               {pick(tb.subjectZh, tb.subjectEn)}
                             </span>
-                            <span className="rounded bg-[var(--surface-muted)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)]">
+                            <span className="rounded bg-[var(--surface-muted)] px-1.5 py-0.5 text-xs font-medium text-[var(--ink-secondary)]">
                               {formatGrade(tb.gradeLevel)} · {pick(tb.semester, tb.semesterEn)}
                             </span>
                             {tb.hasPdf && (
-                              <span className="rounded bg-[var(--tone-success-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--tone-success-ink)]">
+                              <span className="rounded bg-[var(--tone-success-bg)] px-1.5 py-0.5 text-xs font-semibold text-[var(--tone-success-ink)]">
                                 {isEn ? "PDF" : "内置 PDF"}
                                 {pdfSizeLabel ? ` · ${pdfSizeLabel}` : ""}
                               </span>
                             )}
                             {item.sources.includes("class_binding") && (
-                              <span className="inline-flex items-center gap-0.5 rounded bg-[var(--role-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--role-soft-ink)]">
+                              <span className="inline-flex items-center gap-0.5 rounded bg-[var(--role-soft)] px-1.5 py-0.5 text-xs font-semibold text-[var(--role-soft-ink)]">
                                 <CheckCircle2 className="h-2.5 w-2.5" />
                                 {t.textbooks.sourceClassBinding}
                               </span>
                             )}
                             {item.sources.includes("shelf") && (
-                              <span className="rounded border border-[var(--surface-border)] bg-[var(--surface-muted)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)]">
+                              <span className="rounded border border-[var(--surface-border)] bg-[var(--surface-muted)] px-1.5 py-0.5 text-xs font-medium text-[var(--ink-secondary)]">
                                 {t.textbooks.sourcePersonalShelf}
                               </span>
                             )}
@@ -1851,7 +1851,7 @@ export function TextbookLibraryPanel({
                               query={workbenchSearchQuery}
                             />
                           </p>
-                          <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+                          <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
                             {tb.revisionLabel || tb.editionName} · {tb.publisher} ·{" "}
                             {tb.revisionYear}
                           </p>
@@ -2031,7 +2031,7 @@ export function TextbookLibraryPanel({
                       </button>
                     </div>
                     {existingSameSubjectBinding && (
-                      <p className="flex items-start gap-1.5 text-[11px] font-medium text-[var(--tone-warning-ink)]">
+                      <p className="flex items-start gap-1.5 text-xs font-medium text-[var(--tone-warning-ink)]">
                         <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                         <span>
                           {t.textbooks.bindOverwriteWarning.replace(
@@ -2088,7 +2088,7 @@ export function TextbookLibraryPanel({
                       {isEn ? "Loading attached handouts..." : "正在加载已挂载讲义…"}
                     </p>
                   ) : tbDocs.length === 0 ? (
-                    <p className="mt-2 text-[11px] text-[var(--ink-secondary)]">
+                    <p className="mt-2 text-xs text-[var(--ink-secondary)]">
                       {role === "teacher"
                         ? isEn
                           ? "Upload school-owned PDF, DOCX, or PPTX handouts (up to 25 MB) for automatic TOC extraction, online reading, and AI lesson prep context."
@@ -2110,7 +2110,7 @@ export function TextbookLibraryPanel({
                                 {doc.filename}
                               </span>
                               <span
-                                className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                className={`rounded-full px-2 py-0.5 text-xs font-semibold ${
                                   doc.parseStatus === "ready"
                                     ? "bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
                                     : doc.parseStatus === "needs_ocr"
@@ -2137,13 +2137,13 @@ export function TextbookLibraryPanel({
                                         : "解析中"}
                               </span>
                               {doc.pageCount > 0 && (
-                                <span className="text-[10px] text-[var(--ink-muted)] tabular-nums">
+                                <span className="text-xs text-[var(--ink-muted)] tabular-nums">
                                   {doc.pageCount} {isEn ? "pages" : "页"}
                                 </span>
                               )}
                             </div>
                             {doc.summaryText && (
-                              <p className="mt-0.5 line-clamp-1 text-[11px] text-[var(--ink-muted)]">
+                              <p className="mt-0.5 line-clamp-1 text-xs text-[var(--ink-muted)]">
                                 {doc.summaryText}
                               </p>
                             )}
@@ -2166,7 +2166,7 @@ export function TextbookLibraryPanel({
                                   },
                                 })
                               }
-                              className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--role-soft-ink)] hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                              className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-1 text-xs font-semibold text-[var(--role-soft-ink)] hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                             >
                               <Eye className="h-3.5 w-3.5" />
                               <span>{isEn ? "Read & Annotate" : "在线阅读与批注"}</span>
@@ -2202,14 +2202,14 @@ export function TextbookLibraryPanel({
                         </span>{" "}
                         ({textbookProgress.summary.completionPercent}%)
                       </span>
-                      <span className="rounded-full bg-[var(--surface-card)] px-2 py-0.5 text-[11px] text-[var(--tone-warning-ink)] tabular-nums">
+                      <span className="rounded-full bg-[var(--surface-card)] px-2 py-0.5 text-xs text-[var(--tone-warning-ink)] tabular-nums">
                         ★ {textbookProgress.summary.bookmarkedCount}
                       </span>
                     </div>
                     <button
                       type="button"
                       onClick={() => setBookmarkedOnly((v) => !v)}
-                      className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                      className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                         bookmarkedOnly
                           ? "border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]"
                           : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
@@ -2314,7 +2314,7 @@ export function TextbookLibraryPanel({
                                     )}
                                     {unitKeyPoints.length > 0 && (
                                       <div className="flex flex-wrap items-center gap-1.5">
-                                        <span className="text-[11px] font-semibold text-[var(--ink-muted)]">
+                                        <span className="text-xs font-semibold text-[var(--ink-muted)]">
                                           {t.textbooks.keyPointsLabel}:
                                         </span>
                                         {unitKeyPoints.map((kp) => {
@@ -2345,7 +2345,7 @@ export function TextbookLibraryPanel({
                                                       : "Click to practice this knowledge point"
                                                     : "点击直接生成该知识点同步练习"
                                                 }
-                                                className="inline-flex items-center gap-1 rounded-full bg-[var(--role-soft)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--role-soft-ink)] transition hover:ring-1 hover:ring-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                                                className="inline-flex items-center gap-1 rounded-full bg-[var(--role-soft)] px-2.5 py-0.5 text-xs font-medium text-[var(--role-soft-ink)] transition hover:ring-1 hover:ring-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                                               >
                                                 <HighlightText
                                                   text={formattedKp.label}
@@ -2368,7 +2368,7 @@ export function TextbookLibraryPanel({
                                                   ? `Source Chinese curriculum topic: ${kp}`
                                                   : undefined
                                               }
-                                              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
+                                              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium ${
                                                 weak
                                                   ? "border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]"
                                                   : "bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
@@ -2379,7 +2379,7 @@ export function TextbookLibraryPanel({
                                                 query={searchQuery}
                                               />
                                               {weak && (
-                                                <span className="rounded bg-[var(--tone-warning-ink)] px-1 text-[9px] font-bold text-[var(--ink-inverse)]">
+                                                <span className="rounded bg-[var(--tone-warning-ink)] px-1 text-xs font-bold text-[var(--ink-inverse)]">
                                                   {t.parent.textbookWeakPointBadge}
                                                 </span>
                                               )}
@@ -2438,7 +2438,7 @@ export function TextbookLibraryPanel({
 
                                       {sectionKeyPoints.length > 0 && (
                                         <div className="flex flex-wrap items-center gap-1.5">
-                                          <span className="text-[11px] font-semibold text-[var(--ink-muted)]">
+                                          <span className="text-xs font-semibold text-[var(--ink-muted)]">
                                             {t.textbooks.keyPointsLabel}:
                                           </span>
                                           {sectionKeyPoints.map((kp) => {
@@ -2469,7 +2469,7 @@ export function TextbookLibraryPanel({
                                                         : "Click to practice this knowledge point"
                                                       : "点击直接生成该知识点同步练习"
                                                   }
-                                                  className="inline-flex items-center gap-1 rounded-full bg-[var(--tone-info-bg)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--tone-info-ink)] transition hover:ring-1 hover:ring-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                                                  className="inline-flex items-center gap-1 rounded-full bg-[var(--tone-info-bg)] px-2.5 py-0.5 text-xs font-medium text-[var(--tone-info-ink)] transition hover:ring-1 hover:ring-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                                                 >
                                                   <HighlightText
                                                     text={formattedKp.label}
@@ -2492,7 +2492,7 @@ export function TextbookLibraryPanel({
                                                     ? `Source Chinese curriculum topic: ${kp}`
                                                     : undefined
                                                 }
-                                                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
+                                                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium ${
                                                   weak
                                                     ? "border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]"
                                                     : "bg-[var(--tone-info-bg)] text-[var(--tone-info-ink)]"
@@ -2503,7 +2503,7 @@ export function TextbookLibraryPanel({
                                                   query={searchQuery}
                                                 />
                                                 {weak && (
-                                                  <span className="rounded bg-[var(--tone-warning-ink)] px-1 text-[9px] font-bold text-[var(--ink-inverse)]">
+                                                  <span className="rounded bg-[var(--tone-warning-ink)] px-1 text-xs font-bold text-[var(--ink-inverse)]">
                                                     {t.parent.textbookWeakPointBadge}
                                                   </span>
                                                 )}
@@ -2626,7 +2626,7 @@ export function TextbookLibraryPanel({
 
                       {practiceSession.status === "completed" && (
                         <div
-                          className={`rounded-lg px-2.5 py-1.5 text-[11px] ${
+                          className={`rounded-lg px-2.5 py-1.5 text-xs ${
                             ansRecord?.isCorrect
                               ? "bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
                               : "bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)]"
@@ -2761,7 +2761,7 @@ export function TextbookLibraryPanel({
                   >
                     <span>{pick(region.nameZh, region.nameEn)}</span>
                     <span
-                      className={`rounded-full px-1.5 py-0.2 text-[10px] tabular-nums ${
+                      className={`rounded-full px-1.5 py-0.2 text-xs tabular-nums ${
                         active
                           ? "bg-white/20 text-white"
                           : "bg-[var(--surface-muted)] text-[var(--ink-muted)]"
@@ -2805,7 +2805,7 @@ export function TextbookLibraryPanel({
                   >
                     <span>{isEn ? subj.en : subj.zh}</span>
                     {count !== undefined && count > 0 && (
-                      <span className="text-[10px] text-[var(--ink-muted)] tabular-nums">
+                      <span className="text-xs text-[var(--ink-muted)] tabular-nums">
                         {count}
                       </span>
                     )}
@@ -2953,19 +2953,19 @@ export function TextbookLibraryPanel({
                         />
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="rounded bg-[var(--surface-muted)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--ink-primary)]">
+                            <span className="rounded bg-[var(--surface-muted)] px-1.5 py-0.5 text-xs font-semibold text-[var(--ink-primary)]">
                               {pick(tb.subjectZh, tb.subjectEn)}
                             </span>
-                            <span className="rounded bg-[var(--surface-muted)] px-1.5 py-0.5 text-[10px] text-[var(--ink-secondary)]">
+                            <span className="rounded bg-[var(--surface-muted)] px-1.5 py-0.5 text-xs text-[var(--ink-secondary)]">
                               {formatGrade(tb.gradeLevel)} · {pick(tb.semester, tb.semesterEn)}
                             </span>
                             {tb.hasPdf && (
-                              <span className="rounded bg-[var(--tone-success-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--tone-success-ink)]">
+                              <span className="rounded bg-[var(--tone-success-bg)] px-1.5 py-0.5 text-xs font-semibold text-[var(--tone-success-ink)]">
                                 PDF
                               </span>
                             )}
                             {inWorkbench && (
-                              <span className="inline-flex items-center gap-0.5 rounded bg-[var(--role-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--role-soft-ink)]">
+                              <span className="inline-flex items-center gap-0.5 rounded bg-[var(--role-soft)] px-1.5 py-0.5 text-xs font-semibold text-[var(--role-soft-ink)]">
                                 <CheckCircle2 className="h-2.5 w-2.5" />
                                 {isBound
                                   ? t.textbooks.alreadyBoundBadge
@@ -2979,7 +2979,7 @@ export function TextbookLibraryPanel({
                               query={searchQuery}
                             />
                           </p>
-                          <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+                          <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
                             {tb.revisionLabel || tb.editionName} · {tb.publisher} ·{" "}
                             {pick(tb.regionNameZh, tb.regionNameEn)}
                           </p>
@@ -2992,14 +2992,14 @@ export function TextbookLibraryPanel({
                             type="button"
                             disabled={isBusy || !targetClassId}
                             onClick={() => void handleBindCatalogTextbook(tb)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90 disabled:opacity-50"
+                            className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-1 text-xs font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90 disabled:opacity-50"
                           >
                             <Link2 className="h-3 w-3" />
                             <span>{t.textbooks.bindBtn}</span>
                           </button>
                         )}
                         {inWorkbench ? (
-                          <span className="inline-flex items-center gap-1 rounded-lg bg-[var(--surface-muted)] px-2.5 py-1 text-[11px] font-semibold text-[var(--ink-muted)]">
+                          <span className="inline-flex items-center gap-1 rounded-lg bg-[var(--surface-muted)] px-2.5 py-1 text-xs font-semibold text-[var(--ink-muted)]">
                             <CheckCircle2 className="h-3 w-3 text-[var(--role-primary)]" />
                             <span>{t.textbooks.addedToWorkbenchBadge}</span>
                           </span>
@@ -3009,7 +3009,7 @@ export function TextbookLibraryPanel({
                             data-testid={`catalog-add-btn-${tb.id}`}
                             disabled={isBusy}
                             onClick={() => void handleAddToWorkbench([tb.id])}
-                            className="inline-flex items-center gap-1 rounded-lg bg-[var(--role-primary)] px-2.5 py-1 text-[11px] font-semibold text-white transition hover:opacity-90 disabled:opacity-50"
+                            className="inline-flex items-center gap-1 rounded-lg bg-[var(--role-primary)] px-2.5 py-1 text-xs font-semibold text-white transition hover:opacity-90 disabled:opacity-50"
                           >
                             {isBusy ? (
                               <Loader2 className="h-3 w-3 animate-spin" />

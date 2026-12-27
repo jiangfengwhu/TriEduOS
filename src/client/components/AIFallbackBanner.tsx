@@ -59,7 +59,7 @@ export function AIFallbackBanner({
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-semibold">{title}</span>
             {(provider || model) && (
-              <span className="rounded-full border border-current/20 bg-current/5 px-2 py-0.5 font-mono text-[10px]">
+              <span className="rounded-full border border-current/20 bg-current/5 px-2 py-0.5 font-mono text-xs">
                 {[provider, model].filter(Boolean).join(" · ")}
               </span>
             )}
@@ -72,7 +72,7 @@ export function AIFallbackBanner({
         <button
           type="button"
           onClick={onOpenConfig}
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-current/25 bg-[var(--surface-card)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--ink-primary)] transition hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-current/25 bg-[var(--surface-card)] px-2.5 py-1.5 text-xs font-semibold text-[var(--ink-primary)] transition hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
         >
           <Settings2 className="h-3.5 w-3.5" aria-hidden="true" />
           <span>{t.ai.fallbackBannerOpenConfig}</span>

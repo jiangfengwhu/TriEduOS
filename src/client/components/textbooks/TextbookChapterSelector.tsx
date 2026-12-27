@@ -269,7 +269,7 @@ export function TextbookChapterSelector({
             <button
               type="button"
               onClick={() => setShowAllCatalog((prev) => !prev)}
-              className="rounded-md border border-[var(--role-border)] bg-[var(--surface-elevated)] px-2 py-0.5 text-[11px] font-medium text-[var(--role-soft-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              className="rounded-md border border-[var(--role-border)] bg-[var(--surface-elevated)] px-2 py-0.5 text-xs font-medium text-[var(--role-soft-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
             >
               {showAllCatalog
                 ? t.textbooks.selectorOnlyRelevant
@@ -282,7 +282,7 @@ export function TextbookChapterSelector({
               onClick={() =>
                 onChange({ textbookId: null, chapterId: null, textbook: null, chapter: null })
               }
-              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-[var(--ink-muted)] hover:bg-[var(--surface-card)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs font-medium text-[var(--ink-muted)] hover:bg-[var(--surface-card)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
             >
               <X className="h-3 w-3" />
               {t.textbooks.selectorClear}
@@ -291,7 +291,7 @@ export function TextbookChapterSelector({
         </div>
       </div>
 
-      {!compact && <p className="mt-1 text-[11px] text-[var(--ink-muted)]">{t.textbooks.selectorSubtitle}</p>}
+      {!compact && <p className="mt-1 text-xs text-[var(--ink-muted)]">{t.textbooks.selectorSubtitle}</p>}
 
       {loadError && (
         <div className="mt-2">
@@ -331,7 +331,7 @@ export function TextbookChapterSelector({
 
       <div className="mt-2 grid gap-2 sm:grid-cols-2">
         <div>
-          <label className="mb-1 block text-[11px] font-medium text-[var(--ink-secondary)]">
+          <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">
             {t.textbooks.selectorTextbookLabel}
           </label>
           <select
@@ -366,7 +366,7 @@ export function TextbookChapterSelector({
         </div>
 
         <div>
-          <label className="mb-1 block text-[11px] font-medium text-[var(--ink-secondary)]">
+          <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">
             {t.textbooks.selectorChapterLabel}
           </label>
           <select

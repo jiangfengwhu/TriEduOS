@@ -138,7 +138,7 @@ export function GradebookCsvImportModal({
                     ? "Select a .csv file to preview and validate"
                     : "选择 .csv 成绩表文件进行解析与校验"}
               </div>
-              <div className="text-[11px] text-[var(--ink-muted)]">
+              <div className="text-xs text-[var(--ink-muted)]">
                 {isEn
                   ? "Tip: Export current CSV first as a ready-to-fill template."
                   : "提示：可先点击“导出 CSV”获取标准模板，填入分数或 EX 后重新上传。"}
@@ -191,7 +191,7 @@ export function GradebookCsvImportModal({
                   <div className="text-base font-bold text-[var(--ink-primary)] tabular-nums">
                     {preview.matchedStudents} / {preview.totalRows}
                   </div>
-                  <div className="text-[11px] text-[var(--ink-muted)]">
+                  <div className="text-xs text-[var(--ink-muted)]">
                     {isEn ? "Matched Students" : "匹配学生数"}
                   </div>
                 </div>
@@ -199,7 +199,7 @@ export function GradebookCsvImportModal({
                   <div className="text-base font-bold text-[var(--tone-success-ink)] tabular-nums">
                     {preview.validCellCount}
                   </div>
-                  <div className="text-[11px] text-[var(--ink-muted)]">
+                  <div className="text-xs text-[var(--ink-muted)]">
                     {isEn ? "Valid Grades" : "可写入单元格"}
                   </div>
                 </div>
@@ -207,7 +207,7 @@ export function GradebookCsvImportModal({
                   <div className="text-base font-bold text-[var(--role-soft-ink)] tabular-nums">
                     {preview.excusedCellCount}
                   </div>
-                  <div className="text-[11px] text-[var(--ink-muted)]">
+                  <div className="text-xs text-[var(--ink-muted)]">
                     {isEn ? "Excused (EX)" : "识别免评 (EX)"}
                   </div>
                 </div>
@@ -221,7 +221,7 @@ export function GradebookCsvImportModal({
                   >
                     {preview.outOfRangeWarnings.length}
                   </div>
-                  <div className="text-[11px] text-[var(--ink-muted)]">
+                  <div className="text-xs text-[var(--ink-muted)]">
                     {isEn ? "Invalid / Out-of-Range" : "越界/异常警告"}
                   </div>
                 </div>
@@ -241,7 +241,7 @@ export function GradebookCsvImportModal({
                         : `以下 ${preview.outOfRangeWarnings.length} 处异常分值将被自动跳过：`}
                     </span>
                   </div>
-                  <ul className="space-y-1 text-[11px] text-[var(--ink-primary)]">
+                  <ul className="space-y-1 text-xs text-[var(--ink-primary)]">
                     {preview.outOfRangeWarnings.slice(0, 20).map((w, idx) => (
                       <li key={idx} className="flex flex-wrap items-center gap-1.5 tabular-nums">
                         <span className="rounded bg-[var(--surface-card)] px-1.5 py-0.5 font-semibold">
@@ -297,7 +297,7 @@ export function GradebookCsvImportModal({
 
               {/* Matched columns badge list */}
               {preview.matchedColumns.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
                   <CheckCircle2 className="h-3.5 w-3.5 text-[var(--tone-success-ink)]" />
                   <span className="font-medium text-[var(--ink-secondary)]">
                     {isEn ? "Matched columns:" : "已匹配作业列："}
@@ -338,7 +338,7 @@ export function GradebookCsvImportModal({
           )}
 
           <div className="flex items-center justify-between gap-2 border-t border-[var(--surface-border)] pt-3">
-            <span className="text-[11px] text-[var(--ink-muted)]">
+            <span className="text-xs text-[var(--ink-muted)]">
               {isEn
                 ? "Silent transactional import (no parent notification storm)."
                 : "事务原子写入，默认静默落库并记录审计日志。"}

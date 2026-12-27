@@ -59,11 +59,11 @@ export function AccountSwitcherSection({
       className={isMenu ? "border-b border-[var(--surface-border)] px-3 py-2" : "space-y-2"}
     >
       <div className="mb-1.5 flex items-center justify-between gap-2 px-0.5">
-        <p className="text-[11px] font-medium text-[var(--ink-muted)]">
+        <p className="text-xs font-medium text-[var(--ink-muted)]">
           {t.auth.switchAccountSection}
         </p>
         {accounts.length > 1 && (
-          <span className="rounded-full border border-[var(--surface-border)] bg-[var(--surface-muted)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ink-muted)] tabular-nums">
+          <span className="rounded-full border border-[var(--surface-border)] bg-[var(--surface-muted)] px-1.5 py-0.5 text-xs font-medium text-[var(--ink-muted)] tabular-nums">
             {accounts.length}
           </span>
         )}
@@ -101,7 +101,7 @@ export function AccountSwitcherSection({
               >
                 <span
                   aria-hidden="true"
-                  className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full border text-[11px] font-semibold ${
+                  className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full border text-xs font-semibold ${
                     acc.isCurrent
                       ? "border-[var(--role-primary)] bg-[var(--role-primary)] text-white"
                       : isExpired
@@ -118,21 +118,21 @@ export function AccountSwitcherSection({
                       {name}
                     </span>
                     {acc.isCurrent && (
-                      <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-[var(--role-border)] bg-[var(--surface-card)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--role-soft-ink)]">
+                      <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-[var(--role-border)] bg-[var(--surface-card)] px-1.5 py-0.5 text-xs font-medium text-[var(--role-soft-ink)]">
                         <Check className="h-2.5 w-2.5" />
                         <span>{t.auth.currentAccountBadge}</span>
                       </span>
                     )}
                     {isExpired && !acc.isCurrent && (
-                      <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--tone-warning-ink)]">
+                      <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-1.5 py-0.5 text-xs font-medium text-[var(--tone-warning-ink)]">
                         <AlertCircle className="h-2.5 w-2.5" />
                         <span>{t.auth.expiredAccountBadge}</span>
                       </span>
                     )}
                   </span>
 
-                  <span className="mt-0.5 flex items-center gap-1.5 text-[11px] text-[var(--ink-muted)]">
-                    <span className="shrink-0 rounded bg-[var(--surface-card)] px-1 py-0.25 text-[10px] font-medium text-[var(--ink-secondary)]">
+                  <span className="mt-0.5 flex items-center gap-1.5 text-xs text-[var(--ink-muted)]">
+                    <span className="shrink-0 rounded bg-[var(--surface-card)] px-1 py-0.25 text-xs font-medium text-[var(--ink-secondary)]">
                       {roleLabel}
                     </span>
                     <span className="truncate">{schoolLabel}</span>

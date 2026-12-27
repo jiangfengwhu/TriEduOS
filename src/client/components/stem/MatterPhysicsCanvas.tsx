@@ -416,7 +416,7 @@ const MatterPhysicsCanvas = memo(function MatterPhysicsCanvas({
     <div className="my-3 overflow-hidden rounded-xl border border-[var(--tone-warning-border)] bg-[var(--surface-card)] shadow-2xs">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--surface-border)] bg-[var(--tone-warning-bg)] px-3.5 py-2 text-xs">
         <div className="flex items-center gap-2 font-semibold text-[var(--tone-warning-ink)]">
-          <span className="rounded bg-amber-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
+          <span className="rounded bg-amber-600 px-1.5 py-0.5 text-xs font-bold text-white">
             {isEn ? "Physics Lab" : "物理仿真"}
           </span>
           <span>
@@ -436,13 +436,13 @@ const MatterPhysicsCanvas = memo(function MatterPhysicsCanvas({
         </div>
 
         <div className="flex items-center gap-1.5">
-          <span className="rounded bg-[var(--surface-card)] px-2 py-0.5 font-mono text-[11px] text-[var(--ink-secondary)] tabular-nums">
+          <span className="rounded bg-[var(--surface-card)] px-2 py-0.5 font-mono text-xs text-[var(--ink-secondary)] tabular-nums">
             v = {telemetry.speed} m/s
           </span>
           <button
             type="button"
             onClick={() => setRunning((r) => !r)}
-            className="inline-flex items-center gap-1 rounded-lg border border-[var(--tone-warning-border)] bg-[var(--surface-card)] px-2 py-1 text-[11px] font-semibold text-[var(--tone-warning-ink)] hover:opacity-90"
+            className="inline-flex items-center gap-1 rounded-lg border border-[var(--tone-warning-border)] bg-[var(--surface-card)] px-2 py-1 text-xs font-semibold text-[var(--tone-warning-ink)] hover:opacity-90"
           >
             {running ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
             <span>{running ? (isEn ? "Pause" : "暂停") : isEn ? "Resume" : "继续"}</span>
@@ -453,7 +453,7 @@ const MatterPhysicsCanvas = memo(function MatterPhysicsCanvas({
               setResetTick((t) => t + 1);
               setRunning(true);
             }}
-            className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-[11px] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-muted)]"
+            className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-muted)]"
           >
             <RotateCcw className="h-3 w-3" />
             <span>{isEn ? "Reset" : "重置"}</span>
@@ -471,7 +471,7 @@ const MatterPhysicsCanvas = memo(function MatterPhysicsCanvas({
       </div>
 
       {preset !== "elastic-collision" && (
-        <div className="flex flex-wrap items-center gap-4 border-t border-[var(--surface-border)] bg-[var(--surface-muted)] px-3.5 py-2 text-[11px] text-[var(--ink-primary)]">
+        <div className="flex flex-wrap items-center gap-4 border-t border-[var(--surface-border)] bg-[var(--surface-muted)] px-3.5 py-2 text-xs text-[var(--ink-primary)]">
           <label className="flex items-center gap-2">
             <span>
               {preset === "pendulum"

@@ -28,7 +28,7 @@ export function ParentUnlinkedGuard({ onChildLinked }: ParentUnlinkedGuardProps)
             <h3 className="text-sm font-semibold text-[var(--ink-primary)]">
               {t.parent.sampleWeeklyReportTitle}
             </h3>
-            <span className="rounded-full bg-[var(--role-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--role-soft-ink)]">
+            <span className="rounded-full bg-[var(--role-soft)] px-2 py-0.5 text-xs font-medium text-[var(--role-soft-ink)]">
               {t.parent.sampleWeeklyReportBadge}
             </span>
           </div>

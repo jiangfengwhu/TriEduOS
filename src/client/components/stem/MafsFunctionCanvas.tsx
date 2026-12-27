@@ -97,12 +97,12 @@ export default function MafsFunctionCanvas({
     <div className="my-3 overflow-hidden rounded-xl border border-[var(--tone-info-border)] bg-[var(--surface-card)] shadow-2xs">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--surface-border)] bg-[var(--tone-info-bg)] px-3.5 py-2 text-xs">
         <div className="flex items-center gap-2 font-semibold text-[var(--tone-info-ink)]">
-          <span className="rounded bg-[var(--role-primary)] px-1.5 py-0.5 text-[10px] font-bold text-white">
+          <span className="rounded bg-[var(--role-primary)] px-1.5 py-0.5 text-xs font-bold text-white">
             {isEn ? "Function Lab" : "函数图像"}
           </span>
           <span>{config.title || (isEn ? "Interactive Function Grapher" : "交互式函数坐标系")}</span>
         </div>
-        <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-[var(--ink-secondary)] tabular-nums">
+        <div className="flex flex-wrap items-center gap-2 font-mono text-xs text-[var(--ink-secondary)] tabular-nums">
           <span>
             {isEn ? "Control Point" : "控制点"} P({mx.toFixed(2)}, {my.toFixed(2)})
           </span>
@@ -157,7 +157,7 @@ export default function MafsFunctionCanvas({
         </Mafs>
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--surface-border)] bg-[var(--surface-muted)] px-3.5 py-1.5 text-[11px] text-[var(--ink-secondary)]">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--surface-border)] bg-[var(--surface-muted)] px-3.5 py-1.5 text-xs text-[var(--ink-secondary)]">
         <span>
           {isEn
             ? "Drag the pink control point to observe live function & coordinate changes"

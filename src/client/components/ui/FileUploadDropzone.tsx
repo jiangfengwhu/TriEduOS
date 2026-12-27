@@ -281,7 +281,7 @@ export function FileUploadDropzone({
               <button
                 type="button"
                 onClick={handleCancel}
-                className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
               >
                 <X className="h-3 w-3" />
                 <span>{t.upload.cancelBtn}</span>
@@ -338,10 +338,10 @@ export function FileUploadDropzone({
                   <p className="truncate text-xs font-medium text-[var(--ink-primary)]">
                     {isDragging ? t.upload.dragActiveHint : primaryLabel}
                   </p>
-                  <p className="truncate text-[11px] text-[var(--ink-muted)]">{secondaryHint}</p>
+                  <p className="truncate text-xs text-[var(--ink-muted)]">{secondaryHint}</p>
                 </div>
               </div>
-              <span className="shrink-0 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)]">
+              <span className="shrink-0 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)]">
                 {formatUploadSize(rule.maxBytes)}
               </span>
             </>
@@ -355,7 +355,7 @@ export function FileUploadDropzone({
               <p className="mt-1.5 text-xs font-semibold text-[var(--ink-primary)]">
                 {isDragging ? t.upload.dragActiveHint : primaryLabel}
               </p>
-              <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">{secondaryHint}</p>
+              <p className="mt-0.5 text-xs text-[var(--ink-muted)]">{secondaryHint}</p>
             </>
           )}
         </div>
@@ -381,7 +381,7 @@ export function FileUploadDropzone({
               <button
                 type="button"
                 onClick={handleRetry}
-                className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1 text-[11px] font-semibold text-[var(--ink-primary)] transition hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1 text-xs font-semibold text-[var(--ink-primary)] transition hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
               >
                 <RotateCcw className="h-3 w-3" />
                 <span>{t.upload.retryBtn}</span>

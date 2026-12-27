@@ -44,7 +44,7 @@ export default function BehaviorPraiseCard({
             {card.title || (isEn ? "Classroom Praise & Growth" : "课堂表扬与成长点滴")}
           </h4>
         </div>
-        <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-2 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--tone-success-ink)]">
+        <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-2 py-0.5 text-xs font-semibold tabular-nums text-[var(--tone-success-ink)]">
           <Star className="h-2.5 w-2.5" aria-hidden="true" />
           <span>{isEn ? `${totalPoints} pts` : `成长积分 ${totalPoints}`}</span>
         </span>
@@ -56,11 +56,11 @@ export default function BehaviorPraiseCard({
 
       {/* Personal Growth Summary (No Rankings) */}
       <div className="mt-2 flex flex-wrap gap-1.5">
-        <span className="rounded-full border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-2 py-0.5 text-[10px] font-medium text-[var(--tone-success-ink)]">
+        <span className="rounded-full border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-2 py-0.5 text-xs font-medium text-[var(--tone-success-ink)]">
           {isEn ? `${positiveCount} praises` : `获得表扬 ${positiveCount} 次`}
         </span>
         {needsWorkCount > 0 && (
-          <span className="rounded-full border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] px-2 py-0.5 text-[10px] font-medium text-[var(--tone-info-ink)]">
+          <span className="rounded-full border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] px-2 py-0.5 text-xs font-medium text-[var(--tone-info-ink)]">
             {isEn ? `${needsWorkCount} gentle reminders` : `课堂提醒 ${needsWorkCount} 次`}
           </span>
         )}
@@ -73,14 +73,14 @@ export default function BehaviorPraiseCard({
             return (
               <div
                 key={log.id || `praise-${idx}`}
-                className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)]/60 px-2.5 py-2 text-[11px]"
+                className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)]/60 px-2.5 py-2 text-xs"
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-semibold text-[var(--ink-primary)]">
                     {log.labelZh || (isEn ? "Classroom Moment" : "课堂记录")}
                   </span>
                   <span
-                    className={`shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${
+                    className={`shrink-0 rounded-full border px-1.5 py-0.5 text-xs font-semibold tabular-nums ${
                       isPositive
                         ? "border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
                         : "border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] text-[var(--tone-info-ink)]"
@@ -90,11 +90,11 @@ export default function BehaviorPraiseCard({
                   </span>
                 </div>
                 {log.comment && (
-                  <p className="mt-1 text-[11px] leading-relaxed text-[var(--ink-secondary)]">
+                  <p className="mt-1 text-xs leading-relaxed text-[var(--ink-secondary)]">
                     {log.comment}
                   </p>
                 )}
-                <div className="mt-1 flex items-center justify-between gap-2 text-[10px] text-[var(--ink-muted)]">
+                <div className="mt-1 flex items-center justify-between gap-2 text-xs text-[var(--ink-muted)]">
                   <span>
                     {[log.teacherName, log.className].filter(Boolean).join(" · ")}
                   </span>
@@ -105,14 +105,14 @@ export default function BehaviorPraiseCard({
           })}
         </div>
       ) : (
-        <div className="mt-2 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 text-[11px] text-[var(--ink-muted)]">
+        <div className="mt-2 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 text-xs text-[var(--ink-muted)]">
           <Sparkles className="mr-1 inline h-3 w-3" aria-hidden="true" />
           {isEn ? "No classroom praise records yet." : "近期暂无新的课堂表扬记录，继续加油。"}
         </div>
       )}
 
       {truncated && (
-        <p className="mt-2 text-[10px] text-[var(--ink-muted)]">
+        <p className="mt-2 text-xs text-[var(--ink-muted)]">
           {isEn ? "Showing most recent growth highlights." : "已展示近期成长亮点记录。"}
         </p>
       )}

@@ -111,7 +111,7 @@ export default function KnowledgeGraphMiniCard({
             {card.title || t.agent.cardKgTitle}
           </h4>
         </div>
-        <span className="shrink-0 rounded-full bg-[var(--role-soft)] px-2 py-0.5 text-[10px] font-medium text-[var(--role-soft-ink)]">
+        <span className="shrink-0 rounded-full bg-[var(--role-soft)] px-2 py-0.5 text-xs font-medium text-[var(--role-soft-ink)]">
           {t.agent.cardKgMasteredCount
             .replace("{mastered}", String(masteredCount))
             .replace("{total}", String(totalNodes))}
@@ -124,7 +124,7 @@ export default function KnowledgeGraphMiniCard({
 
       {nodes.length > 0 && (
         <div className="mt-2 space-y-1.5">
-          <div className="flex items-center justify-between text-[10px] text-[var(--ink-muted)]">
+          <div className="flex items-center justify-between text-xs text-[var(--ink-muted)]">
             <span>
               {t.agent.cardKgWeakPriorityHeading}
               {selectedNode
@@ -147,7 +147,7 @@ export default function KnowledgeGraphMiniCard({
                   type="button"
                   aria-pressed={isSelected}
                   onClick={() => setSelectedNodeId(node.id)}
-                  className={`w-full rounded-lg border px-2 py-1.5 text-left text-[11px] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${getBandStyle(node.masteryBand)} ${
+                  className={`w-full rounded-lg border px-2 py-1.5 text-left text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${getBandStyle(node.masteryBand)} ${
                     isSelected ? "ring-2 ring-[var(--role-primary)] ring-offset-1" : "hover:opacity-90"
                   }`}
                 >
@@ -169,7 +169,7 @@ export default function KnowledgeGraphMiniCard({
             <button
               type="button"
               onClick={() => setShowAllNodes((v) => !v)}
-              className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--role-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              className="inline-flex items-center gap-1 text-xs font-medium text-[var(--role-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
             >
               {showAllNodes ? (
                 <>
@@ -194,14 +194,14 @@ export default function KnowledgeGraphMiniCard({
           data-testid="agent-card-kg-edges"
           className="mt-2 space-y-1 border-t border-[var(--surface-border)] pt-2"
         >
-          <p className="text-[10px] font-semibold text-[var(--ink-muted)]">
+          <p className="text-xs font-semibold text-[var(--ink-muted)]">
             {t.agent.cardKgPrerequisiteHeading}
           </p>
           <div className="flex flex-wrap gap-1.5">
             {edges.slice(0, 6).map((edge, idx) => (
               <span
                 key={`${edge.sourceNodeId}-${edge.targetNodeId}-${idx}`}
-                className="inline-flex max-w-full items-center gap-1 rounded-md border border-[var(--tone-neutral-border)] bg-[var(--tone-neutral-bg)] px-2 py-0.5 text-[10px] text-[var(--tone-neutral-ink)]"
+                className="inline-flex max-w-full items-center gap-1 rounded-md border border-[var(--tone-neutral-border)] bg-[var(--tone-neutral-bg)] px-2 py-0.5 text-xs text-[var(--tone-neutral-ink)]"
               >
                 <span className="truncate">{nodeNameById.get(edge.sourceNodeId) || edge.sourceNodeId}</span>
                 <ArrowRight className="h-2.5 w-2.5 shrink-0 opacity-70" aria-hidden="true" />
@@ -215,7 +215,7 @@ export default function KnowledgeGraphMiniCard({
       )}
 
       {truncated && (
-        <p className="mt-2 text-[10px] text-[var(--ink-muted)]">
+        <p className="mt-2 text-xs text-[var(--ink-muted)]">
           {t.agent.cardKgTruncatedHint}
         </p>
       )}

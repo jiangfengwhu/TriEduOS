@@ -1179,7 +1179,7 @@ export function TeacherWorkspace({
           className="print-hidden flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--role-border)] bg-[var(--surface-card)] px-4 py-2 shadow-2xs"
         >
           <div className="flex min-w-0 items-center gap-2.5">
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--role-soft-ink)]">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-0.5 text-xs font-semibold text-[var(--role-soft-ink)]">
               <span className="h-2 w-2 rounded-full bg-[var(--role-primary)]" aria-hidden="true" />
               {locale === "en" ? "Focus Mode" : "专注模式"}
             </span>
@@ -1188,7 +1188,7 @@ export function TeacherWorkspace({
             </h1>
           </div>
           <div className="flex items-center gap-2.5">
-            <span className="hidden text-[11px] text-[var(--ink-muted)] sm:inline">
+            <span className="hidden text-xs text-[var(--ink-muted)] sm:inline">
               {locale === "en" ? "Press Esc to exit" : "按 Esc 快速退出"}
             </span>
             <button
@@ -1315,25 +1315,25 @@ export function TeacherWorkspace({
           {showExpandedStats && (
             <div className="mt-2.5 grid grid-cols-2 gap-2.5 border-t border-[var(--surface-border)] pt-2.5 sm:grid-cols-4">
               <div className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2">
-                <p className="text-[11px] text-[var(--ink-muted)]">{t.teacher.statClasses}</p>
+                <p className="text-xs text-[var(--ink-muted)]">{t.teacher.statClasses}</p>
                 <p className="mt-0.5 text-base font-bold text-[var(--ink-primary)] tabular-nums">
                   {dashboard.stats.primaryCount}
                 </p>
               </div>
               <div className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2">
-                <p className="text-[11px] text-[var(--ink-muted)]">{t.teacher.statAssignments}</p>
+                <p className="text-xs text-[var(--ink-muted)]">{t.teacher.statAssignments}</p>
                 <p className="mt-0.5 text-base font-bold text-[var(--ink-primary)] tabular-nums">
                   {dashboard.stats.secondaryCount}
                 </p>
               </div>
               <div className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2">
-                <p className="text-[11px] text-[var(--ink-muted)]">{t.teacher.statAttendance}</p>
+                <p className="text-xs text-[var(--ink-muted)]">{t.teacher.statAttendance}</p>
                 <p className="mt-0.5 text-base font-bold text-[var(--tone-success-ink)] tabular-nums">
                   {dashboard.stats.tertiaryValue}
                 </p>
               </div>
               <div className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2">
-                <p className="text-[11px] text-[var(--ink-muted)]">{t.teacher.statAnnouncements}</p>
+                <p className="text-xs text-[var(--ink-muted)]">{t.teacher.statAnnouncements}</p>
                 <p className="mt-0.5 text-base font-bold text-[var(--ink-primary)] tabular-nums">
                   {dashboard.stats.quaternaryCount}
                 </p>
@@ -1460,7 +1460,7 @@ export function TeacherWorkspace({
                       <p className="text-xs font-semibold text-[var(--ink-primary)]">
                         {locale === "en" ? "Grade 9 Class 3 · Mathematics" : "九年级（3）班 · 数学"}
                       </p>
-                      <p className="mt-1 text-[11px] text-[var(--ink-secondary)]">
+                      <p className="mt-1 text-xs text-[var(--ink-secondary)]">
                         {locale === "en"
                           ? "36 students · Unit 21 Quadratic Equations Quiz (100 pts, 5 auto-split questions)"
                           : "36 名学生 · 第 21 章一元二次方程单元测试（100 分，已自动拆分为 5 道结构化题目）"}
@@ -1472,7 +1472,7 @@ export function TeacherWorkspace({
                           ? "Photo Homework AI Grading Sample"
                           : "拍照作业视觉 AI 批改样例"}
                       </p>
-                      <p className="mt-1 text-[11px] text-[var(--ink-secondary)]">
+                      <p className="mt-1 text-xs text-[var(--ink-secondary)]">
                         {locale === "en"
                           ? "Handwritten derivation recognized · Rubric-aligned score 88/100 · Feedback ready"
                           : "已识别手写演算步骤 · 分项量规对齐 88/100 分 · 已生成错因诊断与鼓励评语"}
@@ -1518,7 +1518,7 @@ export function TeacherWorkspace({
                     >
                       <div>
                         <div className="flex items-center gap-2">
-                          <span className="rounded-full bg-[var(--role-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--role-soft-ink)]">
+                          <span className="rounded-full bg-[var(--role-soft)] px-2 py-0.5 text-xs font-semibold text-[var(--role-soft-ink)]">
                             {stageLabel(cls.stage)}
                           </span>
                           <span className="text-sm font-semibold text-[var(--ink-primary)]">
@@ -1979,12 +1979,12 @@ export function TeacherWorkspace({
                                   </span>
                                 )}
                                 {cls.myRole && (
-                                  <span className="rounded-full border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)]">
+                                  <span className="rounded-full border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)]">
                                     {roleBadgeLabel(cls.myRole, locale)}
                                   </span>
                                 )}
                                 {collabCount > 1 && (
-                                  <span className="rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--role-soft-ink)] tabular-nums">
+                                  <span className="rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-0.5 text-xs font-medium text-[var(--role-soft-ink)] tabular-nums">
                                     {locale === "zh-CN" ? `${collabCount} 位协同教师` : `${collabCount} teachers`}
                                   </span>
                                 )}
@@ -2184,14 +2184,14 @@ export function TeacherWorkspace({
                                           <span>{t.loop7.inviteActiveLabel}</span>
                                         </label>
                                         {inviteUseCount !== null && (
-                                          <span className="rounded-full bg-[var(--surface-muted)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)] tabular-nums">
+                                          <span className="rounded-full bg-[var(--surface-muted)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)] tabular-nums">
                                             {t.loop7.inviteUseCountLabel.replace("{count}", String(inviteUseCount))}
                                           </span>
                                         )}
                                       </div>
                                       <div className="grid gap-2 sm:grid-cols-2">
                                         <div>
-                                          <label className="mb-0.5 block text-[11px] text-[var(--ink-muted)]">
+                                          <label className="mb-0.5 block text-xs text-[var(--ink-muted)]">
                                             {t.loop7.inviteMaxUsesLabel}
                                           </label>
                                           <input
@@ -2205,7 +2205,7 @@ export function TeacherWorkspace({
                                           />
                                         </div>
                                         <div>
-                                          <label className="mb-0.5 block text-[11px] text-[var(--ink-muted)]">
+                                          <label className="mb-0.5 block text-xs text-[var(--ink-muted)]">
                                             {t.loop7.inviteExpiresAtLabel}
                                           </label>
                                           <input
@@ -2250,7 +2250,7 @@ export function TeacherWorkspace({
                               <span className="inline-flex items-center gap-1.5">
                                 <Users className="h-3.5 w-3.5" />
                                 <span>{t.teacher.rosterToggleBtn}</span>
-                                <span className="rounded-full bg-[var(--role-soft)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--role-soft-ink)] tabular-nums">
+                                <span className="rounded-full bg-[var(--role-soft)] px-1.5 py-0.5 text-xs font-bold text-[var(--role-soft-ink)] tabular-nums">
                                   {cls.studentCount}
                                 </span>
                               </span>
@@ -2372,7 +2372,7 @@ export function TeacherWorkspace({
                                                 <User className="h-3 w-3 shrink-0 text-[var(--role-primary)]" />
                                                 <span className="truncate">{studentName}</span>
                                               </button>
-                                              <p className="truncate text-[11px] text-[var(--ink-muted)]">
+                                              <p className="truncate text-xs text-[var(--ink-muted)]">
                                                 {stu.email}
                                               </p>
                                             </div>
@@ -2382,7 +2382,7 @@ export function TeacherWorkspace({
                                                 onClick={() =>
                                                   void handleToggleStudentParentCode(stu.studentId)
                                                 }
-                                                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition ${
+                                                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium transition ${
                                                   isCodeOpen
                                                     ? "border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
                                                     : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:border-[var(--role-border)] hover:text-[var(--role-soft-ink)]"
@@ -2401,7 +2401,7 @@ export function TeacherWorkspace({
                                                     email: stu.email,
                                                   })
                                                 }
-                                                className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50/70 px-2 py-1 text-[11px] font-medium text-amber-800 transition hover:bg-amber-100"
+                                                className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50/70 px-2 py-1 text-xs font-medium text-amber-800 transition hover:bg-amber-100"
                                               >
                                                 <KeyRound className="h-3 w-3" />
                                                 <span>{t.teacher.rosterResetPasswordBtn}</span>
@@ -2420,7 +2420,7 @@ export function TeacherWorkspace({
                                                     studentName,
                                                   )
                                                 }
-                                                className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-[var(--surface-card)] px-2 py-1 text-[11px] font-medium text-rose-600 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-45"
+                                                className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-[var(--surface-card)] px-2 py-1 text-xs font-medium text-rose-600 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-45"
                                               >
                                                 <UserMinus className="h-3 w-3" />
                                                 <span>{t.loop7.removeStudentBtn}</span>
@@ -2444,7 +2444,7 @@ export function TeacherWorkspace({
                                                       </code>
                                                       {typeof activeCode.maxUses === "number" &&
                                                         activeCode.maxUses > 1 && (
-                                                          <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 tabular-nums">
+                                                          <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-semibold text-emerald-700 tabular-nums">
                                                             {t.loop7.batchParentRemainingLabel
                                                               .replace(
                                                                 "{remaining}",
@@ -2459,7 +2459,7 @@ export function TeacherWorkspace({
                                                               )}
                                                           </span>
                                                         )}
-                                                      <span className="text-[11px] text-[var(--ink-muted)]">
+                                                      <span className="text-xs text-[var(--ink-muted)]">
                                                         {formatLocalDateTime(
                                                           activeCode.expiresAt,
                                                           locale,
@@ -2472,7 +2472,7 @@ export function TeacherWorkspace({
                                                       onClick={() =>
                                                         void handleGenerateParentCode(stu.studentId)
                                                       }
-                                                      className="inline-flex items-center gap-1 rounded-md border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--role-soft-ink)] hover:opacity-90 disabled:opacity-50"
+                                                      className="inline-flex items-center gap-1 rounded-md border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-0.5 text-xs font-medium text-[var(--role-soft-ink)] hover:opacity-90 disabled:opacity-50"
                                                     >
                                                       <RefreshCw
                                                         className={`h-3 w-3 ${isGenerating ? "animate-spin" : ""}`}
@@ -2489,7 +2489,7 @@ export function TeacherWorkspace({
                                                           `pcode-${stu.studentId}`,
                                                         )
                                                       }
-                                                      className="inline-flex items-center gap-1 rounded-md border border-[var(--surface-border)] px-2 py-1 text-[11px] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
+                                                      className="inline-flex items-center gap-1 rounded-md border border-[var(--surface-border)] px-2 py-1 text-xs text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
                                                     >
                                                       <Copy className="h-3 w-3" />
                                                       <span>
@@ -2510,7 +2510,7 @@ export function TeacherWorkspace({
                                                           `pinvite-${stu.studentId}`,
                                                         );
                                                       }}
-                                                      className="inline-flex items-center gap-1 rounded-md border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-1 text-[11px] font-medium text-[var(--role-soft-ink)] hover:opacity-90"
+                                                      className="inline-flex items-center gap-1 rounded-md border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-1 text-xs font-medium text-[var(--role-soft-ink)] hover:opacity-90"
                                                     >
                                                       <Copy className="h-3 w-3" />
                                                       <span>
@@ -2532,7 +2532,7 @@ export function TeacherWorkspace({
                                                     onClick={() =>
                                                       void handleGenerateParentCode(stu.studentId)
                                                     }
-                                                    className="inline-flex items-center gap-1 rounded-md bg-[var(--role-primary)] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
+                                                    className="inline-flex items-center gap-1 rounded-md bg-[var(--role-primary)] px-2.5 py-1 text-xs font-semibold text-white hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
                                                   >
                                                     {isGenerating && (
                                                       <Loader2 className="h-3 w-3 animate-spin" />
@@ -2555,12 +2555,12 @@ export function TeacherWorkspace({
                                       <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-800">
                                         <Clock className="h-3.5 w-3.5" />
                                         <span>{t.loop7.preInvitesTitle}</span>
-                                        <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800 tabular-nums">
+                                        <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-xs font-bold text-amber-800 tabular-nums">
                                           {preInvitesByClass[cls.id].length}
                                         </span>
                                       </div>
                                     </div>
-                                    <p className="text-[11px] text-[var(--ink-muted)]">
+                                    <p className="text-xs text-[var(--ink-muted)]">
                                       {t.loop7.preInvitesEmpty}
                                     </p>
                                     <div className="space-y-1.5">
@@ -2573,7 +2573,7 @@ export function TeacherWorkspace({
                                             <p className="truncate font-semibold text-[var(--ink-primary)]">
                                               {item.displayName || item.email}
                                             </p>
-                                            <p className="truncate text-[11px] text-[var(--ink-muted)]">
+                                            <p className="truncate text-xs text-[var(--ink-muted)]">
                                               {item.email}
                                             </p>
                                           </div>
@@ -2595,7 +2595,7 @@ export function TeacherWorkspace({
                                                   .replace("{link}", link);
                                                 handleCopyText(reminder, `pre-${item.id}`);
                                               }}
-                                              className="inline-flex items-center gap-1 rounded-md border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-[11px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
+                                              className="inline-flex items-center gap-1 rounded-md border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
                                             >
                                               <Copy className="h-3 w-3" />
                                               <span>
@@ -2608,7 +2608,7 @@ export function TeacherWorkspace({
                                               type="button"
                                               disabled={revokingPreInviteId === item.id}
                                               onClick={() => void handleRevokePreInvite(cls.id, item)}
-                                              className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-[var(--surface-card)] px-2 py-1 text-[11px] font-medium text-rose-600 hover:bg-rose-50 disabled:opacity-50"
+                                              className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-[var(--surface-card)] px-2 py-1 text-xs font-medium text-rose-600 hover:bg-rose-50 disabled:opacity-50"
                                             >
                                               <Trash2 className="h-3 w-3" />
                                               <span>{t.loop7.preInviteRevokeBtn}</span>
@@ -2986,7 +2986,7 @@ export function TeacherWorkspace({
                   <code className="mt-2 rounded-xl bg-[var(--role-soft)] px-4 py-2 font-mono text-2xl font-extrabold tracking-widest text-[var(--role-soft-ink)]">
                     {qrModalClass.code}
                   </code>
-                  <p className="mt-2 max-w-full truncate text-[11px] text-[var(--ink-muted)]">{joinUrl}</p>
+                  <p className="mt-2 max-w-full truncate text-xs text-[var(--ink-muted)]">{joinUrl}</p>
                   <div className="mt-4 flex flex-wrap justify-center gap-2">
                     <button
                       type="button"
@@ -3040,7 +3040,7 @@ export function TeacherWorkspace({
             </div>
 
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[11px] text-[var(--ink-muted)]">{t.loop7.csvUploadHint}</span>
+              <span className="text-xs text-[var(--ink-muted)]">{t.loop7.csvUploadHint}</span>
               <button
                 type="button"
                 onClick={handleDownloadCsvTemplate}
@@ -3076,7 +3076,7 @@ export function TeacherWorkspace({
                 {csvFileName ? csvFileName : t.loop7.csvUploadFileBtn}
               </p>
               {csvParsedPreview && (
-                <p className="text-[11px] text-[var(--ink-secondary)]">
+                <p className="text-xs text-[var(--ink-secondary)]">
                   {t.loop7.csvUploadParsedSummary
                     .replace("{total}", String(csvParsedPreview.totalRows))
                     .replace("{valid}", String(csvParsedPreview.items.length))
@@ -3109,7 +3109,7 @@ export function TeacherWorkspace({
                     setCsvParsedPreview(null);
                     setCsvDuplicateStrategy("warn");
                   }}
-                  className="text-[11px] font-medium text-[var(--role-primary)] hover:underline"
+                  className="text-xs font-medium text-[var(--role-primary)] hover:underline"
                 >
                   {t.common.dismiss}
                 </button>
@@ -3125,7 +3125,7 @@ export function TeacherWorkspace({
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   {csvWorkbook.sheets.length > 1 && (
                     <label className="space-y-1">
-                      <span className="block text-[11px] font-medium text-[var(--ink-secondary)]">
+                      <span className="block text-xs font-medium text-[var(--ink-secondary)]">
                         {t.loop7.rosterSheetLabel}
                       </span>
                       <select
@@ -3149,7 +3149,7 @@ export function TeacherWorkspace({
                   )}
 
                   <label className="space-y-1">
-                    <span className="block text-[11px] font-medium text-[var(--ink-secondary)]">
+                    <span className="block text-xs font-medium text-[var(--ink-secondary)]">
                       {t.loop7.rosterHeaderRowLabel}
                     </span>
                     <select
@@ -3179,7 +3179,7 @@ export function TeacherWorkspace({
                 </div>
 
                 <div>
-                  <p className="mb-1.5 text-[11px] font-semibold text-[var(--ink-primary)]">
+                  <p className="mb-1.5 text-xs font-semibold text-[var(--ink-primary)]">
                     {t.loop7.rosterColumnMappingTitle}
                   </p>
                   <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
@@ -3199,7 +3199,7 @@ export function TeacherWorkspace({
                       );
                       return (
                         <label key={field.key} className="space-y-1">
-                          <span className="block text-[10px] font-medium text-[var(--ink-secondary)]">
+                          <span className="block text-xs font-medium text-[var(--ink-secondary)]">
                             {field.label}
                           </span>
                           <select
@@ -3219,7 +3219,7 @@ export function TeacherWorkspace({
                                 csvDuplicateStrategy,
                               );
                             }}
-                            className="w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-[11px] text-[var(--ink-primary)]"
+                            className="w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-xs text-[var(--ink-primary)]"
                           >
                             <option value={-1}>{t.loop7.rosterColUnmapped}</option>
                             {Array.from({ length: colCount }, (_, colIdx) => (
@@ -3239,7 +3239,7 @@ export function TeacherWorkspace({
 
                 {csvParsedPreview.items.length > 0 && (
                   <div className="overflow-x-auto rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)]">
-                    <table className="w-full text-left text-[11px]">
+                    <table className="w-full text-left text-xs">
                       <thead className="border-b border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)]">
                         <tr>
                           <th className="px-2 py-1 font-medium">{t.loop7.rosterColName}</th>
@@ -3266,7 +3266,7 @@ export function TeacherWorkspace({
                   <div
                     role="alert"
                     data-testid="roster-duplicate-name-warning"
-                    className="rounded-lg border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] p-2.5 text-[11px] text-[var(--tone-warning-ink)]"
+                    className="rounded-lg border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] p-2.5 text-xs text-[var(--tone-warning-ink)]"
                   >
                     <p className="font-semibold">
                       {t.loop7.rosterDuplicateNameWarningTitle.replace(
@@ -3275,7 +3275,7 @@ export function TeacherWorkspace({
                       )}
                     </p>
                     <p className="mt-0.5 opacity-90">{t.loop7.rosterDuplicateNameWarningDesc}</p>
-                    <p className="mt-1 font-mono text-[10px]">
+                    <p className="mt-1 font-mono text-xs">
                       {csvParsedPreview.duplicateNameWarnings
                         .map((w) => `${w.displayName} (#${w.rows.join(", #")})`)
                         .join(" · ")}
@@ -3294,7 +3294,7 @@ export function TeacherWorkspace({
                             "skip",
                           );
                         }}
-                        className={`rounded-md border px-2.5 py-1 text-[11px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                        className={`rounded-md border px-2.5 py-1 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                           csvDuplicateStrategy === "skip"
                             ? "border-[var(--role-primary)] bg-[var(--role-primary)] text-white"
                             : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-primary)]"
@@ -3315,7 +3315,7 @@ export function TeacherWorkspace({
                             "create",
                           );
                         }}
-                        className={`rounded-md border px-2.5 py-1 text-[11px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                        className={`rounded-md border px-2.5 py-1 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                           csvDuplicateStrategy === "create"
                             ? "border-[var(--role-primary)] bg-[var(--role-primary)] text-white"
                             : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-primary)]"
@@ -3350,25 +3350,25 @@ export function TeacherWorkspace({
                     <p className="font-bold text-emerald-700 tabular-nums">
                       {csvResult.added.length}
                     </p>
-                    <p className="text-[11px] text-emerald-600">{t.loop7.csvResultEnrolled}</p>
+                    <p className="text-xs text-emerald-600">{t.loop7.csvResultEnrolled}</p>
                   </div>
                   <div className="rounded-lg bg-sky-50 p-2 text-center">
                     <p className="font-bold text-sky-700 tabular-nums">
                       {csvResult.alreadyEnrolled.length}
                     </p>
-                    <p className="text-[11px] text-sky-600">{t.loop7.csvResultAlready}</p>
+                    <p className="text-xs text-sky-600">{t.loop7.csvResultAlready}</p>
                   </div>
                   <div className="rounded-lg bg-amber-50 p-2 text-center">
                     <p className="font-bold text-amber-700 tabular-nums">
                       {(csvResult.preInvited ?? []).length}
                     </p>
-                    <p className="text-[11px] text-amber-700">{t.loop7.csvResultPreInvited}</p>
+                    <p className="text-xs text-amber-700">{t.loop7.csvResultPreInvited}</p>
                   </div>
                   <div className="rounded-lg bg-rose-50 p-2 text-center">
                     <p className="font-bold text-rose-700 tabular-nums">
                       {(csvResult.errors ?? []).length}
                     </p>
-                    <p className="text-[11px] text-rose-600">{t.loop7.csvResultErrors}</p>
+                    <p className="text-xs text-rose-600">{t.loop7.csvResultErrors}</p>
                   </div>
                 </div>
 
@@ -3397,7 +3397,7 @@ export function TeacherWorkspace({
                             .join("\n");
                           handleCopyText(text, "csv-errors");
                         }}
-                        className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-[var(--surface-card)] px-2 py-0.5 text-[11px] font-medium text-rose-700 hover:bg-rose-50"
+                        className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-[var(--surface-card)] px-2 py-0.5 text-xs font-medium text-rose-700 hover:bg-rose-50"
                       >
                         <Copy className="h-3 w-3" />
                         <span>
@@ -3408,7 +3408,7 @@ export function TeacherWorkspace({
                       </button>
                     </div>
                     {csvErrorExpanded && (
-                      <ul className="mt-2 max-h-36 space-y-1 overflow-y-auto font-mono text-[11px] text-rose-800">
+                      <ul className="mt-2 max-h-36 space-y-1 overflow-y-auto font-mono text-xs text-rose-800">
                         {(csvResult.errors ?? []).map((err, idx) => (
                           <li key={`${err.row}-${err.email}-${idx}`}>
                             #{err.row} · {err.email || "(empty)"} — {err.reason}
@@ -3577,7 +3577,7 @@ export function TeacherWorkspace({
                             </svg>
                           </div>
                           <div className="min-w-0 flex-1 space-y-1 text-xs">
-                            <p className="text-[11px] font-medium text-[var(--ink-muted)]">
+                            <p className="text-xs font-medium text-[var(--ink-muted)]">
                               {batchParentData.className}
                             </p>
                             <div className="flex items-center gap-1.5">
@@ -3585,7 +3585,7 @@ export function TeacherWorkspace({
                                 {studentDisplay}
                               </p>
                               {item.accountStatus === "unclaimed" && (
-                                <span className="shrink-0 rounded-full border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--tone-warning-ink)] print:hidden">
+                                <span className="shrink-0 rounded-full border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-1.5 py-0.5 text-xs font-medium text-[var(--tone-warning-ink)] print:hidden">
                                   {t.loop7.rosterUnclaimedBadge}
                                 </span>
                               )}
@@ -3593,16 +3593,16 @@ export function TeacherWorkspace({
                             <code className="inline-block rounded-md bg-[var(--role-soft)] px-2 py-0.5 font-mono text-sm font-extrabold tracking-wider text-[var(--role-soft-ink)]">
                               {item.code}
                             </code>
-                            <p className="text-[11px] text-[var(--ink-secondary)]">
+                            <p className="text-xs text-[var(--ink-secondary)]">
                               {t.loop7.batchParentRemainingLabel
                                 .replace("{remaining}", String(item.remainingUses))
                                 .replace("{max}", String(item.maxUses))}
                             </p>
-                            <p className="text-[10px] text-[var(--ink-muted)]">
+                            <p className="text-xs text-[var(--ink-muted)]">
                               {t.loop7.batchParentExpiresLabel}:{" "}
                               {formatLocalDateTime(item.expiresAt, locale)}
                             </p>
-                            <p className="text-[10px] text-[var(--ink-muted)]">
+                            <p className="text-xs text-[var(--ink-muted)]">
                               {t.loop7.batchParentCardHint}
                             </p>
                           </div>

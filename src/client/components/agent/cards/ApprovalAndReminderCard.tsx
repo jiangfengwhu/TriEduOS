@@ -173,7 +173,7 @@ export default function ApprovalAndReminderCard({
             {card.title || t.agent.cardApprovalTitle}
           </h4>
         </div>
-        <span className="shrink-0 rounded-full bg-[var(--role-soft)] px-2 py-0.5 text-[10px] font-medium text-[var(--role-soft-ink)]">
+        <span className="shrink-0 rounded-full bg-[var(--role-soft)] px-2 py-0.5 text-xs font-medium text-[var(--role-soft-ink)]">
           {t.agent.cardApprovalSummaryBadge
             .replace("{leaves}", String(leaves.length))
             .replace("{announcements}", String(announcements.length))}
@@ -186,7 +186,7 @@ export default function ApprovalAndReminderCard({
 
       {leaves.length > 0 && (
         <div className="mt-2 space-y-1.5 border-t border-[var(--surface-border)] pt-2">
-          <p className="text-[10px] font-semibold text-[var(--ink-muted)]">
+          <p className="text-xs font-semibold text-[var(--ink-muted)]">
             {t.agent.cardApprovalLeavesHeading}
           </p>
           {visibleLeaves.map((lv) => {
@@ -202,7 +202,7 @@ export default function ApprovalAndReminderCard({
             return (
               <div
                 key={lv.requestId}
-                className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] p-2 text-[11px]"
+                className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] p-2 text-xs"
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="min-w-0 truncate font-semibold text-[var(--ink-primary)]">
@@ -211,7 +211,7 @@ export default function ApprovalAndReminderCard({
                       : `${lv.studentName || lv.requestId}（${leaveTypeLabel}）`}
                   </span>
                   <span
-                    className={`shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${
+                    className={`shrink-0 rounded-full border px-1.5 py-0.5 text-xs font-medium ${
                       isPending
                         ? "border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]"
                         : lv.status === "approved"
@@ -222,7 +222,7 @@ export default function ApprovalAndReminderCard({
                     {statusLabel}
                   </span>
                 </div>
-                <p className="mt-0.5 break-words text-[10px] text-[var(--ink-secondary)]">
+                <p className="mt-0.5 break-words text-xs text-[var(--ink-secondary)]">
                   {lv.startDate} ~ {lv.endDate}
                   {lv.reason ? ` · ${lv.reason}` : ""}
                 </p>
@@ -243,7 +243,7 @@ export default function ApprovalAndReminderCard({
             <button
               type="button"
               onClick={() => setShowAllLeaves((v) => !v)}
-              className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--role-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              className="inline-flex items-center gap-1 text-xs font-medium text-[var(--role-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
             >
               {showAllLeaves ? (
                 <>
@@ -265,7 +265,7 @@ export default function ApprovalAndReminderCard({
 
       {announcements.length > 0 && (
         <div className="mt-2 space-y-1.5 border-t border-[var(--surface-border)] pt-2">
-          <p className="inline-flex items-center gap-1 text-[10px] font-semibold text-[var(--ink-muted)]">
+          <p className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--ink-muted)]">
             <BellRing className="h-3 w-3" aria-hidden="true" />
             <span>{t.agent.cardApprovalAnnouncementsHeading}</span>
           </p>
@@ -277,7 +277,7 @@ export default function ApprovalAndReminderCard({
             return (
               <div
                 key={ann.announcementId}
-                className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] p-2 text-[11px]"
+                className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] p-2 text-xs"
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="min-w-0 truncate font-semibold text-[var(--ink-primary)]">
@@ -285,12 +285,12 @@ export default function ApprovalAndReminderCard({
                   </span>
                   <div className="flex shrink-0 items-center gap-1">
                     {ann.reminded && (
-                      <span className="rounded-full border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--tone-info-ink)]">
+                      <span className="rounded-full border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] px-1.5 py-0.5 text-xs font-medium text-[var(--tone-info-ink)]">
                         {t.agent.cardApprovalRemindedBadge}
                       </span>
                     )}
                     <span
-                      className={`rounded-full border px-1.5 py-0.5 text-[10px] font-medium tabular-nums ${
+                      className={`rounded-full border px-1.5 py-0.5 text-xs font-medium tabular-nums ${
                         unread > 0
                           ? "border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]"
                           : "border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
@@ -325,7 +325,7 @@ export default function ApprovalAndReminderCard({
             <button
               type="button"
               onClick={() => setShowAllAnns((v) => !v)}
-              className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--role-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              className="inline-flex items-center gap-1 text-xs font-medium text-[var(--role-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
             >
               {showAllAnns ? (
                 <>
@@ -349,7 +349,7 @@ export default function ApprovalAndReminderCard({
       )}
 
       {truncated && (
-        <p className="mt-2 text-[10px] text-[var(--ink-muted)]">
+        <p className="mt-2 text-xs text-[var(--ink-muted)]">
           {t.agent.cardApprovalTruncatedHint}
         </p>
       )}

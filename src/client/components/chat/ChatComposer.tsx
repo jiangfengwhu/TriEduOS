@@ -336,7 +336,7 @@ export function ChatComposer({
                 <p className="truncate text-xs font-medium text-[var(--ink-primary)]">
                   {att.name}
                 </p>
-                <p className="text-[10px] text-[var(--ink-muted)]">
+                <p className="text-xs text-[var(--ink-muted)]">
                   {formatAttachmentSize(att.sizeBytes)}
                 </p>
               </div>
@@ -482,7 +482,7 @@ export function ChatComposer({
         </div>
       </div>
 
-      {hintText && <p className="mt-1.5 text-[11px] text-[var(--ink-muted)]">{hintText}</p>}
+      {hintText && <p className="mt-1.5 text-xs text-[var(--ink-muted)]">{hintText}</p>}
     </form>
   );
 }

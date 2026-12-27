@@ -86,7 +86,7 @@ export default function TimetableConflictPreviewCard({
           </h4>
         </div>
         <span
-          className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium ${
+          className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-medium ${
             conflictCount > 0
               ? "border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)]"
               : "border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
@@ -111,13 +111,13 @@ export default function TimetableConflictPreviewCard({
 
       {flatConflicts.length > 0 && (
         <div className="mt-2 space-y-1 rounded-lg border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] p-2">
-          <p className="text-[11px] font-semibold text-[var(--tone-danger-ink)]">
+          <p className="text-xs font-semibold text-[var(--tone-danger-ink)]">
             {t.agent.cardTimetableConflictDetails}
           </p>
           {visibleConflicts.map((c, idx) => (
             <div
               key={`${c.type}-${c.dayOfWeek}-${idx}`}
-              className="flex items-start justify-between gap-2 text-[11px] text-[var(--tone-danger-ink)]"
+              className="flex items-start justify-between gap-2 text-xs text-[var(--tone-danger-ink)]"
             >
               <span className="min-w-0 flex-1 break-words">
                 [{conflictTypeLabels[c.type ?? ""] || c.type}]{" "}
@@ -130,7 +130,7 @@ export default function TimetableConflictPreviewCard({
             <button
               type="button"
               onClick={() => setShowAllConflicts((v) => !v)}
-              className="inline-flex items-center gap-1 pt-0.5 text-[10px] font-semibold text-[var(--tone-danger-ink)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              className="inline-flex items-center gap-1 pt-0.5 text-xs font-semibold text-[var(--tone-danger-ink)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
             >
               {showAllConflicts ? (
                 <>
@@ -157,14 +157,14 @@ export default function TimetableConflictPreviewCard({
         <div className="mt-2 space-y-1.5 border-t border-[var(--surface-border)] pt-2">
           {visibleDays.map((group) => (
             <div key={group.dayOfWeek} className="space-y-1">
-              <p className="text-[10px] font-semibold text-[var(--ink-muted)]">
+              <p className="text-xs font-semibold text-[var(--ink-muted)]">
                 {dayLabels[group.dayOfWeek] || group.dayOfWeek}
               </p>
               <div className="space-y-1">
                 {(group.slots ?? []).slice(0, showAllDays ? undefined : 4).map((slot, sIdx) => (
                   <div
                     key={slot.id || `${group.dayOfWeek}-${sIdx}`}
-                    className={`flex items-center justify-between gap-2 rounded-lg border px-2 py-1 text-[11px] ${
+                    className={`flex items-center justify-between gap-2 rounded-lg border px-2 py-1 text-xs ${
                       slot.hasConflict
                         ? "border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)]"
                         : "border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-primary)]"
@@ -173,7 +173,7 @@ export default function TimetableConflictPreviewCard({
                     <span className="min-w-0 truncate font-medium">
                       {slot.startTime}-{slot.endTime} {slot.subject}
                     </span>
-                    <span className="shrink-0 text-[10px] text-[var(--ink-muted)]">
+                    <span className="shrink-0 text-xs text-[var(--ink-muted)]">
                       {[slot.teacherName, slot.room].filter(Boolean).join(" · ")}
                     </span>
                   </div>
@@ -185,7 +185,7 @@ export default function TimetableConflictPreviewCard({
             <button
               type="button"
               onClick={() => setShowAllDays((v) => !v)}
-              className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--role-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              className="inline-flex items-center gap-1 text-xs font-medium text-[var(--role-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
             >
               {showAllDays ? (
                 <>
@@ -204,7 +204,7 @@ export default function TimetableConflictPreviewCard({
       )}
 
       {truncated && (
-        <p className="mt-2 text-[10px] text-[var(--ink-muted)]">
+        <p className="mt-2 text-xs text-[var(--ink-muted)]">
           {t.agent.cardTimetableTruncatedHint}
         </p>
       )}

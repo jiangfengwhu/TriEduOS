@@ -68,7 +68,7 @@ export function AgentContextCapsule({
         >
           <Layers className="h-3.5 w-3.5 shrink-0 text-[var(--role-primary)]" />
           <span className="truncate">{t.agent.contextCapsuleTitle}</span>
-          <span className="rounded-full bg-[var(--role-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--role-soft-ink)] tabular-nums">
+          <span className="rounded-full bg-[var(--role-soft)] px-2 py-0.5 text-xs font-semibold text-[var(--role-soft-ink)] tabular-nums">
             {t.agent.contextAttachedCount.replace("{count}", String(attachedCount + 1))}
           </span>
           {expanded ? (
@@ -87,7 +87,7 @@ export function AgentContextCapsule({
               aria-label={isEn ? "Attach entity to context" : "检索并附加跨页实体"}
               title={isEn ? "Search & attach entity (@)" : "检索并附加跨页实体（@）"}
               data-testid="agent-context-add-entity-btn"
-              className={`inline-flex shrink-0 items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+              className={`inline-flex shrink-0 items-center gap-1 rounded-lg border px-2 py-0.5 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                 entityPickerOpen
                   ? "border-[var(--role-primary)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
                   : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] hover:text-[var(--role-soft-ink)]"
@@ -103,7 +103,7 @@ export function AgentContextCapsule({
               type="button"
               onClick={onRestoreAll}
               data-testid="agent-context-restore-all"
-              className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-medium text-[var(--role-primary)] transition hover:bg-[var(--role-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-0.5 text-xs font-medium text-[var(--role-primary)] transition hover:bg-[var(--role-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
             >
               <RotateCcw className="h-3 w-3" />
               <span>{t.agent.contextRestoreAllBtn}</span>
@@ -117,7 +117,7 @@ export function AgentContextCapsule({
           {/* Active Page Pill (always attached) */}
           <span
             data-testid="agent-context-page-pill"
-            className="inline-flex items-center gap-1 rounded-full border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+            className="inline-flex items-center gap-1 rounded-full border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-0.5 text-xs font-medium text-[var(--ink-secondary)]"
           >
             <Sparkles className="h-3 w-3 text-[var(--role-primary)]" />
             <span>
@@ -129,7 +129,7 @@ export function AgentContextCapsule({
           {context.classId && (
             <span
               data-testid="agent-context-class-pill"
-              className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--tone-info-ink)]"
+              className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] px-2.5 py-0.5 text-xs font-semibold text-[var(--tone-info-ink)]"
             >
               <School className="h-3 w-3 shrink-0" />
               <span className="max-w-[160px] truncate">
@@ -151,7 +151,7 @@ export function AgentContextCapsule({
           {context.studentId && (
             <span
               data-testid="agent-context-child-pill"
-              className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--tone-warning-ink)]"
+              className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2.5 py-0.5 text-xs font-semibold text-[var(--tone-warning-ink)]"
             >
               <UserCheck className="h-3 w-3 shrink-0" />
               <span className="max-w-[160px] truncate">
@@ -179,7 +179,7 @@ export function AgentContextCapsule({
                 key={key}
                 data-testid={`agent-context-entity-${ent.type}`}
                 data-manual-attached={isManual ? "true" : "false"}
-                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition ${
+                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-medium transition ${
                   isFocused
                     ? "border-[var(--role-primary)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
                     : isManual
@@ -202,7 +202,7 @@ export function AgentContextCapsule({
                   {ent.label}
                 </button>
                 {isFocused && (
-                  <span className="rounded bg-[var(--role-primary)] px-1 py-0.2 text-[9px] font-bold text-[var(--role-primary-ink)]">
+                  <span className="rounded bg-[var(--role-primary)] px-1 py-0.2 text-xs font-bold text-[var(--role-primary-ink)]">
                     {t.agent.contextFocusedBadge}
                   </span>
                 )}
@@ -220,7 +220,7 @@ export function AgentContextCapsule({
           })}
 
           {attachedCount === 0 && allEntities.length === 0 && (
-            <span className="text-[11px] text-[var(--ink-muted)]">{t.agent.contextEmpty}</span>
+            <span className="text-xs text-[var(--ink-muted)]">{t.agent.contextEmpty}</span>
           )}
         </div>
       )}
