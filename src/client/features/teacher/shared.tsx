@@ -136,7 +136,7 @@ export function ClassContextBar({
         </div>
         {classes.length > 0 ? (
           <Select value={currentClass?.id ?? ""} onValueChange={onSelectClassId}>
-            <SelectTrigger className="w-56" aria-label="切换当前授课班级">
+            <SelectTrigger className="w-full sm:w-auto sm:min-w-64 sm:max-w-sm" aria-label="切换当前授课班级">
               <SelectValue placeholder="选择班级" />
             </SelectTrigger>
             <SelectContent>

@@ -167,10 +167,10 @@ export function StudentScheduleNoticesView({
       {/* 顶部纸眉 */}
       <Paper stock="paper" rules="ruled" seed="student-schedule-header" className="p-6">
         <div className="space-y-1">
-          <h1 className="flex items-center gap-2 font-hand text-2xl font-bold text-ink">
+          <h2 className="flex items-center gap-2 font-hand text-2xl font-bold text-ink">
             <CalendarDays className="size-5 text-ink-you" />
             <span>五日周课表、班级公告与鼓励墙</span>
-          </h1>
+          </h2>
           <p className="text-sm text-ink-muted">
             查看每日课程与临时调代课印章，统一确认班级公告已读回执并回顾老师与家长的正向鼓励
           </p>

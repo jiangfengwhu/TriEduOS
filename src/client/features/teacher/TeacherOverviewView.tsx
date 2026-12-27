@@ -493,8 +493,15 @@ export function TeacherOverviewView({
 
         {/* 最近作业进度活页纸 */}
         <div className="lg:col-span-5">
-          <Paper stock="paper" rules="ruled" fastener="clip" seed="ov-recent-assignments" className="p-5">
-            <div className="mb-4 flex items-center justify-between gap-2">
+          <Paper
+            stock="paper"
+            rules="ruled"
+            fastener="clip"
+            fastenerClassName="right-3 sm:right-4"
+            seed="ov-recent-assignments"
+            className="p-5"
+          >
+            <div className="mb-4 flex items-center justify-between gap-2 pr-10 sm:pr-12">
               <div>
                 <h3 className="font-hand text-lg font-bold text-ink">最近作业进度活页</h3>
                 <p className="text-xs text-ink-muted">点击任意作业直接进入分屏红笔批改</p>

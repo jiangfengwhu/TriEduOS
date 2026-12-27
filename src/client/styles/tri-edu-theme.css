@@ -110,6 +110,135 @@
   --sidebar-ring: var(--ll-focus);
 }
 
+/* ==========================================================================
+ * Tri-Role Mineral Theme Tokens (Light Warm Paper + Dark Warm Charcoal)
+ * - Teacher: Deep Sea Blue / Slate Gray Teaching Cockpit (WCAG 2.1 AA >= 4.5:1)
+ * - Student: Fresh Jade / Mineral Emerald Focus Space (WCAG 2.1 AA >= 4.5:1)
+ * - Parent:  Warm Terracotta / Soft Amber Companion Journal (WCAG 2.1 AA >= 4.5:1)
+ * ========================================================================== */
+
+[data-role="teacher"]:not(html) {
+  --ll-desk: #a3b6c6;
+  --ll-desk-deep: #8ca2b5;
+  --ll-pad: #eff3f7;
+  --ll-pad-rule: #9fb3c8;
+  --ll-marker: #2b5486;
+  --ll-focus: #234775;
+  --background: var(--ll-desk);
+  --primary: var(--ll-marker);
+  --primary-foreground: #f8f5ee;
+  --ring: var(--ll-focus);
+  --sidebar: var(--ll-pad);
+  --sidebar-primary: var(--ll-marker);
+  --sidebar-primary-foreground: #f8f5ee;
+  --sidebar-accent: #dce6f1;
+  --sidebar-border: var(--ll-pad-rule);
+  --sidebar-ring: var(--ll-focus);
+}
+
+[data-role="student"]:not(html) {
+  --ll-desk: #9ec4b4;
+  --ll-desk-deep: #85ae9d;
+  --ll-pad: #eef5ef;
+  --ll-pad-rule: #9ac0a8;
+  --ll-marker: #286b47;
+  --ll-focus: #225e3e;
+  --background: var(--ll-desk);
+  --primary: var(--ll-marker);
+  --primary-foreground: #f8f5ee;
+  --ring: var(--ll-focus);
+  --sidebar: var(--ll-pad);
+  --sidebar-primary: var(--ll-marker);
+  --sidebar-primary-foreground: #f8f5ee;
+  --sidebar-accent: #d9ecdf;
+  --sidebar-border: var(--ll-pad-rule);
+  --sidebar-ring: var(--ll-focus);
+}
+
+[data-role="parent"]:not(html) {
+  --ll-desk: #cbb7a0;
+  --ll-desk-deep: #b69f86;
+  --ll-pad: #f9f1e4;
+  --ll-pad-rule: #d0b596;
+  --ll-marker: #a34c24;
+  --ll-focus: #8f401d;
+  --background: var(--ll-desk);
+  --primary: var(--ll-marker);
+  --primary-foreground: #fbf8f1;
+  --ring: var(--ll-focus);
+  --sidebar: var(--ll-pad);
+  --sidebar-primary: var(--ll-marker);
+  --sidebar-primary-foreground: #fbf8f1;
+  --sidebar-accent: #f1e1ca;
+  --sidebar-border: var(--ll-pad-rule);
+  --sidebar-ring: var(--ll-focus);
+}
+
+[data-theme="dark"] [data-role="teacher"],
+.dark [data-role="teacher"] {
+  --ll-desk: #141a21;
+  --ll-desk-deep: #0e1319;
+  --ll-pad: #1c222a;
+  --ll-pad-rule: #3a4a5e;
+  --ll-marker: #7db4f0;
+  --ll-focus: #8ec0ff;
+  --background: var(--ll-desk);
+  --primary: var(--ll-marker);
+  --primary-foreground: #121820;
+  --ring: var(--ll-focus);
+  --sidebar: var(--ll-pad);
+  --sidebar-primary: var(--ll-marker);
+  --sidebar-primary-foreground: #121820;
+  --sidebar-accent: #253344;
+  --sidebar-border: var(--ll-pad-rule);
+  --sidebar-ring: var(--ll-focus);
+}
+
+[data-theme="dark"] [data-role="student"],
+.dark [data-role="student"] {
+  --ll-desk: #141d19;
+  --ll-desk-deep: #0e1512;
+  --ll-pad: #1b2520;
+  --ll-pad-rule: #385244;
+  --ll-marker: #6fd095;
+  --ll-focus: #7dd194;
+  --background: var(--ll-desk);
+  --primary: var(--ll-marker);
+  --primary-foreground: #101c15;
+  --ring: var(--ll-focus);
+  --sidebar: var(--ll-pad);
+  --sidebar-primary: var(--ll-marker);
+  --sidebar-primary-foreground: #101c15;
+  --sidebar-accent: #23382c;
+  --sidebar-border: var(--ll-pad-rule);
+  --sidebar-ring: var(--ll-focus);
+}
+
+[data-theme="dark"] [data-role="parent"],
+.dark [data-role="parent"] {
+  --ll-desk: #1e1815;
+  --ll-desk-deep: #16110f;
+  --ll-pad: #27201b;
+  --ll-pad-rule: #574538;
+  --ll-marker: #ee9666;
+  --ll-focus: #f3a179;
+  --background: var(--ll-desk);
+  --primary: var(--ll-marker);
+  --primary-foreground: #1c1511;
+  --ring: var(--ll-focus);
+  --sidebar: var(--ll-pad);
+  --sidebar-primary: var(--ll-marker);
+  --sidebar-primary-foreground: #1c1511;
+  --sidebar-accent: #3a2d24;
+  --sidebar-border: var(--ll-pad-rule);
+  --sidebar-ring: var(--ll-focus);
+}
+
+/* Non-blocking paper-surface bottom fade cue for scrollable CommandList */
+.ll-command-scroll-fade {
+  background: linear-gradient(to bottom, transparent, var(--ll-paper));
+}
+
 /* Dedicated white paper surface exclusively for PDF textbook page rendering */
 .pdf-page-surface {
   background-color: #ffffff;

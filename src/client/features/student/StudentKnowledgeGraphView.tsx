@@ -188,9 +188,9 @@ export function StudentKnowledgeGraphView({
                 学科知识掌握与前置依赖诊断
               </h2>
             ) : (
-              <h1 className="font-hand text-2xl font-bold text-ink">
+              <h2 className="font-hand text-2xl font-bold text-ink">
                 方格纸知识图谱与学习成长档案
-              </h1>
+              </h2>
             )}
             <p className="text-sm text-ink-muted">
               点击任意知识点卡片，即可查看前置基础、关联错题并一键唤起苏格拉底启发辅导

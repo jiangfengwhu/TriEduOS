@@ -427,14 +427,21 @@ export function StudentTutorView({
       ) : null}
 
       {/* 顶部纸眉与学科上下文 */}
-      <Paper stock="paper" rules="ruled" fastener="clip" seed="student-tutor-header" className="space-y-3 p-4 sm:p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+      <Paper
+        stock="paper"
+        rules="ruled"
+        fastener="clip"
+        fastenerClassName="right-3 sm:right-4"
+        seed="student-tutor-header"
+        className="space-y-3 p-4 sm:p-5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3 pr-10 sm:pr-12">
           {variant === "page" ? (
             <div className="space-y-1">
-              <h1 className="flex items-center gap-2 font-hand text-xl font-bold text-ink sm:text-2xl">
+              <h2 className="flex items-center gap-2 font-hand text-xl font-bold text-ink sm:text-2xl">
                 <Sparkles className="size-5 text-marker" />
                 <span>苏格拉底启发式 AI 助教</span>
-              </h1>
+              </h2>
               <p className="text-xs text-ink-muted sm:text-sm">
                 绝不直接剧透答案，用分步提问带你亲手推导出结论
               </p>

@@ -152,10 +152,11 @@ export function StudentOverviewView({
         stock="paper"
         rules="ruled"
         fastener="clip"
+        fastenerClassName="right-3 sm:right-4"
         seed="student-overview-header"
         className="p-6 sm:p-7"
       >
-        <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="flex flex-wrap items-start justify-between gap-4 pr-10 sm:pr-12">
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2 text-xs text-ink-muted">
               <span>{schoolName}</span>
@@ -167,9 +168,9 @@ export function StudentOverviewView({
                 </Badge>
               ) : null}
             </div>
-            <h1 className="font-hand text-2xl font-bold text-ink sm:text-3xl">
+            <h2 className="font-hand text-2xl font-bold text-ink sm:text-3xl">
               {studentName}，翻开今天的活页本吧
-            </h1>
+            </h2>
             <p className="max-w-2xl text-sm leading-relaxed text-ink-soft">
               先清点今天的待办便签，再专心完成一份活页作业或翻转几道错题卡片，学习节奏由你掌握。
             </p>

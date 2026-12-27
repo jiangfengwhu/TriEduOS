@@ -61,7 +61,7 @@ export interface StampGen {
   shape: 'rect' | 'round' | 'burst' | 'void'
   sub?: string
   ring?: string
-  ink?: 'red' | 'ink-you' | 'green' | 'ink'
+  ink?: 'red' | 'ink-you' | 'green' | 'ink' | 'marker'
   w?: number
   h?: number
   tilt?: number
