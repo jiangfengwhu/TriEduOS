@@ -901,36 +901,48 @@ func (g *AIGovernor) middleware(endpoint string, asyncHandoff bool) gin.HandlerF
 		}
 
 		// 2. Daily Platform Token Quota Check (request-level and school-level BYOK requests are exempt).
-		// Prefer lightweight X-AI-BYOK header declaration to avoid buffering multi-MB payloads;
-		// for routes that do not consume request-body apiKey (e.g. agent.action.confirm), disable
-		// request-level BYOK exemption and only honor school-level BYOK. Whenever request-level BYOK
-		// (header or body) exempts a non-school-BYOK request, mark context with ai.WithRequireBYOK so
-		// downstream ai.Registry rejects empty apiKey instead of falling back to platform keys.
-		hasSchoolBYOK := schoolID != "" && g.hasSchoolBYOK(c.Request.Context(), schoolID)
-		hasRequestBYOK := false
-		if !hasSchoolBYOK && !endpointDisablesRequestBYOK(endpoint) {
-			hasRequestBYOK = requestHasBYOKHeader(c) || requestHasBYOKKey(c)
-		}
-		isBYOK := hasSchoolBYOK || hasRequestBYOK
-		if hasRequestBYOK && !hasSchoolBYOK && c.Request != nil {
-			c.Request = c.Request.WithContext(ai.WithRequireBYOK(c.Request.Context()))
-		}
-		if !isBYOK && policy != nil && policy.Enabled && policy.DailyTokenLimit > 0 && g.quotaProvider != nil && schoolID != "" {
-			usedTokens, err := g.getDailyPlatformTokens(c.Request.Context(), schoolID, policy.Role, g.now())
-			if err != nil {
-				slog.WarnContext(c.Request.Context(), "ai_daily_usage_lookup_failed",
-					slog.String("school_id", schoolID),
-					slog.String("error", err.Error()),
-				)
-			} else if usedTokens >= policy.DailyTokenLimit {
-				retryAfter := secondsUntilNextUTCDay(g.now())
-				g.abortTooManyRequests(
-					c,
-					"AI_DAILY_QUOTA_EXCEEDED",
-					retryAfter,
-					"当前学校或角色今日平台 AI Token 配额已用尽，请明日再试或在设置中配置自有 API Key（BYOK）。",
-				)
-				return
+		// Short-circuit body peeking unless a daily token quota is active AND exhausted, and the
+		// endpoint permits request-level BYOK. Prefer lightweight cached school-BYOK and zero-alloc
+		// X-AI-BYOK header checks first. Whenever request-level BYOK (header or fallback body scan)
+		// exempts a non-school-BYOK request, mark context with ai.WithRequireBYOK so downstream
+		// ai.Registry rejects empty apiKey instead of falling back to platform keys.
+		quotaActive := policy != nil && policy.Enabled && policy.DailyTokenLimit > 0 && g.quotaProvider != nil && schoolID != ""
+		allowRequestBYOK := !endpointDisablesRequestBYOK(endpoint)
+		if !quotaActive {
+			if allowRequestBYOK && requestHasBYOKHeader(c) && !(schoolID != "" && g.hasSchoolBYOK(c.Request.Context(), schoolID)) && c.Request != nil {
+				c.Request = c.Request.WithContext(ai.WithRequireBYOK(c.Request.Context()))
+			}
+		} else {
+			hasSchoolBYOK := g.hasSchoolBYOK(c.Request.Context(), schoolID)
+			if !hasSchoolBYOK {
+				if allowRequestBYOK && requestHasBYOKHeader(c) {
+					if c.Request != nil {
+						c.Request = c.Request.WithContext(ai.WithRequireBYOK(c.Request.Context()))
+					}
+				} else {
+					usedTokens, err := g.getDailyPlatformTokens(c.Request.Context(), schoolID, policy.Role, g.now())
+					if err != nil {
+						slog.WarnContext(c.Request.Context(), "ai_daily_usage_lookup_failed",
+							slog.String("school_id", schoolID),
+							slog.String("error", err.Error()),
+						)
+					} else if usedTokens >= policy.DailyTokenLimit {
+						if allowRequestBYOK && requestHasBYOKKey(c) {
+							if c.Request != nil {
+								c.Request = c.Request.WithContext(ai.WithRequireBYOK(c.Request.Context()))
+							}
+						} else {
+							retryAfter := secondsUntilNextUTCDay(g.now())
+							g.abortTooManyRequests(
+								c,
+								"AI_DAILY_QUOTA_EXCEEDED",
+								retryAfter,
+								"当前学校或角色今日平台 AI Token 配额已用尽，请明日再试或在设置中配置自有 API Key（BYOK）。",
+							)
+							return
+						}
+					}
+				}
 			}
 		}
 
@@ -1096,14 +1108,59 @@ func requestHasBYOKHeader(c *gin.Context) bool {
 	return v == "1" || v == "true"
 }
 
+// bodyReadCloser wraps a restored io.Reader while delegating Close to the original request body.
+type bodyReadCloser struct {
+	io.Reader
+	io.Closer
+}
+
+// readBoundedBody reads at most maxBytes+1 bytes from r. When contentLength is known and within
+// maxBytes, it preallocates exact capacity (+1 sentinel byte) to avoid io.ReadAll doubling allocations.
+func readBoundedBody(r io.Reader, contentLength, maxBytes int64) ([]byte, bool, error) {
+	limit := maxBytes + 1
+	if contentLength > 0 && contentLength <= maxBytes {
+		buf := make([]byte, 0, contentLength+1)
+		lr := io.LimitReader(r, limit)
+		for {
+			if len(buf) == cap(buf) {
+				nextCap := min(int64(cap(buf))*2, limit)
+				if nextCap <= int64(cap(buf)) {
+					break
+				}
+				grown := make([]byte, len(buf), nextCap)
+				copy(grown, buf)
+				buf = grown
+			}
+			n, err := lr.Read(buf[len(buf):cap(buf)])
+			buf = buf[:len(buf)+n]
+			if err != nil {
+				if err == io.EOF {
+					return buf, int64(len(buf)) > maxBytes, nil
+				}
+				return buf, false, err
+			}
+		}
+		return buf, int64(len(buf)) > maxBytes, nil
+	}
+
+	raw, err := io.ReadAll(io.LimitReader(r, limit))
+	if err != nil {
+		return raw, false, err
+	}
+	return raw, int64(len(raw)) > maxBytes, nil
+}
+
 // requestHasBYOKKey scans up to defaultGovernancePeekBytes (10 MiB, matching LargePayloadMaxJSONBodyBytes)
-// of a JSON or multipart/form-data request body (restoring c.Request.Body losslessly for downstream handlers)
-// and returns true when a non-empty caller-supplied "apiKey" field is present.
+// of a JSON or multipart/form-data request body (restoring c.Request.Body losslessly with its original
+// io.Closer for downstream handlers) and returns true when a non-empty caller-supplied "apiKey" field is present.
 func requestHasBYOKKey(c *gin.Context) bool {
 	if requestHasBYOKHeader(c) {
 		return true
 	}
 	if c == nil || c.Request == nil || c.Request.Body == nil {
+		return false
+	}
+	if c.Request.ContentLength == 0 || c.Request.ContentLength > defaultGovernancePeekBytes {
 		return false
 	}
 	rawCT := c.GetHeader("Content-Type")
@@ -1113,15 +1170,28 @@ func requestHasBYOKKey(c *gin.Context) bool {
 	if !isJSON && !isMultipart {
 		return false
 	}
-	raw, err := io.ReadAll(io.LimitReader(c.Request.Body, defaultGovernancePeekBytes+1))
+	origBody := c.Request.Body
+	raw, exceeded, err := readBoundedBody(origBody, c.Request.ContentLength, defaultGovernancePeekBytes)
 	if err != nil {
+		if len(raw) > 0 {
+			c.Request.Body = &bodyReadCloser{
+				Reader: io.MultiReader(bytes.NewReader(raw), origBody),
+				Closer: origBody,
+			}
+		}
 		return false
 	}
-	if int64(len(raw)) > defaultGovernancePeekBytes {
-		c.Request.Body = io.NopCloser(io.MultiReader(bytes.NewReader(raw), c.Request.Body))
+	if exceeded {
+		c.Request.Body = &bodyReadCloser{
+			Reader: io.MultiReader(bytes.NewReader(raw), origBody),
+			Closer: origBody,
+		}
 		return false
 	}
-	c.Request.Body = io.NopCloser(bytes.NewReader(raw))
+	c.Request.Body = &bodyReadCloser{
+		Reader: bytes.NewReader(raw),
+		Closer: origBody,
+	}
 	if isMultipart {
 		return scanMultipartFormAPIKey(rawCT, raw)
 	}
