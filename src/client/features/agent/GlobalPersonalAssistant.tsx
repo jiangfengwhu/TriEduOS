@@ -9,6 +9,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import type {
+  AgentCitationItem,
   AgentContextPayload,
   AgentFocusedEntity,
   AgentPendingActionItem,
@@ -56,6 +57,13 @@ import { Stamp } from "@/components/ui/stamp";
 import { AgentExecutionTrace } from "./AgentExecutionTrace";
 import { AgentGenUICards } from "./AgentGenUICards";
 import { AgentHitlActionCard, type AgentHitlActionOutcome } from "./AgentHitlActionCard";
+import { AgentSourcesBar } from "./AgentSourcesBar";
+import {
+  buildCitationNavigationPayload,
+  extractCitationsFromSteps,
+  extractRunSources,
+  type AgentSourcePillItem,
+} from "./agentCitations";
 import {
   AGENT_WORKSPACE_ACTION_EVENT,
   type AgentWorkspaceActionEventDetail,
@@ -86,7 +94,9 @@ export interface GlobalPersonalAssistantProps {
   initialResultCards?: AgentResultCard[];
   initialPendingActions?: AgentPendingActionItem[];
   initialTraceSteps?: AgentRunStepItem[];
+  initialCitations?: AgentCitationItem[];
   onCardAction?: (card: AgentResultCard, action: AgentResultCardAction) => boolean | void;
+  onSelectSource?: (source: AgentSourcePillItem) => boolean | void;
   onActionUpdated?: (action: AgentPendingActionItem) => void;
 }
 
@@ -94,6 +104,7 @@ interface ChatTurn {
   id: string;
   role: "user" | "assistant";
   content: string;
+  citations?: AgentCitationItem[];
 }
 
 interface InlineAIErrorState {
@@ -215,7 +226,9 @@ export function GlobalPersonalAssistant({
   initialResultCards = [],
   initialPendingActions = [],
   initialTraceSteps = [],
+  initialCitations = [],
   onCardAction,
+  onSelectSource,
   onActionUpdated,
 }: GlobalPersonalAssistantProps) {
   const isSandbox = useIsSandbox();
@@ -227,6 +240,7 @@ export function GlobalPersonalAssistant({
   const [sessionId, setSessionId] = useState<string | undefined>(undefined);
   const [traceSteps, setTraceSteps] = useState<AgentRunStepItem[]>(initialTraceSteps);
   const [resultCards, setResultCards] = useState<AgentResultCard[]>(initialResultCards);
+  const [runCitations, setRunCitations] = useState<AgentCitationItem[]>(initialCitations);
   const [pendingActions, setPendingActions] =
     useState<AgentPendingActionItem[]>(initialPendingActions);
   const [invokingActionId, setInvokingActionId] = useState<string | null>(null);
@@ -268,6 +282,7 @@ export function GlobalPersonalAssistant({
       setTurns([]);
       setTraceSteps([]);
       setResultCards([]);
+      setRunCitations([]);
       setPendingActions([]);
       setErrorState(null);
       setDraft("");
@@ -356,6 +371,7 @@ export function GlobalPersonalAssistant({
       setLastPrompt(prompt);
       setTraceSteps([]);
       setResultCards([]);
+      setRunCitations([]);
       setPendingActions([]);
       setTurns((prev) => [...prev, userTurn, { id: assistantId, role: "assistant", content: "" }]);
       setDraft("");
@@ -379,6 +395,7 @@ export function GlobalPersonalAssistant({
         run: {
           status: string;
           resultCards?: AgentResultCard[];
+          citations?: AgentCitationItem[];
           finalOutput?: string;
           errorCode?: string | null;
           errorMessage?: string | null;
@@ -395,6 +412,16 @@ export function GlobalPersonalAssistant({
         let produced = false;
         if (run.resultCards && run.resultCards.length > 0) {
           setResultCards(run.resultCards);
+          produced = true;
+        }
+        if (run.citations && run.citations.length > 0) {
+          const nextCitations = run.citations;
+          setRunCitations(nextCitations);
+          setTurns((prev) =>
+            prev.map((item) =>
+              item.id === assistantId ? { ...item, citations: nextCitations } : item,
+            ),
+          );
           produced = true;
         }
         if (nextPending && nextPending.length > 0) {
@@ -472,6 +499,17 @@ export function GlobalPersonalAssistant({
                 setTraceSteps((prev) =>
                   prev.some((s) => s.id === step.id) ? prev : [...prev, step],
                 );
+                const stepCitations = extractCitationsFromSteps([step]);
+                if (stepCitations.length > 0) {
+                  setRunCitations((prev) => [...prev, ...stepCitations]);
+                  setTurns((prev) =>
+                    prev.map((item) =>
+                      item.id === assistantId
+                        ? { ...item, citations: [...(item.citations ?? []), ...stepCitations] }
+                        : item,
+                    ),
+                  );
+                }
               },
               onSync: ({ run, pendingActions: nextPending, lastSeq }) => {
                 if (applyRunSnapshotOrSync(run, nextPending, lastSeq)) {
@@ -626,6 +664,7 @@ export function GlobalPersonalAssistant({
         run: {
           status: string;
           resultCards?: AgentResultCard[];
+          citations?: AgentCitationItem[];
           finalOutput?: string;
           errorCode?: string | null;
           errorMessage?: string | null;
@@ -641,6 +680,15 @@ export function GlobalPersonalAssistant({
         }
         if (run.resultCards && run.resultCards.length > 0) {
           setResultCards(run.resultCards);
+        }
+        if (run.citations && run.citations.length > 0) {
+          const nextCitations = run.citations;
+          setRunCitations(nextCitations);
+          setTurns((prev) =>
+            prev.map((item) =>
+              item.id === resumeAssistantId ? { ...item, citations: nextCitations } : item,
+            ),
+          );
         }
         if (nextPending && nextPending.length > 0) {
           setPendingActions(nextPending);
@@ -912,11 +960,51 @@ export function GlobalPersonalAssistant({
     ],
   );
 
+  const handleSelectSource = useCallback(
+    (source: AgentSourcePillItem) => {
+      if (onSelectSource) {
+        const handled = onSelectSource(source);
+        if (handled === true) {
+          return;
+        }
+      }
+      const navPayload = buildCitationNavigationPayload(source, role, studentId);
+      if (!navPayload) return;
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(
+          new CustomEvent<AgentWorkspaceActionEventDetail>(AGENT_WORKSPACE_ACTION_EVENT, {
+            detail: {
+              kind: "navigate",
+              role,
+              actionId: source.citationId || source.id,
+              label: source.label,
+              payload: navPayload,
+            },
+          }),
+        );
+      }
+    },
+    [onSelectSource, role, studentId],
+  );
+
   const hasInteractiveContent =
     turns.length > 0 ||
     traceSteps.length > 0 ||
     resultCards.length > 0 ||
+    runCitations.length > 0 ||
     pendingActions.length > 0;
+
+  const currentAgentContext = buildAgentContextPayload();
+  const standaloneSources =
+    turns.length === 0
+      ? extractRunSources({
+          citations: runCitations,
+          steps: traceSteps,
+          resultCards,
+          agentContext: runCitations.length > 0 || resultCards.length > 0 ? currentAgentContext : null,
+          role,
+        })
+      : [];
 
   const errorKind = errorState ? classifyInlineAIError(errorState) : null;
 
@@ -973,6 +1061,7 @@ export function GlobalPersonalAssistant({
                 setTurns([]);
                 setTraceSteps([]);
                 setResultCards([]);
+                setRunCitations([]);
                 setPendingActions([]);
                 setErrorState(null);
                 setInvokingActionId(null);
@@ -1059,7 +1148,10 @@ export function GlobalPersonalAssistant({
           </div>
         ) : null}
 
-        {turns.length === 0 && resultCards.length === 0 && pendingActions.length === 0 ? (
+        {turns.length === 0 &&
+        resultCards.length === 0 &&
+        runCitations.length === 0 &&
+        pendingActions.length === 0 ? (
           <div className="space-y-2.5">
             <p className="text-xs text-ink-muted">
               跨页切换不中断会话，已自动感知当前「{sectionLabel}」上下文。试试直接提问：
@@ -1094,26 +1186,56 @@ export function GlobalPersonalAssistant({
             <MessageScroller className="relative flex-1 rounded-sm border border-line-soft bg-paper/70 p-3">
               <MessageScrollerViewport>
                 <MessageScrollerContent className="flex flex-col gap-3">
-                  {turns.map((turn) => (
-                    <MessageScrollerItem key={turn.id}>
-                      <BubbleGroup>
-                        <Bubble
-                          align={turn.role === "user" ? "end" : "start"}
-                          variant={turn.role === "user" ? "secondary" : "tinted"}
-                          shape={turn.role === "user" ? "cloud" : "note"}
-                        >
-                          <BubbleContent>
-                            {turn.content || "正在结合当前活页上下文思考..."}
-                          </BubbleContent>
-                        </Bubble>
-                      </BubbleGroup>
-                    </MessageScrollerItem>
-                  ))}
+                  {turns.map((turn, idx) => {
+                    const isLatestAssistant =
+                      turn.role === "assistant" && idx === turns.length - 1;
+                    const turnSources =
+                      turn.role === "assistant"
+                        ? extractRunSources({
+                            citations:
+                              turn.citations && turn.citations.length > 0
+                                ? turn.citations
+                                : isLatestAssistant
+                                  ? runCitations
+                                  : undefined,
+                            steps: isLatestAssistant ? traceSteps : undefined,
+                            resultCards: isLatestAssistant ? resultCards : undefined,
+                            agentContext: isLatestAssistant ? currentAgentContext : null,
+                            role,
+                          })
+                        : [];
+
+                    return (
+                      <MessageScrollerItem key={turn.id}>
+                        <BubbleGroup>
+                          <Bubble
+                            align={turn.role === "user" ? "end" : "start"}
+                            variant={turn.role === "user" ? "secondary" : "tinted"}
+                            shape={turn.role === "user" ? "cloud" : "note"}
+                          >
+                            <BubbleContent>
+                              <div>{turn.content || "正在结合当前活页上下文思考..."}</div>
+                              {turn.role === "assistant" && turnSources.length > 0 ? (
+                                <AgentSourcesBar
+                                  sources={turnSources}
+                                  onSelectSource={handleSelectSource}
+                                />
+                              ) : null}
+                            </BubbleContent>
+                          </Bubble>
+                        </BubbleGroup>
+                      </MessageScrollerItem>
+                    );
+                  })}
                 </MessageScrollerContent>
               </MessageScrollerViewport>
               <MessageScrollerButton />
             </MessageScroller>
           </MessageScrollerProvider>
+        ) : null}
+
+        {standaloneSources.length > 0 ? (
+          <AgentSourcesBar sources={standaloneSources} onSelectSource={handleSelectSource} />
         ) : null}
 
         {resultCards.length > 0 ? (

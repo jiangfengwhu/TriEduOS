@@ -1116,8 +1116,10 @@ func (s *RuntimeService) GetSessionDetail(ctx context.Context, user *auth.AuthUs
 	}
 	if len(runIDStrings) > 0 {
 		fbMeta := repo.loadFallbackMetaByRunIDs(ctx, runIDStrings)
+		citationsMap := repo.loadCitationsByRunIDs(ctx, runIDStrings)
 		for i := range runs {
 			applyFallbackMetaToRun(&runs[i], fbMeta)
+			applyCitationsToRun(&runs[i], citationsMap)
 		}
 	}
 
@@ -1994,6 +1996,9 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 	outboundMessages := pii.MaskMessages(workingMessages)
 	outboundAgentCtx := maskAgentContextForLLM(pii, safeAgentCtx)
 
+	var collectedCitationsMu sync.Mutex
+	collectedCitations := make([]CitationItem, 0)
+
 	var studentStreamGuard *service.StudentStreamGuard
 	var nonStudentPIIRestorer *service.PIIStreamRestorer
 	var studentSocraticOpts service.SocraticGuardOptions
@@ -2317,11 +2322,29 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 		// 再对入模摘要执行统一假名化；授权前端展示的 collectedCards 与 result_card 保持真实姓名。
 		maskedToolOutput := maskToolExecutionSummary(pii, toolRes)
 
+		toolCitations := dedupeAndCapCitations(DefaultMaxRunCitations, toolRes.Citations)
+		if len(toolCitations) > 0 {
+			collectedCitationsMu.Lock()
+			collectedCitations = append(collectedCitations, toolCitations...)
+			collectedCitationsMu.Unlock()
+		}
+
 		collectedCards = append(collectedCards, cardToMap(toolRes.Card))
 		workingMessages = append(workingMessages,
 			ai.Message{Role: "assistant", Content: "", ToolCalls: []ai.ToolCall{tc}},
 			ai.Message{Role: "tool", ToolCallID: tc.ID, ToolName: tc.Name, Content: maskedToolOutput},
 		)
+
+		toolResultPayload := map[string]any{
+			"toolCallId": tc.ID,
+			"toolName":   tc.Name,
+			"ok":         toolRes.OK,
+			"summary":    toolRes.Card.Summary,
+			"auditId":    toolRes.Audit.AuditID,
+		}
+		if len(toolCitations) > 0 {
+			toolResultPayload["citations"] = toolCitations
+		}
 
 		// Batch audit log, tool_result step, result_card step, and heartbeat update into a single transaction.
 		// Full messages_json & result_cards_json are persisted on awaiting_confirmation or terminal completion,
@@ -2330,13 +2353,7 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 			{
 				StepType: "tool_result",
 				Title:    toolRes.Card.Title,
-				Payload: map[string]any{
-					"toolCallId": tc.ID,
-					"toolName":   tc.Name,
-					"ok":         toolRes.OK,
-					"summary":    toolRes.Card.Summary,
-					"auditId":    toolRes.Audit.AuditID,
-				},
+				Payload:  toolResultPayload,
 			},
 			{
 				StepType: "result_card",
@@ -2501,6 +2518,10 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 		notifBody = "您的后台 AI 助手任务已完成，点击查看结果。"
 	}
 
+	collectedCitationsMu.Lock()
+	finalCitations := dedupeAndCapCitations(DefaultMaxRunCitations, collectedCitations)
+	collectedCitationsMu.Unlock()
+
 	committed, commitErr := s.commitCompletedRun(
 		ctx,
 		repo,
@@ -2516,6 +2537,7 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 		notifBody,
 		runStartedAt,
 		completedNow,
+		finalCitations...,
 	)
 	if commitErr != nil {
 		s.handleCommitCompletedRunFailure(ctx, runID, user, initialRow.StudentID, commitErr)
@@ -2545,6 +2567,8 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 	item := mapRunRow(*finalRow)
 	item.UsedFallback = chatResp.UsedFallback
 	item.FallbackReason = strings.TrimSpace(chatResp.FallbackReason)
+	persistedCitations := repo.loadCitationsByRunIDs(readCtx, []string{runID})
+	item.Citations = dedupeAndCapCitations(DefaultMaxRunCitations, persistedCitations[runID], finalCitations)
 	return item, nil
 }
 
@@ -2581,6 +2605,7 @@ func (s *RuntimeService) commitCompletedRun(
 	notifBody string,
 	runStartedAt time.Time,
 	completedNow time.Time,
+	citations ...CitationItem,
 ) (bool, error) {
 	commitCtx, commitCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer commitCancel()
@@ -2617,6 +2642,9 @@ func (s *RuntimeService) commitCompletedRun(
 			}
 			if strings.TrimSpace(chatResp.FallbackReason) != "" {
 				assistantPayload["fallbackReason"] = strings.TrimSpace(chatResp.FallbackReason)
+			}
+			if normalizedCits := dedupeAndCapCitations(DefaultMaxRunCitations, citations); len(normalizedCits) > 0 {
+				assistantPayload["citations"] = normalizedCits
 			}
 			if _, err := repo.appendStepTx(commitCtx, tx, runID, &curSeq, "assistant_message", "生成最终回复", assistantPayload, completedNow); err != nil {
 				return err
@@ -2980,6 +3008,8 @@ func (s *RuntimeService) getRunDetailInternal(ctx context.Context, user *auth.Au
 	runItem := mapRunRow(reconciledRun)
 	fbMeta := repo.loadFallbackMetaByRunIDs(ctx, []string{runItem.ID})
 	applyFallbackMetaToRun(&runItem, fbMeta)
+	citationsMap := repo.loadCitationsByRunIDs(ctx, []string{runItem.ID})
+	applyCitationsToRun(&runItem, citationsMap)
 	lastSeq := max(afterSeq, runItem.LastSeq)
 	if len(steps) > 0 {
 		lastSeq = steps[len(steps)-1].Seq
@@ -3116,8 +3146,10 @@ func (s *RuntimeService) ListRuns(
 
 	if len(runIDs) > 0 {
 		fbMeta := repo.loadFallbackMetaByRunIDs(ctx, runIDs)
+		citationsMap := repo.loadCitationsByRunIDs(ctx, runIDs)
 		for i := range runs {
 			applyFallbackMetaToRun(&runs[i], fbMeta)
+			applyCitationsToRun(&runs[i], citationsMap)
 		}
 	}
 
@@ -3673,12 +3705,16 @@ func (s *RuntimeService) ConfirmAction(ctx context.Context, user *auth.AuthUser,
 		}, finishedNow); err != nil {
 			return err
 		}
-		if _, err := repo.appendStepTx(ctx, tx, actionRow.RunID, &curSeq, "tool_result", execRes.Card.Title, map[string]any{
+		confirmToolPayload := map[string]any{
 			"toolCallId": actionRow.ToolCallID,
 			"toolName":   toolDef.Name,
 			"ok":         true,
 			"summary":    execRes.Card.Summary,
-		}, finishedNow); err != nil {
+		}
+		if cits := dedupeAndCapCitations(DefaultMaxRunCitations, execRes.Citations); len(cits) > 0 {
+			confirmToolPayload["citations"] = cits
+		}
+		if _, err := repo.appendStepTx(ctx, tx, actionRow.RunID, &curSeq, "tool_result", execRes.Card.Title, confirmToolPayload, finishedNow); err != nil {
 			return err
 		}
 		if _, err := repo.appendStepTx(ctx, tx, actionRow.RunID, &curSeq, "result_card", execRes.Card.Title, map[string]any{
@@ -4406,14 +4442,19 @@ func (s *RuntimeService) InvokeCardTool(
 		}
 		steps = append(steps, callStep)
 
-		resStep, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "tool_result", toolRes.Card.Title, map[string]any{
+		invokeToolPayload := map[string]any{
 			"source":     "card_action",
 			"toolCallId": toolCallID,
 			"toolName":   toolDef.Name,
 			"ok":         toolRes.OK,
 			"summary":    toolRes.Card.Summary,
 			"auditId":    toolRes.Audit.AuditID,
-		}, finishedNow)
+		}
+		invokeCitations := dedupeAndCapCitations(DefaultMaxRunCitations, toolRes.Citations)
+		if len(invokeCitations) > 0 {
+			invokeToolPayload["citations"] = invokeCitations
+		}
+		resStep, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "tool_result", toolRes.Card.Title, invokeToolPayload, finishedNow)
 		if err != nil {
 			return err
 		}
@@ -4448,6 +4489,7 @@ func (s *RuntimeService) InvokeCardTool(
 	var runItem RunItem
 	if rRow != nil {
 		runItem = mapRunRow(*rRow)
+		runItem.Citations = dedupeAndCapCitations(DefaultMaxRunCitations, toolRes.Citations)
 	}
 	cardCopy := toolRes.Card
 	return InvokeCardToolResponse{

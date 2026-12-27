@@ -101,6 +101,28 @@ func getStudentLearningHubTool() *ToolDefinition {
 				}
 			}
 
+			citations := make([]CitationItem, 0, min(len(pendingAsgs), 5))
+			for _, a := range pendingAsgs {
+				if len(citations) >= 5 {
+					break
+				}
+				asgID := mapStr(a, "id")
+				if asgID == "" {
+					continue
+				}
+				citations = append(citations, CitationItem{
+					EntityType:   "assignment",
+					EntityID:     asgID,
+					Label:        fallbackText(mapStr(a, "titleZh"), asgID),
+					Sublabel:     fmt.Sprintf("截止 %s", mapStr(a, "dueAt")),
+					Snippet:      fmt.Sprintf("状态：%s", mapStr(a, "submissionStatus")),
+					TargetTab:    resolveCitationTargetTab(execCtx.User.Role, "assignment"),
+					ClassID:      mapStr(a, "classId"),
+					AssignmentID: asgID,
+					ToolName:     "get_student_learning_hub",
+				})
+			}
+
 			return ToolHandlerResult{
 				CardType:   "learning_hub",
 				Title:      fmt.Sprintf("%s 的今日学习概览", execCtx.User.DisplayName),
@@ -116,6 +138,7 @@ func getStudentLearningHubTool() *ToolDefinition {
 					"mistakesSummary":    mistakesSummary,
 					"progressOverview":   progressOverview,
 				},
+				Citations: citations,
 			}, nil
 		},
 	}
@@ -190,6 +213,33 @@ func listDueMistakesTool() *ToolDefinition {
 				tone = "warning"
 			}
 			uiArt := BuildPracticeAndMistakePayload("mistake_review", strArg(args, "subject"), "", "", nil, filtered)
+			citations := make([]CitationItem, 0, min(len(filtered), 6))
+			for _, m := range filtered {
+				if len(citations) >= 6 {
+					break
+				}
+				mid := mapStr(m, "id")
+				if mid == "" {
+					continue
+				}
+				subj := mapStr(m, "subject")
+				kp := mapStr(m, "knowledgePoint")
+				qText := mapStr(m, "questionText")
+				lbl := kp
+				if lbl == "" {
+					lbl = truncateRunes(qText, 30)
+				}
+				citations = append(citations, CitationItem{
+					EntityType: "mistake",
+					EntityID:   mid,
+					Label:      fallbackText(lbl, mid),
+					Sublabel:   subj,
+					Snippet:    truncateRunes(qText, 120),
+					TargetTab:  resolveCitationTargetTab(execCtx.User.Role, "mistake"),
+					StudentID:  execCtx.User.ID,
+					ToolName:   "list_due_mistakes",
+				})
+			}
 			return ToolHandlerResult{
 				CardType:    "mistake_review",
 				UIComponent: uiArt.UIComponent,
@@ -210,6 +260,7 @@ func listDueMistakesTool() *ToolDefinition {
 					"totalCount": totalBookCount,
 					"items":      filtered,
 				},
+				Citations: citations,
 			}, nil
 		},
 	}
