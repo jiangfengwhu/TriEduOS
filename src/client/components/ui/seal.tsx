@@ -3,7 +3,7 @@
 import * as React from "react"
 
 import { useEnsureInkDefs, useInkTier } from "@/lib/ink/react"
-import { memo } from "@/lib/ink/art-draw"
+import { memo } from "@/lib/ink/art-skeleton"
 import { hashSeed } from "@/lib/ink/rng"
 import { sealArt, sealMarkList, sealVariantList, type SealMark, type SealParams, type SealTone, type SealVariant } from "@/lib/ink/recipes/seal-ink"
 import { cn } from "@/lib/utils"

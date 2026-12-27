@@ -5,7 +5,7 @@ import * as React from "react"
 import { cn } from "@/lib/utils"
 import { useEnsureInkDefs, useIconSize } from "@/lib/ink/react"
 import { icons, resolveIconName, type IconName } from "@/lib/ink/art/icons"
-import { drawSkeleton, memo } from "@/lib/ink/art-draw"
+import { drawSkeleton, memo } from "@/lib/ink/art-skeleton"
 import type { ArtAccent, ArtDef } from "@/lib/ink/art/types"
 
 function sizeFromClass(className?: string): number | undefined {

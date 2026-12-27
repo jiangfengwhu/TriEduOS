@@ -1,4 +1,4 @@
-import { dieCut, type DieCutResult } from '@/lib/ink/art-draw'
+import { dieCut, type DieCutResult } from '@/lib/ink/art-skeleton'
 import type { ArtDef } from '@/lib/ink/art/types'
 import { clamp } from '@/lib/ink/rng'
 

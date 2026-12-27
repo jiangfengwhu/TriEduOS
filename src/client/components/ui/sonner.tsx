@@ -2,9 +2,9 @@
 
 import * as React from "react"
 import { createPortal } from "react-dom"
+import { CircleCheck, Info, LoaderCircle, OctagonX, TriangleAlert, X } from "lucide-react"
 import { Toaster as Sonner, toast, useSonner, type ToasterProps } from "sonner"
 
-import { Icon } from "@/components/ui/icon"
 import { useInkScope } from "@/lib/ink/react"
 import { cn } from "@/lib/utils"
 
@@ -61,12 +61,12 @@ function Toaster({ className, toastOptions, decoration = "none", theme = "light"
       theme={theme}
       className={cn("toaster group pointer-events-auto", className)}
       icons={{
-        success: <Icon name="circle-check" size={20} />,
-        info: <Icon name="info" size={20} />,
-        warning: <Icon name="triangle-alert" size={20} />,
-        error: <Icon name="octagon-x" size={20} />,
-        loading: <Icon name="loader-circle" size={20} className="animate-spin" />,
-        close: <Icon name="x" size={14} />,
+        success: <CircleCheck size={20} aria-hidden="true" focusable="false" className="pointer-events-none shrink-0" />,
+        info: <Info size={20} aria-hidden="true" focusable="false" className="pointer-events-none shrink-0" />,
+        warning: <TriangleAlert size={20} aria-hidden="true" focusable="false" className="pointer-events-none shrink-0" />,
+        error: <OctagonX size={20} aria-hidden="true" focusable="false" className="pointer-events-none shrink-0" />,
+        loading: <LoaderCircle size={20} aria-hidden="true" focusable="false" className="pointer-events-none shrink-0 animate-spin" />,
+        close: <X size={14} aria-hidden="true" focusable="false" className="pointer-events-none shrink-0" />,
         ...icons,
       }}
       style={{ zIndex: "var(--ll-z-toast)", "--width": "min(360px, calc(100vw - 32px))", ...style } as React.CSSProperties}
