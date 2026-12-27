@@ -183,6 +183,7 @@ func New(deps Dependencies) *gin.Engine {
 
 	// Phase 2B services
 	commSvc := service.NewCommunicationService(commRepo, classRepo, authRepo)
+	commSvc.SetTimetableRepository(ttRepo)
 	mistakeSvc := service.NewMistakeService(mistakeRepo, aiRegistry)
 	textbookSvc := service.NewTextbookService(textbookRepo, classRepo, deps.Storage)
 	textbookSvc.SetErrorRecorder(obsSvc)
@@ -191,6 +192,7 @@ func New(deps Dependencies) *gin.Engine {
 	asgSvc.SetAuditService(auditSvc)
 	asgSvc.SetErrorRecorder(obsSvc)
 	asgSvc.SetMistakeIngestor(mistakeSvc)
+	asgSvc.SetTimetableRepository(ttRepo)
 	if deps.OnAssignmentReady != nil {
 		deps.OnAssignmentReady(asgSvc)
 	}
