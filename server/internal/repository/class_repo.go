@@ -112,14 +112,16 @@ type ClassInviteCodeInfo struct {
 }
 
 type ClassStudentSummary struct {
-	StudentID     string `json:"studentId"`
-	DisplayName   string `json:"displayName"`
-	DisplayNameEn string `json:"displayNameEn"`
-	Email         string `json:"email"`
-	StudentNo     string `json:"studentNo,omitempty"`
-	Status        string `json:"status,omitempty"`
-	ParentPhone   string `json:"parentPhone,omitempty"`
-	EnrolledAt    string `json:"enrolledAt"`
+	StudentID          string `json:"studentId"`
+	DisplayName        string `json:"displayName"`
+	DisplayNameEn      string `json:"displayNameEn"`
+	Email              string `json:"email"`
+	StudentNo          string `json:"studentNo,omitempty"`
+	Status             string `json:"status,omitempty"`
+	ParentPhone        string `json:"parentPhone,omitempty"`
+	EnrolledAt         string `json:"enrolledAt"`
+	ClaimCode          string `json:"claimCode,omitempty"`
+	ClaimCodeExpiresAt string `json:"claimCodeExpiresAt,omitempty"`
 }
 
 type ActiveInviteRecord struct {
@@ -143,14 +145,20 @@ type MatchedStudentRow struct {
 }
 
 type UnclaimedStudentImportRow struct {
-	UserID        string
-	ProfileID     string
-	EnrollmentID  string
-	Email         string
-	DisplayName   string
-	DisplayNameEn string
-	StudentNo     string
-	ParentPhone   string
+	UserID              string
+	ProfileID           string
+	EnrollmentID        string
+	Email               string
+	DisplayName         string
+	DisplayNameEn       string
+	StudentNo           string
+	ParentPhone         string
+	ClaimCodeID         string
+	ClaimCodeHash       string
+	ClaimCodeCiphertext string
+	ClaimCodeExpiresAt  time.Time
+	ClaimCodeMaxAttempts int
+	ClaimCodeCreatedBy  string
 }
 
 type UnclaimedStudentRecord struct {
@@ -1033,15 +1041,78 @@ func (r *ClassRepository) CreateUnclaimedStudentsAndEnroll(
 			return err
 		}
 
-		_, err := tx.Exec(
+		if _, err := tx.Exec(
 			ctx,
 			`INSERT INTO class_enrollments (id, class_id, student_user_id, enrolled_via_code)
 			 SELECT id, $1, student_user_id, 'ROSTER_IMPORT'
 			 FROM UNNEST($2::text[], $3::text[]) AS t(id, student_user_id)
 			 ON CONFLICT (class_id, student_user_id) DO NOTHING`,
 			classID, enrIDs, userIDs,
-		)
-		return err
+		); err != nil {
+			return err
+		}
+
+		claimIDs := make([]string, 0, len(items))
+		claimStudentIDs := make([]string, 0, len(items))
+		claimHashes := make([]string, 0, len(items))
+		claimCiphertexts := make([]*string, 0, len(items))
+		claimMaxAttempts := make([]int32, 0, len(items))
+		claimExpiresAt := make([]time.Time, 0, len(items))
+		claimCreatedBy := make([]*string, 0, len(items))
+
+		for _, item := range items {
+			if strings.TrimSpace(item.ClaimCodeHash) == "" {
+				continue
+			}
+			claimID := strings.TrimSpace(item.ClaimCodeID)
+			if claimID == "" {
+				claimID = auth.NewID("scc", 10)
+			}
+			claimIDs = append(claimIDs, claimID)
+			claimStudentIDs = append(claimStudentIDs, item.UserID)
+			claimHashes = append(claimHashes, strings.TrimSpace(item.ClaimCodeHash))
+			if strings.TrimSpace(item.ClaimCodeCiphertext) != "" {
+				ct := strings.TrimSpace(item.ClaimCodeCiphertext)
+				claimCiphertexts = append(claimCiphertexts, &ct)
+			} else {
+				claimCiphertexts = append(claimCiphertexts, nil)
+			}
+			maxAtt := item.ClaimCodeMaxAttempts
+			if maxAtt <= 0 {
+				maxAtt = 5
+			}
+			claimMaxAttempts = append(claimMaxAttempts, int32(maxAtt))
+			exp := item.ClaimCodeExpiresAt.UTC()
+			if exp.IsZero() {
+				exp = time.Now().UTC().Add(30 * 24 * time.Hour)
+			}
+			claimExpiresAt = append(claimExpiresAt, exp)
+			if strings.TrimSpace(item.ClaimCodeCreatedBy) != "" {
+				cb := strings.TrimSpace(item.ClaimCodeCreatedBy)
+				claimCreatedBy = append(claimCreatedBy, &cb)
+			} else {
+				claimCreatedBy = append(claimCreatedBy, nil)
+			}
+		}
+
+		if len(claimIDs) > 0 {
+			if _, err := tx.Exec(
+				ctx,
+				`INSERT INTO student_claim_codes (
+				   id, school_id, student_user_id, code_hash, code_ciphertext,
+				   status, failed_attempts, max_attempts, expires_at, created_by
+				 )
+				 SELECT id, $1, student_user_id, code_hash, code_ciphertext,
+				        'active', 0, max_attempts, expires_at, created_by
+				 FROM UNNEST($2::text[], $3::text[], $4::text[], $5::text[], $6::int[], $7::timestamptz[], $8::text[])
+				      AS t(id, student_user_id, code_hash, code_ciphertext, max_attempts, expires_at, created_by)`,
+				schoolID, claimIDs, claimStudentIDs, claimHashes, claimCiphertexts, claimMaxAttempts, claimExpiresAt, claimCreatedBy,
+			); err != nil {
+				return err
+			}
+		}
+
+		return nil
 	})
 }
 

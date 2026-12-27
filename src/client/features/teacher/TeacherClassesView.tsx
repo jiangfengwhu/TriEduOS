@@ -30,6 +30,7 @@ import {
   addClassTeacher,
   archiveClass,
   batchGenerateClassParentLinks,
+  batchIssueClassClaimCodes,
   createClass,
   createClassStudyGroup,
   exportClassStudentsCsv,
@@ -45,11 +46,13 @@ import {
   resetClassStudentPassword,
   restoreClass,
   rotateClassInviteCode,
+  rotateStudentClaimCode,
   triggerCsvDownload,
   updateClassInfo,
   updateClassInviteCode,
   type ClassLifecycleSummary,
   type ClassStatusFilter,
+  type ClassStudentClaimCodeItem,
   type ClassTeacherRole,
   type ClassTeacherSummary,
 } from "@/api";
@@ -203,6 +206,9 @@ export function TeacherClassesView({
   // Printable Student Account Login Cards Dialog
   const [accountCardsOpen, setAccountCardsOpen] = useState(false);
   const [accountCardsInviteCode, setAccountCardsInviteCode] = useState("");
+  const [claimCodeMap, setClaimCodeMap] = useState<Record<string, ClassStudentClaimCodeItem>>({});
+  const [loadingClaimCodes, setLoadingClaimCodes] = useState(false);
+  const [rotatingClaimStudentId, setRotatingClaimStudentId] = useState<string | null>(null);
 
   // Co-teachers Sheet
   const [teachersSheetOpen, setTeachersSheetOpen] = useState(false);
@@ -272,6 +278,7 @@ export function TeacherClassesView({
     setGroupPanelOpen(false);
     setInviteOpen(false);
     setAccountCardsOpen(false);
+    setClaimCodeMap({});
     if (activeClass?.id) {
       void loadRoster(activeClass.id);
     }
@@ -609,6 +616,65 @@ export function TeacherClassesView({
     }
   };
 
+  const handleBatchIssueClaimCodes = async (regenerate = false, silent = false) => {
+    if (!activeClass) return;
+    setLoadingClaimCodes(true);
+    try {
+      const res = await batchIssueClassClaimCodes(activeClass.id, { regenerate });
+      const nextMap: Record<string, ClassStudentClaimCodeItem> = {};
+      for (const item of res.items) {
+        nextMap[item.studentId] = item;
+      }
+      setClaimCodeMap(nextMap);
+      if (!silent) {
+        if (res.items.length === 0) {
+          toast.info("当前班级没有待首次认领的未激活学生");
+        } else if (regenerate) {
+          toast.success(`已为全班 ${res.issuedCount} 名未激活学生重新签发专属认领码`);
+        } else if (res.issuedCount > 0) {
+          toast.success(`已补发 ${res.issuedCount} 份新认领码，复用 ${res.reusedCount} 份有效认领码`);
+        } else {
+          toast.success(`已加载 ${res.reusedCount} 份有效专属认领码`);
+        }
+      }
+    } catch (err) {
+      if (!silent) {
+        toast.error(err instanceof Error ? err.message : "加载或补发学生专属认领码失败");
+      }
+    } finally {
+      setLoadingClaimCodes(false);
+    }
+  };
+
+  const handleRotateStudentClaimCode = async (stu: ClassStudentSummary) => {
+    if (!activeClass) return;
+    setRotatingClaimStudentId(stu.studentId);
+    try {
+      const res = await rotateStudentClaimCode(activeClass.id, stu.studentId);
+      setClaimCodeMap((prev) => ({
+        ...prev,
+        [stu.studentId]: {
+          studentId: res.studentId,
+          displayName: res.displayName,
+          displayNameEn: res.displayNameEn,
+          studentNo: res.studentNo,
+          accountStatus: "unclaimed",
+          claimCode: res.claimCode,
+          expiresAt: res.expiresAt,
+          failedAttempts: 0,
+          maxAttempts: res.maxAttempts,
+          status: res.status,
+          reused: false,
+        },
+      }));
+      toast.success(`已为 ${stu.displayName} 轮换专属认领码，旧码已立即失效`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "重置专属认领码失败");
+    } finally {
+      setRotatingClaimStudentId(null);
+    }
+  };
+
   const openAccountCardsDialog = async () => {
     if (!activeClass) return;
     setAccountCardsOpen(true);
@@ -621,6 +687,7 @@ export function TeacherClassesView({
         setAccountCardsInviteCode(activeClass.inviteCode || "");
       }
     }
+    void handleBatchIssueClaimCodes(false, true);
   };
 
   const handleExportCsv = async () => {
@@ -1224,7 +1291,7 @@ export function TeacherClassesView({
                     <span>学生账号登录卡 · {activeClass.className}</span>
                   </p>
                   <p className="text-xs text-ink-muted">
-                    每张卡片包含学生姓名、学号、班级邀请码与扫码入班二维码，支持 A4 纸打印裁切后线下发给学生与家长。
+                    每张卡片包含学生姓名、学号、班级码、未激活学生专属一次性认领码与扫码入班二维码，支持 A4 纸打印裁切后线下发放。
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -1232,11 +1299,26 @@ export function TeacherClassesView({
                     type="button"
                     size="sm"
                     variant="outline"
+                    data-testid="batch-issue-claim-codes-btn"
+                    disabled={loadingClaimCodes || students.length === 0}
+                    onClick={() => void handleBatchIssueClaimCodes(false, false)}
+                  >
+                    <RefreshCw className={`size-3.5 ${loadingClaimCodes ? "animate-spin" : ""}`} />
+                    <span>{loadingClaimCodes ? "补发中..." : "批量补发未激活认领码"}</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
                     onClick={() => {
                       const classJoinCode = accountCardsInviteCode || activeClass.inviteCode || "";
-                      const lines = students.map(
-                        (s) => `${s.displayName}\t学号:${s.studentNo || "未分配"}\t班级码:${classJoinCode}`,
-                      );
+                      const lines = students.map((s) => {
+                        const personalCode =
+                          s.status === "unclaimed"
+                            ? `\t专属认领码:${claimCodeMap[s.studentId]?.claimCode || "待补发"}`
+                            : "\t状态:已激活";
+                        return `${s.displayName}\t学号:${s.studentNo || "未分配"}\t班级码:${classJoinCode}${personalCode}`;
+                      });
                       if (navigator.clipboard && lines.length > 0) {
                         void navigator.clipboard.writeText(lines.join("\n"));
                         toast.success(`已复制 ${lines.length} 名学生账号清单`);
@@ -1323,10 +1405,42 @@ export function TeacherClassesView({
                                   {classJoinCode || "待生成"}
                                 </span>
                               </p>
+                              {isUnclaimed ? (
+                                <div className="flex items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper-warm/60 px-2 py-1">
+                                  <span className="text-ink-muted">专属认领码（一次性）</span>
+                                  <span
+                                    className="font-mono text-sm font-bold text-ink"
+                                    data-testid={`student-claim-code-value-${stu.studentId}`}
+                                  >
+                                    {claimCodeMap[stu.studentId]?.claimCode ||
+                                      (loadingClaimCodes ? "加载中..." : "待补发")}
+                                  </span>
+                                </div>
+                              ) : null}
                               <div className="pt-1 text-xs leading-relaxed text-ink-muted">
-                                <p>1. 首次使用：点「学生认领账号」，填班级码 + 姓名 + 学号设密码。</p>
+                                <p>1. 首次使用：点「学生认领账号」，填班级码 + 姓名 + 学号 + 专属认领码设密码（用后即废）。</p>
                                 <p>2. 再次登录：切「学号 + 班级码登录」，凭学号 + 班级码 + 密码进入。</p>
                               </div>
+                              {isUnclaimed ? (
+                                <div className="pt-1 print:hidden">
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="ghost"
+                                    className="h-7 px-2 text-xs"
+                                    data-testid={`rotate-claim-code-${stu.studentId}`}
+                                    disabled={rotatingClaimStudentId === stu.studentId}
+                                    onClick={() => void handleRotateStudentClaimCode(stu)}
+                                  >
+                                    <RotateCcw className="size-3.5" />
+                                    <span>
+                                      {rotatingClaimStudentId === stu.studentId
+                                        ? "重置中..."
+                                        : "重置认领码（作废旧码）"}
+                                    </span>
+                                  </Button>
+                                </div>
+                              ) : null}
                             </div>
 
                             {cardQr ? (

@@ -84,6 +84,7 @@ export function AuthScreen({ onAuthenticated, initialNotice }: AuthScreenProps) 
   const [claimCode, setClaimCode] = useState("");
   const [claimName, setClaimName] = useState("");
   const [claimStudentNo, setClaimStudentNo] = useState("");
+  const [claimPersonalCode, setClaimPersonalCode] = useState("");
   const [claimPassword, setClaimPassword] = useState("");
   const [claimOptionalEmail, setClaimOptionalEmail] = useState("");
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -157,8 +158,9 @@ export function AuthScreen({ onAuthenticated, initialNotice }: AuthScreenProps) 
     const trimmedCode = claimCode.trim().toUpperCase();
     const trimmedName = claimName.trim();
     const trimmedStudentNo = claimStudentNo.trim();
-    if (!trimmedCode || !trimmedName || !trimmedStudentNo || claimPassword.length < 8) {
-      setErrorMsg("请填写班级码/学校码、姓名、学号及至少 8 位登录密码。");
+    const normalizedPersonalCode = claimPersonalCode.replace(/\s+/g, "").toUpperCase();
+    if (!trimmedCode || !trimmedName || !trimmedStudentNo || !normalizedPersonalCode || claimPassword.length < 8) {
+      setErrorMsg("请填写班级码/学校码、姓名、学号、专属认领码及至少 8 位登录密码。");
       setErrorCode("VALIDATION_ERROR");
       return;
     }
@@ -172,13 +174,18 @@ export function AuthScreen({ onAuthenticated, initialNotice }: AuthScreenProps) 
         schoolCode: isClassJoinCode ? undefined : trimmedCode,
         displayName: trimmedName,
         studentNo: trimmedStudentNo,
+        claimCode: normalizedPersonalCode,
         password: claimPassword,
         email: claimOptionalEmail.trim() || undefined,
         preferredLocale: locale,
       });
       onAuthenticated(res.user);
     } catch (err) {
-      const info = getLocalizedErrorInfo(err, t, "认领失败，请核对班级码、姓名与学号。");
+      const info = getLocalizedErrorInfo(
+        err,
+        t,
+        "无法完成账号认领，请核对班级码/学校码、姓名、学号与专属认领码，或联系班主任重置认领码。",
+      );
       setErrorCode(info.code ?? null);
       setErrorMsg(info.message);
     } finally {
@@ -441,7 +448,7 @@ export function AuthScreen({ onAuthenticated, initialNotice }: AuthScreenProps) 
                   <AlertTitle>操作未完成</AlertTitle>
                   <AlertDescription className="space-y-2">
                     <p>{errorMsg}</p>
-                    {errorCode === "STUDENT_ALREADY_CLAIMED" ? (
+                    {errorCode === "STUDENT_ALREADY_CLAIMED" || errorCode === "CLAIM_VERIFICATION_FAILED" ? (
                       <Button
                         type="button"
                         size="sm"
@@ -652,6 +659,23 @@ export function AuthScreen({ onAuthenticated, initialNotice }: AuthScreenProps) 
                           required
                         />
                       </div>
+                    </div>
+
+                    <div className="flex flex-col gap-1.5">
+                      <Label htmlFor="auth-claim-personal-code">{t.auth.claimPersonalCodeLabel}</Label>
+                      <Input
+                        id="auth-claim-personal-code"
+                        name="claimPersonalCode"
+                        type="text"
+                        autoComplete="one-time-code"
+                        data-testid="auth-claim-personal-code-input"
+                        placeholder={t.auth.claimPersonalCodePlaceholder}
+                        value={claimPersonalCode}
+                        onChange={(e) => setClaimPersonalCode(e.target.value.replace(/\s+/g, "").toUpperCase())}
+                        disabled={isBusy}
+                        required
+                      />
+                      <p className="text-xs text-ink-muted">{t.auth.claimPersonalCodeHint}</p>
                     </div>
 
                     <div className="flex flex-col gap-1.5">

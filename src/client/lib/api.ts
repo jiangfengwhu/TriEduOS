@@ -792,6 +792,7 @@ export function claimStudentAccount(payload: {
   schoolCode?: string;
   displayName: string;
   studentNo: string;
+  claimCode: string;
   password: string;
   email?: string;
   preferredLocale?: Locale;
@@ -1081,6 +1082,65 @@ export function batchGenerateClassParentLinks(
     {
       method: "POST",
       body: JSON.stringify({ maxUses }),
+    },
+  );
+}
+
+export interface ClassStudentClaimCodeItem {
+  studentId: string;
+  displayName: string;
+  displayNameEn: string;
+  studentNo?: string;
+  accountStatus: string;
+  claimCode: string;
+  expiresAt: string;
+  failedAttempts: number;
+  maxAttempts: number;
+  status: string;
+  reused: boolean;
+}
+
+export interface BatchClassClaimCodesResponse {
+  classId: string;
+  className: string;
+  classNameEn: string;
+  items: ClassStudentClaimCodeItem[];
+  issuedCount: number;
+  reusedCount: number;
+}
+
+export interface RotatedStudentClaimCodeResponse {
+  studentId: string;
+  displayName: string;
+  displayNameEn: string;
+  studentNo?: string;
+  claimCode: string;
+  expiresAt: string;
+  maxAttempts: number;
+  status: string;
+}
+
+export function batchIssueClassClaimCodes(
+  classId: string,
+  options?: { regenerate?: boolean },
+): Promise<BatchClassClaimCodesResponse> {
+  return requestJson<BatchClassClaimCodesResponse>(
+    `/classes/${encodeURIComponent(classId)}/claim-codes/batch`,
+    {
+      method: "POST",
+      body: JSON.stringify({ regenerate: Boolean(options?.regenerate) }),
+    },
+  );
+}
+
+export function rotateStudentClaimCode(
+  classId: string,
+  studentId: string,
+): Promise<RotatedStudentClaimCodeResponse> {
+  return requestJson<RotatedStudentClaimCodeResponse>(
+    `/classes/${encodeURIComponent(classId)}/students/${encodeURIComponent(studentId)}/claim-code/rotate`,
+    {
+      method: "POST",
     },
   );
 }

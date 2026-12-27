@@ -1,12 +1,17 @@
 package auth
 
 import (
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io"
+	"math/big"
 	"net/http"
 	"net/url"
 	"strings"
@@ -175,6 +180,146 @@ func GenerateShareCode(prefix string, length int) (string, error) {
 		sb.WriteByte(shareCodeAlphabet[int(v)%len(shareCodeAlphabet)])
 	}
 	return sb.String(), nil
+}
+
+const (
+	studentClaimCodeLength       = 8
+	studentClaimCodeHashDomain   = "trieduos-student-claim-code-v1:"
+	studentClaimCipherPrefix     = "v1:"
+	studentClaimCipherKeyDomain  = "trieduos-student-claim-code-cipher-v1:"
+	studentClaimCipherDevDefault = "trieduos-dev-claim-code-fallback-secret"
+)
+
+// GenerateStudentClaimCode generates a high-entropy 8-character one-time claim code
+// using crypto/rand without ambiguous characters (0/O/1/I/L), formatted as XXXX-XXXX.
+func GenerateStudentClaimCode() (string, error) {
+	alphabetLen := big.NewInt(int64(len(shareCodeAlphabet)))
+	var sb strings.Builder
+	sb.Grow(studentClaimCodeLength + 1)
+	for i := 0; i < studentClaimCodeLength; i++ {
+		if i == 4 {
+			sb.WriteByte('-')
+		}
+		n, err := rand.Int(rand.Reader, alphabetLen)
+		if err != nil {
+			return "", fmt.Errorf("generate student claim code: %w", err)
+		}
+		sb.WriteByte(shareCodeAlphabet[n.Int64()])
+	}
+	return sb.String(), nil
+}
+
+// NormalizeStudentClaimCode strips whitespace and hyphens and uppercases a student claim code
+// so human-formatted inputs like "k7m9-p3r8" or "K7M9 P3R8" normalize identically.
+func NormalizeStudentClaimCode(raw string) string {
+	upper := strings.ToUpper(strings.TrimSpace(raw))
+	if upper == "" {
+		return ""
+	}
+	var sb strings.Builder
+	sb.Grow(len(upper))
+	for i := 0; i < len(upper); i++ {
+		ch := upper[i]
+		if ch == '-' || ch == '_' || ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' {
+			continue
+		}
+		sb.WriteByte(ch)
+	}
+	return sb.String()
+}
+
+// HashStudentClaimCode computes the irreversible SHA-256 hex digest of a normalized student claim code.
+func HashStudentClaimCode(rawCode string) string {
+	normalized := NormalizeStudentClaimCode(rawCode)
+	if normalized == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(studentClaimCodeHashDomain + normalized))
+	return hex.EncodeToString(sum[:])
+}
+
+// VerifyStudentClaimCodeHash compares a candidate claim code against a stored SHA-256 hex digest in constant time.
+func VerifyStudentClaimCodeHash(rawCode, expectedHashHex string) bool {
+	actualHex := HashStudentClaimCode(rawCode)
+	if actualHex == "" {
+		return false
+	}
+	actualBytes, err := hex.DecodeString(actualHex)
+	if err != nil || len(actualBytes) == 0 {
+		return false
+	}
+	expectedBytes, err := hex.DecodeString(strings.TrimSpace(expectedHashHex))
+	if err != nil || len(expectedBytes) == 0 || len(actualBytes) != len(expectedBytes) {
+		return false
+	}
+	return subtle.ConstantTimeCompare(actualBytes, expectedBytes) == 1
+}
+
+// ClaimCodeCipher encrypts/decrypts printable student claim codes with AES-256-GCM using a server-managed key.
+// Ciphertext is cleared from the database immediately once the claim code is consumed, revoked, or locked.
+type ClaimCodeCipher struct {
+	aead cipher.AEAD
+}
+
+// NewClaimCodeCipher derives a 32-byte AES-256 key from secretMaterial (typically JWT_SECRET).
+func NewClaimCodeCipher(secretMaterial string) *ClaimCodeCipher {
+	mat := strings.TrimSpace(secretMaterial)
+	if mat == "" {
+		mat = studentClaimCipherDevDefault
+	}
+	sum := sha256.Sum256([]byte(studentClaimCipherKeyDomain + mat))
+	block, err := aes.NewCipher(sum[:])
+	if err != nil {
+		return &ClaimCodeCipher{}
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return &ClaimCodeCipher{}
+	}
+	return &ClaimCodeCipher{aead: gcm}
+}
+
+func (c *ClaimCodeCipher) Encrypt(plaintext string) (string, error) {
+	if c == nil || c.aead == nil {
+		return "", errors.New("claim code cipher is not initialized")
+	}
+	trimmed := strings.TrimSpace(plaintext)
+	if trimmed == "" {
+		return "", nil
+	}
+	nonce := make([]byte, c.aead.NonceSize())
+	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
+		return "", fmt.Errorf("generate claim code nonce: %w", err)
+	}
+	sealed := c.aead.Seal(nonce, nonce, []byte(trimmed), nil)
+	return studentClaimCipherPrefix + base64.StdEncoding.EncodeToString(sealed), nil
+}
+
+func (c *ClaimCodeCipher) Decrypt(encoded string) (string, error) {
+	if c == nil || c.aead == nil {
+		return "", errors.New("claim code cipher is not initialized")
+	}
+	trimmed := strings.TrimSpace(encoded)
+	if trimmed == "" {
+		return "", nil
+	}
+	if !strings.HasPrefix(trimmed, studentClaimCipherPrefix) {
+		return "", errors.New("invalid claim code ciphertext format")
+	}
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(trimmed, studentClaimCipherPrefix))
+	if err != nil {
+		return "", fmt.Errorf("decode claim code ciphertext: %w", err)
+	}
+	if len(raw) < c.aead.NonceSize()+c.aead.Overhead() {
+		return "", errors.New("claim code ciphertext too short")
+	}
+	nonce := raw[:c.aead.NonceSize()]
+	ciphertext := raw[c.aead.NonceSize():]
+	plain, err := c.aead.Open(nil, nonce, ciphertext, nil)
+	if err != nil {
+		return "", fmt.Errorf("decrypt claim code: %w", err)
+	}
+	return string(plain), nil
 }
 
 // NewID generates a random prefixed identifier (e.g., "cls_a1b2c3d4").
