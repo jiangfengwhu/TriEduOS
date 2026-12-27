@@ -217,6 +217,12 @@ func (s *CommunicationService) UpdateNotificationPreferences(
 // ==================== Announcements ====================
 
 func (s *CommunicationService) ListAnnouncements(ctx context.Context, user *auth.AuthUser, classID string) ([]repository.AnnouncementItem, error) {
+	if user != nil && user.IsSandbox {
+		if strings.TrimSpace(user.SchoolID) != auth.SandboxSchoolID {
+			return nil, apierror.Forbidden("SANDBOX_TENANT_FORBIDDEN", "Sandbox session cannot access non-sandbox school resources")
+		}
+		return []repository.AnnouncementItem{}, nil
+	}
 	if classID != "" {
 		ok, err := s.classRepo.CanReadClass(ctx, user, classID)
 		if err != nil {

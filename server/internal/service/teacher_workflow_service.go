@@ -328,6 +328,12 @@ func normalizeDifficulty(raw string) string {
 }
 
 func (s *TeacherWorkflowService) ListSchoolQuestions(ctx context.Context, user *auth.AuthUser, f repository.SchoolQuestionFilter) ([]repository.SchoolQuestionItem, error) {
+	if user != nil && user.IsSandbox {
+		if strings.TrimSpace(user.SchoolID) != auth.SandboxSchoolID {
+			return nil, apierror.Forbidden("SANDBOX_TENANT_FORBIDDEN", "Sandbox session cannot access non-sandbox school resources")
+		}
+		return []repository.SchoolQuestionItem{}, nil
+	}
 	return s.repo.ListSchoolQuestions(ctx, user.SchoolID, f)
 }
 

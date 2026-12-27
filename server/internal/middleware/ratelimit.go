@@ -247,7 +247,9 @@ func AuthenticatedUserKey(c *gin.Context) string {
 }
 
 // JSONEmailKey peeks a small JSON request body (restoring c.Request.Body for downstream handlers)
-// and returns the normalized lowercase "email" field if present, falling back to "phone" or "identifier".
+// and returns the normalized lowercase "email" field if present, falling back to "phone",
+// canonical "student_no:<normalized>" (from "studentNo" or "schoolCode:studentNo" identifier),
+// or lowercased "identifier".
 func JSONEmailKey(c *gin.Context) string {
 	raw, ok := peekJSONBody(c)
 	if !ok {
@@ -256,6 +258,7 @@ func JSONEmailKey(c *gin.Context) string {
 	var payload struct {
 		Email      string `json:"email"`
 		Phone      string `json:"phone"`
+		StudentNo  string `json:"studentNo"`
 		Identifier string `json:"identifier"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
@@ -267,7 +270,31 @@ func JSONEmailKey(c *gin.Context) string {
 	if v := strings.TrimSpace(payload.Phone); v != "" {
 		return "phone:" + v
 	}
-	return strings.ToLower(strings.TrimSpace(payload.Identifier))
+	if stu := normalizeRateLimitStudentNo(payload.StudentNo); stu != "" {
+		return "student_no:" + stu
+	}
+	ident := strings.TrimSpace(payload.Identifier)
+	if ident == "" {
+		return ""
+	}
+	if !strings.Contains(ident, "@") && strings.Contains(ident, ":") {
+		if stu := normalizeRateLimitStudentNo(ident); stu != "" {
+			return "student_no:" + stu
+		}
+	}
+	return strings.ToLower(ident)
+}
+
+func normalizeRateLimitStudentNo(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if !strings.Contains(trimmed, "@") && strings.Contains(trimmed, ":") {
+		parts := strings.SplitN(trimmed, ":", 2)
+		trimmed = strings.TrimSpace(parts[1])
+	}
+	return strings.ToLower(trimmed)
 }
 
 // JSONClaimKey peeks a small JSON request body for student account claim requests
