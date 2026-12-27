@@ -5,6 +5,8 @@ export interface ShellNavItem {
   label: string;
   badge?: number;
   icon: ReactNode;
+  group?: "primary" | "admin";
+  matchTabs?: string[];
 }
 
 export interface ShellCommandItem {

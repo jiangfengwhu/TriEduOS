@@ -10,7 +10,7 @@ import {
   Mail,
   MessageSquare,
   NotebookPen,
-  Settings2,
+  ShieldAlert,
   Sparkles,
   Users,
 } from "lucide-react";
@@ -52,6 +52,7 @@ import { Paper } from "@/components/ui/paper";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Toaster, toast } from "@/components/ui/sonner";
 import type { ShellCommandGroup, ShellNavItem } from "@/features/shell/types";
+import { parseWorkspaceUrl } from "@/lib/url-routing";
 import {
   AGENT_WORKSPACE_ACTION_EVENT,
   type AgentWorkspaceActionEventDetail,
@@ -100,7 +101,11 @@ function toWorkspaceRole(role: AuthUser["role"]): WorkspaceRole {
   return "teacher";
 }
 
-function buildNavItems(role: WorkspaceRole, unreadMessages: number): ShellNavItem[] {
+export function buildNavItems(
+  role: WorkspaceRole,
+  unreadMessages: number,
+  userRole?: AuthUser["role"],
+): ShellNavItem[] {
   if (role === "student") {
     return [
       { id: "overview", label: "学习书桌", icon: <LayoutGrid className="size-4" /> },
@@ -124,22 +129,73 @@ function buildNavItems(role: WorkspaceRole, unreadMessages: number): ShellNavIte
       },
     ];
   }
-  return [
+  const teacherItems: ShellNavItem[] = [
     { id: "overview", label: "教学书桌", icon: <LayoutGrid className="size-4" /> },
     { id: "classes", label: "班级花名册", icon: <Users className="size-4" /> },
     { id: "lesson-prep", label: "活页备课", icon: <NotebookPen className="size-4" /> },
-    { id: "assignments", label: "作业与批改", icon: <ClipboardCheck className="size-4" /> },
-    { id: "gradebook", label: "教务成绩册", icon: <FileSpreadsheet className="size-4" /> },
+    {
+      id: "assignments",
+      label: "作业与成绩",
+      icon: <ClipboardCheck className="size-4" />,
+      matchTabs: ["assignments", "gradebook"],
+    },
     { id: "timetable", label: "课表与考勤", icon: <CalendarDays className="size-4" /> },
-    { id: "toolkit", label: "课堂工具箱", icon: <Sparkles className="size-4" /> },
     {
       id: "messages",
       label: "家校书信",
       icon: <MessageSquare className="size-4" />,
       badge: unreadMessages > 0 ? unreadMessages : undefined,
     },
-    { id: "system", label: "回收站与AI设置", icon: <Settings2 className="size-4" /> },
   ];
+  if (userRole === "admin") {
+    teacherItems.push({
+      id: "system",
+      label: "校级运维与AI治理",
+      icon: <ShieldAlert className="size-4" />,
+      group: "admin",
+    });
+  }
+  return teacherItems;
+}
+
+export interface LegacyTeacherTabResolution {
+  tab: string;
+  openToolkitSheet?: boolean;
+  notice?: string;
+}
+
+/**
+ * 兼容旧书签与深链接（toolkit / system / grading）：
+ * - toolkit 平滑回退至当前页或教学书桌，并自动打开全局课堂工具抽屉；
+ * - 非管理员访问 system 时平滑回退至教学书桌并提示个人 AI 与模块内回收站入口；
+ * - 管理员访问 system 正常放行至独立管理员运维台。
+ */
+export function resolveTeacherTabWithFallback(
+  rawTab: string,
+  userRole: AuthUser["role"] | undefined,
+  fallbackTab = "overview",
+): LegacyTeacherTabResolution {
+  const trimmed = rawTab.trim();
+  if (!trimmed) return { tab: "overview" };
+  if (trimmed === "grading") return { tab: "assignments" };
+  if (trimmed === "toolkit") {
+    const safeFallback =
+      fallbackTab && fallbackTab !== "toolkit" && fallbackTab !== "system"
+        ? fallbackTab
+        : "overview";
+    return {
+      tab: safeFallback,
+      openToolkitSheet: true,
+      notice: "课堂工具箱已升级为顶部常驻抽屉，已为您自动打开。",
+    };
+  }
+  if (trimmed === "system" && userRole !== "admin") {
+    return {
+      tab: "overview",
+      notice: "个人 AI 设置请点击顶栏「个人 AI」，回收站已收纳至教案、作业与家校书信模块内。",
+    };
+  }
+  return { tab: trimmed };
 }
 
 function AppContent() {
@@ -153,6 +209,7 @@ function AppContent() {
   const [workspace, setWorkspace] = useState<WorkspaceDashboardResponse | null>(null);
   const [loadingWorkspace, setLoadingWorkspace] = useState(false);
   const [activeTab, setActiveTab] = useState("overview");
+  const [toolkitTriggerNonce, setToolkitTriggerNonce] = useState(0);
   const [unreadMessages, setUnreadMessages] = useState(0);
   const [teacherCommandGroups, setTeacherCommandGroups] = useState<ShellCommandGroup[]>([]);
   const [notificationFocus, setNotificationFocus] = useState<{
@@ -427,7 +484,52 @@ function AppContent() {
     toast.success("已退出全部已保存账号");
   }, []);
 
-  const navItems = useMemo(() => buildNavItems(role, unreadMessages), [role, unreadMessages]);
+  const handleSelectTab = useCallback(
+    (nextTab: string) => {
+      if (role === "teacher") {
+        const resolved = resolveTeacherTabWithFallback(nextTab, user?.role, activeTab);
+        setActiveTab(resolved.tab);
+        if (resolved.openToolkitSheet) {
+          setToolkitTriggerNonce((n) => n + 1);
+        }
+        if (resolved.notice) {
+          toast.info(resolved.notice);
+        }
+        return;
+      }
+      setActiveTab(nextTab);
+    },
+    [activeTab, role, user?.role],
+  );
+
+  // Sync legacy URL bookmarks / deep links (e.g. /teacher/toolkit or ?tab=system) on initial login
+  const initialDeepLinkHandledRef = useRef(false);
+  useEffect(() => {
+    if (!user || initialDeepLinkHandledRef.current || typeof window === "undefined") return;
+    initialDeepLinkHandledRef.current = true;
+    const parsed = parseWorkspaceUrl(
+      window.location.pathname,
+      window.location.search,
+      window.location.hash,
+    );
+    if (!parsed.tab) return;
+    const userWorkspaceRole = toWorkspaceRole(user.role);
+    if (userWorkspaceRole === "teacher") {
+      const resolved = resolveTeacherTabWithFallback(parsed.tab, user.role, "overview");
+      setActiveTab(resolved.tab);
+      if (resolved.openToolkitSheet) {
+        setToolkitTriggerNonce((n) => n + 1);
+      }
+      if (resolved.notice) {
+        toast.info(resolved.notice);
+      }
+    }
+  }, [user]);
+
+  const navItems = useMemo(
+    () => buildNavItems(role, unreadMessages, user?.role),
+    [role, unreadMessages, user?.role],
+  );
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -437,14 +539,37 @@ function AppContent() {
       const rawTab = typeof detail.payload.tab === "string" ? detail.payload.tab.trim() : "";
       if (!rawTab) return;
 
+      if (role === "teacher") {
+        const resolved = resolveTeacherTabWithFallback(rawTab, user?.role, activeTab);
+        if (resolved.openToolkitSheet) {
+          setActiveTab(resolved.tab);
+          setToolkitTriggerNonce((n) => n + 1);
+          if (resolved.notice) toast.info(resolved.notice);
+          return;
+        }
+        if (resolved.tab === "gradebook") {
+          setActiveTab("gradebook");
+          toast.info("已切换至「教务成绩册」");
+          return;
+        }
+        const matched = navItems.find((item) => item.id === resolved.tab);
+        if (matched) {
+          setActiveTab(matched.id);
+          const entityLabel =
+            typeof detail.payload.entityLabel === "string" && detail.payload.entityLabel.trim()
+              ? `（${detail.payload.entityLabel.trim()}）`
+              : "";
+          toast.info(resolved.notice ?? `已切换至「${matched.label}」${entityLabel}`);
+        }
+        return;
+      }
+
       const normalizedTab =
-        role === "teacher" && rawTab === "grading"
-          ? "assignments"
-          : role === "student" && rawTab === "timetable"
-            ? "schedule"
-            : role === "student" && rawTab === "knowledge-graph"
-              ? "mistakes"
-              : rawTab;
+        role === "student" && rawTab === "timetable"
+          ? "schedule"
+          : role === "student" && rawTab === "knowledge-graph"
+            ? "mistakes"
+            : rawTab;
 
       const matched = navItems.find((item) => item.id === normalizedTab);
       if (matched) {
@@ -472,7 +597,7 @@ function AppContent() {
     return () => {
       window.removeEventListener(AGENT_WORKSPACE_ACTION_EVENT, handleWorkspaceAction);
     };
-  }, [navItems, role]);
+  }, [activeTab, navItems, role, user?.role]);
 
   const handleUpgradeToAuth = useCallback(() => {
     void handleLogout();
@@ -564,7 +689,7 @@ function AppContent() {
               schoolName={workspace?.school.name ?? "三元示范学校"}
               navItems={navItems}
               activeTab={activeTab}
-              onSelectTab={setActiveTab}
+              onSelectTab={handleSelectTab}
               savedAccounts={savedAccounts}
               onSwitchAccount={handleSwitchAccountSync}
               onRemoveSavedAccount={handleRemoveSavedAccountSync}
@@ -625,9 +750,10 @@ function AppContent() {
                       key={user.id}
                       workspace={workspace}
                       activeTab={activeTab}
-                      onSelectTab={setActiveTab}
+                      onSelectTab={handleSelectTab}
                       onRefreshWorkspace={handleRefreshCurrentWorkspace}
                       onCommandGroupsChange={setTeacherCommandGroups}
+                      openToolkitNonce={toolkitTriggerNonce}
                     />
                   </ErrorBoundary>
                 )}

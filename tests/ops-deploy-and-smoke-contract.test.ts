@@ -138,14 +138,14 @@ describe("运维部署、安全头、告警闭环与新版三端 19 入口冒烟
     }
   });
 
-  describe("1. 新版 e2e/trirole-smoke.mjs 19 入口、凭据解析与门禁解耦契约", () => {
-    it("覆盖教师 9 + 学生 6 + 家长 4 共 19 个新版 Looseleaf 入口，且保留全部 package.json 脚本入口", () => {
+  describe("1. 新版 e2e/trirole-smoke.mjs 16 入口、凭据解析与门禁解耦契约", () => {
+    it("覆盖教师 6 + 学生 6 + 家长 4 共 16 个新版 Looseleaf 入口，且保留全部 package.json 脚本入口", () => {
       const counts = Object.fromEntries(
         smokeMod.TRI_ROLE_ENTRIES.map((r) => [r.role, r.navItems.length]),
       );
-      expect(counts).toEqual({ teacher: 9, student: 6, parent: 4 });
+      expect(counts).toEqual({ teacher: 6, student: 6, parent: 4 });
       const total = smokeMod.TRI_ROLE_ENTRIES.reduce((sum, r) => sum + r.navItems.length, 0);
-      expect(total).toBe(19);
+      expect(total).toBe(16);
 
       const pkg = JSON.parse(readFileSync(PKG_JSON, "utf8")) as {
         scripts: Record<string, string>;
@@ -308,7 +308,7 @@ describe("运维部署、安全头、告警闭环与新版三端 19 入口冒烟
           },
         ],
       });
-      expect(md).toContain("## ✅ TriEduOS 三端 19 入口巡检报告");
+      expect(md).toContain("## ✅ TriEduOS 三端 16 入口巡检报告");
       expect(md).toContain("运行时可用性通过率**：**1/1 (100%)**");
       expect(md).toContain("WCAG 2.1 AA 视觉对比度违规详情");
 
@@ -326,7 +326,7 @@ describe("运维部署、安全头、告警闭环与新版三端 19 入口冒烟
       expect(parsed.gateMode).toBe("contrast");
       expect(parsed.checkContrast).toBe(true);
       expect(parsed.failOnContrast).toBe(true);
-      expect(parsed.totalEntries).toBe(19);
+      expect(parsed.totalEntries).toBe(16);
     });
   });
 

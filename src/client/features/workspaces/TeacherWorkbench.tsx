@@ -4,9 +4,11 @@ import {
   CalendarPlus,
   ClipboardCheck,
   Clock,
+  FileSpreadsheet,
   Layers,
   Plus,
   School,
+  Sparkles,
   UserSearch,
 } from "lucide-react";
 import type { ClassStudentSummary, WorkspaceDashboardResponse } from "@shared/types";
@@ -23,6 +25,7 @@ import {
 import type { ShellCommandGroup } from "@/features/shell/AppShell";
 import { TeacherOverviewView } from "@/features/teacher/TeacherOverviewView";
 import {
+  ClassContextBar,
   formatShortDate,
   handleTeacherAgentCardAction,
   shouldRefreshOnAgentActionUpdate,
@@ -44,14 +47,14 @@ const TeacherClassesView = lazy(() =>
     default: m.TeacherClassesView,
   })),
 );
-const TeacherClassroomToolkit = lazy(() =>
-  import("@/features/teacher/TeacherClassroomToolkit").then((m) => ({
-    default: m.TeacherClassroomToolkit,
-  })),
-);
 const TeacherClassroomToolkitSheet = lazy(() =>
   import("@/features/teacher/TeacherClassroomToolkit").then((m) => ({
     default: m.TeacherClassroomToolkitSheet,
+  })),
+);
+const TeacherRecycleBinSheet = lazy(() =>
+  import("@/features/teacher/TeacherRecycleBinSheet").then((m) => ({
+    default: m.TeacherRecycleBinSheet,
   })),
 );
 const TeacherGradebookView = lazy(() =>
@@ -197,6 +200,7 @@ export interface TeacherWorkbenchProps {
   onSelectTab: (tab: string) => void;
   onRefreshWorkspace?: () => void;
   onCommandGroupsChange?: (groups: ShellCommandGroup[]) => void;
+  openToolkitNonce?: number;
 }
 
 export function TeacherWorkbench({
@@ -205,15 +209,19 @@ export function TeacherWorkbench({
   onSelectTab,
   onRefreshWorkspace,
   onCommandGroupsChange,
+  openToolkitNonce = 0,
 }: TeacherWorkbenchProps) {
   const classes = useMemo(() => workspace?.classes ?? [], [workspace?.classes]);
   const assignments = useMemo(() => workspace?.assignments ?? [], [workspace?.assignments]);
   const announcements = workspace?.announcements ?? [];
+  const isAdmin = workspace?.currentUser?.role === "admin";
 
   const [selectedClassId, setSelectedClassId] = useState<string>(
     () => workspace?.defaultClassId || classes[0]?.id || "",
   );
   const [pendingGradingAssignmentId, setPendingGradingAssignmentId] = useState<string | null>(null);
+  const [pendingGradingStudentId, setPendingGradingStudentId] = useState<string | null>(null);
+  const [gradingReturnTab, setGradingReturnTab] = useState<TeacherTabId | null>(null);
   const [pendingAssignmentsAction, setPendingAssignmentsAction] = useState<"create-assignment" | null>(
     null,
   );
@@ -224,6 +232,24 @@ export function TeacherWorkbench({
   const [pendingStudentSearch, setPendingStudentSearch] = useState<string | null>(null);
   const [toolkitSheetOpen, setToolkitSheetOpen] = useState(false);
   const [workflowsSheetOpen, setWorkflowsSheetOpen] = useState(false);
+  const [recycleBinSheetOpen, setRecycleBinSheetOpen] = useState(false);
+
+  // Open toolkit drawer when triggered via legacy deep-link / bookmark fallback
+  useEffect(() => {
+    if (openToolkitNonce > 0) {
+      setToolkitSheetOpen(true);
+    }
+  }, [openToolkitNonce]);
+
+  // Smooth fallback if activeTab directly receives legacy "toolkit" or non-admin "system"
+  useEffect(() => {
+    if (activeTab === "toolkit") {
+      setToolkitSheetOpen(true);
+      onSelectTab("overview");
+    } else if (activeTab === "system" && !isAdmin && workspace) {
+      onSelectTab("overview");
+    }
+  }, [activeTab, isAdmin, onSelectTab, workspace]);
 
   // Lightweight cached roster index for ⌘K student search (fetched once per class, never per keystroke)
   const studentCacheRef = useRef<Map<string, ClassStudentSummary[]>>(new Map());
@@ -276,13 +302,39 @@ export function TeacherWorkbench({
   );
 
   const handleOpenGradingForAssignment = useCallback(
-    (assignmentId: string, classId?: string) => {
+    (
+      assignmentId: string,
+      classId?: string,
+      options?: { studentId?: string; returnTab?: TeacherTabId },
+    ) => {
       if (classId) setSelectedClassId(classId);
       setPendingGradingAssignmentId(assignmentId);
+      setPendingGradingStudentId(options?.studentId ?? null);
+      setGradingReturnTab(options?.returnTab ?? null);
       onSelectTab("assignments");
     },
     [onSelectTab],
   );
+
+  const handleOpenGradingCellFromGradebook = useCallback(
+    (assignmentId: string, studentId: string, classId?: string) => {
+      handleOpenGradingForAssignment(assignmentId, classId ?? effectiveClassId, {
+        studentId,
+        returnTab: "gradebook",
+      });
+    },
+    [effectiveClassId, handleOpenGradingForAssignment],
+  );
+
+  const handleReturnFromGrading = useCallback(() => {
+    const target = gradingReturnTab;
+    setGradingReturnTab(null);
+    setPendingGradingAssignmentId(null);
+    setPendingGradingStudentId(null);
+    if (target) {
+      onSelectTab(target);
+    }
+  }, [gradingReturnTab, onSelectTab]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -306,6 +358,14 @@ export function TeacherWorkbench({
       if (resolved.timetableAction) {
         setPendingTimetableAction(resolved.timetableAction);
       }
+      if (resolved.formKey === "recycle_bin" && !isAdmin) {
+        setRecycleBinSheetOpen(true);
+        return;
+      }
+      if (resolved.tab === "toolkit") {
+        setToolkitSheetOpen(true);
+        return;
+      }
       onSelectTab(resolved.tab);
     };
 
@@ -313,7 +373,7 @@ export function TeacherWorkbench({
     return () => {
       window.removeEventListener(AGENT_WORKSPACE_ACTION_EVENT, handleTeacherWorkspaceEvent);
     };
-  }, [onSelectTab]);
+  }, [isAdmin, onSelectTab]);
 
   const commandGroups = useMemo<ShellCommandGroup[]>(() => {
     const quickActionGroup: ShellCommandGroup = {
@@ -366,6 +426,17 @@ export function TeacherWorkbench({
           onSelect: () => {
             setPendingClassesAction("create-study-group");
             onSelectTab("classes");
+          },
+        },
+        {
+          id: "action-classroom-toolkit",
+          label: "打开课堂工具箱抽屉",
+          description: "随手翻牌抽签、讨论倒计时、即席分组与完整名单表扬印章",
+          keywords: ["toolkit", "picker", "timer", "praise", "课堂工具", "点名", "抽签", "倒计时", "表扬"],
+          icon: <Sparkles className="size-4" />,
+          shortcut: "课堂",
+          onSelect: () => {
+            setToolkitSheetOpen(true);
           },
         },
         {
@@ -491,6 +562,10 @@ export function TeacherWorkbench({
   );
   useRegisterAssistantContext(teacherAssistantContext, "workbench");
 
+  const showGlobalClassBar = !(activeTab === "system" && isAdmin);
+  const showAssignmentsGradebookSwitch =
+    activeTab === "assignments" || activeTab === "gradebook";
+
   return (
     <div
       className="flex w-full flex-col gap-6"
@@ -498,18 +573,69 @@ export function TeacherWorkbench({
       data-active-tab={activeTab}
       data-teacher-workbench="looseleaf-m2"
     >
-      <div className="flex flex-wrap items-center justify-end gap-2 print:hidden">
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          data-testid="teacher-workflows-trigger"
-          onClick={() => setWorkflowsSheetOpen(true)}
+      {showGlobalClassBar ? (
+        <div className="print:hidden" data-testid="teacher-global-class-bar">
+          <ClassContextBar
+            classes={classes}
+            selectedClassId={effectiveClassId}
+            onSelectClassId={setSelectedClassId}
+            extra={
+              <>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  data-testid="teacher-toolkit-trigger"
+                  onClick={() => setToolkitSheetOpen(true)}
+                >
+                  <Sparkles className="size-4" />
+                  <span>课堂工具箱</span>
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  data-testid="teacher-workflows-trigger"
+                  onClick={() => setWorkflowsSheetOpen(true)}
+                >
+                  <CalendarClock className="size-4" />
+                  <span>定时自动化工作流</span>
+                </Button>
+              </>
+            }
+          />
+        </div>
+      ) : null}
+
+      {showAssignmentsGradebookSwitch ? (
+        <div
+          className="flex flex-wrap items-center gap-2 print:hidden"
+          data-testid="teacher-assignments-gradebook-switcher"
+          role="tablist"
+          aria-label="作业批改与教务成绩册切换"
         >
-          <CalendarClock className="size-4" />
-          <span>定时自动化工作流</span>
-        </Button>
-      </div>
+          <Button
+            type="button"
+            size="sm"
+            variant={activeTab === "assignments" ? "default" : "outline"}
+            data-testid="teacher-subnav-assignments"
+            onClick={() => onSelectTab("assignments")}
+          >
+            <ClipboardCheck className="size-4" />
+            <span>作业与红笔批改</span>
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant={activeTab === "gradebook" ? "default" : "outline"}
+            data-testid="teacher-subnav-gradebook"
+            onClick={() => onSelectTab("gradebook")}
+          >
+            <FileSpreadsheet className="size-4" />
+            <span>教务成绩册</span>
+          </Button>
+        </div>
+      ) : null}
 
       <Suspense fallback={<TeacherViewFallback />}>
         {activeTab === "classes" ? (
@@ -546,7 +672,13 @@ export function TeacherWorkbench({
             onNavigateTab={handleNavigateTab}
             onRefreshWorkspace={onRefreshWorkspace}
             initialGradingAssignmentId={pendingGradingAssignmentId}
-            onClearInitialGrading={() => setPendingGradingAssignmentId(null)}
+            initialGradingStudentId={pendingGradingStudentId}
+            gradingReturnTab={gradingReturnTab}
+            onReturnFromGrading={handleReturnFromGrading}
+            onClearInitialGrading={() => {
+              setPendingGradingAssignmentId(null);
+              setPendingGradingStudentId(null);
+            }}
             initialAction={pendingAssignmentsAction}
             onClearInitialAction={() => setPendingAssignmentsAction(null)}
           />
@@ -557,6 +689,7 @@ export function TeacherWorkbench({
             onSelectClassId={setSelectedClassId}
             currentUserId={currentUserId}
             onNavigateTab={handleNavigateTab}
+            onOpenGradingCell={handleOpenGradingCellFromGradebook}
             onRefreshWorkspace={onRefreshWorkspace}
           />
         ) : activeTab === "timetable" ? (
@@ -570,12 +703,6 @@ export function TeacherWorkbench({
             initialAction={pendingTimetableAction}
             onClearInitialAction={() => setPendingTimetableAction(null)}
           />
-        ) : activeTab === "toolkit" ? (
-          <TeacherClassroomToolkit
-            classes={classes}
-            selectedClassId={effectiveClassId}
-            onSelectClassId={setSelectedClassId}
-          />
         ) : activeTab === "messages" ? (
           <TeacherMessagesView
             classes={classes}
@@ -586,7 +713,7 @@ export function TeacherWorkbench({
             onNavigateTab={handleNavigateTab}
             onRefreshWorkspace={onRefreshWorkspace}
           />
-        ) : activeTab === "system" ? (
+        ) : activeTab === "system" && isAdmin ? (
           <TeacherSystemSettingsView
             userId={currentUserId || "teacher-local"}
             userRole={workspace?.currentUser?.role ?? "teacher"}
@@ -627,6 +754,17 @@ export function TeacherWorkbench({
             selectedClassId={effectiveClassId}
             onSelectClassId={setSelectedClassId}
             onRefreshWorkspace={onRefreshWorkspace}
+          />
+        </Suspense>
+      ) : null}
+
+      {/* 全局回收站兜底抽屉（供 HITL / 快捷入口唤起） */}
+      {recycleBinSheetOpen ? (
+        <Suspense fallback={null}>
+          <TeacherRecycleBinSheet
+            open={recycleBinSheetOpen}
+            onOpenChange={setRecycleBinSheetOpen}
+            onRestored={onRefreshWorkspace}
           />
         </Suspense>
       ) : null}

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Award, Dices, Pause, Play, RotateCcw, Shuffle, Sparkles, Timer, Users } from "lucide-react";
+import { Award, Dices, Pause, Play, RotateCcw, Search, Shuffle, Sparkles, Timer, Users } from "lucide-react";
 import type {
   ClassBehaviorSummaryResponse,
   ClassStudentSummary,
@@ -19,8 +19,10 @@ import {
   IndexCardHeader,
   IndexCardTitle,
 } from "@/components/ui/index-card";
+import { Input } from "@/components/ui/input";
 import { Paper } from "@/components/ui/paper";
 import { Progress } from "@/components/ui/progress";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import { Seal } from "@/components/ui/seal";
 import { Separator } from "@/components/ui/separator";
 import {
@@ -38,7 +40,7 @@ import {
   StickyNoteFooter,
   StickyNoteTitle,
 } from "@/components/ui/sticky-note";
-import { ClassContextBar, useSandboxWriteGuard } from "./shared";
+import { useSandboxWriteGuard } from "./shared";
 
 export interface TeacherClassroomToolkitProps {
   classes: SchoolClassSummary[];
@@ -52,7 +54,6 @@ const DEFAULT_DEMO_NAMES = ["林星辰", "周子墨", "陈雨桐", "王浩然", 
 export function TeacherClassroomToolkit({
   classes,
   selectedClassId,
-  onSelectClassId,
   compact = false,
 }: TeacherClassroomToolkitProps) {
   const { guardWrite } = useSandboxWriteGuard();
@@ -73,6 +74,9 @@ export function TeacherClassroomToolkit({
   const [groupCount, setGroupCount] = useState(3);
   const [groups, setGroups] = useState<string[][]>([]);
 
+  // Praise roster search
+  const [praiseSearch, setPraiseSearch] = useState("");
+
   // Timer
   const [totalSeconds, setTotalSeconds] = useState(180);
   const [remainingSeconds, setRemainingSeconds] = useState(180);
@@ -89,6 +93,7 @@ export function TeacherClassroomToolkit({
   }, []);
 
   useEffect(() => {
+    setPraiseSearch("");
     if (activeClass?.id) {
       void loadClassData(activeClass.id);
     }
@@ -115,6 +120,12 @@ export function TeacherClassroomToolkit({
     }
     return DEFAULT_DEMO_NAMES.map((name, i) => ({ id: `demo-${i}`, name }));
   }, [students]);
+
+  const filteredPraiseRoster = useMemo(() => {
+    const q = praiseSearch.trim().toLowerCase();
+    if (!q) return rosterPool;
+    return rosterPool.filter((stu) => stu.name.toLowerCase().includes(q));
+  }, [praiseSearch, rosterPool]);
 
   const handleDrawStudent = () => {
     const remaining = rosterPool.filter((s) => !pickedHistory.includes(s.id));
@@ -159,14 +170,6 @@ export function TeacherClassroomToolkit({
 
   return (
     <div className="flex flex-col gap-6">
-      {!compact ? (
-        <ClassContextBar
-          classes={classes}
-          selectedClassId={selectedClassId}
-          onSelectClassId={onSelectClassId}
-        />
-      ) : null}
-
       <div className={compact ? "flex flex-col gap-5" : "grid grid-cols-1 gap-6 lg:grid-cols-12"}>
         {/* 随机点名抽签活页纸 + FlipCard */}
         <div className={compact ? "" : "lg:col-span-6"}>
@@ -284,27 +287,58 @@ export function TeacherClassroomToolkit({
           </Paper>
 
           {/* 课堂闪光点与表扬印章便签 */}
-          <StickyNote color="green" seed="toolkit-praise-sticky" tilt={-0.6}>
+          <StickyNote
+            color="green"
+            seed="toolkit-praise-sticky"
+            tilt={-0.6}
+            className="w-full max-w-none"
+          >
             <StickyNoteTitle className="flex items-center justify-between text-base font-bold">
               <span>课堂闪光点与小红花印章</span>
               <Seal variant="scallop" text="优秀" tone="green" size={34} decorative />
             </StickyNoteTitle>
-            <StickyNoteContent className="mt-2 space-y-2">
-              <p className="text-xs text-ink-soft">点击学生快速发放课堂正向表扬印章，同步至家长端温暖动态流：</p>
-              <div className="flex flex-wrap gap-1.5">
-                {rosterPool.slice(0, 8).map((stu) => (
-                  <Button
-                    key={stu.id}
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="h-7 text-xs"
-                    onClick={() => void handleAwardPraise(stu.id, stu.name, "课堂思维闪光点")}
-                  >
-                    + {stu.name}
-                  </Button>
-                ))}
+            <StickyNoteContent className="mt-2 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs text-ink-soft">
+                  点击学生快速发放课堂正向表扬印章，同步至家长端温暖动态流：
+                </p>
+                <Badge variant="outline" className="text-xs tabular-nums">
+                  {filteredPraiseRoster.length}/{rosterPool.length} 人
+                </Badge>
               </div>
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-ink-muted" />
+                <Input
+                  value={praiseSearch}
+                  onChange={(e) => setPraiseSearch(e.target.value)}
+                  placeholder="搜索本班任意学生姓名..."
+                  aria-label="搜索表扬名单学生"
+                  data-testid="toolkit-praise-search"
+                  className="h-8 pl-8 text-xs"
+                />
+              </div>
+              {filteredPraiseRoster.length === 0 ? (
+                <p className="py-3 text-center text-xs text-ink-muted">
+                  未找到匹配「{praiseSearch.trim()}」的学生
+                </p>
+              ) : (
+                <ScrollArea className="max-h-52 pr-2" data-testid="toolkit-praise-roster">
+                  <div className="flex flex-wrap gap-1.5">
+                    {filteredPraiseRoster.map((stu) => (
+                      <Button
+                        key={stu.id}
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-7 text-xs"
+                        onClick={() => void handleAwardPraise(stu.id, stu.name, "课堂思维闪光点")}
+                      >
+                        + {stu.name}
+                      </Button>
+                    ))}
+                  </div>
+                </ScrollArea>
+              )}
             </StickyNoteContent>
             <StickyNoteFooter className="mt-2 text-xs text-ink-muted">
               近期累计表扬记录：{behaviorSummary?.recentLogs?.length ?? 0} 条

@@ -8,6 +8,8 @@ import {
   FileText,
   FolderOpen,
   Layers,
+  ListTree,
+  Plus,
   Printer,
   Save,
   Sparkles,
@@ -20,19 +22,28 @@ import {
 } from "@/lib/lesson-plan-document";
 import type {
   ClassMistakesAnalyticsResponse,
+  DocumentChunkItem,
   LessonPlanItem,
   SchoolClassSummary,
+  TextbookChapterNode,
+  TextbookSummary,
   WorkbenchTextbookItem,
 } from "@shared/types";
 import {
   createLessonPlan,
   deleteLessonPlan,
   fetchClassMistakesAnalyticsApi,
+  fetchTextbookDetail,
+  fetchTextbooks,
   fetchWorkbenchTextbooks,
   generateLessonPlanAI,
   listLessonPlans,
   updateLessonPlan,
 } from "@/api";
+import {
+  fetchDocumentChunksApi,
+  openBuiltinTextbookReaderLightApi,
+} from "@/lib/textbook-chunks-api";
 import { useRegisterAssistantContext } from "@/features/agent/GlobalAssistantContext";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -42,6 +53,14 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Notebook, NotebookTitle } from "@/components/ui/notebook";
 import { Paper } from "@/components/ui/paper";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
 import {
   Sheet,
@@ -62,11 +81,11 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { LessonInlineEditor } from "./LessonInlineEditor";
 import {
-  ClassContextBar,
   formatShortDate,
   useSandboxWriteGuard,
   type TeacherTabId,
 } from "./shared";
+import { TeacherRecycleBinSheet } from "./TeacherRecycleBinSheet";
 
 export interface TeacherLessonPrepViewProps {
   classes: SchoolClassSummary[];
@@ -86,10 +105,20 @@ const TIER_META: Record<TierKey, { label: string; hint: string }> = {
   challenge: { label: "挑战层", hint: "跨知识拓展、开放建模与压轴思维题" },
 };
 
+export function flattenTextbookChapters(nodes: TextbookChapterNode[]): TextbookChapterNode[] {
+  const result: TextbookChapterNode[] = [];
+  for (const node of nodes) {
+    result.push(node);
+    if (node.children?.length) {
+      result.push(...flattenTextbookChapters(node.children));
+    }
+  }
+  return result;
+}
+
 export function TeacherLessonPrepView({
   classes,
   selectedClassId,
-  onSelectClassId,
 }: TeacherLessonPrepViewProps) {
   const { guardWrite } = useSandboxWriteGuard();
   const activeClass = useMemo(
@@ -103,6 +132,7 @@ export function TeacherLessonPrepView({
   const loadSeqRef = useRef(0);
   const prevClassIdRef = useRef<string | undefined>(activeClass?.id);
   const [textbooks, setTextbooks] = useState<WorkbenchTextbookItem[]>([]);
+  const [catalogTextbooks, setCatalogTextbooks] = useState<TextbookSummary[]>([]);
   const [mistakes, setMistakes] = useState<ClassMistakesAnalyticsResponse | null>(null);
 
   const setActivePlanIdSync = useCallback((nextId: string | null) => {
@@ -132,6 +162,17 @@ export function TeacherLessonPrepView({
   const [selectedTextbookId, setSelectedTextbookId] = useState<string>("");
   const [metaOpen, setMetaOpen] = useState(true);
   const [libraryOpen, setLibraryOpen] = useState(false);
+  const [libraryTab, setLibraryTab] = useState<"plans" | "textbook">("plans");
+  const [recycleBinOpen, setRecycleBinOpen] = useState(false);
+
+  // Embedded textbook chapter reader state
+  const [chapters, setChapters] = useState<TextbookChapterNode[]>([]);
+  const [loadingChapters, setLoadingChapters] = useState(false);
+  const [selectedChapterId, setSelectedChapterId] = useState<string>("");
+  const [chapterChunks, setChapterChunks] = useState<DocumentChunkItem[]>([]);
+  const [loadingChapterChunks, setLoadingChapterChunks] = useState(false);
+  const chapterDetailCacheRef = useRef<Map<string, TextbookChapterNode[]>>(new Map());
+  const textbookDocIdCacheRef = useRef<Map<string, string | null>>(new Map());
 
   const [saving, setSaving] = useState(false);
   const [generatingAI, setGeneratingAI] = useState(false);
@@ -465,6 +506,191 @@ export function TeacherLessonPrepView({
     weakPoints,
   ]);
 
+  const availableTextbooks = useMemo<TextbookSummary[]>(() => {
+    const seen = new Set<string>();
+    const list: TextbookSummary[] = [];
+    for (const item of textbooks) {
+      if (item.textbook && !seen.has(item.textbook.id)) {
+        seen.add(item.textbook.id);
+        list.push(item.textbook);
+      }
+    }
+    for (const tb of catalogTextbooks) {
+      if (tb && !seen.has(tb.id)) {
+        seen.add(tb.id);
+        list.push(tb);
+      }
+    }
+    return list;
+  }, [textbooks, catalogTextbooks]);
+
+  const activeTextbook = useMemo(
+    () =>
+      availableTextbooks.find((tb) => tb.id === selectedTextbookId) ??
+      availableTextbooks[0] ??
+      null,
+    [availableTextbooks, selectedTextbookId],
+  );
+
+  const flatChapters = useMemo(() => flattenTextbookChapters(chapters), [chapters]);
+  const activeChapter = useMemo(
+    () => flatChapters.find((ch) => ch.id === selectedChapterId) ?? flatChapters[0] ?? null,
+    [flatChapters, selectedChapterId],
+  );
+
+  // Lazily load full textbook catalog when textbook reader tab is opened
+  useEffect(() => {
+    if (!libraryOpen || libraryTab !== "textbook" || catalogTextbooks.length > 0) return;
+    let cancelled = false;
+    void fetchTextbooks()
+      .then((res) => {
+        if (!cancelled) {
+          setCatalogTextbooks(res.textbooks ?? []);
+        }
+      })
+      .catch(() => {
+        // Keep workbench textbooks fallback if catalog request fails
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [libraryOpen, libraryTab, catalogTextbooks.length]);
+
+  // Load textbook chapter outline when textbook reader tab is open
+  useEffect(() => {
+    if (!libraryOpen || libraryTab !== "textbook") return;
+    const targetId = selectedTextbookId || availableTextbooks[0]?.id || "";
+    if (!targetId) {
+      setChapters([]);
+      setSelectedChapterId("");
+      return;
+    }
+    if (!selectedTextbookId) {
+      setSelectedTextbookId(targetId);
+    }
+    const cached = chapterDetailCacheRef.current.get(targetId);
+    if (cached) {
+      setChapters(cached);
+      const flat = flattenTextbookChapters(cached);
+      const preferred = flat.find((c) => c.nodeType === "section") ?? flat[0];
+      setSelectedChapterId((prev) => (flat.some((c) => c.id === prev) ? prev : (preferred?.id ?? "")));
+      return;
+    }
+    let cancelled = false;
+    setLoadingChapters(true);
+    void fetchTextbookDetail(targetId)
+      .then((detail) => {
+        if (cancelled) return;
+        const tree = detail.chapters ?? [];
+        chapterDetailCacheRef.current.set(targetId, tree);
+        setChapters(tree);
+        const flat = flattenTextbookChapters(tree);
+        const preferred = flat.find((c) => c.nodeType === "section") ?? flat[0];
+        setSelectedChapterId(preferred?.id ?? "");
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setChapters([]);
+          setSelectedChapterId("");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingChapters(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [availableTextbooks, libraryOpen, libraryTab, selectedTextbookId]);
+
+  // Lazily fetch chapter text chunks when a chapter is selected in the reader drawer
+  useEffect(() => {
+    if (!libraryOpen || libraryTab !== "textbook" || !activeTextbook || !activeChapter) {
+      setChapterChunks([]);
+      return;
+    }
+    const controller = new AbortController();
+    let active = true;
+    setLoadingChapterChunks(true);
+
+    (async () => {
+      try {
+        let docId = textbookDocIdCacheRef.current.get(activeTextbook.id);
+        if (docId === undefined) {
+          const opened = await openBuiltinTextbookReaderLightApi(
+            activeTextbook.id,
+            { includeChunks: false },
+            controller.signal,
+          );
+          docId = opened.document?.id ?? null;
+          textbookDocIdCacheRef.current.set(activeTextbook.id, docId);
+        }
+        if (!active || !docId) {
+          if (active) setChapterChunks([]);
+          return;
+        }
+        const pageStart = activeChapter.startPage ?? 1;
+        const pageEnd = activeChapter.endPage ?? pageStart + 3;
+        const res = await fetchDocumentChunksApi(
+          docId,
+          { pageStart, pageEnd, limit: 12 },
+          controller.signal,
+        );
+        if (active) {
+          setChapterChunks(res.chunks ?? []);
+        }
+      } catch {
+        if (active) {
+          setChapterChunks([]);
+        }
+      } finally {
+        if (active) setLoadingChapterChunks(false);
+      }
+    })();
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [activeChapter, activeTextbook, libraryOpen, libraryTab]);
+
+  const handleOpenTextbookReader = (textbookId?: string) => {
+    if (textbookId) {
+      setSelectedTextbookId(textbookId);
+    } else if (!selectedTextbookId && availableTextbooks[0]) {
+      setSelectedTextbookId(availableTextbooks[0].id);
+    }
+    setLibraryTab("textbook");
+    setLibraryOpen(true);
+  };
+
+  const handleExcerptChapterToLesson = () => {
+    if (!activeChapter) return;
+    const excerptParts: string[] = [
+      `\n【教材摘录：${activeChapter.code ? `${activeChapter.code} ` : ""}${activeChapter.titleZh}】`,
+    ];
+    if (activeChapter.learningObjectives?.trim()) {
+      excerptParts.push(`学习目标：${activeChapter.learningObjectives.trim()}`);
+    }
+    if (activeChapter.keyPoints?.length) {
+      excerptParts.push(`核心知识点：${activeChapter.keyPoints.join("、")}`);
+    }
+    const chunkSnippet = chapterChunks
+      .map((c) => c.content?.trim())
+      .filter(Boolean)
+      .slice(0, 2)
+      .join("\n")
+      .slice(0, 320);
+    if (chunkSnippet) {
+      excerptParts.push(`正文参考：\n${chunkSnippet}`);
+    }
+    const addition = excerptParts.join("\n");
+    setTierContent((prev) => ({
+      ...prev,
+      [tierTab]: `${prev[tierTab].trimEnd()}\n${addition}`,
+    }));
+    toast.success(`已摘录《${activeChapter.titleZh}》到「${TIER_META[tierTab].label}」`);
+  };
+
   const printModel = useMemo(() => buildLessonPlanPrintModel(printSource), [printSource]);
 
   const handlePrintLessonPlan = () => {
@@ -479,37 +705,49 @@ export function TeacherLessonPrepView({
   return (
     <div className="flex flex-col gap-6">
       <div className="print-hidden flex flex-col gap-6">
-      <ClassContextBar
-        classes={classes}
-        selectedClassId={selectedClassId}
-        onSelectClassId={onSelectClassId}
-        extra={
-          <>
-            <Button type="button" size="sm" variant="outline" onClick={() => setLibraryOpen(true)}>
-              <FolderOpen className="size-4" />
-              <span>教案库与教材 ({plans.length})</span>
-            </Button>
-            <Button type="button" size="sm" variant="outline" onClick={handleExportMarkdown}>
-              <Download className="size-4" />
-              <span>导出教案</span>
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              data-testid="lesson-prep-print-btn"
-              onClick={handlePrintLessonPlan}
-            >
-              <Printer className="size-4" />
-              <span>打印讲义 / PDF</span>
-            </Button>
-            <Button type="button" size="sm" disabled={saving} onClick={() => void handleSavePlan()}>
-              <Save className="size-4" />
-              <span>{saving ? "保存中..." : "保存活页"}</span>
-            </Button>
-          </>
-        }
-      />
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          data-testid="lesson-prep-library-btn"
+          onClick={() => {
+            setLibraryTab("plans");
+            setLibraryOpen(true);
+          }}
+        >
+          <FolderOpen className="size-4" />
+          <span>教案库与教材 ({plans.length})</span>
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          data-testid="lesson-prep-recycle-bin-btn"
+          onClick={() => setRecycleBinOpen(true)}
+        >
+          <Trash2 className="size-4" />
+          <span>教案回收站</span>
+        </Button>
+        <Button type="button" size="sm" variant="outline" onClick={handleExportMarkdown}>
+          <Download className="size-4" />
+          <span>导出教案</span>
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          data-testid="lesson-prep-print-btn"
+          onClick={handlePrintLessonPlan}
+        >
+          <Printer className="size-4" />
+          <span>打印讲义 / PDF</span>
+        </Button>
+        <Button type="button" size="sm" disabled={saving} onClick={() => void handleSavePlan()}>
+          <Save className="size-4" />
+          <span>{saving ? "保存中..." : "保存活页"}</span>
+        </Button>
+      </div>
 
       {/* 主画布：左 8 栏 3 孔活页教案纸 + 右 4 栏暖黄学情依据便签 */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
@@ -699,33 +937,65 @@ export function TeacherLessonPrepView({
             </StickyNoteFooter>
           </StickyNote>
 
-          <Paper stock="index-card" seed="lesson-textbook-ref" className="space-y-3 p-4">
-            <div className="flex items-center justify-between">
+          <Paper
+            stock="index-card"
+            seed="lesson-textbook-ref"
+            data-testid="lesson-textbook-ref-card"
+            className="space-y-3 p-4"
+          >
+            <div className="flex items-center justify-between gap-2">
               <span className="flex items-center gap-1.5 font-hand text-sm font-bold text-ink">
                 <BookOpen className="size-4 text-ink-you" />
-                关联教材参考
+                关联教材参考 ({availableTextbooks.length})
               </span>
-              <Button type="button" size="sm" variant="ghost" onClick={() => setLibraryOpen(true)}>
-                切换
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                data-testid="lesson-open-textbook-reader-btn"
+                onClick={() => handleOpenTextbookReader()}
+              >
+                <ListTree className="size-3.5" />
+                <span>阅读章节正文</span>
               </Button>
             </div>
-            {textbooks.length > 0 ? (
-              <div className="space-y-2">
-                {textbooks.slice(0, 3).map((tb) => {
-                  const chosen = selectedTextbookId === tb.textbook.id;
-                  return (
-                    <button
-                      key={tb.textbook.id}
-                      type="button"
-                      onClick={() => setSelectedTextbookId(chosen ? "" : tb.textbook.id)}
-                      className="flex w-full items-center justify-between rounded-sm border border-line-soft px-3 py-2 text-left text-xs hover:bg-paper-shade/60"
-                    >
-                      <span className="truncate font-medium text-ink">{tb.textbook.titleZh}</span>
-                      {chosen ? <Badge variant="secondary">已关联</Badge> : null}
-                    </button>
-                  );
-                })}
-              </div>
+            {availableTextbooks.length > 0 ? (
+              <ScrollArea className="max-h-52 pr-1">
+                <div className="space-y-2">
+                  {availableTextbooks.map((tb) => {
+                    const chosen = selectedTextbookId === tb.id;
+                    return (
+                      <div
+                        key={tb.id}
+                        className="flex items-center justify-between gap-2 rounded-sm border border-line-soft px-3 py-2 text-xs hover:bg-paper-shade/60"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setSelectedTextbookId(chosen ? "" : tb.id)}
+                          className="min-w-0 flex-1 text-left"
+                        >
+                          <span className="block truncate font-medium text-ink">{tb.titleZh}</span>
+                          {tb.publisher ? (
+                            <span className="block truncate text-ink-muted">{tb.publisher}</span>
+                          ) : null}
+                        </button>
+                        <div className="flex shrink-0 items-center gap-1">
+                          {chosen ? <Badge variant="secondary">已关联</Badge> : null}
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            className="h-7 px-2 text-xs"
+                            onClick={() => handleOpenTextbookReader(tb.id)}
+                          >
+                            阅读
+                          </Button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </ScrollArea>
             ) : (
               <p className="text-xs text-ink-muted">
                 当前工作台暂无已绑定的电子教材，可随时自由备课或导出 Markdown 教案。
@@ -735,76 +1005,286 @@ export function TeacherLessonPrepView({
         </div>
       </div>
 
-      {/* 历史教案库与教材参考 Sheet */}
+      {/* 历史教案库与关联教材章节阅读 Sheet */}
       <Sheet open={libraryOpen} onOpenChange={setLibraryOpen}>
-        <SheetContent side="right" className="w-full overflow-y-auto sm:max-w-lg">
+        <SheetContent
+          side="right"
+          className="w-full overflow-y-auto sm:max-w-2xl"
+          data-testid="lesson-reference-drawer"
+        >
           <SheetHeader>
-            <SheetTitle>历史教案库与教材参考</SheetTitle>
-            <SheetDescription>点击任意历史活页教案载入编辑，或新建空白教案。</SheetDescription>
+            <SheetTitle>历史教案库与关联教材阅读</SheetTitle>
+            <SheetDescription>
+              载入历史活页教案，或直接切换关联教材章节阅读正文并摘录要点到当前教案。
+            </SheetDescription>
           </SheetHeader>
 
-          <div className="mt-4 space-y-4">
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              className="w-full"
-              onClick={() => {
-                setActivePlanIdSync(null);
-                setTopic("");
-                setObjectivesText("");
-                setKeyPointsText("");
-                setLibraryOpen(false);
-              }}
-            >
-              <FileText className="size-4" />
-              <span>新建空白活页教案</span>
-            </Button>
+          <Tabs
+            value={libraryTab}
+            onValueChange={(v) => setLibraryTab(v as "plans" | "textbook")}
+            className="mt-4"
+          >
+            <TabsList className="w-full">
+              <TabsTrigger value="plans" className="flex-1 gap-1.5" data-testid="lesson-drawer-tab-plans">
+                <FolderOpen className="size-3.5" />
+                <span>历史教案库 ({plans.length})</span>
+              </TabsTrigger>
+              <TabsTrigger
+                value="textbook"
+                className="flex-1 gap-1.5"
+                data-testid="lesson-drawer-tab-textbook"
+              >
+                <BookOpen className="size-3.5" />
+                <span>教材章节阅读</span>
+              </TabsTrigger>
+            </TabsList>
 
-            {plans.length === 0 ? (
-              <Empty seed="lesson-plans-empty">
-                <EmptyHeader>
-                  <EmptyTitle>教案库暂无历史记录</EmptyTitle>
-                  <EmptyDescription>保存当前活页后，教案会自动归档至此。</EmptyDescription>
-                </EmptyHeader>
-              </Empty>
-            ) : (
-              <div className="space-y-2.5">
-                {plans.map((p) => (
-                  <Paper
-                    key={p.id}
-                    stock="slip"
-                    edge="cut"
-                    tilt={false}
-                    seed={`lp-item-${p.id}`}
-                    className="flex items-start justify-between gap-2 p-3.5"
-                  >
-                    <button
-                      type="button"
-                      className="min-w-0 flex-1 text-left"
-                      onClick={() => selectLessonPlan(p)}
+            <TabsContent value="plans" className="mt-4 space-y-4">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="w-full"
+                onClick={() => {
+                  setActivePlanIdSync(null);
+                  setTopic("");
+                  setObjectivesText("");
+                  setKeyPointsText("");
+                  setLibraryOpen(false);
+                }}
+              >
+                <FileText className="size-4" />
+                <span>新建空白活页教案</span>
+              </Button>
+
+              {plans.length === 0 ? (
+                <Empty seed="lesson-plans-empty">
+                  <EmptyHeader>
+                    <EmptyTitle>教案库暂无历史记录</EmptyTitle>
+                    <EmptyDescription>保存当前活页后，教案会自动归档至此。</EmptyDescription>
+                  </EmptyHeader>
+                </Empty>
+              ) : (
+                <div className="space-y-2.5">
+                  {plans.map((p) => (
+                    <Paper
+                      key={p.id}
+                      stock="slip"
+                      edge="cut"
+                      tilt={false}
+                      seed={`lp-item-${p.id}`}
+                      className="flex items-start justify-between gap-2 p-3.5"
                     >
-                      <p className="truncate font-hand text-sm font-bold text-ink">{p.topic}</p>
-                      <p className="mt-0.5 text-xs text-ink-muted">
-                        {p.subject} · {p.durationMinutes} 分钟 · 更新于 {formatShortDate(p.updatedAt)}
-                      </p>
-                    </button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      className="text-red"
-                      onClick={() => void handleDeletePlan(p.id)}
+                      <button
+                        type="button"
+                        className="min-w-0 flex-1 text-left"
+                        onClick={() => selectLessonPlan(p)}
+                      >
+                        <p className="truncate font-hand text-sm font-bold text-ink">{p.topic}</p>
+                        <p className="mt-0.5 text-xs text-ink-muted">
+                          {p.subject} · {p.durationMinutes} 分钟 · 更新于 {formatShortDate(p.updatedAt)}
+                        </p>
+                      </button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className="text-red"
+                        onClick={() => void handleDeletePlan(p.id)}
+                      >
+                        <Trash2 className="size-3.5" />
+                      </Button>
+                    </Paper>
+                  ))}
+                </div>
+              )}
+            </TabsContent>
+
+            <TabsContent value="textbook" className="mt-4 space-y-4" data-testid="lesson-textbook-reader-panel">
+              {availableTextbooks.length === 0 ? (
+                <Empty seed="lesson-textbooks-empty">
+                  <EmptyHeader>
+                    <EmptyTitle>暂无可阅读的电子教材</EmptyTitle>
+                    <EmptyDescription>
+                      请先为班级绑定电子教材，绑定后即可在备课抽屉内直接对照章节目录与正文。
+                    </EmptyDescription>
+                  </EmptyHeader>
+                </Empty>
+              ) : (
+                <>
+                  <div className="space-y-1.5">
+                    <Label className="text-xs">选择参考教材</Label>
+                    <Select
+                      value={activeTextbook?.id ?? ""}
+                      onValueChange={(val) => setSelectedTextbookId(val)}
                     >
-                      <Trash2 className="size-3.5" />
-                    </Button>
-                  </Paper>
-                ))}
-              </div>
-            )}
-          </div>
+                      <SelectTrigger data-testid="lesson-textbook-select">
+                        <SelectValue placeholder="选择一本教材" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {availableTextbooks.map((tb) => (
+                          <SelectItem key={tb.id} value={tb.id}>
+                            {tb.titleZh}
+                            {tb.publisher ? ` · ${tb.publisher}` : ""}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  {loadingChapters ? (
+                    <p className="py-6 text-center text-xs text-ink-muted">正在加载教材章节目录...</p>
+                  ) : flatChapters.length === 0 ? (
+                    <Paper stock="slip" edge="cut" tilt={false} seed="lesson-tb-no-chapters" className="p-4 text-xs text-ink-muted">
+                      该教材暂未配置结构化章节目录。
+                    </Paper>
+                  ) : (
+                    <div className="space-y-4">
+                      {/* 章节目录 */}
+                      <div className="space-y-1.5">
+                        <p className="font-hand text-xs font-bold text-ink">
+                          章节目录（共 {flatChapters.length} 节）
+                        </p>
+                        <ScrollArea className="max-h-44 rounded-sm border border-line-soft p-2">
+                          <div className="space-y-1">
+                            {flatChapters.map((ch) => {
+                              const isCurrent = ch.id === activeChapter?.id;
+                              return (
+                                <button
+                                  key={ch.id}
+                                  type="button"
+                                  data-testid={`lesson-textbook-chapter-${ch.id}`}
+                                  onClick={() => setSelectedChapterId(ch.id)}
+                                  className={`flex w-full items-center justify-between gap-2 rounded-sm px-2.5 py-1.5 text-left text-xs ${
+                                    ch.nodeType === "section" ? "pl-5" : "font-bold"
+                                  } ${
+                                    isCurrent
+                                      ? "bg-paper-shade text-ink"
+                                      : "text-ink-soft hover:bg-paper-shade/60"
+                                  }`}
+                                >
+                                  <span className="truncate">
+                                    {ch.code ? `${ch.code} ` : ""}
+                                    {ch.titleZh}
+                                  </span>
+                                  {ch.startPage ? (
+                                    <span className="shrink-0 font-mono text-xs text-ink-muted">
+                                      P{ch.startPage}
+                                      {ch.endPage && ch.endPage !== ch.startPage ? `-${ch.endPage}` : ""}
+                                    </span>
+                                  ) : null}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </ScrollArea>
+                      </div>
+
+                      {/* 当前章节正文与知识点阅读区 */}
+                      {activeChapter ? (
+                        <Paper
+                          stock="paper"
+                          rules="ruled"
+                          seed={`lesson-tb-ch-${activeChapter.id}`}
+                          data-testid="lesson-textbook-chapter-body"
+                          className="space-y-3 p-4"
+                        >
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div className="min-w-0 flex-1">
+                              <h4 className="font-hand text-base font-bold text-ink">
+                                {activeChapter.code ? `${activeChapter.code} ` : ""}
+                                {activeChapter.titleZh}
+                              </h4>
+                              {activeChapter.curriculumStandard ? (
+                                <p className="mt-0.5 text-xs text-ink-muted">
+                                  课标要求：{activeChapter.curriculumStandard}
+                                </p>
+                              ) : null}
+                            </div>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              data-testid="lesson-excerpt-chapter-btn"
+                              onClick={handleExcerptChapterToLesson}
+                            >
+                              <Plus className="size-3.5" />
+                              <span>摘录到当前教案</span>
+                            </Button>
+                          </div>
+
+                          {activeChapter.keyPoints?.length ? (
+                            <div className="flex flex-wrap gap-1.5">
+                              {activeChapter.keyPoints.map((kp) => (
+                                <Badge key={kp} variant="secondary" className="text-xs">
+                                  {kp}
+                                </Badge>
+                              ))}
+                            </div>
+                          ) : null}
+
+                          {activeChapter.learningObjectives ? (
+                            <div className="rounded-sm border border-line-soft bg-paper-shade/40 p-3 text-xs leading-relaxed text-ink">
+                              <p className="mb-1 font-bold text-ink">学习目标</p>
+                              <p className="whitespace-pre-wrap">{activeChapter.learningObjectives}</p>
+                            </div>
+                          ) : null}
+
+                          <Separator />
+
+                          <div className="space-y-2">
+                            <p className="font-hand text-xs font-bold text-ink-muted">章节正文内容</p>
+                            {loadingChapterChunks ? (
+                              <p className="py-4 text-center text-xs text-ink-muted">
+                                正在加载教材章节正文...
+                              </p>
+                            ) : chapterChunks.length > 0 ? (
+                              <ScrollArea className="max-h-72 pr-2">
+                                <div className="space-y-3 text-sm leading-7 text-ink">
+                                  {chapterChunks.map((chunk) => (
+                                    <div
+                                      key={chunk.id}
+                                      className="rounded-sm border border-line-soft/70 bg-paper p-3"
+                                    >
+                                      {chunk.pageNumber ? (
+                                        <p className="mb-1 font-mono text-xs text-ink-muted">
+                                          第 {chunk.pageNumber} 页
+                                          {chunk.heading ? ` · ${chunk.heading}` : ""}
+                                        </p>
+                                      ) : null}
+                                      <p className="whitespace-pre-wrap">{chunk.content}</p>
+                                    </div>
+                                  ))}
+                                </div>
+                              </ScrollArea>
+                            ) : (
+                              <p className="text-xs leading-relaxed text-ink-muted">
+                                本章节暂未解析出电子书正文段落，可参考上方学习目标与核心知识点进行备课摘录。
+                              </p>
+                            )}
+                          </div>
+                        </Paper>
+                      ) : null}
+                    </div>
+                  )}
+                </>
+              )}
+            </TabsContent>
+          </Tabs>
         </SheetContent>
       </Sheet>
+
+      {/* 教案模块内回收站抽屉 */}
+      <TeacherRecycleBinSheet
+        open={recycleBinOpen}
+        onOpenChange={setRecycleBinOpen}
+        defaultEntityType="lesson_plan"
+        title="活页教案回收站"
+        description="恢复误删的历史教案，恢复后将立即同步回历史教案库。"
+        onRestored={() => {
+          void loadData();
+        }}
+      />
       </div>
 
       {/* 专属打印讲义视图：屏幕态隐藏，@media print 下高对比度无损输出 */}

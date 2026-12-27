@@ -70,7 +70,6 @@ import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
-  ClassContextBar,
   formatDateOnly,
   useSandboxWriteGuard,
   type TeacherTabId,
@@ -144,7 +143,6 @@ interface PendingLeaveBatch {
 export function TeacherAttendanceTimetableView({
   classes,
   selectedClassId,
-  onSelectClassId,
   initialAction,
   onClearInitialAction,
 }: TeacherAttendanceTimetableViewProps) {
@@ -564,17 +562,12 @@ export function TeacherAttendanceTimetableView({
 
   return (
     <div className="flex flex-col gap-6">
-      <ClassContextBar
-        classes={classes}
-        selectedClassId={selectedClassId}
-        onSelectClassId={onSelectClassId}
-        extra={
-          <Button type="button" size="sm" onClick={() => setSlotSheetOpen(true)}>
-            <Plus className="size-4" />
-            <span>排课与调代课</span>
-          </Button>
-        }
-      />
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <Button type="button" size="sm" onClick={() => setSlotSheetOpen(true)}>
+          <Plus className="size-4" />
+          <span>排课与调代课</span>
+        </Button>
+      </div>
 
       <Tabs
         value={activeSubTab}

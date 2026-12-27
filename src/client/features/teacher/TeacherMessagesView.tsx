@@ -82,11 +82,11 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { InlineTextAssistTrigger } from "@/features/agent/InlineTextAssistTrigger";
 import {
-  ClassContextBar,
   formatShortDate,
   useSandboxWriteGuard,
   type TeacherTabId,
 } from "./shared";
+import { TeacherRecycleBinSheet } from "./TeacherRecycleBinSheet";
 
 export interface TeacherMessagesViewProps {
   classes: SchoolClassSummary[];
@@ -103,7 +103,6 @@ export function TeacherMessagesView({
   initialAnnouncements,
   currentUserId,
   selectedClassId,
-  onSelectClassId,
 }: TeacherMessagesViewProps) {
   const { guardWrite } = useSandboxWriteGuard();
   const activeClass = useMemo(
@@ -129,8 +128,9 @@ export function TeacherMessagesView({
   const [messageDraft, setMessageDraft] = useState("");
   const [sendingMsg, setSendingMsg] = useState(false);
 
-  // Batch Notify Dialog
+  // Batch Notify Dialog & Module Recycle Bin
   const [batchOpen, setBatchOpen] = useState(false);
+  const [recycleBinOpen, setRecycleBinOpen] = useState(false);
   const [batchBody, setBatchBody] = useState("");
   const [sendingBatch, setSendingBatch] = useState(false);
 
@@ -343,23 +343,26 @@ export function TeacherMessagesView({
 
   return (
     <div className="flex flex-col gap-6">
-      <ClassContextBar
-        classes={classes}
-        selectedClassId={selectedClassId}
-        onSelectClassId={onSelectClassId}
-        extra={
-          <>
-            <Button type="button" size="sm" variant="outline" onClick={() => setBatchOpen(true)}>
-              <Users className="size-4" />
-              <span>批量通知家长</span>
-            </Button>
-            <Button type="button" size="sm" onClick={openCreateAnnouncement}>
-              <Plus className="size-4" />
-              <span>发布班级公告</span>
-            </Button>
-          </>
-        }
-      />
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          data-testid="messages-recycle-bin-btn"
+          onClick={() => setRecycleBinOpen(true)}
+        >
+          <Trash2 className="size-4" />
+          <span>公告回收站</span>
+        </Button>
+        <Button type="button" size="sm" variant="outline" onClick={() => setBatchOpen(true)}>
+          <Users className="size-4" />
+          <span>批量通知家长</span>
+        </Button>
+        <Button type="button" size="sm" onClick={openCreateAnnouncement}>
+          <Plus className="size-4" />
+          <span>发布班级公告</span>
+        </Button>
+      </div>
 
       <Tabs defaultValue="letters" className="w-full">
         <TabsList>
@@ -786,6 +789,18 @@ export function TeacherMessagesView({
           </div>
         </SheetContent>
       </Sheet>
+
+      {/* 公告模块内回收站抽屉 */}
+      <TeacherRecycleBinSheet
+        open={recycleBinOpen}
+        onOpenChange={setRecycleBinOpen}
+        defaultEntityType="announcement"
+        title="公告与书信回收站"
+        description="恢复误删的班级公告，恢复后可继续查看家长已读回执。"
+        onRestored={() => {
+          void loadData();
+        }}
+      />
     </div>
   );
 }

@@ -123,12 +123,12 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tally } from "@/components/ui/tally";
 import { Textarea } from "@/components/ui/textarea";
 import {
-  ClassContextBar,
   formatShortDate,
   LooseleafSectionSkeleton,
   useSandboxWriteGuard,
   type TeacherTabId,
 } from "./shared";
+import { TeacherRecycleBinSheet } from "./TeacherRecycleBinSheet";
 
 export interface TeacherAssignmentsViewProps {
   classes: SchoolClassSummary[];
@@ -139,6 +139,9 @@ export interface TeacherAssignmentsViewProps {
   onNavigateTab?: (tab: TeacherTabId) => void;
   onRefreshWorkspace?: () => void;
   initialGradingAssignmentId?: string | null;
+  initialGradingStudentId?: string | null;
+  gradingReturnTab?: TeacherTabId | null;
+  onReturnFromGrading?: () => void;
   onClearInitialGrading?: () => void;
   initialAction?: "create-assignment" | null;
   onClearInitialAction?: () => void;
@@ -165,9 +168,11 @@ export function TeacherAssignmentsView({
   classes,
   initialAssignments,
   selectedClassId,
-  onSelectClassId,
   currentUserId,
   initialGradingAssignmentId,
+  initialGradingStudentId,
+  gradingReturnTab,
+  onReturnFromGrading,
   onClearInitialGrading,
   initialAction,
   onClearInitialAction,
@@ -209,8 +214,9 @@ export function TeacherAssignmentsView({
   const [questionDraftNonce, setQuestionDraftNonce] = useState(0);
   const [rubricDraftNonce, setRubricDraftNonce] = useState(0);
 
-  // Delete Assignment AlertDialog
+  // Delete Assignment AlertDialog & Module Recycle Bin Sheet
   const [deleteTarget, setDeleteTarget] = useState<AssignmentItem | null>(null);
+  const [recycleBinOpen, setRecycleBinOpen] = useState(false);
 
   // Split-Screen Red-Pen Grading State
   const [gradingAssignment, setGradingAssignment] = useState<AssignmentItem | null>(null);
@@ -253,48 +259,79 @@ export function TeacherAssignmentsView({
     }
   }, [activeClass?.id, loadAssignments]);
 
-  const openGradingWorkbench = useCallback(async (asg: AssignmentItem) => {
-    setGradingAssignment(asg);
-    setLoadingSubs(true);
-    setPolishedDraft(null);
-    setFeedbackUndoSnapshot(null);
-    setVersions([]);
-    setVersionsOpen(false);
-    try {
-      const [subsRes, tplRes] = await Promise.allSettled([
-        listAssignmentSubmissions(asg.id),
-        listCommentTemplatesApi(),
-      ]);
-      if (subsRes.status === "fulfilled") {
-        const list = subsRes.value.submissions ?? [];
-        setSubmissions(list);
-        if (list.length > 0) {
-          const first = list.find((s) => s.status !== "graded") ?? list[0];
-          setActiveSubId(first.id);
-          setScoreInput(first.score ?? first.autoObjectiveScore ?? Math.round((asg.maxScore || 100) * 0.85));
-          setFeedbackInput(first.feedback ?? "");
-        } else {
-          setActiveSubId(null);
+  const openGradingWorkbench = useCallback(
+    async (asg: AssignmentItem, targetStudentId?: string | null) => {
+      setGradingAssignment(asg);
+      setLoadingSubs(true);
+      setPolishedDraft(null);
+      setFeedbackUndoSnapshot(null);
+      setVersions([]);
+      setVersionsOpen(false);
+      if (targetStudentId) {
+        setSubFilter("all");
+      }
+      try {
+        const [subsRes, tplRes] = await Promise.allSettled([
+          listAssignmentSubmissions(asg.id),
+          listCommentTemplatesApi(),
+        ]);
+        if (subsRes.status === "fulfilled") {
+          const list = subsRes.value.submissions ?? [];
+          setSubmissions(list);
+          if (list.length > 0) {
+            const matchedByStudent = targetStudentId
+              ? list.find((s) => s.studentUserId === targetStudentId)
+              : undefined;
+            if (targetStudentId && !matchedByStudent) {
+              toast.info(`该生暂未提交在线答卷，已为您打开《${asg.titleZh}》批改工作台`);
+            }
+            const first =
+              matchedByStudent ?? list.find((s) => s.status !== "graded") ?? list[0];
+            setActiveSubId(first.id);
+            setScoreInput(
+              first.score ??
+                first.autoObjectiveScore ??
+                Math.round((asg.maxScore || 100) * 0.85),
+            );
+            setFeedbackInput(first.feedback ?? "");
+            const rubricMap: Record<string, number> = {};
+            for (const rs of first.rubricScores ?? []) {
+              rubricMap[rs.criterion] = rs.score;
+            }
+            setRubricScores(rubricMap);
+          } else {
+            setActiveSubId(null);
+            if (targetStudentId) {
+              toast.info(`《${asg.titleZh}》暂无在线提交答卷`);
+            }
+          }
         }
+        if (tplRes.status === "fulfilled") {
+          setCommentTemplates(tplRes.value.templates ?? []);
+        }
+      } finally {
+        setLoadingSubs(false);
       }
-      if (tplRes.status === "fulfilled") {
-        setCommentTemplates(tplRes.value.templates ?? []);
-      }
-    } finally {
-      setLoadingSubs(false);
-    }
-  }, []);
+    },
+    [],
+  );
 
-  // Support deep link from Overview -> Grading
+  // Support deep link from Overview / Gradebook -> Grading (with optional studentId)
   useEffect(() => {
     if (initialGradingAssignmentId && assignments.length > 0) {
       const found = assignments.find((a) => a.id === initialGradingAssignmentId);
       if (found) {
-        void openGradingWorkbench(found);
+        void openGradingWorkbench(found, initialGradingStudentId);
         onClearInitialGrading?.();
       }
     }
-  }, [initialGradingAssignmentId, assignments, openGradingWorkbench, onClearInitialGrading]);
+  }, [
+    initialGradingAssignmentId,
+    initialGradingStudentId,
+    assignments,
+    openGradingWorkbench,
+    onClearInitialGrading,
+  ]);
 
   const filteredAssignments = useMemo(() => {
     if (statusFilter === "all") return assignments;
@@ -1319,6 +1356,21 @@ export function TeacherAssignmentsView({
       <div className="flex flex-col gap-5">
         <Paper stock="slip" edge="cut" tilt={false} seed="grading-topbar" className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
           <div className="flex flex-wrap items-center gap-3">
+            {gradingReturnTab === "gradebook" && onReturnFromGrading ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                data-testid="grading-return-gradebook-btn"
+                onClick={() => {
+                  setGradingAssignment(null);
+                  onReturnFromGrading();
+                }}
+              >
+                <ArrowLeft className="size-4" />
+                <span>返回成绩册</span>
+              </Button>
+            ) : null}
             <Button type="button" size="sm" variant="outline" onClick={() => setGradingAssignment(null)}>
               <ArrowLeft className="size-4" />
               <span>返回作业目录</span>
@@ -1409,44 +1461,47 @@ export function TeacherAssignmentsView({
   // ==================== 作业目录态 ====================
   return (
     <div className="flex flex-col gap-6">
-      <ClassContextBar
-        classes={classes}
-        selectedClassId={selectedClassId}
-        onSelectClassId={onSelectClassId}
-        extra={
-          <>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              data-testid="open-assignment-exam-slot-btn"
-              onClick={() => openUnifiedCreateDrawer("exam")}
-            >
-              <FileUp className="size-4" />
-              <span>AI 试卷解析导入</span>
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              data-testid="open-assignment-bank-slot-btn"
-              onClick={() => openUnifiedCreateDrawer("bank")}
-            >
-              <BookOpenCheck className="size-4" />
-              <span>校本题库选题</span>
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              data-testid="open-assignment-create-drawer-btn"
-              onClick={() => openUnifiedCreateDrawer("none")}
-            >
-              <Plus className="size-4" />
-              <span>布置新作业</span>
-            </Button>
-          </>
-        }
-      />
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          data-testid="assignments-recycle-bin-btn"
+          onClick={() => setRecycleBinOpen(true)}
+        >
+          <Trash2 className="size-4" />
+          <span>作业回收站</span>
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          data-testid="open-assignment-exam-slot-btn"
+          onClick={() => openUnifiedCreateDrawer("exam")}
+        >
+          <FileUp className="size-4" />
+          <span>AI 试卷解析导入</span>
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          data-testid="open-assignment-bank-slot-btn"
+          onClick={() => openUnifiedCreateDrawer("bank")}
+        >
+          <BookOpenCheck className="size-4" />
+          <span>校本题库选题</span>
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          data-testid="open-assignment-create-drawer-btn"
+          onClick={() => openUnifiedCreateDrawer("none")}
+        >
+          <Plus className="size-4" />
+          <span>布置新作业</span>
+        </Button>
+      </div>
 
       <Paper stock="paper" rules="ruled" seed="assignments-dir-paper" className="p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -2248,6 +2303,20 @@ export function TeacherAssignmentsView({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      {/* 作业模块内回收站抽屉 */}
+      <TeacherRecycleBinSheet
+        open={recycleBinOpen}
+        onOpenChange={setRecycleBinOpen}
+        defaultEntityType="assignment"
+        title="作业回收站"
+        description="恢复误删的作业活页，恢复后将立即重新出现在当前班级作业目录中。"
+        onRestored={() => {
+          if (activeClass?.id) {
+            void loadAssignments(activeClass.id);
+          }
+        }}
+      />
     </div>
   );
 }
