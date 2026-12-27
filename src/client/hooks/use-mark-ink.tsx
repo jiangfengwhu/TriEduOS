@@ -205,6 +205,31 @@ export function useMarkPhase(o: { animate?: boolean; show?: boolean }): MarkPhas
   return { phase, phaseRef, phaseProps: animate ? { "data-mark": phase, "data-animate": "" } : { "data-mark": phase } }
 }
 
+let sharedMarkResizeObserver: ResizeObserver | null = null
+const markResizeWatchers = new WeakMap<Element, Set<() => void>>()
+
+function observeMarkResize(el: Element, cb: () => void): () => void {
+  if (typeof ResizeObserver === "undefined") return () => {}
+  sharedMarkResizeObserver ??= new ResizeObserver((entries) => {
+    for (const entry of entries) {
+      markResizeWatchers.get(entry.target)?.forEach((fn) => fn())
+    }
+  })
+  let set = markResizeWatchers.get(el)
+  if (!set) {
+    markResizeWatchers.set(el, (set = new Set()))
+    sharedMarkResizeObserver.observe(el)
+  }
+  set.add(cb)
+  return () => {
+    set.delete(cb)
+    if (!set.size) {
+      markResizeWatchers.delete(el)
+      sharedMarkResizeObserver?.unobserve(el)
+    }
+  }
+}
+
 export function useMarkInk<P extends LineParams>(o: UseMarkInkOptions<P>): UseMarkInkResult {
   const ctx = useInkContext()
   const seed = useInkSeed(o.seed)
@@ -214,26 +239,43 @@ export function useMarkInk<P extends LineParams>(o: UseMarkInkOptions<P>): UseMa
   const [measured, setMeasured] = React.useState<Measured | null>(null)
   const [hostDir, setHostDir] = React.useState<"ltr" | "rtl" | null>(null)
   const hasProvider = ctx.hasProvider
+  const ctxDir = ctx.dir
 
   const measureRef = React.useCallback(
     (el: HTMLElement | null) => {
       if (!el) return
-      const update = () => {
+      let rafId: number | null = null
+      let cancelled = false
+      const runMeasure = () => {
+        rafId = null
+        if (cancelled || !el.isConnected) return
         const next = measure(el, originEl.current)
         setMeasured((prev) => (sameMeasure(prev, next) ? prev : next ?? prev))
       }
+      const update = () => {
+        if (typeof requestAnimationFrame !== "function") {
+          runMeasure()
+          return
+        }
+        if (rafId !== null) return
+        rafId = requestAnimationFrame(runMeasure)
+      }
       update()
       const d = detectDir(el)
-      if (d) setHostDir(d)
+      if (d && d !== ctxDir) setHostDir(d)
       if (!hasProvider) ensureInkDefs()
-      const stops: Array<() => void> = []
-      if (typeof ResizeObserver !== "undefined") {
-        const ro = new ResizeObserver(update)
-        ro.observe(el)
-        const parent = boxParent(el)
-        if (parent !== el) ro.observe(parent)
-        stops.push(() => ro.disconnect())
-      }
+      const stops: Array<() => void> = [
+        () => {
+          cancelled = true
+          if (rafId !== null && typeof cancelAnimationFrame === "function") {
+            cancelAnimationFrame(rafId)
+            rafId = null
+          }
+        },
+      ]
+      stops.push(observeMarkResize(el, update))
+      const parent = boxParent(el)
+      if (parent !== el) stops.push(observeMarkResize(parent, update))
       if (typeof MutationObserver !== "undefined") {
         const mo = new MutationObserver(update)
         mo.observe(el, { childList: true, characterData: true, subtree: true })
@@ -249,7 +291,7 @@ export function useMarkInk<P extends LineParams>(o: UseMarkInkOptions<P>): UseMa
         for (const s of stops) s()
       }
     },
-    [hasProvider],
+    [hasProvider, ctxDir],
   )
 
   const { phase, phaseRef, phaseProps } = useMarkPhase({ animate, show })
@@ -293,54 +335,69 @@ export function useMarkInk<P extends LineParams>(o: UseMarkInkOptions<P>): UseMa
   return { hostRef, hostProps, nodes, phase, ready, seed }
 }
 
-function MarkSvg({ kind, frame, rect, over, delay, line }: { kind: string; frame: Frame; rect: MarkRect; over: boolean; delay: number; line: number }) {
-  const pad = frame.pad
-  return (
-    <svg
-      data-ink={kind}
-      data-line={line}
-      aria-hidden="true"
-      focusable="false"
-      className="pointer-events-none absolute"
-      viewBox={inkViewBox(frame)}
-      preserveAspectRatio="none"
-      style={
-        {
-          position: "absolute",
-          pointerEvents: "none",
-          left: rect.x - pad,
-          top: rect.y - pad,
-          width: rect.w + 2 * pad,
-          height: rect.h + 2 * pad,
-          overflow: "visible",
-          zIndex: over ? 1 : -1,
-          "--ll-draw-delay": `${delay}ms`,
-        } as React.CSSProperties
-      }
-    >
-      {frame.layers.map((name) => (
-        <g key={name} data-layer={name} suppressHydrationWarning dangerouslySetInnerHTML={{ __html: frame.parts[name] ?? "" }} />
-      ))}
-    </svg>
-  )
-}
+const MarkSvg = React.memo(
+  function MarkSvg({ kind, frame, rect, over, delay, line }: { kind: string; frame: Frame; rect: MarkRect; over: boolean; delay: number; line: number }) {
+    const pad = frame.pad
+    return (
+      <svg
+        data-ink={kind}
+        data-line={line}
+        aria-hidden="true"
+        focusable="false"
+        className="pointer-events-none absolute"
+        viewBox={inkViewBox(frame)}
+        preserveAspectRatio="none"
+        style={
+          {
+            position: "absolute",
+            pointerEvents: "none",
+            left: rect.x - pad,
+            top: rect.y - pad,
+            width: rect.w + 2 * pad,
+            height: rect.h + 2 * pad,
+            overflow: "visible",
+            zIndex: over ? 1 : -1,
+            "--ll-draw-delay": `${delay}ms`,
+          } as React.CSSProperties
+        }
+      >
+        {frame.layers.map((name) => (
+          <g key={name} data-layer={name} suppressHydrationWarning dangerouslySetInnerHTML={{ __html: frame.parts[name] ?? "" }} />
+        ))}
+      </svg>
+    )
+  },
+  (prev, next) =>
+    prev.kind === next.kind &&
+    prev.over === next.over &&
+    prev.delay === next.delay &&
+    prev.line === next.line &&
+    prev.frame.key === next.frame.key &&
+    prev.rect.x === next.rect.x &&
+    prev.rect.y === next.rect.y &&
+    prev.rect.w === next.rect.w &&
+    prev.rect.h === next.rect.h,
+)
 
-export function BlockSvg({ kind, frame, keep }: { kind: string; frame: Frame; keep?: boolean }) {
-  const pad = frame.pad
-  return (
-    <svg
-      data-ink={kind}
-      data-ink-keep={keep ? "" : undefined}
-      aria-hidden="true"
-      focusable="false"
-      className="pointer-events-none absolute"
-      viewBox={inkViewBox(frame)}
-      preserveAspectRatio="none"
-      style={{ position: "absolute", pointerEvents: "none", left: -pad, top: -pad, width: `calc(100% + ${2 * pad}px)`, height: `calc(100% + ${2 * pad}px)`, overflow: "visible", zIndex: -1 }}
-    >
-      {frame.layers.map((name) => (
-        <g key={name} data-layer={name} suppressHydrationWarning dangerouslySetInnerHTML={{ __html: frame.parts[name] ?? "" }} />
-      ))}
-    </svg>
-  )
-}
+export const BlockSvg = React.memo(
+  function BlockSvg({ kind, frame, keep }: { kind: string; frame: Frame; keep?: boolean }) {
+    const pad = frame.pad
+    return (
+      <svg
+        data-ink={kind}
+        data-ink-keep={keep ? "" : undefined}
+        aria-hidden="true"
+        focusable="false"
+        className="pointer-events-none absolute"
+        viewBox={inkViewBox(frame)}
+        preserveAspectRatio="none"
+        style={{ position: "absolute", pointerEvents: "none", left: -pad, top: -pad, width: `calc(100% + ${2 * pad}px)`, height: `calc(100% + ${2 * pad}px)`, overflow: "visible", zIndex: -1 }}
+      >
+        {frame.layers.map((name) => (
+          <g key={name} data-layer={name} suppressHydrationWarning dangerouslySetInnerHTML={{ __html: frame.parts[name] ?? "" }} />
+        ))}
+      </svg>
+    )
+  },
+  (prev, next) => prev.kind === next.kind && prev.keep === next.keep && prev.frame.key === next.frame.key,
+)

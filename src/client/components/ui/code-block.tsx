@@ -312,7 +312,7 @@ function CodeBlockContent({
         dir="ltr"
         tabIndex={0}
         className={cn(
-          "m-0 max-w-full min-w-0 overflow-x-auto px-4 pt-3 pb-4 font-mono text-[13.5px] leading-[1.7] text-ink outline-hidden [scrollbar-width:thin] calm:text-[13px] calm:leading-[1.6]",
+          "m-0 max-w-full min-w-0 overflow-x-auto px-4 pt-3 pb-4 font-mono text-[13.5px] leading-[1.7] text-ink outline-hidden [scrollbar-width:none] calm:text-[13px] calm:leading-[1.6]",
           ctx.wrap ? "whitespace-pre-wrap [overflow-wrap:anywhere]" : "whitespace-pre",
           className
         )}

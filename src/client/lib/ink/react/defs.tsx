@@ -5,7 +5,7 @@ import * as React from "react"
 import { GRAINS } from "@/lib/ink/builder"
 import { PAPER_TILES, inkDefsSvg, svgMaskDefs, svgPatternDefs, textureCssVars, type GrainMaskKind, type PaperTileName } from "@/lib/ink/textures"
 
-export function InkDefs({
+export const InkDefs = React.memo(function InkDefs({
   kinds = GRAINS,
   patterns,
 }: {
@@ -35,9 +35,9 @@ export function InkDefs({
       <defs dangerouslySetInnerHTML={{ __html: html }} />
     </svg>
   )
-}
+})
 
-export function InkTiles({ tiles }: { tiles: readonly PaperTileName[] | true }) {
+export const InkTiles = React.memo(function InkTiles({ tiles }: { tiles: readonly PaperTileName[] | true }) {
   const names = tiles === true ? (Object.keys(PAPER_TILES) as PaperTileName[]) : tiles
   return (
     <>
@@ -48,7 +48,7 @@ export function InkTiles({ tiles }: { tiles: readonly PaperTileName[] | true }) 
       ))}
     </>
   )
-}
+})
 
 const tileCssCache = new Map<PaperTileName, string>()
 function tileCss(name: PaperTileName): string {
@@ -83,6 +83,9 @@ export function ensureInkFonts(): void {
     if (face.family.replace(/["']/g, "").startsWith("Kevin Sans")) present = true
   })
   if (present) return
+  // Fonts are locally bundled via src/client/styles/fonts.css; avoid blocking external CDN fetches
+  // when local stylesheets are already loaded on the page.
+  if (document.styleSheets && document.styleSheets.length > 0) return
   const link = document.createElement("link")
   link.rel = "stylesheet"
   link.href = KEVIN_SANS_CSS

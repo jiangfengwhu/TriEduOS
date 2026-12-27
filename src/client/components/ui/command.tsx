@@ -173,7 +173,7 @@ function CommandList({ className, ...props }: React.ComponentProps<typeof Comman
     <StatusSlotContext.Provider value={slot}>
       <CommandPrimitive.List
         data-slot="command-list"
-        className={cn("max-h-[300px] scroll-py-1 overflow-x-hidden overflow-y-auto overscroll-contain p-1 [scrollbar-width:thin]", className)}
+        className={cn("max-h-[300px] scroll-py-1 overflow-x-hidden overflow-y-auto overscroll-contain p-1 [scrollbar-width:none]", className)}
         {...props}
       />
       <div data-slot="command-status" ref={setSlot} />

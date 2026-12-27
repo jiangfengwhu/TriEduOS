@@ -10,7 +10,7 @@ import { PropSvg } from "@/lib/ink/paper/prop-svg"
 import { useInkFaces } from "@/lib/ink/paper/sheet-layers"
 import { dropShadow, sheetShadow, tiltFor, type SheetShadowKind } from "@/lib/ink/paper/shadows"
 import { RULE_OFFSET_VAR, ruleGeometry, rulesLayer, stockOf, type RuleName, type StockName } from "@/lib/ink/paper/stocks"
-import { InkTiles, useDensity, useInk, useInkSeed, useInkTier, useMergedRef } from "@/lib/ink/react"
+import { InkTiles, useDensity, useInk, useInkContext, useInkSeed, useInkTier, useMergedRef } from "@/lib/ink/react"
 import { handRulesRecipe, sheetRecipe } from "@/lib/ink/recipes/paper-ink"
 import { cn } from "@/lib/utils"
 import { Tape } from "@/components/ui/tape"
@@ -56,6 +56,8 @@ const FASTENER_PLACE: Record<FastenerKind, string> = {
 }
 
 const CURL = 34
+const HAND_RULE_PAD = { paper: "pad" } as const
+const HAND_RULE_RULED = { paper: "ruled" } as const
 
 function Paper({
   className,
@@ -80,6 +82,7 @@ function Paper({
 }: PaperProps) {
   const Comp = as as React.ElementType
   const S = stockOf(stock)
+  const { hasTextures } = useInkContext()
   const calm = useDensity() === "calm"
   const requested: EdgeSpec = calm ? "cut" : (edge ?? S.edge)
   const drawn = !isCutEdge(requested) || (curl && !calm)
@@ -91,7 +94,7 @@ function Paper({
 
   const ruleName: RuleName = rules ?? S.rules
   const handRules = ruleName === "ruled-hand" && !calm
-  const hand = useInk({ recipe: handRulesRecipe, params: { paper: S.name === "pad" ? "pad" : "ruled" }, kind: "rules", seed: `${seed}|rules` })
+  const hand = useInk({ recipe: handRulesRecipe, params: S.name === "pad" ? HAND_RULE_PAD : HAND_RULE_RULED, kind: "rules", seed: `${seed}|rules` })
   const layer = React.useMemo(() => rulesLayer(ruleName === "ruled-hand" ? (calm ? "ruled" : "none") : ruleName, { calm }), [ruleName, calm])
   const handOffset = ruleGeometry("ruled", { calm }).offset
   const deg = tilt === false ? 0 : typeof tilt === "number" ? tilt : tiltFor(seed, S.tilt * (RULED.has(ruleName) ? 0.45 : 1))
@@ -102,7 +105,7 @@ function Paper({
 
   const inset = drawn ? Math.ceil(edgeInset(requested)) + 1 : 0
   const places = tape ? TAPE_PLACES[tape] : []
-  const cssTiles = ready ? null : tilesOf([S.name])
+  const cssTiles = ready || hasTextures ? null : tilesOf([S.name])
 
   return (
     <>
@@ -172,7 +175,7 @@ type FastenerProps = Omit<React.ComponentProps<"svg">, "children"> & {
   seed?: string | number
 }
 
-function Fastener({ kind = "clip", tone, size, seed: seedProp, className, style, ...props }: FastenerProps) {
+const Fastener = React.memo(function Fastener({ kind = "clip", tone, size, seed: seedProp, className, style, ...props }: FastenerProps) {
   const seed = useInkSeed(seedProp)
   const tier = useInkTier()
   const calm = useDensity() === "calm"
@@ -195,7 +198,7 @@ function Fastener({ kind = "clip", tone, size, seed: seedProp, className, style,
       {...props}
     />
   )
-}
+})
 
 export { Paper, Fastener, PaperDefs }
 export type { PaperProps, FastenerProps, FastenerKind, TapePlacement }

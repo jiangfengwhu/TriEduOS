@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BookMarked,
   BookOpen,
@@ -48,11 +48,30 @@ import { Desk } from "@/components/ui/desk";
 import { Paper } from "@/components/ui/paper";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Toaster, toast } from "@/components/ui/sonner";
-import { AuthScreen } from "@/features/auth/AuthScreen";
 import { AppShell, type ShellNavItem } from "@/features/shell/AppShell";
-import { ParentWorkbench } from "@/features/workspaces/ParentWorkbench";
-import { StudentWorkbench } from "@/features/workspaces/StudentWorkbench";
-import { TeacherWorkbench } from "@/features/workspaces/TeacherWorkbench";
+
+const AuthScreen = lazy(() =>
+  import("@/features/auth/AuthScreen").then((m) => ({ default: m.AuthScreen })),
+);
+const TeacherWorkbench = lazy(() =>
+  import("@/features/workspaces/TeacherWorkbench").then((m) => ({ default: m.TeacherWorkbench })),
+);
+const StudentWorkbench = lazy(() =>
+  import("@/features/workspaces/StudentWorkbench").then((m) => ({ default: m.StudentWorkbench })),
+);
+const ParentWorkbench = lazy(() =>
+  import("@/features/workspaces/ParentWorkbench").then((m) => ({ default: m.ParentWorkbench })),
+);
+
+function WorkbenchFallback() {
+  return (
+    <Paper stock="paper" seed="workbench-loading" className="w-full space-y-4 p-6">
+      <Skeleton className="h-7 w-48" />
+      <Skeleton className="h-4 w-full" />
+      <Skeleton className="h-4 w-3/4" />
+    </Paper>
+  );
+}
 
 function toWorkspaceRole(role: AuthUser["role"]): WorkspaceRole {
   if (role === "student" || role === "parent") return role;
@@ -291,14 +310,46 @@ function AppContent() {
 
   const navItems = useMemo(() => buildNavItems(role, unreadMessages), [role, unreadMessages]);
 
+  const handleUpgradeToAuth = useCallback(() => {
+    void handleLogout();
+  }, [handleLogout]);
+
+  const handleSwitchAccountSync = useCallback(
+    (id: string) => {
+      void handleSwitchAccount(id);
+    },
+    [handleSwitchAccount],
+  );
+
+  const handleRemoveSavedAccountSync = useCallback(
+    (id: string) => {
+      void handleRemoveSavedAccount(id);
+    },
+    [handleRemoveSavedAccount],
+  );
+
+  const handleSwitchSandboxRoleSync = useCallback(
+    (r: WorkspaceRole) => {
+      void handleSwitchSandboxRole(r);
+    },
+    [handleSwitchSandboxRole],
+  );
+
+  const handleLogoutSync = useCallback(() => {
+    void handleLogout();
+  }, [handleLogout]);
+
+  const handleLogoutAllSync = useCallback(() => {
+    void handleLogoutAll();
+  }, [handleLogoutAll]);
+
+  const handleRefreshCurrentWorkspace = useCallback(() => {
+    void refreshWorkspace(role);
+  }, [refreshWorkspace, role]);
+
   return (
     <InkProvider defs textures density={density === "default" ? "comfortable" : density}>
-      <SandboxProvider
-        isSandbox={isSandbox}
-        onUpgradeToAuth={() => {
-          void handleLogout();
-        }}
-      >
+      <SandboxProvider isSandbox={isSandbox} onUpgradeToAuth={handleUpgradeToAuth}>
         {booting ? (
           <Desk as="main" seed="boot-desk" className="flex min-h-svh items-center justify-center p-6">
             <Paper stock="paper" seed="boot-paper" className="w-full max-w-md space-y-4 p-6">
@@ -308,7 +359,19 @@ function AppContent() {
             </Paper>
           </Desk>
         ) : !user ? (
-          <AuthScreen onAuthenticated={handleAuthenticated} initialNotice={authNotice} />
+          <Suspense
+            fallback={
+              <Desk as="main" seed="auth-boot-desk" className="flex min-h-svh items-center justify-center p-6">
+                <Paper stock="paper" seed="auth-boot-paper" className="w-full max-w-md space-y-4 p-6">
+                  <Skeleton className="h-7 w-48" />
+                  <Skeleton className="h-4 w-full" />
+                  <Skeleton className="h-4 w-3/4" />
+                </Paper>
+              </Desk>
+            }
+          >
+            <AuthScreen onAuthenticated={handleAuthenticated} initialNotice={authNotice} />
+          </Suspense>
         ) : (
           <AppShell
             user={user}
@@ -318,36 +381,38 @@ function AppContent() {
             activeTab={activeTab}
             onSelectTab={setActiveTab}
             savedAccounts={savedAccounts}
-            onSwitchAccount={(id) => void handleSwitchAccount(id)}
-            onRemoveSavedAccount={(id) => void handleRemoveSavedAccount(id)}
-            onSwitchSandboxRole={isSandbox ? (r) => void handleSwitchSandboxRole(r) : undefined}
-            onLogout={() => void handleLogout()}
-            onLogoutAll={() => void handleLogoutAll()}
-            onRefresh={() => void refreshWorkspace(role)}
+            onSwitchAccount={handleSwitchAccountSync}
+            onRemoveSavedAccount={handleRemoveSavedAccountSync}
+            onSwitchSandboxRole={isSandbox ? handleSwitchSandboxRoleSync : undefined}
+            onLogout={handleLogoutSync}
+            onLogoutAll={handleLogoutAllSync}
+            onRefresh={handleRefreshCurrentWorkspace}
             isRefreshing={loadingWorkspace}
           >
-            {role === "student" ? (
-              <StudentWorkbench
-                workspace={workspace}
-                activeTab={activeTab}
-                onSelectTab={setActiveTab}
-                onRefreshWorkspace={() => void refreshWorkspace(role)}
-              />
-            ) : role === "parent" ? (
-              <ParentWorkbench
-                workspace={workspace}
-                activeTab={activeTab}
-                onSelectTab={setActiveTab}
-                onRefreshWorkspace={() => void refreshWorkspace(role)}
-              />
-            ) : (
-              <TeacherWorkbench
-                workspace={workspace}
-                activeTab={activeTab}
-                onSelectTab={setActiveTab}
-                onRefreshWorkspace={() => void refreshWorkspace(role)}
-              />
-            )}
+            <Suspense fallback={<WorkbenchFallback />}>
+              {role === "student" ? (
+                <StudentWorkbench
+                  workspace={workspace}
+                  activeTab={activeTab}
+                  onSelectTab={setActiveTab}
+                  onRefreshWorkspace={handleRefreshCurrentWorkspace}
+                />
+              ) : role === "parent" ? (
+                <ParentWorkbench
+                  workspace={workspace}
+                  activeTab={activeTab}
+                  onSelectTab={setActiveTab}
+                  onRefreshWorkspace={handleRefreshCurrentWorkspace}
+                />
+              ) : (
+                <TeacherWorkbench
+                  workspace={workspace}
+                  activeTab={activeTab}
+                  onSelectTab={setActiveTab}
+                  onRefreshWorkspace={handleRefreshCurrentWorkspace}
+                />
+              )}
+            </Suspense>
           </AppShell>
         )}
         <Toaster position="bottom-right" />

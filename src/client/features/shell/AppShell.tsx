@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   BookOpen,
   Bot,
@@ -81,7 +81,10 @@ import {
 import { Stamp } from "@/components/ui/stamp";
 import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
-import { PersonalAISettingsDialog } from "./PersonalAISettingsDialog";
+
+const PersonalAISettingsDialog = lazy(() =>
+  import("./PersonalAISettingsDialog").then((m) => ({ default: m.PersonalAISettingsDialog })),
+);
 
 export interface ShellNavItem {
   id: string;
@@ -679,11 +682,15 @@ export function AppShell({
         </Sheet>
 
         {/* Global Personal BYOK AI Settings Dialog */}
-        <PersonalAISettingsDialog
-          open={aiSettingsOpen}
-          onOpenChange={setAiSettingsOpen}
-          userId={user.id}
-        />
+        {aiSettingsOpen ? (
+          <Suspense fallback={null}>
+            <PersonalAISettingsDialog
+              open={aiSettingsOpen}
+              onOpenChange={setAiSettingsOpen}
+              userId={user.id}
+            />
+          </Suspense>
+        ) : null}
       </SidebarProvider>
     </TooltipProvider>
   );

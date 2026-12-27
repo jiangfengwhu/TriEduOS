@@ -1,18 +1,65 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import type { WorkspaceDashboardResponse } from "@shared/types";
-import { TeacherAttendanceTimetableView } from "@/features/teacher/TeacherAttendanceTimetableView";
-import { TeacherAssignmentsView } from "@/features/teacher/TeacherAssignmentsView";
-import { TeacherClassesView } from "@/features/teacher/TeacherClassesView";
-import {
-  TeacherClassroomToolkit,
-  TeacherClassroomToolkitSheet,
-} from "@/features/teacher/TeacherClassroomToolkit";
-import { TeacherGradebookView } from "@/features/teacher/TeacherGradebookView";
-import { TeacherLessonPrepView } from "@/features/teacher/TeacherLessonPrepView";
-import { TeacherMessagesView } from "@/features/teacher/TeacherMessagesView";
+import { Paper } from "@/components/ui/paper";
+import { Skeleton } from "@/components/ui/skeleton";
 import { TeacherOverviewView } from "@/features/teacher/TeacherOverviewView";
-import { TeacherSystemSettingsView } from "@/features/teacher/TeacherSystemSettingsView";
 import type { TeacherTabId } from "@/features/teacher/shared";
+
+const TeacherAttendanceTimetableView = lazy(() =>
+  import("@/features/teacher/TeacherAttendanceTimetableView").then((m) => ({
+    default: m.TeacherAttendanceTimetableView,
+  })),
+);
+const TeacherAssignmentsView = lazy(() =>
+  import("@/features/teacher/TeacherAssignmentsView").then((m) => ({
+    default: m.TeacherAssignmentsView,
+  })),
+);
+const TeacherClassesView = lazy(() =>
+  import("@/features/teacher/TeacherClassesView").then((m) => ({
+    default: m.TeacherClassesView,
+  })),
+);
+const TeacherClassroomToolkit = lazy(() =>
+  import("@/features/teacher/TeacherClassroomToolkit").then((m) => ({
+    default: m.TeacherClassroomToolkit,
+  })),
+);
+const TeacherClassroomToolkitSheet = lazy(() =>
+  import("@/features/teacher/TeacherClassroomToolkit").then((m) => ({
+    default: m.TeacherClassroomToolkitSheet,
+  })),
+);
+const TeacherGradebookView = lazy(() =>
+  import("@/features/teacher/TeacherGradebookView").then((m) => ({
+    default: m.TeacherGradebookView,
+  })),
+);
+const TeacherLessonPrepView = lazy(() =>
+  import("@/features/teacher/TeacherLessonPrepView").then((m) => ({
+    default: m.TeacherLessonPrepView,
+  })),
+);
+const TeacherMessagesView = lazy(() =>
+  import("@/features/teacher/TeacherMessagesView").then((m) => ({
+    default: m.TeacherMessagesView,
+  })),
+);
+const TeacherSystemSettingsView = lazy(() =>
+  import("@/features/teacher/TeacherSystemSettingsView").then((m) => ({
+    default: m.TeacherSystemSettingsView,
+  })),
+);
+
+function TeacherViewFallback() {
+  return (
+    <Paper stock="paper" seed="teacher-tab-loading" className="w-full space-y-4 p-6">
+      <Skeleton className="h-6 w-40" />
+      <Skeleton className="h-4 w-full" />
+      <Skeleton className="h-4 w-2/3" />
+    </Paper>
+  );
+}
 
 export interface TeacherWorkbenchProps {
   workspace: WorkspaceDashboardResponse | null;
@@ -68,78 +115,84 @@ export function TeacherWorkbench({
       data-active-tab={activeTab}
       data-teacher-workbench="looseleaf-m2"
     >
-      {activeTab === "classes" ? (
-        <TeacherClassesView
-          initialClasses={classes}
-          selectedClassId={effectiveClassId}
-          onSelectClassId={setSelectedClassId}
-          onRefreshWorkspace={onRefreshWorkspace}
-        />
-      ) : activeTab === "lesson-prep" ? (
-        <TeacherLessonPrepView
-          classes={classes}
-          selectedClassId={effectiveClassId}
-          onSelectClassId={setSelectedClassId}
-        />
-      ) : activeTab === "assignments" ? (
-        <TeacherAssignmentsView
-          classes={classes}
-          initialAssignments={assignments}
-          selectedClassId={effectiveClassId}
-          onSelectClassId={setSelectedClassId}
-          initialGradingAssignmentId={pendingGradingAssignmentId}
-          onClearInitialGrading={() => setPendingGradingAssignmentId(null)}
-        />
-      ) : activeTab === "gradebook" ? (
-        <TeacherGradebookView
-          classes={classes}
-          selectedClassId={effectiveClassId}
-          onSelectClassId={setSelectedClassId}
-        />
-      ) : activeTab === "timetable" ? (
-        <TeacherAttendanceTimetableView
-          classes={classes}
-          selectedClassId={effectiveClassId}
-          onSelectClassId={setSelectedClassId}
-        />
-      ) : activeTab === "toolkit" ? (
-        <TeacherClassroomToolkit
-          classes={classes}
-          selectedClassId={effectiveClassId}
-          onSelectClassId={setSelectedClassId}
-        />
-      ) : activeTab === "messages" ? (
-        <TeacherMessagesView
-          classes={classes}
-          initialAnnouncements={announcements}
-          currentUserId={workspace?.currentUser?.id ?? ""}
-          selectedClassId={effectiveClassId}
-          onSelectClassId={setSelectedClassId}
-        />
-      ) : activeTab === "system" ? (
-        <TeacherSystemSettingsView
-          userId={workspace?.currentUser?.id ?? "teacher-local"}
-          userRole={workspace?.currentUser?.role ?? "teacher"}
-        />
-      ) : (
-        <TeacherOverviewView
-          workspace={workspace}
-          selectedClassId={effectiveClassId}
-          onSelectClassId={setSelectedClassId}
-          onNavigateTab={handleNavigateTab}
-          onOpenGradingForAssignment={handleOpenGradingForAssignment}
-          onOpenToolkitSheet={() => setToolkitSheetOpen(true)}
-        />
-      )}
+      <Suspense fallback={<TeacherViewFallback />}>
+        {activeTab === "classes" ? (
+          <TeacherClassesView
+            initialClasses={classes}
+            selectedClassId={effectiveClassId}
+            onSelectClassId={setSelectedClassId}
+            onRefreshWorkspace={onRefreshWorkspace}
+          />
+        ) : activeTab === "lesson-prep" ? (
+          <TeacherLessonPrepView
+            classes={classes}
+            selectedClassId={effectiveClassId}
+            onSelectClassId={setSelectedClassId}
+          />
+        ) : activeTab === "assignments" ? (
+          <TeacherAssignmentsView
+            classes={classes}
+            initialAssignments={assignments}
+            selectedClassId={effectiveClassId}
+            onSelectClassId={setSelectedClassId}
+            initialGradingAssignmentId={pendingGradingAssignmentId}
+            onClearInitialGrading={() => setPendingGradingAssignmentId(null)}
+          />
+        ) : activeTab === "gradebook" ? (
+          <TeacherGradebookView
+            classes={classes}
+            selectedClassId={effectiveClassId}
+            onSelectClassId={setSelectedClassId}
+          />
+        ) : activeTab === "timetable" ? (
+          <TeacherAttendanceTimetableView
+            classes={classes}
+            selectedClassId={effectiveClassId}
+            onSelectClassId={setSelectedClassId}
+          />
+        ) : activeTab === "toolkit" ? (
+          <TeacherClassroomToolkit
+            classes={classes}
+            selectedClassId={effectiveClassId}
+            onSelectClassId={setSelectedClassId}
+          />
+        ) : activeTab === "messages" ? (
+          <TeacherMessagesView
+            classes={classes}
+            initialAnnouncements={announcements}
+            currentUserId={workspace?.currentUser?.id ?? ""}
+            selectedClassId={effectiveClassId}
+            onSelectClassId={setSelectedClassId}
+          />
+        ) : activeTab === "system" ? (
+          <TeacherSystemSettingsView
+            userId={workspace?.currentUser?.id ?? "teacher-local"}
+            userRole={workspace?.currentUser?.role ?? "teacher"}
+          />
+        ) : (
+          <TeacherOverviewView
+            workspace={workspace}
+            selectedClassId={effectiveClassId}
+            onSelectClassId={setSelectedClassId}
+            onNavigateTab={handleNavigateTab}
+            onOpenGradingForAssignment={handleOpenGradingForAssignment}
+            onOpenToolkitSheet={() => setToolkitSheetOpen(true)}
+          />
+        )}
+      </Suspense>
 
       {/* 全局快捷课堂工具箱抽屉 */}
-      <TeacherClassroomToolkitSheet
-        open={toolkitSheetOpen}
-        onOpenChange={setToolkitSheetOpen}
-        classes={classes}
-        selectedClassId={effectiveClassId}
-        onSelectClassId={setSelectedClassId}
-      />
+      {toolkitSheetOpen ? (
+        <Suspense fallback={null}>
+          <TeacherClassroomToolkitSheet
+            open={toolkitSheetOpen}
+            onOpenChange={setToolkitSheetOpen}
+            classes={classes}
+            selectedClassId={effectiveClassId}
+            onSelectClassId={setSelectedClassId}
+          />
+        </Suspense>
+      ) : null}
     </div>
   );
 }

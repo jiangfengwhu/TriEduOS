@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import type {
   StudentAssignmentDetail,
   StudentEncouragementsResponse,
@@ -6,19 +6,56 @@ import type {
   WorkspaceDashboardResponse,
 } from "@shared/types";
 import { fetchStudentEncouragements, fetchStudentHub } from "@/api";
-import { StudentAssignmentsView } from "@/features/student/StudentAssignmentsView";
-import { StudentKnowledgeGraphView } from "@/features/student/StudentKnowledgeGraphView";
-import { StudentMistakesView } from "@/features/student/StudentMistakesView";
+import { Paper } from "@/components/ui/paper";
+import { Skeleton } from "@/components/ui/skeleton";
 import { StudentOverviewView } from "@/features/student/StudentOverviewView";
-import { StudentScheduleNoticesView } from "@/features/student/StudentScheduleNoticesView";
-import { StudentTextbooksView } from "@/features/student/StudentTextbooksView";
-import { StudentTutorView } from "@/features/student/StudentTutorView";
 import {
   JoinClassDialog,
   StudentSettingsDialog,
   type StudentTabId,
   type TutorLaunchContext,
 } from "@/features/student/shared";
+
+const StudentAssignmentsView = lazy(() =>
+  import("@/features/student/StudentAssignmentsView").then((m) => ({
+    default: m.StudentAssignmentsView,
+  })),
+);
+const StudentKnowledgeGraphView = lazy(() =>
+  import("@/features/student/StudentKnowledgeGraphView").then((m) => ({
+    default: m.StudentKnowledgeGraphView,
+  })),
+);
+const StudentMistakesView = lazy(() =>
+  import("@/features/student/StudentMistakesView").then((m) => ({
+    default: m.StudentMistakesView,
+  })),
+);
+const StudentScheduleNoticesView = lazy(() =>
+  import("@/features/student/StudentScheduleNoticesView").then((m) => ({
+    default: m.StudentScheduleNoticesView,
+  })),
+);
+const StudentTextbooksView = lazy(() =>
+  import("@/features/student/StudentTextbooksView").then((m) => ({
+    default: m.StudentTextbooksView,
+  })),
+);
+const StudentTutorView = lazy(() =>
+  import("@/features/student/StudentTutorView").then((m) => ({
+    default: m.StudentTutorView,
+  })),
+);
+
+function StudentViewFallback() {
+  return (
+    <Paper stock="paper" seed="student-tab-loading" className="w-full space-y-4 p-6">
+      <Skeleton className="h-6 w-40" />
+      <Skeleton className="h-4 w-full" />
+      <Skeleton className="h-4 w-2/3" />
+    </Paper>
+  );
+}
 
 export interface StudentWorkbenchProps {
   workspace: WorkspaceDashboardResponse | null;
@@ -137,55 +174,57 @@ export function StudentWorkbench({
       data-active-tab={activeTab}
       data-student-workbench="looseleaf-m3"
     >
-      {activeTab === "assignments" ? (
-        <StudentAssignmentsView
-          assignments={effectiveAssignments}
-          initialAssignmentId={pendingAssignmentId}
-          onClearInitialAssignment={() => setPendingAssignmentId(null)}
-          onRefreshHub={handleRefreshAll}
-          onNavigateMistakes={() => onSelectTab("mistakes")}
-        />
-      ) : activeTab === "mistakes" ? (
-        <StudentMistakesView
-          initialMode={pendingMistakeMode}
-          onClearInitialMode={() => setPendingMistakeMode(undefined)}
-          onLaunchTutor={handleLaunchTutor}
-        />
-      ) : activeTab === "knowledge-graph" ? (
-        <StudentKnowledgeGraphView
-          onNavigateMistakes={() => onSelectTab("mistakes")}
-          onLaunchTutor={handleLaunchTutor}
-        />
-      ) : activeTab === "tutor" ? (
-        <StudentTutorView
-          launchContext={tutorLaunchCtx}
-          onClearLaunchContext={() => setTutorLaunchCtx(null)}
-        />
-      ) : activeTab === "textbooks" ? (
-        <StudentTextbooksView />
-      ) : activeTab === "schedule" ? (
-        <StudentScheduleNoticesView
-          timetable={hub?.timetable ?? []}
-          announcements={effectiveAnnouncements}
-          encouragements={encouragements}
-          onOpenJoinClass={() => setJoinClassOpen(true)}
-          onOpenSettings={() => setSettingsOpen(true)}
-          onRefreshHub={handleRefreshAll}
-        />
-      ) : (
-        <StudentOverviewView
-          workspace={workspace}
-          hub={hub}
-          encouragements={encouragements}
-          onNavigateTab={handleNavigateTab}
-          onOpenAssignment={handleOpenAssignment}
-          onOpenMistakeReview={handleOpenMistakeReview}
-          onLaunchTutor={handleLaunchTutor}
-          onOpenJoinClass={() => setJoinClassOpen(true)}
-          onOpenSettings={() => setSettingsOpen(true)}
-          onRefreshHub={handleRefreshAll}
-        />
-      )}
+      <Suspense fallback={<StudentViewFallback />}>
+        {activeTab === "assignments" ? (
+          <StudentAssignmentsView
+            assignments={effectiveAssignments}
+            initialAssignmentId={pendingAssignmentId}
+            onClearInitialAssignment={() => setPendingAssignmentId(null)}
+            onRefreshHub={handleRefreshAll}
+            onNavigateMistakes={() => onSelectTab("mistakes")}
+          />
+        ) : activeTab === "mistakes" ? (
+          <StudentMistakesView
+            initialMode={pendingMistakeMode}
+            onClearInitialMode={() => setPendingMistakeMode(undefined)}
+            onLaunchTutor={handleLaunchTutor}
+          />
+        ) : activeTab === "knowledge-graph" ? (
+          <StudentKnowledgeGraphView
+            onNavigateMistakes={() => onSelectTab("mistakes")}
+            onLaunchTutor={handleLaunchTutor}
+          />
+        ) : activeTab === "tutor" ? (
+          <StudentTutorView
+            launchContext={tutorLaunchCtx}
+            onClearLaunchContext={() => setTutorLaunchCtx(null)}
+          />
+        ) : activeTab === "textbooks" ? (
+          <StudentTextbooksView />
+        ) : activeTab === "schedule" ? (
+          <StudentScheduleNoticesView
+            timetable={hub?.timetable ?? []}
+            announcements={effectiveAnnouncements}
+            encouragements={encouragements}
+            onOpenJoinClass={() => setJoinClassOpen(true)}
+            onOpenSettings={() => setSettingsOpen(true)}
+            onRefreshHub={handleRefreshAll}
+          />
+        ) : (
+          <StudentOverviewView
+            workspace={workspace}
+            hub={hub}
+            encouragements={encouragements}
+            onNavigateTab={handleNavigateTab}
+            onOpenAssignment={handleOpenAssignment}
+            onOpenMistakeReview={handleOpenMistakeReview}
+            onLaunchTutor={handleLaunchTutor}
+            onOpenJoinClass={() => setJoinClassOpen(true)}
+            onOpenSettings={() => setSettingsOpen(true)}
+            onRefreshHub={handleRefreshAll}
+          />
+        )}
+      </Suspense>
 
       {/* 全局加入班级邀请码弹窗 */}
       <JoinClassDialog

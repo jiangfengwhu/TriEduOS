@@ -83,7 +83,11 @@ export function InkProvider({ tier = "lo", density: densityProp, motion = "syste
     () => resolveKnobs(knobsProp ? { ...css, ...knobsProp } : css, density),
     [css, density, knobsPropKey],
   )
-  const value = React.useMemo<InkContextValue>(() => ({ tier, density, dir, motion, knobs, hasProvider: true, scope }), [tier, density, dir, motion, knobs, scope])
+  const hasTextures = Boolean(textures)
+  const value = React.useMemo<InkContextValue>(
+    () => ({ tier, density, dir, motion, knobs, hasProvider: true, hasTextures, scope }),
+    [tier, density, dir, motion, knobs, hasTextures, scope],
+  )
 
   return (
     <InkContext.Provider value={value}>

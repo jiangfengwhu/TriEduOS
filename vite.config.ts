@@ -65,6 +65,16 @@ export function resolveBuildSourcemap(
 }
 
 export function resolveManualChunk(id: string): string | undefined {
+  if (
+    id.includes("/src/client/lib/ink/textures.generated") ||
+    id.includes("/src/client/lib/ink/textures-paper.generated") ||
+    id.includes("/src/client/lib/ink/typography-tiles.generated")
+  ) {
+    return "ink-textures";
+  }
+  if (id.includes("/src/client/i18n/dictionaries/zh-CN")) {
+    return "i18n-zh";
+  }
   if (!id.includes("node_modules")) return undefined;
   if (
     id.includes("node_modules/react/") ||
@@ -76,6 +86,12 @@ export function resolveManualChunk(id: string): string | undefined {
     id.includes("node_modules/class-variance-authority/")
   ) {
     return "react-vendor";
+  }
+  if (id.includes("node_modules/radix-ui/") || id.includes("node_modules/@radix-ui/") || id.includes("node_modules/@floating-ui/")) {
+    return "vendor-radix";
+  }
+  if (id.includes("node_modules/cmdk/") || id.includes("node_modules/sonner/") || id.includes("node_modules/vaul/")) {
+    return "vendor-ui";
   }
   if (id.includes("node_modules/lucide-react/")) {
     return "icons-vendor";
