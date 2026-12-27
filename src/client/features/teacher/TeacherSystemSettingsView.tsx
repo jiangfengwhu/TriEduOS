@@ -13,6 +13,7 @@ import {
   Search,
   ShieldAlert,
   Trash2,
+  Users,
 } from "lucide-react";
 import type { AIProviderId, UserRole } from "@shared/types";
 import {
@@ -110,6 +111,7 @@ import {
   getDefaultModelForProvider,
 } from "../shell/PersonalAISettingsDialog";
 import { SchoolPlanAndQuotaPanel } from "./SchoolPlanAndQuotaPanel";
+import { SchoolStaffManagementPanel } from "./SchoolStaffManagementPanel";
 
 export interface TeacherSystemSettingsViewProps {
   userId: string;
@@ -1600,8 +1602,14 @@ export function TeacherSystemSettingsView({
         </div>
       </Paper>
 
-      <Tabs defaultValue="ai-settings" className="w-full">
+      <Tabs defaultValue={isAdmin ? "staff" : "ai-settings"} className="w-full">
         <TabsList className="w-full flex-wrap sm:w-auto">
+          {isAdmin ? (
+            <TabsTrigger value="staff" className="gap-1.5" data-testid="system-tab-staff">
+              <Users className="size-4" />
+              <span>教职工管理与开通交接</span>
+            </TabsTrigger>
+          ) : null}
           <TabsTrigger value="ai-settings" className="gap-1.5">
             <KeyRound className="size-4" />
             <span>BYOK 与学校 AI 配置</span>
@@ -1615,6 +1623,12 @@ export function TeacherSystemSettingsView({
             <span>AI 配额与系统诊断</span>
           </TabsTrigger>
         </TabsList>
+
+        {isAdmin ? (
+          <TabsContent value="staff" className="mt-4">
+            <SchoolStaffManagementPanel currentUserId={userId} guardWrite={guardWrite} />
+          </TabsContent>
+        ) : null}
 
         {/* BYOK 与学校 AI 配置 */}
         <TabsContent value="ai-settings" className="mt-4">

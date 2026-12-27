@@ -86,7 +86,10 @@ func (r *AuthRepository) EnsureDefaultSchool(ctx context.Context) (string, error
 		return "", err
 	}
 	var id string
-	err := r.pool.QueryRow(ctx, `SELECT id FROM schools LIMIT 1`).Scan(&id)
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT id FROM schools ORDER BY is_demo ASC, created_at ASC LIMIT 1`,
+	).Scan(&id)
 	if err == nil && id != "" {
 		return id, nil
 	}
