@@ -41,6 +41,51 @@ func TestNextDefaultParentWeeklyReportRunAt_Friday1900AsiaShanghai(t *testing.T)
 	}
 }
 
+func TestDefaultParentWeeklyReportCronStaggering_DeterministicAndDistributed(t *testing.T) {
+	loc, err := time.LoadLocation(DefaultParentWeeklyReportTimezone)
+	if err != nil {
+		loc = time.FixedZone("CST", 8*3600)
+	}
+
+	// 空字符串回退至 0 分钟位
+	if got := DefaultParentWeeklyReportCronForStudent(""); got != DefaultParentWeeklyReportCron {
+		t.Fatalf("empty studentID should fall back to %q, got %q", DefaultParentWeeklyReportCron, got)
+	}
+
+	// 300 个不同学生应确定性均匀分布于 0–59 分钟位，覆盖绝大部分分钟桶
+	seenMinutes := make(map[int]int)
+	for i := range 300 {
+		sid := fmt.Sprintf("usr_stu_stagger_%03d", i)
+		m1 := DefaultParentWeeklyReportMinute(sid)
+		m2 := DefaultParentWeeklyReportMinute("  " + sid + "  ")
+		if m1 != m2 {
+			t.Fatalf("expected deterministic minute for %q, got %d vs %d", sid, m1, m2)
+		}
+		if m1 < 0 || m1 > 59 {
+			t.Fatalf("minute out of range [0,59] for %q: %d", sid, m1)
+		}
+		wantCron := fmt.Sprintf("%d 19 * * 5", m1)
+		if gotCron := DefaultParentWeeklyReportCronForStudent(sid); gotCron != wantCron {
+			t.Fatalf("unexpected staggered cron for %q: got %q want %q", sid, gotCron, wantCron)
+		}
+		seenMinutes[m1]++
+	}
+	if len(seenMinutes) < 50 {
+		t.Fatalf("expected staggered minutes to spread across >=50 distinct buckets in [0,59], got %d", len(seenMinutes))
+	}
+
+	// 周五 19:15 基准：分钟位 10 应落到下周五 19:10，分钟位 30 应落到本周五 19:30
+	fri1915 := time.Date(2026, 12, 25, 19, 15, 0, 0, loc)
+	got10 := NextDefaultParentWeeklyReportRunAtForMinute(fri1915, 10).In(loc)
+	if got10.Weekday() != time.Friday || got10.Hour() != 19 || got10.Minute() != 10 || got10.Day() != 1 {
+		t.Fatalf("expected minute=10 at Fri 19:15 to point to next Fri 19:10, got %s", got10.Format(time.RFC3339))
+	}
+	got30 := NextDefaultParentWeeklyReportRunAtForMinute(fri1915, 30).In(loc)
+	if got30.Weekday() != time.Friday || got30.Hour() != 19 || got30.Minute() != 30 || got30.Day() != 25 {
+		t.Fatalf("expected minute=30 at Fri 19:15 to point to same Fri 19:30, got %s", got30.Format(time.RFC3339))
+	}
+}
+
 func TestAuthRepo_DefaultParentWeeklyWorkflowOnLinkAndBackfill_PG(t *testing.T) {
 	dsn := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
 	if dsn == "" {
@@ -92,8 +137,8 @@ func TestAuthRepo_DefaultParentWeeklyWorkflowOnLinkAndBackfill_PG(t *testing.T) 
 	}
 	now := time.Now().UTC()
 	if _, err := pool.Exec(ctx, `
-		INSERT INTO parent_link_codes (id, student_user_id, code, is_used, max_uses, use_count, expires_at, created_at)
-		VALUES ($1, $2, $3, 0, 5, 0, $4, $5)`,
+		INSERT INTO parent_link_codes (id, student_user_id, code, created_by, is_used, max_uses, use_count, expires_at, created_at)
+		VALUES ($1, $2, $3, $2, 0, 5, 0, $4, $5)`,
 		codeID, studentID, "CODE"+suffix[len(suffix)-6:], now.Add(24*time.Hour), now,
 	); err != nil {
 		t.Fatalf("insert parent_link_codes: %v", err)
@@ -115,8 +160,9 @@ func TestAuthRepo_DefaultParentWeeklyWorkflowOnLinkAndBackfill_PG(t *testing.T) 
 	).Scan(&wfID, &cronExpr, &tz, &enabled); err != nil {
 		t.Fatalf("expected default weekly report workflow after RedeemParentLinkCode: %v", err)
 	}
-	if !enabled || cronExpr != DefaultParentWeeklyReportCron || tz != DefaultParentWeeklyReportTimezone {
-		t.Fatalf("unexpected default workflow: enabled=%v cron=%q tz=%q", enabled, cronExpr, tz)
+	wantCron1 := DefaultParentWeeklyReportCronForStudent(studentID)
+	if !enabled || cronExpr != wantCron1 || tz != DefaultParentWeeklyReportTimezone {
+		t.Fatalf("unexpected default workflow: enabled=%v cron=%q wantCron=%q tz=%q", enabled, cronExpr, wantCron1, tz)
 	}
 
 	// 2. 家长手动关闭后，幂等补齐与重复绑定不得强行覆盖或重新开启
@@ -149,8 +195,25 @@ func TestAuthRepo_DefaultParentWeeklyWorkflowOnLinkAndBackfill_PG(t *testing.T) 
 		t.Fatalf("expected exactly 1 workflow per linked child, got stu1=%d stu2=%d", countStu1, countStu2)
 	}
 	var stillDisabled bool
-	_ = pool.QueryRow(ctx, `SELECT enabled FROM agent_workflows WHERE id = $1`, wfID).Scan(&stillDisabled)
-	if stillDisabled {
-		t.Fatalf("expected manually disabled workflow to remain disabled after backfill")
+	var customCron string
+	_ = pool.QueryRow(ctx, `SELECT enabled, cron_expr FROM agent_workflows WHERE id = $1`, wfID).Scan(&stillDisabled, &customCron)
+	if stillDisabled || customCron != "0 19 * * 0" {
+		t.Fatalf("expected manually modified workflow to remain disabled with custom cron, got enabled=%v cron=%q", stillDisabled, customCron)
+	}
+	// 验证 SQL 回填的第二个孩子 Cron 与 Go 确定性错峰哈希完全一致，且再次回填幂等返回 0
+	var backfilledCron string
+	if err := pool.QueryRow(ctx, `SELECT cron_expr FROM agent_workflows WHERE user_id = $1 AND student_id = $2 AND template_type = $3`, parentID, student2ID, DefaultParentWeeklyReportTemplate).Scan(&backfilledCron); err != nil {
+		t.Fatalf("query backfilled workflow cron: %v", err)
+	}
+	wantCron2 := DefaultParentWeeklyReportCronForStudent(student2ID)
+	if backfilledCron != wantCron2 {
+		t.Fatalf("SQL backfill staggered cron mismatch: got %q want %q", backfilledCron, wantCron2)
+	}
+	createdAgain, err := repo.EnsureDefaultParentWeeklyWorkflowsBackfill(ctx, now)
+	if err != nil {
+		t.Fatalf("idempotent second EnsureDefaultParentWeeklyWorkflowsBackfill: %v", err)
+	}
+	if createdAgain != 0 {
+		t.Fatalf("expected 0 new rows on idempotent second backfill, got %d", createdAgain)
 	}
 }

@@ -81,6 +81,9 @@ type RuntimeService struct {
 	workflowQuotaChecker            WorkflowQuotaChecker
 	workflowAdmissionController     WorkflowAdmissionController
 	workflowSchedulerRunning        bool
+	workflowSlotFreedCh             chan struct{}
+	workflowHasBacklog              atomic.Bool
+	workflowSlotWakeupDelay         time.Duration
 	maxWorkflowsPerUser             int
 	maxWorkflowsPerSchool           int
 	minWorkflowInterval             time.Duration
@@ -123,6 +126,8 @@ func NewRuntimeService(
 		maxWorkflowsPerSchool:           DefaultMaxWorkflowsPerSchool,
 		minWorkflowInterval:             DefaultMinWorkflowInterval,
 		workflowCircuitBreakerThreshold: DefaultWorkflowCircuitBreakerThreshold,
+		workflowSlotFreedCh:             make(chan struct{}, 1),
+		workflowSlotWakeupDelay:         defaultWorkflowSlotWakeupDelay,
 	}
 }
 
@@ -177,6 +182,69 @@ func (s *RuntimeService) SetMaxBackgroundWorkflowRuns(limit int) {
 	s.mu.Lock()
 	s.maxBackgroundRuns = limit
 	s.mu.Unlock()
+}
+
+// AvailableBackgroundWorkflowSlots returns the current non-blocking count of available
+// background workflow concurrency slots, bounded by both (maxBackgroundRuns - activeBackgroundRuns)
+// and (maxGlobalRuns - activeGlobalRuns).
+func (s *RuntimeService) AvailableBackgroundWorkflowSlots() int {
+	if s == nil {
+		return 0
+	}
+	s.mu.Lock()
+	maxGlobal := s.maxGlobalRuns
+	if maxGlobal <= 0 {
+		maxGlobal = DefaultMaxConcurrentRuns
+	}
+	maxBg := s.maxBackgroundRuns
+	if maxBg <= 0 {
+		maxBg = DefaultMaxBackgroundWorkflowRuns
+	}
+	if maxGlobal > 1 && maxBg >= maxGlobal {
+		maxBg = maxGlobal - 1
+	}
+	bgAvail := maxBg - s.activeBackgroundRuns
+	globalAvail := maxGlobal - s.activeGlobalRuns
+	s.mu.Unlock()
+
+	avail := min(bgAvail, globalAvail)
+	if avail < 0 {
+		return 0
+	}
+	return avail
+}
+
+func (s *RuntimeService) getWorkflowSlotFreedCh() chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.workflowSlotFreedCh == nil {
+		s.workflowSlotFreedCh = make(chan struct{}, 1)
+	}
+	return s.workflowSlotFreedCh
+}
+
+func (s *RuntimeService) getWorkflowSlotWakeupDelay() time.Duration {
+	if s == nil {
+		return defaultWorkflowSlotWakeupDelay
+	}
+	s.mu.Lock()
+	d := s.workflowSlotWakeupDelay
+	s.mu.Unlock()
+	if d <= 0 {
+		return defaultWorkflowSlotWakeupDelay
+	}
+	return d
+}
+
+func (s *RuntimeService) notifyWorkflowSlotFreed() {
+	if s == nil || !s.workflowHasBacklog.Load() {
+		return
+	}
+	ch := s.getWorkflowSlotFreedCh()
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
 }
 
 // TryReserveBackgroundWorkflowSlot atomically checks the dedicated background workflow sub-budget,
@@ -238,6 +306,7 @@ func (s *RuntimeService) TryReserveBackgroundWorkflowSlot(userID string) (func()
 				}
 			}
 			s.mu.Unlock()
+			s.notifyWorkflowSlotFreed()
 		})
 	}
 	return release, nil
@@ -286,6 +355,7 @@ func (s *RuntimeService) TryReserveRunSlot(userID string) (func(), error) {
 				}
 			}
 			s.mu.Unlock()
+			s.notifyWorkflowSlotFreed()
 		})
 	}
 	return release, nil
@@ -1081,7 +1151,7 @@ func (s *RuntimeService) GetSessionDetail(ctx context.Context, user *auth.AuthUs
 	_, _ = s.ExpireStaleActionsForUser(ctx, user.ID, user.SchoolID)
 
 	rRows, err := repo.pool.Query(ctx, `
-		SELECT `+runSelectCols+` FROM agent_runs
+		SELECT `+runMetaSelectCols+` FROM agent_runs
 		WHERE session_id = $1 AND user_id = $2 AND school_id = $3
 		ORDER BY created_at DESC, id DESC LIMIT 20`,
 		sessionID, user.ID, user.SchoolID,
@@ -1091,7 +1161,7 @@ func (s *RuntimeService) GetSessionDetail(ctx context.Context, user *auth.AuthUs
 	}
 	var rawRuns []runRow
 	for rRows.Next() {
-		rr, sErr := scanRun(rRows)
+		rr, sErr := scanRunMeta(rRows)
 		if sErr != nil {
 			rRows.Close()
 			return SessionDetailResponse{}, sErr
@@ -1106,34 +1176,37 @@ func (s *RuntimeService) GetSessionDetail(ctx context.Context, user *auth.AuthUs
 	}
 
 	runs := make([]RunItem, 0, len(rawRuns))
-	runIDs := make([]any, 0, len(rawRuns))
 	runIDStrings := make([]string, 0, len(rawRuns))
 	for _, rr := range rawRuns {
 		updated := s.reconcileRunTimeout(ctx, rr)
 		runs = append(runs, mapRunRow(updated))
-		runIDs = append(runIDs, updated.ID)
 		runIDStrings = append(runIDStrings, updated.ID)
-	}
-	if len(runIDStrings) > 0 {
-		fbMeta := repo.loadFallbackMetaByRunIDs(ctx, runIDStrings)
-		citationsMap := repo.loadCitationsByRunIDs(ctx, runIDStrings)
-		for i := range runs {
-			applyFallbackMetaToRun(&runs[i], fbMeta)
-			applyCitationsToRun(&runs[i], citationsMap)
-		}
 	}
 
 	steps := make([]RunStepItem, 0)
-	if len(runIDs) > 0 {
-		query := fmt.Sprintf(`SELECT `+stepSelectCols+` FROM agent_run_steps WHERE run_id IN (%s) ORDER BY created_at ASC, seq ASC`, buildInClause(1, len(runIDs)))
-		sRows, sErr := repo.pool.Query(ctx, query, runIDs...)
+	if len(runIDStrings) > 0 {
+		sRows, sErr := repo.pool.Query(ctx, `
+			SELECT `+stepSelectCols+`
+			FROM agent_run_steps
+			WHERE run_id = ANY($1) AND step_type <> 'assistant_delta'
+			ORDER BY run_id ASC, seq ASC`,
+			runIDStrings,
+		)
 		if sErr == nil {
+			rawSteps := make([]stepRow, 0)
 			for sRows.Next() {
 				if st, scErr := scanStep(sRows); scErr == nil {
-					steps = append(steps, mapStepRow(st))
+					rawSteps = append(rawSteps, st)
 				}
 			}
 			sRows.Close()
+			var fbMeta map[string]runFallbackMeta
+			var citationsMap map[string][]CitationItem
+			steps, fbMeta, citationsMap = extractRunStepMetaAndSortSteps(rawSteps)
+			for i := range runs {
+				applyFallbackMetaToRun(&runs[i], fbMeta)
+				applyCitationsToRun(&runs[i], citationsMap)
+			}
 		}
 	}
 
@@ -3065,13 +3138,13 @@ func (s *RuntimeService) ListRuns(
 
 	// Reconcile any stale active runs in this user/scope first so runningCount & statuses are accurate
 	activeSQL := fmt.Sprintf(`
-		SELECT `+runSelectCols+` FROM agent_runs r
+		SELECT `+runMetaSelectColsR+` FROM agent_runs r
 		WHERE %s AND r.status IN ('queued', 'running')
 		ORDER BY r.updated_at DESC LIMIT 50`, strings.Join(baseConds, " AND "))
 	if aRows, aErr := repo.pool.Query(ctx, activeSQL, baseArgs...); aErr == nil {
 		var activeRaw []runRow
 		for aRows.Next() {
-			if rr, scErr := scanRun(aRows); scErr == nil {
+			if rr, scErr := scanRunMeta(aRows); scErr == nil {
 				activeRaw = append(activeRaw, rr)
 			}
 		}
@@ -3101,11 +3174,7 @@ func (s *RuntimeService) ListRuns(
 
 	args = append(args, limit)
 	query := fmt.Sprintf(`
-		SELECT r.id, r.session_id, r.school_id, r.user_id, r.role, r.student_id, r.status,
-		       r.provider, r.model, r.locale, r.input_message, r.attachments_json, r.messages_json, r.final_output,
-		       r.result_cards_json, r.error_code, r.error_message, r.last_seq,
-		       r.prompt_tokens, r.completion_tokens, r.total_tokens, r.ttft_ms, r.latency_ms, r.llm_calls_count,
-		       r.heartbeat_at, r.timeout_at, r.started_at, r.completed_at, r.created_at, r.updated_at,
+		SELECT `+runMetaSelectColsR+`,
 		       COALESCE(s.title, '') AS session_title
 		FROM agent_runs r
 		LEFT JOIN agent_sessions s ON s.id = r.session_id
@@ -3122,17 +3191,8 @@ func (s *RuntimeService) ListRuns(
 	runs := make([]RunItem, 0)
 	runIDs := make([]string, 0)
 	for rows.Next() {
-		var rr runRow
-		var sessTitle string
-		if sErr := rows.Scan(
-			&rr.ID, &rr.SessionID, &rr.SchoolID, &rr.UserID, &rr.Role, &rr.StudentID,
-			&rr.Status, &rr.Provider, &rr.Model, &rr.Locale, &rr.InputMessage, &rr.AttachmentsJSON, &rr.MessagesJSON,
-			&rr.FinalOutput, &rr.ResultCardsJSON, &rr.ErrorCode, &rr.ErrorMessage,
-			&rr.LastSeq, &rr.PromptTokens, &rr.CompletionTokens, &rr.TotalTokens,
-			&rr.TTFTMs, &rr.LatencyMs, &rr.LLMCallsCount,
-			&rr.HeartbeatAt, &rr.TimeoutAt, &rr.StartedAt, &rr.CompletedAt,
-			&rr.CreatedAt, &rr.UpdatedAt, &sessTitle,
-		); sErr != nil {
+		rr, sessTitle, sErr := scanRunMetaWithSessionTitle(rows)
+		if sErr != nil {
 			return ListRunsResponse{}, sErr
 		}
 		item := mapRunRow(rr)

@@ -2,7 +2,9 @@ package repository
 
 import (
 	"context"
+	"crypto/md5"
 	"errors"
+	"fmt"
 	"math"
 	"strings"
 	"time"
@@ -1716,19 +1718,49 @@ const (
 	DefaultParentWeeklyReportName     = "每周孩子成长简报"
 )
 
-// NextDefaultParentWeeklyReportRunAt 计算给定时间之后的下一个亚洲/上海时区周五 19:00（UTC 表示）。
-func NextDefaultParentWeeklyReportRunAt(now time.Time) time.Time {
+// DefaultParentWeeklyReportMinute 基于 studentID 的确定性哈希，将家长成长周报默认触发分钟位
+// 分散到周五 19:00–19:59（0–59），算法与 PostgreSQL
+// ('x' || substr(md5(trim(student_user_id)), 1, 7))::bit(28)::int % 60 完全一致。
+func DefaultParentWeeklyReportMinute(studentID string) int {
+	trimmed := strings.TrimSpace(studentID)
+	if trimmed == "" {
+		return 0
+	}
+	sum := md5.Sum([]byte(trimmed))
+	val := (uint32(sum[0]) << 20) | (uint32(sum[1]) << 12) | (uint32(sum[2]) << 4) | (uint32(sum[3]) >> 4)
+	return int(val % 60)
+}
+
+// DefaultParentWeeklyReportCronForStudent 返回按 studentID 错峰后的默认家长成长周报 Cron（{minute} 19 * * 5）。
+func DefaultParentWeeklyReportCronForStudent(studentID string) string {
+	return fmt.Sprintf("%d 19 * * 5", DefaultParentWeeklyReportMinute(studentID))
+}
+
+func baseFriday1900AsiaShanghai(now time.Time) time.Time {
 	loc, err := time.LoadLocation(DefaultParentWeeklyReportTimezone)
 	if err != nil {
 		loc = time.FixedZone("CST", 8*3600)
 	}
 	localNow := now.In(loc)
 	daysUntilFri := (int(time.Friday) - int(localNow.Weekday()) + 7) % 7
-	candidate := time.Date(localNow.Year(), localNow.Month(), localNow.Day()+daysUntilFri, 19, 0, 0, 0, loc)
-	if !candidate.After(localNow) {
+	return time.Date(localNow.Year(), localNow.Month(), localNow.Day()+daysUntilFri, 19, 0, 0, 0, loc).UTC()
+}
+
+// NextDefaultParentWeeklyReportRunAtForMinute 计算给定时间之后的下一个亚洲/上海时区周五 19:{minute}（UTC 表示）。
+func NextDefaultParentWeeklyReportRunAtForMinute(now time.Time, minute int) time.Time {
+	if minute < 0 || minute > 59 {
+		minute = 0
+	}
+	candidate := baseFriday1900AsiaShanghai(now).Add(time.Duration(minute) * time.Minute)
+	if !candidate.After(now.UTC()) {
 		candidate = candidate.AddDate(0, 0, 7)
 	}
 	return candidate.UTC()
+}
+
+// NextDefaultParentWeeklyReportRunAt 计算给定时间之后的下一个亚洲/上海时区周五 19:00（UTC 表示）。
+func NextDefaultParentWeeklyReportRunAt(now time.Time) time.Time {
+	return NextDefaultParentWeeklyReportRunAtForMinute(now, 0)
 }
 
 func ensureDefaultParentWeeklyWorkflowTx(
@@ -1761,7 +1793,9 @@ func ensureDefaultParentWeeklyWorkflowTx(
 	}
 
 	nowUTC := now.UTC()
-	nextRunAt := NextDefaultParentWeeklyReportRunAt(nowUTC)
+	minute := DefaultParentWeeklyReportMinute(studentUserID)
+	cronExpr := fmt.Sprintf("%d 19 * * 5", minute)
+	nextRunAt := NextDefaultParentWeeklyReportRunAtForMinute(nowUTC, minute)
 	_, err = tx.Exec(
 		ctx,
 		`INSERT INTO agent_workflows (
@@ -1774,7 +1808,7 @@ func ensureDefaultParentWeeklyWorkflowTx(
 		studentUserID,
 		DefaultParentWeeklyReportName,
 		DefaultParentWeeklyReportTemplate,
-		DefaultParentWeeklyReportCron,
+		cronExpr,
 		DefaultParentWeeklyReportTimezone,
 		nextRunAt,
 		nowUTC,
@@ -1782,56 +1816,69 @@ func ensureDefaultParentWeeklyWorkflowTx(
 	return err
 }
 
-// EnsureDefaultParentWeeklyWorkflowsBackfill 为存量已绑定且尚未配置每周成长周报计划的活跃家长幂等补齐默认每周五 19:00 自动周报。
+// EnsureDefaultParentWeeklyWorkflowsBackfill 为存量已绑定且尚未配置每周成长周报计划的活跃家长
+// 幂等补齐按 student_id 确定性错峰分散于周五 19:00–19:59 的默认自动周报（不覆盖用户自定义 Cron）。
 func (r *AuthRepository) EnsureDefaultParentWeeklyWorkflowsBackfill(ctx context.Context, now time.Time) (int64, error) {
 	if r == nil || r.pool == nil {
 		return 0, nil
 	}
 	nowUTC := now.UTC()
-	nextRunAt := NextDefaultParentWeeklyReportRunAt(nowUTC)
+	baseFriUTC := baseFriday1900AsiaShanghai(nowUTC)
 	tag, err := r.pool.Exec(
 		ctx,
-		`INSERT INTO agent_workflows (
+		`WITH candidates AS (
+			SELECT
+				'agwf_' || substr(md5(psl.parent_user_id || ':' || psl.student_user_id || ':' || $1), 1, 12) AS id,
+				p.school_id,
+				psl.parent_user_id,
+				psl.student_user_id,
+				(('x' || substr(md5(trim(psl.student_user_id)), 1, 7))::bit(28)::int % 60) AS stagger_min
+			FROM parent_student_links psl
+			JOIN users p ON p.id = psl.parent_user_id
+			JOIN users s ON s.id = psl.student_user_id
+			WHERE p.role = 'parent'
+			  AND p.status = 'active'
+			  AND s.status = 'active'
+			  AND COALESCE(p.school_id, '') <> ''
+			  AND p.school_id = s.school_id
+			  AND NOT EXISTS (
+				SELECT 1
+				FROM agent_workflows aw
+				WHERE aw.school_id = p.school_id
+				  AND aw.user_id = psl.parent_user_id
+				  AND aw.student_id = psl.student_user_id
+				  AND aw.template_type = $1
+			  )
+		)
+		INSERT INTO agent_workflows (
 			id, school_id, user_id, role, student_id, name, template_type,
 			cron_expr, timezone, custom_prompt, enabled, next_run_at, created_at, updated_at
 		)
 		SELECT
-			'agwf_' || substr(md5(psl.parent_user_id || ':' || psl.student_user_id || ':' || $1), 1, 12),
-			p.school_id,
-			psl.parent_user_id,
+			c.id,
+			c.school_id,
+			c.parent_user_id,
 			'parent',
-			psl.student_user_id,
+			c.student_user_id,
 			$2,
 			$1,
+			c.stagger_min::text || ' 19 * * 5',
 			$3,
-			$4,
 			'',
 			TRUE,
+			CASE
+				WHEN ($4::timestamptz + make_interval(mins => c.stagger_min)) > $5::timestamptz
+					THEN ($4::timestamptz + make_interval(mins => c.stagger_min))
+				ELSE ($4::timestamptz + make_interval(mins => c.stagger_min) + interval '7 days')
+			END,
 			$5,
-			$6,
-			$6
-		FROM parent_student_links psl
-		JOIN users p ON p.id = psl.parent_user_id
-		JOIN users s ON s.id = psl.student_user_id
-		WHERE p.role = 'parent'
-		  AND p.status = 'active'
-		  AND s.status = 'active'
-		  AND COALESCE(p.school_id, '') <> ''
-		  AND p.school_id = s.school_id
-		  AND NOT EXISTS (
-			SELECT 1
-			FROM agent_workflows aw
-			WHERE aw.school_id = p.school_id
-			  AND aw.user_id = psl.parent_user_id
-			  AND aw.student_id = psl.student_user_id
-			  AND aw.template_type = $1
-		  )
+			$5
+		FROM candidates c
 		ON CONFLICT (id) DO NOTHING`,
 		DefaultParentWeeklyReportTemplate,
 		DefaultParentWeeklyReportName,
-		DefaultParentWeeklyReportCron,
 		DefaultParentWeeklyReportTimezone,
-		nextRunAt,
+		baseFriUTC,
 		nowUTC,
 	)
 	if err != nil {

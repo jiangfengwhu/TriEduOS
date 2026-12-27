@@ -408,7 +408,11 @@ func (s *RuntimeService) CreateWorkflow(ctx context.Context, user *auth.AuthUser
 
 	cronExpr := strings.TrimSpace(in.CronExpr)
 	if cronExpr == "" {
-		cronExpr = tpl.DefaultCronExpr
+		if tpl.TemplateType == TemplateParentWeeklyGrowthBrief && in.StudentID != nil && strings.TrimSpace(*in.StudentID) != "" {
+			cronExpr = repository.DefaultParentWeeklyReportCronForStudent(*in.StudentID)
+		} else {
+			cronExpr = tpl.DefaultCronExpr
+		}
 	}
 	normCron, sched, err := NormalizeCronExpr(cronExpr)
 	if err != nil {
