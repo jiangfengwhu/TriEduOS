@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -26,11 +27,14 @@ type workflowRow struct {
 	NextRunAt        *time.Time
 	LastRunAt        *time.Time
 	LastRunStatus    *string
-	LastRunID        *string
-	LastSessionID    *string
-	LastErrorMessage *string
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
+	LastRunID           *string
+	LastSessionID       *string
+	LastErrorMessage    *string
+	ConsecutiveFailures int
+	DisabledReason      *string
+	DisabledAt          *time.Time
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
 }
 
 type workflowRunRow struct {
@@ -66,11 +70,14 @@ func mapWorkflowRow(r workflowRow) WorkflowItem {
 		NextRunAt:        formatTimePtr(r.NextRunAt),
 		LastRunAt:        formatTimePtr(r.LastRunAt),
 		LastRunStatus:    r.LastRunStatus,
-		LastRunID:        r.LastRunID,
-		LastSessionID:    r.LastSessionID,
-		LastErrorMessage: r.LastErrorMessage,
-		CreatedAt:        formatTime(r.CreatedAt),
-		UpdatedAt:        formatTime(r.UpdatedAt),
+		LastRunID:           r.LastRunID,
+		LastSessionID:       r.LastSessionID,
+		LastErrorMessage:    r.LastErrorMessage,
+		ConsecutiveFailures: r.ConsecutiveFailures,
+		DisabledReason:      r.DisabledReason,
+		DisabledAt:          formatTimePtr(r.DisabledAt),
+		CreatedAt:           formatTime(r.CreatedAt),
+		UpdatedAt:           formatTime(r.UpdatedAt),
 	}
 }
 
@@ -96,6 +103,7 @@ const workflowSelectCols = `
 	id, school_id, user_id, role, student_id, class_id, name, template_type,
 	cron_expr, timezone, custom_prompt, enabled, next_run_at, last_run_at,
 	last_run_status, last_run_id, last_session_id, last_error_message,
+	consecutive_failures, disabled_reason, disabled_at,
 	created_at, updated_at`
 
 func scanWorkflowRow(scanner interface{ Scan(dest ...any) error }) (*workflowRow, error) {
@@ -104,6 +112,7 @@ func scanWorkflowRow(scanner interface{ Scan(dest ...any) error }) (*workflowRow
 		&r.ID, &r.SchoolID, &r.UserID, &r.Role, &r.StudentID, &r.ClassID, &r.Name, &r.TemplateType,
 		&r.CronExpr, &r.Timezone, &r.CustomPrompt, &r.Enabled, &r.NextRunAt, &r.LastRunAt,
 		&r.LastRunStatus, &r.LastRunID, &r.LastSessionID, &r.LastErrorMessage,
+		&r.ConsecutiveFailures, &r.DisabledReason, &r.DisabledAt,
 		&r.CreatedAt, &r.UpdatedAt,
 	); err != nil {
 		return nil, err
@@ -172,6 +181,24 @@ func (r *runtimeRepo) listWorkflows(ctx context.Context, schoolID, userID string
 	return out, rows.Err()
 }
 
+func (r *runtimeRepo) countActiveWorkflows(ctx context.Context, schoolID, userID, excludeWorkflowID string) (int, int, error) {
+	var userCount, schoolCount int
+	err := r.pool.QueryRow(ctx, `
+		SELECT
+			COUNT(*) FILTER (WHERE user_id = $2),
+			COUNT(*)
+		FROM agent_workflows
+		WHERE school_id = $1
+		  AND enabled = TRUE
+		  AND ($3 = '' OR id <> $3)`,
+		schoolID, userID, strings.TrimSpace(excludeWorkflowID),
+	).Scan(&userCount, &schoolCount)
+	if err != nil {
+		return 0, 0, err
+	}
+	return userCount, schoolCount, nil
+}
+
 func (r *runtimeRepo) updateWorkflow(
 	ctx context.Context,
 	id, name, cronExpr, timezone string,
@@ -179,6 +206,7 @@ func (r *runtimeRepo) updateWorkflow(
 	customPrompt string,
 	enabled bool,
 	nextRunAt *time.Time,
+	resetCircuitBreaker bool,
 	now time.Time,
 ) (*workflowRow, error) {
 	_, err := r.pool.Exec(ctx, `
@@ -191,9 +219,12 @@ func (r *runtimeRepo) updateWorkflow(
 		    custom_prompt = $6,
 		    enabled = $7,
 		    next_run_at = $8,
-		    updated_at = $9
-		WHERE id = $10`,
-		name, cronExpr, timezone, studentID, classID, customPrompt, enabled, nextRunAt, now, id,
+		    consecutive_failures = CASE WHEN $9 THEN 0 ELSE consecutive_failures END,
+		    disabled_reason = CASE WHEN $9 THEN NULL ELSE disabled_reason END,
+		    disabled_at = CASE WHEN $9 THEN NULL ELSE disabled_at END,
+		    updated_at = $10
+		WHERE id = $11`,
+		name, cronExpr, timezone, studentID, classID, customPrompt, enabled, nextRunAt, resetCircuitBreaker, now, id,
 	)
 	if err != nil {
 		return nil, err
@@ -206,15 +237,22 @@ func (r *runtimeRepo) deleteWorkflow(ctx context.Context, id, schoolID, userID s
 	return err
 }
 
+// listDueWorkflows scans enabled due workflows using cross-school fair round-robin ordering
+// (ROW_NUMBER() partitioned by school_id) so no single school can monopolize a scan batch.
 func (r *runtimeRepo) listDueWorkflows(ctx context.Context, now time.Time, limit int) ([]workflowRow, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
 	rows, err := r.pool.Query(ctx, `
+		WITH ranked_due AS (
+			SELECT `+workflowSelectCols+`,
+			       ROW_NUMBER() OVER (PARTITION BY school_id ORDER BY next_run_at ASC, id ASC) AS school_rank
+			FROM agent_workflows
+			WHERE enabled = TRUE AND next_run_at IS NOT NULL AND next_run_at <= $1
+		)
 		SELECT `+workflowSelectCols+`
-		FROM agent_workflows
-		WHERE enabled = TRUE AND next_run_at IS NOT NULL AND next_run_at <= $1
-		ORDER BY next_run_at ASC
+		FROM ranked_due
+		ORDER BY school_rank ASC, next_run_at ASC, id ASC
 		LIMIT $2`,
 		now.UTC(), limit,
 	)
@@ -338,36 +376,147 @@ func (r *runtimeRepo) updateWorkflowLastRun(
 	return err
 }
 
-// syncWorkflowStatusByAgentRun updates any agent_workflow_runs & agent_workflows referencing runID.
-func (r *runtimeRepo) syncWorkflowStatusByAgentRun(ctx context.Context, runID, status string, errMsg *string) error {
-	if r == nil || r.pool == nil || strings.TrimSpace(runID) == "" {
-		return nil
+// disableWorkflowWithReason sets enabled = FALSE, clears next_run_at, and records the
+// auto-disable reason. Returns disabledNow = true only when the row transitioned from
+// enabled = TRUE to FALSE so downstream notifications are emitted at most once.
+func (r *runtimeRepo) disableWorkflowWithReason(ctx context.Context, workflowID, reason string, now time.Time) (bool, error) {
+	var disabledID string
+	err := r.pool.QueryRow(ctx, `
+		UPDATE agent_workflows
+		SET enabled = FALSE,
+		    next_run_at = NULL,
+		    disabled_reason = $1,
+		    disabled_at = $2,
+		    updated_at = $2
+		WHERE id = $3 AND enabled = TRUE
+		RETURNING id`,
+		strings.TrimSpace(reason), now.UTC(), workflowID,
+	).Scan(&disabledID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
 	}
-	var workflowID string
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// recordWorkflowFailureAndMaybeDisable atomically increments consecutive_failures and,
+// when the count reaches threshold, disables the workflow with disableReason.
+// Returns disabledNow = true only on the transition from enabled = TRUE to FALSE.
+func (r *runtimeRepo) recordWorkflowFailureAndMaybeDisable(
+	ctx context.Context,
+	workflowID string,
+	threshold int,
+	disableReason string,
+	now time.Time,
+) (bool, int, error) {
+	if threshold <= 0 {
+		threshold = DefaultWorkflowCircuitBreakerThreshold
+	}
+	var (
+		consecutive int
+		disabledNow bool
+	)
+	err := r.pool.QueryRow(ctx, `
+		WITH prev AS (
+			SELECT enabled FROM agent_workflows WHERE id = $4
+		)
+		UPDATE agent_workflows
+		SET consecutive_failures = consecutive_failures + 1,
+		    enabled = CASE WHEN consecutive_failures + 1 >= $1 THEN FALSE ELSE enabled END,
+		    next_run_at = CASE WHEN consecutive_failures + 1 >= $1 THEN NULL ELSE next_run_at END,
+		    disabled_reason = CASE WHEN consecutive_failures + 1 >= $1 AND (SELECT enabled FROM prev) THEN $2 ELSE disabled_reason END,
+		    disabled_at = CASE WHEN consecutive_failures + 1 >= $1 AND (SELECT enabled FROM prev) THEN $3 ELSE disabled_at END,
+		    updated_at = $3
+		WHERE id = $4
+		RETURNING consecutive_failures, ((SELECT enabled FROM prev) AND consecutive_failures >= $1)`,
+		threshold, strings.TrimSpace(disableReason), now.UTC(), workflowID,
+	).Scan(&consecutive, &disabledNow)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, 0, nil
+	}
+	if err != nil {
+		return false, 0, err
+	}
+	return disabledNow, consecutive, nil
+}
+
+type workflowCircuitBreakerNotice struct {
+	Workflow    workflowRow
+	Consecutive int
+	Reason      string
+}
+
+// syncWorkflowStatusByAgentRun updates any agent_workflow_runs & agent_workflows referencing runID.
+// On completed runs it resets consecutive_failures to 0; on scheduled failed/timed_out runs it
+// increments consecutive_failures and auto-disables the workflow once threshold is reached.
+func (r *runtimeRepo) syncWorkflowStatusByAgentRun(
+	ctx context.Context,
+	runID, status string,
+	errMsg *string,
+	circuitBreakerThreshold int,
+) (*workflowCircuitBreakerNotice, error) {
+	if r == nil || r.pool == nil || strings.TrimSpace(runID) == "" {
+		return nil, nil
+	}
+	var (
+		workflowID  string
+		triggerType string
+	)
 	err := r.pool.QueryRow(ctx, `
 		UPDATE agent_workflow_runs
 		SET status = $1,
 		    error_message = COALESCE($2, error_message),
 		    updated_at = NOW()
 		WHERE run_id = $3
-		RETURNING workflow_id`,
+		RETURNING workflow_id, trigger_type`,
 		status, errMsg, runID,
-	).Scan(&workflowID)
+	).Scan(&workflowID, &triggerType)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
+		return nil, nil
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
-	_, err = r.pool.Exec(ctx, `
+	if _, err = r.pool.Exec(ctx, `
 		UPDATE agent_workflows
 		SET last_run_status = $1,
 		    last_error_message = $2,
+		    consecutive_failures = CASE WHEN $1 = 'completed' THEN 0 ELSE consecutive_failures END,
 		    updated_at = NOW()
 		WHERE id = $3 AND last_run_id = $4`,
 		status, errMsg, workflowID, runID,
-	)
-	return err
+	); err != nil {
+		return nil, err
+	}
+
+	if triggerType == "scheduled" && (status == "failed" || status == "timed_out") {
+		if circuitBreakerThreshold <= 0 {
+			circuitBreakerThreshold = DefaultWorkflowCircuitBreakerThreshold
+		}
+		reason := "WORKFLOW_CIRCUIT_BREAKER_TRIPPED"
+		if errMsg != nil && strings.TrimSpace(*errMsg) != "" {
+			reason = fmt.Sprintf("连续失败 %d 次已自动停用：%s", circuitBreakerThreshold, truncateRunes(strings.TrimSpace(*errMsg), 200))
+		} else {
+			reason = fmt.Sprintf("连续失败 %d 次已自动停用（最近状态：%s）", circuitBreakerThreshold, status)
+		}
+		disabledNow, consecutive, recErr := r.recordWorkflowFailureAndMaybeDisable(ctx, workflowID, circuitBreakerThreshold, reason, time.Now().UTC())
+		if recErr != nil {
+			return nil, recErr
+		}
+		if disabledNow {
+			wf, getErr := r.getWorkflowByID(ctx, workflowID)
+			if getErr == nil && wf != nil {
+				return &workflowCircuitBreakerNotice{
+					Workflow:    *wf,
+					Consecutive: consecutive,
+					Reason:      reason,
+				}, nil
+			}
+		}
+	}
+	return nil, nil
 }
 
 func (r *runtimeRepo) listWorkflowRuns(ctx context.Context, workflowID string, limit int) ([]workflowRunRow, error) {
@@ -408,7 +557,7 @@ func (r *runtimeRepo) loadWorkflowOwnerUser(ctx context.Context, userID, schoolI
 	err := r.pool.QueryRow(ctx, `
 		SELECT id, school_id, email, display_name, role, COALESCE(preferred_locale, 'zh-CN')
 		FROM users
-		WHERE id = $1 AND school_id = $2
+		WHERE id = $1 AND school_id = $2 AND status = 'active'
 		LIMIT 1`,
 		userID, schoolID,
 	).Scan(&u.ID, &u.SchoolID, &u.Email, &u.DisplayName, &u.Role, &u.PreferredLocale)
@@ -419,4 +568,21 @@ func (r *runtimeRepo) loadWorkflowOwnerUser(ctx context.Context, userID, schoolI
 		return nil, err
 	}
 	return &u, nil
+}
+
+func (r *runtimeRepo) checkWorkflowClassStatus(ctx context.Context, schoolID, classID string) (exists bool, archived bool, err error) {
+	err = r.pool.QueryRow(ctx, `
+		SELECT archived_at IS NOT NULL
+		FROM grades_classes
+		WHERE id = $1 AND school_id = $2
+		LIMIT 1`,
+		classID, schoolID,
+	).Scan(&archived)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	return true, archived, nil
 }

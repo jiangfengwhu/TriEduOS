@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 )
@@ -505,5 +507,151 @@ func TestAIGovernorDuplicateAPIKeyRejectedFromQuotaExemption(t *testing.T) {
 	}
 	if !seenRequireBYOK {
 		t.Fatalf("expected ai.IsRequireBYOK(ctx) == true for single valid body apiKey")
+	}
+}
+
+func TestAIGovernorBackgroundAdmission_ReservationRPMConcurrencyAndFailClosed(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 26, 9, 0, 0, 0, time.UTC)
+
+	// 1. In-flight token reservation prevents 10s cache-window overshoot when multiple background
+	// workflows fire in the same second near the school daily token limit.
+	provider := &stubQuotaProvider{
+		policy: &repository.AIQuotaPolicy{
+			SchoolID:        "sch_bg_1",
+			Role:            "*",
+			DailyTokenLimit: 10000,
+			RPMLimit:        20,
+			MaxConcurrent:   10,
+			Enabled:         true,
+		},
+		dailyUsed: 6000,
+	}
+	gov := NewAIGovernor(AIGovernanceConfig{
+		QuotaProvider:             provider,
+		DefaultUserRPM:            20,
+		DefaultSchoolRPM:          50,
+		DefaultUserConcurr:        10,
+		DefaultSchoolConcur:       20,
+		BackgroundEstimatedTokens: 2500,
+		DailyUsageCacheTTL:        10 * time.Second,
+		Now:                       func() time.Time { return now },
+	})
+
+	rel1, err := gov.AcquireBackgroundAdmission(ctx, "sch_bg_1", "u1", "teacher")
+	if err != nil {
+		t.Fatalf("expected bg run 1 admitted (6000 + 0 < 10000), got %v", err)
+	}
+	// Run 1 reserved 2500 -> projected 8500.
+	rel2, err := gov.AcquireBackgroundAdmission(ctx, "sch_bg_1", "u2", "teacher")
+	if err != nil {
+		t.Fatalf("expected bg run 2 admitted (6000 + 2500 < 10000), got %v", err)
+	}
+	// Run 2 reserved remaining 1500 -> projected 10000. Run 3 must be blocked even within 10s cache window.
+	if _, err := gov.AcquireBackgroundAdmission(ctx, "sch_bg_1", "u3", "teacher"); err == nil {
+		t.Fatalf("expected bg run 3 rejected by in-flight token reservation")
+	} else if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Code != "AI_DAILY_QUOTA_EXCEEDED" {
+		t.Fatalf("expected AI_DAILY_QUOTA_EXCEEDED, got %v", err)
+	}
+
+	// Releasing run 1 frees its 2500 reservation so another run can be admitted.
+	rel1()
+	rel1() // idempotent
+	rel4, err := gov.AcquireBackgroundAdmission(ctx, "sch_bg_1", "u4", "teacher")
+	if err != nil {
+		t.Fatalf("expected bg run 4 admitted after rel1 released reservation, got %v", err)
+	}
+	rel2()
+	rel4()
+
+	// 2. School concurrency limit is enforced and released properly.
+	govConcurr := NewAIGovernor(AIGovernanceConfig{
+		DefaultUserRPM:      50,
+		DefaultSchoolRPM:    50,
+		DefaultUserConcurr:  2,
+		DefaultSchoolConcur: 2,
+		Now:                 func() time.Time { return now },
+	})
+	c1, err := govConcurr.AcquireBackgroundAdmission(ctx, "sch_c", "u1", "teacher")
+	if err != nil {
+		t.Fatalf("expected c1 admitted, got %v", err)
+	}
+	c2, err := govConcurr.AcquireBackgroundAdmission(ctx, "sch_c", "u2", "teacher")
+	if err != nil {
+		t.Fatalf("expected c2 admitted, got %v", err)
+	}
+	if _, err := govConcurr.AcquireBackgroundAdmission(ctx, "sch_c", "u3", "teacher"); err == nil {
+		t.Fatalf("expected school concurrency limit rejection")
+	} else if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Code != "AI_SCHOOL_CONCURRENCY_LIMITED" {
+		t.Fatalf("expected AI_SCHOOL_CONCURRENCY_LIMITED, got %v", err)
+	}
+	c1()
+	c2()
+
+	// 3. School RPM limit is enforced for background tasks.
+	govRPM := NewAIGovernor(AIGovernanceConfig{
+		DefaultUserRPM:      10,
+		DefaultSchoolRPM:    2,
+		DefaultUserConcurr:  10,
+		DefaultSchoolConcur: 10,
+		Now:                 func() time.Time { return now },
+	})
+	// Note: schoolRPMLimit = max(defaultSchoolRPM, userRPMLimit), so set userRPM <= schoolRPM.
+	govRPM = NewAIGovernor(AIGovernanceConfig{
+		DefaultUserRPM:      2,
+		DefaultSchoolRPM:    2,
+		DefaultUserConcurr:  10,
+		DefaultSchoolConcur: 10,
+		Now:                 func() time.Time { return now },
+	})
+	r1, err := govRPM.AcquireBackgroundAdmission(ctx, "sch_rpm", "u1", "teacher")
+	if err != nil {
+		t.Fatalf("expected rpm 1 admitted, got %v", err)
+	}
+	r2, err := govRPM.AcquireBackgroundAdmission(ctx, "sch_rpm", "u2", "teacher")
+	if err != nil {
+		t.Fatalf("expected rpm 2 admitted, got %v", err)
+	}
+	if _, err := govRPM.AcquireBackgroundAdmission(ctx, "sch_rpm", "u3", "teacher"); err == nil {
+		t.Fatalf("expected school RPM rejection")
+	} else if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Code != "AI_SCHOOL_RPM_LIMITED" {
+		t.Fatalf("expected AI_SCHOOL_RPM_LIMITED, got %v", err)
+	}
+	r1()
+	r2()
+
+	// 4. Fail-closed on quota policy lookup error and daily usage lookup error (never fail-open).
+	policyErrGov := NewAIGovernor(AIGovernanceConfig{
+		QuotaProvider: &stubQuotaProvider{policyErr: errors.New("db timeout")},
+		Now:           func() time.Time { return now },
+	})
+	if _, err := policyErrGov.AcquireBackgroundAdmission(ctx, "sch_err", "u1", "teacher"); err == nil {
+		t.Fatalf("expected AcquireBackgroundAdmission to fail closed on policy lookup error")
+	} else if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Code != "AI_QUOTA_UNAVAILABLE" {
+		t.Fatalf("expected AI_QUOTA_UNAVAILABLE, got %v", err)
+	}
+	if err := policyErrGov.CheckBackgroundQuota(ctx, "sch_err", "teacher"); err == nil {
+		t.Fatalf("expected CheckBackgroundQuota to fail closed on policy lookup error")
+	}
+
+	usageErrGov := NewAIGovernor(AIGovernanceConfig{
+		QuotaProvider: &stubQuotaProvider{
+			policy: &repository.AIQuotaPolicy{
+				SchoolID:        "sch_err2",
+				Role:            "*",
+				DailyTokenLimit: 10000,
+				Enabled:         true,
+			},
+			dailyErr: errors.New("connection refused"),
+		},
+		Now: func() time.Time { return now },
+	})
+	if _, err := usageErrGov.AcquireBackgroundAdmission(ctx, "sch_err2", "u1", "teacher"); err == nil {
+		t.Fatalf("expected AcquireBackgroundAdmission to fail closed on daily usage lookup error")
+	} else if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Code != "AI_QUOTA_UNAVAILABLE" {
+		t.Fatalf("expected AI_QUOTA_UNAVAILABLE, got %v", err)
+	}
+	if err := usageErrGov.CheckBackgroundQuota(ctx, "sch_err2", "teacher"); err == nil {
+		t.Fatalf("expected CheckBackgroundQuota to fail closed on daily usage lookup error")
 	}
 }

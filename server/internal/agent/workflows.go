@@ -18,6 +18,14 @@ const (
 	TemplateTeacherDailyMissingHomework WorkflowTemplateType = "teacher_daily_missing_homework"
 	TemplateTeacherWeeklyWeaknessBrief  WorkflowTemplateType = "teacher_weekly_weakness_brief"
 	TemplateParentWeeklyGrowthBrief     WorkflowTemplateType = "parent_weekly_growth_brief"
+
+	DefaultMaxWorkflowsPerUser             = 10
+	DefaultMaxWorkflowsPerSchool           = 200
+	DefaultWorkflowCircuitBreakerThreshold = 5
+
+	AgentRunEndpointInteractive       = "agent.run"
+	AgentRunEndpointWorkflowScheduled = "agent.workflow.scheduled"
+	AgentRunEndpointWorkflowManual    = "agent.workflow.manual"
 )
 
 // WorkflowTemplateInfo describes a built-in preset scheduled workflow template.
@@ -53,11 +61,14 @@ type WorkflowItem struct {
 	NextRunAt        *string              `json:"nextRunAt"`
 	LastRunAt        *string              `json:"lastRunAt"`
 	LastRunStatus    *string              `json:"lastRunStatus"`
-	LastRunID        *string              `json:"lastRunId"`
-	LastSessionID    *string              `json:"lastSessionId"`
-	LastErrorMessage *string              `json:"lastErrorMessage"`
-	CreatedAt        string               `json:"createdAt"`
-	UpdatedAt        string               `json:"updatedAt"`
+	LastRunID           *string              `json:"lastRunId"`
+	LastSessionID       *string              `json:"lastSessionId"`
+	LastErrorMessage    *string              `json:"lastErrorMessage"`
+	ConsecutiveFailures int                  `json:"consecutiveFailures"`
+	DisabledReason      *string              `json:"disabledReason,omitempty"`
+	DisabledAt          *string              `json:"disabledAt,omitempty"`
+	CreatedAt           string               `json:"createdAt"`
+	UpdatedAt           string               `json:"updatedAt"`
 }
 
 // WorkflowRunItem is the API representation of an agent_workflow_runs record.
@@ -240,6 +251,97 @@ func BuildWorkflowPrompt(wf WorkflowItem) string {
 	return b.String()
 }
 
+// SetWorkflowLimits configures active workflow count limits (per-user & per-school)
+// and the minimum allowed Cron execution interval.
+func (s *RuntimeService) SetWorkflowLimits(maxPerUser, maxPerSchool int, minInterval time.Duration) {
+	if s == nil {
+		return
+	}
+	if maxPerUser <= 0 {
+		maxPerUser = DefaultMaxWorkflowsPerUser
+	}
+	if maxPerSchool <= 0 {
+		maxPerSchool = DefaultMaxWorkflowsPerSchool
+	}
+	if minInterval <= 0 {
+		minInterval = DefaultMinWorkflowInterval
+	}
+	s.mu.Lock()
+	s.maxWorkflowsPerUser = maxPerUser
+	s.maxWorkflowsPerSchool = maxPerSchool
+	s.minWorkflowInterval = minInterval
+	s.mu.Unlock()
+}
+
+func (s *RuntimeService) getWorkflowLimits() (int, int, time.Duration) {
+	if s == nil {
+		return DefaultMaxWorkflowsPerUser, DefaultMaxWorkflowsPerSchool, DefaultMinWorkflowInterval
+	}
+	s.mu.Lock()
+	maxUser := s.maxWorkflowsPerUser
+	maxSchool := s.maxWorkflowsPerSchool
+	minInt := s.minWorkflowInterval
+	s.mu.Unlock()
+	if maxUser <= 0 {
+		maxUser = DefaultMaxWorkflowsPerUser
+	}
+	if maxSchool <= 0 {
+		maxSchool = DefaultMaxWorkflowsPerSchool
+	}
+	if minInt <= 0 {
+		minInt = DefaultMinWorkflowInterval
+	}
+	return maxUser, maxSchool, minInt
+}
+
+// SetWorkflowCircuitBreakerThreshold configures how many consecutive transient failures
+// trigger automatic disabling of a scheduled workflow.
+func (s *RuntimeService) SetWorkflowCircuitBreakerThreshold(threshold int) {
+	if s == nil {
+		return
+	}
+	if threshold <= 0 {
+		threshold = DefaultWorkflowCircuitBreakerThreshold
+	}
+	s.mu.Lock()
+	s.workflowCircuitBreakerThreshold = threshold
+	s.mu.Unlock()
+}
+
+func (s *RuntimeService) getWorkflowCircuitBreakerThreshold() int {
+	if s == nil {
+		return DefaultWorkflowCircuitBreakerThreshold
+	}
+	s.mu.Lock()
+	t := s.workflowCircuitBreakerThreshold
+	s.mu.Unlock()
+	if t <= 0 {
+		return DefaultWorkflowCircuitBreakerThreshold
+	}
+	return t
+}
+
+func (s *RuntimeService) checkActiveWorkflowQuota(ctx context.Context, repo *runtimeRepo, schoolID, userID, excludeWorkflowID string) error {
+	maxPerUser, maxPerSchool, _ := s.getWorkflowLimits()
+	userCount, schoolCount, err := repo.countActiveWorkflows(ctx, schoolID, userID, excludeWorkflowID)
+	if err != nil {
+		return err
+	}
+	if userCount >= maxPerUser {
+		return apierror.BadRequest(
+			"WORKFLOW_USER_LIMIT_EXCEEDED",
+			fmt.Sprintf("单用户最多可启用 %d 个定时自动化工作流，请先停用或删除部分计划后再试。", maxPerUser),
+		)
+	}
+	if schoolCount >= maxPerSchool {
+		return apierror.BadRequest(
+			"WORKFLOW_SCHOOL_LIMIT_EXCEEDED",
+			fmt.Sprintf("当前学校启用的定时自动化工作流已达上限（%d 个），请联系学校管理员清理闲置计划。", maxPerSchool),
+		)
+	}
+	return nil
+}
+
 func (s *RuntimeService) verifyWorkflowClassAccess(ctx context.Context, user *auth.AuthUser, classID *string) (*string, error) {
 	if classID == nil || strings.TrimSpace(*classID) == "" {
 		return nil, nil
@@ -251,6 +353,16 @@ func (s *RuntimeService) verifyWorkflowClassAccess(ctx context.Context, user *au
 	repo, err := s.requireRepo()
 	if err != nil {
 		return nil, err
+	}
+	exists, archived, err := repo.checkWorkflowClassStatus(ctx, user.SchoolID, trimmed)
+	if err != nil {
+		return nil, err
+	}
+	if !exists {
+		return nil, apierror.Forbidden("FORBIDDEN", "无权为该班级配置定时工作流。")
+	}
+	if archived {
+		return nil, apierror.BadRequest("WORKFLOW_CLASS_ARCHIVED", "该班级已归档，无法配置或执行定时工作流。")
 	}
 	allowed, err := repository.NewClassAccessScope(repo.pool).CanTeacherReadClass(ctx, user, trimmed, true)
 	if err != nil {
@@ -311,6 +423,16 @@ func (s *RuntimeService) CreateWorkflow(ctx context.Context, user *auth.AuthUser
 		return WorkflowItem{}, apierror.BadRequest("VALIDATION_ERROR", fmt.Sprintf("时区无效：%v", err))
 	}
 
+	now := time.Now().UTC()
+	_, _, minInterval := s.getWorkflowLimits()
+	if err := sched.ValidateMinInterval(minInterval, now, loc); err != nil {
+		minMins := max(int(minInterval/time.Minute), 1)
+		return WorkflowItem{}, apierror.BadRequest(
+			"WORKFLOW_CRON_TOO_FREQUENT",
+			fmt.Sprintf("定时执行频率过高：相邻两次触发间隔不得短于 %d 分钟（%v）。", minMins, err),
+		)
+	}
+
 	var verifiedStudentID *string
 	if tpl.RequiresStudentID || user.Role == "parent" {
 		if in.StudentID == nil || strings.TrimSpace(*in.StudentID) == "" {
@@ -341,7 +463,6 @@ func (s *RuntimeService) CreateWorkflow(ctx context.Context, user *auth.AuthUser
 		enabled = *in.Enabled
 	}
 
-	now := time.Now().UTC()
 	var nextRunAt *time.Time
 	if enabled {
 		next, err := sched.Next(now, loc)
@@ -354,6 +475,11 @@ func (s *RuntimeService) CreateWorkflow(ctx context.Context, user *auth.AuthUser
 	repo, err := s.requireRepo()
 	if err != nil {
 		return WorkflowItem{}, err
+	}
+	if enabled {
+		if err := s.checkActiveWorkflowQuota(ctx, repo, user.SchoolID, user.ID, ""); err != nil {
+			return WorkflowItem{}, err
+		}
 	}
 
 	id := "agwf_" + ai.RandomHex(6)
@@ -468,6 +594,20 @@ func (s *RuntimeService) UpdateWorkflow(ctx context.Context, user *auth.AuthUser
 	}
 
 	now := time.Now().UTC()
+	// Enforce minimum Cron interval whenever editing cronExpr or keeping/enabling a workflow.
+	// Disabling a legacy high-frequency workflow (enabled=false without editing cronExpr) remains allowed.
+	cronEdited := in.CronExpr != nil && strings.TrimSpace(*in.CronExpr) != ""
+	if enabled || cronEdited {
+		_, _, minInterval := s.getWorkflowLimits()
+		if err := sched.ValidateMinInterval(minInterval, now, loc); err != nil {
+			minMins := max(int(minInterval/time.Minute), 1)
+			return WorkflowItem{}, apierror.BadRequest(
+				"WORKFLOW_CRON_TOO_FREQUENT",
+				fmt.Sprintf("定时执行频率过高：相邻两次触发间隔不得短于 %d 分钟，请先调整为合规周期（%v）。", minMins, err),
+			)
+		}
+	}
+
 	var nextRunAt *time.Time
 	if enabled {
 		next, err := sched.Next(now, loc)
@@ -481,7 +621,13 @@ func (s *RuntimeService) UpdateWorkflow(ctx context.Context, user *auth.AuthUser
 	if err != nil {
 		return WorkflowItem{}, err
 	}
-	updated, err := repo.updateWorkflow(ctx, existing.ID, name, normCron, tzName, studentID, classID, customPrompt, enabled, nextRunAt, now)
+	reEnabling := enabled && !existing.Enabled
+	if reEnabling {
+		if err := s.checkActiveWorkflowQuota(ctx, repo, user.SchoolID, user.ID, existing.ID); err != nil {
+			return WorkflowItem{}, err
+		}
+	}
+	updated, err := repo.updateWorkflow(ctx, existing.ID, name, normCron, tzName, studentID, classID, customPrompt, enabled, nextRunAt, reEnabling, now)
 	if err != nil {
 		return WorkflowItem{}, err
 	}
@@ -548,6 +694,10 @@ func (s *RuntimeService) TriggerWorkflowNow(
 		if _, err := s.verifyParentChildAccess(ctx, user, existing.StudentID); err != nil {
 			return TriggerWorkflowResponse{}, err
 		}
+	} else if existing.ClassID != nil && strings.TrimSpace(*existing.ClassID) != "" {
+		if _, err := s.verifyWorkflowClassAccess(ctx, user, existing.ClassID); err != nil {
+			return TriggerWorkflowResponse{}, err
+		}
 	}
 	if err := s.CheckExamAILock(ctx, user); err != nil {
 		return TriggerWorkflowResponse{}, err
@@ -597,6 +747,9 @@ func (s *RuntimeService) TriggerWorkflowNow(
 
 	execOpts := opts
 	execOpts.AllowFallback = true
+	if strings.TrimSpace(execOpts.Endpoint) == "" {
+		execOpts.Endpoint = AgentRunEndpointWorkflowManual
+	}
 	if execOpts.AgentContext == nil {
 		execOpts.AgentContext = buildWorkflowAgentContext(wfItem)
 	}

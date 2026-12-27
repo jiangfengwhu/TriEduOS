@@ -4,10 +4,13 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 )
 
 const (
@@ -18,6 +21,11 @@ const (
 // WorkflowQuotaChecker checks whether a background scheduled workflow run is allowed
 // under the school's daily platform AI token quota policy.
 type WorkflowQuotaChecker func(ctx context.Context, schoolID, role string) error
+
+// WorkflowAdmissionController enforces unified background admission (RPM, concurrency,
+// and daily platform token quota with in-flight reservation) and returns a release callback
+// that MUST be invoked when the scheduled run completes or aborts.
+type WorkflowAdmissionController func(ctx context.Context, schoolID, userID, role string) (func(), error)
 
 // SetWorkflowQuotaChecker attaches a school AI quota checker for scheduled background workflows.
 func (s *RuntimeService) SetWorkflowQuotaChecker(checker WorkflowQuotaChecker) {
@@ -35,6 +43,27 @@ func (s *RuntimeService) getWorkflowQuotaChecker() WorkflowQuotaChecker {
 	}
 	s.mu.Lock()
 	c := s.workflowQuotaChecker
+	s.mu.Unlock()
+	return c
+}
+
+// SetWorkflowAdmissionController attaches a unified background admission & reservation controller
+// (such as AIGovernor.AcquireBackgroundAdmission) for scheduled workflows.
+func (s *RuntimeService) SetWorkflowAdmissionController(ctrl WorkflowAdmissionController) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.workflowAdmissionController = ctrl
+	s.mu.Unlock()
+}
+
+func (s *RuntimeService) getWorkflowAdmissionController() WorkflowAdmissionController {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	c := s.workflowAdmissionController
 	s.mu.Unlock()
 	return c
 }
@@ -139,6 +168,27 @@ func (s *RuntimeService) processSingleDueWorkflow(ctx context.Context, wf workfl
 		)
 		return false
 	}
+	// Preserve legacy high-frequency workflows without silent deletion, but throttle
+	// their next scheduled trigger to at least minWorkflowInterval from now.
+	_, _, minInterval := s.getWorkflowLimits()
+	if minInterval > 0 {
+		if minErr := sched.ValidateMinInterval(minInterval, now, loc); minErr != nil {
+			slog.WarnContext(ctx, "agent_workflow_legacy_high_frequency_throttled",
+				slog.String("workflow_id", wf.ID),
+				slog.String("school_id", wf.SchoolID),
+				slog.String("cron_expr", wf.CronExpr),
+				slog.String("min_interval", minInterval.String()),
+			)
+			minNext := now.UTC().Add(minInterval)
+			if nextRunAt.Before(minNext) {
+				if throttled, tErr := sched.Next(minNext.Add(-time.Minute), loc); tErr == nil {
+					nextRunAt = throttled
+				} else {
+					nextRunAt = minNext
+				}
+			}
+		}
+	}
 
 	wfRunID := "agwfr_" + ai.RandomHex(6)
 	claimed, err := s.repo.claimScheduledWorkflowRun(ctx, wf, wfRunID, scheduledFor, nextRunAt, now)
@@ -154,33 +204,109 @@ func (s *RuntimeService) processSingleDueWorkflow(ctx context.Context, wf workfl
 		return false
 	}
 
-	// Load and validate workflow owner user.
+	// Load and validate active workflow owner user (users.status = 'active').
 	owner, err := s.repo.loadWorkflowOwnerUser(ctx, wf.UserID, wf.SchoolID)
-	if err != nil || owner == nil {
-		code := "WORKFLOW_OWNER_NOT_FOUND"
-		msg := "计划创建人账号不存在或已移出学校，本次定时任务已跳过。"
-		s.failClaimedWorkflowRun(ctx, wf, wfRunID, "failed", code, msg, now, false)
+	if err != nil {
+		code := "WORKFLOW_OWNER_LOOKUP_FAILED"
+		msg := fmt.Sprintf("查询计划创建人状态失败，本次定时任务已跳过：%v", err)
+		s.handleScheduledTransientFailure(ctx, wf, wfRunID, code, msg, now)
+		return false
+	}
+	if owner == nil {
+		code := "WORKFLOW_OWNER_INACTIVE"
+		msg := "计划创建人账号不存在、已停用或已移出学校，定时工作流已自动停用。"
+		s.disableClaimedWorkflowRun(ctx, wf, wfRunID, code, msg, now, false)
 		return false
 	}
 	if owner.Role != wf.Role && owner.Role != "admin" {
-		code := "FORBIDDEN"
-		msg := "账号角色已变更，本次定时任务已跳过。"
-		s.failClaimedWorkflowRun(ctx, wf, wfRunID, "failed", code, msg, now, true)
+		code := "WORKFLOW_ROLE_CHANGED"
+		msg := "账号角色已变更，定时工作流已自动停用，请重新检查并配置。"
+		s.disableClaimedWorkflowRun(ctx, wf, wfRunID, code, msg, now, true)
 		return false
 	}
 
 	// Re-verify parent-child binding on every scheduled execution to prevent unauthorized data access.
 	if wf.Role == "parent" {
 		if _, err := s.verifyParentChildAccess(ctx, owner, wf.StudentID); err != nil {
-			code := "PARENT_STUDENT_UNLINKED"
-			msg := "家长与孩子绑定关系已变更，本次定时成长简报已跳过。"
-			s.failClaimedWorkflowRun(ctx, wf, wfRunID, "failed", code, msg, now, true)
+			statusCode, _, _ := ExtractErrorInfo(err)
+			if statusCode >= http.StatusBadRequest && statusCode < http.StatusInternalServerError {
+				code := "PARENT_STUDENT_UNLINKED"
+				msg := "家长与孩子绑定关系已变更，定时成长简报已自动停用。"
+				s.disableClaimedWorkflowRun(ctx, wf, wfRunID, code, msg, now, true)
+			} else {
+				code := "PARENT_VERIFY_FAILED"
+				msg := fmt.Sprintf("复核亲子绑定关系失败：%v", err)
+				s.handleScheduledTransientFailure(ctx, wf, wfRunID, code, msg, now)
+			}
 			return false
 		}
 	}
 
-	// Check school-level daily AI quota before spawning a background run.
-	if quotaChecker := s.getWorkflowQuotaChecker(); quotaChecker != nil {
+	// Re-verify teacher/admin class permissions and archived status before every scheduled execution.
+	if wf.ClassID != nil && strings.TrimSpace(*wf.ClassID) != "" {
+		classID := strings.TrimSpace(*wf.ClassID)
+		exists, archived, classErr := s.repo.checkWorkflowClassStatus(ctx, owner.SchoolID, classID)
+		if classErr != nil {
+			code := "WORKFLOW_CLASS_CHECK_FAILED"
+			msg := fmt.Sprintf("复核目标班级状态失败：%v", classErr)
+			s.handleScheduledTransientFailure(ctx, wf, wfRunID, code, msg, now)
+			return false
+		}
+		if !exists {
+			code := "WORKFLOW_CLASS_NOT_FOUND"
+			msg := "目标班级不存在或已删除，定时工作流已自动停用。"
+			s.disableClaimedWorkflowRun(ctx, wf, wfRunID, code, msg, now, true)
+			return false
+		}
+		if archived {
+			code := "WORKFLOW_CLASS_ARCHIVED"
+			msg := "目标班级已归档，定时工作流已自动停用。"
+			s.disableClaimedWorkflowRun(ctx, wf, wfRunID, code, msg, now, true)
+			return false
+		}
+		allowed, permErr := repository.NewClassAccessScope(s.repo.pool).CanTeacherReadClass(ctx, owner, classID, true)
+		if permErr != nil {
+			code := "WORKFLOW_CLASS_PERM_CHECK_FAILED"
+			msg := fmt.Sprintf("复核班级访问权限失败：%v", permErr)
+			s.handleScheduledTransientFailure(ctx, wf, wfRunID, code, msg, now)
+			return false
+		}
+		if !allowed {
+			code := "WORKFLOW_CLASS_FORBIDDEN"
+			msg := "您已不再拥有该班级的访问权限，定时工作流已自动停用。"
+			s.disableClaimedWorkflowRun(ctx, wf, wfRunID, code, msg, now, true)
+			return false
+		}
+	}
+
+	// Unified background admission & reservation (school/user RPM, concurrency, daily token quota + in-flight estimate).
+	var releaseGovSlot func()
+	handedOff := false
+	defer func() {
+		if !handedOff && releaseGovSlot != nil {
+			releaseGovSlot()
+		}
+	}()
+
+	if admission := s.getWorkflowAdmissionController(); admission != nil {
+		rel, admErr := admission(ctx, owner.SchoolID, owner.ID, owner.Role)
+		if admErr != nil {
+			_, errCode, errMsg := ExtractErrorInfo(admErr)
+			runStatus := "skipped_quota"
+			if errCode == "AI_CONCURRENCY_LIMITED" || errCode == "AI_SCHOOL_CONCURRENCY_LIMITED" {
+				runStatus = "skipped_concurrency"
+			}
+			if errCode == "" {
+				errCode = "AI_DAILY_QUOTA_EXCEEDED"
+			}
+			if errMsg == "" {
+				errMsg = "学校 AI 配额或频控受限，本次定时工作流已顺延至下一周期。"
+			}
+			s.failClaimedWorkflowRun(ctx, wf, wfRunID, runStatus, errCode, errMsg, now, true)
+			return false
+		}
+		releaseGovSlot = rel
+	} else if quotaChecker := s.getWorkflowQuotaChecker(); quotaChecker != nil {
 		if qErr := quotaChecker(ctx, owner.SchoolID, owner.Role); qErr != nil {
 			_, errCode, errMsg := ExtractErrorInfo(qErr)
 			if errCode == "" {
@@ -194,28 +320,32 @@ func (s *RuntimeService) processSingleDueWorkflow(ctx context.Context, wf workfl
 		}
 	}
 
-	// Reserve global & per-user concurrency slot so scheduled jobs never starve interactive chats.
-	releaseSlot, slotErr := s.TryReserveRunSlot(owner.ID)
+	// Reserve dedicated background workflow concurrency slot so scheduled jobs never starve interactive chats.
+	releaseBgSlot, slotErr := s.TryReserveBackgroundWorkflowSlot(owner.ID)
 	if slotErr != nil {
 		_, errCode, errMsg := ExtractErrorInfo(slotErr)
 		if errCode == "" {
-			errCode = "AGENT_CONCURRENCY_LIMITED"
+			errCode = "AGENT_BACKGROUND_CONCURRENCY_LIMITED"
 		}
 		if errMsg == "" {
-			errMsg = "当前后台并发槽位已满，本次定时工作流已顺延至下一周期。"
+			errMsg = "当前后台定时工作流并发槽位已满，本次定时工作流已顺延至下一周期。"
 		}
 		s.failClaimedWorkflowRun(ctx, wf, wfRunID, "skipped_concurrency", errCode, errMsg, now, true)
 		return false
 	}
 
+	combinedRelease := onceCombineReleases(releaseBgSlot, releaseGovSlot)
+	handedOff = true
+
 	wfItem := mapWorkflowRow(wf)
 	execOpts := RunExecutionOptions{
 		AllowFallback: true,
 		AgentContext:  buildWorkflowAgentContext(wfItem),
+		Endpoint:      AgentRunEndpointWorkflowScheduled,
 	}
 	created, err := s.createRunForWorkflow(ctx, owner, wfItem, execOpts)
 	if err != nil {
-		releaseSlot()
+		combinedRelease()
 		_, errCode, errMsg := ExtractErrorInfo(err)
 		if errCode == "" {
 			errCode = "WORKFLOW_CREATE_RUN_FAILED"
@@ -223,15 +353,86 @@ func (s *RuntimeService) processSingleDueWorkflow(ctx context.Context, wf workfl
 		if errMsg == "" {
 			errMsg = fmt.Sprintf("创建定时任务失败：%v", err)
 		}
-		s.failClaimedWorkflowRun(ctx, wf, wfRunID, "failed", errCode, errMsg, now, true)
+		s.handleScheduledTransientFailure(ctx, wf, wfRunID, errCode, errMsg, now)
 		return false
 	}
 
 	_ = s.repo.updateWorkflowRunRecord(ctx, wfRunID, "queued", &created.Session.ID, &created.Run.ID, nil, nil)
 	_ = s.repo.updateWorkflowLastRun(ctx, wf.ID, now, "queued", &created.Run.ID, &created.Session.ID, nil)
 
-	s.ScheduleRunWithSlot(created.Run.ID, owner, execOpts, releaseSlot)
+	s.ScheduleRunWithSlot(created.Run.ID, owner, execOpts, combinedRelease)
 	return true
+}
+
+func onceCombineReleases(fns ...func()) func() {
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			for _, fn := range fns {
+				if fn != nil {
+					fn()
+				}
+			}
+		})
+	}
+}
+
+func (s *RuntimeService) disableClaimedWorkflowRun(
+	ctx context.Context,
+	wf workflowRow,
+	wfRunID, errCode, errMsg string,
+	now time.Time,
+	notify bool,
+) {
+	codePtr := strPtr(errCode)
+	msgPtr := strPtr(errMsg)
+	_ = s.repo.updateWorkflowRunRecord(ctx, wfRunID, "failed", nil, nil, codePtr, msgPtr)
+	_ = s.repo.updateWorkflowLastRun(ctx, wf.ID, now, "failed", nil, nil, msgPtr)
+	disabledNow, err := s.repo.disableWorkflowWithReason(ctx, wf.ID, errMsg, now)
+	if err != nil {
+		slog.WarnContext(ctx, "agent_workflow_auto_disable_failed",
+			slog.String("workflow_id", wf.ID),
+			slog.String("error_code", errCode),
+			slog.String("error", err.Error()),
+		)
+	}
+	if notify && disabledNow && s.repo != nil && s.repo.pool != nil {
+		title := fmt.Sprintf("定时计划「%s」已自动停用", strings.TrimSpace(wf.Name))
+		_ = s.repo.dispatchAgentNotificationWith(
+			ctx, s.repo.pool, wf.SchoolID, wf.UserID, wf.Role, wf.StudentID,
+			"warning", title, errMsg, wf.ID,
+		)
+	}
+}
+
+func (s *RuntimeService) handleScheduledTransientFailure(
+	ctx context.Context,
+	wf workflowRow,
+	wfRunID, errCode, errMsg string,
+	now time.Time,
+) {
+	codePtr := strPtr(errCode)
+	msgPtr := strPtr(errMsg)
+	_ = s.repo.updateWorkflowRunRecord(ctx, wfRunID, "failed", nil, nil, codePtr, msgPtr)
+	_ = s.repo.updateWorkflowLastRun(ctx, wf.ID, now, "failed", nil, nil, msgPtr)
+
+	threshold := s.getWorkflowCircuitBreakerThreshold()
+	reason := fmt.Sprintf("连续失败 %d 次已自动停用：%s", threshold, truncateRunes(strings.TrimSpace(errMsg), 200))
+	disabledNow, _, err := s.repo.recordWorkflowFailureAndMaybeDisable(ctx, wf.ID, threshold, reason, now)
+	if err != nil {
+		slog.WarnContext(ctx, "agent_workflow_circuit_breaker_update_failed",
+			slog.String("workflow_id", wf.ID),
+			slog.String("error", err.Error()),
+		)
+		return
+	}
+	if disabledNow && s.repo != nil && s.repo.pool != nil {
+		title := fmt.Sprintf("定时计划「%s」连续失败已自动停用", strings.TrimSpace(wf.Name))
+		_ = s.repo.dispatchAgentNotificationWith(
+			ctx, s.repo.pool, wf.SchoolID, wf.UserID, wf.Role, wf.StudentID,
+			"warning", title, reason, wf.ID,
+		)
+	}
 }
 
 func (s *RuntimeService) failClaimedWorkflowRun(
@@ -261,11 +462,21 @@ func (s *RuntimeService) syncWorkflowRunStatus(ctx context.Context, runID, statu
 	}
 	syncCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
-	if err := s.repo.syncWorkflowStatusByAgentRun(syncCtx, runID, status, errMsg); err != nil {
+	notice, err := s.repo.syncWorkflowStatusByAgentRun(syncCtx, runID, status, errMsg, s.getWorkflowCircuitBreakerThreshold())
+	if err != nil {
 		slog.WarnContext(syncCtx, "agent_workflow_status_sync_failed",
 			slog.String("run_id", runID),
 			slog.String("status", status),
 			slog.String("error", err.Error()),
+		)
+		return
+	}
+	if notice != nil {
+		title := fmt.Sprintf("定时计划「%s」连续失败已自动停用", strings.TrimSpace(notice.Workflow.Name))
+		_ = s.repo.dispatchAgentNotificationWith(
+			syncCtx, s.repo.pool,
+			notice.Workflow.SchoolID, notice.Workflow.UserID, notice.Workflow.Role, notice.Workflow.StudentID,
+			"warning", title, notice.Reason, notice.Workflow.ID,
 		)
 	}
 }

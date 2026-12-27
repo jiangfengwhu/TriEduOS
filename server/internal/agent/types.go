@@ -576,6 +576,7 @@ type RunExecutionOptions struct {
 	AgentContext  *ai.AgentContextPayload
 	RequestID     string
 	RequireBYOK   bool
+	Endpoint      string
 }
 
 // RunDeltaEvent represents an in-memory real-time text delta pushed directly to active SSE subscribers.
