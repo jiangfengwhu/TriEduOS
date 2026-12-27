@@ -411,3 +411,69 @@ export function buildCitationNavigationPayload(
 
   return payload;
 }
+
+/**
+ * 与工作区事件总线保持一致的自定义事件名常量，避免共享消息/卡片层反向依赖 InlineContextualAgentBar。
+ */
+export const AGENT_CITATION_WORKSPACE_ACTION_EVENT = "trieduos:agent-workspace-action";
+
+export interface CitationWorkspaceNavigationEventDetail {
+  kind: "navigate";
+  role: WorkspaceRole;
+  actionId: string;
+  label: string;
+  payload: CitationNavigationPayload;
+}
+
+export interface DispatchCitationNavigationOptions {
+  source: AgentSourcePillItem;
+  role: WorkspaceRole;
+  activeStudentId?: string | null;
+  onSelectSource?: (source: AgentSourcePillItem) => boolean | void;
+}
+
+/**
+ * 统一的来源胶囊点击深链派发函数：
+ * 1. 若调用方传入自定义 `onSelectSource` 且显式返回 `true`，则由调用方接管；
+ * 2. 否则按当前角色与子女边界构建安全导航载荷，向 window 派发 `trieduos:agent-workspace-action` 事件。
+ * 可供「全局个人助手」、`StudentTutorView` 与共享卡片渲染层直接复用，零耦合 `InlineContextualAgentBar` 或 `AppShell`。
+ */
+export function dispatchCitationNavigation({
+  source,
+  role,
+  activeStudentId,
+  onSelectSource,
+}: DispatchCitationNavigationOptions): boolean {
+  if (onSelectSource) {
+    const handled = onSelectSource(source);
+    if (handled === true) {
+      return true;
+    }
+  }
+
+  const navPayload = buildCitationNavigationPayload(source, role, activeStudentId);
+  if (!navPayload) {
+    return false;
+  }
+
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(
+      new CustomEvent<CitationWorkspaceNavigationEventDetail>(
+        AGENT_CITATION_WORKSPACE_ACTION_EVENT,
+        {
+          detail: {
+            kind: "navigate",
+            role,
+            actionId: source.citationId || source.id,
+            label: source.label,
+            payload: navPayload,
+          },
+        },
+      ),
+    );
+    return true;
+  }
+
+  return false;
+}
+
