@@ -94,6 +94,12 @@ type phoneAndClaimAuthStore interface {
 	ClaimUnclaimedStudentAccount(ctx context.Context, userID, optionalEmail, preferredLocale string, cred auth.PasswordHashResult, now time.Time) (*auth.AuthUser, error)
 }
 
+type studentNoLoginAuthStore interface {
+	FindStudentWithCredentialsByStudentNoInClass(ctx context.Context, upperClassCode, studentNo string) (*repository.UserWithCredentials, error)
+	FindStudentWithCredentialsByStudentNoInSchool(ctx context.Context, upperSchoolCode, studentNo string) (*repository.UserWithCredentials, error)
+	FindStudentsWithCredentialsByStudentNo(ctx context.Context, studentNo string, limit int) ([]repository.UserWithCredentials, error)
+}
+
 type studentClaimClassStore interface {
 	FindActiveInviteByCode(ctx context.Context, upperCode string) (*repository.ActiveInviteRecord, error)
 	FindSchoolIDByCode(ctx context.Context, schoolCode string) (string, error)
@@ -206,6 +212,10 @@ type LoginInput struct {
 	Email      string `json:"email"`
 	Phone      string `json:"phone,omitempty"`
 	Identifier string `json:"identifier,omitempty"`
+	StudentNo  string `json:"studentNo,omitempty"`
+	ClassCode  string `json:"classCode,omitempty"`
+	JoinCode   string `json:"joinCode,omitempty"`
+	SchoolCode string `json:"schoolCode,omitempty"`
 	Password   string `json:"password"`
 }
 
@@ -389,7 +399,102 @@ func (s *AuthService) Register(ctx context.Context, input RegisterInput) (*auth.
 	return &user, token, nil
 }
 
+// MaskStudentNoForLog masks a student number for safe structured logging without exposing plaintext PII.
+func MaskStudentNoForLog(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	runes := []rune(trimmed)
+	if len(runes) <= 2 {
+		return "**"
+	}
+	if len(runes) <= 4 {
+		return string(runes[0]) + "***"
+	}
+	return string(runes[:2]) + "****" + string(runes[len(runes)-2:])
+}
+
+func (s *AuthService) lookupStudentCredentialsByStudentNo(
+	ctx context.Context,
+	studentNo, classCode, schoolCode string,
+) (*repository.UserWithCredentials, error) {
+	store, ok := s.authRepo.(studentNoLoginAuthStore)
+	if !ok {
+		return nil, nil
+	}
+	normalizedStudentNo := strings.TrimSpace(studentNo)
+	if normalizedStudentNo == "" {
+		return nil, nil
+	}
+	upperClassCode := strings.ToUpper(strings.TrimSpace(classCode))
+	upperSchoolCode := strings.ToUpper(strings.TrimSpace(schoolCode))
+
+	scope := "global"
+	if upperClassCode != "" {
+		scope = "class:" + upperClassCode
+	} else if upperSchoolCode != "" {
+		scope = "school:" + upperSchoolCode
+	}
+	if s.loginRateLimiter != nil {
+		rateKey := "login:student_no:" + scope + ":" + strings.ToLower(normalizedStudentNo)
+		if allowed, _ := s.loginRateLimiter.Allow(rateKey); !allowed {
+			slog.Default().WarnContext(ctx, "student_no_login_rate_limited",
+				slog.String("scope", scope),
+				slog.String("student_no_masked", MaskStudentNoForLog(normalizedStudentNo)),
+			)
+			return nil, apierror.TooManyRequests("RATE_LIMITED", "Too many login attempts. Please try again later.")
+		}
+	}
+
+	if upperClassCode != "" {
+		rec, err := store.FindStudentWithCredentialsByStudentNoInClass(ctx, upperClassCode, normalizedStudentNo)
+		if err != nil {
+			return nil, err
+		}
+		if rec != nil {
+			return rec, nil
+		}
+		// Allow entering a school code into the optional class/school code box when schoolCode wasn't explicitly set.
+		if upperSchoolCode == "" {
+			return store.FindStudentWithCredentialsByStudentNoInSchool(ctx, upperClassCode, normalizedStudentNo)
+		}
+		return nil, nil
+	}
+
+	if upperSchoolCode != "" {
+		return store.FindStudentWithCredentialsByStudentNoInSchool(ctx, upperSchoolCode, normalizedStudentNo)
+	}
+
+	matches, err := store.FindStudentsWithCredentialsByStudentNo(ctx, normalizedStudentNo, 2)
+	if err != nil {
+		return nil, err
+	}
+	if len(matches) == 0 {
+		return nil, nil
+	}
+	if len(matches) > 1 {
+		slog.Default().WarnContext(ctx, "student_no_login_ambiguous",
+			slog.String("student_no_masked", MaskStudentNoForLog(normalizedStudentNo)),
+			slog.Int("match_count", len(matches)),
+		)
+		return nil, apierror.Conflict(
+			"AMBIGUOUS_STUDENT_NO",
+			"Multiple schools share this student number. Please provide your class code or use schoolCode:studentNo format.",
+		)
+	}
+	rec := matches[0]
+	return &rec, nil
+}
+
 func (s *AuthService) Login(ctx context.Context, input LoginInput) (*auth.AuthUser, string, error) {
+	classCode := strings.ToUpper(strings.TrimSpace(input.ClassCode))
+	if classCode == "" {
+		classCode = strings.ToUpper(strings.TrimSpace(input.JoinCode))
+	}
+	schoolCode := strings.ToUpper(strings.TrimSpace(input.SchoolCode))
+	explicitStudentNo := strings.TrimSpace(input.StudentNo)
+
 	rawIdentifier := strings.TrimSpace(input.Email)
 	if rawIdentifier == "" {
 		rawIdentifier = strings.TrimSpace(input.Phone)
@@ -397,35 +502,76 @@ func (s *AuthService) Login(ctx context.Context, input LoginInput) (*auth.AuthUs
 	if rawIdentifier == "" {
 		rawIdentifier = strings.TrimSpace(input.Identifier)
 	}
+	if rawIdentifier == "" {
+		rawIdentifier = explicitStudentNo
+	}
 	if rawIdentifier == "" || input.Password == "" {
-		return nil, "", apierror.BadRequest("MISSING_CREDENTIALS", "Email/phone and password are required")
-	}
-
-	isPhoneLogin := !strings.Contains(rawIdentifier, "@") && phoneRegex.MatchString(rawIdentifier)
-	rateKey := "login:email:" + strings.ToLower(rawIdentifier)
-	if isPhoneLogin {
-		rateKey = "login:phone:" + rawIdentifier
-	}
-	if s.loginRateLimiter != nil {
-		if allowed, _ := s.loginRateLimiter.Allow(rateKey); !allowed {
-			return nil, "", apierror.TooManyRequests("RATE_LIMITED", "Too many login attempts. Please try again later.")
-		}
+		return nil, "", apierror.BadRequest("MISSING_CREDENTIALS", "Email/phone/student number and password are required")
 	}
 
 	var (
 		rec *repository.UserWithCredentials
 		err error
 	)
-	if isPhoneLogin {
+
+	// Path 1: Explicit student number login (studentNo / classCode / schoolCode provided, or schoolCode:studentNo format).
+	isSchoolPrefixedStudentNo := !strings.Contains(rawIdentifier, "@") && strings.Contains(rawIdentifier, ":")
+	if explicitStudentNo != "" || classCode != "" || schoolCode != "" || isSchoolPrefixedStudentNo {
+		studentNo := explicitStudentNo
+		if studentNo == "" {
+			studentNo = rawIdentifier
+		}
+		if isSchoolPrefixedStudentNo && schoolCode == "" {
+			parts := strings.SplitN(studentNo, ":", 2)
+			schoolCode = strings.ToUpper(strings.TrimSpace(parts[0]))
+			studentNo = strings.TrimSpace(parts[1])
+			if schoolCode == "" || studentNo == "" {
+				return nil, "", apierror.Unauthorized("INVALID_CREDENTIALS", "Invalid student number or password")
+			}
+		}
+		rec, err = s.lookupStudentCredentialsByStudentNo(ctx, studentNo, classCode, schoolCode)
+		if err != nil {
+			return nil, "", err
+		}
+	} else if strings.Contains(rawIdentifier, "@") {
+		// Path 2: Standard email login.
+		if s.loginRateLimiter != nil {
+			if allowed, _ := s.loginRateLimiter.Allow("login:email:" + strings.ToLower(rawIdentifier)); !allowed {
+				return nil, "", apierror.TooManyRequests("RATE_LIMITED", "Too many login attempts. Please try again later.")
+			}
+		}
+		rec, err = s.authRepo.FindUserWithCredentialsByEmail(ctx, strings.ToLower(rawIdentifier))
+		if err != nil {
+			return nil, "", err
+		}
+	} else if phoneRegex.MatchString(rawIdentifier) {
+		// Path 3: Phone login (11-digit mobile or general phone) with fallback to unique student number
+		// so pure-numeric student numbers (e.g. 20250901) can also log in directly.
+		if s.loginRateLimiter != nil {
+			if allowed, _ := s.loginRateLimiter.Allow("login:phone:" + rawIdentifier); !allowed {
+				return nil, "", apierror.TooManyRequests("RATE_LIMITED", "Too many login attempts. Please try again later.")
+			}
+		}
 		if store, ok := s.authRepo.(phoneAndClaimAuthStore); ok {
 			rec, err = store.FindUserWithCredentialsByPhone(ctx, rawIdentifier)
+			if err != nil {
+				return nil, "", err
+			}
+		}
+		if rec == nil {
+			rec, err = s.lookupStudentCredentialsByStudentNo(ctx, rawIdentifier, "", "")
+			if err != nil {
+				return nil, "", err
+			}
 		}
 	} else {
-		rec, err = s.authRepo.FindUserWithCredentialsByEmail(ctx, strings.ToLower(rawIdentifier))
+		// Path 4: Non-email, non-phone identifier (e.g. alphanumeric student number like S20250901).
+		rec, err = s.lookupStudentCredentialsByStudentNo(ctx, rawIdentifier, "", "")
+		if err != nil {
+			return nil, "", err
+		}
 	}
-	if err != nil {
-		return nil, "", err
-	}
+
 	if rec == nil || rec.Status != "active" {
 		return nil, "", apierror.Unauthorized("INVALID_CREDENTIALS", "Invalid email or password")
 	}
@@ -562,8 +708,8 @@ func (s *AuthService) ClaimStudentAccount(ctx context.Context, input ClaimStuden
 			ResourceType: "user_account",
 			ResourceID:   claimedUser.ID,
 			AfterSnapshot: map[string]any{
-				"studentNo": studentNo,
-				"classId":   classID,
+				"studentNoMasked": MaskStudentNoForLog(studentNo),
+				"classId":         classID,
 			},
 		})
 	}

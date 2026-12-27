@@ -208,6 +208,18 @@ export interface TranslationDictionary {
     emailPlaceholder: string;
     emailOrPhoneLabel: string;
     emailOrPhonePlaceholder: string;
+    identifierAllLabel: string;
+    identifierAllPlaceholder: string;
+    studentNoLoginTab: string;
+    standardLoginTab: string;
+    studentNoLabel: string;
+    studentNoPlaceholder: string;
+    optionalClassOrSchoolCodeLabel: string;
+    optionalClassOrSchoolCodePlaceholder: string;
+    classCodeForLoginLabel: string;
+    classCodeForLoginPlaceholder: string;
+    ambiguousStudentNoHint: string;
+    alreadyClaimedLoginCta: string;
     claimStudentTab: string;
     claimStudentTitle: string;
     claimStudentSubtitle: string;

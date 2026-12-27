@@ -337,6 +337,170 @@ func (r *AuthRepository) FindUserWithCredentialsByEmail(ctx context.Context, low
 	return &res, nil
 }
 
+// FindStudentWithCredentialsByStudentNoInClass looks up a student account and its password
+// credentials by class invite code and student number within the same school.
+func (r *AuthRepository) FindStudentWithCredentialsByStudentNoInClass(
+	ctx context.Context,
+	upperClassCode, studentNo string,
+) (*UserWithCredentials, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	var res UserWithCredentials
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT u.id, u.school_id, u.email, COALESCE(u.phone, ''), COALESCE(u.avatar_key, ''),
+		        u.display_name, u.display_name_en, u.role, u.preferred_locale, u.status,
+		        c.password_hash, c.password_salt, c.iterations
+		 FROM class_invite_codes ic
+		 JOIN grades_classes gc ON gc.id = ic.class_id
+		 JOIN class_enrollments ce ON ce.class_id = gc.id
+		 JOIN users u ON u.id = ce.student_user_id
+		 JOIN role_profiles rp ON rp.user_id = u.id
+		 JOIN user_credentials c ON c.user_id = u.id
+		 WHERE UPPER(ic.code) = UPPER($1)
+		   AND gc.archived_at IS NULL
+		   AND u.school_id = gc.school_id
+		   AND u.role = 'student'
+		   AND BTRIM(COALESCE(rp.student_no, '')) = BTRIM($2)
+		 ORDER BY ic.is_active DESC, ic.created_at DESC
+		 LIMIT 1`,
+		strings.TrimSpace(upperClassCode),
+		strings.TrimSpace(studentNo),
+	).Scan(
+		&res.User.ID,
+		&res.User.SchoolID,
+		&res.User.Email,
+		&res.User.Phone,
+		&res.User.AvatarKey,
+		&res.User.DisplayName,
+		&res.User.DisplayNameEn,
+		&res.User.Role,
+		&res.User.PreferredLocale,
+		&res.Status,
+		&res.PasswordHash,
+		&res.PasswordSalt,
+		&res.Iterations,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	res.User.IsDemo = auth.IsDemoUserID(res.User.ID)
+	return &res, nil
+}
+
+// FindStudentWithCredentialsByStudentNoInSchool looks up a student account and its password
+// credentials by school code and student number.
+func (r *AuthRepository) FindStudentWithCredentialsByStudentNoInSchool(
+	ctx context.Context,
+	upperSchoolCode, studentNo string,
+) (*UserWithCredentials, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	var res UserWithCredentials
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT u.id, u.school_id, u.email, COALESCE(u.phone, ''), COALESCE(u.avatar_key, ''),
+		        u.display_name, u.display_name_en, u.role, u.preferred_locale, u.status,
+		        c.password_hash, c.password_salt, c.iterations
+		 FROM schools sc
+		 JOIN users u ON u.school_id = sc.id
+		 JOIN role_profiles rp ON rp.user_id = u.id
+		 JOIN user_credentials c ON c.user_id = u.id
+		 WHERE UPPER(sc.code) = UPPER($1)
+		   AND u.role = 'student'
+		   AND BTRIM(COALESCE(rp.student_no, '')) = BTRIM($2)
+		 LIMIT 1`,
+		strings.TrimSpace(upperSchoolCode),
+		strings.TrimSpace(studentNo),
+	).Scan(
+		&res.User.ID,
+		&res.User.SchoolID,
+		&res.User.Email,
+		&res.User.Phone,
+		&res.User.AvatarKey,
+		&res.User.DisplayName,
+		&res.User.DisplayNameEn,
+		&res.User.Role,
+		&res.User.PreferredLocale,
+		&res.Status,
+		&res.PasswordHash,
+		&res.PasswordSalt,
+		&res.Iterations,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	res.User.IsDemo = auth.IsDemoUserID(res.User.ID)
+	return &res, nil
+}
+
+// FindStudentsWithCredentialsByStudentNo returns up to `limit` active student accounts matching
+// the given student number across schools so callers can detect cross-school ambiguity.
+func (r *AuthRepository) FindStudentsWithCredentialsByStudentNo(
+	ctx context.Context,
+	studentNo string,
+	limit int,
+) ([]UserWithCredentials, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		limit = 2
+	}
+	rows, err := r.pool.Query(
+		ctx,
+		`SELECT u.id, u.school_id, u.email, COALESCE(u.phone, ''), COALESCE(u.avatar_key, ''),
+		        u.display_name, u.display_name_en, u.role, u.preferred_locale, u.status,
+		        c.password_hash, c.password_salt, c.iterations
+		 FROM users u
+		 JOIN role_profiles rp ON rp.user_id = u.id
+		 JOIN user_credentials c ON c.user_id = u.id
+		 WHERE u.role = 'student'
+		   AND u.status = 'active'
+		   AND BTRIM(COALESCE(rp.student_no, '')) = BTRIM($1)
+		 LIMIT $2`,
+		strings.TrimSpace(studentNo),
+		limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	results := make([]UserWithCredentials, 0, limit)
+	for rows.Next() {
+		var res UserWithCredentials
+		if err := rows.Scan(
+			&res.User.ID,
+			&res.User.SchoolID,
+			&res.User.Email,
+			&res.User.Phone,
+			&res.User.AvatarKey,
+			&res.User.DisplayName,
+			&res.User.DisplayNameEn,
+			&res.User.Role,
+			&res.User.PreferredLocale,
+			&res.Status,
+			&res.PasswordHash,
+			&res.PasswordSalt,
+			&res.Iterations,
+		); err != nil {
+			return nil, err
+		}
+		res.User.IsDemo = auth.IsDemoUserID(res.User.ID)
+		results = append(results, res)
+	}
+	return results, rows.Err()
+}
+
 func (r *AuthRepository) FindActiveUserByEmail(ctx context.Context, lowerEmail string) (*auth.AuthUser, error) {
 	if err := RequirePool(r.pool); err != nil {
 		return nil, err

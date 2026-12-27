@@ -62,10 +62,17 @@ export interface ParsedRosterRowError {
     | "DUPLICATE_NAME_CONFIRM_REQUIRED";
 }
 
+export interface MissingStudentNoRow {
+  row: number;
+  displayName: string;
+  parentPhone?: string;
+}
+
 export interface ParsedRosterResult {
   items: BatchImportStudentRowInput[];
   invalidRows: ParsedRosterRowError[];
   duplicateNameWarnings: DuplicateNameWarning[];
+  missingStudentNoRows: MissingStudentNoRow[];
   totalRows: number;
   headerRowIndex: number;
   mapping: RosterColumnMapping;
@@ -387,6 +394,7 @@ export function parseRosterSheet(
 
   const items: BatchImportStudentRowInput[] = [];
   const invalidRows: ParsedRosterRowError[] = [];
+  const missingStudentNoRows: MissingStudentNoRow[] = [];
   const seenEmails = new Set<string>();
   const seenStudentNos = new Set<string>();
   const seenBareNames = new Set<string>();
@@ -470,6 +478,14 @@ export function parseRosterSheet(
       }
     }
 
+    if (!r.studentNo) {
+      missingStudentNoRows.push({
+        row: r.rowNum,
+        displayName: r.displayName,
+        parentPhone: r.parentPhone || undefined,
+      });
+    }
+
     items.push({
       row: r.rowNum,
       email: "",
@@ -484,12 +500,63 @@ export function parseRosterSheet(
     items,
     invalidRows,
     duplicateNameWarnings,
+    missingStudentNoRows,
     totalRows: rawParsed.length,
     headerRowIndex,
     mapping,
     headers,
     encoding: options.encoding,
   };
+}
+
+/**
+ * Generates collision-free temporary student numbers for email-less roster rows
+ * that are missing a student number, ensuring every imported student can claim
+ * and sign in via Student ID + Class Code.
+ */
+export function assignTemporaryStudentNos(
+  items: BatchImportStudentRowInput[],
+  options?: {
+    prefix?: string;
+    existingStudentNos?: Iterable<string>;
+  },
+): { items: BatchImportStudentRowInput[]; generatedCount: number } {
+  const rawPrefix = (options?.prefix ?? "TMP").trim().replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+  const prefix = rawPrefix || "TMP";
+  const used = new Set<string>();
+  if (options?.existingStudentNos) {
+    for (const no of options.existingStudentNos) {
+      const trimmed = no.trim();
+      if (trimmed) used.add(trimmed.toUpperCase());
+    }
+  }
+  for (const item of items) {
+    const trimmed = (item.studentNo ?? "").trim();
+    if (trimmed) used.add(trimmed.toUpperCase());
+  }
+
+  let seq = 1;
+  let generatedCount = 0;
+  const nextItems = items.map((item) => {
+    const hasEmail = Boolean(item.email && item.email.trim());
+    const hasStudentNo = Boolean(item.studentNo && item.studentNo.trim());
+    if (hasEmail || hasStudentNo) {
+      return item;
+    }
+    let candidate = "";
+    do {
+      candidate = `${prefix}${String(seq).padStart(3, "0")}`;
+      seq += 1;
+    } while (used.has(candidate.toUpperCase()));
+    used.add(candidate.toUpperCase());
+    generatedCount += 1;
+    return {
+      ...item,
+      studentNo: candidate,
+    };
+  });
+
+  return { items: nextItems, generatedCount };
 }
 
 export function parseCsvRosterText(
@@ -756,6 +823,7 @@ export function parseXlsxRosterBuffer(
       items: [],
       invalidRows: [],
       duplicateNameWarnings: [],
+      missingStudentNoRows: [],
       totalRows: 0,
       headerRowIndex: -1,
       mapping: { nameCol: -1, studentNoCol: -1, parentPhoneCol: -1, emailCol: -1 },

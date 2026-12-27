@@ -51,6 +51,7 @@ func (h *ClassHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.GET("/classes/:classId/students", h.authenticator.RequireAuth("teacher", "admin"), h.ListClassStudents)
 	api.GET("/classes/:classId/students/export", h.authenticator.RequireAuth("teacher", "admin"), h.ExportClassStudentsCSV)
 	api.DELETE("/classes/:classId/students/:studentId", h.authenticator.RequireAuth("teacher", "admin"), h.RemoveStudentFromClass)
+	api.POST("/classes/:classId/students/:studentId/reset-password", h.authenticator.RequireAuth("teacher", "admin"), h.ResetClassStudentPassword)
 	api.POST("/classes/:classId/students/import", h.authenticator.RequireAuth("teacher", "admin"), h.BatchImportStudents)
 	api.GET("/classes/:classId/pre-invites", h.authenticator.RequireAuth("teacher", "admin"), h.ListClassPreInvites)
 	api.DELETE("/classes/:classId/pre-invites/:preInviteId", h.authenticator.RequireAuth("teacher", "admin"), h.RevokeClassPreInvite)
@@ -202,6 +203,16 @@ func (h *ClassHandler) RemoveStudentFromClass(c *gin.Context) {
 	studentID := c.Param("studentId")
 	err := h.classSvc.RemoveStudentFromClass(c.Request.Context(), user, classID, studentID)
 	h.writeJSON(c, http.StatusOK, gin.H{"removed": true, "classId": classID, "studentId": studentID}, err)
+}
+
+func (h *ClassHandler) ResetClassStudentPassword(c *gin.Context) {
+	user := h.currentUser(c)
+	var body service.ResetClassStudentPasswordInput
+	if !h.bindJSON(c, &body, true) {
+		return
+	}
+	res, err := h.classSvc.ResetClassStudentPassword(c.Request.Context(), user, c.Param("classId"), c.Param("studentId"), body)
+	h.writeJSON(c, http.StatusOK, res, err)
 }
 
 func (h *ClassHandler) BatchImportStudents(c *gin.Context) {

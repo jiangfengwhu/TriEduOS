@@ -1,15 +1,19 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  AlertTriangle,
   Archive,
   Copy,
   Download,
+  IdCard,
   KeyRound,
   Pencil,
   Plus,
+  Printer,
   QrCode,
   RefreshCw,
   RotateCcw,
   Search,
+  Sparkles,
   Trash2,
   UserPlus,
   Users,
@@ -18,6 +22,7 @@ import type {
   ClassStudentSummary,
   ClassStudyGroup,
   K12Stage,
+  ResetClassStudentPasswordResponse,
   SchoolClassSummary,
 } from "@shared/types";
 import {
@@ -36,6 +41,7 @@ import {
   listClassTeachers,
   removeClassStudent,
   removeClassTeacher,
+  resetClassStudentPassword,
   restoreClass,
   rotateClassInviteCode,
   triggerCsvDownload,
@@ -47,7 +53,9 @@ import {
   type ClassTeacherSummary,
 } from "@/api";
 import { generateQrSvgData } from "@/lib/qrcode";
+import { assignTemporaryStudentNos, parseCsvRosterText } from "@/lib/roster-import";
 import { InlineContextualAgentBar } from "@/features/agent/InlineContextualAgentBar";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -167,10 +175,16 @@ export function TeacherClassesView({
   // Remove Student AlertDialog
   const [removeStudentTarget, setRemoveStudentTarget] = useState<ClassStudentSummary | null>(null);
 
-  // Reset Password Dialog
+  // Reset Password Dialog (direct temp password for email-less students + optional reset token)
   const [resetTarget, setResetTarget] = useState<ClassStudentSummary | null>(null);
+  const [customResetPassword, setCustomResetPassword] = useState("");
+  const [directResetResult, setDirectResetResult] = useState<ResetClassStudentPasswordResponse | null>(null);
   const [resetTokenInfo, setResetTokenInfo] = useState<{ token: string; expiresAt: string } | null>(null);
   const [issuingReset, setIssuingReset] = useState(false);
+
+  // Printable Student Account Login Cards Dialog
+  const [accountCardsOpen, setAccountCardsOpen] = useState(false);
+  const [accountCardsInviteCode, setAccountCardsInviteCode] = useState("");
 
   // Co-teachers Sheet
   const [teachersSheetOpen, setTeachersSheetOpen] = useState(false);
@@ -391,24 +405,55 @@ export function TeacherClassesView({
     }
   };
 
-  const handleImportStudents = async () => {
-    if (!activeClass || !guardWrite("批量添加学生")) return;
-    const lines = importText
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter(Boolean);
-    if (lines.length === 0) {
-      toast.error("请输入至少一名学生姓名（每行一名，可用逗号分隔学号）");
+  const parsedImport = useMemo(() => {
+    if (!importText.trim()) {
+      return {
+        items: [],
+        invalidRows: [],
+        duplicateNameWarnings: [],
+        missingStudentNoRows: [],
+        totalRows: 0,
+      };
+    }
+    return parseCsvRosterText(importText);
+  }, [importText]);
+
+  const handleGenerateTemporaryStudentNos = () => {
+    if (parsedImport.items.length === 0) return;
+    const yearPrefix = `TMP${new Date().getFullYear()}`;
+    const existingNos = students.map((s) => s.studentNo ?? "").filter(Boolean);
+    const { items: nextItems, generatedCount } = assignTemporaryStudentNos(parsedImport.items, {
+      prefix: yearPrefix,
+      existingStudentNos: existingNos,
+    });
+    if (generatedCount === 0) {
+      toast.info("当前列表中所有免邮箱学生均已有学号。");
       return;
     }
-    const items = lines.map((line) => {
-      const [displayName, studentNo] = line.split(/[,，\t]/).map((s) => s.trim());
-      return { displayName: displayName || line, studentNo: studentNo || undefined };
+    const formattedLines = nextItems.map((item) => {
+      if (item.email) {
+        return item.displayName ? `${item.displayName},${item.email}` : item.email;
+      }
+      const cols = [item.displayName ?? "", item.studentNo ?? ""];
+      if (item.parentPhone) {
+        cols.push(item.parentPhone);
+      }
+      return cols.join(",");
     });
+    setImportText(formattedLines.join("\n"));
+    toast.success(`已为 ${generatedCount} 名无学号学生一键生成临时学号`);
+  };
+
+  const handleImportStudents = async () => {
+    if (!activeClass || !guardWrite("批量添加学生")) return;
+    if (parsedImport.items.length === 0) {
+      toast.error("请输入至少一名学生姓名（每行一名，格式为「姓名,学号」或「姓名,邮箱」）");
+      return;
+    }
     setImportingStudents(true);
     try {
-      await importClassStudents(activeClass.id, { items });
-      toast.success(`已导入 ${items.length} 名学生预邀记录`);
+      await importClassStudents(activeClass.id, { items: parsedImport.items });
+      toast.success(`已导入 ${parsedImport.items.length} 名学生花名册记录`);
       setImportText("");
       setImportOpen(false);
       await loadRoster(activeClass.id);
@@ -434,9 +479,39 @@ export function TeacherClassesView({
     }
   };
 
+  const openResetPasswordDialog = (student: ClassStudentSummary) => {
+    setResetTarget(student);
+    setCustomResetPassword("");
+    setDirectResetResult(null);
+    setResetTokenInfo(null);
+  };
+
+  const handleDirectResetStudentPassword = async () => {
+    if (!activeClass || !resetTarget || !guardWrite("重置学生登录密码")) return;
+    const trimmedCustom = customResetPassword.trim();
+    if (trimmedCustom && trimmedCustom.length < 8) {
+      toast.error("自定义密码长度至少需要 8 位字符");
+      return;
+    }
+    setIssuingReset(true);
+    setResetTokenInfo(null);
+    try {
+      const res = await resetClassStudentPassword(activeClass.id, resetTarget.studentId, {
+        newPassword: trimmedCustom || undefined,
+      });
+      setDirectResetResult(res);
+      toast.success(`已为「${res.displayName}」重置登录密码`);
+      await loadRoster(activeClass.id);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "重置学生密码失败");
+    } finally {
+      setIssuingReset(false);
+    }
+  };
+
   const handleIssuePasswordReset = async (student: ClassStudentSummary) => {
     if (!guardWrite("签发学生重置密码令牌")) return;
-    setResetTarget(student);
+    setDirectResetResult(null);
     setResetTokenInfo(null);
     setIssuingReset(true);
     try {
@@ -445,10 +520,25 @@ export function TeacherClassesView({
         token: res.token,
         expiresAt: res.expiresAt,
       });
+      toast.success("已签发一次性重置链接令牌");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "签发重置令牌失败");
     } finally {
       setIssuingReset(false);
+    }
+  };
+
+  const openAccountCardsDialog = async () => {
+    if (!activeClass) return;
+    setAccountCardsOpen(true);
+    setAccountCardsInviteCode(activeClass.inviteCode || "");
+    if (!activeClass.inviteCode) {
+      try {
+        const res = await fetchClassInviteCode(activeClass.id);
+        setAccountCardsInviteCode(res.inviteCode?.code || "");
+      } catch {
+        setAccountCardsInviteCode(activeClass.inviteCode || "");
+      }
     }
   };
 
@@ -707,11 +797,27 @@ export function TeacherClassesView({
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                data-testid="teacher-print-account-cards-btn"
+                onClick={() => void openAccountCardsDialog()}
+              >
+                <IdCard className="size-3.5" />
+                <span>学生账号登录卡</span>
+              </Button>
               <Button type="button" size="sm" variant="outline" onClick={() => setGroupDialogOpen(true)}>
                 <Plus className="size-3.5" />
                 <span>新建分层小组</span>
               </Button>
-              <Button type="button" size="sm" variant="outline" onClick={() => setImportOpen(true)}>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                data-testid="teacher-import-students-btn"
+                onClick={() => setImportOpen(true)}
+              >
                 <UserPlus className="size-3.5" />
                 <span>添加/批量导入</span>
               </Button>
@@ -803,7 +909,8 @@ export function TeacherClassesView({
                               type="button"
                               size="sm"
                               variant="ghost"
-                              onClick={() => void handleIssuePasswordReset(stu)}
+                              data-testid={`roster-reset-password-${stu.studentId}`}
+                              onClick={() => openResetPasswordDialog(stu)}
                             >
                               <KeyRound className="size-3.5" />
                               <span className="hidden sm:inline">重置密码</span>
@@ -1001,25 +1108,97 @@ export function TeacherClassesView({
         </DialogContent>
       </Dialog>
 
-      {/* 批量导入学生 Dialog */}
+      {/* 批量导入学生 Dialog（含无学号预警与一键临时学号兜底） */}
       <Dialog open={importOpen} onOpenChange={setImportOpen}>
-        <DialogContent>
+        <DialogContent className="sm:max-w-xl" data-testid="teacher-import-students-dialog">
           <DialogHeader>
             <DialogTitle>添加或批量导入学生</DialogTitle>
-            <DialogDescription>每行一位学生，格式为「姓名」或「姓名,学号」。</DialogDescription>
+            <DialogDescription>
+              每行一位学生，支持「姓名,学号」「姓名,学号,家长手机号」或「姓名,邮箱」。免邮箱学生必须具备学号才能完成账号认领与二次登录。
+            </DialogDescription>
           </DialogHeader>
-          <Textarea
-            rows={6}
-            value={importText}
-            onChange={(e) => setImportText(e.target.value)}
-            placeholder={"林星辰,20250901\n周子墨,20250902\n陈雨桐,20250903"}
-          />
+          <div className="space-y-3">
+            <Textarea
+              rows={6}
+              data-testid="roster-import-textarea"
+              value={importText}
+              onChange={(e) => setImportText(e.target.value)}
+              placeholder={"林星辰,20250901\n周子墨,20250902\n陈雨桐"}
+            />
+
+            {parsedImport.missingStudentNoRows.length > 0 ? (
+              <Alert variant="destructive" data-testid="roster-missing-student-no-alert">
+                <AlertTriangle className="size-4" />
+                <AlertTitle>
+                  检测到 {parsedImport.missingStudentNoRows.length} 名免邮箱学生未填写学号
+                </AlertTitle>
+                <AlertDescription className="mt-1 space-y-2">
+                  <p className="text-xs leading-relaxed">
+                    无学号且无邮箱的学生无法通过「学号 + 班级码」认领或再次登录（涉及：
+                    {parsedImport.missingStudentNoRows
+                      .slice(0, 5)
+                      .map((r) => r.displayName)
+                      .join("、")}
+                    {parsedImport.missingStudentNoRows.length > 5 ? " 等" : ""}）。
+                  </p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    data-testid="roster-generate-temp-student-nos-btn"
+                    onClick={handleGenerateTemporaryStudentNos}
+                  >
+                    <Sparkles className="size-3.5" />
+                    <span>一键生成临时学号兜底</span>
+                  </Button>
+                </AlertDescription>
+              </Alert>
+            ) : null}
+
+            {parsedImport.items.length > 0 ? (
+              <Paper stock="slip" seed="roster-import-preview" className="max-h-40 overflow-y-auto p-3">
+                <div className="mb-2 flex items-center justify-between text-xs text-ink-muted">
+                  <span>导入预览（共 {parsedImport.items.length} 人）</span>
+                  {parsedImport.missingStudentNoRows.length === 0 ? (
+                    <Badge variant="secondary">全部可认领/登录</Badge>
+                  ) : (
+                    <Badge variant="destructive">
+                      {parsedImport.missingStudentNoRows.length} 人缺学号
+                    </Badge>
+                  )}
+                </div>
+                <div className="space-y-1 text-xs">
+                  {parsedImport.items.slice(0, 8).map((item, idx) => (
+                    <div
+                      key={`${item.displayName ?? item.email}-${idx}`}
+                      className="flex items-center justify-between border-b border-line-soft/60 py-1 last:border-b-0"
+                    >
+                      <span className="font-medium text-ink">{item.displayName || item.email}</span>
+                      <span className="font-mono text-ink-muted">
+                        {item.studentNo || item.email || "未填写学号"}
+                      </span>
+                    </div>
+                  ))}
+                  {parsedImport.items.length > 8 ? (
+                    <p className="pt-1 text-xs text-ink-muted">
+                      其余 {parsedImport.items.length - 8} 行将在确认后一并导入...
+                    </p>
+                  ) : null}
+                </div>
+              </Paper>
+            ) : null}
+          </div>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setImportOpen(false)}>
               取消
             </Button>
-            <Button type="button" disabled={importingStudents} onClick={() => void handleImportStudents()}>
-              {importingStudents ? "导入中..." : "确认导入"}
+            <Button
+              type="button"
+              data-testid="roster-import-confirm-btn"
+              disabled={importingStudents || parsedImport.items.length === 0}
+              onClick={() => void handleImportStudents()}
+            >
+              {importingStudents ? "导入中..." : `确认导入 (${parsedImport.items.length})`}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -1044,29 +1223,233 @@ export function TeacherClassesView({
         </AlertDialogContent>
       </AlertDialog>
 
-      {/* 重置学生密码 Dialog */}
+      {/* 重置学生密码 Dialog（支持免邮箱学生直接重置临时密码 + 传统重置令牌） */}
       <Dialog open={Boolean(resetTarget)} onOpenChange={(open) => !open && setResetTarget(null)}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="sm:max-w-md" data-testid="student-password-reset-dialog">
           <DialogHeader>
-            <DialogTitle>学生重置密码凭证 · {resetTarget?.displayName}</DialogTitle>
-            <DialogDescription>将下方一次性重置口令交给学生或家长，用于安全重设登录密码。</DialogDescription>
+            <DialogTitle>重置学生登录密码 · {resetTarget?.displayName}</DialogTitle>
+            <DialogDescription>
+              为免邮箱学生直接生成新临时密码（并自动吊销旧会话），方便班主任线下发卡或口头告知。
+            </DialogDescription>
           </DialogHeader>
-          <div className="py-2">
-            {issuingReset ? (
-              <p className="text-sm text-ink-muted">正在签发一次性重置令牌...</p>
-            ) : resetTokenInfo ? (
+          <div className="space-y-4 py-2">
+            <div className="rounded-sm border border-line-soft px-3 py-2 text-xs text-ink-soft">
+              <p>学号：{resetTarget?.studentNo || "未分配学号"}</p>
+              <p className="mt-0.5">班级码：{activeClass?.inviteCode || "请先查看班级邀请码"}</p>
+            </div>
+
+            {!directResetResult && !resetTokenInfo ? (
+              <div className="space-y-3">
+                <div className="grid gap-1.5">
+                  <Label htmlFor="teacher-reset-student-pw">自定义新密码（留空则自动生成 8 位易读临时密码）</Label>
+                  <Input
+                    id="teacher-reset-student-pw"
+                    data-testid="teacher-reset-custom-password-input"
+                    type="text"
+                    value={customResetPassword}
+                    onChange={(e) => setCustomResetPassword(e.target.value)}
+                    placeholder="至少 8 位字符，留空自动生成"
+                    disabled={issuingReset}
+                  />
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    data-testid="confirm-direct-reset-password-btn"
+                    disabled={issuingReset}
+                    onClick={() => void handleDirectResetStudentPassword()}
+                  >
+                    <KeyRound className="size-3.5" />
+                    <span>{issuingReset ? "重置中..." : "立即重置登录密码"}</span>
+                  </Button>
+                  {resetTarget ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={issuingReset}
+                      onClick={() => void handleIssuePasswordReset(resetTarget)}
+                    >
+                      签发重置令牌
+                    </Button>
+                  ) : null}
+                </div>
+              </div>
+            ) : null}
+
+            {directResetResult ? (
+              <Paper stock="slip" seed="direct-reset-slip" className="space-y-2 p-4" data-testid="direct-reset-result-card">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-ink-muted">一次性临时登录密码</span>
+                  {directResetResult.accountActivated ? (
+                    <Badge variant="secondary">已同步激活账号</Badge>
+                  ) : null}
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <p className="font-mono text-2xl font-bold tracking-wider text-ink">
+                    {directResetResult.temporaryPassword}
+                  </p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      const summary = `学生：${directResetResult.displayName}\n学号：${directResetResult.studentNo || "见花名册"}\n班级码：${activeClass?.inviteCode || ""}\n临时密码：${directResetResult.temporaryPassword}`;
+                      if (navigator.clipboard) {
+                        void navigator.clipboard.writeText(summary);
+                        toast.success("已复制学生登录凭据");
+                      }
+                    }}
+                  >
+                    <Copy className="size-3.5" />
+                    <span>复制凭据</span>
+                  </Button>
+                </div>
+                <p className="text-xs leading-relaxed text-ink-muted">
+                  请通知学生在登录页切换「学号 + 班级码登录」，输入学号、班级码与上方临时密码即可登录（建议登录后修改个人密码）。
+                </p>
+              </Paper>
+            ) : null}
+
+            {resetTokenInfo ? (
               <Paper stock="slip" seed="reset-token-slip" className="space-y-2 p-4">
                 <p className="text-xs text-ink-muted">一次性重置令牌</p>
                 <p className="break-all font-mono text-lg font-bold text-ink">{resetTokenInfo.token}</p>
                 <p className="text-xs text-ink-muted">有效期至：{resetTokenInfo.expiresAt}</p>
               </Paper>
-            ) : (
-              <p className="text-sm text-ink-muted">未能生成重置令牌，请检查权限或稍后重试。</p>
-            )}
+            ) : null}
           </div>
           <DialogFooter>
             <Button type="button" onClick={() => setResetTarget(null)}>
-              我知道了
+              完成
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* 可打印学生账号登录卡 Dialog */}
+      <Dialog open={accountCardsOpen} onOpenChange={setAccountCardsOpen}>
+        <DialogContent
+          className="max-h-[85vh] overflow-y-auto sm:max-w-4xl"
+          data-testid="student-account-cards-dialog"
+        >
+          <DialogHeader className="print:hidden">
+            <DialogTitle className="flex items-center gap-2">
+              <IdCard className="size-5 text-ink-you" />
+              <span>学生账号登录卡 · {activeClass?.className}</span>
+            </DialogTitle>
+            <DialogDescription>
+              每张卡片包含学生姓名、学号、班级邀请码与扫码入班二维码，支持 A4 纸打印裁切后线下发给学生与家长。
+            </DialogDescription>
+          </DialogHeader>
+
+          <div
+            id="triedu-student-account-cards-print-sheet"
+            data-testid="student-account-cards-sheet"
+            className="space-y-4 py-2"
+          >
+            {students.length === 0 ? (
+              <Empty seed="account-cards-empty">
+                <EmptyHeader>
+                  <EmptyTitle>当前班级暂无学生</EmptyTitle>
+                  <EmptyDescription>请先导入班级花名册后再生成学生账号登录卡。</EmptyDescription>
+                </EmptyHeader>
+              </Empty>
+            ) : (
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 print:grid-cols-2 print:gap-3">
+                {students.map((stu) => {
+                  const classJoinCode = accountCardsInviteCode || activeClass?.inviteCode || "";
+                  const cardQr = classJoinCode ? generateQrSvgData(classJoinCode, 2) : null;
+                  const isUnclaimed = stu.status === "unclaimed";
+                  return (
+                    <Paper
+                      key={stu.studentId}
+                      stock="index-card"
+                      tilt={false}
+                      seed={`stu-login-card-${stu.studentId}`}
+                      className="break-inside-avoid p-4"
+                      data-testid={`student-account-card-${stu.studentId}`}
+                    >
+                      <div className="flex items-start justify-between gap-2 border-b border-line-soft pb-2">
+                        <div className="min-w-0">
+                          <p className="text-xs text-ink-muted">{activeClass?.className} · 学生账号登录卡</p>
+                          <p className="truncate font-hand text-lg font-bold text-ink">{stu.displayName}</p>
+                        </div>
+                        <Badge variant={isUnclaimed ? "outline" : "secondary"}>
+                          {isUnclaimed ? "待首次认领" : "已激活"}
+                        </Badge>
+                      </div>
+
+                      <div className="mt-3 flex items-start justify-between gap-3">
+                        <div className="min-w-0 flex-1 space-y-1.5 text-xs text-ink-soft">
+                          <p className="flex items-center justify-between gap-2">
+                            <span className="text-ink-muted">学号</span>
+                            <span className="font-mono text-sm font-bold text-ink">
+                              {stu.studentNo || "未分配（请补录）"}
+                            </span>
+                          </p>
+                          <p className="flex items-center justify-between gap-2">
+                            <span className="text-ink-muted">班级码</span>
+                            <span className="font-mono text-sm font-bold text-ink-you">
+                              {classJoinCode || "待生成"}
+                            </span>
+                          </p>
+                          <div className="pt-1 text-xs leading-relaxed text-ink-muted">
+                            <p>1. 首次使用：点「学生认领账号」，填班级码 + 姓名 + 学号设密码。</p>
+                            <p>2. 再次登录：切「学号 + 班级码登录」，凭学号 + 班级码 + 密码进入。</p>
+                          </div>
+                        </div>
+
+                        {cardQr ? (
+                          <div className="shrink-0 rounded-sm border border-line-soft p-1.5">
+                            <svg
+                              viewBox={cardQr.viewBox}
+                              className="size-16 text-ink"
+                              role="img"
+                              aria-label={`${stu.displayName} 班级码二维码 ${classJoinCode}`}
+                            >
+                              <path d={cardQr.pathD} fill="currentColor" />
+                            </svg>
+                          </div>
+                        ) : null}
+                      </div>
+                    </Paper>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <DialogFooter className="flex-wrap gap-2 print:hidden">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                const classJoinCode = accountCardsInviteCode || activeClass?.inviteCode || "";
+                const lines = students.map(
+                  (s) => `${s.displayName}\t学号:${s.studentNo || "未分配"}\t班级码:${classJoinCode}`,
+                );
+                if (navigator.clipboard && lines.length > 0) {
+                  void navigator.clipboard.writeText(lines.join("\n"));
+                  toast.success(`已复制 ${lines.length} 名学生账号清单`);
+                }
+              }}
+            >
+              <Copy className="size-3.5" />
+              <span>复制全班清单</span>
+            </Button>
+            <Button
+              type="button"
+              data-testid="trigger-print-account-cards-btn"
+              disabled={students.length === 0}
+              onClick={() => {
+                if (typeof window !== "undefined") {
+                  window.print();
+                }
+              }}
+            >
+              <Printer className="size-3.5" />
+              <span>打印全班账号卡</span>
             </Button>
           </DialogFooter>
         </DialogContent>
