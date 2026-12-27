@@ -80,15 +80,23 @@ const DEFAULT_PRELOAD_RELOAD_COOLDOWN_MS = 60_000;
 const PRELOAD_RELOAD_STORAGE_KEY = "triedu:preload-reload-ts";
 const MAX_MESSAGE_LEN = 1500;
 const MAX_STACK_LEN = 6000;
+const MAX_SANITIZE_DEPTH = 6;
+const MAX_SANITIZE_KEYS = 20;
+const MAX_SANITIZE_ARRAY_ITEMS = 20;
+const MAX_DEDUP_FINGERPRINTS = 200;
 
 const SENSITIVE_KEY_PATTERN =
-  /password|passwd|pwd|jwt|token|secret|authorization|set-cookie|cookie|api[-_]?key|email|phone|mobile|id[-_]?card|credential|session[-_]?id|sid|csrf|xsrf|join[-_]?code/i;
+  /password|passwd|pwd|jwt|token|secret|authorization|set-cookie|cookie|api[-_]?key|email|phone|mobile|tel|cellphone|id[-_]?card|credential|session[-_]?id|sid|csrf|xsrf|join[-_]?code|link[-_]?code|invite[-_]?code|student[-_]?no/i;
 
 const RE_BEARER = /\bBearer\s+[A-Za-z0-9\-._~+/]+=*/gi;
 const RE_JWT = /\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\b/g;
 const RE_API_KEY = /\b(?:sk-[A-Za-z0-9_-]{12,}|re_[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z\-_]{20,})\b/g;
+const RE_JSON_KV_SECRET =
+  /("(?:api[-_]?key|access[-_]?token|refresh[-_]?token|reset[-_]?token|jwt|token|password|passwd|pwd|secret|authorization|set-cookie|cookie|session[-_]?id|sid|csrf|xsrf|join[-_]?code|link[-_]?code|invite[-_]?code|student[-_]?no|credential|email|phone|mobile|tel|cellphone|id[-_]?card)"\s*:\s*")([^"]*)(")/gi;
+const RE_JSON_NUM_SECRET =
+  /("(?:student[-_]?no|phone|mobile|tel|cellphone|link[-_]?code|invite[-_]?code|join[-_]?code|id[-_]?card)"\s*:\s*)(\d+)/gi;
 const RE_KV_SECRET =
-  /\b(api_?key|access_?token|refresh_?token|reset_?token|jwt|token|password|passwd|pwd|secret|authorization|set-cookie|cookie|session_?id|sid|csrf|xsrf|join_?code)\s*([:=])\s*([^\s&,;"'\])]+)/gi;
+  /\b(api[-_]?key|access[-_]?token|refresh[-_]?token|reset[-_]?token|jwt|token|password|passwd|pwd|secret|authorization|set-cookie|cookie|session[-_]?id|sid|csrf|xsrf|join[-_]?code|link[-_]?code|invite[-_]?code|student[-_]?no|credential)\s*([:=])\s*([^\s&,;"'\])}]+)/gi;
 const RE_EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 const RE_CN_PHONE = /(^|[^0-9])(1[3-9]\d{9})(?=$|[^0-9])/g;
 const RE_CN_IDCARD =
@@ -190,6 +198,8 @@ export function sanitizeErrorText(raw: string, maxLen = MAX_MESSAGE_LEN): string
     .replace(RE_BEARER, "Bearer [REDACTED]")
     .replace(RE_JWT, "[REDACTED_JWT]")
     .replace(RE_API_KEY, "[REDACTED_KEY]")
+    .replace(RE_JSON_KV_SECRET, "$1[REDACTED]$3")
+    .replace(RE_JSON_NUM_SECRET, '$1"[REDACTED]"')
     .replace(RE_KV_SECRET, "$1$2[REDACTED]")
     .replace(RE_EMAIL, "[REDACTED_EMAIL]")
     .replace(RE_CN_PHONE, "$1[REDACTED_PHONE]")
@@ -224,30 +234,93 @@ export function sanitizeUrl(rawUrl: string): string {
   }
 }
 
-function sanitizeMetadata(meta?: Record<string, unknown>): Record<string, unknown> | undefined {
-  if (!meta) return undefined;
-  const out: Record<string, unknown> = {};
-  let count = 0;
-  for (const [key, val] of Object.entries(meta)) {
-    if (count >= 20) break;
-    count++;
-    if (SENSITIVE_KEY_PATTERN.test(key)) {
-      out[key] = "[REDACTED]";
-      continue;
-    }
-    if (typeof val === "string") {
-      out[key] = sanitizeErrorText(val, 512);
-    } else if (typeof val === "number" || typeof val === "boolean" || val === null) {
-      out[key] = val;
-    } else if (val !== undefined) {
+function sanitizeMetadataValue(
+  value: unknown,
+  depth = 0,
+  seen = new WeakSet<object>(),
+): unknown {
+  if (value === null || typeof value === "number" || typeof value === "boolean") {
+    return value;
+  }
+  if (typeof value === "bigint") {
+    return value.toString();
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (
+      depth < MAX_SANITIZE_DEPTH &&
+      ((trimmed.startsWith("{") && trimmed.endsWith("}")) ||
+        (trimmed.startsWith("[") && trimmed.endsWith("]")))
+    ) {
       try {
-        out[key] = sanitizeErrorText(JSON.stringify(val), 512);
+        const parsed: unknown = JSON.parse(trimmed);
+        if (parsed && typeof parsed === "object") {
+          const sanitizedParsed = sanitizeMetadataValue(parsed, depth + 1, seen);
+          return sanitizeErrorText(JSON.stringify(sanitizedParsed), 512);
+        }
       } catch {
-        out[key] = "[UNSERIALIZABLE]";
+        // fall through to plain string sanitization
       }
     }
+    return sanitizeErrorText(value, 512);
   }
-  return Object.keys(out).length > 0 ? out : undefined;
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? "[Invalid Date]" : value.toISOString();
+  }
+  if (value instanceof Error) {
+    return {
+      name: value.name,
+      message: sanitizeErrorText(value.message, 256),
+    };
+  }
+  if (typeof value === "object") {
+    if (seen.has(value)) {
+      return "[CIRCULAR]";
+    }
+    if (depth >= MAX_SANITIZE_DEPTH) {
+      return "[MAX_DEPTH]";
+    }
+    seen.add(value);
+    try {
+      if (Array.isArray(value)) {
+        const items: unknown[] = [];
+        const limit = Math.min(value.length, MAX_SANITIZE_ARRAY_ITEMS);
+        for (let i = 0; i < limit; i++) {
+          items.push(sanitizeMetadataValue(value[i], depth + 1, seen));
+        }
+        return items;
+      }
+
+      const objOut: Record<string, unknown> = {};
+      let keyCount = 0;
+      for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+        if (keyCount >= MAX_SANITIZE_KEYS) break;
+        if (v === undefined) continue;
+        keyCount++;
+        if (SENSITIVE_KEY_PATTERN.test(k)) {
+          objOut[k] = "[REDACTED]";
+        } else {
+          objOut[k] = sanitizeMetadataValue(v, depth + 1, seen);
+        }
+      }
+      return objOut;
+    } catch {
+      return "[UNSERIALIZABLE]";
+    } finally {
+      seen.delete(value);
+    }
+  }
+  return undefined;
+}
+
+export function sanitizeMetadata(meta?: Record<string, unknown>): Record<string, unknown> | undefined {
+  if (!meta) return undefined;
+  const sanitized = sanitizeMetadataValue(meta, 0, new WeakSet<object>());
+  if (!sanitized || typeof sanitized !== "object" || Array.isArray(sanitized)) {
+    return undefined;
+  }
+  const record = sanitized as Record<string, unknown>;
+  return Object.keys(record).length > 0 ? record : undefined;
 }
 
 export function computeErrorFingerprint(errorType: string, message: string, stack?: string): string {
@@ -307,6 +380,12 @@ function shouldDropByDedupOrRateLimit(fingerprint: string, now: number): boolean
   }
 
   recentFingerprints.set(fingerprint, now);
+  if (recentFingerprints.size > MAX_DEDUP_FINGERPRINTS) {
+    const oldestKey = recentFingerprints.keys().next().value;
+    if (oldestKey !== undefined) {
+      recentFingerprints.delete(oldestKey);
+    }
+  }
   recentTimestamps.push(now);
   return false;
 }
@@ -348,6 +427,10 @@ function requeueFailedEvents(events: ClientErrorEvent[]): void {
   if (events.length === 0) return;
   enqueueEvents(events, true);
   scheduleRetryFlush();
+}
+
+export function getErrorReporterContext(): Readonly<ErrorReporterContext> {
+  return { ...currentContext };
 }
 
 export function setErrorReporterContext(partial: Partial<ErrorReporterContext>): void {
@@ -430,6 +513,50 @@ export function reportError(input: ReportErrorInput): string {
     // Telemetry must never break application code
   }
   return eventId;
+}
+
+export function reportClientError(input: ReportErrorInput): string {
+  return reportError(input);
+}
+
+export interface ReactRootErrorInfo {
+  componentStack?: string;
+  errorBoundary?: unknown;
+}
+
+export function createReactRootErrorHandlers() {
+  const reportReactRootError = (
+    errorType: "ReactUncaughtError" | "ReactCaughtError" | "ReactRecoverableError",
+    error: unknown,
+    componentStack?: string,
+  ) => {
+    try {
+      const errObj = error instanceof Error ? error : undefined;
+      reportClientError({
+        error,
+        errorType,
+        message: errObj?.message || (typeof error === "string" ? error : `Unhandled ${errorType}`),
+        stack: errObj?.stack,
+        componentStack,
+        metadata: { reactHook: errorType },
+      });
+    } catch {
+      // Telemetry must never break React root error callbacks
+    }
+  };
+
+  return {
+    onUncaughtError: (error: unknown, errorInfo: ReactRootErrorInfo) => {
+      reportReactRootError("ReactUncaughtError", error, errorInfo?.componentStack);
+    },
+    onCaughtError: (error: unknown, errorInfo: ReactRootErrorInfo) => {
+      if (isErrorReportedByBoundary(error)) return;
+      reportReactRootError("ReactCaughtError", error, errorInfo?.componentStack);
+    },
+    onRecoverableError: (error: unknown, errorInfo: ReactRootErrorInfo) => {
+      reportReactRootError("ReactRecoverableError", error, errorInfo?.componentStack);
+    },
+  };
 }
 
 export function reportApiError(input: ReportApiErrorInput): string | null {

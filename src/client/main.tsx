@@ -3,12 +3,24 @@ import { createRoot } from "react-dom/client";
 import "./styles/looseleaf.css";
 import "./styles/tri-edu-theme.css";
 import { App } from "./App";
+import { ErrorBoundary } from "./components/ErrorBoundary";
+import { createReactRootErrorHandlers, initErrorReporter } from "./lib/errorReporter";
 
-const rootElement = document.getElementById("root");
+initErrorReporter();
+
+const rootErrorHandlers = createReactRootErrorHandlers();
+
+const rootElement = typeof document !== "undefined" ? document.getElementById("root") : null;
 if (rootElement) {
-  createRoot(rootElement).render(
+  createRoot(rootElement, {
+    onUncaughtError: rootErrorHandlers.onUncaughtError,
+    onCaughtError: rootErrorHandlers.onCaughtError,
+    onRecoverableError: rootErrorHandlers.onRecoverableError,
+  }).render(
     <StrictMode>
-      <App />
+      <ErrorBoundary scope="root" variant="page">
+        <App />
+      </ErrorBoundary>
     </StrictMode>,
   );
 }
