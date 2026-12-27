@@ -102,6 +102,7 @@ export function ShellCommandPalette({
     <CommandDialog
       open={open}
       onOpenChange={onOpenChange}
+      showCloseButton
       stock="paper"
       title="快捷命令面板"
       description={

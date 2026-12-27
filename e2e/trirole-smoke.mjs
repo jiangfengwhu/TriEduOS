@@ -724,12 +724,105 @@ async function auditMobileLayout(page, role, tabId) {
         }
       }
     }
+
+    // Teacher mobile overview: verify CommandDialog adaptive height (<= 82dvh) and visible close button
+    if (role === "teacher" && tabId === "overview") {
+      await applyPageTheme(page, "light");
+      const cmdBtn = page.locator("[data-testid='app-shell-command-trigger']").first();
+      if (await cmdBtn.isVisible().catch(() => false)) {
+        await cmdBtn.click();
+        const dialog = page.locator("[data-slot='dialog-content']").first();
+        await dialog.waitFor({ state: "visible", timeout: 4000 }).catch(() => {});
+        const cmdMetrics = await page.evaluate(() => {
+          const dlg = document.querySelector("[data-slot='dialog-content']");
+          const closeBtn = dlg?.querySelector("[data-slot='dialog-close']");
+          if (!dlg) return { found: false };
+          const dlgRect = dlg.getBoundingClientRect();
+          const closeRect = closeBtn ? closeBtn.getBoundingClientRect() : null;
+          return {
+            found: true,
+            height: dlgRect.height,
+            viewportHeight: window.innerHeight,
+            closeVisible: Boolean(closeRect && closeRect.width > 0 && closeRect.height > 0),
+          };
+        });
+        if (cmdMetrics.found) {
+          if (cmdMetrics.height > cmdMetrics.viewportHeight * 0.84) {
+            violations.push(
+              `390px CommandDialog height too tall: ${Math.round(cmdMetrics.height)}px > 82% of ${cmdMetrics.viewportHeight}px`,
+            );
+          }
+          if (!cmdMetrics.closeVisible) {
+            violations.push("390px CommandDialog close button is not visible");
+          }
+        }
+        await page.keyboard.press("Escape").catch(() => {});
+        await page.waitForTimeout(160);
+      }
+    }
   } finally {
     await page.setViewportSize(DESKTOP_VIEWPORT);
     await applyPageTheme(page, "light");
   }
 
   return { checked: true, passed: violations.length === 0, violations };
+}
+
+async function auditDesktopLayout(page, role, tabId) {
+  const violations = await page.evaluate(
+    ({ activeRole, activeTab }) => {
+      const errs = [];
+      // 1. Root sidebar-wrapper must propagate data-role
+      const wrapper = document.querySelector("[data-slot='sidebar-wrapper']");
+      if (wrapper && wrapper.getAttribute("data-role") !== activeRole) {
+        errs.push(`sidebar-wrapper data-role mismatch: expected ${activeRole}, got ${wrapper.getAttribute("data-role")}`);
+      }
+
+      // 2. Student views must keep a single topbar <h1>
+      if (activeRole === "student") {
+        const h1Count = document.querySelectorAll("h1").length;
+        if (h1Count !== 1) {
+          errs.push(`student/${activeTab} expected exactly 1 <h1>, found ${h1Count}`);
+        }
+      }
+
+      // 3. Paper clip fasteners must not overlap top-right buttons or seals
+      const clips = document.querySelectorAll("[data-slot='paper'] > svg[data-slot='fastener'][data-kind='clip']");
+      for (const clip of clips) {
+        const paper = clip.parentElement;
+        if (!paper) continue;
+        const cr = clip.getBoundingClientRect();
+        if (cr.width <= 0 || cr.height <= 0) continue;
+        const targets = paper.querySelectorAll("button, [data-slot='seal']");
+        for (const el of targets) {
+          const er = el.getBoundingClientRect();
+          if (er.width <= 0 || er.height <= 0) continue;
+          const overlapW = Math.max(0, Math.min(cr.right, er.right) - Math.max(cr.left, er.left));
+          const overlapH = Math.max(0, Math.min(cr.bottom, er.bottom) - Math.max(cr.top, er.top));
+          if (overlapW > 2 && overlapH > 2) {
+            errs.push(`clip fastener overlaps control (${el.textContent?.trim().slice(0, 20) || el.tagName}) on ${activeRole}/${activeTab}`);
+          }
+        }
+      }
+
+      // 4. Teacher lesson prep subject input & ClassContextBar trigger must not clip text
+      if (activeRole === "teacher" && activeTab === "lesson-prep") {
+        const subjectInput = document.querySelector("#lp-subject");
+        if (subjectInput && subjectInput.scrollWidth > subjectInput.clientWidth + 2) {
+          errs.push(`teacher/lesson-prep #lp-subject text clipped: scrollWidth=${subjectInput.scrollWidth} > clientWidth=${subjectInput.clientWidth}`);
+        }
+        const classTrigger = document.querySelector("[aria-label='切换当前授课班级']");
+        if (classTrigger && classTrigger.scrollWidth > classTrigger.clientWidth + 2) {
+          errs.push(`teacher/lesson-prep ClassContextBar trigger clipped: scrollWidth=${classTrigger.scrollWidth} > clientWidth=${classTrigger.clientWidth}`);
+        }
+      }
+
+      return errs;
+    },
+    { activeRole: role, activeTab: tabId },
+  );
+
+  return { passed: violations.length === 0, violations };
 }
 
 async function runContrastAuditOnPage(page, viewportId, theme) {
@@ -1118,6 +1211,11 @@ async function inspectSingleEntry({
       navigationError = `Expected 0 inline contextual AI bars on ${roleSpec.role}/${item.id} but found ${inlineAiAudit.inlineAiCount}`;
     } else if (!inlineAiAudit.assistantTriggerPresent) {
       navigationError = `Missing topbar Global Personal Assistant trigger on ${roleSpec.role}/${item.id}`;
+    }
+
+    const desktopAudit = await auditDesktopLayout(page, roleSpec.role, item.id);
+    if (!navigationError && !desktopAudit.passed) {
+      navigationError = desktopAudit.violations.join("; ");
     }
 
     const mobileAudit = await auditMobileLayout(page, roleSpec.role, item.id);

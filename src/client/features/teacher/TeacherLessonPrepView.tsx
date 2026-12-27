@@ -802,8 +802,8 @@ export function TeacherLessonPrepView({
                   </Button>
                 </CollapsibleTrigger>
               </div>
-              <CollapsibleContent className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <div className="sm:col-span-2">
+              <CollapsibleContent className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-12">
+                <div className="sm:col-span-6">
                   <Label htmlFor="lp-topic" className="text-xs">课题名称</Label>
                   <Input
                     id="lp-topic"
@@ -813,28 +813,26 @@ export function TeacherLessonPrepView({
                     className="mt-1"
                   />
                 </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <Label htmlFor="lp-subject" className="text-xs">学科</Label>
-                    <Input
-                      id="lp-subject"
-                      value={subject}
-                      onChange={(e) => setSubject(e.target.value)}
-                      className="mt-1"
-                    />
-                  </div>
-                  <div>
-                    <Label htmlFor="lp-duration" className="text-xs">时长(分)</Label>
-                    <Input
-                      id="lp-duration"
-                      type="number"
-                      value={duration}
-                      onChange={(e) => setDuration(e.target.value)}
-                      className="mt-1 tabular-nums"
-                    />
-                  </div>
+                <div className="sm:col-span-4">
+                  <Label htmlFor="lp-subject" className="text-xs">学科</Label>
+                  <Input
+                    id="lp-subject"
+                    value={subject}
+                    onChange={(e) => setSubject(e.target.value)}
+                    className="mt-1"
+                  />
                 </div>
-                <div className="sm:col-span-3">
+                <div className="sm:col-span-2">
+                  <Label htmlFor="lp-duration" className="text-xs">时长(分)</Label>
+                  <Input
+                    id="lp-duration"
+                    type="number"
+                    value={duration}
+                    onChange={(e) => setDuration(e.target.value)}
+                    className="mt-1 tabular-nums"
+                  />
+                </div>
+                <div className="sm:col-span-12">
                   <Label htmlFor="lp-obj" className="text-xs">核心教学目标（每行一条）</Label>
                   <Textarea
                     id="lp-obj"
@@ -844,7 +842,7 @@ export function TeacherLessonPrepView({
                     className="mt-1"
                   />
                 </div>
-                <div className="sm:col-span-3">
+                <div className="sm:col-span-12">
                   <Label htmlFor="lp-kp" className="text-xs">教学重难点</Label>
                   <Input
                     id="lp-kp"

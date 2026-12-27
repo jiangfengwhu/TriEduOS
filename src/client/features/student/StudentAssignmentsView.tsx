@@ -843,10 +843,11 @@ export function StudentAssignmentsView({
           stock="paper"
           rules="ruled"
           fastener="clip"
+          fastenerClassName="right-3 sm:right-4"
           seed={`exam-sheet-${activeAssignment.id}`}
           className="mx-auto w-full max-w-4xl space-y-6 p-6 sm:p-8"
         >
-          <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="flex flex-wrap items-start justify-between gap-4 pr-10 sm:pr-12">
             <div className="space-y-1.5">
               <div className="flex flex-wrap items-center gap-2 text-xs text-ink-muted">
                 <Badge variant="outline">{activeAssignment.className}</Badge>
@@ -860,9 +861,9 @@ export function StudentAssignmentsView({
                   截止 {formatShortDate(activeAssignment.dueAt)}
                 </span>
               </div>
-              <h1 className="font-hand text-2xl font-bold text-ink">
+              <h2 className="font-hand text-2xl font-bold text-ink">
                 {activeAssignment.titleZh}
-              </h1>
+              </h2>
               {activeAssignment.descriptionZh ? (
                 <p className="text-sm leading-relaxed text-ink-soft">
                   {activeAssignment.descriptionZh}
@@ -1262,7 +1263,7 @@ export function StudentAssignmentsView({
       <Paper stock="paper" rules="ruled" seed="student-assignments-header" className="space-y-4 p-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1">
-            <h1 className="font-hand text-2xl font-bold text-ink">我的活页作业本</h1>
+            <h2 className="font-hand text-2xl font-bold text-ink">我的活页作业本</h2>
             <p className="text-sm text-ink-muted">
               点击任意作业进入专注单栏活页答题纸，支持云端草稿、公式快捷输入与考后一键收录错题
             </p>

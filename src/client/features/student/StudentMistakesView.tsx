@@ -916,10 +916,17 @@ export function StudentMistakesView({
   return (
     <div className="flex flex-col gap-6" data-student-view="mistakes">
       {/* 顶部纸眉 */}
-      <Paper stock="paper" rules="ruled" fastener="clip" seed="student-mistakes-header" className="space-y-4 p-6">
-        <div className="flex flex-wrap items-start justify-between gap-4">
+      <Paper
+        stock="paper"
+        rules="ruled"
+        fastener="clip"
+        fastenerClassName="right-3 sm:right-4"
+        seed="student-mistakes-header"
+        className="space-y-4 p-6"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-4 pr-10 sm:pr-12">
           <div className="space-y-1">
-            <h1 className="font-hand text-2xl font-bold text-ink">错题与学情 · 间隔复习与知识掌握</h1>
+            <h2 className="font-hand text-2xl font-bold text-ink">错题与学情 · 间隔复习与知识掌握</h2>
             <p className="text-sm text-ink-muted">
               用翻卡自测巩固记忆，按遗忘曲线自动排期，并在同一工作区排查薄弱知识点与前置依赖
             </p>

@@ -166,4 +166,45 @@ describe("Looseleaf 设计系统完整性与零红线静态门禁", () => {
 
     expect(violations).toEqual([]);
   });
+
+  it("三端分角色矿石色令牌覆盖日间与夜间双模式，且 AppShell 与 Stamp 正确透传角色墨色", () => {
+    const themeCss = readFileSync(join(STYLES_DIR, "tri-edu-theme.css"), "utf8");
+    const appShellSrc = readFileSync(resolve(CLIENT_DIR, "features/shell/AppShell.tsx"), "utf8");
+    const stampTypesSrc = readFileSync(resolve(INK_DIR, "art/types.ts"), "utf8");
+    const rubberStampSrc = readFileSync(resolve(INK_DIR, "art/rubber-stamp.ts"), "utf8");
+
+    for (const role of ["teacher", "student", "parent"] as const) {
+      expect(themeCss, `缺少日间角色规则 [data-role="${role}"]`).toContain(`[data-role="${role}"]`);
+      expect(themeCss, `缺少暗黑角色规则 [data-theme="dark"] [data-role="${role}"]`).toContain(
+        `[data-theme="dark"] [data-role="${role}"]`,
+      );
+      expect(themeCss, `缺少暗黑角色规则 .dark [data-role="${role}"]`).toContain(
+        `.dark [data-role="${role}"]`,
+      );
+    }
+
+    expect(themeCss).toContain(".ll-command-scroll-fade");
+    expect(appShellSrc).toContain("<SidebarProvider data-role={role}>");
+    expect(appShellSrc).toContain('teacher: "ink-you"');
+    expect(appShellSrc).toContain('student: "green"');
+    expect(appShellSrc).toContain('parent: "marker"');
+    expect(stampTypesSrc).toContain("'marker'");
+    expect(rubberStampSrc).toContain("marker: 'marker'");
+  });
+
+  it("学生端全部视图收敛为单一级标题：主内容区零内页 <h1> 回归", () => {
+    const studentDir = resolve(CLIENT_DIR, "features/student");
+    const studentFiles = collectFiles(studentDir, [".tsx"]);
+    expect(studentFiles.length).toBeGreaterThanOrEqual(7);
+
+    const violations: string[] = [];
+    for (const file of studentFiles) {
+      const content = readFileSync(file, "utf8");
+      if (/<h1\b/.test(content)) {
+        violations.push(file.slice(ROOT.length + 1));
+      }
+    }
+
+    expect(violations, `学生端视图存在重复内页 <h1>: ${violations.join(", ")}`).toEqual([]);
+  });
 });

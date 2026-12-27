@@ -302,7 +302,8 @@ export function AuthScreen({
               text="LOOSELEAF"
               shape="rect"
               ink="ink-you"
-              size={84}
+              w={128}
+              h={40}
               tilt={-3}
               seed="auth-stamp-ll"
             />
@@ -442,7 +443,7 @@ export function AuthScreen({
           </section>
 
           {/* Right Spread: Clean Paper Auth Card + Quick Demo Folder */}
-          <section className="flex flex-col gap-5 lg:col-span-5" aria-label="登录与注册">
+          <section className="order-first flex flex-col gap-5 lg:order-none lg:col-span-5" aria-label="登录与注册">
             <Paper
               stock="paper"
               tape="top"

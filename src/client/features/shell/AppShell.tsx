@@ -105,6 +105,12 @@ const ROLE_LABELS: Record<WorkspaceRole, string> = {
   parent: "家长端",
 };
 
+const ROLE_STAMP_INK: Record<WorkspaceRole, "ink-you" | "green" | "marker"> = {
+  teacher: "ink-you",
+  student: "green",
+  parent: "marker",
+};
+
 const DENSITY_OPTIONS: Array<{ value: VisualDensity; label: string; hint: string }> = [
   { value: "calm", label: "舒朗", hint: "留白更多、笔触克制" },
   { value: "default", label: "标准", hint: "原版 Looseleaf 纸墨节奏" },
@@ -209,7 +215,7 @@ function AppShellInner({
 
   return (
     <TooltipProvider>
-      <SidebarProvider>
+      <SidebarProvider data-role={role}>
         <Sidebar collapsible="icon" data-testid="app-shell-sidebar">
           <SidebarHeader className="p-3">
             <div className="flex items-center gap-2.5 overflow-hidden">
@@ -450,7 +456,7 @@ function AppShellInner({
                 <Stamp
                   text={role.toUpperCase()}
                   shape="rect"
-                  ink="ink-you"
+                  ink={ROLE_STAMP_INK[role]}
                   w={76}
                   h={28}
                   tilt={-2}

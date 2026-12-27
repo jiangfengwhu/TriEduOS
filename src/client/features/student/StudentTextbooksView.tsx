@@ -972,13 +972,20 @@ export function StudentTextbooksView({ onLaunchTutor }: StudentTextbooksViewProp
   // =================== 教材书架态 ===================
   return (
     <div className="flex flex-col gap-6" data-student-view="textbooks">
-      <Paper stock="paper" rules="ruled" fastener="clip" seed="student-bookshelf-header" className="space-y-4 p-6">
-        <div className="flex flex-wrap items-start justify-between gap-4">
+      <Paper
+        stock="paper"
+        rules="ruled"
+        fastener="clip"
+        fastenerClassName="right-3 sm:right-4"
+        seed="student-bookshelf-header"
+        className="space-y-4 p-6"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-4 pr-10 sm:pr-12">
           <div className="space-y-1">
-            <h1 className="flex items-center gap-2 font-hand text-2xl font-bold text-ink">
+            <h2 className="flex items-center gap-2 font-hand text-2xl font-bold text-ink">
               <BookOpen className="size-5 text-ink-you" />
               <span>我的电子教材书架与批注阅读台</span>
-            </h1>
+            </h2>
             <p className="text-sm text-ink-muted">
               按学科整齐摆放课本，点开即可进入无干扰实体纸面阅读、页边贴便签与划词伴学
             </p>

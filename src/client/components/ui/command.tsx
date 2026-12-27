@@ -50,7 +50,7 @@ function CommandDialog({
   description = "Search for a command to run...",
   children,
   className,
-  showCloseButton = false,
+  showCloseButton = true,
   stock = "napkin",
   edge,
   tape,
@@ -86,13 +86,17 @@ function CommandDialog({
           const moved = active !== null && active !== document.body && active !== el
           if (!moved && el instanceof HTMLElement && el !== document.body && el.isConnected) el.focus({ preventScroll: true })
         }}
-        className={cn("mt-[12dvh] mb-auto max-w-lg gap-0 p-3 max-sm:mt-2 compact:p-2.5 calm:p-2", className)}
+        className={cn(
+          "mt-[12dvh] mb-auto h-auto max-h-[82dvh] max-w-lg grid-cols-1 gap-0 overflow-hidden p-3 compact:p-2.5 calm:p-2",
+          "max-sm:mx-3 max-sm:mt-[8dvh] max-sm:mb-auto max-sm:w-[calc(100%-1.5rem)] max-sm:max-w-lg max-sm:pb-3",
+          className
+        )}
       >
         <DialogHeader className="sr-only">
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
-        <Command sheet={false} {...commandProps}>
+        <Command sheet={false} {...commandProps} className={cn("h-auto max-h-full min-w-0 overflow-hidden", commandProps?.className)}>
           {children}
         </Command>
       </DialogContent>
@@ -149,7 +153,10 @@ function CommandInput({
       data-ink-focus="within"
       ref={hostRef}
       {...hostProps}
-      className={cn("relative isolate flex h-12 items-center gap-2 px-3 text-(--ll-input-ink) compact:h-10 calm:h-9", wrapperClassName)}
+      className={cn(
+        "relative isolate flex h-12 min-w-0 items-center gap-2 px-3 text-(--ll-input-ink) group-has-[[data-part=x]]/dialog:pe-12 compact:h-10 calm:h-9",
+        wrapperClassName
+      )}
     >
       {node}
       <Icon name="search" size={18} className="shrink-0 text-ink-soft" />
@@ -157,7 +164,7 @@ function CommandInput({
         data-slot="command-input"
         ref={useMergedRef<HTMLInputElement>(inputRef, ref)}
         className={cn(
-          "flex h-10 w-full bg-transparent py-3 font-hand text-base caret-(--ll-caret) outline-hidden placeholder:text-(--ll-placeholder) disabled:cursor-not-allowed disabled:text-pencil-text calm:text-[15px]",
+          "flex h-10 min-w-0 w-full bg-transparent py-3 font-hand text-base caret-(--ll-caret) outline-hidden placeholder:text-(--ll-placeholder) disabled:cursor-not-allowed disabled:text-pencil-text calm:text-[15px]",
           className
         )}
         {...props}
@@ -170,15 +177,54 @@ function CommandInput({
 
 const StatusSlotContext = React.createContext<HTMLElement | null>(null)
 
-function CommandList({ className, ...props }: React.ComponentProps<typeof CommandPrimitive.List>) {
+function CommandList({ className, onScroll, ref, ...props }: React.ComponentProps<typeof CommandPrimitive.List>) {
   const [slot, setSlot] = React.useState<HTMLElement | null>(null)
+  const listRef = React.useRef<HTMLDivElement | null>(null)
+  const [hasMoreBelow, setHasMoreBelow] = React.useState(false)
+
+  const updateScrollCue = React.useCallback(() => {
+    const el = listRef.current
+    if (!el) return
+    setHasMoreBelow(el.scrollHeight - el.scrollTop - el.clientHeight > 4)
+  }, [])
+
+  React.useEffect(() => {
+    const el = listRef.current
+    if (!el) return
+    updateScrollCue()
+    if (typeof ResizeObserver === "undefined") return
+    const ro = new ResizeObserver(updateScrollCue)
+    ro.observe(el)
+    if (el.firstElementChild) ro.observe(el.firstElementChild)
+    return () => ro.disconnect()
+  }, [updateScrollCue])
+
   return (
     <StatusSlotContext.Provider value={slot}>
-      <CommandPrimitive.List
-        data-slot="command-list"
-        className={cn("max-h-[300px] scroll-py-1 overflow-x-hidden overflow-y-auto overscroll-contain p-1 [scrollbar-width:none]", className)}
-        {...props}
-      />
+      <div className="relative">
+        <CommandPrimitive.List
+          data-slot="command-list"
+          ref={useMergedRef<HTMLDivElement>(listRef, ref)}
+          onScroll={(e) => {
+            updateScrollCue()
+            onScroll?.(e)
+          }}
+          className={cn(
+            "max-h-[min(60dvh,420px)] scroll-py-1 overflow-x-hidden overflow-y-auto overscroll-contain p-1 pb-2 [scrollbar-width:none]",
+            className
+          )}
+          {...props}
+        />
+        <div
+          aria-hidden="true"
+          data-slot="command-list-fade"
+          data-visible={hasMoreBelow ? "true" : "false"}
+          className={cn(
+            "ll-command-scroll-fade pointer-events-none absolute inset-x-0 bottom-0 h-8 transition-opacity duration-150",
+            hasMoreBelow ? "opacity-100" : "opacity-0"
+          )}
+        />
+      </div>
       <div data-slot="command-status" ref={setSlot} />
     </StatusSlotContext.Provider>
   )
