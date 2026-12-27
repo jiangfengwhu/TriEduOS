@@ -1447,7 +1447,7 @@ func BuildStudentProfile360Payload(
 				"openProfile360": true,
 			},
 		})
-		if firstParentID != "" {
+		if userRole == "teacher" && firstParentID != "" {
 			actions = append(actions, ResultCardAction{
 				ID:      "contact-guardian-" + studentID,
 				Label:   "向家长发送学情反馈",
@@ -1456,10 +1456,10 @@ func BuildStudentProfile360Payload(
 				Payload: map[string]any{
 					"toolName": "send_home_school_message",
 					"args": map[string]any{
-						"recipientUserId": firstParentID,
-						"studentId":       studentID,
-						"subject":         fmt.Sprintf("%s 近期学情沟通", studentName),
-						"body":            fmt.Sprintf("您好，结合 %s 近期作业与知识点掌握情况，建议重点巩固薄弱知识点，家校协同跟进。", studentName),
+						"parentId":  firstParentID,
+						"studentId": studentID,
+						"subject":   fmt.Sprintf("%s 近期学情沟通", studentName),
+						"body":      fmt.Sprintf("您好，结合 %s 近期作业与知识点掌握情况，建议重点巩固薄弱知识点，家校协同跟进。", studentName),
 					},
 				},
 			})

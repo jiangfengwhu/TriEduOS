@@ -351,10 +351,12 @@ export function ParentOverviewView({
 
       {/* 嵌入式上下文 AI 助教条 */}
       <InlineContextualAgentBar
+        key={activeChild.studentId}
         role="parent"
         sectionLabel="家校伴学手账"
         contextSummary={contextSummary}
         studentId={activeChild.studentId}
+        studentName={activeChild.displayName}
         usePersistentAgent
       />
 

@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   ChevronDown,
@@ -26,7 +26,9 @@ import {
 } from "@shared/error-codes";
 import {
   createAgentRunApi,
+  createAgentSessionApi,
   getActiveProviderRequestConfig,
+  invokeAgentCardToolApi,
   loadClientAISettings,
   openAISettingsModal,
   saveClientAISettings,
@@ -95,8 +97,19 @@ interface InlineAIErrorState {
   requestId?: string;
 }
 
-type InlineAIErrorKind = "exam-locked" | "quota-byok" | "generic";
+type InlineAIErrorKind = "exam-locked" | "quota-byok" | "scope-conflict" | "generic";
 type ExternalBYOKProvider = Exclude<AIProviderId, "mock">;
+
+export const AGENT_WORKSPACE_ACTION_EVENT = "trieduos:agent-workspace-action";
+
+export interface AgentWorkspaceActionEventDetail {
+  kind: string;
+  role: WorkspaceRole;
+  cardId?: string;
+  actionId: string;
+  label: string;
+  payload: Record<string, unknown>;
+}
 
 const BYOK_PROVIDER_OPTIONS: Array<{
   id: ExternalBYOKProvider;
@@ -109,10 +122,18 @@ const BYOK_PROVIDER_OPTIONS: Array<{
   { id: "custom", label: "自定义兼容接口", defaultModel: "gpt-4o-mini" },
 ];
 
+export function isSessionStudentScopeConflictError(err: InlineAIErrorState): boolean {
+  const code = (err.code ?? "").toUpperCase();
+  return code === "SESSION_STUDENT_SCOPE_CONFLICT" || err.status === 409;
+}
+
 function classifyInlineAIError(err: InlineAIErrorState): InlineAIErrorKind {
   const code = (err.code ?? "").toUpperCase();
   if (code === EXAM_IN_PROGRESS_AI_LOCKED_CODE || code === "EXAM_LOCKED") {
     return "exam-locked";
+  }
+  if (isSessionStudentScopeConflictError(err)) {
+    return "scope-conflict";
   }
   if (
     code === "AI_DAILY_QUOTA_EXCEEDED" ||
@@ -212,7 +233,9 @@ export function InlineContextualAgentBar({
   const [resultCards, setResultCards] = useState<AgentResultCard[]>(initialResultCards);
   const [pendingActions, setPendingActions] =
     useState<AgentPendingActionItem[]>(initialPendingActions);
+  const [invokingActionId, setInvokingActionId] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const prevStudentIdRef = useRef<string | null>(studentId);
 
   const quickPrompts =
     customQuickPrompts && customQuickPrompts.length > 0
@@ -223,6 +246,33 @@ export function InlineContextualAgentBar({
     abortRef.current?.abort();
     abortRef.current = null;
     setStatus("ready");
+  }, []);
+
+  // 监听 studentId 变更：立即中止活跃 SSE 流并原子重置所有会话与交互状态，杜绝多子女串扰
+  useEffect(() => {
+    if (prevStudentIdRef.current !== studentId) {
+      prevStudentIdRef.current = studentId;
+      handleStop();
+      setSessionId(undefined);
+      setTurns([]);
+      setTraceSteps([]);
+      setResultCards([]);
+      setPendingActions([]);
+      setErrorState(null);
+      setDraft("");
+      setLastPrompt("");
+      setByokFormOpen(false);
+      setInvokingActionId(null);
+      setStatus("ready");
+    }
+  }, [studentId, handleStop]);
+
+  // 组件卸载时中止可能仍在进行的 SSE 流
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
   }, []);
 
   const openByokRecovery = useCallback(() => {
@@ -326,6 +376,24 @@ export function InlineContextualAgentBar({
           } catch (agentErr) {
             if (agentErr instanceof Error && agentErr.name === "AbortError") {
               setStatus("ready");
+              return;
+            }
+            const extractedAgentErr = extractInlineAIErrorState(agentErr);
+            if (isSessionStudentScopeConflictError(extractedAgentErr)) {
+              // 作用域冲突（HTTP 409 / SESSION_STUDENT_SCOPE_CONFLICT）：严禁静默降级至无状态聊天
+              setSessionId(undefined);
+              setErrorState({
+                code: extractedAgentErr.code || "SESSION_STUDENT_SCOPE_CONFLICT",
+                status: extractedAgentErr.status ?? 409,
+                requestId: extractedAgentErr.requestId,
+                message:
+                  extractedAgentErr.message ||
+                  "当前查看的孩子与原助教会话不一致，已自动清空旧会话，请点击下方按钮重试当前孩子的提问。",
+              });
+              setStatus("error");
+              setTurns((prev) =>
+                prev.filter((item) => item.id !== assistantId || item.content.length > 0),
+              );
               return;
             }
             // Fall back to lightweight contextual chat SSE if persistent agent run is unavailable
@@ -452,6 +520,188 @@ export function InlineContextualAgentBar({
     [onActionUpdated],
   );
 
+  const buildAgentContextPayload = useCallback((): AgentContextPayload => {
+    return {
+      role,
+      activeTab: activeTab?.trim() || sectionLabel,
+      tabLabel: sectionLabel,
+      ...(classId ? { classId } : {}),
+      ...(classNameLabel ? { className: classNameLabel } : {}),
+      ...(studentId ? { studentId } : {}),
+      ...(studentName ? { studentName } : {}),
+      ...(entities && entities.length > 0 ? { entities } : {}),
+      ...(contextSummary ? { summary: contextSummary } : {}),
+    };
+  }, [activeTab, classId, classNameLabel, contextSummary, entities, role, sectionLabel, studentId, studentName]);
+
+  const handleCardActionDispatch = useCallback(
+    async (card: AgentResultCard, action: AgentResultCardAction) => {
+      if (onCardAction) {
+        onCardAction(card, action);
+        return;
+      }
+
+      const payload =
+        action.payload && typeof action.payload === "object"
+          ? action.payload
+          : {};
+
+      if (action.kind === "prompt") {
+        const promptText =
+          typeof payload.prompt === "string" && payload.prompt.trim()
+            ? payload.prompt.trim()
+            : action.label;
+        setDraft(promptText);
+        await handleSend(promptText);
+        return;
+      }
+
+      if (action.kind === "navigate" || action.kind === "prefill_form") {
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(
+            new CustomEvent<AgentWorkspaceActionEventDetail>(AGENT_WORKSPACE_ACTION_EVENT, {
+              detail: {
+                kind: action.kind,
+                role,
+                cardId: card.cardId,
+                actionId: action.id,
+                label: action.label,
+                payload,
+              },
+            }),
+          );
+        }
+        return;
+      }
+
+      if (action.kind === "invoke_tool") {
+        if (isSandbox) {
+          setErrorState({
+            code: "SANDBOX_READ_ONLY",
+            message:
+              "当前处于 30 秒只读沙盒模式（SANDBOX_READ_ONLY），无法执行卡片工具操作；登录正式账号即可开启完整闭环。",
+          });
+          setStatus("error");
+          return;
+        }
+
+        const cardKey = `${card.cardId ?? "card"}::${action.id}`;
+        if (invokingActionId) return;
+
+        const toolName =
+          typeof payload.toolName === "string" ? payload.toolName.trim() : "";
+        if (!toolName) {
+          setErrorState({
+            code: "INVALID_CARD_ACTION",
+            message: `卡片操作「${action.label}」缺少目标工具定义，请稍后重试。`,
+          });
+          setStatus("error");
+          return;
+        }
+
+        const args =
+          payload.args && typeof payload.args === "object" && !Array.isArray(payload.args)
+            ? (payload.args as Record<string, unknown>)
+            : {};
+
+        setInvokingActionId(cardKey);
+        setErrorState(null);
+        setExpanded(true);
+
+        try {
+          let activeSessionId = sessionId;
+          if (!activeSessionId) {
+            const created = await createAgentSessionApi({
+              title: action.label || card.title || toolName,
+              studentId: studentId ?? undefined,
+            });
+            activeSessionId = created.session.id;
+            setSessionId(activeSessionId);
+          }
+
+          const res = await invokeAgentCardToolApi(activeSessionId, {
+            toolName,
+            args,
+            cardId: card.cardId,
+            actionId: action.id,
+            label: action.label,
+            locale,
+            agentContext: buildAgentContextPayload(),
+          });
+
+          if (res.session?.id) {
+            setSessionId(res.session.id);
+          }
+          if (Array.isArray(res.steps) && res.steps.length > 0) {
+            setTraceSteps((prev) => {
+              const existing = new Set(prev.map((s) => s.id));
+              const next = res.steps.filter((s) => !existing.has(s.id));
+              return next.length > 0 ? [...prev, ...next] : prev;
+            });
+          }
+
+          if (res.status === "completed") {
+            if (res.resultCard) {
+              const newCard = res.resultCard;
+              setResultCards((prev) => {
+                if (newCard.cardId && prev.some((c) => c.cardId === newCard.cardId)) {
+                  return prev.map((c) => (c.cardId === newCard.cardId ? newCard : c));
+                }
+                return [...prev, newCard];
+              });
+            }
+            setStatus("ready");
+          } else if (res.status === "awaiting_confirmation") {
+            if (res.pendingAction) {
+              const nextAction = res.pendingAction;
+              setPendingActions((prev) =>
+                prev.some((a) => a.id === nextAction.id)
+                  ? prev.map((a) => (a.id === nextAction.id ? nextAction : a))
+                  : [...prev, nextAction],
+              );
+            }
+            setStatus("ready");
+          } else {
+            setErrorState({
+              code: res.errorCode || "CARD_ACTION_FAILED",
+              message: res.errorMessage || `卡片操作「${action.label}」执行失败，请稍后重试。`,
+            });
+            setStatus("error");
+          }
+        } catch (err) {
+          const extracted = extractInlineAIErrorState(err);
+          if (isSessionStudentScopeConflictError(extracted)) {
+            setSessionId(undefined);
+            setErrorState({
+              code: extracted.code || "SESSION_STUDENT_SCOPE_CONFLICT",
+              status: extracted.status ?? 409,
+              requestId: extracted.requestId,
+              message:
+                extracted.message ||
+                "当前孩子与原助教会话不一致，已自动重置会话，请重新点击该操作。",
+            });
+          } else {
+            setErrorState(extracted);
+          }
+          setStatus("error");
+        } finally {
+          setInvokingActionId(null);
+        }
+      }
+    },
+    [
+      buildAgentContextPayload,
+      handleSend,
+      invokingActionId,
+      isSandbox,
+      locale,
+      onCardAction,
+      role,
+      sessionId,
+      studentId,
+    ],
+  );
+
   const hasInteractiveContent =
     turns.length > 0 ||
     traceSteps.length > 0 ||
@@ -495,12 +745,14 @@ export function InlineContextualAgentBar({
                 size="sm"
                 onClick={() => {
                   handleStop();
+                  setSessionId(undefined);
                   setTurns([]);
                   setTraceSteps([]);
                   setResultCards([]);
                   setPendingActions([]);
                   setErrorState(null);
                   setByokFormOpen(false);
+                  setInvokingActionId(null);
                 }}
               >
                 <RotateCcw className="size-3.5" />
@@ -584,11 +836,14 @@ export function InlineContextualAgentBar({
           {resultCards.length > 0 ? (
             <AgentGenUICards
               cards={resultCards}
+              invokingActionId={invokingActionId}
               onFollowUp={(prompt) => {
                 setDraft(prompt);
                 void handleSend(prompt);
               }}
-              onCardAction={onCardAction}
+              onCardAction={(card, action) => {
+                void handleCardActionDispatch(card, action);
+              }}
             />
           ) : null}
 
@@ -627,7 +882,9 @@ export function InlineContextualAgentBar({
                         ? "限时测验进行中 · AI 助教已锁定"
                         : errorKind === "quota-byok"
                           ? "今日平台 AI 配额已用尽 · 可使用个人 BYOK 密钥恢复"
-                          : "AI 助教响应异常"}
+                          : errorKind === "scope-conflict"
+                            ? "当前孩子上下文已切换 · 会话已自动重置"
+                            : "AI 助教响应异常"}
                     </p>
                     <p className="text-xs leading-relaxed text-ink-muted">
                       {errorKind === "exam-locked"
@@ -650,10 +907,12 @@ export function InlineContextualAgentBar({
                       ? "EXAM LOCK"
                       : errorKind === "quota-byok"
                         ? "BYOK"
-                        : "NOTICE"
+                        : errorKind === "scope-conflict"
+                          ? "SCOPE"
+                          : "NOTICE"
                   }
                   shape="rect"
-                  ink={errorKind === "generic" ? "red" : "ink-you"}
+                  ink={errorKind === "generic" || errorKind === "scope-conflict" ? "red" : "ink-you"}
                   w={84}
                   h={26}
                   tilt={-2}

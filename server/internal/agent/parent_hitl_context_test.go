@@ -154,3 +154,137 @@ func TestAcknowledgeParentAnnouncementTool_GuardContextStudentID(t *testing.T) {
 		t.Fatalf("expected DB_UNAVAILABLE from AssertParentLinkedToChild with nil pool, got %s (%v)", code, err)
 	}
 }
+
+func TestResolveSessionStudentScopeWith_MultiChildConflictAndReverify(t *testing.T) {
+	t.Parallel()
+
+	parentUser := &auth.AuthUser{
+		ID:       "usr_parent_multi",
+		Role:     "parent",
+		SchoolID: "sch_01",
+	}
+	teacherUser := &auth.AuthUser{
+		ID:       "usr_teacher_1",
+		Role:     "teacher",
+		SchoolID: "sch_01",
+	}
+
+	childA := "stu_child_a"
+	childB := "stu_child_b"
+	revokedChild := "stu_revoked"
+
+	linkedSet := map[string]bool{
+		childA: true,
+		childB: true,
+	}
+	verifyCalls := 0
+	verifyMock := func(_ context.Context, user *auth.AuthUser, studentID *string) (*string, error) {
+		verifyCalls++
+		if studentID == nil || *studentID == "" {
+			return nil, nil
+		}
+		if user != nil && user.Role == "parent" && !linkedSet[*studentID] {
+			return nil, NewGuardError(http.StatusForbidden, "FORBIDDEN", "无权访问未绑定的学生会话数据。")
+		}
+		sid := *studentID
+		return &sid, nil
+	}
+
+	t.Run("child A session with child B studentId returns 409 SESSION_STUDENT_SCOPE_CONFLICT", func(t *testing.T) {
+		_, err := resolveSessionStudentScopeWith(context.Background(), parentUser, &childA, &childB, verifyMock)
+		if err == nil {
+			t.Fatalf("expected 409 conflict error when switching child on existing session")
+		}
+		status, code, _ := ExtractErrorInfo(err)
+		if status != http.StatusConflict || code != "SESSION_STUDENT_SCOPE_CONFLICT" {
+			t.Fatalf("expected 409 SESSION_STUDENT_SCOPE_CONFLICT, got %d %s (%v)", status, code, err)
+		}
+	})
+
+	t.Run("same child continuation succeeds and re-verifies parent-child link", func(t *testing.T) {
+		before := verifyCalls
+		got, err := resolveSessionStudentScopeWith(context.Background(), parentUser, &childA, &childA, verifyMock)
+		if err != nil {
+			t.Fatalf("expected nil error for same child continuation, got %v", err)
+		}
+		if got == nil || *got != childA {
+			t.Fatalf("expected verified studentId=%s, got %v", childA, got)
+		}
+		if verifyCalls <= before {
+			t.Fatalf("expected verifyAccess to be re-invoked for parent bound session")
+		}
+	})
+
+	t.Run("parent bound session with revoked child link is rejected with 403", func(t *testing.T) {
+		_, err := resolveSessionStudentScopeWith(context.Background(), parentUser, &revokedChild, nil, verifyMock)
+		if err == nil {
+			t.Fatalf("expected 403 error for revoked parent-child binding")
+		}
+		status, code, _ := ExtractErrorInfo(err)
+		if status != http.StatusForbidden || code != "FORBIDDEN" {
+			t.Fatalf("expected 403 FORBIDDEN, got %d %s", status, code)
+		}
+	})
+
+	t.Run("unbound session validates requested studentId normally", func(t *testing.T) {
+		got, err := resolveSessionStudentScopeWith(context.Background(), parentUser, nil, &childB, verifyMock)
+		if err != nil {
+			t.Fatalf("expected nil error for unbound session with linked childB, got %v", err)
+		}
+		if got == nil || *got != childB {
+			t.Fatalf("expected verified studentId=%s, got %v", childB, got)
+		}
+	})
+
+	t.Run("non-parent role with empty studentId passes cleanly", func(t *testing.T) {
+		got, err := resolveSessionStudentScopeWith(context.Background(), teacherUser, nil, nil, verifyMock)
+		if err != nil {
+			t.Fatalf("expected nil error for teacher without studentId, got %v", err)
+		}
+		if got != nil {
+			t.Fatalf("expected nil studentId for teacher, got %v", *got)
+		}
+	})
+}
+
+func TestEnsureParentPendingActionStudentContext_MultiChildScopeConflict(t *testing.T) {
+	t.Parallel()
+
+	parentUser := &auth.AuthUser{
+		ID:       "usr_parent_multi",
+		Role:     "parent",
+		SchoolID: "sch_01",
+	}
+	annTool := acknowledgeParentAnnouncementTool()
+	execCtx := &ToolExecutionContext{User: parentUser}
+
+	// Both child A and child B are legitimately linked to the same parent.
+	multiChildLinkedCheck := func(_ context.Context, _ *ToolExecutionContext, studentID string) error {
+		if studentID == "stu_child_a" || studentID == "stu_child_b" {
+			return nil
+		}
+		return NewGuardError(http.StatusForbidden, "FORBIDDEN", "You are not linked to this student")
+	}
+
+	sessStudent := "stu_child_a"
+	_, err := ensureParentPendingActionStudentContextWith(
+		context.Background(),
+		parentUser,
+		&sessStudent,
+		annTool,
+		map[string]any{
+			"announcementId": "ann_01",
+			"studentId":      "stu_child_b",
+		},
+		execCtx,
+		multiChildLinkedCheck,
+	)
+	if err == nil {
+		t.Fatalf("expected 409 SESSION_STUDENT_SCOPE_CONFLICT when linked child B conflicts with child A session")
+	}
+	status, code, _ := ExtractErrorInfo(err)
+	if status != http.StatusConflict || code != "SESSION_STUDENT_SCOPE_CONFLICT" {
+		t.Fatalf("expected 409 SESSION_STUDENT_SCOPE_CONFLICT, got %d %s (%v)", status, code, err)
+	}
+}
+

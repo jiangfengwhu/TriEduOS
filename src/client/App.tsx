@@ -52,6 +52,10 @@ import { Paper } from "@/components/ui/paper";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Toaster, toast } from "@/components/ui/sonner";
 import { AppShell, type ShellNavItem } from "@/features/shell/AppShell";
+import {
+  AGENT_WORKSPACE_ACTION_EVENT,
+  type AgentWorkspaceActionEventDetail,
+} from "@/features/agent/InlineContextualAgentBar";
 
 const AuthScreen = lazy(() =>
   import("@/features/auth/AuthScreen").then((m) => ({ default: m.AuthScreen })),
@@ -327,6 +331,38 @@ function AppContent() {
   }, []);
 
   const navItems = useMemo(() => buildNavItems(role, unreadMessages), [role, unreadMessages]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleWorkspaceAction = (evt: Event) => {
+      const detail = (evt as CustomEvent<AgentWorkspaceActionEventDetail>).detail;
+      if (!detail || !detail.payload) return;
+      const rawTab = typeof detail.payload.tab === "string" ? detail.payload.tab.trim() : "";
+      if (!rawTab) return;
+
+      const normalizedTab =
+        role === "teacher" && rawTab === "grading"
+          ? "assignments"
+          : role === "student" && rawTab === "timetable"
+            ? "schedule"
+            : rawTab;
+
+      const matched = navItems.find((item) => item.id === normalizedTab);
+      if (matched) {
+        setActiveTab(matched.id);
+        const entityLabel =
+          typeof detail.payload.entityLabel === "string" && detail.payload.entityLabel.trim()
+            ? `（${detail.payload.entityLabel.trim()}）`
+            : "";
+        toast.info(`已切换至「${matched.label}」${entityLabel}`);
+      }
+    };
+
+    window.addEventListener(AGENT_WORKSPACE_ACTION_EVENT, handleWorkspaceAction);
+    return () => {
+      window.removeEventListener(AGENT_WORKSPACE_ACTION_EVENT, handleWorkspaceAction);
+    };
+  }, [navItems, role]);
 
   const handleUpgradeToAuth = useCallback(() => {
     void handleLogout();

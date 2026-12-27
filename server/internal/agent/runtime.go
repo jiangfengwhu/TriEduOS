@@ -1666,12 +1666,15 @@ func (s *RuntimeService) CreateRun(ctx context.Context, user *auth.AuthUser, in 
 		}
 	}
 
-	verifiedStudentID := session.StudentID
-	if verifiedStudentID == nil {
-		verifiedStudentID, err = s.verifyParentChildAccess(ctx, user, in.StudentID)
-		if err != nil {
-			return CreateRunResponse{}, err
-		}
+	verifiedStudentID, err := resolveSessionStudentScopeWith(
+		ctx,
+		user,
+		session.StudentID,
+		in.StudentID,
+		s.verifyParentChildAccess,
+	)
+	if err != nil {
+		return CreateRunResponse{}, err
 	}
 
 	runID := "agrun_" + ai.RandomHex(6)
@@ -3868,6 +3871,41 @@ func (s *RuntimeService) ensureParentPendingActionStudentContext(
 	)
 }
 
+// resolveSessionStudentScopeWith 校验并解析 CreateRun 复用会话时的学生作用域：
+// 当会话已绑定学生且请求携带不同的非空 studentId 时，直接返回 HTTP 409 作用域冲突错误；
+// 当家长角色复用已绑定学生的会话时，重新核验亲子绑定关系仍然有效。
+func resolveSessionStudentScopeWith(
+	ctx context.Context,
+	user *auth.AuthUser,
+	sessionStudentID *string,
+	requestedStudentID *string,
+	verifyAccess func(context.Context, *auth.AuthUser, *string) (*string, error),
+) (*string, error) {
+	boundSID := ""
+	if sessionStudentID != nil {
+		boundSID = strings.TrimSpace(*sessionStudentID)
+	}
+	reqSID := ""
+	if requestedStudentID != nil {
+		reqSID = strings.TrimSpace(*requestedStudentID)
+	}
+
+	if boundSID != "" {
+		if reqSID != "" && reqSID != boundSID {
+			return nil, apierror.Conflict(
+				"SESSION_STUDENT_SCOPE_CONFLICT",
+				"当前助教会话已绑定其他学生，请开启新会话后再向当前学生发起提问。",
+			)
+		}
+		if user != nil && user.Role == "parent" {
+			return verifyAccess(ctx, user, &boundSID)
+		}
+		return &boundSID, nil
+	}
+
+	return verifyAccess(ctx, user, requestedStudentID)
+}
+
 func ensureParentPendingActionStudentContextWith(
 	ctx context.Context,
 	user *auth.AuthUser,
@@ -3882,23 +3920,31 @@ func ensureParentPendingActionStudentContextWith(
 	if user == nil || user.Role != "parent" {
 		return cloned, nil
 	}
+	boundSessionSID := ""
+	if sessionStudentID != nil {
+		boundSessionSID = strings.TrimSpace(*sessionStudentID)
+	}
 	sid := strArg(cloned, "studentId")
-	if sid == "" && sessionStudentID != nil {
-		if trimmed := strings.TrimSpace(*sessionStudentID); trimmed != "" {
-			sid = trimmed
-			canStoreStudentID := toolDef == nil ||
-				len(toolDef.InputSchema.Properties) == 0 ||
-				toolDef.InputSchema.Properties["studentId"] != nil ||
-				toolDef.InputSchema.AdditionalProperties == nil ||
-				*toolDef.InputSchema.AdditionalProperties
-			if canStoreStudentID {
-				cloned["studentId"] = sid
-			}
+	if sid == "" && boundSessionSID != "" {
+		sid = boundSessionSID
+		canStoreStudentID := toolDef == nil ||
+			len(toolDef.InputSchema.Properties) == 0 ||
+			toolDef.InputSchema.Properties["studentId"] != nil ||
+			toolDef.InputSchema.AdditionalProperties == nil ||
+			*toolDef.InputSchema.AdditionalProperties
+		if canStoreStudentID {
+			cloned["studentId"] = sid
 		}
 	}
 	if sid != "" {
 		if err := checkLinked(ctx, execCtx, sid); err != nil {
 			return nil, err
+		}
+		if boundSessionSID != "" && sid != boundSessionSID {
+			return nil, apierror.Conflict(
+				"SESSION_STUDENT_SCOPE_CONFLICT",
+				"待确认操作指定的学生与当前会话绑定的学生不一致，已拒绝跨子女操作。",
+			)
 		}
 	}
 	return cloned, nil
