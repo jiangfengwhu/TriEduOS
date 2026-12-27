@@ -2106,3 +2106,103 @@ func (r *ClassRepository) ListClassStudentsForExport(ctx context.Context, classI
 	return out, rows.Err()
 }
 
+// ResetClassStudentPasswordResult captures non-sensitive metadata returned after a teacher
+// resets a student's login password within a managed class.
+type ResetClassStudentPasswordResult struct {
+	StudentID        string
+	DisplayName      string
+	DisplayNameEn    string
+	Email            string
+	StudentNo        string
+	PreviousStatus   string
+	AccountActivated bool
+}
+
+var ErrStudentNotInClassOrSchool = errors.New("student not enrolled in target class or school")
+
+// ResetClassStudentPassword atomically updates (or inserts) a student's password credentials,
+// activates unclaimed accounts so email-less students can log in immediately, and revokes
+// all active sessions for that student. Enforces class enrollment and same-school isolation.
+func (r *ClassRepository) ResetClassStudentPassword(
+	ctx context.Context,
+	schoolID, classID, studentID string,
+	cred auth.PasswordHashResult,
+	now time.Time,
+) (*ResetClassStudentPasswordResult, error) {
+	var out ResetClassStudentPasswordResult
+	err := WithTx(ctx, r.pool, func(tx pgx.Tx) error {
+		err := tx.QueryRow(
+			ctx,
+			`SELECT u.id, u.display_name, u.display_name_en, u.email,
+			        COALESCE(rp.student_no, ''), u.status
+			 FROM class_enrollments ce
+			 JOIN grades_classes gc ON gc.id = ce.class_id
+			 JOIN users u ON u.id = ce.student_user_id
+			 LEFT JOIN role_profiles rp ON rp.user_id = u.id
+			 WHERE ce.class_id = $1
+			   AND ce.student_user_id = $2
+			   AND gc.school_id = $3
+			   AND u.school_id = $3
+			   AND u.role = 'student'
+			 LIMIT 1
+			 FOR UPDATE OF u`,
+			classID, studentID, schoolID,
+		).Scan(
+			&out.StudentID,
+			&out.DisplayName,
+			&out.DisplayNameEn,
+			&out.Email,
+			&out.StudentNo,
+			&out.PreviousStatus,
+		)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrStudentNotInClassOrSchool
+		}
+		if err != nil {
+			return err
+		}
+
+		nowUTC := now.UTC()
+		if out.PreviousStatus == "unclaimed" {
+			if _, err := tx.Exec(
+				ctx,
+				`UPDATE users
+				 SET status = 'active',
+				     claimed_at = COALESCE(claimed_at, $2),
+				     updated_at = $2
+				 WHERE id = $1`,
+				studentID, nowUTC,
+			); err != nil {
+				return err
+			}
+			out.AccountActivated = true
+		}
+
+		if _, err := tx.Exec(
+			ctx,
+			`INSERT INTO user_credentials (user_id, password_hash, password_salt, iterations, updated_at)
+			 VALUES ($1, $2, $3, $4, $5)
+			 ON CONFLICT (user_id) DO UPDATE SET
+			   password_hash = EXCLUDED.password_hash,
+			   password_salt = EXCLUDED.password_salt,
+			   iterations = EXCLUDED.iterations,
+			   updated_at = EXCLUDED.updated_at`,
+			studentID, cred.Hash, cred.Salt, cred.Iterations, nowUTC,
+		); err != nil {
+			return err
+		}
+
+		_, err = tx.Exec(
+			ctx,
+			`UPDATE user_sessions SET revoked_at = $1 WHERE user_id = $2 AND revoked_at IS NULL`,
+			nowUTC, studentID,
+		)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+

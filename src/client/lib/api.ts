@@ -158,6 +158,7 @@ import type {
   StudentChapterProgressItem,
   StudentHubResponse,
   StudentPasswordResetTokenResponse,
+  ResetClassStudentPasswordResponse,
   StudentPracticeSession,
   StudentProfile360Response,
   StudentProgressResponse,
@@ -802,9 +803,13 @@ export function claimStudentAccount(payload: {
 }
 
 export function loginAccount(payload: {
-  email: string;
+  email?: string;
   phone?: string;
   identifier?: string;
+  studentNo?: string;
+  classCode?: string;
+  joinCode?: string;
+  schoolCode?: string;
   password: string;
 }): Promise<AuthSessionResponse> {
   return requestJson<AuthSessionResponse>("/auth/login", {
@@ -879,6 +884,20 @@ export function issueStudentPasswordResetToken(
   return requestJson<StudentPasswordResetTokenResponse>(
     `/auth/admin/students/${encodeURIComponent(studentId)}/reset-token`,
     { method: "POST" },
+  );
+}
+
+export function resetClassStudentPassword(
+  classId: string,
+  studentId: string,
+  payload?: { newPassword?: string },
+): Promise<ResetClassStudentPasswordResponse> {
+  return requestJson<ResetClassStudentPasswordResponse>(
+    `/classes/${encodeURIComponent(classId)}/students/${encodeURIComponent(studentId)}/reset-password`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload ?? {}),
+    },
   );
 }
 

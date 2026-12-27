@@ -1,8 +1,15 @@
 import { useState, type SyntheticEvent } from "react";
-import { BookOpen, Eye, GraduationCap, HeartHandshake, LogIn, Moon, Sparkles, Sun, UserPlus } from "lucide-react";
+import { BookOpen, Eye, GraduationCap, HeartHandshake, IdCard, KeyRound, LogIn, Moon, Sparkles, Sun, UserPlus } from "lucide-react";
 import type { AuthUser, WorkspaceRole } from "@shared/types";
-import { loginAccount, loginDemoAccount, registerAccount, startSandboxTour } from "@/api";
-import { useTheme } from "@/core";
+import {
+  claimStudentAccount,
+  getLocalizedErrorInfo,
+  loginAccount,
+  loginDemoAccount,
+  registerAccount,
+  startSandboxTour,
+} from "@/api";
+import { useI18n, useTheme } from "@/core";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Button } from "@/components/ui/button";
@@ -62,34 +69,118 @@ const ROLE_HIGHLIGHTS: Array<{
 
 export function AuthScreen({ onAuthenticated, initialNotice }: AuthScreenProps) {
   const { theme, setTheme } = useTheme();
-  const [authTab, setAuthTab] = useState<"login" | "register">("login");
+  const { t, locale } = useI18n();
+  const [authTab, setAuthTab] = useState<"login" | "claim" | "register">("login");
+  const [loginMode, setLoginMode] = useState<"standard" | "studentNo">("standard");
   const [identifier, setIdentifier] = useState("");
+  const [classCode, setClassCode] = useState("");
+  const [showOptionalClassCode, setShowOptionalClassCode] = useState(false);
   const [password, setPassword] = useState("");
   const [registerRole, setRegisterRole] = useState<"student" | "parent">("student");
   const [displayName, setDisplayName] = useState("");
   const [registerEmail, setRegisterEmail] = useState("");
   const [registerPassword, setRegisterPassword] = useState("");
+  // Student Claim state
+  const [claimCode, setClaimCode] = useState("");
+  const [claimName, setClaimName] = useState("");
+  const [claimStudentNo, setClaimStudentNo] = useState("");
+  const [claimPassword, setClaimPassword] = useState("");
+  const [claimOptionalEmail, setClaimOptionalEmail] = useState("");
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorCode, setErrorCode] = useState<string | null>(null);
 
   const isBusy = busyKey !== null;
 
+  function switchToStudentNoLogin(prefillStudentNo?: string, prefillClassCode?: string) {
+    setAuthTab("login");
+    setLoginMode("studentNo");
+    if (prefillStudentNo !== undefined) {
+      setIdentifier(prefillStudentNo);
+    }
+    if (prefillClassCode !== undefined) {
+      setClassCode(prefillClassCode);
+    }
+    setShowOptionalClassCode(true);
+    setErrorMsg(null);
+    setErrorCode(null);
+  }
+
   async function handleLoginSubmit(event: SyntheticEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!identifier.trim() || !password) {
-      setErrorMsg("请输入邮箱或手机号以及登录密码。");
+    const trimmedIdentifier = identifier.trim();
+    const trimmedClassCode = classCode.trim().toUpperCase();
+    if (!trimmedIdentifier || !password) {
+      setErrorMsg(
+        loginMode === "studentNo"
+          ? "请输入学号与登录密码。"
+          : "请输入邮箱、手机号或学号以及登录密码。",
+      );
+      setErrorCode("MISSING_CREDENTIALS");
       return;
     }
     setErrorMsg(null);
+    setErrorCode(null);
     setBusyKey("login");
     try {
-      const res = await loginAccount({
-        email: identifier.trim(),
-        password,
+      const res = await loginAccount(
+        loginMode === "studentNo" || trimmedClassCode
+          ? {
+              identifier: trimmedIdentifier,
+              studentNo: trimmedIdentifier,
+              classCode: trimmedClassCode || undefined,
+              password,
+            }
+          : {
+              email: trimmedIdentifier,
+              identifier: trimmedIdentifier,
+              password,
+            },
+      );
+      onAuthenticated(res.user);
+    } catch (err) {
+      const info = getLocalizedErrorInfo(err, t, "登录失败，请检查账号或密码。");
+      setErrorCode(info.code ?? null);
+      if (info.code === "AMBIGUOUS_STUDENT_NO") {
+        setShowOptionalClassCode(true);
+        setErrorMsg(t.auth.ambiguousStudentNoHint);
+      } else {
+        setErrorMsg(info.message);
+      }
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleClaimSubmit(event: SyntheticEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const trimmedCode = claimCode.trim().toUpperCase();
+    const trimmedName = claimName.trim();
+    const trimmedStudentNo = claimStudentNo.trim();
+    if (!trimmedCode || !trimmedName || !trimmedStudentNo || claimPassword.length < 8) {
+      setErrorMsg("请填写班级码/学校码、姓名、学号及至少 8 位登录密码。");
+      setErrorCode("VALIDATION_ERROR");
+      return;
+    }
+    setErrorMsg(null);
+    setErrorCode(null);
+    setBusyKey("claim");
+    try {
+      const isClassJoinCode = trimmedCode.startsWith("CLS-") || trimmedCode.startsWith("CLS");
+      const res = await claimStudentAccount({
+        joinCode: isClassJoinCode ? trimmedCode : undefined,
+        schoolCode: isClassJoinCode ? undefined : trimmedCode,
+        displayName: trimmedName,
+        studentNo: trimmedStudentNo,
+        password: claimPassword,
+        email: claimOptionalEmail.trim() || undefined,
+        preferredLocale: locale,
       });
       onAuthenticated(res.user);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "登录失败，请检查账号或密码。");
+      const info = getLocalizedErrorInfo(err, t, "认领失败，请核对班级码、姓名与学号。");
+      setErrorCode(info.code ?? null);
+      setErrorMsg(info.message);
     } finally {
       setBusyKey(null);
     }
@@ -97,11 +188,13 @@ export function AuthScreen({ onAuthenticated, initialNotice }: AuthScreenProps) 
 
   async function handleRegisterSubmit(event: SyntheticEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!displayName.trim() || !registerEmail.trim() || registerPassword.length < 6) {
-      setErrorMsg("请填写姓名、有效邮箱及至少 6 位密码。");
+    if (!displayName.trim() || !registerEmail.trim() || registerPassword.length < 8) {
+      setErrorMsg("请填写姓名、有效邮箱及至少 8 位密码。");
+      setErrorCode("VALIDATION_ERROR");
       return;
     }
     setErrorMsg(null);
+    setErrorCode(null);
     setBusyKey("register");
     try {
       const res = await registerAccount({
@@ -112,7 +205,9 @@ export function AuthScreen({ onAuthenticated, initialNotice }: AuthScreenProps) 
       });
       onAuthenticated(res.user);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "注册失败，请稍后重试。");
+      const info = getLocalizedErrorInfo(err, t, "注册失败，请稍后重试。");
+      setErrorCode(info.code ?? null);
+      setErrorMsg(info.message);
     } finally {
       setBusyKey(null);
     }
@@ -342,47 +437,143 @@ export function AuthScreen({ onAuthenticated, initialNotice }: AuthScreenProps) 
               ) : null}
 
               {errorMsg ? (
-                <Alert variant="destructive" className="mb-4">
+                <Alert variant="destructive" className="mb-4" data-testid="auth-error-alert">
                   <AlertTitle>操作未完成</AlertTitle>
-                  <AlertDescription>{errorMsg}</AlertDescription>
+                  <AlertDescription className="space-y-2">
+                    <p>{errorMsg}</p>
+                    {errorCode === "STUDENT_ALREADY_CLAIMED" ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        data-testid="auth-already-claimed-login-btn"
+                        onClick={() => switchToStudentNoLogin(claimStudentNo.trim(), claimCode.trim().toUpperCase())}
+                      >
+                        <KeyRound className="size-3.5" />
+                        <span>{t.auth.alreadyClaimedLoginCta}</span>
+                      </Button>
+                    ) : null}
+                  </AlertDescription>
                 </Alert>
               ) : null}
 
               <Tabs
                 value={authTab}
                 onValueChange={(v) => {
-                  setAuthTab(v as "login" | "register");
+                  setAuthTab(v as "login" | "claim" | "register");
                   setErrorMsg(null);
+                  setErrorCode(null);
                 }}
               >
                 <TabsList className="mb-5 w-full">
-                  <TabsTrigger value="login" className="flex-1">
+                  <TabsTrigger value="login" className="flex-1" data-testid="auth-tab-login">
                     <LogIn className="size-4" />
                     <span>账号登录</span>
                   </TabsTrigger>
-                  <TabsTrigger value="register" className="flex-1">
+                  <TabsTrigger value="claim" className="flex-1" data-testid="auth-tab-claim">
+                    <IdCard className="size-4" />
+                    <span>{t.auth.claimStudentTab}</span>
+                  </TabsTrigger>
+                  <TabsTrigger value="register" className="flex-1" data-testid="auth-tab-register">
                     <UserPlus className="size-4" />
                     <span>新用户注册</span>
                   </TabsTrigger>
                 </TabsList>
 
                 <TabsContent value="login">
+                  <div className="mb-4 grid grid-cols-2 gap-2" role="group" aria-label="登录方式切换">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={loginMode === "standard" ? "secondary" : "outline"}
+                      data-testid="auth-login-mode-standard"
+                      disabled={isBusy}
+                      onClick={() => {
+                        setLoginMode("standard");
+                        setErrorMsg(null);
+                        setErrorCode(null);
+                      }}
+                    >
+                      <LogIn className="size-3.5" />
+                      <span>{t.auth.standardLoginTab}</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={loginMode === "studentNo" ? "secondary" : "outline"}
+                      data-testid="auth-login-mode-student-no"
+                      disabled={isBusy}
+                      onClick={() => {
+                        setLoginMode("studentNo");
+                        setShowOptionalClassCode(true);
+                        setErrorMsg(null);
+                        setErrorCode(null);
+                      }}
+                    >
+                      <IdCard className="size-3.5" />
+                      <span>{t.auth.studentNoLoginTab}</span>
+                    </Button>
+                  </div>
+
                   <form className="flex flex-col gap-4" onSubmit={(e) => void handleLoginSubmit(e)}>
                     <div className="flex flex-col gap-1.5">
-                      <Label htmlFor="auth-login-email">邮箱或手机号</Label>
+                      <Label htmlFor="auth-login-email">
+                        {loginMode === "studentNo" ? t.auth.studentNoLabel : t.auth.identifierAllLabel}
+                      </Label>
                       <Input
                         id="auth-login-email"
                         name="identifier"
                         type="text"
                         autoComplete="username"
                         data-testid="auth-login-identifier-input"
-                        placeholder="例如：teacher@school.edu.cn"
+                        placeholder={
+                          loginMode === "studentNo"
+                            ? t.auth.studentNoPlaceholder
+                            : t.auth.identifierAllPlaceholder
+                        }
                         value={identifier}
                         onChange={(e) => setIdentifier(e.target.value)}
                         disabled={isBusy}
                         required
                       />
                     </div>
+
+                    {loginMode === "studentNo" || showOptionalClassCode ? (
+                      <div className="flex flex-col gap-1.5">
+                        <Label htmlFor="auth-login-class-code">
+                          {loginMode === "studentNo"
+                            ? t.auth.classCodeForLoginLabel
+                            : t.auth.optionalClassOrSchoolCodeLabel}
+                        </Label>
+                        <Input
+                          id="auth-login-class-code"
+                          name="classCode"
+                          type="text"
+                          data-testid="auth-login-class-code-input"
+                          placeholder={
+                            loginMode === "studentNo"
+                              ? t.auth.classCodeForLoginPlaceholder
+                              : t.auth.optionalClassOrSchoolCodePlaceholder
+                          }
+                          value={classCode}
+                          onChange={(e) => setClassCode(e.target.value.toUpperCase())}
+                          disabled={isBusy}
+                          required={loginMode === "studentNo" || errorCode === "AMBIGUOUS_STUDENT_NO"}
+                        />
+                      </div>
+                    ) : (
+                      <div className="flex items-center justify-between text-xs text-ink-muted">
+                        <span>支持邮箱、11位手机号、学号或「学校码:学号」登录</span>
+                        <button
+                          type="button"
+                          className="font-medium text-ink-you underline underline-offset-2"
+                          data-testid="auth-toggle-optional-class-code"
+                          onClick={() => setShowOptionalClassCode(true)}
+                        >
+                          填写班级码
+                        </button>
+                      </div>
+                    )}
 
                     <div className="flex flex-col gap-1.5">
                       <Label htmlFor="auth-login-password">密码</Label>
@@ -408,6 +599,99 @@ export function AuthScreen({ onAuthenticated, initialNotice }: AuthScreenProps) 
                     >
                       <LogIn className="size-4" />
                       <span>{busyKey === "login" ? "正在打开工作台..." : "登录工作台"}</span>
+                    </Button>
+                  </form>
+                </TabsContent>
+
+                <TabsContent value="claim">
+                  <form className="flex flex-col gap-3.5" onSubmit={(e) => void handleClaimSubmit(e)}>
+                    <p className="text-xs leading-relaxed text-ink-muted">
+                      {t.auth.claimStudentSubtitle}
+                    </p>
+                    <div className="flex flex-col gap-1.5">
+                      <Label htmlFor="auth-claim-code">{t.auth.claimCodeLabel}</Label>
+                      <Input
+                        id="auth-claim-code"
+                        name="claimCode"
+                        type="text"
+                        data-testid="auth-claim-code-input"
+                        placeholder={t.auth.claimCodePlaceholder}
+                        value={claimCode}
+                        onChange={(e) => setClaimCode(e.target.value.toUpperCase())}
+                        disabled={isBusy}
+                        required
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div className="flex flex-col gap-1.5">
+                        <Label htmlFor="auth-claim-name">学生姓名</Label>
+                        <Input
+                          id="auth-claim-name"
+                          name="claimName"
+                          type="text"
+                          data-testid="auth-claim-name-input"
+                          placeholder="请输入花名册姓名"
+                          value={claimName}
+                          onChange={(e) => setClaimName(e.target.value)}
+                          disabled={isBusy}
+                          required
+                        />
+                      </div>
+                      <div className="flex flex-col gap-1.5">
+                        <Label htmlFor="auth-claim-student-no">{t.auth.claimStudentNoLabel}</Label>
+                        <Input
+                          id="auth-claim-student-no"
+                          name="claimStudentNo"
+                          type="text"
+                          data-testid="auth-claim-student-no-input"
+                          placeholder={t.auth.claimStudentNoPlaceholder}
+                          value={claimStudentNo}
+                          onChange={(e) => setClaimStudentNo(e.target.value)}
+                          disabled={isBusy}
+                          required
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col gap-1.5">
+                      <Label htmlFor="auth-claim-password">设置登录密码（至少 8 位）</Label>
+                      <Input
+                        id="auth-claim-password"
+                        name="claimPassword"
+                        type="password"
+                        autoComplete="new-password"
+                        data-testid="auth-claim-password-input"
+                        placeholder="请设置登录密码（至少 8 位）"
+                        value={claimPassword}
+                        onChange={(e) => setClaimPassword(e.target.value)}
+                        disabled={isBusy}
+                        minLength={8}
+                        required
+                      />
+                    </div>
+
+                    <div className="flex flex-col gap-1.5">
+                      <Label htmlFor="auth-claim-email">{t.auth.claimOptionalEmailLabel}</Label>
+                      <Input
+                        id="auth-claim-email"
+                        name="claimEmail"
+                        type="email"
+                        placeholder="可留空，后续可用学号 + 班级码登录"
+                        value={claimOptionalEmail}
+                        onChange={(e) => setClaimOptionalEmail(e.target.value)}
+                        disabled={isBusy}
+                      />
+                    </div>
+
+                    <Button
+                      type="submit"
+                      data-testid="auth-claim-submit"
+                      className="mt-1 w-full"
+                      disabled={isBusy}
+                    >
+                      <IdCard className="size-4" />
+                      <span>{busyKey === "claim" ? t.auth.claimingButton : t.auth.claimSubmitButton}</span>
                     </Button>
                   </form>
                 </TabsContent>

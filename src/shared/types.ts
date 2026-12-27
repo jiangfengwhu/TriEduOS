@@ -339,6 +339,17 @@ export interface StudentPasswordResetTokenResponse {
   expiresInMinutes: number;
 }
 
+export interface ResetClassStudentPasswordResponse {
+  studentId: string;
+  classId: string;
+  displayName: string;
+  displayNameEn: string;
+  studentNo?: string;
+  temporaryPassword: string;
+  accountActivated: boolean;
+  resetAt: string;
+}
+
 export type SubmissionStatus = "pending" | "submitted" | "graded" | "late" | "returned" | "excused";
 
 export interface ClassInviteCodeInfo {

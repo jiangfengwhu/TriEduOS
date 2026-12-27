@@ -3,9 +3,12 @@ package service
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/csv"
 	"errors"
 	"fmt"
+	"log/slog"
+	"math/big"
 	"strconv"
 	"strings"
 	"time"
@@ -15,22 +18,38 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 )
 
+type classStudentPasswordStore interface {
+	IsTeacherOfClass(ctx context.Context, user *auth.AuthUser, classID string) (bool, error)
+	ResetClassStudentPassword(ctx context.Context, schoolID, classID, studentID string, cred auth.PasswordHashResult, now time.Time) (*repository.ResetClassStudentPasswordResult, error)
+	InsertRosterAuditLog(ctx context.Context, schoolID, classID, actorID string, targetStudentID *string, action string, details map[string]any)
+}
+
 // ClassService handles class CRUD, invite codes, student enrollment,
 // class roster management, batch CSV email import, and roster audit logs.
 type ClassService struct {
-	classRepo *repository.ClassRepository
-	auditSvc  *AuditService
-	now       func() time.Time
+	classRepo           *repository.ClassRepository
+	studentPasswordRepo classStudentPasswordStore
+	auditSvc            *AuditService
+	now                 func() time.Time
 }
 
 func (s *ClassService) SetAuditService(auditSvc *AuditService) {
 	s.auditSvc = auditSvc
 }
 
+func (s *ClassService) SetStudentPasswordStore(store classStudentPasswordStore) {
+	s.studentPasswordRepo = store
+}
+
 func NewClassService(classRepo *repository.ClassRepository) *ClassService {
+	var pwStore classStudentPasswordStore
+	if classRepo != nil {
+		pwStore = classRepo
+	}
 	return &ClassService{
-		classRepo: classRepo,
-		now:       func() time.Time { return time.Now().UTC() },
+		classRepo:           classRepo,
+		studentPasswordRepo: pwStore,
+		now:                 func() time.Time { return time.Now().UTC() },
 	}
 }
 
@@ -1492,4 +1511,157 @@ func (s *ClassService) ExportClassStudentsCSV(ctx context.Context, user *auth.Au
 	}
 	filename := fmt.Sprintf("%s-roster.csv", safeName)
 	return filename, data, nil
+}
+
+// ResetClassStudentPasswordInput allows a teacher/admin to either specify a new password (>=8 chars)
+// or omit it to auto-generate a readable temporary password for an email-less student.
+type ResetClassStudentPasswordInput struct {
+	NewPassword string `json:"newPassword,omitempty"`
+}
+
+// ResetClassStudentPasswordResponse returns the one-time temporary password and student metadata
+// so the teacher can hand it to the student or print it on an account login card.
+type ResetClassStudentPasswordResponse struct {
+	StudentID         string `json:"studentId"`
+	ClassID           string `json:"classId"`
+	DisplayName       string `json:"displayName"`
+	DisplayNameEn     string `json:"displayNameEn"`
+	StudentNo         string `json:"studentNo,omitempty"`
+	TemporaryPassword string `json:"temporaryPassword"`
+	AccountActivated  bool   `json:"accountActivated"`
+	ResetAt           string `json:"resetAt"`
+}
+
+const readableTempPasswordAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789"
+
+func generateReadableTempPassword(length int) (string, error) {
+	if length < 8 {
+		length = 8
+	}
+	maxIdx := big.NewInt(int64(len(readableTempPasswordAlphabet)))
+	out := make([]byte, length)
+	for i := 0; i < length; i++ {
+		n, err := rand.Int(rand.Reader, maxIdx)
+		if err != nil {
+			return "", err
+		}
+		out[i] = readableTempPasswordAlphabet[n.Int64()]
+	}
+	return string(out), nil
+}
+
+// ResetClassStudentPassword lets a teacher managing the target class (or same-school admin)
+// directly reset a student's login password — essential for K12 email-less students who cannot
+// receive password reset emails.
+func (s *ClassService) ResetClassStudentPassword(
+	ctx context.Context,
+	actor *auth.AuthUser,
+	classID, studentID string,
+	input ResetClassStudentPasswordInput,
+) (*ResetClassStudentPasswordResponse, error) {
+	if actor == nil || (actor.Role != "teacher" && actor.Role != "admin") {
+		return nil, apierror.Forbidden("FORBIDDEN", "Only teachers and school administrators can reset student passwords")
+	}
+	classID = strings.TrimSpace(classID)
+	studentID = strings.TrimSpace(studentID)
+	if classID == "" {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "classId is required")
+	}
+	if studentID == "" {
+		return nil, apierror.BadRequest("MISSING_STUDENT_ID", "studentId is required")
+	}
+	if auth.IsDemoUserID(studentID) {
+		return nil, apierror.Forbidden("DEMO_ACCOUNT_RESTRICTED", "Demo accounts cannot reset passwords")
+	}
+
+	store := s.studentPasswordRepo
+	if store == nil && s.classRepo != nil {
+		store = s.classRepo
+	}
+	if store == nil {
+		return nil, apierror.Internal("Class student password store unavailable")
+	}
+
+	owns, err := store.IsTeacherOfClass(ctx, actor, classID)
+	if err != nil {
+		return nil, err
+	}
+	if !owns {
+		return nil, apierror.Forbidden("FORBIDDEN", "You do not manage this class")
+	}
+
+	newPassword := strings.TrimSpace(input.NewPassword)
+	if newPassword == "" {
+		generated, genErr := generateReadableTempPassword(8)
+		if genErr != nil {
+			return nil, genErr
+		}
+		newPassword = generated
+	} else if len(newPassword) < 8 {
+		return nil, apierror.BadRequest("WEAK_PASSWORD", "Password must be at least 8 characters long")
+	}
+
+	cred, err := auth.HashPassword(newPassword)
+	if err != nil {
+		return nil, err
+	}
+
+	now := s.now()
+	res, err := store.ResetClassStudentPassword(ctx, actor.SchoolID, classID, studentID, cred, now)
+	if err != nil {
+		if errors.Is(err, repository.ErrStudentNotInClassOrSchool) {
+			return nil, apierror.NotFound("STUDENT_NOT_IN_CLASS", "Student is not enrolled in this class")
+		}
+		return nil, err
+	}
+
+	target := studentID
+	store.InsertRosterAuditLog(ctx, actor.SchoolID, classID, actor.ID, &target, "student_password_reset", map[string]any{
+		"studentNoMasked":  MaskStudentNoForLog(res.StudentNo),
+		"accountActivated": res.AccountActivated,
+	})
+	slog.Default().LogAttrs(ctx, slog.LevelInfo, "class_student_password_reset",
+		slog.String("actor_id", actor.ID),
+		slog.String("actor_role", actor.Role),
+		slog.String("school_id", actor.SchoolID),
+		slog.String("class_id", classID),
+		slog.String("student_id", studentID),
+		slog.String("student_no_masked", MaskStudentNoForLog(res.StudentNo)),
+		slog.Bool("account_activated", res.AccountActivated),
+	)
+	if s.auditSvc != nil {
+		if err := s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:     actor.SchoolID,
+			ActorID:      actor.ID,
+			ActorRole:    actor.Role,
+			Action:       "class_roster.student_password_reset",
+			ResourceType: "user_account",
+			ResourceID:   studentID,
+			BeforeSnapshot: map[string]any{
+				"classId":        classID,
+				"studentId":      studentID,
+				"previousStatus": res.PreviousStatus,
+			},
+			AfterSnapshot: map[string]any{
+				"classId":          classID,
+				"studentId":        studentID,
+				"studentNoMasked":  MaskStudentNoForLog(res.StudentNo),
+				"accountActivated": res.AccountActivated,
+				"resetAt":          repository.FormatISO(now),
+			},
+		}); err != nil {
+			return nil, err
+		}
+	}
+
+	return &ResetClassStudentPasswordResponse{
+		StudentID:         res.StudentID,
+		ClassID:           classID,
+		DisplayName:       res.DisplayName,
+		DisplayNameEn:     res.DisplayNameEn,
+		StudentNo:         res.StudentNo,
+		TemporaryPassword: newPassword,
+		AccountActivated:  res.AccountActivated,
+		ResetAt:           repository.FormatISO(now),
+	}, nil
 }
