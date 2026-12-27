@@ -324,8 +324,22 @@ describe("Phase 1: Shared @assistant-ui/react AIThreadSurface", () => {
     expect(threadSrc).toContain("ComposerPrimitive.Root");
 
     const inlineBarSrc = readSrc("src/client/components/agent/InlineContextualAgentBar.tsx");
-    expect(inlineBarSrc).toContain("useAgentExternalStoreRuntime");
-    expect(inlineBarSrc).toContain("AIThreadSurface");
+    expect(inlineBarSrc).toContain('import("./InlineContextualAgentExpandedThread")');
+    expect(inlineBarSrc).not.toContain("@assistant-ui");
+    expect(inlineBarSrc).not.toContain("AIThreadSurface");
+    expect(inlineBarSrc).not.toContain("useAgentExternalStoreRuntime");
+    expect(inlineBarSrc).not.toContain("useOptionalGlobalAgentStream");
+    expect(inlineBarSrc).not.toContain("AgentHitlActionCard");
+    expect(inlineBarSrc).not.toContain("AgentResultCardView");
+    expect(inlineBarSrc).not.toContain("AgentExecutionTrace");
+    expect(inlineBarSrc).not.toContain("RichContentRenderer");
+
+    const expandedThreadSrc = readSrc(
+      "src/client/components/agent/InlineContextualAgentExpandedThread.tsx",
+    );
+    expect(expandedThreadSrc).toContain("useAgentExternalStoreRuntime");
+    expect(expandedThreadSrc).toContain("AIThreadSurface");
+    expect(expandedThreadSrc).toContain("useOptionalGlobalAgentStream");
 
     const tutorSrc = readSrc("src/client/components/student/SocraticTutorPanel.tsx");
     expect(tutorSrc).toContain("useTutorExternalStoreRuntime");
