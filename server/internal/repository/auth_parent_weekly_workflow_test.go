@@ -92,8 +92,8 @@ func TestAuthRepo_DefaultParentWeeklyWorkflowOnLinkAndBackfill_PG(t *testing.T) 
 	}
 	now := time.Now().UTC()
 	if _, err := pool.Exec(ctx, `
-		INSERT INTO parent_link_codes (id, student_user_id, code, is_used, max_uses, use_count, expires_at, created_at)
-		VALUES ($1, $2, $3, 0, 5, 0, $4, $5)`,
+		INSERT INTO parent_link_codes (id, student_user_id, code, created_by, is_used, max_uses, use_count, expires_at, created_at)
+		VALUES ($1, $2, $3, $2, 0, 5, 0, $4, $5)`,
 		codeID, studentID, "CODE"+suffix[len(suffix)-6:], now.Add(24*time.Hour), now,
 	); err != nil {
 		t.Fatalf("insert parent_link_codes: %v", err)
