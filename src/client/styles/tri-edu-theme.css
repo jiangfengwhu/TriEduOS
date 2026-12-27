@@ -97,3 +97,11 @@
   --sidebar-border: var(--ll-pad-rule);
   --sidebar-ring: var(--ll-focus);
 }
+
+/* Dedicated white paper surface exclusively for PDF textbook page rendering */
+.pdf-page-surface {
+  background-color: #ffffff;
+  color: #1c1917;
+  box-shadow: 0 2px 10px rgb(0 0 0 / 0.14);
+}
+
