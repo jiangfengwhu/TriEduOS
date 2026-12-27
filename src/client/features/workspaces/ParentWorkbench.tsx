@@ -59,6 +59,36 @@ function ParentViewFallback() {
   );
 }
 
+export type ParentDataSlice = "hub" | "reports" | "leaveRequests" | "threads" | "unreadSummary";
+
+interface SliceLoadingState {
+  hub: boolean;
+  reports: boolean;
+  leaveRequests: boolean;
+  threads: boolean;
+}
+
+const INITIAL_SLICE_LOADING: SliceLoadingState = {
+  hub: false,
+  reports: false,
+  leaveRequests: false,
+  threads: false,
+};
+
+export function getRequiredSlicesForParentTab(tab: ParentTabId): readonly ParentDataSlice[] {
+  switch (tab) {
+    case "weekly-report":
+      return ["reports"];
+    case "timetable":
+      return ["hub", "leaveRequests"];
+    case "messages":
+      return ["threads", "unreadSummary"];
+    case "overview":
+    default:
+      return ["hub", "unreadSummary"];
+  }
+}
+
 export interface ParentWorkbenchProps {
   workspace: WorkspaceDashboardResponse | null;
   activeTab: string;
@@ -101,7 +131,7 @@ export function ParentWorkbench({
   const [linkDialogOpen, setLinkDialogOpen] = useState(false);
   const [unreadByChild, setUnreadByChild] = useState<Record<string, number>>({});
   const [dataStudentId, setDataStudentId] = useState<string>("");
-  const [loadingChildData, setLoadingChildData] = useState<boolean>(false);
+  const [loadingSlices, setLoadingSlices] = useState<SliceLoadingState>(INITIAL_SLICE_LOADING);
   const [hub, setHub] = useState<ParentChildHubResponse | null>(null);
   const [reports, setReports] = useState<ParentWeeklyReportWithChecklist[]>([]);
   const [leaveRequests, setLeaveRequests] = useState<LeaveRequest[]>([]);
@@ -115,6 +145,15 @@ export function ParentWorkbench({
   const activeStudentId = activeChild?.studentId ?? "";
   const requestSeqRef = useRef<number>(0);
   const activeStudentIdRef = useRef<string>(activeStudentId);
+  const sliceSeqRef = useRef<Record<ParentDataSlice, number>>({
+    hub: 0,
+    reports: 0,
+    leaveRequests: 0,
+    threads: 0,
+    unreadSummary: 0,
+  });
+  const loadedSlicesRef = useRef<Set<ParentDataSlice>>(new Set());
+  const inFlightSlicesRef = useRef<Set<ParentDataSlice>>(new Set());
 
   const isCurrentChildData = Boolean(activeStudentId) && dataStudentId === activeStudentId;
   const scopedHub = isCurrentChildData ? scopeParentHubForChild(hub, activeStudentId) : null;
@@ -134,106 +173,274 @@ export function ParentWorkbench({
     }
   }, [degradedFromTextbooks, onSelectTab]);
 
-  const loadChildData = useCallback(
-    async (studentId: string, options?: { resetBeforeLoad?: boolean }) => {
-      if (!studentId) return;
-      const resetBeforeLoad = options?.resetBeforeLoad ?? false;
-      const seq = ++requestSeqRef.current;
-      activeStudentIdRef.current = studentId;
-
-      if (resetBeforeLoad) {
-        setDataStudentId(studentId);
-        setHub(null);
-        setReports([]);
-        setLeaveRequests([]);
-        setTeachers([]);
-        setLoadingChildData(true);
-      }
-
-      const [hubRes, reportsRes, leaveRes, threadsRes, unreadRes] = await Promise.allSettled([
-        fetchParentChildHub(studentId),
-        listParentWeeklyReports(studentId),
-        fetchParentLeaveRequests(studentId),
-        fetchParentThreads(studentId),
-        fetchParentUnreadSummary(),
-      ]);
-
-      // 严格丢弃已过期或已切换子女的晚到异步响应，杜绝跨子女状态覆盖
-      if (seq !== requestSeqRef.current || studentId !== activeStudentIdRef.current) {
-        return;
-      }
-
-      setDataStudentId(studentId);
-
-      if (hubRes.status === "fulfilled") {
-        setHub(scopeParentHubForChild(hubRes.value, studentId));
-      } else if (resetBeforeLoad) {
-        setHub(null);
-      }
-
-      if (reportsRes.status === "fulfilled") {
-        setReports(reportsRes.value.reports ?? []);
-      } else if (resetBeforeLoad) {
-        setReports([]);
-      }
-
-      if (leaveRes.status === "fulfilled") {
-        setLeaveRequests(leaveRes.value.leaveRequests ?? []);
-      } else if (resetBeforeLoad) {
-        setLeaveRequests([]);
-      }
-
-      if (threadsRes.status === "fulfilled") {
-        setTeachers(threadsRes.value.teachers ?? []);
-      } else if (resetBeforeLoad) {
-        setTeachers([]);
-      }
-
-      if (unreadRes.status === "fulfilled") {
-        setUnreadByChild(unreadRes.value.unreadByChild ?? {});
-      }
-
-      setLoadingChildData(false);
-    },
+  const isStaleChildRequest = useCallback(
+    (seq: number, studentId: string): boolean =>
+      seq !== requestSeqRef.current || studentId !== activeStudentIdRef.current,
     [],
   );
 
+  const loadHub = useCallback(
+    async (studentId: string, options?: { background?: boolean }) => {
+      if (!studentId) return;
+      const background = options?.background ?? false;
+      const seq = requestSeqRef.current;
+      const sliceSeq = ++sliceSeqRef.current.hub;
+      inFlightSlicesRef.current.add("hub");
+
+      if (!background) {
+        setLoadingSlices((prev) => (prev.hub ? prev : { ...prev, hub: true }));
+      }
+
+      try {
+        const hubValue = await fetchParentChildHub(studentId);
+        // 严格丢弃已过期或已切换子女的晚到异步响应，杜绝跨子女状态覆盖
+        if (isStaleChildRequest(seq, studentId) || sliceSeq !== sliceSeqRef.current.hub) {
+          return;
+        }
+        setDataStudentId(studentId);
+        setHub(scopeParentHubForChild(hubValue, studentId));
+        loadedSlicesRef.current.add("hub");
+      } catch {
+        if (
+          !background &&
+          !isStaleChildRequest(seq, studentId) &&
+          sliceSeq === sliceSeqRef.current.hub
+        ) {
+          setHub(null);
+        }
+      } finally {
+        if (!isStaleChildRequest(seq, studentId) && sliceSeq === sliceSeqRef.current.hub) {
+          inFlightSlicesRef.current.delete("hub");
+          setLoadingSlices((prev) => (prev.hub ? { ...prev, hub: false } : prev));
+        }
+      }
+    },
+    [isStaleChildRequest],
+  );
+
+  const loadReports = useCallback(
+    async (studentId: string, options?: { background?: boolean }) => {
+      if (!studentId) return;
+      const background = options?.background ?? false;
+      const seq = requestSeqRef.current;
+      const sliceSeq = ++sliceSeqRef.current.reports;
+      inFlightSlicesRef.current.add("reports");
+
+      if (!background) {
+        setLoadingSlices((prev) => (prev.reports ? prev : { ...prev, reports: true }));
+      }
+
+      try {
+        const res = await listParentWeeklyReports(studentId);
+        if (isStaleChildRequest(seq, studentId) || sliceSeq !== sliceSeqRef.current.reports) {
+          return;
+        }
+        setDataStudentId(studentId);
+        setReports(res.reports ?? []);
+        loadedSlicesRef.current.add("reports");
+      } catch {
+        if (
+          !background &&
+          !isStaleChildRequest(seq, studentId) &&
+          sliceSeq === sliceSeqRef.current.reports
+        ) {
+          setReports([]);
+        }
+      } finally {
+        if (!isStaleChildRequest(seq, studentId) && sliceSeq === sliceSeqRef.current.reports) {
+          inFlightSlicesRef.current.delete("reports");
+          setLoadingSlices((prev) => (prev.reports ? { ...prev, reports: false } : prev));
+        }
+      }
+    },
+    [isStaleChildRequest],
+  );
+
+  const loadLeaveRequests = useCallback(
+    async (studentId: string, options?: { background?: boolean }) => {
+      if (!studentId) return;
+      const background = options?.background ?? false;
+      const seq = requestSeqRef.current;
+      const sliceSeq = ++sliceSeqRef.current.leaveRequests;
+      inFlightSlicesRef.current.add("leaveRequests");
+
+      if (!background) {
+        setLoadingSlices((prev) => (prev.leaveRequests ? prev : { ...prev, leaveRequests: true }));
+      }
+
+      try {
+        const res = await fetchParentLeaveRequests(studentId);
+        if (isStaleChildRequest(seq, studentId) || sliceSeq !== sliceSeqRef.current.leaveRequests) {
+          return;
+        }
+        setDataStudentId(studentId);
+        setLeaveRequests(res.leaveRequests ?? []);
+        loadedSlicesRef.current.add("leaveRequests");
+      } catch {
+        if (
+          !background &&
+          !isStaleChildRequest(seq, studentId) &&
+          sliceSeq === sliceSeqRef.current.leaveRequests
+        ) {
+          setLeaveRequests([]);
+        }
+      } finally {
+        if (
+          !isStaleChildRequest(seq, studentId) &&
+          sliceSeq === sliceSeqRef.current.leaveRequests
+        ) {
+          inFlightSlicesRef.current.delete("leaveRequests");
+          setLoadingSlices((prev) =>
+            prev.leaveRequests ? { ...prev, leaveRequests: false } : prev,
+          );
+        }
+      }
+    },
+    [isStaleChildRequest],
+  );
+
+  const loadThreads = useCallback(
+    async (studentId: string, options?: { background?: boolean }) => {
+      if (!studentId) return;
+      const background = options?.background ?? false;
+      const seq = requestSeqRef.current;
+      const sliceSeq = ++sliceSeqRef.current.threads;
+      inFlightSlicesRef.current.add("threads");
+
+      if (!background) {
+        setLoadingSlices((prev) => (prev.threads ? prev : { ...prev, threads: true }));
+      }
+
+      try {
+        const res = await fetchParentThreads(studentId);
+        if (isStaleChildRequest(seq, studentId) || sliceSeq !== sliceSeqRef.current.threads) {
+          return;
+        }
+        setDataStudentId(studentId);
+        setTeachers(res.teachers ?? []);
+        loadedSlicesRef.current.add("threads");
+      } catch {
+        if (
+          !background &&
+          !isStaleChildRequest(seq, studentId) &&
+          sliceSeq === sliceSeqRef.current.threads
+        ) {
+          setTeachers([]);
+        }
+      } finally {
+        if (!isStaleChildRequest(seq, studentId) && sliceSeq === sliceSeqRef.current.threads) {
+          inFlightSlicesRef.current.delete("threads");
+          setLoadingSlices((prev) => (prev.threads ? { ...prev, threads: false } : prev));
+        }
+      }
+    },
+    [isStaleChildRequest],
+  );
+
+  const loadUnreadSummary = useCallback(async () => {
+    const seq = requestSeqRef.current;
+    const sliceSeq = ++sliceSeqRef.current.unreadSummary;
+    inFlightSlicesRef.current.add("unreadSummary");
+
+    try {
+      const res = await fetchParentUnreadSummary();
+      if (seq !== requestSeqRef.current || sliceSeq !== sliceSeqRef.current.unreadSummary) {
+        return;
+      }
+      setUnreadByChild(res.unreadByChild ?? {});
+      loadedSlicesRef.current.add("unreadSummary");
+    } catch {
+      // keep existing unread badges on transient failure
+    } finally {
+      if (seq === requestSeqRef.current && sliceSeq === sliceSeqRef.current.unreadSummary) {
+        inFlightSlicesRef.current.delete("unreadSummary");
+      }
+    }
+  }, []);
+
+  const ensureTabSlicesLoaded = useCallback(
+    (
+      studentId: string,
+      tab: ParentTabId,
+      options?: { force?: boolean; background?: boolean },
+    ) => {
+      if (!studentId) return;
+      const force = options?.force ?? false;
+      const background = options?.background ?? false;
+      const requiredSlices = getRequiredSlicesForParentTab(tab);
+
+      for (const slice of requiredSlices) {
+        if (!force && (loadedSlicesRef.current.has(slice) || inFlightSlicesRef.current.has(slice))) {
+          continue;
+        }
+        if (slice === "hub") {
+          void loadHub(studentId, { background });
+        } else if (slice === "reports") {
+          void loadReports(studentId, { background });
+        } else if (slice === "leaveRequests") {
+          void loadLeaveRequests(studentId, { background });
+        } else if (slice === "threads") {
+          void loadThreads(studentId, { background });
+        } else if (slice === "unreadSummary") {
+          void loadUnreadSummary();
+        }
+      }
+    },
+    [loadHub, loadLeaveRequests, loadReports, loadThreads, loadUnreadSummary],
+  );
+
+  // 切换或清空子女时，递增会话序号并清空切片缓存与旧子女状态
   useEffect(() => {
+    const inFlightSlices = inFlightSlicesRef.current;
     activeStudentIdRef.current = activeStudentId;
+    requestSeqRef.current += 1;
+    loadedSlicesRef.current.clear();
+    inFlightSlices.clear();
+
     if (!activeStudentId) {
-      requestSeqRef.current += 1;
       setDataStudentId("");
       setHub(null);
       setReports([]);
       setLeaveRequests([]);
       setTeachers([]);
-      setLoadingChildData(false);
+      setLoadingSlices(INITIAL_SLICE_LOADING);
       return;
     }
 
-    void loadChildData(activeStudentId, { resetBeforeLoad: true });
+    setDataStudentId(activeStudentId);
+    setHub(null);
+    setReports([]);
+    setLeaveRequests([]);
+    setTeachers([]);
+    setLoadingSlices(INITIAL_SLICE_LOADING);
 
     return () => {
       requestSeqRef.current += 1;
+      inFlightSlices.clear();
     };
-  }, [activeStudentId, loadChildData]);
+  }, [activeStudentId]);
 
-  const handleSelectChild = useCallback(
-    (nextStudentId: string) => {
-      setSelectedChildId(nextStudentId);
-      if (nextStudentId && nextStudentId !== activeStudentIdRef.current) {
-        requestSeqRef.current += 1;
-        activeStudentIdRef.current = nextStudentId;
-        setDataStudentId(nextStudentId);
-        setHub(null);
-        setReports([]);
-        setLeaveRequests([]);
-        setTeachers([]);
-        setLoadingChildData(true);
-      }
-    },
-    [],
-  );
+  // 仅按当前激活页签按需加载缺失切片
+  useEffect(() => {
+    if (!activeStudentId) return;
+    ensureTabSlicesLoaded(activeStudentId, safeTab);
+  }, [activeStudentId, ensureTabSlicesLoaded, safeTab]);
+
+  const handleSelectChild = useCallback((nextStudentId: string) => {
+    setSelectedChildId(nextStudentId);
+    if (nextStudentId && nextStudentId !== activeStudentIdRef.current) {
+      requestSeqRef.current += 1;
+      activeStudentIdRef.current = nextStudentId;
+      loadedSlicesRef.current.clear();
+      inFlightSlicesRef.current.clear();
+      setDataStudentId(nextStudentId);
+      setHub(null);
+      setReports([]);
+      setLeaveRequests([]);
+      setTeachers([]);
+      setLoadingSlices(INITIAL_SLICE_LOADING);
+    }
+  }, []);
 
   const handleReportsChanged = useCallback(
     (nextReports: ParentWeeklyReportWithChecklist[]) => {
@@ -253,12 +460,44 @@ export function ParentWorkbench({
     [activeStudentId],
   );
 
+  const handleRefreshHub = useCallback(() => {
+    if (!activeStudentId) return;
+    void loadHub(activeStudentId, { background: true });
+  }, [activeStudentId, loadHub]);
+
+  const handleRefreshThreads = useCallback(() => {
+    if (!activeStudentId) return;
+    void loadThreads(activeStudentId, { background: true });
+    void loadUnreadSummary();
+  }, [activeStudentId, loadThreads, loadUnreadSummary]);
+
   const handleRefreshAll = useCallback(() => {
     if (activeStudentId) {
-      void loadChildData(activeStudentId, { resetBeforeLoad: false });
+      loadedSlicesRef.current.clear();
+      ensureTabSlicesLoaded(activeStudentId, safeTab, { force: true, background: true });
     }
     onRefreshWorkspace?.();
-  }, [activeStudentId, loadChildData, onRefreshWorkspace]);
+  }, [activeStudentId, ensureTabSlicesLoaded, onRefreshWorkspace, safeTab]);
+
+  const isActiveTabLoading = useMemo(() => {
+    if (safeTab === "weekly-report") {
+      return loadingSlices.reports;
+    }
+    if (safeTab === "timetable") {
+      return (loadingSlices.hub && !scopedHub) || loadingSlices.leaveRequests;
+    }
+    if (safeTab === "messages") {
+      return loadingSlices.threads;
+    }
+    return loadingSlices.hub && !scopedHub;
+  }, [
+    loadingSlices.hub,
+    loadingSlices.leaveRequests,
+    loadingSlices.reports,
+    loadingSlices.threads,
+    safeTab,
+    scopedHub,
+  ]);
 
   const handleNavigateTab = useCallback(
     (nextTab: ParentTabId) => {
@@ -442,7 +681,7 @@ export function ParentWorkbench({
 
           {/* 4 大核心子场景分发（按 activeChild.studentId 严格隔离实例生命周期） */}
           <Suspense fallback={<ParentViewFallback />}>
-            {loadingChildData && !scopedHub ? (
+            {isActiveTabLoading ? (
               <ParentViewFallback />
             ) : safeTab === "weekly-report" ? (
               <ParentWeeklyReportView
@@ -458,7 +697,7 @@ export function ParentWorkbench({
                 hub={scopedHub}
                 leaveRequests={scopedLeaveRequests}
                 onLeaveRequestsChanged={handleLeaveRequestsChanged}
-                onRefreshChildHub={handleRefreshAll}
+                onRefreshChildHub={handleRefreshHub}
               />
             ) : safeTab === "messages" ? (
               <ParentMessagesView
@@ -466,7 +705,7 @@ export function ParentWorkbench({
                 activeChild={activeChild}
                 currentUserId={workspace?.currentUser.id ?? ""}
                 teachers={scopedTeachers}
-                onRefreshThreads={handleRefreshAll}
+                onRefreshThreads={handleRefreshThreads}
               />
             ) : (
               <ParentOverviewView
@@ -475,7 +714,7 @@ export function ParentWorkbench({
                 activeChild={activeChild}
                 hub={scopedHub}
                 onNavigateTab={handleNavigateTab}
-                onRefreshChildHub={handleRefreshAll}
+                onRefreshChildHub={handleRefreshHub}
               />
             )}
           </Suspense>

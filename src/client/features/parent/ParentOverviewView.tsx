@@ -191,7 +191,6 @@ export function ParentOverviewView({
             ? `已为 ${activeChild.displayName} 鼓掌点赞！`
             : `鼓励便签已贴到 ${activeChild.displayName} 的书桌！`,
       );
-      onRefreshChildHub?.();
       return true;
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "发送鼓励失败，请稍后重试");
