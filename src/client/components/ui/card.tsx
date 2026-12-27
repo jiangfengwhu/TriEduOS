@@ -20,7 +20,12 @@ type RuleProps = {
 const hasClass = (className: string | undefined, name: string) => !!className && className.split(/\s+/).includes(name)
 
 function useDivider(edge: "top" | "bottom", drawn: boolean, rule: CardRuleStyle, ref: React.Ref<HTMLElement> | undefined) {
-  const { hostRef, hostProps, node } = useInk({ recipe: cardRuleRecipe, params: { edge, style: rule }, kind: "rule" })
+  const { hostRef, hostProps, node } = useInk({
+    recipe: cardRuleRecipe,
+    params: { edge, style: rule },
+    kind: "rule",
+    enabled: drawn,
+  })
   const merged = useMergedRef<HTMLElement>(drawn ? hostRef : undefined, ref)
   return { ref: merged, hostProps: drawn && node ? hostProps : {}, node: drawn ? node : null }
 }

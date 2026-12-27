@@ -35,13 +35,15 @@ export interface MaskDefsOptions {
   region?: { x: number; y: number; width: number; height: number } | 'bbox'
 }
 
-const DEFAULT_REGION = { x: -2048, y: -2048, width: 8192, height: 8192 }
+// 默认采用 objectBoundingBox 蒙版并外扩 15%，避免 8192×8192 userSpaceOnUse 蒙版触发超大区域光栅化并确保边缘零裁切
+const DEFAULT_REGION: NonNullable<MaskDefsOptions['region']> = 'bbox'
+const BBOX_MASK_ATTRS = 'x="-0.15" y="-0.15" width="1.3" height="1.3"'
 
 export function svgMaskDefs(o: MaskDefsOptions = {}): string {
   const kinds = o.kinds ?? GRAIN_KINDS
   const p = idPrefix(o.prefix)
   const region = o.region ?? DEFAULT_REGION
-  const maskAttrs = region === 'bbox' ? 'x="-0.1" y="-0.1" width="1.2" height="1.2"' : `maskUnits="userSpaceOnUse" x="${region.x}" y="${region.y}" width="${region.width}" height="${region.height}"`
+  const maskAttrs = region === 'bbox' ? BBOX_MASK_ATTRS : `maskUnits="userSpaceOnUse" x="${region.x}" y="${region.y}" width="${region.width}" height="${region.height}"`
   const fill = region === 'bbox' ? { x: -4000, y: -4000, width: 9000, height: 9000 } : region
   let s = ''
   for (const kind of kinds) {

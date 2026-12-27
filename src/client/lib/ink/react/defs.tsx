@@ -67,6 +67,7 @@ function defsMarkup(kinds: readonly GrainMaskKind[], tiles: string): string {
   const key = `${kinds.join(",")}|${tiles}`
   let s = markupCache.get(key)
   if (s === undefined) {
+    // 默认复用 objectBoundingBox 颗粒蒙版定义，避免大画布 userSpaceOnUse 光栅化阻塞主线程
     s = svgMaskDefs({ kinds })
     if (tiles) s += svgPatternDefs(tiles === "all" ? {} : { tiles: tiles.split(",") as PaperTileName[] })
     markupCache.set(key, s)
