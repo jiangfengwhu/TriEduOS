@@ -328,6 +328,56 @@ type releasedSubmissionSideEffect struct {
 	QuestionScoresJSON *string
 }
 
+func buildReleasedGradeBKTObservations(
+	teacher *auth.AuthUser,
+	items []releasedSubmissionSideEffect,
+) []KnowledgeObservationInput {
+	allObs := make([]KnowledgeObservationInput, 0, len(items)*2)
+	for _, it := range items {
+		if it.MaxScore <= 0 || it.StudentID == "" {
+			continue
+		}
+		targetSchoolID := it.StudentSchoolID
+		if targetSchoolID == "" && teacher != nil {
+			targetSchoolID = teacher.SchoolID
+		}
+		passed := (it.Score / float64(it.MaxScore)) >= 0.7
+		kps := ExtractKnowledgePointsFromJSON(it.KnowledgePtsJSON)
+		if len(kps) == 0 && strings.TrimSpace(it.TitleZh) != "" {
+			kps = []string{strings.TrimSpace(it.TitleZh)}
+		}
+		idempBase := fmt.Sprintf("teacher_grade:%s:rev%d", it.SubmissionID, it.RevisionCount)
+		addedForItem := 0
+		for _, kp := range kps {
+			allObs = append(allObs, KnowledgeObservationInput{
+				StudentID:          it.StudentID,
+				SchoolID:           targetSchoolID,
+				KnowledgePointName: kp,
+				Subject:            it.CourseSubject,
+				TextbookID:         derefStr(it.TextbookID),
+				ChapterID:          derefStr(it.ChapterID),
+				IdempotencyKey:     idempBase,
+				Source:             "teacher_grade",
+				IsCorrect:          passed,
+			})
+			addedForItem++
+		}
+		if addedForItem == 0 && it.ChapterID != nil && strings.TrimSpace(*it.ChapterID) != "" {
+			allObs = append(allObs, KnowledgeObservationInput{
+				StudentID:      it.StudentID,
+				SchoolID:       targetSchoolID,
+				Subject:        it.CourseSubject,
+				TextbookID:     derefStr(it.TextbookID),
+				ChapterID:      derefStr(it.ChapterID),
+				IdempotencyKey: idempBase,
+				Source:         "teacher_grade",
+				IsCorrect:      passed,
+			})
+		}
+	}
+	return allObs
+}
+
 // dispatchReleasedGradeSideEffects 在成绩正式放分后，触发通知、幂等 BKT 写回与错题自动入库。
 func (s *AssignmentService) dispatchReleasedGradeSideEffects(
 	ctx context.Context,
@@ -341,48 +391,12 @@ func (s *AssignmentService) dispatchReleasedGradeSideEffects(
 	parentNotifCount := 0
 	allNotifs := make([]repository.NotificationInput, 0, len(items)*2)
 
-	for _, it := range items {
-		// 1. 幂等 BKT 知识点掌握度写回（仅在正式放分时触发）
-		if it.MaxScore > 0 && it.StudentID != "" {
-			targetSchoolID := it.StudentSchoolID
-			if targetSchoolID == "" && teacher != nil {
-				targetSchoolID = teacher.SchoolID
-			}
-			passed := (it.Score / float64(it.MaxScore)) >= 0.7
-			kps := ExtractKnowledgePointsFromJSON(it.KnowledgePtsJSON)
-			if len(kps) == 0 && strings.TrimSpace(it.TitleZh) != "" {
-				kps = []string{strings.TrimSpace(it.TitleZh)}
-			}
-			idempBase := fmt.Sprintf("teacher_grade:%s:rev%d", it.SubmissionID, it.RevisionCount)
-			obs := make([]KnowledgeObservationInput, 0, max(len(kps), 1))
-			for _, kp := range kps {
-				obs = append(obs, KnowledgeObservationInput{
-					StudentID:          it.StudentID,
-					SchoolID:           targetSchoolID,
-					KnowledgePointName: kp,
-					Subject:            it.CourseSubject,
-					TextbookID:         derefStr(it.TextbookID),
-					ChapterID:          derefStr(it.ChapterID),
-					IdempotencyKey:     idempBase,
-					Source:             "teacher_grade",
-					IsCorrect:          passed,
-				})
-			}
-			if len(obs) == 0 && it.ChapterID != nil && strings.TrimSpace(*it.ChapterID) != "" {
-				obs = append(obs, KnowledgeObservationInput{
-					StudentID:      it.StudentID,
-					SchoolID:       targetSchoolID,
-					Subject:        it.CourseSubject,
-					TextbookID:     derefStr(it.TextbookID),
-					ChapterID:      derefStr(it.ChapterID),
-					IdempotencyKey: idempBase,
-					Source:         "teacher_grade",
-					IsCorrect:      passed,
-				})
-			}
-			RecordKnowledgeObservationsBestEffort(ctx, s.repo.Pool(), obs, "teacher_grade")
-		}
+	// 1. 聚合全班幂等 BKT 知识点掌握度观测并统一批量写回（仅在正式放分时触发）
+	if allBKTObs := buildReleasedGradeBKTObservations(teacher, items); len(allBKTObs) > 0 {
+		RecordKnowledgeObservationsBestEffort(ctx, s.repo.Pool(), allBKTObs, "teacher_grade")
+	}
 
+	for _, it := range items {
 		// 2. 幂等错题自动入库（正式放分后写入）
 		if s.mistakeIngestor != nil && it.StudentID != "" {
 			var questions []AssignmentQuestion

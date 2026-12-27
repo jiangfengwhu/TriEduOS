@@ -3,10 +3,13 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/db"
@@ -488,6 +491,407 @@ func TestGrade9KnowledgeNodeResolutionAndAutoCreate_PG16(t *testing.T) {
 	}
 	if autoRes2 == nil || autoRes2.NodeID != expectedAutoNodeID || autoRes2.Attempts != 2 {
 		t.Fatalf("expected idempotent update on %s with attempts=2, got %+v", expectedAutoNodeID, autoRes2)
+	}
+}
+
+func TestFoldBKTObservations_SequentialFoldingAndIdempotency(t *testing.T) {
+	// Serial reference: 3 observations [true, false, true] on initial BKT state
+	ref := CreateInitialBKTState()
+	ref1 := UpdateBKTMastery(ref, true)
+	ref2 := UpdateBKTMastery(ref1, false)
+	ref3 := UpdateBKTMastery(ref2, true)
+
+	// Pre-existing state for student 2
+	existingS2 := UpdateBKTMastery(CreateInitialBKTState(), true)
+
+	items := []preparedBatchObservation{
+		{OrigIdx: 0, StudentID: "stu_1", SchoolID: "sch_1", NodeID: "kn_1", NodeName: "二次函数", DedupKey: "k1:kn_1", IsCorrect: true},
+		// Intra-batch duplicate of k1:kn_1: must NOT advance BKT
+		{OrigIdx: 1, StudentID: "stu_1", SchoolID: "sch_1", NodeID: "kn_1", NodeName: "二次函数", DedupKey: "k1:kn_1", IsIntraBatchDup: true, IsCorrect: true},
+		{OrigIdx: 2, StudentID: "stu_1", SchoolID: "sch_1", NodeID: "kn_1", NodeName: "二次函数", DedupKey: "k2:kn_1", IsCorrect: false},
+		// Observation without idempotency key: always effective
+		{OrigIdx: 3, StudentID: "stu_1", SchoolID: "sch_1", NodeID: "kn_1", NodeName: "二次函数", DedupKey: "", IsCorrect: true},
+		// Already-in-DB duplicate for stu_2 (not present in insertedDedupKeys): must NOT advance BKT
+		{OrigIdx: 4, StudentID: "stu_2", SchoolID: "sch_1", NodeID: "kn_1", NodeName: "二次函数", DedupKey: "old:kn_1", IsCorrect: false},
+	}
+
+	insertedDedupKeys := map[string]struct{}{
+		"k1:kn_1": {},
+		"k2:kn_1": {},
+	}
+	stateMap := map[studentNodeKey]BKTState{
+		{StudentID: "stu_2", NodeID: "kn_1"}: existingS2,
+	}
+	existsMap := map[studentNodeKey]bool{
+		{StudentID: "stu_2", NodeID: "kn_1"}: true,
+	}
+
+	results, dirtySchool := foldBKTObservations(items, insertedDedupKeys, stateMap, existsMap, len(items))
+
+	gotS1 := stateMap[studentNodeKey{StudentID: "stu_1", NodeID: "kn_1"}]
+	if math.Abs(gotS1.PKnow-ref3.PKnow) > 1e-9 || gotS1.Attempts != 3 || gotS1.CorrectCount != 2 {
+		t.Fatalf("folded state mismatch: got=%+v want=%+v", gotS1, ref3)
+	}
+	if results[0] == nil || results[0].NodeName != "二次函数" || results[0].Attempts != 1 {
+		t.Fatalf("unexpected result[0]: %+v", results[0])
+	}
+	// Intra-batch dup returns snapshot at attempt 1 without advancing
+	if results[1] == nil || results[1].Attempts != 1 || results[1].PKnowBefore != results[1].PKnow {
+		t.Fatalf("expected intra-batch dup to return unchanged snapshot, got %+v", results[1])
+	}
+	if results[3] == nil || results[3].Attempts != 3 || math.Abs(results[3].PKnow-ref3.PKnow) > 1e-9 {
+		t.Fatalf("expected result[3] to reflect 3rd transition, got %+v", results[3])
+	}
+	// stu_2 duplicate must not be marked dirty and must return existing snapshot
+	if _, dirty := dirtySchool[studentNodeKey{StudentID: "stu_2", NodeID: "kn_1"}]; dirty {
+		t.Fatalf("expected duplicate-only stu_2 not to be marked dirty")
+	}
+	if results[4] == nil || results[4].Attempts != existingS2.Attempts || results[4].PKnow != existingS2.PKnow {
+		t.Fatalf("expected stu_2 duplicate to return existing snapshot, got %+v", results[4])
+	}
+}
+
+func TestBuildFuzzyCandidateSubjectScope(t *testing.T) {
+	scoped, lowerSubj, _, allCanonical := buildFuzzyCandidateSubjectScope([]string{"初中数学", "物理", "math"})
+	if !scoped || !allCanonical {
+		t.Fatalf("expected scoped=true, allCanonical=true; got scoped=%v allCanonical=%v", scoped, allCanonical)
+	}
+	joined := strings.Join(lowerSubj, ",")
+	if !strings.Contains(joined, "math") || !strings.Contains(joined, "physics") {
+		t.Fatalf("expected math and physics in lowerSubjects, got %v", lowerSubj)
+	}
+
+	// Empty hint disables narrowing so unscoped lookups can still match
+	scoped2, _, _, _ := buildFuzzyCandidateSubjectScope([]string{"数学", ""})
+	if scoped2 {
+		t.Fatalf("expected empty subject hint in batch to disable narrowing")
+	}
+
+	// Non-canonical custom subject still narrows but sets allCanonical=false
+	scoped3, _, rawSubj, allCanon3 := buildFuzzyCandidateSubjectScope([]string{"信息技术"})
+	if !scoped3 || allCanon3 || len(rawSubj) != 1 || rawSubj[0] != "信息技术" {
+		t.Fatalf("unexpected custom subject scope: scoped=%v allCanon=%v raw=%v", scoped3, allCanon3, rawSubj)
+	}
+}
+
+func TestBuildReleasedGradeBKTObservations(t *testing.T) {
+	ch := "ch_demo_1"
+	tb := "tb_demo_1"
+	teacher := &auth.AuthUser{ID: "tch_1", SchoolID: "sch_teacher"}
+	items := []releasedSubmissionSideEffect{
+		{
+			SubmissionID:     "sub_1",
+			StudentID:        "stu_1",
+			StudentSchoolID:  "sch_1",
+			TitleZh:          "作业一",
+			CourseSubject:    "数学",
+			KnowledgePtsJSON: `["一元二次方程","二次函数"]`,
+			TextbookID:       &tb,
+			ChapterID:        &ch,
+			MaxScore:         100,
+			RevisionCount:    0,
+			Score:            85,
+		},
+		{
+			SubmissionID:     "sub_2",
+			StudentID:        "stu_2",
+			StudentSchoolID:  "",
+			TitleZh:          "力学综合",
+			CourseSubject:    "物理",
+			KnowledgePtsJSON: `[]`,
+			MaxScore:         100,
+			RevisionCount:    1,
+			Score:            60,
+		},
+		{
+			SubmissionID:     "sub_3",
+			StudentID:        "stu_3",
+			StudentSchoolID:  "sch_1",
+			TitleZh:          "",
+			CourseSubject:    "化学",
+			KnowledgePtsJSON: `[]`,
+			ChapterID:        &ch,
+			MaxScore:         100,
+			RevisionCount:    0,
+			Score:            70,
+		},
+		{
+			// Invalid MaxScore -> skipped
+			SubmissionID: "sub_skip",
+			StudentID:    "stu_4",
+			MaxScore:     0,
+		},
+	}
+
+	obs := buildReleasedGradeBKTObservations(teacher, items)
+	if len(obs) != 4 {
+		t.Fatalf("expected 4 aggregated observations across class, got %d: %+v", len(obs), obs)
+	}
+	if obs[0].StudentID != "stu_1" || obs[0].KnowledgePointName != "一元二次方程" || !obs[0].IsCorrect || obs[0].IdempotencyKey != "teacher_grade:sub_1:rev0" {
+		t.Fatalf("unexpected obs[0]: %+v", obs[0])
+	}
+	if obs[1].StudentID != "stu_1" || obs[1].KnowledgePointName != "二次函数" || !obs[1].IsCorrect {
+		t.Fatalf("unexpected obs[1]: %+v", obs[1])
+	}
+	if obs[2].StudentID != "stu_2" || obs[2].SchoolID != "sch_teacher" || obs[2].KnowledgePointName != "力学综合" || obs[2].IsCorrect || obs[2].IdempotencyKey != "teacher_grade:sub_2:rev1" {
+		t.Fatalf("unexpected obs[2]: %+v", obs[2])
+	}
+	if obs[3].StudentID != "stu_3" || obs[3].ChapterID != ch || !obs[3].IsCorrect {
+		t.Fatalf("unexpected obs[3]: %+v", obs[3])
+	}
+}
+
+func TestBatchBKTWritebackAndIndexes_PG16(t *testing.T) {
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL not set; skipping PostgreSQL 16 batch BKT & index test")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatalf("connect db: %v", err)
+	}
+	defer pool.Close()
+
+	if _, err := db.RunMigrations(ctx, pool, "../../migrations"); err != nil {
+		t.Fatalf("run migrations: %v", err)
+	}
+
+	// 1. Verify 0060 indexes exist and are used by PostgreSQL planner (EXPLAIN)
+	for _, idxName := range []string{
+		"idx_knowledge_nodes_name_zh",
+		"idx_knowledge_nodes_lower_name_en",
+		"idx_knowledge_nodes_chapter_id",
+	} {
+		var exists bool
+		if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = $1)`, idxName).Scan(&exists); err != nil || !exists {
+			t.Fatalf("expected index %s to exist (exists=%v, err=%v)", idxName, exists, err)
+		}
+	}
+
+	explainChecks := []struct {
+		name          string
+		query         string
+		arg           string
+		expectedIndex string
+	}{
+		{
+			name:          "name_zh exact match",
+			query:         `EXPLAIN SELECT id, name_zh FROM knowledge_nodes WHERE name_zh = $1`,
+			arg:           "一元一次方程",
+			expectedIndex: "idx_knowledge_nodes_name_zh",
+		},
+		{
+			name:          "LOWER(name_en) exact match",
+			query:         `EXPLAIN SELECT id, name_zh FROM knowledge_nodes WHERE LOWER(name_en) = LOWER($1)`,
+			arg:           "Linear Equations",
+			expectedIndex: "idx_knowledge_nodes_lower_name_en",
+		},
+		{
+			name:          "chapter_id fallback",
+			query:         `EXPLAIN SELECT id, name_zh FROM knowledge_nodes WHERE chapter_id = $1`,
+			arg:           "ch_pep_g9_m1_u22",
+			expectedIndex: "idx_knowledge_nodes_chapter_id",
+		},
+	}
+	for _, ec := range explainChecks {
+		err := repository.WithTx(ctx, pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `SET LOCAL enable_seqscan = off`); err != nil {
+				return err
+			}
+			rows, err := tx.Query(ctx, ec.query, ec.arg)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			var planLines []string
+			for rows.Next() {
+				var line string
+				if rows.Scan(&line) == nil {
+					planLines = append(planLines, line)
+				}
+			}
+			plan := strings.Join(planLines, "\n")
+			if !strings.Contains(plan, ec.expectedIndex) {
+				t.Fatalf("EXPLAIN for %s did not use %s:\n%s", ec.name, ec.expectedIndex, plan)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("EXPLAIN check %s failed: %v", ec.name, err)
+		}
+	}
+
+	// 2. Prepare isolated test nodes (math & physics with distinct fuzzy labels) and students
+	var schoolID, teacherID, classID, courseID string
+	if err := pool.QueryRow(ctx, `SELECT id, school_id FROM users WHERE role = 'teacher' LIMIT 1`).Scan(&teacherID, &schoolID); err != nil {
+		t.Fatalf("load teacher: %v", err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT id FROM grades_classes WHERE school_id = $1 LIMIT 1`, schoolID).Scan(&classID); err != nil {
+		t.Fatalf("load class: %v", err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT id FROM subjects_courses WHERE school_id = $1 LIMIT 1`, schoolID).Scan(&courseID); err != nil {
+		t.Fatalf("load course: %v", err)
+	}
+
+	sRows, err := pool.Query(ctx, `SELECT id FROM users WHERE role = 'student' AND school_id = $1 ORDER BY id ASC LIMIT 2`, schoolID)
+	if err != nil {
+		t.Fatalf("load students: %v", err)
+	}
+	var studentIDs []string
+	for sRows.Next() {
+		var sid string
+		if sRows.Scan(&sid) == nil {
+			studentIDs = append(studentIDs, sid)
+		}
+	}
+	sRows.Close()
+	if len(studentIDs) < 1 {
+		t.Fatalf("expected at least 1 seeded student")
+	}
+	stu1 := studentIDs[0]
+
+	suffix := auth.NewID("bt", 6)
+	mathNodeID := "kn_test_batch_math_" + suffix
+	phyNodeID := "kn_test_batch_phy_" + suffix
+	mathNodeName := "批量测试二次函数_" + suffix
+	phyNodeName := "批量测试牛顿定律_" + suffix
+
+	_, err = pool.Exec(ctx,
+		`INSERT INTO knowledge_nodes (id, subject_code, subject_zh, subject_en, name_zh, name_en, stage, grade_level, difficulty, description)
+		 VALUES
+		   ($1, 'math', '数学', 'Mathematics', $2, 'Batch Test Quadratic_' || $5, 'middle', 9, 'medium', 'test'),
+		   ($3, 'physics', '物理', 'Physics', $4, 'Batch Test Newton_' || $5, 'middle', 9, 'medium', 'test')`,
+		mathNodeID, mathNodeName, phyNodeID, phyNodeName, suffix,
+	)
+	if err != nil {
+		t.Fatalf("insert test knowledge_nodes: %v", err)
+	}
+	defer func() {
+		_, _ = pool.Exec(ctx, `DELETE FROM bkt_observation_idempotency WHERE node_id IN ($1, $2)`, mathNodeID, phyNodeID)
+		_, _ = pool.Exec(ctx, `DELETE FROM student_knowledge_mastery WHERE node_id IN ($1, $2)`, mathNodeID, phyNodeID)
+		_, _ = pool.Exec(ctx, `DELETE FROM knowledge_nodes WHERE id IN ($1, $2)`, mathNodeID, phyNodeID)
+	}()
+
+	// 3. Batch writeback: same (student, node) 3 non-dup observations [true, false, true] + 1 intra-batch dup + 1 fuzzy physics match
+	batchKeyPrefix := "batch_test_" + suffix
+	obs := []KnowledgeObservationInput{
+		{StudentID: stu1, SchoolID: schoolID, KnowledgePointName: mathNodeName, Subject: "数学", IdempotencyKey: batchKeyPrefix + "_1", Source: "quiz_auto_grade", IsCorrect: true},
+		// Intra-batch duplicate of _1 -> must be ignored
+		{StudentID: stu1, SchoolID: schoolID, KnowledgePointName: mathNodeName, Subject: "数学", IdempotencyKey: batchKeyPrefix + "_1", Source: "quiz_auto_grade", IsCorrect: true},
+		{StudentID: stu1, SchoolID: schoolID, KnowledgePointName: mathNodeName, Subject: "数学", IdempotencyKey: batchKeyPrefix + "_2", Source: "quiz_auto_grade", IsCorrect: false},
+		{StudentID: stu1, SchoolID: schoolID, NodeID: mathNodeID, IdempotencyKey: batchKeyPrefix + "_3", Source: "quiz_auto_grade", IsCorrect: true},
+		// Subject-scoped fuzzy match: strip suffix punctuation/whitespace -> matches phyNodeName in physics
+		{StudentID: stu1, SchoolID: schoolID, KnowledgePointName: "批量测试牛顿定律 " + suffix, Subject: "物理", IdempotencyKey: batchKeyPrefix + "_phy", Source: "quiz_auto_grade", IsCorrect: true},
+		// Cross-subject mismatch: physics label with math subject hint -> must NOT match phyNodeID
+		{StudentID: stu1, SchoolID: schoolID, KnowledgePointName: phyNodeName, Subject: "math", IdempotencyKey: batchKeyPrefix + "_mismatch", Source: "quiz_auto_grade", IsCorrect: true},
+	}
+
+	results, err := RecordKnowledgeObservationsBatch(ctx, pool, obs)
+	if err != nil {
+		t.Fatalf("RecordKnowledgeObservationsBatch: %v", err)
+	}
+	if len(results) != len(obs) {
+		t.Fatalf("expected %d results, got %d", len(obs), len(results))
+	}
+	if results[0] == nil || results[0].NodeID != mathNodeID || results[0].NodeName != mathNodeName {
+		t.Fatalf("expected result[0] resolved with NodeName=%q, got %+v", mathNodeName, results[0])
+	}
+	if results[4] == nil || results[4].NodeID != phyNodeID || results[4].NodeName != phyNodeName {
+		t.Fatalf("expected subject-scoped fuzzy match to resolve %s, got %+v", phyNodeID, results[4])
+	}
+	if results[5] != nil {
+		t.Fatalf("expected cross-subject lookup not to match, got %+v", results[5])
+	}
+
+	// Compare DB state for (stu1, mathNodeID) against 3 serial UpdateBKTMastery transitions [true, false, true]
+	expectedMath := UpdateBKTMastery(UpdateBKTMastery(UpdateBKTMastery(CreateInitialBKTState(), true), false), true)
+	var dbPKnow float64
+	var dbAttempts, dbCorrect int
+	if err := pool.QueryRow(ctx,
+		`SELECT p_know, attempts, correct_count FROM student_knowledge_mastery WHERE student_user_id = $1 AND node_id = $2`,
+		stu1, mathNodeID,
+	).Scan(&dbPKnow, &dbAttempts, &dbCorrect); err != nil {
+		t.Fatalf("query math mastery: %v", err)
+	}
+	if math.Abs(dbPKnow-expectedMath.PKnow) > 1e-9 || dbAttempts != 3 || dbCorrect != 2 {
+		t.Fatalf("DB math mastery mismatch: got (p=%.5f, att=%d, cor=%d), want (p=%.5f, att=%d, cor=%d)",
+			dbPKnow, dbAttempts, dbCorrect, expectedMath.PKnow, expectedMath.Attempts, expectedMath.CorrectCount)
+	}
+
+	// 4. Cross-call idempotency: re-running same keys must NOT increment attempts
+	replayRes, err := RecordKnowledgeObservationsBatch(ctx, pool, obs[:4])
+	if err != nil {
+		t.Fatalf("replay RecordKnowledgeObservationsBatch: %v", err)
+	}
+	var afterReplayAttempts int
+	_ = pool.QueryRow(ctx,
+		`SELECT attempts FROM student_knowledge_mastery WHERE student_user_id = $1 AND node_id = $2`,
+		stu1, mathNodeID,
+	).Scan(&afterReplayAttempts)
+	if afterReplayAttempts != 3 {
+		t.Fatalf("expected replay to keep attempts=3, got %d", afterReplayAttempts)
+	}
+	if replayRes[0] == nil || replayRes[0].Attempts != 3 {
+		t.Fatalf("expected replay snapshot attempts=3, got %+v", replayRes[0])
+	}
+
+	// 5. Chunked batch writeback (chunkSize=2 across 3 observations)
+	chunkObs := []KnowledgeObservationInput{
+		{StudentID: stu1, SchoolID: schoolID, NodeID: phyNodeID, IdempotencyKey: batchKeyPrefix + "_c1", Source: "mistake_review", IsCorrect: true},
+		{StudentID: stu1, SchoolID: schoolID, NodeID: phyNodeID, IdempotencyKey: batchKeyPrefix + "_c2", Source: "mistake_review", IsCorrect: false},
+		{StudentID: stu1, SchoolID: schoolID, NodeID: phyNodeID, IdempotencyKey: batchKeyPrefix + "_c3", Source: "mistake_review", IsCorrect: true},
+	}
+	if _, err := recordKnowledgeObservationsBatchWithChunkSize(ctx, pool, chunkObs, 2); err != nil {
+		t.Fatalf("chunked batch writeback failed: %v", err)
+	}
+	var phyAttempts int
+	_ = pool.QueryRow(ctx,
+		`SELECT attempts FROM student_knowledge_mastery WHERE student_user_id = $1 AND node_id = $2`,
+		stu1, phyNodeID,
+	).Scan(&phyAttempts)
+	// 1 from earlier fuzzy match + 3 from chunked batch = 4
+	if phyAttempts != 4 {
+		t.Fatalf("expected phyAttempts=4 after chunked batch, got %d", phyAttempts)
+	}
+
+	// 6. Class-wide batch grade release side effects aggregation (dispatchReleasedGradeSideEffects)
+	asgSvc := NewAssignmentService(repository.NewAssignmentRepository(pool), repository.NewClassRepository(pool), repository.NewCommunicationRepository(pool), nil)
+	teacher := &auth.AuthUser{ID: teacherID, SchoolID: schoolID, Role: "teacher"}
+	kpsJSON, _ := json.Marshal([]string{mathNodeName, phyNodeName})
+	relItems := make([]releasedSubmissionSideEffect, 0, len(studentIDs))
+	for i, sid := range studentIDs {
+		relItems = append(relItems, releasedSubmissionSideEffect{
+			SubmissionID:     "sub_rel_" + suffix + "_" + string(rune('a'+i)),
+			AssignmentID:     "asg_rel_" + suffix,
+			StudentID:        sid,
+			StudentSchoolID:  schoolID,
+			ClassID:          classID,
+			CourseID:         courseID,
+			TitleZh:          "批量放分测试作业",
+			CourseSubject:    "",
+			KnowledgePtsJSON: string(kpsJSON),
+			MaxScore:         100,
+			RevisionCount:    0,
+			Score:            90,
+		})
+	}
+	defer func() {
+		_, _ = pool.Exec(ctx, `DELETE FROM bkt_observation_idempotency WHERE idempotency_key LIKE $1`, "teacher_grade:sub_rel_"+suffix+"%")
+		_, _ = pool.Exec(ctx, `DELETE FROM notifications WHERE target_entity_id LIKE $1`, "sub_rel_"+suffix+"%")
+	}()
+
+	asgSvc.dispatchReleasedGradeSideEffects(ctx, teacher, relItems)
+	// Re-dispatching the same release items must be idempotent
+	asgSvc.dispatchReleasedGradeSideEffects(ctx, teacher, relItems)
+
+	var afterRelMathAttempts int
+	_ = pool.QueryRow(ctx,
+		`SELECT attempts FROM student_knowledge_mastery WHERE student_user_id = $1 AND node_id = $2`,
+		stu1, mathNodeID,
+	).Scan(&afterRelMathAttempts)
+	if afterRelMathAttempts != 4 {
+		t.Fatalf("expected dispatchReleasedGradeSideEffects to increment stu1 math attempts once (3 -> 4), got %d", afterRelMathAttempts)
 	}
 }
 
