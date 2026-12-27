@@ -1,10 +1,5 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import type { PenName, PenSpec, StrokeOpts } from '@client/lib/ink/types'
-import type { PaintKey } from '@client/lib/ink/paint'
+import type { PenName, PenSpec, StrokeOpts } from '@/lib/ink/types'
+import type { PaintKey } from '@/lib/ink/paint'
 
 export interface LineMetrics {
   fs: number

@@ -1,9 +1,4 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import { defineDoodles } from '@client/lib/ink/art/types'
+import { defineDoodles } from '@/lib/ink/art/types'
 
 export const nature = defineDoodles({
   star: {

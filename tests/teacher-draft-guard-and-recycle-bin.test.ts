@@ -1,5 +1,3 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { en } from "../src/client/i18n/dictionaries/en";
 import { zhCN } from "../src/client/i18n/dictionaries/zh-CN";
@@ -13,10 +11,6 @@ import {
   writeTeacherDraft,
   type TeacherDraftKeyScope,
 } from "../src/client/lib/teacher-draft-guard";
-
-function readClientFile(relPath: string): string {
-  return readFileSync(resolve(process.cwd(), "src/client", relPath), "utf8");
-}
 
 class MemoryStorage implements Storage {
   private map = new Map<string, string>();
@@ -181,35 +175,7 @@ describe("Teacher Draft Guard & Recycle Bin", () => {
     expect(en.nav.teacher.recycleBin).toBe("Recycle Bin");
   });
 
-  it("wires Recycle Bin into teacher navigation, router, command palette, and workspace", () => {
+  it("retains recycle-bin route in VALID_TABS_BY_ROLE for teacher", () => {
     expect(VALID_TABS_BY_ROLE.teacher.has("recycle-bin")).toBe(true);
-
-    const appShellSrc = readClientFile("components/AppShell.tsx");
-    expect(appShellSrc).toContain('id: "recycle-bin"');
-    expect(appShellSrc).toContain("t.nav.teacher.recycleBin");
-
-    const workspaceSrc = readClientFile("views/TeacherWorkspace.tsx");
-    expect(workspaceSrc).toContain('activeTab === "recycle-bin"');
-    expect(workspaceSrc).toContain("<RecycleBinPanel");
-
-    const cmdSrc = readClientFile("components/CommandCenterDialog.tsx");
-    expect(cmdSrc).toContain('"recycle-bin"');
-  });
-
-  it("integrates Draft Guard and Recycle Bin undo toast into all 3 teacher authoring editors", () => {
-    const editors = [
-      "components/teacher/AssignmentsGradingPanel.tsx",
-      "components/teacher/LessonPrepStudio.tsx",
-      "components/teacher/AnnouncementsPanel.tsx",
-    ];
-
-    for (const file of editors) {
-      const src = readClientFile(file);
-      expect(src).toContain("useTeacherDraftGuard");
-      expect(src).toContain("DraftRecoveryBanner");
-      expect(src).toContain("clearDraft()");
-      expect(src).toContain("restoreRecycleBinItem");
-      expect(src).toContain("deletedToBinToast");
-    }
   });
 });

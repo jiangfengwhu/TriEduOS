@@ -1,13 +1,8 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import { GRAIN_TILES, type GrainMaskKind, type GrainTile } from '@client/lib/ink/textures.generated'
+import { GRAIN_TILES, type GrainMaskKind, type GrainTile } from '@/lib/ink/textures.generated'
 import {
   PAPER_TILES, PAPER_RELIEF, PAPER_SLIP, PAPER_FIBRE, PAPER_CLOUD, PAPER_LINEN, PAPER_KRAFT,
   type PaperTile, type PaperTileName,
-} from '@client/lib/ink/textures-paper.generated'
+} from '@/lib/ink/textures-paper.generated'
 
 export type { GrainMaskKind, GrainTile, PaperTile, PaperTileName }
 export { GRAIN_TILES, PAPER_TILES }

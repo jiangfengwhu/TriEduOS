@@ -1,13 +1,8 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import { bandFill, blobFill, highlight, solidFill, wash } from '@client/lib/ink/fills'
-import { roundRectPoly } from '@client/lib/ink/geom'
-import { box, chain, dashedBox, focusRing, loop, underline } from '@client/lib/ink/shapes'
-import { clamp } from '@client/lib/ink/rng'
-import { defineRecipe } from '@client/lib/ink/recipes'
+import { bandFill, blobFill, highlight, solidFill, wash } from '@/lib/ink/fills'
+import { roundRectPoly } from '@/lib/ink/geom'
+import { box, chain, dashedBox, focusRing, loop, underline } from '@/lib/ink/shapes'
+import { clamp } from '@/lib/ink/rng'
+import { defineRecipe } from '@/lib/ink/recipes'
 
 export const buttonVariantList = ['default', 'destructive', 'outline', 'secondary', 'ghost', 'link'] as const
 export const buttonSizeList = ['default', 'xs', 'sm', 'lg', 'icon', 'icon-xs', 'icon-sm', 'icon-lg'] as const

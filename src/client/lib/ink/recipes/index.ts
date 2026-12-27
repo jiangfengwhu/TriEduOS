@@ -1,10 +1,5 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import { Ink, type InkOptions, type Knobs } from '@client/lib/ink/builder'
-import type { LayerName, Tier } from '@client/lib/ink/types'
+import { Ink, type InkOptions, type Knobs } from '@/lib/ink/builder'
+import type { LayerName, Tier } from '@/lib/ink/types'
 
 export type InkLayerName = LayerName | 'indeterminate' | 'open' | 'busy'
 export type Density = 'comfortable' | 'compact' | 'calm'

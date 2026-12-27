@@ -1,15 +1,10 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import { Ink, type InkResult } from '@client/lib/ink/builder'
-import { badgeSkeleton, paintSkeleton, textPath } from '@client/lib/ink/art-draw'
-import { smoothClosed, TIERS } from '@client/lib/ink/geom'
-import type { PaintKey } from '@client/lib/ink/paint'
-import { clamp } from '@client/lib/ink/rng'
-import type { ArtDef, BadgeGen, Part } from '@client/lib/ink/art/types'
-import type { Pt, Tier } from '@client/lib/ink/types'
+import { Ink, type InkResult } from '@/lib/ink/builder'
+import { badgeSkeleton, paintSkeleton, textPath } from '@/lib/ink/art-draw'
+import { smoothClosed, TIERS } from '@/lib/ink/geom'
+import type { PaintKey } from '@/lib/ink/paint'
+import { clamp } from '@/lib/ink/rng'
+import type { ArtDef, BadgeGen, Part } from '@/lib/ink/art/types'
+import type { Pt, Tier } from '@/lib/ink/types'
 
 export const sealVariantList = ['scallop', 'starburst', 'rosette', 'medal', 'shield', 'plate', 'ticket', 'tag', 'ring', 'wax'] as const
 export type SealVariant = (typeof sealVariantList)[number]

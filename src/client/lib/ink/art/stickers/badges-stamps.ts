@@ -1,9 +1,4 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import { defineStickers } from '@client/lib/ink/art/types'
+import { defineStickers } from '@/lib/ink/art/types'
 
 export const badgesStamps = defineStickers({
   'stamp-approved': { gen: 'stamp', text: 'Approved', shape: 'rect', ink: 'green', w: 160, h: 56, tilt: -4, sub: '* 03.14.26 *', tags: ['ok', 'accepted', 'signed off'] },

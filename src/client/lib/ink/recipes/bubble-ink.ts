@@ -1,15 +1,10 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import { bandFill, blobFill, wash } from '@client/lib/ink/fills'
-import { pillPoly, roundRectPoly, seg } from '@client/lib/ink/geom'
-import { chain, dashedBox, focusRing, RULER } from '@client/lib/ink/shapes'
-import { clamp } from '@client/lib/ink/rng'
-import { defineRecipe } from '@client/lib/ink/recipes'
-import type { Ink } from '@client/lib/ink/builder'
-import type { Line, PenName, Pt, StrokeOpts } from '@client/lib/ink/types'
+import { bandFill, blobFill, wash } from '@/lib/ink/fills'
+import { pillPoly, roundRectPoly, seg } from '@/lib/ink/geom'
+import { chain, dashedBox, focusRing, RULER } from '@/lib/ink/shapes'
+import { clamp } from '@/lib/ink/rng'
+import { defineRecipe } from '@/lib/ink/recipes'
+import type { Ink } from '@/lib/ink/builder'
+import type { Line, PenName, Pt, StrokeOpts } from '@/lib/ink/types'
 
 export const bubbleVariantList = ['default', 'secondary', 'muted', 'tinted', 'outline', 'ghost', 'destructive'] as const
 export type BubbleVariant = (typeof bubbleVariantList)[number]

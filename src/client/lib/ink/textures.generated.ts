@@ -1,8 +1,3 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
 export type GrainMaskKind = 'felt' | 'marker' | 'graphite' | 'waxy' | 'stamp'
 
 export interface GrainTile {

@@ -1,18 +1,12 @@
 "use client"
 
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-
 import * as React from "react"
 
-import { inkViewBox } from "@client/lib/ink/builder"
-import { faceClip, faceLook, hasFace, splitFaces, tilesOf, type FaceSpec } from "@client/lib/ink/paper/faces"
-import { farShadow } from "@client/lib/ink/paper/shadows"
-import { InkSvg, InkTiles, useInkCore, type Frame, type UseInkOptions } from "@client/lib/ink/react"
-import type { InkLayerName } from "@client/lib/ink/recipes"
+import { inkViewBox } from "@/lib/ink/builder"
+import { faceClip, faceLook, hasFace, splitFaces, tilesOf, type FaceSpec } from "@/lib/ink/paper/faces"
+import { farShadow } from "@/lib/ink/paper/shadows"
+import { InkSvg, InkTiles, useInkCore, type Frame, type UseInkOptions } from "@/lib/ink/react"
+import type { InkLayerName } from "@/lib/ink/recipes"
 
 type Piece = { type: "svg"; groups: Array<[layer: InkLayerName, markup: string]> } | { type: "face"; spec: FaceSpec; layer: InkLayerName }
 

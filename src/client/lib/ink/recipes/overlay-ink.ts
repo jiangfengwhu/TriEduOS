@@ -1,13 +1,8 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import { Ink, type InkResult } from '@client/lib/ink/builder'
-import { highlight } from '@client/lib/ink/fills'
-import { arrow, cross, focusRing } from '@client/lib/ink/shapes'
-import { defineRecipe } from '@client/lib/ink/recipes'
-import type { Tier } from '@client/lib/ink/types'
+import { Ink, type InkResult } from '@/lib/ink/builder'
+import { highlight } from '@/lib/ink/fills'
+import { arrow, cross, focusRing } from '@/lib/ink/shapes'
+import { defineRecipe } from '@/lib/ink/recipes'
+import type { Tier } from '@/lib/ink/types'
 
 export interface CloseMarkParams {
   tone?: 'ink' | 'red'

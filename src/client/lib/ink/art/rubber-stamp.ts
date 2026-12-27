@@ -1,15 +1,10 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import { Ink, type InkResult } from '@client/lib/ink/builder'
-import { area, densifyClosed, ellipsePoly, polyPath, roundRectPoly } from '@client/lib/ink/geom'
-import type { PaintKey } from '@client/lib/ink/paint'
-import { clamp, type Rng } from '@client/lib/ink/rng'
-import type { Pt } from '@client/lib/ink/types'
-import { measureText, textPath } from '@client/lib/ink/art/glyph-text'
-import type { StampGen } from '@client/lib/ink/art/types'
+import { Ink, type InkResult } from '@/lib/ink/builder'
+import { area, densifyClosed, ellipsePoly, polyPath, roundRectPoly } from '@/lib/ink/geom'
+import type { PaintKey } from '@/lib/ink/paint'
+import { clamp, type Rng } from '@/lib/ink/rng'
+import type { Pt } from '@/lib/ink/types'
+import { measureText, textPath } from '@/lib/ink/art/glyph-text'
+import type { StampGen } from '@/lib/ink/art/types'
 
 export interface StampOpts extends Partial<Omit<StampGen, 'gen' | 'text' | 'shape' | 'kind'>> {
   seed?: string | number

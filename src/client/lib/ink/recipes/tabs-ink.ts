@@ -1,14 +1,9 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import { flatFill, wash } from '@client/lib/ink/fills'
-import { defineRecipe } from '@client/lib/ink/recipes'
-import { focusRing } from '@client/lib/ink/shapes'
-import type { Ink } from '@client/lib/ink/builder'
-import type { PaintKey } from '@client/lib/ink/paint'
-import type { Pt } from '@client/lib/ink/types'
+import { flatFill, wash } from '@/lib/ink/fills'
+import { defineRecipe } from '@/lib/ink/recipes'
+import { focusRing } from '@/lib/ink/shapes'
+import type { Ink } from '@/lib/ink/builder'
+import type { PaintKey } from '@/lib/ink/paint'
+import type { Pt } from '@/lib/ink/types'
 
 export interface TabsParams {
   variant: 'default' | 'line'

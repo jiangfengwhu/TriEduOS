@@ -1,11 +1,6 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import { defineRecipe } from '@client/lib/ink/recipes'
-import { circleD, litEdge, num, paperFill, pathTag, tok } from '@client/lib/ink/recipes/paper-set-ink'
-import type { StockName } from '@client/lib/ink/paper/stocks'
+import { defineRecipe } from '@/lib/ink/recipes'
+import { circleD, litEdge, num, paperFill, pathTag, tok } from '@/lib/ink/recipes/paper-set-ink'
+import type { StockName } from '@/lib/ink/paper/stocks'
 
 export type TicketStub = 'end' | 'start' | 'none'
 

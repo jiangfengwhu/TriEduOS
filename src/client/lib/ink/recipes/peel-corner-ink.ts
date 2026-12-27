@@ -1,11 +1,6 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import { defineRecipe } from '@client/lib/ink/recipes'
-import { focusRing, line } from '@client/lib/ink/shapes'
-import type { PaintKey } from '@client/lib/ink/paint'
+import { defineRecipe } from '@/lib/ink/recipes'
+import { focusRing, line } from '@/lib/ink/shapes'
+import type { PaintKey } from '@/lib/ink/paint'
 
 export const PEEL_UNIT = 120
 

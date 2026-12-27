@@ -1,11 +1,6 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import { line, underline } from '@client/lib/ink/shapes'
-import { clamp } from '@client/lib/ink/rng'
-import { defineRecipe } from '@client/lib/ink/recipes'
+import { line, underline } from '@/lib/ink/shapes'
+import { clamp } from '@/lib/ink/rng'
+import { defineRecipe } from '@/lib/ink/recipes'
 
 export type MarkerSide = 'start' | 'end' | 'full'
 export type MarkerTone = 'default' | 'new'

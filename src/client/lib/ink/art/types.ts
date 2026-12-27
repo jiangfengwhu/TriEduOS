@@ -1,11 +1,6 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import type { PaintKey } from '@client/lib/ink/paint'
-import type { Accent } from '@client/lib/ink/types'
-import { validateArt, type Problem } from '@client/lib/ink/art/dsl'
+import type { PaintKey } from '@/lib/ink/paint'
+import type { Accent } from '@/lib/ink/types'
+import { validateArt, type Problem } from '@/lib/ink/art/dsl'
 
 export type ArtKind = 'icon' | 'doodle' | 'sticker' | 'mascot' | 'prop' | 'scene'
 

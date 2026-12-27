@@ -1,10 +1,5 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import type { PaintKey } from '@client/lib/ink/paint'
-import type { Accent, BasePenName, PenName, PenSpec } from '@client/lib/ink/types'
+import type { PaintKey } from '@/lib/ink/paint'
+import type { Accent, BasePenName, PenName, PenSpec } from '@/lib/ink/types'
 
 const BASE: PenSpec = {
   kind: 'felt', color: 'ink', grain: 'felt', cls: 'std',

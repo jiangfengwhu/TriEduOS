@@ -1,9 +1,4 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import type { ArtDef, ArtKind, Part } from '@client/lib/ink/art/types'
+import type { ArtDef, ArtKind, Part } from '@/lib/ink/art/types'
 
 export type P2 = [number, number]
 
