@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import {
   BookOpen,
@@ -99,8 +99,16 @@ export function TeacherLessonPrepView({
 
   const [plans, setPlans] = useState<LessonPlanItem[]>([]);
   const [activePlanId, setActivePlanId] = useState<string | null>(null);
+  const activePlanIdRef = useRef<string | null>(null);
+  const loadSeqRef = useRef(0);
+  const prevClassIdRef = useRef<string | undefined>(activeClass?.id);
   const [textbooks, setTextbooks] = useState<WorkbenchTextbookItem[]>([]);
   const [mistakes, setMistakes] = useState<ClassMistakesAnalyticsResponse | null>(null);
+
+  const setActivePlanIdSync = useCallback((nextId: string | null) => {
+    activePlanIdRef.current = nextId;
+    setActivePlanId(nextId);
+  }, []);
 
   // Canvas fields
   const [topic, setTopic] = useState("二次函数的图像与性质（第一课时）");
@@ -151,18 +159,20 @@ export function TeacherLessonPrepView({
   useRegisterAssistantContext(lessonPrepAssistantContext, "view");
 
   const loadData = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     const [plansRes, tbRes, mistakeRes] = await Promise.allSettled([
       listLessonPlans(activeClass?.id),
       fetchWorkbenchTextbooks(),
       activeClass?.id ? fetchClassMistakesAnalyticsApi(activeClass.id, { limit: 6 }) : Promise.resolve(null),
     ]);
+    if (seq !== loadSeqRef.current) return;
 
     if (plansRes.status === "fulfilled") {
       const list = plansRes.value.lessonPlans ?? [];
       setPlans(list);
-      if (list.length > 0 && !activePlanId) {
+      if (list.length > 0 && !activePlanIdRef.current) {
         const first = list[0];
-        setActivePlanId(first.id);
+        setActivePlanIdSync(first.id);
         setTopic(first.topic);
         setSubject(first.subject || activeClass?.subject || "数学");
         setDuration(String(first.durationMinutes || 45));
@@ -194,17 +204,28 @@ export function TeacherLessonPrepView({
     if (tbRes.status === "fulfilled") {
       setTextbooks(tbRes.value.items ?? []);
     }
-    if (mistakeRes.status === "fulfilled" && mistakeRes.value) {
+    if (mistakeRes.status === "fulfilled") {
       setMistakes(mistakeRes.value);
     }
-  }, [activeClass?.id, activeClass?.subject, activePlanId]);
+  }, [activeClass?.id, activeClass?.subject, setActivePlanIdSync]);
 
   useEffect(() => {
+    if (prevClassIdRef.current !== activeClass?.id) {
+      prevClassIdRef.current = activeClass?.id;
+      setActivePlanIdSync(null);
+      setMistakes(null);
+    }
     void loadData();
-  }, [loadData]);
+  }, [activeClass?.id, loadData, setActivePlanIdSync]);
+
+  useEffect(() => {
+    return () => {
+      loadSeqRef.current += 1;
+    };
+  }, []);
 
   const selectLessonPlan = (plan: LessonPlanItem) => {
-    setActivePlanId(plan.id);
+    setActivePlanIdSync(plan.id);
     setTopic(plan.topic);
     setSubject(plan.subject || "数学");
     setDuration(String(plan.durationMinutes || 45));
@@ -281,7 +302,7 @@ export function TeacherLessonPrepView({
         toast.success("已更新活页教案");
       } else {
         const res = await createLessonPlan(payload);
-        setActivePlanId(res.lessonPlan.id);
+        setActivePlanIdSync(res.lessonPlan.id);
         setPlans((prev) => [res.lessonPlan, ...prev]);
         toast.success("已新建并保存活页教案");
       }
@@ -364,7 +385,7 @@ export function TeacherLessonPrepView({
     try {
       await deleteLessonPlan(planId);
       setPlans((prev) => prev.filter((p) => p.id !== planId));
-      if (activePlanId === planId) setActivePlanId(null);
+      if (activePlanId === planId) setActivePlanIdSync(null);
       toast.success("已移入回收站");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "删除失败");
@@ -729,7 +750,7 @@ export function TeacherLessonPrepView({
               variant="outline"
               className="w-full"
               onClick={() => {
-                setActivePlanId(null);
+                setActivePlanIdSync(null);
                 setTopic("");
                 setObjectivesText("");
                 setKeyPointsText("");

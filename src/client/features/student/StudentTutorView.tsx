@@ -113,7 +113,19 @@ export function StudentTutorView({
   const { isSandbox, guardWrite } = useStudentSandboxWriteGuard();
   const [sessions, setSessions] = useState<TutorSessionItem[]>([]);
   const [activeSession, setActiveSession] = useState<TutorSessionItem | null>(null);
+  const activeSessionRef = useRef<TutorSessionItem | null>(null);
+  const activeSessionIdRef = useRef(activeSessionId);
+  activeSessionIdRef.current = activeSessionId;
+  const onActiveSessionChangeRef = useRef(onActiveSessionChange);
+  onActiveSessionChangeRef.current = onActiveSessionChange;
+  const loadSeqRef = useRef(0);
+  const detailSeqRef = useRef(0);
   const [messages, setMessages] = useState<TutorMessageItem[]>([]);
+
+  const setActiveSessionSync = useCallback((next: TutorSessionItem | null) => {
+    activeSessionRef.current = next;
+    setActiveSession(next);
+  }, []);
   const [scaffoldStage, setScaffoldStage] = useState<TutorScaffoldStage>("understand");
   const [historyOpen, setHistoryOpen] = useState(false);
 
@@ -130,25 +142,30 @@ export function StudentTutorView({
   const effectiveExamLocked = examLocked || serverExamLocked;
 
   const loadSessions = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     try {
       const res = await listTutorSessions();
+      if (seq !== loadSeqRef.current) return;
       const list = res.sessions ?? [];
       setSessions(list);
-      if (list.length > 0 && !activeSession) {
+      if (list.length > 0 && !activeSessionRef.current) {
+        const preferredId = activeSessionIdRef.current;
         const preferred =
-          (activeSessionId ? list.find((s) => s.id === activeSessionId) : null) ?? list[0];
-        setActiveSession(preferred);
-        onActiveSessionChange?.(preferred.id);
+          (preferredId ? list.find((s) => s.id === preferredId) : null) ?? list[0];
+        setActiveSessionSync(preferred);
+        onActiveSessionChangeRef.current?.(preferred.id);
         setSubject(preferred.subject || "数学");
         setKnowledgePoint(preferred.knowledgePoint || "");
+        const detailSeq = ++detailSeqRef.current;
         const detail = await fetchTutorSessionDetail(preferred.id);
+        if (seq !== loadSeqRef.current || detailSeq !== detailSeqRef.current) return;
         setMessages(detail.messages ?? []);
         if (detail.scaffoldStage) setScaffoldStage(detail.scaffoldStage);
       }
     } catch {
       // keep clean empty state if unavailable
     }
-  }, [activeSession, activeSessionId, onActiveSessionChange]);
+  }, [setActiveSessionSync]);
 
   useEffect(() => {
     void loadSessions();
@@ -159,6 +176,8 @@ export function StudentTutorView({
     return () => {
       abortRef.current?.abort();
       abortRef.current = null;
+      loadSeqRef.current += 1;
+      detailSeqRef.current += 1;
     };
   }, []);
 
@@ -175,16 +194,19 @@ export function StudentTutorView({
   }, [launchContext, onClearLaunchContext]);
 
   const handleSelectSession = async (session: TutorSessionItem) => {
-    setActiveSession(session);
+    setActiveSessionSync(session);
     onActiveSessionChange?.(session.id);
     setSubject(session.subject || "数学");
     setKnowledgePoint(session.knowledgePoint || "");
     setHistoryOpen(false);
+    const detailSeq = ++detailSeqRef.current;
     try {
       const detail = await fetchTutorSessionDetail(session.id);
+      if (detailSeq !== detailSeqRef.current) return;
       setMessages(detail.messages ?? []);
       if (detail.scaffoldStage) setScaffoldStage(detail.scaffoldStage);
     } catch (err) {
+      if (detailSeq !== detailSeqRef.current) return;
       toast.error(err instanceof Error ? err.message : "加载历史对话失败");
     }
   };
@@ -206,7 +228,8 @@ export function StudentTutorView({
         knowledgePoint: knowledgePoint.trim() || undefined,
         locale: "zh-CN",
       });
-      setActiveSession(detail.session);
+      detailSeqRef.current += 1;
+      setActiveSessionSync(detail.session);
       onActiveSessionChange?.(detail.session.id);
       setMessages(detail.messages ?? []);
       setScaffoldStage(detail.scaffoldStage ?? "understand");
@@ -227,8 +250,9 @@ export function StudentTutorView({
     try {
       await deleteTutorSession(sessionId);
       setSessions((prev) => prev.filter((s) => s.id !== sessionId));
-      if (activeSession?.id === sessionId) {
-        setActiveSession(null);
+      if (activeSessionRef.current?.id === sessionId) {
+        detailSeqRef.current += 1;
+        setActiveSessionSync(null);
         onActiveSessionChange?.(null);
         setMessages([]);
       }
@@ -285,7 +309,8 @@ export function StudentTutorView({
           locale: "zh-CN",
         });
         targetSession = created.session;
-        setActiveSession(created.session);
+        detailSeqRef.current += 1;
+        setActiveSessionSync(created.session);
         onActiveSessionChange?.(created.session.id);
         setSessions((prev) => [created.session, ...prev]);
       }
