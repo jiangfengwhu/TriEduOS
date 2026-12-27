@@ -431,7 +431,7 @@ func TestConsumeSSEStream_HeartbeatsDoNotResetIdleAndTotalTimeoutCap(t *testing.
 			flusher, _ := w.(http.Flusher)
 			ticker := time.NewTicker(25 * time.Millisecond)
 			defer ticker.Stop()
-			for i := 0; i < 40; i++ {
+			for range 40 {
 				select {
 				case <-r.Context().Done():
 					return

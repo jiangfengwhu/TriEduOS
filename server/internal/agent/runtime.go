@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"reflect"
 	"runtime/debug"
@@ -52,15 +53,15 @@ type RuntimeService struct {
 	cancelBase context.CancelFunc
 	wg         sync.WaitGroup
 
-	mu               sync.Mutex
-	nextCancelToken  uint64
-	runCancels       map[string]activeRunCancel
-	cancelledRuns    map[string]struct{}
-	ephemeralOpts    map[string]RunExecutionOptions
-	runPIISanitizers map[string]*service.PIISanitizer
-	subscribers      map[string]map[chan struct{}]struct{}
-	deltaSubscribers map[string]map[chan RunDeltaEvent]struct{}
-	eventBus         *runEventBus
+	mu                   sync.Mutex
+	nextCancelToken      uint64
+	runCancels           map[string]activeRunCancel
+	cancelledRuns        map[string]struct{}
+	ephemeralOpts        map[string]RunExecutionOptions
+	runPIISanitizers     map[string]*service.PIISanitizer
+	subscribers          map[string]map[chan struct{}]struct{}
+	deltaSubscribers     map[string]map[chan RunDeltaEvent]struct{}
+	eventBus             *runEventBus
 	runSem               chan struct{}
 	maxGlobalRuns        int
 	maxUserRuns          int
@@ -100,19 +101,19 @@ func NewRuntimeService(
 		repo = newRuntimeRepo(services.Pool)
 	}
 	return &RuntimeService{
-		repo:             repo,
-		aiRegistry:       aiRegistry,
-		toolRegistry:     toolRegistry,
-		services:         services,
-		baseCtx:          baseCtx,
-		cancelBase:       cancelBase,
-		runCancels:       make(map[string]activeRunCancel),
-		cancelledRuns:    make(map[string]struct{}),
-		ephemeralOpts:    make(map[string]RunExecutionOptions),
-		runPIISanitizers: make(map[string]*service.PIISanitizer),
-		subscribers:      make(map[string]map[chan struct{}]struct{}),
-		deltaSubscribers: make(map[string]map[chan RunDeltaEvent]struct{}),
-		eventBus:         newRunEventBus(),
+		repo:                            repo,
+		aiRegistry:                      aiRegistry,
+		toolRegistry:                    toolRegistry,
+		services:                        services,
+		baseCtx:                         baseCtx,
+		cancelBase:                      cancelBase,
+		runCancels:                      make(map[string]activeRunCancel),
+		cancelledRuns:                   make(map[string]struct{}),
+		ephemeralOpts:                   make(map[string]RunExecutionOptions),
+		runPIISanitizers:                make(map[string]*service.PIISanitizer),
+		subscribers:                     make(map[string]map[chan struct{}]struct{}),
+		deltaSubscribers:                make(map[string]map[chan RunDeltaEvent]struct{}),
+		eventBus:                        newRunEventBus(),
 		runSem:                          make(chan struct{}, DefaultMaxConcurrentRuns),
 		maxGlobalRuns:                   DefaultMaxConcurrentRuns,
 		maxUserRuns:                     DefaultMaxUserConcurrentRuns,
@@ -3877,9 +3878,7 @@ func ensureParentPendingActionStudentContextWith(
 	checkLinked func(context.Context, *ToolExecutionContext, string) error,
 ) (map[string]any, error) {
 	cloned := make(map[string]any, len(params)+1)
-	for k, v := range params {
-		cloned[k] = v
-	}
+	maps.Copy(cloned, params)
 	if user == nil || user.Role != "parent" {
 		return cloned, nil
 	}

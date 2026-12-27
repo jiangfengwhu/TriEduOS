@@ -51,12 +51,12 @@ var (
 	reOptionLetterToken      = regexp.MustCompile(`(?i)(?:(?:选|选择|选项)\s*([A-D])|(?:option|choose|pick|select)\s+([A-D])\b|\b([A-D])\s*(?:还是|或者|or)\s*(?:选|选择|选项|option)?\s*([A-D])\b)`)
 	reHypotheticalOptionCue  = regexp.MustCompile(`(?i)(?:(?:如果|假如|假设|要是|若)\s*(?:我们|你)?\s*(?:选|选择)\s*[A-D]|(?:选|选择)\s*[A-D]\s*的话|(?:what\s+if|if\s+(?:we|you)|suppose\s+(?:we|you))\s+(?:choose|pick|select)\s+(?:option\s+)?[A-D]\b)`)
 
-	reCodePlaceholderMarker  = regexp.MustCompile(`(?i)(?:\b(?:TODO|FIXME|XXX)\b|待补全|待填写|请补全|补全这里|在此填写|你的代码|your\s+code\s+here|fill\s+in|implement\s+here)`)
-	reCodePurePlaceholder    = regexp.MustCompile(`(?i)^(?:pass|\.\.\.|_{3,}|raise\s+NotImplementedError(?:\([^)]*\))?|throw\s+new\s+Error\([^)]*not\s+implemented[^)]*\)|panic\([^)]*todo[^)]*\)|todo!\(\)|unimplemented!\(\))\s*;?\s*(?:#.*|//.*)?$`)
-	reCodeStubReturn         = regexp.MustCompile(`(?i)^return(?:\s+(?:0|0\.0|""|''|none|nil|null|undefined|false|true|\[\]|\{\}))?\s*;?\s*(?:#.*|//.*)?$`)
-	reCodeReturnStmt         = regexp.MustCompile(`(?i)^return(?:\s|\(|$)`)
-	reCodeOutputStatement    = regexp.MustCompile(`(?i)(?:\b(?:print|println|printf|console\.(?:log|info|warn)|fmt\.(?:Print|Println|Printf)|System\.out\.print(?:ln|f)?)\s*\(|\b(?:std::)?cout\s*<<)`)
-	reCodeNeutralStructure   = regexp.MustCompile(`(?i)^(?:(?:def|class)\s+[^\n:]+:\s*(?:#.*)?$|(?:func|function)\s+[^\n{]+\{\s*(?://.*)?$|(?:public|private|protected|static|async|export)\s+[^\n{]+\{\s*(?://.*)?$|(?:int|void|double|float|bool|string|char|long)\s+\w+\s*\([^)]*\)\s*\{\s*(?://.*)?$|import\s+\S+|from\s+\S+\s+import\s+\S+|#include\s+\S+|package\s+\w+|using\s+namespace\s+\S+|(?:[\{\}\(\)\[\];]+|end|fi|done)\s*$)`)
+	reCodePlaceholderMarker = regexp.MustCompile(`(?i)(?:\b(?:TODO|FIXME|XXX)\b|待补全|待填写|请补全|补全这里|在此填写|你的代码|your\s+code\s+here|fill\s+in|implement\s+here)`)
+	reCodePurePlaceholder   = regexp.MustCompile(`(?i)^(?:pass|\.\.\.|_{3,}|raise\s+NotImplementedError(?:\([^)]*\))?|throw\s+new\s+Error\([^)]*not\s+implemented[^)]*\)|panic\([^)]*todo[^)]*\)|todo!\(\)|unimplemented!\(\))\s*;?\s*(?:#.*|//.*)?$`)
+	reCodeStubReturn        = regexp.MustCompile(`(?i)^return(?:\s+(?:0|0\.0|""|''|none|nil|null|undefined|false|true|\[\]|\{\}))?\s*;?\s*(?:#.*|//.*)?$`)
+	reCodeReturnStmt        = regexp.MustCompile(`(?i)^return(?:\s|\(|$)`)
+	reCodeOutputStatement   = regexp.MustCompile(`(?i)(?:\b(?:print|println|printf|console\.(?:log|info|warn)|fmt\.(?:Print|Println|Printf)|System\.out\.print(?:ln|f)?)\s*\(|\b(?:std::)?cout\s*<<)`)
+	reCodeNeutralStructure  = regexp.MustCompile(`(?i)^(?:(?:def|class)\s+[^\n:]+:\s*(?:#.*)?$|(?:func|function)\s+[^\n{]+\{\s*(?://.*)?$|(?:public|private|protected|static|async|export)\s+[^\n{]+\{\s*(?://.*)?$|(?:int|void|double|float|bool|string|char|long)\s+\w+\s*\([^)]*\)\s*\{\s*(?://.*)?$|import\s+\S+|from\s+\S+\s+import\s+\S+|#include\s+\S+|package\s+\w+|using\s+namespace\s+\S+|(?:[\{\}\(\)\[\];]+|end|fi|done)\s*$)`)
 )
 
 const (
@@ -76,8 +76,8 @@ func stripCodeFenceWrapper(code string) string {
 		}
 	}
 	trimmed = strings.TrimSpace(trimmed)
-	if strings.HasSuffix(trimmed, "```") {
-		trimmed = strings.TrimSpace(strings.TrimSuffix(trimmed, "```"))
+	if before, ok := strings.CutSuffix(trimmed, "```"); ok {
+		trimmed = strings.TrimSpace(before)
 	}
 	return trimmed
 }

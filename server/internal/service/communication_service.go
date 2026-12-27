@@ -2099,11 +2099,11 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 							"dueAt": repository.FormatISO(dueAt), "maxScore": maxScore, "status": status,
 							"latePolicy": policyMeta.LatePolicy, "lateWindowMinutes": policyMeta.LateWindowMinutes,
 							"lateDeductPercent": policyMeta.LateDeductPercent, "lateCutoffAt": policyMeta.LateCutoffAt,
-							"isTargeted": policyMeta.IsTargeted,
+							"isTargeted":       policyMeta.IsTargeted,
 							"submissionStatus": st, "score": score, "feedback": feedback,
-							"gradeReleaseStatus": NormalizeGradeReleaseStatus(derefStr(gradeReleaseStatus)),
+							"gradeReleaseStatus":  NormalizeGradeReleaseStatus(derefStr(gradeReleaseStatus)),
 							"gradePendingRelease": gradePendingRelease,
-							"aiSuggestedScore": aiSuggested, "aiFeedback": aiFB,
+							"aiSuggestedScore":    aiSuggested, "aiFeedback": aiFB,
 							"submittedAt": repository.FormatISOPtr(subAt), "gradedAt": repository.FormatISOPtr(gradAt),
 						})
 					}
@@ -3074,7 +3074,7 @@ func (s *CommunicationService) GetUnifiedParentFeed(ctx context.Context, parent 
 			})
 			maxTodos := min(len(localTodos), 40)
 			finalTodos := make([]map[string]any, 0, maxTodos)
-			for i := 0; i < maxTodos; i++ {
+			for i := range maxTodos {
 				finalTodos = append(finalTodos, localTodos[i].item)
 			}
 

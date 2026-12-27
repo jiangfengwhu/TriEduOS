@@ -580,7 +580,6 @@ func TestServeTextbookPDF_MirrorFallbacksToGDrive(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
@@ -1147,5 +1146,3 @@ func TestBulkWriteQueryCount_BuiltinAndBYOD_PG16(t *testing.T) {
 		t.Fatalf("expected store.Get not to be called when pre-check rejects overwrite, got %d calls", cStore.getCalls.Load())
 	}
 }
-
-

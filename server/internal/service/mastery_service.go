@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"sort"
 	"strconv"
@@ -461,7 +462,7 @@ func resolveKnowledgeNodeWithContext(ctx context.Context, pool *pgxpool.Pool, lo
 		// 4) Idempotent chapter-level auto-create from textbook_chapters + textbooks metadata
 		var (
 			tbID, subjCode, subjZh, subjEn, stage, chTitleZh, chTitleEn, chObjectives, tbTitleZh string
-			gradeLevel                                                                            int
+			gradeLevel                                                                           int
 		)
 		metaErr := pool.QueryRow(
 			ctx,
@@ -788,7 +789,7 @@ func resolveKnowledgeNodesBatch(ctx context.Context, pool *pgxpool.Pool, lookups
 				for metaRows.Next() {
 					var (
 						chID, tbID, subjCode, subjZh, subjEn, stage, chTitleZh, chTitleEn, chObjectives, tbTitleZh string
-						gradeLevel                                                                                  int
+						gradeLevel                                                                                 int
 					)
 					if metaRows.Scan(&chID, &tbID, &subjCode, &subjZh, &subjEn, &stage, &gradeLevel, &chTitleZh, &chTitleEn, &chObjectives, &tbTitleZh) != nil || tbID == "" {
 						continue
@@ -830,9 +831,7 @@ func resolveKnowledgeNodesBatch(ctx context.Context, pool *pgxpool.Pool, lookups
 						insIDs, insSubjCodes, insSubjZhs, insSubjEns, insNameZhs, insNameEns,
 						insStages, insGrades, insTbIDs, insChIDs, insDescs,
 					); insErr == nil {
-						for chID, r := range createdByCh {
-							byChapter[chID] = r
-						}
+						maps.Copy(byChapter, createdByCh)
 					}
 				}
 			}
@@ -1211,10 +1210,7 @@ func recordKnowledgeObservationsBatchWithChunkSize(ctx context.Context, pool *pg
 	}
 
 	for start := 0; start < len(prepared); start += chunkSize {
-		end := start + chunkSize
-		if end > len(prepared) {
-			end = len(prepared)
-		}
+		end := min(start+chunkSize, len(prepared))
 		chunk := prepared[start:end]
 		if err := recordKnowledgeObservationsChunk(ctx, pool, chunk, results); err != nil {
 			return nil, err

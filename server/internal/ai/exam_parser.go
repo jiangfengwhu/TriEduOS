@@ -112,7 +112,7 @@ func buildHeuristicExamQuestions(extractedText string, fallbackMaxScore int) []G
 		}
 	}
 	if len(segments) == 0 {
-		for _, para := range strings.Split(cleaned, "\n\n") {
+		for para := range strings.SplitSeq(cleaned, "\n\n") {
 			p := strings.TrimSpace(para)
 			if len([]rune(p)) >= 6 {
 				segments = append(segments, p)
@@ -345,10 +345,7 @@ func alignExamRubricMaxPoints(out *ParseExamResponse) {
 	allocated := 0
 	for i := range out.Rubric {
 		orig := max(out.Rubric[i].MaxPoints, 1)
-		scaled := int(math.Round(float64(orig) * float64(target) / float64(rubricSum)))
-		if scaled < 1 {
-			scaled = 1
-		}
+		scaled := max(int(math.Round(float64(orig)*float64(target)/float64(rubricSum))), 1)
 		out.Rubric[i].MaxPoints = scaled
 		allocated += scaled
 	}
@@ -422,7 +419,7 @@ func splitExamTextIntoChunks(text string, maxChunkRunes, maxChunks int) ([]strin
 			}
 		}
 	} else {
-		for _, para := range strings.Split(trimmed, "\n\n") {
+		for para := range strings.SplitSeq(trimmed, "\n\n") {
 			if p := strings.TrimSpace(para); p != "" {
 				atomicSegments = append(atomicSegments, p)
 			}
@@ -550,7 +547,7 @@ func ParseExamToAssignment(ctx context.Context, registry *Registry, in ParseExam
 		const maxVisionExamAttempts = 2
 		var lastErr error
 
-		for attempt := 0; attempt < maxVisionExamAttempts; attempt++ {
+		for range maxVisionExamAttempts {
 			if ctx.Err() != nil {
 				return ParseExamResponse{}, fmt.Errorf("%w: 试卷照片视觉拆题超时，请检查图片清晰度或稍后重试。", ErrVisionTimeout)
 			}

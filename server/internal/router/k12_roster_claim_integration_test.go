@@ -201,7 +201,7 @@ func TestK12Roster_UnclaimedImport_ParentPhoneBinding_AndStudentClaim(t *testing
 
 	// 11. Verify claim-student rate limiting triggers 429 RATE_LIMITED on repeated invalid attempts
 	var got429 bool
-	for i := 0; i < 12; i++ {
+	for range 12 {
 		rec := env.doJSON(http.MethodPost, "/api/auth/claim-student", map[string]any{
 			"joinCode":    joinCode,
 			"displayName": "不存在的学生",

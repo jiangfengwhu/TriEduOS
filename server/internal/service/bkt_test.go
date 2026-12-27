@@ -237,7 +237,7 @@ func TestFindAllWeakPrerequisites_MatchesSingleNodeSemantics(t *testing.T) {
 func buildGrade9SyntheticGraph(nodeCount, edgeCount int) ([]string, []DAGEdge, map[string]float64) {
 	nodes := make([]string, nodeCount)
 	mastery := make(map[string]float64, nodeCount)
-	for i := 0; i < nodeCount; i++ {
+	for i := range nodeCount {
 		id := fmt.Sprintf("kg_g9_%04d", i)
 		nodes[i] = id
 		// Simulate early-semester Grade 9 students where most nodes are unmastered.
@@ -253,10 +253,7 @@ func buildGrade9SyntheticGraph(nodeCount, edgeCount int) ([]string, []DAGEdge, m
 	// Build a multi-subject DAG across ~9 subjects (chapters + cross-chapter prereqs).
 	edges := make([]DAGEdge, 0, edgeCount)
 	subjects := 9
-	perSubject := nodeCount / subjects
-	if perSubject < 2 {
-		perSubject = 2
-	}
+	perSubject := max(nodeCount/subjects, 2)
 	for i := 1; i < nodeCount && len(edges) < edgeCount; i++ {
 		if i%perSubject != 0 {
 			edges = append(edges, DAGEdge{

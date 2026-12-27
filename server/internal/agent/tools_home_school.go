@@ -6,7 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/http"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -1104,7 +1104,7 @@ func buildBatchMessageIdempotencyKey(
 	for _, r := range recipients {
 		pairs = append(pairs, r.StudentID+":"+r.ParentID)
 	}
-	sort.Strings(pairs)
+	slices.Sort(pairs)
 	raw := strings.Join([]string{userID, classID, strings.Join(pairs, ","), subjectTemplate, bodyTemplate}, "|")
 	sum := sha256.Sum256([]byte(raw))
 	return "agent_batch_" + hex.EncodeToString(sum[:24])
@@ -1202,8 +1202,13 @@ func sendBatchParentMessagesTool() *ToolDefinition {
 
 			items := make([]ResultCardItem, 0, min(recipientCount, 5)+2)
 			items = append(items, ResultCardItem{
-				ID:       "batch_template",
-				Title:    fmt.Sprintf("模板正文%s", func() string { if subjectTpl != "" { return " · " + subjectTpl }; return "" }()),
+				ID: "batch_template",
+				Title: fmt.Sprintf("模板正文%s", func() string {
+					if subjectTpl != "" {
+						return " · " + subjectTpl
+					}
+					return ""
+				}()),
 				Subtitle: truncateRunes(bodyTpl, 160),
 				Badge:    "模板",
 			})
@@ -1214,7 +1219,7 @@ func sendBatchParentMessagesTool() *ToolDefinition {
 				Badge:    "样例",
 			})
 			repLimit := min(recipientCount, 5)
-			for i := 0; i < repLimit; i++ {
+			for i := range repLimit {
 				r := resolved[i]
 				items = append(items, ResultCardItem{
 					ID:       r.StudentID + ":" + r.ParentID,

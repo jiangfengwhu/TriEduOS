@@ -204,10 +204,7 @@ func EvaluateTimeLimitPolicy(rec repository.AssignmentRecord, startedAt *time.Ti
 		return TimeLimitEvaluation{}, nil
 	}
 
-	exceededSec := int(math.Ceil(nowUTC.Sub(hardDeadline).Seconds()))
-	if exceededSec < 1 {
-		exceededSec = 1
-	}
+	exceededSec := max(int(math.Ceil(nowUTC.Sub(hardDeadline).Seconds())), 1)
 	reason := fmt.Sprintf("超过限时 %d 分钟（含宽限 %d 秒），超时 %d 秒", *rec.TimeLimitMinutes, graceSec, exceededSec)
 	eval := TimeLimitEvaluation{
 		TimedOut:        true,
