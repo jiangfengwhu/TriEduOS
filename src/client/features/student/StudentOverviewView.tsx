@@ -1,26 +1,19 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo } from "react";
 import {
   ArrowRight,
   Bell,
   BookMarked,
   CalendarDays,
-  CheckCircle2,
   Heart,
   NotebookPen,
-  Plus,
-  Settings2,
   Sparkles,
   Target,
 } from "lucide-react";
 import type {
-  ClassroomHighlightItem,
-  ParentEncouragementItem,
   StudentEncouragementsResponse,
   StudentHubResponse,
   WorkspaceDashboardResponse,
 } from "@shared/types";
-import { acknowledgeAnnouncement } from "@/api";
-import { InlineContextualAgentBar } from "@/features/agent/InlineContextualAgentBar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
@@ -35,7 +28,6 @@ import { Paper } from "@/components/ui/paper";
 import { Progress } from "@/components/ui/progress";
 import { Seal } from "@/components/ui/seal";
 import { Separator } from "@/components/ui/separator";
-import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
 import {
   StickyNote,
@@ -45,63 +37,31 @@ import {
 } from "@/components/ui/sticky-note";
 import { Tally } from "@/components/ui/tally";
 import {
-  formatShortDate,
-  handleStudentAgentCardAction,
+  ENCOURAGEMENT_HIGHLIGHT_DURATION_MS,
   masteryBandLabel,
-  shouldRefreshOnStudentActionUpdate,
-  useStudentSandboxWriteGuard,
+  resolveEncouragementFocusTarget,
+  type EncouragementFocusResolution,
+  type StudentNotificationFocus,
   type StudentTabId,
   type TutorLaunchContext,
 } from "./shared";
 
-export interface StudentNotificationFocus {
-  targetEntityId: string | null;
-  category?: string | null;
-  nonce: number;
-}
-
-export interface EncouragementFocusResolution {
-  mode: "highlight" | "encouragement" | "wall";
-  itemId: string | null;
-}
-
-export const ENCOURAGEMENT_HIGHLIGHT_DURATION_MS = 2000;
-
-export function resolveEncouragementFocusTarget(
-  targetEntityId: string | null | undefined,
-  highlights: ClassroomHighlightItem[],
-  recentEncouragements: ParentEncouragementItem[],
-): EncouragementFocusResolution {
-  const normalized = (targetEntityId ?? "").trim();
-  if (!normalized) {
-    return { mode: "wall", itemId: null };
-  }
-  const matchedHighlight = highlights.find((h) => h.id === normalized);
-  if (matchedHighlight) {
-    return { mode: "highlight", itemId: matchedHighlight.id };
-  }
-  const matchedEnc = recentEncouragements.find(
-    (e) => e.id === normalized || e.targetId === normalized,
-  );
-  if (matchedEnc) {
-    return { mode: "encouragement", itemId: matchedEnc.id };
-  }
-  return { mode: "wall", itemId: null };
-}
+export {
+  ENCOURAGEMENT_HIGHLIGHT_DURATION_MS,
+  resolveEncouragementFocusTarget,
+  type EncouragementFocusResolution,
+  type StudentNotificationFocus,
+};
 
 export interface StudentOverviewViewProps {
   workspace: WorkspaceDashboardResponse | null;
   hub: StudentHubResponse | null;
   encouragements: StudentEncouragementsResponse | null;
-  notificationFocus?: StudentNotificationFocus | null;
-  onClearNotificationFocus?: () => void;
   onNavigateTab: (tab: StudentTabId) => void;
   onOpenAssignment: (assignmentId: string) => void;
   onOpenMistakeReview: () => void;
+  onOpenKnowledgeMastery?: () => void;
   onLaunchTutor: (ctx?: TutorLaunchContext) => void;
-  onOpenJoinClass: () => void;
-  onOpenSettings: () => void;
-  onRefreshHub?: () => void;
 }
 
 const WEEKDAY_KEYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
@@ -119,107 +79,12 @@ export function StudentOverviewView({
   workspace,
   hub,
   encouragements,
-  notificationFocus,
-  onClearNotificationFocus,
   onNavigateTab,
   onOpenAssignment,
   onOpenMistakeReview,
+  onOpenKnowledgeMastery,
   onLaunchTutor,
-  onOpenJoinClass,
-  onOpenSettings,
-  onRefreshHub,
 }: StudentOverviewViewProps) {
-  const { guardWrite } = useStudentSandboxWriteGuard();
-  const [ackedIds, setAckedIds] = useState<Record<string, boolean>>({});
-  const [highlightedTarget, setHighlightedTarget] = useState<EncouragementFocusResolution | null>(
-    null,
-  );
-  const encouragementWallRef = useRef<HTMLDivElement | null>(null);
-  const highlightItemRefs = useRef<Record<string, HTMLDivElement | null>>({});
-  const encouragementItemRefs = useRef<Record<string, HTMLDivElement | null>>({});
-
-  const allHighlights = useMemo(() => encouragements?.highlights ?? [], [encouragements?.highlights]);
-  const allRecentEncouragements = useMemo(
-    () => encouragements?.recentEncouragements ?? [],
-    [encouragements?.recentEncouragements],
-  );
-
-  useEffect(() => {
-    if (!notificationFocus) return;
-    const resolved = resolveEncouragementFocusTarget(
-      notificationFocus.targetEntityId,
-      allHighlights,
-      allRecentEncouragements,
-    );
-    setHighlightedTarget(resolved);
-
-    const scrollTarget = () => {
-      let node: HTMLElement | null = null;
-      if (resolved.mode === "highlight" && resolved.itemId) {
-        node = highlightItemRefs.current[resolved.itemId] ?? null;
-      } else if (resolved.mode === "encouragement" && resolved.itemId) {
-        node = encouragementItemRefs.current[resolved.itemId] ?? null;
-      }
-      if (!node) {
-        node = encouragementWallRef.current;
-      }
-      if (node && typeof node.scrollIntoView === "function") {
-        node.scrollIntoView({ behavior: "smooth", block: "center" });
-      }
-    };
-
-    const rafId =
-      typeof window !== "undefined" && typeof window.requestAnimationFrame === "function"
-        ? window.requestAnimationFrame(scrollTarget)
-        : null;
-    if (rafId === null) {
-      scrollTarget();
-    }
-
-    const timer = setTimeout(() => {
-      setHighlightedTarget(null);
-      onClearNotificationFocus?.();
-    }, ENCOURAGEMENT_HIGHLIGHT_DURATION_MS);
-
-    return () => {
-      if (rafId !== null && typeof window !== "undefined") {
-        window.cancelAnimationFrame(rafId);
-      }
-      clearTimeout(timer);
-    };
-  }, [
-    notificationFocus,
-    allHighlights,
-    allRecentEncouragements,
-    onClearNotificationFocus,
-  ]);
-
-  const visibleHighlights = useMemo(() => {
-    const base = allHighlights.slice(0, 3);
-    if (
-      highlightedTarget?.mode === "highlight" &&
-      highlightedTarget.itemId &&
-      !base.some((h) => h.id === highlightedTarget.itemId)
-    ) {
-      const target = allHighlights.find((h) => h.id === highlightedTarget.itemId);
-      if (target) return [target, ...base.slice(0, 2)];
-    }
-    return base;
-  }, [allHighlights, highlightedTarget]);
-
-  const visibleEncouragements = useMemo(() => {
-    const base = allRecentEncouragements.slice(0, 3);
-    if (
-      highlightedTarget?.mode === "encouragement" &&
-      highlightedTarget.itemId &&
-      !base.some((e) => e.id === highlightedTarget.itemId)
-    ) {
-      const target = allRecentEncouragements.find((e) => e.id === highlightedTarget.itemId);
-      if (target) return [target, ...base.slice(0, 2)];
-    }
-    return base;
-  }, [allRecentEncouragements, highlightedTarget]);
-
   const studentName = workspace?.currentUser.displayName ?? "同学";
   const schoolName = workspace?.school.name ?? "三元示范学校";
   const className =
@@ -259,30 +124,26 @@ export function StudentOverviewView({
     );
   }, [hub?.timetable, todayKey]);
 
-  const announcements = useMemo(
-    () => (hub?.announcements?.length ? hub.announcements : workspace?.announcements ?? []).slice(0, 3),
+  const allAnnouncements = useMemo(
+    () => (hub?.announcements?.length ? hub.announcements : workspace?.announcements ?? []),
     [hub?.announcements, workspace?.announcements],
   );
+  const unreadAnnouncementsCount = useMemo(
+    () => allAnnouncements.filter((a) => !a.acknowledgedByMe).length,
+    [allAnnouncements],
+  );
+  const latestAnnouncement = allAnnouncements[0] ?? null;
+
+  const totalHighlightsCount = encouragements?.highlights?.length ?? 0;
+  const totalEncouragementsCount =
+    encouragements?.totalEncouragementCount ?? encouragements?.recentEncouragements?.length ?? 0;
+  const weeklyPraiseCount = encouragements?.weeklyPraiseCount ?? 0;
 
   const dailyGoal = hub?.dailyActivity?.dailyGoal;
   const dailyGoalPercent =
     dailyGoal && dailyGoal.total > 0
       ? Math.min(100, Math.round((dailyGoal.completed / dailyGoal.total) * 100))
       : 0;
-
-  const contextSummary = `${schoolName} · ${className} · 待完成作业 ${pendingAssignments.length} 项 · 今日待复习错题 ${dueMistakesCount} 道`;
-
-  const handleAcknowledge = async (announcementId: string) => {
-    if (!guardWrite("确认已读班级公告")) return;
-    try {
-      await acknowledgeAnnouncement(announcementId);
-      setAckedIds((prev) => ({ ...prev, [announcementId]: true }));
-      toast.success("已提交班级公告已读回执");
-      onRefreshHub?.();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "提交已读回执失败");
-    }
-  };
 
   return (
     <div className="flex flex-col gap-6" data-student-view="overview">
@@ -312,24 +173,6 @@ export function StudentOverviewView({
             <p className="max-w-2xl text-sm leading-relaxed text-ink-soft">
               先清点今天的待办便签，再专心完成一份活页作业或翻转几道错题卡片，学习节奏由你掌握。
             </p>
-            <div className="flex flex-wrap items-center gap-2 pt-1">
-              <Button type="button" size="sm" onClick={onOpenJoinClass}>
-                <Plus className="size-4" />
-                <span>加入班级</span>
-              </Button>
-              <Button type="button" size="sm" variant="outline" onClick={onOpenSettings}>
-                <Settings2 className="size-4" />
-                <span>个人 AI 配置</span>
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => onNavigateTab("textbooks")}
-              >
-                <span>打开教材阅读台</span>
-              </Button>
-            </div>
           </div>
 
           <div className="flex items-center gap-3">
@@ -473,9 +316,14 @@ export function StudentOverviewView({
                 type="button"
                 size="sm"
                 variant="outline"
-                onClick={() => onLaunchTutor()}
+                onClick={() =>
+                  onLaunchTutor({
+                    sourceTab: "overview",
+                    sourceLabel: "学习书桌",
+                  })
+                }
               >
-                <span>打开启发对话</span>
+                <span>打开启发抽屉</span>
                 <ArrowRight className="size-3.5" />
               </Button>
             </StickyNoteFooter>
@@ -483,7 +331,7 @@ export function StudentOverviewView({
         </div>
       </Paper>
 
-      {/* 3. 薄弱知识点 Top 3 索引卡 */}
+      {/* 3. 薄弱知识点精简提示 */}
       <section className="space-y-3" aria-label="重点巩固知识点">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -494,9 +342,16 @@ export function StudentOverviewView({
             type="button"
             variant="ghost"
             size="sm"
-            onClick={() => onNavigateTab("knowledge-graph")}
+            data-testid="overview-open-knowledge-mastery-btn"
+            onClick={() => {
+              if (onOpenKnowledgeMastery) {
+                onOpenKnowledgeMastery();
+              } else {
+                onNavigateTab("mistakes");
+              }
+            }}
           >
-            <span>查看方格纸知识图谱</span>
+            <span>查看完整知识掌握</span>
             <ArrowRight className="size-3.5" />
           </Button>
         </div>
@@ -529,22 +384,13 @@ export function StudentOverviewView({
                       {masteryBandLabel(node.masteryBand)}
                     </Badge>
                   </IndexCardHeader>
-                  <IndexCardContent className="space-y-3 pt-2">
+                  <IndexCardContent className="space-y-2.5 pt-2">
                     <div className="space-y-1">
                       <div className="flex items-center justify-between text-xs text-ink-muted">
                         <span>当前掌握进度</span>
                         <span className="font-bold text-ink">{percent}%</span>
                       </div>
                       <Progress value={percent} />
-                    </div>
-                    <div className="flex items-center justify-between text-xs text-ink-muted">
-                      <span>累计练习 {node.attempts} 次</span>
-                      <Tally
-                        count={Math.max(1, node.attempts)}
-                        size="sm"
-                        tone="ink"
-                        seed={`weak-tally-${node.nodeId}`}
-                      />
                     </div>
                   </IndexCardContent>
                   <IndexCardFooter className="flex flex-wrap gap-2">
@@ -556,6 +402,8 @@ export function StudentOverviewView({
                         onLaunchTutor({
                           subject: node.subjectZh,
                           knowledgePoint: node.nameZh,
+                          sourceTab: "overview",
+                          sourceLabel: `薄弱点 · ${node.nameZh}`,
                           prompt: `请用启发式提问帮我彻底弄懂「${node.nameZh}」这个知识点。`,
                         })
                       }
@@ -566,9 +414,15 @@ export function StudentOverviewView({
                       type="button"
                       size="sm"
                       variant="ghost"
-                      onClick={() => onNavigateTab("knowledge-graph")}
+                      onClick={() => {
+                        if (onOpenKnowledgeMastery) {
+                          onOpenKnowledgeMastery();
+                        } else {
+                          onNavigateTab("mistakes");
+                        }
+                      }}
                     >
-                      看图谱
+                      看学情
                     </Button>
                   </IndexCardFooter>
                 </IndexCard>
@@ -578,11 +432,10 @@ export function StudentOverviewView({
         )}
       </section>
 
-      {/* 4. 今日课表摘要 + 班级公告 + 老师/家长鼓励贴纸区 */}
+      {/* 4. 今日课表摘要 + 未读公告/鼓励摘要入口卡片（完整回执与鼓励墙归口「课表与公告」） */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        <div className="flex flex-col gap-6 lg:col-span-7">
-          {/* 今日课表摘要 */}
-          <Paper stock="graph" rules="graph" seed="student-today-schedule" className="p-5">
+        <div className="lg:col-span-7">
+          <Paper stock="graph" rules="graph" seed="student-today-schedule" className="h-full p-5">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <CalendarDays className="size-4 text-ink-you" />
@@ -636,224 +489,97 @@ export function StudentOverviewView({
               </div>
             )}
           </Paper>
+        </div>
 
-          {/* 班级公告 */}
-          <Paper stock="paper" seed="student-overview-announcements" className="p-5">
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Bell className="size-4 text-marker" />
-                <h2 className="font-hand text-lg font-bold text-ink">最新班级公告</h2>
+        <div className="flex flex-col gap-4 lg:col-span-5">
+          {/* 未读公告摘要卡 */}
+          <Paper
+            stock="paper"
+            seed="student-overview-announcements-summary"
+            data-testid="overview-announcements-summary-card"
+            className="flex flex-col justify-between gap-3 p-5"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <Bell className="size-4 text-marker" />
+                  <h2 className="font-hand text-lg font-bold text-ink">班级公告摘要</h2>
+                </div>
+                <p className="text-xs text-ink-muted">
+                  {unreadAnnouncementsCount > 0
+                    ? `有 ${unreadAnnouncementsCount} 条公告待确认已读回执`
+                    : allAnnouncements.length > 0
+                      ? `共 ${allAnnouncements.length} 条班级公告，已全部确认`
+                      : "近期暂无新公告"}
+                </p>
               </div>
+              <Badge variant={unreadAnnouncementsCount > 0 ? "destructive" : "outline"}>
+                未读 {unreadAnnouncementsCount}
+              </Badge>
+            </div>
+
+            {latestAnnouncement ? (
+              <p className="line-clamp-2 rounded-sm border border-line-soft bg-paper-shade/40 px-3 py-2 text-xs text-ink-soft">
+                最新：{latestAnnouncement.titleZh}
+              </p>
+            ) : null}
+
+            <div className="flex justify-end">
               <Button
                 type="button"
                 size="sm"
-                variant="ghost"
+                variant="outline"
+                data-testid="overview-goto-announcements-btn"
                 onClick={() => onNavigateTab("schedule")}
               >
-                <span>全部公告</span>
+                <span>前往处理回执</span>
                 <ArrowRight className="size-3.5" />
               </Button>
             </div>
-
-            {announcements.length === 0 ? (
-              <p className="text-sm text-ink-muted">近期暂无新公告。</p>
-            ) : (
-              <div className="space-y-3">
-                {announcements.map((ann) => {
-                  const isAcked = Boolean(ann.acknowledgedByMe || ackedIds[ann.id]);
-                  return (
-                    <Paper
-                      key={ann.id}
-                      stock="slip"
-                      seed={`overview-ann-${ann.id}`}
-                      className="space-y-2 p-3.5"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-hand text-base font-bold text-ink">
-                            {ann.titleZh}
-                          </span>
-                          {ann.isPinned ? <Badge variant="secondary">置顶</Badge> : null}
-                        </div>
-                        <span className="text-xs text-ink-muted">
-                          {formatShortDate(ann.publishedAt)}
-                        </span>
-                      </div>
-                      <p className="text-sm leading-relaxed text-ink-soft">{ann.bodyZh}</p>
-                      <div className="flex justify-end">
-                        {isAcked ? (
-                          <Badge variant="outline" className="gap-1 text-xs text-green">
-                            <CheckCircle2 className="size-3" />
-                            已确认收到
-                          </Badge>
-                        ) : (
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            onClick={() => void handleAcknowledge(ann.id)}
-                          >
-                            确认已读回执
-                          </Button>
-                        )}
-                      </div>
-                    </Paper>
-                  );
-                })}
-              </div>
-            )}
           </Paper>
-        </div>
 
-        {/* 右侧：老师/家长鼓励贴纸区 */}
-        <div
-          ref={encouragementWallRef}
-          className={`flex flex-col gap-4 rounded-md transition-colors duration-300 lg:col-span-5 ${
-            highlightedTarget?.mode === "wall" ? "ring-2 ring-red/70 bg-red/5 p-1.5" : ""
-          }`}
-          data-testid="student-encouragement-wall"
-          data-highlighted={highlightedTarget?.mode === "wall" ? "true" : "false"}
-        >
-          <Paper stock="index-card" seed="student-encouragement-wall" className="space-y-4 p-5">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h2 className="flex items-center gap-1.5 font-hand text-lg font-bold text-ink">
+          {/* 课堂鼓励摘要卡 */}
+          <Paper
+            stock="index-card"
+            seed="student-overview-encouragements-summary"
+            data-testid="overview-encouragements-summary-card"
+            className="flex flex-col justify-between gap-3 p-5"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
                   <Heart className="size-4 text-red" />
-                  <span>老师与家长鼓励贴纸</span>
-                </h2>
+                  <h2 className="font-hand text-lg font-bold text-ink">课堂闪光点与鼓励</h2>
+                </div>
                 <p className="text-xs text-ink-muted">
-                  每一次认真思考都被看见，攒满小红花继续加油
+                  本周表扬 {weeklyPraiseCount} 次 · 闪光点 {totalHighlightsCount} 条 · 家长鼓励{" "}
+                  {totalEncouragementsCount} 条
                 </p>
               </div>
               <Seal
                 variant="wax"
-                text={`${encouragements?.totalFlowerCount ?? 3} STAR`}
+                text={`${encouragements?.totalFlowerCount ?? 0} STAR`}
                 tone="red"
-                size={52}
-                seed="student-flower-seal"
+                size={44}
+                seed="overview-flower-seal"
               />
             </div>
 
-            <div className="flex flex-wrap items-center gap-3 text-xs text-ink-muted">
-              <Badge variant="secondary">
-                本周表扬 {encouragements?.weeklyPraiseCount ?? 0} 次
-              </Badge>
-              <Badge variant="outline">
-                累计鼓励 {encouragements?.totalEncouragementCount ?? 0} 条
-              </Badge>
-            </div>
-
-            <div className="space-y-3">
-              {visibleHighlights.map((item) => {
-                const isHighlighted =
-                  highlightedTarget?.mode === "highlight" && highlightedTarget.itemId === item.id;
-                return (
-                  <div
-                    key={item.id}
-                    ref={(el) => {
-                      highlightItemRefs.current[item.id] = el;
-                    }}
-                    data-testid={`student-highlight-item-${item.id}`}
-                    data-highlighted={isHighlighted ? "true" : "false"}
-                    className={`rounded-md transition-colors duration-300 ${
-                      isHighlighted ? "ring-2 ring-red/70 bg-red/5 p-1.5" : ""
-                    }`}
-                  >
-                    <StickyNote color="pink" seed={`hl-${item.id}`} tilt>
-                      <StickyNoteTitle className="flex items-center justify-between text-sm font-bold">
-                        <span>课堂闪光点 · {item.labelZh}</span>
-                        <Stamp
-                          text={`+${item.delta}`}
-                          shape="round"
-                          ink="red"
-                          size={36}
-                          tilt={-6}
-                          seed={`hl-stamp-${item.id}`}
-                        />
-                      </StickyNoteTitle>
-                      <StickyNoteContent className="text-xs leading-relaxed">
-                        {item.comment || "课堂表现专注，积极参与小组讨论！"}
-                      </StickyNoteContent>
-                      <StickyNoteFooter className="text-xs text-ink-muted">
-                        {item.teacherName} 老师 · {formatShortDate(item.createdAt)}
-                      </StickyNoteFooter>
-                    </StickyNote>
-                  </div>
-                );
-              })}
-
-              {visibleEncouragements.map((enc) => {
-                const isHighlighted =
-                  highlightedTarget?.mode === "encouragement" &&
-                  highlightedTarget.itemId === enc.id;
-                return (
-                  <div
-                    key={enc.id}
-                    ref={(el) => {
-                      encouragementItemRefs.current[enc.id] = el;
-                    }}
-                    data-testid={`student-encouragement-item-${enc.id}`}
-                    data-highlighted={isHighlighted ? "true" : "false"}
-                    className={`rounded-md transition-colors duration-300 ${
-                      isHighlighted ? "ring-2 ring-red/70 bg-red/5 p-1.5" : ""
-                    }`}
-                  >
-                    <StickyNote color="yellow" seed={`enc-${enc.id}`} tilt>
-                      <StickyNoteTitle className="text-sm font-bold">
-                        来自 {enc.parentName} 的鼓励便签
-                      </StickyNoteTitle>
-                      <StickyNoteContent className="text-xs leading-relaxed">
-                        {enc.note || "今天的进步真让人开心，注意劳逸结合！"}
-                      </StickyNoteContent>
-                    </StickyNote>
-                  </div>
-                );
-              })}
-
-              {visibleHighlights.length === 0 && visibleEncouragements.length === 0 ? (
-                <StickyNote color="yellow" seed="enc-default" tilt>
-                  <StickyNoteTitle className="text-sm font-bold">学习小纸条</StickyNoteTitle>
-                  <StickyNoteContent className="text-xs leading-relaxed">
-                    今天按时翻开活页本就是很棒的开始，一步一步来，稳稳进步！
-                  </StickyNoteContent>
-                </StickyNote>
-              ) : null}
+            <div className="flex justify-end">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                data-testid="overview-goto-encouragements-btn"
+                onClick={() => onNavigateTab("schedule")}
+              >
+                <span>查看鼓励墙</span>
+                <ArrowRight className="size-3.5" />
+              </Button>
             </div>
           </Paper>
         </div>
       </div>
-
-      {/* 5. 嵌入式上下文 AI 条 */}
-      <InlineContextualAgentBar
-        role="student"
-        sectionLabel="学生自习本"
-        activeTab="overview"
-        userId={workspace?.currentUser?.id ?? null}
-        studentId={workspace?.currentUser?.id ?? null}
-        studentName={studentName}
-        classId={hub?.enrolledClasses?.[0]?.id ?? workspace?.currentUser?.classId ?? null}
-        classNameLabel={className}
-        entities={[
-          ...(pendingAssignments[0]
-            ? [
-                {
-                  type: "assignment" as const,
-                  id: pendingAssignments[0].id,
-                  label: pendingAssignments[0].titleZh,
-                },
-              ]
-            : []),
-        ]}
-        contextSummary={contextSummary}
-        onCardAction={(card, action) =>
-          handleStudentAgentCardAction(card, action, onNavigateTab, onOpenAssignment)
-        }
-        onActionUpdated={(action) => {
-          if (shouldRefreshOnStudentActionUpdate(action)) {
-            onRefreshHub?.();
-          }
-        }}
-      />
     </div>
   );
 }

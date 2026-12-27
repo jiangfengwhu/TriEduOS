@@ -752,10 +752,18 @@ export function fetchCurrentUser(): Promise<AuthSessionResponse> {
 export function fetchOptionalSession(): Promise<{
   authenticated: boolean;
   user: AuthSessionResponse["user"] | null;
+  capabilities?: {
+    demoLoginEnabled?: boolean;
+    sandboxTourEnabled?: boolean;
+  };
 }> {
   return requestJson<{
     authenticated: boolean;
     user: AuthSessionResponse["user"] | null;
+    capabilities?: {
+      demoLoginEnabled?: boolean;
+      sandboxTourEnabled?: boolean;
+    };
   }>("/auth/session");
 }
 
