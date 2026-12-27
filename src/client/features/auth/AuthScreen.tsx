@@ -536,16 +536,18 @@ export function AuthScreen({
                               : t.auth.optionalClassOrSchoolCodeLabel}
                           </Label>
                           {errorCode !== "AMBIGUOUS_STUDENT_NO" ? (
-                            <button
+                            <Button
                               type="button"
-                              className="text-xs text-ink-muted underline underline-offset-2"
+                              variant="link"
+                              size="xs"
+                              className="h-auto p-0 text-xs font-normal text-ink-muted underline underline-offset-2"
                               onClick={() => {
                                 setClassCode("");
                                 setShowOptionalClassCode(false);
                               }}
                             >
                               收起
-                            </button>
+                            </Button>
                           ) : null}
                         </div>
                         <Input
@@ -567,14 +569,16 @@ export function AuthScreen({
                     ) : (
                       <div className="flex items-center justify-between text-xs text-ink-muted">
                         <span>支持邮箱、11位手机号、学号或「学校码:学号」登录</span>
-                        <button
+                        <Button
                           type="button"
-                          className="font-medium text-ink-you underline underline-offset-2"
+                          variant="link"
+                          size="xs"
+                          className="h-auto p-0 text-xs font-medium text-ink-you underline underline-offset-2"
                           data-testid="auth-toggle-optional-class-code"
                           onClick={() => setShowOptionalClassCode(true)}
                         >
                           填写班级码
-                        </button>
+                        </Button>
                       </div>
                     )}
 

@@ -26,6 +26,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Paper } from "@/components/ui/paper";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import {
   Select,
   SelectContent,
@@ -480,7 +481,7 @@ export function CustomTextbookWizardDialog({
               </div>
             </Paper>
 
-            <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
+            <ScrollCueContainer direction="vertical" viewportClassName="max-h-72 space-y-2 pr-1">
               {chapterDrafts.map((ch, idx) => (
                 <div
                   key={ch.id ?? `draft-${idx}`}
@@ -561,7 +562,7 @@ export function CustomTextbookWizardDialog({
                   </div>
                 </div>
               ))}
-            </div>
+            </ScrollCueContainer>
 
             <DialogFooter className="gap-2">
               <Button

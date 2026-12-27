@@ -13,6 +13,7 @@ import { StreamAIChatError } from "@/core";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Paper } from "@/components/ui/paper";
+import { Reveal } from "@/components/ui/reveal";
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 
@@ -349,7 +350,7 @@ export function InlineStructuredDraftShell<T>({
       ) : null}
 
       {(phase === "draft" || phase === "confirming") && draft !== null ? (
-        <div className="space-y-3" data-testid={`${testIdPrefix}-preview`}>
+        <Reveal effect="soak" threshold={0.01} className="space-y-3" data-testid={`${testIdPrefix}-preview`}>
           {errorMessage ? (
             <p className="rounded-sm border border-line-soft bg-paper/70 px-2.5 py-1.5 text-xs text-red">
               {errorMessage}
@@ -398,7 +399,7 @@ export function InlineStructuredDraftShell<T>({
               <span>{phase === "confirming" ? "正在落位..." : confirmLabel}</span>
             </Button>
           </div>
-        </div>
+        </Reveal>
       ) : null}
     </Paper>
   );

@@ -357,9 +357,11 @@ function AppShellInner({
                         {isCurrent ? (
                           <Check className="size-4 shrink-0 text-green" />
                         ) : (
-                          <button
+                          <Button
                             type="button"
-                            className="rounded p-1 text-ink-muted hover:text-red"
+                            variant="ghost"
+                            size="icon-xs"
+                            className="size-6 rounded p-1 text-ink-muted hover:text-red"
                             aria-label={`移除账号 ${acc.displayName}`}
                             onClick={(e) => {
                               e.stopPropagation();
@@ -367,7 +369,7 @@ function AppShellInner({
                             }}
                           >
                             <Trash2 className="size-3.5" />
-                          </button>
+                          </Button>
                         )}
                       </DropdownMenuItem>
                     );

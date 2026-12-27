@@ -31,7 +31,7 @@ import {
   StickyNoteTitle,
 } from "@/components/ui/sticky-note";
 import { Tally } from "@/components/ui/tally";
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import {
   formatShortDate,
   type TeacherTabId,
@@ -414,6 +414,7 @@ export function TeacherOverviewView({
             {classes.length === 0 ? (
               <Empty seed="ov-empty-classes">
                 <EmptyHeader>
+                  <EmptyMedia doodle="book" size={56} />
                   <EmptyTitle>还没有创建授课班级</EmptyTitle>
                   <EmptyDescription>前往班级花名册新建班级并生成邀请码，即可开始同步学生数据。</EmptyDescription>
                 </EmptyHeader>
@@ -514,6 +515,7 @@ export function TeacherOverviewView({
             {assignments.length === 0 ? (
               <Empty seed="ov-empty-asg">
                 <EmptyHeader>
+                  <EmptyMedia doodle="pencil" size={56} />
                   <EmptyTitle>暂无近期作业</EmptyTitle>
                   <EmptyDescription>点击布置作业，支持校本题库选题与 AI 试卷解析导入。</EmptyDescription>
                 </EmptyHeader>

@@ -92,7 +92,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import {
   IndexCard,
   IndexCardContent,
@@ -106,6 +106,7 @@ import { Paper } from "@/components/ui/paper";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import {
   Select,
   SelectContent,
@@ -1331,6 +1332,7 @@ export function TeacherAssignmentsView({
         ) : !activeSubmission ? (
           <Empty seed="grading-empty-sub">
             <EmptyHeader>
+              <EmptyMedia doodle="pencil" size={56} />
               <EmptyTitle>当前筛选下暂无学生答卷</EmptyTitle>
               <EmptyDescription>等待学生提交，或切换上方提交状态标签查看。</EmptyDescription>
             </EmptyHeader>
@@ -1642,16 +1644,17 @@ export function TeacherAssignmentsView({
                             "结论正确，建议补充关键辅助线说明。",
                           ]
                       ).map((text, i) => (
-                        <button
+                        <Button
                           key={i}
                           type="button"
+                          variant="ghost"
                           onClick={() =>
                             setFeedbackInput((prev) => (prev ? `${prev}\n${text}` : text))
                           }
-                          className="block w-full rounded-sm px-2 py-1.5 text-left text-xs text-ink hover:bg-paper-shade"
+                          className="h-auto w-full justify-start rounded-sm px-2 py-1.5 text-left font-sans text-xs font-normal whitespace-normal text-ink hover:bg-paper-shade"
                         >
                           {text}
-                        </button>
+                        </Button>
                       ))}
                     </PopoverContent>
                   </Popover>
@@ -1933,6 +1936,7 @@ export function TeacherAssignmentsView({
         ) : filteredAssignments.length === 0 ? (
           <Empty seed="asg-dir-empty">
             <EmptyHeader>
+              <EmptyMedia doodle="book" size={56} />
               <EmptyTitle>当前筛选下暂无作业</EmptyTitle>
               <EmptyDescription>点击右上角「布置新作业」或「AI 试卷解析导入」快速发布。</EmptyDescription>
             </EmptyHeader>
@@ -2029,8 +2033,8 @@ export function TeacherAssignmentsView({
           data-testid="teacher-assignment-unified-drawer"
           className={
             drawerSlot === "none"
-              ? "w-full overflow-y-auto sm:max-w-2xl"
-              : "w-full overflow-y-auto sm:max-w-4xl"
+              ? "flex w-full flex-col sm:max-w-2xl"
+              : "flex w-full flex-col sm:max-w-4xl"
           }
         >
           <SheetHeader>
@@ -2040,6 +2044,7 @@ export function TeacherAssignmentsView({
             </SheetDescription>
           </SheetHeader>
 
+          <ScrollCueContainer direction="vertical" className="flex-1 min-h-0" viewportClassName="h-full">
           {/* 待恢复本地草稿提示横幅（未处理前暂停自动覆盖） */}
           {pendingAssignmentDraft ? (
             <Paper
@@ -2201,7 +2206,7 @@ export function TeacherAssignmentsView({
                           <span>新增一题</span>
                         </Button>
                       </div>
-                      <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
+                      <ScrollCueContainer direction="vertical" viewportClassName="max-h-72 space-y-2 pr-1">
                         {questions.map((q, idx) => (
                           <Paper
                             key={q.id}
@@ -2302,7 +2307,7 @@ export function TeacherAssignmentsView({
                             />
                           </Paper>
                         ))}
-                      </div>
+                      </ScrollCueContainer>
                     </div>
                   )}
                 />
@@ -2350,11 +2355,12 @@ export function TeacherAssignmentsView({
               {/* 可折叠高级评分量规区域 + AI 生成评分量规 */}
               <div className="rounded-sm border border-line-soft bg-paper-shade/40 p-3 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <button
+                  <Button
                     type="button"
+                    variant="ghost"
                     data-testid="assignment-rubric-toggle"
                     onClick={() => setRubricExpanded((prev) => !prev)}
-                    className="flex flex-1 items-center justify-between gap-2 text-left"
+                    className="h-auto flex-1 items-center justify-between gap-2 p-0 text-left font-normal whitespace-normal hover:bg-transparent"
                   >
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-hand text-sm font-bold text-ink">
@@ -2367,7 +2373,7 @@ export function TeacherAssignmentsView({
                     <ChevronDown
                       className={`size-4 text-ink-muted transition-transform ${rubricExpanded ? "rotate-180" : ""}`}
                     />
-                  </button>
+                  </Button>
                   <Button
                     type="button"
                     size="sm"
@@ -2569,11 +2575,12 @@ export function TeacherAssignmentsView({
 
               {/* 可折叠高级发布配置（放分策略 / 定向对象 / 教材章节 / 迟交与附件） */}
               <div className="space-y-3 rounded-sm border border-line-soft bg-paper-shade/40 p-3">
-                <button
+                <Button
                   type="button"
+                  variant="ghost"
                   data-testid="assignment-advanced-config-toggle"
                   onClick={() => setAdvancedConfigExpanded((prev) => !prev)}
-                  className="flex w-full items-center justify-between gap-2 text-left"
+                  className="h-auto w-full items-center justify-between gap-2 p-0 text-left font-normal whitespace-normal hover:bg-transparent"
                 >
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-hand text-sm font-bold text-ink">
@@ -2591,7 +2598,7 @@ export function TeacherAssignmentsView({
                   <ChevronDown
                     className={`size-4 text-ink-muted transition-transform ${advancedConfigExpanded ? "rotate-180" : ""}`}
                   />
-                </button>
+                </Button>
 
                 <Collapsible open={advancedConfigExpanded} onOpenChange={setAdvancedConfigExpanded}>
                   <CollapsibleContent className="space-y-3 border-t border-line-soft pt-3">
@@ -2681,7 +2688,7 @@ export function TeacherAssignmentsView({
                         {classStudents.length === 0 ? (
                           <p className="text-xs text-ink-muted">当前班级暂无可选学生名单</p>
                         ) : (
-                          <div className="flex max-h-32 flex-wrap gap-2 overflow-y-auto">
+                          <ScrollCueContainer direction="vertical" viewportClassName="flex max-h-32 flex-wrap gap-2">
                             {classStudents.map((stu) => {
                               const checked = selectedTargetStudentIds.includes(stu.studentId);
                               return (
@@ -2705,7 +2712,7 @@ export function TeacherAssignmentsView({
                                 </label>
                               );
                             })}
-                          </div>
+                          </ScrollCueContainer>
                         )}
                       </div>
                     ) : null}
@@ -2886,12 +2893,13 @@ export function TeacherAssignmentsView({
                   />
                 </div>
 
-                <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
+                <ScrollCueContainer direction="vertical" viewportClassName="max-h-72 space-y-2 pr-1">
                   {loadingBank ? (
                     <p className="py-4 text-center text-xs text-ink-muted">正在加载校本题库...</p>
                   ) : filteredBankQuestions.length === 0 ? (
                     <Empty seed="qbank-empty">
                       <EmptyHeader>
+                        <EmptyMedia doodle="light-bulb" size={56} />
                         <EmptyTitle>题库暂无匹配题目</EmptyTitle>
                         <EmptyDescription>
                           可直接编写题目，或切换至「AI 试卷解析」导入试卷。
@@ -2933,7 +2941,7 @@ export function TeacherAssignmentsView({
                       );
                     })
                   )}
-                </div>
+                </ScrollCueContainer>
 
                 <Button
                   type="button"
@@ -3007,6 +3015,7 @@ export function TeacherAssignmentsView({
               </Paper>
             ) : null}
           </div>
+          </ScrollCueContainer>
         </SheetContent>
       </Sheet>
 

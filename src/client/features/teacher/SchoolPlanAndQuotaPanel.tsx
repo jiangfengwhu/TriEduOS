@@ -26,10 +26,11 @@ import {
 } from "@/api";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Paper } from "@/components/ui/paper";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import {
   Select,
   SelectContent,
@@ -588,6 +589,7 @@ export function SchoolPlanAndQuotaPanel({
         {requests.length === 0 ? (
           <Empty seed="admin-quota-requests-empty">
             <EmptyHeader>
+              <EmptyMedia doodle="star" size={56} />
               <EmptyTitle>暂无成员扩容申请</EmptyTitle>
               <EmptyDescription>
                 当师生或家长触达当日平台 AI 配额并点击「向学校申请扩容」时，申请会实时出现在此处并推送站内通知。
@@ -595,7 +597,7 @@ export function SchoolPlanAndQuotaPanel({
             </EmptyHeader>
           </Empty>
         ) : (
-          <div className="overflow-x-auto">
+          <ScrollCueContainer direction="horizontal">
             <Table>
               <TableHeader>
                 <TableRow>
@@ -666,7 +668,7 @@ export function SchoolPlanAndQuotaPanel({
                 })}
               </TableBody>
             </Table>
-          </div>
+          </ScrollCueContainer>
         )}
 
         {quotas.length > 0 ? (

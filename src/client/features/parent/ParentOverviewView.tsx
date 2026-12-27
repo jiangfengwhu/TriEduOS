@@ -27,7 +27,7 @@ import { acknowledgeAnnouncement, sendParentEncouragement } from "@/api";
 import { scopeParentHubForChild } from "@/lib/parent-hub";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Highlight } from "@/components/ui/highlight";
 import {
   IndexCard,
@@ -316,15 +316,15 @@ export function ParentOverviewView({
                   <BookOpenCheck className="size-4 text-ink-you" />
                   <span>作业与批改进度</span>
                 </span>
-                <Badge variant="secondary">{assignmentPercent}%</Badge>
+                <Badge variant="secondary" className="ll-num tabular-nums">{assignmentPercent}%</Badge>
               </IndexCardTitle>
             </IndexCardHeader>
             <IndexCardContent className="space-y-2.5">
               <div className="flex items-baseline gap-2">
-                <span className="font-hand text-3xl font-bold text-ink">
+                <span className="ll-num font-hand text-3xl font-bold tabular-nums text-ink">
                   {assignmentSummary.completed}/{assignmentSummary.total}
                 </span>
-                <span className="text-xs text-ink-muted">
+                <span className="ll-num text-xs tabular-nums text-ink-muted">
                   已批改 {assignmentSummary.graded} 份
                 </span>
               </div>
@@ -354,15 +354,15 @@ export function ParentOverviewView({
             </IndexCardHeader>
             <IndexCardContent className="space-y-2.5">
               <div className="flex items-baseline gap-2">
-                <span className="font-hand text-3xl font-bold text-ink">{attendanceRate}%</span>
-                <span className="text-xs text-ink-muted">
+                <span className="ll-num font-hand text-3xl font-bold tabular-nums text-ink">{attendanceRate}%</span>
+                <span className="ll-num text-xs tabular-nums text-ink-muted">
                   正常出勤 {scopedHub?.attendanceSummary?.present ?? 0} 次
                 </span>
               </div>
               <Progress value={attendanceRate} aria-label="出勤率" />
             </IndexCardContent>
             <IndexCardFooter className="flex items-center justify-between text-xs text-ink-muted">
-              <span>请假 {scopedHub?.attendanceSummary?.excused ?? 0} 次</span>
+              <span className="ll-num tabular-nums">请假 {scopedHub?.attendanceSummary?.excused ?? 0} 次</span>
               <Button
                 type="button"
                 variant="ghost"
@@ -392,10 +392,10 @@ export function ParentOverviewView({
             </IndexCardHeader>
             <IndexCardContent className="space-y-2.5">
               <div className="flex items-baseline gap-2">
-                <span className="font-hand text-3xl font-bold text-ink">
+                <span className="ll-num font-hand text-3xl font-bold tabular-nums text-ink">
                   {mistakesSummary.mastered}/{mistakesSummary.total}
                 </span>
-                <span className="text-xs text-ink-muted">巩固中 {mistakesSummary.reviewing} 题</span>
+                <span className="ll-num text-xs tabular-nums text-ink-muted">巩固中 {mistakesSummary.reviewing} 题</span>
               </div>
               <Progress value={mistakePercent} aria-label="错题巩固率" />
             </IndexCardContent>
@@ -414,7 +414,7 @@ export function ParentOverviewView({
               <Award className="size-5 text-marker" />
               <span>课堂闪光点与表扬便签墙</span>
             </h3>
-            <p className="text-sm text-ink-soft">
+            <p className="ll-num text-sm tabular-nums text-ink-soft">
               本周共收获 {weeklyPraiseCount} 次老师表扬，点一点下方按钮给孩子送出小红花或手写鼓励便签
             </p>
           </div>
@@ -431,6 +431,7 @@ export function ParentOverviewView({
         {highlights.length === 0 ? (
           <Paper stock="paper" seed="parent-praise-empty" className="p-6">
             <Empty>
+              <EmptyMedia doodle="flower" size={76} seed="parent-praise-empty-doodle" />
               <EmptyHeader>
                 <EmptyTitle>等待本周的第一朵小红花</EmptyTitle>
                 <EmptyDescription>

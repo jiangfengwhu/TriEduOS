@@ -49,7 +49,7 @@ import {
 } from "@/components/ui/breadcrumb";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import {
   IndexCard,
   IndexCardContent,
@@ -175,6 +175,7 @@ export const ExamCountdownBadge = memo(function ExamCountdownBadge({
       h={30}
       tilt={-2}
       seed="quiz-countdown-stamp"
+      className="ll-num tabular-nums"
       data-testid="exam-countdown-badge"
       data-urgent={isUrgent ? "true" : "false"}
     />
@@ -1316,6 +1317,7 @@ export function StudentAssignmentsView({
       {filteredAssignments.length === 0 ? (
         <Paper stock="index-card" seed="student-asg-empty" className="p-8">
           <Empty>
+            <EmptyMedia pose="write" size={84} seed="student-asg-empty-mascot" />
             <EmptyHeader>
               <EmptyTitle>当前筛选下没有作业</EmptyTitle>
               <EmptyDescription>

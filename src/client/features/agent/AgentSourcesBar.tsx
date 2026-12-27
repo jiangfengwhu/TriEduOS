@@ -122,8 +122,10 @@ export function AgentSourcesBar({ sources, onSelectSource }: AgentSourcesBarProp
           return (
             <HoverCard key={source.id} openDelay={180} closeDelay={100}>
               <HoverCardTrigger asChild>
-                <button
+                <Button
                   type="button"
+                  variant="ghost"
+                  size="xs"
                   role="listitem"
                   data-source-pill="navigable"
                   data-entity-type={source.entityType}
@@ -131,7 +133,7 @@ export function AgentSourcesBar({ sources, onSelectSource }: AgentSourcesBarProp
                   data-target-tab={source.targetTab ?? ""}
                   aria-label={`查看参考来源：${source.kindLabel} ${source.label}${pageBadge ? `（${pageBadge}）` : ""}`}
                   onClick={() => onSelectSource?.(source)}
-                  className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-sm border border-line bg-paper px-2.5 py-1 text-xs font-medium text-ink transition-colors hover:border-ink-you hover:bg-paper-shade/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="inline-flex h-auto max-w-full cursor-pointer items-center gap-1.5 rounded-sm border border-line bg-paper px-2.5 py-1 text-xs font-medium text-ink transition-colors hover:border-ink-you hover:bg-paper-shade/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   {renderSourceIcon(source.entityType)}
                   <span className="max-w-[14rem] truncate">{source.label}</span>
@@ -139,7 +141,7 @@ export function AgentSourcesBar({ sources, onSelectSource }: AgentSourcesBarProp
                     <span className="shrink-0 text-xs text-ink-muted">· {pageBadge}</span>
                   ) : null}
                   <ArrowUpRight className="size-3 shrink-0 text-ink-muted" aria-hidden="true" />
-                </button>
+                </Button>
               </HoverCardTrigger>
               <HoverCardContent
                 stock="slip"

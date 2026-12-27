@@ -52,7 +52,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { FlipCard, FlipCardBack, FlipCardFront, FlipCardTrigger } from "@/components/ui/flip-card";
 import {
   IndexCard,
@@ -1106,6 +1106,7 @@ export function StudentMistakesView({
             ) : filteredMistakes.length === 0 ? (
               <Paper stock="index-card" seed="mistakes-empty" className="p-8">
                 <Empty>
+                  <EmptyMedia pose="celebrate" size={84} seed="mistakes-empty-mascot" />
                   <EmptyHeader>
                     <EmptyTitle>活页错题本还是空的</EmptyTitle>
                     <EmptyDescription>
@@ -1182,18 +1183,19 @@ export function StudentMistakesView({
                           />
                         </div>
                       ) : (
-                        <button
+                        <Button
                           type="button"
+                          variant="ghost"
                           onClick={() => startInlineReflectionEdit(item)}
                           data-testid={`inline-reflection-trigger-${item.id}`}
-                          className="group flex w-full items-start justify-between gap-2 rounded-sm border border-transparent px-2 py-1 text-left text-xs text-ink-muted transition-colors hover:border-line-soft hover:bg-paper-shade/40 hover:text-ink"
+                          className="group flex h-auto w-full items-start justify-between gap-2 rounded-sm border border-transparent px-2 py-1 text-left text-xs font-normal whitespace-normal text-ink-muted transition-colors hover:border-line-soft hover:bg-paper-shade/40 hover:text-ink"
                           title="点击行内编辑个人反思"
                         >
                           <span className="min-w-0 flex-1">
                             个人反思：{item.notes || "点击直接记录避坑反思..."}
                           </span>
                           <Edit3 className="mt-0.5 size-3 shrink-0 opacity-60 group-hover:opacity-100" />
-                        </button>
+                        </Button>
                       )}
                       <p className="text-xs text-ink-muted">
                         下次复习：{formatShortDate(item.dueAt || item.fsrs?.dueAt)}

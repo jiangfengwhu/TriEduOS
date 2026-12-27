@@ -1,0 +1,413 @@
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import {
+  ScrollCueContainer,
+  type ScrollCueState,
+} from "@/components/ui/scroll-cue-container";
+
+type Listener = (event: { type: string }) => void;
+
+class MiniNode {
+  nodeType: number;
+  parentNode: MiniNode | null = null;
+  childNodes: MiniNode[] = [];
+  ownerDocument: MiniDocument;
+
+  constructor(nodeType: number, ownerDocument: MiniDocument) {
+    this.nodeType = nodeType;
+    this.ownerDocument = ownerDocument;
+  }
+
+  get firstChild(): MiniNode | null {
+    return this.childNodes[0] ?? null;
+  }
+
+  get nextSibling(): MiniNode | null {
+    if (!this.parentNode) return null;
+    const idx = this.parentNode.childNodes.indexOf(this);
+    return idx >= 0 && idx + 1 < this.parentNode.childNodes.length
+      ? this.parentNode.childNodes[idx + 1]
+      : null;
+  }
+
+  appendChild(child: MiniNode): MiniNode {
+    if (child.parentNode) child.parentNode.removeChild(child);
+    child.parentNode = this;
+    this.childNodes.push(child);
+    return child;
+  }
+
+  insertBefore(newNode: MiniNode, refNode: MiniNode | null): MiniNode {
+    if (!refNode) return this.appendChild(newNode);
+    if (newNode.parentNode) newNode.parentNode.removeChild(newNode);
+    const idx = this.childNodes.indexOf(refNode);
+    newNode.parentNode = this;
+    if (idx === -1) this.childNodes.push(newNode);
+    else this.childNodes.splice(idx, 0, newNode);
+    return newNode;
+  }
+
+  removeChild(child: MiniNode): MiniNode {
+    const idx = this.childNodes.indexOf(child);
+    if (idx >= 0) {
+      this.childNodes.splice(idx, 1);
+      child.parentNode = null;
+    }
+    return child;
+  }
+}
+
+class MiniText extends MiniNode {
+  private _text: string;
+
+  constructor(text: string, ownerDocument: MiniDocument) {
+    super(3, ownerDocument);
+    this._text = text;
+  }
+
+  get nodeValue(): string {
+    return this._text;
+  }
+
+  set nodeValue(val: string) {
+    this._text = String(val ?? "");
+  }
+
+  get textContent(): string {
+    return this._text;
+  }
+
+  set textContent(val: string) {
+    this._text = String(val ?? "");
+  }
+}
+
+class MiniElement extends MiniNode {
+  tagName: string;
+  nodeName: string;
+  namespaceURI: string;
+  attributes = new Map<string, string>();
+  style: Record<string, unknown> = {
+    setProperty(key: string, val: string) {
+      this[key] = val;
+    },
+    removeProperty(key: string) {
+      delete this[key];
+    },
+  };
+  scrollLeft = 0;
+  scrollTop = 0;
+  clientWidth = 400;
+  scrollWidth = 400;
+  clientHeight = 300;
+  scrollHeight = 300;
+  listenerOptions: Array<{ type: string; options?: AddEventListenerOptions | boolean }> = [];
+  private listeners = new Map<string, Set<Listener>>();
+
+  constructor(tag: string, ownerDocument: MiniDocument, ns = "http://www.w3.org/1999/xhtml") {
+    super(1, ownerDocument);
+    this.tagName = tag.toUpperCase();
+    this.nodeName = this.tagName;
+    this.namespaceURI = ns;
+  }
+
+  get firstElementChild(): MiniElement | null {
+    for (const c of this.childNodes) {
+      if (c instanceof MiniElement) return c;
+    }
+    return null;
+  }
+
+  setAttribute(name: string, value: string): void {
+    this.attributes.set(name, String(value));
+  }
+
+  getAttribute(name: string): string | null {
+    return this.attributes.get(name) ?? null;
+  }
+
+  removeAttribute(name: string): void {
+    this.attributes.delete(name);
+  }
+
+  addEventListener(
+    type: string,
+    fn: Listener,
+    options?: AddEventListenerOptions | boolean,
+  ): void {
+    this.listenerOptions.push({ type, options });
+    let set = this.listeners.get(type);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(type, set);
+    }
+    set.add(fn);
+  }
+
+  removeEventListener(type: string, fn: Listener): void {
+    this.listeners.get(type)?.delete(fn);
+  }
+
+  dispatchEvent(event: { type: string }): boolean {
+    const set = this.listeners.get(event.type);
+    if (set) {
+      for (const fn of Array.from(set)) {
+        fn(event);
+      }
+    }
+    return true;
+  }
+
+  findByAttr(attr: string, value: string): MiniElement | null {
+    if (this.getAttribute(attr) === value) return this;
+    for (const child of this.childNodes) {
+      if (child instanceof MiniElement) {
+        const found = child.findByAttr(attr, value);
+        if (found) return found;
+      }
+    }
+    return null;
+  }
+}
+
+class MiniDocument {
+  nodeType = 9;
+  documentElement: MiniElement;
+  body: MiniElement;
+  head: MiniElement;
+  defaultView: unknown;
+
+  constructor() {
+    this.documentElement = new MiniElement("html", this);
+    this.head = new MiniElement("head", this);
+    this.body = new MiniElement("body", this);
+    this.documentElement.appendChild(this.head);
+    this.documentElement.appendChild(this.body);
+  }
+
+  createElement(tag: string): MiniElement {
+    return new MiniElement(tag, this);
+  }
+
+  createElementNS(ns: string, tag: string): MiniElement {
+    return new MiniElement(tag, this, ns);
+  }
+
+  createTextNode(text: string): MiniText {
+    return new MiniText(text, this);
+  }
+
+  createComment(_data: string): MiniNode {
+    return new MiniNode(8, this);
+  }
+
+  addEventListener(): void {}
+  removeEventListener(): void {}
+}
+
+describe("ScrollCueContainer 溢出状态检测与边缘渐隐切换", () => {
+  let miniDoc: MiniDocument;
+  let container: MiniElement;
+  let root: Root | null = null;
+  let resizeCallbacks: Array<() => void> = [];
+  let rafQueue: Array<FrameRequestCallback> = [];
+  let rafNextId = 1;
+
+  const flushRaf = () => {
+    const callbacks = rafQueue.splice(0, rafQueue.length);
+    for (const cb of callbacks) {
+      cb(16);
+    }
+  };
+
+  beforeEach(() => {
+    resizeCallbacks = [];
+    rafQueue = [];
+    rafNextId = 1;
+
+    miniDoc = new MiniDocument();
+    const miniWindow = {
+      document: miniDoc,
+      navigator: { userAgent: "node-vitest" },
+      HTMLIFrameElement: class {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+    miniDoc.defaultView = miniWindow;
+
+    class MockResizeObserver {
+      private cb: () => void;
+      constructor(cb: () => void) {
+        this.cb = cb;
+        resizeCallbacks.push(cb);
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {
+        resizeCallbacks = resizeCallbacks.filter((fn) => fn !== this.cb);
+      }
+    }
+
+    const g = globalThis as unknown as Record<string, unknown>;
+    g.window = miniWindow;
+    g.document = miniDoc;
+    g.Node = MiniNode;
+    g.Element = MiniElement;
+    g.HTMLElement = MiniElement;
+    g.HTMLIFrameElement = class {};
+    g.IS_REACT_ACT_ENVIRONMENT = true;
+    g.ResizeObserver = MockResizeObserver;
+    g.requestAnimationFrame = (cb: FrameRequestCallback) => {
+      rafQueue.push(cb);
+      return rafNextId++;
+    };
+    g.cancelAnimationFrame = () => {};
+
+    container = miniDoc.createElement("div");
+    miniDoc.body.appendChild(container);
+    root = createRoot(container as unknown as Element);
+  });
+
+  afterEach(async () => {
+    if (root) {
+      await act(async () => {
+        root?.unmount();
+      });
+      root = null;
+    }
+    const g = globalThis as unknown as Record<string, unknown>;
+    delete g.window;
+    delete g.document;
+    delete g.Node;
+    delete g.Element;
+    delete g.HTMLElement;
+    delete g.HTMLIFrameElement;
+    delete g.IS_REACT_ACT_ENVIRONMENT;
+    delete g.ResizeObserver;
+    delete g.requestAnimationFrame;
+    delete g.cancelAnimationFrame;
+  });
+
+  it("横向滚动容器在无溢出、起点溢出、中间位置与滚动末端正确切换渐隐状态，并在首次滚动后淡出徽标", async () => {
+    const onState = vi.fn<(s: ScrollCueState) => void>();
+
+    await act(async () => {
+      root?.render(
+        createElement(
+          ScrollCueContainer,
+          {
+            direction: "horizontal",
+            showHorizontalHint: true,
+            hintLabel: "左右滑动查看全部列",
+            onScrollStateChange: onState,
+          },
+          createElement("div", null, "宽表内容"),
+        ),
+      );
+    });
+
+    const viewport = container.findByAttr("data-slot", "scroll-cue-viewport")!;
+    const hint = container.findByAttr("data-slot", "scroll-cue-hint")!;
+
+    // 确认使用被动 scroll 监听
+    expect(
+      viewport.listenerOptions.some(
+        (item) =>
+          item.type === "scroll" &&
+          typeof item.options === "object" &&
+          item.options?.passive === true,
+      ),
+    ).toBe(true);
+
+    // 初始无溢出：左右均为 false，不开启 mask，徽标隐藏
+    expect(viewport.getAttribute("data-can-scroll-left")).toBe("false");
+    expect(viewport.getAttribute("data-can-scroll-right")).toBe("false");
+    expect(viewport.getAttribute("data-has-x-mask")).toBe("false");
+    expect(hint.getAttribute("data-visible")).toBe("false");
+
+    // 模拟 ResizeObserver 检测到内容宽于视口（起点溢出）
+    viewport.clientWidth = 400;
+    viewport.scrollWidth = 900;
+    viewport.scrollLeft = 0;
+    await act(async () => {
+      for (const cb of resizeCallbacks) cb();
+      flushRaf();
+    });
+
+    expect(viewport.getAttribute("data-can-scroll-left")).toBe("false");
+    expect(viewport.getAttribute("data-can-scroll-right")).toBe("true");
+    expect(viewport.getAttribute("data-has-x-mask")).toBe("true");
+    expect(hint.getAttribute("data-visible")).toBe("true");
+
+    // 横向滚动到中间位置：左右同时开启渐隐，首次滚动后徽标淡出
+    viewport.scrollLeft = 220;
+    await act(async () => {
+      viewport.dispatchEvent({ type: "scroll" });
+      flushRaf();
+    });
+
+    expect(viewport.getAttribute("data-can-scroll-left")).toBe("true");
+    expect(viewport.getAttribute("data-can-scroll-right")).toBe("true");
+    expect(hint.getAttribute("data-visible")).toBe("false");
+
+    // 滚动到最右末端：仅左侧保留渐隐，右侧自动消隐
+    viewport.scrollLeft = 500;
+    await act(async () => {
+      viewport.dispatchEvent({ type: "scroll" });
+      flushRaf();
+    });
+
+    expect(viewport.getAttribute("data-can-scroll-left")).toBe("true");
+    expect(viewport.getAttribute("data-can-scroll-right")).toBe("false");
+    expect(onState).toHaveBeenLastCalledWith({
+      left: true,
+      right: false,
+      top: false,
+      bottom: false,
+    });
+  });
+
+  it("纵向与双向滚动容器能独立追踪上下与左右边界状态", async () => {
+    await act(async () => {
+      root?.render(
+        createElement(
+          ScrollCueContainer,
+          { direction: "both" },
+          createElement("div", null, "双向内容"),
+        ),
+      );
+    });
+
+    const viewport = container.findByAttr("data-slot", "scroll-cue-viewport")!;
+    viewport.clientWidth = 300;
+    viewport.scrollWidth = 700;
+    viewport.clientHeight = 200;
+    viewport.scrollHeight = 600;
+    viewport.scrollLeft = 0;
+    viewport.scrollTop = 100;
+
+    await act(async () => {
+      for (const cb of resizeCallbacks) cb();
+      flushRaf();
+    });
+
+    expect(viewport.getAttribute("data-can-scroll-left")).toBe("false");
+    expect(viewport.getAttribute("data-can-scroll-right")).toBe("true");
+    expect(viewport.getAttribute("data-can-scroll-top")).toBe("true");
+    expect(viewport.getAttribute("data-can-scroll-bottom")).toBe("true");
+    expect(viewport.getAttribute("data-has-x-mask")).toBe("true");
+    expect(viewport.getAttribute("data-has-y-mask")).toBe("true");
+
+    // 纵向滚动到底部
+    viewport.scrollTop = 400;
+    await act(async () => {
+      viewport.dispatchEvent({ type: "scroll" });
+      flushRaf();
+    });
+
+    expect(viewport.getAttribute("data-can-scroll-top")).toBe("true");
+    expect(viewport.getAttribute("data-can-scroll-bottom")).toBe("false");
+  });
+});

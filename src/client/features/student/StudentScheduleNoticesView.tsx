@@ -13,8 +13,9 @@ import type {
 import { acknowledgeAnnouncement } from "@/api";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Paper } from "@/components/ui/paper";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import { Seal } from "@/components/ui/seal";
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
@@ -184,7 +185,11 @@ export function StudentScheduleNoticesView({
           <Stamp text="WEEKLY" shape="rect" ink="ink-you" w={78} h={28} tilt={-2} seed="week-stamp" />
         </div>
 
-        <div className="overflow-x-auto">
+        <ScrollCueContainer
+          direction="horizontal"
+          showHorizontalHint
+          hintLabel="左右滑动查看完整课表"
+        >
           <Table>
             <TableHeader>
               <TableRow>
@@ -247,7 +252,7 @@ export function StudentScheduleNoticesView({
               ))}
             </TableBody>
           </Table>
-        </div>
+        </ScrollCueContainer>
       </Paper>
 
       {/* 班级公告 + 课堂闪光点与鼓励墙（全站唯一完整承载区） */}
@@ -264,6 +269,7 @@ export function StudentScheduleNoticesView({
 
             {announcements.length === 0 ? (
               <Empty>
+                <EmptyMedia pose="sleep" size={82} seed="student-ann-empty-mascot" />
                 <EmptyHeader>
                   <EmptyTitle>暂无班级公告</EmptyTitle>
                   <EmptyDescription>老师发布新通知后会第一时间贴在这里。</EmptyDescription>

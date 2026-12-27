@@ -80,11 +80,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { IndexCard, IndexCardContent, IndexCardFooter, IndexCardHeader, IndexCardTitle } from "@/components/ui/index-card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Paper } from "@/components/ui/paper";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import {
   Select,
   SelectContent,
@@ -946,6 +947,7 @@ export function TeacherClassesView({
         ) : classes.length === 0 ? (
           <Empty seed="classes-empty" className="mt-4">
             <EmptyHeader>
+              <EmptyMedia doodle="book" size={56} />
               <EmptyTitle>当前筛选下暂无班级</EmptyTitle>
               <EmptyDescription>点击右上角「新建班级」，立刻开启花名册与教学活页管理。</EmptyDescription>
             </EmptyHeader>
@@ -964,9 +966,10 @@ export function TeacherClassesView({
                 >
                   <IndexCardHeader className="pb-2">
                     <div className="flex items-start justify-between gap-2">
-                      <button
+                      <Button
                         type="button"
-                        className="text-left"
+                        variant="ghost"
+                        className="h-auto flex-col items-start gap-0.5 p-0 text-left font-normal whitespace-normal hover:bg-transparent"
                         onClick={() => onSelectClassId(cls.id)}
                       >
                         <IndexCardTitle className="font-hand text-lg font-bold text-ink">
@@ -975,7 +978,7 @@ export function TeacherClassesView({
                         <p className="text-xs text-ink-muted">
                           {STAGE_LABELS[cls.stage] ?? "中学"} · {cls.gradeLevel} 年级 · {cls.subject || "综合"}
                         </p>
-                      </button>
+                      </Button>
                       <Stamp
                         text={isArchived ? "ARCHIVED" : isSelected ? "SELECTED" : `${cls.studentCount}人`}
                         shape="rect"
@@ -1221,9 +1224,10 @@ export function TeacherClassesView({
                 {filteredGroupCandidates.length === 0 ? (
                   <p className="py-3 text-center text-xs text-ink-muted">暂无匹配的候选学生</p>
                 ) : (
-                  <div
-                    className="grid max-h-44 grid-cols-1 gap-1.5 overflow-y-auto pt-1 sm:grid-cols-2 md:grid-cols-3"
+                  <ScrollCueContainer
+                    direction="vertical"
                     data-testid="study-group-member-picker"
+                    viewportClassName="grid max-h-44 grid-cols-1 gap-1.5 pt-1 sm:grid-cols-2 md:grid-cols-3"
                   >
                     {filteredGroupCandidates.map((stu) => {
                       const checked = groupMemberIds.includes(stu.studentId);
@@ -1249,7 +1253,7 @@ export function TeacherClassesView({
                         </label>
                       );
                     })}
-                  </div>
+                  </ScrollCueContainer>
                 )}
               </div>
 
@@ -1349,14 +1353,16 @@ export function TeacherClassesView({
                 </div>
               </div>
 
-              <div
+              <ScrollCueContainer
+                direction="vertical"
                 id="triedu-student-account-cards-print-sheet"
                 data-testid="student-account-cards-sheet"
-                className="max-h-[60vh] space-y-4 overflow-y-auto py-1"
+                viewportClassName="max-h-[60vh] space-y-4 py-1"
               >
                 {students.length === 0 ? (
                   <Empty seed="account-cards-empty">
                     <EmptyHeader>
+                      <EmptyMedia doodle="key" size={56} />
                       <EmptyTitle>当前班级暂无学生</EmptyTitle>
                       <EmptyDescription>请先导入班级花名册后再生成学生账号登录卡。</EmptyDescription>
                     </EmptyHeader>
@@ -1456,16 +1462,22 @@ export function TeacherClassesView({
                     })}
                   </div>
                 )}
-              </div>
+              </ScrollCueContainer>
             </Paper>
           ) : null}
 
-          <div className="mt-4 overflow-x-auto">
+          <ScrollCueContainer
+            direction="horizontal"
+            showHorizontalHint={filteredStudents.length > 0}
+            hintLabel="左右滑动查看花名册"
+            className="mt-4"
+          >
             {loadingStudents ? (
               <LooseleafSectionSkeleton rows={3} />
             ) : filteredStudents.length === 0 ? (
               <Empty seed="roster-empty">
                 <EmptyHeader>
+                  <EmptyMedia doodle="pencil" size={56} />
                   <EmptyTitle>花名册中暂无匹配学生</EmptyTitle>
                   <EmptyDescription>可点击「添加/批量导入」录入学生，或分享班级邀请码二维码让学生自助加入。</EmptyDescription>
                 </EmptyHeader>
@@ -1565,7 +1577,7 @@ export function TeacherClassesView({
                 </TableBody>
               </Table>
             )}
-          </div>
+          </ScrollCueContainer>
 
           {/* 底部浮动批量操作条 */}
           {selectedStudentIds.length > 0 ? (
@@ -1752,7 +1764,8 @@ export function TeacherClassesView({
             ) : null}
 
             {parsedImport.items.length > 0 ? (
-              <Paper stock="slip" seed="roster-import-preview" className="max-h-40 overflow-y-auto p-3">
+              <Paper stock="slip" seed="roster-import-preview" className="p-3">
+                <ScrollCueContainer direction="vertical" viewportClassName="max-h-40">
                 <div className="mb-2 flex items-center justify-between text-xs text-ink-muted">
                   <span>导入预览（共 {parsedImport.items.length} 人）</span>
                   {parsedImport.missingStudentNoRows.length === 0 ? (
@@ -1781,6 +1794,7 @@ export function TeacherClassesView({
                     </p>
                   ) : null}
                 </div>
+                </ScrollCueContainer>
               </Paper>
             ) : null}
           </div>
@@ -1925,13 +1939,13 @@ export function TeacherClassesView({
 
       {/* 协管教师管理 Sheet */}
       <Sheet open={teachersSheetOpen} onOpenChange={setTeachersSheetOpen}>
-        <SheetContent side="right" className="w-full overflow-y-auto sm:max-w-md">
+        <SheetContent side="right" className="flex w-full flex-col sm:max-w-md">
           <SheetHeader>
             <SheetTitle>协管教师管理 · {activeClass?.className}</SheetTitle>
             <SheetDescription>邀请同年级任课教师或助教协同查看花名册、课表与作业批改。</SheetDescription>
           </SheetHeader>
 
-          <div className="mt-5 space-y-4">
+          <ScrollCueContainer direction="vertical" className="mt-5 flex-1 min-h-0" viewportClassName="h-full space-y-4">
             <Paper stock="slip" seed="add-coteacher-form" className="space-y-3 p-4">
               <p className="font-hand text-sm font-bold text-ink">添加协管教师</p>
               <Input
@@ -2001,7 +2015,7 @@ export function TeacherClassesView({
                 ))
               )}
             </div>
-          </div>
+          </ScrollCueContainer>
         </SheetContent>
       </Sheet>
     </div>

@@ -30,7 +30,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Bubble, BubbleContent, BubbleGroup } from "@/components/ui/bubble";
 import { Button } from "@/components/ui/button";
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Input } from "@/components/ui/input";
 import {
   MessageScroller,
@@ -41,6 +41,7 @@ import {
   MessageScrollerViewport,
 } from "@/components/ui/message-scroller";
 import { Paper } from "@/components/ui/paper";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import {
   PromptInput,
   PromptInputBody,
@@ -497,16 +498,18 @@ export function StudentTutorView({
             data-testid="tutor-context-excerpt"
           >
             <p className="line-clamp-2">已携带摘录：「{contextExcerpt}」</p>
-            <button
+            <Button
               type="button"
-              className="shrink-0 text-xs text-ink-muted underline"
+              variant="link"
+              size="xs"
+              className="h-auto shrink-0 p-0 text-xs font-normal text-ink-muted underline"
               onClick={() => {
                 setContextExcerpt(null);
                 setContextPageSnippet(null);
               }}
             >
               清除
-            </button>
+            </Button>
           </div>
         ) : null}
 
@@ -580,6 +583,7 @@ export function StudentTutorView({
             {messages.length === 0 ? (
               <div className="my-auto space-y-4 py-4">
                 <Empty>
+                  <EmptyMedia pose="think" size={84} seed="student-tutor-empty-mascot" />
                   <EmptyHeader>
                     <EmptyTitle>把你的卡壳点写在下面，我们一步步拆开</EmptyTitle>
                     <EmptyDescription>
@@ -727,13 +731,13 @@ export function StudentTutorView({
 
       {/* 历史对话切换 Sheet */}
       <Sheet open={historyOpen} onOpenChange={setHistoryOpen}>
-        <SheetContent side="right" className="w-full overflow-y-auto sm:max-w-md">
+        <SheetContent side="right" className="flex w-full flex-col overflow-hidden sm:max-w-md">
           <SheetHeader>
             <SheetTitle className="font-hand text-xl">历史启发对话活页</SheetTitle>
             <SheetDescription>随时切换回之前的思考记录，继续追问或复盘。</SheetDescription>
           </SheetHeader>
 
-          <div className="mt-5 space-y-3">
+          <ScrollCueContainer direction="vertical" className="mt-5 min-h-0 flex-1" viewportClassName="h-full space-y-3 pr-1">
             {sessions.length === 0 ? (
               <p className="text-sm text-ink-muted">暂无历史对话记录。</p>
             ) : (
@@ -744,10 +748,11 @@ export function StudentTutorView({
                   seed={`tutor-hist-${s.id}`}
                   className="flex items-start justify-between gap-2 p-3.5"
                 >
-                  <button
+                  <Button
                     type="button"
+                    variant="ghost"
                     onClick={() => void handleSelectSession(s)}
-                    className="min-w-0 flex-1 text-left"
+                    className="block h-auto min-w-0 flex-1 p-0 text-left font-normal whitespace-normal"
                   >
                     <div className="flex items-center gap-1.5">
                       <Badge variant="outline">{s.subject || "综合"}</Badge>
@@ -756,10 +761,10 @@ export function StudentTutorView({
                     <p className="mt-1 truncate font-hand text-base font-bold text-ink">
                       {s.title}
                     </p>
-                    <p className="text-xs text-ink-muted">
+                    <p className="ll-num text-xs tabular-nums text-ink-muted">
                       {s.messageCount} 条对话 · {formatShortDate(s.updatedAt)}
                     </p>
-                  </button>
+                  </Button>
                   <Button
                     type="button"
                     size="icon"
@@ -772,7 +777,7 @@ export function StudentTutorView({
                 </Paper>
               ))
             )}
-          </div>
+          </ScrollCueContainer>
         </SheetContent>
       </Sheet>
     </div>

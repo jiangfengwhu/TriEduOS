@@ -24,12 +24,12 @@ function collectFiles(dir: string, exts: string[]): string[] {
 }
 
 describe("Looseleaf 设计系统完整性与零红线静态门禁", () => {
-  it("包含完整的 123 个原版 Looseleaf UI 组件与核心纸墨原语", () => {
+  it("包含完整的 124 个 Looseleaf UI 组件与核心纸墨原语（含 ScrollCueContainer）", () => {
     const uiFiles = readdirSync(UI_DIR)
       .filter((f) => f.endsWith(".tsx"))
       .sort();
 
-    expect(uiFiles.length).toBe(123);
+    expect(uiFiles.length).toBe(124);
 
     const requiredPrimitives = [
       "alert.tsx",
@@ -57,6 +57,8 @@ describe("Looseleaf 设计系统完整性与零红线静态门禁", () => {
       "peel-corner.tsx",
       "progress.tsx",
       "prompt-input.tsx",
+      "reveal.tsx",
+      "scroll-cue-container.tsx",
       "seal.tsx",
       "select.tsx",
       "separator.tsx",

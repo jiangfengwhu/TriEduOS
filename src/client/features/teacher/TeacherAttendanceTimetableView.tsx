@@ -62,7 +62,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import {
   IndexCard,
   IndexCardContent,
@@ -74,6 +74,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Paper } from "@/components/ui/paper";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import {
   Select,
   SelectContent,
@@ -945,7 +946,11 @@ export function TeacherAttendanceTimetableView({
               ) : null}
             </div>
 
-            <div className="overflow-x-auto">
+            <ScrollCueContainer
+              direction="horizontal"
+              showHorizontalHint
+              hintLabel="左右滑动查看完整课表"
+            >
               <div className="grid min-w-[680px] grid-cols-6 gap-2" data-testid="timetable-weekly-grid">
                 <div className="p-2 text-center font-hand text-xs font-bold text-ink-muted">
                   节次 / 星期
@@ -992,10 +997,11 @@ export function TeacherAttendanceTimetableView({
                               }}
                             >
                               <PopoverTrigger asChild>
-                                <button
+                                <Button
                                   type="button"
+                                  variant="ghost"
                                   data-testid={`timetable-slot-${slot.id}`}
-                                  className="flex size-full flex-col justify-between gap-1 text-left transition-colors hover:bg-paper-shade/50 rounded-sm p-0.5"
+                                  className="size-full h-auto flex-col items-stretch justify-between gap-1 rounded-sm p-0.5 text-left font-normal whitespace-normal transition-colors hover:bg-paper-shade/50"
                                 >
                                   <div className="flex w-full items-start justify-between gap-1">
                                     <span className="font-hand text-sm font-bold text-ink">
@@ -1016,7 +1022,7 @@ export function TeacherAttendanceTimetableView({
                                       seed={`ov-${ov.id}`}
                                     />
                                   ) : null}
-                                </button>
+                                </Button>
                               </PopoverTrigger>
                               <PopoverContent
                                 collisionPadding={12}
@@ -1190,13 +1196,14 @@ export function TeacherAttendanceTimetableView({
                               }}
                             >
                               <PopoverTrigger asChild>
-                                <button
+                                <Button
                                   type="button"
+                                  variant="ghost"
                                   data-testid={`timetable-empty-${d.key}-${p.label}`}
-                                  className="flex size-full items-center justify-center text-xs text-ink-muted hover:text-ink"
+                                  className="size-full h-auto justify-center p-0 font-sans text-xs font-normal text-ink-muted hover:bg-paper-shade/40 hover:text-ink"
                                 >
                                   + 原位排课
-                                </button>
+                                </Button>
                               </PopoverTrigger>
                               <PopoverContent
                                 collisionPadding={12}
@@ -1261,7 +1268,7 @@ export function TeacherAttendanceTimetableView({
                   </div>
                 ))}
               </div>
-            </div>
+            </ScrollCueContainer>
 
             {overrides.length > 0 ? (
               <div className="mt-4 space-y-2 border-t border-line-soft pt-3">
@@ -1273,8 +1280,11 @@ export function TeacherAttendanceTimetableView({
                         {ov.overrideDate} · {ov.periodLabel} {ov.subject} ·{" "}
                         {ov.overrideType === "cancelled" ? "停课" : "调代课"}：{ov.reason}
                       </span>
-                      <button
+                      <Button
                         type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        className="size-4 p-0"
                         aria-label="撤销调课记录"
                         onClick={() => {
                           if (!guardWrite("撤销调课记录")) return;
@@ -1285,7 +1295,7 @@ export function TeacherAttendanceTimetableView({
                         }}
                       >
                         <X className="size-3" />
-                      </button>
+                      </Button>
                     </Badge>
                   ))}
                 </div>
@@ -1329,6 +1339,7 @@ export function TeacherAttendanceTimetableView({
             {!attendanceData || (attendanceData.records ?? []).length === 0 ? (
               <Empty seed="attendance-empty">
                 <EmptyHeader>
+                  <EmptyMedia doodle="cup" size={56} />
                   <EmptyTitle>暂无点名名单</EmptyTitle>
                   <EmptyDescription>请先在班级花名册中添加学生，再开启进班点名。</EmptyDescription>
                 </EmptyHeader>
@@ -1445,6 +1456,7 @@ export function TeacherAttendanceTimetableView({
             {leaveRequests.length === 0 ? (
               <Empty seed="leaves-empty">
                 <EmptyHeader>
+                  <EmptyMedia doodle="leaf" size={56} />
                   <EmptyTitle>当前暂无家长请假申请</EmptyTitle>
                   <EmptyDescription>家长端发起请假后，请假便签会实时出现在此队列中。</EmptyDescription>
                 </EmptyHeader>
@@ -1541,13 +1553,13 @@ export function TeacherAttendanceTimetableView({
 
       {/* 排课与调代课编辑 Sheet（显式选择目标节次，禁止默认回退首节） */}
       <Sheet open={slotSheetOpen} onOpenChange={setSlotSheetOpen}>
-        <SheetContent side="right" className="w-full overflow-y-auto sm:max-w-md">
+        <SheetContent side="right" className="flex w-full flex-col sm:max-w-md">
           <SheetHeader>
             <SheetTitle>排课与调代课管理</SheetTitle>
             <SheetDescription>新增常规周课表节次，或为指定节次加盖调代课/停课印章。</SheetDescription>
           </SheetHeader>
 
-          <div className="mt-5 space-y-5">
+          <ScrollCueContainer direction="vertical" className="mt-5 flex-1 min-h-0" viewportClassName="h-full space-y-5">
             <Paper stock="slip" seed="add-slot-form" className="space-y-3 p-4">
               <p className="font-hand text-sm font-bold text-ink">新增常规课表节次</p>
               <div className="grid grid-cols-2 gap-2">
@@ -1695,7 +1707,7 @@ export function TeacherAttendanceTimetableView({
                 登记调代课印章
               </Button>
             </Paper>
-          </div>
+          </ScrollCueContainer>
         </SheetContent>
       </Sheet>
 
@@ -1919,7 +1931,11 @@ export function TeacherAttendanceTimetableView({
 
             {/* 排课明细预览（前 20 条） */}
             {importPreview && importPreview.slots.length > 0 ? (
-              <div className="max-h-48 overflow-y-auto rounded-sm border border-line-soft bg-paper/80 p-2.5">
+              <ScrollCueContainer
+                direction="vertical"
+                className="rounded-sm border border-line-soft bg-paper/80"
+                viewportClassName="max-h-48 p-2.5"
+              >
                 <p className="mb-2 text-xs font-medium text-ink-muted">
                   排课预览（共 {importPreview.slots.length} 节，展示前 20 节）
                 </p>
@@ -1948,7 +1964,7 @@ export function TeacherAttendanceTimetableView({
                     </div>
                   ))}
                 </div>
-              </div>
+              </ScrollCueContainer>
             ) : null}
           </div>
 
