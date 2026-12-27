@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   BookMarked,
@@ -83,6 +83,98 @@ import {
   formatShortDate,
   useStudentSandboxWriteGuard,
 } from "./shared";
+
+export interface ExamCountdownBadgeProps {
+  deadlineMs: number;
+  clockOffsetMs?: number;
+  onExpire?: () => void;
+}
+
+function computeRemainingSeconds(deadlineMs: number, clockOffsetMs = 0): number {
+  const remainingMs = deadlineMs - (Date.now() + clockOffsetMs);
+  return Math.max(0, Math.ceil(remainingMs / 1000));
+}
+
+/**
+ * 限时测验独立倒计时叶子组件：
+ * 仅在叶子内部维护 1 秒定时器与紧急告警态，避免触发父级千行答题视图的每秒全量重渲染，
+ * 并在浏览器从后台切回前台（visibilitychange）时立即补检到期。
+ */
+export const ExamCountdownBadge = memo(function ExamCountdownBadge({
+  deadlineMs,
+  clockOffsetMs = 0,
+  onExpire,
+}: ExamCountdownBadgeProps) {
+  const [remainingSeconds, setRemainingSeconds] = useState<number>(() =>
+    computeRemainingSeconds(deadlineMs, clockOffsetMs),
+  );
+  const onExpireRef = useRef(onExpire);
+  const expiredDeadlineRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    onExpireRef.current = onExpire;
+  }, [onExpire]);
+
+  useEffect(() => {
+    const checkAndSync = (): boolean => {
+      const next = computeRemainingSeconds(deadlineMs, clockOffsetMs);
+      setRemainingSeconds((prev) => (prev === next ? prev : next));
+      if (next <= 0) {
+        if (expiredDeadlineRef.current !== deadlineMs) {
+          expiredDeadlineRef.current = deadlineMs;
+          onExpireRef.current?.();
+        }
+        return true;
+      }
+      return false;
+    };
+
+    if (checkAndSync()) {
+      return;
+    }
+
+    const timer = setInterval(() => {
+      if (checkAndSync()) {
+        clearInterval(timer);
+      }
+    }, 1000);
+
+    const handleVisibilityChange = () => {
+      if (typeof document !== "undefined" && !document.hidden) {
+        if (checkAndSync()) {
+          clearInterval(timer);
+        }
+      }
+    };
+
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", handleVisibilityChange);
+    }
+
+    return () => {
+      clearInterval(timer);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", handleVisibilityChange);
+      }
+    };
+  }, [deadlineMs, clockOffsetMs]);
+
+  const isUrgent = remainingSeconds < 300;
+
+  return (
+    <Stamp
+      text={formatSecondsClock(remainingSeconds)}
+      shape="rect"
+      ink={isUrgent ? "red" : "ink-you"}
+      w={84}
+      h={30}
+      tilt={-2}
+      seed="quiz-countdown-stamp"
+      data-testid="exam-countdown-badge"
+      data-urgent={isUrgent ? "true" : "false"}
+    />
+  );
+});
 
 export interface StudentAssignmentsViewProps {
   assignments: StudentAssignmentDetail[];
@@ -174,10 +266,16 @@ export function StudentAssignmentsView({
   const [uploading, setUploading] = useState(false);
   const [importingMistakes, setImportingMistakes] = useState(false);
 
-  // Timed quiz state
-  const [remainingSeconds, setRemainingSeconds] = useState<number | null>(null);
+  // Timed quiz state (countdown ticks live inside ExamCountdownBadge leaf)
+  const [quizTiming, setQuizTiming] = useState<{
+    deadlineMs: number;
+    clockOffsetMs: number;
+  } | null>(null);
   const [tabSwitchWarnings, setTabSwitchWarnings] = useState(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const fallbackQuizStartRef = useRef<Record<string, number>>({});
+  const autoSubmittedKeyRef = useRef<string | null>(null);
+  const autoSubmitInFlightRef = useRef(false);
 
   useEffect(() => {
     if (initialAssignmentId) {
@@ -210,19 +308,30 @@ export function StudentAssignmentsView({
     setTabSwitchWarnings(0);
     setActiveQuestionId(activeAssignment.questions?.[0]?.id ?? null);
 
-    // Compute countdown if timed quiz is in progress
+    // Compute stable deadline for timed quiz leaf component
     const canEdit =
       activeAssignment.submissionStatus === "pending" ||
       activeAssignment.submissionStatus === "returned";
     if (activeAssignment.assignmentType === "quiz" && activeAssignment.timeLimitMinutes && canEdit) {
-      const startedMs = activeAssignment.startedAt
+      const nowMs = Date.now();
+      const serverNowMs = activeAssignment.serverNow
+        ? new Date(activeAssignment.serverNow).getTime()
+        : Number.NaN;
+      const clockOffsetMs = Number.isFinite(serverNowMs) ? serverNowMs - nowMs : 0;
+      const parsedStartedMs = activeAssignment.startedAt
         ? new Date(activeAssignment.startedAt).getTime()
-        : Date.now();
+        : Number.NaN;
+      const startedMs = Number.isFinite(parsedStartedMs)
+        ? parsedStartedMs
+        : (fallbackQuizStartRef.current[activeAssignment.id] ??= nowMs + clockOffsetMs);
       const deadlineMs = startedMs + activeAssignment.timeLimitMinutes * 60 * 1000;
-      const secs = Math.max(0, Math.floor((deadlineMs - Date.now()) / 1000));
-      setRemainingSeconds(secs);
+      setQuizTiming((prev) =>
+        prev && prev.deadlineMs === deadlineMs && prev.clockOffsetMs === clockOffsetMs
+          ? prev
+          : { deadlineMs, clockOffsetMs },
+      );
     } else {
-      setRemainingSeconds(null);
+      setQuizTiming((prev) => (prev === null ? prev : null));
     }
   }, [activeAssignment]);
 
@@ -236,14 +345,87 @@ export function StudentAssignmentsView({
     activeAssignment && activeAssignment.assignmentType === "quiz" && isEditable,
   );
 
-  // Countdown tick
+  // Latest submission snapshot for stable onExpire auto-submit callback
+  const latestAutoSubmitContextRef = useRef({
+    activeAssignment,
+    answerText,
+    quizAnswers,
+    attachmentKey,
+    isExamLocked,
+    isSandbox,
+    submitting,
+    quizTiming,
+    guardWrite,
+    onRefreshHub,
+  });
+
   useEffect(() => {
-    if (!isExamLocked || remainingSeconds === null) return;
-    const timer = setInterval(() => {
-      setRemainingSeconds((prev) => (prev !== null && prev > 0 ? prev - 1 : 0));
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [isExamLocked, remainingSeconds]);
+    latestAutoSubmitContextRef.current = {
+      activeAssignment,
+      answerText,
+      quizAnswers,
+      attachmentKey,
+      isExamLocked,
+      isSandbox,
+      submitting,
+      quizTiming,
+      guardWrite,
+      onRefreshHub,
+    };
+  }, [
+    activeAssignment,
+    answerText,
+    attachmentKey,
+    guardWrite,
+    isExamLocked,
+    isSandbox,
+    onRefreshHub,
+    quizAnswers,
+    quizTiming,
+    submitting,
+  ]);
+
+  const handleExamExpire = useCallback(() => {
+    const ctx = latestAutoSubmitContextRef.current;
+    if (!ctx.activeAssignment || !ctx.isExamLocked || !ctx.quizTiming) return;
+    const assignmentId = ctx.activeAssignment.id;
+    const expiryKey = `${assignmentId}:${ctx.quizTiming.deadlineMs}`;
+    if (
+      autoSubmittedKeyRef.current === expiryKey ||
+      autoSubmitInFlightRef.current ||
+      ctx.submitting
+    ) {
+      return;
+    }
+    autoSubmittedKeyRef.current = expiryKey;
+    if (ctx.isSandbox) {
+      ctx.guardWrite("限时测验到期自动交卷");
+      return;
+    }
+    autoSubmitInFlightRef.current = true;
+    setSubmitConfirmOpen(false);
+    setSubmitting(true);
+    const formattedQuizAnswers = Object.entries(ctx.quizAnswers).map(([questionId, answer]) => ({
+      questionId,
+      answer,
+    }));
+    void submitStudentAssignment(assignmentId, {
+      content: ctx.answerText.trim(),
+      quizAnswers: formattedQuizAnswers.length > 0 ? formattedQuizAnswers : undefined,
+      attachmentKey: ctx.attachmentKey,
+    })
+      .then(() => {
+        toast.warning("限时测验时间已到，系统已自动为你交卷");
+        ctx.onRefreshHub?.();
+      })
+      .catch((err) => {
+        toast.error(err instanceof Error ? err.message : "到期自动交卷失败，请手动提交重试");
+      })
+      .finally(() => {
+        autoSubmitInFlightRef.current = false;
+        setSubmitting(false);
+      });
+  }, []);
 
   // Anti-tab-switch awareness during active timed quiz
   useEffect(() => {
@@ -336,7 +518,7 @@ export function StudentAssignmentsView({
   };
 
   const handleConfirmSubmit = async () => {
-    if (!activeAssignment) return;
+    if (!activeAssignment || submitting || autoSubmitInFlightRef.current) return;
     if (!guardWrite("提交作业")) {
       setSubmitConfirmOpen(false);
       return;
@@ -468,15 +650,11 @@ export function StudentAssignmentsView({
                   ? `（已检测到 ${tabSwitchWarnings} 次切屏提醒，请保持专注）`
                   : ""}
               </span>
-              {remainingSeconds !== null ? (
-                <Stamp
-                  text={formatSecondsClock(remainingSeconds)}
-                  shape="rect"
-                  ink={remainingSeconds < 300 ? "red" : "ink-you"}
-                  w={84}
-                  h={30}
-                  tilt={-2}
-                  seed="quiz-countdown-stamp"
+              {quizTiming !== null ? (
+                <ExamCountdownBadge
+                  deadlineMs={quizTiming.deadlineMs}
+                  clockOffsetMs={quizTiming.clockOffsetMs}
+                  onExpire={handleExamExpire}
                 />
               ) : null}
             </AlertDescription>
