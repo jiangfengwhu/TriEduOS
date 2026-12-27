@@ -56,7 +56,7 @@ import type {
 } from "../../shared/types";
 import { useAgentContextBridge } from "../agent/useAgentContextBridge";
 import { InlineContextualAgentBar } from "../components/agent/InlineContextualAgentBar";
-import { FolderTab, IndexCard, Paper, Stamp, StickyNote } from "../components/looseleaf";
+import { DividerRule, FolderTab, IndexCard, Paper, Stamp, StickyNote } from "../components/looseleaf";
 import { useWorkspaceFocusMode } from "../hooks/useWorkspaceFocusMode";
 import {
   ClassCollaboratorsDrawer,
@@ -1178,10 +1178,12 @@ export function TeacherWorkspace({
     <div className="space-y-4">
       {/* Header Banner (Calm Deep Ocean Blue on Overview) / Slim Focus Strip / Single-Line Neutral Context Header (Sub-Pages) */}
       {teacherFocusMode ? (
-        <section
+        <Paper
+          variant="plain"
+          elevation="card"
           data-testid="teacher-focus-strip"
           aria-label={locale === "en" ? "Focus Mode Strip" : "专注模式状态栏"}
-          className="ll-paper print-hidden flex flex-wrap items-center justify-between gap-2 px-4 py-2"
+          className="print-hidden flex flex-wrap items-center justify-between gap-2 px-4 py-2"
         >
           <div className="flex min-w-0 items-center gap-2.5">
             <Stamp tone="blue">
@@ -1205,7 +1207,7 @@ export function TeacherWorkspace({
               <span>{locale === "en" ? "Exit Focus" : "退出专注"}</span>
             </button>
           </div>
-        </section>
+        </Paper>
       ) : isOverview ? (
         <section
           data-testid="teacher-overview-header"
@@ -1290,9 +1292,11 @@ export function TeacherWorkspace({
           )}
         </section>
       ) : (
-        <section
+        <Paper
+          variant="plain"
+          elevation="card"
           data-testid="teacher-subpage-header"
-          className="ll-paper px-4 py-2.5"
+          className="px-4 py-2.5"
         >
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex min-w-0 items-center gap-2.5">
@@ -1335,7 +1339,9 @@ export function TeacherWorkspace({
             </div>
           </div>
           {showExpandedStats && (
-            <div className="mt-2.5 grid grid-cols-2 gap-2.5 border-t border-[var(--ll-border-subtle)] pt-2.5 sm:grid-cols-4">
+            <>
+              <DividerRule className="my-2.5" />
+              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
               <div className="rounded-lg border border-[var(--ll-border)] bg-[var(--ll-paper-pad)] px-3 py-2">
                 <p className="text-xs text-[var(--ll-ink-muted)]">{t.teacher.statClasses}</p>
                 <p className="mt-0.5 text-base font-bold text-[var(--ll-ink)] tabular-nums">
@@ -1360,9 +1366,10 @@ export function TeacherWorkspace({
                   {dashboard.stats.quaternaryCount}
                 </p>
               </div>
-            </div>
+              </div>
+            </>
           )}
-        </section>
+        </Paper>
       )}
 
       <ErrorBoundary key={activeTab} onReset={() => void onRefresh()}>
@@ -1621,6 +1628,10 @@ export function TeacherWorkspace({
             </StickyNote>
           </div>
 
+          <DividerRule
+            label={locale === "zh-CN" ? "班级活页夹与待批作业" : "Class Binders & Assignments"}
+          />
+
           <div className="grid gap-6 xl:grid-cols-2">
             <IndexCard
               ribbon="pen"
@@ -1867,7 +1878,7 @@ export function TeacherWorkspace({
           />
 
           {/* Sub-tab Switcher (Looseleaf Folder Tabs) */}
-          <div className="ll-paper-pad inline-flex flex-wrap gap-1 rounded-xl border p-1 shadow-[var(--ll-shadow-card)]">
+          <Paper variant="pad" elevation="card" className="inline-flex flex-wrap gap-1 p-1">
             <FolderTab
               active={classesSubtab === "roster"}
               icon={<Users className="h-3.5 w-3.5" />}
@@ -1893,7 +1904,7 @@ export function TeacherWorkspace({
             >
               {t.teacher.subtabTimetable}
             </FolderTab>
-          </div>
+          </Paper>
 
           {classesSubtab === "roster" && (() => {
             const hasActiveClasses = dashboard.classes.length > 0;
@@ -1902,9 +1913,11 @@ export function TeacherWorkspace({
             <div className="space-y-6">
               {/* Collapsible Create Class Form (default collapsed when active classes exist) */}
               {showCreateClassForm && (
-              <section
+              <Paper
+                variant="plain"
+                elevation="paper"
                 data-testid="create-class-form-panel"
-                className="min-w-0 rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-5 shadow-2xs"
+                className="min-w-0 p-5"
               >
                 <div className="mb-4 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
@@ -2001,11 +2014,11 @@ export function TeacherWorkspace({
                     </button>
                   </div>
                 </form>
-              </section>
+              </Paper>
               )}
 
               {/* Managed Classes Grid with Expandable Student Roster & Parent Link Codes */}
-              <section className="k12-card-surface min-w-0 rounded-2xl p-5">
+              <Paper variant="plain" elevation="paper" className="k12-card-surface min-w-0 rounded-2xl p-5">
                 <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                   <div className="min-w-0">
                     <h2 className="text-base font-semibold text-[var(--ink-primary)]">
@@ -2113,34 +2126,39 @@ export function TeacherWorkspace({
                         : roster;
 
                       return (
-                        <div
+                        <IndexCard
                           key={cls.id}
-                          className={`min-w-0 space-y-2.5 rounded-xl border p-4 transition ${
+                          ribbon={isArchived ? "amber" : "pen"}
+                          ruled={false}
+                          className={
                             isArchived
                               ? "border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)]"
-                              : "border-[var(--surface-border)] bg-[var(--surface-muted)]/60"
-                          }`}
+                              : ""
+                          }
+                        >
+                        <div
+                          className="min-w-0 space-y-2.5 rounded-xl border p-4 border-transparent"
                         >
                           <div className="flex items-start justify-between gap-2">
                             <div className="min-w-0">
                               <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="rounded-full bg-[var(--role-soft)] px-2.5 py-0.5 text-xs font-medium text-[var(--role-soft-ink)]">
+                                <Stamp tone="blue">
                                   {stageLabel(cls.stage)} · {formatGradeLevel(cls.gradeLevel, locale)}
-                                </span>
+                                </Stamp>
                                 {cls.subject && (
-                                  <span className="rounded-full bg-[var(--surface-card)] px-2 py-0.5 text-xs text-[var(--ink-secondary)]">
+                                  <Stamp tone="ink">
                                     {cls.subject}
-                                  </span>
+                                  </Stamp>
                                 )}
                                 {cls.myRole && (
-                                  <span className="rounded-full border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)]">
+                                  <Stamp tone="ink">
                                     {roleBadgeLabel(cls.myRole, locale)}
-                                  </span>
+                                  </Stamp>
                                 )}
                                 {collabCount > 1 && (
-                                  <span className="rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-0.5 text-xs font-medium text-[var(--role-soft-ink)] tabular-nums">
+                                  <Stamp tone="green" className="tabular-nums">
                                     {locale === "zh-CN" ? `${collabCount} 位协同教师` : `${collabCount} teachers`}
-                                  </span>
+                                  </Stamp>
                                 )}
                               </div>
                               <p className="mt-1.5 font-semibold text-[var(--ink-primary)]">
@@ -2779,11 +2797,12 @@ export function TeacherWorkspace({
                             )}
                           </div>
                         </div>
+                        </IndexCard>
                       );
                     })}
                   </div>
                 )}
-              </section>
+              </Paper>
             </div>
             );
           })()}
@@ -2836,7 +2855,7 @@ export function TeacherWorkspace({
       {/* Assignments, AI Grading & Gradebook */}
       {activeTab === "grading" && (
         <div className="space-y-3">
-          <div className="ll-paper-pad inline-flex flex-wrap gap-1 rounded-xl border p-1 shadow-[var(--ll-shadow-card)]">
+          <Paper variant="pad" elevation="card" className="inline-flex flex-wrap gap-1 p-1">
             <FolderTab
               active={gradingSubtab === "assignments"}
               icon={<ClipboardCheck className="h-3.5 w-3.5" />}
@@ -2855,7 +2874,7 @@ export function TeacherWorkspace({
             >
               {t.teacher.subtabGradebook}
             </FolderTab>
-          </div>
+          </Paper>
 
           {gradingSubtab === "assignments" && (
             <Suspense fallback={<CardListSkeleton count={3} />}>

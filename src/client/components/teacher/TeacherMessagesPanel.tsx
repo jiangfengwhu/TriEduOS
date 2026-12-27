@@ -24,7 +24,7 @@ import { useWorkspaceDraftConsumer } from "../../agent/useWorkspaceDraftConsumer
 import { AiPrefillBanner } from "../agent/AiPrefillBanner";
 import { InlineContextualAgentBar } from "../agent/InlineContextualAgentBar";
 import { InlineAIPolishTextarea } from "../common/InlineAIPolishTextarea";
-import { Stamp } from "../looseleaf";
+import { DividerRule, Paper, Stamp } from "../looseleaf";
 import {
   applyHomeSchoolDraftFields,
   useHomeSchoolMessaging,
@@ -543,7 +543,7 @@ export function TeacherMessagesPanel({
 
   return (
     <div className="space-y-3">
-      <section className="ll-paper flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-[var(--ll-border)] px-4 py-2.5 shadow-2xs">
+      <Paper variant="plain" elevation="card" className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-2.5">
         <div className="flex items-center gap-2">
           <MessageSquareHeart className="h-4 w-4 text-[var(--role-soft-ink)]" />
           <h2 className="text-sm font-semibold text-[var(--ink-primary)]">{t.teacher.messagesTitle}</h2>
@@ -586,7 +586,7 @@ export function TeacherMessagesPanel({
             </span>
           </button>
         </div>
-      </section>
+      </Paper>
 
       <AiPrefillBanner
         appliedDraft={msgDraftConsumer.appliedDraft}
@@ -657,9 +657,11 @@ export function TeacherMessagesPanel({
 
       <div className="grid gap-5 lg:grid-cols-12">
         {/* Left: Bound Parents of Enrolled Students */}
-        <aside
+        <Paper
+          variant="plain"
+          elevation="card"
           data-testid="teacher-messages-roster-pane"
-          className={`k12-card-surface min-w-0 rounded-2xl p-4 lg:col-span-4 ll-paper ${
+          className={`k12-card-surface min-w-0 rounded-2xl p-4 lg:col-span-4 ${
             mobileDetailVisible ? "hidden lg:block" : "block"
           }`}
         >
@@ -706,6 +708,7 @@ export function TeacherMessagesPanel({
               </span>
             </div>
           </div>
+          <DividerRule className="mb-3" />
           {loadingContacts ? (
             <CardListSkeleton count={4} />
           ) : filteredContacts.length === 0 ? (
@@ -750,9 +753,9 @@ export function TeacherMessagesPanel({
                         </div>
                       </div>
                       {contact.unreadCount > 0 && (
-                        <span className="shrink-0 rounded-full bg-[var(--badge-unread-bg)] px-2 py-0.5 text-xs font-bold text-[var(--badge-unread-ink)] tabular-nums">
+                        <Stamp tone="red" className="shrink-0 tabular-nums">
                           {contact.unreadCount} {t.teacher.messagesUnreadBadge}
-                        </span>
+                        </Stamp>
                       )}
                     </div>
                     <p className="mt-1 truncate text-xs text-[var(--role-soft-ink)]">
@@ -768,12 +771,14 @@ export function TeacherMessagesPanel({
               })}
             </ContentFadeIn>
           )}
-        </aside>
+        </Paper>
 
         {/* Right: Conversation Thread */}
-        <section
+        <Paper
+          variant="ruled"
+          elevation="card"
           data-testid="teacher-messages-thread-pane"
-          className={`k12-card-surface flex min-h-[480px] max-h-[680px] min-w-0 flex-col rounded-2xl lg:col-span-8 ll-paper ${
+          className={`k12-card-surface flex min-h-[480px] max-h-[680px] min-w-0 flex-col rounded-2xl lg:col-span-8 ${
             mobileDetailVisible ? "flex" : "hidden lg:flex"
           }`}
         >
@@ -833,7 +838,7 @@ export function TeacherMessagesPanel({
               />
             </>
           )}
-        </section>
+        </Paper>
       </div>
 
       {/* Batch Notification Dialog (Idempotent Server Batch Endpoint + Personalized Preview + Retry Failed) */}

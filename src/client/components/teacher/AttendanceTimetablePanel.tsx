@@ -35,6 +35,7 @@ import {
   useState,
   type SubmitEvent,
 } from "react";
+import { DividerRule, Paper, Stamp } from "../looseleaf";
 import { safeScrollIntoView } from "../../lib/motion";
 import {
   DEFAULT_PERIOD_TEMPLATES,
@@ -1561,13 +1562,15 @@ export function AttendanceTimetablePanel({
             onDismiss={attDraftConsumer.dismissBanner}
           />
           {/* Teacher Pending Leave Requests Queue (Compact single-line when empty) */}
-          <section
+          <Paper
+            variant="plain"
+            elevation="card"
             data-testid="teacher-leave-queue"
-            className={`rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] shadow-2xs ${
+            className={
               leaveRequests.length === 0 && !leaveFeedback && !leaveError
                 ? "flex flex-wrap items-center justify-between gap-2 px-4 py-2.5"
                 : "p-4"
-            }`}
+            }
           >
             <div className={`flex flex-wrap items-center justify-between gap-2 ${leaveRequests.length > 0 || leaveFeedback || leaveError ? "mb-3" : ""}`}>
               <div className="flex items-center gap-2">
@@ -1610,14 +1613,6 @@ export function AttendanceTimetablePanel({
               <div className="space-y-2.5">
                 {leaveRequests.map((lr) => {
                   const isPending = lr.status === "pending";
-                  const statusBadge =
-                    lr.status === "approved"
-                      ? "bg-emerald-100 text-emerald-700"
-                      : lr.status === "rejected"
-                        ? "bg-rose-100 text-rose-700"
-                        : lr.status === "cancelled"
-                          ? "bg-[var(--surface-muted)] text-[var(--ink-muted)]"
-                          : "bg-amber-100 text-amber-800";
                   const statusText =
                     lr.status === "approved"
                       ? t.loop9.leaveStatusApproved
@@ -1642,24 +1637,32 @@ export function AttendanceTimetablePanel({
                             <span className="text-xs font-bold text-[var(--ink-primary)]">
                               {pick(lr.studentName ?? lr.studentId, lr.studentNameEn ?? lr.studentName ?? lr.studentId)}
                             </span>
-                            <span className="rounded-md bg-[var(--role-soft)] px-2 py-0.5 text-xs font-semibold text-[var(--role-soft-ink)]">
+                            <Stamp tone="blue">
                               {lr.leaveType === "sick"
                                 ? t.loop9.leaveTypeSick
                                 : t.loop9.leaveTypePersonal}
-                            </span>
+                            </Stamp>
                             <span className="text-xs text-[var(--ink-secondary)] tabular-nums">
                               {lr.startDate} ~ {lr.endDate}
                             </span>
                             {lr.durationSlot && lr.durationSlot !== "full_day" && (
-                              <span className="rounded-md bg-sky-50 px-2 py-0.5 text-xs font-medium text-sky-700">
+                              <Stamp tone="ink">
                                 {lr.durationSlot === "morning"
                                   ? t.loop9.leaveDurationMorning
                                   : t.loop9.leaveDurationAfternoon}
-                              </span>
+                              </Stamp>
                             )}
-                            <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${statusBadge}`}>
+                            <Stamp
+                              tone={
+                                lr.status === "approved"
+                                  ? "green"
+                                  : lr.status === "rejected"
+                                    ? "red"
+                                    : "amber"
+                              }
+                            >
                               {statusText}
-                            </span>
+                            </Stamp>
                           </div>
                           <p className="text-xs text-[var(--ink-secondary)]">{lr.reason}</p>
                           {lr.attachmentKey && (
@@ -1710,10 +1713,10 @@ export function AttendanceTimetablePanel({
                 })}
               </div>
             )}
-          </section>
+          </Paper>
 
           <div className="grid gap-6 xl:grid-cols-5">
-          <section className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-5 shadow-2xs xl:col-span-3">
+          <Paper variant="ruled" elevation="card" className="p-5 xl:col-span-3">
             <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
               <div className="text-sm font-semibold text-[var(--ink-primary)]">
                 {activeClass ? pick(activeClass.className, activeClass.classNameEn) : ""} ·{" "}
@@ -1887,9 +1890,9 @@ export function AttendanceTimetablePanel({
                 })}
               </ContentFadeIn>
             )}
-          </section>
+          </Paper>
 
-          <section className="min-w-0 rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-5 shadow-2xs xl:col-span-2">
+          <Paper variant="plain" elevation="card" className="min-w-0 p-5 xl:col-span-2">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-semibold text-[var(--ink-primary)]">
                 {t.teacher.attHistoryTitle}
@@ -2032,17 +2035,18 @@ export function AttendanceTimetablePanel({
                                   </p>
                                 )}
                               </div>
-                              <span
-                                className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${
+                              <Stamp
+                                tone={
                                   rec.status === "present"
-                                    ? "bg-emerald-100 text-emerald-700"
+                                    ? "green"
                                     : rec.status === "absent"
-                                      ? "bg-rose-100 text-rose-700"
-                                      : "bg-amber-100 text-amber-800"
-                                }`}
+                                      ? "red"
+                                      : "amber"
+                                }
+                                className="shrink-0"
                               >
                                 {attendanceLabel(rec.status)}
-                              </span>
+                              </Stamp>
                             </div>
                           ))}
                         </div>
@@ -2052,7 +2056,7 @@ export function AttendanceTimetablePanel({
                 })}
               </div>
             )}
-          </section>
+          </Paper>
           </div>
         </div>
       )}
@@ -2180,9 +2184,11 @@ export function AttendanceTimetablePanel({
           </div>
 
           {/* Full-Width 2D Weekly Timetable Matrix Grid */}
-          <section
+          <Paper
+            variant="graph"
+            elevation="paper"
             data-testid="weekly-timetable-section"
-            className="ll-paper-graph min-w-0 rounded-2xl border border-[var(--ll-border)] p-5 shadow-2xs"
+            className="min-w-0 p-5"
           >
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
@@ -2234,6 +2240,7 @@ export function AttendanceTimetablePanel({
                 </label>
               </div>
             </div>
+            <DividerRule className="mb-3" />
 
             {loadingSlots ? (
               <TimelineSkeleton count={4} />
@@ -2327,19 +2334,19 @@ export function AttendanceTimetablePanel({
                                         >
                                           {activeOverride && (
                                             <div className="mb-1 flex items-center justify-between gap-1">
-                                              <span
-                                                className={`inline-flex rounded px-1.5 py-0.5 text-xs font-bold ${
+                                              <Stamp
+                                                tone={
                                                   activeOverride.overrideType === "cancelled"
-                                                    ? "bg-[var(--surface-hover)] text-[var(--ink-secondary)]"
-                                                    : "bg-amber-200 text-amber-900"
-                                                }`}
+                                                    ? "ink"
+                                                    : "amber"
+                                                }
                                               >
                                                 {activeOverride.overrideType === "substitute"
                                                   ? t.classroomOps.ttOverrideBadgeSubstitute
                                                   : activeOverride.overrideType === "reschedule"
                                                     ? t.classroomOps.ttOverrideBadgeReschedule
                                                     : t.classroomOps.ttOverrideBadgeCancelled}
-                                              </span>
+                                              </Stamp>
                                               <button
                                                 type="button"
                                                 onClick={() => void handleCancelOverride(activeOverride.id)}
@@ -2472,7 +2479,7 @@ export function AttendanceTimetablePanel({
                 )}
               </div>
             )}
-          </section>
+          </Paper>
 
           {/* Right Slide-Over Drawer: Add / Edit Timetable Slot with 3D Conflict Detection */}
           <Dialog

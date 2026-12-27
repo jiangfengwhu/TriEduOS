@@ -39,6 +39,7 @@ import {
   Wand2,
   X,
 } from "lucide-react";
+import { DividerRule, Paper } from "../looseleaf";
 import {
   useCallback,
   useEffect,
@@ -654,16 +655,20 @@ export function LessonPlanRichEditor({
     }`;
 
   return (
-    <div
+    <Paper
+      variant="plain"
+      elevation="paper"
       data-testid="lesson-rich-editor-wrapper"
-      className="ll-paper overflow-hidden"
+      className="overflow-hidden"
     >
       {/* 顶部克制格式化工具栏（活页纸垫栏） */}
-      <div
+      <Paper
+        variant="pad"
+        elevation="flat"
         role="toolbar"
         aria-label={isEn ? "Lesson plan formatting toolbar" : "教案富文本排版工具栏"}
         data-testid="lesson-rich-editor-toolbar"
-        className="ll-paper-pad flex flex-wrap items-center gap-0.5 border-b px-2.5 py-1.5"
+        className="flex flex-wrap items-center gap-0.5 rounded-none border-0 border-b px-2.5 py-1.5"
       >
         {/* 标题层级 H1 / H2 / H3 */}
         <button
@@ -913,21 +918,16 @@ export function LessonPlanRichEditor({
             <span>{isEn ? "AI Assistant (/)" : "AI 助手 ( / )"}</span>
           </button>
         </div>
-      </div>
+      </Paper>
 
       {/* 活页教案纸画布区域（打孔红线装订边 + 居中舒适行宽 + 划词气泡与斜杠命令浮层） */}
-      <div
-        ref={canvasWrapRef}
-        className="ll-punched-margin relative bg-[var(--ll-paper-note)] pl-3 sm:pl-12"
+      <Paper
+        variant="plain"
+        elevation="flat"
+        punchedMargin
+        className="rounded-none border-0 bg-[var(--ll-paper-note)] pl-3 sm:pl-12"
       >
-        <span
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-y-6 left-2.5 hidden flex-col justify-between sm:flex"
-        >
-          <span className="h-3 w-3 rounded-full border border-[var(--ll-punch-rim)] bg-[var(--ll-punch-hole)]" />
-          <span className="h-3 w-3 rounded-full border border-[var(--ll-punch-rim)] bg-[var(--ll-punch-hole)]" />
-          <span className="h-3 w-3 rounded-full border border-[var(--ll-punch-rim)] bg-[var(--ll-punch-hole)]" />
-        </span>
+      <div ref={canvasWrapRef} className="relative">
         {/* 划词气泡 / 选区 AI 工具栏 */}
         {selectionBubble.open && !aiPreview.open && !disabled && (
           <div
@@ -1191,6 +1191,8 @@ export function LessonPlanRichEditor({
           ))}
         </div>
 
+        <DividerRule className="my-2" />
+
         <div className="flex items-center gap-2">
           <input
             ref={customInputRef}
@@ -1223,6 +1225,7 @@ export function LessonPlanRichEditor({
           </button>
         </div>
       </div>
-    </div>
+      </Paper>
+    </Paper>
   );
 }

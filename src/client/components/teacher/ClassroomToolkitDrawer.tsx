@@ -37,7 +37,7 @@ import {
 } from "../../lib/api";
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import { Sheet } from "../ui/Sheet";
-import { FolderTab, Paper } from "../looseleaf";
+import { DividerRule, FolderTab, IndexCard, Paper, Stamp, StickyNote } from "../looseleaf";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { EmptyState } from "../ui/EmptyState";
 
@@ -801,20 +801,24 @@ export function ClassroomToolkitDrawer({
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-5">
           {behaviorNotice && (
-            <div className="mb-3 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-700">
+            <StickyNote color="green" tape={false} className="mb-3 px-3 py-2 text-xs font-medium">
               {behaviorNotice}
-            </div>
+            </StickyNote>
           )}
           {behaviorError && (
-            <div className="mb-3 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
+            <StickyNote color="pink" tape={false} className="mb-3 px-3 py-2 text-xs font-medium">
               {behaviorError}
-            </div>
+            </StickyNote>
           )}
 
           {/* TAB 1: RANDOM PICKER */}
           {activeTab === "random" && (
             <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/70 px-3.5 py-2.5">
+              <Paper
+                variant="pad"
+                elevation="flat"
+                className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5"
+              >
                 <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-[var(--ink-secondary)]">
                   <input
                     type="checkbox"
@@ -827,13 +831,13 @@ export function ClassroomToolkitDrawer({
                   />
                   <span>{t.classroomOps.randomExcludeAbsent}</span>
                 </label>
-                <span className="text-xs font-medium text-[var(--ink-muted)] tabular-nums">
+                <Stamp tone="blue" className="tabular-nums">
                   {t.classroomOps.randomRemainingCount.replace(
                     "{count}",
                     String(remainingStudents.length),
                   )}
-                </span>
-              </div>
+                </Stamp>
+              </Paper>
 
               <Paper
                 variant="ruled"
@@ -855,10 +859,10 @@ export function ClassroomToolkitDrawer({
                         currentPickedStudent.displayNameEn || currentPickedStudent.displayName,
                       )}
                     </p>
-                    <p className="text-xs font-medium text-[var(--ink-muted)]">
+                    <Stamp tone="green" className="tabular-nums">
                       {totalsByStudentId.get(currentPickedStudent.studentId)?.totalPoints ?? 0}{" "}
                       {t.classroomOps.behaviorPointsUnit}
-                    </p>
+                    </Stamp>
                     {!isRolling && rules.length > 0 && (
                       <div className="pt-2">
                         <p className="mb-2 text-xs font-medium text-[var(--ink-muted)]">
@@ -921,7 +925,11 @@ export function ClassroomToolkitDrawer({
           {/* TAB 2: GROUP MAKER */}
           {activeTab === "groups" && (
             <div className="space-y-4">
-              <div className="flex flex-wrap items-center gap-2.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/70 p-3">
+              <Paper
+                variant="pad"
+                elevation="flat"
+                className="flex flex-wrap items-center gap-2.5 p-3"
+              >
                 <select
                   value={groupMode}
                   onChange={(e) => setGroupMode(e.target.value as "count" | "size")}
@@ -983,7 +991,9 @@ export function ClassroomToolkitDrawer({
                     </span>
                   </button>
                 )}
-              </div>
+              </Paper>
+
+              <DividerRule />
 
               {groups.length === 0 ? (
                 <EmptyState
@@ -1023,9 +1033,10 @@ export function ClassroomToolkitDrawer({
               ) : (
                 <div className={`grid gap-3 ${fullscreen ? "sm:grid-cols-3 lg:grid-cols-4" : "sm:grid-cols-2"}`}>
                   {groups.map((grp, gIdx) => (
-                    <div
+                    <IndexCard
                       key={gIdx}
-                      className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-3 shadow-2xs"
+                      ribbon="accent"
+                      ruled={false}
                     >
                       <div className="mb-2 flex items-center justify-between gap-2 border-b border-[var(--surface-border-subtle)] pb-1.5">
                         <input
@@ -1045,9 +1056,9 @@ export function ClassroomToolkitDrawer({
                           }}
                           className="min-w-0 flex-1 rounded border border-transparent bg-transparent px-1 py-0.5 text-xs font-bold text-[var(--ink-primary)] hover:border-[var(--surface-border)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input)] focus-visible:outline-none"
                         />
-                        <span className="shrink-0 rounded-full bg-[var(--surface-muted)] px-2 py-0.5 text-xs font-semibold text-[var(--ink-secondary)] tabular-nums">
+                        <Stamp tone="ink" className="shrink-0 tabular-nums">
                           {grp.length}
-                        </span>
+                        </Stamp>
                       </div>
                       <ul className="space-y-1.5">
                         {grp.map((stu) => (
@@ -1077,7 +1088,7 @@ export function ClassroomToolkitDrawer({
                           </li>
                         ))}
                       </ul>
-                    </div>
+                    </IndexCard>
                   ))}
                 </div>
               )}
