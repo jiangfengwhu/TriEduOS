@@ -168,21 +168,85 @@ func ComputeAssignmentLatePolicyMeta(
 	}
 }
 
+// ParentTimezoneContext 封装家长端请求携带的可选时区与客户端日期上下文。
+// 缺失时向后兼容回退至 repository.DefaultSchoolTimezone。
+type ParentTimezoneContext struct {
+	Timezone   string // IANA 时区名，例如 "America/Los_Angeles"、"Asia/Shanghai"
+	ClientDate string // 可选客户端本地日期（YYYY-MM-DD）
+	TzOffset   *int   // 可选 JS Date.prototype.getTimezoneOffset() 分钟偏移（UTC - local，如 UTC-8 为 480，UTC+8 为 -480）
+}
+
+// ResolveParentTimezoneLocation 按优先级解析家长端目标时区：
+// 1. 合法的 IANA Timezone
+// 2. 合法的 TzOffset（-840..840 分钟）
+// 3. 回退 repository.DefaultSchoolTimezone（Asia/Shanghai）
+func ResolveParentTimezoneLocation(tzCtx ParentTimezoneContext) *time.Location {
+	if tz := strings.TrimSpace(tzCtx.Timezone); tz != "" {
+		if loc, err := time.LoadLocation(tz); err == nil {
+			return loc
+		}
+	}
+	if tzCtx.TzOffset != nil && *tzCtx.TzOffset >= -840 && *tzCtx.TzOffset <= 840 {
+		return time.FixedZone("CLIENT", -(*tzCtx.TzOffset)*60)
+	}
+	if loc, err := time.LoadLocation(repository.DefaultSchoolTimezone); err == nil {
+		return loc
+	}
+	return time.FixedZone("CST", 8*3600)
+}
+
+// ResolveParentTodayDateKey 返回服务端用于聚合的规范化 todayDateKey（YYYY-MM-DD）及目标时区。
+// 若客户端显式提供合法且处于当前 UTC 日期 ±2 天合理窗口内的 clientDate，优先采用以确保与客户端日历日一致。
+func ResolveParentTodayDateKey(now time.Time, tzCtx ParentTimezoneContext) (string, *time.Location) {
+	loc := ResolveParentTimezoneLocation(tzCtx)
+	nowUTC := now.UTC()
+	if cd := strings.TrimSpace(tzCtx.ClientDate); len(cd) == 10 {
+		if parsed, err := time.Parse("2006-01-02", cd); err == nil {
+			utcDay := time.Date(nowUTC.Year(), nowUTC.Month(), nowUTC.Day(), 0, 0, 0, 0, time.UTC)
+			diff := parsed.Sub(utcDay)
+			if diff < 0 {
+				diff = -diff
+			}
+			if diff <= 48*time.Hour {
+				return cd, loc
+			}
+		}
+	}
+	return nowUTC.In(loc).Format("2006-01-02"), loc
+}
+
 // ResolveParentAttendanceTimelineTimestamp computes a deterministic ISO-8601 timestamp for a
 // parent attendance timeline event without hardcoding T08:00:00.000Z.
+// When an optional target *time.Location is provided, alignment is performed in that timezone
+// so the resulting timestamp always falls on recordDate in the target timezone (eliminating
+// cross-day drift across UTC-8 / UTC+0 / UTC+8). When omitted, it defaults to UTC for backward
+// compatibility.
 // Priority:
-//  1. Real created_at when it falls on the same UTC calendar date as recordDate
-//  2. Matched timetable slot start_time (HH:MM) combined with recordDate
-//  3. Real created_at when non-zero
-//  4. Fallback recordDate + "T00:00:00.000Z"
-func ResolveParentAttendanceTimelineTimestamp(recordDate, slotStartTime string, createdAt time.Time) string {
+//  1. Real created_at when it falls on the same calendar date as recordDate in target loc
+//  2. Matched timetable slot start_time (HH:MM) combined with recordDate in target loc
+//  3. Midnight of recordDate in target loc when recordDate is valid YYYY-MM-DD
+//  4. Real created_at when non-zero
+//  5. Fallback recordDate + "T00:00:00.000Z" or current UTC time
+func ResolveParentAttendanceTimelineTimestamp(recordDate, slotStartTime string, createdAt time.Time, locs ...*time.Location) string {
+	loc := time.UTC
+	if len(locs) > 0 && locs[0] != nil {
+		loc = locs[0]
+	}
 	rd := strings.TrimSpace(recordDate)
-	if !createdAt.IsZero() && createdAt.UTC().Format("2006-01-02") == rd {
+	if !createdAt.IsZero() && createdAt.In(loc).Format("2006-01-02") == rd {
 		return repository.FormatISO(createdAt)
 	}
 	st := strings.TrimSpace(slotStartTime)
 	if len(st) == 5 && st[2] == ':' && rd != "" {
+		if parsed, err := time.ParseInLocation("2006-01-02 15:04", rd+" "+st, loc); err == nil {
+			return repository.FormatISO(parsed)
+		}
 		return rd + "T" + st + ":00.000Z"
+	}
+	if rd != "" {
+		if parsedDate, err := time.ParseInLocation("2006-01-02", rd, loc); err == nil {
+			return repository.FormatISO(parsedDate)
+		}
 	}
 	if !createdAt.IsZero() {
 		return repository.FormatISO(createdAt)

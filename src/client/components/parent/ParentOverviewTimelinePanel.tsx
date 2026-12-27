@@ -36,9 +36,10 @@ import {
 import { safeScrollIntoView } from "../../lib/motion";
 import {
   buildTodayCompanionSummary,
-  getLocalDateKey,
   groupAndFilterAssignments,
+  groupParentTimelineEvents,
   isAssignmentOverdue,
+  resolveParentTodayDateKey,
 } from "../../lib/parent-hub";
 import { localizeSubjectName } from "../../lib/subject";
 import { isGradePendingReleaseForViewer } from "../../lib/rubricUtils";
@@ -302,28 +303,15 @@ export function ParentOverviewTimelinePanel({
 
   const groupedTimeline = useMemo(() => {
     const now = new Date();
-    const todayKey = getLocalDateKey(now);
-    const weekAgoMs = now.getTime() - 7 * 24 * 60 * 60 * 1000;
-
-    const today: ParentTimelineEvent[] = [];
-    const thisWeek: ParentTimelineEvent[] = [];
-    const earlier: ParentTimelineEvent[] = [];
-
-    for (const ev of activeTimelineSource) {
-      const parsed = new Date(ev.timestamp);
-      if (Number.isNaN(parsed.getTime())) {
-        earlier.push(ev);
-        continue;
-      }
-      const evDateKey = getLocalDateKey(parsed);
-      if (evDateKey === todayKey) {
-        today.push(ev);
-      } else if (parsed.getTime() >= weekAgoMs) {
-        thisWeek.push(ev);
-      } else {
-        earlier.push(ev);
-      }
-    }
+    const todayKey = resolveParentTodayDateKey(
+      unifiedMode ? unifiedFeed?.todayDateKey : hub?.todayDateKey,
+      now,
+    );
+    const { today, thisWeek, earlier } = groupParentTimelineEvents(
+      activeTimelineSource,
+      todayKey,
+      now,
+    );
 
     return [
       { key: "today", label: t.parent.timelineGroupToday, items: today },
@@ -332,6 +320,9 @@ export function ParentOverviewTimelinePanel({
     ].filter((g) => g.items.length > 0);
   }, [
     activeTimelineSource,
+    unifiedMode,
+    unifiedFeed?.todayDateKey,
+    hub?.todayDateKey,
     t.parent.timelineGroupToday,
     t.parent.timelineGroupThisWeek,
     t.parent.timelineGroupEarlier,

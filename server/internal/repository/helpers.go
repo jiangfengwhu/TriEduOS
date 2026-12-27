@@ -147,6 +147,67 @@ func applyGradeThresholdAlert(item NotificationInput, pref userNotifPrefRow) Not
 	return item
 }
 
+func boolToInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+func notificationPreferencesToRow(pref NotificationPreferences) userNotifPrefRow {
+	return userNotifPrefRow{
+		enableGrade:        boolToInt(pref.EnableGradeAlerts),
+		gradeThreshold:     pref.GradeThreshold,
+		enableAssignment:   boolToInt(pref.EnableAssignmentAlerts),
+		enableAnnouncement: boolToInt(pref.EnableAnnouncementAlerts),
+		enableAttendance:   boolToInt(pref.EnableAttendanceAlerts),
+		enableMessage:      boolToInt(pref.EnableMessageAlerts),
+		enableAgent:        boolToInt(pref.EnableAgentAlerts),
+		quietStart:         pref.QuietHoursStart,
+		quietEnd:           pref.QuietHoursEnd,
+	}
+}
+
+// resolveUserNotifPref 统一解析目标用户的通知偏好：优先使用数据库已保存配置，
+// 缺失（未显式保存或批量查询降级）时回退至 DefaultNotificationPreferences，
+// 确保与 GetNotificationPreferences 及前端设置面板保持单一事实来源。
+func resolveUserNotifPref(prefsByUser map[string]userNotifPrefRow, userID string) userNotifPrefRow {
+	if pref, ok := prefsByUser[userID]; ok {
+		return pref
+	}
+	return notificationPreferencesToRow(DefaultNotificationPreferences(userID))
+}
+
+type dispatchedNotificationRow struct {
+	item     NotificationInput
+	isSilent int
+}
+
+// prepareDispatchedNotifications 按统一偏好解析结果执行分类开关过滤、低分预警升级与免打扰静默判定。
+func prepareDispatchedNotifications(
+	normalized []NotificationInput,
+	prefsByUser map[string]userNotifPrefRow,
+	now time.Time,
+) []dispatchedNotificationRow {
+	filtered := make([]dispatchedNotificationRow, 0, len(normalized))
+	for _, item := range normalized {
+		pref := resolveUserNotifPref(prefsByUser, item.UserID)
+		if !isCategoryEnabled(pref, item.Category) {
+			continue
+		}
+		// 成绩通知在分类开关放行后统一按用户（或默认）grade_threshold 执行低分预警升级
+		item = applyGradeThresholdAlert(item, pref)
+		isSilent := 0
+		if item.Severity != "urgent" && pref.quietStart != nil && pref.quietEnd != nil {
+			if IsWithinQuietHours(now, *pref.quietStart, *pref.quietEnd, DefaultSchoolTimezone) {
+				isSilent = 1
+			}
+		}
+		filtered = append(filtered, dispatchedNotificationRow{item: item, isSilent: isSilent})
+	}
+	return filtered
+}
+
 func isCategoryEnabled(pref userNotifPrefRow, category string) bool {
 	switch category {
 	case "grade":
@@ -230,27 +291,7 @@ func DispatchNotifications(ctx context.Context, pool *pgxpool.Pool, items []Noti
 		rows.Close()
 	}
 
-	type dispatchRow struct {
-		item     NotificationInput
-		isSilent int
-	}
-	filtered := make([]dispatchRow, 0, len(normalized))
-	for _, item := range normalized {
-		isSilent := 0
-		if pref, ok := prefsByUser[item.UserID]; ok {
-			if !isCategoryEnabled(pref, item.Category) {
-				continue
-			}
-			// 成绩通知在分类开关放行后统一按用户 grade_threshold 执行低分预警升级
-			item = applyGradeThresholdAlert(item, pref)
-			if item.Severity != "urgent" && pref.quietStart != nil && pref.quietEnd != nil {
-				if IsWithinQuietHours(now, *pref.quietStart, *pref.quietEnd, DefaultSchoolTimezone) {
-					isSilent = 1
-				}
-			}
-		}
-		filtered = append(filtered, dispatchRow{item: item, isSilent: isSilent})
-	}
+	filtered := prepareDispatchedNotifications(normalized, prefsByUser, now)
 	if len(filtered) == 0 {
 		return
 	}

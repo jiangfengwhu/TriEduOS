@@ -206,3 +206,92 @@ func TestResolveParentAttendanceTimelineTimestampAndText(t *testing.T) {
 		t.Fatalf("unexpected full-day fallback: %q | %q | %q | %q", fZh, fEn, fdZh, fdEn)
 	}
 }
+
+func TestParentTimezoneAndCrossDayAttendanceAlignment(t *testing.T) {
+	// 跨日边界时刻：2026-12-27T01:43:00Z
+	// - UTC-8 (America/Los_Angeles): 2026-12-26 17:43
+	// - UTC+0 (UTC):                 2026-12-27 01:43
+	// - UTC+8 (Asia/Shanghai):       2026-12-27 09:43
+	crossDayUTC := time.Date(2026, 12, 27, 1, 43, 0, 0, time.UTC)
+
+	t.Run("按 IANA 时区与回退策略解析 todayDateKey（UTC-8 / UTC+0 / UTC+8）", func(t *testing.T) {
+		keyLA, locLA := ResolveParentTodayDateKey(crossDayUTC, ParentTimezoneContext{Timezone: "America/Los_Angeles"})
+		if keyLA != "2026-12-26" {
+			t.Fatalf("UTC-8 期望 todayDateKey=2026-12-26，实际=%q", keyLA)
+		}
+		if locLA == nil {
+			t.Fatal("UTC-8 location 不应为 nil")
+		}
+
+		keyUTC, _ := ResolveParentTodayDateKey(crossDayUTC, ParentTimezoneContext{Timezone: "UTC"})
+		if keyUTC != "2026-12-27" {
+			t.Fatalf("UTC+0 期望 todayDateKey=2026-12-27，实际=%q", keyUTC)
+		}
+
+		keySH, _ := ResolveParentTodayDateKey(crossDayUTC, ParentTimezoneContext{Timezone: "Asia/Shanghai"})
+		if keySH != "2026-12-27" {
+			t.Fatalf("UTC+8 期望 todayDateKey=2026-12-27，实际=%q", keySH)
+		}
+
+		// 未传参数时向后兼容回退 DefaultSchoolTimezone (Asia/Shanghai)
+		keyDefault, _ := ResolveParentTodayDateKey(crossDayUTC, ParentTimezoneContext{})
+		if keyDefault != "2026-12-27" {
+			t.Fatalf("无参数回退默认学校时区期望 2026-12-27，实际=%q", keyDefault)
+		}
+	})
+
+	t.Run("仅传 tzOffset 或合法 clientDate 时的解析与异常日期防护", func(t *testing.T) {
+		offsetMinus8 := 480 // JS getTimezoneOffset() for UTC-8
+		keyFromOffset, _ := ResolveParentTodayDateKey(crossDayUTC, ParentTimezoneContext{TzOffset: &offsetMinus8})
+		if keyFromOffset != "2026-12-26" {
+			t.Fatalf("tzOffset=480 (UTC-8) 期望 2026-12-26，实际=%q", keyFromOffset)
+		}
+
+		keyFromClientDate, _ := ResolveParentTodayDateKey(crossDayUTC, ParentTimezoneContext{ClientDate: "2026-12-26"})
+		if keyFromClientDate != "2026-12-26" {
+			t.Fatalf("合法窗口内 clientDate=2026-12-26 应优先采用，实际=%q", keyFromClientDate)
+		}
+
+		// 超出 ±2 天窗口的异常 clientDate 应被忽略并回退到时区计算
+		keyStale, _ := ResolveParentTodayDateKey(crossDayUTC, ParentTimezoneContext{
+			Timezone:   "UTC",
+			ClientDate: "2020-01-01",
+		})
+		if keyStale != "2026-12-27" {
+			t.Fatalf("异常过期 clientDate 应回退至时区计算 2026-12-27，实际=%q", keyStale)
+		}
+	})
+
+	t.Run("ResolveParentAttendanceTimelineTimestamp 按目标时区与 recordDate 对齐消除跨日偏移", func(t *testing.T) {
+		locLA, _ := time.LoadLocation("America/Los_Angeles")
+		locSH, _ := time.LoadLocation("Asia/Shanghai")
+
+		// 关键复现场景：数据库中有一条 recordDate=2026-12-27、createdAt=2026-12-27T01:43:00Z 的考勤记录
+		// 在 UTC-8 下，createdAt 本地日期是 2026-12-26 != recordDate(2026-12-27)
+		// 对齐后解析回 UTC-8 的日历日必须仍是 2026-12-27，防止误归入 UTC-8 的“今天 (2026-12-26)”
+		tsLA := ResolveParentAttendanceTimelineTimestamp("2026-12-27", "", crossDayUTC, locLA)
+		parsedLA, err := time.Parse(time.RFC3339, tsLA)
+		if err != nil {
+			t.Fatalf("parse tsLA %q: %v", tsLA, err)
+		}
+		if gotDate := parsedLA.In(locLA).Format("2006-01-02"); gotDate != "2026-12-27" {
+			t.Fatalf("UTC-8 下对齐后的考勤时间戳本地日期应为 2026-12-27，实际=%q (raw=%q)", gotDate, tsLA)
+		}
+
+		// 带课节开始时间 08:30：在 UTC-8 下应映射到 2026-12-27 08:30-08:00 (2026-12-27T16:30:00.000Z)
+		tsLASlot := ResolveParentAttendanceTimelineTimestamp("2026-12-27", "08:30", crossDayUTC, locLA)
+		parsedLASlot, err := time.Parse(time.RFC3339, tsLASlot)
+		if err != nil {
+			t.Fatalf("parse tsLASlot %q: %v", tsLASlot, err)
+		}
+		if got := parsedLASlot.In(locLA).Format("2006-01-02 15:04"); got != "2026-12-27 08:30" {
+			t.Fatalf("UTC-8 课节时间期望 2026-12-27 08:30，实际=%q (raw=%q)", got, tsLASlot)
+		}
+
+		// 在 UTC+8 下，crossDayUTC 本身就是 2026-12-27 09:43，应直接保留真实 createdAt
+		tsSH := ResolveParentAttendanceTimelineTimestamp("2026-12-27", "08:30", crossDayUTC, locSH)
+		if tsSH != "2026-12-27T01:43:00.000Z" {
+			t.Fatalf("UTC+8 同日 createdAt 应直接保留，期望 2026-12-27T01:43:00.000Z，实际=%q", tsSH)
+		}
+	})
+}
