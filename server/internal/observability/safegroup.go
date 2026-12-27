@@ -62,15 +62,6 @@ func (sg *SafeGroup) ensureGroup() *errgroup.Group {
 	return sg.g
 }
 
-// SetName sets a human-readable group name used in panic logs and error records.
-func (sg *SafeGroup) SetName(name string) *SafeGroup {
-	if sg == nil {
-		return nil
-	}
-	sg.name = strings.TrimSpace(name)
-	return sg
-}
-
 // SetRecorder sets an explicit ErrorRecorder for this SafeGroup.
 // If unset (nil), SafeGroup falls back to DefaultErrorRecorder().
 func (sg *SafeGroup) SetRecorder(recorder ErrorRecorder) *SafeGroup {

@@ -1777,11 +1777,6 @@ func (r *Registry) chatToolStep(
 	), true, false, nil
 }
 
-// ChatWithTools provides the multi-step tool-calling loop with native Tool Calling and automatic ReAct JSON fallback.
-func (r *Registry) ChatWithTools(ctx context.Context, req ChatRequest, executor ToolExecutor) (ChatResponse, error) {
-	return r.ChatWithToolsStream(ctx, req, executor, nil)
-}
-
 // ChatWithToolsStream runs the multi-step tool-calling loop while streaming incremental text deltas
 // for pure-text turns and final post-tool summaries. It never emits streamed text before HITL/tool
 // calls are resolved, and safely falls back when streaming is unavailable.
@@ -2559,7 +2554,7 @@ func isWorkspaceContextSystemMessage(content string) bool {
 }
 
 func injectK12SystemPrompt(messages []Message, role, locale string) []Message {
-	// Idempotency: avoid duplicating the leading guardrail across multi-step ChatWithTools turns.
+	// Idempotency: avoid duplicating the leading guardrail across multi-step ChatWithToolsStream turns.
 	if len(messages) > 0 && messages[0].Role == "system" && strings.HasPrefix(messages[0].Content, k12GuardrailMarker) {
 		return messages
 	}

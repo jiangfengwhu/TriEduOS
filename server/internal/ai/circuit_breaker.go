@@ -364,22 +364,6 @@ func (m *CircuitBreakerManager) CancelProbeScoped(id ProviderID, scope string) {
 	m.getScoped(scope).CancelProbe()
 }
 
-func (m *CircuitBreakerManager) SnapshotScoped(id ProviderID, scope string) CircuitSnapshot {
-	if m == nil || id == ProviderMock {
-		return CircuitSnapshot{State: CircuitClosed}
-	}
-	if strings.TrimSpace(scope) == "" {
-		return m.Snapshot(id)
-	}
-	m.scopedMu.Lock()
-	entry, ok := m.scopedBreakers[scope]
-	m.scopedMu.Unlock()
-	if !ok || entry == nil {
-		return CircuitSnapshot{State: CircuitClosed}
-	}
-	return entry.cb.Snapshot()
-}
-
 func (m *CircuitBreakerManager) ScopedEntryCount() int {
 	if m == nil {
 		return 0

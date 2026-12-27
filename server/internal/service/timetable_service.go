@@ -861,26 +861,6 @@ type TimetableOverrideNotificationInput struct {
 	IsReverted        bool
 }
 
-// BuildTimetableOverrideNotifications 构建单日调代课创建或撤销时的学生与家长双语站内通知（保留向后兼容签名）。
-func BuildTimetableOverrideNotifications(
-	schoolID string,
-	ov *repository.TimetableDateOverride,
-	students []repository.ClassStudentSummary,
-	parentsByStudent map[string][]string,
-	isReverted bool,
-) []repository.NotificationInput {
-	if ov == nil || len(students) == 0 {
-		return nil
-	}
-	return BuildTimetableOverrideNotificationsWithActors(TimetableOverrideNotificationInput{
-		SchoolID:         schoolID,
-		Override:         ov,
-		Students:         students,
-		ParentsByStudent: parentsByStudent,
-		IsReverted:       isReverted,
-	})
-}
-
 // BuildTimetableOverrideNotificationsWithActors 构建覆盖代课教师、原任课教师、本班学生与已绑定家长的
 // 中英双语站内通知，自动按接收人 UserID 去重并跳过操作人本人。
 func BuildTimetableOverrideNotificationsWithActors(

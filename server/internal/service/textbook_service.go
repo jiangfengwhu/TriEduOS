@@ -936,26 +936,6 @@ func (s *TextbookService) ImportOERSource(ctx context.Context, user *auth.AuthUs
 
 // ==================== BYOD Documents & PDF Annotations ====================
 
-// validateDocumentR2Key validates that a BYOD document key strictly matches canonical format
-// schools/<schoolID>/(textbook-docs|lesson-materials)/<scopeID>/<filename> without path traversal,
-// belonging to user.SchoolID and (for non-admin users) user.ID's directory prefix.
-func validateDocumentR2Key(user *auth.AuthUser, rawKey string) bool {
-	if user == nil || user.SchoolID == "" {
-		return false
-	}
-	parsed, ok := parseCanonicalStorageKey(rawKey)
-	if !ok || parsed.SchoolID != user.SchoolID {
-		return false
-	}
-	if parsed.Category != storage.CategoryTextbookDocs && parsed.Category != storage.CategoryLessonMaterials {
-		return false
-	}
-	if user.Role != "admin" && parsed.ScopeID != user.ID {
-		return false
-	}
-	return true
-}
-
 func (s *TextbookService) canUserAccessDocument(ctx context.Context, user *auth.AuthUser, doc *repository.TextbookDocumentItem, classReadCache map[string]bool) (bool, error) {
 	if user == nil || doc == nil || doc.SchoolID != user.SchoolID {
 		return false, nil

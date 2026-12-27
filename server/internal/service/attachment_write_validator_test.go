@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"net/http"
 	"os"
@@ -337,9 +338,39 @@ func TestValidateAttachmentKeyForWrite_AllSixModulesSecurityMatrix(t *testing.T)
 			t.Fatalf("expected same-school admin textbook doc overwrite to succeed: %v", err)
 		}
 
-		// Cross-school -> 403
+		// Cross-school -> 403 (both teacher and admin)
 		_, err = validateAttachmentKeyForWrite(ctx, "schools/sch_b/textbook-docs/tch_1/doc1.pdf", docPolicy)
 		assertAPIStatus(t, err, 403, "FORBIDDEN")
+		_, err = validateAttachmentKeyForWrite(ctx, "schools/sch_b/textbook-docs/adm_1/doc1.pdf", adminDocPolicy)
+		assertAPIStatus(t, err, 403, "FORBIDDEN")
+
+		// Malformed keys & disallowed categories -> 400
+		for _, badKey := range []string{
+			"schools/sch_a/textbook-docs/unit1.pdf",
+			"schools/sch_a/textbook-docs/../sch_b/unit1.pdf",
+			"schools/sch_a/textbook-docs/./unit1.pdf",
+			`schools/sch_a/textbook-docs\tch_1\unit1.pdf`,
+			"/schools/sch_a/textbook-docs/tch_1/unit1.pdf",
+			"schools/sch_a/textbook-docs//unit1.pdf",
+			"schools/sch_a/textbook-docs/tch_1/c:unit1.pdf",
+			"schools/sch_a/messages/tch_1/att.pdf",
+			"schools/sch_a/homework/tch_1/sub.pdf",
+			"textbook-docs/tch_1/unit1.pdf",
+		} {
+			_, err = validateAttachmentKeyForWrite(ctx, badKey, docPolicy)
+			assertAPIStatus(t, err, 400, "VALIDATION_ERROR")
+		}
+
+		// Empty schoolID -> 403; nil user -> 401
+		emptySchoolPolicy := docPolicy
+		emptySchoolPolicy.User = &auth.AuthUser{ID: "tch_1", Role: "teacher", SchoolID: ""}
+		_, err = validateAttachmentKeyForWrite(ctx, tch1DocKey, emptySchoolPolicy)
+		assertAPIStatus(t, err, 403, "FORBIDDEN")
+
+		nilUserPolicy := docPolicy
+		nilUserPolicy.User = nil
+		_, err = validateAttachmentKeyForWrite(ctx, tch1DocKey, nilUserPolicy)
+		assertAPIStatus(t, err, 401, "UNAUTHORIZED")
 	})
 }
 
@@ -529,7 +560,7 @@ func TestAttachmentOwnershipAndDifferentiatedDownload_PostgresIntegration(t *tes
 	assertAPIErrorStatus(t, err, http.StatusForbidden, "parOther inject parTarget message key")
 
 	leavePNG := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n', 0x00, 0x00, 0x00, 0x0D, 'I', 'H', 'D', 'R'}
-	parLeaveObj, err := storageSvc.UploadMultipart(ctx, parTarget, "leave-attachments", "", "sick.png", "image/png", leavePNG)
+	parLeaveObj, err := storageSvc.UploadMultipartStream(ctx, parTarget, "leave-attachments", "", "sick.png", "image/png", bytes.NewReader(leavePNG))
 	if err != nil {
 		t.Fatalf("upload parent leave attachment: %v", err)
 	}

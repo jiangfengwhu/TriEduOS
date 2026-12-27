@@ -753,11 +753,6 @@ func (r *AttendanceRepository) CancelLeaveRequest(ctx context.Context, requestID
 	return scanLeaveRequest(r.pool.QueryRow(ctx, leaveRequestSelectCols+` WHERE lr.id = $1 LIMIT 1`, requestID))
 }
 
-// ListClassTeacherIDs 聚合指定班级的全部关联教师 ID（含班主任、class_teachers 全部协作者与存量课程教师）。
-func (r *AttendanceRepository) ListClassTeacherIDs(ctx context.Context, classID string) ([]string, error) {
-	return NewClassAccessScope(r.pool).ListClassCollaboratorTeacherIDs(ctx, "", classID)
-}
-
 // ListClassTeacherIDsInSchool 在严格学校隔离范围内聚合指定班级的全部关联教师 ID。
 func (r *AttendanceRepository) ListClassTeacherIDsInSchool(ctx context.Context, schoolID, classID string) ([]string, error) {
 	return NewClassAccessScope(r.pool).ListClassCollaboratorTeacherIDs(ctx, schoolID, classID)

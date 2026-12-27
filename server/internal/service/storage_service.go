@@ -402,7 +402,7 @@ func mapStorageUploadError(err error) error {
 }
 
 // validateUploadPolicy enforces unified category RBAC and server-side scopeID owner binding
-// across UploadMultipart, UploadMultipartStream, and UploadJSON.
+// across UploadMultipartStream and UploadJSON.
 func (s *StorageService) validateUploadPolicy(
 	ctx context.Context,
 	user *auth.AuthUser,
@@ -447,37 +447,6 @@ func (s *StorageService) validateUploadPolicy(
 	}
 
 	return category, scopeID, nil
-}
-
-// UploadMultipart validates category RBAC, real magic bytes, MIME/extension consistency, and delegates to local storage.
-func (s *StorageService) UploadMultipart(
-	ctx context.Context,
-	user *auth.AuthUser,
-	rawCategory, rawScopeID, filename, contentType string,
-	body []byte,
-) (*storage.ObjectSummary, error) {
-	category, scopeID, err := s.validateUploadPolicy(ctx, user, rawCategory, rawScopeID)
-	if err != nil {
-		return nil, err
-	}
-	sampleLen := min(len(body), magicSniffBytes)
-	safeFilename, verifiedCT, err := validateMIMEAndExtension(body[:sampleLen], filename, contentType, category, false)
-	if err != nil {
-		return nil, err
-	}
-
-	obj, err := s.store.Upload(ctx, storage.UploadInput{
-		SchoolID:    user.SchoolID,
-		Category:    category,
-		ScopeID:     scopeID,
-		Filename:    safeFilename,
-		ContentType: verifiedCT,
-		Body:        body,
-	})
-	if err != nil {
-		return nil, mapStorageUploadError(err)
-	}
-	return obj, nil
 }
 
 // UploadMultipartStream validates category RBAC, sniffs leading magic bytes, enforces MIME/extension

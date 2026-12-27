@@ -321,12 +321,12 @@ func TestObservabilityServiceAdaptiveSamplingAndVersionFallback(t *testing.T) {
 	}
 
 	// Cross-school detail lookup must return 404
-	if _, err := svc.GetErrorGroupDetail(context.Background(), "sch_b", groups[0].ID, 10); err == nil {
-		t.Fatalf("expected cross-school GetErrorGroupDetail to return error")
+	if _, err := svc.GetErrorGroupDetailScoped(context.Background(), "sch_b", false, groups[0].ID, 10, 0); err == nil {
+		t.Fatalf("expected cross-school GetErrorGroupDetailScoped to return error")
 	}
-	detail, err := svc.GetErrorGroupDetail(context.Background(), "sch_a", groups[0].ID, 10)
+	detail, err := svc.GetErrorGroupDetailScoped(context.Background(), "sch_a", false, groups[0].ID, 10, 0)
 	if err != nil || detail == nil || detail.Group.ID != groups[0].ID {
-		t.Fatalf("expected same-school GetErrorGroupDetail to succeed, got detail=%+v err=%v", detail, err)
+		t.Fatalf("expected same-school GetErrorGroupDetailScoped to succeed, got detail=%+v err=%v", detail, err)
 	}
 }
 

@@ -176,7 +176,13 @@ func TestBuildTimetableOverrideNotifications(t *testing.T) {
 		Reason:        "跨科调课",
 	}
 
-	createdNotifs := BuildTimetableOverrideNotifications("sch_1", ov, students, parentsByStudent, false)
+	createdNotifs := BuildTimetableOverrideNotificationsWithActors(TimetableOverrideNotificationInput{
+		SchoolID:         "sch_1",
+		Override:         ov,
+		Students:         students,
+		ParentsByStudent: parentsByStudent,
+		IsReverted:       false,
+	})
 	if len(createdNotifs) != 2 {
 		t.Fatalf("expected 2 notifications (student + parent), got %d", len(createdNotifs))
 	}
@@ -194,7 +200,13 @@ func TestBuildTimetableOverrideNotifications(t *testing.T) {
 		t.Fatalf("expected bilingual parent notification fields, got %+v", parentNotif)
 	}
 
-	revertedNotifs := BuildTimetableOverrideNotifications("sch_1", ov, students, parentsByStudent, true)
+	revertedNotifs := BuildTimetableOverrideNotificationsWithActors(TimetableOverrideNotificationInput{
+		SchoolID:         "sch_1",
+		Override:         ov,
+		Students:         students,
+		ParentsByStudent: parentsByStudent,
+		IsReverted:       true,
+	})
 	if len(revertedNotifs) != 2 {
 		t.Fatalf("expected 2 reverted notifications, got %d", len(revertedNotifs))
 	}
