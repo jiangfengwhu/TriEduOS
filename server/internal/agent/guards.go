@@ -95,7 +95,7 @@ type classRecord struct {
 }
 
 func AssertClassInSchool(ctx context.Context, execCtx *ToolExecutionContext, classID string) (classRecord, error) {
-	if execCtx.Services == nil || execCtx.Services.Pool == nil {
+	if execCtx == nil || execCtx.Services == nil || execCtx.Services.Pool == nil {
 		return classRecord{}, NewGuardError(http.StatusServiceUnavailable, "DB_UNAVAILABLE", "Database pool is not available")
 	}
 	var rec classRecord
@@ -117,6 +117,9 @@ func AssertClassInSchool(ctx context.Context, execCtx *ToolExecutionContext, cla
 }
 
 func AssertTeacherOwnsClass(ctx context.Context, execCtx *ToolExecutionContext, classID string) error {
+	if execCtx == nil {
+		return NewGuardError(http.StatusUnauthorized, "UNAUTHORIZED", "Authentication required to invoke agent tools")
+	}
 	if _, err := AssertToolRole(execCtx.User, []string{"teacher", "admin"}); err != nil {
 		return err
 	}
@@ -125,6 +128,9 @@ func AssertTeacherOwnsClass(ctx context.Context, execCtx *ToolExecutionContext, 
 	}
 	if execCtx.User.Role == "admin" {
 		return nil
+	}
+	if execCtx.Services == nil || execCtx.Services.ClassSvc == nil {
+		return NewGuardError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "Class service is not available")
 	}
 	if err := execCtx.Services.ClassSvc.EnsureTeacherOwnsClass(ctx, execCtx.User, classID); err != nil {
 		return NewGuardError(http.StatusForbidden, "FORBIDDEN", "You do not manage this class", map[string]any{"classId": classID})
@@ -188,6 +194,9 @@ func AssertStudentEnrolledInClass(ctx context.Context, execCtx *ToolExecutionCon
 }
 
 func AssertParentLinkedToChild(ctx context.Context, execCtx *ToolExecutionContext, studentID string) error {
+	if execCtx == nil {
+		return NewGuardError(http.StatusUnauthorized, "UNAUTHORIZED", "Authentication required to invoke agent tools")
+	}
 	if _, err := AssertToolRole(execCtx.User, []string{"parent"}); err != nil {
 		return err
 	}
@@ -265,6 +274,9 @@ func assertCanAccessDocumentRecord(
 
 // AssertStudentTargetAccess resolves and authorizes a target student AuthUser for cross-role read tools.
 func AssertStudentTargetAccess(ctx context.Context, execCtx *ToolExecutionContext, targetStudentID string) (*auth.AuthUser, error) {
+	if execCtx == nil || execCtx.User == nil {
+		return nil, NewGuardError(http.StatusUnauthorized, "UNAUTHORIZED", "Authentication required to invoke agent tools")
+	}
 	trimmed := strings.TrimSpace(targetStudentID)
 	if execCtx.User.Role == "student" {
 		if trimmed != "" && trimmed != execCtx.User.ID {
@@ -293,6 +305,9 @@ func AssertStudentTargetAccess(ctx context.Context, execCtx *ToolExecutionContex
 			return nil, err
 		}
 	} else if execCtx.User.Role == "teacher" {
+		if execCtx.Services.Pool == nil {
+			return nil, NewGuardError(http.StatusServiceUnavailable, "DB_UNAVAILABLE", "Database pool is not available")
+		}
 		// 统一复用 ClassAccessScope 教师-学生关系校验，放行本班协作者并显式上报数据库错误。
 		allowed, err := repository.NewClassAccessScope(execCtx.Services.Pool).IsTeacherOfStudentInSchool(
 			ctx,

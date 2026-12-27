@@ -343,14 +343,22 @@ func TestContract_GradebookWeightsGuardAndWorkspaceTargetPG(t *testing.T) {
 	}
 
 	classRepo := repository.NewClassRepository(pool)
+	classSvc := service.NewClassService(classRepo)
 	bundle := &ServiceBundle{
 		Pool:      pool,
 		ClassRepo: classRepo,
+		ClassSvc:  classSvc,
 	}
 
 	var classID string
-	if err := pool.QueryRow(ctx, `SELECT id FROM grades_classes WHERE school_id = 'sch_triedu_01' LIMIT 1`).Scan(&classID); err != nil {
-		t.Fatalf("failed to find seeded class: %v", err)
+	var ownerTeacher auth.AuthUser
+	if err := pool.QueryRow(ctx, `
+		SELECT gc.id, u.id, u.school_id, u.role, u.email
+		FROM grades_classes gc
+		JOIN users u ON u.id = gc.homeroom_teacher_id
+		WHERE gc.school_id = 'sch_triedu_01'
+		LIMIT 1`).Scan(&classID, &ownerTeacher.ID, &ownerTeacher.SchoolID, &ownerTeacher.Role, &ownerTeacher.Email); err != nil {
+		t.Fatalf("failed to find seeded class and owner teacher: %v", err)
 	}
 
 	// Non-owner teacher must be rejected in Guard with 403 FORBIDDEN BEFORE confirmation gate
@@ -372,13 +380,21 @@ func TestContract_GradebookWeightsGuardAndWorkspaceTargetPG(t *testing.T) {
 		t.Fatalf("expected non-owner teacher to be blocked with FORBIDDEN in Guard, got %+v", res)
 	}
 
+	// Owner teacher must pass AssertTeacherOwnsClass and enter the HITL confirmation gate
+	ownerRes := reg.Execute(ctx, "update_class_gradebook_weights", map[string]any{
+		"classId": classID,
+		"weights": map[string]any{"homework": 50, "exam": 50},
+	}, ToolExecuteOptions{
+		User:      &ownerTeacher,
+		Services:  bundle,
+		Confirmed: false,
+	})
+	if ownerRes.Status != "pending_confirmation" || ownerRes.Card.CardType != "confirmation" {
+		t.Fatalf("expected owner teacher to enter HITL confirmation gate, got %+v", ownerRes)
+	}
+
 	// Verify workspace_target_json persists and reads back via runtimeRepo
 	repo := newRuntimeRepo(pool)
-	var ownerTeacher auth.AuthUser
-	if err := pool.QueryRow(ctx, `SELECT id, school_id, role, email FROM users WHERE role = 'teacher' LIMIT 1`).
-		Scan(&ownerTeacher.ID, &ownerTeacher.SchoolID, &ownerTeacher.Role, &ownerTeacher.Email); err != nil {
-		t.Fatalf("failed to load seeded teacher: %v", err)
-	}
 
 	rt := NewRuntimeService(nil, reg, bundle)
 	created, err := rt.CreateRun(ctx, &ownerTeacher, CreateRunRequest{
