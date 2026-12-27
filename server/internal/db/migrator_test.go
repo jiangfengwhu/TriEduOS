@@ -127,22 +127,22 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 
 	migrationsDir := filepath.Join("..", "..", "migrations")
 
-	// First run: all 58 migrations should apply cleanly in exact order.
+	// First run: all 59 migrations should apply cleanly in exact order.
 	firstRes, err := RunMigrations(ctx, pool, migrationsDir)
 	if err != nil {
 		t.Fatalf("first RunMigrations failed: %v", err)
 	}
-	if firstRes.Total != 58 {
-		t.Fatalf("expected 58 migration files, got %d", firstRes.Total)
+	if firstRes.Total != 59 {
+		t.Fatalf("expected 59 migration files, got %d", firstRes.Total)
 	}
-	if len(firstRes.Applied) != 58 {
-		t.Fatalf("expected 58 applied migrations on first run, got %d", len(firstRes.Applied))
+	if len(firstRes.Applied) != 59 {
+		t.Fatalf("expected 59 applied migrations on first run, got %d", len(firstRes.Applied))
 	}
 	if len(firstRes.Skipped) != 0 {
 		t.Fatalf("expected 0 skipped migrations on first run, got %d", len(firstRes.Skipped))
 	}
-	if firstRes.Applied[0] != "0001_initial_schema.sql" || firstRes.Applied[57] != "0058_parent_encouragements.sql" {
-		t.Fatalf("unexpected migration boundaries: first=%q last=%q", firstRes.Applied[0], firstRes.Applied[57])
+	if firstRes.Applied[0] != "0001_initial_schema.sql" || firstRes.Applied[58] != "0059_agent_workflows.sql" {
+		t.Fatalf("unexpected migration boundaries: first=%q last=%q", firstRes.Applied[0], firstRes.Applied[58])
 	}
 
 	// Verify key tables from early, mid, and latest (0027) migrations exist in the isolated schema.
@@ -180,6 +180,8 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 		"classroom_behavior_rules",
 		"classroom_behavior_logs",
 		"parent_encouragements",
+		"agent_workflows",
+		"agent_workflow_runs",
 		"class_teachers",
 		"user_textbook_shelf",
 		"bkt_observation_idempotency",
@@ -294,6 +296,12 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 		"uq_parent_encouragements_parent_target_reaction",
 		"idx_parent_encouragements_student_created",
 		"idx_parent_encouragements_target",
+		"idx_agent_workflows_due",
+		"idx_agent_workflows_owner",
+		"idx_agent_workflows_owner_student",
+		"idx_agent_workflow_runs_idempotent",
+		"idx_agent_workflow_runs_workflow_created",
+		"idx_agent_workflow_runs_run_id",
 	}
 	for _, idxName := range requiredIndexes {
 		var exists bool
@@ -310,7 +318,7 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 			t.Fatalf("expected index %q to exist in schema %s (exists=%v, err=%v)", idxName, schemaName, exists, err)
 		}
 	}
-	for _, migFile := range []string{"0032_hub_progress_composite_indexes.sql", "0033_observability_school_isolation.sql", "0034_teacher_message_batches.sql", "0035_school_ai_settings.sql", "0036_class_pre_invites_and_parent_link_reuse.sql", "0037_assignment_targeting_and_deadline_policy.sql", "0038_global_search_trgm_indexes.sql", "0039_period_attendance_timetable_overrides_behavior.sql", "0040_pep_grade9_textbooks_and_reader.sql", "0041_class_collaborators_and_lifecycle.sql", "0042_multimodal_chat_attachments.sql", "0043_parent_weekly_checklist.sql", "0044_ai_metering_cost_and_token_details.sql", "0045_user_textbook_shelf.sql", "0047_observability_group_triage_and_event_id_index.sql", "0048_ai_guardrail_events.sql", "0049_student_mistakes_auto_ingest.sql", "0050_quiz_policy_regrade_draft.sql", "0051_grade9_textbook_kg_rag_and_deeplink.sql", "0052_class_mistakes_analytics_index.sql", "0053_gradebook_ledger_excused_drop_lowest.sql", "0054_k12_unclaimed_roster_and_student_no.sql", "0057_agent_pending_action_workspace_target.sql", "0058_parent_encouragements.sql"} {
+	for _, migFile := range []string{"0032_hub_progress_composite_indexes.sql", "0033_observability_school_isolation.sql", "0034_teacher_message_batches.sql", "0035_school_ai_settings.sql", "0036_class_pre_invites_and_parent_link_reuse.sql", "0037_assignment_targeting_and_deadline_policy.sql", "0038_global_search_trgm_indexes.sql", "0039_period_attendance_timetable_overrides_behavior.sql", "0040_pep_grade9_textbooks_and_reader.sql", "0041_class_collaborators_and_lifecycle.sql", "0042_multimodal_chat_attachments.sql", "0043_parent_weekly_checklist.sql", "0044_ai_metering_cost_and_token_details.sql", "0045_user_textbook_shelf.sql", "0047_observability_group_triage_and_event_id_index.sql", "0048_ai_guardrail_events.sql", "0049_student_mistakes_auto_ingest.sql", "0050_quiz_policy_regrade_draft.sql", "0051_grade9_textbook_kg_rag_and_deeplink.sql", "0052_class_mistakes_analytics_index.sql", "0053_gradebook_ledger_excused_drop_lowest.sql", "0054_k12_unclaimed_roster_and_student_no.sql", "0057_agent_pending_action_workspace_target.sql", "0058_parent_encouragements.sql", "0059_agent_workflows.sql"} {
 		rawMig, err := fs.ReadFile(embeddedmigrations.FS, migFile)
 		if err != nil {
 			t.Fatalf("read embedded %s migration: %v", migFile, err)
@@ -475,7 +483,31 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 		t.Fatalf("expected duplicate (parent_user_id, target_type, target_id, reaction_type) to fail unique constraint")
 	}
 
-	// Second run: must be completely idempotent (0 applied, 58 skipped).
+	// Verify 0059 agent_workflows references grades_classes(id) and enforces idempotent (workflow_id, scheduled_for).
+	var seededClassID string
+	if err := pool.QueryRow(ctx, `SELECT id FROM grades_classes WHERE school_id = 'sch_triedu_01' LIMIT 1`).Scan(&seededClassID); err != nil {
+		t.Fatalf("expected at least one seeded grades_classes row: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO agent_workflows (id, school_id, user_id, role, class_id, name, template_type, cron_expr)
+		VALUES ('agwf_mig59_1', 'sch_triedu_01', 'usr_teacher_01', 'teacher', $1, '迁移测试工作流', 'teacher_daily_missing_homework', '0 17 * * 1-5')
+	`, seededClassID); err != nil {
+		t.Fatalf("expected agent_workflows insert referencing grades_classes(%s) to succeed: %v", seededClassID, err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO agent_workflow_runs (id, workflow_id, school_id, user_id, scheduled_for)
+		VALUES ('agwfr_mig59_1', 'agwf_mig59_1', 'sch_triedu_01', 'usr_teacher_01', '2026-12-27T09:00:00Z')
+	`); err != nil {
+		t.Fatalf("expected valid agent_workflow_runs insert to succeed: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO agent_workflow_runs (id, workflow_id, school_id, user_id, scheduled_for)
+		VALUES ('agwfr_mig59_2', 'agwf_mig59_1', 'sch_triedu_01', 'usr_teacher_01', '2026-12-27T09:00:00Z')
+	`); err == nil {
+		t.Fatalf("expected duplicate (workflow_id, scheduled_for) to fail idx_agent_workflow_runs_idempotent")
+	}
+
+	// Second run: must be completely idempotent (0 applied, 59 skipped).
 	secondRes, err := RunMigrations(ctx, pool, migrationsDir)
 	if err != nil {
 		t.Fatalf("second RunMigrations failed: %v", err)
@@ -483,8 +515,8 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 	if len(secondRes.Applied) != 0 {
 		t.Fatalf("expected 0 migrations applied on idempotent re-run, got %d: %v", len(secondRes.Applied), secondRes.Applied)
 	}
-	if len(secondRes.Skipped) != 58 {
-		t.Fatalf("expected 58 skipped migrations on re-run, got %d", len(secondRes.Skipped))
+	if len(secondRes.Skipped) != 59 {
+		t.Fatalf("expected 59 skipped migrations on re-run, got %d", len(secondRes.Skipped))
 	}
 
 	// Also verify embedded FS re-run is idempotent.
@@ -492,8 +524,8 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunMigrationsFS re-run failed: %v", err)
 	}
-	if len(embedRes.Applied) != 0 || len(embedRes.Skipped) != 58 {
-		t.Fatalf("expected 0 applied and 58 skipped via embed.FS, got applied=%d skipped=%d", len(embedRes.Applied), len(embedRes.Skipped))
+	if len(embedRes.Applied) != 0 || len(embedRes.Skipped) != 59 {
+		t.Fatalf("expected 0 applied and 59 skipped via embed.FS, got applied=%d skipped=%d", len(embedRes.Applied), len(embedRes.Skipped))
 	}
 
 	// Verify CheckHealth works against the live PostgreSQL 16 pool.

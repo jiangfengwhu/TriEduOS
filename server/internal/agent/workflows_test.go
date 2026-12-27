@@ -238,4 +238,43 @@ func TestWorkflowsPG_CRUD_Idempotency_And_Quota(t *testing.T) {
 	if len(runsAfterQuota) != 2 || runsAfterQuota[0].Status != "skipped_quota" {
 		t.Fatalf("expected latest run status=skipped_quota, got %+v", runsAfterQuota)
 	}
+
+	// 4. Verify class-scoped workflow creation uses grades_classes & ClassAccessScope properly.
+	var ownedClassID string
+	if err := pool.QueryRow(ctx, `
+		SELECT id FROM grades_classes
+		WHERE school_id = $1 AND homeroom_teacher_id = $2
+		LIMIT 1`,
+		teacher.SchoolID, teacher.ID,
+	).Scan(&ownedClassID); err != nil || ownedClassID == "" {
+		t.Fatalf("expected seeded teacher %q to own a grades_classes row, got classID=%q err=%v", teacher.ID, ownedClassID, err)
+	}
+	classWF, err := rt1.CreateWorkflow(ctx, &teacher, CreateWorkflowRequest{
+		Name:         "测试班级范围工作流",
+		TemplateType: TemplateTeacherWeeklyWeaknessBrief,
+		CronExpr:     "0 18 * * 5",
+		Timezone:     "Asia/Shanghai",
+		ClassID:      &ownedClassID,
+	})
+	if err != nil {
+		t.Fatalf("CreateWorkflow with owned grades_classes id %q failed: %v", ownedClassID, err)
+	}
+	t.Cleanup(func() {
+		_ = rt1.DeleteWorkflow(context.Background(), &teacher, classWF.ID)
+	})
+	if classWF.ClassID == nil || *classWF.ClassID != ownedClassID {
+		t.Fatalf("expected workflow classId=%q, got %v", ownedClassID, classWF.ClassID)
+	}
+
+	// A teacher from another school must be forbidden from targeting this class.
+	otherTeacher := &auth.AuthUser{ID: "usr_other_teacher", SchoolID: "sch_other_99", Role: "teacher"}
+	if _, err := rt1.CreateWorkflow(ctx, otherTeacher, CreateWorkflowRequest{
+		Name:         "跨校越权测试",
+		TemplateType: TemplateTeacherWeeklyWeaknessBrief,
+		ClassID:      &ownedClassID,
+	}); err == nil {
+		t.Fatalf("expected cross-school teacher targeting class %q to be forbidden", ownedClassID)
+	} else if status, _, _ := ExtractErrorInfo(err); status != http.StatusForbidden {
+		t.Fatalf("expected 403 for unauthorized class scope, got %d (%v)", status, err)
+	}
 }

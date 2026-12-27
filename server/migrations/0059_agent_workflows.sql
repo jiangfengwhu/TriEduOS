@@ -8,7 +8,7 @@ CREATE TABLE IF NOT EXISTS agent_workflows (
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   role TEXT NOT NULL CHECK (role IN ('teacher', 'parent', 'admin')),
   student_id TEXT REFERENCES users(id) ON DELETE SET NULL,
-  class_id TEXT REFERENCES classes(id) ON DELETE SET NULL,
+  class_id TEXT REFERENCES grades_classes(id) ON DELETE SET NULL,
   name TEXT NOT NULL,
   template_type TEXT NOT NULL CHECK (
     template_type IN (
