@@ -380,7 +380,7 @@ export function InlineContextualAgentBar({
   const renderInlineAssistantMessage = useCallback(() => {
     if (!hasTriggeredLocally) return null;
     return (
-      <div className="space-y-2.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/60 p-3">
+      <div className="ll-paper-ruled space-y-2.5 rounded-[var(--ll-radius-card)] border border-[var(--ll-border)] p-3.5 shadow-[var(--ll-shadow-card)]">
         {/* Execution Trace */}
         {activeRunSteps.length > 0 && (
           <AgentExecutionTrace
@@ -530,7 +530,7 @@ export function InlineContextualAgentBar({
         data-testid={`${testId}-exam-locked`}
         data-inline-contextual-ai="true"
         data-inline-slot={slotId}
-        className={`flex items-center gap-2 rounded-2xl border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-3.5 py-2.5 text-xs font-medium text-[var(--tone-warning-ink)] ${className}`}
+        className={`flex items-center gap-2 rounded-[var(--ll-radius-card)] border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-3.5 py-2.5 text-xs font-medium text-[var(--tone-warning-ink)] ${className}`}
       >
         <Lock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
         <span>
@@ -556,22 +556,22 @@ export function InlineContextualAgentBar({
       data-inline-ai-focus-target="true"
       data-inline-ai-expanded={expanded ? "true" : "false"}
       aria-label={title}
-      className={`rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] transition ${
+      className={`rounded-[var(--ll-radius-card)] border border-l-[3px] border-l-[var(--role-primary)] transition-[background-color,border-color,box-shadow] duration-150 ${
         expanded
           ? compact
-            ? "p-3 shadow-xs"
-            : "p-3.5 shadow-xs"
-          : "px-3 py-2"
+            ? "border-[var(--ll-border-strong)] bg-[var(--ll-paper-note)] p-3 shadow-[var(--ll-shadow-card)]"
+            : "border-[var(--ll-border-strong)] bg-[var(--ll-paper-note)] p-3.5 shadow-[var(--ll-shadow-card)]"
+          : "border-[var(--ll-border)] bg-[var(--ll-paper-pad)]/75 px-3 py-2"
       } ${className}`}
     >
-      {/* Low-Noise Single-Line Contextual Trigger Bar + Lightweight Intent Capsules */}
+      {/* Quiet Looseleaf Margin Annotation Strip + Lightweight Intent Capsules */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div
           className="flex min-w-0 items-center gap-2"
           title={subtitle ?? title}
         >
           <span
-            className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-lg ${iconBg}`}
+            className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md ${iconBg}`}
           >
             {isRunning ? (
               <Loader2
@@ -590,7 +590,7 @@ export function InlineContextualAgentBar({
               {socraticGuardrail && (
                 <span
                   data-testid={`${testId}-socratic-badge`}
-                  className="inline-flex items-center gap-1 rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-0.5 text-xs font-medium text-[var(--role-soft-ink)]"
+                  className="ll-stamp inline-flex items-center gap-1 border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-0.5 text-xs font-semibold text-[var(--role-soft-ink)]"
                 >
                   <ShieldCheck className="h-2.5 w-2.5" aria-hidden="true" />
                   {isEn ? "Socratic Hints Only" : "苏格拉底引导 · 不直接给答案"}
@@ -622,10 +622,10 @@ export function InlineContextualAgentBar({
                     disabled={isRunning && !isSelected}
                     title={act.description ?? act.label}
                     onClick={() => void executePrompt(act.prompt, act.id)}
-                    className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-left text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:cursor-not-allowed disabled:opacity-60 ${
+                    className={`ll-pressable inline-flex items-center gap-1 rounded-md border px-2.5 py-0.5 text-left text-xs font-medium cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ll-focus)] disabled:cursor-not-allowed disabled:opacity-60 ${
                       isActiveChip
                         ? "border-[var(--role-primary)] bg-[var(--role-primary)] text-[var(--role-primary-ink)]"
-                        : "border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] hover:text-[var(--role-soft-ink)]"
+                        : "border-[var(--ll-border)] bg-[var(--ll-paper-elevated)] text-[var(--ink-secondary)] hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] hover:text-[var(--role-soft-ink)]"
                     }`}
                   >
                     {isSelected && (
@@ -654,7 +654,7 @@ export function InlineContextualAgentBar({
                 return next;
               });
             }}
-            className="inline-flex items-center gap-1 rounded-full border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-0.5 text-xs font-medium text-[var(--ink-secondary)] transition hover:border-[var(--role-border)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+            className="ll-pressable inline-flex items-center gap-1 rounded-md border border-[var(--ll-border)] bg-[var(--ll-paper-elevated)] px-2.5 py-0.5 text-xs font-medium text-[var(--ink-secondary)] cursor-pointer hover:border-[var(--role-border)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ll-focus)]"
           >
             <span>{isEn ? "Ask AI" : "追问"}</span>
             <kbd className="hidden font-mono text-xs text-[var(--ink-muted)] sm:inline">⌘J</kbd>
@@ -666,7 +666,7 @@ export function InlineContextualAgentBar({
               data-testid={`${testId}-expand-toggle`}
               aria-expanded={expanded}
               onClick={() => setExpanded((v) => !v)}
-              className="inline-flex h-6 w-6 items-center justify-center rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-[var(--ll-border)] bg-[var(--ll-paper-elevated)] text-[var(--ink-muted)] cursor-pointer transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ll-focus)]"
               aria-label={
                 expanded
                   ? isEn
@@ -688,7 +688,7 @@ export function InlineContextualAgentBar({
         <div
           data-testid={`${testId}-body`}
           aria-live="polite"
-          className="mt-3 border-t border-[var(--surface-border)] pt-3"
+          className="mt-3 border-t border-[var(--ll-border)] pt-3"
         >
           <AIThreadSurface
             runtime={inlineRuntime}

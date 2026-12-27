@@ -131,7 +131,7 @@ export function ParentWorkbenchShell({
   children,
 }: ParentWorkbenchShellProps) {
   const { locale, setLocale, t, pick } = useI18n();
-  const { theme, setTheme } = useTheme();
+  const { theme, setTheme, density, setDensity } = useTheme();
   const featureFlags = useFeatureFlags(resolveEffectiveFeatureRole(role, authUser.role));
   const showDevShortcutsRef = useRef(featureFlags.showDevShortcuts);
   showDevShortcutsRef.current = featureFlags.showDevShortcuts;
@@ -468,10 +468,10 @@ export function ParentWorkbenchShell({
         {t.common.skipToMain}
       </a>
 
-      {/* Sticky Editorial Companion Header */}
+      {/* Sticky Looseleaf Editorial Companion Header */}
       <header
         data-testid="parent-workbench-header"
-        className="sticky top-0 z-30 border-b border-[var(--surface-border)] bg-[var(--surface-canvas)]/92 backdrop-blur-md"
+        className="sticky top-0 z-30 border-b border-[var(--ll-border)] bg-[var(--ll-paper-pad)]/95 shadow-[var(--ll-shadow-card)] backdrop-blur-md"
       >
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-3.5 py-2.5 sm:px-6 lg:gap-4 lg:px-8 lg:py-3">
           {/* Left: Desktop Brand Mark + Compact Multi-Child Switcher Capsule */}
@@ -849,6 +849,41 @@ export function ParentWorkbenchShell({
                     </div>
                   </div>
 
+                  {/* Visual Density Section */}
+                  <div className="border-b border-[var(--surface-border)] px-3.5 py-2">
+                    <p className="mb-1.5 text-xs font-medium text-[var(--ink-muted)]">
+                      {t.theme.densityLabel}
+                    </p>
+                    <div className="grid grid-cols-3 gap-1">
+                      {(
+                        [
+                          { id: "calm" as const, label: t.theme.densityCalm },
+                          { id: "default" as const, label: t.theme.densityDefault },
+                          { id: "compact" as const, label: t.theme.densityCompact },
+                        ]
+                      ).map((opt) => {
+                        const active = density === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={active}
+                            data-testid={`parent-density-${opt.id}`}
+                            onClick={() => setDensity(opt.id)}
+                            className={`rounded-lg border px-2 py-1.5 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                              active
+                                ? "border-[var(--role-border)] bg-[var(--role-soft)] font-semibold text-[var(--role-soft-ink)]"
+                                : "border-transparent bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
                   {/* Language Section */}
                   <div className="border-b border-[var(--surface-border)] px-3.5 py-2">
                     <p className="mb-1.5 flex items-center gap-1 text-xs font-medium text-[var(--ink-muted)]">
@@ -978,8 +1013,8 @@ export function ParentWorkbenchShell({
           </div>
         </div>
 
-        {/* Desktop Minimal Editorial Horizontal Navigation Bar (>= lg) */}
-        <div className="hidden border-t border-[var(--surface-border-subtle)] lg:block">
+        {/* Desktop Looseleaf Folder-Tab Horizontal Navigation Bar (>= lg) */}
+        <div className="hidden border-t border-[var(--ll-border-subtle)] bg-[var(--ll-paper)]/85 lg:block">
           <nav
             data-testid="parent-desktop-nav"
             aria-label={t.roles.parent}
@@ -997,10 +1032,10 @@ export function ParentWorkbenchShell({
                       data-testid={`parent-desktop-nav-${item.id}`}
                       aria-current={active ? "page" : undefined}
                       onClick={() => onChangeTab(item.id)}
-                      className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 py-1.5 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                      className={`ll-folder-tab inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap border px-3.5 py-1.5 text-xs font-medium cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                         active
-                          ? "border-[var(--role-border)] bg-[var(--role-soft)] font-semibold text-[var(--role-soft-ink)]"
-                          : "border-transparent text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                          ? "border-[var(--role-border)] bg-[var(--role-soft)] font-semibold text-[var(--role-soft-ink)] shadow-[var(--ll-shadow-card)]"
+                          : "border-transparent text-[var(--ink-secondary)] hover:border-[var(--ll-border)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                       }`}
                     >
                       {item.icon}

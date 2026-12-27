@@ -3,7 +3,7 @@ import type { HTMLAttributes } from "react";
 import { cn } from "../../lib/utils";
 
 export const badgeVariants = cva(
-  "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold whitespace-nowrap tabular-nums transition-colors",
+  "inline-flex items-center gap-1.5 rounded-md border px-2.5 py-0.5 text-xs font-semibold whitespace-nowrap tabular-nums transition-colors",
   {
     variants: {
       variant: {
@@ -18,6 +18,8 @@ export const badgeVariants = cva(
           "border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)]",
         neutral:
           "border-[var(--tone-neutral-border)] bg-[var(--tone-neutral-bg)] text-[var(--tone-neutral-ink)]",
+        stamp:
+          "ll-stamp border-[var(--ll-stamp-red)] bg-[var(--ll-stamp-red-bg)] text-[var(--ll-stamp-red)]",
         obsidian: "auth-obsidian-badge",
       },
     },

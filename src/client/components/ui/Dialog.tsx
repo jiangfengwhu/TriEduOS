@@ -154,10 +154,10 @@ export function Dialog({
 
   const defaultPanelClass =
     variant === "drawer"
-      ? `flex h-full w-full ${maxWidthClassName} flex-col border-l border-[var(--surface-border)] bg-[var(--surface-elevated)] shadow-[var(--shadow-elevated)] ${focusRingClass}`
+      ? `flex h-full w-full ${maxWidthClassName} flex-col border-l border-[var(--ll-border)] bg-[var(--surface-elevated)] shadow-[var(--ll-shadow-slip)] ${focusRingClass}`
       : variant === "lightbox"
         ? `relative flex max-h-[92vh] w-full ${maxWidthClassName} flex-col items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface-canvas)]`
-        : `k12-elevated-surface flex max-h-[90vh] w-full ${maxWidthClassName} flex-col overflow-hidden rounded-2xl ${focusRingClass}`;
+        : `k12-elevated-surface ll-paper-slip flex max-h-[90vh] w-full ${maxWidthClassName} flex-col overflow-hidden rounded-[var(--ll-radius-paper)] ${focusRingClass}`;
 
   const positionWrapperClass =
     variant === "drawer"

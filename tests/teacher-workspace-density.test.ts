@@ -9,18 +9,18 @@ function readClientFile(relPath: string): string {
 }
 
 describe("Teacher Workspace Visual System & First-Screen Density Refactor", () => {
-  it("calibrates teacher role tokens to deep ocean blue across day and dark themes without altering student or parent palettes", () => {
+  it("calibrates teacher, student, and parent role tokens to Looseleaf fountain-pen blue, stamp green, and terracotta across day and dark themes", () => {
     const css = readClientFile("src/client/index.css");
 
-    // Teacher deep ocean blue tokens
-    expect(css).toContain("--role-primary: #0f4c81;");
-    expect(css).toContain("--role-primary: #165b96;");
+    // Teacher Looseleaf fountain-pen blue tokens
+    expect(css).toContain("--role-primary: #2c4f9e;");
+    expect(css).toContain("--role-primary: #375eb5;");
     expect(css).toContain("--teacher-hero-bg:");
     expect(css).not.toContain("--role-primary: #4f46e5;");
 
-    // Student & parent palettes preserved untouched
-    expect(css).toContain('[data-role="student"] {\n  --role-primary: #047857;');
-    expect(css).toContain('[data-role="parent"] {\n  --role-primary: #9e4f1b;');
+    // Student & parent Looseleaf palettes
+    expect(css).toContain('[data-role="student"] {\n  --role-primary: #285e3c;');
+    expect(css).toContain('[data-role="parent"] {\n  --role-primary: #a64328;');
   });
 
   it("formats zh-CN dates as YYYY-MM-DD and datetimes as YYYY-MM-DD HH:mm without slashes", () => {

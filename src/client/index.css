@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./styles/looseleaf.css";
 
 @theme {
   --font-sans:
@@ -100,343 +101,346 @@
 
 :root,
 [data-theme="light"] {
-  --surface-canvas: #f8f7f4;
-  --surface-card: #ffffff;
-  --surface-elevated: #ffffff;
-  --surface-muted: #f2f1ed;
-  --surface-hover: #ebe9e4;
-  --surface-input: #faf9f6;
-  --surface-input-focus: #ffffff;
-  --surface-border: rgba(17, 24, 39, 0.08);
-  --surface-border-subtle: rgba(17, 24, 39, 0.05);
-  --surface-border-focus: rgba(17, 24, 39, 0.26);
-  --input-focus-ring: rgba(17, 24, 39, 0.08);
-  --surface-hairline: rgba(17, 24, 39, 0.08);
-  --surface-highlight-top: inset 0 1px 0 rgba(255, 255, 255, 0.9);
-  --ink-primary: #111827;
-  --ink-secondary: #52525b;
-  --ink-muted: #63636c;
-  --ink-inverse: #ffffff;
+  --surface-canvas: #ebe7dd;
+  --surface-card: #f8f5ee;
+  --surface-elevated: #fdfbf6;
+  --surface-muted: #ece6da;
+  --surface-hover: #e5decb;
+  --surface-input: #fbf8f1;
+  --surface-input-focus: #fdfbf6;
+  --surface-border: #d9d0c1;
+  --surface-border-subtle: #e7dfd1;
+  --surface-border-focus: #2c4f9e;
+  --input-focus-ring: rgba(44, 79, 158, 0.16);
+  --surface-hairline: rgba(42, 36, 32, 0.11);
+  --surface-highlight-top: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  --ink-primary: #2a2420;
+  --ink-secondary: #4a423b;
+  --ink-muted: #5e544b;
+  --ink-inverse: #fdfbf6;
   --role-primary-ink: #ffffff;
-  --focus-ring: rgba(30, 41, 59, 0.16);
-  --role-ambient-glow: rgba(17, 24, 39, 0.04);
-  --auth-grid-line: rgba(17, 24, 39, 0.035);
-  --shimmer-base: rgba(113, 113, 122, 0.14);
-  --shimmer-highlight: rgba(255, 255, 255, 0.72);
+  --focus-ring: rgba(44, 79, 158, 0.24);
+  --role-ambient-glow: rgba(42, 36, 32, 0.04);
+  --auth-grid-line: rgba(114, 152, 194, 0.14);
+  --shimmer-base: rgba(140, 126, 108, 0.16);
+  --shimmer-highlight: rgba(253, 251, 246, 0.78);
 
-  /* Theme-scoped Architectural Matte Elevation Shadows (Day) */
-  --theme-shadow-card: 0 1px 2px rgba(17, 24, 39, 0.04);
+  /* Theme-scoped Looseleaf Paper Elevation Shadows (Day) */
+  --theme-shadow-card:
+    0 1px 0 rgba(255, 255, 255, 0.8) inset,
+    0 1px 2px rgba(42, 36, 32, 0.06),
+    0 3px 10px -3px rgba(42, 36, 32, 0.09);
   --theme-shadow-elevated:
-    0 1px 2px rgba(17, 24, 39, 0.05),
-    0 8px 24px -8px rgba(17, 24, 39, 0.08);
+    0 1px 0 rgba(255, 255, 255, 0.88) inset,
+    0 2px 4px rgba(42, 36, 32, 0.08),
+    0 10px 26px -10px rgba(42, 36, 32, 0.16);
   --shadow-card: var(--theme-shadow-card);
   --shadow-elevated: var(--theme-shadow-elevated);
 
-  /* Semantic Status Tones (Day — Mineral & Desaturated, WCAG AA >= 4.5:1) */
-  --tone-info-bg: #f1f3f9;
-  --tone-info-ink: #2e3a59;
-  --tone-info-border: #d5dbee;
-  --tone-success-bg: #eef6f2;
-  --tone-success-ink: #0f5132;
-  --tone-success-border: #c5dfd1;
-  --tone-warning-bg: #faf4e8;
-  --tone-warning-ink: #7c4a12;
-  --tone-warning-border: #e8d5b3;
-  --tone-danger-bg: #fbf0f1;
-  --tone-danger-ink: #991b1b;
-  --tone-danger-border: #ecc8cc;
-  --badge-unread-bg: #be123c;
+  /* Semantic Status Tones (Day — Paper & Ink Stamps, WCAG AA >= 4.5:1) */
+  --tone-info-bg: #eaf0f9;
+  --tone-info-ink: #244182;
+  --tone-info-border: #c1d3ec;
+  --tone-success-bg: #eaf4ec;
+  --tone-success-ink: #204d31;
+  --tone-success-border: #bddbc4;
+  --tone-warning-bg: #faf1dc;
+  --tone-warning-ink: #7a420f;
+  --tone-warning-border: #e4cca0;
+  --tone-danger-bg: #faeae7;
+  --tone-danger-ink: #992e1e;
+  --tone-danger-border: #e5bdb6;
+  --badge-unread-bg: #a93624;
   --badge-unread-ink: #ffffff;
-  --tone-neutral-bg: #f2f1ed;
-  --tone-neutral-ink: #3f3f46;
-  --tone-neutral-border: rgba(17, 24, 39, 0.08);
+  --tone-neutral-bg: #ece6da;
+  --tone-neutral-ink: #4a423b;
+  --tone-neutral-border: #d9d0c1;
 
   /* Chart Tokens (Day) */
-  --chart-grid: rgba(17, 24, 39, 0.08);
-  --chart-axis: rgba(17, 24, 39, 0.16);
-  --chart-label: #52525b;
-  --chart-dot-stroke: #ffffff;
-  --chart-surface: #ffffff;
+  --chart-grid: rgba(42, 36, 32, 0.1);
+  --chart-axis: rgba(42, 36, 32, 0.2);
+  --chart-label: #4a423b;
+  --chart-dot-stroke: #f8f5ee;
+  --chart-surface: #f8f5ee;
 
-  /* Parent Editorial Surfaces (Day) */
-  --parent-report-bg: linear-gradient(180deg, #fcfaf6 0%, #f6f1e8 100%);
-  --parent-report-border: #e5dac9;
-  --parent-card-sub: #f9f6f0;
-  --parent-accent-bg: #4a2e1b;
-  --parent-accent-fg: #9e4f1b;
-  --parent-accent-hover: #382214;
+  /* Parent Editorial Surfaces (Day — Looseleaf Letter & Index Paper) */
+  --parent-report-bg: linear-gradient(180deg, #fbf8f1 0%, #f5efe0 100%);
+  --parent-report-border: #dfd3be;
+  --parent-card-sub: #f5efe0;
+  --parent-accent-bg: #a64328;
+  --parent-accent-fg: #a64328;
+  --parent-accent-hover: #87351e;
   --parent-accent-ink: #ffffff;
-  --parent-soft-pill: #f3ede3;
-  --parent-soft-pill-ink: #6e4226;
+  --parent-soft-pill: #faeee8;
+  --parent-soft-pill-ink: #80341e;
 
-  /* Student Warm Card Surface (Day) */
-  --student-soft-card: #f6f5f1;
-  --student-soft-border: rgba(17, 24, 39, 0.08);
+  /* Student Warm Graph/Note Card Surface (Day) */
+  --student-soft-card: #f4f7ef;
+  --student-soft-border: #d5ded0;
 
   /* Subject SVG Illustration Semantic Tokens (Day) */
-  --edu-illus-surface: #ffffff;
-  --edu-illus-center-dot: #ffffff;
-  --edu-illus-math-bg: #ecfdf5;
-  --edu-illus-math-border: #a7f3d0;
-  --edu-illus-math-grid: #6ee7b7;
-  --edu-illus-math-stroke: #059669;
-  --edu-illus-math-accent: #10b981;
-  --edu-illus-math-ink: #047857;
-  --edu-illus-physics-bg: #eff6ff;
-  --edu-illus-physics-border: #bfdbfe;
-  --edu-illus-physics-grid: #93c5fd;
-  --edu-illus-physics-stroke: #2563eb;
-  --edu-illus-physics-ink: #1d4ed8;
-  --edu-illus-chemistry-bg: #f0fdf4;
-  --edu-illus-chemistry-border: #bbf7d0;
-  --edu-illus-chemistry-fill: #ccfbf1;
-  --edu-illus-chemistry-stroke: #0d9488;
-  --edu-illus-chemistry-accent: #14b8a6;
-  --edu-illus-chemistry-ink: #0f766e;
-  --edu-illus-biology-bg: #ecfdf5;
-  --edu-illus-biology-border: #a7f3d0;
-  --edu-illus-biology-fill: #d1fae5;
-  --edu-illus-biology-stroke: #059669;
-  --edu-illus-biology-vein: #047857;
-  --edu-illus-biology-accent: #10b981;
-  --edu-illus-language-bg: #fffbeb;
-  --edu-illus-language-border: #fde68a;
-  --edu-illus-language-stroke: #d97706;
-  --edu-illus-language-spine: #f59e0b;
-  --edu-illus-language-line: #fcd34d;
-  --edu-illus-humanities-bg: #fff7ed;
-  --edu-illus-humanities-border: #fed7aa;
-  --edu-illus-humanities-stroke: #ea580c;
-  --edu-illus-humanities-meridian: #fb923c;
-  --edu-illus-humanities-lat: #fdba74;
-  --edu-illus-general-bg: #f0fdf4;
-  --edu-illus-general-border: #bbf7d0;
-  --edu-illus-general-stroke: #10b981;
-  --edu-illus-general-accent: #10b981;
+  --edu-illus-surface: #fbf8f1;
+  --edu-illus-center-dot: #f8f5ee;
+  --edu-illus-math-bg: #eaf4ec;
+  --edu-illus-math-border: #b6d8bf;
+  --edu-illus-math-grid: #8fc19d;
+  --edu-illus-math-stroke: #285e3c;
+  --edu-illus-math-accent: #377d51;
+  --edu-illus-math-ink: #204d31;
+  --edu-illus-physics-bg: #eaf0f9;
+  --edu-illus-physics-border: #bdd0ec;
+  --edu-illus-physics-grid: #95b5e2;
+  --edu-illus-physics-stroke: #2c4f9e;
+  --edu-illus-physics-ink: #244182;
+  --edu-illus-chemistry-bg: #eef5f2;
+  --edu-illus-chemistry-border: #b9d7cc;
+  --edu-illus-chemistry-fill: #d4ebe2;
+  --edu-illus-chemistry-stroke: #236c5e;
+  --edu-illus-chemistry-accent: #2d8776;
+  --edu-illus-chemistry-ink: #1d594d;
+  --edu-illus-biology-bg: #eef5ea;
+  --edu-illus-biology-border: #c2d9b8;
+  --edu-illus-biology-fill: #d8ead1;
+  --edu-illus-biology-stroke: #32663c;
+  --edu-illus-biology-vein: #234c2b;
+  --edu-illus-biology-accent: #448250;
+  --edu-illus-language-bg: #fbf4e2;
+  --edu-illus-language-border: #e6d1a3;
+  --edu-illus-language-stroke: #9c5b16;
+  --edu-illus-language-spine: #b86f1f;
+  --edu-illus-language-line: #dec183;
+  --edu-illus-humanities-bg: #faeee8;
+  --edu-illus-humanities-border: #e4c7b9;
+  --edu-illus-humanities-stroke: #a64328;
+  --edu-illus-humanities-meridian: #c25739;
+  --edu-illus-humanities-lat: #d9957e;
+  --edu-illus-general-bg: #f4f7ef;
+  --edu-illus-general-border: #c6d6be;
+  --edu-illus-general-stroke: #285e3c;
+  --edu-illus-general-accent: #377d51;
 
   --auth-bg:
-    linear-gradient(to right, var(--auth-grid-line) 1px, transparent 1px),
-    linear-gradient(to bottom, var(--auth-grid-line) 1px, transparent 1px),
-    #f8f7f4;
+    radial-gradient(rgba(42, 36, 32, 0.08) 1px, transparent 1px),
+    #dce0d8;
 }
 
 [data-theme="dark"] {
-  --surface-canvas: #09090b;
-  --surface-card: #111114;
-  --surface-elevated: #141418;
-  --surface-muted: #18181b;
-  --surface-hover: #1f1f24;
-  --surface-input: #0e0e11;
-  --surface-input-focus: #141418;
-  --surface-border: rgba(255, 255, 255, 0.08);
-  --surface-border-subtle: rgba(255, 255, 255, 0.05);
-  --surface-border-focus: rgba(244, 244, 245, 0.26);
-  --input-focus-ring: rgba(244, 244, 245, 0.1);
-  --surface-hairline: rgba(255, 255, 255, 0.08);
-  --surface-highlight-top: inset 0 1px 0 rgba(255, 255, 255, 0.05);
-  --ink-primary: #f4f4f5;
-  --ink-secondary: #a1a1aa;
-  --ink-muted: #94949e;
-  --ink-inverse: #09090b;
+  --surface-canvas: #171411;
+  --surface-card: #201c18;
+  --surface-elevated: #28231e;
+  --surface-muted: #26211c;
+  --surface-hover: #302a23;
+  --surface-input: #1b1814;
+  --surface-input-focus: #24201b;
+  --surface-border: #3a322a;
+  --surface-border-subtle: #2e2822;
+  --surface-border-focus: #8ab0f2;
+  --input-focus-ring: rgba(138, 176, 242, 0.22);
+  --surface-hairline: rgba(243, 236, 225, 0.1);
+  --surface-highlight-top: inset 0 1px 0 rgba(255, 248, 236, 0.05);
+  --ink-primary: #f3ece1;
+  --ink-secondary: #d7cdc0;
+  --ink-muted: #b6aa9b;
+  --ink-inverse: #171411;
   --role-primary-ink: #ffffff;
-  --focus-ring: rgba(244, 244, 245, 0.16);
-  --role-ambient-glow: rgba(255, 255, 255, 0.03);
-  --auth-grid-line: rgba(255, 255, 255, 0.035);
-  --shimmer-base: rgba(39, 39, 42, 0.65);
-  --shimmer-highlight: rgba(82, 82, 91, 0.35);
+  --focus-ring: rgba(138, 176, 242, 0.3);
+  --role-ambient-glow: rgba(243, 236, 225, 0.03);
+  --auth-grid-line: rgba(138, 176, 242, 0.08);
+  --shimmer-base: rgba(68, 58, 48, 0.55);
+  --shimmer-highlight: rgba(112, 98, 82, 0.35);
 
-  /* Theme-scoped Architectural Matte Elevation Shadows (Dark) */
+  /* Theme-scoped Looseleaf Warm-Night Elevation Shadows (Dark) */
   --theme-shadow-card:
     var(--surface-highlight-top),
-    0 1px 2px rgba(0, 0, 0, 0.35);
+    0 1px 3px rgba(0, 0, 0, 0.34),
+    0 6px 14px -6px rgba(0, 0, 0, 0.44);
   --theme-shadow-elevated:
     var(--surface-highlight-top),
-    0 1px 3px rgba(0, 0, 0, 0.45),
-    0 12px 32px -12px rgba(0, 0, 0, 0.6);
+    0 3px 8px rgba(0, 0, 0, 0.42),
+    0 14px 32px -12px rgba(0, 0, 0, 0.62);
   --shadow-card: var(--theme-shadow-card);
   --shadow-elevated: var(--theme-shadow-elevated);
 
-  /* Semantic Status Tones (Dark — Mineral Translucent, WCAG AA >= 4.5:1) */
-  --tone-info-bg: rgba(99, 102, 241, 0.12);
-  --tone-info-ink: #c7d2fe;
-  --tone-info-border: rgba(129, 140, 248, 0.22);
-  --tone-success-bg: rgba(16, 185, 129, 0.12);
-  --tone-success-ink: #6ee7b7;
-  --tone-success-border: rgba(52, 211, 153, 0.22);
-  --tone-warning-bg: rgba(245, 158, 11, 0.12);
-  --tone-warning-ink: #fcd34d;
-  --tone-warning-border: rgba(251, 191, 36, 0.22);
-  --tone-danger-bg: rgba(244, 63, 94, 0.12);
-  --tone-danger-ink: #fda4af;
-  --tone-danger-border: rgba(251, 113, 133, 0.24);
-  --badge-unread-bg: #be123c;
+  /* Semantic Status Tones (Dark — Warm-Night Ink Stamps, WCAG AA >= 4.5:1) */
+  --tone-info-bg: #202a3d;
+  --tone-info-ink: #c6dafc;
+  --tone-info-border: #3a4f78;
+  --tone-success-bg: #1c2d23;
+  --tone-success-ink: #bcebd0;
+  --tone-success-border: #355844;
+  --tone-warning-bg: #342919;
+  --tone-warning-ink: #f5d08e;
+  --tone-warning-border: #634d2d;
+  --tone-danger-bg: #39201c;
+  --tone-danger-ink: #f6b5a9;
+  --tone-danger-border: #6e3a32;
+  --badge-unread-bg: #b5402d;
   --badge-unread-ink: #ffffff;
-  --tone-neutral-bg: rgba(39, 39, 42, 0.72);
-  --tone-neutral-ink: #d4d4d8;
-  --tone-neutral-border: rgba(255, 255, 255, 0.1);
+  --tone-neutral-bg: #28231e;
+  --tone-neutral-ink: #d7cdc0;
+  --tone-neutral-border: #3a322a;
 
   /* Chart Tokens (Dark) */
-  --chart-grid: rgba(255, 255, 255, 0.08);
-  --chart-axis: rgba(255, 255, 255, 0.14);
-  --chart-label: #a1a1aa;
-  --chart-dot-stroke: #111114;
-  --chart-surface: #111114;
+  --chart-grid: rgba(243, 236, 225, 0.1);
+  --chart-axis: rgba(243, 236, 225, 0.18);
+  --chart-label: #d7cdc0;
+  --chart-dot-stroke: #201c18;
+  --chart-surface: #201c18;
 
-  /* Parent Editorial Surfaces (Dark — WCAG AA >= 4.5:1) */
-  --parent-report-bg: linear-gradient(180deg, #1b1613 0%, #141418 100%);
-  --parent-report-border: rgba(245, 158, 11, 0.2);
-  --parent-card-sub: #16161b;
-  --parent-accent-bg: #9e4f1b;
-  --parent-accent-fg: #f59e0b;
-  --parent-accent-hover: #864216;
+  /* Parent Editorial Surfaces (Dark — Warm Night Letter, WCAG AA >= 4.5:1) */
+  --parent-report-bg: linear-gradient(180deg, #26201a 0%, #1e1a16 100%);
+  --parent-report-border: #4a3b2e;
+  --parent-card-sub: #24201b;
+  --parent-accent-bg: #b0482b;
+  --parent-accent-fg: #eb8b6c;
+  --parent-accent-hover: #913920;
   --parent-accent-ink: #ffffff;
-  --parent-soft-pill: rgba(194, 114, 56, 0.18);
-  --parent-soft-pill-ink: #fde68a;
+  --parent-soft-pill: #35211b;
+  --parent-soft-pill-ink: #f7cbb9;
 
-  /* Student Warm Card Surface (Dark) */
-  --student-soft-card: #141418;
-  --student-soft-border: rgba(255, 255, 255, 0.08);
+  /* Student Warm Graph/Note Card Surface (Dark) */
+  --student-soft-card: #1d221c;
+  --student-soft-border: #323c31;
 
-  /* Subject SVG Illustration Semantic Tokens (Dark — Low-Glare Matte Surfaces) */
-  --edu-illus-surface: #18181d;
-  --edu-illus-center-dot: #111114;
-  --edu-illus-math-bg: #0f1f1a;
-  --edu-illus-math-border: #1b4332;
-  --edu-illus-math-grid: #235342;
-  --edu-illus-math-stroke: #34d399;
-  --edu-illus-math-accent: #6ee7b7;
-  --edu-illus-math-ink: #6ee7b7;
-  --edu-illus-physics-bg: #0f1729;
-  --edu-illus-physics-border: #1e3a5f;
-  --edu-illus-physics-grid: #2a4a78;
-  --edu-illus-physics-stroke: #60a5fa;
-  --edu-illus-physics-ink: #93c5fd;
-  --edu-illus-chemistry-bg: #0d1f1e;
-  --edu-illus-chemistry-border: #194441;
-  --edu-illus-chemistry-fill: #134e4a;
-  --edu-illus-chemistry-stroke: #2dd4bf;
-  --edu-illus-chemistry-accent: #5eead4;
-  --edu-illus-chemistry-ink: #5eead4;
-  --edu-illus-biology-bg: #0f1f1a;
-  --edu-illus-biology-border: #1b4332;
-  --edu-illus-biology-fill: #143528;
-  --edu-illus-biology-stroke: #34d399;
-  --edu-illus-biology-vein: #6ee7b7;
-  --edu-illus-biology-accent: #34d399;
-  --edu-illus-language-bg: #1f190e;
-  --edu-illus-language-border: #4a3717;
-  --edu-illus-language-stroke: #f59e0b;
-  --edu-illus-language-spine: #fbbf24;
-  --edu-illus-language-line: #78581f;
-  --edu-illus-humanities-bg: #20150e;
-  --edu-illus-humanities-border: #4d2d18;
-  --edu-illus-humanities-stroke: #fb923c;
-  --edu-illus-humanities-meridian: #f97316;
-  --edu-illus-humanities-lat: #9a4b1f;
-  --edu-illus-general-bg: #0f1f1a;
-  --edu-illus-general-border: #1b4332;
-  --edu-illus-general-stroke: #34d399;
-  --edu-illus-general-accent: #34d399;
+  /* Subject SVG Illustration Semantic Tokens (Dark — Warm-Night Matte Surfaces) */
+  --edu-illus-surface: #24201b;
+  --edu-illus-center-dot: #201c18;
+  --edu-illus-math-bg: #1a2820;
+  --edu-illus-math-border: #2f4d3b;
+  --edu-illus-math-grid: #3c634b;
+  --edu-illus-math-stroke: #7fd19c;
+  --edu-illus-math-accent: #9de0b5;
+  --edu-illus-math-ink: #bcebd0;
+  --edu-illus-physics-bg: #1b2434;
+  --edu-illus-physics-border: #304466;
+  --edu-illus-physics-grid: #3e5882;
+  --edu-illus-physics-stroke: #8ab0f2;
+  --edu-illus-physics-ink: #c6dafc;
+  --edu-illus-chemistry-bg: #182725;
+  --edu-illus-chemistry-border: #2c4a46;
+  --edu-illus-chemistry-fill: #213d39;
+  --edu-illus-chemistry-stroke: #6ec7ba;
+  --edu-illus-chemistry-accent: #93dcd1;
+  --edu-illus-chemistry-ink: #bcebe4;
+  --edu-illus-biology-bg: #1a271d;
+  --edu-illus-biology-border: #304b35;
+  --edu-illus-biology-fill: #233b27;
+  --edu-illus-biology-stroke: #7fd19c;
+  --edu-illus-biology-vein: #a6e3bc;
+  --edu-illus-biology-accent: #7fd19c;
+  --edu-illus-language-bg: #2b2215;
+  --edu-illus-language-border: #524024;
+  --edu-illus-language-stroke: #f0ba6a;
+  --edu-illus-language-spine: #f5cd8e;
+  --edu-illus-language-line: #755b33;
+  --edu-illus-humanities-bg: #2d1e18;
+  --edu-illus-humanities-border: #57362b;
+  --edu-illus-humanities-stroke: #eb8b6c;
+  --edu-illus-humanities-meridian: #f0a186;
+  --edu-illus-humanities-lat: #8a513e;
+  --edu-illus-general-bg: #1d221c;
+  --edu-illus-general-border: #344434;
+  --edu-illus-general-stroke: #7fd19c;
+  --edu-illus-general-accent: #7fd19c;
 
   --auth-bg:
-    linear-gradient(to right, var(--auth-grid-line) 1px, transparent 1px),
-    linear-gradient(to bottom, var(--auth-grid-line) 1px, transparent 1px),
-    #09090b;
+    radial-gradient(rgba(243, 236, 225, 0.06) 1px, transparent 1px),
+    #141210;
 }
 
-/* Role Semantic Palettes (Day — WCAG 2.1 AA >= 4.5:1 against #ffffff) */
+/* Role Semantic Palettes (Day — Fountain Pen, Stamp Green, Terracotta, WCAG 2.1 AA >= 4.5:1) */
 :root,
 [data-role="teacher"] {
-  --role-primary: #0f4c81;
-  --role-primary-hover: #0c3d68;
-  --role-accent-fg: #0f4c81;
-  --role-soft: #eef4fa;
-  --role-soft-ink: #0f4c81;
-  --role-border: #c5d9ec;
-  --role-ambient-glow: rgba(15, 76, 129, 0.06);
-  --focus-ring: rgba(15, 76, 129, 0.2);
-  --teacher-hero-bg: linear-gradient(135deg, #0f3659 0%, #0f4c81 62%, #165b96 100%);
-  --teacher-hero-border: rgba(148, 163, 184, 0.22);
+  --role-primary: #2c4f9e;
+  --role-primary-hover: #213d7d;
+  --role-accent-fg: #2c4f9e;
+  --role-soft: #eaf0f9;
+  --role-soft-ink: #244182;
+  --role-border: #c1d3ec;
+  --role-ambient-glow: rgba(44, 79, 158, 0.06);
+  --focus-ring: rgba(44, 79, 158, 0.24);
+  --teacher-hero-bg: linear-gradient(135deg, #213a73 0%, #2c4f9e 64%, #3760b8 100%);
+  --teacher-hero-border: rgba(193, 211, 236, 0.28);
 }
 
 [data-role="student"] {
-  --role-primary: #047857;
-  --role-primary-hover: #065f46;
-  --role-accent-fg: #047857;
-  --role-soft: #eef6f2;
-  --role-soft-ink: #065f46;
-  --role-border: #c2e0d2;
-  --role-ambient-glow: rgba(4, 120, 87, 0.06);
-  --focus-ring: rgba(4, 120, 87, 0.2);
+  --role-primary: #285e3c;
+  --role-primary-hover: #1f4c30;
+  --role-accent-fg: #285e3c;
+  --role-soft: #eaf4ec;
+  --role-soft-ink: #204d31;
+  --role-border: #bddbc4;
+  --role-ambient-glow: rgba(40, 94, 60, 0.06);
+  --focus-ring: rgba(40, 94, 60, 0.24);
 }
 
 [data-role="parent"] {
-  --role-primary: #9e4f1b;
-  --role-primary-hover: #7c3d14;
-  --role-accent-fg: #9e4f1b;
-  --role-soft: #f5efe6;
-  --role-soft-ink: #6e4226;
-  --role-border: #e4d8c8;
-  --role-ambient-glow: rgba(158, 79, 27, 0.06);
-  --focus-ring: rgba(158, 79, 27, 0.2);
+  --role-primary: #a64328;
+  --role-primary-hover: #87351e;
+  --role-accent-fg: #a64328;
+  --role-soft: #faeee8;
+  --role-soft-ink: #80341e;
+  --role-border: #e4c7b9;
+  --role-ambient-glow: rgba(166, 67, 40, 0.06);
+  --focus-ring: rgba(166, 67, 40, 0.24);
 }
 
 /* Role Semantic Palettes — Dark Mode Overrides (WCAG 2.1 AA >= 4.5:1 against #ffffff) */
 [data-theme="dark"][data-role="teacher"],
 [data-theme="dark"] [data-role="teacher"] {
-  --role-primary: #165b96;
-  --role-primary-hover: #0f4c81;
-  --role-accent-fg: #60a5fa;
-  --role-soft: rgba(22, 91, 150, 0.18);
-  --role-soft-ink: #bfdbfe;
-  --role-border: rgba(96, 165, 250, 0.24);
-  --role-ambient-glow: rgba(22, 91, 150, 0.12);
-  --focus-ring: rgba(96, 165, 250, 0.28);
-  --teacher-hero-bg: linear-gradient(135deg, #0d2238 0%, #103252 60%, #14446e 100%);
-  --teacher-hero-border: rgba(96, 165, 250, 0.2);
+  --role-primary: #375eb5;
+  --role-primary-hover: #2c4f9e;
+  --role-accent-fg: #8ab0f2;
+  --role-soft: #202a3d;
+  --role-soft-ink: #c6dafc;
+  --role-border: #3a4f78;
+  --role-ambient-glow: rgba(55, 94, 181, 0.14);
+  --focus-ring: rgba(138, 176, 242, 0.3);
+  --teacher-hero-bg: linear-gradient(135deg, #1b2842 0%, #24385e 60%, #2d4778 100%);
+  --teacher-hero-border: rgba(138, 176, 242, 0.22);
 }
 
 [data-theme="dark"][data-role="student"],
 [data-theme="dark"] [data-role="student"] {
-  --role-primary: #047857;
-  --role-primary-hover: #065f46;
-  --role-accent-fg: #34d399;
-  --role-soft: rgba(16, 185, 129, 0.14);
-  --role-soft-ink: #6ee7b7;
-  --role-border: rgba(52, 211, 153, 0.24);
-  --role-ambient-glow: rgba(16, 185, 129, 0.12);
-  --focus-ring: rgba(52, 211, 153, 0.28);
+  --role-primary: #2d6b44;
+  --role-primary-hover: #235535;
+  --role-accent-fg: #7fd19c;
+  --role-soft: #1c2d23;
+  --role-soft-ink: #bcebd0;
+  --role-border: #355844;
+  --role-ambient-glow: rgba(45, 107, 68, 0.14);
+  --focus-ring: rgba(127, 209, 156, 0.3);
 }
 
 [data-theme="dark"][data-role="parent"],
 [data-theme="dark"] [data-role="parent"] {
-  --role-primary: #9e4f1b;
-  --role-primary-hover: #864216;
-  --role-accent-fg: #f59e0b;
-  --role-soft: rgba(194, 114, 56, 0.16);
-  --role-soft-ink: #fde68a;
-  --role-border: rgba(245, 158, 11, 0.24);
-  --role-ambient-glow: rgba(194, 114, 56, 0.12);
-  --focus-ring: rgba(217, 119, 6, 0.28);
+  --role-primary: #b0482b;
+  --role-primary-hover: #913920;
+  --role-accent-fg: #eb8b6c;
+  --role-soft: #35211b;
+  --role-soft-ink: #f7cbb9;
+  --role-border: #663d30;
+  --role-ambient-glow: rgba(176, 72, 43, 0.14);
+  --focus-ring: rgba(235, 139, 108, 0.3);
 }
 
 :root:not([data-theme="dark"]) [data-role="parent"],
 [data-theme="light"] [data-role="parent"] {
-  --surface-canvas: #f8f7f4;
-  --surface-card: #ffffff;
-  --surface-elevated: #ffffff;
-  --surface-muted: #f2eee7;
-  --surface-hover: #eae4da;
-  --surface-input: #faf8f4;
-  --surface-input-focus: #ffffff;
-  --surface-border: rgba(45, 38, 32, 0.09);
-  --surface-border-subtle: rgba(45, 38, 32, 0.05);
-  --surface-border-focus: rgba(45, 38, 32, 0.28);
-  --input-focus-ring: rgba(45, 38, 32, 0.08);
-  --ink-primary: #1c1917;
-  --ink-secondary: #57534e;
-  --ink-muted: #67625c;
-  --focus-ring: rgba(158, 79, 27, 0.2);
+  --surface-canvas: #ebe7dd;
+  --surface-card: #f8f5ee;
+  --surface-elevated: #fdfbf6;
+  --surface-muted: #f2ebe0;
+  --surface-hover: #e8dfd1;
+  --surface-input: #fbf8f1;
+  --surface-input-focus: #fdfbf6;
+  --surface-border: #d9d0c1;
+  --surface-border-subtle: #e7dfd1;
+  --surface-border-focus: #a64328;
+  --input-focus-ring: rgba(166, 67, 40, 0.16);
+  --ink-primary: #2a2420;
+  --ink-secondary: #4a423b;
+  --ink-muted: #5e544b;
+  --focus-ring: rgba(166, 67, 40, 0.24);
 }
 
 .parent-editorial-card,

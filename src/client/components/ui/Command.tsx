@@ -49,12 +49,13 @@ export function CommandDialog({
       maxWidthClassName="max-w-xl"
       backdropClassName="flex items-start justify-center bg-black/45 px-4 pt-[12vh] backdrop-blur-xs"
       panelClassName={cn(
-        "k12-elevated-surface flex max-h-[72vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl",
-        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]",
+        "k12-elevated-surface ll-paper-slip flex max-h-[72vh] w-full max-w-xl flex-col overflow-hidden rounded-[var(--ll-radius-paper)] border border-[var(--ll-border-strong)]",
+        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ll-focus)]",
         className,
       )}
     >
-      <Command className="[&_[cmdk-group-heading]]:px-3 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-xs [&_[cmdk-group-heading]]:font-semibold [&_[cmdk-group-heading]]: [&_[cmdk-group-heading]]:text-[var(--ink-muted)] [&_[cmdk-group-heading]]:">
+      <div aria-hidden="true" className="h-1 w-full bg-[var(--role-primary)]" />
+      <Command className="[&_[cmdk-group-heading]]:px-3 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-xs [&_[cmdk-group-heading]]:font-semibold [&_[cmdk-group-heading]]:text-[var(--ink-muted)]">
         {children}
       </Command>
     </Dialog>

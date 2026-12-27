@@ -95,8 +95,8 @@ describe("Theme Design Tokens, Anti-FOUC & Focus-Visible Guards", () => {
       expect(css).toContain(selector);
     }
     expect(css).not.toContain('[data-theme="eyecare"]');
-    expect(css).toContain("--surface-canvas: #f8f7f4;");
-    expect(css).toContain("--surface-canvas: #09090b;");
+    expect(css).toContain("--surface-canvas: #ebe7dd;");
+    expect(css).toContain("--surface-canvas: #171411;");
     for (const token of [
       "--surface-canvas",
       "--surface-card",
@@ -409,8 +409,8 @@ describe("Theme Design Tokens, Anti-FOUC & Focus-Visible Guards", () => {
     expect(themeBlock).toContain("--color-brand-primary-ink: var(--role-primary-ink);");
     expect(lightRoot).toContain("--role-primary-ink: #ffffff;");
     expect(darkRoot).toContain("--role-primary-ink: #ffffff;");
-    expect(lightRoot).toContain("--ink-inverse: #ffffff;");
-    expect(darkRoot).toContain("--ink-inverse: #09090b;");
+    expect(lightRoot).toContain("--ink-inverse: #fdfbf6;");
+    expect(darkRoot).toContain("--ink-inverse: #171411;");
     expect(btnPrimaryBlock).toContain("color: var(--role-primary-ink);");
 
     const toLinear = (channel: number) => {

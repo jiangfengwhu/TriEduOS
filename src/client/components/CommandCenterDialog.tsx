@@ -133,7 +133,7 @@ export function CommandCenterDialog({
   onOpenShortcutHelp,
 }: CommandCenterDialogProps) {
   const { locale, setLocale, t, pick } = useI18n();
-  const { theme, setTheme } = useTheme();
+  const { theme, setTheme, density, setDensity } = useTheme();
   const agentActions = useOptionalGlobalAgentActions();
   const agentShell = useOptionalGlobalAgentShell();
   const isExamAILocked = Boolean(agentShell?.examLockState?.locked);
@@ -588,6 +588,47 @@ export function CommandCenterDialog({
             </span>
           </CommandItem>
 
+          {(
+            [
+              {
+                id: "calm" as const,
+                label: t.commandCenter.setDensityCalm,
+                keywords: ["density", "calm", "relaxed", "spacious", "密度", "舒适", "宽松"],
+              },
+              {
+                id: "default" as const,
+                label: t.commandCenter.setDensityDefault,
+                keywords: ["density", "default", "normal", "standard", "密度", "标准", "默认"],
+              },
+              {
+                id: "compact" as const,
+                label: t.commandCenter.setDensityCompact,
+                keywords: ["density", "compact", "dense", "tight", "密度", "紧凑"],
+              },
+            ]
+          ).map((item) => (
+            <CommandItem
+              key={`density-${item.id}`}
+              value={`${item.label} ${item.keywords.join(" ")}`}
+              keywords={item.keywords}
+              data-testid={`command-density-${item.id}`}
+              onSelect={() => {
+                setDensity(item.id);
+                closeAndReset();
+              }}
+            >
+              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)]">
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+              </span>
+              <span className="min-w-0 flex-1 truncate font-medium">{item.label}</span>
+              {density === item.id && (
+                <Badge variant="role" className="px-1.5 py-0 text-xs">
+                  {t.commandCenter.currentBadge}
+                </Badge>
+              )}
+            </CommandItem>
+          ))}
+
           <CommandItem
             value={`${locale === "zh-CN" ? t.commandCenter.switchLocaleEn : t.commandCenter.switchLocaleZh} language locale english chinese 语言 中文 英文`}
             keywords={["language", "locale", "english", "chinese", "语言", "中文", "英文"]}
@@ -625,8 +666,8 @@ export function CommandCenterDialog({
         </CommandGroup>
       </CommandList>
 
-      {/* Matte Keyboard Shortcut Footer */}
-      <div className="flex items-center justify-between border-t border-[var(--surface-border)] bg-[var(--surface-muted)]/60 px-3.5 py-2 text-xs text-[var(--ink-muted)]">
+      {/* Looseleaf Index Card Keyboard Shortcut Footer */}
+      <div className="flex items-center justify-between border-t border-[var(--ll-border)] bg-[var(--ll-paper-pad)] px-3.5 py-2 text-xs text-[var(--ink-muted)]">
         <div className="flex items-center gap-3">
           <span className="inline-flex items-center gap-1">
             <kbd className="rounded border border-[var(--surface-border)] bg-[var(--surface-card)] px-1 py-0.5 font-mono text-xs">

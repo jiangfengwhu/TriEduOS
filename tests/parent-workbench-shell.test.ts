@@ -317,13 +317,13 @@ describe("Wave 23-4: ParentWorkspace 低焦虑成长手账首屏与视觉底座�
     expect(html).toContain('data-testid="manage-children-button"');
   });
 
-  it("index.css 清理 .parent-warm-hero、对齐日间 #f8f7f4 与暗黑 #09090b 哑光底座并配置 safe-area-inset-bottom", () => {
+  it("index.css 清理 .parent-warm-hero、对齐 Looseleaf 日间 #ebe7dd 与夜间暖墨 #171411 桌面底座并配置 safe-area-inset-bottom", () => {
     const css = readSource("src/client/index.css");
 
     expect(css).not.toContain(".parent-warm-hero");
     expect(css).not.toContain("--surface-canvas: #f8f6f2;");
-    expect(css).toContain("--surface-canvas: #f8f7f4;");
-    expect(css).toContain("--surface-canvas: #09090b;");
+    expect(css).toContain("--surface-canvas: #ebe7dd;");
+    expect(css).toContain("--surface-canvas: #171411;");
     expect(css).toContain(".parent-bottom-nav");
     expect(css).toContain("env(safe-area-inset-bottom");
     expect(css).toContain(".parent-main-safe-bottom");

@@ -106,7 +106,7 @@ export function Sheet({
       : "k12-drawer-enter-right k12-radix-drawer-right";
 
   const defaultDesktopPanelClass = cn(
-    "flex h-full w-full flex-col bg-[var(--surface-elevated)] shadow-[var(--shadow-elevated)]",
+    "flex h-full w-full flex-col bg-[var(--surface-elevated)] shadow-[var(--ll-shadow-slip)]",
     sideBorderClass,
     maxWidthClassName,
     focusRingClass,
