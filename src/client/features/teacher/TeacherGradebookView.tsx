@@ -1,6 +1,12 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { Download, Send, Upload } from "lucide-react";
-import type { GradebookResponse, SchoolClassSummary } from "@shared/types";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Download, Loader2, Send, Upload } from "lucide-react";
+import type {
+  GradebookResponse,
+  GradebookStudentRow,
+  SchoolClassSummary,
+  UpsertGradebookCellPayload,
+  UpsertGradebookCellResponse,
+} from "@shared/types";
 import {
   commitGradebookCsvImportApi,
   fetchClassGradebook,
@@ -60,6 +66,265 @@ export interface TeacherGradebookViewProps {
   onSelectClassId: (classId: string) => void;
 }
 
+export type GradebookCellSnapshot = GradebookStudentRow["scores"][string];
+
+export interface LoadGradebookOptions {
+  silent?: boolean;
+}
+
+export function makeGradebookCellKey(studentId: string, assignmentId: string): string {
+  return `${studentId}:${assignmentId}`;
+}
+
+/**
+ * 仅在非静默模式且当前无本地数据或已切换到新班级时显示全表骨架屏，
+ * 确保单格录分、免评切换与批量操作后的静默刷新绝不卸载表格 DOM 与统计视图。
+ */
+export function shouldShowFullGradebookLoading(
+  currentGradebook: GradebookResponse | null,
+  targetClassId: string,
+  options?: LoadGradebookOptions,
+): boolean {
+  if (options?.silent) return false;
+  if (!currentGradebook) return true;
+  return currentGradebook.classId !== targetClassId;
+}
+
+/**
+ * 按 (studentId, assignmentId) 原位乐观更新单个单元格分值与状态，
+ * 保留其他学生行对象引用并返回更新前的原值快照用于失败时精准回滚。
+ */
+export function applyOptimisticGradebookCellUpdate(
+  gradebook: GradebookResponse,
+  studentId: string,
+  assignmentId: string,
+  patch: Partial<GradebookCellSnapshot> & {
+    status: GradebookCellSnapshot["status"];
+    score: number | null;
+  },
+): {
+  nextGradebook: GradebookResponse;
+  previousCell: GradebookCellSnapshot | undefined;
+  nextCell: GradebookCellSnapshot;
+} {
+  let previousCell: GradebookCellSnapshot | undefined;
+  let nextCell: GradebookCellSnapshot = {
+    status: patch.status,
+    score: patch.score,
+  };
+
+  const students = gradebook.students.map((stu) => {
+    if (stu.studentId !== studentId) return stu;
+    const existing = stu.scores[assignmentId];
+    previousCell = existing ? { ...existing } : undefined;
+    nextCell = {
+      ...(existing ?? {}),
+      ...patch,
+      status: patch.status,
+      score: patch.score,
+    };
+    return {
+      ...stu,
+      scores: {
+        ...stu.scores,
+        [assignmentId]: nextCell,
+      },
+    };
+  });
+
+  return {
+    nextGradebook: {
+      ...gradebook,
+      students,
+    },
+    previousCell,
+    nextCell,
+  };
+}
+
+/**
+ * 请求失败时按原值精准回滚目标单元格，不影响并发修改的其他单元格。
+ */
+export function rollbackGradebookCell(
+  gradebook: GradebookResponse,
+  studentId: string,
+  assignmentId: string,
+  previousCell: GradebookCellSnapshot | undefined,
+): GradebookResponse {
+  const students = gradebook.students.map((stu) => {
+    if (stu.studentId !== studentId) return stu;
+    const nextScores = { ...stu.scores };
+    if (previousCell === undefined) {
+      delete nextScores[assignmentId];
+    } else {
+      nextScores[assignmentId] = { ...previousCell };
+    }
+    return {
+      ...stu,
+      scores: nextScores,
+    };
+  });
+
+  return {
+    ...gradebook,
+    students,
+  };
+}
+
+export function isGradebookCellUnchanged(
+  existingCell: GradebookCellSnapshot | undefined,
+  isExcused: boolean,
+  numScore: number | null,
+): boolean {
+  if (!existingCell) return false;
+  if (isExcused) {
+    return existingCell.status === "excused" && existingCell.score === null;
+  }
+  return existingCell.status !== "excused" && existingCell.score === numScore;
+}
+
+export interface GradebookCellCommitDeps {
+  classId: string;
+  studentId: string;
+  assignmentId: string;
+  raw: string;
+  inFlightCells: Set<string>;
+  getGradebook: () => GradebookResponse | null;
+  applyGradebookUpdate: (updater: (prev: GradebookResponse | null) => GradebookResponse | null) => void;
+  onSavingStart: (cellKey: string) => void;
+  onSavingEnd: (cellKey: string) => void;
+  upsertCell: (
+    classId: string,
+    assignmentId: string,
+    studentId: string,
+    payload: UpsertGradebookCellPayload,
+  ) => Promise<UpsertGradebookCellResponse | void>;
+  onSilentRefresh: (classId: string) => Promise<void> | void;
+  onSuccessMessage: (message: string) => void;
+  onErrorMessage: (message: string) => void;
+  onPendingOptimisticSet?: (
+    cellKey: string,
+    entry: { classId: string; studentId: string; assignmentId: string; cell: GradebookCellSnapshot } | null,
+  ) => void;
+}
+
+/**
+ * 单格录分提交编排：防重入守卫 -> 校验 -> 原位乐观更新 -> 接口提交 ->
+ * 后台静默刷新汇总（成功）或精准回滚原值（失败）。
+ */
+export async function executeOptimisticGradebookCellCommit(
+  deps: GradebookCellCommitDeps,
+): Promise<"skipped" | "invalid" | "committed" | "rolled_back"> {
+  const {
+    classId,
+    studentId,
+    assignmentId,
+    raw,
+    inFlightCells,
+    getGradebook,
+    applyGradebookUpdate,
+    onSavingStart,
+    onSavingEnd,
+    upsertCell,
+    onSilentRefresh,
+    onSuccessMessage,
+    onErrorMessage,
+    onPendingOptimisticSet,
+  } = deps;
+
+  const currentGradebook = getGradebook();
+  if (!classId || !currentGradebook) return "skipped";
+
+  const cellKey = makeGradebookCellKey(studentId, assignmentId);
+  if (inFlightCells.has(cellKey)) {
+    return "skipped";
+  }
+
+  const trimmed = raw.trim().toUpperCase();
+  if (!trimmed) return "skipped";
+
+  const isExcused = trimmed === "EX";
+  const numScore = isExcused ? null : Number(trimmed);
+  if (!isExcused && (Number.isNaN(numScore) || (numScore ?? 0) < 0)) {
+    onErrorMessage("请输入有效分数，或输入 EX 标记免考");
+    return "invalid";
+  }
+
+  const targetStudent = currentGradebook.students.find((s) => s.studentId === studentId);
+  const existingCell = targetStudent?.scores[assignmentId];
+  if (isGradebookCellUnchanged(existingCell, isExcused, numScore)) {
+    return "skipped";
+  }
+
+  const optimisticPatch: { status: "excused" | "graded"; score: number | null } = {
+    status: isExcused ? "excused" : "graded",
+    score: numScore,
+  };
+
+  let previousCell: GradebookCellSnapshot | undefined = existingCell
+    ? { ...existingCell }
+    : undefined;
+  let optimisticCell: GradebookCellSnapshot = {
+    ...(existingCell ?? {}),
+    ...optimisticPatch,
+  };
+
+  inFlightCells.add(cellKey);
+  onSavingStart(cellKey);
+
+  applyGradebookUpdate((prev) => {
+    if (!prev || prev.classId !== classId) return prev;
+    const res = applyOptimisticGradebookCellUpdate(prev, studentId, assignmentId, optimisticPatch);
+    previousCell = res.previousCell;
+    optimisticCell = res.nextCell;
+    return res.nextGradebook;
+  });
+  onPendingOptimisticSet?.(cellKey, {
+    classId,
+    studentId,
+    assignmentId,
+    cell: optimisticCell,
+  });
+
+  try {
+    const response = await upsertCell(classId, assignmentId, studentId, optimisticPatch);
+    onPendingOptimisticSet?.(cellKey, null);
+    if (response?.cell) {
+      applyGradebookUpdate((prev) => {
+        if (!prev || prev.classId !== classId) return prev;
+        return applyOptimisticGradebookCellUpdate(prev, studentId, assignmentId, {
+          submissionId: response.cell.submissionId,
+          status: response.cell.status,
+          score: response.cell.score,
+          feedback: response.cell.feedback,
+          gradeNote: response.cell.gradeNote,
+          isOfflineEntry: response.cell.isOfflineEntry,
+          gradeReleaseStatus: response.cell.gradeReleaseStatus,
+          isDraftGrade: response.cell.isDraftGrade,
+        }).nextGradebook;
+      });
+    }
+    onSuccessMessage(isExcused ? "已标记免考 (EX)" : `已录入成绩：${numScore} 分`);
+    if (getGradebook()?.classId === classId) {
+      void onSilentRefresh(classId);
+    }
+    return "committed";
+  } catch (err) {
+    onPendingOptimisticSet?.(cellKey, null);
+    applyGradebookUpdate((prev) => {
+      if (!prev || prev.classId !== classId) return prev;
+      return rollbackGradebookCell(prev, studentId, assignmentId, previousCell);
+    });
+    onErrorMessage(
+      err instanceof Error ? `保存成绩失败，已恢复原值：${err.message}` : "保存成绩失败，已恢复原值",
+    );
+    return "rolled_back";
+  } finally {
+    inFlightCells.delete(cellKey);
+    onSavingEnd(cellKey);
+  }
+}
+
 const CHART_CONFIG: ChartConfig = {
   count: { label: "人数", color: "var(--ll-ink-you)" },
 };
@@ -77,11 +342,32 @@ export function TeacherGradebookView({
 
   const [gradebook, setGradebook] = useState<GradebookResponse | null>(null);
   const [loading, setLoading] = useState(false);
+  const [savingCellKey, setSavingCellKey] = useState<string | null>(null);
+  const [savingCellKeys, setSavingCellKeys] = useState<Record<string, boolean>>({});
   const [editingCell, setEditingCell] = useState<{
     studentId: string;
     assignmentId: string;
     value: string;
   } | null>(null);
+
+  const gradebookRef = useRef<GradebookResponse | null>(null);
+  const loadSeqRef = useRef(0);
+  const inFlightCellsRef = useRef<Set<string>>(new Set());
+  const pendingOptimisticCellsRef = useRef<
+    Map<string, { classId: string; studentId: string; assignmentId: string; cell: GradebookCellSnapshot }>
+  >(new Map());
+  const skipBlurCommitRef = useRef(false);
+
+  const updateGradebookState = useCallback(
+    (updater: (prev: GradebookResponse | null) => GradebookResponse | null) => {
+      setGradebook((prev) => {
+        const next = updater(prev);
+        gradebookRef.current = next;
+        return next;
+      });
+    },
+    [],
+  );
 
   // Release draft grades AlertDialog
   const [releaseDialogOpen, setReleaseDialogOpen] = useState(false);
@@ -92,21 +378,44 @@ export function TeacherGradebookView({
   const [csvPreviewCount, setCsvPreviewCount] = useState<number | null>(null);
   const [csvBusy, setCsvBusy] = useState(false);
 
-  const loadGradebook = useCallback(async (classId: string) => {
+  const loadGradebook = useCallback(async (classId: string, options?: LoadGradebookOptions) => {
     if (!classId) return;
-    setLoading(true);
+    const reqSeq = ++loadSeqRef.current;
+    const showLoading = shouldShowFullGradebookLoading(gradebookRef.current, classId, options);
+    if (showLoading) {
+      setLoading(true);
+    }
     try {
       const data = await fetchClassGradebook(classId);
-      setGradebook(data);
+      if (reqSeq !== loadSeqRef.current) return;
+      let merged = data;
+      for (const pending of pendingOptimisticCellsRef.current.values()) {
+        if (pending.classId !== classId) continue;
+        merged = applyOptimisticGradebookCellUpdate(
+          merged,
+          pending.studentId,
+          pending.assignmentId,
+          pending.cell,
+        ).nextGradebook;
+      }
+      gradebookRef.current = merged;
+      setGradebook(merged);
     } catch {
-      setGradebook(null);
+      if (reqSeq !== loadSeqRef.current) return;
+      if (!options?.silent && (!gradebookRef.current || gradebookRef.current.classId !== classId)) {
+        gradebookRef.current = null;
+        setGradebook(null);
+      }
     } finally {
-      setLoading(false);
+      if (showLoading && reqSeq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
     if (activeClass?.id) {
+      setEditingCell(null);
       void loadGradebook(activeClass.id);
     }
   }, [activeClass?.id, loadGradebook]);
@@ -142,31 +451,52 @@ export function TeacherGradebookView({
     return buckets;
   }, [gradebook]);
 
-  const commitCellEdit = async (studentId: string, assignmentId: string, raw: string) => {
-    setEditingCell(null);
-    if (!activeClass || !gradebook) return;
-    const trimmed = raw.trim().toUpperCase();
-    if (!trimmed) return;
-    if (!guardWrite("修改成绩册单元格")) return;
+  const commitCellEdit = useCallback(
+    async (studentId: string, assignmentId: string, raw: string) => {
+      setEditingCell(null);
+      if (!activeClass || !gradebookRef.current) return;
+      const trimmed = raw.trim().toUpperCase();
+      if (!trimmed) return;
+      const cellKey = makeGradebookCellKey(studentId, assignmentId);
+      if (inFlightCellsRef.current.has(cellKey)) return;
+      if (!guardWrite("修改成绩册单元格")) return;
 
-    const isExcused = trimmed === "EX";
-    const numScore = isExcused ? null : Number(trimmed);
-    if (!isExcused && (Number.isNaN(numScore) || (numScore ?? 0) < 0)) {
-      toast.error("请输入有效分数，或输入 EX 标记免考");
-      return;
-    }
-
-    try {
-      await upsertGradebookCellApi(activeClass.id, assignmentId, studentId, {
-        status: isExcused ? "excused" : "graded",
-        score: numScore,
+      await executeOptimisticGradebookCellCommit({
+        classId: activeClass.id,
+        studentId,
+        assignmentId,
+        raw,
+        inFlightCells: inFlightCellsRef.current,
+        getGradebook: () => gradebookRef.current,
+        applyGradebookUpdate: updateGradebookState,
+        onSavingStart: (key) => {
+          setSavingCellKey(key);
+          setSavingCellKeys((prev) => ({ ...prev, [key]: true }));
+        },
+        onSavingEnd: (key) => {
+          setSavingCellKey((prev) => (prev === key ? null : prev));
+          setSavingCellKeys((prev) => {
+            if (!prev[key]) return prev;
+            const next = { ...prev };
+            delete next[key];
+            return next;
+          });
+        },
+        upsertCell: upsertGradebookCellApi,
+        onSilentRefresh: (classId) => loadGradebook(classId, { silent: true }),
+        onSuccessMessage: (msg) => toast.success(msg),
+        onErrorMessage: (msg) => toast.error(msg),
+        onPendingOptimisticSet: (key, entry) => {
+          if (entry) {
+            pendingOptimisticCellsRef.current.set(key, entry);
+          } else {
+            pendingOptimisticCellsRef.current.delete(key);
+          }
+        },
       });
-      toast.success(isExcused ? "已标记免考 (EX)" : `已录入成绩：${numScore} 分`);
-      await loadGradebook(activeClass.id);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "保存成绩失败");
-    }
-  };
+    },
+    [activeClass, guardWrite, loadGradebook, updateGradebookState],
+  );
 
   const handleReleaseAllDrafts = async () => {
     if (!guardWrite("一键发布全部草稿成绩")) return;
@@ -180,7 +510,7 @@ export function TeacherGradebookView({
       }
       toast.success(`已正式发布 ${targets.length} 份作业的草稿成绩`);
       setReleaseDialogOpen(false);
-      if (activeClass?.id) await loadGradebook(activeClass.id);
+      if (activeClass?.id) await loadGradebook(activeClass.id, { silent: true });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "发布成绩失败");
     }
@@ -232,7 +562,7 @@ export function TeacherGradebookView({
       setCsvOpen(false);
       setCsvText("");
       setCsvPreviewCount(null);
-      await loadGradebook(activeClass.id);
+      await loadGradebook(activeClass.id, { silent: true });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "导入失败");
     } finally {
@@ -298,7 +628,7 @@ export function TeacherGradebookView({
           </Empty>
         ) : (
           <div className="overflow-x-auto">
-            <Table>
+            <Table data-testid="teacher-gradebook-table">
               <TableHeader>
                 <TableRow>
                   <TableHead className="sticky left-0 z-10 min-w-32 bg-paper font-bold">
@@ -328,11 +658,19 @@ export function TeacherGradebookView({
                       </TableCell>
                       {gradebook.assignments.map((asg) => {
                         const cell = stu.scores[asg.id];
+                        const cellKey = makeGradebookCellKey(stu.studentId, asg.id);
+                        const isSaving =
+                          savingCellKey === cellKey || Boolean(savingCellKeys[cellKey]);
                         const isEditing =
                           editingCell?.studentId === stu.studentId &&
                           editingCell?.assignmentId === asg.id;
                         return (
-                          <TableCell key={asg.id} className="text-center tabular-nums">
+                          <TableCell
+                            key={asg.id}
+                            data-cell-key={cellKey}
+                            data-saving={isSaving ? "true" : undefined}
+                            className="text-center tabular-nums"
+                          >
                             {isEditing ? (
                               <Input
                                 autoFocus
@@ -340,13 +678,21 @@ export function TeacherGradebookView({
                                 onChange={(e) =>
                                   setEditingCell({ ...editingCell, value: e.target.value })
                                 }
-                                onBlur={() =>
-                                  void commitCellEdit(stu.studentId, asg.id, editingCell.value)
-                                }
+                                onBlur={() => {
+                                  if (skipBlurCommitRef.current) {
+                                    skipBlurCommitRef.current = false;
+                                    return;
+                                  }
+                                  void commitCellEdit(stu.studentId, asg.id, editingCell.value);
+                                }}
                                 onKeyDown={(e) => {
                                   if (e.key === "Enter") {
+                                    e.preventDefault();
+                                    skipBlurCommitRef.current = true;
                                     void commitCellEdit(stu.studentId, asg.id, editingCell.value);
                                   } else if (e.key === "Escape") {
+                                    e.preventDefault();
+                                    skipBlurCommitRef.current = true;
                                     setEditingCell(null);
                                   }
                                 }}
@@ -355,7 +701,9 @@ export function TeacherGradebookView({
                             ) : (
                               <button
                                 type="button"
-                                onClick={() =>
+                                aria-busy={isSaving}
+                                onClick={() => {
+                                  skipBlurCommitRef.current = false;
                                   setEditingCell({
                                     studentId: stu.studentId,
                                     assignmentId: asg.id,
@@ -365,9 +713,11 @@ export function TeacherGradebookView({
                                         : cell?.score !== null && cell?.score !== undefined
                                           ? String(cell.score)
                                           : "",
-                                  })
-                                }
-                                className="inline-flex min-w-14 items-center justify-center gap-1 rounded-sm px-2 py-1 text-sm hover:bg-paper-shade"
+                                  });
+                                }}
+                                className={`inline-flex min-w-14 items-center justify-center gap-1 rounded-sm px-2 py-1 text-sm hover:bg-paper-shade ${
+                                  isSaving ? "opacity-80" : ""
+                                }`}
                               >
                                 {cell?.status === "excused" ? (
                                   <Stamp text="EX" shape="rect" ink="ink-you" w={36} h={20} seed={`ex-${stu.studentId}-${asg.id}`} />
@@ -381,6 +731,12 @@ export function TeacherGradebookView({
                                 ) : (
                                   <span className="text-ink-muted">--</span>
                                 )}
+                                {isSaving ? (
+                                  <Loader2
+                                    className="size-3 animate-spin text-ink-muted"
+                                    aria-label="单元格保存中"
+                                  />
+                                ) : null}
                               </button>
                             )}
                           </TableCell>
