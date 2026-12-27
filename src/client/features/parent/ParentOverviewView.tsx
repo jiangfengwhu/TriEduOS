@@ -57,7 +57,9 @@ import { Tally } from "@/components/ui/tally";
 import { Textarea } from "@/components/ui/textarea";
 import {
   formatParentDate,
+  handleParentAgentCardAction,
   relationshipLabel,
+  shouldRefreshOnParentActionUpdate,
   useParentSandboxWriteGuard,
   type ParentTabId,
 } from "./shared";
@@ -354,10 +356,27 @@ export function ParentOverviewView({
         key={activeChild.studentId}
         role="parent"
         sectionLabel="家校伴学手账"
+        activeTab="overview"
         contextSummary={contextSummary}
         studentId={activeChild.studentId}
         studentName={activeChild.displayName}
+        classNameLabel={activeChild.className || undefined}
+        userId={workspace?.currentUser?.id ?? null}
+        entities={[
+          {
+            type: "student",
+            id: activeChild.studentId,
+            label: activeChild.displayName,
+            ...(activeChild.className ? { sublabel: activeChild.className } : {}),
+          },
+        ]}
         usePersistentAgent
+        onCardAction={(card, action) => handleParentAgentCardAction(card, action, onNavigateTab)}
+        onActionUpdated={(action) => {
+          if (shouldRefreshOnParentActionUpdate(action)) {
+            onRefreshChildHub?.();
+          }
+        }}
       />
 
       {/* 课堂闪光点与表扬便签墙 */}

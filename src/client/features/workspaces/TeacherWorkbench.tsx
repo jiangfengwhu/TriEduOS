@@ -107,6 +107,7 @@ export function TeacherWorkbench({
   );
 
   const effectiveClassId = selectedClassId || classes[0]?.id || "";
+  const currentUserId = workspace?.currentUser?.id ?? "";
 
   return (
     <div
@@ -121,6 +122,8 @@ export function TeacherWorkbench({
             initialClasses={classes}
             selectedClassId={effectiveClassId}
             onSelectClassId={setSelectedClassId}
+            currentUserId={currentUserId}
+            onNavigateTab={handleNavigateTab}
             onRefreshWorkspace={onRefreshWorkspace}
           />
         ) : activeTab === "lesson-prep" ? (
@@ -128,6 +131,9 @@ export function TeacherWorkbench({
             classes={classes}
             selectedClassId={effectiveClassId}
             onSelectClassId={setSelectedClassId}
+            currentUserId={currentUserId}
+            onNavigateTab={handleNavigateTab}
+            onRefreshWorkspace={onRefreshWorkspace}
           />
         ) : activeTab === "assignments" ? (
           <TeacherAssignmentsView
@@ -135,6 +141,9 @@ export function TeacherWorkbench({
             initialAssignments={assignments}
             selectedClassId={effectiveClassId}
             onSelectClassId={setSelectedClassId}
+            currentUserId={currentUserId}
+            onNavigateTab={handleNavigateTab}
+            onRefreshWorkspace={onRefreshWorkspace}
             initialGradingAssignmentId={pendingGradingAssignmentId}
             onClearInitialGrading={() => setPendingGradingAssignmentId(null)}
           />
@@ -143,12 +152,18 @@ export function TeacherWorkbench({
             classes={classes}
             selectedClassId={effectiveClassId}
             onSelectClassId={setSelectedClassId}
+            currentUserId={currentUserId}
+            onNavigateTab={handleNavigateTab}
+            onRefreshWorkspace={onRefreshWorkspace}
           />
         ) : activeTab === "timetable" ? (
           <TeacherAttendanceTimetableView
             classes={classes}
             selectedClassId={effectiveClassId}
             onSelectClassId={setSelectedClassId}
+            currentUserId={currentUserId}
+            onNavigateTab={handleNavigateTab}
+            onRefreshWorkspace={onRefreshWorkspace}
           />
         ) : activeTab === "toolkit" ? (
           <TeacherClassroomToolkit
@@ -160,13 +175,15 @@ export function TeacherWorkbench({
           <TeacherMessagesView
             classes={classes}
             initialAnnouncements={announcements}
-            currentUserId={workspace?.currentUser?.id ?? ""}
+            currentUserId={currentUserId}
             selectedClassId={effectiveClassId}
             onSelectClassId={setSelectedClassId}
+            onNavigateTab={handleNavigateTab}
+            onRefreshWorkspace={onRefreshWorkspace}
           />
         ) : activeTab === "system" ? (
           <TeacherSystemSettingsView
-            userId={workspace?.currentUser?.id ?? "teacher-local"}
+            userId={currentUserId || "teacher-local"}
             userRole={workspace?.currentUser?.role ?? "teacher"}
           />
         ) : (
@@ -177,6 +194,7 @@ export function TeacherWorkbench({
             onNavigateTab={handleNavigateTab}
             onOpenGradingForAssignment={handleOpenGradingForAssignment}
             onOpenToolkitSheet={() => setToolkitSheetOpen(true)}
+            onRefreshWorkspace={onRefreshWorkspace}
           />
         )}
       </Suspense>

@@ -287,6 +287,9 @@ export function ParentWorkbench({
           parentName={workspace?.currentUser.displayName ?? "家长"}
           schoolName={workspace?.school.name ?? "三元示范学校"}
           activeTab={safeTab}
+          userId={workspace?.currentUser?.id ?? null}
+          onNavigateTab={handleNavigateTab}
+          onRefreshWorkspace={handleRefreshAll}
           onOpenLinkDialog={() => setLinkDialogOpen(true)}
         />
       ) : (

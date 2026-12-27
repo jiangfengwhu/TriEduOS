@@ -96,13 +96,24 @@ import {
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tally } from "@/components/ui/tally";
 import { Textarea } from "@/components/ui/textarea";
-import { ClassContextBar, formatShortDate, LooseleafSectionSkeleton, useSandboxWriteGuard } from "./shared";
+import {
+  ClassContextBar,
+  formatShortDate,
+  handleTeacherAgentCardAction,
+  LooseleafSectionSkeleton,
+  shouldRefreshOnAgentActionUpdate,
+  useSandboxWriteGuard,
+  type TeacherTabId,
+} from "./shared";
 
 export interface TeacherAssignmentsViewProps {
   classes: SchoolClassSummary[];
   initialAssignments: AssignmentItem[];
   selectedClassId: string;
   onSelectClassId: (classId: string) => void;
+  currentUserId?: string;
+  onNavigateTab?: (tab: TeacherTabId) => void;
+  onRefreshWorkspace?: () => void;
   initialGradingAssignmentId?: string | null;
   onClearInitialGrading?: () => void;
 }
@@ -114,6 +125,9 @@ export function TeacherAssignmentsView({
   initialAssignments,
   selectedClassId,
   onSelectClassId,
+  currentUserId,
+  onNavigateTab,
+  onRefreshWorkspace,
   initialGradingAssignmentId,
   onClearInitialGrading,
 }: TeacherAssignmentsViewProps) {
@@ -1070,11 +1084,34 @@ export function TeacherAssignmentsView({
       <InlineContextualAgentBar
         role="teacher"
         sectionLabel="作业与红笔批改"
+        activeTab="assignments"
+        classId={activeClass?.id ?? null}
+        classNameLabel={activeClass?.className}
+        userId={currentUserId || null}
+        entities={[
+          ...(activeClass
+            ? [{ type: "class" as const, id: activeClass.id, label: activeClass.className }]
+            : []),
+          ...(editingAsg
+            ? [{ type: "assignment" as const, id: editingAsg.id, label: editingAsg.titleZh }]
+            : assignments[0]
+              ? [{ type: "assignment" as const, id: assignments[0].id, label: assignments[0].titleZh }]
+              : []),
+        ]}
         contextSummary={`当前班级：${activeClass?.className ?? "全部班级"} · 共 ${assignments.length} 份作业`}
         quickPrompts={[
           "帮我出一套 5 道二次函数分层课后练习（含参考答案）",
           "把这份作业的评分量规拆分为 3 个便于学生自查的维度",
         ]}
+        onCardAction={(card, action) => handleTeacherAgentCardAction(card, action, onNavigateTab)}
+        onActionUpdated={(action) => {
+          if (shouldRefreshOnAgentActionUpdate(action)) {
+            if (activeClass?.id) {
+              void loadAssignments(activeClass.id);
+            }
+            onRefreshWorkspace?.();
+          }
+        }}
       />
 
       {/* 发布 / 编辑作业 Dialog */}

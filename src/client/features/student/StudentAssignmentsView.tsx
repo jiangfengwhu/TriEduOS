@@ -81,7 +81,10 @@ import { Textarea } from "@/components/ui/textarea";
 import {
   formatSecondsClock,
   formatShortDate,
+  handleStudentAgentCardAction,
+  shouldRefreshOnStudentActionUpdate,
   useStudentSandboxWriteGuard,
+  type StudentTabId,
 } from "./shared";
 
 export interface ExamCountdownBadgeProps {
@@ -178,9 +181,13 @@ export const ExamCountdownBadge = memo(function ExamCountdownBadge({
 
 export interface StudentAssignmentsViewProps {
   assignments: StudentAssignmentDetail[];
+  userId?: string | null;
+  studentId?: string | null;
+  studentName?: string | null;
   initialAssignmentId?: string | null;
   onClearInitialAssignment?: () => void;
   onRefreshHub?: () => void;
+  onNavigateTab?: (tab: StudentTabId) => void;
   onNavigateMistakes?: () => void;
 }
 
@@ -244,9 +251,13 @@ function isSingleChoiceQuestion(q: AssignmentQuestion): boolean {
 
 export function StudentAssignmentsView({
   assignments,
+  userId = null,
+  studentId = null,
+  studentName = null,
   initialAssignmentId,
   onClearInitialAssignment,
   onRefreshHub,
+  onNavigateTab,
   onNavigateMistakes,
 }: StudentAssignmentsViewProps) {
   const { isSandbox, guardWrite } = useStudentSandboxWriteGuard();
@@ -663,8 +674,30 @@ export function StudentAssignmentsView({
           <InlineContextualAgentBar
             role="student"
             sectionLabel={`作业辅导 · ${activeAssignment.titleZh}`}
+            activeTab="assignments"
+            userId={userId}
+            studentId={studentId ?? userId}
+            studentName={studentName}
+            classId={activeAssignment.classId || null}
+            classNameLabel={activeAssignment.className}
+            entities={[
+              {
+                type: "assignment",
+                id: activeAssignment.id,
+                label: activeAssignment.titleZh,
+                sublabel: activeAssignment.className,
+              },
+            ]}
             contextSummary={`${activeAssignment.className} · 满分 ${activeAssignment.maxScore} 分 · 状态 ${statusStamp.labelZh}`}
             defaultExpanded={false}
+            onCardAction={(card, action) =>
+              handleStudentAgentCardAction(card, action, onNavigateTab)
+            }
+            onActionUpdated={(action) => {
+              if (shouldRefreshOnStudentActionUpdate(action)) {
+                onRefreshHub?.();
+              }
+            }}
           />
         )}
 
@@ -1191,8 +1224,24 @@ export function StudentAssignmentsView({
       <InlineContextualAgentBar
         role="student"
         sectionLabel="作业目录"
+        activeTab="assignments"
+        userId={userId}
+        studentId={studentId ?? userId}
+        studentName={studentName}
+        entities={assignments.slice(0, 3).map((a) => ({
+          type: "assignment",
+          id: a.id,
+          label: a.titleZh,
+          sublabel: a.className,
+        }))}
         contextSummary={`当前共 ${assignments.length} 份作业，筛选「${filter}」`}
         defaultExpanded={false}
+        onCardAction={(card, action) => handleStudentAgentCardAction(card, action, onNavigateTab)}
+        onActionUpdated={(action) => {
+          if (shouldRefreshOnStudentActionUpdate(action)) {
+            onRefreshHub?.();
+          }
+        }}
       />
     </div>
   );

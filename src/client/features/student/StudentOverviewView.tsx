@@ -44,7 +44,9 @@ import {
 import { Tally } from "@/components/ui/tally";
 import {
   formatShortDate,
+  handleStudentAgentCardAction,
   masteryBandLabel,
+  shouldRefreshOnStudentActionUpdate,
   useStudentSandboxWriteGuard,
   type StudentTabId,
   type TutorLaunchContext,
@@ -657,7 +659,32 @@ export function StudentOverviewView({
       <InlineContextualAgentBar
         role="student"
         sectionLabel="学生自习本"
+        activeTab="overview"
+        userId={workspace?.currentUser?.id ?? null}
+        studentId={workspace?.currentUser?.id ?? null}
+        studentName={studentName}
+        classId={hub?.enrolledClasses?.[0]?.id ?? workspace?.currentUser?.classId ?? null}
+        classNameLabel={className}
+        entities={[
+          ...(pendingAssignments[0]
+            ? [
+                {
+                  type: "assignment" as const,
+                  id: pendingAssignments[0].id,
+                  label: pendingAssignments[0].titleZh,
+                },
+              ]
+            : []),
+        ]}
         contextSummary={contextSummary}
+        onCardAction={(card, action) =>
+          handleStudentAgentCardAction(card, action, onNavigateTab, onOpenAssignment)
+        }
+        onActionUpdated={(action) => {
+          if (shouldRefreshOnStudentActionUpdate(action)) {
+            onRefreshHub?.();
+          }
+        }}
       />
     </div>
   );
