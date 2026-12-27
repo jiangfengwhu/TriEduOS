@@ -276,6 +276,48 @@ func mapAISecurityError(err error) error {
 	return err
 }
 
+// resolveSSEStreamError maps streaming errors to standard business error codes
+// (e.g. BYOK_REQUIRED, AI_DAILY_QUOTA_EXCEEDED, QUOTA_EXCEEDED, EXAM_IN_PROGRESS_AI_LOCKED,
+// EXAM_LOCKED) and sanitizes any leaked caller API key before emitting SSE `event: error`.
+func resolveSSEStreamError(err error, apiKey string) (string, string) {
+	if err == nil {
+		return "AI_ERROR", ""
+	}
+	rawMsg := ai.SanitizeSecret(err.Error(), apiKey)
+
+	if appErr, ok := errors.AsType[*apierror.AppError](err); ok && appErr != nil {
+		code := strings.TrimSpace(appErr.Code)
+		msg := ai.SanitizeSecret(strings.TrimSpace(appErr.Message), apiKey)
+		if msg == "" {
+			msg = rawMsg
+		}
+		if code != "" {
+			return code, msg
+		}
+	}
+
+	switch {
+	case errors.Is(err, ai.ErrBYOKRequired):
+		return "BYOK_REQUIRED", "当前学校或角色今日平台 AI Token 配额已用尽，请明日再试或在设置中配置自有 API Key（BYOK）。"
+	case strings.Contains(rawMsg, "BYOK_REQUIRED"):
+		return "BYOK_REQUIRED", rawMsg
+	case strings.Contains(rawMsg, service.ErrCodeExamInProgressAILocked):
+		return service.ErrCodeExamInProgressAILocked, rawMsg
+	case strings.Contains(rawMsg, "EXAM_LOCKED"):
+		return "EXAM_LOCKED", rawMsg
+	case strings.Contains(rawMsg, ai.ErrCodeBYOKRequired):
+		return ai.ErrCodeBYOKRequired, rawMsg
+	case strings.Contains(rawMsg, "QUOTA_EXCEEDED"):
+		return "QUOTA_EXCEEDED", rawMsg
+	case errors.Is(err, ai.ErrCustomEndpointRequiresAPIKey) || strings.Contains(rawMsg, ai.ErrCodeCustomEndpointRequiresAPIKey):
+		return ai.ErrCodeCustomEndpointRequiresAPIKey, "Custom baseUrl requires an explicit apiKey"
+	case errors.Is(err, ai.ErrInvalidBaseURL) || strings.Contains(rawMsg, ai.ErrCodeInvalidBaseURL):
+		return ai.ErrCodeInvalidBaseURL, "Invalid or restricted baseUrl"
+	default:
+		return "AI_ERROR", rawMsg
+	}
+}
+
 func (h *AIHandler) RegisterRoutes(api *gin.RouterGroup) {
 	requireAuth := h.authenticator.RequireAuth()
 	quotaRoles := h.authenticator.RequireAuth("teacher", "student", "parent", "admin")
@@ -734,15 +776,7 @@ func (h *AIHandler) chat(c *gin.Context) {
 			sse.send("delta", gin.H{"delta": delta})
 		})
 		if err != nil {
-			errCode := "AI_ERROR"
-			errMsg := ai.SanitizeSecret(err.Error(), in.APIKey)
-			if strings.Contains(errMsg, ai.ErrCodeCustomEndpointRequiresAPIKey) {
-				errCode = ai.ErrCodeCustomEndpointRequiresAPIKey
-				errMsg = "Custom baseUrl requires an explicit apiKey"
-			} else if strings.Contains(errMsg, ai.ErrCodeInvalidBaseURL) {
-				errCode = ai.ErrCodeInvalidBaseURL
-				errMsg = "Invalid or restricted baseUrl"
-			}
+			errCode, errMsg := resolveSSEStreamError(err, in.APIKey)
 			reqID, safeMsg := h.reportSSEError(c, "ai_chat_stream_error", errCode, errMsg, map[string]any{
 				"provider": strings.TrimSpace(string(in.Provider)),
 				"model":    strings.TrimSpace(in.Model),
@@ -789,15 +823,7 @@ func (h *AIHandler) inlinePolish(c *gin.Context) {
 			sse.send("delta", gin.H{"delta": delta})
 		})
 		if err != nil {
-			errCode := "AI_ERROR"
-			errMsg := ai.SanitizeSecret(err.Error(), in.APIKey)
-			if strings.Contains(errMsg, ai.ErrCodeCustomEndpointRequiresAPIKey) {
-				errCode = ai.ErrCodeCustomEndpointRequiresAPIKey
-				errMsg = "Custom baseUrl requires an explicit apiKey"
-			} else if strings.Contains(errMsg, ai.ErrCodeInvalidBaseURL) {
-				errCode = ai.ErrCodeInvalidBaseURL
-				errMsg = "Invalid or restricted baseUrl"
-			}
+			errCode, errMsg := resolveSSEStreamError(err, in.APIKey)
 			reqID, safeMsg := h.reportSSEError(c, "ai_inline_polish_stream_error", errCode, errMsg, map[string]any{
 				"provider": strings.TrimSpace(string(in.Provider)),
 				"model":    strings.TrimSpace(in.Model),
@@ -1049,18 +1075,18 @@ func (h *AIHandler) sendTutorMessage(c *gin.Context) {
 			sse.send("delta", gin.H{"delta": delta})
 		})
 		if err != nil {
-			errMsg := ai.SanitizeSecret(err.Error(), in.APIKey)
+			errCode, errMsg := resolveSSEStreamError(err, in.APIKey)
 			partialSaved := false
 			if interrupted, ok := errors.AsType[*service.TutorStreamInterruptedError](err); ok && interrupted != nil && interrupted.PartialSaved {
 				partialSaved = true
 			}
-			reqID, safeMsg := h.reportSSEError(c, "ai_tutor_stream_error", "AI_ERROR", errMsg, map[string]any{
+			reqID, safeMsg := h.reportSSEError(c, "ai_tutor_stream_error", errCode, errMsg, map[string]any{
 				"provider":      strings.TrimSpace(string(in.Provider)),
 				"model":         strings.TrimSpace(in.Model),
 				"partial_saved": partialSaved,
 			})
 			errPayload := gin.H{
-				"code":      "AI_ERROR",
+				"code":      errCode,
 				"message":   safeMsg,
 				"requestId": reqID,
 			}
