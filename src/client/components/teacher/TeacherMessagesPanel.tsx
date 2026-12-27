@@ -688,7 +688,7 @@ export function TeacherMessagesPanel({
                 <span>{locale === "en" ? "Unread Only" : "仅看未读"}</span>
                 {unreadThreadCount > 0 && (
                   <span
-                    className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
+                    className={`rounded-full px-1.5 py-0.5 text-xs font-bold tabular-nums ${
                       unreadOnly
                         ? "bg-slate-950/25 text-white"
                         : "bg-[var(--badge-unread-bg)] text-[var(--badge-unread-ink)]"
@@ -698,7 +698,7 @@ export function TeacherMessagesPanel({
                   </span>
                 )}
               </button>
-              <span className="text-[11px] text-[var(--ink-muted)] tabular-nums">
+              <span className="text-xs text-[var(--ink-muted)] tabular-nums">
                 {locale === "en"
                   ? `${filteredContacts.length} thread(s)`
                   : `共 ${filteredContacts.length} 个会话`}
@@ -741,7 +741,7 @@ export function TeacherMessagesPanel({
                           <p className="truncate text-sm font-semibold text-[var(--ink-primary)]">
                             {pick(contact.parentName, contact.parentNameEn)}
                           </p>
-                          <p className="truncate text-[11px] text-[var(--ink-secondary)]">
+                          <p className="truncate text-xs text-[var(--ink-secondary)]">
                             {t.teacher.messagesStudentLabel}:{" "}
                             {pick(contact.studentName, contact.studentNameEn)} (
                             {relationshipLabel(contact.relationship)})
@@ -749,12 +749,12 @@ export function TeacherMessagesPanel({
                         </div>
                       </div>
                       {contact.unreadCount > 0 && (
-                        <span className="shrink-0 rounded-full bg-[var(--badge-unread-bg)] px-2 py-0.5 text-[10px] font-bold text-[var(--badge-unread-ink)] tabular-nums">
+                        <span className="shrink-0 rounded-full bg-[var(--badge-unread-bg)] px-2 py-0.5 text-xs font-bold text-[var(--badge-unread-ink)] tabular-nums">
                           {contact.unreadCount} {t.teacher.messagesUnreadBadge}
                         </span>
                       )}
                     </div>
-                    <p className="mt-1 truncate text-[11px] text-[var(--role-soft-ink)]">
+                    <p className="mt-1 truncate text-xs text-[var(--role-soft-ink)]">
                       {pick(contact.className, contact.classNameEn)}
                     </p>
                     {contact.lastMessagePreview && (
@@ -805,7 +805,7 @@ export function TeacherMessagesPanel({
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
-                  <span className="hidden text-[11px] text-[var(--ink-muted)] sm:inline">
+                  <span className="hidden text-xs text-[var(--ink-muted)] sm:inline">
                     {activeContact.parentEmail}
                   </span>
                 </div>
@@ -881,7 +881,7 @@ export function TeacherMessagesPanel({
                     setBatchPreviewKey((prev) => prev ?? allKeys[0] ?? null);
                     resetBatchDraftIdempotency();
                   }}
-                  className="text-[11px] font-medium text-[var(--role-primary)] hover:underline"
+                  className="text-xs font-medium text-[var(--role-primary)] hover:underline"
                 >
                   {locale === "en" ? "Select all" : "全选"}
                 </button>
@@ -893,7 +893,7 @@ export function TeacherMessagesPanel({
                     setBatchPreviewKey(null);
                     resetBatchDraftIdempotency();
                   }}
-                  className="text-[11px] font-medium text-[var(--ink-muted)] hover:underline"
+                  className="text-xs font-medium text-[var(--ink-muted)] hover:underline"
                 >
                   {locale === "en" ? "Clear" : "清空"}
                 </button>
@@ -926,13 +926,13 @@ export function TeacherMessagesPanel({
                         <span className="truncate font-medium text-[var(--ink-primary)]">
                           {pick(c.parentName, c.parentNameEn)}
                         </span>
-                        <span className="truncate text-[11px] text-[var(--ink-muted)]">
+                        <span className="truncate text-xs text-[var(--ink-muted)]">
                           ({pick(c.studentName, c.studentNameEn)} · {pick(c.className, c.classNameEn)})
                         </span>
                       </span>
                       {res && (
                         <span
-                          className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                          className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-semibold ${
                             res.status === "sent"
                               ? "bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
                               : res.status === "failed"
@@ -957,7 +957,7 @@ export function TeacherMessagesPanel({
                     {res?.status === "failed" && res.error && (
                       <p
                         data-testid={`batch-item-error-${k}`}
-                        className="mt-1 pl-5 text-[11px] text-[var(--tone-danger-ink)]"
+                        className="mt-1 pl-5 text-xs text-[var(--tone-danger-ink)]"
                       >
                         {locale === "en" ? "Reason: " : "失败原因："}
                         {res.error}
@@ -972,7 +972,7 @@ export function TeacherMessagesPanel({
           {/* Quick Templates & Variable Insertion Tags */}
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[11px] font-medium text-[var(--ink-muted)]">
+              <span className="text-xs font-medium text-[var(--ink-muted)]">
                 {locale === "en" ? "Quick Template:" : "快捷模板:"}
               </span>
               {TEACHER_REPLY_TEMPLATES.map((tpl) => (
@@ -987,7 +987,7 @@ export function TeacherMessagesPanel({
                     setBatchBody(built.body);
                     resetBatchDraftIdempotency();
                   }}
-                  className="rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--role-soft-ink)] transition hover:opacity-90"
+                  className="rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-0.5 text-xs font-medium text-[var(--role-soft-ink)] transition hover:opacity-90"
                 >
                   {locale === "en" ? tpl.labelEn : tpl.labelZh}
                 </button>
@@ -995,7 +995,7 @@ export function TeacherMessagesPanel({
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[11px] font-medium text-[var(--ink-muted)]">
+              <span className="text-xs font-medium text-[var(--ink-muted)]">
                 {locale === "en" ? "Insert Variable:" : "插入个性化变量:"}
               </span>
               {BATCH_MESSAGE_VARIABLES.map((v) => (
@@ -1005,7 +1005,7 @@ export function TeacherMessagesPanel({
                   data-testid={`batch-var-${v.token.replace(/[{}]/g, "")}`}
                   disabled={batchSending}
                   onClick={() => handleInsertBatchVariable(v.token)}
-                  className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-0.5 font-mono text-[11px] text-[var(--ink-primary)] transition hover:bg-[var(--surface-hover)]"
+                  className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-0.5 font-mono text-xs text-[var(--ink-primary)] transition hover:bg-[var(--surface-hover)]"
                 >
                   {v.token} · {locale === "en" ? v.labelEn : v.labelZh}
                 </button>
@@ -1071,7 +1071,7 @@ export function TeacherMessagesPanel({
                   data-testid="batch-preview-select"
                   value={contactKey(batchPreviewContact)}
                   onChange={(e) => setBatchPreviewKey(e.target.value)}
-                  className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-[11px] font-medium text-[var(--ink-primary)]"
+                  className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-xs font-medium text-[var(--ink-primary)]"
                 >
                   {batchSelectedContacts.map((c) => {
                     const k = contactKey(c);
@@ -1129,7 +1129,7 @@ export function TeacherMessagesPanel({
                 </span>
               </div>
               {batchSummary.idempotentReplay && (
-                <span className="rounded-full border border-current/30 px-2 py-0.5 text-[10px] font-semibold">
+                <span className="rounded-full border border-current/30 px-2 py-0.5 text-xs font-semibold">
                   {locale === "en" ? "Idempotent Replay" : "幂等回放（未重复发送）"}
                 </span>
               )}

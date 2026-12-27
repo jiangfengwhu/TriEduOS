@@ -439,7 +439,7 @@ export function InlineContextualAgentBar({
                   type="button"
                   data-testid={`${testId}-apply`}
                   onClick={handleApplyOutput}
-                  className="inline-flex items-center gap-1 rounded-lg bg-[var(--role-primary)] px-2.5 py-1 text-[11px] font-semibold text-[var(--role-primary-ink)] transition hover:bg-[var(--role-primary-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                  className="inline-flex items-center gap-1 rounded-lg bg-[var(--role-primary)] px-2.5 py-1 text-xs font-semibold text-[var(--role-primary-ink)] transition hover:bg-[var(--role-primary-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                 >
                   <Check className="h-3 w-3" aria-hidden="true" />
                   <span>
@@ -457,7 +457,7 @@ export function InlineContextualAgentBar({
                   type="button"
                   data-testid={`${testId}-copy`}
                   onClick={() => void handleCopyOutput()}
-                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                 >
                   {copied ? (
                     <Check className="h-3 w-3 text-[var(--tone-success-ink)]" />
@@ -480,7 +480,7 @@ export function InlineContextualAgentBar({
                 <button
                   type="button"
                   onClick={() => void agentActions?.retryRun(activeRun.id)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                 >
                   <RotateCcw className="h-3 w-3" />
                   <span>{isEn ? "Retry" : "重试"}</span>
@@ -494,7 +494,7 @@ export function InlineContextualAgentBar({
                 setExpanded(false);
                 setActiveActionId(null);
               }}
-              className="text-[11px] font-medium text-[var(--ink-muted)] transition hover:text-[var(--ink-primary)]"
+              className="text-xs font-medium text-[var(--ink-muted)] transition hover:text-[var(--ink-primary)]"
             >
               {isEn ? "Hide" : "收起"}
             </button>
@@ -590,7 +590,7 @@ export function InlineContextualAgentBar({
               {socraticGuardrail && (
                 <span
                   data-testid={`${testId}-socratic-badge`}
-                  className="inline-flex items-center gap-1 rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-0.5 text-[10px] font-medium text-[var(--role-soft-ink)]"
+                  className="inline-flex items-center gap-1 rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-0.5 text-xs font-medium text-[var(--role-soft-ink)]"
                 >
                   <ShieldCheck className="h-2.5 w-2.5" aria-hidden="true" />
                   {isEn ? "Socratic Hints Only" : "苏格拉底引导 · 不直接给答案"}
@@ -598,7 +598,7 @@ export function InlineContextualAgentBar({
               )}
             </div>
             {expanded && subtitle && (
-              <p className="mt-0.5 truncate text-[11px] text-[var(--ink-muted)]">{subtitle}</p>
+              <p className="mt-0.5 truncate text-xs text-[var(--ink-muted)]">{subtitle}</p>
             )}
           </div>
         </div>
@@ -622,7 +622,7 @@ export function InlineContextualAgentBar({
                     disabled={isRunning && !isSelected}
                     title={act.description ?? act.label}
                     onClick={() => void executePrompt(act.prompt, act.id)}
-                    className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-left text-[11px] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:cursor-not-allowed disabled:opacity-60 ${
+                    className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-left text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:cursor-not-allowed disabled:opacity-60 ${
                       isActiveChip
                         ? "border-[var(--role-primary)] bg-[var(--role-primary)] text-[var(--role-primary-ink)]"
                         : "border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] hover:text-[var(--role-soft-ink)]"
@@ -654,10 +654,10 @@ export function InlineContextualAgentBar({
                 return next;
               });
             }}
-            className="inline-flex items-center gap-1 rounded-full border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)] transition hover:border-[var(--role-border)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+            className="inline-flex items-center gap-1 rounded-full border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-0.5 text-xs font-medium text-[var(--ink-secondary)] transition hover:border-[var(--role-border)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
           >
             <span>{isEn ? "Ask AI" : "追问"}</span>
-            <kbd className="hidden font-mono text-[10px] text-[var(--ink-muted)] sm:inline">⌘J</kbd>
+            <kbd className="hidden font-mono text-xs text-[var(--ink-muted)] sm:inline">⌘J</kbd>
           </button>
 
           {(hasTriggeredLocally || composerOpen) && (

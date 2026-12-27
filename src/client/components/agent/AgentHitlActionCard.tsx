@@ -456,7 +456,7 @@ export function AgentHitlActionCard({
       case "pending":
         return (
           <span
-            className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold ${
+            className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-bold ${
               isHighRisk
                 ? "border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)]"
                 : "border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]"
@@ -469,28 +469,28 @@ export function AgentHitlActionCard({
       case "executed":
       case "confirmed":
         return (
-          <span className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-2 py-0.5 text-[10px] font-bold text-[var(--tone-success-ink)]">
+          <span className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-2 py-0.5 text-xs font-bold text-[var(--tone-success-ink)]">
             <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
             {t.agent.hitlStatusExecuted}
           </span>
         );
       case "rejected":
         return (
-          <span className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-neutral-border)] bg-[var(--tone-neutral-bg)] px-2 py-0.5 text-[10px] font-bold text-[var(--tone-neutral-ink)]">
+          <span className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-neutral-border)] bg-[var(--tone-neutral-bg)] px-2 py-0.5 text-xs font-bold text-[var(--tone-neutral-ink)]">
             <XCircle className="h-3 w-3" aria-hidden="true" />
             {t.agent.hitlStatusRejected}
           </span>
         );
       case "expired":
         return (
-          <span className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-neutral-border)] bg-[var(--tone-neutral-bg)] px-2 py-0.5 text-[10px] font-bold text-[var(--ink-muted)]">
+          <span className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-neutral-border)] bg-[var(--tone-neutral-bg)] px-2 py-0.5 text-xs font-bold text-[var(--ink-muted)]">
             <AlertTriangle className="h-3 w-3" aria-hidden="true" />
             {t.agent.hitlStatusExpired}
           </span>
         );
       default:
         return (
-          <span className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-2 py-0.5 text-[10px] font-bold text-[var(--tone-danger-ink)]">
+          <span className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-2 py-0.5 text-xs font-bold text-[var(--tone-danger-ink)]">
             <AlertTriangle className="h-3 w-3" aria-hidden="true" />
             {t.agent.hitlStatusFailed}
           </span>
@@ -519,14 +519,14 @@ export function AgentHitlActionCard({
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
           <p className="text-xs font-bold text-[var(--ink-primary)]">{action.title}</p>
-          <p className="mt-0.5 text-[11px] text-[var(--ink-secondary)]">{action.summary}</p>
+          <p className="mt-0.5 text-xs text-[var(--ink-secondary)]">{action.summary}</p>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           {isPending && remainingMs !== null && (
             <span
               data-testid={`hitl-countdown-${action.id}`}
               data-expiring-soon={isExpiringSoon ? "true" : "false"}
-              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold tabular-nums ${
+              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-semibold tabular-nums ${
                 isExpiringSoon
                   ? "border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)]"
                   : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)]"
@@ -547,7 +547,7 @@ export function AgentHitlActionCard({
       {/* Impact Summary */}
       {action.impactSummary && (
         <div
-          className={`mt-2.5 rounded-xl border px-3 py-2 text-[11px] leading-relaxed text-[var(--ink-secondary)] ${
+          className={`mt-2.5 rounded-xl border px-3 py-2 text-xs leading-relaxed text-[var(--ink-secondary)] ${
             isHighRisk
               ? "border-[var(--tone-danger-border)] bg-[var(--surface-card)]"
               : "border-[var(--tone-warning-border)] bg-[var(--surface-card)]"
@@ -567,7 +567,7 @@ export function AgentHitlActionCard({
       {/* Locked Read-Only Target Parameters (Human-Readable) */}
       {readonlyEntries.length > 0 && (
         <div className="mt-2.5">
-          <p className="mb-1 text-[10px] font-semibold tracking-wide text-[var(--ink-muted)] uppercase">
+          <p className="mb-1 text-xs font-semibold text-[var(--ink-muted)]">
             {t.agent.hitlReadonlyTargetLabel}
           </p>
           <div className="flex flex-wrap gap-1.5">
@@ -577,7 +577,7 @@ export function AgentHitlActionCard({
               return (
                 <span
                   key={key}
-                  className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-0.5 text-[11px] text-[var(--ink-secondary)]"
+                  className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-0.5 text-xs text-[var(--ink-secondary)]"
                 >
                   <span className="text-[var(--ink-muted)]">{label}：</span>
                   <span className="font-medium text-[var(--ink-primary)]">
@@ -593,7 +593,7 @@ export function AgentHitlActionCard({
       {/* Editable Whitelisted Parameters (Structured Semantic Controls) */}
       {editableFields.length > 0 && (
         <div className="mt-3 space-y-2.5">
-          <p className="text-[11px] font-semibold text-[var(--ink-secondary)]">
+          <p className="text-xs font-semibold text-[var(--ink-secondary)]">
             {t.agent.hitlEditableParamsLabel}
           </p>
           <div className="space-y-2.5">
@@ -612,7 +612,7 @@ export function AgentHitlActionCard({
                     htmlFor={inputId}
                     className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-3 py-2"
                   >
-                    <span className="text-[11px] font-medium text-[var(--ink-primary)]">
+                    <span className="text-xs font-medium text-[var(--ink-primary)]">
                       {displayLabel}
                     </span>
                     <input
@@ -634,7 +634,7 @@ export function AgentHitlActionCard({
                 const currentVal = String(val ?? "");
                 return (
                   <div key={field.name}>
-                    <span className="mb-1 block text-[11px] font-medium text-[var(--ink-secondary)]">
+                    <span className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">
                       {displayLabel}
                       {field.required && (
                         <span className="ml-0.5 text-[var(--tone-danger-ink)]">*</span>
@@ -661,7 +661,7 @@ export function AgentHitlActionCard({
                             onClick={() =>
                               setDraftValues((prev) => ({ ...prev, [field.name]: optStr }))
                             }
-                            className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:cursor-not-allowed disabled:opacity-60 ${
+                            className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:cursor-not-allowed disabled:opacity-60 ${
                               selected
                                 ? "border-[var(--role-primary)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
                                 : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
@@ -681,7 +681,7 @@ export function AgentHitlActionCard({
                   <div key={field.name}>
                     <label
                       htmlFor={inputId}
-                      className="mb-1 block text-[11px] font-medium text-[var(--ink-secondary)]"
+                      className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]"
                     >
                       {displayLabel}
                       {field.required && (
@@ -721,13 +721,13 @@ export function AgentHitlActionCard({
                     className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-2.5"
                   >
                     <div className="mb-1.5 flex items-center justify-between gap-2">
-                      <span className="text-[11px] font-medium text-[var(--ink-secondary)]">
+                      <span className="text-xs font-medium text-[var(--ink-secondary)]">
                         {displayLabel}
                         {field.required && (
                           <span className="ml-0.5 text-[var(--tone-danger-ink)]">*</span>
                         )}
                       </span>
-                      <span className="rounded-full bg-[var(--surface-muted)] px-2 py-0.5 text-[10px] font-medium text-[var(--ink-muted)] tabular-nums">
+                      <span className="rounded-full bg-[var(--surface-muted)] px-2 py-0.5 text-xs font-medium text-[var(--ink-muted)] tabular-nums">
                         {isEn ? `${items.length} items` : `${items.length} 项`}
                       </span>
                     </div>
@@ -760,7 +760,7 @@ export function AgentHitlActionCard({
                         ))}
                       </div>
                     ) : (
-                      <p className="text-[11px] text-[var(--ink-muted)]">
+                      <p className="text-xs text-[var(--ink-muted)]">
                         {isEn ? "No items yet." : "暂无条目，可在下方新增。"}
                       </p>
                     )}
@@ -793,7 +793,7 @@ export function AgentHitlActionCard({
                           data-testid={`hitl-tag-add-btn-${field.name}`}
                           disabled={disabledAll || !addInput.trim()}
                           onClick={() => addTagItem(field.name)}
-                          className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-[var(--surface-border)] bg-[var(--role-soft)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:opacity-50"
+                          className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-[var(--surface-border)] bg-[var(--role-soft)] px-2.5 py-1.5 text-xs font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:opacity-50"
                         >
                           <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                           <span>{isEn ? "Add" : "添加"}</span>
@@ -813,13 +813,13 @@ export function AgentHitlActionCard({
                     className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-2.5"
                   >
                     <div className="mb-2 flex items-center justify-between gap-2">
-                      <span className="text-[11px] font-medium text-[var(--ink-secondary)]">
+                      <span className="text-xs font-medium text-[var(--ink-secondary)]">
                         {displayLabel}
                         {field.required && (
                           <span className="ml-0.5 text-[var(--tone-danger-ink)]">*</span>
                         )}
                       </span>
-                      <span className="rounded-full bg-[var(--surface-muted)] px-2 py-0.5 text-[10px] font-medium text-[var(--ink-muted)] tabular-nums">
+                      <span className="rounded-full bg-[var(--surface-muted)] px-2 py-0.5 text-xs font-medium text-[var(--ink-muted)] tabular-nums">
                         {isEn ? `${rows.length} students` : `${rows.length} 人`}
                       </span>
                     </div>
@@ -898,7 +898,7 @@ export function AgentHitlActionCard({
                         data-testid={`hitl-attendance-add-btn-${field.name}`}
                         disabled={disabledAll}
                         onClick={() => addAttendanceRow(field.name)}
-                        className="mt-2 inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--role-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:opacity-50"
+                        className="mt-2 inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--role-soft)] px-2.5 py-1 text-xs font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:opacity-50"
                       >
                         <Plus className="h-3 w-3" aria-hidden="true" />
                         <span>{isEn ? "Add Student Record" : "新增学生考勤行"}</span>
@@ -919,7 +919,7 @@ export function AgentHitlActionCard({
                     className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-2.5"
                   >
                     <div className="mb-2 flex items-center justify-between gap-2">
-                      <span className="text-[11px] font-medium text-[var(--ink-secondary)]">
+                      <span className="text-xs font-medium text-[var(--ink-secondary)]">
                         {displayLabel}
                         {field.required && (
                           <span className="ml-0.5 text-[var(--tone-danger-ink)]">*</span>
@@ -928,7 +928,7 @@ export function AgentHitlActionCard({
                       <span
                         data-testid={`hitl-weights-total-${field.name}`}
                         data-weights-balanced={isBalanced ? "true" : "false"}
-                        className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold tabular-nums ${
+                        className={`rounded-full border px-2 py-0.5 text-xs font-semibold tabular-nums ${
                           isBalanced
                             ? "border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
                             : "border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)]"
@@ -979,7 +979,7 @@ export function AgentHitlActionCard({
                                 }
                                 className={`${INPUT_BASE_CLASS} pr-6 text-right tabular-nums`}
                               />
-                              <span className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 text-[11px] text-[var(--ink-muted)]">
+                              <span className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 text-xs text-[var(--ink-muted)]">
                                 %
                               </span>
                             </div>
@@ -998,7 +998,7 @@ export function AgentHitlActionCard({
                         ))}
                       </div>
                     ) : (
-                      <p className="text-[11px] text-[var(--ink-muted)]">
+                      <p className="text-xs text-[var(--ink-muted)]">
                         {isEn ? "No weight categories yet." : "暂无权重分类，请点击下方新增。"}
                       </p>
                     )}
@@ -1009,7 +1009,7 @@ export function AgentHitlActionCard({
                         data-testid={`hitl-weights-add-btn-${field.name}`}
                         disabled={disabledAll}
                         onClick={() => addGradebookWeightRow(field.name)}
-                        className="mt-2 inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--role-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:opacity-50"
+                        className="mt-2 inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--role-soft)] px-2.5 py-1 text-xs font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:opacity-50"
                       >
                         <Plus className="h-3 w-3" aria-hidden="true" />
                         <span>{isEn ? "Add Category" : "新增权重分类"}</span>
@@ -1024,7 +1024,7 @@ export function AgentHitlActionCard({
                   <div key={field.name}>
                     <label
                       htmlFor={inputId}
-                      className="mb-1 block text-[11px] font-medium text-[var(--ink-secondary)]"
+                      className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]"
                     >
                       {displayLabel}
                       {field.required && (
@@ -1051,7 +1051,7 @@ export function AgentHitlActionCard({
                   <div key={field.name}>
                     <label
                       htmlFor={inputId}
-                      className="mb-1 block text-[11px] font-medium text-[var(--ink-secondary)]"
+                      className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]"
                     >
                       {displayLabel}
                       {field.required && (
@@ -1082,7 +1082,7 @@ export function AgentHitlActionCard({
                     <div className="mb-1 flex items-center justify-between gap-2">
                       <label
                         htmlFor={inputId}
-                        className="text-[11px] font-medium text-[var(--ink-secondary)]"
+                        className="text-xs font-medium text-[var(--ink-secondary)]"
                       >
                         {displayLabel}
                         {field.required && (
@@ -1090,7 +1090,7 @@ export function AgentHitlActionCard({
                         )}
                       </label>
                       {(field.min !== undefined || field.max !== undefined) && (
-                        <span className="text-[10px] text-[var(--ink-muted)] tabular-nums">
+                        <span className="text-xs text-[var(--ink-muted)] tabular-nums">
                           {field.min ?? "—"} ~ {field.max ?? "—"}
                         </span>
                       )}
@@ -1120,7 +1120,7 @@ export function AgentHitlActionCard({
                 <div key={field.name}>
                   <label
                     htmlFor={inputId}
-                    className="mb-1 block text-[11px] font-medium text-[var(--ink-secondary)]"
+                    className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]"
                   >
                     {displayLabel}
                     {field.required && (
@@ -1163,10 +1163,10 @@ export function AgentHitlActionCard({
 
       {/* Collapsible Advanced JSON Preview */}
       <details className="mt-2.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)]/80 px-2.5 py-1.5">
-        <summary className="cursor-pointer text-[10px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]">
+        <summary className="cursor-pointer text-xs font-medium text-[var(--ink-muted)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]">
           {t.agent.hitlTechnicalDetails}
         </summary>
-        <pre className="mt-1.5 max-h-36 overflow-auto rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] p-2 font-mono text-[10px] leading-relaxed text-[var(--ink-primary)]">
+        <pre className="mt-1.5 max-h-36 overflow-auto rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] p-2 font-mono text-xs leading-relaxed text-[var(--ink-primary)]">
           {JSON.stringify(action.paramsSnapshot, null, 2)}
         </pre>
       </details>
@@ -1175,7 +1175,7 @@ export function AgentHitlActionCard({
         <p
           role="status"
           data-testid={`hitl-prefill-notice-${action.id}`}
-          className="mt-2 rounded-lg border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--tone-info-ink)]"
+          className="mt-2 rounded-lg border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] px-2.5 py-1.5 text-xs font-medium text-[var(--tone-info-ink)]"
         >
           {prefillNotice}
         </p>
@@ -1184,7 +1184,7 @@ export function AgentHitlActionCard({
       {validationError && (
         <p
           role="alert"
-          className="mt-2 rounded-lg border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--tone-danger-ink)]"
+          className="mt-2 rounded-lg border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-2.5 py-1.5 text-xs font-medium text-[var(--tone-danger-ink)]"
         >
           {validationError}
         </p>
@@ -1199,7 +1199,7 @@ export function AgentHitlActionCard({
               data-testid={`hitl-prefill-btn-${action.id}`}
               disabled={submitting !== null}
               onClick={() => void handleOpenInWorkspaceClick()}
-              className="inline-flex items-center gap-1 rounded-xl border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:opacity-50"
+              className="inline-flex items-center gap-1 rounded-xl border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-1.5 text-xs font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:opacity-50"
             >
               {submitting === "workspace" ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
@@ -1254,7 +1254,7 @@ export function AgentHitlActionCard({
       ) : isExpired ? (
         <div
           data-testid={`hitl-expired-panel-${action.id}`}
-          className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)]/60 px-3 py-2 text-[11px] text-[var(--tone-warning-ink)]"
+          className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)]/60 px-3 py-2 text-xs text-[var(--tone-warning-ink)]"
         >
           <span className="min-w-0 flex-1">{t.agent.hitlExpiredBanner}</span>
           {onReinitiate && (
@@ -1263,7 +1263,7 @@ export function AgentHitlActionCard({
               data-testid={`hitl-reinitiate-btn-${action.id}`}
               disabled={submitting !== null}
               onClick={() => void handleReinitiateClick()}
-              className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-[var(--role-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--role-soft-ink)] transition hover:bg-[var(--role-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:opacity-50"
+              className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-[var(--role-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-xs font-semibold text-[var(--role-soft-ink)] transition hover:bg-[var(--role-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:opacity-50"
             >
               {submitting === "reinitiate" ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
@@ -1279,7 +1279,7 @@ export function AgentHitlActionCard({
           )}
         </div>
       ) : (
-        <div className="mt-2.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/60 px-3 py-2 text-[11px] text-[var(--ink-secondary)]">
+        <div className="mt-2.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/60 px-3 py-2 text-xs text-[var(--ink-secondary)]">
           {effectiveStatus === "executed" || effectiveStatus === "confirmed"
             ? t.agent.hitlConfirmedNotice
             : effectiveStatus === "rejected"

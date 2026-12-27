@@ -452,7 +452,7 @@ export default function StemWorkbenchDrawer({
               <h3 className="truncate text-sm font-bold text-[var(--ink-primary)] sm:text-base">
                 {isEn ? "STEM Interactive Canvas Workbench" : "STEM 交互画板工作台"}
               </h3>
-              <p className="truncate text-[11px] text-[var(--ink-secondary)]">
+              <p className="truncate text-xs text-[var(--ink-secondary)]">
                 {isEn
                   ? "Configure math, geometry, or physics visuals and insert directly at cursor"
                   : "实时调节函数、几何或物理参数，一键插入作业光标处"}
@@ -528,7 +528,7 @@ export default function StemWorkbenchDrawer({
                         key={preset.id}
                         type="button"
                         onClick={() => applyMafsPreset(preset)}
-                        className="rounded-lg border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] px-2.5 py-1 text-[11px] font-medium text-[var(--tone-info-ink)] transition hover:opacity-90"
+                        className="rounded-lg border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] px-2.5 py-1 text-xs font-medium text-[var(--tone-info-ink)] transition hover:opacity-90"
                       >
                         {isEn ? preset.en : preset.zh}
                       </button>
@@ -537,7 +537,7 @@ export default function StemWorkbenchDrawer({
                 </div>
 
                 <div>
-                  <label className="mb-1 block text-[11px] font-medium text-[var(--ink-secondary)]">
+                  <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">
                     {isEn ? "Canvas Title" : "画板标题"}
                   </label>
                   <input
@@ -551,7 +551,7 @@ export default function StemWorkbenchDrawer({
 
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-semibold text-[var(--ink-secondary)]">
+                    <span className="text-xs font-semibold text-[var(--ink-secondary)]">
                       {isEn
                         ? "Functions (supports x, a, b, pi, e, sin, cos, sqrt, ^)"
                         : "函数表达式（支持 x, a, b, pi, e, sin, cos, sqrt, ^）"}
@@ -560,7 +560,7 @@ export default function StemWorkbenchDrawer({
                       type="button"
                       disabled={mafsFunctions.length >= 4}
                       onClick={addMafsFunction}
-                      className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-1 text-[11px] font-semibold text-[var(--ink-primary)] hover:opacity-90 disabled:opacity-40"
+                      className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-1 text-xs font-semibold text-[var(--ink-primary)] hover:opacity-90 disabled:opacity-40"
                     >
                       <Plus className="h-3 w-3" />
                       <span>{isEn ? "Add Function" : "添加函数"}</span>
@@ -624,7 +624,7 @@ export default function StemWorkbenchDrawer({
                           </button>
                         </div>
                         {validation && !validation.valid && (
-                          <p className="text-[11px] font-medium text-rose-600">
+                          <p className="text-xs font-medium text-rose-600">
                             {validation.error}
                           </p>
                         )}
@@ -635,7 +635,7 @@ export default function StemWorkbenchDrawer({
 
                 {/* ViewBox controls */}
                 <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                  <label className="text-[11px] text-[var(--ink-secondary)]">
+                  <label className="text-xs text-[var(--ink-secondary)]">
                     <span className="mb-1 block">x min</span>
                     <input
                       type="number"
@@ -644,7 +644,7 @@ export default function StemWorkbenchDrawer({
                       className={inputClass}
                     />
                   </label>
-                  <label className="text-[11px] text-[var(--ink-secondary)]">
+                  <label className="text-xs text-[var(--ink-secondary)]">
                     <span className="mb-1 block">x max</span>
                     <input
                       type="number"
@@ -653,7 +653,7 @@ export default function StemWorkbenchDrawer({
                       className={inputClass}
                     />
                   </label>
-                  <label className="text-[11px] text-[var(--ink-secondary)]">
+                  <label className="text-xs text-[var(--ink-secondary)]">
                     <span className="mb-1 block">y min</span>
                     <input
                       type="number"
@@ -662,7 +662,7 @@ export default function StemWorkbenchDrawer({
                       className={inputClass}
                     />
                   </label>
-                  <label className="text-[11px] text-[var(--ink-secondary)]">
+                  <label className="text-xs text-[var(--ink-secondary)]">
                     <span className="mb-1 block">y max</span>
                     <input
                       type="number"
@@ -673,7 +673,7 @@ export default function StemWorkbenchDrawer({
                   </label>
                 </div>
                 {(mafsXMin >= mafsXMax || mafsYMin >= mafsYMax) && (
-                  <p className="text-[11px] font-medium text-rose-600">
+                  <p className="text-xs font-medium text-rose-600">
                     {isEn
                       ? "Min viewBox bound must be smaller than max bound."
                       : "视口最小值必须小于最大值。"}
@@ -713,7 +713,7 @@ export default function StemWorkbenchDrawer({
                           setGeoMode(preset.id);
                           setGeoSnapshotPoints([]);
                         }}
-                        className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition ${
+                        className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
                           geoMode === preset.id
                             ? "border-emerald-500 bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
                             : "border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
@@ -727,7 +727,7 @@ export default function StemWorkbenchDrawer({
 
                 <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-12">
                   <div className="sm:col-span-6">
-                    <label className="mb-1 block text-[11px] font-medium text-[var(--ink-secondary)]">
+                    <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">
                       {isEn ? "Board Title" : "画板标题"}
                     </label>
                     <input
@@ -738,7 +738,7 @@ export default function StemWorkbenchDrawer({
                     />
                   </div>
                   <div className="sm:col-span-2">
-                    <label className="mb-1 block text-[11px] font-medium text-[var(--ink-secondary)]">
+                    <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">
                       {isEn ? "Range ±" : "视野 ±"}
                     </label>
                     <input
@@ -775,11 +775,11 @@ export default function StemWorkbenchDrawer({
                 {geoMode === "custom" && (
                   <div className="space-y-2 border-t border-[var(--surface-border)] pt-2.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-[11px] font-semibold text-[var(--ink-secondary)]">
+                      <span className="text-xs font-semibold text-[var(--ink-secondary)]">
                         {isEn ? "Custom Vertices & Shapes" : "自定义顶点与图形元素"}
                       </span>
                       <div className="flex flex-wrap items-center gap-2">
-                        <label className="inline-flex cursor-pointer items-center gap-1 text-[11px] text-[var(--ink-primary)]">
+                        <label className="inline-flex cursor-pointer items-center gap-1 text-xs text-[var(--ink-primary)]">
                           <input
                             type="checkbox"
                             checked={geoConnectPolygon}
@@ -788,7 +788,7 @@ export default function StemWorkbenchDrawer({
                           />
                           <span>{isEn ? "Polygon" : "连接多边形"}</span>
                         </label>
-                        <label className="inline-flex cursor-pointer items-center gap-1 text-[11px] text-[var(--ink-primary)]">
+                        <label className="inline-flex cursor-pointer items-center gap-1 text-xs text-[var(--ink-primary)]">
                           <input
                             type="checkbox"
                             checked={geoShowCircle}
@@ -801,7 +801,7 @@ export default function StemWorkbenchDrawer({
                           type="button"
                           disabled={geoPoints.length >= 6}
                           onClick={addGeoPoint}
-                          className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-1 text-[11px] font-semibold text-[var(--ink-primary)] disabled:opacity-40"
+                          className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-1 text-xs font-semibold text-[var(--ink-primary)] disabled:opacity-40"
                         >
                           <Plus className="h-3 w-3" />
                           <span>{isEn ? "Add Point" : "添加顶点"}</span>
@@ -909,7 +909,7 @@ export default function StemWorkbenchDrawer({
                           setPhysFriction(preset.defaultFriction);
                           setPhysGravity(preset.defaultGravity);
                         }}
-                        className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition ${
+                        className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
                           physPreset === preset.id
                             ? "border-amber-500 bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]"
                             : "border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
@@ -922,7 +922,7 @@ export default function StemWorkbenchDrawer({
                 </div>
 
                 <div>
-                  <label className="mb-1 block text-[11px] font-medium text-[var(--ink-secondary)]">
+                  <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">
                     {isEn ? "Experiment Title" : "实验标题"}
                   </label>
                   <input
@@ -935,7 +935,7 @@ export default function StemWorkbenchDrawer({
 
                 <div className="grid gap-3 sm:grid-cols-3">
                   {physPreset !== "elastic-collision" && (
-                    <label className="block space-y-1 text-[11px] text-[var(--ink-secondary)]">
+                    <label className="block space-y-1 text-xs text-[var(--ink-secondary)]">
                       <div className="flex justify-between">
                         <span>
                           {physPreset === "pendulum"
@@ -962,7 +962,7 @@ export default function StemWorkbenchDrawer({
                   )}
 
                   {physPreset === "inclined-plane" && (
-                    <label className="block space-y-1 text-[11px] text-[var(--ink-secondary)]">
+                    <label className="block space-y-1 text-xs text-[var(--ink-secondary)]">
                       <div className="flex justify-between">
                         <span>{isEn ? "Friction μ" : "动摩擦因数 μ"}</span>
                         <span className="font-mono font-semibold text-[var(--ink-primary)] tabular-nums">
@@ -981,7 +981,7 @@ export default function StemWorkbenchDrawer({
                     </label>
                   )}
 
-                  <label className="block space-y-1 text-[11px] text-[var(--ink-secondary)]">
+                  <label className="block space-y-1 text-xs text-[var(--ink-secondary)]">
                     <div className="flex justify-between">
                       <span>{isEn ? "Gravity g" : "重力倍率 g"}</span>
                       <span className="font-mono font-semibold text-[var(--ink-primary)] tabular-nums">

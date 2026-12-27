@@ -8,14 +8,16 @@
     system-ui, -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
     "Microsoft YaHei", "Noto Sans SC", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
 
-  /* CJK-Latin Mixed Typography Scale Tokens */
+  /* CJK-Latin Mixed Typography Scale Tokens (--text-caption: 12px is the site-wide hard floor) */
   --text-display: 2rem;
   --text-title: 1.125rem;
   --text-body: 0.875rem;
+  --text-lead: 0.8125rem;
   --text-caption: 0.75rem;
   --leading-display: 1.24;
   --leading-title: 1.4;
   --leading-body: 1.65;
+  --leading-lead: 1.5;
   --leading-caption: 1.45;
   --tracking-display: -0.02em;
   --tracking-title: -0.01em;

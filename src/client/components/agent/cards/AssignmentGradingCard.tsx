@@ -243,7 +243,7 @@ export default function AssignmentGradingCard({
             {card.title || t.agent.cardGradingTitle}
           </h4>
         </div>
-        <span className="shrink-0 rounded-full bg-[var(--role-soft)] px-2 py-0.5 text-[10px] font-medium tabular-nums text-[var(--role-soft-ink)]">
+        <span className="shrink-0 rounded-full bg-[var(--role-soft)] px-2 py-0.5 text-xs font-medium tabular-nums text-[var(--role-soft-ink)]">
           {t.agent.cardGradingMaxScore.replace("{score}", String(maxScore))}
         </span>
       </div>
@@ -277,7 +277,7 @@ export default function AssignmentGradingCard({
                 setFilter(tab.key);
                 setShowAll(false);
               }}
-              className={`rounded-full border px-2 py-0.5 text-[10px] font-medium tabular-nums transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+              className={`rounded-full border px-2 py-0.5 text-xs font-medium tabular-nums transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                 active
                   ? "border-[var(--role-primary)] bg-[var(--role-primary)] text-[var(--role-primary-ink)]"
                   : "border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
@@ -297,7 +297,7 @@ export default function AssignmentGradingCard({
         className="mt-2 space-y-1.5"
       >
         {visibleRows.length === 0 ? (
-          <p className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-2 text-center text-[11px] text-[var(--ink-muted)]">
+          <p className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-2 text-center text-xs text-[var(--ink-muted)]">
             {t.agent.cardGradingEmptyFilter}
           </p>
         ) : (
@@ -309,7 +309,7 @@ export default function AssignmentGradingCard({
             return (
               <div
                 key={rowKey}
-                className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] p-2 text-[11px]"
+                className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] p-2 text-xs"
               >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex min-w-0 items-center gap-1.5">
@@ -317,20 +317,20 @@ export default function AssignmentGradingCard({
                       {sub.studentName || sub.studentId || t.agent.cardGradingUnknownStudent}
                     </span>
                     {typeof sub.score === "number" && (
-                      <span className="shrink-0 text-[10px] font-semibold tabular-nums text-[var(--tone-success-ink)]">
+                      <span className="shrink-0 text-xs font-semibold tabular-nums text-[var(--tone-success-ink)]">
                         {sub.score}/{maxScore}
                       </span>
                     )}
                   </div>
                   <span
-                    className={`shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${badgeClass}`}
+                    className={`shrink-0 rounded-full border px-1.5 py-0.5 text-xs font-medium ${badgeClass}`}
                   >
                     {statusLabel}
                   </span>
                 </div>
 
                 {typeof sub.aiSuggestedScore === "number" && (
-                  <div className="mt-1 flex items-start gap-1 rounded-md border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] px-2 py-1 text-[10px] text-[var(--tone-info-ink)]">
+                  <div className="mt-1 flex items-start gap-1 rounded-md border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] px-2 py-1 text-xs text-[var(--tone-info-ink)]">
                     <Sparkles className="mt-0.5 h-3 w-3 shrink-0" aria-hidden="true" />
                     <div className="min-w-0 flex-1 break-words">
                       <span className="font-semibold tabular-nums">
@@ -345,7 +345,7 @@ export default function AssignmentGradingCard({
                 )}
 
                 {sub.returnReason && (
-                  <p className="mt-1 break-words text-[10px] text-[var(--tone-danger-ink)]">
+                  <p className="mt-1 break-words text-xs text-[var(--tone-danger-ink)]">
                     {t.agent.cardGradingReturnReason.replace("{reason}", sub.returnReason)}
                   </p>
                 )}
@@ -369,7 +369,7 @@ export default function AssignmentGradingCard({
           <button
             type="button"
             onClick={() => setShowAll((v) => !v)}
-            className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--role-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+            className="inline-flex items-center gap-1 text-xs font-medium text-[var(--role-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
           >
             {showAll ? (
               <>
@@ -389,7 +389,7 @@ export default function AssignmentGradingCard({
       </div>
 
       {truncated && (
-        <p className="mt-2 text-[10px] text-[var(--ink-muted)]">
+        <p className="mt-2 text-xs text-[var(--ink-muted)]">
           {t.agent.cardGradingTruncatedHint}
         </p>
       )}

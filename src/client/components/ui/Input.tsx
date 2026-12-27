@@ -109,12 +109,12 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
           <p
             id={feedbackId}
             role="alert"
-            className="text-[11px] font-medium text-[var(--tone-danger-ink)]"
+            className="text-xs font-medium text-[var(--tone-danger-ink)]"
           >
             {errorMessage}
           </p>
         ) : helperText ? (
-          <p id={feedbackId} className="text-[11px] text-[var(--ink-muted)]">
+          <p id={feedbackId} className="text-xs text-[var(--ink-muted)]">
             {helperText}
           </p>
         ) : null}

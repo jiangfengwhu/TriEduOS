@@ -590,26 +590,26 @@ export function AIProviderModal({
               {t.ai.quotaCardTitle}
             </span>
             {quotaData && !quotaUnavailable && (
-              <span className="rounded-full border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)]">
+              <span className="rounded-full border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)]">
                 {quotaData.policyRole && quotaData.policyRole !== "*"
                   ? t.ai.quotaScopeRole
                   : t.ai.quotaScopeSchool}
               </span>
             )}
             {quotaData && !quotaUnavailable && quotaData.unlimited && (
-              <span className="rounded-full border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-2 py-0.5 text-[11px] font-semibold text-[var(--tone-success-ink)]">
+              <span className="rounded-full border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-2 py-0.5 text-xs font-semibold text-[var(--tone-success-ink)]">
                 {t.ai.quotaUnlimitedBadge}
               </span>
             )}
             {quotaData && !quotaUnavailable && quotaData.exceeded && (
-              <span className="rounded-full border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-2 py-0.5 text-[11px] font-semibold text-[var(--tone-danger-ink)]">
+              <span className="rounded-full border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-2 py-0.5 text-xs font-semibold text-[var(--tone-danger-ink)]">
                 {t.ai.quotaExceededBadge}
               </span>
             )}
           </div>
           <span
             data-testid="ai-modal-key-source-badge"
-            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
+            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-semibold ${
               hasPersonalByok
                 ? "border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
                 : "border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
@@ -672,7 +672,7 @@ export function AIProviderModal({
                     </span>
                   </div>
                   {formattedResetAt && (
-                    <span className="inline-flex items-center gap-1 text-[11px] text-[var(--ink-muted)]">
+                    <span className="inline-flex items-center gap-1 text-xs text-[var(--ink-muted)]">
                       <Clock className="h-3 w-3" />
                       <span>
                         {t.ai.quotaResetAtLabel}: {formattedResetAt}
@@ -691,7 +691,7 @@ export function AIProviderModal({
                   tokens
                 </span>
                 {formattedResetAt && (
-                  <span className="inline-flex items-center gap-1 text-[11px] text-[var(--ink-muted)]">
+                  <span className="inline-flex items-center gap-1 text-xs text-[var(--ink-muted)]">
                     <Clock className="h-3 w-3" />
                     <span>
                       {t.ai.quotaResetAtLabel}: {formattedResetAt}
@@ -702,7 +702,7 @@ export function AIProviderModal({
             )}
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-              <p className="text-[11px] leading-relaxed text-[var(--ink-muted)]">
+              <p className="text-xs leading-relaxed text-[var(--ink-muted)]">
                 {t.ai.quotaByokExemptHint}
               </p>
               {quotaData.exceeded && !hasPersonalByok && scopeTab !== "personal" && (
@@ -710,7 +710,7 @@ export function AIProviderModal({
                   type="button"
                   data-testid="ai-modal-switch-byok"
                   onClick={() => setScopeTab("personal")}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[var(--role-primary)] px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-[var(--role-primary-hover)]"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[var(--role-primary)] px-2.5 py-1 text-xs font-semibold text-white transition hover:bg-[var(--role-primary-hover)]"
                 >
                   <KeyRound className="h-3 w-3" />
                   <span>{t.ai.quotaExceededByokCta}</span>
@@ -764,7 +764,7 @@ export function AIProviderModal({
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--role-border)] bg-[var(--role-soft)]/50 px-3.5 py-2.5 text-xs text-[var(--ink-secondary)]">
               <p className="min-w-0 flex-1 leading-relaxed">{t.ai.schoolTabDesc}</p>
               {schoolView && (
-                <span className="shrink-0 rounded-full border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--ink-primary)]">
+                <span className="shrink-0 rounded-full border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-0.5 text-xs font-medium text-[var(--ink-primary)]">
                   {effectiveSourceLabel}
                 </span>
               )}
@@ -783,7 +783,7 @@ export function AIProviderModal({
               <>
                 {/* Provider Selection */}
                 <div>
-                  <p className="mb-2 text-xs font-semibold tracking-wide text-[var(--ink-muted)] uppercase">
+                  <p className="mb-2 text-xs font-semibold text-[var(--ink-muted)]">
                     {t.ai.providerSelectLabel}
                   </p>
                   <div className="grid gap-2.5 sm:grid-cols-2">
@@ -810,12 +810,12 @@ export function AIProviderModal({
                                 {provider.name}
                               </span>
                               {isSavedActive && (
-                                <span className="rounded-full border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-2 py-0.5 text-[10px] font-semibold text-[var(--tone-success-ink)]">
+                                <span className="rounded-full border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-2 py-0.5 text-xs font-semibold text-[var(--tone-success-ink)]">
                                   {t.ai.activeBadge}
                                 </span>
                               )}
                             </div>
-                            <p className="truncate font-mono text-[11px] text-[var(--ink-muted)]">
+                            <p className="truncate font-mono text-xs text-[var(--ink-muted)]">
                               {isSelected ? schoolDraft.model : provider.model}
                             </p>
                           </div>
@@ -890,7 +890,7 @@ export function AIProviderModal({
                         {t.ai.apiKeyLabel}
                       </label>
                       {schoolView?.hasApiKey && schoolView.keyHint && (
-                        <span className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-2 py-0.5 font-mono text-[10px] font-medium text-[var(--tone-success-ink)]">
+                        <span className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-2 py-0.5 font-mono text-xs font-medium text-[var(--tone-success-ink)]">
                           <KeyRound className="h-3 w-3" />
                           <span>
                             {t.ai.schoolKeyConfiguredHint}: {schoolView.keyHint}
@@ -962,7 +962,7 @@ export function AIProviderModal({
                         {schoolBaseUrlError}
                       </p>
                     ) : (
-                      <p className="mt-1 text-[11px] text-[var(--ink-muted)]">{t.ai.baseUrlOptionalHint}</p>
+                      <p className="mt-1 text-xs text-[var(--ink-muted)]">{t.ai.baseUrlOptionalHint}</p>
                     )}
                   </div>
 
@@ -982,7 +982,7 @@ export function AIProviderModal({
                       <span className="block text-xs font-semibold text-[var(--ink-primary)]">
                         {t.ai.schoolEnabledLabel}
                       </span>
-                      <span className="block text-[11px] text-[var(--ink-muted)]">
+                      <span className="block text-xs text-[var(--ink-muted)]">
                         {t.ai.schoolEnabledDesc}
                       </span>
                     </span>
@@ -1006,7 +1006,7 @@ export function AIProviderModal({
 
                     {schoolView?.lastTestStatus && (
                       <span
-                        className={`inline-flex items-center gap-1 text-[11px] font-medium ${
+                        className={`inline-flex items-center gap-1 text-xs font-medium ${
                           schoolView.lastTestStatus === "ok"
                             ? "text-[var(--tone-success-ink)]"
                             : "text-[var(--tone-danger-ink)]"
@@ -1071,7 +1071,7 @@ export function AIProviderModal({
             </div>
 
             <div>
-              <p className="mb-2.5 text-xs font-semibold tracking-wide text-[var(--ink-muted)] uppercase">
+              <p className="mb-2.5 text-xs font-semibold text-[var(--ink-muted)]">
                 {t.ai.providerSelectLabel}
               </p>
               <div className="grid gap-2.5 sm:grid-cols-2">
@@ -1107,12 +1107,12 @@ export function AIProviderModal({
                             {provider.name}
                           </span>
                           {isSelected && (
-                            <span className="rounded-full bg-[var(--role-primary)] px-2 py-0.5 text-[10px] font-semibold text-white">
+                            <span className="rounded-full bg-[var(--role-primary)] px-2 py-0.5 text-xs font-semibold text-white">
                               {t.ai.activeBadge}
                             </span>
                           )}
                           <span
-                            className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${
+                            className={`rounded-full border px-2 py-0.5 text-xs font-medium ${
                               browserReady
                                 ? "border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] text-[var(--tone-info-ink)]"
                                 : effectiveConfigured
@@ -1127,7 +1127,7 @@ export function AIProviderModal({
                                 : t.ai.unconfiguredBadge}
                           </span>
                         </div>
-                        <div className="flex flex-wrap items-center gap-2.5 text-[11px] text-[var(--ink-muted)]">
+                        <div className="flex flex-wrap items-center gap-2.5 text-xs text-[var(--ink-muted)]">
                           <span className="inline-flex items-center gap-1 truncate">
                             <Cpu className="h-3 w-3 shrink-0" />
                             <code className="truncate font-mono text-[var(--ink-secondary)]">
@@ -1285,7 +1285,7 @@ export function AIProviderModal({
                     <span>{testing ? t.ai.testingConnection : t.ai.testConnection}</span>
                   </button>
 
-                  <p className="inline-flex items-center gap-1.5 text-[11px] text-[var(--ink-muted)]">
+                  <p className="inline-flex items-center gap-1.5 text-xs text-[var(--ink-muted)]">
                     <ShieldCheck className="h-3.5 w-3.5 text-[var(--tone-success-ink)]" />
                     <span>{t.ai.securityNote}</span>
                   </p>

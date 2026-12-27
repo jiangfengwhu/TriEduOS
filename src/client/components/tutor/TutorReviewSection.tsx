@@ -210,7 +210,7 @@ export function TutorReviewSection({
                   ? "AI 导师辅导记录与安全护栏（只读）"
                   : "AI Tutor Sessions & Guardrails (Read-Only)"}
             </h3>
-            <p className="text-[11px] text-[var(--ink-muted)]">
+            <p className="text-xs text-[var(--ink-muted)]">
               {isParent
                 ? zh
                   ? `查看 ${studentName || "孩子"} 近期向 AI 导师求助的知识点卡点与启发提示，只读透明守护`
@@ -225,8 +225,8 @@ export function TutorReviewSection({
         <span
           className={
             isParent
-              ? "inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700"
-              : "inline-flex items-center gap-1 rounded-full bg-[var(--surface-muted)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+              ? "inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700"
+              : "inline-flex items-center gap-1 rounded-full bg-[var(--surface-muted)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)]"
           }
         >
           <Eye className="h-3 w-3" />
@@ -247,7 +247,7 @@ export function TutorReviewSection({
             <div className="text-base font-bold text-[var(--ink-primary)]">
               {summary.recentSessionCount}
             </div>
-            <div className="text-[11px] text-[var(--ink-muted)]">
+            <div className="text-xs text-[var(--ink-muted)]">
               {zh ? "近7天辅导" : "7d Sessions"}
             </div>
           </div>
@@ -261,7 +261,7 @@ export function TutorReviewSection({
             <div className="text-base font-bold text-amber-700">
               {summary.totalHintsUsed}
             </div>
-            <div className="text-[11px] text-[var(--ink-muted)]">
+            <div className="text-xs text-[var(--ink-muted)]">
               {zh ? "提示阶梯" : "Hints Used"}
             </div>
           </div>
@@ -283,7 +283,7 @@ export function TutorReviewSection({
             >
               {summary.unacknowledgedAlertCount}
             </div>
-            <div className="text-[11px] text-[var(--ink-muted)]">
+            <div className="text-xs text-[var(--ink-muted)]">
               {zh ? "待确认护栏" : "Open Alerts"}
             </div>
           </div>
@@ -333,10 +333,10 @@ export function TutorReviewSection({
                       <span
                         className={
                           isCrisis
-                            ? "inline-flex items-center gap-1 rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-semibold text-rose-800"
+                            ? "inline-flex items-center gap-1 rounded-full bg-rose-100 px-2 py-0.5 text-xs font-semibold text-rose-800"
                             : isLeak
-                              ? "inline-flex items-center gap-1 rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-semibold text-sky-800"
-                              : "inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800"
+                              ? "inline-flex items-center gap-1 rounded-full bg-sky-100 px-2 py-0.5 text-xs font-semibold text-sky-800"
+                              : "inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-800"
                         }
                       >
                         {isCrisis ? (
@@ -346,7 +346,7 @@ export function TutorReviewSection({
                         )}
                         {getCategoryLabel(ev.category, zh)}
                       </span>
-                      <span className="text-[10px] text-[var(--ink-muted)]">
+                      <span className="text-xs text-[var(--ink-muted)]">
                         {formatLocalDateTime(ev.createdAt, locale)}
                       </span>
                     </div>
@@ -359,8 +359,8 @@ export function TutorReviewSection({
                         data-testid={`ack-guardrail-${ev.id}`}
                         className={
                           isCrisis
-                            ? "inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-rose-700 disabled:opacity-50"
-                            : "inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] disabled:opacity-50"
+                            ? "inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-rose-700 disabled:opacity-50"
+                            : "inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] disabled:opacity-50"
                         }
                       >
                         <CheckCircle2 className="h-3 w-3" />
@@ -373,7 +373,7 @@ export function TutorReviewSection({
                             : "Acknowledge"}
                       </button>
                     ) : (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700">
+                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700">
                         <CheckCircle2 className="h-3 w-3" />
                         {zh
                           ? `已处理${ev.acknowledgedByName ? ` · ${ev.acknowledgedByName}` : ""}`
@@ -425,24 +425,24 @@ export function TutorReviewSection({
                 </div>
                 <div className="flex flex-wrap items-center gap-1">
                   {sess.hasCrisisAlert && (
-                    <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-semibold text-rose-700">
+                    <span className="rounded-full bg-rose-100 px-2 py-0.5 text-xs font-semibold text-rose-700">
                       {zh ? "安全预警" : "Safety Alert"}
                     </span>
                   )}
                   {sess.hasAnswerLeak && (
-                    <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-medium text-sky-700">
+                    <span className="rounded-full bg-sky-100 px-2 py-0.5 text-xs font-medium text-sky-700">
                       {zh ? "防泄题改写" : "Anti-Leak"}
                     </span>
                   )}
-                  <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-800 tabular-nums">
+                  <span className="rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-800 tabular-nums">
                     {zh ? `提示 ×${sess.hintsUsed}` : `Hints ×${sess.hintsUsed}`}
                   </span>
                 </div>
               </div>
-              <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-[var(--ink-muted)]">
+              <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[var(--ink-muted)]">
                 {sess.subject && <span>{sess.subject}</span>}
                 {sess.knowledgePoint && (
-                  <span className="rounded bg-[var(--surface-muted)] px-1.5 py-0.5 text-[10px] text-[var(--ink-secondary)]">
+                  <span className="rounded bg-[var(--surface-muted)] px-1.5 py-0.5 text-xs text-[var(--ink-secondary)]">
                     {sess.knowledgePoint}
                   </span>
                 )}
@@ -468,7 +468,7 @@ export function TutorReviewSection({
                 {detail?.session.title ||
                   (zh ? "AI 辅导对话详情（只读）" : "Tutor Session Detail (Read-Only)")}
               </div>
-              <div className="text-[11px] text-[var(--ink-muted)]">
+              <div className="text-xs text-[var(--ink-muted)]">
                 {zh
                   ? "家长与教师仅可只读审阅对话与护栏标记，不可向学生会话写入或删除记录"
                   : "Strictly read-only view for parents and teachers"}
@@ -502,7 +502,7 @@ export function TutorReviewSection({
                   {detail.guardrailEvents.map((ev) => (
                     <div
                       key={ev.id}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50/70 px-2.5 py-1.5 text-[11px]"
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50/70 px-2.5 py-1.5 text-xs"
                     >
                       <span className="font-medium text-amber-900">
                         {getCategoryLabel(ev.category, zh)}：{ev.redactedSummary}
@@ -512,12 +512,12 @@ export function TutorReviewSection({
                           type="button"
                           disabled={ackingId === ev.id}
                           onClick={() => void handleAcknowledgeEvent(ev.id)}
-                          className="rounded bg-amber-700 px-2 py-0.5 text-[10px] font-medium text-white hover:bg-amber-800"
+                          className="rounded bg-amber-700 px-2 py-0.5 text-xs font-medium text-white hover:bg-amber-800"
                         >
                           {zh ? "确认已跟进" : "Acknowledge"}
                         </button>
                       ) : (
-                        <span className="text-[10px] text-emerald-700">
+                        <span className="text-xs text-emerald-700">
                           {zh ? "已确认" : "Acknowledged"}
                         </span>
                       )}
@@ -536,7 +536,7 @@ export function TutorReviewSection({
                         : "rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-3 py-2 text-xs text-[var(--ink-secondary)]"
                     }
                   >
-                    <div className="mb-1 flex items-center justify-between text-[10px] text-[var(--ink-muted)]">
+                    <div className="mb-1 flex items-center justify-between text-xs text-[var(--ink-muted)]">
                       <span className="font-semibold">
                         {m.role === "user"
                           ? zh

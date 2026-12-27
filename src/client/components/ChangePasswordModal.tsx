@@ -410,12 +410,12 @@ export function ChangePasswordModal({
                           {s.id.slice(0, 12)}…
                         </span>
                         {s.isCurrent && (
-                          <span className="rounded-full border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-2 py-0.5 text-[10px] font-semibold text-[var(--tone-success-ink)]">
+                          <span className="rounded-full border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-2 py-0.5 text-xs font-semibold text-[var(--tone-success-ink)]">
                             {l9.sessionCurrentBadge}
                           </span>
                         )}
                       </div>
-                      <p className="mt-1 text-[11px] text-[var(--ink-muted)]">
+                      <p className="mt-1 text-xs text-[var(--ink-muted)]">
                         {l9.sessionCreatedLabel}: {formatDateTime(s.createdAt)} ·{" "}
                         {l9.sessionExpiresLabel}: {formatDateTime(s.expiresAt)}
                       </p>

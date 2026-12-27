@@ -113,7 +113,7 @@ export function MessageComposer({
       {error && <p className="text-xs font-medium text-rose-600">{error}</p>}
       {quickTemplates && quickTemplates.items.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--ink-muted)]">
+          <span className="inline-flex items-center gap-1 text-xs font-medium text-[var(--ink-muted)]">
             <Sparkles className="h-3 w-3 text-[var(--role-primary)]" />
             <span>{quickTemplates.label}</span>
           </span>
@@ -123,7 +123,7 @@ export function MessageComposer({
               type="button"
               data-testid={tpl.testId}
               onClick={tpl.onSelect}
-              className="rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--role-soft-ink)] transition hover:opacity-85"
+              className="rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-0.5 text-xs font-medium text-[var(--role-soft-ink)] transition hover:opacity-85"
             >
               {tpl.label}
             </button>

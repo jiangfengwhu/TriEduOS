@@ -136,7 +136,7 @@ function GenericResultCardFallback({
           <h4 className="truncate text-xs font-semibold text-[var(--ink-primary)]">{title}</h4>
         </div>
         {typeTag && (
-          <span className="shrink-0 rounded-full bg-[var(--role-soft)] px-2 py-0.5 text-[10px] font-medium text-[var(--role-soft-ink)]">
+          <span className="shrink-0 rounded-full bg-[var(--role-soft)] px-2 py-0.5 text-xs font-medium text-[var(--role-soft-ink)]">
             {typeTag}
           </span>
         )}
@@ -154,7 +154,7 @@ function GenericResultCardFallback({
               <div
                 key={m.key}
                 data-metric-tone={m.tone}
-                className={`rounded-lg px-2 py-1 text-[11px] ${toneStyle.box}`}
+                className={`rounded-lg px-2 py-1 text-xs ${toneStyle.box}`}
               >
                 <span className="text-[var(--ink-muted)]">{m.label}: </span>
                 <span className={`font-semibold tabular-nums ${toneStyle.value}`}>
@@ -166,7 +166,7 @@ function GenericResultCardFallback({
         </div>
       )}
       {items.length > 0 && (
-        <ul className="mt-2 space-y-1 border-t border-[var(--surface-border)] pt-2 text-[11px] text-[var(--ink-secondary)]">
+        <ul className="mt-2 space-y-1 border-t border-[var(--surface-border)] pt-2 text-xs text-[var(--ink-secondary)]">
           {items.slice(0, 6).map((item, itemIdx) => {
             const itemText =
               typeof item === "string"
@@ -219,7 +219,7 @@ export function AgentResultCardView({ cards, onAction, onFollowUp }: AgentResult
       <span className="sr-only" data-testid="agent-result-cards-live-status">
         {announcement}
       </span>
-      <p className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--ink-muted)]">
+      <p className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--ink-muted)]">
         <Sparkles className="h-3 w-3 text-[var(--role-primary)]" aria-hidden="true" />
         <span>{t.agent.resultCardsTitle}</span>
       </p>

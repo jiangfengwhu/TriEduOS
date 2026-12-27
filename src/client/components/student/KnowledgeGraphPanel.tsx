@@ -313,13 +313,13 @@ export default function KnowledgeGraphPanel({
                   {isZh ? node.nameZh : node.nameEn}
                 </span>
                 <span
-                  className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-bold text-white tabular-nums"
+                  className="shrink-0 rounded-full px-1.5 py-0.5 text-xs font-bold text-white tabular-nums"
                   style={{ backgroundColor: badgeBg }}
                 >
                   {pct}%
                 </span>
               </div>
-              <div className="mt-1 flex items-center justify-between text-[10px] text-[var(--ink-secondary)]">
+              <div className="mt-1 flex items-center justify-between text-xs text-[var(--ink-secondary)]">
                 <span>{isZh ? node.subjectZh : node.subjectEn}</span>
                 <span>
                   {node.attempts > 0
@@ -544,7 +544,7 @@ export default function KnowledgeGraphPanel({
                 >
                   <GitBranch className="h-3 w-3" />
                   <span>{isZh ? wp.nameZh : wp.nameEn}</span>
-                  <span className="rounded bg-rose-600 px-1 py-0.5 text-[10px] font-bold text-white tabular-nums">
+                  <span className="rounded bg-rose-600 px-1 py-0.5 text-xs font-bold text-white tabular-nums">
                     {Math.round(wp.pKnow * 100)}%
                   </span>
                 </button>
@@ -563,13 +563,13 @@ export default function KnowledgeGraphPanel({
               {isZh ? "学科学习路径图" : "Subject Knowledge Map"}
             </h4>
             {weakPrerequisites.length === 0 && (
-              <span className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-2 py-0.5 text-[11px] font-medium text-[var(--tone-success-ink)]">
+              <span className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-2 py-0.5 text-xs font-medium text-[var(--tone-success-ink)]">
                 <CheckCircle2 className="h-3 w-3" />
                 {isZh ? "前置基础稳固" : "Foundations solid"}
               </span>
             )}
           </div>
-          <div className="flex flex-wrap items-center gap-3 text-[11px] text-[var(--ink-secondary)] tabular-nums">
+          <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--ink-secondary)] tabular-nums">
             <span className="inline-flex items-center gap-1">
               <span className="h-2 w-2 rounded-full bg-emerald-500" />
               {isZh ? `已掌握 ≥${masteredPct}%` : `Mastered ≥${masteredPct}%`}
@@ -643,7 +643,7 @@ export default function KnowledgeGraphPanel({
                 .map((src) => (
                   <span
                     key={src.id}
-                    className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--tone-success-ink)]"
+                    className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-2.5 py-0.5 text-xs font-semibold text-[var(--tone-success-ink)]"
                   >
                     <ShieldCheck className="h-3 w-3" />
                     {src.name}
@@ -671,7 +671,7 @@ export default function KnowledgeGraphPanel({
                     <span className="rounded bg-[var(--tone-info-bg)] px-1.5 py-0.5 font-semibold text-[var(--tone-info-ink)]">
                       {q.sourceName || (isZh ? "题库" : "Practice")}
                     </span>
-                    <span className="text-[11px] text-[var(--ink-secondary)]">
+                    <span className="text-xs text-[var(--ink-secondary)]">
                       {q.knowledgePointRoutes[0] || q.subjectCode}
                     </span>
                   </div>
@@ -684,7 +684,7 @@ export default function KnowledgeGraphPanel({
                     <button
                       type="button"
                       onClick={() => openNodeDrawer(q.knowledgeNodeId!)}
-                      className="text-[11px] font-semibold text-emerald-600 hover:underline"
+                      className="text-xs font-semibold text-emerald-600 hover:underline"
                     >
                       {isZh ? "去作答 →" : "Practice →"}
                     </button>
@@ -717,10 +717,10 @@ export default function KnowledgeGraphPanel({
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="rounded-md bg-[var(--tone-info-bg)] px-2 py-0.5 text-[11px] font-semibold text-[var(--tone-info-ink)]">
+                    <span className="rounded-md bg-[var(--tone-info-bg)] px-2 py-0.5 text-xs font-semibold text-[var(--tone-info-ink)]">
                       {isZh ? selectedNode.subjectZh : selectedNode.subjectEn}
                     </span>
-                    <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[11px] font-bold text-white tabular-nums">
+                    <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-xs font-bold text-white tabular-nums">
                       {isZh ? "当前掌握度" : "Mastery"} {Math.round(selectedNode.pKnow * 100)}%
                     </span>
                   </div>
@@ -790,7 +790,7 @@ export default function KnowledgeGraphPanel({
                         key={pre.id}
                         type="button"
                         onClick={() => openNodeDrawer(pre.id)}
-                        className="rounded-lg border border-[var(--tone-warning-border)] bg-[var(--surface-card)] px-2 py-0.5 text-[11px] font-semibold text-[var(--tone-warning-ink)] tabular-nums hover:opacity-85"
+                        className="rounded-lg border border-[var(--tone-warning-border)] bg-[var(--surface-card)] px-2 py-0.5 text-xs font-semibold text-[var(--tone-warning-ink)] tabular-nums hover:opacity-85"
                       >
                         {isZh ? pre.nameZh : pre.nameEn} ({Math.round(pre.pKnow * 100)}%)
                       </button>
@@ -873,7 +873,7 @@ export default function KnowledgeGraphPanel({
                       key={q.id}
                       className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-4 shadow-2xs"
                     >
-                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <div className="flex items-center justify-between gap-2 text-xs">
                         <span className="font-bold text-emerald-600">
                           {isZh ? `第 ${idx + 1} 题` : `Question ${idx + 1}`}
                           {isMulti ? (isZh ? " · 多选" : " · Multi-select") : ""}
@@ -921,7 +921,7 @@ export default function KnowledgeGraphPanel({
                                 }`}
                               >
                                 <span
-                                  className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border text-[10px] font-bold ${
+                                  className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border text-xs font-bold ${
                                     selected
                                       ? "border-emerald-600 bg-emerald-600 text-white"
                                       : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)]"
@@ -940,7 +940,7 @@ export default function KnowledgeGraphPanel({
                         /* Open-ended / Formula input */
                         <div className="mt-3 space-y-2">
                           <div className="flex items-center justify-between">
-                            <span className="text-[11px] font-medium text-[var(--ink-secondary)]">
+                            <span className="text-xs font-medium text-[var(--ink-secondary)]">
                               {isZh ? "输入你的答案：" : "Your answer:"}
                             </span>
                             <button
@@ -951,7 +951,7 @@ export default function KnowledgeGraphPanel({
                                   [q.id]: !prev[q.id],
                                 }))
                               }
-                              className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-primary)] hover:opacity-85"
+                              className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-0.5 text-xs font-medium text-[var(--ink-primary)] hover:opacity-85"
                             >
                               <Sigma className="h-3 w-3 text-[var(--role-soft-ink)]" />
                               {useFormula
@@ -1037,7 +1037,7 @@ export default function KnowledgeGraphPanel({
                                   : "Not quite — review the explanation below"}
                             </span>
                             {typeof (result.mastery?.pKnow ?? result.pKnow) === "number" && (
-                              <span className="rounded-full bg-[var(--surface-card)] px-2 py-0.5 text-[11px] tabular-nums">
+                              <span className="rounded-full bg-[var(--surface-card)] px-2 py-0.5 text-xs tabular-nums">
                                 {isZh ? "最新掌握度" : "Mastery"}{" "}
                                 {Math.round((result.mastery?.pKnow ?? result.pKnow ?? 0) * 100)}%
                               </span>

@@ -269,7 +269,7 @@ export function PhotoCaptureModal({
                 </div>
                 {aspectPreset === "free" && (
                   <div className="flex items-center gap-2 pt-1">
-                    <span className="shrink-0 text-[11px] text-[var(--ink-muted)]">
+                    <span className="shrink-0 text-xs text-[var(--ink-muted)]">
                       {isZh ? "竖版" : "Tall"}
                     </span>
                     <input
@@ -282,10 +282,10 @@ export function PhotoCaptureModal({
                       aria-label={isZh ? "自由调整裁剪宽高比" : "Adjust free crop aspect ratio"}
                       className="flex-1 accent-[var(--role-primary)]"
                     />
-                    <span className="shrink-0 text-[11px] text-[var(--ink-muted)]">
+                    <span className="shrink-0 text-xs text-[var(--ink-muted)]">
                       {isZh ? "横版" : "Wide"}
                     </span>
-                    <span className="w-11 text-right text-[11px] font-medium text-[var(--ink-secondary)] tabular-nums">
+                    <span className="w-11 text-right text-xs font-medium text-[var(--ink-secondary)] tabular-nums">
                       {freeAspect.toFixed(2)}
                     </span>
                   </div>

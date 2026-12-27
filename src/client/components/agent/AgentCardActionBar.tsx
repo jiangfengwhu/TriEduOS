@@ -275,7 +275,7 @@ export function AgentCardActionBar({
                 data-action-kind={action.kind}
                 disabled={isDisabled}
                 onClick={() => void handleActionClick(action)}
-                className={`inline-flex max-w-full items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:cursor-not-allowed disabled:opacity-55 ${getActionButtonClasses(action)}`}
+                className={`inline-flex max-w-full items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:cursor-not-allowed disabled:opacity-55 ${getActionButtonClasses(action)}`}
               >
                 {renderActionIcon(action.kind, isLoading)}
                 <span className="truncate">{action.label}</span>
@@ -297,7 +297,7 @@ export function AgentCardActionBar({
                 data-testid={`agent-card-chip-${chipKey}`}
                 disabled={busyKey !== null}
                 onClick={() => void handleChipClick(chip, idx)}
-                className="inline-flex max-w-full items-center gap-1 rounded-full border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] px-2.5 py-0.5 text-[10px] font-medium text-[var(--tone-info-ink)] transition hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:cursor-not-allowed disabled:opacity-55"
+                className="inline-flex max-w-full items-center gap-1 rounded-full border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] px-2.5 py-0.5 text-xs font-medium text-[var(--tone-info-ink)] transition hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:cursor-not-allowed disabled:opacity-55"
               >
                 {isLoading ? (
                   <Loader2
@@ -320,7 +320,7 @@ export function AgentCardActionBar({
           aria-live="polite"
           data-testid="agent-card-live-status"
           data-status-tone={liveStatus.tone}
-          className={`flex items-center justify-between gap-2 rounded-lg border px-2 py-1 text-[10px] font-medium transition-opacity ${getLiveStatusClasses(liveStatus.tone)}`}
+          className={`flex items-center justify-between gap-2 rounded-lg border px-2 py-1 text-xs font-medium transition-opacity ${getLiveStatusClasses(liveStatus.tone)}`}
         >
           <span className="flex min-w-0 items-center gap-1.5">
             {renderStatusIcon(liveStatus.tone)}

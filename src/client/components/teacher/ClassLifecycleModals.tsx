@@ -479,7 +479,7 @@ export function ClassCollaboratorsDrawer({
           ? "bg-emerald-50 text-emerald-700 border-emerald-200"
           : "bg-[var(--surface-muted)] text-[var(--ink-secondary)] border-[var(--surface-border)]";
     return (
-      <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium ${tone}`}>
+      <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium ${tone}`}>
         {roleBadgeLabel(r, locale)}
       </span>
     );
@@ -537,7 +537,7 @@ export function ClassCollaboratorsDrawer({
           )}
 
           <div>
-            <h4 className="mb-2.5 text-xs font-semibold uppercase tracking-wide text-[var(--ink-muted)]">
+            <h4 className="mb-2.5 text-xs font-semibold text-[var(--ink-muted)]">
               {c.currentTeam} ({teachers.length})
             </h4>
             {loading ? (
@@ -561,7 +561,7 @@ export function ClassCollaboratorsDrawer({
                         </span>
                         {renderRoleBadge(item.role)}
                         {item.subjectLabel && (
-                          <span className="rounded-full bg-[var(--surface-card)] px-2 py-0.5 text-[11px] text-[var(--ink-secondary)] ring-1 ring-[var(--surface-border)]">
+                          <span className="rounded-full bg-[var(--surface-card)] px-2 py-0.5 text-xs text-[var(--ink-secondary)] ring-1 ring-[var(--surface-border)]">
                             {item.subjectLabel}
                           </span>
                         )}

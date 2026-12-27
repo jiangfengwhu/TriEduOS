@@ -320,7 +320,7 @@ export const RubricLibraryModal: React.FC<RubricLibraryModalProps> = ({
                                 {tpl.title}
                               </span>
                               <span
-                                className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                                className={`rounded-full px-2 py-0.5 text-xs font-medium ${
                                   tpl.scope === "school"
                                     ? "bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
                                     : "bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
@@ -329,7 +329,7 @@ export const RubricLibraryModal: React.FC<RubricLibraryModalProps> = ({
                                 {tpl.scope === "school" ? "校本共享" : "个人模板"}
                               </span>
                             </div>
-                            <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-[var(--ink-secondary)]">
+                            <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[var(--ink-secondary)]">
                               {tpl.subjectCode && tpl.subjectCode !== "general" && (
                                 <span>学科：{tpl.subjectCode}</span>
                               )}
@@ -351,7 +351,7 @@ export const RubricLibraryModal: React.FC<RubricLibraryModalProps> = ({
                           {(tpl.items ?? []).slice(0, 3).map((item, idx) => (
                             <div
                               key={`${tpl.id}-item-${idx}`}
-                              className="rounded-lg bg-[var(--surface-muted)] px-2.5 py-1.5 text-[11px]"
+                              className="rounded-lg bg-[var(--surface-muted)] px-2.5 py-1.5 text-xs"
                             >
                               <div className="flex items-center justify-between font-medium text-[var(--ink-primary)]">
                                 <span className="truncate">{item.criterion}</span>
@@ -364,7 +364,7 @@ export const RubricLibraryModal: React.FC<RubricLibraryModalProps> = ({
                                   {item.levels.map((lvl, lIdx) => (
                                     <span
                                       key={lIdx}
-                                      className="rounded bg-[var(--surface-card)] px-1.5 py-0.5 text-[10px] text-[var(--ink-secondary)]"
+                                      className="rounded bg-[var(--surface-card)] px-1.5 py-0.5 text-xs text-[var(--ink-secondary)]"
                                     >
                                       {lvl.label} {lvl.points}分
                                     </span>
@@ -374,7 +374,7 @@ export const RubricLibraryModal: React.FC<RubricLibraryModalProps> = ({
                             </div>
                           ))}
                           {(tpl.items ?? []).length > 3 && (
-                            <div className="text-[11px] text-[var(--ink-muted)]">
+                            <div className="text-xs text-[var(--ink-muted)]">
                               还有 {(tpl.items ?? []).length - 3} 个评分维度...
                             </div>
                           )}
@@ -388,7 +388,7 @@ export const RubricLibraryModal: React.FC<RubricLibraryModalProps> = ({
                               <button
                                 type="button"
                                 onClick={() => openEditForm(tpl)}
-                                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-[var(--ink-secondary)] hover:bg-[var(--surface-muted)] hover:text-[var(--ink-primary)]"
+                                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-[var(--ink-secondary)] hover:bg-[var(--surface-muted)] hover:text-[var(--ink-primary)]"
                               >
                                 <Edit3 className="h-3 w-3" />
                                 编辑
@@ -396,7 +396,7 @@ export const RubricLibraryModal: React.FC<RubricLibraryModalProps> = ({
                               <button
                                 type="button"
                                 onClick={() => void handleDeleteTemplate(tpl)}
-                                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-[var(--tone-danger-ink)] hover:bg-[var(--tone-danger-bg)]"
+                                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-[var(--tone-danger-ink)] hover:bg-[var(--tone-danger-bg)]"
                               >
                                 <Trash2 className="h-3 w-3" />
                                 删除
@@ -556,7 +556,7 @@ export const RubricLibraryModal: React.FC<RubricLibraryModalProps> = ({
                             ),
                           )
                         }
-                        className="inline-flex items-center gap-1 rounded-md bg-[var(--role-soft)] px-2 py-1 text-[11px] text-[var(--role-soft-ink)] hover:opacity-90"
+                        className="inline-flex items-center gap-1 rounded-md bg-[var(--role-soft)] px-2 py-1 text-xs text-[var(--role-soft-ink)] hover:opacity-90"
                       >
                         <Sparkles className="h-3 w-3" />
                         生成默认四档
@@ -591,7 +591,7 @@ export const RubricLibraryModal: React.FC<RubricLibraryModalProps> = ({
 
                     {/* 多档位编辑区 */}
                     <div className="space-y-1.5 border-l-2 border-[var(--role-border)] pl-2">
-                      <div className="flex items-center justify-between text-[11px] text-[var(--ink-secondary)]">
+                      <div className="flex items-center justify-between text-xs text-[var(--ink-secondary)]">
                         <span>多档位细则（批改时支持一键点选）</span>
                         <button
                           type="button"
@@ -635,7 +635,7 @@ export const RubricLibraryModal: React.FC<RubricLibraryModalProps> = ({
                               )
                             }
                             placeholder="档位名称"
-                            className="w-20 rounded border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-[11px] text-[var(--ink-primary)]"
+                            className="w-20 rounded border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-xs text-[var(--ink-primary)]"
                           />
                           <input
                             type="number"
@@ -656,7 +656,7 @@ export const RubricLibraryModal: React.FC<RubricLibraryModalProps> = ({
                                 ),
                               );
                             }}
-                            className="w-14 rounded border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-[11px] text-[var(--ink-primary)]"
+                            className="w-14 rounded border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-xs text-[var(--ink-primary)]"
                           />
                           <input
                             type="text"
@@ -676,7 +676,7 @@ export const RubricLibraryModal: React.FC<RubricLibraryModalProps> = ({
                               )
                             }
                             placeholder="该档位表现描述"
-                            className="min-w-[140px] flex-1 rounded border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-[11px] text-[var(--ink-primary)]"
+                            className="min-w-[140px] flex-1 rounded border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-xs text-[var(--ink-primary)]"
                           />
                           <button
                             type="button"

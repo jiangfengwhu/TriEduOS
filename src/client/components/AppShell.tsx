@@ -593,12 +593,12 @@ export function AppShell({
                 {displayName}
               </p>
               {authUser.isDemo && (
-                <Badge variant="warning" className="shrink-0 text-[10px]">
+                <Badge variant="warning" className="shrink-0 text-xs">
                   {t.auth.demoBadge}
                 </Badge>
               )}
             </div>
-            <p className="truncate text-[11px] text-[var(--ink-muted)]">
+            <p className="truncate text-xs text-[var(--ink-muted)]">
               {dashboard?.currentUser.className
                 ? pick(
                     dashboard.currentUser.className,
@@ -626,7 +626,7 @@ export function AppShell({
               }
             >
               {group.label && (
-                <p className="mb-1 px-2.5 text-[10px] font-semibold tracking-wider text-[var(--ink-muted)] uppercase">
+                <p className="mb-1 px-2.5 text-xs font-semibold text-[var(--ink-muted)]">
                   {group.label}
                 </p>
               )}
@@ -655,7 +655,7 @@ export function AppShell({
                         {typeof item.badgeCount === "number" && item.badgeCount > 0 && (
                           <span
                             data-testid={`nav-badge-${item.id}`}
-                            className="inline-flex min-w-[20px] shrink-0 items-center justify-center rounded-full border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--tone-danger-ink)] tabular-nums"
+                            className="inline-flex min-w-[20px] shrink-0 items-center justify-center rounded-full border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-1.5 py-0.5 text-xs font-semibold leading-none text-[var(--tone-danger-ink)] tabular-nums"
                           >
                             {item.badgeCount > 99 ? "99+" : item.badgeCount}
                           </span>
@@ -909,7 +909,7 @@ export function AppShell({
                 >
                   <Search className="h-3.5 w-3.5 shrink-0" />
                   <span className="hidden 2xl:inline">{t.commandCenter.triggerPlaceholder}</span>
-                  <kbd className="hidden rounded border border-[var(--surface-border)] bg-[var(--surface-card)] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--ink-secondary)] sm:inline-block">
+                  <kbd className="hidden rounded border border-[var(--surface-border)] bg-[var(--surface-card)] px-1.5 py-0.5 font-mono text-xs font-medium text-[var(--ink-secondary)] sm:inline-block">
                     ⌘K
                   </kbd>
                 </button>
@@ -1043,7 +1043,7 @@ export function AppShell({
                       "{count}",
                       String(savedAccounts.length),
                     )}
-                    className="absolute -right-1 -bottom-1 flex h-4 min-w-4 items-center justify-center rounded-full border border-[var(--surface-card)] bg-[var(--ink-primary)] px-1 text-[9px] font-bold leading-none text-[var(--surface-card)] tabular-nums"
+                    className="absolute -right-1 -bottom-1 flex h-4 min-w-4 items-center justify-center rounded-full border border-[var(--surface-card)] bg-[var(--ink-primary)] px-1 text-xs font-bold leading-none text-[var(--surface-card)] tabular-nums"
                   >
                     {savedAccounts.length}
                   </span>
@@ -1061,7 +1061,7 @@ export function AppShell({
                 >
                   <div className="border-b border-[var(--surface-border)] px-3.5 py-2">
                     <p className="truncate font-semibold text-[var(--ink-primary)]">{displayName}</p>
-                    <p className="mt-0.5 truncate text-[11px] text-[var(--ink-muted)]">
+                    <p className="mt-0.5 truncate text-xs text-[var(--ink-muted)]">
                       {dashboard?.currentUser.className
                         ? pick(
                             dashboard.currentUser.className,
@@ -1093,7 +1093,7 @@ export function AppShell({
 
                   {/* Theme Section */}
                   <div className="border-b border-[var(--surface-border)] px-3.5 py-2">
-                    <p className="mb-1.5 text-[11px] font-medium text-[var(--ink-muted)]">
+                    <p className="mb-1.5 text-xs font-medium text-[var(--ink-muted)]">
                       {t.theme.label}
                     </p>
                     <div className="grid grid-cols-2 gap-1.5">
@@ -1106,7 +1106,7 @@ export function AppShell({
                             role="menuitemradio"
                             aria-checked={active}
                             onClick={() => setTheme(id)}
-                            className={`flex items-center justify-center gap-1 rounded-lg border px-2 py-1.5 text-[11px] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                            className={`flex items-center justify-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                               active
                                 ? "border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
                                 : "border-transparent bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
@@ -1122,7 +1122,7 @@ export function AppShell({
 
                   {/* Language Section */}
                   <div className="border-b border-[var(--surface-border)] px-3.5 py-2">
-                    <p className="mb-1.5 flex items-center gap-1 text-[11px] font-medium text-[var(--ink-muted)]">
+                    <p className="mb-1.5 flex items-center gap-1 text-xs font-medium text-[var(--ink-muted)]">
                       <Globe className="h-3 w-3" />
                       <span>{t.common.languageGroup}</span>
                     </p>
@@ -1132,7 +1132,7 @@ export function AppShell({
                         role="menuitemradio"
                         aria-checked={locale === "zh-CN"}
                         onClick={() => setLocale("zh-CN")}
-                        className={`rounded-lg border px-2 py-1.5 text-[11px] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                        className={`rounded-lg border px-2 py-1.5 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                           locale === "zh-CN"
                             ? "border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
                             : "border-transparent bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
@@ -1145,7 +1145,7 @@ export function AppShell({
                         role="menuitemradio"
                         aria-checked={locale === "en"}
                         onClick={() => setLocale("en")}
-                        className={`rounded-lg border px-2 py-1.5 text-[11px] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                        className={`rounded-lg border px-2 py-1.5 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                           locale === "en"
                             ? "border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
                             : "border-transparent bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"

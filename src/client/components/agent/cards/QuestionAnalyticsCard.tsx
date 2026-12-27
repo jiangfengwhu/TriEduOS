@@ -80,12 +80,12 @@ export default function QuestionAnalyticsCard({
         </div>
         <div className="flex shrink-0 items-center gap-1">
           {totalSubmissions !== null && (
-            <span className="rounded-full bg-[var(--role-soft)] px-2 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--role-soft-ink)]">
+            <span className="rounded-full bg-[var(--role-soft)] px-2 py-0.5 text-xs font-semibold tabular-nums text-[var(--role-soft-ink)]">
               {isEn ? `${totalSubmissions} subs` : `${totalSubmissions} 份提交`}
             </span>
           )}
           {lowScoreCount > 0 && (
-            <span className="inline-flex items-center gap-0.5 rounded-full border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-2 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--tone-danger-ink)]">
+            <span className="inline-flex items-center gap-0.5 rounded-full border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-2 py-0.5 text-xs font-semibold tabular-nums text-[var(--tone-danger-ink)]">
               <AlertTriangle className="h-2.5 w-2.5" aria-hidden="true" />
               <span>{isEn ? `${lowScoreCount} weak` : `${lowScoreCount} 题薄弱`}</span>
             </span>
@@ -103,7 +103,7 @@ export default function QuestionAnalyticsCard({
           {knowledgePoints.slice(0, 6).map((kp, idx) => (
             <span
               key={`${kp}-${idx}`}
-              className="rounded-full border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-0.5 text-[10px] text-[var(--ink-secondary)]"
+              className="rounded-full border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-0.5 text-xs text-[var(--ink-secondary)]"
             >
               {kp}
             </span>
@@ -120,7 +120,7 @@ export default function QuestionAnalyticsCard({
             return (
               <div
                 key={q.questionId || `qa-${idx}`}
-                className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)]/60 px-2.5 py-2 text-[11px]"
+                className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)]/60 px-2.5 py-2 text-xs"
               >
                 <div className="flex items-start justify-between gap-2">
                   <p className="min-w-0 flex-1 font-medium text-[var(--ink-primary)]">
@@ -131,7 +131,7 @@ export default function QuestionAnalyticsCard({
                   </p>
                   {typeof q.scoreRate === "number" && (
                     <span
-                      className={`shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${tone.badge}`}
+                      className={`shrink-0 rounded-full border px-1.5 py-0.5 text-xs font-semibold tabular-nums ${tone.badge}`}
                     >
                       {q.scoreRate}%
                     </span>
@@ -143,7 +143,7 @@ export default function QuestionAnalyticsCard({
                   </div>
                 )}
                 {q.mostConfusingDistractor && (
-                  <p className="mt-1 text-[10px] text-[var(--tone-warning-ink)]">
+                  <p className="mt-1 text-xs text-[var(--tone-warning-ink)]">
                     {isEn
                       ? `Top distractor: ${q.mostConfusingDistractor}`
                       : `高频干扰项：${q.mostConfusingDistractor}`}
@@ -159,7 +159,7 @@ export default function QuestionAnalyticsCard({
         <button
           type="button"
           onClick={() => setShowAll((v) => !v)}
-          className="mt-2 inline-flex items-center gap-1 text-[11px] font-medium text-[var(--role-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+          className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-[var(--role-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
         >
           {showAll ? (
             <>
@@ -180,7 +180,7 @@ export default function QuestionAnalyticsCard({
       )}
 
       {truncated && (
-        <p className="mt-2 text-[10px] text-[var(--ink-muted)]">
+        <p className="mt-2 text-xs text-[var(--ink-muted)]">
           {isEn
             ? "Showing top questions; open Grading panel for full breakdown."
             : "已展示重点题目诊断，完整统计可在作业批改页查看。"}

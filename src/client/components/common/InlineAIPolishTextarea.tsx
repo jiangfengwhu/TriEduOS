@@ -364,7 +364,7 @@ export function InlineAIPolishTextarea({
           data-testid={`${testId}-selection-toolbar`}
           className="absolute bottom-full left-0 z-20 mb-1.5 flex max-w-full flex-wrap items-center gap-1 rounded-xl border border-[var(--role-border)] bg-[var(--surface-elevated)] px-2 py-1.5 shadow-md"
         >
-          <span className="inline-flex items-center gap-1 pr-1 text-[11px] font-semibold text-[var(--role-primary)]">
+          <span className="inline-flex items-center gap-1 pr-1 text-xs font-semibold text-[var(--role-primary)]">
             <Sparkles className="h-3 w-3 shrink-0" aria-hidden="true" />
             <span>{isEn ? "Selection AI" : "选区 AI"}</span>
           </span>
@@ -375,7 +375,7 @@ export function InlineAIPolishTextarea({
               data-testid={`${testId}-sel-action-${action.id}`}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => void runPolishAction(action.id, false)}
-              className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-primary)] transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] hover:text-[var(--role-soft-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-0.5 text-xs font-medium text-[var(--ink-primary)] transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] hover:text-[var(--role-soft-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
             >
               {isEn ? action.labelEn : action.labelZh}
             </button>
@@ -413,7 +413,7 @@ export function InlineAIPolishTextarea({
                 data-testid={`${testId}-undo-btn`}
                 onClick={handleUndo}
                 title={isEn ? "Undo last AI rewrite" : "撤销上一步 AI 改写"}
-                className="inline-flex items-center gap-1 rounded-lg border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-1.5 py-1 text-[10px] font-semibold text-[var(--tone-warning-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-1.5 py-1 text-xs font-semibold text-[var(--tone-warning-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
               >
                 <RotateCcw className="h-3 w-3" aria-hidden="true" />
                 <span>{isEn ? "Undo" : "撤销"}</span>
@@ -449,7 +449,7 @@ export function InlineAIPolishTextarea({
         <p
           role="status"
           data-testid={`${testId}-readonly-notice`}
-          className="mt-1 inline-flex items-center gap-1.5 text-[11px] text-[var(--ink-muted)]"
+          className="mt-1 inline-flex items-center gap-1.5 text-xs text-[var(--ink-muted)]"
         >
           <Lock className="h-3 w-3 shrink-0 text-[var(--role-primary)]" aria-hidden="true" />
           <span>
@@ -472,7 +472,7 @@ export function InlineAIPolishTextarea({
           className="mt-1.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-elevated)] p-2 shadow-md"
         >
           <div className="mb-1.5 flex items-center justify-between px-1">
-            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--ink-secondary)]">
+            <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--ink-secondary)]">
               <Sparkles className="h-3 w-3 text-[var(--role-primary)]" aria-hidden="true" />
               <span>{isEn ? "AI Polish (Full Text)" : "AI 整段润色"}</span>
             </span>
@@ -495,10 +495,10 @@ export function InlineAIPolishTextarea({
                 onClick={() => void runPolishAction(action.id, true)}
                 className="flex flex-col items-start rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-left transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
               >
-                <span className="text-[11px] font-semibold text-[var(--ink-primary)]">
+                <span className="text-xs font-semibold text-[var(--ink-primary)]">
                   {isEn ? action.labelEn : action.labelZh}
                 </span>
-                <span className="mt-0.5 line-clamp-1 text-[10px] text-[var(--ink-muted)]">
+                <span className="mt-0.5 line-clamp-1 text-xs text-[var(--ink-muted)]">
                   {isEn ? action.shortDescEn : action.shortDescZh}
                 </span>
               </button>
@@ -537,7 +537,7 @@ export function InlineAIPolishTextarea({
                 <button
                   type="button"
                   onClick={handleStopGeneration}
-                  className="inline-flex items-center gap-1 rounded-md border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-2 py-0.5 text-[10px] font-semibold text-[var(--tone-danger-ink)] hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                  className="inline-flex items-center gap-1 rounded-md border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-2 py-0.5 text-xs font-semibold text-[var(--tone-danger-ink)] hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                 >
                   <Square className="h-2.5 w-2.5 fill-current" aria-hidden="true" />
                   <span>{isEn ? "Stop" : "停止"}</span>
@@ -558,7 +558,7 @@ export function InlineAIPolishTextarea({
             {fallbackNotice && (
               <div
                 role="status"
-                className="flex items-start gap-1.5 rounded-lg border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2.5 py-1.5 text-[11px] text-[var(--tone-warning-ink)]"
+                className="flex items-start gap-1.5 rounded-lg border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2.5 py-1.5 text-xs text-[var(--tone-warning-ink)]"
               >
                 <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span>{fallbackNotice}</span>
@@ -577,7 +577,7 @@ export function InlineAIPolishTextarea({
             ) : (
               <div className="grid gap-2 sm:grid-cols-2">
                 <div className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)]/60 p-2.5">
-                  <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-[var(--ink-muted)]">
+                  <p className="mb-1 text-xs font-semibold text-[var(--ink-muted)]">
                     {isEn ? "Original" : "原文"}
                   </p>
                   <p className="max-h-36 overflow-y-auto whitespace-pre-wrap text-xs leading-relaxed text-[var(--ink-secondary)]">
@@ -586,7 +586,7 @@ export function InlineAIPolishTextarea({
                 </div>
 
                 <div className="rounded-lg border border-[var(--role-border)] bg-[var(--surface-card)] p-2.5">
-                  <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-[var(--role-primary)]">
+                  <p className="mb-1 text-xs font-semibold text-[var(--role-primary)]">
                     {isEn ? "AI Suggestion" : "AI 改写建议"}
                   </p>
                   <p
@@ -609,7 +609,7 @@ export function InlineAIPolishTextarea({
                 type="button"
                 data-testid={`${testId}-discard-btn`}
                 onClick={handleDiscardPreview}
-                className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
               >
                 {isEn ? "Discard" : "放弃"}
               </button>
@@ -621,7 +621,7 @@ export function InlineAIPolishTextarea({
                       type="button"
                       data-testid={`${testId}-open-ai-settings-btn`}
                       onClick={() => openAISettingsModal("personal")}
-                      className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                      className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-1 text-xs font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                     >
                       <KeyRound className="h-3 w-3" aria-hidden="true" />
                       <span>{isEn ? "Configure Personal AI Key" : "配置个人 AI Key"}</span>
@@ -639,7 +639,7 @@ export function InlineAIPolishTextarea({
                           lastRequest.selection,
                         )
                       }
-                      className="k12-btn-primary inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold text-white transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:cursor-not-allowed disabled:opacity-50"
+                      className="k12-btn-primary inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold text-white transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       <RefreshCw className="h-3 w-3" aria-hidden="true" />
                       <span>{isEn ? "Retry" : "重试"}</span>
@@ -653,7 +653,7 @@ export function InlineAIPolishTextarea({
                     data-testid={`${testId}-append-btn`}
                     disabled={loading || !streamingText.trim()}
                     onClick={() => handleApply("append")}
-                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:cursor-not-allowed disabled:opacity-50"
+                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-1 text-xs font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <Plus className="h-3 w-3" aria-hidden="true" />
                     <span>{isEn ? "Append to end" : "追加到末尾"}</span>
@@ -663,7 +663,7 @@ export function InlineAIPolishTextarea({
                     data-testid={`${testId}-replace-btn`}
                     disabled={loading || !streamingText.trim()}
                     onClick={() => handleApply("replace")}
-                    className="k12-btn-primary inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold text-white transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:cursor-not-allowed disabled:opacity-50"
+                    className="k12-btn-primary inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold text-white transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <Check className="h-3 w-3" aria-hidden="true" />
                     <span>

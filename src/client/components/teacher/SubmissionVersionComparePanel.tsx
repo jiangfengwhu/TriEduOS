@@ -109,7 +109,7 @@ export const SubmissionVersionComparePanel: React.FC<SubmissionVersionComparePan
             {mode === "teacher" ? "历史提交版本与前后对比" : "我的历史提交版本记录"}
           </span>
           {effectiveCount > 0 && (
-            <span className="rounded-full bg-[var(--role-soft)] px-1.5 py-0.5 text-[10px] text-[var(--role-soft-ink)]">
+            <span className="rounded-full bg-[var(--role-soft)] px-1.5 py-0.5 text-xs text-[var(--role-soft-ink)]">
               {effectiveCount} 个历史版本
             </span>
           )}
@@ -140,14 +140,14 @@ export const SubmissionVersionComparePanel: React.FC<SubmissionVersionComparePan
                       key={ver.id}
                       type="button"
                       onClick={() => setSelectedVersionId(ver.id)}
-                      className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] transition ${
+                      className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs transition ${
                         active
                           ? "border-[var(--role-primary)] bg-[var(--role-soft)] font-medium text-[var(--role-soft-ink)]"
                           : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                       }`}
                     >
                       <span>v{ver.versionNumber}</span>
-                      <span className="text-[10px] opacity-80">
+                      <span className="text-xs opacity-80">
                         {getSubmissionVersionEventLabel(ver.triggerEvent)}
                       </span>
                     </button>
@@ -171,35 +171,35 @@ export const SubmissionVersionComparePanel: React.FC<SubmissionVersionComparePan
                           ? `当前版本 v${selectedVersion.versionNumber}`
                           : `历史版本 v${selectedVersion.versionNumber}`}
                       </span>
-                      <span className="inline-flex items-center gap-1 text-[11px] text-[var(--ink-secondary)]">
+                      <span className="inline-flex items-center gap-1 text-xs text-[var(--ink-secondary)]">
                         <Clock className="h-3 w-3" />
                         {formatTime(selectedVersion.submittedAt || selectedVersion.createdAt)}
                       </span>
                     </div>
 
                     {selectedVersion.returnReason && (
-                      <div className="rounded bg-[var(--tone-warning-bg)] px-2 py-1 text-[11px] text-[var(--tone-warning-ink)]">
+                      <div className="rounded bg-[var(--tone-warning-bg)] px-2 py-1 text-xs text-[var(--tone-warning-ink)]">
                         退回原因：{selectedVersion.returnReason}
                       </div>
                     )}
 
                     <div>
-                      <div className="mb-1 text-[11px] font-medium text-[var(--ink-secondary)]">
+                      <div className="mb-1 text-xs font-medium text-[var(--ink-secondary)]">
                         作答内容
                       </div>
-                      <div className="max-h-40 overflow-y-auto whitespace-pre-wrap rounded bg-[var(--surface-muted)] p-2 text-[11px] text-[var(--ink-primary)]">
+                      <div className="max-h-40 overflow-y-auto whitespace-pre-wrap rounded bg-[var(--surface-muted)] p-2 text-xs text-[var(--ink-primary)]">
                         {selectedVersion.content?.trim() || "（无文本作答）"}
                       </div>
                     </div>
 
                     {selectedVersion.attachmentKey && (
-                      <div className="inline-flex items-center gap-1 text-[11px] text-[var(--role-soft-ink)]">
+                      <div className="inline-flex items-center gap-1 text-xs text-[var(--role-soft-ink)]">
                         <FileText className="h-3 w-3" />
                         <span>已附带附件：{selectedVersion.attachmentKey.split("/").pop()}</span>
                       </div>
                     )}
 
-                    <div className="flex flex-wrap items-center gap-3 border-t border-[var(--surface-border)] pt-2 text-[11px]">
+                    <div className="flex flex-wrap items-center gap-3 border-t border-[var(--surface-border)] pt-2 text-xs">
                       <span>
                         历史得分：
                         <strong>
@@ -225,29 +225,29 @@ export const SubmissionVersionComparePanel: React.FC<SubmissionVersionComparePan
                         <span className="font-semibold text-[var(--role-soft-ink)]">
                           当前版本（最新订正）
                         </span>
-                        <span className="inline-flex items-center gap-1 text-[11px] text-[var(--ink-secondary)]">
+                        <span className="inline-flex items-center gap-1 text-xs text-[var(--ink-secondary)]">
                           <Clock className="h-3 w-3" />
                           {formatTime(current.submittedAt)}
                         </span>
                       </div>
 
                       <div>
-                        <div className="mb-1 text-[11px] font-medium text-[var(--ink-secondary)]">
+                        <div className="mb-1 text-xs font-medium text-[var(--ink-secondary)]">
                           当前作答内容
                         </div>
-                        <div className="max-h-40 overflow-y-auto whitespace-pre-wrap rounded bg-[var(--surface-card)] p-2 text-[11px] text-[var(--ink-primary)]">
+                        <div className="max-h-40 overflow-y-auto whitespace-pre-wrap rounded bg-[var(--surface-card)] p-2 text-xs text-[var(--ink-primary)]">
                           {current.content?.trim() || "（无文本作答）"}
                         </div>
                       </div>
 
                       {current.attachmentKey && (
-                        <div className="inline-flex items-center gap-1 text-[11px] text-[var(--role-soft-ink)]">
+                        <div className="inline-flex items-center gap-1 text-xs text-[var(--role-soft-ink)]">
                           <FileText className="h-3 w-3" />
                           <span>当前附件：{current.attachmentKey.split("/").pop()}</span>
                         </div>
                       )}
 
-                      <div className="flex flex-wrap items-center gap-3 border-t border-[var(--surface-border)] pt-2 text-[11px]">
+                      <div className="flex flex-wrap items-center gap-3 border-t border-[var(--surface-border)] pt-2 text-xs">
                         <span>
                           当前得分：
                           <strong>
@@ -257,7 +257,7 @@ export const SubmissionVersionComparePanel: React.FC<SubmissionVersionComparePan
                           </strong>
                         </span>
                         {current.gradeReleaseStatus === "draft" && (
-                          <span className="rounded bg-[var(--tone-warning-bg)] px-1.5 py-0.5 text-[10px] text-[var(--tone-warning-ink)]">
+                          <span className="rounded bg-[var(--tone-warning-bg)] px-1.5 py-0.5 text-xs text-[var(--tone-warning-ink)]">
                             草稿未放分
                           </span>
                         )}

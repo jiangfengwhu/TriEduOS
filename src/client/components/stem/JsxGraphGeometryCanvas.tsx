@@ -349,7 +349,7 @@ const JsxGraphGeometryCanvas = memo(function JsxGraphGeometryCanvas({
     <div className="my-3 overflow-hidden rounded-xl border border-[var(--tone-success-border)] bg-[var(--surface-card)] shadow-2xs">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--surface-border)] bg-[var(--tone-success-bg)] px-3.5 py-2 text-xs">
         <div className="flex items-center gap-2 font-semibold text-[var(--tone-success-ink)]">
-          <span className="rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
+          <span className="rounded bg-emerald-600 px-1.5 py-0.5 text-xs font-bold text-white">
             {isEn ? "Geometry Lab" : "动态几何"}
           </span>
           <span>
@@ -357,7 +357,7 @@ const JsxGraphGeometryCanvas = memo(function JsxGraphGeometryCanvas({
               (isEn ? "Interactive Geometry Board" : "动态平面几何画板")}
           </span>
         </div>
-        <span className="text-[11px] text-[var(--ink-secondary)]">
+        <span className="text-xs text-[var(--ink-secondary)]">
           {isEn ? "Drag vertices to explore geometric properties" : "拖动顶点可实时探究几何性质"}
         </span>
       </div>

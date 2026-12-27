@@ -158,13 +158,13 @@ export function AgentMentionPopover({
       className="z-30 overflow-hidden rounded-xl border border-[var(--surface-border)] bg-[var(--surface-elevated)] shadow-lg"
     >
       <div className="flex items-center justify-between gap-2 border-b border-[var(--surface-border)] bg-[var(--surface-muted)]/60 px-3 py-1.5">
-        <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--ink-secondary)]">
+        <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--ink-secondary)]">
           <Search className="h-3 w-3 text-[var(--role-primary)]" aria-hidden="true" />
           <span>
             {isEn ? "Reference entity (@)" : "引用跨页实体（@）"}
           </span>
           {trimmed && (
-            <span className="rounded bg-[var(--role-soft)] px-1.5 py-0.2 font-mono text-[10px] text-[var(--role-soft-ink)]">
+            <span className="rounded bg-[var(--role-soft)] px-1.5 py-0.2 font-mono text-xs text-[var(--role-soft-ink)]">
               @{trimmed}
             </span>
           )}
@@ -218,7 +218,7 @@ export function AgentMentionPopover({
           <div className="space-y-1.5">
             {groups.map((group) => (
               <div key={group.entityType} data-testid={`agent-mention-group-${group.entityType}`}>
-                <p className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-[var(--ink-muted)]">
+                <p className="px-2 py-1 text-xs font-semibold text-[var(--ink-muted)]">
                   {getSearchEntityGroupLabel(group.entityType, locale)}
                 </p>
                 <div className="space-y-0.5">
@@ -270,7 +270,7 @@ export function AgentMentionPopover({
                           <div className="min-w-0">
                             <p className="truncate font-medium">{displayTitle}</p>
                             {displaySub && (
-                              <p className="truncate text-[10px] text-[var(--ink-muted)]">
+                              <p className="truncate text-xs text-[var(--ink-muted)]">
                                 {displaySub}
                               </p>
                             )}
@@ -279,7 +279,7 @@ export function AgentMentionPopover({
 
                         <div className="flex shrink-0 items-center gap-1.5">
                           {isAlreadyAttached && (
-                            <span className="inline-flex items-center gap-0.5 rounded-full border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--tone-success-ink)]">
+                            <span className="inline-flex items-center gap-0.5 rounded-full border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-1.5 py-0.5 text-xs font-semibold text-[var(--tone-success-ink)]">
                               <Check className="h-2.5 w-2.5" aria-hidden="true" />
                               <span>{isEn ? "Attached" : "已挂载"}</span>
                             </span>
@@ -301,7 +301,7 @@ export function AgentMentionPopover({
         )}
       </div>
 
-      <div className="flex items-center justify-between border-t border-[var(--surface-border)] bg-[var(--surface-muted)]/40 px-3 py-1 text-[10px] text-[var(--ink-muted)]">
+      <div className="flex items-center justify-between border-t border-[var(--surface-border)] bg-[var(--surface-muted)]/40 px-3 py-1 text-xs text-[var(--ink-muted)]">
         <span>{isEn ? "↑↓ Navigate · Enter Attach" : "↑↓ 切换 · 回车挂载"}</span>
         <span>{isEn ? "Esc Close · Click outside" : "Esc 关闭 · 点击外部收起"}</span>
       </div>
@@ -376,11 +376,11 @@ export function AgentSlashCommandPopover({
       className="z-30 overflow-hidden rounded-xl border border-[var(--surface-border)] bg-[var(--surface-elevated)] shadow-lg"
     >
       <div className="flex items-center justify-between gap-2 border-b border-[var(--surface-border)] bg-[var(--surface-muted)]/60 px-3 py-1.5">
-        <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--ink-secondary)]">
+        <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--ink-secondary)]">
           <Sparkles className="h-3 w-3 text-[var(--role-primary)]" aria-hidden="true" />
           <span>{isEn ? "Quick Commands (/)" : "快捷指令（/）"}</span>
           {query.trim() && (
-            <span className="rounded bg-[var(--role-soft)] px-1.5 py-0.2 font-mono text-[10px] text-[var(--role-soft-ink)]">
+            <span className="rounded bg-[var(--role-soft)] px-1.5 py-0.2 font-mono text-xs text-[var(--role-soft-ink)]">
               /{query.trim()}
             </span>
           )}
@@ -433,14 +433,14 @@ export function AgentSlashCommandPopover({
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
-                      <span className="rounded-md border border-[var(--role-border)] bg-[var(--surface-card)] px-1.5 py-0.5 font-mono text-[11px] font-semibold text-[var(--role-primary)]">
+                      <span className="rounded-md border border-[var(--role-border)] bg-[var(--surface-card)] px-1.5 py-0.5 font-mono text-xs font-semibold text-[var(--role-primary)]">
                         {formatSlashCommandDisplay(cmd, locale)}
                       </span>
                       <span className="truncate text-xs font-semibold">
                         {isEn ? cmd.labelEn : cmd.labelZh}
                       </span>
                     </div>
-                    <p className="mt-0.5 truncate text-[11px] text-[var(--ink-muted)]">
+                    <p className="mt-0.5 truncate text-xs text-[var(--ink-muted)]">
                       {isEn ? cmd.descriptionEn : cmd.descriptionZh}
                     </p>
                   </div>
@@ -457,7 +457,7 @@ export function AgentSlashCommandPopover({
         )}
       </div>
 
-      <div className="flex items-center justify-between border-t border-[var(--surface-border)] bg-[var(--surface-muted)]/40 px-3 py-1 text-[10px] text-[var(--ink-muted)]">
+      <div className="flex items-center justify-between border-t border-[var(--surface-border)] bg-[var(--surface-muted)]/40 px-3 py-1 text-xs text-[var(--ink-muted)]">
         <span>{isEn ? "↑↓ Navigate · Enter Apply" : "↑↓ 切换 · 回车应用"}</span>
         <span>{isEn ? "Esc Close · Click outside" : "Esc 关闭 · 点击外部收起"}</span>
       </div>

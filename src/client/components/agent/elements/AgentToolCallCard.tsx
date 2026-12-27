@@ -102,20 +102,20 @@ export function AgentToolCallCard({
           <span className="truncate font-medium text-[var(--ink-primary)]">
             {toolCall.title}
           </span>
-          <code className="hidden rounded border border-[var(--surface-border)] bg-[var(--surface-muted)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-muted)] sm:inline">
+          <code className="hidden rounded border border-[var(--surface-border)] bg-[var(--surface-muted)] px-1.5 py-0.5 font-mono text-xs text-[var(--ink-muted)] sm:inline">
             {toolCall.toolName}
           </code>
         </span>
 
         <span className="flex shrink-0 items-center gap-1.5">
           {toolCall.durationMs !== undefined && (
-            <span className="font-mono text-[10px] text-[var(--ink-muted)] tabular-nums">
+            <span className="font-mono text-xs text-[var(--ink-muted)] tabular-nums">
               {toolCall.durationMs}ms
             </span>
           )}
           <span
             className={cn(
-              "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold",
+              "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-semibold",
               statusMeta.badgeClass,
             )}
           >
@@ -129,10 +129,10 @@ export function AgentToolCallCard({
         <div className="space-y-2 border-t border-[var(--surface-border)] bg-[var(--surface-muted)]/40 px-3 py-2.5">
           {toolCall.args && Object.keys(toolCall.args).length > 0 && (
             <div>
-              <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-[var(--ink-muted)]">
+              <p className="mb-1 text-xs font-semibold text-[var(--ink-muted)]">
                 {t.agent.toolInputLabel}
               </p>
-              <pre className="k12-scroll-area max-h-32 overflow-auto rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] p-2 font-mono text-[10px] leading-relaxed text-[var(--ink-secondary)]">
+              <pre className="k12-scroll-area max-h-32 overflow-auto rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] p-2 font-mono text-xs leading-relaxed text-[var(--ink-secondary)]">
                 {formatJsonPreview(toolCall.args)}
               </pre>
             </div>
@@ -140,10 +140,10 @@ export function AgentToolCallCard({
 
           {toolCall.result !== undefined && (
             <div>
-              <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-[var(--ink-muted)]">
+              <p className="mb-1 text-xs font-semibold text-[var(--ink-muted)]">
                 {t.agent.toolOutputLabel}
               </p>
-              <pre className="k12-scroll-area max-h-36 overflow-auto rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] p-2 font-mono text-[10px] leading-relaxed text-[var(--ink-secondary)]">
+              <pre className="k12-scroll-area max-h-36 overflow-auto rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] p-2 font-mono text-xs leading-relaxed text-[var(--ink-secondary)]">
                 {formatJsonPreview(toolCall.result)}
               </pre>
             </div>

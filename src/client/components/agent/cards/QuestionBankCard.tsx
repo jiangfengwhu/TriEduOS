@@ -66,7 +66,7 @@ export default function QuestionBankCard({
             {card.title || (isEn ? "School Question Bank" : "校本题库检索结果")}
           </h4>
         </div>
-        <span className="shrink-0 rounded-full bg-[var(--role-soft)] px-2 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--role-soft-ink)]">
+        <span className="shrink-0 rounded-full bg-[var(--role-soft)] px-2 py-0.5 text-xs font-semibold tabular-nums text-[var(--role-soft-ink)]">
           {isEn ? `${totalCount} matched` : `共 ${totalCount} 题`}
         </span>
       </div>
@@ -83,33 +83,33 @@ export default function QuestionBankCard({
             return (
               <div
                 key={q.id || `qb-${idx}`}
-                className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)]/60 px-2.5 py-2 text-[11px]"
+                className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)]/60 px-2.5 py-2 text-xs"
               >
                 <div className="flex flex-wrap items-center justify-between gap-1.5">
                   <div className="flex flex-wrap items-center gap-1">
                     {q.subjectCode && (
-                      <span className="rounded-md border border-[var(--surface-border)] bg-[var(--surface-card)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)]">
+                      <span className="rounded-md border border-[var(--surface-border)] bg-[var(--surface-card)] px-1.5 py-0.5 text-xs font-medium text-[var(--ink-secondary)]">
                         {q.subjectCode}
                       </span>
                     )}
                     {q.questionType && (
-                      <span className="rounded-md bg-[var(--surface-card)] px-1.5 py-0.5 text-[10px] text-[var(--ink-muted)]">
+                      <span className="rounded-md bg-[var(--surface-card)] px-1.5 py-0.5 text-xs text-[var(--ink-muted)]">
                         {q.questionType}
                       </span>
                     )}
-                    <span className={`rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${diff.cls}`}>
+                    <span className={`rounded-full border px-1.5 py-0.5 text-xs font-medium ${diff.cls}`}>
                       {diff.label}
                     </span>
                   </div>
                   {typeof q.usageCount === "number" && (
-                    <span className="text-[10px] tabular-nums text-[var(--ink-muted)]">
+                    <span className="text-xs tabular-nums text-[var(--ink-muted)]">
                       {isEn ? `Used ${q.usageCount}x` : `已引用 ${q.usageCount} 次`}
                     </span>
                   )}
                 </div>
 
                 {q.prompt && (
-                  <p className="mt-1 line-clamp-2 text-[11px] leading-relaxed text-[var(--ink-primary)]">
+                  <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-[var(--ink-primary)]">
                     {q.prompt}
                   </p>
                 )}
@@ -119,7 +119,7 @@ export default function QuestionBankCard({
                     {kps.slice(0, 4).map((kp, kIdx) => (
                       <span
                         key={`${kp}-${kIdx}`}
-                        className="rounded-full bg-[var(--surface-card)] px-1.5 py-0.5 text-[10px] text-[var(--ink-muted)]"
+                        className="rounded-full bg-[var(--surface-card)] px-1.5 py-0.5 text-xs text-[var(--ink-muted)]"
                       >
                         {kp}
                       </span>
@@ -131,7 +131,7 @@ export default function QuestionBankCard({
           })}
         </div>
       ) : (
-        <div className="mt-2 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 text-[11px] text-[var(--ink-muted)]">
+        <div className="mt-2 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 text-xs text-[var(--ink-muted)]">
           <Sparkles className="mr-1 inline h-3 w-3" aria-hidden="true" />
           {isEn ? "No matching questions found in school bank." : "当前筛选条件下暂无匹配的校本题库题目。"}
         </div>
@@ -141,7 +141,7 @@ export default function QuestionBankCard({
         <button
           type="button"
           onClick={() => setShowAll((v) => !v)}
-          className="mt-2 inline-flex items-center gap-1 text-[11px] font-medium text-[var(--role-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+          className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-[var(--role-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
         >
           {showAll ? (
             <>
@@ -162,7 +162,7 @@ export default function QuestionBankCard({
       )}
 
       {truncated && (
-        <p className="mt-2 text-[10px] text-[var(--ink-muted)]">
+        <p className="mt-2 text-xs text-[var(--ink-muted)]">
           {isEn
             ? "Showing top matched questions; narrow filters or open Grading to browse all."
             : "已展示部分高匹配题目，可细化筛选或在作业发布页查看完整题库。"}

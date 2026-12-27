@@ -916,7 +916,7 @@ export function ParentWeeklyReportPanel({
               {t.parent.weeklyReportTitle}
             </h2>
             {reports.length > 0 && (
-              <span className="rounded-full border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)] tabular-nums">
+              <span className="rounded-full border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)] tabular-nums">
                 {reports.length}
               </span>
             )}
@@ -936,7 +936,7 @@ export function ParentWeeklyReportPanel({
             >
               <FileText className="h-3.5 w-3.5" />
               <span>{t.parent.weeklyReportHistoryTitle}</span>
-              <span className="rounded-full bg-[var(--surface-card)] px-1.5 py-0.2 text-[10px] font-bold tabular-nums">
+              <span className="rounded-full bg-[var(--surface-card)] px-1.5 py-0.2 text-xs font-bold tabular-nums">
                 {reports.length}
               </span>
             </button>
@@ -1001,7 +1001,7 @@ export function ParentWeeklyReportPanel({
 
             <div className="flex flex-wrap items-end gap-2">
               <div>
-                <label className="mb-1 block text-[11px] font-medium text-[var(--ink-secondary)]">
+                <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">
                   {t.parent.weeklyReportWeekStartLabel}
                 </label>
                 <input
@@ -1013,7 +1013,7 @@ export function ParentWeeklyReportPanel({
                 />
               </div>
               <div>
-                <label className="mb-1 block text-[11px] font-medium text-[var(--ink-secondary)]">
+                <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">
                   {t.parent.weeklyReportWeekEndLabel}
                 </label>
                 <input
@@ -1095,7 +1095,7 @@ export function ParentWeeklyReportPanel({
                     }`}
                   >
                     <p className="line-clamp-1 text-xs font-semibold text-[var(--ink-primary)]">{rep.title}</p>
-                    <div className="mt-1 flex flex-wrap items-center justify-between gap-1.5 text-[11px] text-[var(--ink-secondary)] tabular-nums">
+                    <div className="mt-1 flex flex-wrap items-center justify-between gap-1.5 text-xs text-[var(--ink-secondary)] tabular-nums">
                       <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap tabular-nums">
                         <Calendar className="h-3 w-3 shrink-0" />
                         {formatIsoDateOnly(rep.weekStart)} ~ {formatIsoDateOnly(rep.weekEnd)}
@@ -1127,7 +1127,7 @@ export function ParentWeeklyReportPanel({
               <div className="border-b border-[var(--surface-border)] pb-5">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
-                    <span className="inline-flex items-center gap-1 rounded-full bg-[var(--parent-soft-pill)] px-2.5 py-0.5 text-[10px] font-bold tracking-wider text-[var(--parent-soft-pill-ink)] uppercase">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-[var(--parent-soft-pill)] px-2.5 py-0.5 text-xs font-bold text-[var(--parent-soft-pill-ink)]">
                       {t.parent.weeklyPromoTag}
                     </span>
                     <h3 className="mt-2 text-xl font-bold tracking-tight text-[var(--ink-primary)]">
@@ -1240,7 +1240,7 @@ export function ParentWeeklyReportPanel({
                         {isEn ? "Multi-Week Growth Trajectory" : "近数周纵向成长趋势"}
                       </h4>
                     </div>
-                    <p className="mt-0.5 text-[11px] text-[var(--ink-secondary)]">
+                    <p className="mt-0.5 text-xs text-[var(--ink-secondary)]">
                       {isEn
                         ? "Tracking your child's own steady progress over recent weeks — no peer rankings."
                         : "仅记录孩子自身的纵向变化，用温和视角看见长期稳步进步。"}
@@ -1262,7 +1262,7 @@ export function ParentWeeklyReportPanel({
                             role="tab"
                             aria-selected={active}
                             onClick={() => setTrendFocus(tab.id)}
-                            className={`whitespace-nowrap rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
+                            className={`whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-medium transition ${
                               active
                                 ? "bg-[var(--role-primary)] text-[var(--role-primary-ink)] shadow-2xs"
                                 : "text-[var(--ink-secondary)] hover:bg-[var(--parent-card-sub)] hover:text-[var(--ink-primary)]"
@@ -1332,12 +1332,12 @@ export function ParentWeeklyReportPanel({
                                 {subName}
                               </span>
                               {sub.averageScore !== null && (
-                                <span className="shrink-0 rounded-full bg-[var(--tone-warning-bg)] px-2 py-0.5 text-[11px] font-semibold text-[var(--tone-warning-ink)] tabular-nums">
+                                <span className="shrink-0 rounded-full bg-[var(--tone-warning-bg)] px-2 py-0.5 text-xs font-semibold text-[var(--tone-warning-ink)] tabular-nums">
                                   {isEn ? `Avg ${sub.averageScore}` : `均分 ${sub.averageScore}`}
                                 </span>
                               )}
                             </div>
-                            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--ink-secondary)] tabular-nums">
+                            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--ink-secondary)] tabular-nums">
                               <span>
                                 {isEn ? "Tasks" : "作业"}: {sub.completedAssignments}/{sub.totalAssignments}
                                 {subCompPct !== null ? ` (${subCompPct}%)` : ""}
@@ -1377,7 +1377,7 @@ export function ParentWeeklyReportPanel({
 
               {/* Editorial Summary Pullquote */}
               <div className="rounded-xl border border-[var(--surface-border)] bg-[var(--role-soft)] p-4 sm:p-5">
-                <h4 className="text-xs font-bold tracking-wider text-[var(--parent-soft-pill-ink)] uppercase">
+                <h4 className="text-xs font-bold text-[var(--parent-soft-pill-ink)]">
                   {t.parent.weeklyReportSummaryTitle}
                 </h4>
                 <div className="mt-2 text-sm leading-7 text-[var(--ink-primary)]">
@@ -1421,7 +1421,7 @@ export function ParentWeeklyReportPanel({
                     </h4>
                   </div>
                   {actionItems.length > 0 && (
-                    <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--role-border)] bg-[var(--surface-card)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--parent-soft-pill-ink)] tabular-nums">
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--role-border)] bg-[var(--surface-card)] px-2.5 py-0.5 text-xs font-semibold text-[var(--parent-soft-pill-ink)] tabular-nums">
                       {syncingChecklist ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--role-primary)]" />
                       ) : (
@@ -1444,7 +1444,7 @@ export function ParentWeeklyReportPanel({
                     <button
                       type="button"
                       onClick={() => handleToggleAction(checklistSyncError.failedActionId)}
-                      className="rounded-lg border border-[var(--tone-warning-border)] bg-[var(--surface-card)] px-2.5 py-1 text-[11px] font-semibold text-[var(--tone-warning-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                      className="rounded-lg border border-[var(--tone-warning-border)] bg-[var(--surface-card)] px-2.5 py-1 text-xs font-semibold text-[var(--tone-warning-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                     >
                       {isEn ? "Retry" : "重试"}
                     </button>
@@ -1540,21 +1540,21 @@ export function ParentWeeklyReportPanel({
                                 >
                                   {action.title}
                                 </p>
-                                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--parent-soft-pill)] px-2 py-0.5 text-[10px] font-semibold text-[var(--parent-soft-pill-ink)] tabular-nums">
+                                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--parent-soft-pill)] px-2 py-0.5 text-xs font-semibold text-[var(--parent-soft-pill-ink)] tabular-nums">
                                   <Clock className="h-3 w-3" />
                                   {isEn
                                     ? `~${action.durationMinutes} min`
                                     : `约 ${action.durationMinutes} 分钟`}
                                 </span>
                                 {action.subject && (
-                                  <span className="inline-flex shrink-0 rounded-full border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-2 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)]">
+                                  <span className="inline-flex shrink-0 rounded-full border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)]">
                                     {action.subject}
                                   </span>
                                 )}
                               </div>
 
                               {/* Gentle Parent Opening Script */}
-                              <div className="mt-2 flex items-start gap-1.5 rounded-lg bg-[var(--parent-card-sub)] px-2.5 py-2 text-[11px] leading-relaxed text-[var(--ink-secondary)]">
+                              <div className="mt-2 flex items-start gap-1.5 rounded-lg bg-[var(--parent-card-sub)] px-2.5 py-2 text-xs leading-relaxed text-[var(--ink-secondary)]">
                                 <MessageCircleHeart className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--role-primary)]" />
                                 <div>
                                   <span className="font-semibold text-[var(--ink-primary)]">
@@ -1566,12 +1566,12 @@ export function ParentWeeklyReportPanel({
 
                               <div className="print-hidden mt-2.5 flex flex-wrap items-center justify-between gap-2">
                                 {isChecked ? (
-                                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--tone-success-ink)]">
+                                  <span className="inline-flex items-center gap-1 text-xs font-medium text-[var(--tone-success-ink)]">
                                     <CheckCircle2 className="h-3.5 w-3.5" />
                                     {isEn ? "Checked off — nicely done!" : "已打卡完成，给今晚的陪伴点个赞"}
                                   </span>
                                 ) : (
-                                  <span className="text-[11px] text-[var(--ink-secondary)]">
+                                  <span className="text-xs text-[var(--ink-secondary)]">
                                     {isEn ? "Tap the box when done" : "完成后勾选记录本次陪伴"}
                                   </span>
                                 )}
@@ -1579,7 +1579,7 @@ export function ParentWeeklyReportPanel({
                                 <button
                                   type="button"
                                   onClick={() => handleExpandActionWithAI(action)}
-                                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--role-soft-ink)] transition hover:bg-[var(--role-primary)] hover:text-[var(--role-primary-ink)]"
+                                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-1 text-xs font-semibold text-[var(--role-soft-ink)] transition hover:bg-[var(--role-primary)] hover:text-[var(--role-primary-ink)]"
                                 >
                                   <Sparkles className="h-3 w-3" />
                                   <span>{isEn ? "Ask AI for Steps" : "问 AI 展开步骤"}</span>
@@ -1642,7 +1642,7 @@ function MetricBadge({
 
   return (
     <div className="rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-3 py-2.5">
-      <p className="text-[11px] font-medium text-[var(--ink-secondary)]">{label}</p>
+      <p className="text-xs font-medium text-[var(--ink-secondary)]">{label}</p>
       <p className="mt-0.5 text-base font-bold text-[var(--ink-primary)] tabular-nums">{value}</p>
       <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-[var(--surface-border)]">
         <div
@@ -1651,9 +1651,9 @@ function MetricBadge({
         />
       </div>
       {deltaText && (
-        <p className={`mt-1 text-[10px] font-semibold tabular-nums ${deltaTone}`}>{deltaText}</p>
+        <p className={`mt-1 text-xs font-semibold tabular-nums ${deltaTone}`}>{deltaText}</p>
       )}
-      {subtext && <p className="mt-1 text-[10px] text-[var(--ink-secondary)] tabular-nums">{subtext}</p>}
+      {subtext && <p className="mt-1 text-xs text-[var(--ink-secondary)] tabular-nums">{subtext}</p>}
     </div>
   );
 }
@@ -1678,7 +1678,7 @@ function InsightListCard({
         <h4 className="text-xs font-bold text-[var(--ink-primary)]">{title}</h4>
       </div>
       {subtitle && (
-        <p className="mb-2.5 text-[11px] leading-relaxed text-[var(--ink-secondary)]">{subtitle}</p>
+        <p className="mb-2.5 text-xs leading-relaxed text-[var(--ink-secondary)]">{subtitle}</p>
       )}
       <ul className="space-y-1.5 text-xs leading-relaxed text-[var(--ink-primary)]">
         {items.map((item, idx) => (

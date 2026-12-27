@@ -432,7 +432,7 @@ export function CommandCenterDialog({
                           {titleText}
                         </span>
                         {(subtitleText || item.snippet) && (
-                          <span className="block truncate text-[11px] text-[var(--ink-muted)]">
+                          <span className="block truncate text-xs text-[var(--ink-muted)]">
                             {subtitleText}
                             {subtitleText && item.snippet ? " · " : ""}
                             {item.snippet ?? ""}
@@ -467,12 +467,12 @@ export function CommandCenterDialog({
                 </span>
                 <span className="min-w-0 flex-1 truncate font-medium">{item.label}</span>
                 {typeof item.badgeCount === "number" && item.badgeCount > 0 && (
-                  <Badge variant="danger" className="px-1.5 py-0 text-[10px]">
+                  <Badge variant="danger" className="px-1.5 py-0 text-xs">
                     {item.badgeCount > 99 ? "99+" : item.badgeCount}
                   </Badge>
                 )}
                 {isCurrent ? (
-                  <Badge variant="role" className="px-1.5 py-0 text-[10px]">
+                  <Badge variant="role" className="px-1.5 py-0 text-xs">
                     {t.commandCenter.currentBadge}
                   </Badge>
                 ) : (
@@ -502,7 +502,7 @@ export function CommandCenterDialog({
                 </span>
                 <div className="min-w-0 flex-1">
                   <span className="block truncate font-medium">{act.label}</span>
-                  <span className="block truncate text-[11px] text-[var(--ink-muted)]">
+                  <span className="block truncate text-xs text-[var(--ink-muted)]">
                     {locale === "en"
                       ? "Runs in-place inside the current module"
                       : "直接在当前页面视觉重心原位展开"}
@@ -626,23 +626,23 @@ export function CommandCenterDialog({
       </CommandList>
 
       {/* Matte Keyboard Shortcut Footer */}
-      <div className="flex items-center justify-between border-t border-[var(--surface-border)] bg-[var(--surface-muted)]/60 px-3.5 py-2 text-[11px] text-[var(--ink-muted)]">
+      <div className="flex items-center justify-between border-t border-[var(--surface-border)] bg-[var(--surface-muted)]/60 px-3.5 py-2 text-xs text-[var(--ink-muted)]">
         <div className="flex items-center gap-3">
           <span className="inline-flex items-center gap-1">
-            <kbd className="rounded border border-[var(--surface-border)] bg-[var(--surface-card)] px-1 py-0.5 font-mono text-[10px]">
+            <kbd className="rounded border border-[var(--surface-border)] bg-[var(--surface-card)] px-1 py-0.5 font-mono text-xs">
               ↑↓
             </kbd>
             {t.commandCenter.footerNavigateHint}
           </span>
           <span className="inline-flex items-center gap-1">
-            <kbd className="rounded border border-[var(--surface-border)] bg-[var(--surface-card)] px-1 py-0.5 font-mono text-[10px]">
+            <kbd className="rounded border border-[var(--surface-border)] bg-[var(--surface-card)] px-1 py-0.5 font-mono text-xs">
               ↵
             </kbd>
             {t.commandCenter.footerRunHint}
           </span>
         </div>
         <span className="inline-flex items-center gap-1">
-          <kbd className="rounded border border-[var(--surface-border)] bg-[var(--surface-card)] px-1 py-0.5 font-mono text-[10px]">
+          <kbd className="rounded border border-[var(--surface-border)] bg-[var(--surface-card)] px-1 py-0.5 font-mono text-xs">
             ESC
           </kbd>
           {t.commandCenter.footerCloseHint}

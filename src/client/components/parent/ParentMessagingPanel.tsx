@@ -316,7 +316,7 @@ export function ParentMessagingPanel({
             type="button"
             onClick={() => void handleManualRefresh()}
             disabled={refreshing}
-            className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-2 py-1 text-[11px] font-medium text-[var(--parent-soft-pill-ink)] transition hover:bg-[var(--surface-hover)] disabled:opacity-60"
+            className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-2 py-1 text-xs font-medium text-[var(--parent-soft-pill-ink)] transition hover:bg-[var(--surface-hover)] disabled:opacity-60"
             title={t.parent.chatAutoSyncHint}
           >
             <RefreshCw className={`h-3 w-3 ${refreshing ? "animate-spin" : ""}`} />
@@ -354,19 +354,19 @@ export function ParentMessagingPanel({
                       <p className="truncate text-sm font-semibold text-[var(--ink-primary)]">
                         {pick(teacher.displayName, teacher.displayNameEn)}
                       </p>
-                      <p className="truncate text-[11px] text-[var(--ink-secondary)]">
+                      <p className="truncate text-xs text-[var(--ink-secondary)]">
                         {pick(teacher.className, teacher.classNameEn)}
                       </p>
                     </div>
                   </div>
                   {teacher.unreadCount > 0 && (
-                    <span className="shrink-0 rounded-full bg-[var(--badge-unread-bg)] px-2 py-0.5 text-[10px] font-bold text-[var(--badge-unread-ink)] tabular-nums">
+                    <span className="shrink-0 rounded-full bg-[var(--badge-unread-bg)] px-2 py-0.5 text-xs font-bold text-[var(--badge-unread-ink)] tabular-nums">
                       {teacher.unreadCount} {t.parent.chatUnreadBadge}
                     </span>
                   )}
                 </div>
                 {getTeacherSubjects(teacher).length > 0 && (
-                  <p className="mt-1.5 truncate text-[11px] font-medium text-[var(--parent-soft-pill-ink)]">
+                  <p className="mt-1.5 truncate text-xs font-medium text-[var(--parent-soft-pill-ink)]">
                     {getTeacherSubjects(teacher).join(" · ")}
                   </p>
                 )}
@@ -422,14 +422,14 @@ export function ParentMessagingPanel({
                 </div>
               </div>
               <div className="flex items-center gap-2">
-                <span className="hidden text-[11px] text-[var(--ink-muted)] sm:inline">
+                <span className="hidden text-xs text-[var(--ink-muted)] sm:inline">
                   {activeTeacher.email}
                 </span>
                 <button
                   type="button"
                   onClick={() => void handleManualRefresh()}
                   disabled={refreshing}
-                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-2.5 py-1 text-[11px] font-semibold text-[var(--parent-soft-pill-ink)] transition hover:bg-[var(--surface-hover)] disabled:opacity-60"
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-2.5 py-1 text-xs font-semibold text-[var(--parent-soft-pill-ink)] transition hover:bg-[var(--surface-hover)] disabled:opacity-60"
                 >
                   <RefreshCw className={`h-3 w-3 ${refreshing ? "animate-spin" : ""}`} />
                   <span>{refreshing ? t.parent.chatRefreshingBtn : t.parent.chatRefreshBtn}</span>

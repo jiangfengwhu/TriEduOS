@@ -39,7 +39,7 @@ export function AgentSourcesBar({ sources, className }: AgentSourcesBarProps) {
         className,
       )}
     >
-      <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-[var(--ink-muted)]">
+      <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--ink-muted)]">
         <Layers className="h-3 w-3" />
         <span>{t.agent.sourcesTitle}</span>
       </span>
@@ -47,7 +47,7 @@ export function AgentSourcesBar({ sources, className }: AgentSourcesBarProps) {
         <span
           key={src.id}
           title={src.sublabel ? `${src.label} — ${src.sublabel}` : src.label}
-          className="inline-flex max-w-[180px] items-center gap-1 rounded-full border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)]"
+          className="inline-flex max-w-[180px] items-center gap-1 rounded-full border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)]"
         >
           {renderSourceIcon(src.kind)}
           <span className="truncate">{src.label}</span>

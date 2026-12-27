@@ -296,7 +296,7 @@ export function AddAccountModal({
 
           {!isReauthMode && demoLoginEnabled && (
             <div className="border-t border-[var(--surface-border)] pt-4">
-              <p className="mb-2 text-[11px] font-medium text-[var(--ink-muted)]">
+              <p className="mb-2 text-xs font-medium text-[var(--ink-muted)]">
                 {t.auth.addAccountDemoHint}
               </p>
               <div className="grid grid-cols-3 gap-2">

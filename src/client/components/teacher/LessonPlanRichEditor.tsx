@@ -839,7 +839,7 @@ export function LessonPlanRichEditor({
               className={toolbarBtnClass(false)}
             >
               <Rows3 className="h-3.5 w-3.5" aria-hidden="true" />
-              <span className="text-[10px]">+</span>
+              <span className="text-xs">+</span>
             </button>
             <button
               type="button"
@@ -850,7 +850,7 @@ export function LessonPlanRichEditor({
               className={toolbarBtnClass(false)}
             >
               <Columns3 className="h-3.5 w-3.5" aria-hidden="true" />
-              <span className="text-[10px]">+</span>
+              <span className="text-xs">+</span>
             </button>
             <button
               type="button"
@@ -907,7 +907,7 @@ export function LessonPlanRichEditor({
             type="button"
             data-testid="lesson-toolbar-ai-focus"
             onClick={() => customInputRef.current?.focus()}
-            className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2 text-[11px] font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+            className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2 text-xs font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
           >
             <Sparkles className="h-3 w-3" aria-hidden="true" />
             <span>{isEn ? "AI Assistant (/)" : "AI 助手 ( / )"}</span>
@@ -926,7 +926,7 @@ export function LessonPlanRichEditor({
             style={{ top: `${selectionBubble.top}px`, left: `${selectionBubble.left}px` }}
             className="absolute z-30 flex max-w-[calc(100%-16px)] flex-wrap items-center gap-1 rounded-xl border border-[var(--role-border)] bg-[var(--surface-elevated)] px-2 py-1.5 shadow-lg"
           >
-            <span className="inline-flex items-center gap-1 pr-1 text-[11px] font-semibold text-[var(--role-accent-fg)]">
+            <span className="inline-flex items-center gap-1 pr-1 text-xs font-semibold text-[var(--role-accent-fg)]">
               <Wand2 className="h-3 w-3 shrink-0" aria-hidden="true" />
               <span>{isEn ? "AI" : "划词 AI"}</span>
             </span>
@@ -937,7 +937,7 @@ export function LessonPlanRichEditor({
                 data-testid={`lesson-selection-ai-${action.id}`}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => handleSelectionAIAction(action.id)}
-                className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-primary)] transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] hover:text-[var(--role-soft-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-0.5 text-xs font-medium text-[var(--ink-primary)] transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] hover:text-[var(--role-soft-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
               >
                 {isEn ? action.labelEn : action.labelZh}
               </button>
@@ -954,7 +954,7 @@ export function LessonPlanRichEditor({
             style={{ top: `${slashMenu.top}px`, left: `${slashMenu.left}px` }}
             className="absolute z-30 w-72 overflow-hidden rounded-xl border border-[var(--surface-border)] bg-[var(--surface-elevated)] p-1.5 shadow-xl"
           >
-            <div className="flex items-center justify-between px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-[var(--ink-muted)]">
+            <div className="flex items-center justify-between px-2 py-1 text-xs font-semibold text-[var(--ink-muted)]">
               <span className="inline-flex items-center gap-1">
                 <Sparkles className="h-3 w-3 text-[var(--role-accent-fg)]" aria-hidden="true" />
                 <span>{isEn ? "AI Lesson Commands" : "斜杠 AI 教案生成"}</span>
@@ -990,7 +990,7 @@ export function LessonPlanRichEditor({
                       <span className="text-xs font-semibold">
                         {isEn ? cmd.labelEn : cmd.labelZh}
                       </span>
-                      <span className="line-clamp-1 text-[11px] text-[var(--ink-muted)]">
+                      <span className="line-clamp-1 text-xs text-[var(--ink-muted)]">
                         {isEn ? cmd.descriptionEn : cmd.descriptionZh}
                       </span>
                     </button>
@@ -1027,7 +1027,7 @@ export function LessonPlanRichEditor({
                   type="button"
                   data-testid="lesson-ai-stop-btn"
                   onClick={handleStopAI}
-                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-2 py-0.5 text-[11px] font-semibold text-[var(--tone-danger-ink)] transition hover:opacity-90"
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-2 py-0.5 text-xs font-semibold text-[var(--tone-danger-ink)] transition hover:opacity-90"
                 >
                   <Square className="h-2.5 w-2.5 fill-current" aria-hidden="true" />
                   <span>{isEn ? "Stop" : "停止"}</span>
@@ -1048,7 +1048,7 @@ export function LessonPlanRichEditor({
             {aiPreview.fallbackNotice && (
               <div
                 role="status"
-                className="flex items-start gap-1.5 rounded-lg border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2.5 py-1.5 text-[11px] text-[var(--tone-warning-ink)]"
+                className="flex items-start gap-1.5 rounded-lg border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2.5 py-1.5 text-xs text-[var(--tone-warning-ink)]"
               >
                 <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span>{aiPreview.fallbackNotice}</span>
@@ -1080,7 +1080,7 @@ export function LessonPlanRichEditor({
             )}
 
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[11px] text-[var(--ink-muted)]">
+              <span className="text-xs text-[var(--ink-muted)]">
                 {isEn
                   ? "Preview only — existing content will not be overwritten unless you confirm."
                   : "预览态展示：确认「插入」或「替换选区」前不会改动原有教案。"}
@@ -1160,7 +1160,7 @@ export function LessonPlanRichEditor({
         className="border-t border-[var(--surface-border)] bg-[var(--surface-muted)]/60 px-3 py-2.5"
       >
         <div className="mb-2 flex flex-wrap items-center gap-1.5">
-          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--ink-secondary)]">
+          <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--ink-secondary)]">
             <Sparkles className="h-3 w-3 text-[var(--role-accent-fg)]" aria-hidden="true" />
             <span>{isEn ? "Quick AI Insert:" : "AI 一键生成："}</span>
           </span>
@@ -1171,7 +1171,7 @@ export function LessonPlanRichEditor({
               data-testid={`lesson-inline-ai-${cmd.id}`}
               disabled={disabled || aiPreview.loading}
               onClick={() => handleInlinePresetCommand(cmd.id)}
-              className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-primary)] transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] hover:text-[var(--role-soft-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:cursor-not-allowed disabled:opacity-50"
+              className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-0.5 text-xs font-medium text-[var(--ink-primary)] transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] hover:text-[var(--role-soft-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:cursor-not-allowed disabled:opacity-50"
             >
               {isEn ? cmd.labelEn : cmd.labelZh}
             </button>

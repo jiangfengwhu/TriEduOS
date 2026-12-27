@@ -1254,7 +1254,7 @@ function TriEduOSAppInner() {
                   ? t.auth.roleMismatchJoinBanner
                   : t.auth.roleMismatchLinkBanner}
               </p>
-              <p className="font-mono text-[11px] opacity-85">
+              <p className="font-mono text-xs opacity-85">
                 {pendingJoinCode && role !== "student" ? pendingJoinCode : pendingLinkCode}
               </p>
             </div>

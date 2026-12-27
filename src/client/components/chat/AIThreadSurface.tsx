@@ -230,7 +230,7 @@ export function AIThreadSurface({
             <div className="pointer-events-none sticky bottom-2 flex justify-center">
               <ThreadPrimitive.ScrollToBottom
                 aria-label={scrollToBottomLabel}
-                className="pointer-events-auto inline-flex items-center gap-1 rounded-full border border-[var(--surface-border)] bg-[var(--surface-elevated)] px-3 py-1 text-[11px] font-medium text-[var(--ink-secondary)] shadow-[var(--shadow-card)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:hidden"
+                className="pointer-events-auto inline-flex items-center gap-1 rounded-full border border-[var(--surface-border)] bg-[var(--surface-elevated)] px-3 py-1 text-xs font-medium text-[var(--ink-secondary)] shadow-[var(--shadow-card)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:hidden"
               >
                 <ArrowDown className="h-3 w-3" aria-hidden="true" />
                 <span>{scrollToBottomLabel}</span>

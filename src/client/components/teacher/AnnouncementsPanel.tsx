@@ -608,7 +608,7 @@ export function AnnouncementsPanel({
                 <p className="text-xs font-medium text-[var(--ink-secondary)]">
                   {t.loop7.announcementAttachmentLabel}
                 </p>
-                <p className="text-[11px] text-[var(--ink-muted)]">{t.loop7.announcementAttachmentHint}</p>
+                <p className="text-xs text-[var(--ink-muted)]">{t.loop7.announcementAttachmentHint}</p>
               </div>
               {annAttach ? (
                 <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--role-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-xs">
@@ -619,7 +619,7 @@ export function AnnouncementsPanel({
                   <button
                     type="button"
                     onClick={() => setAnnAttach(null)}
-                    className="shrink-0 text-[11px] font-medium text-rose-600 hover:underline"
+                    className="shrink-0 text-xs font-medium text-rose-600 hover:underline"
                   >
                     {t.loop7.announcementRemoveAttachment}
                   </button>
@@ -654,7 +654,7 @@ export function AnnouncementsPanel({
           {error && <p className="text-xs font-medium text-rose-600">{error}</p>}
 
           {composeDraftGuard.draftSavedAt && isComposeDirty && (
-            <p className="text-[11px] text-[var(--ink-muted)]" data-testid="announcement-compose-draft-hint">
+            <p className="text-xs text-[var(--ink-muted)]" data-testid="announcement-compose-draft-hint">
               {t.draftGuard.savedAtHint.replace(
                 "{time}",
                 formatLocalDateTime(composeDraftGuard.draftSavedAt, locale),
@@ -714,16 +714,16 @@ export function AnnouncementsPanel({
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-1.5">
                       {ann.isPinned && (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-[var(--role-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--role-soft-ink)]">
+                        <span className="inline-flex items-center gap-1 rounded-full bg-[var(--role-soft)] px-2 py-0.5 text-xs font-semibold text-[var(--role-soft-ink)]">
                           <Pin className="h-3 w-3" />
                           {t.teacher.annPinnedBadge}
                         </span>
                       )}
-                      <span className="rounded-full bg-[var(--surface-hover)]/80 px-2 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)]">
+                      <span className="rounded-full bg-[var(--surface-hover)]/80 px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)]">
                         {classNameById(ann.classId)}
                       </span>
                       <span
-                        className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                        className={`rounded-full px-2 py-0.5 text-xs font-medium ${
                           ann.priority === "urgent"
                             ? "bg-rose-100 text-rose-700"
                             : ann.priority === "important"
@@ -734,7 +734,7 @@ export function AnnouncementsPanel({
                         {priorityLabel(ann.priority)}
                       </span>
                       {ann.updatedAt && (
-                        <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-semibold text-sky-700">
+                        <span className="rounded-full bg-sky-100 px-2 py-0.5 text-xs font-semibold text-sky-700">
                           {t.loop7.announcementUpdatedBadge}
                         </span>
                       )}
@@ -750,7 +750,7 @@ export function AnnouncementsPanel({
                       disabled={busyId === ann.id}
                       onClick={() => startEditAnnouncement(ann)}
                       title={t.loop7.editAnnouncementBtn}
-                      className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-[11px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--role-soft-ink)] disabled:opacity-50"
+                      className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--role-soft-ink)] disabled:opacity-50"
                     >
                       <Pencil className="h-3 w-3" />
                       <span>{t.loop7.editAnnouncementBtn}</span>
@@ -760,7 +760,7 @@ export function AnnouncementsPanel({
                       disabled={busyId === ann.id}
                       onClick={() => void handleTogglePin(ann)}
                       title={ann.isPinned ? t.teacher.annUnpinBtn : t.teacher.annPinBtn}
-                      className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-[11px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--role-soft-ink)] disabled:opacity-50"
+                      className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--role-soft-ink)] disabled:opacity-50"
                     >
                       {ann.isPinned ? (
                         <>
@@ -794,21 +794,21 @@ export function AnnouncementsPanel({
                     href={buildStorageDownloadUrl(ann.attachmentKey, "inline")}
                     target="_blank"
                     rel="noreferrer"
-                    className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-[var(--role-border)] bg-[var(--surface-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)]"
+                    className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-[var(--role-border)] bg-[var(--surface-card)] px-2.5 py-1 text-xs font-medium text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)]"
                   >
                     <Download className="h-3 w-3" />
                     <span>{ann.attachmentName || t.loop7.announcementDownloadAttachment}</span>
                   </a>
                 )}
                 <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-[11px] text-[var(--ink-muted)] tabular-nums">
+                  <p className="text-xs text-[var(--ink-muted)] tabular-nums">
                     {pick(ann.authorName, ann.authorNameEn)} ·{" "}
                     {formatLocalDate(ann.publishedAt, locale)}
                   </p>
                   {typeof ann.targetParentCount === "number" && (
                     <div className="flex items-center gap-2">
                       <div className="flex items-center gap-1.5">
-                        <span className="text-[11px] font-medium text-[var(--ink-secondary)] tabular-nums">
+                        <span className="text-xs font-medium text-[var(--ink-secondary)] tabular-nums">
                           {t.teacher.annReceiptsProgress
                             .replace("{acked}", String(ann.acknowledgedCount ?? 0))
                             .replace("{total}", String(ann.targetParentCount))}
@@ -832,7 +832,7 @@ export function AnnouncementsPanel({
                       <button
                         type="button"
                         onClick={() => void handleOpenReceipts(ann)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--surface-card)] px-2 py-0.5 text-[11px] font-medium text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)]"
+                        className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--surface-card)] px-2 py-0.5 text-xs font-medium text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)]"
                       >
                         <Eye className="h-3 w-3" />
                         <span>{t.teacher.annViewReceiptsBtn}</span>
@@ -950,7 +950,7 @@ export function AnnouncementsPanel({
                                   {pick(item.parentName, item.parentNameEn)}
                                 </p>
                                 {item.studentNames.length > 0 && (
-                                  <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+                                  <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
                                     {t.teacher.messagesStudentLabel}: {item.studentNames.join("、")}
                                   </p>
                                 )}
@@ -959,7 +959,7 @@ export function AnnouncementsPanel({
                                 type="button"
                                 disabled={remindingUnread}
                                 onClick={() => void handleRemindUnread([item.parentId])}
-                                className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-[var(--surface-card)] px-2.5 py-1 text-[11px] font-semibold text-amber-800 hover:bg-amber-50 disabled:opacity-50"
+                                className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-[var(--surface-card)] px-2.5 py-1 text-xs font-semibold text-amber-800 hover:bg-amber-50 disabled:opacity-50"
                               >
                                 <BellRing className="h-3 w-3" />
                                 <span>{t.loop7.remindSingleUnreadBtn}</span>
@@ -983,13 +983,13 @@ export function AnnouncementsPanel({
                               {pick(item.parentName, item.parentNameEn)}
                             </p>
                             {item.studentNames.length > 0 && (
-                              <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+                              <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
                                 {t.teacher.messagesStudentLabel}: {item.studentNames.join("、")}
                               </p>
                             )}
                           </div>
                           {item.acknowledgedAt && (
-                            <span className="text-[11px] text-emerald-700 tabular-nums">
+                            <span className="text-xs text-emerald-700 tabular-nums">
                               {t.teacher.annReceiptsAcknowledgedAt}{" "}
                               {formatLocalDate(item.acknowledgedAt, locale)}
                             </span>
@@ -1106,7 +1106,7 @@ export function AnnouncementsPanel({
                     <button
                       type="button"
                       onClick={() => setEditAttach(null)}
-                      className="text-[11px] text-rose-600 hover:underline"
+                      className="text-xs text-rose-600 hover:underline"
                     >
                       {t.loop7.announcementRemoveAttachment}
                     </button>

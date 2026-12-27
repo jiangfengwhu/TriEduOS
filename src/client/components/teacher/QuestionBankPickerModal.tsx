@@ -437,7 +437,7 @@ export function QuestionBankPickerModal({
               >
                 <BookOpen className="h-3.5 w-3.5" />
                 {zh ? "校本题库" : "School Bank"}
-                <span className="rounded-full bg-[var(--surface-muted)] px-1.5 py-0.5 text-[10px] text-[var(--ink-secondary)]">
+                <span className="rounded-full bg-[var(--surface-muted)] px-1.5 py-0.5 text-xs text-[var(--ink-secondary)]">
                   {schoolQuestions.length}
                 </span>
               </button>
@@ -452,7 +452,7 @@ export function QuestionBankPickerModal({
               >
                 <Globe className="h-3.5 w-3.5" />
                 {zh ? "OER 开源题库" : "OER Open Bank"}
-                <span className="rounded-full bg-[var(--surface-muted)] px-1.5 py-0.5 text-[10px] text-[var(--ink-secondary)]">
+                <span className="rounded-full bg-[var(--surface-muted)] px-1.5 py-0.5 text-xs text-[var(--ink-secondary)]">
                   {oerQuestions.length}
                 </span>
               </button>
@@ -767,7 +767,7 @@ export function QuestionBankPickerModal({
                           {sel ? <CheckSquare className="h-4 w-4" /> : <Square className="h-4 w-4 text-[var(--ink-muted)]" />}
                         </button>
                         <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                          <div className="flex flex-wrap items-center gap-1.5 text-xs">
                             <span className="rounded bg-[var(--role-soft)] px-1.5 py-0.5 font-medium text-[var(--role-soft-ink)]">
                               {item.subject}
                             </span>
@@ -850,7 +850,7 @@ export function QuestionBankPickerModal({
           ) : (
             <div className="space-y-3">
               {oerSources.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5 rounded-lg bg-[var(--surface-muted)] px-3 py-2 text-[11px] text-[var(--ink-secondary)]">
+                <div className="flex flex-wrap items-center gap-1.5 rounded-lg bg-[var(--surface-muted)] px-3 py-2 text-xs text-[var(--ink-secondary)]">
                   <span className="font-medium text-[var(--ink-secondary)]">
                     {zh ? "已接入 OER 题源：" : "OER Sources:"}
                   </span>
@@ -898,7 +898,7 @@ export function QuestionBankPickerModal({
                           {sel ? <CheckSquare className="h-4 w-4" /> : <Square className="h-4 w-4 text-[var(--ink-muted)]" />}
                         </button>
                         <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                          <div className="flex flex-wrap items-center gap-1.5 text-xs">
                             <span className="rounded bg-emerald-100 px-1.5 py-0.5 font-medium text-emerald-800">
                               OER · {item.subjectCode}
                             </span>

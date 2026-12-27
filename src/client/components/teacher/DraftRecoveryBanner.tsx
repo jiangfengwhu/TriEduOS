@@ -28,7 +28,7 @@ export function DraftRecoveryBanner({
         <Clock className="h-4 w-4 shrink-0 text-amber-700 dark:text-amber-300" aria-hidden="true" />
         <div className="min-w-0">
           <p className="text-xs font-semibold leading-snug">{t.draftGuard.foundBannerTitle}</p>
-          <p className="text-[11px] text-amber-800 dark:text-amber-200">
+          <p className="text-xs text-amber-800 dark:text-amber-200">
             {t.draftGuard.foundBannerDesc.replace("{time}", formattedTime)}
           </p>
         </div>

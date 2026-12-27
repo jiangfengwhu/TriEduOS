@@ -1576,7 +1576,7 @@ export function AttendanceTimetablePanel({
                   {t.loop9.leaveReviewQueueTitle}
                 </h3>
                 {leaveRequests.filter((r) => r.status === "pending").length > 0 && (
-                  <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-800 tabular-nums">
+                  <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-bold text-amber-800 tabular-nums">
                     {leaveRequests.filter((r) => r.status === "pending").length}{" "}
                     {t.loop9.leavePendingBadge}
                   </span>
@@ -1642,7 +1642,7 @@ export function AttendanceTimetablePanel({
                             <span className="text-xs font-bold text-[var(--ink-primary)]">
                               {pick(lr.studentName ?? lr.studentId, lr.studentNameEn ?? lr.studentName ?? lr.studentId)}
                             </span>
-                            <span className="rounded-md bg-[var(--role-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--role-soft-ink)]">
+                            <span className="rounded-md bg-[var(--role-soft)] px-2 py-0.5 text-xs font-semibold text-[var(--role-soft-ink)]">
                               {lr.leaveType === "sick"
                                 ? t.loop9.leaveTypeSick
                                 : t.loop9.leaveTypePersonal}
@@ -1651,13 +1651,13 @@ export function AttendanceTimetablePanel({
                               {lr.startDate} ~ {lr.endDate}
                             </span>
                             {lr.durationSlot && lr.durationSlot !== "full_day" && (
-                              <span className="rounded-md bg-sky-50 px-2 py-0.5 text-[11px] font-medium text-sky-700">
+                              <span className="rounded-md bg-sky-50 px-2 py-0.5 text-xs font-medium text-sky-700">
                                 {lr.durationSlot === "morning"
                                   ? t.loop9.leaveDurationMorning
                                   : t.loop9.leaveDurationAfternoon}
                               </span>
                             )}
-                            <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${statusBadge}`}>
+                            <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${statusBadge}`}>
                               {statusText}
                             </span>
                           </div>
@@ -1667,7 +1667,7 @@ export function AttendanceTimetablePanel({
                               href={buildStorageDownloadUrl(lr.attachmentKey, "inline")}
                               target="_blank"
                               rel="noreferrer"
-                              className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--surface-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)]"
+                              className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--surface-card)] px-2.5 py-1 text-xs font-medium text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)]"
                             >
                               <Download className="h-3 w-3" />
                               <span>{lr.attachmentName || t.loop9.leaveViewAttachment}</span>
@@ -1795,7 +1795,7 @@ export function AttendanceTimetablePanel({
                             </td>
                             <td className="px-3 py-2">
                               <span
-                                className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                                className={`inline-flex rounded-full px-2 py-0.5 text-xs font-semibold ${
                                   rec.status === "present"
                                     ? "bg-emerald-100 text-emerald-700"
                                     : rec.status === "late"
@@ -1894,7 +1894,7 @@ export function AttendanceTimetablePanel({
               <h3 className="text-sm font-semibold text-[var(--ink-primary)]">
                 {t.teacher.attHistoryTitle}
               </h3>
-              <span className="text-[11px] text-[var(--ink-muted)] tabular-nums">
+              <span className="text-xs text-[var(--ink-muted)] tabular-nums">
                 {t.teacher.attRecordsCount.replace("{count}", String(historyRecords.length))}
               </span>
             </div>
@@ -1902,7 +1902,7 @@ export function AttendanceTimetablePanel({
             {/* Date Range Filter */}
             <div className="mb-3 flex flex-wrap items-end gap-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/70 p-2.5">
               <div className="flex-1 min-w-[116px]">
-                <label className="mb-0.5 block text-[10px] font-medium text-[var(--ink-muted)]">
+                <label className="mb-0.5 block text-xs font-medium text-[var(--ink-muted)]">
                   {t.teacher.attRangeFromLabel}
                 </label>
                 <div className="relative flex items-center justify-between gap-1.5 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-xs text-[var(--ink-primary)] transition-colors focus-within:border-[var(--surface-border-focus)] focus-within:ring-1 focus-within:ring-[var(--input-focus-ring)]">
@@ -1928,7 +1928,7 @@ export function AttendanceTimetablePanel({
                 </div>
               </div>
               <div className="flex-1 min-w-[116px]">
-                <label className="mb-0.5 block text-[10px] font-medium text-[var(--ink-muted)]">
+                <label className="mb-0.5 block text-xs font-medium text-[var(--ink-muted)]">
                   {t.teacher.attRangeToLabel}
                 </label>
                 <div className="relative flex items-center justify-between gap-1.5 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-xs text-[var(--ink-primary)] transition-colors focus-within:border-[var(--surface-border-focus)] focus-within:ring-1 focus-within:ring-[var(--input-focus-ring)]">
@@ -1999,7 +1999,7 @@ export function AttendanceTimetablePanel({
                           )}
                           <span>{dateKey}</span>
                         </span>
-                        <span className="flex items-center gap-1.5 text-[10px] font-medium tabular-nums">
+                        <span className="flex items-center gap-1.5 text-xs font-medium tabular-nums">
                           <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-emerald-700">
                             {t.common.statusPresent} {presentCnt}
                           </span>
@@ -2027,13 +2027,13 @@ export function AttendanceTimetablePanel({
                                   {pick(rec.studentName, rec.studentNameEn)}
                                 </p>
                                 {pick(rec.noteZh, rec.noteEn) && (
-                                  <p className="mt-0.5 truncate text-[11px] text-[var(--ink-muted)]">
+                                  <p className="mt-0.5 truncate text-xs text-[var(--ink-muted)]">
                                     {pick(rec.noteZh, rec.noteEn)}
                                   </p>
                                 )}
                               </div>
                               <span
-                                className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                                className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${
                                   rec.status === "present"
                                     ? "bg-emerald-100 text-emerald-700"
                                     : rec.status === "absent"
@@ -2217,7 +2217,7 @@ export function AttendanceTimetablePanel({
                 {showWeekend && (
                   <span
                     data-testid="timetable-weekend-scroll-hint"
-                    className="inline-flex items-center gap-1 rounded-full border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--ink-muted)]"
+                    className="inline-flex items-center gap-1 rounded-full border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-0.5 text-xs font-medium text-[var(--ink-muted)]"
                   >
                     <ArrowLeftRight className="h-3 w-3 shrink-0" />
                     <span>{t.classroomOps.ttWeekendScrollHint}</span>
@@ -2263,11 +2263,11 @@ export function AttendanceTimetablePanel({
                         <tr key={`${row.startTime}-${row.endTime}`} className="align-top">
                           <td className="border-r border-[var(--surface-border-subtle)] bg-[var(--surface-muted)]/50 px-2 py-2.5 tabular-nums">
                             {row.periodLabel && (
-                              <p className="text-[11px] font-semibold text-[var(--ink-primary)]">
+                              <p className="text-xs font-semibold text-[var(--ink-primary)]">
                                 {row.periodLabel}
                               </p>
                             )}
-                            <p className="text-[10px] text-[var(--ink-muted)]">
+                            <p className="text-xs text-[var(--ink-muted)]">
                               {row.startTime}-{row.endTime}
                             </p>
                           </td>
@@ -2328,7 +2328,7 @@ export function AttendanceTimetablePanel({
                                           {activeOverride && (
                                             <div className="mb-1 flex items-center justify-between gap-1">
                                               <span
-                                                className={`inline-flex rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                                                className={`inline-flex rounded px-1.5 py-0.5 text-xs font-bold ${
                                                   activeOverride.overrideType === "cancelled"
                                                     ? "bg-[var(--surface-hover)] text-[var(--ink-secondary)]"
                                                     : "bg-amber-200 text-amber-900"
@@ -2343,7 +2343,7 @@ export function AttendanceTimetablePanel({
                                               <button
                                                 type="button"
                                                 onClick={() => void handleCancelOverride(activeOverride.id)}
-                                                className="text-[10px] font-medium text-amber-800 hover:underline"
+                                                className="text-xs font-medium text-amber-800 hover:underline"
                                               >
                                                 {t.classroomOps.ttOverrideCancelBtn}
                                               </button>
@@ -2365,17 +2365,17 @@ export function AttendanceTimetablePanel({
                                                 {activeOverride?.subject || slot.subject}
                                               </p>
                                               {timetableViewMode !== "class" && slot.className && (
-                                                <p className="mt-0.5 truncate text-[10px] font-medium text-[var(--role-soft-ink)]">
+                                                <p className="mt-0.5 truncate text-xs font-medium text-[var(--role-soft-ink)]">
                                                   {slot.className}
                                                 </p>
                                               )}
                                               {(activeOverride?.teacherName || slot.teacherName) && (
-                                                <p className="mt-0.5 truncate text-[10px] text-[var(--ink-secondary)]">
+                                                <p className="mt-0.5 truncate text-xs text-[var(--ink-secondary)]">
                                                   {activeOverride?.teacherName || slot.teacherName}
                                                 </p>
                                               )}
                                               {(activeOverride?.room || slot.room) && (
-                                                <p className="mt-0.5 truncate text-[10px] text-[var(--ink-muted)]">
+                                                <p className="mt-0.5 truncate text-xs text-[var(--ink-muted)]">
                                                   {activeOverride?.room || slot.room}
                                                 </p>
                                               )}
@@ -2417,7 +2417,7 @@ export function AttendanceTimetablePanel({
                                                 }
                                                 title={t.classroomOps.ttQuickAttendance}
                                                 aria-label={t.classroomOps.ttQuickAttendance}
-                                                className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded px-0.5 py-0.5 text-[10px] font-medium text-emerald-700 hover:bg-[var(--surface-card)]"
+                                                className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded px-0.5 py-0.5 text-xs font-medium text-emerald-700 hover:bg-[var(--surface-card)]"
                                               >
                                                 <ClipboardCheck className="h-2.5 w-2.5 shrink-0" />
                                                 <span>{t.classroomOps.ttQuickAttendanceShort}</span>
@@ -2434,7 +2434,7 @@ export function AttendanceTimetablePanel({
                                                 }
                                                 title={t.classroomOps.ttQuickLessonPrep}
                                                 aria-label={t.classroomOps.ttQuickLessonPrep}
-                                                className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded px-0.5 py-0.5 text-[10px] font-medium text-sky-700 hover:bg-[var(--surface-card)]"
+                                                className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded px-0.5 py-0.5 text-xs font-medium text-sky-700 hover:bg-[var(--surface-card)]"
                                               >
                                                 <BookOpen className="h-2.5 w-2.5 shrink-0" />
                                                 <span>{t.classroomOps.ttQuickLessonPrepShort}</span>
@@ -2445,7 +2445,7 @@ export function AttendanceTimetablePanel({
                                               onClick={() => openOverrideModal(slot, dayDate)}
                                               title={t.classroomOps.ttQuickOverride}
                                               aria-label={t.classroomOps.ttQuickOverride}
-                                              className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded px-0.5 py-0.5 text-[10px] font-medium text-amber-700 hover:bg-[var(--surface-card)]"
+                                              className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded px-0.5 py-0.5 text-xs font-medium text-amber-700 hover:bg-[var(--surface-card)]"
                                             >
                                               <ArrowLeftRight className="h-2.5 w-2.5 shrink-0" />
                                               <span>{t.classroomOps.ttQuickOverrideShort}</span>
@@ -2630,10 +2630,10 @@ export function AttendanceTimetablePanel({
                       <AlertTriangle className="h-4 w-4 shrink-0" />
                       <span>{t.loop7.conflictDetectedTitle}</span>
                     </div>
-                    <ul className="mt-1.5 space-y-1 text-[11px]">
+                    <ul className="mt-1.5 space-y-1 text-xs">
                       {activeConflicts.map((c, idx) => (
                         <li key={`${c.type}-${idx}`} className="flex items-start gap-1.5">
-                          <span className="mt-0.5 shrink-0 rounded bg-rose-200/80 px-1 py-0.5 text-[10px] font-semibold text-rose-900">
+                          <span className="mt-0.5 shrink-0 rounded bg-rose-200/80 px-1 py-0.5 text-xs font-semibold text-rose-900">
                             {c.type === "class"
                               ? t.loop7.conflictClassOverlap
                               : c.type === "teacher"
@@ -2646,7 +2646,7 @@ export function AttendanceTimetablePanel({
                     </ul>
                     {recommendedSlots.length > 0 && (
                       <div className="mt-2.5 border-t border-rose-200/70 pt-2">
-                        <p className="mb-1.5 text-[11px] font-semibold text-rose-900">
+                        <p className="mb-1.5 text-xs font-semibold text-rose-900">
                           {t.loop7.recommendedFreeSlots}
                         </p>
                         <div className="flex flex-wrap gap-1.5">
@@ -2662,7 +2662,7 @@ export function AttendanceTimetablePanel({
                                 setServerConflicts([]);
                                 setTtError(null);
                               }}
-                              className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-[var(--surface-card)] px-2 py-1 text-[10px] font-semibold text-emerald-700 hover:bg-emerald-50"
+                              className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-[var(--surface-card)] px-2 py-1 text-xs font-semibold text-emerald-700 hover:bg-emerald-50"
                             >
                               <Check className="h-3 w-3" />
                               <span>
@@ -2732,7 +2732,7 @@ export function AttendanceTimetablePanel({
               {/* Target Class & Worksheet Selectors */}
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                 <label className="space-y-1 text-xs">
-                  <span className="block text-[11px] font-medium text-[var(--ink-secondary)]">
+                  <span className="block text-xs font-medium text-[var(--ink-secondary)]">
                     {t.loop7.timetableTargetClassLabel}
                   </span>
                   <select
@@ -2766,7 +2766,7 @@ export function AttendanceTimetablePanel({
 
                 {csvWorkbook && csvWorkbook.sheets.length > 1 && (
                   <label className="space-y-1 text-xs">
-                    <span className="block text-[11px] font-medium text-[var(--ink-secondary)]">
+                    <span className="block text-xs font-medium text-[var(--ink-secondary)]">
                       {t.loop7.timetableSheetLabel}
                     </span>
                     <select
@@ -2812,7 +2812,7 @@ export function AttendanceTimetablePanel({
                 <p className="text-xs font-semibold text-[var(--ink-primary)]">
                   {csvFileName ? csvFileName : t.loop7.timetableFileUploadBtn}
                 </p>
-                <p className="text-[11px] text-[var(--ink-muted)]">
+                <p className="text-xs text-[var(--ink-muted)]">
                   .xlsx / .csv (UTF-8 &amp; GBK)
                 </p>
                 <input
@@ -2829,7 +2829,7 @@ export function AttendanceTimetablePanel({
               </div>
 
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] text-[var(--ink-muted)]">
+                <span className="text-xs text-[var(--ink-muted)]">
                   {t.loop7.timetableCsvSubtitle}
                 </span>
                 <button
@@ -2893,12 +2893,12 @@ export function AttendanceTimetablePanel({
               {csvParsedTimetable && (
                 <div className="space-y-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-3 text-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--role-soft-ink)]">
+                    <span className="rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-0.5 text-xs font-semibold text-[var(--role-soft-ink)]">
                       {csvParsedTimetable.format === "matrix"
                         ? t.loop7.timetableFormatMatrixBadge
                         : t.loop7.timetableFormatLongBadge}
                     </span>
-                    <span className="text-[11px] font-medium text-[var(--ink-secondary)]">
+                    <span className="text-xs font-medium text-[var(--ink-secondary)]">
                       {t.loop7.timetablePreviewSummary
                         .replace("{count}", String(csvParsedTimetable.slots.length))
                         .replace("{classes}", String(csvParsedTimetable.replaceClassIds.length))}
@@ -2909,7 +2909,7 @@ export function AttendanceTimetablePanel({
                     <div
                       role="alert"
                       data-testid="timetable-import-errors"
-                      className="rounded-lg border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] p-2.5 text-[11px] text-[var(--tone-danger-ink)]"
+                      className="rounded-lg border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] p-2.5 text-xs text-[var(--tone-danger-ink)]"
                     >
                       <p className="font-semibold">
                         {t.loop7.timetableValidationErrorsTitle.replace(
@@ -2917,7 +2917,7 @@ export function AttendanceTimetablePanel({
                           String(csvParsedTimetable.errors.length),
                         )}
                       </p>
-                      <ul className="mt-1 max-h-28 space-y-0.5 overflow-y-auto font-mono text-[10px]">
+                      <ul className="mt-1 max-h-28 space-y-0.5 overflow-y-auto font-mono text-xs">
                         {csvParsedTimetable.errors.map((err, idx) => (
                           <li key={`${err.row}-${err.code}-${idx}`}>{err.message}</li>
                         ))}
@@ -3014,11 +3014,11 @@ export function AttendanceTimetablePanel({
                     <p className="text-xs font-semibold text-[var(--ink-primary)]">
                       {t.loop7.autoScheduleConfigTitle}
                     </p>
-                    <p className="text-[11px] text-[var(--ink-muted)]">{t.loop7.autoScheduleConfigHint}</p>
+                    <p className="text-xs text-[var(--ink-muted)]">{t.loop7.autoScheduleConfigHint}</p>
                   </div>
                   <div className="max-h-52 overflow-y-auto rounded-xl border border-[var(--surface-border)]">
                     <table className="w-full border-collapse text-left text-xs">
-                      <thead className="sticky top-0 bg-[var(--surface-muted)] text-[11px] text-[var(--ink-muted)]">
+                      <thead className="sticky top-0 bg-[var(--surface-muted)] text-xs text-[var(--ink-muted)]">
                         <tr className="border-b border-[var(--surface-border)]">
                           <th className="px-2.5 py-1.5 font-semibold">{t.loop7.autoScheduleColClass}</th>
                           <th className="px-2 py-1.5 font-semibold">{t.loop7.autoScheduleColSubject}</th>
@@ -3172,12 +3172,12 @@ export function AttendanceTimetablePanel({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
                       {autoResult.finalScore.hardScore === 0 ? (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-600 px-2.5 py-0.5 text-[11px] font-semibold text-white">
+                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-600 px-2.5 py-0.5 text-xs font-semibold text-white">
                           <CheckCircle2 className="h-3 w-3" />
                           {t.loop7.autoScheduleZeroConflictBadge}
                         </span>
                       ) : (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-rose-600 px-2.5 py-0.5 text-[11px] font-semibold text-white">
+                        <span className="inline-flex items-center gap-1 rounded-full bg-rose-600 px-2.5 py-0.5 text-xs font-semibold text-white">
                           <AlertTriangle className="h-3 w-3" />
                           {t.loop7.autoScheduleConflictCount.replace(
                             "{count}",
@@ -3185,7 +3185,7 @@ export function AttendanceTimetablePanel({
                           )}
                         </span>
                       )}
-                      <span className="inline-flex items-center rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">
+                      <span className="inline-flex items-center rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-800">
                         {autoResult.finalScore.softScore >= -5
                           ? t.loop7.autoScheduleBalanceGood
                           : t.loop7.autoScheduleBalanceFair}
@@ -3197,7 +3197,7 @@ export function AttendanceTimetablePanel({
                         )}
                       </span>
                     </div>
-                    <span className="text-[11px] text-[var(--ink-muted)]">
+                    <span className="text-xs text-[var(--ink-muted)]">
                       {t.loop7.autoScheduleElapsed}: {autoResult.durationMs}ms
                     </span>
                   </div>
@@ -3277,7 +3277,7 @@ export function AttendanceTimetablePanel({
 
                 <div className="max-h-48 overflow-y-auto rounded-xl border border-[var(--surface-border)]">
                   <table className="w-full border-collapse text-left text-xs">
-                    <thead className="sticky top-0 bg-[var(--surface-muted)] text-[11px] text-[var(--ink-muted)]">
+                    <thead className="sticky top-0 bg-[var(--surface-muted)] text-xs text-[var(--ink-muted)]">
                       <tr className="border-b border-[var(--surface-border)]">
                         <th className="px-3 py-2 font-semibold">
                           {t.loop7.bulkConfirmAffectedClasses}
@@ -3322,7 +3322,7 @@ export function AttendanceTimetablePanel({
                         )}
                       </span>
                     </div>
-                    <ul className="mt-1.5 max-h-24 space-y-1 overflow-y-auto text-[11px]">
+                    <ul className="mt-1.5 max-h-24 space-y-1 overflow-y-auto text-xs">
                       {bulkConfirm.preview.conflicts.slice(0, 5).map((c, idx) => (
                         <li key={`${c.type}-${idx}`}>{c.message}</li>
                       ))}
@@ -3489,7 +3489,7 @@ export function AttendanceTimetablePanel({
                       <AlertTriangle className="h-4 w-4 shrink-0" />
                       <span>{t.loop7.conflictDetectedTitle}</span>
                     </div>
-                    <ul className="mt-1.5 space-y-1 text-[11px]">
+                    <ul className="mt-1.5 space-y-1 text-xs">
                       {overrideConflicts.map((c, idx) => (
                         <li key={idx}>{c.message}</li>
                       ))}

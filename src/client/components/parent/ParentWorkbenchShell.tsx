@@ -515,7 +515,7 @@ export function ParentWorkbenchShell({
                   {otherChildrenUnread > 0 && (
                     <span
                       data-testid="parent-other-children-unread"
-                      className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-[var(--badge-unread-bg)] px-1 text-[10px] font-bold leading-none text-[var(--badge-unread-ink)] tabular-nums"
+                      className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-[var(--badge-unread-bg)] px-1 text-xs font-bold leading-none text-[var(--badge-unread-ink)] tabular-nums"
                     >
                       {otherChildrenUnread > 99 ? "99+" : otherChildrenUnread}
                     </span>
@@ -563,7 +563,7 @@ export function ParentWorkbenchShell({
                   aria-label={t.parent.linkedChildrenTitle}
                   className="k12-popover-enter absolute top-full left-0 z-50 mt-2 w-64 rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-elevated)] p-1.5 text-xs text-[var(--ink-primary)] shadow-lg"
                 >
-                  <p className="px-2.5 py-1.5 text-[11px] font-medium text-[var(--ink-muted)]">
+                  <p className="px-2.5 py-1.5 text-xs font-medium text-[var(--ink-muted)]">
                     {t.parent.linkedChildrenTitle}
                   </p>
                   <div className="space-y-0.5">
@@ -591,13 +591,13 @@ export function ParentWorkbenchShell({
                             <p className="truncate font-semibold">
                               {pick(child.displayName, child.displayNameEn)}
                             </p>
-                            <p className="truncate text-[11px] text-[var(--ink-muted)]">
+                            <p className="truncate text-xs text-[var(--ink-muted)]">
                               {pick(child.className, child.classNameEn)}
                             </p>
                           </div>
                           <div className="flex shrink-0 items-center gap-1.5">
                             {childUnread > 0 && (
-                              <span className="inline-flex min-w-[18px] items-center justify-center rounded-full bg-[var(--badge-unread-bg)] px-1.5 py-0.5 text-[10px] font-bold leading-none text-[var(--badge-unread-ink)] tabular-nums">
+                              <span className="inline-flex min-w-[18px] items-center justify-center rounded-full bg-[var(--badge-unread-bg)] px-1.5 py-0.5 text-xs font-bold leading-none text-[var(--badge-unread-ink)] tabular-nums">
                                 {childUnread > 99 ? "99+" : childUnread}
                               </span>
                             )}
@@ -664,7 +664,7 @@ export function ParentWorkbenchShell({
                 className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)] transition hover:border-[var(--role-border)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] xl:w-auto xl:gap-1.5 xl:px-2.5"
               >
                 <Search className="h-3.5 w-3.5 shrink-0" />
-                <kbd className="hidden rounded border border-[var(--surface-border)] bg-[var(--surface-muted)] px-1 py-0.5 font-mono text-[10px] font-medium text-[var(--ink-secondary)] xl:inline-block">
+                <kbd className="hidden rounded border border-[var(--surface-border)] bg-[var(--surface-muted)] px-1 py-0.5 font-mono text-xs font-medium text-[var(--ink-secondary)] xl:inline-block">
                   ⌘K
                 </kbd>
               </button>
@@ -714,7 +714,7 @@ export function ParentWorkbenchShell({
                       "{count}",
                       String(savedAccounts.length),
                     )}
-                    className="absolute -right-1 -bottom-1 flex h-4 min-w-4 items-center justify-center rounded-full border border-[var(--surface-card)] bg-[var(--ink-primary)] px-1 text-[9px] font-bold leading-none text-[var(--ink-inverse)] tabular-nums"
+                    className="absolute -right-1 -bottom-1 flex h-4 min-w-4 items-center justify-center rounded-full border border-[var(--surface-card)] bg-[var(--ink-primary)] px-1 text-xs font-bold leading-none text-[var(--ink-inverse)] tabular-nums"
                   >
                     {savedAccounts.length}
                   </span>
@@ -734,11 +734,11 @@ export function ParentWorkbenchShell({
                   <div className="border-b border-[var(--surface-border)] px-3.5 py-2.5">
                     <div className="flex items-center justify-between gap-2">
                       <p className="truncate font-semibold text-[var(--ink-primary)]">{displayName}</p>
-                      <span className="shrink-0 rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--role-soft-ink)]">
+                      <span className="shrink-0 rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-0.5 text-xs font-semibold text-[var(--role-soft-ink)]">
                         {t.roles.parent}
                       </span>
                     </div>
-                    <p className="mt-0.5 truncate text-[11px] text-[var(--ink-muted)]">
+                    <p className="mt-0.5 truncate text-xs text-[var(--ink-muted)]">
                       {authUser.email}
                     </p>
                   </div>
@@ -749,7 +749,7 @@ export function ParentWorkbenchShell({
                       data-testid="parent-demo-role-switcher"
                       className="border-b border-[var(--surface-border)] px-3.5 py-2.5"
                     >
-                      <p className="mb-1.5 text-[11px] font-medium text-[var(--ink-muted)]">
+                      <p className="mb-1.5 text-xs font-medium text-[var(--ink-muted)]">
                         {t.roles.switchWorkspace}
                       </p>
                       <div className="grid grid-cols-3 gap-1">
@@ -766,7 +766,7 @@ export function ParentWorkbenchShell({
                                 setAccountMenuOpen(false);
                                 onSwitchDemoRole(item);
                               }}
-                              className={`flex items-center justify-center gap-1 rounded-lg border px-2 py-1.5 text-[11px] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                              className={`flex items-center justify-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                                 active
                                   ? "border-[var(--role-primary)] bg-[var(--role-primary)] text-[var(--role-primary-ink)]"
                                   : "border-transparent bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
@@ -805,7 +805,7 @@ export function ParentWorkbenchShell({
 
                   {/* Theme Section */}
                   <div className="border-b border-[var(--surface-border)] px-3.5 py-2">
-                    <p className="mb-1.5 text-[11px] font-medium text-[var(--ink-muted)]">
+                    <p className="mb-1.5 text-xs font-medium text-[var(--ink-muted)]">
                       {t.theme.label}
                     </p>
                     <div className="grid grid-cols-2 gap-1.5">
@@ -818,7 +818,7 @@ export function ParentWorkbenchShell({
                             role="menuitemradio"
                             aria-checked={active}
                             onClick={() => setTheme(id)}
-                            className={`flex items-center justify-center gap-1 rounded-lg border px-2 py-1.5 text-[11px] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                            className={`flex items-center justify-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                               active
                                 ? "border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
                                 : "border-transparent bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
@@ -834,7 +834,7 @@ export function ParentWorkbenchShell({
 
                   {/* Language Section */}
                   <div className="border-b border-[var(--surface-border)] px-3.5 py-2">
-                    <p className="mb-1.5 flex items-center gap-1 text-[11px] font-medium text-[var(--ink-muted)]">
+                    <p className="mb-1.5 flex items-center gap-1 text-xs font-medium text-[var(--ink-muted)]">
                       <Globe className="h-3 w-3" />
                       <span>{t.common.languageGroup}</span>
                     </p>
@@ -844,7 +844,7 @@ export function ParentWorkbenchShell({
                         role="menuitemradio"
                         aria-checked={locale === "zh-CN"}
                         onClick={() => setLocale("zh-CN")}
-                        className={`rounded-lg border px-2 py-1.5 text-[11px] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                        className={`rounded-lg border px-2 py-1.5 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                           locale === "zh-CN"
                             ? "border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
                             : "border-transparent bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
@@ -857,7 +857,7 @@ export function ParentWorkbenchShell({
                         role="menuitemradio"
                         aria-checked={locale === "en"}
                         onClick={() => setLocale("en")}
-                        className={`rounded-lg border px-2 py-1.5 text-[11px] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                        className={`rounded-lg border px-2 py-1.5 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                           locale === "en"
                             ? "border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
                             : "border-transparent bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
@@ -991,7 +991,7 @@ export function ParentWorkbenchShell({
                       {typeof item.badgeCount === "number" && item.badgeCount > 0 && (
                         <span
                           data-testid={`nav-badge-${item.id}`}
-                          className="inline-flex min-w-[18px] shrink-0 items-center justify-center rounded-full bg-[var(--role-primary)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--role-primary-ink)] tabular-nums"
+                          className="inline-flex min-w-[18px] shrink-0 items-center justify-center rounded-full bg-[var(--role-primary)] px-1.5 py-0.5 text-xs font-semibold leading-none text-[var(--role-primary-ink)] tabular-nums"
                         >
                           {item.badgeCount > 99 ? "99+" : item.badgeCount}
                         </span>
@@ -1005,7 +1005,7 @@ export function ParentWorkbenchShell({
                 className="flex shrink-0 items-center gap-2 border-l border-[var(--surface-border-subtle)] pl-3"
                 data-testid="parent-desktop-nav-reference"
               >
-                <span className="hidden text-[10px] font-semibold tracking-wider text-[var(--ink-muted)] uppercase xl:inline">
+                <span className="hidden text-xs font-semibold text-[var(--ink-muted)] xl:inline">
                   {t.nav.sections.parentReference}
                 </span>
                 {desktopNavItems
@@ -1088,13 +1088,13 @@ export function ParentWorkbenchShell({
                     {typeof item.badgeCount === "number" && item.badgeCount > 0 && (
                       <span
                         data-testid={`parent-bottom-nav-badge-${item.id}`}
-                        className="absolute -top-1.5 -right-2.5 inline-flex h-[16px] min-w-[16px] items-center justify-center rounded-full bg-[var(--role-primary)] px-1 text-[10px] font-semibold leading-none text-[var(--role-primary-ink)] tabular-nums"
+                        className="absolute -top-1.5 -right-2.5 inline-flex h-[16px] min-w-[16px] items-center justify-center rounded-full bg-[var(--role-primary)] px-1 text-xs font-semibold leading-none text-[var(--role-primary-ink)] tabular-nums"
                       >
                         {item.badgeCount > 99 ? "99+" : item.badgeCount}
                       </span>
                     )}
                   </span>
-                  <span className="text-[11px] leading-tight">{item.label}</span>
+                  <span className="text-xs leading-tight">{item.label}</span>
                 </button>
               </li>
             );

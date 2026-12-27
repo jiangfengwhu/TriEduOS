@@ -134,12 +134,14 @@ describe("UI & Motion Foundation Contracts", () => {
     expect(loginHtml).toContain("演示教师");
     expect(loginHtml).toContain("演示学生");
     expect(loginHtml).toContain("演示家长");
-    // Left Obsidian auto-rotating role showcase structure renders 01 / 02 / 03
+    // Left Obsidian auto-rotating role showcase renders clean role tabs without 01 / 02 / 03 telemetry noise
     expect(loginHtml).toContain('data-testid="auth-role-carousel"');
     expect(loginHtml).toContain('aria-roledescription="carousel"');
-    expect(loginHtml).toContain("01");
-    expect(loginHtml).toContain("02");
-    expect(loginHtml).toContain("03");
+    expect(loginHtml).toContain("教师端");
+    expect(loginHtml).toContain("学生端");
+    expect(loginHtml).toContain("家长端");
+    expect(loginHtml).not.toContain("K12 · OS");
+    expect(loginHtml).not.toContain("01 / 03");
 
     const forgotHtml = renderMode("forgot");
     expect(forgotHtml).not.toContain('data-testid="register-role-selector"');

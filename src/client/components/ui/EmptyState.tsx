@@ -309,7 +309,7 @@ export function EmptyState({
         {description && (
           <p
             className={`leading-relaxed text-[var(--ink-secondary)] ${
-              compact ? "text-[11px]" : "text-xs"
+              compact ? "text-xs" : "text-xs"
             }`}
           >
             {description}

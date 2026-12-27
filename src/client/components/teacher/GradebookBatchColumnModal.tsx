@@ -171,7 +171,7 @@ export function GradebookBatchColumnModal({
               <div className="text-lg font-bold text-[var(--role-soft-ink)] tabular-nums">
                 {impact.affected}
               </div>
-              <div className="text-[11px] text-[var(--ink-muted)]">
+              <div className="text-xs text-[var(--ink-muted)]">
                 {isEn ? "Will Update" : "本次受影响人数"}
               </div>
             </div>
@@ -179,7 +179,7 @@ export function GradebookBatchColumnModal({
               <div className="text-lg font-bold text-[var(--ink-primary)] tabular-nums">
                 {impact.skippedGraded + impact.skippedSubmitted}
               </div>
-              <div className="text-[11px] text-[var(--ink-muted)]">
+              <div className="text-xs text-[var(--ink-muted)]">
                 {isEn ? "Protected Graded" : "保护已交/已批"}
               </div>
             </div>
@@ -187,7 +187,7 @@ export function GradebookBatchColumnModal({
               <div className="text-lg font-bold text-[var(--ink-primary)] tabular-nums">
                 {impact.skippedExcused}
               </div>
-              <div className="text-[11px] text-[var(--ink-muted)]">
+              <div className="text-xs text-[var(--ink-muted)]">
                 {isEn ? "Protected EX" : "跳过已免评"}
               </div>
             </div>
@@ -245,7 +245,7 @@ export function GradebookBatchColumnModal({
             />
           </div>
 
-          <div className="flex items-start gap-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/50 px-3 py-2 text-[11px] text-[var(--ink-muted)]">
+          <div className="flex items-start gap-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/50 px-3 py-2 text-xs text-[var(--ink-muted)]">
             <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--role-primary)]" />
             <span>
               {isEn

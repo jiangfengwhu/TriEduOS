@@ -208,7 +208,7 @@ export default function PracticeAndMistakeCard({
             {card.title || t.agent.cardPracticeTitle}
           </h4>
         </div>
-        <span className="shrink-0 rounded-full border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-2 py-0.5 text-[10px] font-medium text-[var(--tone-success-ink)]">
+        <span className="shrink-0 rounded-full border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-2 py-0.5 text-xs font-medium text-[var(--tone-success-ink)]">
           {badgeText}
         </span>
       </div>
@@ -240,7 +240,7 @@ export default function PracticeAndMistakeCard({
               <div
                 key={qKey}
                 data-testid={`practice-question-${qKey}`}
-                className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] p-2.5 text-[11px]"
+                className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] p-2.5 text-xs"
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0 flex-1 break-words font-medium text-[var(--ink-primary)]">
@@ -250,7 +250,7 @@ export default function PracticeAndMistakeCard({
                     <RichContentRenderer content={q.prompt} compact />
                   </div>
                   {typeof q.points === "number" && q.points > 0 && (
-                    <span className="shrink-0 rounded-full border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-[var(--tone-info-ink)]">
+                    <span className="shrink-0 rounded-full border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] px-1.5 py-0.5 text-xs font-medium tabular-nums text-[var(--tone-info-ink)]">
                       {t.agent.cardPracticePoints.replace("{points}", String(q.points))}
                     </span>
                   )}
@@ -282,7 +282,7 @@ export default function PracticeAndMistakeCard({
                           onClick={() =>
                             setSelectedOptions((prev) => ({ ...prev, [qKey]: opt }))
                           }
-                          className={`flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-left text-[11px] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${optClass}`}
+                          className={`flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-left text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${optClass}`}
                         >
                           <span className="min-w-0 flex-1 break-words">
                             <RichContentRenderer content={opt} compact />
@@ -298,7 +298,7 @@ export default function PracticeAndMistakeCard({
                     })}
                     {chosen && refAns && (
                       <p
-                        className={`mt-1 text-[10px] font-medium ${
+                        className={`mt-1 text-xs font-medium ${
                           isCorrect
                             ? "text-[var(--tone-success-ink)]"
                             : "text-[var(--tone-danger-ink)]"
@@ -319,7 +319,7 @@ export default function PracticeAndMistakeCard({
                       onClick={() =>
                         setRevealedHints((prev) => ({ ...prev, [qKey]: !prev[qKey] }))
                       }
-                      className="inline-flex items-center gap-1 rounded-md border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                      className="inline-flex items-center gap-1 rounded-md border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                     >
                       <HelpCircle className="h-3 w-3" aria-hidden="true" />
                       <span>
@@ -333,7 +333,7 @@ export default function PracticeAndMistakeCard({
                       onClick={() =>
                         setRevealedAnswers((prev) => ({ ...prev, [qKey]: !prev[qKey] }))
                       }
-                      className="inline-flex items-center gap-1 rounded-md border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                      className="inline-flex items-center gap-1 rounded-md border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                     >
                       <Sparkles className="h-3 w-3" aria-hidden="true" />
                       <span>
@@ -355,7 +355,7 @@ export default function PracticeAndMistakeCard({
                           t.agent.cardPracticeAddMistakeDone,
                         )
                       }
-                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-medium transition hover:opacity-90 disabled:opacity-75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-medium transition hover:opacity-90 disabled:opacity-75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                         addDone
                           ? "border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
                           : "border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]"
@@ -388,7 +388,7 @@ export default function PracticeAndMistakeCard({
                   <p
                     role="alert"
                     data-testid={`practice-action-error-${qKey}`}
-                    className="mt-1.5 flex items-center gap-1 rounded-md border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-2 py-1 text-[10px] font-medium text-[var(--tone-danger-ink)]"
+                    className="mt-1.5 flex items-center gap-1 rounded-md border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-2 py-1 text-xs font-medium text-[var(--tone-danger-ink)]"
                   >
                     <AlertCircle className="h-3 w-3 shrink-0" aria-hidden="true" />
                     <span className="break-words">{addError}</span>
@@ -396,14 +396,14 @@ export default function PracticeAndMistakeCard({
                 )}
 
                 {hintOpen && q.hint && (
-                  <div className="mt-2 rounded-md border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] p-2 text-[11px] text-[var(--tone-info-ink)]">
+                  <div className="mt-2 rounded-md border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] p-2 text-xs text-[var(--tone-info-ink)]">
                     <span className="font-semibold">{t.agent.cardPracticeHintLabel}</span>
                     <RichContentRenderer content={q.hint} compact />
                   </div>
                 )}
 
                 {answerOpen && (refAns || q.explanation) && (
-                  <div className="mt-2 space-y-1 rounded-md border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] p-2 text-[11px] text-[var(--tone-success-ink)]">
+                  <div className="mt-2 space-y-1 rounded-md border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] p-2 text-xs text-[var(--tone-success-ink)]">
                     {refAns && (
                       <div>
                         <span className="font-semibold">{t.agent.cardPracticeRefAnswerLabel}</span>
@@ -426,7 +426,7 @@ export default function PracticeAndMistakeCard({
             <button
               type="button"
               onClick={() => setShowAll((v) => !v)}
-              className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--role-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              className="inline-flex items-center gap-1 text-xs font-medium text-[var(--role-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
             >
               {showAll ? (
                 <>
@@ -465,13 +465,13 @@ export default function PracticeAndMistakeCard({
               <div
                 key={mKey}
                 data-testid={`mistake-review-item-${mKey}`}
-                className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] p-2.5 text-[11px]"
+                className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] p-2.5 text-xs"
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-1.5">
                       {m.subject && (
-                        <span className="rounded bg-[var(--role-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--role-soft-ink)]">
+                        <span className="rounded bg-[var(--role-soft)] px-1.5 py-0.5 text-xs font-medium text-[var(--role-soft-ink)]">
                           {m.subject}
                         </span>
                       )}
@@ -481,7 +481,7 @@ export default function PracticeAndMistakeCard({
                     </div>
                     {m.questionText && (
                       <div
-                        className={`mt-1 text-[11px] text-[var(--ink-secondary)] ${
+                        className={`mt-1 text-xs text-[var(--ink-secondary)] ${
                           isExpanded ? "" : "line-clamp-2"
                         }`}
                       >
@@ -494,7 +494,7 @@ export default function PracticeAndMistakeCard({
                     onClick={() =>
                       setExpandedMistakes((prev) => ({ ...prev, [mKey]: !prev[mKey] }))
                     }
-                    className="shrink-0 rounded-md border border-[var(--surface-border)] bg-[var(--surface-card)] px-1.5 py-0.5 text-[10px] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                    className="shrink-0 rounded-md border border-[var(--surface-border)] bg-[var(--surface-card)] px-1.5 py-0.5 text-xs text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                   >
                     {isExpanded
                       ? t.agent.cardPracticeCollapseDetail
@@ -503,7 +503,7 @@ export default function PracticeAndMistakeCard({
                 </div>
 
                 {isExpanded && (
-                  <div className="mt-2 space-y-1 border-t border-[var(--surface-border)] pt-1.5 text-[10px] text-[var(--ink-secondary)]">
+                  <div className="mt-2 space-y-1 border-t border-[var(--surface-border)] pt-1.5 text-xs text-[var(--ink-secondary)]">
                     {m.errorReason && (
                       <p>
                         <span className="font-semibold text-[var(--ink-primary)]">
@@ -531,13 +531,13 @@ export default function PracticeAndMistakeCard({
                 {ratings.length > 0 && onAction && (
                   <div className="mt-2 space-y-1.5 border-t border-[var(--surface-border)] pt-2">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-[10px] text-[var(--ink-muted)]">
+                      <span className="text-xs text-[var(--ink-muted)]">
                         {t.agent.cardPracticeMemoryRatingLabel}
                       </span>
                       {ratedLabel ? (
                         <span
                           data-testid={`mistake-rating-completed-${mKey}`}
-                          className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-2 py-0.5 text-[10px] font-medium text-[var(--tone-success-ink)]"
+                          className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-2 py-0.5 text-xs font-medium text-[var(--tone-success-ink)]"
                         >
                           <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
                           <span>
@@ -547,7 +547,7 @@ export default function PracticeAndMistakeCard({
                       ) : awaitingRating ? (
                         <span
                           data-testid={`mistake-rating-awaiting-${mKey}`}
-                          className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2 py-0.5 text-[10px] font-medium text-[var(--tone-warning-ink)]"
+                          className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2 py-0.5 text-xs font-medium text-[var(--tone-warning-ink)]"
                         >
                           <Clock className="h-3 w-3" aria-hidden="true" />
                           <span>
@@ -564,7 +564,7 @@ export default function PracticeAndMistakeCard({
                             type="button"
                             disabled={isBusy}
                             onClick={() => void runInlineAction(mKey, act, act.label)}
-                            className={`rounded-md border px-2 py-0.5 text-[10px] font-medium transition disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                            className={`rounded-md border px-2 py-0.5 text-xs font-medium transition disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                               act.variant === "danger"
                                 ? "border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)] hover:opacity-85"
                                 : act.variant === "primary"
@@ -581,7 +581,7 @@ export default function PracticeAndMistakeCard({
                       <p
                         role="alert"
                         data-testid={`mistake-rating-error-${mKey}`}
-                        className="flex items-center gap-1 rounded-md border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-2 py-1 text-[10px] font-medium text-[var(--tone-danger-ink)]"
+                        className="flex items-center gap-1 rounded-md border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-2 py-1 text-xs font-medium text-[var(--tone-danger-ink)]"
                       >
                         <AlertCircle className="h-3 w-3 shrink-0" aria-hidden="true" />
                         <span className="break-words">{mistakeError}</span>
@@ -597,7 +597,7 @@ export default function PracticeAndMistakeCard({
             <button
               type="button"
               onClick={() => setShowAll((v) => !v)}
-              className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--role-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              className="inline-flex items-center gap-1 text-xs font-medium text-[var(--role-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
             >
               {showAll ? (
                 <>
@@ -629,20 +629,20 @@ export default function PracticeAndMistakeCard({
             return (
               <li
                 key={String(obj?.id ?? idx)}
-                className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-1.5 text-[11px]"
+                className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-1.5 text-xs"
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0 flex-1 break-words font-medium text-[var(--ink-primary)]">
                     <RichContentRenderer content={itemTitle} compact />
                   </div>
                   {badge && (
-                    <span className="shrink-0 rounded-full border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--tone-info-ink)]">
+                    <span className="shrink-0 rounded-full border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] px-1.5 py-0.5 text-xs font-medium text-[var(--tone-info-ink)]">
                       {badge}
                     </span>
                   )}
                 </div>
                 {subtitle && (
-                  <p className="mt-0.5 break-words text-[10px] text-[var(--ink-muted)]">
+                  <p className="mt-0.5 break-words text-xs text-[var(--ink-muted)]">
                     {subtitle}
                   </p>
                 )}
@@ -653,7 +653,7 @@ export default function PracticeAndMistakeCard({
       )}
 
       {truncated && (
-        <p className="mt-2 text-[10px] text-[var(--ink-muted)]">
+        <p className="mt-2 text-xs text-[var(--ink-muted)]">
           {t.agent.cardPracticeTruncatedHint}
         </p>
       )}

@@ -1380,20 +1380,20 @@ export function LessonPrepStudio({
   const levelBadge = (level: LessonPlanExercise["level"]) => {
     if (level === "foundation") {
       return (
-        <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
+        <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-700">
           {t.teacher.lpExerciseFoundation}
         </span>
       );
     }
     if (level === "challenge") {
       return (
-        <span className="rounded-full bg-purple-100 px-2 py-0.5 text-[11px] font-semibold text-purple-700">
+        <span className="rounded-full bg-purple-100 px-2 py-0.5 text-xs font-semibold text-purple-700">
           {t.teacher.lpExerciseChallenge}
         </span>
       );
     }
     return (
-      <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[11px] font-semibold text-sky-700">
+      <span className="rounded-full bg-sky-100 px-2 py-0.5 text-xs font-semibold text-sky-700">
         {t.teacher.lpExerciseStandard}
       </span>
     );
@@ -1419,7 +1419,7 @@ export function LessonPrepStudio({
               <h2 className="truncate text-sm font-semibold text-[var(--ink-primary)] sm:text-base">
                 {t.teacher.lpStudioTitle}
               </h2>
-              <span className="hidden rounded-full border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)] sm:inline-flex">
+              <span className="hidden rounded-full border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-0.5 text-xs font-medium text-[var(--ink-secondary)] sm:inline-flex">
                 {formatGradeLevel(gradeLevel, locale)} · {subject || t.common.defaultSubjectMath} · {durationMinutes}
                 {t.teacher.lpMinutesUnit}
               </span>
@@ -1480,7 +1480,7 @@ export function LessonPrepStudio({
               />
             )}
             {lessonDraftGuard.draftSavedAt && isLessonDirty && (
-              <p className="text-[11px] text-[var(--ink-muted)]" data-testid="lesson-prep-draft-hint">
+              <p className="text-xs text-[var(--ink-muted)]" data-testid="lesson-prep-draft-hint">
                 {t.draftGuard.savedAtHint.replace(
                   "{time}",
                   formatLocalDateTime(lessonDraftGuard.draftSavedAt, locale),
@@ -1508,14 +1508,14 @@ export function LessonPrepStudio({
                       setAppliedRemediation(null);
                       setAiClassContextSummary(null);
                     }}
-                    className="rounded-md px-1.5 py-0.5 text-[11px] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                    className="rounded-md px-1.5 py-0.5 text-xs text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                   >
                     {locale === "zh-CN" ? "收起" : "Dismiss"}
                   </button>
                 </div>
 
                 {aiClassContextSummary && (
-                  <p className="mt-1 text-[11px] text-[var(--ink-secondary)]">
+                  <p className="mt-1 text-xs text-[var(--ink-secondary)]">
                     {locale === "zh-CN"
                       ? `本次 AI 备课已自动引用本班近 30 天学情：未掌握错题 ${aiClassContextSummary.totalUnmasteredMistakes} 条（涉及 ${aiClassContextSummary.affectedStudents}/${aiClassContextSummary.totalStudents} 人），重点覆盖 ${aiClassContextSummary.weakPointNames.length} 个薄弱知识点与 ${aiClassContextSummary.frequentMistakeCount} 道高频错题。`
                       : `AI lesson generation automatically referenced ${aiClassContextSummary.totalUnmasteredMistakes} unmastered mistakes (${aiClassContextSummary.affectedStudents}/${aiClassContextSummary.totalStudents} students), ${aiClassContextSummary.weakPointNames.length} weak points, and ${aiClassContextSummary.frequentMistakeCount} frequent mistakes.`}
@@ -1523,7 +1523,7 @@ export function LessonPrepStudio({
                 )}
 
                 {appliedRemediation && (
-                  <div className="mt-1.5 space-y-1 text-[11px] text-[var(--ink-secondary)]">
+                  <div className="mt-1.5 space-y-1 text-xs text-[var(--ink-secondary)]">
                     {appliedRemediation.sourceLabel && (
                       <p>
                         <span className="font-medium text-[var(--ink-primary)]">
@@ -1552,7 +1552,7 @@ export function LessonPrepStudio({
                           .map((kp) => (
                             <span
                               key={kp}
-                              className="rounded-md border border-[var(--role-border)] bg-[var(--surface-card)] px-2 py-0.5 text-[11px] font-medium text-[var(--role-soft-ink)]"
+                              className="rounded-md border border-[var(--role-border)] bg-[var(--surface-card)] px-2 py-0.5 text-xs font-medium text-[var(--role-soft-ink)]"
                             >
                               {kp}
                             </span>
@@ -1584,7 +1584,7 @@ export function LessonPrepStudio({
                   <span className="truncate font-semibold text-[var(--ink-primary)]">
                     {locale === "zh-CN" ? "关联教材与章节" : "Link Textbook & Chapter"}
                   </span>
-                  <span className="truncate text-[11px] text-[var(--ink-muted)]">
+                  <span className="truncate text-xs text-[var(--ink-muted)]">
                     {linkedChapterLabel
                       ? `· ${linkedChapterLabel}`
                       : textbookId || chapterId
@@ -1670,14 +1670,14 @@ export function LessonPrepStudio({
                       }
                       setPendingChapterSync(null);
                     }}
-                    className="rounded-lg bg-amber-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-700"
+                    className="rounded-lg bg-amber-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-amber-700"
                   >
                     {t.teacher.chapterSyncBtn}
                   </button>
                   <button
                     type="button"
                     onClick={() => setPendingChapterSync(null)}
-                    className="rounded-lg border border-amber-300 bg-[var(--surface-card)] px-2 py-1 text-[11px] font-medium text-amber-900 hover:bg-amber-100"
+                    className="rounded-lg border border-amber-300 bg-[var(--surface-card)] px-2 py-1 text-xs font-medium text-amber-900 hover:bg-amber-100"
                   >
                     {t.common.dismiss}
                   </button>
@@ -1804,7 +1804,7 @@ export function LessonPrepStudio({
               <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--ink-primary)]">
                 <FileEdit className="h-3.5 w-3.5 text-[var(--role-accent-fg)]" aria-hidden="true" />
                 <span>{locale === "zh-CN" ? "教案正文编辑器" : "Lesson Plan Editor"}</span>
-                <span className="hidden text-[11px] font-normal text-[var(--ink-muted)] sm:inline">
+                <span className="hidden text-xs font-normal text-[var(--ink-muted)] sm:inline">
                   {editorMode === "rich"
                     ? locale === "zh-CN"
                       ? "· 支持富文本排版、划词 AI 与 / 斜杠生成"
@@ -1825,7 +1825,7 @@ export function LessonPrepStudio({
                   aria-selected={editorMode === "rich"}
                   data-testid="lesson-editor-mode-rich"
                   onClick={() => handleSwitchEditorMode("rich")}
-                  className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold transition ${
+                  className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold transition ${
                     editorMode === "rich"
                       ? "bg-[var(--role-primary)] text-white"
                       : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
@@ -1840,7 +1840,7 @@ export function LessonPrepStudio({
                   aria-selected={editorMode === "structured"}
                   data-testid="lesson-editor-mode-structured"
                   onClick={() => handleSwitchEditorMode("structured")}
-                  className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold transition ${
+                  className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold transition ${
                     editorMode === "structured"
                       ? "bg-[var(--role-primary)] text-white"
                       : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
@@ -1892,7 +1892,7 @@ export function LessonPrepStudio({
                       key={tab.id}
                       type="button"
                       onClick={() => setActiveLayerTab(tab.id)}
-                      className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
+                      className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
                         activeLayerTab === tab.id
                           ? "bg-[var(--role-primary)] text-white"
                           : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
@@ -1907,7 +1907,7 @@ export function LessonPrepStudio({
               {activeLayerTab !== "general" && (
                 <div className="mt-3 grid gap-3 md:grid-cols-2">
                   <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-[var(--ink-secondary)]">
+                    <label className="mb-1 block text-xs font-semibold text-[var(--ink-secondary)]">
                       {locale === "zh-CN"
                         ? `${activeLayerTab === "basic" ? "基础层" : activeLayerTab === "standard" ? "进阶层" : "挑战层"}教学目标（每行一条）`
                         : `${activeLayerTab} tier objectives (one per line)`}
@@ -1932,7 +1932,7 @@ export function LessonPrepStudio({
                     />
                   </div>
                   <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-[var(--ink-secondary)]">
+                    <label className="mb-1 block text-xs font-semibold text-[var(--ink-secondary)]">
                       {locale === "zh-CN"
                         ? `${activeLayerTab === "basic" ? "基础层" : activeLayerTab === "standard" ? "进阶层" : "挑战层"}教学流程调整备注`
                         : `${activeLayerTab} tier teaching flow notes`}
@@ -2021,14 +2021,14 @@ export function LessonPrepStudio({
                       { phase: "", durationMinutes: 10, activity: "" },
                     ])
                   }
-                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--surface-card)] px-2 py-1 text-[11px] font-semibold text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)]"
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--surface-card)] px-2 py-1 text-xs font-semibold text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)]"
                 >
                   <Plus className="h-3 w-3" />
                   <span>{t.teacher.lpAddPhaseBtn}</span>
                 </button>
               </div>
               {teachingFlow.length === 0 ? (
-                <p className="text-[11px] text-[var(--ink-muted)]">{t.common.noData}</p>
+                <p className="text-xs text-[var(--ink-muted)]">{t.common.noData}</p>
               ) : (
                 <div className="space-y-2">
                   {teachingFlow.map((step, idx) => (
@@ -2058,7 +2058,7 @@ export function LessonPrepStudio({
                             aria-label={t.teacher.lpDurationShortLabel}
                             className="w-16 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-1 text-xs font-semibold tabular-nums text-[var(--role-soft-ink)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                           />
-                          <span className="text-[11px] text-[var(--ink-muted)]">{t.teacher.lpMinutesUnit}</span>
+                          <span className="text-xs text-[var(--ink-muted)]">{t.teacher.lpMinutesUnit}</span>
                         </div>
                         <div className="flex items-center gap-0.5">
                           <button
@@ -2115,14 +2115,14 @@ export function LessonPrepStudio({
                       { level: "standard", prompt: "", hint: "" },
                     ])
                   }
-                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--surface-card)] px-2 py-1 text-[11px] font-semibold text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)]"
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--surface-card)] px-2 py-1 text-xs font-semibold text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)]"
                 >
                   <Plus className="h-3 w-3" />
                   <span>{t.teacher.lpAddExerciseBtn}</span>
                 </button>
               </div>
               {exercises.length === 0 ? (
-                <p className="text-[11px] text-[var(--ink-muted)]">{t.common.noData}</p>
+                <p className="text-xs text-[var(--ink-muted)]">{t.common.noData}</p>
               ) : (
                 <div className="space-y-2">
                   {exercises.map((ex, idx) => (
@@ -2140,7 +2140,7 @@ export function LessonPrepStudio({
                                 level: e.target.value as LessonPlanExercise["level"],
                               })
                             }
-                            className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+                            className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)]"
                           >
                             <option value="foundation">{t.teacher.lpExerciseFoundation}</option>
                             <option value="standard">{t.teacher.lpExerciseStandard}</option>
@@ -2167,7 +2167,7 @@ export function LessonPrepStudio({
                         value={ex.hint ?? ""}
                         onChange={(e) => updateExercise(idx, { hint: e.target.value })}
                         placeholder={t.teacher.lpExerciseHintLabel}
-                        className="w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-1 text-[11px] text-[var(--ink-secondary)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                        className="w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-1 text-xs text-[var(--ink-secondary)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                       />
                     </div>
                   ))}
@@ -2181,7 +2181,7 @@ export function LessonPrepStudio({
                 <Paperclip className="h-3.5 w-3.5 text-[var(--role-soft-ink)]" />
                 <span>{t.teacher.lpAttachmentsTitle}</span>
               </div>
-              <p className="mb-2 text-[11px] text-[var(--ink-muted)]">{t.teacher.lpAttachMaterialHint}</p>
+              <p className="mb-2 text-xs text-[var(--ink-muted)]">{t.teacher.lpAttachMaterialHint}</p>
               <div className="space-y-2">
                 {materials.map((mat) => {
                   const selected = attachmentKeys.includes(mat.key);
@@ -2210,7 +2210,7 @@ export function LessonPrepStudio({
                         <span className="truncate font-medium">{mat.filename}</span>
                         {doc ? (
                           <span
-                            className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                            className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-semibold ${
                               doc.parseStatus === "ready"
                                 ? "bg-emerald-100 text-emerald-800"
                                 : doc.parseStatus === "needs_ocr"
@@ -2231,7 +2231,7 @@ export function LessonPrepStudio({
                                   : "解析失败"}
                           </span>
                         ) : (
-                          <span className="shrink-0 rounded-full bg-[var(--surface-muted)] px-2 py-0.5 text-[10px] text-[var(--ink-muted)]">
+                          <span className="shrink-0 rounded-full bg-[var(--surface-muted)] px-2 py-0.5 text-xs text-[var(--ink-muted)]">
                             {locale === "en" ? "Not parsed" : "待解析"}
                           </span>
                         )}
@@ -2242,7 +2242,7 @@ export function LessonPrepStudio({
                           <button
                             type="button"
                             onClick={() => setPreviewDocId(doc.id)}
-                            className="inline-flex items-center gap-1 rounded-md border border-[var(--role-border)] bg-[var(--surface-card)] px-2 py-0.5 text-[11px] font-medium text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)]"
+                            className="inline-flex items-center gap-1 rounded-md border border-[var(--role-border)] bg-[var(--surface-card)] px-2 py-0.5 text-xs font-medium text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)]"
                           >
                             <Eye className="h-3 w-3" />
                             <span>{locale === "en" ? "Preview" : "预览/批注"}</span>
@@ -2252,7 +2252,7 @@ export function LessonPrepStudio({
                           type="button"
                           disabled={reparsingKey === mat.key}
                           onClick={() => void handleReparseMaterial(mat)}
-                          className="inline-flex items-center gap-1 rounded-md border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] disabled:opacity-50"
+                          className="inline-flex items-center gap-1 rounded-md border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] disabled:opacity-50"
                           title={locale === "en" ? "Parse / Retry" : "解析 / 重试"}
                         >
                           {reparsingKey === mat.key ? (
@@ -2276,7 +2276,7 @@ export function LessonPrepStudio({
                 })}
               </div>
               {attachmentKeys.length > 0 && (
-                <p className="mt-2 text-[11px] font-medium text-[var(--role-soft-ink)]">
+                <p className="mt-2 text-xs font-medium text-[var(--role-soft-ink)]">
                   {locale === "en"
                     ? `${attachmentKeys.length} courseware file(s) selected — parsed excerpts & slide notes will be injected into AI lesson prep.`
                     : `已勾选 ${attachmentKeys.length} 份课件：点击「AI 生成教案」时将自动注入已解析正文与讲稿备注。`}
@@ -2475,19 +2475,19 @@ export function LessonPrepStudio({
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="rounded-full bg-[var(--role-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--role-soft-ink)]">
+                          <span className="rounded-full bg-[var(--role-soft)] px-2 py-0.5 text-xs font-semibold text-[var(--role-soft-ink)]">
                             {t.stages[plan.stage]} · {formatGradeLevel(plan.gradeLevel, locale)}
                           </span>
-                          <span className="rounded-full bg-[var(--surface-hover)] px-2 py-0.5 text-[10px] text-[var(--ink-secondary)]">
+                          <span className="rounded-full bg-[var(--surface-hover)] px-2 py-0.5 text-xs text-[var(--ink-secondary)]">
                             {plan.subject}
                           </span>
-                          <span className="text-[11px] text-[var(--ink-muted)] tabular-nums">
+                          <span className="text-xs text-[var(--ink-muted)] tabular-nums">
                             {plan.durationMinutes} {t.teacher.lpMinutesUnit}
                           </span>
                         </div>
                         <p className="mt-1.5 text-sm font-semibold text-[var(--ink-primary)]">{plan.topic}</p>
                         {(plan.textbookTitle || plan.chapterTitle) && (
-                          <p className="mt-1 inline-flex items-center gap-1 rounded-md bg-sky-50 px-2 py-0.5 text-[11px] font-medium text-sky-700">
+                          <p className="mt-1 inline-flex items-center gap-1 rounded-md bg-sky-50 px-2 py-0.5 text-xs font-medium text-sky-700">
                             <BookOpen className="h-3 w-3" />
                             <span>
                               {[
@@ -2504,7 +2504,7 @@ export function LessonPrepStudio({
                           </p>
                         )}
                         {plan.attachmentKeys.length > 0 && (
-                          <p className="mt-1 inline-flex items-center gap-1 text-[11px] text-[var(--role-soft-ink)] tabular-nums">
+                          <p className="mt-1 inline-flex items-center gap-1 text-xs text-[var(--role-soft-ink)] tabular-nums">
                             <Paperclip className="h-3 w-3" />
                             <span>
                               {plan.attachmentKeys.length} {t.common.attachmentsUnit}
@@ -2597,7 +2597,7 @@ export function LessonPrepStudio({
               <button
                 type="button"
                 onClick={() => setUploadMode((m) => (m === "file" ? "text" : "file"))}
-                className="text-[11px] font-medium text-[var(--role-soft-ink)] hover:underline"
+                className="text-xs font-medium text-[var(--role-soft-ink)] hover:underline"
               >
                 {uploadMode === "file"
                   ? t.teacher.uploadQuickTextToggle

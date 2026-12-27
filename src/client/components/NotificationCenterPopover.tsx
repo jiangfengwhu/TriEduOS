@@ -278,7 +278,7 @@ export function NotificationCenterPopover({
         {unreadCount > 0 && (
           <span
             data-testid="notification-unread-badge"
-            className="absolute -top-1 -right-1 inline-flex min-w-[18px] items-center justify-center rounded-full bg-[var(--badge-unread-bg)] px-1 py-0.5 text-[10px] font-bold leading-none text-[var(--badge-unread-ink)] shadow-xs ring-1 ring-[var(--surface-card)] tabular-nums"
+            className="absolute -top-1 -right-1 inline-flex min-w-[18px] items-center justify-center rounded-full bg-[var(--badge-unread-bg)] px-1 py-0.5 text-xs font-bold leading-none text-[var(--badge-unread-ink)] shadow-xs ring-1 ring-[var(--surface-card)] tabular-nums"
           >
             {unreadCount > 99 ? "99+" : unreadCount}
           </span>
@@ -309,7 +309,7 @@ export function NotificationCenterPopover({
                 {viewMode === "list" ? l9.notifTitle : l9.notifPrefsTitle}
               </h3>
               {viewMode === "list" && unreadCount > 0 && (
-                <span className="rounded-full border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-2 py-0.5 text-[11px] font-semibold text-[var(--tone-danger-ink)] tabular-nums">
+                <span className="rounded-full border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-2 py-0.5 text-xs font-semibold text-[var(--tone-danger-ink)] tabular-nums">
                   {unreadCount}
                 </span>
               )}
@@ -382,7 +382,7 @@ export function NotificationCenterPopover({
                       key={cat}
                       type="button"
                       onClick={() => setCategoryFilter(cat)}
-                      className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium transition ${
+                      className={`rounded-full px-2.5 py-0.5 text-xs font-medium transition ${
                         categoryFilter === cat
                           ? "bg-[var(--role-primary)] text-white"
                           : "bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
@@ -438,19 +438,19 @@ export function NotificationCenterPopover({
                               {displayTitle}
                             </span>
                             {matchedChild && (
-                              <span className="shrink-0 rounded-full border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--tone-warning-ink)]">
+                              <span className="shrink-0 rounded-full border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-1.5 py-0.5 text-xs font-semibold text-[var(--tone-warning-ink)]">
                                 {locale === "en" && matchedChild.displayNameEn
                                   ? matchedChild.displayNameEn
                                   : matchedChild.displayName}
                               </span>
                             )}
                             {item.isSilent && (
-                              <span className="shrink-0 rounded-full bg-[var(--surface-muted)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ink-muted)]">
+                              <span className="shrink-0 rounded-full bg-[var(--surface-muted)] px-1.5 py-0.5 text-xs font-medium text-[var(--ink-muted)]">
                                 {l9.notifSilentBadge}
                               </span>
                             )}
                           </div>
-                          <span className="shrink-0 text-[10px] text-[var(--ink-muted)]">
+                          <span className="shrink-0 text-xs text-[var(--ink-muted)]">
                             {formatRelativeTime(item.createdAt, locale)}
                           </span>
                         </div>
@@ -532,7 +532,7 @@ export function NotificationCenterPopover({
                           className="w-20 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1 text-right text-xs font-semibold text-[var(--ink-primary)] tabular-nums"
                         />
                       </div>
-                      <p className="mt-1 text-[11px] text-[var(--ink-muted)]">
+                      <p className="mt-1 text-xs text-[var(--ink-muted)]">
                         {l9.notifPrefGradeThresholdHint}
                       </p>
                     </div>

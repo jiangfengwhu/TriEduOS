@@ -363,7 +363,7 @@ export function AdminAIGovernancePanel({ isAdmin }: AdminAIGovernancePanelProps)
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-base font-bold tracking-tight">{g.headerTitle}</h2>
-                <span className="rounded-full bg-white/15 px-2.5 py-0.5 text-[11px] font-semibold">
+                <span className="rounded-full bg-white/15 px-2.5 py-0.5 text-xs font-semibold">
                   {g.adminOnlyBadge}
                 </span>
               </div>
@@ -373,7 +373,7 @@ export function AdminAIGovernancePanel({ isAdmin }: AdminAIGovernancePanelProps)
 
           <div className="flex flex-wrap items-center gap-2">
             <div className="rounded-xl bg-white/12 px-3 py-1.5 text-right">
-              <p className="text-[10px] text-white/80">{g.todaySchoolTokensLabel}</p>
+              <p className="text-xs text-white/80">{g.todaySchoolTokensLabel}</p>
               <p
                 data-testid="governance-today-platform-tokens"
                 className="text-sm font-bold tabular-nums"
@@ -439,7 +439,7 @@ export function AdminAIGovernancePanel({ isAdmin }: AdminAIGovernancePanelProps)
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
           <label className="space-y-1">
-            <span className="block text-[11px] font-medium text-[var(--ink-muted)]">
+            <span className="block text-xs font-medium text-[var(--ink-muted)]">
               {g.filterFromLabel}
             </span>
             <input
@@ -455,7 +455,7 @@ export function AdminAIGovernancePanel({ isAdmin }: AdminAIGovernancePanelProps)
           </label>
 
           <label className="space-y-1">
-            <span className="block text-[11px] font-medium text-[var(--ink-muted)]">
+            <span className="block text-xs font-medium text-[var(--ink-muted)]">
               {g.filterToLabel}
             </span>
             <input
@@ -471,7 +471,7 @@ export function AdminAIGovernancePanel({ isAdmin }: AdminAIGovernancePanelProps)
           </label>
 
           <label className="space-y-1">
-            <span className="block text-[11px] font-medium text-[var(--ink-muted)]">
+            <span className="block text-xs font-medium text-[var(--ink-muted)]">
               {g.filterRoleLabel}
             </span>
             <select
@@ -489,7 +489,7 @@ export function AdminAIGovernancePanel({ isAdmin }: AdminAIGovernancePanelProps)
           </label>
 
           <label className="space-y-1">
-            <span className="block text-[11px] font-medium text-[var(--ink-muted)]">
+            <span className="block text-xs font-medium text-[var(--ink-muted)]">
               {g.filterModelLabel}
             </span>
             <input
@@ -509,7 +509,7 @@ export function AdminAIGovernancePanel({ isAdmin }: AdminAIGovernancePanelProps)
           </label>
 
           <label className="space-y-1">
-            <span className="block text-[11px] font-medium text-[var(--ink-muted)]">
+            <span className="block text-xs font-medium text-[var(--ink-muted)]">
               {g.filterKeySourceLabel}
             </span>
             <select
@@ -546,7 +546,7 @@ export function AdminAIGovernancePanel({ isAdmin }: AdminAIGovernancePanelProps)
           <p className="mt-2 text-2xl font-bold tabular-nums text-[var(--ink-primary)]">
             {formatTokenCount(summary?.totalRequests ?? 0)}
           </p>
-          <p className="mt-1 text-[11px] text-[var(--ink-muted)]">
+          <p className="mt-1 text-xs text-[var(--ink-muted)]">
             {g.kpiSuccessFallbackSub
               .replace("{success}", formatTokenCount(summary?.successCount ?? 0))
               .replace("{fallback}", formatTokenCount(summary?.fallbackCount ?? 0))
@@ -562,7 +562,7 @@ export function AdminAIGovernancePanel({ isAdmin }: AdminAIGovernancePanelProps)
           <p className="mt-2 text-2xl font-bold tabular-nums text-[var(--ink-primary)]">
             {formatTokenCount(summary?.totalTokens ?? 0)}
           </p>
-          <p className="mt-1 text-[11px] text-[var(--ink-muted)]">
+          <p className="mt-1 text-xs text-[var(--ink-muted)]">
             {g.kpiPromptCompletionSub
               .replace("{prompt}", formatTokenCount(summary?.promptTokens ?? 0))
               .replace("{completion}", formatTokenCount(summary?.completionTokens ?? 0))}
@@ -587,7 +587,7 @@ export function AdminAIGovernancePanel({ isAdmin }: AdminAIGovernancePanelProps)
               }}
             />
           </div>
-          <p className="mt-1 text-[11px] text-[var(--ink-muted)]">
+          <p className="mt-1 text-xs text-[var(--ink-muted)]">
             {g.kpiByokShareLabel.replace("{ratio}", formatPercent(summary?.byokRatio ?? 0))}
           </p>
         </div>
@@ -608,7 +608,7 @@ export function AdminAIGovernancePanel({ isAdmin }: AdminAIGovernancePanelProps)
           >
             {formatPercent(summary?.errorRate ?? 0)}
           </p>
-          <p className="mt-1 text-[11px] text-[var(--ink-muted)]">
+          <p className="mt-1 text-xs text-[var(--ink-muted)]">
             {g.colErrors}: {formatTokenCount(summary?.errorCount ?? 0)}
           </p>
         </div>
@@ -622,7 +622,7 @@ export function AdminAIGovernancePanel({ isAdmin }: AdminAIGovernancePanelProps)
             {Math.round(summary?.p95LatencyMs ?? 0)}
             <span className="ml-1 text-xs font-medium text-[var(--ink-muted)]">ms</span>
           </p>
-          <p className="mt-1 text-[11px] text-[var(--ink-muted)]">
+          <p className="mt-1 text-xs text-[var(--ink-muted)]">
             {g.kpiAvgLatencyTtftSub
               .replace("{avg}", String(Math.round(summary?.avgLatencyMs ?? 0)))
               .replace("{ttft}", String(Math.round(summary?.p95TtftMs ?? 0)))}
@@ -643,7 +643,7 @@ export function AdminAIGovernancePanel({ isAdmin }: AdminAIGovernancePanelProps)
           <p className="mt-2 text-2xl font-bold tabular-nums text-[var(--ink-primary)]">
             {formatCostMicros(summary?.estimatedCostMicros)}
           </p>
-          <p className="mt-1 text-[11px] text-[var(--ink-muted)]">
+          <p className="mt-1 text-xs text-[var(--ink-muted)]">
             {(summary?.estimatedCostMicros ?? 0) > 0
               ? g.kpiCostPlatformByokSub
                   .replace("{platform}", formatCostMicros(summary?.platformEstimatedCostMicros))
@@ -665,13 +665,13 @@ export function AdminAIGovernancePanel({ isAdmin }: AdminAIGovernancePanelProps)
             <span className="text-xs font-normal text-[var(--ink-muted)]">/</span>{" "}
             {formatTokenCount(summary?.reasoningTokens ?? 0)}
           </p>
-          <p className="mt-1 text-[11px] text-[var(--ink-muted)]">
+          <p className="mt-1 text-xs text-[var(--ink-muted)]">
             {g.kpiCacheShareSub
               .replace("{cached}", formatTokenCount(summary?.cachedTokens ?? 0))
               .replace("{ratio}", formatPercent(summary?.cachedTokenRatio ?? 0))
               .replace("{creation}", formatTokenCount(summary?.cacheCreationTokens ?? 0))}
           </p>
-          <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+          <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
             {g.kpiReasoningShareSub
               .replace("{reasoning}", formatTokenCount(summary?.reasoningTokens ?? 0))
               .replace("{ratio}", formatPercent(summary?.reasoningTokenRatio ?? 0))}
@@ -704,7 +704,7 @@ export function AdminAIGovernancePanel({ isAdmin }: AdminAIGovernancePanelProps)
                 {g.dailyTrendTitle}
               </h3>
             </div>
-            <div className="flex items-center gap-3 text-[11px] text-[var(--ink-muted)]">
+            <div className="flex items-center gap-3 text-xs text-[var(--ink-muted)]">
               <span className="inline-flex items-center gap-1">
                 <span className="h-2.5 w-2.5 rounded-xs bg-[var(--role-primary)]" />
                 {g.dailyTrendPlatformLegend}
@@ -732,10 +732,10 @@ export function AdminAIGovernancePanel({ isAdmin }: AdminAIGovernancePanelProps)
                 return (
                   <div key={point.date} className="space-y-1">
                     <div className="flex items-center justify-between text-xs">
-                      <span className="font-mono text-[11px] text-[var(--ink-secondary)]">
+                      <span className="font-mono text-xs text-[var(--ink-secondary)]">
                         {point.date}
                       </span>
-                      <span className="tabular-nums text-[11px] text-[var(--ink-muted)]">
+                      <span className="tabular-nums text-xs text-[var(--ink-muted)]">
                         {formatTokenCount(point.totalTokens)} tokens ·{" "}
                         {formatTokenCount(point.requests)} req
                         {(point.estimatedCostMicros ?? 0) > 0
@@ -789,7 +789,7 @@ export function AdminAIGovernancePanel({ isAdmin }: AdminAIGovernancePanelProps)
                   type="button"
                   data-testid={`governance-breakdown-tab-${tab}`}
                   onClick={() => setBreakdownTab(tab)}
-                  className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
+                  className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
                     breakdownTab === tab
                       ? "bg-[var(--role-primary)] text-white"
                       : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
@@ -808,7 +808,7 @@ export function AdminAIGovernancePanel({ isAdmin }: AdminAIGovernancePanelProps)
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
                   <thead>
-                    <tr className="border-b border-[var(--surface-border)] text-[11px] text-[var(--ink-muted)]">
+                    <tr className="border-b border-[var(--surface-border)] text-xs text-[var(--ink-muted)]">
                       <th className="py-2 pr-2 font-medium">{g.colEndpoint}</th>
                       <th className="px-2 py-2 text-right font-medium">{g.colRequests}</th>
                       <th className="px-2 py-2 text-right font-medium">{g.colErrors}</th>
@@ -819,7 +819,7 @@ export function AdminAIGovernancePanel({ isAdmin }: AdminAIGovernancePanelProps)
                   <tbody className="divide-y divide-[var(--surface-border)]">
                     {(usageReport?.byEndpoint ?? []).map((row) => (
                       <tr key={row.endpoint}>
-                        <td className="py-2 pr-2 font-mono text-[11px] text-[var(--ink-primary)]">
+                        <td className="py-2 pr-2 font-mono text-xs text-[var(--ink-primary)]">
                           {row.endpoint}
                         </td>
                         <td className="px-2 py-2 text-right tabular-nums text-[var(--ink-secondary)]">
@@ -849,7 +849,7 @@ export function AdminAIGovernancePanel({ isAdmin }: AdminAIGovernancePanelProps)
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
                   <thead>
-                    <tr className="border-b border-[var(--surface-border)] text-[11px] text-[var(--ink-muted)]">
+                    <tr className="border-b border-[var(--surface-border)] text-xs text-[var(--ink-muted)]">
                       <th className="py-2 pr-2 font-medium">{g.colModel}</th>
                       <th className="px-2 py-2 text-right font-medium">{g.colRequests}</th>
                       <th className="px-2 py-2 text-right font-medium">{g.colTokens}</th>
@@ -861,12 +861,12 @@ export function AdminAIGovernancePanel({ isAdmin }: AdminAIGovernancePanelProps)
                   <tbody className="divide-y divide-[var(--surface-border)]">
                     {(usageReport?.byModel ?? []).map((row) => (
                       <tr key={`${row.provider}:${row.model}`}>
-                        <td className="py-2 pr-2 font-mono text-[11px] text-[var(--ink-primary)]">
+                        <td className="py-2 pr-2 font-mono text-xs text-[var(--ink-primary)]">
                           <span>
                             {row.provider}/{row.model}
                           </span>
                           {row.errorCount > 0 && (
-                            <span className="ml-1.5 text-[10px] text-[var(--tone-danger-ink)]">
+                            <span className="ml-1.5 text-xs text-[var(--tone-danger-ink)]">
                               ({row.errorCount} err)
                             </span>
                           )}
@@ -885,7 +885,7 @@ export function AdminAIGovernancePanel({ isAdmin }: AdminAIGovernancePanelProps)
                         </td>
                         <td className="py-2 pl-2 text-right tabular-nums font-medium text-[var(--ink-primary)]">
                           {row.pricingConfigured === false && row.provider !== "mock" ? (
-                            <span className="inline-flex rounded-full bg-[var(--surface-muted)] px-2 py-0.5 text-[10px] font-medium text-[var(--ink-muted)]">
+                            <span className="inline-flex rounded-full bg-[var(--surface-muted)] px-2 py-0.5 text-xs font-medium text-[var(--ink-muted)]">
                               {g.unpricedModelBadge}
                             </span>
                           ) : (
@@ -907,7 +907,7 @@ export function AdminAIGovernancePanel({ isAdmin }: AdminAIGovernancePanelProps)
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
                   <thead>
-                    <tr className="border-b border-[var(--surface-border)] text-[11px] text-[var(--ink-muted)]">
+                    <tr className="border-b border-[var(--surface-border)] text-xs text-[var(--ink-muted)]">
                       <th className="py-2 pr-2 font-medium">{g.colRole}</th>
                       <th className="px-2 py-2 text-right font-medium">{g.colRequests}</th>
                       <th className="px-2 py-2 text-right font-medium">{g.colErrors}</th>
@@ -1062,7 +1062,7 @@ export function AdminAIGovernancePanel({ isAdmin }: AdminAIGovernancePanelProps)
                   }}
                   className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-3 py-2 font-mono text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                 />
-                <span className="block text-[11px] text-[var(--ink-muted)]">
+                <span className="block text-xs text-[var(--ink-muted)]">
                   {g.quotaFormDailyLimitHint}
                 </span>
               </label>
@@ -1084,7 +1084,7 @@ export function AdminAIGovernancePanel({ isAdmin }: AdminAIGovernancePanelProps)
                   }}
                   className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-3 py-2 font-mono text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                 />
-                <span className="block text-[11px] text-[var(--ink-muted)]">
+                <span className="block text-xs text-[var(--ink-muted)]">
                   {g.quotaFormRpmHint}
                 </span>
               </label>
@@ -1106,7 +1106,7 @@ export function AdminAIGovernancePanel({ isAdmin }: AdminAIGovernancePanelProps)
                   }}
                   className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-3 py-2 font-mono text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                 />
-                <span className="block text-[11px] text-[var(--ink-muted)]">
+                <span className="block text-xs text-[var(--ink-muted)]">
                   {g.quotaFormConcurrentHint}
                 </span>
               </label>
@@ -1167,7 +1167,7 @@ export function AdminAIGovernancePanel({ isAdmin }: AdminAIGovernancePanelProps)
                     </span>
                     {policy ? (
                       <span
-                        className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                        className={`rounded-full border px-2 py-0.5 text-xs font-semibold ${
                           policy.enabled
                             ? "border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
                             : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-muted)]"
@@ -1176,7 +1176,7 @@ export function AdminAIGovernancePanel({ isAdmin }: AdminAIGovernancePanelProps)
                         {policy.enabled ? g.quotaEnabledBadge : g.quotaDisabledBadge}
                       </span>
                     ) : (
-                      <span className="text-[11px] text-[var(--ink-muted)]">
+                      <span className="text-xs text-[var(--ink-muted)]">
                         {g.quotaUnconfigured}
                       </span>
                     )}
@@ -1222,7 +1222,7 @@ export function AdminAIGovernancePanel({ isAdmin }: AdminAIGovernancePanelProps)
                         : g.quotaToggleEnableAria
                       ).replace("{role}", roleLabel(role))}
                       onClick={() => void handleTogglePolicyEnabled(policy)}
-                      className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:opacity-60"
+                      className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:opacity-60"
                     >
                       {policy.enabled ? g.quotaDisableAction : g.quotaEnableAction}
                     </button>
@@ -1231,7 +1231,7 @@ export function AdminAIGovernancePanel({ isAdmin }: AdminAIGovernancePanelProps)
                     type="button"
                     disabled={isBusy}
                     onClick={() => openEditorForRole(role)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--ink-primary)] transition hover:bg-[var(--surface-hover)] disabled:opacity-60"
+                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-primary)] transition hover:bg-[var(--surface-hover)] disabled:opacity-60"
                   >
                     <Pencil className="h-3 w-3" />
                     <span>{policy ? g.quotaEditBtn : g.quotaAddOrEditBtn}</span>
@@ -1241,7 +1241,7 @@ export function AdminAIGovernancePanel({ isAdmin }: AdminAIGovernancePanelProps)
                       type="button"
                       disabled={isBusy}
                       onClick={() => void handleDeletePolicy(role)}
-                      className="inline-flex items-center gap-1 rounded-lg border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--tone-danger-ink)] transition hover:opacity-90 disabled:opacity-60"
+                      className="inline-flex items-center gap-1 rounded-lg border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-2.5 py-1.5 text-xs font-medium text-[var(--tone-danger-ink)] transition hover:opacity-90 disabled:opacity-60"
                     >
                       <Trash2 className="h-3 w-3" />
                       <span>{g.quotaDeleteBtn}</span>
