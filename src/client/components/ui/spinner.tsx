@@ -4,7 +4,7 @@ import * as React from "react"
 
 import { mascotProps } from "@/lib/ink/art/mascots"
 import { drawMascot } from "@/lib/ink/art/mascot-draw"
-import { memo } from "@/lib/ink/art-draw"
+import { memo } from "@/lib/ink/art-skeleton"
 import { useDensity, useEnsureInkDefs, useInkSeed, useInkTier } from "@/lib/ink/react"
 import { spinnerMark, type SpinnerVariant } from "@/lib/ink/recipes/spinner-ink"
 import { cn } from "@/lib/utils"

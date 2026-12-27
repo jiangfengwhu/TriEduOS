@@ -5,7 +5,7 @@ import * as React from "react"
 import { cn } from "@/lib/utils"
 import { useEnsureInkDefs } from "@/lib/ink/react"
 import { doodles, type DoodleName } from "@/lib/ink/art/doodles"
-import { drawSkeleton, memo } from "@/lib/ink/art-draw"
+import { drawSkeleton, memo } from "@/lib/ink/art-skeleton"
 import type { ArtAccent, ArtDef } from "@/lib/ink/art/types"
 
 function Doodle({

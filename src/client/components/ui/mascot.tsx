@@ -6,7 +6,7 @@ import { cn } from "@/lib/utils"
 import { useEnsureInkDefs } from "@/lib/ink/react"
 import { mascot, mascotProps, type MascotPose } from "@/lib/ink/art/mascots"
 import { drawMascot } from "@/lib/ink/art/mascot-draw"
-import { memo } from "@/lib/ink/art-draw"
+import { memo } from "@/lib/ink/art-skeleton"
 import type { ArtDef } from "@/lib/ink/art/types"
 
 const frames = mascotProps.frames as Record<string, ArtDef>

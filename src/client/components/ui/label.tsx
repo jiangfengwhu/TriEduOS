@@ -4,7 +4,7 @@ import * as React from "react"
 import { Label as LabelPrimitive } from "radix-ui"
 
 import type { ArtDef } from "@/lib/ink/art/types"
-import { drawSkeleton, memo } from "@/lib/ink/art-draw"
+import { drawSkeleton, memo } from "@/lib/ink/art-skeleton"
 import { cn } from "@/lib/utils"
 
 const STAR: ArtDef = {

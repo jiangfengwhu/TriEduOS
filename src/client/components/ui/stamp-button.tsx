@@ -8,7 +8,7 @@ import { motionIsOff } from "@/hooks/use-live-motion"
 import { useInk, useMergedRef } from "@/lib/ink/react"
 import { STAMP_KNOB, stampButtonRecipe, stampInkList, type StampInk } from "@/lib/ink/recipes/stamp-button-ink"
 import { hashSeed } from "@/lib/ink/rng"
-import { stickers } from "@/lib/ink/art/stickers"
+import { stampPresets } from "@/lib/ink/art/stickers/stamp-presets"
 import type { StampGen, StickerDef } from "@/lib/ink/art/types"
 import { cn } from "@/lib/utils"
 
@@ -194,7 +194,7 @@ function StampButtonInner({
   ...props
 }: StampButtonProps) {
   const surface = useStampSurface()
-  const preset = stamp ? ((stickers as Record<string, StickerDef>)[stamp] as StampGen | undefined) : undefined
+  const preset = stamp ? ((stampPresets as Record<string, StickerDef>)[stamp] as StampGen | undefined) : undefined
   const gen = preset && "gen" in preset && preset.gen === "stamp" ? preset : undefined
   const words = text ?? gen?.text ?? stamp ?? ""
   const tone: StampInk = inkProp ?? (gen?.ink as StampInk | undefined) ?? "red"

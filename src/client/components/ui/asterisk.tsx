@@ -3,7 +3,7 @@
 import * as React from "react"
 
 import type { ArtDef } from "@/lib/ink/art/types"
-import { drawSkeleton, memo } from "@/lib/ink/art-draw"
+import { drawSkeleton, memo } from "@/lib/ink/art-skeleton"
 import { useEnsureInkDefs, useInkSeed } from "@/lib/ink/react"
 import { cn } from "@/lib/utils"
 

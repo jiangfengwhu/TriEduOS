@@ -4,7 +4,7 @@ import * as React from "react"
 
 import { cn } from "@/lib/utils"
 import { useEnsureInkDefs } from "@/lib/ink/react"
-import { stickers } from "@/lib/ink/art/stickers"
+import { stampPresets } from "@/lib/ink/art/stickers/stamp-presets"
 import { memo, stamp } from "@/lib/ink/art-draw"
 import type { StampGen, StickerDef } from "@/lib/ink/art/types"
 
@@ -43,7 +43,7 @@ function Stamp({
   label?: string
 }) {
   useEnsureInkDefs()
-  const preset = name ? ((stickers as Record<string, StickerDef>)[name] as StampGen | undefined) : undefined
+  const preset = name ? ((stampPresets as Record<string, StickerDef>)[name] as StampGen | undefined) : undefined
   const p = preset && "gen" in preset && preset.gen === "stamp" ? preset : undefined
   const t = text ?? p?.text
   if (!t) return null
