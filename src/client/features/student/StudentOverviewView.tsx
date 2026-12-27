@@ -323,7 +323,7 @@ export function StudentOverviewView({
                   })
                 }
               >
-                <span>打开启发抽屉</span>
+                <span>进入导学空间</span>
                 <ArrowRight className="size-3.5" />
               </Button>
             </StickyNoteFooter>
