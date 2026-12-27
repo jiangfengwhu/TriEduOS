@@ -87,13 +87,13 @@ describe("师家生正向激励与伴学回流闭环（Wave 54D 前端验证）"
       ).toEqual({ mode: "wall", itemId: null });
     });
 
-    it("StudentWorkbench 与 StudentOverviewView 完整接线通知直达、平滑滚动与高亮语义标记", () => {
+    it("StudentWorkbench 与 StudentScheduleNoticesView 完整接线通知直达、平滑滚动与高亮语义标记", () => {
       const wbSrc = readFileSync(
         resolve(ROOT, "src/client/features/workspaces/StudentWorkbench.tsx"),
         "utf8",
       );
-      const overviewSrc = readFileSync(
-        resolve(ROOT, "src/client/features/student/StudentOverviewView.tsx"),
+      const scheduleSrc = readFileSync(
+        resolve(ROOT, "src/client/features/student/StudentScheduleNoticesView.tsx"),
         "utf8",
       );
 
@@ -103,11 +103,11 @@ describe("师家生正向激励与伴学回流闭环（Wave 54D 前端验证）"
       expect(wbSrc).toContain('data-testid="student-notification-jump-btn"');
       expect(wbSrc).toContain("notificationFocus={effectiveNotificationFocus}");
 
-      expect(overviewSrc).toContain('data-testid="student-encouragement-wall"');
-      expect(overviewSrc).toContain("student-highlight-item-${item.id}");
-      expect(overviewSrc).toContain("scrollIntoView");
-      expect(overviewSrc).toContain("ENCOURAGEMENT_HIGHLIGHT_DURATION_MS");
-      expect(overviewSrc).not.toContain("animate-pulse");
+      expect(scheduleSrc).toContain('data-testid="student-encouragement-wall"');
+      expect(scheduleSrc).toContain("student-highlight-item-${item.id}");
+      expect(scheduleSrc).toContain("scrollIntoView");
+      expect(scheduleSrc).toContain("ENCOURAGEMENT_HIGHLIGHT_DURATION_MS");
+      expect(scheduleSrc).not.toContain("animate-pulse");
     });
   });
 

@@ -505,17 +505,23 @@ func (h *AuthHandler) Me(c *gin.Context) {
 
 func (h *AuthHandler) Session(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
+	capabilities := gin.H{
+		"demoLoginEnabled":   h.enableDemoLogin,
+		"sandboxTourEnabled": h.enableSandboxTour,
+	}
 	user := h.currentUser(c)
 	if user == nil {
 		c.JSON(http.StatusOK, gin.H{
 			"authenticated": false,
 			"user":          nil,
+			"capabilities":  capabilities,
 		})
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"authenticated": true,
 		"user":          user,
+		"capabilities":  capabilities,
 	})
 }
 

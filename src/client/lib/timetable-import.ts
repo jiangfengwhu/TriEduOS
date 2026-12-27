@@ -1,6 +1,5 @@
 import type { DayOfWeek, SchoolClassSummary } from "../../shared/types";
 import {
-  decodeTextBufferAuto,
   isLegacyXlsFile,
   parseCsvMatrix,
   parseWorkbookFromXlsxBuffer,
@@ -504,15 +503,6 @@ export function parseTimetableCsvText(
 ): ParsedTimetableResult {
   const matrix = parseCsvMatrix(rawText);
   return parseTimetableSheet(matrix, options);
-}
-
-export function parseTimetableCsvBuffer(
-  buffer: Uint8Array,
-  options: ParseTimetableOptions,
-): ParsedTimetableResult {
-  const { text, encoding } = decodeTextBufferAuto(buffer);
-  const matrix = parseCsvMatrix(text);
-  return parseTimetableSheet(matrix, { ...options, encoding });
 }
 
 export function parseTimetableXlsxWorkbook(buffer: Uint8Array): ParsedWorkbook {

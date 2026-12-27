@@ -358,6 +358,19 @@ func TestAuthHandler_Session_OptionalAuthNo401(t *testing.T) {
 	if anonBody["user"] != nil {
 		t.Fatalf("expected user=nil when unauthenticated, got %#v", anonBody["user"])
 	}
+	capsAnon, ok := anonBody["capabilities"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected capabilities object in unauthenticated /api/auth/session, got %#v", anonBody["capabilities"])
+	}
+	if _, ok := capsAnon["demoLoginEnabled"].(bool); !ok {
+		t.Fatalf("expected boolean capabilities.demoLoginEnabled, got %#v", capsAnon["demoLoginEnabled"])
+	}
+	if _, ok := capsAnon["sandboxTourEnabled"].(bool); !ok {
+		t.Fatalf("expected boolean capabilities.sandboxTourEnabled, got %#v", capsAnon["sandboxTourEnabled"])
+	}
+	if len(capsAnon) != 2 {
+		t.Fatalf("expected only non-sensitive boolean capabilities, got %#v", capsAnon)
+	}
 
 	// 2. Authenticated request returns 200 with authenticated=true and user payload
 	reqAuth := httptest.NewRequest(http.MethodGet, "/api/auth/session", nil)
@@ -377,6 +390,40 @@ func TestAuthHandler_Session_OptionalAuthNo401(t *testing.T) {
 	userMap, ok := authBody["user"].(map[string]any)
 	if !ok || userMap["id"] != teacher.ID {
 		t.Fatalf("expected authenticated user %q, got %#v", teacher.ID, authBody["user"])
+	}
+	capsAuth, ok := authBody["capabilities"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected capabilities object in authenticated /api/auth/session, got %#v", authBody["capabilities"])
+	}
+	if _, ok := capsAuth["demoLoginEnabled"].(bool); !ok {
+		t.Fatalf("expected boolean capabilities.demoLoginEnabled, got %#v", capsAuth["demoLoginEnabled"])
+	}
+
+	// 3. Production default reports demoLoginEnabled=false and SetDemoLoginEnabled(true) flips it to true
+	prodRouter := gin.New()
+	prodAuth := auth.NewAuthenticator("trieduos_session", &handlerTestSessionStore{})
+	prodHandler := NewAuthHandler(nil, prodAuth, true, nil, "https://edu.example.com", nil)
+	prodHandler.RegisterRoutes(prodRouter.Group("/api"))
+
+	recProdOff := httptest.NewRecorder()
+	prodRouter.ServeHTTP(recProdOff, httptest.NewRequest(http.MethodGet, "/api/auth/session", nil))
+	var prodOffBody map[string]any
+	if err := json.Unmarshal(recProdOff.Body.Bytes(), &prodOffBody); err != nil {
+		t.Fatalf("unmarshal prod off session body: %v", err)
+	}
+	if caps, ok := prodOffBody["capabilities"].(map[string]any); !ok || caps["demoLoginEnabled"] != false {
+		t.Fatalf("expected capabilities.demoLoginEnabled=false in production, got %#v", prodOffBody["capabilities"])
+	}
+
+	prodHandler.SetDemoLoginEnabled(true)
+	recProdOn := httptest.NewRecorder()
+	prodRouter.ServeHTTP(recProdOn, httptest.NewRequest(http.MethodGet, "/api/auth/session", nil))
+	var prodOnBody map[string]any
+	if err := json.Unmarshal(recProdOn.Body.Bytes(), &prodOnBody); err != nil {
+		t.Fatalf("unmarshal prod on session body: %v", err)
+	}
+	if caps, ok := prodOnBody["capabilities"].(map[string]any); !ok || caps["demoLoginEnabled"] != true {
+		t.Fatalf("expected capabilities.demoLoginEnabled=true after override, got %#v", prodOnBody["capabilities"])
 	}
 }
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BookMarked,
   CheckCircle2,
@@ -30,7 +30,6 @@ import {
   undoStudentMistakeReview,
   updateStudentMistake,
 } from "@/api";
-import { InlineContextualAgentBar } from "@/features/agent/InlineContextualAgentBar";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -82,19 +81,23 @@ import { Tally } from "@/components/ui/tally";
 import { Textarea } from "@/components/ui/textarea";
 import {
   formatShortDate,
-  handleStudentAgentCardAction,
-  shouldRefreshOnStudentActionUpdate,
   StudentSectionSkeleton,
   useStudentSandboxWriteGuard,
   type StudentTabId,
   type TutorLaunchContext,
 } from "./shared";
 
+const StudentKnowledgeGraphView = lazy(() =>
+  import("./StudentKnowledgeGraphView").then((m) => ({
+    default: m.StudentKnowledgeGraphView,
+  })),
+);
+
 export interface StudentMistakesViewProps {
   userId?: string | null;
   studentId?: string | null;
   studentName?: string | null;
-  initialMode?: "catalog" | "review";
+  initialMode?: "catalog" | "review" | "knowledge";
   onClearInitialMode?: () => void;
   onLaunchTutor?: (ctx: TutorLaunchContext) => void;
   onNavigateTab?: (tab: StudentTabId) => void;
@@ -336,7 +339,7 @@ export function StudentMistakesView({
   onRefreshHub,
 }: StudentMistakesViewProps) {
   const { guardWrite } = useStudentSandboxWriteGuard();
-  const [mode, setMode] = useState<"catalog" | "review">(initialMode ?? "catalog");
+  const [mode, setMode] = useState<"catalog" | "review" | "knowledge">(initialMode ?? "catalog");
   const [loading, setLoading] = useState(true);
   const [mistakes, setMistakes] = useState<MistakeNotebookItem[]>([]);
   const [dueQueue, setDueQueue] = useState<MistakeNotebookItem[]>([]);
@@ -739,12 +742,41 @@ export function StudentMistakesView({
       <Paper stock="paper" rules="ruled" fastener="clip" seed="student-mistakes-header" className="space-y-4 p-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1">
-            <h1 className="font-hand text-2xl font-bold text-ink">活页错题本与科学间隔复习</h1>
+            <h1 className="font-hand text-2xl font-bold text-ink">错题与学情 · 间隔复习与知识掌握</h1>
             <p className="text-sm text-ink-muted">
-              用翻卡自测巩固记忆，按遗忘曲线自动排期；支持 Space 翻卡、1-4 评分与 Ctrl+Z 撤销
+              用翻卡自测巩固记忆，按遗忘曲线自动排期，并在同一工作区排查薄弱知识点与前置依赖
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {onLaunchTutor ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                data-testid="mistakes-launch-tutor-btn"
+                onClick={() => {
+                  const target = dueQueue[0] ?? mistakes[0];
+                  onLaunchTutor(
+                    target
+                      ? {
+                          subject: target.subject,
+                          knowledgePoint: target.knowledgePoint,
+                          mistakeId: target.id,
+                          sourceTab: "mistakes",
+                          sourceLabel: `错题 · ${target.knowledgePoint || target.subject}`,
+                          prompt: `请结合我这道错题，用苏格拉底追问帮我分析错因：${target.questionText.slice(0, 120)}`,
+                        }
+                      : {
+                          sourceTab: "mistakes",
+                          sourceLabel: "错题与学情",
+                        },
+                  );
+                }}
+              >
+                <Sparkles className="size-4 text-marker" />
+                <span>问苏格拉底助教</span>
+              </Button>
+            ) : null}
             <Button type="button" size="sm" onClick={() => openCreateDialog()}>
               <Plus className="size-4" />
               <span>新增错题卡</span>
@@ -759,10 +791,20 @@ export function StudentMistakesView({
           </div>
         </div>
 
-        <Tabs value={mode} onValueChange={(v) => setMode(v as "catalog" | "review")}>
+        <Tabs
+          value={mode}
+          onValueChange={(v) => setMode(v as "catalog" | "review" | "knowledge")}
+        >
           <TabsList>
-            <TabsTrigger value="catalog">错题活页目录 ({mistakes.length})</TabsTrigger>
-            <TabsTrigger value="review">沉浸翻转复习 ({dueQueue.length} 道到期)</TabsTrigger>
+            <TabsTrigger value="catalog" data-testid="mistakes-tab-catalog">
+              错题本 ({mistakes.length})
+            </TabsTrigger>
+            <TabsTrigger value="review" data-testid="mistakes-tab-review">
+              间隔复习 ({dueQueue.length} 道到期)
+            </TabsTrigger>
+            <TabsTrigger value="knowledge" data-testid="mistakes-tab-knowledge">
+              知识掌握
+            </TabsTrigger>
           </TabsList>
 
           {/* =================== 错题活页目录 =================== */}
@@ -1260,47 +1302,24 @@ export function StudentMistakesView({
               </StickyNote>
             )}
           </TabsContent>
+
+          {/* =================== 知识掌握与前置依赖 =================== */}
+          <TabsContent value="knowledge" className="mt-4">
+            <Suspense fallback={<StudentSectionSkeleton rows={3} />}>
+              <StudentKnowledgeGraphView
+                embedded
+                userId={userId}
+                studentId={studentId}
+                studentName={studentName}
+                onNavigateMistakes={() => setMode("catalog")}
+                onLaunchTutor={onLaunchTutor}
+                onNavigateTab={onNavigateTab}
+                onRefreshHub={onRefreshHub}
+              />
+            </Suspense>
+          </TabsContent>
         </Tabs>
       </Paper>
-
-      <InlineContextualAgentBar
-        role="student"
-        sectionLabel="活页错题本"
-        activeTab="mistakes"
-        userId={userId}
-        studentId={studentId ?? userId}
-        studentName={studentName}
-        entities={
-          dueQueue[0]
-            ? [
-                {
-                  type: "mistake",
-                  id: dueQueue[0].id,
-                  label: dueQueue[0].knowledgePoint || dueQueue[0].questionText.slice(0, 24),
-                  sublabel: dueQueue[0].subject,
-                },
-              ]
-            : mistakes[0]
-              ? [
-                  {
-                    type: "mistake",
-                    id: mistakes[0].id,
-                    label: mistakes[0].knowledgePoint || mistakes[0].questionText.slice(0, 24),
-                    sublabel: mistakes[0].subject,
-                  },
-                ]
-              : []
-        }
-        contextSummary={`已收录 ${mistakes.length} 道错题，今日到期复习 ${dueQueue.length} 道`}
-        defaultExpanded={false}
-        onCardAction={(card, action) => handleStudentAgentCardAction(card, action, onNavigateTab)}
-        onActionUpdated={(action) => {
-          if (shouldRefreshOnStudentActionUpdate(action)) {
-            void loadData();
-            onRefreshHub?.();
-          }
-        }}
-      />
 
       {/* 新增 / 编辑错题 Dialog */}
       <Dialog open={formOpen} onOpenChange={setFormOpen}>

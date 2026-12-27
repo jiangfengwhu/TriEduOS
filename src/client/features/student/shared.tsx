@@ -4,6 +4,8 @@ import type {
   AgentPendingActionItem,
   AgentResultCard,
   AgentResultCardAction,
+  ClassroomHighlightItem,
+  ParentEncouragementItem,
 } from "@shared/types";
 import { joinClassByCode } from "@/api";
 import { useIsSandbox } from "@/core";
@@ -74,6 +76,45 @@ export interface TutorLaunchContext {
   knowledgePoint?: string;
   mistakeId?: string | null;
   prompt?: string;
+  sourceTab?: string;
+  sourceLabel?: string;
+  excerpt?: string;
+  pageContext?: string;
+}
+
+export interface StudentNotificationFocus {
+  targetEntityId: string | null;
+  category?: string | null;
+  nonce: number;
+}
+
+export interface EncouragementFocusResolution {
+  mode: "highlight" | "encouragement" | "wall";
+  itemId: string | null;
+}
+
+export const ENCOURAGEMENT_HIGHLIGHT_DURATION_MS = 2000;
+
+export function resolveEncouragementFocusTarget(
+  targetEntityId: string | null | undefined,
+  highlights: ClassroomHighlightItem[],
+  recentEncouragements: ParentEncouragementItem[],
+): EncouragementFocusResolution {
+  const normalized = (targetEntityId ?? "").trim();
+  if (!normalized) {
+    return { mode: "wall", itemId: null };
+  }
+  const matchedHighlight = highlights.find((h) => h.id === normalized);
+  if (matchedHighlight) {
+    return { mode: "highlight", itemId: matchedHighlight.id };
+  }
+  const matchedEnc = recentEncouragements.find(
+    (e) => e.id === normalized || e.targetId === normalized,
+  );
+  if (matchedEnc) {
+    return { mode: "encouragement", itemId: matchedEnc.id };
+  }
+  return { mode: "wall", itemId: null };
 }
 
 export function useStudentSandboxWriteGuard() {

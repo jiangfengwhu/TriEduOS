@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
-import { Bell, Heart } from "lucide-react";
+import { Bell, Heart, Lock, Plus, Settings2, Sparkles } from "lucide-react";
 import type {
   NotificationItem,
   StudentAssignmentDetail,
@@ -18,12 +18,10 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Paper } from "@/components/ui/paper";
 import { Skeleton } from "@/components/ui/skeleton";
-import {
-  StudentOverviewView,
-  type StudentNotificationFocus,
-} from "@/features/student/StudentOverviewView";
+import { StudentOverviewView } from "@/features/student/StudentOverviewView";
 import {
   JoinClassDialog,
+  type StudentNotificationFocus,
   type StudentTabId,
   type TutorLaunchContext,
 } from "@/features/student/shared";
@@ -31,11 +29,6 @@ import {
 const StudentAssignmentsView = lazy(() =>
   import("@/features/student/StudentAssignmentsView").then((m) => ({
     default: m.StudentAssignmentsView,
-  })),
-);
-const StudentKnowledgeGraphView = lazy(() =>
-  import("@/features/student/StudentKnowledgeGraphView").then((m) => ({
-    default: m.StudentKnowledgeGraphView,
   })),
 );
 const StudentMistakesView = lazy(() =>
@@ -53,11 +46,19 @@ const StudentTextbooksView = lazy(() =>
     default: m.StudentTextbooksView,
   })),
 );
-const StudentTutorView = lazy(() =>
-  import("@/features/student/StudentTutorView").then((m) => ({
-    default: m.StudentTutorView,
+const StudentTutorDrawer = lazy(() =>
+  import("@/features/student/StudentTutorDrawer").then((m) => ({
+    default: m.StudentTutorDrawer,
   })),
 );
+
+const TAB_LABELS: Record<string, string> = {
+  overview: "学习书桌",
+  assignments: "活页作业",
+  mistakes: "错题与学情",
+  textbooks: "教材阅读台",
+  schedule: "课表与公告",
+};
 
 function StudentViewFallback() {
   return (
@@ -119,11 +120,41 @@ export function StudentWorkbench({
   const [localNotificationFocus, setLocalNotificationFocus] =
     useState<StudentNotificationFocus | null>(null);
   const [pendingAssignmentId, setPendingAssignmentId] = useState<string | null>(null);
-  const [pendingMistakeMode, setPendingMistakeMode] = useState<"catalog" | "review" | undefined>(
-    undefined,
-  );
+  const [pendingMistakeMode, setPendingMistakeMode] = useState<
+    "catalog" | "review" | "knowledge" | undefined
+  >(undefined);
+  const [tutorDrawerOpen, setTutorDrawerOpen] = useState(false);
   const [tutorLaunchCtx, setTutorLaunchCtx] = useState<TutorLaunchContext | null>(null);
+  const [activeTutorSessionId, setActiveTutorSessionId] = useState<string | null>(null);
+  const [examLocked, setExamLocked] = useState(false);
   const [joinClassOpen, setJoinClassOpen] = useState(false);
+
+  // 兼容路由回退：历史状态传入 knowledge-graph 落到 mistakes 的知识掌握子页签；传入 tutor 自动打开统一助教抽屉
+  useEffect(() => {
+    if (activeTab === "knowledge-graph") {
+      setPendingMistakeMode("knowledge");
+      onSelectTab("mistakes");
+    } else if (activeTab === "tutor") {
+      if (!examLocked) {
+        setTutorDrawerOpen(true);
+      }
+      onSelectTab("overview");
+    }
+  }, [activeTab, examLocked, onSelectTab]);
+
+  // 定时测验防作弊锁激活时立即关闭助教抽屉
+  useEffect(() => {
+    if (examLocked && tutorDrawerOpen) {
+      setTutorDrawerOpen(false);
+    }
+  }, [examLocked, tutorDrawerOpen]);
+
+  // 离开作业页时释放局部测验锁状态
+  useEffect(() => {
+    if (activeTab !== "assignments" && examLocked) {
+      setExamLocked(false);
+    }
+  }, [activeTab, examLocked]);
 
   const loadStudentData = useCallback(async () => {
     const [hubRes, encRes, notifRes] = await Promise.allSettled([
@@ -156,11 +187,30 @@ export function StudentWorkbench({
     return workspace?.announcements ?? [];
   }, [hub?.announcements, workspace?.announcements]);
 
+  const normalizedTab =
+    activeTab === "knowledge-graph"
+      ? "mistakes"
+      : activeTab === "tutor"
+        ? "overview"
+        : activeTab;
+  const activeTabLabel = TAB_LABELS[normalizedTab] ?? "学习书桌";
+
   const handleNavigateTab = useCallback(
     (tab: StudentTabId) => {
+      if (tab === "knowledge-graph") {
+        setPendingMistakeMode("knowledge");
+        onSelectTab("mistakes");
+        return;
+      }
+      if (tab === "tutor") {
+        if (!examLocked) {
+          setTutorDrawerOpen(true);
+        }
+        return;
+      }
       onSelectTab(tab);
     },
-    [onSelectTab],
+    [examLocked, onSelectTab],
   );
 
   const handleOpenAssignment = useCallback(
@@ -176,12 +226,24 @@ export function StudentWorkbench({
     onSelectTab("mistakes");
   }, [onSelectTab]);
 
+  const handleOpenKnowledgeMastery = useCallback(() => {
+    setPendingMistakeMode("knowledge");
+    onSelectTab("mistakes");
+  }, [onSelectTab]);
+
   const handleLaunchTutor = useCallback(
     (ctx?: TutorLaunchContext) => {
-      if (ctx) setTutorLaunchCtx(ctx);
-      onSelectTab("tutor");
+      if (examLocked) return;
+      if (ctx) {
+        setTutorLaunchCtx({
+          ...ctx,
+          sourceTab: ctx.sourceTab ?? normalizedTab,
+          sourceLabel: ctx.sourceLabel ?? activeTabLabel,
+        });
+      }
+      setTutorDrawerOpen(true);
     },
-    [onSelectTab],
+    [activeTabLabel, examLocked, normalizedTab],
   );
 
   const handleRefreshAll = useCallback(() => {
@@ -192,7 +254,10 @@ export function StudentWorkbench({
   const encouragementNotifications = useMemo(
     () =>
       unreadNotifications.filter(
-        (n) => !n.isRead && n.category === "message" && n.targetView === "overview",
+        (n) =>
+          !n.isRead &&
+          n.category === "message" &&
+          (n.targetView === "overview" || n.targetView === "schedule"),
       ),
     [unreadNotifications],
   );
@@ -206,7 +271,7 @@ export function StudentWorkbench({
       void fetchStudentEncouragements()
         .then((res) => setEncouragements(res))
         .catch(() => {});
-      onSelectTab("overview");
+      onSelectTab("schedule");
       setLocalNotificationFocus({
         targetEntityId: notif.targetEntityId ?? null,
         category: notif.category,
@@ -223,14 +288,68 @@ export function StudentWorkbench({
 
   const currentUserId = workspace?.currentUser?.id ?? null;
   const currentStudentName = workspace?.currentUser?.displayName ?? null;
+  const className =
+    hub?.enrolledClasses?.[0]?.className ?? workspace?.currentUser.className ?? "我的学习班级";
 
   return (
     <div
-      className="flex w-full flex-col gap-6"
+      className="flex w-full flex-col gap-5"
       data-testid="student-workbench"
-      data-active-tab={activeTab}
+      data-active-tab={normalizedTab}
       data-student-workbench="looseleaf-m3"
     >
+      {/* 学生端统一固定快捷操作栏：单一入口承载苏格拉底助教、加入班级与个人 AI 配置 */}
+      <Paper
+        stock="slip"
+        seed="student-workbench-utility-bar"
+        data-testid="student-workbench-utility-bar"
+        className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5"
+      >
+        <div className="flex flex-wrap items-center gap-2 text-xs text-ink-muted">
+          <Badge variant="outline">{className}</Badge>
+          <span>当前：{activeTabLabel}</span>
+          {examLocked ? (
+            <Badge variant="destructive" className="gap-1">
+              <Lock className="size-3" />
+              <span>测验防作弊锁已开启</span>
+            </Badge>
+          ) : null}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant={examLocked ? "outline" : "default"}
+            disabled={examLocked}
+            data-testid="student-tutor-trigger"
+            onClick={() => handleLaunchTutor()}
+          >
+            {examLocked ? <Lock className="size-4" /> : <Sparkles className="size-4" />}
+            <span>{examLocked ? "测验中助教已锁" : "苏格拉底助教"}</span>
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            data-testid="student-workbench-join-class-btn"
+            onClick={() => setJoinClassOpen(true)}
+          >
+            <Plus className="size-4" />
+            <span>加入班级</span>
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            data-testid="student-workbench-ai-settings-btn"
+            onClick={() => openAISettingsModal("personal")}
+          >
+            <Settings2 className="size-4" />
+            <span>个人 AI 配置</span>
+          </Button>
+        </div>
+      </Paper>
+
       {encouragementNotifications.length > 0 ? (
         <Paper
           stock="slip"
@@ -266,8 +385,9 @@ export function StudentWorkbench({
           </Button>
         </Paper>
       ) : null}
+
       <Suspense fallback={<StudentViewFallback />}>
-        {activeTab === "assignments" ? (
+        {normalizedTab === "assignments" ? (
           <StudentAssignmentsView
             assignments={effectiveAssignments}
             userId={currentUserId}
@@ -278,8 +398,10 @@ export function StudentWorkbench({
             onRefreshHub={handleRefreshAll}
             onNavigateTab={handleNavigateTab}
             onNavigateMistakes={() => onSelectTab("mistakes")}
+            onLaunchTutor={handleLaunchTutor}
+            onExamLockChange={setExamLocked}
           />
-        ) : activeTab === "mistakes" ? (
+        ) : normalizedTab === "mistakes" ? (
           <StudentMistakesView
             userId={currentUserId}
             studentId={currentUserId}
@@ -290,30 +412,15 @@ export function StudentWorkbench({
             onNavigateTab={handleNavigateTab}
             onRefreshHub={handleRefreshAll}
           />
-        ) : activeTab === "knowledge-graph" ? (
-          <StudentKnowledgeGraphView
-            userId={currentUserId}
-            studentId={currentUserId}
-            studentName={currentStudentName}
-            onNavigateMistakes={() => onSelectTab("mistakes")}
-            onLaunchTutor={handleLaunchTutor}
-            onNavigateTab={handleNavigateTab}
-            onRefreshHub={handleRefreshAll}
-          />
-        ) : activeTab === "tutor" ? (
-          <StudentTutorView
-            launchContext={tutorLaunchCtx}
-            onClearLaunchContext={() => setTutorLaunchCtx(null)}
-          />
-        ) : activeTab === "textbooks" ? (
-          <StudentTextbooksView />
-        ) : activeTab === "schedule" ? (
+        ) : normalizedTab === "textbooks" ? (
+          <StudentTextbooksView onLaunchTutor={handleLaunchTutor} />
+        ) : normalizedTab === "schedule" ? (
           <StudentScheduleNoticesView
             timetable={hub?.timetable ?? []}
             announcements={effectiveAnnouncements}
             encouragements={encouragements}
-            onOpenJoinClass={() => setJoinClassOpen(true)}
-            onOpenSettings={() => openAISettingsModal("personal")}
+            notificationFocus={effectiveNotificationFocus}
+            onClearNotificationFocus={handleClearFocus}
             onRefreshHub={handleRefreshAll}
           />
         ) : (
@@ -321,18 +428,31 @@ export function StudentWorkbench({
             workspace={workspace}
             hub={hub}
             encouragements={encouragements}
-            notificationFocus={effectiveNotificationFocus}
-            onClearNotificationFocus={handleClearFocus}
             onNavigateTab={handleNavigateTab}
             onOpenAssignment={handleOpenAssignment}
             onOpenMistakeReview={handleOpenMistakeReview}
+            onOpenKnowledgeMastery={handleOpenKnowledgeMastery}
             onLaunchTutor={handleLaunchTutor}
-            onOpenJoinClass={() => setJoinClassOpen(true)}
-            onOpenSettings={() => openAISettingsModal("personal")}
-            onRefreshHub={handleRefreshAll}
           />
         )}
       </Suspense>
+
+      {/* 统一上下文感知持久化苏格拉底助教抽屉 */}
+      {tutorDrawerOpen ? (
+        <Suspense fallback={null}>
+          <StudentTutorDrawer
+            open={tutorDrawerOpen}
+            onOpenChange={setTutorDrawerOpen}
+            activeTab={normalizedTab}
+            activeTabLabel={activeTabLabel}
+            examLocked={examLocked}
+            launchContext={tutorLaunchCtx}
+            onClearLaunchContext={() => setTutorLaunchCtx(null)}
+            activeSessionId={activeTutorSessionId}
+            onActiveSessionChange={setActiveTutorSessionId}
+          />
+        </Suspense>
+      ) : null}
 
       {/* 全局加入班级邀请码弹窗 */}
       <JoinClassDialog

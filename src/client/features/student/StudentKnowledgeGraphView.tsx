@@ -13,7 +13,6 @@ import type {
   StudentProgressResponse,
 } from "@shared/types";
 import { fetchStudentKnowledgeGraph, fetchStudentProgress } from "@/api";
-import { InlineContextualAgentBar } from "@/features/agent/InlineContextualAgentBar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -51,15 +50,14 @@ import { Stamp } from "@/components/ui/stamp";
 import { StickyNote, StickyNoteContent, StickyNoteTitle } from "@/components/ui/sticky-note";
 import { Tally } from "@/components/ui/tally";
 import {
-  handleStudentAgentCardAction,
   masteryBandLabel,
-  shouldRefreshOnStudentActionUpdate,
   StudentSectionSkeleton,
   type StudentTabId,
   type TutorLaunchContext,
 } from "./shared";
 
 export interface StudentKnowledgeGraphViewProps {
+  embedded?: boolean;
   userId?: string | null;
   studentId?: string | null;
   studentName?: string | null;
@@ -84,13 +82,9 @@ const SUBJECT_CHART_CONFIG: ChartConfig = {
 };
 
 export function StudentKnowledgeGraphView({
-  userId = null,
-  studentId = null,
-  studentName = null,
+  embedded = false,
   onNavigateMistakes,
   onLaunchTutor,
-  onNavigateTab,
-  onRefreshHub,
 }: StudentKnowledgeGraphViewProps) {
   const [loading, setLoading] = useState(true);
   const [subject, setSubject] = useState<string>("all");
@@ -189,11 +183,17 @@ export function StudentKnowledgeGraphView({
       <Paper stock="paper" rules="ruled" seed="student-kg-header" className="space-y-4 p-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1">
-            <h1 className="font-hand text-2xl font-bold text-ink">
-              方格纸知识图谱与学习成长档案
-            </h1>
+            {embedded ? (
+              <h2 className="font-hand text-xl font-bold text-ink">
+                学科知识掌握与前置依赖诊断
+              </h2>
+            ) : (
+              <h1 className="font-hand text-2xl font-bold text-ink">
+                方格纸知识图谱与学习成长档案
+              </h1>
+            )}
             <p className="text-sm text-ink-muted">
-              点击方格纸上的任意知识点气泡，即可查看前置基础、关联错题并一键发起启发辅导
+              点击任意知识点卡片，即可查看前置基础、关联错题并一键唤起苏格拉底启发辅导
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-3">
@@ -402,53 +402,44 @@ export function StudentKnowledgeGraphView({
               <Compass className="size-4 text-marker" />
               <span>本周巩固建议</span>
             </StickyNoteTitle>
-            <StickyNoteContent className="text-sm leading-relaxed">
-              {groupedNodes.weak[0]
-                ? `建议先巩固「${groupedNodes.weak[0].nameZh}」，再搭配 2 道同类变式练习，掌握度提升最快。`
-                : "目前各学科基础扎实，可以尝试在苏格拉底助教中挑战一道综合拓展题！"}
+            <StickyNoteContent className="space-y-3 text-sm leading-relaxed">
+              <p>
+                {groupedNodes.weak[0]
+                  ? `建议先巩固「${groupedNodes.weak[0].nameZh}」，再搭配 2 道同类变式练习，掌握度提升最快。`
+                  : "目前各学科基础扎实，可以尝试在苏格拉底助教中挑战一道综合拓展题！"}
+              </p>
+              {onLaunchTutor ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  data-testid="knowledge-launch-tutor-btn"
+                  onClick={() =>
+                    onLaunchTutor(
+                      groupedNodes.weak[0]
+                        ? {
+                            subject: groupedNodes.weak[0].subjectZh,
+                            knowledgePoint: groupedNodes.weak[0].nameZh,
+                            sourceTab: "mistakes",
+                            sourceLabel: `知识掌握 · ${groupedNodes.weak[0].nameZh}`,
+                            prompt: `请用启发式提问帮我梳理薄弱知识点「${groupedNodes.weak[0].nameZh}」的核心思路与前置基础。`,
+                          }
+                        : {
+                            sourceTab: "mistakes",
+                            sourceLabel: "知识掌握与学情",
+                            prompt: "请结合我当前的知识掌握情况，给我出一道综合拓展题并分步启发引导。",
+                          },
+                    )
+                  }
+                >
+                  <Sparkles className="size-3.5 text-marker" />
+                  <span>唤起苏格拉底助教</span>
+                </Button>
+              ) : null}
             </StickyNoteContent>
           </StickyNote>
         </div>
       </div>
-
-      <InlineContextualAgentBar
-        role="student"
-        sectionLabel="知识图谱与成长档案"
-        activeTab="knowledge-graph"
-        userId={userId}
-        studentId={studentId ?? userId}
-        studentName={studentName}
-        entities={
-          selectedNode
-            ? [
-                {
-                  type: "knowledge_node",
-                  id: selectedNode.id,
-                  label: selectedNode.nameZh,
-                  sublabel: selectedNode.subjectZh,
-                },
-              ]
-            : groupedNodes.weak[0]
-              ? [
-                  {
-                    type: "knowledge_node",
-                    id: groupedNodes.weak[0].id,
-                    label: groupedNodes.weak[0].nameZh,
-                    sublabel: groupedNodes.weak[0].subjectZh,
-                  },
-                ]
-              : []
-        }
-        contextSummary={`共 ${summary.totalNodes} 个知识节点，已掌握 ${summary.mastered} 个，待加强 ${summary.weak} 个`}
-        defaultExpanded={false}
-        onCardAction={(card, action) => handleStudentAgentCardAction(card, action, onNavigateTab)}
-        onActionUpdated={(action) => {
-          if (shouldRefreshOnStudentActionUpdate(action)) {
-            void loadData(subject);
-            onRefreshHub?.();
-          }
-        }}
-      />
 
       {/* 右侧活页知识点详情抽屉 */}
       <Sheet
