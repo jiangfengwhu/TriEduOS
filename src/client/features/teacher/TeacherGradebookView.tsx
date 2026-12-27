@@ -14,7 +14,6 @@ import {
   releaseAssignmentGrades,
   upsertGradebookCellApi,
 } from "@/api";
-import { InlineContextualAgentBar } from "@/features/agent/InlineContextualAgentBar";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -60,9 +59,7 @@ import { Tally } from "@/components/ui/tally";
 import { Textarea } from "@/components/ui/textarea";
 import {
   ClassContextBar,
-  handleTeacherAgentCardAction,
   LooseleafSectionSkeleton,
-  shouldRefreshOnAgentActionUpdate,
   useSandboxWriteGuard,
   type TeacherTabId,
 } from "./shared";
@@ -343,9 +340,6 @@ export function TeacherGradebookView({
   classes,
   selectedClassId,
   onSelectClassId,
-  currentUserId,
-  onNavigateTab,
-  onRefreshWorkspace,
 }: TeacherGradebookViewProps) {
   const { guardWrite } = useSandboxWriteGuard();
   const activeClass = useMemo(
@@ -831,40 +825,6 @@ export function TeacherGradebookView({
           </IndexCard>
         </div>
       </div>
-
-      <InlineContextualAgentBar
-        role="teacher"
-        sectionLabel="纸质教务成绩册"
-        activeTab="gradebook"
-        classId={activeClass?.id ?? null}
-        classNameLabel={gradebook?.className ?? activeClass?.className}
-        userId={currentUserId || null}
-        entities={
-          activeClass
-            ? [
-                {
-                  type: "class",
-                  id: activeClass.id,
-                  label: gradebook?.className ?? activeClass.className,
-                },
-              ]
-            : []
-        }
-        contextSummary={`当前成绩册：${gradebook?.className ?? activeClass?.className ?? ""}（${gradebook?.totalStudents ?? 0} 名学生）`}
-        quickPrompts={[
-          "根据当前分数段分布，帮我写一段家长会学情分析发言稿",
-          "针对薄弱知识点设计一套 15 分钟微专题补救方案",
-        ]}
-        onCardAction={(card, action) => handleTeacherAgentCardAction(card, action, onNavigateTab)}
-        onActionUpdated={(action) => {
-          if (shouldRefreshOnAgentActionUpdate(action)) {
-            if (activeClass?.id) {
-              void loadGradebook(activeClass.id, { silent: true });
-            }
-            onRefreshWorkspace?.();
-          }
-        }}
-      />
 
       {/* 一键发布草稿成绩 AlertDialog */}
       <AlertDialog open={releaseDialogOpen} onOpenChange={setReleaseDialogOpen}>

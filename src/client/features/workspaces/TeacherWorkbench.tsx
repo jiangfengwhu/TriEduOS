@@ -17,11 +17,17 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/sonner";
 import {
   AGENT_WORKSPACE_ACTION_EVENT,
+  useRegisterAssistantContext,
   type AgentWorkspaceActionEventDetail,
-} from "@/features/agent/InlineContextualAgentBar";
+} from "@/features/agent/GlobalAssistantContext";
 import type { ShellCommandGroup } from "@/features/shell/AppShell";
 import { TeacherOverviewView } from "@/features/teacher/TeacherOverviewView";
-import { formatShortDate, type TeacherTabId } from "@/features/teacher/shared";
+import {
+  formatShortDate,
+  handleTeacherAgentCardAction,
+  shouldRefreshOnAgentActionUpdate,
+  type TeacherTabId,
+} from "@/features/teacher/shared";
 
 const TeacherAttendanceTimetableView = lazy(() =>
   import("@/features/teacher/TeacherAttendanceTimetableView").then((m) => ({
@@ -230,6 +236,10 @@ export function TeacherWorkbench({
   }, [classes, selectedClassId, workspace?.defaultClassId]);
 
   const effectiveClassId = selectedClassId || classes[0]?.id || "";
+  const activeClass = useMemo(
+    () => classes.find((c) => c.id === effectiveClassId) ?? classes[0] ?? null,
+    [classes, effectiveClassId],
+  );
   const currentUserId = workspace?.currentUser?.id ?? "";
 
   useEffect(() => {
@@ -443,6 +453,43 @@ export function TeacherWorkbench({
       onCommandGroupsChange?.([]);
     };
   }, [onCommandGroupsChange]);
+
+  const teacherAssistantContext = useMemo(
+    () => ({
+      classId: effectiveClassId || null,
+      classNameLabel: activeClass?.className,
+      entities: activeClass
+        ? [
+            {
+              type: "class" as const,
+              id: activeClass.id,
+              label: activeClass.className,
+              sublabel: activeClass.subject || undefined,
+            },
+          ]
+        : [],
+      contextSummary: activeClass
+        ? `${activeClass.className}（${activeClass.studentCount} 人）· 共 ${assignments.length} 份作业`
+        : `${workspace?.school.name ?? "三元示范学校"} · 教师工作台`,
+      onCardAction: (card: Parameters<typeof handleTeacherAgentCardAction>[0], action: Parameters<typeof handleTeacherAgentCardAction>[1]) =>
+        handleTeacherAgentCardAction(card, action, handleNavigateTab, handleOpenGradingForAssignment),
+      onActionUpdated: (action: Parameters<typeof shouldRefreshOnAgentActionUpdate>[0]) => {
+        if (shouldRefreshOnAgentActionUpdate(action)) {
+          onRefreshWorkspace?.();
+        }
+      },
+    }),
+    [
+      activeClass,
+      assignments.length,
+      effectiveClassId,
+      handleNavigateTab,
+      handleOpenGradingForAssignment,
+      onRefreshWorkspace,
+      workspace?.school.name,
+    ],
+  );
+  useRegisterAssistantContext(teacherAssistantContext, "workbench");
 
   return (
     <div

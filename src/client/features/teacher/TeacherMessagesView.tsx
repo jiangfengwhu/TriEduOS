@@ -35,7 +35,6 @@ import {
   toggleAnnouncementPin,
   updateAnnouncement,
 } from "@/api";
-import { InlineContextualAgentBar } from "@/features/agent/InlineContextualAgentBar";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Bubble, BubbleContent, BubbleGroup } from "@/components/ui/bubble";
@@ -84,8 +83,6 @@ import { Textarea } from "@/components/ui/textarea";
 import {
   ClassContextBar,
   formatShortDate,
-  handleTeacherAgentCardAction,
-  shouldRefreshOnAgentActionUpdate,
   useSandboxWriteGuard,
   type TeacherTabId,
 } from "./shared";
@@ -106,8 +103,6 @@ export function TeacherMessagesView({
   currentUserId,
   selectedClassId,
   onSelectClassId,
-  onNavigateTab,
-  onRefreshWorkspace,
 }: TeacherMessagesViewProps) {
   const { guardWrite } = useSandboxWriteGuard();
   const activeClass = useMemo(
@@ -614,41 +609,6 @@ export function TeacherMessagesView({
           </Paper>
         </TabsContent>
       </Tabs>
-
-      <InlineContextualAgentBar
-        role="teacher"
-        sectionLabel="家校书信与公告"
-        activeTab="messages"
-        classId={activeClass?.id ?? null}
-        classNameLabel={activeClass?.className}
-        userId={currentUserId || null}
-        entities={[
-          ...(activeClass
-            ? [{ type: "class" as const, id: activeClass.id, label: activeClass.className }]
-            : []),
-          ...(activeContact
-            ? [
-                {
-                  type: "message_thread" as const,
-                  id: activeContact.studentId,
-                  label: activeContact.parentName || activeContact.studentName,
-                },
-              ]
-            : []),
-        ]}
-        contextSummary={`当前班级：${activeClass?.className ?? ""} · ${contacts.length} 位家长联系人 · ${announcements.length} 条公告`}
-        quickPrompts={[
-          "帮我润色一封表扬学生近期数学进步的家校书信",
-          "起草一份期中复习周家长配合事项班级公告",
-        ]}
-        onCardAction={(card, action) => handleTeacherAgentCardAction(card, action, onNavigateTab)}
-        onActionUpdated={(action) => {
-          if (shouldRefreshOnAgentActionUpdate(action)) {
-            void loadData();
-            onRefreshWorkspace?.();
-          }
-        }}
-      />
 
       {/* 发布 / 编辑公告 Dialog */}
       <Dialog open={annDialogOpen} onOpenChange={setAnnDialogOpen}>

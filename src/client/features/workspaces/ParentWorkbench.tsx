@@ -21,12 +21,16 @@ import { Paper } from "@/components/ui/paper";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Stamp } from "@/components/ui/stamp";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useRegisterAssistantContext } from "@/features/agent/GlobalAssistantContext";
 import { ParentOverviewView } from "@/features/parent/ParentOverviewView";
 import {
+  handleParentAgentCardAction,
   LinkChildDialog,
   normalizeParentTab,
+  PARENT_COLD_START_QUICK_PROMPTS,
   ParentUnlinkedGuide,
   relationshipLabel,
+  shouldRefreshOnParentActionUpdate,
   type ParentTabId,
 } from "@/features/parent/shared";
 import { scopeParentHubForChild } from "@/lib/parent-hub";
@@ -262,6 +266,45 @@ export function ParentWorkbench({
     },
     [onSelectTab],
   );
+
+  const parentAssistantContext = useMemo(
+    () => ({
+      studentId: activeChild?.studentId ?? null,
+      studentName: activeChild?.displayName ?? null,
+      classNameLabel: activeChild?.className || undefined,
+      entities: activeChild
+        ? [
+            {
+              type: "student" as const,
+              id: activeChild.studentId,
+              label: activeChild.displayName,
+              sublabel: activeChild.className || relationshipLabel(activeChild.relationship),
+            },
+          ]
+        : [],
+      contextSummary: activeChild
+        ? `当前伴学子女：${activeChild.displayName}（${activeChild.className || relationshipLabel(activeChild.relationship)}）`
+        : `${workspace?.school.name ?? "三元示范学校"} · ${workspace?.currentUser.displayName ?? "家长"}（尚未关联孩子账号，可先咨询亲子绑定方式或温暖伴学指南）`,
+      quickPrompts: !activeChild ? [...PARENT_COLD_START_QUICK_PROMPTS] : undefined,
+      onCardAction: (
+        card: Parameters<typeof handleParentAgentCardAction>[0],
+        action: Parameters<typeof handleParentAgentCardAction>[1],
+      ) => handleParentAgentCardAction(card, action, handleNavigateTab),
+      onActionUpdated: (action: Parameters<typeof shouldRefreshOnParentActionUpdate>[0]) => {
+        if (shouldRefreshOnParentActionUpdate(action)) {
+          handleRefreshAll();
+        }
+      },
+    }),
+    [
+      activeChild,
+      handleNavigateTab,
+      handleRefreshAll,
+      workspace?.currentUser.displayName,
+      workspace?.school.name,
+    ],
+  );
+  useRegisterAssistantContext(parentAssistantContext, "workbench");
 
   return (
     <div

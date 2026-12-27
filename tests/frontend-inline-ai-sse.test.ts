@@ -340,29 +340,29 @@ describe("内联 AI 助教 SSE 契约、BYOK 透传、结构化错误与遥测�
     });
   });
 
-  describe("3. InlineContextualAgentBar 结构化错误卡片、BYOK 引导与 Looseleaf 规范检查", () => {
-    it("InlineContextualAgentBar 发送 agentContext、读取会话级 BYOK 并渲染 EXAM_LOCKED / QUOTA_EXCEEDED / BYOK_REQUIRED 恢复卡片", () => {
-      const barSrc = readFileSync(
-        resolve(ROOT, "src/client/features/agent/InlineContextualAgentBar.tsx"),
+  describe("3. GlobalPersonalAssistant 结构化错误卡片、BYOK 引导与 Looseleaf 规范检查", () => {
+    it("GlobalPersonalAssistant 发送 agentContext、读取会话级 BYOK 并渲染 EXAM_LOCKED / QUOTA_EXCEEDED / BYOK_REQUIRED 恢复卡片", () => {
+      const assistantSrc = readFileSync(
+        resolve(ROOT, "src/client/features/agent/GlobalPersonalAssistant.tsx"),
         "utf8",
       );
 
-      expect(barSrc).toContain("agentContext");
-      expect(barSrc).toContain("loadClientAISettings");
-      expect(barSrc).toContain("getActiveProviderRequestConfig");
-      expect(barSrc).toContain("openAISettingsModal");
-      expect(barSrc).toContain("EXAM_IN_PROGRESS_AI_LOCKED_CODE");
-      expect(barSrc).toContain("EXAM_LOCKED");
-      expect(barSrc).toContain("AI_DAILY_QUOTA_EXCEEDED");
-      expect(barSrc).toContain("QUOTA_EXCEEDED");
-      expect(barSrc).toContain("BYOK_REQUIRED");
-      expect(barSrc).toContain('data-testid="inline-ai-error-card"');
-      expect(barSrc).toContain('data-testid="inline-ai-byok-trigger"');
-      expect(barSrc).not.toContain('data-testid="inline-ai-byok-form"');
-      expect(barSrc).not.toContain("saveClientAISettings");
+      expect(assistantSrc).toContain("agentContext");
+      expect(assistantSrc).toContain("loadClientAISettings");
+      expect(assistantSrc).toContain("getActiveProviderRequestConfig");
+      expect(assistantSrc).toContain("openAISettingsModal");
+      expect(assistantSrc).toContain("EXAM_IN_PROGRESS_AI_LOCKED_CODE");
+      expect(assistantSrc).toContain("EXAM_LOCKED");
+      expect(assistantSrc).toContain("AI_DAILY_QUOTA_EXCEEDED");
+      expect(assistantSrc).toContain("QUOTA_EXCEEDED");
+      expect(assistantSrc).toContain("BYOK_REQUIRED");
+      expect(assistantSrc).toContain('data-testid="inline-ai-error-card"');
+      expect(assistantSrc).toContain('data-testid="inline-ai-byok-trigger"');
+      expect(assistantSrc).not.toContain('data-testid="inline-ai-byok-form"');
+      expect(assistantSrc).not.toContain("saveClientAISettings");
       // 严格遵守 Looseleaf 零红线与隐藏滚动条规范
-      expect(barSrc).not.toContain("backdrop-blur");
-      expect(barSrc).not.toMatch(/scrollbar-width:\s*(?:thin|auto)/i);
+      expect(assistantSrc).not.toContain("backdrop-blur");
+      expect(assistantSrc).not.toMatch(/scrollbar-width:\s*(?:thin|auto)/i);
     });
   });
 });

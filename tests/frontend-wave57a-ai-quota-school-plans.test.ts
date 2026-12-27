@@ -6,9 +6,9 @@ import { describe, expect, it } from "vitest";
 import { SandboxProvider } from "../src/client/context/SandboxContext";
 import { ThemeProvider } from "../src/client/theme/context";
 import {
-  InlineContextualAgentBar,
+  GlobalPersonalAssistant,
   resolveQuotaErrorGuidance,
-} from "../src/client/features/agent/InlineContextualAgentBar";
+} from "../src/client/features/agent/GlobalPersonalAssistant";
 import { canRoleConfigurePersonalByok } from "../src/client/features/shell/PersonalAISettingsDialog";
 import { SchoolPlanAndQuotaPanel } from "../src/client/features/teacher/SchoolPlanAndQuotaPanel";
 import { getRoleAwareQuotaExceededMessage } from "../src/client/lib/errors";
@@ -27,7 +27,9 @@ function renderInlineAgentQuotaError(role: "student" | "parent" | "teacher"): st
       children: createElement(SandboxProvider, {
         isSandbox: false,
         onUpgradeToAuth: () => {},
-        children: createElement(InlineContextualAgentBar, {
+        children: createElement(GlobalPersonalAssistant, {
+          open: true,
+          onClose: () => {},
           role,
           sectionLabel: "今日学习",
           initialErrorState: {
@@ -49,7 +51,7 @@ function renderInlineAgentQuotaError(role: "student" | "parent" | "teacher"): st
 }
 
 describe("Wave 57A：按角色差异化 AI 额度引导与学校套餐/扩容申请闭环", () => {
-  describe("1. InlineContextualAgentBar 按角色差异化渲染 429 额度超限引导", () => {
+  describe("1. GlobalPersonalAssistant 按角色差异化渲染 429 额度超限引导", () => {
     it("resolveQuotaErrorGuidance 对学生与家长禁用 BYOK，仅引导申请扩容与重置时间", () => {
       const student = resolveQuotaErrorGuidance("student", {
         code: "AI_DAILY_QUOTA_EXCEEDED",
@@ -195,7 +197,7 @@ describe("Wave 57A：按角色差异化 AI 额度引导与学校套餐/扩容申
   describe("5. Looseleaf 视觉规范红线检查", () => {
     it("Wave 57A 新增与修改的前端组件不使用 fixed inset-0、slate-*、transition-all 或 backdrop-blur", () => {
       const files = [
-        "features/agent/InlineContextualAgentBar.tsx",
+        "features/agent/GlobalPersonalAssistant.tsx",
         "features/shell/PersonalAISettingsDialog.tsx",
         "features/teacher/SchoolPlanAndQuotaPanel.tsx",
         "features/teacher/TeacherSystemSettingsView.tsx",
