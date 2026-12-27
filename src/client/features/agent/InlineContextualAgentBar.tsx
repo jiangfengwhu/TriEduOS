@@ -1,17 +1,43 @@
 import { useCallback, useRef, useState } from "react";
-import { ChevronDown, ChevronUp, RotateCcw, Sparkles } from "lucide-react";
+import {
+  AlertTriangle,
+  ChevronDown,
+  ChevronUp,
+  KeyRound,
+  Lock,
+  RefreshCw,
+  RotateCcw,
+  Sparkles,
+} from "lucide-react";
 import type {
+  AIProviderId,
+  AgentContextPayload,
+  AgentFocusedEntity,
   AgentPendingActionItem,
   AgentResultCard,
   AgentResultCardAction,
   AgentRunStepItem,
+  Locale,
   WorkspaceRole,
 } from "@shared/types";
-import { createAgentRunApi, streamAgentRunEventsApi } from "@/api";
-import { streamContextualAIChat, useIsSandbox } from "@/core";
+import {
+  EXAM_IN_PROGRESS_AI_LOCKED_CODE,
+  EXAM_LOCK_ERROR_MESSAGES,
+} from "@shared/error-codes";
+import {
+  createAgentRunApi,
+  getActiveProviderRequestConfig,
+  loadClientAISettings,
+  openAISettingsModal,
+  saveClientAISettings,
+  streamAgentRunEventsApi,
+} from "@/api";
+import { StreamAIChatError, streamContextualAIChat, useIsSandbox } from "@/core";
 import { Bubble, BubbleContent, BubbleGroup } from "@/components/ui/bubble";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import {
   MessageScroller,
   MessageScrollerButton,
@@ -37,10 +63,17 @@ import { AgentHitlActionCard } from "./AgentHitlActionCard";
 export interface InlineContextualAgentBarProps {
   role: WorkspaceRole;
   sectionLabel: string;
+  activeTab?: string;
   contextSummary?: string;
+  classId?: string | null;
+  classNameLabel?: string;
+  studentId?: string | null;
+  studentName?: string | null;
+  entities?: AgentFocusedEntity[];
+  userId?: string | null;
+  locale?: Locale;
   quickPrompts?: string[];
   defaultExpanded?: boolean;
-  studentId?: string | null;
   usePersistentAgent?: boolean;
   initialResultCards?: AgentResultCard[];
   initialPendingActions?: AgentPendingActionItem[];
@@ -53,6 +86,74 @@ interface ChatTurn {
   id: string;
   role: "user" | "assistant";
   content: string;
+}
+
+interface InlineAIErrorState {
+  code?: string;
+  message: string;
+  status?: number;
+  requestId?: string;
+}
+
+type InlineAIErrorKind = "exam-locked" | "quota-byok" | "generic";
+type ExternalBYOKProvider = Exclude<AIProviderId, "mock">;
+
+const BYOK_PROVIDER_OPTIONS: Array<{
+  id: ExternalBYOKProvider;
+  label: string;
+  defaultModel: string;
+}> = [
+  { id: "openai", label: "OpenAI", defaultModel: "gpt-4o-mini" },
+  { id: "gemini", label: "Google Gemini", defaultModel: "gemini-2.0-flash" },
+  { id: "anthropic", label: "Anthropic Claude", defaultModel: "claude-3-5-sonnet-latest" },
+  { id: "custom", label: "自定义兼容接口", defaultModel: "gpt-4o-mini" },
+];
+
+function classifyInlineAIError(err: InlineAIErrorState): InlineAIErrorKind {
+  const code = (err.code ?? "").toUpperCase();
+  if (code === EXAM_IN_PROGRESS_AI_LOCKED_CODE || code === "EXAM_LOCKED") {
+    return "exam-locked";
+  }
+  if (
+    code === "AI_DAILY_QUOTA_EXCEEDED" ||
+    code === "QUOTA_EXCEEDED" ||
+    code === "BYOK_REQUIRED" ||
+    err.status === 429
+  ) {
+    return "quota-byok";
+  }
+  return "generic";
+}
+
+function extractInlineAIErrorState(err: unknown): InlineAIErrorState {
+  if (err instanceof StreamAIChatError) {
+    return {
+      code: err.code,
+      message: err.message || "AI 助教暂时无法连接，请稍后重试。",
+      status: err.status,
+      requestId: err.requestId,
+    };
+  }
+  if (err && typeof err === "object") {
+    const candidate = err as {
+      code?: unknown;
+      message?: unknown;
+      status?: unknown;
+      requestId?: unknown;
+    };
+    return {
+      code: typeof candidate.code === "string" ? candidate.code : undefined,
+      message:
+        typeof candidate.message === "string" && candidate.message.trim()
+          ? candidate.message
+          : "AI 助教暂时无法连接，请稍后重试。",
+      status: typeof candidate.status === "number" ? candidate.status : undefined,
+      requestId: typeof candidate.requestId === "string" ? candidate.requestId : undefined,
+    };
+  }
+  return {
+    message: "AI 助教暂时无法连接，请稍后重试。",
+  };
 }
 
 const ROLE_QUICK_PROMPTS: Record<WorkspaceRole, string[]> = {
@@ -76,10 +177,17 @@ const ROLE_QUICK_PROMPTS: Record<WorkspaceRole, string[]> = {
 export function InlineContextualAgentBar({
   role,
   sectionLabel,
+  activeTab,
   contextSummary,
+  classId = null,
+  classNameLabel,
+  studentId = null,
+  studentName = null,
+  entities,
+  userId = null,
+  locale = "zh-CN",
   quickPrompts: customQuickPrompts,
   defaultExpanded = true,
-  studentId = null,
   usePersistentAgent = false,
   initialResultCards = [],
   initialPendingActions = [],
@@ -90,9 +198,15 @@ export function InlineContextualAgentBar({
   const isSandbox = useIsSandbox();
   const [expanded, setExpanded] = useState(defaultExpanded);
   const [draft, setDraft] = useState("");
+  const [lastPrompt, setLastPrompt] = useState("");
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [status, setStatus] = useState<"ready" | "submitted" | "streaming" | "error">("ready");
-  const [errorText, setErrorText] = useState<string | null>(null);
+  const [errorState, setErrorState] = useState<InlineAIErrorState | null>(null);
+  const [byokFormOpen, setByokFormOpen] = useState(false);
+  const [byokProvider, setByokProvider] = useState<ExternalBYOKProvider>("openai");
+  const [byokApiKey, setByokApiKey] = useState("");
+  const [byokBaseUrl, setByokBaseUrl] = useState("");
+  const [byokModel, setByokModel] = useState("gpt-4o-mini");
   const [sessionId, setSessionId] = useState<string | undefined>(undefined);
   const [traceSteps, setTraceSteps] = useState<AgentRunStepItem[]>(initialTraceSteps);
   const [resultCards, setResultCards] = useState<AgentResultCard[]>(initialResultCards);
@@ -111,15 +225,30 @@ export function InlineContextualAgentBar({
     setStatus("ready");
   }, []);
 
+  const openByokRecovery = useCallback(() => {
+    const saved = loadClientAISettings(userId);
+    const active: ExternalBYOKProvider =
+      saved.activeProvider === "mock" ? "openai" : saved.activeProvider;
+    const cfg = saved.providers[active];
+    setByokProvider(active);
+    setByokApiKey(cfg?.apiKey ?? "");
+    setByokBaseUrl(cfg?.baseUrl ?? "");
+    setByokModel(cfg?.model || "gpt-4o-mini");
+    setByokFormOpen((prev) => !prev);
+    openAISettingsModal("personal");
+  }, [userId]);
+
   const handleSend = useCallback(
     async (rawText: string) => {
       const prompt = rawText.trim();
       if (!prompt) return;
 
       if (isSandbox) {
-        setErrorText(
-          "当前处于 30 秒只读沙盒模式（SANDBOX_READ_ONLY），AI 实时生成已暂停；登录正式账号即可开启完整 SSE 对话与工具推演。",
-        );
+        setErrorState({
+          code: "SANDBOX_READ_ONLY",
+          message:
+            "当前处于 30 秒只读沙盒模式（SANDBOX_READ_ONLY），AI 实时生成已暂停；登录正式账号即可开启完整 SSE 对话与工具推演。",
+        });
         setStatus("error");
         return;
       }
@@ -139,9 +268,11 @@ export function InlineContextualAgentBar({
         { role: "user" as const, content: prompt },
       ];
 
+      setLastPrompt(prompt);
       setTurns((prev) => [...prev, userTurn, { id: assistantId, role: "assistant", content: "" }]);
       setDraft("");
-      setErrorText(null);
+      setErrorState(null);
+      setByokFormOpen(false);
       setExpanded(true);
       setStatus("streaming");
 
@@ -152,7 +283,7 @@ export function InlineContextualAgentBar({
               sessionId,
               studentId,
               message: prompt,
-              locale: "zh-CN",
+              locale,
               allowFallback: true,
             });
             setSessionId(created.session.id);
@@ -201,13 +332,36 @@ export function InlineContextualAgentBar({
           }
         }
 
+        const agentContext: AgentContextPayload = {
+          role,
+          activeTab: activeTab?.trim() || sectionLabel,
+          tabLabel: sectionLabel,
+          ...(classId ? { classId } : {}),
+          ...(classNameLabel ? { className: classNameLabel } : {}),
+          ...(studentId ? { studentId } : {}),
+          ...(studentName ? { studentName } : {}),
+          ...(entities && entities.length > 0 ? { entities } : {}),
+          ...(contextSummary ? { summary: contextSummary } : {}),
+        };
+
+        const savedAISettings = loadClientAISettings(userId);
+        const providerConfig = getActiveProviderRequestConfig(savedAISettings);
+        const byokKey = providerConfig.apiKey?.trim() || "";
+
         await streamContextualAIChat({
           messages: historyForApi,
-          context: {
-            role,
-            section: sectionLabel,
-            summary: contextSummary ?? "",
-          },
+          role,
+          locale,
+          studentId: studentId ?? undefined,
+          agentContext,
+          ...(byokKey
+            ? {
+                provider: providerConfig.provider,
+                model: providerConfig.model,
+                apiKey: byokKey,
+                baseUrl: providerConfig.baseUrl,
+              }
+            : {}),
           signal: controller.signal,
           onToken: (delta) => {
             setTurns((prev) =>
@@ -234,8 +388,7 @@ export function InlineContextualAgentBar({
           setStatus("ready");
           return;
         }
-        const message = err instanceof Error ? err.message : "AI 助教暂时无法连接，请稍后重试。";
-        setErrorText(message);
+        setErrorState(extractInlineAIErrorState(err));
         setStatus("error");
         setTurns((prev) => prev.filter((item) => item.id !== assistantId || item.content.length > 0));
       } finally {
@@ -244,8 +397,50 @@ export function InlineContextualAgentBar({
         }
       }
     },
-    [contextSummary, isSandbox, role, sectionLabel, sessionId, studentId, turns, usePersistentAgent],
+    [
+      activeTab,
+      classId,
+      classNameLabel,
+      contextSummary,
+      entities,
+      isSandbox,
+      locale,
+      role,
+      sectionLabel,
+      sessionId,
+      studentId,
+      studentName,
+      turns,
+      usePersistentAgent,
+      userId,
+    ],
   );
+
+  const handleSaveByokAndRetry = useCallback(() => {
+    const trimmedKey = byokApiKey.trim();
+    if (!trimmedKey) return;
+    const saved = loadClientAISettings(userId);
+    saveClientAISettings(
+      {
+        activeProvider: byokProvider,
+        providers: {
+          ...saved.providers,
+          [byokProvider]: {
+            apiKey: trimmedKey,
+            model: byokModel.trim() || "gpt-4o-mini",
+            baseUrl: byokBaseUrl.trim(),
+          },
+        },
+      },
+      userId,
+    );
+    setByokFormOpen(false);
+    setErrorState(null);
+    const retryText = lastPrompt || draft.trim();
+    if (retryText) {
+      void handleSend(retryText);
+    }
+  }, [byokApiKey, byokBaseUrl, byokModel, byokProvider, draft, handleSend, lastPrompt, userId]);
 
   const handleActionStateUpdate = useCallback(
     (updated: AgentPendingActionItem) => {
@@ -262,6 +457,8 @@ export function InlineContextualAgentBar({
     traceSteps.length > 0 ||
     resultCards.length > 0 ||
     pendingActions.length > 0;
+
+  const errorKind = errorState ? classifyInlineAIError(errorState) : null;
 
   return (
     <Paper
@@ -302,7 +499,8 @@ export function InlineContextualAgentBar({
                   setTraceSteps([]);
                   setResultCards([]);
                   setPendingActions([]);
-                  setErrorText(null);
+                  setErrorState(null);
+                  setByokFormOpen(false);
                 }}
               >
                 <RotateCcw className="size-3.5" />
@@ -406,10 +604,219 @@ export function InlineContextualAgentBar({
             </div>
           ) : null}
 
-          {errorText ? (
-            <p role="alert" className="text-sm font-medium text-red">
-              {errorText}
-            </p>
+          {errorState ? (
+            <div
+              role="alert"
+              data-testid="inline-ai-error-card"
+              data-error-kind={errorKind ?? "generic"}
+              data-error-code={errorState.code ?? ""}
+              className="space-y-2.5 rounded-sm border border-line bg-paper p-3.5 text-ink"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="flex items-start gap-2.5">
+                  {errorKind === "exam-locked" ? (
+                    <Lock className="mt-0.5 size-4 shrink-0 text-marker" />
+                  ) : errorKind === "quota-byok" ? (
+                    <KeyRound className="mt-0.5 size-4 shrink-0 text-marker" />
+                  ) : (
+                    <AlertTriangle className="mt-0.5 size-4 shrink-0 text-red" />
+                  )}
+                  <div className="space-y-1">
+                    <p className="font-hand text-sm font-bold text-ink">
+                      {errorKind === "exam-locked"
+                        ? "限时测验进行中 · AI 助教已锁定"
+                        : errorKind === "quota-byok"
+                          ? "今日平台 AI 配额已用尽 · 可使用个人 BYOK 密钥恢复"
+                          : "AI 助教响应异常"}
+                    </p>
+                    <p className="text-xs leading-relaxed text-ink-muted">
+                      {errorKind === "exam-locked"
+                        ? errorState.message || EXAM_LOCK_ERROR_MESSAGES["zh-CN"]
+                        : errorState.message}
+                    </p>
+                    {errorState.code || errorState.requestId ? (
+                      <p className="font-mono text-xs text-ink-muted">
+                        {errorState.code ? `错误码：${errorState.code}` : ""}
+                        {errorState.code && errorState.requestId ? " · " : ""}
+                        {errorState.requestId ? `追踪号：${errorState.requestId}` : ""}
+                      </p>
+                    ) : null}
+                  </div>
+                </div>
+
+                <Stamp
+                  text={
+                    errorKind === "exam-locked"
+                      ? "EXAM LOCK"
+                      : errorKind === "quota-byok"
+                        ? "BYOK"
+                        : "NOTICE"
+                  }
+                  shape="rect"
+                  ink={errorKind === "generic" ? "red" : "ink-you"}
+                  w={84}
+                  h={26}
+                  tilt={-2}
+                  seed={`inline-ai-err-${errorKind ?? "generic"}`}
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {errorKind === "exam-locked" ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setErrorState(null);
+                      setStatus("ready");
+                    }}
+                  >
+                    知道了，先完成并提交测验
+                  </Button>
+                ) : errorKind === "quota-byok" ? (
+                  <>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="default"
+                      data-testid="inline-ai-byok-trigger"
+                      onClick={openByokRecovery}
+                    >
+                      <KeyRound className="size-3.5" />
+                      <span>{byokFormOpen ? "收起密钥配置" : "配置个人 BYOK 密钥"}</span>
+                    </Button>
+                    {lastPrompt ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => void handleSend(lastPrompt)}
+                      >
+                        <RefreshCw className="size-3.5" />
+                        <span>重试上次提问</span>
+                      </Button>
+                    ) : null}
+                  </>
+                ) : (
+                  <>
+                    {lastPrompt ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => void handleSend(lastPrompt)}
+                      >
+                        <RefreshCw className="size-3.5" />
+                        <span>重试</span>
+                      </Button>
+                    ) : null}
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => {
+                        setErrorState(null);
+                        setStatus("ready");
+                      }}
+                    >
+                      关闭提示
+                    </Button>
+                  </>
+                )}
+              </div>
+
+              {errorKind === "quota-byok" && byokFormOpen ? (
+                <div
+                  data-testid="inline-ai-byok-form"
+                  className="space-y-2.5 rounded-sm border border-line-soft bg-paper-shade/40 p-3"
+                >
+                  <p className="text-xs text-ink-muted">
+                    个人 API Key 仅保存在当前浏览器会话（sessionStorage），退出登录或关闭标签页后自动清除，请求时将自动附带 X-AI-BYOK 恢复流式辅导。
+                  </p>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <div className="space-y-1">
+                      <Label htmlFor={`byok-provider-${role}`} className="text-xs">
+                        服务商
+                      </Label>
+                      <select
+                        id={`byok-provider-${role}`}
+                        value={byokProvider}
+                        onChange={(e) => {
+                          const next = e.target.value as ExternalBYOKProvider;
+                          setByokProvider(next);
+                          const opt = BYOK_PROVIDER_OPTIONS.find((item) => item.id === next);
+                          if (opt) setByokModel(opt.defaultModel);
+                        }}
+                        className="h-8 w-full rounded-sm border border-line bg-paper px-2 text-xs text-ink"
+                      >
+                        {BYOK_PROVIDER_OPTIONS.map((opt) => (
+                          <option key={opt.id} value={opt.id}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor={`byok-model-${role}`} className="text-xs">
+                        模型名称（可选）
+                      </Label>
+                      <Input
+                        id={`byok-model-${role}`}
+                        value={byokModel}
+                        onChange={(e) => setByokModel(e.target.value)}
+                        placeholder="gpt-4o-mini"
+                        className="h-8 text-xs"
+                      />
+                    </div>
+                    <div className="space-y-1 sm:col-span-2">
+                      <Label htmlFor={`byok-key-${role}`} className="text-xs">
+                        个人 API Key
+                      </Label>
+                      <Input
+                        id={`byok-key-${role}`}
+                        type="password"
+                        autoComplete="off"
+                        value={byokApiKey}
+                        onChange={(e) => setByokApiKey(e.target.value)}
+                        placeholder="sk-..."
+                        className="h-8 text-xs"
+                      />
+                    </div>
+                    <div className="space-y-1 sm:col-span-2">
+                      <Label htmlFor={`byok-baseurl-${role}`} className="text-xs">
+                        自定义 Base URL（可选）
+                      </Label>
+                      <Input
+                        id={`byok-baseurl-${role}`}
+                        value={byokBaseUrl}
+                        onChange={(e) => setByokBaseUrl(e.target.value)}
+                        placeholder="https://api.openai.com/v1"
+                        className="h-8 text-xs"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={!byokApiKey.trim()}
+                      onClick={handleSaveByokAndRetry}
+                    >
+                      保存会话密钥并重试
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => setByokFormOpen(false)}
+                    >
+                      取消
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
+            </div>
           ) : null}
 
           <PromptInput
