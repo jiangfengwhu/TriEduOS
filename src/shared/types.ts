@@ -3256,6 +3256,14 @@ export interface AgentRunStepItem {
   createdAt: string;
 }
 
+export interface HitlWorkspacePrefillTarget {
+  tab: string;
+  formKey: string;
+  labelZh: string;
+  labelEn: string;
+  supportsDraft?: boolean;
+}
+
 export interface AgentPendingActionItem {
   id: string;
   runId: string;
@@ -3273,6 +3281,7 @@ export interface AgentPendingActionItem {
   paramsSnapshot: Record<string, unknown>;
   editableFields: AgentEditableField[];
   editedParams: Record<string, unknown> | null;
+  workspaceTarget?: HitlWorkspacePrefillTarget | null;
   idempotencyKey: string;
   status: AgentPendingActionStatus;
   expiresAt: string;

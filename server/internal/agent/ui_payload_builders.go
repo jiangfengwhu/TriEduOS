@@ -22,6 +22,12 @@ const (
 	UIComponentGradebookDistribution    = "gradebook_distribution_chart"
 	UIComponentPracticeAndMistake       = "practice_and_mistake_interactive"
 	UIComponentAssignmentGrading        = "assignment_grading_list"
+	UIComponentStudentProfile360        = "student_profile_360"
+	UIComponentQuestionAnalytics        = "question_analytics"
+	UIComponentQuestionBank             = "question_bank"
+	UIComponentCompanionOverview        = "companion_overview"
+	UIComponentBehaviorPraise           = "behavior_praise"
+	UIComponentTimetableOverrides       = "timetable_overrides"
 
 	maxPayloadTimetableSlots     = 40
 	maxPayloadTimetableConflicts = 24
@@ -34,6 +40,12 @@ const (
 	maxPayloadPracticeQuestions  = 10
 	maxPayloadMistakeItems       = 15
 	maxPayloadSubmissionItems    = 30
+	maxPayloadProfileScores      = 12
+	maxPayloadProfileMistakes    = 12
+	maxPayloadQuestionAnalytics  = 25
+	maxPayloadQuestionBankItems  = 20
+	maxPayloadBehaviorLogs       = 20
+	maxPayloadTimetableOverrides = 20
 )
 
 // GenerativeUIArtifact encapsulates the structured UI contract produced by a payload builder.
@@ -1305,6 +1317,766 @@ func BuildAssignmentGradingPayload(
 		SchemaVersion: DefaultResultCardSchemaVersion,
 		UIComponent:   UIComponentAssignmentGrading,
 		UIPayload:     payload,
+		Actions:       actions,
+		FollowUpChips: chips,
+	}
+}
+
+// BuildStudentProfile360Payload builds the student_profile_360 generative UI artifact
+// for get_student_profile_360 with sanitized payload, bounded lists, and role-isolated actions.
+func BuildStudentProfile360Payload(
+	classID, className, studentID, studentName string,
+	profile map[string]any,
+	userRole string,
+) GenerativeUIArtifact {
+	recentRaw, _ := toAnySlice(profile["recentScores"])
+	mistakesRaw, _ := toAnySlice(profile["mistakes"])
+	kgMap, _ := profile["knowledgeGraph"].(map[string]any)
+	weakNodesRaw, _ := toAnySlice(kgMap["weakNodes"])
+	attMap, _ := profile["attendance"].(map[string]any)
+	guardiansRaw, _ := toAnySlice(profile["guardians"])
+
+	truncated := false
+	recentScores := make([]map[string]any, 0, min(len(recentRaw), maxPayloadProfileScores))
+	for i, item := range recentRaw {
+		if i >= maxPayloadProfileScores {
+			truncated = true
+			break
+		}
+		m, ok := convertStructOrMap(item)
+		if !ok {
+			continue
+		}
+		recentScores = append(recentScores, map[string]any{
+			"assignmentId": mapStr(m, "assignmentId"),
+			"titleZh":      truncateRunes(fallbackText(mapStr(m, "titleZh"), mapStr(m, "title")), 64),
+			"score":        m["score"],
+			"maxScore":     m["maxScore"],
+			"classAverage": m["classAverage"],
+			"status":       mapStr(m, "status"),
+		})
+	}
+
+	weakNodes := make([]map[string]any, 0, min(len(weakNodesRaw), maxPayloadWeakPoints))
+	for i, item := range weakNodesRaw {
+		if i >= maxPayloadWeakPoints {
+			truncated = true
+			break
+		}
+		m, ok := convertStructOrMap(item)
+		if !ok {
+			continue
+		}
+		pKnow, _ := toFloat64(m["pKnow"])
+		weakNodes = append(weakNodes, map[string]any{
+			"id":          mapStr(m, "id"),
+			"nameZh":      fallbackText(mapStr(m, "nameZh"), mapStr(m, "titleZh")),
+			"subjectZh":   mapStr(m, "subjectZh"),
+			"pKnow":       math.Round(pKnow*100) / 100,
+			"masteryBand": fallbackText(mapStr(m, "masteryBand"), "weak"),
+		})
+	}
+
+	mistakes := make([]map[string]any, 0, min(len(mistakesRaw), maxPayloadProfileMistakes))
+	for i, item := range mistakesRaw {
+		if i >= maxPayloadProfileMistakes {
+			truncated = true
+			break
+		}
+		m, ok := convertStructOrMap(item)
+		if !ok {
+			continue
+		}
+		mistakes = append(mistakes, map[string]any{
+			"id":             mapStr(m, "id"),
+			"subject":        mapStr(m, "subject"),
+			"knowledgePoint": mapStr(m, "knowledgePoint"),
+			"questionText":   truncateRunes(mapStr(m, "questionText"), 80),
+			"masteryStatus":  mapStr(m, "masteryStatus"),
+		})
+	}
+
+	guardians := make([]map[string]any, 0, min(len(guardiansRaw), 4))
+	firstParentID := ""
+	for i, item := range guardiansRaw {
+		if i >= 4 {
+			break
+		}
+		m, ok := convertStructOrMap(item)
+		if !ok {
+			continue
+		}
+		pid := fallbackText(mapStr(m, "parentId"), mapStr(m, "id"))
+		if firstParentID == "" && pid != "" {
+			firstParentID = pid
+		}
+		guardians = append(guardians, map[string]any{
+			"parentId":     pid,
+			"displayName":  fallbackText(mapStr(m, "displayName"), "家长"),
+			"relationship": mapStr(m, "relationship"),
+		})
+	}
+
+	presentCnt, lateCnt, absentCnt, excusedCnt := 0, 0, 0, 0
+	if attSummary, ok := attMap["summary"].(map[string]int); ok {
+		presentCnt = attSummary["present"]
+		lateCnt = attSummary["late"]
+		absentCnt = attSummary["absent"]
+		excusedCnt = attSummary["excused"]
+	} else if attSummaryAny, ok := attMap["summary"].(map[string]any); ok {
+		presentCnt = mapInt(attSummaryAny, "present")
+		lateCnt = mapInt(attSummaryAny, "late")
+		absentCnt = mapInt(attSummaryAny, "absent")
+		excusedCnt = mapInt(attSummaryAny, "excused")
+	}
+
+	actions := make([]ResultCardAction, 0, 3)
+	if userRole == "teacher" || userRole == "admin" {
+		actions = append(actions, ResultCardAction{
+			ID:      "focus-student-360",
+			Label:   "在成绩册打开 360° 画像",
+			Kind:    "navigate",
+			Variant: "secondary",
+			Payload: map[string]any{
+				"tab":            "gradebook",
+				"actionType":     "focusEntity",
+				"entityType":     "student",
+				"entityId":       studentID,
+				"entityLabel":    studentName,
+				"classId":        classID,
+				"openProfile360": true,
+			},
+		})
+		if firstParentID != "" {
+			actions = append(actions, ResultCardAction{
+				ID:      "contact-guardian-" + studentID,
+				Label:   "向家长发送学情反馈",
+				Kind:    "invoke_tool",
+				Variant: "primary",
+				Payload: map[string]any{
+					"toolName": "send_home_school_message",
+					"args": map[string]any{
+						"recipientUserId": firstParentID,
+						"studentId":       studentID,
+						"subject":         fmt.Sprintf("%s 近期学情沟通", studentName),
+						"body":            fmt.Sprintf("您好，结合 %s 近期作业与知识点掌握情况，建议重点巩固薄弱知识点，家校协同跟进。", studentName),
+					},
+				},
+			})
+		}
+		if len(weakNodes) > 0 {
+			topWeak := mapStr(weakNodes[0], "nameZh")
+			if topWeak != "" {
+				actions = append(actions, ResultCardAction{
+					ID:      "draft-targeted-lesson-" + studentID,
+					Label:   "生成补弱辅导教案",
+					Kind:    "invoke_tool",
+					Variant: "secondary",
+					Payload: map[string]any{
+						"toolName": "create_and_save_lesson_plan",
+						"args": map[string]any{
+							"classId":         classID,
+							"subject":         fallbackText(mapStr(weakNodes[0], "subjectZh"), "学科辅导"),
+							"topic":           fmt.Sprintf("%s 专题补弱辅导", topWeak),
+							"durationMinutes": 45,
+							"difficultPoints": []string{topWeak},
+						},
+					},
+				})
+			}
+		}
+	}
+
+	chips := []ResultCardFollowUpChip{
+		{
+			ID:     "profile-360-plan",
+			Label:  "生成个性化补弱方案",
+			Prompt: fmt.Sprintf("请结合 %s 的薄弱知识点和近期错题，制定一份可执行的 7 天个性化补弱方案。", studentName),
+		},
+		{
+			ID:     "profile-360-parent-note",
+			Label:  "起草温和家校沟通要点",
+			Prompt: fmt.Sprintf("请为 %s 起草一份温和、具体的家校沟通要点，突出进步并给出家庭配合建议。", studentName),
+		},
+	}
+
+	rawPayload := map[string]any{
+		"classId":     classID,
+		"className":   className,
+		"studentId":   studentID,
+		"studentName": studentName,
+		"attendance": map[string]any{
+			"present": presentCnt,
+			"late":    lateCnt,
+			"absent":  absentCnt,
+			"excused": excusedCnt,
+		},
+		"recentScores": recentScores,
+		"weakNodes":    weakNodes,
+		"mistakes":     mistakes,
+		"guardians":    guardians,
+		"truncated":    truncated,
+	}
+
+	return GenerativeUIArtifact{
+		SchemaVersion: DefaultResultCardSchemaVersion,
+		UIComponent:   UIComponentStudentProfile360,
+		UIPayload:     SanitizeUIPayload(rawPayload),
+		Actions:       actions,
+		FollowUpChips: chips,
+	}
+}
+
+// BuildQuestionAnalyticsPayload builds the question_analytics generative UI artifact
+// for get_assignment_question_analytics with per-question score rates, distractors, and role-isolated actions.
+func BuildQuestionAnalyticsPayload(
+	assignmentID, classID, titleZh string,
+	totalSubmissions int,
+	questions []service.QuestionAnalyticsItem,
+	knowledgePoints []string,
+	userRole string,
+) GenerativeUIArtifact {
+	truncated := false
+	lowScoreCount := 0
+	difficultPoints := make([]string, 0, 6)
+	payloadQuestions := make([]map[string]any, 0, min(len(questions), maxPayloadQuestionAnalytics))
+
+	for i, q := range questions {
+		if q.ScoreRate != nil && *q.ScoreRate < 60 {
+			lowScoreCount++
+			if len(difficultPoints) < 6 {
+				difficultPoints = append(difficultPoints, fmt.Sprintf("第%d题（%.0f%%）：%s", q.Index, *q.ScoreRate, truncateRunes(q.Prompt, 40)))
+			}
+		}
+		if i >= maxPayloadQuestionAnalytics {
+			truncated = true
+			continue
+		}
+		entry := map[string]any{
+			"questionId":       q.QuestionID,
+			"index":            q.Index,
+			"type":             q.Type,
+			"prompt":           truncateRunes(q.Prompt, 96),
+			"answeredCount":    q.AnsweredCount,
+			"totalSubmissions": q.TotalSubmissions,
+		}
+		if q.ScoreRate != nil {
+			entry["scoreRate"] = math.Round(*q.ScoreRate*10) / 10
+		}
+		if q.LowScoreRate > 0 {
+			entry["lowScoreRate"] = math.Round(q.LowScoreRate*10) / 10
+		}
+		if q.MostConfusingDistractor != nil && strings.TrimSpace(*q.MostConfusingDistractor) != "" {
+			entry["mostConfusingDistractor"] = strings.TrimSpace(*q.MostConfusingDistractor)
+		}
+		if len(q.SubjectiveErrorSummary) > 0 {
+			capErr := min(len(q.SubjectiveErrorSummary), 3)
+			entry["subjectiveErrorSummary"] = q.SubjectiveErrorSummary[:capErr]
+		}
+		payloadQuestions = append(payloadQuestions, entry)
+	}
+
+	if len(knowledgePoints) > 12 {
+		knowledgePoints = knowledgePoints[:12]
+		truncated = true
+	}
+
+	actions := make([]ResultCardAction, 0, 3)
+	if userRole == "teacher" || userRole == "admin" {
+		if assignmentID != "" {
+			collectArgs := map[string]any{
+				"assignmentId": assignmentID,
+			}
+			if len(knowledgePoints) > 0 {
+				collectArgs["knowledgePoints"] = knowledgePoints
+			}
+			actions = append(actions, ResultCardAction{
+				ID:      "collect-bank-" + assignmentID,
+				Label:   "收录至校本题库",
+				Kind:    "invoke_tool",
+				Variant: "primary",
+				Payload: map[string]any{
+					"toolName": "collect_questions_to_bank",
+					"args":     collectArgs,
+				},
+			})
+			lessonArgs := map[string]any{
+				"subject":         "讲评课",
+				"topic":           fmt.Sprintf("%s 讲评教案", fallbackText(titleZh, assignmentID)),
+				"durationMinutes": 45,
+			}
+			if classID != "" {
+				lessonArgs["classId"] = classID
+			}
+			if len(difficultPoints) > 0 {
+				lessonArgs["difficultPoints"] = difficultPoints
+			}
+			actions = append(actions, ResultCardAction{
+				ID:      "draft-review-lesson-" + assignmentID,
+				Label:   "生成讲评教案",
+				Kind:    "invoke_tool",
+				Variant: "secondary",
+				Payload: map[string]any{
+					"toolName": "create_and_save_lesson_plan",
+					"args":     lessonArgs,
+				},
+			})
+		}
+		actions = append(actions, ResultCardAction{
+			ID:      "open-grading-panel",
+			Label:   "在作业批改页查看",
+			Kind:    "navigate",
+			Variant: "secondary",
+			Payload: map[string]any{
+				"tab":          "grading",
+				"assignmentId": assignmentID,
+			},
+		})
+	}
+
+	chips := []ResultCardFollowUpChip{
+		{
+			ID:     "qa-explain-distractors",
+			Label:  "拆解高频混淆干扰项",
+			Prompt: fmt.Sprintf("请针对作业「%s」中得分率最低的几道题，分析高频干扰项背后的思维误区并给出课堂讲解切入点。", fallbackText(titleZh, assignmentID)),
+		},
+		{
+			ID:     "qa-variant-questions",
+			Label:  "生成同源变式巩固题",
+			Prompt: fmt.Sprintf("请基于作业「%s」的薄弱题，设计 3 道梯度递进的变式巩固练习题。", fallbackText(titleZh, assignmentID)),
+		},
+	}
+
+	rawPayload := map[string]any{
+		"assignmentId":     assignmentID,
+		"classId":          classID,
+		"titleZh":          fallbackText(titleZh, assignmentID),
+		"topic":            fmt.Sprintf("%s 讲评教案", fallbackText(titleZh, assignmentID)),
+		"totalSubmissions": totalSubmissions,
+		"totalQuestions":   len(questions),
+		"lowScoreCount":    lowScoreCount,
+		"knowledgePoints":  knowledgePoints,
+		"difficultPoints":  difficultPoints,
+		"questions":        payloadQuestions,
+		"truncated":        truncated,
+	}
+
+	return GenerativeUIArtifact{
+		SchemaVersion: DefaultResultCardSchemaVersion,
+		UIComponent:   UIComponentQuestionAnalytics,
+		UIPayload:     SanitizeUIPayload(rawPayload),
+		Actions:       actions,
+		FollowUpChips: chips,
+	}
+}
+
+// BuildQuestionBankPayload builds the question_bank generative UI artifact
+// for search_school_question_bank with bounded items and teacher-only actions.
+func BuildQuestionBankPayload(
+	filters map[string]any,
+	questions []repository.SchoolQuestionItem,
+	totalCount int,
+	userRole string,
+) GenerativeUIArtifact {
+	truncated := len(questions) > maxPayloadQuestionBankItems || totalCount > len(questions)
+	displayList := questions
+	if len(displayList) > maxPayloadQuestionBankItems {
+		displayList = displayList[:maxPayloadQuestionBankItems]
+	}
+
+	payloadQuestions := make([]map[string]any, 0, len(displayList))
+	subjectSet := make(map[string]bool)
+	for _, q := range displayList {
+		if strings.TrimSpace(q.SubjectCode) != "" {
+			subjectSet[strings.TrimSpace(q.SubjectCode)] = true
+		}
+		kps := q.KnowledgePoints
+		if len(kps) > 6 {
+			kps = kps[:6]
+		}
+		payloadQuestions = append(payloadQuestions, map[string]any{
+			"id":              q.ID,
+			"subjectCode":     q.SubjectCode,
+			"questionType":    q.QuestionType,
+			"difficulty":      q.Difficulty,
+			"prompt":          truncateRunes(q.Prompt, 120),
+			"knowledgePoints": kps,
+			"usageCount":      q.UsageCount,
+			"gradeLevel":      q.GradeLevel,
+		})
+	}
+
+	actions := make([]ResultCardAction, 0, 2)
+	if userRole == "teacher" || userRole == "admin" {
+		actions = append(actions,
+			ResultCardAction{
+				ID:      "open-question-bank-grading",
+				Label:   "前往作业发布组卷",
+				Kind:    "navigate",
+				Variant: "secondary",
+				Payload: map[string]any{"tab": "grading"},
+			},
+			ResultCardAction{
+				ID:      "draft-quiz-from-bank",
+				Label:   "基于检索结果起草测验",
+				Kind:    "prompt",
+				Variant: "primary",
+				Payload: map[string]any{
+					"prompt": fmt.Sprintf("请从刚刚检索到的 %d 道校本题库题目中，挑选难易搭配合理的 5 道题，帮我起草一份随堂小测作业。", len(payloadQuestions)),
+				},
+			},
+		)
+	}
+
+	chips := []ResultCardFollowUpChip{
+		{
+			ID:     "qbank-filter-hard",
+			Label:  "筛选拔高难度题",
+			Prompt: "请在校本题库中进一步筛选拔高（hard）难度的题目用于分层培优。",
+		},
+		{
+			ID:     "qbank-group-by-kp",
+			Label:  "按知识点归类汇总",
+			Prompt: "请把这些校本题库题目按知识点和题型做一份结构化归类清单。",
+		},
+	}
+
+	rawPayload := map[string]any{
+		"totalCount":   totalCount,
+		"displayCount": len(payloadQuestions),
+		"subjectCount": len(subjectSet),
+		"filters":      filters,
+		"questions":    payloadQuestions,
+		"truncated":    truncated,
+	}
+
+	return GenerativeUIArtifact{
+		SchemaVersion: DefaultResultCardSchemaVersion,
+		UIComponent:   UIComponentQuestionBank,
+		UIPayload:     SanitizeUIPayload(rawPayload),
+		Actions:       actions,
+		FollowUpChips: chips,
+	}
+}
+
+// BuildCompanionOverviewPayload builds the companion_overview generative UI artifact
+// for get_child_companion_overview with warm parent-safe actions (never emitting teacher write tools).
+func BuildCompanionOverviewPayload(
+	studentID, childName string,
+	enrolledCount int,
+	avgScore any,
+	attendanceRate int,
+	todayTimetable []map[string]any,
+	actionableAssignments []map[string]any,
+	weakKnowledgePoints []map[string]any,
+	tutorSummary *repository.TutorReviewSummary,
+	reportCount int,
+	userRole string,
+) GenerativeUIArtifact {
+	truncated := false
+	tt := todayTimetable
+	if len(tt) > 10 {
+		tt = tt[:10]
+		truncated = true
+	}
+	asgs := actionableAssignments
+	if len(asgs) > 10 {
+		asgs = asgs[:10]
+		truncated = true
+	}
+	weaks := weakKnowledgePoints
+	if len(weaks) > 10 {
+		weaks = weaks[:10]
+		truncated = true
+	}
+
+	tutorMap := map[string]any{
+		"windowDays":               7,
+		"recentSessionCount":       0,
+		"totalHintsUsed":           0,
+		"unacknowledgedAlertCount": 0,
+		"openCrisisAlertCount":     0,
+		"topStuckKnowledgePoints":  []map[string]any{},
+	}
+	if tutorSummary != nil {
+		stuck := make([]map[string]any, 0, min(len(tutorSummary.TopStuckKnowledgePoints), 5))
+		for i, kp := range tutorSummary.TopStuckKnowledgePoints {
+			if i >= 5 {
+				break
+			}
+			stuck = append(stuck, map[string]any{
+				"subject":        kp.Subject,
+				"knowledgePoint": kp.KnowledgePoint,
+				"sessionCount":   kp.SessionCount,
+				"hintsUsed":      kp.HintsUsed,
+			})
+		}
+		tutorMap["windowDays"] = tutorSummary.WindowDays
+		tutorMap["recentSessionCount"] = tutorSummary.RecentSessionCount
+		tutorMap["totalHintsUsed"] = tutorSummary.TotalHintsUsed
+		tutorMap["unacknowledgedAlertCount"] = tutorSummary.UnacknowledgedAlertCount
+		tutorMap["openCrisisAlertCount"] = tutorSummary.OpenCrisisAlertCount
+		tutorMap["topStuckKnowledgePoints"] = stuck
+	}
+
+	// Strictly parent-safe actions only (read tools or parent navigation, never teacher write tools).
+	actions := make([]ResultCardAction, 0, 3)
+	if userRole == "parent" {
+		if studentID != "" {
+			actions = append(actions,
+				ResultCardAction{
+					ID:      "parent-check-overrides-" + studentID,
+					Label:   "核对本周临时调代课",
+					Kind:    "invoke_tool",
+					Variant: "primary",
+					Payload: map[string]any{
+						"toolName": "get_child_timetable_overrides",
+						"args":     map[string]any{"studentId": studentID},
+					},
+				},
+				ResultCardAction{
+					ID:      "parent-check-praise-" + studentID,
+					Label:   "查看近期课堂表扬",
+					Kind:    "invoke_tool",
+					Variant: "secondary",
+					Payload: map[string]any{
+						"toolName": "get_child_behavior_praise",
+						"args":     map[string]any{"studentId": studentID, "limit": 10},
+					},
+				},
+			)
+		}
+		actions = append(actions, ResultCardAction{
+			ID:      "open-parent-overview",
+			Label:   "前往伴学概览",
+			Kind:    "navigate",
+			Variant: "secondary",
+			Payload: map[string]any{"tab": "overview"},
+		})
+	}
+
+	chips := []ResultCardFollowUpChip{
+		{
+			ID:     "companion-tonight-plan",
+			Label:  "生成今晚 20 分钟伴学清单",
+			Prompt: fmt.Sprintf("结合 %s 今日课程、待办作业与近期薄弱点，给我一份温和无压力的今晚 20 分钟家庭伴学清单。", childName),
+		},
+		{
+			ID:     "companion-ack-announcements",
+			Label:  "查看待确认学校公告",
+			Prompt: "帮我查看近期是否有待确认已读回执的学校公告。",
+		},
+	}
+
+	rawPayload := map[string]any{
+		"studentId":             studentID,
+		"childName":             childName,
+		"enrolledCount":         enrolledCount,
+		"averageScore":          avgScore,
+		"attendanceRate":        attendanceRate,
+		"reportCount":           reportCount,
+		"todayTimetable":        tt,
+		"actionableAssignments": asgs,
+		"weakKnowledgePoints":   weaks,
+		"tutorSummary":          tutorMap,
+		"truncated":             truncated,
+	}
+
+	return GenerativeUIArtifact{
+		SchemaVersion: DefaultResultCardSchemaVersion,
+		UIComponent:   UIComponentCompanionOverview,
+		UIPayload:     SanitizeUIPayload(rawPayload),
+		Actions:       actions,
+		FollowUpChips: chips,
+	}
+}
+
+// BuildBehaviorPraisePayload builds the behavior_praise generative UI artifact
+// for get_child_behavior_praise with personal-only growth records and parent-safe actions.
+func BuildBehaviorPraisePayload(
+	studentID string,
+	totalPoints, positiveCount, needsWorkCount int,
+	logs []repository.BehaviorLog,
+	userRole string,
+) GenerativeUIArtifact {
+	truncated := len(logs) > maxPayloadBehaviorLogs
+	displayLogs := logs
+	if len(displayLogs) > maxPayloadBehaviorLogs {
+		displayLogs = displayLogs[:maxPayloadBehaviorLogs]
+	}
+
+	payloadLogs := make([]map[string]any, 0, len(displayLogs))
+	for _, l := range displayLogs {
+		payloadLogs = append(payloadLogs, map[string]any{
+			"id":          l.ID,
+			"labelZh":     l.LabelZh,
+			"category":    l.Category,
+			"delta":       l.Delta,
+			"teacherName": fallbackText(strings.TrimSpace(l.TeacherName), "任课教师"),
+			"className":   strings.TrimSpace(l.ClassName),
+			"comment":     truncateRunes(strings.TrimSpace(l.Comment), 120),
+			"createdAt":   l.CreatedAt,
+		})
+	}
+
+	actions := make([]ResultCardAction, 0, 2)
+	if userRole == "parent" && studentID != "" {
+		actions = append(actions,
+			ResultCardAction{
+				ID:      "praise-view-overview-" + studentID,
+				Label:   "查看伴学概览",
+				Kind:    "invoke_tool",
+				Variant: "secondary",
+				Payload: map[string]any{
+					"toolName": "get_child_companion_overview",
+					"args":     map[string]any{"studentId": studentID},
+				},
+			},
+			ResultCardAction{
+				ID:      "praise-view-overrides-" + studentID,
+				Label:   "核对本周临时调代课",
+				Kind:    "invoke_tool",
+				Variant: "secondary",
+				Payload: map[string]any{
+					"toolName": "get_child_timetable_overrides",
+					"args":     map[string]any{"studentId": studentID},
+				},
+			},
+		)
+	}
+
+	chips := []ResultCardFollowUpChip{
+		{
+			ID:     "praise-encourage-script",
+			Label:  "生成亲子鼓励话术",
+			Prompt: "结合孩子最近的课堂表扬记录，给我 3 句具体真诚的家庭鼓励话术",
+		},
+		{
+			ID:     "check-week-overrides",
+			Label:  "核对本周临时调代课",
+			Prompt: "帮我核对孩子本周是否有临时调课、代课或停课安排",
+		},
+		{
+			ID:     "check-unread-announcements",
+			Label:  "确认未读学校公告回执",
+			Prompt: "帮我查看并确认未读的学校公告回执",
+		},
+	}
+
+	rawPayload := map[string]any{
+		"studentId":      studentID,
+		"totalPoints":    totalPoints,
+		"positiveCount":  positiveCount,
+		"needsWorkCount": needsWorkCount,
+		"logs":           payloadLogs,
+		"truncated":      truncated,
+	}
+
+	return GenerativeUIArtifact{
+		SchemaVersion: DefaultResultCardSchemaVersion,
+		UIComponent:   UIComponentBehaviorPraise,
+		UIPayload:     SanitizeUIPayload(rawPayload),
+		Actions:       actions,
+		FollowUpChips: chips,
+	}
+}
+
+// BuildTimetableOverridesPayload builds the timetable_overrides generative UI artifact
+// for get_child_timetable_overrides with date-scoped override items and parent-safe actions.
+func BuildTimetableOverridesPayload(
+	studentID, fromDate, toDate string,
+	overrides []repository.TimetableDateOverride,
+	userRole string,
+) GenerativeUIArtifact {
+	truncated := len(overrides) > maxPayloadTimetableOverrides
+	cancelCount, adjustCount := 0, 0
+	payloadOverrides := make([]map[string]any, 0, min(len(overrides), maxPayloadTimetableOverrides))
+
+	for i, ov := range overrides {
+		if strings.EqualFold(ov.OverrideType, "cancel") || strings.EqualFold(ov.OverrideType, "cancelled") {
+			cancelCount++
+		} else {
+			adjustCount++
+		}
+		if i >= maxPayloadTimetableOverrides {
+			continue
+		}
+		payloadOverrides = append(payloadOverrides, map[string]any{
+			"id":           ov.ID,
+			"classId":      ov.ClassID,
+			"className":    strings.TrimSpace(ov.ClassName),
+			"overrideDate": ov.OverrideDate,
+			"overrideType": ov.OverrideType,
+			"typeLabel":    formatOverrideTypeLabel(ov.OverrideType),
+			"periodLabel":  strings.TrimSpace(ov.PeriodLabel),
+			"startTime":    strings.TrimSpace(ov.StartTime),
+			"endTime":      strings.TrimSpace(ov.EndTime),
+			"subject":      strings.TrimSpace(ov.Subject),
+			"teacherName":  strings.TrimSpace(ov.TeacherName),
+			"room":         strings.TrimSpace(ov.Room),
+			"reason":       truncateRunes(strings.TrimSpace(ov.Reason), 100),
+		})
+	}
+
+	actions := make([]ResultCardAction, 0, 2)
+	if userRole == "parent" && studentID != "" {
+		actions = append(actions,
+			ResultCardAction{
+				ID:      "overrides-view-praise-" + studentID,
+				Label:   "查看近期课堂表扬",
+				Kind:    "invoke_tool",
+				Variant: "secondary",
+				Payload: map[string]any{
+					"toolName": "get_child_behavior_praise",
+					"args":     map[string]any{"studentId": studentID, "limit": 10},
+				},
+			},
+			ResultCardAction{
+				ID:      "overrides-view-overview-" + studentID,
+				Label:   "查看伴学概览",
+				Kind:    "invoke_tool",
+				Variant: "secondary",
+				Payload: map[string]any{
+					"toolName": "get_child_companion_overview",
+					"args":     map[string]any{"studentId": studentID},
+				},
+			},
+		)
+	}
+
+	chips := []ResultCardFollowUpChip{
+		{
+			ID:     "view-regular-timetable",
+			Label:  "查看常规周课表",
+			Prompt: "查看孩子本周常规课表安排",
+		},
+		{
+			ID:     "view-child-praise",
+			Label:  "查看近期课堂表扬",
+			Prompt: "查看孩子近期获得的课堂表扬和成长记录",
+		},
+		{
+			ID:     "ack-unread-announcements",
+			Label:  "确认未读学校公告回执",
+			Prompt: "帮我查看并确认未读的学校公告回执",
+		},
+	}
+
+	rawPayload := map[string]any{
+		"studentId":   studentID,
+		"fromDate":    fromDate,
+		"toDate":      toDate,
+		"totalCount":  len(overrides),
+		"adjustCount": adjustCount,
+		"cancelCount": cancelCount,
+		"overrides":   payloadOverrides,
+		"truncated":   truncated,
+	}
+
+	return GenerativeUIArtifact{
+		SchemaVersion: DefaultResultCardSchemaVersion,
+		UIComponent:   UIComponentTimetableOverrides,
+		UIPayload:     SanitizeUIPayload(rawPayload),
 		Actions:       actions,
 		FollowUpChips: chips,
 	}

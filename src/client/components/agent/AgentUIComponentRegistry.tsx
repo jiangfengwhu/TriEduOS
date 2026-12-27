@@ -17,6 +17,12 @@ const LazyGradebookDistributionCard = lazy(() => import("./cards/GradebookDistri
 const LazyPracticeAndMistakeCard = lazy(() => import("./cards/PracticeAndMistakeCard"));
 const LazyAssignmentGradingCard = lazy(() => import("./cards/AssignmentGradingCard"));
 const LazySocraticTutorEntryCard = lazy(() => import("./cards/SocraticTutorEntryCard"));
+const LazyStudentProfile360Card = lazy(() => import("./cards/StudentProfile360Card"));
+const LazyQuestionAnalyticsCard = lazy(() => import("./cards/QuestionAnalyticsCard"));
+const LazyQuestionBankCard = lazy(() => import("./cards/QuestionBankCard"));
+const LazyCompanionOverviewCard = lazy(() => import("./cards/CompanionOverviewCard"));
+const LazyBehaviorPraiseCard = lazy(() => import("./cards/BehaviorPraiseCard"));
+const LazyTimetableOverridesCard = lazy(() => import("./cards/TimetableOverridesCard"));
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return Boolean(v) && typeof v === "object" && !Array.isArray(v);
@@ -93,6 +99,72 @@ const socraticTutorEntry: AgentUIComponentEntry = {
   validate: (card) => Boolean(card.title || card.summary),
 };
 
+const studentProfile360Entry: AgentUIComponentEntry = {
+  key: "student_profile_360",
+  component: LazyStudentProfile360Card,
+  validate: (card) => {
+    if (!isPlainObject(card.uiPayload)) return false;
+    return (
+      typeof card.uiPayload.studentId === "string" &&
+      card.uiPayload.studentId.trim().length > 0 &&
+      (Array.isArray(card.uiPayload.recentScores) ||
+        Array.isArray(card.uiPayload.weakNodes) ||
+        isPlainObject(card.uiPayload.attendance))
+    );
+  },
+};
+
+const questionAnalyticsEntry: AgentUIComponentEntry = {
+  key: "question_analytics",
+  component: LazyQuestionAnalyticsCard,
+  validate: (card) => {
+    if (!isPlainObject(card.uiPayload)) return false;
+    return Array.isArray(card.uiPayload.questions);
+  },
+};
+
+const questionBankEntry: AgentUIComponentEntry = {
+  key: "question_bank",
+  component: LazyQuestionBankCard,
+  validate: (card) => {
+    if (!isPlainObject(card.uiPayload)) return false;
+    return Array.isArray(card.uiPayload.questions);
+  },
+};
+
+const companionOverviewEntry: AgentUIComponentEntry = {
+  key: "companion_overview",
+  component: LazyCompanionOverviewCard,
+  validate: (card) => {
+    if (!isPlainObject(card.uiPayload)) return false;
+    return (
+      typeof card.uiPayload.studentId === "string" &&
+      card.uiPayload.studentId.trim().length > 0 &&
+      (Array.isArray(card.uiPayload.todayTimetable) ||
+        Array.isArray(card.uiPayload.actionableAssignments) ||
+        Array.isArray(card.uiPayload.weakKnowledgePoints))
+    );
+  },
+};
+
+const behaviorPraiseEntry: AgentUIComponentEntry = {
+  key: "behavior_praise",
+  component: LazyBehaviorPraiseCard,
+  validate: (card) => {
+    if (!isPlainObject(card.uiPayload)) return false;
+    return Array.isArray(card.uiPayload.logs);
+  },
+};
+
+const timetableOverridesEntry: AgentUIComponentEntry = {
+  key: "timetable_overrides",
+  component: LazyTimetableOverridesCard,
+  validate: (card) => {
+    if (!isPlainObject(card.uiPayload)) return false;
+    return Array.isArray(card.uiPayload.overrides);
+  },
+};
+
 const REGISTRY_MAP: Record<string, AgentUIComponentEntry> = {
   // Generative uiComponent keys
   timetable_conflict_preview: timetableEntry,
@@ -101,6 +173,12 @@ const REGISTRY_MAP: Record<string, AgentUIComponentEntry> = {
   gradebook_distribution_chart: gradebookDistributionEntry,
   practice_and_mistake_interactive: practiceAndMistakeEntry,
   assignment_grading_list: assignmentGradingEntry,
+  student_profile_360: studentProfile360Entry,
+  question_analytics: questionAnalyticsEntry,
+  question_bank: questionBankEntry,
+  companion_overview: companionOverviewEntry,
+  behavior_praise: behaviorPraiseEntry,
+  timetable_overrides: timetableOverridesEntry,
 
   // Backward-compatible cardType aliases
   timetable: timetableEntry,
@@ -112,6 +190,9 @@ const REGISTRY_MAP: Record<string, AgentUIComponentEntry> = {
   mistake_created: practiceAndMistakeEntry,
   submission_list: assignmentGradingEntry,
   socratic_tutor: socraticTutorEntry,
+  child_companion_overview: companionOverviewEntry,
+  child_behavior_praise: behaviorPraiseEntry,
+  child_timetable_overrides: timetableOverridesEntry,
 };
 
 /**

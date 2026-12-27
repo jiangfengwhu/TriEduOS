@@ -332,7 +332,8 @@ var fieldUIMetaMap = map[string]fieldUIMetadata{
 		LabelEn: "Pin Template", Widget: "boolean", Group: "basic",
 	},
 	"weights": {
-		LabelEn: "Category Weights", Widget: "text", Group: "content",
+		LabelEn: "Category Weights", Widget: "gradebook_weights", Group: "content",
+		Placeholder: "设置各类别权重百分比，总和须等于 100%", PlaceholderEn: "Configure category weights summing to 100%",
 	},
 	"missingCategoryPolicy": {
 		LabelEn: "Missing Category Policy", Widget: "segmented", Group: "details",
@@ -481,6 +482,22 @@ var toolWorkspacePrefillTargets = map[string]WorkspacePrefillTarget{
 	"add_student_mistake": {
 		Tab: "mistakes", FormKey: "student_mistake",
 		LabelZh: "错题本录入", LabelEn: "Mistake Notebook Form", SupportsDraft: true,
+	},
+	"collect_questions_to_bank": {
+		Tab: "grading", FormKey: "question_bank_collect",
+		LabelZh: "校本题库收录", LabelEn: "School Question Bank", SupportsDraft: true,
+	},
+	"create_teacher_comment_template": {
+		Tab: "grading", FormKey: "comment_template",
+		LabelZh: "高频评语模板库", LabelEn: "Comment Templates", SupportsDraft: true,
+	},
+	"update_class_gradebook_weights": {
+		Tab: "gradebook", FormKey: "gradebook_weights",
+		LabelZh: "成绩册权重配置", LabelEn: "Gradebook Weights", SupportsDraft: true,
+	},
+	"acknowledge_parent_announcement": {
+		Tab: "communication", FormKey: "announcement_ack",
+		LabelZh: "学校公告回执", LabelEn: "Announcement Receipt", SupportsDraft: true,
 	},
 }
 

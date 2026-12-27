@@ -136,6 +136,15 @@ func awardClassBehaviorTool() *ToolDefinition {
 			}
 			return nil
 		},
+		BuildConfirmationPreview: func(_ context.Context, args map[string]any, _ *ToolExecutionContext) (ConfirmationPreview, error) {
+			classID := strArg(args, "classId")
+			label := fallbackText(strArg(args, "labelZh"), strArg(args, "ruleId"))
+			count := len(strSliceArg(args, "studentUserIds"))
+			return ConfirmationPreview{
+				Title:   fmt.Sprintf("确认登记课堂表扬/积分：%s（%d 人）", label, count),
+				Summary: fmt.Sprintf("将为班级 %s 的 %d 名学生登记「%s」课堂行为记录，确认前不会写入积分或发送通知。", classID, count, label),
+			}, nil
+		},
 		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
 			if execCtx.Services == nil || execCtx.Services.BehaviorSvc == nil {
 				return ToolHandlerResult{}, NewGuardError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "课堂行为积分服务暂不可用")

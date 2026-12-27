@@ -290,6 +290,17 @@ func publishAnnouncementTool() *ToolDefinition {
 			}
 			return nil
 		},
+		BuildConfirmationPreview: func(_ context.Context, args map[string]any, _ *ToolExecutionContext) (ConfirmationPreview, error) {
+			title := fallbackText(strArg(args, "titleZh"), fallbackText(strArg(args, "titleEn"), "未命名公告"))
+			scope := "全校范围"
+			if cid := strArg(args, "classId"); cid != "" {
+				scope = "班级 " + cid
+			}
+			return ConfirmationPreview{
+				Title:   fmt.Sprintf("确认发布公告：《%s》", title),
+				Summary: fmt.Sprintf("将向%s发布公告《%s》并推送站内通知，确认前不会落库或外发。", scope, title),
+			}, nil
+		},
 		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
 			var classPtr *string
 			if cid := strArg(args, "classId"); cid != "" {
@@ -394,6 +405,18 @@ func remindUnreadParentsTool() *ToolDefinition {
 				return AssertTeacherOwnsClass(ctx, execCtx, *classID)
 			}
 			return nil
+		},
+		BuildConfirmationPreview: func(_ context.Context, args map[string]any, _ *ToolExecutionContext) (ConfirmationPreview, error) {
+			annID := strArg(args, "announcementId")
+			pids := strSliceArg(args, "parentIds")
+			targetDesc := "全部未读家长"
+			if len(pids) > 0 {
+				targetDesc = fmt.Sprintf("指定的 %d 位未读家长", len(pids))
+			}
+			return ConfirmationPreview{
+				Title:   fmt.Sprintf("确认向%s发送公告催读提醒", targetDesc),
+				Summary: fmt.Sprintf("将针对公告 %s 向%s发送站内催读提醒，确认前不会发送。", annID, targetDesc),
+			}, nil
 		},
 		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
 			_, hasParentIDs := args["parentIds"]
@@ -725,35 +748,31 @@ func getChildTimetableOverridesTool() *ToolDefinition {
 				summary = fmt.Sprintf("%s 暂无临时调课、代课或停课记录，按原周课表正常上课。", rangeText)
 			}
 
+			artifact := BuildTimetableOverridesPayload(
+				targetStudentID,
+				fromDate,
+				toDate,
+				allOverrides,
+				execCtx.User.Role,
+			)
+
 			return ToolHandlerResult{
-				CardType: "timetable_overrides",
-				Title:    "单日临时调代课记录",
-				Summary:  summary,
+				SchemaVersion: artifact.SchemaVersion,
+				CardType:      "timetable_overrides",
+				UIComponent:   artifact.UIComponent,
+				Title:         "单日临时调代课记录",
+				Summary:       summary,
 				Metrics: []ResultCardMetric{
 					{Label: "调代课总数", Value: total, Unit: "条"},
 					{Label: "调课/代课", Value: adjustCount, Unit: "条"},
 					{Label: "停课取消", Value: cancelCount, Unit: "条"},
 				},
-				Items:      items,
-				TotalCount: &tCopy,
-				Truncated:  truncated,
-				FollowUpChips: []ResultCardFollowUpChip{
-					{
-						ID:     "view-regular-timetable",
-						Label:  "查看常规周课表",
-						Prompt: "查看孩子本周常规课表安排",
-					},
-					{
-						ID:     "view-child-praise",
-						Label:  "查看近期课堂表扬",
-						Prompt: "查看孩子近期获得的课堂表扬和成长记录",
-					},
-					{
-						ID:     "ack-unread-announcements",
-						Label:  "确认未读学校公告回执",
-						Prompt: "帮我查看并确认未读的学校公告回执",
-					},
-				},
+				Items:         items,
+				Actions:       artifact.Actions,
+				FollowUpChips: artifact.FollowUpChips,
+				UIPayload:     artifact.UIPayload,
+				TotalCount:    &tCopy,
+				Truncated:     truncated,
 				Data: map[string]any{
 					"studentId": targetStudentID,
 					"fromDate":  fromDate,
@@ -813,6 +832,19 @@ func acknowledgeParentAnnouncementTool() *ToolDefinition {
 				}
 			}
 			return nil
+		},
+		BuildConfirmationPreview: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ConfirmationPreview, error) {
+			annID := strArg(args, "announcementId")
+			title := annID
+			if execCtx != nil && execCtx.Services != nil && execCtx.Services.CommRepo != nil && execCtx.Services.CommRepo.Pool() != nil && annID != "" {
+				if rec, err := execCtx.Services.CommRepo.GetAnnouncementByID(ctx, annID); err == nil && strings.TrimSpace(rec.TitleZh) != "" {
+					title = fmt.Sprintf("《%s》（%s）", strings.TrimSpace(rec.TitleZh), annID)
+				}
+			}
+			return ConfirmationPreview{
+				Title:   "确认提交学校公告已读回执",
+				Summary: fmt.Sprintf("将提交学校公告 %s 的家长已读回执并记录确认时间，确认前不会写入回执状态。", title),
+			}, nil
 		},
 		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
 			if execCtx.Services == nil || execCtx.Services.CommSvc == nil {
