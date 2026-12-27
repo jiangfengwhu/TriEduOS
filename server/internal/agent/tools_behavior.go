@@ -19,7 +19,7 @@ func BehaviorTools() []*ToolDefinition {
 func getClassBehaviorSummaryTool() *ToolDefinition {
 	return &ToolDefinition{
 		Name:         "get_class_behavior_summary",
-		Description:  "教师或管理员查询指定班级的课堂行为积分规则、学生积分汇总与近期奖惩日志。",
+		Description:  "教师或管理员查询指定班级的课堂行为积分规则、学生积分汇总、近期奖惩日志及脱敏聚合的本周家校伴学与表扬鼓励共鸣概况。",
 		Category:     CategoryAttendanceLeave,
 		AllowedRoles: []string{"teacher", "admin"},
 		RiskLevel:    RiskRead,
@@ -81,16 +81,36 @@ func getClassBehaviorSummaryTool() *ToolDefinition {
 
 			items, total, truncated := TruncateItems(mapped, execCtx.MaxListItems)
 			tCopy := total
+			summaryText := fmt.Sprintf("班级 %s 共有 %d 名学生、%d 条积分规则，累计表扬 %d 次、待改进 %d 次，近期日志 %d 条。", classID, len(summary.Students), len(summary.Rules), totalPositive, totalNeedsWork, len(summary.RecentLogs))
+			metrics := []ResultCardMetric{
+				{Label: "班级学生数", Value: len(summary.Students)},
+				{Label: "累计表扬", Value: totalPositive, Unit: "次", Tone: "success"},
+				{Label: "待改进", Value: totalNeedsWork, Unit: "次"},
+				{Label: "积分规则", Value: len(summary.Rules), Unit: "条"},
+			}
+			if lb := summary.HomeSchoolLoopback; lb != nil {
+				metrics = append(metrics,
+					ResultCardMetric{Label: "本周伴学参与率", Value: fmt.Sprintf("%.0f%%", lb.WeeklyChecklistParticipatePct), Tone: "success"},
+					ResultCardMetric{Label: "伴学平均完成率", Value: fmt.Sprintf("%.0f%%", lb.WeeklyChecklistAvgCompletePct)},
+					ResultCardMetric{Label: "表扬鼓励响应率", Value: fmt.Sprintf("%.0f%%", lb.PraiseEncouragementRatePct), Tone: "success"},
+				)
+				summaryText += fmt.Sprintf(
+					" 本周家校协同（脱敏聚合）：伴学清单参与率 %.0f%%、平均完成率 %.0f%%，课堂表扬家长鼓励响应率 %.0f%%（%d/%d 条获共鸣）。",
+					lb.WeeklyChecklistParticipatePct,
+					lb.WeeklyChecklistAvgCompletePct,
+					lb.PraiseEncouragementRatePct,
+					lb.EncouragedPraiseCount,
+					lb.RecentPositivePraiseCount,
+				)
+				if len(lb.TopResonantLabels) > 0 {
+					summaryText += fmt.Sprintf(" 高共鸣表扬主题：%s。", strings.Join(lb.TopResonantLabels, "、"))
+				}
+			}
 			return ToolHandlerResult{
-				CardType: "behavior_summary",
-				Title:    "班级课堂行为积分汇总",
-				Summary:  fmt.Sprintf("班级 %s 共有 %d 名学生、%d 条积分规则，累计表扬 %d 次、待改进 %d 次，近期日志 %d 条。", classID, len(summary.Students), len(summary.Rules), totalPositive, totalNeedsWork, len(summary.RecentLogs)),
-				Metrics: []ResultCardMetric{
-					{Label: "班级学生数", Value: len(summary.Students)},
-					{Label: "累计表扬", Value: totalPositive, Unit: "次", Tone: "success"},
-					{Label: "待改进", Value: totalNeedsWork, Unit: "次"},
-					{Label: "积分规则", Value: len(summary.Rules), Unit: "条"},
-				},
+				CardType:   "behavior_summary",
+				Title:      "班级课堂行为积分汇总",
+				Summary:    summaryText,
+				Metrics:    metrics,
 				Items:      items,
 				TotalCount: &tCopy,
 				Truncated:  truncated,

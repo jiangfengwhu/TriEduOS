@@ -1,14 +1,26 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { Bell, Heart } from "lucide-react";
 import type {
+  NotificationItem,
   StudentAssignmentDetail,
   StudentEncouragementsResponse,
   StudentHubResponse,
   WorkspaceDashboardResponse,
 } from "@shared/types";
-import { fetchStudentEncouragements, fetchStudentHub } from "@/api";
+import {
+  fetchNotificationsApi,
+  fetchStudentEncouragements,
+  fetchStudentHub,
+  markNotificationReadApi,
+} from "@/api";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Paper } from "@/components/ui/paper";
 import { Skeleton } from "@/components/ui/skeleton";
-import { StudentOverviewView } from "@/features/student/StudentOverviewView";
+import {
+  StudentOverviewView,
+  type StudentNotificationFocus,
+} from "@/features/student/StudentOverviewView";
 import {
   JoinClassDialog,
   StudentSettingsDialog,
@@ -62,6 +74,8 @@ export interface StudentWorkbenchProps {
   activeTab: string;
   onSelectTab: (tab: string) => void;
   onRefreshWorkspace?: () => void;
+  notificationFocus?: StudentNotificationFocus | null;
+  onClearNotificationFocus?: () => void;
 }
 
 function fallbackAssignmentsFromWorkspace(
@@ -96,9 +110,14 @@ export function StudentWorkbench({
   activeTab,
   onSelectTab,
   onRefreshWorkspace,
+  notificationFocus,
+  onClearNotificationFocus,
 }: StudentWorkbenchProps) {
   const [hub, setHub] = useState<StudentHubResponse | null>(null);
   const [encouragements, setEncouragements] = useState<StudentEncouragementsResponse | null>(null);
+  const [unreadNotifications, setUnreadNotifications] = useState<NotificationItem[]>([]);
+  const [localNotificationFocus, setLocalNotificationFocus] =
+    useState<StudentNotificationFocus | null>(null);
   const [pendingAssignmentId, setPendingAssignmentId] = useState<string | null>(null);
   const [pendingMistakeMode, setPendingMistakeMode] = useState<"catalog" | "review" | undefined>(
     undefined,
@@ -108,15 +127,19 @@ export function StudentWorkbench({
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   const loadStudentData = useCallback(async () => {
-    const [hubRes, encRes] = await Promise.allSettled([
+    const [hubRes, encRes, notifRes] = await Promise.allSettled([
       fetchStudentHub(),
       fetchStudentEncouragements(),
+      fetchNotificationsApi({ unreadOnly: true, limit: 8 }),
     ]);
     if (hubRes.status === "fulfilled") {
       setHub(hubRes.value);
     }
     if (encRes.status === "fulfilled") {
       setEncouragements(encRes.value);
+    }
+    if (notifRes.status === "fulfilled") {
+      setUnreadNotifications(notifRes.value.notifications ?? []);
     }
   }, []);
 
@@ -167,6 +190,38 @@ export function StudentWorkbench({
     onRefreshWorkspace?.();
   }, [loadStudentData, onRefreshWorkspace]);
 
+  const encouragementNotifications = useMemo(
+    () =>
+      unreadNotifications.filter(
+        (n) => !n.isRead && n.category === "message" && n.targetView === "overview",
+      ),
+    [unreadNotifications],
+  );
+
+  const effectiveNotificationFocus = localNotificationFocus ?? notificationFocus ?? null;
+
+  const handleOpenEncouragementNotification = useCallback(
+    (notif: NotificationItem) => {
+      setUnreadNotifications((prev) => prev.filter((item) => item.id !== notif.id));
+      void markNotificationReadApi(notif.id).catch(() => {});
+      void fetchStudentEncouragements()
+        .then((res) => setEncouragements(res))
+        .catch(() => {});
+      onSelectTab("overview");
+      setLocalNotificationFocus({
+        targetEntityId: notif.targetEntityId ?? null,
+        category: notif.category,
+        nonce: Date.now(),
+      });
+    },
+    [onSelectTab],
+  );
+
+  const handleClearFocus = useCallback(() => {
+    setLocalNotificationFocus(null);
+    onClearNotificationFocus?.();
+  }, [onClearNotificationFocus]);
+
   const currentUserId = workspace?.currentUser?.id ?? null;
   const currentStudentName = workspace?.currentUser?.displayName ?? null;
 
@@ -177,6 +232,41 @@ export function StudentWorkbench({
       data-active-tab={activeTab}
       data-student-workbench="looseleaf-m3"
     >
+      {encouragementNotifications.length > 0 ? (
+        <Paper
+          stock="slip"
+          seed="student-encouragement-notif-strip"
+          data-testid="student-notification-strip"
+          className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+        >
+          <div className="flex min-w-0 flex-1 items-center gap-2.5">
+            <Bell className="size-4 shrink-0 text-marker" />
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge variant="secondary" className="gap-1">
+                  <Heart className="size-3 text-red" />
+                  <span>新鼓励提醒</span>
+                </Badge>
+                <span className="truncate text-sm font-bold text-ink">
+                  {encouragementNotifications[0].title}
+                </span>
+              </div>
+              <p className="truncate text-xs text-ink-muted">
+                {encouragementNotifications[0].body}
+              </p>
+            </div>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            data-testid="student-notification-jump-btn"
+            onClick={() => handleOpenEncouragementNotification(encouragementNotifications[0])}
+          >
+            定位查看鼓励
+          </Button>
+        </Paper>
+      ) : null}
       <Suspense fallback={<StudentViewFallback />}>
         {activeTab === "assignments" ? (
           <StudentAssignmentsView
@@ -232,6 +322,8 @@ export function StudentWorkbench({
             workspace={workspace}
             hub={hub}
             encouragements={encouragements}
+            notificationFocus={effectiveNotificationFocus}
+            onClearNotificationFocus={handleClearFocus}
             onNavigateTab={handleNavigateTab}
             onOpenAssignment={handleOpenAssignment}
             onOpenMistakeReview={handleOpenMistakeReview}

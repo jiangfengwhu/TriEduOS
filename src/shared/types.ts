@@ -1526,11 +1526,25 @@ export interface StudentBehaviorTotal {
   needsWorkCount: number;
 }
 
+export interface ClassHomeSchoolLoopbackSummary {
+  enrolledStudentCount: number;
+  weeklyReportStudentCount: number;
+  checklistActiveStudentCount: number;
+  weeklyChecklistParticipationRate: number;
+  weeklyChecklistAvgCompletionRate: number;
+  recentPositivePraiseCount: number;
+  encouragedPraiseCount: number;
+  praiseEncouragementResponseRate: number;
+  totalEncouragementCount: number;
+  topResonantLabels: string[];
+}
+
 export interface ClassBehaviorSummaryResponse {
   classId: string;
   rules: BehaviorRule[];
   students: StudentBehaviorTotal[];
   recentLogs: BehaviorLog[];
+  homeSchoolLoopback?: ClassHomeSchoolLoopbackSummary;
 }
 
 export interface AwardBehaviorRequest {
@@ -3877,6 +3891,11 @@ export interface StudentProfile360BehaviorLog {
   teacherName?: string;
   teacherNameEn?: string;
   createdAt: string;
+  encouragementCount?: number;
+  flowerCount?: number;
+  heartCount?: number;
+  clapCount?: number;
+  hasParentNote?: boolean;
 }
 
 export interface StudentProfile360Behavior {
@@ -3884,6 +3903,31 @@ export interface StudentProfile360Behavior {
   positiveCount: number;
   needsWorkCount: number;
   recentLogs: StudentProfile360BehaviorLog[];
+}
+
+export interface StudentProfile360WeeklyChecklistLoopback {
+  hasWeeklyReport: boolean;
+  weekStart: string;
+  weekEnd: string;
+  completedCount: number;
+  totalCount: number;
+  completionRate: number;
+}
+
+export interface StudentProfile360EncouragementsLoopback {
+  windowDays: number;
+  totalCount: number;
+  flowerCount: number;
+  heartCount: number;
+  clapCount: number;
+  notedCount: number;
+  activeParentCount: number;
+}
+
+export interface StudentProfile360HomeSchoolLoopback {
+  hasLinkedParent: boolean;
+  weeklyChecklist: StudentProfile360WeeklyChecklistLoopback;
+  recentEncouragements: StudentProfile360EncouragementsLoopback;
 }
 
 export interface StudentProfile360Response {
@@ -3911,6 +3955,7 @@ export interface StudentProfile360Response {
     }>;
   };
   behavior?: StudentProfile360Behavior;
+  homeSchoolLoopback?: StudentProfile360HomeSchoolLoopback;
   mistakes: StudentProfile360MistakeItem[];
   weakKnowledgeNodes: StudentProfile360WeakNode[];
   knowledgeGraphSummary?: {

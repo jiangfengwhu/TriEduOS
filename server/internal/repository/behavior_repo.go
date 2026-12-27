@@ -2,7 +2,10 @@ package repository
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"math"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -755,5 +758,305 @@ func (r *BehaviorRepository) VerifyAssignmentTarget(ctx context.Context, assignm
 		assignmentID, studentUserID,
 	).Scan(&exists)
 	return exists, err
+}
+
+// ============================================================================
+// Home-School Loopback Aggregations (Desensitized / Privacy-Preserving)
+// ============================================================================
+
+// BehaviorLogEncouragementStat stores desensitized parent encouragement counts for a single behavior log.
+// Privacy guardrail: never includes private parent-to-child note text.
+type BehaviorLogEncouragementStat struct {
+	TargetID           string `json:"targetId"`
+	EncouragementCount int    `json:"encouragementCount"`
+	FlowerCount        int    `json:"flowerCount"`
+	HeartCount         int    `json:"heartCount"`
+	ClapCount          int    `json:"clapCount"`
+	HasParentNote      bool   `json:"hasParentNote"`
+}
+
+// StudentEncouragement30DaySummary stores desensitized 30-day parent encouragement counts for a student.
+type StudentEncouragement30DaySummary struct {
+	TotalCount        int `json:"totalCount"`
+	FlowerCount       int `json:"flowerCount"`
+	HeartCount        int `json:"heartCount"`
+	ClapCount         int `json:"clapCount"`
+	NotedCount        int `json:"notedCount"`
+	ActiveParentCount int `json:"activeParentCount"`
+}
+
+// ClassHomeSchoolLoopbackSummary stores desensitized class-level weekly companion checklist
+// and classroom praise encouragement resonance metrics (no student rankings, no private notes).
+type ClassHomeSchoolLoopbackSummary struct {
+	EnrolledStudentCount          int      `json:"enrolledStudentCount"`
+	WeeklyReportStudentCount      int      `json:"weeklyReportStudentCount"`
+	ChecklistActiveStudentCount   int      `json:"checklistActiveStudentCount"`
+	WeeklyChecklistParticipatePct float64  `json:"weeklyChecklistParticipationRate"`
+	WeeklyChecklistAvgCompletePct float64  `json:"weeklyChecklistAvgCompletionRate"`
+	RecentPositivePraiseCount     int      `json:"recentPositivePraiseCount"`
+	EncouragedPraiseCount         int      `json:"encouragedPraiseCount"`
+	PraiseEncouragementRatePct    float64  `json:"praiseEncouragementResponseRate"`
+	TotalEncouragementCount       int      `json:"totalEncouragementCount"`
+	TopResonantLabels             []string `json:"topResonantLabels"`
+}
+
+// ParseWeeklyChecklistProgress safely parses checklist_state_json and parent_tips_json
+// and computes deduplicated completed count, total tips count, and completion rate (0-100).
+func ParseWeeklyChecklistProgress(checklistJSON, tipsJSON string) (completedCount, totalCount int, completionRate float64) {
+	var tips []string
+	if trimmed := strings.TrimSpace(tipsJSON); trimmed != "" {
+		if err := json.Unmarshal([]byte(trimmed), &tips); err == nil {
+			for _, tip := range tips {
+				if strings.TrimSpace(tip) != "" {
+					totalCount++
+				}
+			}
+		}
+	}
+
+	var checked []string
+	if trimmed := strings.TrimSpace(checklistJSON); trimmed != "" {
+		if err := json.Unmarshal([]byte(trimmed), &checked); err == nil {
+			seen := make(map[string]struct{}, len(checked))
+			for _, id := range checked {
+				norm := strings.TrimSpace(id)
+				if norm == "" {
+					continue
+				}
+				if _, dup := seen[norm]; dup {
+					continue
+				}
+				seen[norm] = struct{}{}
+				completedCount++
+			}
+		}
+	}
+
+	if totalCount > 0 {
+		if completedCount > totalCount {
+			completedCount = totalCount
+		}
+		completionRate = math.Round((float64(completedCount)/float64(totalCount))*1000.0) / 10.0
+	}
+	return completedCount, totalCount, completionRate
+}
+
+// GetBehaviorLogEncouragementStats returns desensitized parent encouragement counts for the given behavior log IDs.
+func (r *BehaviorRepository) GetBehaviorLogEncouragementStats(
+	ctx context.Context,
+	studentUserID string,
+	logIDs []string,
+) (map[string]BehaviorLogEncouragementStat, error) {
+	result := make(map[string]BehaviorLogEncouragementStat)
+	if len(logIDs) == 0 {
+		return result, nil
+	}
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+
+	rows, err := r.pool.Query(
+		ctx,
+		`SELECT target_id,
+		        COUNT(*)::int AS total_cnt,
+		        COALESCE(COUNT(*) FILTER (WHERE reaction_type = 'flower'), 0)::int AS flower_cnt,
+		        COALESCE(COUNT(*) FILTER (WHERE reaction_type = 'heart'), 0)::int AS heart_cnt,
+		        COALESCE(COUNT(*) FILTER (WHERE reaction_type = 'clap'), 0)::int AS clap_cnt,
+		        COALESCE(BOOL_OR(BTRIM(note) <> ''), FALSE) AS has_note
+		 FROM parent_encouragements
+		 WHERE student_user_id = $1
+		   AND target_type = 'behavior_log'
+		   AND target_id = ANY($2)
+		 GROUP BY target_id`,
+		studentUserID, logIDs,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var stat BehaviorLogEncouragementStat
+		if err := rows.Scan(
+			&stat.TargetID,
+			&stat.EncouragementCount,
+			&stat.FlowerCount,
+			&stat.HeartCount,
+			&stat.ClapCount,
+			&stat.HasParentNote,
+		); err != nil {
+			return nil, err
+		}
+		result[stat.TargetID] = stat
+	}
+	return result, rows.Err()
+}
+
+// GetStudentEncouragementSummary returns desensitized parent encouragement counts for a student since the given time.
+func (r *BehaviorRepository) GetStudentEncouragementSummary(
+	ctx context.Context,
+	schoolID, studentUserID string,
+	since time.Time,
+) (*StudentEncouragement30DaySummary, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	summary := &StudentEncouragement30DaySummary{}
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT COUNT(*)::int AS total_cnt,
+		        COALESCE(COUNT(*) FILTER (WHERE reaction_type = 'flower'), 0)::int AS flower_cnt,
+		        COALESCE(COUNT(*) FILTER (WHERE reaction_type = 'heart'), 0)::int AS heart_cnt,
+		        COALESCE(COUNT(*) FILTER (WHERE reaction_type = 'clap'), 0)::int AS clap_cnt,
+		        COALESCE(COUNT(*) FILTER (WHERE BTRIM(note) <> ''), 0)::int AS noted_cnt,
+		        COALESCE(COUNT(DISTINCT parent_user_id), 0)::int AS active_parent_cnt
+		 FROM parent_encouragements
+		 WHERE school_id = $1
+		   AND student_user_id = $2
+		   AND created_at >= $3`,
+		schoolID, studentUserID, since.UTC(),
+	).Scan(
+		&summary.TotalCount,
+		&summary.FlowerCount,
+		&summary.HeartCount,
+		&summary.ClapCount,
+		&summary.NotedCount,
+		&summary.ActiveParentCount,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return summary, nil
+}
+
+// GetClassHomeSchoolLoopbackSummary aggregates desensitized class-level weekly companion checklist
+// participation/completion rates and classroom praise encouragement response rates.
+func (r *BehaviorRepository) GetClassHomeSchoolLoopbackSummary(
+	ctx context.Context,
+	schoolID, classID string,
+	since time.Time,
+) (*ClassHomeSchoolLoopbackSummary, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+
+	out := &ClassHomeSchoolLoopbackSummary{
+		TopResonantLabels: make([]string, 0),
+	}
+
+	// 1. Enrolled student count
+	if err := r.pool.QueryRow(
+		ctx,
+		`SELECT COUNT(DISTINCT student_user_id)::int FROM class_enrollments WHERE class_id = $1`,
+		classID,
+	).Scan(&out.EnrolledStudentCount); err != nil {
+		return nil, err
+	}
+
+	// 2. Latest weekly report per enrolled student within school (desensitized checklist aggregation)
+	wrRows, err := r.pool.Query(
+		ctx,
+		`SELECT DISTINCT ON (pwr.student_user_id)
+		        COALESCE(pwr.checklist_state_json, '[]'),
+		        COALESCE(pwr.parent_tips_json, '[]')
+		 FROM parent_weekly_reports pwr
+		 JOIN class_enrollments ce ON ce.student_user_id = pwr.student_user_id
+		 WHERE ce.class_id = $1
+		   AND pwr.school_id = $2
+		   AND pwr.created_at >= $3
+		 ORDER BY pwr.student_user_id, pwr.created_at DESC`,
+		classID, schoolID, since.UTC(),
+	)
+	if err != nil {
+		return nil, err
+	}
+	var rateSum float64
+	var rateDenom int
+	for wrRows.Next() {
+		var checklistJSON, tipsJSON string
+		if scanErr := wrRows.Scan(&checklistJSON, &tipsJSON); scanErr != nil {
+			wrRows.Close()
+			return nil, scanErr
+		}
+		out.WeeklyReportStudentCount++
+		completed, total, rate := ParseWeeklyChecklistProgress(checklistJSON, tipsJSON)
+		if completed > 0 {
+			out.ChecklistActiveStudentCount++
+		}
+		if total > 0 {
+			rateSum += rate
+			rateDenom++
+		}
+	}
+	wrRows.Close()
+	if err := wrRows.Err(); err != nil {
+		return nil, err
+	}
+
+	if out.EnrolledStudentCount > 0 {
+		out.WeeklyChecklistParticipatePct = math.Round((float64(out.ChecklistActiveStudentCount)/float64(out.EnrolledStudentCount))*1000.0) / 10.0
+	}
+	if rateDenom > 0 {
+		out.WeeklyChecklistAvgCompletePct = math.Round((rateSum/float64(rateDenom))*10.0) / 10.0
+	}
+
+	// 3. Classroom positive praise encouragement response rate within window
+	if err := r.pool.QueryRow(
+		ctx,
+		`SELECT COUNT(DISTINCT l.id)::int AS praise_cnt,
+		        COUNT(DISTINCT CASE WHEN e.id IS NOT NULL THEN l.id END)::int AS encouraged_praise_cnt,
+		        COUNT(e.id)::int AS total_enc_cnt
+		 FROM classroom_behavior_logs l
+		 LEFT JOIN parent_encouragements e
+		   ON e.target_type = 'behavior_log'
+		  AND e.target_id = l.id
+		  AND e.school_id = l.school_id
+		 WHERE l.class_id = $1
+		   AND l.school_id = $2
+		   AND l.category = 'positive'
+		   AND l.created_at >= $3`,
+		classID, schoolID, since.UTC(),
+	).Scan(
+		&out.RecentPositivePraiseCount,
+		&out.EncouragedPraiseCount,
+		&out.TotalEncouragementCount,
+	); err != nil {
+		return nil, err
+	}
+
+	if out.RecentPositivePraiseCount > 0 {
+		out.PraiseEncouragementRatePct = math.Round((float64(out.EncouragedPraiseCount)/float64(out.RecentPositivePraiseCount))*1000.0) / 10.0
+	}
+
+	// 4. Top 3 resonant positive praise themes (aggregated label only, no student/parent PII)
+	themeRows, err := r.pool.Query(
+		ctx,
+		`SELECT l.label_zh
+		 FROM classroom_behavior_logs l
+		 JOIN parent_encouragements e
+		   ON e.target_type = 'behavior_log'
+		  AND e.target_id = l.id
+		  AND e.school_id = l.school_id
+		 WHERE l.class_id = $1
+		   AND l.school_id = $2
+		   AND l.category = 'positive'
+		   AND l.created_at >= $3
+		   AND BTRIM(l.label_zh) <> ''
+		 GROUP BY l.label_zh
+		 ORDER BY COUNT(e.id) DESC, l.label_zh ASC
+		 LIMIT 3`,
+		classID, schoolID, since.UTC(),
+	)
+	if err == nil {
+		for themeRows.Next() {
+			var label string
+			if themeRows.Scan(&label) == nil && strings.TrimSpace(label) != "" {
+				out.TopResonantLabels = append(out.TopResonantLabels, strings.TrimSpace(label))
+			}
+		}
+		themeRows.Close()
+	}
+
+	return out, nil
 }
 

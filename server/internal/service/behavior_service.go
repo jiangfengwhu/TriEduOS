@@ -3,7 +3,9 @@ package service
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
@@ -11,13 +13,21 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 )
 
+// ParentEncouragementNotifCooldown throttles repeated notifications when the same parent
+// edits or adds multiple reactions on the same target within a short window.
+const ParentEncouragementNotifCooldown = 10 * time.Minute
+
 // BehaviorService manages classroom behavior point rules, awarding, summaries, and parent notifications.
 type BehaviorService struct {
-	behaviorRepo *repository.BehaviorRepository
-	classRepo    *repository.ClassRepository
-	attRepo      *repository.AttendanceRepository
-	authRepo     *repository.AuthRepository
-	now          func() time.Time
+	behaviorRepo               *repository.BehaviorRepository
+	classRepo                  *repository.ClassRepository
+	attRepo                    *repository.AttendanceRepository
+	authRepo                   *repository.AuthRepository
+	now                        func() time.Time
+	notifMu                    sync.Mutex
+	encouragementNotifLastSent map[string]time.Time
+	encouragementNotifCooldown time.Duration
+	dispatchNotifs             func(ctx context.Context, items []repository.NotificationInput)
 }
 
 func NewBehaviorService(
@@ -27,11 +37,139 @@ func NewBehaviorService(
 	authRepo *repository.AuthRepository,
 ) *BehaviorService {
 	return &BehaviorService{
-		behaviorRepo: behaviorRepo,
-		classRepo:    classRepo,
-		attRepo:      attRepo,
-		authRepo:     authRepo,
-		now:          func() time.Time { return time.Now().UTC() },
+		behaviorRepo:               behaviorRepo,
+		classRepo:                  classRepo,
+		attRepo:                    attRepo,
+		authRepo:                   authRepo,
+		now:                        func() time.Time { return time.Now().UTC() },
+		encouragementNotifLastSent: make(map[string]time.Time),
+		encouragementNotifCooldown: ParentEncouragementNotifCooldown,
+	}
+}
+
+func (s *BehaviorService) currentTime() time.Time {
+	if s != nil && s.now != nil {
+		return s.now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (s *BehaviorService) sendNotifications(ctx context.Context, items []repository.NotificationInput) {
+	if len(items) == 0 {
+		return
+	}
+	if s.dispatchNotifs != nil {
+		s.dispatchNotifs(ctx, items)
+		return
+	}
+	if s.behaviorRepo != nil {
+		repository.DispatchNotifications(ctx, s.behaviorRepo.Pool(), items)
+	}
+}
+
+// shouldDispatchEncouragementNotification enforces per-(parent, student, targetType, targetID)
+// anti-spam throttling so idempotent edits or rapid multi-sticker taps do not flood the student.
+func (s *BehaviorService) shouldDispatchEncouragementNotification(
+	parentID, studentID, targetType, targetID string,
+	now time.Time,
+) bool {
+	cooldown := s.encouragementNotifCooldown
+	if cooldown <= 0 {
+		cooldown = ParentEncouragementNotifCooldown
+	}
+	key := parentID + "|" + studentID + "|" + targetType + "|" + targetID
+	s.notifMu.Lock()
+	defer s.notifMu.Unlock()
+	if s.encouragementNotifLastSent == nil {
+		s.encouragementNotifLastSent = make(map[string]time.Time)
+	}
+	if last, ok := s.encouragementNotifLastSent[key]; ok && now.Sub(last) < cooldown {
+		return false
+	}
+	// Opportunistically prune stale entries to keep memory bounded.
+	if len(s.encouragementNotifLastSent) > 2048 {
+		for k, ts := range s.encouragementNotifLastSent {
+			if now.Sub(ts) >= cooldown {
+				delete(s.encouragementNotifLastSent, k)
+			}
+		}
+	}
+	s.encouragementNotifLastSent[key] = now
+	return true
+}
+
+// BuildParentEncouragementNotification constructs the bilingual student in-app notification
+// when a linked parent sends an encouragement sticker/note.
+func BuildParentEncouragementNotification(
+	parent *auth.AuthUser,
+	studentID, targetType, targetID, reactionType, note string,
+) repository.NotificationInput {
+	parentNameZh := ""
+	parentNameEn := ""
+	schoolID := ""
+	if parent != nil {
+		parentNameZh = strings.TrimSpace(parent.DisplayName)
+		parentNameEn = strings.TrimSpace(parent.DisplayNameEn)
+		schoolID = parent.SchoolID
+	}
+	if parentNameZh == "" {
+		parentNameZh = "家长"
+	}
+	if parentNameEn == "" {
+		if parentNameZh != "家长" {
+			parentNameEn = parentNameZh
+		} else {
+			parentNameEn = "Parent"
+		}
+	}
+
+	stickerZh, stickerEn := "小红花", "Flower"
+	switch reactionType {
+	case "heart":
+		stickerZh, stickerEn = "爱心", "Heart"
+	case "clap":
+		stickerZh, stickerEn = "鼓掌", "Applause"
+	}
+
+	targetZh, targetEn := "课堂闪光点", "classroom highlight"
+	if targetType == "assignment" {
+		targetZh, targetEn = "作业表现", "assignment work"
+	}
+
+	titleZh := fmt.Sprintf("收到来自 %s 的鼓励贴纸（%s）", parentNameZh, stickerZh)
+	titleEn := fmt.Sprintf("New Encouragement from %s (%s)", parentNameEn, stickerEn)
+	bodyZh := fmt.Sprintf("%s 为你的%s送上了「%s」鼓励！", parentNameZh, targetZh, stickerZh)
+	bodyEn := fmt.Sprintf("%s sent you a %s sticker for your %s!", parentNameEn, stickerEn, targetEn)
+
+	trimmedNote := strings.TrimSpace(note)
+	if trimmedNote != "" {
+		runes := []rune(trimmedNote)
+		snippet := trimmedNote
+		if len(runes) > 40 {
+			snippet = string(runes[:40]) + "…"
+		}
+		bodyZh += fmt.Sprintf(" 寄语：「%s」", snippet)
+		bodyEn += fmt.Sprintf(` Note: "%s"`, snippet)
+	}
+
+	tid := strings.TrimSpace(targetID)
+	var targetEntityPtr *string
+	if tid != "" {
+		targetEntityPtr = &tid
+	}
+
+	return repository.NotificationInput{
+		SchoolID:       schoolID,
+		UserID:         studentID,
+		Role:           "student",
+		Category:       "message",
+		Severity:       "info",
+		Title:          titleZh,
+		TitleEn:        titleEn,
+		Body:           bodyZh,
+		BodyEn:         bodyEn,
+		TargetView:     "overview",
+		TargetEntityID: targetEntityPtr,
 	}
 }
 
@@ -57,10 +195,11 @@ type AwardBehaviorInput struct {
 }
 
 type ClassBehaviorSummaryResponse struct {
-	ClassID    string                            `json:"classId"`
-	Rules      []repository.BehaviorRule         `json:"rules"`
-	Students   []repository.StudentBehaviorTotal `json:"students"`
-	RecentLogs []repository.BehaviorLog          `json:"recentLogs"`
+	ClassID            string                                     `json:"classId"`
+	Rules              []repository.BehaviorRule                  `json:"rules"`
+	Students           []repository.StudentBehaviorTotal          `json:"students"`
+	RecentLogs         []repository.BehaviorLog                   `json:"recentLogs"`
+	HomeSchoolLoopback *repository.ClassHomeSchoolLoopbackSummary `json:"homeSchoolLoopback,omitempty"`
 }
 
 type ParentChildBehaviorResponse struct {
@@ -180,11 +319,27 @@ func (s *BehaviorService) GetClassSummary(ctx context.Context, user *auth.AuthUs
 		return nil, err
 	}
 
+	var loopback *repository.ClassHomeSchoolLoopbackSummary
+	if lb, lbErr := s.behaviorRepo.GetClassHomeSchoolLoopbackSummary(
+		ctx,
+		user.SchoolID,
+		classID,
+		s.currentTime().AddDate(0, 0, -7),
+	); lbErr == nil {
+		loopback = lb
+	} else {
+		slog.Default().LogAttrs(ctx, slog.LevelWarn, "class_behavior_home_school_loopback_failed",
+			slog.String("class_id", classID),
+			slog.String("error", lbErr.Error()),
+		)
+	}
+
 	return &ClassBehaviorSummaryResponse{
-		ClassID:    classID,
-		Rules:      rules,
-		Students:   students,
-		RecentLogs: logs,
+		ClassID:            classID,
+		Rules:              rules,
+		Students:           students,
+		RecentLogs:         logs,
+		HomeSchoolLoopback: loopback,
 	}, nil
 }
 
@@ -496,6 +651,7 @@ func (s *BehaviorService) CreateOrUpdateParentEncouragement(
 		return nil, apierror.NotFound("NOT_FOUND", "Target record not found for this student")
 	}
 
+	now := s.currentTime()
 	enc, err := s.behaviorRepo.UpsertParentEncouragement(ctx, repository.ParentEncouragementUpsert{
 		ID:            auth.NewID("enc", 12),
 		SchoolID:      parent.SchoolID,
@@ -505,9 +661,15 @@ func (s *BehaviorService) CreateOrUpdateParentEncouragement(
 		TargetID:      targetID,
 		ReactionType:  reactionType,
 		Note:          note,
-	}, s.now())
+	}, now)
 	if err != nil {
 		return nil, err
+	}
+
+	// Non-blocking, anti-spam throttled in-app notification to the bound student.
+	if s.shouldDispatchEncouragementNotification(parent.ID, studentID, targetType, targetID, now) {
+		notif := BuildParentEncouragementNotification(parent, studentID, targetType, targetID, reactionType, note)
+		s.sendNotifications(ctx, []repository.NotificationInput{notif})
 	}
 
 	allForTarget, err := s.behaviorRepo.ListEncouragementsForTarget(ctx, studentID, targetType, targetID)
