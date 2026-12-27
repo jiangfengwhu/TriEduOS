@@ -2,6 +2,7 @@ package handler
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
@@ -61,14 +62,17 @@ func (h *MistakeHandler) RegisterRoutes(api *gin.RouterGroup) {
 func (h *MistakeHandler) listMistakes(c *gin.Context) {
 	user := h.currentUser(c)
 	dueParam := c.Query("dueOnly")
-	items, err := h.svc.ListMistakes(c.Request.Context(), user, repository.MistakeFilter{
+	page, err := h.svc.ListMistakesPage(c.Request.Context(), user, repository.MistakeFilter{
 		Subject:       c.Query("subject"),
 		MasteryStatus: c.Query("masteryStatus"),
 		Difficulty:    c.Query("difficulty"),
 		Q:             c.Query("q"),
 		DueOnly:       dueParam == "1" || dueParam == "true",
+		Limit:         parsePositiveIntQuery(c, "limit", 0),
+		Offset:        parseNonNegativeIntQuery(c, "offset", 0),
+		Cursor:        strings.TrimSpace(c.Query("cursor")),
 	})
-	h.writeJSON(c, http.StatusOK, gin.H{"mistakes": items}, err)
+	h.writeJSON(c, http.StatusOK, page, err)
 }
 
 func extractRequestTimezone(c *gin.Context) string {
