@@ -5,22 +5,29 @@ import {
   type ComponentRef,
   type ReactNode,
 } from "react";
+import { UiInkFrame } from "../../lib/ink/react/ui-ink-frame";
+import type { UiFrameParams } from "../../lib/ink/recipes/ui-frame-ink";
 import { cn } from "../../lib/utils";
+
+const TABS_LIST_INK_PARAMS: UiFrameParams = { corner: 8, tone: "pencil", subtle: true };
 
 export const Tabs = TabsPrimitive.Root;
 
 export const TabsList = forwardRef<
   ComponentRef<typeof TabsPrimitive.List>,
   ComponentPropsWithoutRef<typeof TabsPrimitive.List>
->(({ className, ...props }, ref) => (
+>(({ className, children, ...props }, ref) => (
   <TabsPrimitive.List
     ref={ref}
     className={cn(
-      "inline-flex items-center gap-1 rounded-[var(--ll-radius-control)] border border-[var(--ll-border)] bg-[var(--ll-paper-2)] p-1 text-[var(--ink-secondary)]",
+      "relative inline-flex items-center gap-1 rounded-[var(--ll-radius-control)] border border-[var(--ll-border)] bg-[var(--ll-paper-2)] p-1 text-[var(--ink-secondary)]",
       className,
     )}
     {...props}
-  />
+  >
+    <UiInkFrame params={TABS_LIST_INK_PARAMS} kind="tabs-list" overlay />
+    {children}
+  </TabsPrimitive.List>
 ));
 TabsList.displayName = TabsPrimitive.List.displayName;
 

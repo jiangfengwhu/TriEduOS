@@ -53,7 +53,27 @@ import {
 } from "../lib/invite-codes";
 import { cn } from "../lib/utils";
 import { useTheme, type AppearanceTheme } from "../theme/context";
-import { Paper, Stamp, type PaperVariant, type StampTone } from "./looseleaf";
+import {
+  Bubble,
+  BubbleContent,
+  Desk,
+  DividerRule,
+  Doodle,
+  FolderTab,
+  Highlight,
+  Marker,
+  MarkerContent,
+  Paper,
+  PeelCorner,
+  PeelCornerPage,
+  PeelCornerUnder,
+  Seal,
+  Stamp,
+  StickyNote,
+  Tape,
+  type PaperVariant,
+  type StampTone,
+} from "./looseleaf";
 import { BlurFade } from "./magicui/BlurFade";
 import { Badge } from "./ui/Badge";
 import { Button } from "./ui/Button";
@@ -631,7 +651,10 @@ export function AuthScreen({
   );
 
   return (
-    <div
+    <Desk
+      as="div"
+      objects={false}
+      lamp={false}
       data-testid="auth-looseleaf-desk"
       className="ll-desk-surface grid min-h-screen w-full grid-cols-1 grid-rows-[auto_1fr] overflow-x-clip text-[var(--ink-primary)] lg:grid-cols-12 lg:grid-rows-1"
     >
@@ -686,6 +709,8 @@ export function AuthScreen({
             </div>
 
             <Stamp
+              inked
+              seed="auth-ai-stamp"
               tone={
                 !aiStatusLoaded
                   ? "ink"
@@ -726,10 +751,19 @@ export function AuthScreen({
           <div className="my-auto py-6">
             <BlurFade delay={0.04} yOffset={6}>
               <h1 className="max-w-lg text-[30px] leading-[1.22] font-bold tracking-tight text-[var(--ll-ink)] xl:text-[34px]">
-                {t.auth.welcomeTitle}
+                <Highlight tone="yellow" seed="auth-hero-hi">
+                  {t.auth.welcomeTitle}
+                </Highlight>
                 <br />
-                <span className="text-[var(--ll-ink-soft)]">
-                  {t.auth.welcomeTitleLine2}
+                <span className="inline-flex items-center gap-2 text-[var(--ll-ink-soft)]">
+                  <span>{t.auth.welcomeTitleLine2}</span>
+                  <Doodle
+                    name="sparkle"
+                    size={22}
+                    accent="hi"
+                    seed="auth-hero-sparkle"
+                    className="inline-block shrink-0"
+                  />
                 </span>
               </h1>
               <p className="mt-3 max-w-md text-sm leading-relaxed text-[var(--ll-ink-soft)]">
@@ -761,247 +795,314 @@ export function AuthScreen({
                   onBlur={() => setIsCarouselPaused(false)}
                   className="relative focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ll-focus)] rounded-[var(--ll-radius-paper)]"
                 >
-                  <Paper
-                    variant={activeSlide.paperVariant}
-                    elevation="slip"
-                    punchedMargin
-                    className="overflow-hidden"
-                  >
-                    {/* Auto-Rotating Role Sheet Body */}
-                    <div
-                      data-testid="auth-role-carousel"
-                      className="relative min-h-[268px] py-5 pr-6 pl-2"
-                    >
-                      <AnimatePresence mode="wait" initial={false}>
-                        <motion.div
-                          key={activeSlide.role}
-                          data-testid={`auth-carousel-slide-${activeSlide.role}`}
-                          initial={shouldReduceMotion ? false : { opacity: 0, y: 6 }}
-                          animate={{ opacity: 1, y: 0 }}
-                          exit={shouldReduceMotion ? undefined : { opacity: 0, y: -6 }}
-                          transition={
-                            shouldReduceMotion
-                              ? { duration: 0 }
-                              : { duration: 0.28, ease: [0.16, 1, 0.3, 1] }
-                          }
-                          className="flex h-full flex-col justify-between gap-4"
+                  <PeelCorner size={30} corner="bottom-right" seed="auth-showcase-peel" className="w-full">
+                    <PeelCornerUnder className="flex items-end justify-end p-2.5">
+                      <Seal
+                        variant="scallop"
+                        mark="star"
+                        tone="marker"
+                        size={34}
+                        decorative
+                        seed="auth-under-seal"
+                      />
+                    </PeelCornerUnder>
+                    <PeelCornerPage className="p-0">
+                      <Paper
+                        variant={activeSlide.paperVariant}
+                        elevation="slip"
+                        punchedMargin
+                        className="overflow-hidden"
+                      >
+                        {/* Auto-Rotating Role Sheet Body */}
+                        <div
+                          data-testid="auth-role-carousel"
+                          className="relative min-h-[252px] py-5 pr-6 pl-2"
                         >
-                          {/* Sheet Header & Stamp KPI */}
-                          <div>
-                            <div className="flex items-start justify-between gap-4">
-                              <div className="flex items-start gap-3">
-                                <div
-                                  className={cn(
-                                    "mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border",
-                                    activeSlide.iconClass,
-                                  )}
-                                >
-                                  <ActiveSlideIcon className="h-5 w-5" />
+                          <AnimatePresence mode="wait" initial={false}>
+                            <motion.div
+                              key={activeSlide.role}
+                              data-testid={`auth-carousel-slide-${activeSlide.role}`}
+                              initial={shouldReduceMotion ? false : { opacity: 0, y: 6 }}
+                              animate={{ opacity: 1, y: 0 }}
+                              exit={shouldReduceMotion ? undefined : { opacity: 0, y: -6 }}
+                              transition={
+                                shouldReduceMotion
+                                  ? { duration: 0 }
+                                  : { duration: 0.28, ease: [0.16, 1, 0.3, 1] }
+                              }
+                              className="flex h-full flex-col justify-between gap-4"
+                            >
+                              {/* Sheet Header & Stamp KPI */}
+                              <div>
+                                <div className="flex items-start justify-between gap-4">
+                                  <div className="flex items-start gap-3">
+                                    <div
+                                      className={cn(
+                                        "mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border",
+                                        activeSlide.iconClass,
+                                      )}
+                                    >
+                                      <ActiveSlideIcon className="h-5 w-5" />
+                                    </div>
+                                    <div className="min-w-0">
+                                      <h2 className="text-[16px] leading-snug font-bold tracking-tight text-[var(--ll-ink)]">
+                                        {activeSlide.title}
+                                      </h2>
+                                      <div className="mt-1.5 flex items-center gap-2">
+                                        <Stamp
+                                          inked
+                                          seed={`auth-slide-stamp-${activeSlide.role}`}
+                                          tone={activeSlide.stampTone}
+                                        >
+                                          {activeSlide.tag}
+                                        </Stamp>
+                                      </div>
+                                    </div>
+                                  </div>
+                                  <div className="flex shrink-0 items-center gap-2">
+                                    <span
+                                      className={cn(
+                                        "text-[18px] font-bold tabular-nums",
+                                        activeSlide.kpiClass,
+                                      )}
+                                    >
+                                      {activeSlide.kpi}
+                                    </span>
+                                    <Seal
+                                      variant="wax"
+                                      mark="check"
+                                      tone={
+                                        activeSlide.role === "teacher"
+                                          ? "sky"
+                                          : activeSlide.role === "student"
+                                            ? "green"
+                                            : "marker"
+                                      }
+                                      size={34}
+                                      decorative
+                                      seed={`auth-kpi-seal-${activeSlide.role}`}
+                                    />
+                                  </div>
                                 </div>
-                                <div className="min-w-0">
-                                  <h2 className="text-[16px] leading-snug font-bold tracking-tight text-[var(--ll-ink)]">
-                                    {activeSlide.title}
-                                  </h2>
-                                  <div className="mt-1.5 flex items-center gap-2">
-                                    <Stamp tone={activeSlide.stampTone}>
-                                      {activeSlide.tag}
-                                    </Stamp>
+
+                                <p className="mt-3.5 text-sm leading-relaxed text-[var(--ll-ink-soft)]">
+                                  {activeSlide.detail}
+                                </p>
+                              </div>
+
+                              {/* Paper Slip Visual Band */}
+                              <div className="flex h-[74px] flex-col justify-between rounded-lg border border-[var(--ll-border)] bg-[var(--ll-paper-elevated)]/90 px-4 py-2.5 shadow-[var(--ll-shadow-card)]">
+                                <div className="flex items-center justify-between gap-3">
+                                  <span className="truncate text-xs font-semibold text-[var(--ll-ink)]">
+                                    {activeSlide.visualHeading}
+                                  </span>
+                                  <span className="shrink-0 text-xs text-[var(--ll-ink-muted)] tabular-nums">
+                                    {activeSlide.metricLabel}
+                                  </span>
+                                </div>
+
+                                {activeSlide.role === "teacher" && (
+                                  <div className="flex items-center gap-2">
+                                    <div className="h-2 flex-1 overflow-hidden rounded-full bg-[var(--ll-paper-2)]">
+                                      <div className="h-full w-[86%] rounded-full bg-[var(--ll-pen)]" />
+                                    </div>
+                                    <div className="h-2 w-20 overflow-hidden rounded-full bg-[var(--ll-paper-2)]">
+                                      <div className="h-full w-[72%] rounded-full bg-[var(--ll-pen)]/75" />
+                                    </div>
+                                    <div className="h-2 w-14 overflow-hidden rounded-full bg-[var(--ll-paper-2)]">
+                                      <div className="h-full w-[94%] rounded-full bg-[var(--ll-stamp-green)]" />
+                                    </div>
+                                  </div>
+                                )}
+
+                                {activeSlide.role === "student" && (
+                                  <div className="flex items-center justify-between gap-3">
+                                    <svg
+                                      viewBox="0 0 220 26"
+                                      fill="none"
+                                      aria-hidden="true"
+                                      className="h-6 w-full text-[var(--ll-stamp-green)]"
+                                    >
+                                      <path
+                                        d="M12 19 L52 7 L96 15 L142 6 L184 14 L208 8 M52 7 L78 21 L142 6"
+                                        stroke="currentColor"
+                                        strokeOpacity="0.4"
+                                        strokeWidth="1.4"
+                                      />
+                                      <circle cx="12" cy="19" r="2.5" fill="currentColor" fillOpacity="0.7" />
+                                      <circle cx="52" cy="7" r="3" fill="currentColor" />
+                                      <circle cx="78" cy="21" r="2.2" fill="currentColor" fillOpacity="0.5" />
+                                      <circle cx="96" cy="15" r="2.6" fill="currentColor" fillOpacity="0.85" />
+                                      <circle cx="142" cy="6" r="3" fill="currentColor" />
+                                      <circle cx="184" cy="14" r="2.5" fill="currentColor" fillOpacity="0.8" />
+                                      <circle cx="208" cy="8" r="2.4" fill="currentColor" fillOpacity="0.7" />
+                                    </svg>
+                                  </div>
+                                )}
+
+                                {activeSlide.role === "parent" && (
+                                  <div className="flex items-end justify-between gap-4">
+                                    <svg
+                                      viewBox="0 0 180 26"
+                                      fill="none"
+                                      aria-hidden="true"
+                                      className="h-6 flex-1 text-[var(--ll-accent)]"
+                                    >
+                                      <path
+                                        d="M4 21 C 32 19, 46 16, 74 14 C 102 12, 126 9, 176 5"
+                                        stroke="currentColor"
+                                        strokeWidth="1.8"
+                                        strokeLinecap="round"
+                                      />
+                                      <circle cx="74" cy="14" r="2.4" fill="currentColor" fillOpacity="0.75" />
+                                      <circle cx="128" cy="9" r="2.4" fill="currentColor" fillOpacity="0.88" />
+                                      <circle cx="176" cy="5" r="3" fill="currentColor" />
+                                    </svg>
+                                    <div className="flex h-5 shrink-0 items-end gap-1" aria-hidden="true">
+                                      <span className="h-2 w-1.5 rounded-xs bg-[var(--ll-accent)]/35" />
+                                      <span className="h-3 w-1.5 rounded-xs bg-[var(--ll-accent)]/50" />
+                                      <span className="h-3.5 w-1.5 rounded-xs bg-[var(--ll-accent)]/65" />
+                                      <span className="h-4 w-1.5 rounded-xs bg-[var(--ll-accent)]/80" />
+                                      <span className="h-5 w-1.5 rounded-xs bg-[var(--ll-accent)]" />
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+
+                              {/* Two-Column Index Card Metric Tiles */}
+                              <div className="grid grid-cols-2 gap-3">
+                                <div className="rounded-lg border border-[var(--ll-border)] bg-[var(--ll-paper-index)]/95 px-3.5 py-2.5">
+                                  <div className="text-xs text-[var(--ll-ink-muted)]">
+                                    {activeSlide.stat1Label}
+                                  </div>
+                                  <div className="mt-0.5 text-sm font-bold text-[var(--ll-ink)] tabular-nums">
+                                    {activeSlide.stat1Value}
+                                  </div>
+                                </div>
+                                <div className="rounded-lg border border-[var(--ll-border)] bg-[var(--ll-paper-index)]/95 px-3.5 py-2.5">
+                                  <div className="text-xs text-[var(--ll-ink-muted)]">
+                                    {activeSlide.stat2Label}
+                                  </div>
+                                  <div className="mt-0.5 text-sm font-bold text-[var(--ll-ink)] tabular-nums">
+                                    {activeSlide.stat2Value}
                                   </div>
                                 </div>
                               </div>
-                              <span
-                                className={cn(
-                                  "shrink-0 text-[18px] font-bold tabular-nums",
-                                  activeSlide.kpiClass,
-                                )}
-                              >
-                                {activeSlide.kpi}
-                              </span>
-                            </div>
+                            </motion.div>
+                          </AnimatePresence>
+                        </div>
 
-                            <p className="mt-3.5 text-sm leading-relaxed text-[var(--ll-ink-soft)]">
-                              {activeSlide.detail}
-                            </p>
-                          </div>
-
-                          {/* Paper Slip Visual Band */}
-                          <div className="flex h-[78px] flex-col justify-between rounded-lg border border-[var(--ll-border)] bg-[var(--ll-paper-elevated)]/90 px-4 py-3 shadow-[var(--ll-shadow-card)]">
-                            <div className="flex items-center justify-between gap-3">
-                              <span className="truncate text-xs font-semibold text-[var(--ll-ink)]">
-                                {activeSlide.visualHeading}
-                              </span>
-                              <span className="shrink-0 text-xs text-[var(--ll-ink-muted)] tabular-nums">
-                                {activeSlide.metricLabel}
-                              </span>
-                            </div>
-
-                            {activeSlide.role === "teacher" && (
-                              <div className="flex items-center gap-2">
-                                <div className="h-2 flex-1 overflow-hidden rounded-full bg-[var(--ll-paper-2)]">
-                                  <div className="h-full w-[86%] rounded-full bg-[var(--ll-pen)]" />
-                                </div>
-                                <div className="h-2 w-20 overflow-hidden rounded-full bg-[var(--ll-paper-2)]">
-                                  <div className="h-full w-[72%] rounded-full bg-[var(--ll-pen)]/75" />
-                                </div>
-                                <div className="h-2 w-14 overflow-hidden rounded-full bg-[var(--ll-paper-2)]">
-                                  <div className="h-full w-[94%] rounded-full bg-[var(--ll-stamp-green)]" />
-                                </div>
-                              </div>
-                            )}
-
-                            {activeSlide.role === "student" && (
-                              <div className="flex items-center justify-between gap-3">
-                                <svg
-                                  viewBox="0 0 220 26"
-                                  fill="none"
-                                  aria-hidden="true"
-                                  className="h-6 w-full text-[var(--ll-stamp-green)]"
+                        {/* Bottom Binder FolderTab Switcher & Progress Rule */}
+                        <div className="border-t border-[var(--ll-border)] bg-[var(--ll-paper-pad)]/80 py-3 pr-6 pl-2">
+                          <div className="grid grid-cols-3 gap-3" role="tablist" aria-label={t.auth.carouselAriaLabel}>
+                            {showcaseSlides.map((slide, idx) => {
+                              const isActive = idx === activeSlideIndex;
+                              const isCompleted = idx < activeSlideIndex;
+                              return (
+                                <FolderTab
+                                  key={slide.role}
+                                  role="tab"
+                                  active={isActive}
+                                  aria-selected={isActive}
+                                  inked
+                                  seed={`auth-folder-tab-${slide.role}`}
+                                  onClick={() => setActiveSlideIndex(idx)}
+                                  className="group flex-col items-stretch gap-1.5 px-2.5 py-1.5 text-left"
                                 >
-                                  <path
-                                    d="M12 19 L52 7 L96 15 L142 6 L184 14 L208 8 M52 7 L78 21 L142 6"
-                                    stroke="currentColor"
-                                    strokeOpacity="0.4"
-                                    strokeWidth="1.4"
-                                  />
-                                  <circle cx="12" cy="19" r="2.5" fill="currentColor" fillOpacity="0.7" />
-                                  <circle cx="52" cy="7" r="3" fill="currentColor" />
-                                  <circle cx="78" cy="21" r="2.2" fill="currentColor" fillOpacity="0.5" />
-                                  <circle cx="96" cy="15" r="2.6" fill="currentColor" fillOpacity="0.85" />
-                                  <circle cx="142" cy="6" r="3" fill="currentColor" />
-                                  <circle cx="184" cy="14" r="2.5" fill="currentColor" fillOpacity="0.8" />
-                                  <circle cx="208" cy="8" r="2.4" fill="currentColor" fillOpacity="0.7" />
-                                </svg>
-                              </div>
-                            )}
-
-                            {activeSlide.role === "parent" && (
-                              <div className="flex items-end justify-between gap-4">
-                                <svg
-                                  viewBox="0 0 180 26"
-                                  fill="none"
-                                  aria-hidden="true"
-                                  className="h-6 flex-1 text-[var(--ll-accent)]"
-                                >
-                                  <path
-                                    d="M4 21 C 32 19, 46 16, 74 14 C 102 12, 126 9, 176 5"
-                                    stroke="currentColor"
-                                    strokeWidth="1.8"
-                                    strokeLinecap="round"
-                                  />
-                                  <circle cx="74" cy="14" r="2.4" fill="currentColor" fillOpacity="0.75" />
-                                  <circle cx="128" cy="9" r="2.4" fill="currentColor" fillOpacity="0.88" />
-                                  <circle cx="176" cy="5" r="3" fill="currentColor" />
-                                </svg>
-                                <div className="flex h-5 shrink-0 items-end gap-1" aria-hidden="true">
-                                  <span className="h-2 w-1.5 rounded-xs bg-[var(--ll-accent)]/35" />
-                                  <span className="h-3 w-1.5 rounded-xs bg-[var(--ll-accent)]/50" />
-                                  <span className="h-3.5 w-1.5 rounded-xs bg-[var(--ll-accent)]/65" />
-                                  <span className="h-4 w-1.5 rounded-xs bg-[var(--ll-accent)]/80" />
-                                  <span className="h-5 w-1.5 rounded-xs bg-[var(--ll-accent)]" />
-                                </div>
-                              </div>
-                            )}
-                          </div>
-
-                          {/* Two-Column Index Card Metric Tiles */}
-                          <div className="grid grid-cols-2 gap-3">
-                            <div className="rounded-lg border border-[var(--ll-border)] bg-[var(--ll-paper-index)]/95 px-3.5 py-2.5">
-                              <div className="text-xs text-[var(--ll-ink-muted)]">
-                                {activeSlide.stat1Label}
-                              </div>
-                              <div className="mt-0.5 text-sm font-bold text-[var(--ll-ink)] tabular-nums">
-                                {activeSlide.stat1Value}
-                              </div>
-                            </div>
-                            <div className="rounded-lg border border-[var(--ll-border)] bg-[var(--ll-paper-index)]/95 px-3.5 py-2.5">
-                              <div className="text-xs text-[var(--ll-ink-muted)]">
-                                {activeSlide.stat2Label}
-                              </div>
-                              <div className="mt-0.5 text-sm font-bold text-[var(--ll-ink)] tabular-nums">
-                                {activeSlide.stat2Value}
-                              </div>
-                            </div>
-                          </div>
-                        </motion.div>
-                      </AnimatePresence>
-                    </div>
-
-                    {/* Bottom Binder Tab Switcher & Progress Rule */}
-                    <div className="border-t border-[var(--ll-border)] bg-[var(--ll-paper-pad)]/80 py-3.5 pr-6 pl-2">
-                      <div className="grid grid-cols-3 gap-4" role="tablist" aria-label={t.auth.carouselAriaLabel}>
-                        {showcaseSlides.map((slide, idx) => {
-                          const isActive = idx === activeSlideIndex;
-                          const isCompleted = idx < activeSlideIndex;
-                          return (
-                            <button
-                              key={slide.role}
-                              type="button"
-                              role="tab"
-                              aria-selected={isActive}
-                              onClick={() => setActiveSlideIndex(idx)}
-                              className="group cursor-pointer space-y-2 rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ll-focus)]"
-                            >
-                              <div className="flex items-center justify-between gap-2 text-xs">
-                                <span
-                                  className={cn(
-                                    "truncate transition-colors duration-200",
-                                    isActive
-                                      ? "font-bold text-[var(--ll-ink)]"
-                                      : "font-medium text-[var(--ll-ink-muted)] group-hover:text-[var(--ll-ink)]",
-                                  )}
-                                >
-                                  {t.roles[slide.role]}
-                                </span>
-                                {isActive && isCarouselPaused && !shouldReduceMotion && (
-                                  <span className="shrink-0 text-xs text-[var(--ll-ink-muted)]">
-                                    {t.auth.carouselPausedLabel}
-                                  </span>
-                                )}
-                              </div>
-                              <div className="h-[3px] w-full overflow-hidden rounded-full bg-[var(--ll-border)]">
-                                {isActive ? (
-                                  <div
-                                    key={`progress-${activeSlideIndex}`}
-                                    style={carouselDurationStyle}
-                                    data-paused={isCarouselPaused || shouldReduceMotion ? "true" : "false"}
-                                    className={cn(
-                                      "auth-carousel-progress-fill h-full w-full rounded-full",
-                                      slide.progressBarClass,
+                                  <div className="flex w-full items-center justify-between gap-1.5 text-xs">
+                                    <span
+                                      className={cn(
+                                        "truncate transition-colors duration-200",
+                                        isActive
+                                          ? "font-bold text-[var(--ll-ink)]"
+                                          : "font-medium text-[var(--ll-ink-muted)] group-hover:text-[var(--ll-ink)]",
+                                      )}
+                                    >
+                                      {t.roles[slide.role]}
+                                    </span>
+                                    {isActive && isCarouselPaused && !shouldReduceMotion && (
+                                      <span className="shrink-0 text-xs text-[var(--ll-ink-muted)]">
+                                        {t.auth.carouselPausedLabel}
+                                      </span>
                                     )}
-                                  />
-                                ) : (
-                                  <div
-                                    className={cn(
-                                      "h-full rounded-full transition-[width] duration-300",
-                                      isCompleted ? "w-full bg-[var(--ll-border-strong)]" : "w-0",
+                                  </div>
+                                  <div className="h-[3px] w-full overflow-hidden rounded-full bg-[var(--ll-border)]">
+                                    {isActive ? (
+                                      <div
+                                        key={`progress-${activeSlideIndex}`}
+                                        style={carouselDurationStyle}
+                                        data-paused={isCarouselPaused || shouldReduceMotion ? "true" : "false"}
+                                        className={cn(
+                                          "auth-carousel-progress-fill h-full w-full rounded-full",
+                                          slide.progressBarClass,
+                                        )}
+                                      />
+                                    ) : (
+                                      <div
+                                        className={cn(
+                                          "h-full rounded-full transition-[width] duration-300",
+                                          isCompleted ? "w-full bg-[var(--ll-border-strong)]" : "w-0",
+                                        )}
+                                      />
                                     )}
-                                  />
-                                )}
-                              </div>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  </Paper>
+                                  </div>
+                                </FolderTab>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </Paper>
+                    </PeelCornerPage>
+                  </PeelCorner>
                 </section>
+
+                {/* Tactile Looseleaf StickyNote & Speech Bubble Desk Strip */}
+                <div className="mt-5 grid grid-cols-12 items-center gap-3">
+                  <div className="col-span-5">
+                    <StickyNote
+                      color="yellow"
+                      tape
+                      seed="auth-desk-sticky"
+                      title={activeSlide.tag}
+                      className="px-3.5 py-2.5 pt-4 text-xs leading-snug"
+                    >
+                      <span className="line-clamp-2 text-[var(--ll-ink-soft)]">
+                        {activeSlide.visualHeading} · {activeSlide.kpi}
+                      </span>
+                    </StickyNote>
+                  </div>
+                  <div className="col-span-7 flex justify-end">
+                    <Bubble variant="secondary" shape="cloud" align="start" className="max-w-full">
+                      <BubbleContent className="px-3.5 py-2 text-xs leading-relaxed text-[var(--ll-ink)]">
+                        {activeSlide.stat1Label}：{activeSlide.stat1Value} · {activeSlide.stat2Label}：{activeSlide.stat2Value}
+                      </BubbleContent>
+                    </Bubble>
+                  </div>
+                </div>
               </div>
             </BlurFade>
           </div>
 
-          {/* Bottom Value Pillars */}
-          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-[var(--ll-border)] pt-4 text-xs font-medium text-[var(--ll-ink-soft)]">
-            <div className="inline-flex items-center gap-2">
-              <BookOpen className="h-4 w-4 text-[var(--ll-pen)]" />
-              <span>{t.brand.highlightTeacher}</span>
-            </div>
-            <div className="inline-flex items-center gap-2">
-              <Lightbulb className="h-4 w-4 text-[var(--ll-stamp-green)]" />
-              <span>{t.brand.highlightStudent}</span>
-            </div>
-            <div className="inline-flex items-center gap-2">
-              <BarChart3 className="h-4 w-4 text-[var(--ll-accent)]" />
-              <span>{t.brand.highlightParent}</span>
+          {/* Bottom Value Pillars with Looseleaf Marker Rule */}
+          <div className="space-y-3">
+            <Marker variant="separator" rule="line" seed="auth-pillars-marker">
+              <MarkerContent className="text-xs text-[var(--ll-ink-muted)]">
+                {t.brand.name}
+              </MarkerContent>
+            </Marker>
+            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-xs font-medium text-[var(--ll-ink-soft)]">
+              <div className="inline-flex items-center gap-2">
+                <BookOpen className="h-4 w-4 text-[var(--ll-pen)]" />
+                <span>{t.brand.highlightTeacher}</span>
+              </div>
+              <div className="inline-flex items-center gap-2">
+                <Lightbulb className="h-4 w-4 text-[var(--ll-stamp-green)]" />
+                <span>{t.brand.highlightStudent}</span>
+              </div>
+              <div className="inline-flex items-center gap-2">
+                <BarChart3 className="h-4 w-4 text-[var(--ll-accent)]" />
+                <span>{t.brand.highlightParent}</span>
+              </div>
             </div>
           </div>
         </div>
@@ -1018,11 +1119,21 @@ export function AuthScreen({
 
         <div className="mx-auto flex w-full max-w-[430px] flex-1 flex-col justify-center py-2 sm:py-4">
           <BlurFade delay={0.05} yOffset={8}>
-            <div
+            <Paper
+              variant="plain"
+              elevation="slip"
               data-testid="auth-sign-in-slip"
-              className="ll-paper-slip overflow-hidden rounded-[var(--ll-radius-paper)]"
+              className="ll-paper-slip relative rounded-[var(--ll-radius-paper)]"
             >
-              <div aria-hidden="true" className="h-1.5 w-full bg-[var(--role-primary)]" />
+              <Tape
+                kind="masking"
+                length={68}
+                height={18}
+                angle={-2}
+                seed="auth-signin-slip-tape"
+                className="pointer-events-none absolute -top-2.5 left-1/2 z-[var(--ll-z-prop)] -ml-8.5 calm:hidden"
+              />
+              <div aria-hidden="true" className="h-1.5 w-full rounded-t-[var(--ll-radius-paper)] bg-[var(--role-primary)]" />
               <div className="p-5 sm:p-7">
               {deepLinkLock.kind && deepLinkLock.code && (
                 <div
@@ -1545,8 +1656,9 @@ export function AuthScreen({
                   {sandboxTourEnabled && (
                     <div
                       data-testid="auth-sandbox-tour-section"
-                      className="mt-5 border-t border-[var(--surface-border)] pt-4"
+                      className="mt-5 pt-2"
                     >
+                      <DividerRule dashed seed="auth-sandbox-rule" className="mb-3" />
                       <div className="mb-1.5 flex items-center justify-between gap-2">
                         <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[var(--ink-primary)]">
                           <Sparkles className="h-3.5 w-3.5 text-[var(--role-primary)]" />
@@ -1932,13 +2044,13 @@ export function AuthScreen({
                 </div>
               )}
               </div>
-            </div>
+            </Paper>
           </BlurFade>
         </div>
 
         {/* Subtle Spacer for Visual Balance on Desktop */}
         <div className="hidden h-4 lg:block" aria-hidden="true" />
       </main>
-    </div>
+    </Desk>
   );
 }

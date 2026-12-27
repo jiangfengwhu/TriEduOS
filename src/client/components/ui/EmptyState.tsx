@@ -1,4 +1,8 @@
 import type { ReactNode } from "react";
+import { UiInkFrame } from "../../lib/ink/react/ui-ink-frame";
+import type { UiFrameParams } from "../../lib/ink/recipes/ui-frame-ink";
+
+const EMPTY_INK_PARAMS: UiFrameParams = { corner: 12, tone: "pencil", subtle: true };
 
 export type EmptyStateIllustration =
   | "assignments"
@@ -293,10 +297,11 @@ export function EmptyState({
 }: EmptyStateProps) {
   return (
     <div
-      className={`k12-content-enter flex flex-col items-center justify-center rounded-[var(--ll-radius-paper)] border border-[var(--ll-border)] bg-[var(--ll-paper-note)]/85 text-center shadow-[var(--ll-shadow-card)] ${
+      className={`k12-content-enter relative flex flex-col items-center justify-center rounded-[var(--ll-radius-paper)] border border-[var(--ll-border)] bg-[var(--ll-paper-note)]/85 text-center shadow-[var(--ll-shadow-card)] ${
         compact ? "gap-2 px-4 py-5" : "gap-2.5 px-6 py-8"
       } ${className}`.trim()}
     >
+      <UiInkFrame params={EMPTY_INK_PARAMS} kind="empty" overlay />
       <IllustrationSvg type={illustration} compact={compact} />
       <div className="max-w-xs space-y-1">
         <p

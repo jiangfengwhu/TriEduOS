@@ -1,9 +1,13 @@
 import { cva, type VariantProps } from "class-variance-authority";
 import type { HTMLAttributes } from "react";
+import { UiInkFrame } from "../../lib/ink/react/ui-ink-frame";
+import type { UiFrameParams } from "../../lib/ink/recipes/ui-frame-ink";
 import { cn } from "../../lib/utils";
 
+const BADGE_INK_PARAMS: UiFrameParams = { corner: 6, tone: "pencil", subtle: true };
+
 export const badgeVariants = cva(
-  "inline-flex items-center gap-1.5 rounded-md border px-2.5 py-0.5 text-xs font-semibold whitespace-nowrap tabular-nums transition-colors",
+  "relative inline-flex items-center gap-1.5 rounded-md border px-2.5 py-0.5 text-xs font-semibold whitespace-nowrap tabular-nums transition-colors",
   {
     variants: {
       variant: {
@@ -31,8 +35,16 @@ export const badgeVariants = cva(
 
 export interface BadgeProps
   extends HTMLAttributes<HTMLSpanElement>,
-    VariantProps<typeof badgeVariants> {}
+    VariantProps<typeof badgeVariants> {
+  inked?: boolean;
+}
 
-export function Badge({ className, variant, ...props }: BadgeProps) {
-  return <span className={cn(badgeVariants({ variant }), className)} {...props} />;
+export function Badge({ className, variant, inked, children, ...props }: BadgeProps) {
+  const showInk = inked ?? variant === "stamp";
+  return (
+    <span className={cn(badgeVariants({ variant }), className)} {...props}>
+      {showInk && <UiInkFrame params={BADGE_INK_PARAMS} kind="badge" overlay />}
+      {children}
+    </span>
+  );
 }

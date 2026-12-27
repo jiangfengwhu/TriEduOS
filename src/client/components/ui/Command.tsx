@@ -7,21 +7,28 @@ import {
   type HTMLAttributes,
   type ReactNode,
 } from "react";
+import { UiInkFrame } from "../../lib/ink/react/ui-ink-frame";
+import type { UiFrameParams } from "../../lib/ink/recipes/ui-frame-ink";
 import { cn } from "../../lib/utils";
 import { Dialog } from "./Dialog";
+
+const COMMAND_INK_PARAMS: UiFrameParams = { corner: 12, tone: "pencil", subtle: true };
 
 export const Command = forwardRef<
   ComponentRef<typeof CommandPrimitive>,
   ComponentPropsWithoutRef<typeof CommandPrimitive>
->(({ className, ...props }, ref) => (
+>(({ className, children, ...props }, ref) => (
   <CommandPrimitive
     ref={ref}
     className={cn(
-      "flex h-full w-full flex-col overflow-hidden rounded-2xl bg-[var(--surface-elevated)] text-[var(--ink-primary)]",
+      "relative flex h-full w-full flex-col overflow-hidden rounded-2xl bg-[var(--surface-elevated)] text-[var(--ink-primary)]",
       className,
     )}
     {...props}
-  />
+  >
+    <UiInkFrame params={COMMAND_INK_PARAMS} kind="command" overlay />
+    {children}
+  </CommandPrimitive>
 ));
 Command.displayName = "Command";
 

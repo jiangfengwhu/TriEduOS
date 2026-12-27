@@ -8,6 +8,17 @@
   --font-display:
     system-ui, -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
     "Microsoft YaHei", "Noto Sans SC", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+  --font-hand:
+    "Kaiti SC", "STKaiti", "KaiTi", "PingFang SC", "Hiragino Sans GB",
+    "Noto Sans SC", "Bradley Hand", "Segoe Print", system-ui, sans-serif;
+  --font-script:
+    "Kaiti SC", "STKaiti", "KaiTi", "PingFang SC", "Noto Serif SC",
+    "Bradley Hand", Georgia, serif;
+  --font-type:
+    "SF Mono", "JetBrains Mono", ui-monospace, Menlo, "PingFang SC",
+    "Noto Sans SC", monospace;
+  --font-mono:
+    ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
 
   /* CJK-Latin Mixed Typography Scale Tokens (--text-caption: 12px is the site-wide hard floor) */
   --text-display: 2rem;

@@ -2,10 +2,15 @@ import { Slot } from "@radix-ui/react-slot";
 import { cva, type VariantProps } from "class-variance-authority";
 import { Loader2 } from "lucide-react";
 import { forwardRef, type ButtonHTMLAttributes } from "react";
+import { UiInkFrame } from "../../lib/ink/react/ui-ink-frame";
+import type { UiFrameParams } from "../../lib/ink/recipes/ui-frame-ink";
 import { cn } from "../../lib/utils";
 
+const BUTTON_INK_PARAMS: UiFrameParams = { corner: 8, tone: "pencil", subtle: true };
+const BUTTON_PRIMARY_INK_PARAMS: UiFrameParams = { corner: 8, tone: "ink", subtle: true };
+
 export const buttonVariants = cva(
-  "ll-pressable inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-[var(--ll-radius-control)] text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ll-focus)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface-canvas)] disabled:pointer-events-none disabled:opacity-55 [&_svg]:pointer-events-none [&_svg]:shrink-0 cursor-pointer",
+  "ll-pressable relative inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-[var(--ll-radius-control)] text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ll-focus)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface-canvas)] disabled:pointer-events-none disabled:opacity-55 [&_svg]:pointer-events-none [&_svg]:shrink-0 cursor-pointer",
   {
     variants: {
       variant: {
@@ -43,11 +48,29 @@ export interface ButtonProps
     VariantProps<typeof buttonVariants> {
   asChild?: boolean;
   loading?: boolean;
+  inked?: boolean;
 }
 
 export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
-  ({ className, variant, size, asChild = false, loading = false, disabled, children, ...props }, ref) => {
+  (
+    {
+      className,
+      variant,
+      size,
+      asChild = false,
+      loading = false,
+      inked,
+      disabled,
+      children,
+      ...props
+    },
+    ref,
+  ) => {
     const Comp = asChild ? Slot : "button";
+    const showInk =
+      !asChild &&
+      (inked ?? (variant === "outline" || variant === "secondary" || variant === "default" || variant === undefined));
+
     return (
       <Comp
         ref={ref}
@@ -60,6 +83,12 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
           children
         ) : (
           <>
+            {showInk && (
+              <UiInkFrame params={variant === "default" || variant === undefined ? BUTTON_PRIMARY_INK_PARAMS : BUTTON_INK_PARAMS}
+                kind="button"
+                overlay
+              />
+            )}
             {loading && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
             {children}
           </>

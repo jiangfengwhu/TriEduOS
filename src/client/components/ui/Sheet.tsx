@@ -1,7 +1,11 @@
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { useEffect, useState, type HTMLAttributes, type ReactNode } from "react";
 import { Drawer as VaulDrawer } from "vaul";
+import { UiInkFrame } from "../../lib/ink/react/ui-ink-frame";
+import type { UiFrameParams } from "../../lib/ink/recipes/ui-frame-ink";
 import { cn } from "../../lib/utils";
+
+const SHEET_INK_PARAMS: UiFrameParams = { corner: 4, tone: "pencil", subtle: true };
 
 export type SheetSide = "right" | "left";
 
@@ -254,11 +258,12 @@ export function Sheet({
               }
             }}
             className={cn(
-              "pointer-events-auto motion-reduce:animate-none",
+              "pointer-events-auto relative motion-reduce:animate-none",
               sideMotionClass,
               panelClassName ?? defaultDesktopPanelClass,
             )}
           >
+            <UiInkFrame params={SHEET_INK_PARAMS} kind="sheet-panel" overlay />
             {children}
           </DialogPrimitive.Content>
         </div>
