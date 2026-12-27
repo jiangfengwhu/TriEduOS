@@ -52,7 +52,7 @@ func TestMultiAccount_PostgresIntegration_TenantRoleIsolationAndRevocation(t *te
 	}
 
 	// 1. Seed Teacher in default school (sch_triedu_01) and log in (public teacher registration is disabled)
-	env.seedUserWithCredentials("", "multi.teacher@trieduos.edu", "TeacherPass123!", "陈老师", "Ms. Chen", "teacher", "zh-CN")
+	env.seedUserWithCredentials(auth.DefaultSchoolID, "multi.teacher@trieduos.edu", "TeacherPass123!", "陈老师", "Ms. Chen", "teacher", "zh-CN")
 	rec := doJSON(http.MethodPost, "/api/auth/login", map[string]string{
 		"email":    "multi.teacher@trieduos.edu",
 		"password": "TeacherPass123!",
