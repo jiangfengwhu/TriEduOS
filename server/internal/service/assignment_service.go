@@ -714,7 +714,7 @@ func (s *AssignmentService) ListClassAssignments(ctx context.Context, user *auth
 		records = filtered
 	}
 
-	// If student, fetch their submission statuses for accurate answerKey stripping
+	// If student, fetch their submission statuses & grade release statuses for accurate answerKey stripping
 	subStatusByAsg := make(map[string]string)
 	if user.Role == "student" && len(records) > 0 {
 		ids := make([]string, len(records))
@@ -723,14 +723,18 @@ func (s *AssignmentService) ListClassAssignments(ctx context.Context, user *auth
 		}
 		sRows, err := s.repo.Pool().Query(
 			ctx,
-			`SELECT assignment_id, status FROM submissions WHERE student_user_id = $1 AND assignment_id = ANY($2)`,
+			`SELECT assignment_id, status, COALESCE(grade_release_status, 'released'), COALESCE(is_late, FALSE)
+			 FROM submissions
+			 WHERE student_user_id = $1 AND assignment_id = ANY($2)`,
 			user.ID, ids,
 		)
 		if err == nil {
 			for sRows.Next() {
-				var aid, st string
-				if sRows.Scan(&aid, &st) == nil {
-					subStatusByAsg[aid] = st
+				var aid, st, relSt string
+				var isLate bool
+				if sRows.Scan(&aid, &st, &relSt, &isLate) == nil {
+					effectiveSt, _ := EffectiveStatusForStudentOrParent(st, relSt, isLate)
+					subStatusByAsg[aid] = effectiveSt
 				}
 			}
 			sRows.Close()
@@ -2660,6 +2664,8 @@ type gradebookAssignmentCol struct {
 	MaxScore           int              `json:"maxScore"`
 	DueAt              string           `json:"dueAt"`
 	Status             string           `json:"status"`
+	GradeReleasePolicy string           `json:"gradeReleasePolicy"`
+	DraftGradedCount   int              `json:"draftGradedCount"`
 	TextbookID         *string          `json:"textbookId,omitempty"`
 	ChapterID          *string          `json:"chapterId,omitempty"`
 	AverageScore       *float64         `json:"averageScore"`
@@ -2722,6 +2728,7 @@ func computeGradebookTargetedMatrixWithRules(
 		a := &asgList[i]
 		scoreSum := 0.0
 		gradedCnt := 0
+		draftGradedCnt := 0
 		subCnt := 0
 		excusedCnt := 0
 		targetCnt := 0
@@ -2747,6 +2754,9 @@ func computeGradebookTargetedMatrixWithRules(
 				if c.Status == "submitted" || c.Status == "graded" || c.Status == "late" {
 					subCnt++
 				}
+				if c.Status == "graded" && (c.IsDraftGrade || !IsSubmissionGradeReleased(c.GradeReleaseStatus)) {
+					draftGradedCnt++
+				}
 				// 未放分草稿成绩严禁计入成绩册汇总统计
 				if c.Score != nil && !c.IsDraftGrade && IsSubmissionGradeReleased(c.GradeReleaseStatus) {
 					gradedCnt++
@@ -2763,6 +2773,7 @@ func computeGradebookTargetedMatrixWithRules(
 			}
 		}
 		a.GradedCount = gradedCnt
+		a.DraftGradedCount = draftGradedCnt
 		a.SubmittedCount = subCnt
 		a.ExcusedCount = excusedCnt
 		a.TargetStudentCount = targetCnt
@@ -2996,7 +3007,9 @@ func (s *AssignmentService) GetClassGradebook(ctx context.Context, user *auth.Au
 	g.Go(func() error {
 		aRows, err := s.repo.Pool().Query(
 			gctx,
-			`SELECT id, title_zh, title_en, assignment_type, max_score, due_at, status, knowledge_points_json, target_student_ids_json, textbook_id, chapter_id
+			`SELECT id, title_zh, title_en, assignment_type, max_score, due_at, status,
+			        COALESCE(grade_release_policy, 'immediate'),
+			        knowledge_points_json, target_student_ids_json, textbook_id, chapter_id
 			 FROM assignments
 			 WHERE class_id = $1 AND deleted_at IS NULL AND status != 'draft'
 			 ORDER BY due_at ASC`,
@@ -3011,8 +3024,9 @@ func (s *AssignmentService) GetClassGradebook(ctx context.Context, user *auth.Au
 		for aRows.Next() {
 			var c gradebookAssignmentCol
 			var due time.Time
-			var kpJSON, targetStudentsJSON string
-			if aRows.Scan(&c.ID, &c.TitleZh, &c.TitleEn, &c.Type, &c.MaxScore, &due, &c.Status, &kpJSON, &targetStudentsJSON, &c.TextbookID, &c.ChapterID) == nil {
+			var kpJSON, targetStudentsJSON, releasePolicy string
+			if aRows.Scan(&c.ID, &c.TitleZh, &c.TitleEn, &c.Type, &c.MaxScore, &due, &c.Status, &releasePolicy, &kpJSON, &targetStudentsJSON, &c.TextbookID, &c.ChapterID) == nil {
+				c.GradeReleasePolicy = NormalizeGradeReleasePolicy(releasePolicy)
 				c.DueAt = repository.FormatISO(due)
 				_ = json.Unmarshal([]byte(kpJSON), &c.KnowledgePts)
 				c.TargetSet = parseTargetStudentIDSet(targetStudentsJSON)

@@ -314,19 +314,24 @@ func (s *AssignmentService) GetAssignmentDetail(ctx context.Context, user *auth.
 
 	subStatus := ""
 	var (
-		draftAnswersJSON *string
-		draftUpdatedAt   *time.Time
-		timedOut         *bool
-		exceededSec      *int
-		timeoutReason    *string
+		gradeReleaseStatus string
+		isLate             bool
+		draftAnswersJSON   *string
+		draftUpdatedAt     *time.Time
+		timedOut           *bool
+		exceededSec        *int
+		timeoutReason      *string
 	)
 	if user.Role == "student" {
-		_ = s.repo.Pool().QueryRow(
+		if err := s.repo.Pool().QueryRow(
 			ctx,
-			`SELECT status, draft_answers_json, draft_updated_at, timed_out, time_limit_exceeded_seconds, timeout_reason
+			`SELECT status, COALESCE(grade_release_status, 'released'), COALESCE(is_late, FALSE),
+			        draft_answers_json, draft_updated_at, timed_out, time_limit_exceeded_seconds, timeout_reason
 			 FROM submissions WHERE assignment_id = $1 AND student_user_id = $2 LIMIT 1`,
 			assignmentID, user.ID,
-		).Scan(&subStatus, &draftAnswersJSON, &draftUpdatedAt, &timedOut, &exceededSec, &timeoutReason)
+		).Scan(&subStatus, &gradeReleaseStatus, &isLate, &draftAnswersJSON, &draftUpdatedAt, &timedOut, &exceededSec, &timeoutReason); err == nil {
+			subStatus, _ = EffectiveStatusForStudentOrParent(subStatus, gradeReleaseStatus, isLate)
+		}
 	}
 	res := s.formatAssignmentForUser(*rec, user, subStatus)
 	if user.Role == "student" {

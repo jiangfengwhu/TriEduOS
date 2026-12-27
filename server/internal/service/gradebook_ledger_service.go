@@ -107,13 +107,16 @@ func (s *AssignmentService) UpsertGradebookCell(
 	}
 
 	now := time.Now().UTC()
+	gradeReleasePolicy := NormalizeGradeReleasePolicy(asg.GradeReleasePolicy)
 	var (
-		resultSubID    string
-		resultStatus   string
-		resultScore    *float64
-		resultFeedback *string
-		resultNote     *string
-		resultOffline  bool
+		resultSubID         string
+		resultStatus        string
+		resultScore         *float64
+		resultFeedback      *string
+		resultNote          *string
+		resultOffline       bool
+		resultReleaseStatus string
+		allowNotify         bool
 	)
 
 	if err := repository.WithTxInternal(
@@ -123,23 +126,24 @@ func (s *AssignmentService) UpsertGradebookCell(
 		"Failed to commit gradebook cell upsert",
 		func(tx pgx.Tx) error {
 			var (
-				existingID        string
-				existingStatus    string
-				existingScore     *float64
-				existingFeedback  *string
-				existingNote      *string
-				existingOffline   bool
-				existingSubmitted *time.Time
-				hasExisting       bool
+				existingID            string
+				existingStatus        string
+				existingScore         *float64
+				existingFeedback      *string
+				existingNote          *string
+				existingOffline       bool
+				existingSubmitted     *time.Time
+				existingReleaseStatus string
+				hasExisting           bool
 			)
 			err := tx.QueryRow(
 				ctx,
-				`SELECT id, status, score, feedback, grade_note, COALESCE(is_offline_entry, FALSE), submitted_at
+				`SELECT id, status, score, feedback, grade_note, COALESCE(is_offline_entry, FALSE), submitted_at, COALESCE(grade_release_status, 'released')
 				 FROM submissions
 				 WHERE assignment_id = $1 AND student_user_id = $2
 				 LIMIT 1 FOR UPDATE`,
 				assignmentID, studentID,
-			).Scan(&existingID, &existingStatus, &existingScore, &existingFeedback, &existingNote, &existingOffline, &existingSubmitted)
+			).Scan(&existingID, &existingStatus, &existingScore, &existingFeedback, &existingNote, &existingOffline, &existingSubmitted, &existingReleaseStatus)
 			if err == nil {
 				hasExisting = true
 			} else if !errors.Is(err, pgx.ErrNoRows) {
@@ -147,19 +151,23 @@ func (s *AssignmentService) UpsertGradebookCell(
 			}
 
 			beforeSnap := map[string]any{
-				"classId":        classID,
-				"assignmentId":   assignmentID,
-				"studentUserId":  studentID,
-				"existed":        hasExisting,
-				"status":         existingStatus,
-				"score":          existingScore,
-				"feedback":       existingFeedback,
-				"gradeNote":      existingNote,
-				"isOfflineEntry": existingOffline,
+				"classId":            classID,
+				"assignmentId":       assignmentID,
+				"studentUserId":      studentID,
+				"existed":            hasExisting,
+				"status":             existingStatus,
+				"score":              existingScore,
+				"feedback":           existingFeedback,
+				"gradeNote":          existingNote,
+				"isOfflineEntry":     existingOffline,
+				"gradeReleaseStatus": existingReleaseStatus,
 			}
 
 			switch {
 			case wantExcused:
+				decision := DecideGradeReleaseForWrite(gradeReleasePolicy, "excused", teacher.ID, now)
+				resultReleaseStatus = decision.ReleaseStatus
+				allowNotify = decision.AllowNotify
 				if hasExisting {
 					resultSubID = existingID
 					resultOffline = existingOffline || existingSubmitted == nil
@@ -171,9 +179,12 @@ func (s *AssignmentService) UpsertGradebookCell(
 						     feedback = COALESCE($1, feedback),
 						     grade_note = COALESCE($2, grade_note),
 						     is_offline_entry = $3,
-						     graded_at = $4
-						 WHERE id = $5`,
-						fbPtr, notePtr, resultOffline, now, existingID,
+						     graded_at = $4,
+						     grade_release_status = $5,
+						     grade_released_at = $6,
+						     grade_released_by = $7
+						 WHERE id = $8`,
+						fbPtr, notePtr, resultOffline, now, decision.ReleaseStatus, decision.ReleasedAt, decision.ReleasedBy, existingID,
 					); err != nil {
 						return apierror.Internal("Failed to mark submission as excused")
 					}
@@ -190,9 +201,9 @@ func (s *AssignmentService) UpsertGradebookCell(
 					resultOffline = true
 					if _, err := tx.Exec(
 						ctx,
-						`INSERT INTO submissions (id, assignment_id, student_user_id, content, status, score, feedback, grade_note, is_offline_entry, graded_at)
-						 VALUES ($1, $2, $3, '', 'excused', NULL, $4, $5, TRUE, $6)`,
-						resultSubID, assignmentID, studentID, fbPtr, notePtr, now,
+						`INSERT INTO submissions (id, assignment_id, student_user_id, content, status, score, feedback, grade_note, is_offline_entry, graded_at, grade_release_status, grade_released_at, grade_released_by)
+						 VALUES ($1, $2, $3, '', 'excused', NULL, $4, $5, TRUE, $6, $7, $8, $9)`,
+						resultSubID, assignmentID, studentID, fbPtr, notePtr, now, decision.ReleaseStatus, decision.ReleasedAt, decision.ReleasedBy,
 					); err != nil {
 						return apierror.Internal("Failed to create excused submission")
 					}
@@ -203,12 +214,15 @@ func (s *AssignmentService) UpsertGradebookCell(
 				resultScore = nil
 
 			case wantClear:
+				restoredStatus := "pending"
+				if hasExisting && existingSubmitted != nil {
+					restoredStatus = "submitted"
+				}
+				decision := DecideGradeReleaseForWrite(gradeReleasePolicy, restoredStatus, teacher.ID, now)
+				resultReleaseStatus = decision.ReleaseStatus
+				allowNotify = decision.AllowNotify
 				if hasExisting {
 					resultSubID = existingID
-					restoredStatus := "pending"
-					if existingSubmitted != nil {
-						restoredStatus = "submitted"
-					}
 					resultStatus = restoredStatus
 					resultScore = nil
 					resultOffline = existingOffline
@@ -224,9 +238,12 @@ func (s *AssignmentService) UpsertGradebookCell(
 						     score = NULL,
 						     feedback = COALESCE($2, feedback),
 						     grade_note = $3,
-						     graded_at = NULL
-						 WHERE id = $4`,
-						restoredStatus, fbPtr, notePtr, existingID,
+						     graded_at = NULL,
+						     grade_release_status = $4,
+						     grade_released_at = $5,
+						     grade_released_by = $6
+						 WHERE id = $7`,
+						restoredStatus, fbPtr, notePtr, decision.ReleaseStatus, decision.ReleasedAt, decision.ReleasedBy, existingID,
 					); err != nil {
 						return apierror.Internal("Failed to clear gradebook cell status")
 					}
@@ -240,6 +257,9 @@ func (s *AssignmentService) UpsertGradebookCell(
 				scoreVal := round2(*in.Score)
 				resultScore = &scoreVal
 				resultStatus = "graded"
+				decision := DecideGradeReleaseForWrite(gradeReleasePolicy, resultStatus, teacher.ID, now)
+				resultReleaseStatus = decision.ReleaseStatus
+				allowNotify = decision.AllowNotify
 				if hasExisting {
 					resultSubID = existingID
 					resultOffline = existingOffline || existingSubmitted == nil
@@ -251,9 +271,12 @@ func (s *AssignmentService) UpsertGradebookCell(
 						     feedback = COALESCE($2, feedback),
 						     grade_note = COALESCE($3, grade_note),
 						     is_offline_entry = $4,
-						     graded_at = $5
-						 WHERE id = $6`,
-						scoreVal, fbPtr, notePtr, resultOffline, now, existingID,
+						     graded_at = $5,
+						     grade_release_status = $6,
+						     grade_released_at = $7,
+						     grade_released_by = $8
+						 WHERE id = $9`,
+						scoreVal, fbPtr, notePtr, resultOffline, now, decision.ReleaseStatus, decision.ReleasedAt, decision.ReleasedBy, existingID,
 					); err != nil {
 						return apierror.Internal("Failed to update gradebook cell")
 					}
@@ -270,9 +293,9 @@ func (s *AssignmentService) UpsertGradebookCell(
 					resultOffline = true
 					if _, err := tx.Exec(
 						ctx,
-						`INSERT INTO submissions (id, assignment_id, student_user_id, content, status, score, feedback, grade_note, is_offline_entry, graded_at)
-						 VALUES ($1, $2, $3, '', 'graded', $4, $5, $6, TRUE, $7)`,
-						resultSubID, assignmentID, studentID, scoreVal, fbPtr, notePtr, now,
+						`INSERT INTO submissions (id, assignment_id, student_user_id, content, status, score, feedback, grade_note, is_offline_entry, graded_at, grade_release_status, grade_released_at, grade_released_by)
+						 VALUES ($1, $2, $3, '', 'graded', $4, $5, $6, TRUE, $7, $8, $9, $10)`,
+						resultSubID, assignmentID, studentID, scoreVal, fbPtr, notePtr, now, decision.ReleaseStatus, decision.ReleasedAt, decision.ReleasedBy,
 					); err != nil {
 						return apierror.Internal("Failed to create offline gradebook entry")
 					}
@@ -295,15 +318,17 @@ func (s *AssignmentService) UpsertGradebookCell(
 					ResourceID:     resourceID,
 					BeforeSnapshot: beforeSnap,
 					AfterSnapshot: map[string]any{
-						"classId":        classID,
-						"assignmentId":   assignmentID,
-						"studentUserId":  studentID,
-						"status":         resultStatus,
-						"score":          resultScore,
-						"feedback":       resultFeedback,
-						"gradeNote":      resultNote,
-						"isOfflineEntry": resultOffline,
-						"notify":         in.Notify,
+						"classId":            classID,
+						"assignmentId":       assignmentID,
+						"studentUserId":      studentID,
+						"status":             resultStatus,
+						"score":              resultScore,
+						"feedback":           resultFeedback,
+						"gradeNote":          resultNote,
+						"isOfflineEntry":     resultOffline,
+						"gradeReleasePolicy": gradeReleasePolicy,
+						"gradeReleaseStatus": resultReleaseStatus,
+						"notify":             in.Notify && allowNotify,
 					},
 				}); err != nil {
 					return err
@@ -316,8 +341,8 @@ func (s *AssignmentService) UpsertGradebookCell(
 		return nil, err
 	}
 
-	// Notification storm protection: silent by default; only notify when explicitly enabled.
-	if in.Notify && resultStatus == "graded" && resultScore != nil && resultSubID != "" {
+	// Notification storm & manual-release protection: silent by default and blocked when grade is draft.
+	if in.Notify && allowNotify && resultStatus == "graded" && resultScore != nil && resultSubID != "" {
 		fbText := ""
 		if resultFeedback != nil {
 			fbText = *resultFeedback
@@ -354,14 +379,16 @@ func (s *AssignmentService) UpsertGradebookCell(
 	}
 
 	return map[string]any{
-		"submissionId":   resultSubID,
-		"assignmentId":   assignmentID,
-		"studentId":      studentID,
-		"status":         resultStatus,
-		"score":          resultScore,
-		"feedback":       resultFeedback,
-		"gradeNote":      resultNote,
-		"isOfflineEntry": resultOffline,
+		"submissionId":       resultSubID,
+		"assignmentId":       assignmentID,
+		"studentId":          studentID,
+		"status":             resultStatus,
+		"score":              resultScore,
+		"feedback":           resultFeedback,
+		"gradeNote":          resultNote,
+		"isOfflineEntry":     resultOffline,
+		"gradeReleaseStatus": resultReleaseStatus,
+		"isDraftGrade":       resultStatus == "graded" && !IsSubmissionGradeReleased(resultReleaseStatus),
 	}, nil
 }
 
@@ -436,6 +463,8 @@ func (s *AssignmentService) BatchGradeAssignmentColumn(
 	targetSet := parseTargetStudentIDSet(asg.TargetStudentIDsJSON)
 
 	now := time.Now().UTC()
+	gradeReleasePolicy := NormalizeGradeReleasePolicy(asg.GradeReleasePolicy)
+	releaseDecision := DecideGradeReleaseForWrite(gradeReleasePolicy, targetStatus, teacher.ID, now)
 	var (
 		updatedIDs            []string
 		skippedExcusedCount   int
@@ -517,9 +546,12 @@ func (s *AssignmentService) BatchGradeAssignmentColumn(
 						     score = $2,
 						     grade_note = COALESCE($3, grade_note),
 						     is_offline_entry = CASE WHEN is_offline_entry THEN TRUE ELSE $4 END,
-						     graded_at = $5
-						 WHERE id = $6`,
-						targetStatus, targetScore, notePtr, isOffline, now, ex.ID,
+						     graded_at = $5,
+						     grade_release_status = $6,
+						     grade_released_at = $7,
+						     grade_released_by = $8
+						 WHERE id = $9`,
+						targetStatus, targetScore, notePtr, isOffline, now, releaseDecision.ReleaseStatus, releaseDecision.ReleasedAt, releaseDecision.ReleasedBy, ex.ID,
 					); err != nil {
 						return apierror.Internal("Failed to update submission in batch grade")
 					}
@@ -528,9 +560,9 @@ func (s *AssignmentService) BatchGradeAssignmentColumn(
 					newID := auth.NewID("sub", 10)
 					if _, err := tx.Exec(
 						ctx,
-						`INSERT INTO submissions (id, assignment_id, student_user_id, content, status, score, grade_note, is_offline_entry, graded_at)
-						 VALUES ($1, $2, $3, '', $4, $5, $6, TRUE, $7)`,
-						newID, assignmentID, stu.StudentID, targetStatus, targetScore, notePtr, now,
+						`INSERT INTO submissions (id, assignment_id, student_user_id, content, status, score, grade_note, is_offline_entry, graded_at, grade_release_status, grade_released_at, grade_released_by)
+						 VALUES ($1, $2, $3, '', $4, $5, $6, TRUE, $7, $8, $9, $10)`,
+						newID, assignmentID, stu.StudentID, targetStatus, targetScore, notePtr, now, releaseDecision.ReleaseStatus, releaseDecision.ReleasedAt, releaseDecision.ReleasedBy,
 					); err != nil {
 						return apierror.Internal("Failed to insert submission in batch grade")
 					}
@@ -559,7 +591,9 @@ func (s *AssignmentService) BatchGradeAssignmentColumn(
 						"skippedGradedCount":    skippedGradedCount,
 						"skippedSubmittedCount": skippedSubmittedCount,
 						"studentIds":            updatedIDs,
-						"notify":                in.Notify,
+						"gradeReleasePolicy":    gradeReleasePolicy,
+						"gradeReleaseStatus":    releaseDecision.ReleaseStatus,
+						"notify":                in.Notify && releaseDecision.AllowNotify,
 					},
 				}); err != nil {
 					return err
@@ -580,6 +614,8 @@ func (s *AssignmentService) BatchGradeAssignmentColumn(
 		"skippedExcusedCount":   skippedExcusedCount,
 		"skippedGradedCount":    skippedGradedCount,
 		"skippedSubmittedCount": skippedSubmittedCount,
+		"gradeReleasePolicy":    gradeReleasePolicy,
+		"gradeReleaseStatus":    releaseDecision.ReleaseStatus,
 	}, nil
 }
 
@@ -601,11 +637,12 @@ type CSVStudentMatcherEntry struct {
 }
 
 type CSVAssignmentMatcherEntry struct {
-	ID       string
-	TitleZh  string
-	TitleEn  string
-	MaxScore int
-	Target   targetStudentSet
+	ID                 string
+	TitleZh            string
+	TitleEn            string
+	MaxScore           int
+	GradeReleasePolicy string
+	Target             targetStudentSet
 }
 
 type CSVMatchedColumn struct {
@@ -1070,7 +1107,7 @@ func (s *AssignmentService) loadCSVImportContext(
 
 	aRows, err := s.repo.Pool().Query(
 		ctx,
-		`SELECT id, title_zh, title_en, max_score, target_student_ids_json
+		`SELECT id, title_zh, title_en, max_score, target_student_ids_json, COALESCE(grade_release_policy, 'immediate')
 		 FROM assignments
 		 WHERE class_id = $1 AND deleted_at IS NULL AND status != 'draft'
 		 ORDER BY due_at ASC`,
@@ -1084,9 +1121,10 @@ func (s *AssignmentService) loadCSVImportContext(
 	assignments := make([]CSVAssignmentMatcherEntry, 0)
 	for aRows.Next() {
 		var a CSVAssignmentMatcherEntry
-		var targetJSON string
-		if aRows.Scan(&a.ID, &a.TitleZh, &a.TitleEn, &a.MaxScore, &targetJSON) == nil {
+		var targetJSON, releasePolicy string
+		if aRows.Scan(&a.ID, &a.TitleZh, &a.TitleEn, &a.MaxScore, &targetJSON, &releasePolicy) == nil {
 			a.Target = parseTargetStudentIDSet(targetJSON)
+			a.GradeReleasePolicy = NormalizeGradeReleasePolicy(releasePolicy)
 			assignments = append(assignments, a)
 		}
 	}
@@ -1136,11 +1174,17 @@ func (s *AssignmentService) CommitGradebookCSVImport(
 	}
 
 	now := time.Now().UTC()
+	policyByAsg := make(map[string]string, len(assignments))
+	for _, a := range assignments {
+		policyByAsg[a.ID] = NormalizeGradeReleasePolicy(a.GradeReleasePolicy)
+	}
 	var (
-		appliedCount  int
-		gradedCount   int
-		excusedCount  int
-		skippedCount  int
+		appliedCount        int
+		gradedCount         int
+		excusedCount        int
+		skippedCount        int
+		draftGradedCount    int
+		releasedGradedCount int
 	)
 
 	if err := repository.WithTxInternal(
@@ -1171,6 +1215,8 @@ func (s *AssignmentService) CommitGradebookCSVImport(
 					return apierror.Internal("Failed to check existing submission during CSV import")
 				}
 
+				decision := DecideGradeReleaseForWrite(policyByAsg[upd.AssignmentID], upd.Status, teacher.ID, now)
+
 				if hasEx {
 					if exStatus == "excused" && upd.Status != "excused" && !in.OverwriteExcused {
 						skippedCount++
@@ -1187,9 +1233,12 @@ func (s *AssignmentService) CommitGradebookCSVImport(
 						 SET status = $1,
 						     score = $2,
 						     is_offline_entry = CASE WHEN is_offline_entry THEN TRUE ELSE $3 END,
-						     graded_at = $4
-						 WHERE id = $5`,
-						upd.Status, upd.Score, isOffline, now, exID,
+						     graded_at = $4,
+						     grade_release_status = $5,
+						     grade_released_at = $6,
+						     grade_released_by = $7
+						 WHERE id = $8`,
+						upd.Status, upd.Score, isOffline, now, decision.ReleaseStatus, decision.ReleasedAt, decision.ReleasedBy, exID,
 					); err != nil {
 						return apierror.Internal("Failed to update submission during CSV import")
 					}
@@ -1197,9 +1246,9 @@ func (s *AssignmentService) CommitGradebookCSVImport(
 					newID := auth.NewID("sub", 10)
 					if _, err := tx.Exec(
 						ctx,
-						`INSERT INTO submissions (id, assignment_id, student_user_id, content, status, score, is_offline_entry, graded_at)
-						 VALUES ($1, $2, $3, '', $4, $5, TRUE, $6)`,
-						newID, upd.AssignmentID, upd.StudentID, upd.Status, upd.Score, now,
+						`INSERT INTO submissions (id, assignment_id, student_user_id, content, status, score, is_offline_entry, graded_at, grade_release_status, grade_released_at, grade_released_by)
+						 VALUES ($1, $2, $3, '', $4, $5, TRUE, $6, $7, $8, $9)`,
+						newID, upd.AssignmentID, upd.StudentID, upd.Status, upd.Score, now, decision.ReleaseStatus, decision.ReleasedAt, decision.ReleasedBy,
 					); err != nil {
 						return apierror.Internal("Failed to insert submission during CSV import")
 					}
@@ -1210,7 +1259,19 @@ func (s *AssignmentService) CommitGradebookCSVImport(
 					excusedCount++
 				} else {
 					gradedCount++
+					if decision.ReleaseStatus == GradeReleaseStatusDraft {
+						draftGradedCount++
+					} else {
+						releasedGradedCount++
+					}
 				}
+			}
+
+			summaryReleaseStatus := GradeReleaseStatusReleased
+			if gradedCount > 0 && draftGradedCount == gradedCount {
+				summaryReleaseStatus = GradeReleaseStatusDraft
+			} else if draftGradedCount > 0 && releasedGradedCount > 0 {
+				summaryReleaseStatus = "mixed"
 			}
 
 			if s.auditSvc != nil {
@@ -1225,6 +1286,9 @@ func (s *AssignmentService) CommitGradebookCSVImport(
 						"classId":               classID,
 						"appliedCount":          appliedCount,
 						"gradedCount":           gradedCount,
+						"draftGradedCount":      draftGradedCount,
+						"releasedGradedCount":   releasedGradedCount,
+						"gradeReleaseStatus":    summaryReleaseStatus,
 						"excusedCount":          excusedCount,
 						"skippedCount":          skippedCount,
 						"outOfRangeSkipped":     len(preview.OutOfRangeWarnings),
@@ -1244,13 +1308,23 @@ func (s *AssignmentService) CommitGradebookCSVImport(
 		return nil, err
 	}
 
+	summaryReleaseStatus := GradeReleaseStatusReleased
+	if gradedCount > 0 && draftGradedCount == gradedCount {
+		summaryReleaseStatus = GradeReleaseStatusDraft
+	} else if draftGradedCount > 0 && releasedGradedCount > 0 {
+		summaryReleaseStatus = "mixed"
+	}
+
 	return map[string]any{
-		"classId":               classID,
-		"appliedCount":          appliedCount,
-		"gradedCount":           gradedCount,
-		"excusedCount":          excusedCount,
-		"skippedCount":          skippedCount,
+		"classId":                classID,
+		"appliedCount":           appliedCount,
+		"gradedCount":            gradedCount,
+		"draftGradedCount":       draftGradedCount,
+		"releasedGradedCount":    releasedGradedCount,
+		"gradeReleaseStatus":     summaryReleaseStatus,
+		"excusedCount":           excusedCount,
+		"skippedCount":           skippedCount,
 		"outOfRangeSkippedCount": len(preview.OutOfRangeWarnings),
-		"unmatchedStudentCount": len(preview.UnmatchedStudents),
+		"unmatchedStudentCount":  len(preview.UnmatchedStudents),
 	}, nil
 }

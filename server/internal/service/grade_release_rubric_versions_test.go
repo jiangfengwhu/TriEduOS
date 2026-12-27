@@ -1,11 +1,18 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/db"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 )
 
@@ -189,6 +196,9 @@ func TestGradebookSummaryZeroLeakageForDraftGrades(t *testing.T) {
 	if asgList[0].GradedCount != 1 {
 		t.Fatalf("成绩册已批改统计应仅计入已放分记录（1 份），实际为 %d", asgList[0].GradedCount)
 	}
+	if asgList[0].DraftGradedCount != 1 {
+		t.Fatalf("成绩册待放分草稿计数应为 1，实际为 %d", asgList[0].DraftGradedCount)
+	}
 	if asgList[0].AverageScore == nil || *asgList[0].AverageScore != 80.0 {
 		t.Fatalf("成绩册作业均分应仅计算已放分成绩 80.0，实际为 %#v", asgList[0].AverageScore)
 	}
@@ -335,5 +345,290 @@ func TestRubricTemplateLibraryTenantAndScopePermissions(t *testing.T) {
 	}
 	if CanReadRubricTemplate(studentA, "sch_01", "tch_a", "school") {
 		t.Fatalf("学生角色严禁访问量规模板库")
+	}
+}
+
+func TestDecideGradeReleaseForWrite_DomainRules(t *testing.T) {
+	now := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
+
+	// 1. manual + graded => draft, clear released_at/by, block notify
+	dManual := DecideGradeReleaseForWrite(GradeReleasePolicyManual, "graded", "tch_1", now)
+	if dManual.ReleaseStatus != GradeReleaseStatusDraft || dManual.ReleasedAt != nil || dManual.ReleasedBy != nil || dManual.AllowNotify {
+		t.Fatalf("manual + graded 决策不符合预期: %+v", dManual)
+	}
+
+	// 2. immediate (or empty default) + graded => released, record timestamp/actor, allow notify
+	dImm := DecideGradeReleaseForWrite("", "graded", "tch_1", now)
+	if dImm.ReleaseStatus != GradeReleaseStatusReleased || dImm.ReleasedAt == nil || !dImm.ReleasedAt.Equal(now) || dImm.ReleasedBy == nil || *dImm.ReleasedBy != "tch_1" || !dImm.AllowNotify {
+		t.Fatalf("immediate + graded 决策不符合预期: %+v", dImm)
+	}
+
+	// 3. excused / pending / submitted => released (DB check-safe), clear released_at/by, no notify
+	for _, st := range []string{"excused", "pending", "submitted"} {
+		dNonGraded := DecideGradeReleaseForWrite(GradeReleasePolicyManual, st, "tch_1", now)
+		if dNonGraded.ReleaseStatus != GradeReleaseStatusReleased || dNonGraded.ReleasedAt != nil || dNonGraded.ReleasedBy != nil || dNonGraded.AllowNotify {
+			t.Fatalf("非 graded 状态 %q 决策不符合预期: %+v", st, dNonGraded)
+		}
+	}
+}
+
+func TestManualGradeReleasePolicy_GradebookThreeChannelsAndStudentAnswerIsolation_PG(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL not set; skipping PostgreSQL integration test")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatalf("pgxpool.New: %v", err)
+	}
+	defer pool.Close()
+
+	migDir := filepath.Join("..", "..", "migrations")
+	if _, err := db.RunMigrations(ctx, pool, migDir); err != nil {
+		t.Fatalf("RunMigrations: %v", err)
+	}
+
+	suffix := fmt.Sprintf("mgrp_%d", time.Now().UnixNano())
+	schoolID := "sch_" + suffix
+	teacherID := "usr_t_" + suffix
+	parentID := "usr_p_" + suffix
+	stu1ID := "usr_s1_" + suffix
+	stu2ID := "usr_s2_" + suffix
+	stu3ID := "usr_s3_" + suffix
+	classID := "cls_" + suffix
+	courseID := "crs_" + suffix
+	asgID := "asg_" + suffix
+
+	t.Cleanup(func() {
+		cCtx, cCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cCancel()
+		_, _ = pool.Exec(cCtx, `DELETE FROM notifications WHERE user_id = ANY($1)`, []string{stu1ID, stu2ID, stu3ID, parentID})
+		_, _ = pool.Exec(cCtx, `DELETE FROM submissions WHERE assignment_id = $1`, asgID)
+		_, _ = pool.Exec(cCtx, `DELETE FROM assignments WHERE id = $1`, asgID)
+		_, _ = pool.Exec(cCtx, `DELETE FROM subjects_courses WHERE id = $1`, courseID)
+		_, _ = pool.Exec(cCtx, `DELETE FROM parent_student_links WHERE parent_user_id = $1`, parentID)
+		_, _ = pool.Exec(cCtx, `DELETE FROM class_enrollments WHERE class_id = $1`, classID)
+		_, _ = pool.Exec(cCtx, `DELETE FROM grades_classes WHERE id = $1`, classID)
+		_, _ = pool.Exec(cCtx, `DELETE FROM users WHERE id = ANY($1)`, []string{teacherID, parentID, stu1ID, stu2ID, stu3ID})
+		_, _ = pool.Exec(cCtx, `DELETE FROM schools WHERE id = $1`, schoolID)
+	})
+
+	if _, err := pool.Exec(ctx, `INSERT INTO schools (id, code, name, name_en) VALUES ($1, $2, '测试学校', 'Test School')`, schoolID, "code_"+suffix); err != nil {
+		t.Fatalf("insert school: %v", err)
+	}
+	for _, u := range []struct{ id, role, name string }{
+		{teacherID, "teacher", "王老师"},
+		{parentID, "parent", "学生1家长"},
+		{stu1ID, "student", "张一"},
+		{stu2ID, "student", "李二"},
+		{stu3ID, "student", "王三"},
+	} {
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO users (id, school_id, email, display_name, display_name_en, role) VALUES ($1, $2, $3, $4, $4, $5)`,
+			u.id, schoolID, u.id+"@test.edu", u.name, u.role,
+		); err != nil {
+			t.Fatalf("insert user %s: %v", u.id, err)
+		}
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO parent_student_links (id, parent_user_id, student_user_id, relationship) VALUES ($1, $2, $3, 'mother')`,
+		"psl_"+suffix, parentID, stu1ID,
+	); err != nil {
+		t.Fatalf("insert parent link: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO grades_classes (id, school_id, stage, grade_level, class_name, class_name_en, subject, academic_year, homeroom_teacher_id)
+		 VALUES ($1, $2, 'middle', 8, '八年级一班', 'Grade 8 Class 1', '数学', '2025-2026', $3)`,
+		classID, schoolID, teacherID,
+	); err != nil {
+		t.Fatalf("insert class: %v", err)
+	}
+	for idx, sid := range []string{stu1ID, stu2ID, stu3ID} {
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO class_enrollments (id, class_id, student_user_id) VALUES ($1, $2, $3)`,
+			fmt.Sprintf("ce_%d_%s", idx, suffix), classID, sid,
+		); err != nil {
+			t.Fatalf("insert enrollment %s: %v", sid, err)
+		}
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO subjects_courses (id, school_id, class_id, teacher_user_id, code, name_zh, name_en, stage)
+		 VALUES ($1, $2, $3, $4, $5, '数学', 'Math', 'middle')`,
+		courseID, schoolID, classID, teacherID, "MATH_"+suffix,
+	); err != nil {
+		t.Fatalf("insert course: %v", err)
+	}
+
+	questionsJSON, _ := json.Marshal([]AssignmentQuestion{
+		{
+			ID:          "q1",
+			Prompt:      "1 + 1 = ?",
+			Points:      100,
+			Type:        "multiple-choice",
+			Options:   []string{"A. 1", "B. 2"},
+			AnswerKey: "B",
+		},
+	})
+	now := time.Now().UTC()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO assignments (id, course_id, class_id, teacher_user_id, title_zh, title_en, assignment_type, due_at, max_score, status, questions_json, answer_release_policy, grade_release_policy)
+		 VALUES ($1, $2, $3, $4, '单元测试一', 'Unit Quiz 1', 'quiz', $5, 100, 'published', $6, 'immediate', 'manual')`,
+		asgID, courseID, classID, teacherID, now.Add(24*time.Hour), string(questionsJSON),
+	); err != nil {
+		t.Fatalf("insert manual assignment: %v", err)
+	}
+
+	asgRepo := repository.NewAssignmentRepository(pool)
+	classRepo := repository.NewClassRepository(pool)
+	svc := NewAssignmentService(asgRepo, classRepo, nil, nil)
+
+	teacher := &auth.AuthUser{ID: teacherID, SchoolID: schoolID, Role: "teacher"}
+	stu1 := &auth.AuthUser{ID: stu1ID, SchoolID: schoolID, Role: "student"}
+
+	// Channel 1: UpsertGradebookCell with notify=true -> MUST write draft and send 0 notifications
+	s92 := 92.0
+	fb := "草稿评语1"
+	upsertRes, err := svc.UpsertGradebookCell(ctx, teacher, classID, asgID, stu1ID, UpsertGradebookCellInput{
+		Score:    &s92,
+		Status:   "graded",
+		Feedback: &fb,
+		Notify:   true,
+	})
+	if err != nil {
+		t.Fatalf("UpsertGradebookCell failed: %v", err)
+	}
+	if upsertRes["gradeReleaseStatus"] != GradeReleaseStatusDraft {
+		t.Fatalf("expected UpsertGradebookCell gradeReleaseStatus=draft, got %#v", upsertRes["gradeReleaseStatus"])
+	}
+
+	var notifCount int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM notifications WHERE user_id = ANY($1) AND category = 'grade'`, []string{stu1ID, parentID}).Scan(&notifCount); err != nil {
+		t.Fatalf("count notifications: %v", err)
+	}
+	if notifCount != 0 {
+		t.Fatalf("manual 策略下 UpsertGradebookCell(notify=true) 严禁发送成绩通知，实际发送 %d 条", notifCount)
+	}
+
+	// Channel 2: CommitGradebookCSVImport for stu2 -> MUST write draft
+	csvBody := fmt.Sprintf("studentEmail,单元测试一\n%s@test.edu,85\n", stu2ID)
+	csvRes, err := svc.CommitGradebookCSVImport(ctx, teacher, classID, GradebookCSVImportInput{
+		CSVContent: csvBody,
+		Notify:     true,
+	})
+	if err != nil {
+		t.Fatalf("CommitGradebookCSVImport failed: %v", err)
+	}
+	if csvRes["draftGradedCount"] != 1 || csvRes["gradeReleaseStatus"] != GradeReleaseStatusDraft {
+		t.Fatalf("expected CSV import draftGradedCount=1 gradeReleaseStatus=draft, got %+v", csvRes)
+	}
+
+	// Channel 3: BatchGradeAssignmentColumn (fill_default) for remaining blank stu3 -> MUST write draft
+	s78 := 78.0
+	batchRes, err := svc.BatchGradeAssignmentColumn(ctx, teacher, classID, asgID, BatchGradeAssignmentInput{
+		Mode:   BatchGradeModeFillDefault,
+		Score:  &s78,
+		Notify: true,
+	})
+	if err != nil {
+		t.Fatalf("BatchGradeAssignmentColumn failed: %v", err)
+	}
+	if batchRes["updatedCount"] != 1 || batchRes["gradeReleaseStatus"] != GradeReleaseStatusDraft {
+		t.Fatalf("expected BatchGradeAssignmentColumn updatedCount=1 gradeReleaseStatus=draft, got %+v", batchRes)
+	}
+
+	// Verify DB rows for all 3 students are draft with NULL released_at/by
+	for _, sid := range []string{stu1ID, stu2ID, stu3ID} {
+		var relSt string
+		var relAt *time.Time
+		var relBy *string
+		if err := pool.QueryRow(ctx,
+			`SELECT grade_release_status, grade_released_at, grade_released_by FROM submissions WHERE assignment_id = $1 AND student_user_id = $2`,
+			asgID, sid,
+		).Scan(&relSt, &relAt, &relBy); err != nil {
+			t.Fatalf("query submission %s: %v", sid, err)
+		}
+		if relSt != GradeReleaseStatusDraft || relAt != nil || relBy != nil {
+			t.Fatalf("student %s expected draft with nil released_at/by, got status=%q at=%v by=%v", sid, relSt, relAt, relBy)
+		}
+	}
+
+	// Verify GetClassGradebook exposes gradeReleasePolicy="manual" and draftGradedCount=3
+	gb, err := svc.GetClassGradebook(ctx, teacher, classID)
+	if err != nil {
+		t.Fatalf("GetClassGradebook failed: %v", err)
+	}
+	cols, ok := gb["assignments"].([]gradebookAssignmentCol)
+	if !ok || len(cols) != 1 {
+		t.Fatalf("unexpected gradebook assignments payload: %#v", gb["assignments"])
+	}
+	if cols[0].GradeReleasePolicy != GradeReleasePolicyManual || cols[0].DraftGradedCount != 3 {
+		t.Fatalf("expected gradeReleasePolicy=manual draftGradedCount=3, got policy=%q draft=%d", cols[0].GradeReleasePolicy, cols[0].DraftGradedCount)
+	}
+
+	// Verify student ListClassAssignments & GetAssignmentDetail DO NOT reveal answers while draft
+	listItems, err := svc.ListClassAssignments(ctx, stu1, classID)
+	if err != nil || len(listItems) != 1 {
+		t.Fatalf("ListClassAssignments failed: len=%d err=%v", len(listItems), err)
+	}
+	if listItems[0]["answersReleased"] != false {
+		t.Fatalf("draft 状态下 ListAssignments answersReleased 应为 false，实际为 %#v", listItems[0]["answersReleased"])
+	}
+	if qs, ok := listItems[0]["questions"].([]AssignmentQuestion); ok && len(qs) > 0 {
+		if qs[0].AnswerKey != "" {
+			t.Fatalf("draft 状态下 ListAssignments 严禁泄露标准答案: %+v", qs[0])
+		}
+	}
+
+	detailDraft, err := svc.GetAssignmentDetail(ctx, stu1, asgID)
+	if err != nil {
+		t.Fatalf("GetAssignmentDetail failed: %v", err)
+	}
+	if detailDraft["answersReleased"] != false {
+		t.Fatalf("draft 状态下 GetAssignmentDetail answersReleased 应为 false，实际为 %#v", detailDraft["answersReleased"])
+	}
+	if qs, ok := detailDraft["questions"].([]AssignmentQuestion); ok && len(qs) > 0 {
+		if qs[0].AnswerKey != "" {
+			t.Fatalf("draft 状态下 GetAssignmentDetail 严禁泄露标准答案: %+v", qs[0])
+		}
+	}
+
+	// Release grades via existing idempotent ReleaseAssignmentGrades
+	relRes, err := svc.ReleaseAssignmentGrades(ctx, teacher, asgID)
+	if err != nil {
+		t.Fatalf("ReleaseAssignmentGrades failed: %v", err)
+	}
+	if relRes["releasedCount"] != 3 {
+		t.Fatalf("expected releasedCount=3, got %+v", relRes)
+	}
+
+	// After release: gradebook draftGradedCount == 0, notifications dispatched, student answers unlocked
+	gbAfter, err := svc.GetClassGradebook(ctx, teacher, classID)
+	if err != nil {
+		t.Fatalf("GetClassGradebook after release failed: %v", err)
+	}
+	colsAfter := gbAfter["assignments"].([]gradebookAssignmentCol)
+	if colsAfter[0].DraftGradedCount != 0 || colsAfter[0].GradedCount != 3 {
+		t.Fatalf("放分后期望 draftGradedCount=0 gradedCount=3, 实际 draft=%d graded=%d", colsAfter[0].DraftGradedCount, colsAfter[0].GradedCount)
+	}
+
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM notifications WHERE user_id = ANY($1) AND category = 'grade'`, []string{stu1ID, parentID}).Scan(&notifCount); err != nil {
+		t.Fatalf("count notifications after release: %v", err)
+	}
+	if notifCount < 2 {
+		t.Fatalf("放分后应向学生与家长补发成绩通知（>=2 条），实际为 %d", notifCount)
+	}
+
+	detailReleased, err := svc.GetAssignmentDetail(ctx, stu1, asgID)
+	if err != nil {
+		t.Fatalf("GetAssignmentDetail after release failed: %v", err)
+	}
+	if detailReleased["answersReleased"] != true {
+		t.Fatalf("放分后 GetAssignmentDetail answersReleased 应为 true，实际为 %#v", detailReleased["answersReleased"])
+	}
+	if qs, ok := detailReleased["questions"].([]AssignmentQuestion); !ok || len(qs) == 0 || qs[0].AnswerKey != "B" {
+		t.Fatalf("放分后 GetAssignmentDetail 应正常返回标准答案: %+v", detailReleased["questions"])
 	}
 }

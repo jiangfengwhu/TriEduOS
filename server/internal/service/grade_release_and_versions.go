@@ -71,6 +71,49 @@ func EffectiveStatusForStudentOrParent(submissionStatus, gradeReleaseStatus stri
 	return submissionStatus, false
 }
 
+// GradeReleaseWriteDecision 封装成绩写入时的领域层放分状态与即时通知决策。
+type GradeReleaseWriteDecision struct {
+	ReleaseStatus string
+	ReleasedAt    *time.Time
+	ReleasedBy    *string
+	AllowNotify   bool
+}
+
+// DecideGradeReleaseForWrite 根据作业放分策略与目标提交状态统一决定写入的放分字段及是否允许即时派发成绩通知：
+//   - manual 且目标状态为 graded：写入 draft，清空放分时间与操作人，并阻断即时通知；
+//   - immediate 且目标状态为 graded：写入 released，记录放分时间与操作人，允许即时通知；
+//   - 免评（excused）或清空状态（pending/submitted 等非 graded）：保持 released 兼容约束，清空放分时间与操作人，不发成绩通知。
+func DecideGradeReleaseForWrite(policy, targetStatus, actorID string, now time.Time) GradeReleaseWriteDecision {
+	normStatus := strings.ToLower(strings.TrimSpace(targetStatus))
+	if normStatus != "graded" {
+		return GradeReleaseWriteDecision{
+			ReleaseStatus: GradeReleaseStatusReleased,
+			ReleasedAt:    nil,
+			ReleasedBy:    nil,
+			AllowNotify:   false,
+		}
+	}
+	if NormalizeGradeReleasePolicy(policy) == GradeReleasePolicyManual {
+		return GradeReleaseWriteDecision{
+			ReleaseStatus: GradeReleaseStatusDraft,
+			ReleasedAt:    nil,
+			ReleasedBy:    nil,
+			AllowNotify:   false,
+		}
+	}
+	ts := now.UTC()
+	var actorPtr *string
+	if trimmed := strings.TrimSpace(actorID); trimmed != "" {
+		actorPtr = &trimmed
+	}
+	return GradeReleaseWriteDecision{
+		ReleaseStatus: GradeReleaseStatusReleased,
+		ReleasedAt:    &ts,
+		ReleasedBy:    actorPtr,
+		AllowNotify:   true,
+	}
+}
+
 // NormalizeRubricItems 规范化多档位与旧版扁平量规条目，返回规范化列表与总分。
 // 完全向后兼容仅含 criterion、maxPoints、description 的旧扁平量规。
 func NormalizeRubricItems(raw []repository.RubricItem) ([]repository.RubricItem, int, error) {

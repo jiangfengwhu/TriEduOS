@@ -250,3 +250,177 @@ func TestAIRepository_ParentAssignmentVisibilityIsolation_PG(t *testing.T) {
 		t.Fatalf("unexpected SubjectBreakdown (leaked targeted/future assignment): %+v", weekly.SubjectBreakdown)
 	}
 }
+
+func TestParentReleasedSubmissionGradePredicateSQL(t *testing.T) {
+	if !strings.Contains(parentReleasedSubmissionGradePredicateSQL, "COALESCE(s.grade_release_status, 'released') = 'released'") {
+		t.Fatalf("expected released grade predicate in parentReleasedSubmissionGradePredicateSQL, got %q", parentReleasedSubmissionGradePredicateSQL)
+	}
+}
+
+func TestAIRepository_ParentDraftGradeAndFeedbackIsolation_PG(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL not set; skipping PostgreSQL integration test")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatalf("pgxpool.New: %v", err)
+	}
+	defer pool.Close()
+
+	migDir := filepath.Join("..", "..", "migrations")
+	if _, err := db.RunMigrations(ctx, pool, migDir); err != nil {
+		t.Fatalf("RunMigrations: %v", err)
+	}
+
+	suffix := fmt.Sprintf("airepo_draft_%d", time.Now().UnixNano())
+	schoolID := "sch_" + suffix
+	teacherID := "usr_t_" + suffix
+	parentID := "usr_p_" + suffix
+	stuID := "usr_s_" + suffix
+	classID := "cls_" + suffix
+	courseID := "crs_" + suffix
+	asgReleased := "asg_rel_" + suffix
+	asgDraft := "asg_dft_" + suffix
+	asgReturned := "asg_ret_" + suffix
+	subReleased := "sub_rel_" + suffix
+	subDraft := "sub_dft_" + suffix
+	subReturned := "sub_ret_" + suffix
+
+	t.Cleanup(func() {
+		cCtx, cCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cCancel()
+		_, _ = pool.Exec(cCtx, `DELETE FROM submissions WHERE id = ANY($1)`, []string{subReleased, subDraft, subReturned})
+		_, _ = pool.Exec(cCtx, `DELETE FROM assignments WHERE id = ANY($1)`, []string{asgReleased, asgDraft, asgReturned})
+		_, _ = pool.Exec(cCtx, `DELETE FROM subjects_courses WHERE id = $1`, courseID)
+		_, _ = pool.Exec(cCtx, `DELETE FROM parent_student_links WHERE parent_user_id = $1`, parentID)
+		_, _ = pool.Exec(cCtx, `DELETE FROM class_enrollments WHERE class_id = $1`, classID)
+		_, _ = pool.Exec(cCtx, `DELETE FROM grades_classes WHERE id = $1`, classID)
+		_, _ = pool.Exec(cCtx, `DELETE FROM users WHERE id = ANY($1)`, []string{teacherID, parentID, stuID})
+		_, _ = pool.Exec(cCtx, `DELETE FROM schools WHERE id = $1`, schoolID)
+	})
+
+	if _, err := pool.Exec(ctx, `INSERT INTO schools (id, code, name, name_en) VALUES ($1, $2, '测试学校', 'Test School')`, schoolID, "code_"+suffix); err != nil {
+		t.Fatalf("insert school: %v", err)
+	}
+	for _, u := range []struct{ id, role, name string }{
+		{teacherID, "teacher", "陈老师"},
+		{parentID, "parent", "李爸爸"},
+		{stuID, "student", "李小萌"},
+	} {
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO users (id, school_id, email, display_name, display_name_en, role) VALUES ($1, $2, $3, $4, $4, $5)`,
+			u.id, schoolID, u.id+"@test.edu", u.name, u.role,
+		); err != nil {
+			t.Fatalf("insert user %s: %v", u.id, err)
+		}
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO parent_student_links (id, parent_user_id, student_user_id, relationship) VALUES ($1, $2, $3, 'father')`,
+		"psl_"+suffix, parentID, stuID,
+	); err != nil {
+		t.Fatalf("insert parent link: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO grades_classes (id, school_id, stage, grade_level, class_name, class_name_en, subject, academic_year, homeroom_teacher_id)
+		 VALUES ($1, $2, 'middle', 8, '八年级二班', 'Grade 8 Class 2', '数学', '2025-2026', $3)`,
+		classID, schoolID, teacherID,
+	); err != nil {
+		t.Fatalf("insert class: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO class_enrollments (id, class_id, student_user_id) VALUES ($1, $2, $3)`,
+		"ce_"+suffix, classID, stuID,
+	); err != nil {
+		t.Fatalf("insert enrollment: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO subjects_courses (id, school_id, class_id, teacher_user_id, code, name_zh, name_en, stage)
+		 VALUES ($1, $2, $3, $4, $5, '数学', 'Math', 'middle')`,
+		courseID, schoolID, classID, teacherID, "MATH_"+suffix,
+	); err != nil {
+		t.Fatalf("insert course: %v", err)
+	}
+
+	now := time.Now().UTC()
+	dueNow := now.Add(2 * time.Hour)
+	for _, a := range []struct{ id, title, policy string }{
+		{asgReleased, "已放分作业", "immediate"},
+		{asgDraft, "手动草稿作业", "manual"},
+		{asgReturned, "退回订正作业", "manual"},
+	} {
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO assignments (id, course_id, class_id, teacher_user_id, title_zh, title_en, assignment_type, due_at, max_score, status, grade_release_policy)
+			 VALUES ($1, $2, $3, $4, $5, $5, 'homework', $6, 100, 'published', $7)`,
+			a.id, courseID, classID, teacherID, a.title, dueNow, a.policy,
+		); err != nil {
+			t.Fatalf("insert assignment %s: %v", a.id, err)
+		}
+	}
+
+	// 1) Released graded submission: 80/100 + visible feedback
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO submissions (id, assignment_id, student_user_id, content, status, score, feedback, grade_release_status, submitted_at, graded_at)
+		 VALUES ($1, $2, $3, 'ok', 'graded', 80, '计算规范，继续保持', 'released', $4, $4)`,
+		subReleased, asgReleased, stuID, now,
+	); err != nil {
+		t.Fatalf("insert released submission: %v", err)
+	}
+	// 2) Draft graded submission: 100/100 + secret draft feedback (MUST NOT leak)
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO submissions (id, assignment_id, student_user_id, content, status, score, feedback, grade_release_status, submitted_at, graded_at)
+		 VALUES ($1, $2, $3, 'draft', 'graded', 100, '机密草稿评语待复核', 'draft', $4, $4)`,
+		subDraft, asgDraft, stuID, now,
+	); err != nil {
+		t.Fatalf("insert draft submission: %v", err)
+	}
+	// 3) Returned submission: feedback MUST remain visible for parent guidance
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO submissions (id, assignment_id, student_user_id, content, status, score, feedback, grade_release_status, submitted_at)
+		 VALUES ($1, $2, $3, 'revise', 'returned', NULL, '请补充第2题推导过程', 'draft', $4)`,
+		subReturned, asgReturned, stuID, now,
+	); err != nil {
+		t.Fatalf("insert returned submission: %v", err)
+	}
+
+	repo := NewAIRepository(pool)
+	parentUser := &auth.AuthUser{ID: parentID, SchoolID: schoolID, Role: "parent"}
+
+	ctxSummary, err := repo.GetChildAIContextSummary(ctx, parentUser, stuID)
+	if err != nil {
+		t.Fatalf("GetChildAIContextSummary: %v", err)
+	}
+	if ctxSummary.TotalAssignments != 3 || ctxSummary.CompletedAssignments != 2 {
+		t.Fatalf("expected total=3 completed=2, got total=%d completed=%d", ctxSummary.TotalAssignments, ctxSummary.CompletedAssignments)
+	}
+	if ctxSummary.AverageScore == nil || *ctxSummary.AverageScore != 80.0 {
+		t.Fatalf("GetChildAIContextSummary leaked draft score: expected avg=80.0, got %v", ctxSummary.AverageScore)
+	}
+
+	startDate := now.AddDate(0, 0, -2).Format("2006-01-02")
+	endDate := now.AddDate(0, 0, 2).Format("2006-01-02")
+	weekly, err := repo.AggregateWeeklyPeriodData(ctx, stuID, []string{classID}, startDate, endDate, "zh-CN")
+	if err != nil {
+		t.Fatalf("AggregateWeeklyPeriodData: %v", err)
+	}
+	if weekly.TotalAssignments != 3 || weekly.CompletedAssignments != 2 || weekly.GradedAssignments != 1 {
+		t.Fatalf("expected total=3 completed=2 graded=1, got total=%d completed=%d graded=%d",
+			weekly.TotalAssignments, weekly.CompletedAssignments, weekly.GradedAssignments)
+	}
+	if weekly.AverageScore == nil || *weekly.AverageScore != 80.0 {
+		t.Fatalf("AggregateWeeklyPeriodData leaked draft score: expected avg=80.0, got %v", weekly.AverageScore)
+	}
+	joinedNotes := strings.Join(weekly.RecentGradedNotes, " | ")
+	if strings.Contains(joinedNotes, "机密草稿评语待复核") {
+		t.Fatalf("AggregateWeeklyPeriodData leaked draft feedback into RecentGradedNotes: %q", joinedNotes)
+	}
+	if !strings.Contains(joinedNotes, "计算规范，继续保持") {
+		t.Fatalf("expected released feedback in RecentGradedNotes, got %q", joinedNotes)
+	}
+	if !strings.Contains(joinedNotes, "请补充第2题推导过程") {
+		t.Fatalf("expected returned-for-revision note to remain visible in RecentGradedNotes, got %q", joinedNotes)
+	}
+}

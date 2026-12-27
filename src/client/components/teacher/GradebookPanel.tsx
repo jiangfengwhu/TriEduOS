@@ -9,6 +9,7 @@ import {
   Download,
   MoreHorizontal,
   Search,
+  Send,
   SlidersHorizontal,
   Upload,
   User,
@@ -39,6 +40,7 @@ import { useAgentContextBridge } from "../../agent/useAgentContextBridge";
 import { useI18n } from "../../i18n/context";
 import {
   fetchClassGradebook,
+  releaseAssignmentGrades,
   updateGradebookWeightsApi,
   upsertGradebookCellApi,
 } from "../../lib/api";
@@ -168,6 +170,8 @@ export function GradebookPanel({
   } | null>(null);
   const [savingGridKey, setSavingGridKey] = useState<string | null>(null);
   const [gridError, setGridError] = useState<string | null>(null);
+  const [releasingAssignmentId, setReleasingAssignmentId] = useState<string | null>(null);
+  const [releaseNotice, setReleaseNotice] = useState<string | null>(null);
 
   const gradebookAgentContext = useMemo(() => {
     const activeClass = classes.find((c) => c.id === selectedClassId);
@@ -281,6 +285,7 @@ export function GradebookPanel({
     setActiveGridCell(null);
     setOpenColumnMenuId(null);
     setGridError(null);
+    setReleaseNotice(null);
     const controller = new AbortController();
     void loadGradebook(selectedClassId, controller.signal);
     return () => controller.abort();
@@ -511,6 +516,27 @@ export function GradebookPanel({
       c += dCol;
     }
     return null;
+  }
+
+  async function handleReleaseColumnGrades(asg: GradebookAssignmentSummary) {
+    if (!selectedClassId || releasingAssignmentId) return;
+    setReleasingAssignmentId(asg.id);
+    setGridError(null);
+    setReleaseNotice(null);
+    try {
+      const res = await releaseAssignmentGrades(asg.id);
+      await loadGradebook(selectedClassId);
+      const title = pick(asg.titleZh, asg.titleEn);
+      setReleaseNotice(
+        isEn
+          ? `Released ${res.releasedCount} grade(s) for "${title}".`
+          : `已统一发布「${title}」${res.releasedCount} 份成绩。`,
+      );
+    } catch (err) {
+      setGridError(getLocalizedErrorMessage(err, t));
+    } finally {
+      setReleasingAssignmentId(null);
+    }
   }
 
   async function commitActiveGridCell(moveDelta?: { dRow: number; dCol: number }) {
@@ -1193,6 +1219,14 @@ export function GradebookPanel({
                 {gridError && (
                   <span className="font-semibold text-[var(--tone-danger-ink)]">{gridError}</span>
                 )}
+                {!gridError && releaseNotice && (
+                  <span
+                    data-testid="gradebook-release-notice"
+                    className="font-semibold text-[var(--role-soft-ink)]"
+                  >
+                    {releaseNotice}
+                  </span>
+                )}
               </div>
               <div className="max-h-[540px] overflow-auto">
                 <table className="w-full min-w-[680px] border-collapse text-left text-xs">
@@ -1206,6 +1240,9 @@ export function GradebookPanel({
                           (c) => c.key === (asg.assignmentType || "homework"),
                         );
                         const menuOpen = openColumnMenuId === asg.id;
+                        const draftCount = asg.draftGradedCount ?? 0;
+                        const isManualRelease = asg.gradeReleasePolicy === "manual";
+                        const isReleasingThis = releasingAssignmentId === asg.id;
                         return (
                           <th key={asg.id} className="relative px-3 py-3 font-semibold">
                             <div className="flex items-start justify-between gap-1">
@@ -1272,6 +1309,28 @@ export function GradebookPanel({
                                 >
                                   {isEn ? "Batch mark EX (excused)" : "批量设为免评 (EX)"}
                                 </button>
+                                {draftCount > 0 && (
+                                  <button
+                                    type="button"
+                                    disabled={isReleasingThis}
+                                    onClick={() => {
+                                      setOpenColumnMenuId(null);
+                                      void handleReleaseColumnGrades(asg);
+                                    }}
+                                    className="mt-0.5 flex w-full items-center gap-1.5 rounded-lg border-t border-[var(--surface-border)] px-2.5 py-1.5 text-left text-xs font-semibold text-amber-800 hover:bg-amber-50 disabled:opacity-60 dark:text-amber-200 dark:hover:bg-amber-500/15"
+                                  >
+                                    <Send className="h-3 w-3 shrink-0" />
+                                    <span>
+                                      {isReleasingThis
+                                        ? isEn
+                                          ? "Releasing..."
+                                          : "正在发布..."
+                                        : isEn
+                                          ? `Release ${draftCount} draft grade(s)`
+                                          : `一键发布成绩（${draftCount}）`}
+                                    </span>
+                                  </button>
+                                )}
                               </div>
                             )}
                             <div className="mt-0.5 flex items-center gap-1 text-xs font-normal text-[var(--ink-muted)] tabular-nums">
@@ -1282,12 +1341,37 @@ export function GradebookPanel({
                                   : "—"}
                               </span>
                             </div>
-                            <div className="mt-1 flex items-center gap-1">
+                            <div className="mt-1 flex flex-wrap items-center gap-1">
                               {catMeta && (
                                 <span className="rounded bg-[var(--surface-hover)]/70 px-1 py-0.5 text-xs font-medium text-[var(--ink-secondary)]">
                                   {isEn ? catMeta.en : catMeta.zh}
                                 </span>
                               )}
+                              {draftCount > 0 ? (
+                                <span
+                                  data-testid={`gradebook-col-draft-badge-${asg.id}`}
+                                  className="inline-flex items-center rounded border border-amber-300/80 bg-amber-50 px-1.5 py-0.5 text-xs font-semibold text-amber-900 tabular-nums dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-200"
+                                  title={
+                                    isEn
+                                      ? `${draftCount} graded submission(s) waiting for manual release`
+                                      : `当前有 ${draftCount} 份已录入草稿成绩尚未对外发布`
+                                  }
+                                >
+                                  {isEn ? `${draftCount} Draft` : `待放分 ${draftCount}`}
+                                </span>
+                              ) : isManualRelease ? (
+                                <span
+                                  data-testid={`gradebook-col-manual-badge-${asg.id}`}
+                                  className="inline-flex items-center rounded border border-[var(--surface-border)] bg-[var(--surface-hover)]/70 px-1.5 py-0.5 text-xs font-medium text-[var(--ink-secondary)]"
+                                  title={
+                                    isEn
+                                      ? "Manual grade release policy"
+                                      : "手动统一放分策略"
+                                  }
+                                >
+                                  {isEn ? "Manual" : "手动放分"}
+                                </span>
+                              ) : null}
                               <button
                                 type="button"
                                 onClick={() => setAnalyticsAssignmentId(asg.id)}
@@ -1298,6 +1382,33 @@ export function GradebookPanel({
                                 <span>{isEn ? "Items" : "逐题分析"}</span>
                               </button>
                             </div>
+                            {draftCount > 0 && (
+                              <div className="mt-1">
+                                <button
+                                  type="button"
+                                  disabled={isReleasingThis}
+                                  data-testid={`gradebook-col-release-btn-${asg.id}`}
+                                  onClick={() => void handleReleaseColumnGrades(asg)}
+                                  className="inline-flex items-center gap-1 rounded-md border border-amber-300/80 bg-amber-50 px-2 py-0.5 text-xs font-semibold text-amber-900 transition hover:bg-amber-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-accent)] disabled:opacity-60 dark:border-amber-500/40 dark:bg-amber-500/20 dark:text-amber-100 dark:hover:bg-amber-500/30"
+                                  title={
+                                    isEn
+                                      ? "Publish all draft grades for this assignment and notify students & parents"
+                                      : "一键统一发布该作业全部草稿成绩并通知学生与家长"
+                                  }
+                                >
+                                  <Send className="h-2.5 w-2.5 shrink-0" />
+                                  <span>
+                                    {isReleasingThis
+                                      ? isEn
+                                        ? "Releasing..."
+                                        : "发布中..."
+                                      : isEn
+                                        ? "Release grades"
+                                        : "一键发布成绩"}
+                                  </span>
+                                </button>
+                              </div>
+                            )}
                           </th>
                         );
                       })}
@@ -1341,6 +1452,9 @@ export function GradebookPanel({
                           const cell = st.scores[asg.id];
                           const isNotAssigned = cell?.status === "not_assigned";
                           const isExcused = cell?.status === "excused";
+                          const isDraftGrade = Boolean(
+                            cell?.isDraftGrade || cell?.gradeReleaseStatus === "draft",
+                          );
                           const cellKey = `${st.studentId}:${asg.id}`;
                           const isEditingInline =
                             activeGridCell?.studentId === st.studentId &&
@@ -1388,6 +1502,24 @@ export function GradebookPanel({
                                   className="inline-flex min-w-[42px] cursor-pointer items-center justify-center rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-0.5 text-xs font-bold text-[var(--role-soft-ink)] transition hover:ring-2 hover:ring-[var(--role-border)]"
                                 >
                                   EX
+                                </button>
+                              ) : isDraftGrade ? (
+                                <button
+                                  type="button"
+                                  data-testid={`gradebook-cell-draft-${st.studentId}-${asg.id}`}
+                                  onClick={() => activateGridCell(rowIdx, colIdx)}
+                                  onDoubleClick={() => openCellDetailModal(st, asg)}
+                                  title={
+                                    isEn
+                                      ? "Draft grade (not yet released to student/parent). Click column 'Release grades' to publish, or click cell to edit."
+                                      : "未放分草稿成绩（学生与家长暂不可见）。点击列头「一键发布成绩」统一公布，或单击编辑。"
+                                  }
+                                  className="inline-flex min-w-[48px] cursor-pointer items-center justify-center gap-1 rounded-lg border border-amber-300/80 bg-amber-50 px-2 py-0.5 text-xs font-semibold text-amber-900 transition hover:bg-amber-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-accent)] dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-200 dark:hover:bg-amber-500/25"
+                                >
+                                  {cell?.score !== null && cell?.score !== undefined
+                                    ? `${cell.score} · `
+                                    : ""}
+                                  {isEn ? "Draft" : "未放分"}
                                 </button>
                               ) : cell?.score !== null && cell?.score !== undefined ? (
                                 <button
