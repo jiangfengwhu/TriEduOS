@@ -32,10 +32,12 @@ import { Separator } from "@/components/ui/separator";
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
 
-type ExternalProvider = Exclude<AIProviderId, "mock">;
+export type ExternalBYOKProvider = Exclude<AIProviderId, "mock">;
 
-const BYOK_PROVIDERS: Array<{
-  id: ExternalProvider;
+export const AI_SETTINGS_UPDATED_EVENT = "trieduos:ai-settings-updated";
+
+export const BYOK_PROVIDERS: Array<{
+  id: ExternalBYOKProvider;
   label: string;
   defaultModel: string;
 }> = [
@@ -49,6 +51,10 @@ const BYOK_PROVIDERS: Array<{
   },
 ];
 
+export function getDefaultModelForProvider(provider: ExternalBYOKProvider): string {
+  return BYOK_PROVIDERS.find((p) => p.id === provider)?.defaultModel ?? "gpt-4o-mini";
+}
+
 export interface PersonalAISettingsDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -61,7 +67,7 @@ export function PersonalAISettingsDialog({
   userId,
 }: PersonalAISettingsDialogProps) {
   const isSandbox = useIsSandbox();
-  const [provider, setProvider] = useState<ExternalProvider>("openai");
+  const [provider, setProvider] = useState<ExternalBYOKProvider>("openai");
   const [model, setModel] = useState("gpt-4o-mini");
   const [apiKey, setApiKey] = useState("");
   const [baseUrl, setBaseUrl] = useState("");
@@ -71,11 +77,11 @@ export function PersonalAISettingsDialog({
   useEffect(() => {
     if (!open) return;
     const saved = loadClientAISettings(userId);
-    const active: ExternalProvider =
+    const active: ExternalBYOKProvider =
       saved.activeProvider === "mock" ? "openai" : saved.activeProvider;
     setProvider(active);
     const cfg = saved.providers[active];
-    setModel(cfg?.model || "gpt-4o-mini");
+    setModel(cfg?.model || getDefaultModelForProvider(active));
     setApiKey(cfg?.apiKey || "");
     setBaseUrl(cfg?.baseUrl || "");
 
@@ -86,12 +92,11 @@ export function PersonalAISettingsDialog({
       });
   }, [open, userId]);
 
-  const handleProviderChange = (next: ExternalProvider) => {
+  const handleProviderChange = (next: ExternalBYOKProvider) => {
     setProvider(next);
     const saved = loadClientAISettings(userId);
     const cfg = saved.providers[next];
-    const meta = BYOK_PROVIDERS.find((p) => p.id === next);
-    setModel(cfg?.model || meta?.defaultModel || "");
+    setModel(cfg?.model || getDefaultModelForProvider(next));
     setApiKey(cfg?.apiKey || "");
     setBaseUrl(cfg?.baseUrl || "");
   };
@@ -105,13 +110,20 @@ export function PersonalAISettingsDialog({
           ...saved.providers,
           [provider]: {
             apiKey: apiKey.trim(),
-            model: model.trim() || "gpt-4o-mini",
-            baseUrl: baseUrl.trim(),
+            model: model.trim() || getDefaultModelForProvider(provider),
+            baseUrl: provider === "custom" ? baseUrl.trim() : "",
           },
         },
       },
       userId,
     );
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(
+        new CustomEvent<{ userId: string }>(AI_SETTINGS_UPDATED_EVENT, {
+          detail: { userId },
+        }),
+      );
+    }
     toast.success("已按当前账号隔离保存个人 AI 模型配置");
     onOpenChange(false);
   };
@@ -143,7 +155,7 @@ export function PersonalAISettingsDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent className="sm:max-w-lg" data-testid="personal-ai-settings-dialog">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 font-hand text-xl">
             <Bot className="size-5 text-ink-you" />
@@ -174,7 +186,7 @@ export function PersonalAISettingsDialog({
             <Label htmlFor="global-ai-provider">模型提供商</Label>
             <Select
               value={provider}
-              onValueChange={(v) => handleProviderChange(v as ExternalProvider)}
+              onValueChange={(v) => handleProviderChange(v as ExternalBYOKProvider)}
             >
               <SelectTrigger id="global-ai-provider">
                 <SelectValue placeholder="选择 AI 提供商" />

@@ -349,7 +349,6 @@ describe("内联 AI 助教 SSE 契约、BYOK 透传、结构化错误与遥测�
 
       expect(barSrc).toContain("agentContext");
       expect(barSrc).toContain("loadClientAISettings");
-      expect(barSrc).toContain("saveClientAISettings");
       expect(barSrc).toContain("getActiveProviderRequestConfig");
       expect(barSrc).toContain("openAISettingsModal");
       expect(barSrc).toContain("EXAM_IN_PROGRESS_AI_LOCKED_CODE");
@@ -359,7 +358,8 @@ describe("内联 AI 助教 SSE 契约、BYOK 透传、结构化错误与遥测�
       expect(barSrc).toContain("BYOK_REQUIRED");
       expect(barSrc).toContain('data-testid="inline-ai-error-card"');
       expect(barSrc).toContain('data-testid="inline-ai-byok-trigger"');
-      expect(barSrc).toContain('data-testid="inline-ai-byok-form"');
+      expect(barSrc).not.toContain('data-testid="inline-ai-byok-form"');
+      expect(barSrc).not.toContain("saveClientAISettings");
       // 严格遵守 Looseleaf 零红线与隐藏滚动条规范
       expect(barSrc).not.toContain("backdrop-blur");
       expect(barSrc).not.toMatch(/scrollbar-width:\s*(?:thin|auto)/i);
