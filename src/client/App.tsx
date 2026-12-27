@@ -4,11 +4,14 @@ import {
   BookOpen,
   CalendarDays,
   ClipboardCheck,
+  FileSpreadsheet,
   HeartHandshake,
   LayoutGrid,
   Mail,
   MessageSquare,
   NotebookPen,
+  Settings2,
+  Sparkles,
   Users,
 } from "lucide-react";
 import type {
@@ -77,16 +80,20 @@ function buildNavItems(role: WorkspaceRole, unreadMessages: number): ShellNavIte
     ];
   }
   return [
-    { id: "overview", label: "备课概览", icon: <LayoutGrid className="size-4" /> },
+    { id: "overview", label: "教学书桌", icon: <LayoutGrid className="size-4" /> },
     { id: "classes", label: "班级花名册", icon: <Users className="size-4" /> },
+    { id: "lesson-prep", label: "活页备课", icon: <NotebookPen className="size-4" /> },
     { id: "assignments", label: "作业与批改", icon: <ClipboardCheck className="size-4" /> },
+    { id: "gradebook", label: "教务成绩册", icon: <FileSpreadsheet className="size-4" /> },
     { id: "timetable", label: "课表与考勤", icon: <CalendarDays className="size-4" /> },
+    { id: "toolkit", label: "课堂工具箱", icon: <Sparkles className="size-4" /> },
     {
       id: "messages",
-      label: "家校沟通",
+      label: "家校书信",
       icon: <MessageSquare className="size-4" />,
       badge: unreadMessages > 0 ? unreadMessages : undefined,
     },
+    { id: "system", label: "回收站与AI设置", icon: <Settings2 className="size-4" /> },
   ];
 }
 
@@ -331,6 +338,7 @@ function AppContent() {
                 workspace={workspace}
                 activeTab={activeTab}
                 onSelectTab={setActiveTab}
+                onRefreshWorkspace={() => void refreshWorkspace(role)}
               />
             )}
           </AppShell>
