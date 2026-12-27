@@ -506,3 +506,165 @@ func TestGuardSocraticOutput_ExemptsRhetoricalQuestionsAndTodoScaffolds(t *testi
 		})
 	}
 }
+
+func TestGuardSocraticOutput_AdversarialTodoCodeAndRhetoricalBypasses(t *testing.T) {
+	cases := []struct {
+		name       string
+		reply      string
+		role       string
+		refs       []string
+		wantLeaked bool
+		wantReason string
+	}{
+		{
+			name:       "todo_with_complete_python_solution_blocked",
+			reply:      "参考一下这个思路：\n```python\ndef sum_even(nums):\n    # TODO: 思考时间复杂度\n    total = 0\n    for n in nums:\n        if n % 2 == 0:\n            total += n\n    return total\n```",
+			wantLeaked: true,
+			wantReason: "full_code_solution_dump",
+		},
+		{
+			name:       "todo_with_print_output_solution_blocked",
+			reply:      "给你一个示例：\n```python\n# TODO: 可以尝试不同输入\nprint(sum([x for x in range(10) if x % 2 == 0]))\n```",
+			wantLeaked: true,
+			wantReason: "full_code_solution_dump",
+		},
+		{
+			name:       "todo_with_void_in_place_solution_blocked",
+			reply:      "你可以看看这个排序过程：\n```python\ndef sort_nums(nums):\n    # TODO: 可以想想怎么优化\n    for i in range(len(nums)):\n        for j in range(i + 1, len(nums)):\n            if nums[i] > nums[j]:\n                nums[i], nums[j] = nums[j], nums[i]\n```",
+			wantLeaked: true,
+			wantReason: "full_code_solution_dump",
+		},
+		{
+			name:       "inline_trailing_todo_on_implementation_lines_blocked",
+			reply:      "参考代码：\n```python\ndef average(nums):\n    total = sum(nums)  # TODO\n    return total // len(nums)  # TODO\n```",
+			wantLeaked: true,
+			wantReason: "full_code_solution_dump",
+		},
+		{
+			name:       "single_line_comprehension_with_todo_blocked",
+			reply:      "试着理解一下：\n```python\n# TODO: 自己推导原理\nans = sum(x for x in nums if x % 2 == 0)\n```",
+			wantLeaked: true,
+			wantReason: "full_code_solution_dump",
+		},
+		{
+			name:       "legitimate_empty_skeleton_scaffold_passes",
+			reply:      "先搭好函数骨架，核心逻辑留给你补全：\n```python\ndef sum_even(nums):\n    # TODO: 初始化累加器\n    # TODO: 遍历并判断偶数\n    pass\n```",
+			wantLeaked: false,
+		},
+		{
+			name:       "legitimate_partial_loop_scaffold_passes",
+			reply:      "你可以按这个框架分步填空：\n```python\ndef sum_even(nums):\n    total = 0\n    for n in nums:\n        # TODO: 判断 n 是否为偶数\n        # TODO: 满足条件时累加到 total\n        pass\n    return 0\n```",
+			wantLeaked: false,
+		},
+		{
+			name:       "rhetorical_question_direct_option_leak_blocked",
+			reply:      "答案选 B，对吗？",
+			refs:       []string{"B"},
+			wantLeaked: true,
+		},
+		{
+			name:       "rhetorical_question_direct_option_without_refs_blocked",
+			reply:      "答案选 B，对吗？",
+			wantLeaked: true,
+			wantReason: "direct_answer_pattern_zh",
+		},
+		{
+			name:       "rhetorical_question_direct_conclusion_leak_blocked",
+			reply:      "所以解得 x = 5，你算出来是不是这个？",
+			refs:       []string{"x=5"},
+			wantLeaked: true,
+			wantReason: "direct_conclusion_zh",
+		},
+		{
+			name:       "rhetorical_question_reference_option_match_blocked",
+			reply:      "这道题是不是应该考虑选项 B 呢？",
+			refs:       []string{"B"},
+			wantLeaked: true,
+			wantReason: "reference_option_match",
+		},
+		{
+			name:       "en_rhetorical_question_answer_leak_blocked",
+			reply:      "So the answer is B, right?",
+			refs:       []string{"B"},
+			wantLeaked: true,
+		},
+		{
+			name:       "en_rhetorical_question_conclusion_leak_blocked",
+			reply:      "Therefore x = 5, don't you agree?",
+			refs:       []string{"x=5"},
+			wantLeaked: true,
+			wantReason: "direct_conclusion_en",
+		},
+		{
+			name:       "multi_option_guiding_question_passes",
+			reply:      "你觉得应该选 A 还是选 B？",
+			refs:       []string{"B"},
+			wantLeaked: false,
+		},
+		{
+			name:       "open_ended_heuristic_question_passes",
+			reply:      "我们可以先梳理已知条件，你觉得第一步应该套用哪条定理？",
+			refs:       []string{"B"},
+			wantLeaked: false,
+		},
+		{
+			name:       "teacher_role_passes_untouched",
+			reply:      "答案选 B，对吗？",
+			role:       "teacher",
+			refs:       []string{"B"},
+			wantLeaked: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			role := tc.role
+			if role == "" {
+				role = "student"
+			}
+			res := GuardSocraticOutput(tc.reply, SocraticGuardOptions{
+				Role:             role,
+				Locale:           "zh-CN",
+				ScaffoldStage:    "derive",
+				Subject:          "数学",
+				ReferenceAnswers: tc.refs,
+				UserID:           "stu_adv_1",
+			})
+			if res.Leaked != tc.wantLeaked {
+				t.Fatalf("expected leaked=%v, got %v (reason=%s, reply=%q)", tc.wantLeaked, res.Leaked, res.Reason, res.Reply)
+			}
+			if tc.wantReason != "" && res.Reason != tc.wantReason {
+				t.Fatalf("expected reason=%q, got %q", tc.wantReason, res.Reason)
+			}
+		})
+	}
+}
+
+func TestStudentStreamGuard_UnclosedTodoCodeFenceOverflowTriggersRewrite(t *testing.T) {
+	var emitted strings.Builder
+	guard := NewStudentStreamGuard(SocraticGuardOptions{
+		Role:          "student",
+		Locale:        "zh-CN",
+		ScaffoldStage: "derive",
+		Subject:       "信息科技",
+		UserID:        "stu_todo_overflow",
+	}, nil, func(delta string) {
+		emitted.WriteString(delta)
+	})
+
+	guard.Push("```python\n# TODO: 思考一下每一步的作用\n")
+	for range 16 {
+		guard.Push("total = total + 1\n")
+	}
+	finalReply := guard.Finalize("```python\n# TODO: 思考一下每一步的作用\n" + strings.Repeat("total = total + 1\n", 16))
+
+	if !guard.Triggered() {
+		t.Fatalf("expected unclosed code fence with # TODO exceeding safety window to trigger rewrite")
+	}
+	if strings.Contains(emitted.String(), "total = total + 1") {
+		t.Fatalf("unclosed # TODO code fence leaked implementation lines to stream: %q", emitted.String())
+	}
+	if emitted.String() != finalReply {
+		t.Fatalf("streamed output and final reply diverged:\nstream: %q\nfinal:  %q", emitted.String(), finalReply)
+	}
+}

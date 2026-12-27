@@ -2010,13 +2010,7 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 	if user.Role == "student" {
 		// 仅在服务端内存中加载关联作业与错题的参考答案用于护栏事后比对，严禁写入提示词或日志。
 		refAnswers := service.LoadAgentContextReferenceAnswers(ctx, repo.pool, user.ID, safeAgentCtx)
-		studentSocraticOpts = service.SocraticGuardOptions{
-			Ctx:              ctx,
-			Role:             user.Role,
-			Locale:           locale,
-			UserID:           user.ID,
-			ReferenceAnswers: refAnswers,
-		}
+		studentSocraticOpts = s.buildStudentSocraticGuardOptions(ctx, user, locale, refAnswers)
 		studentStreamGuard = service.NewStudentStreamGuard(studentSocraticOpts, pii, func(safeChunk string) {
 			emitGuardedDelta(safeChunk, deltaWriter.Provider())
 		})
@@ -4294,4 +4288,29 @@ func (s *RuntimeService) InvokeCardTool(
 		ErrorCode:    respErrCode,
 		ErrorMessage: respErrMsg,
 	}, nil
+}
+
+// buildStudentSocraticGuardOptions 构造学生流式/非流式护栏选项，补齐租户上下文与审计落库回调。
+// 注意：ai_guardrail_events.session_id 外键引用 student_tutor_sessions(id)，
+// 因此严禁将 agent_sessions 的会话 ID 填入 SessionID，必须保持为空以防外键冲突。
+func (s *RuntimeService) buildStudentSocraticGuardOptions(
+	ctx context.Context,
+	user *auth.AuthUser,
+	locale string,
+	refAnswers []string,
+) service.SocraticGuardOptions {
+	opts := service.SocraticGuardOptions{
+		Ctx:              ctx,
+		Locale:           locale,
+		ReferenceAnswers: refAnswers,
+	}
+	if user != nil {
+		opts.Role = user.Role
+		opts.UserID = user.ID
+		opts.SchoolID = user.SchoolID
+	}
+	if s != nil && s.services != nil && s.services.AISvc != nil {
+		opts.OnGuardrailEvent = s.services.AISvc.RecordGuardrailEvent
+	}
+	return opts
 }

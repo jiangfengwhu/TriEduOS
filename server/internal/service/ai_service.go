@@ -64,6 +64,8 @@ type AIService struct {
 	getSubmissionGradeContextFn  func(ctx context.Context, submissionID string) (*repository.SubmissionGradeContext, error)
 	saveSubmissionAIGradeFn      func(ctx context.Context, submissionID string, suggestion ai.AIGradeSuggestion) error
 	loadAgentContextRefAnswersFn func(ctx context.Context, studentID string, agentCtx *ai.AgentContextPayload) []string
+	getMistakeByIDFn             func(ctx context.Context, id string) (*repository.MistakeRow, error)
+	savePracticeSessionFn        func(ctx context.Context, in repository.SavePracticeSessionInput) (*repository.PracticeSessionRow, error)
 }
 
 // SetStorage 注入对象存储实例，用于读取学生作业拍照附件与整卷解析文档。
@@ -1169,12 +1171,72 @@ func (s *AIService) GenerateSubmissionAIGrade(ctx context.Context, user *auth.Au
 
 // ==================== Student Mistake & Practice AI Endpoints ====================
 
+// newStudentPIISanitizer 构造学生请求级可逆 PII 脱敏器，自动注册学生姓名、邮箱与手机号。
+func newStudentPIISanitizer(user *auth.AuthUser) *PIISanitizer {
+	pii := NewPIISanitizer()
+	if user != nil {
+		pii.RegisterStudentName(user.DisplayName, user.DisplayNameEn)
+		pii.RegisterEmail(user.Email)
+		pii.RegisterPhone(user.Phone)
+	}
+	return pii
+}
+
+func maskTextbookContextSummary(pii *PIISanitizer, tb *ai.TextbookContextSummary) *ai.TextbookContextSummary {
+	if pii == nil || tb == nil {
+		return tb
+	}
+	cp := *tb
+	cp.RegionNameZh = pii.Mask(cp.RegionNameZh)
+	cp.TitleZh = pii.Mask(cp.TitleZh)
+	cp.TitleEn = pii.Mask(cp.TitleEn)
+	cp.EditionName = pii.Mask(cp.EditionName)
+	cp.Publisher = pii.Mask(cp.Publisher)
+	cp.SubjectZh = pii.Mask(cp.SubjectZh)
+	cp.SubjectEn = pii.Mask(cp.SubjectEn)
+	cp.ChapterTitleZh = pii.Mask(cp.ChapterTitleZh)
+	cp.ChapterTitleEn = pii.Mask(cp.ChapterTitleEn)
+	cp.LearningObjectives = pii.Mask(cp.LearningObjectives)
+	if len(cp.KeyPoints) > 0 {
+		cp.KeyPoints = pii.MaskSlice(cp.KeyPoints)
+	}
+	return &cp
+}
+
+func restoreTargetedPracticeResult(pii *PIISanitizer, res *ai.TargetedPracticeResult) {
+	if pii == nil || res == nil || !pii.HasMappings() {
+		return
+	}
+	res.Title = pii.Restore(res.Title)
+	for i := range res.Questions {
+		res.Questions[i].Prompt = pii.Restore(res.Questions[i].Prompt)
+		if len(res.Questions[i].Options) > 0 {
+			res.Questions[i].Options = pii.RestoreSlice(res.Questions[i].Options)
+		}
+		res.Questions[i].Hint = pii.Restore(res.Questions[i].Hint)
+		res.Questions[i].ReferenceAnswer = pii.Restore(res.Questions[i].ReferenceAnswer)
+		res.Questions[i].Explanation = pii.Restore(res.Questions[i].Explanation)
+	}
+}
+
 func (s *AIService) RecognizeMistakePhoto(ctx context.Context, user *auth.AuthUser, in ai.RecognizeMistakePhotoInput) (ai.RecognizeMistakePhotoResult, error) {
 	if err := s.CheckExamAILock(ctx, user); err != nil {
 		return ai.RecognizeMistakePhotoResult{}, err
 	}
 	ctx = withUserCallMeta(ctx, user, "student.mistake_photo")
-	return ai.RecognizeMistakePhoto(ctx, s.registry, in), nil
+	pii := newStudentPIISanitizer(user)
+	sanitizedIn := in
+	sanitizedIn.Subject = pii.Mask(in.Subject)
+	res := ai.RecognizeMistakePhoto(ctx, s.registry, sanitizedIn)
+	if res.Draft != nil {
+		res.Draft.Subject = pii.Mask(res.Draft.Subject)
+		res.Draft.KnowledgePoint = pii.Mask(res.Draft.KnowledgePoint)
+		res.Draft.QuestionText = pii.Mask(res.Draft.QuestionText)
+		res.Draft.StudentAnswer = pii.Mask(res.Draft.StudentAnswer)
+		res.Draft.CorrectAnswer = pii.Mask(res.Draft.CorrectAnswer)
+		res.Draft.ErrorReason = pii.Mask(res.Draft.ErrorReason)
+	}
+	return res, nil
 }
 
 type GeneratePracticeRequest struct {
@@ -1203,7 +1265,15 @@ func (s *AIService) GenerateMistakePractice(ctx context.Context, student *auth.A
 		return GeneratePracticeResponse{}, err
 	}
 
-	mst, err := s.mistakeRepo.GetMistakeByID(ctx, mistakeID)
+	var (
+		mst *repository.MistakeRow
+		err error
+	)
+	if s.getMistakeByIDFn != nil {
+		mst, err = s.getMistakeByIDFn(ctx, mistakeID)
+	} else {
+		mst, err = s.mistakeRepo.GetMistakeByID(ctx, mistakeID)
+	}
 	if err != nil {
 		return GeneratePracticeResponse{}, err
 	}
@@ -1222,23 +1292,28 @@ func (s *AIService) GenerateMistakePractice(ctx context.Context, student *auth.A
 		effectiveChapterID = &v
 	}
 
-	tbCtx, _ := s.aiRepo.GetTextbookChapterContext(ctx, derefStr(effectiveTextbookID), derefStr(effectiveChapterID))
+	var tbCtx *ai.TextbookContextSummary
+	if store := s.effectiveTextbookRAGStore(); store != nil {
+		tbCtx, _ = store.GetTextbookChapterContext(ctx, derefStr(effectiveTextbookID), derefStr(effectiveChapterID))
+	}
+	pii := newStudentPIISanitizer(student)
 	gen, err := ai.GenerateTargetedPracticeQuestions(ctx, s.registry, ai.TargetedPracticeInput{
 		RequestProviderConfig: in.RequestProviderConfig,
-		Subject:               mst.Subject,
-		KnowledgePoint:        mst.KnowledgePoint,
-		QuestionText:          mst.QuestionText,
-		StudentAnswer:         mst.StudentAnswer,
-		CorrectAnswer:         mst.CorrectAnswer,
-		ErrorReason:           mst.ErrorReason,
+		Subject:               pii.Mask(mst.Subject),
+		KnowledgePoint:        pii.Mask(mst.KnowledgePoint),
+		QuestionText:          pii.Mask(mst.QuestionText),
+		StudentAnswer:         pii.Mask(mst.StudentAnswer),
+		CorrectAnswer:         pii.Mask(mst.CorrectAnswer),
+		ErrorReason:           pii.Mask(mst.ErrorReason),
 		QuestionCount:         in.QuestionCount,
-		TextbookContext:       tbCtx,
+		TextbookContext:       maskTextbookContextSummary(pii, tbCtx),
 	})
 	if err != nil {
 		return GeneratePracticeResponse{}, aiBadGatewayError(err, in.APIKey)
 	}
+	restoreTargetedPracticeResult(pii, &gen)
 
-	saved, err := s.aiRepo.SavePracticeSession(ctx, repository.SavePracticeSessionInput{
+	saveIn := repository.SavePracticeSessionInput{
 		SchoolID:       student.SchoolID,
 		StudentUserID:  student.ID,
 		MistakeID:      &mst.ID,
@@ -1250,7 +1325,13 @@ func (s *AIService) GenerateMistakePractice(ctx context.Context, student *auth.A
 		Questions:      gen.Questions,
 		AIProvider:     string(gen.Provider),
 		AIModel:        gen.Model,
-	})
+	}
+	var saved *repository.PracticeSessionRow
+	if s.savePracticeSessionFn != nil {
+		saved, err = s.savePracticeSessionFn(ctx, saveIn)
+	} else {
+		saved, err = s.aiRepo.SavePracticeSession(ctx, saveIn)
+	}
 	if err != nil {
 		return GeneratePracticeResponse{}, apierror.Internal("Failed to save practice session")
 	}
@@ -1274,7 +1355,11 @@ func (s *AIService) GenerateChapterPractice(ctx context.Context, student *auth.A
 		return GeneratePracticeResponse{}, err
 	}
 
-	tbCtx, err := s.aiRepo.GetTextbookChapterContext(ctx, textbookID, chapterID)
+	ragStore := s.effectiveTextbookRAGStore()
+	if ragStore == nil {
+		return GeneratePracticeResponse{}, apierror.NotFound("NOT_FOUND", "Textbook or chapter not found")
+	}
+	tbCtx, err := ragStore.GetTextbookChapterContext(ctx, textbookID, chapterID)
 	if err != nil {
 		return GeneratePracticeResponse{}, err
 	}
@@ -1302,25 +1387,29 @@ func (s *AIService) GenerateChapterPractice(ctx context.Context, student *auth.A
 
 	qCount := min(max(in.QuestionCount, 3), 5)
 
+	pii := newStudentPIISanitizer(student)
+	questionText := fmt.Sprintf("%s · %s 同步巩固：%s", tbCtx.TitleZh, tbCtx.ChapterTitleZh, kp)
+	correctAnswer := strings.Join(tbCtx.KeyPoints, "；")
 	gen, err := ai.GenerateTargetedPracticeQuestions(ctx, s.registry, ai.TargetedPracticeInput{
 		RequestProviderConfig: in.RequestProviderConfig,
-		Subject:               subject,
-		KnowledgePoint:        kp,
-		QuestionText:          fmt.Sprintf("%s · %s 同步巩固：%s", tbCtx.TitleZh, tbCtx.ChapterTitleZh, kp),
-		CorrectAnswer:         strings.Join(tbCtx.KeyPoints, "；"),
-		ErrorReason:           "章节知识点同步练习",
+		Subject:               pii.Mask(subject),
+		KnowledgePoint:        pii.Mask(kp),
+		QuestionText:          pii.Mask(questionText),
+		CorrectAnswer:         pii.Mask(correctAnswer),
+		ErrorReason:           pii.Mask("章节知识点同步练习"),
 		QuestionCount:         qCount,
-		TextbookContext:       tbCtx,
+		TextbookContext:       maskTextbookContextSummary(pii, tbCtx),
 	})
 	if err != nil {
 		return GeneratePracticeResponse{}, aiBadGatewayError(err, in.APIKey)
 	}
+	restoreTargetedPracticeResult(pii, &gen)
 
 	title := gen.Title
 	if title == "" {
 		title = kp + " 同步专项练习"
 	}
-	saved, err := s.aiRepo.SavePracticeSession(ctx, repository.SavePracticeSessionInput{
+	saveIn := repository.SavePracticeSessionInput{
 		SchoolID:       student.SchoolID,
 		StudentUserID:  student.ID,
 		TextbookID:     &textbookID,
@@ -1331,7 +1420,13 @@ func (s *AIService) GenerateChapterPractice(ctx context.Context, student *auth.A
 		Questions:      gen.Questions,
 		AIProvider:     string(gen.Provider),
 		AIModel:        gen.Model,
-	})
+	}
+	var saved *repository.PracticeSessionRow
+	if s.savePracticeSessionFn != nil {
+		saved, err = s.savePracticeSessionFn(ctx, saveIn)
+	} else {
+		saved, err = s.aiRepo.SavePracticeSession(ctx, saveIn)
+	}
 	if err != nil {
 		return GeneratePracticeResponse{}, apierror.Internal("Failed to save chapter practice session")
 	}
@@ -2742,6 +2837,15 @@ func derefStr(p *string) string {
 }
 
 // ==================== Home-School Read-Only Tutor Review & Guardrail Persistence ====================
+
+// RecordGuardrailEvent 供跨包调用方（如 Agent Runtime）将脱敏后的学生护栏事件落库至 ai_guardrail_events。
+// 遵循非侵入式审计原则：socratic_answer_leak 仅用于家校审阅标记，绝不触发危机强推送。
+func (s *AIService) RecordGuardrailEvent(ctx context.Context, ev GuardrailEventRecord) {
+	if s == nil {
+		return
+	}
+	s.recordGuardrailEvent(ctx, ev)
+}
 
 // recordGuardrailEvent persists a redacted guardrail event and, for high-risk minor crisis
 // categories, dispatches urgent DND-bypassing in-app notifications to linked parents and homeroom teachers.

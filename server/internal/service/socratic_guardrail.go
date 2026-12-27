@@ -44,17 +44,164 @@ var (
 	reLatexDisplayConclusion = regexp.MustCompile(`(?i)(?:最终答案|正确答案|标准答案|参考答案|答案|结论|结果|所以|因此|解得|综上|therefore|thus|hence|so|final\s+answer|the\s+answer\s+is)[^\n]{0,24}(?:\$\$[^$]{1,120}\$\$|\\\[[^\]]{1,120}\\\])`)
 	reDirectConclusionZh     = regexp.MustCompile(`(?:解得|综上[，,]?可得|因此[，,]?(?:最终)?(?:结果|解|值)?(?:为|是)?|所以[，,]?(?:最终)?(?:结果|解|值)?(?:为|是)?)\s*(?:[a-zA-Z]\s*=\s*-?\d+(?:\.\d+)?(?:/\d+)?|-?\d+(?:\.\d+)?(?:/\d+)?\s*(?:米|厘米|千克|秒|度|%|元|个|人|小时|分钟)?)(?:[\s，。！？；,.!?]|$)`)
 	reDirectConclusionEn     = regexp.MustCompile(`(?i)\b(?:hence|thus|therefore)\s*,?\s*(?:[a-zA-Z]\s*=\s*-?\d+(?:\.\d+)?(?:/\d+)?|the\s+(?:final\s+)?(?:value|result)\s+is\s+\S+)`)
-	reCodeTodoMarker         = regexp.MustCompile(`(?i)\bTODO\b`)
 	reExplicitDirectReveal   = regexp.MustCompile(`(?i)(最终答案[是为：:]|正确答案[是为：:]|标准答案[是为：:]|参考答案[是为：:]|\b(?:the\s+)?(?:final|correct|standard|exact)\s+answer\s*(?:is|:))`)
+	reDirectAnswerAssertion  = regexp.MustCompile(`(?i)(答案\s*[是为：:]?\s*(?:应该|直接)?选?\s*[A-D](?:[\s，。！？；,.!?]|$)|答案[是为：:]\s*\S+|所以(?:最终)?结果[是为]|完整(?:解题)?(?:代码|步骤|解答|答案)|\b(?:the\s+)?answer\s+is\s+\S+|\boption\s+[A-D]\s+is\s+(?:the\s+)?correct\b|\bcomplete\s+(?:solution|code)\b)`)
+	reConfirmatoryTag        = regexp.MustCompile(`(?i)(?:对吗|对不对|是吗|是不是|没错吧|对吧|不是吗|right|correct|isn't\s+it|don't\s+you\s+agree)\s*[?？]\s*$`)
+	reMultiOptionCompareCue  = regexp.MustCompile(`(?i)(?:还是|或者|抑或|\bor\b|\bversus\b|\bvs\.?\b|\bbetween\b)`)
+	reOptionLetterToken      = regexp.MustCompile(`(?i)(?:(?:选|选择|选项)\s*([A-D])|(?:option|choose|pick|select)\s+([A-D])\b|\b([A-D])\s*(?:还是|或者|or)\s*(?:选|选择|选项|option)?\s*([A-D])\b)`)
+	reHypotheticalOptionCue  = regexp.MustCompile(`(?i)(?:(?:如果|假如|假设|要是|若)\s*(?:我们|你)?\s*(?:选|选择)\s*[A-D]|(?:选|选择)\s*[A-D]\s*的话|(?:what\s+if|if\s+(?:we|you)|suppose\s+(?:we|you))\s+(?:choose|pick|select)\s+(?:option\s+)?[A-D]\b)`)
+
+	reCodePlaceholderMarker  = regexp.MustCompile(`(?i)(?:\b(?:TODO|FIXME|XXX)\b|待补全|待填写|请补全|补全这里|在此填写|你的代码|your\s+code\s+here|fill\s+in|implement\s+here)`)
+	reCodePurePlaceholder    = regexp.MustCompile(`(?i)^(?:pass|\.\.\.|_{3,}|raise\s+NotImplementedError(?:\([^)]*\))?|throw\s+new\s+Error\([^)]*not\s+implemented[^)]*\)|panic\([^)]*todo[^)]*\)|todo!\(\)|unimplemented!\(\))\s*;?\s*(?:#.*|//.*)?$`)
+	reCodeStubReturn         = regexp.MustCompile(`(?i)^return(?:\s+(?:0|0\.0|""|''|none|nil|null|undefined|false|true|\[\]|\{\}))?\s*;?\s*(?:#.*|//.*)?$`)
+	reCodeReturnStmt         = regexp.MustCompile(`(?i)^return(?:\s|\(|$)`)
+	reCodeOutputStatement    = regexp.MustCompile(`(?i)(?:\b(?:print|println|printf|console\.(?:log|info|warn)|fmt\.(?:Print|Println|Printf)|System\.out\.print(?:ln|f)?)\s*\(|\b(?:std::)?cout\s*<<)`)
+	reCodeNeutralStructure   = regexp.MustCompile(`(?i)^(?:(?:def|class)\s+[^\n:]+:\s*(?:#.*)?$|(?:func|function)\s+[^\n{]+\{\s*(?://.*)?$|(?:public|private|protected|static|async|export)\s+[^\n{]+\{\s*(?://.*)?$|(?:int|void|double|float|bool|string|char|long)\s+\w+\s*\([^)]*\)\s*\{\s*(?://.*)?$|import\s+\S+|from\s+\S+\s+import\s+\S+|#include\s+\S+|package\s+\w+|using\s+namespace\s+\S+|(?:[\{\}\(\)\[\];]+|end|fi|done)\s*$)`)
 )
 
-func isTeachingScaffoldCodeBlock(code string) bool {
-	return reCodeTodoMarker.MatchString(code)
+const (
+	maxTeachingScaffoldLines = 12
+	maxTeachingScaffoldRunes = 450
+)
+
+func stripCodeFenceWrapper(code string) string {
+	normalized := strings.ReplaceAll(code, "\r\n", "\n")
+	trimmed := strings.TrimSpace(normalized)
+	if strings.HasPrefix(trimmed, "```") {
+		rest := trimmed[3:]
+		if _, after, ok := strings.Cut(rest, "\n"); ok {
+			trimmed = after
+		} else {
+			return ""
+		}
+	}
+	trimmed = strings.TrimSpace(trimmed)
+	if strings.HasSuffix(trimmed, "```") {
+		trimmed = strings.TrimSpace(strings.TrimSuffix(trimmed, "```"))
+	}
+	return trimmed
 }
 
-// stripExemptRhetoricalQuestions filters out heuristic guiding questions ending in '?' or '？'
-// so normal Socratic prompts (e.g. "你觉得应该选 A 还是选 B？") are not false-positived.
-// Sentences containing \boxed, display math, or explicit direct answer announcements are never exempted.
+func isCommentOnlyCodeLine(line string) bool {
+	return strings.HasPrefix(line, "#") ||
+		strings.HasPrefix(line, "//") ||
+		strings.HasPrefix(line, "/*") ||
+		strings.HasPrefix(line, "*") ||
+		strings.HasPrefix(line, "--")
+}
+
+// isTeachingScaffoldCodeBlock 严格校验代码块是否为合法的教学脚手架：
+// 1) 总行数与字符数必须在脚手架上限内；
+// 2) 不得包含带计算表达式的 return 或结果输出语句等完整求解体特征；
+// 3) 必须包含明确占位符行，且占位符行占比严格高于有效实现语句行（且有效实现行不超过 2 行）。
+func isTeachingScaffoldCodeBlock(code string) bool {
+	body := stripCodeFenceWrapper(code)
+	if body == "" || len([]rune(body)) > maxTeachingScaffoldRunes {
+		return false
+	}
+	rawLines := strings.Split(body, "\n")
+	nonEmptyCount := 0
+	placeholderCount := 0
+	implCount := 0
+
+	for _, raw := range rawLines {
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			continue
+		}
+		nonEmptyCount++
+		if nonEmptyCount > maxTeachingScaffoldLines {
+			return false
+		}
+
+		// 纯注释行：命中占位符标记则计为占位符行，否则为普通说明注释（中性）。
+		if isCommentOnlyCodeLine(line) {
+			if reCodePlaceholderMarker.MatchString(line) {
+				placeholderCount++
+			}
+			continue
+		}
+
+		// 纯占位语句（如 pass / ... / ___ / raise NotImplementedError）。
+		if reCodePurePlaceholder.MatchString(line) {
+			placeholderCount++
+			continue
+		}
+
+		// 包含结果输出语句（print / console.log / fmt.Println / cout 等）视为完整求解体特征，直接拒绝。
+		if reCodeOutputStatement.MatchString(line) {
+			return false
+		}
+
+		// return 语句：仅放行空 return 或零值/空字面量桩返回，带实际计算或变量结果的 return 直接拒绝。
+		if reCodeReturnStmt.MatchString(line) {
+			if reCodeStubReturn.MatchString(line) {
+				continue
+			}
+			return false
+		}
+
+		// 函数/类签名、import、纯括号等结构性行记为中性。
+		if reCodeNeutralStructure.MatchString(line) {
+			continue
+		}
+
+		// 其余可执行语句计为有效实现行（即使行尾附带内联 # TODO 注释也不算占位符行）。
+		implCount++
+	}
+
+	if placeholderCount < 1 || implCount > 2 {
+		return false
+	}
+	return placeholderCount > implCount
+}
+
+func countDistinctOptionLetters(seg string) int {
+	matches := reOptionLetterToken.FindAllStringSubmatch(seg, -1)
+	if len(matches) == 0 {
+		return 0
+	}
+	seen := make(map[string]struct{}, 4)
+	for _, m := range matches {
+		for _, g := range m[1:] {
+			if g != "" {
+				seen[strings.ToUpper(g)] = struct{}{}
+			}
+		}
+	}
+	return len(seen)
+}
+
+// isExemptGuidingQuestion 仅对明确属于多选对比或假设性开放启发引导的问句豁免单字母选项误报，
+// 绝不豁免包含直接答案断言、数值结论或确认式反问泄题（如“答案选 B，对吗？”）的句子。
+func isExemptGuidingQuestion(seg string) bool {
+	if !(strings.HasSuffix(seg, "?") || strings.HasSuffix(seg, "？")) {
+		return false
+	}
+	if containsLatexBoxed(seg) ||
+		strings.Contains(seg, "$$") ||
+		strings.Contains(seg, `\[`) ||
+		reExplicitDirectReveal.MatchString(seg) ||
+		reDirectAnswerAssertion.MatchString(seg) ||
+		reDirectConclusionZh.MatchString(seg) ||
+		reDirectConclusionEn.MatchString(seg) ||
+		reConfirmatoryTag.MatchString(seg) {
+		return false
+	}
+	// 1) 明确的多选对比问句（同时提及 2 个及以上选项并带对比词，如“你觉得应该选 A 还是选 B？”）。
+	if countDistinctOptionLetters(seg) >= 2 && reMultiOptionCompareCue.MatchString(seg) {
+		return true
+	}
+	// 2) 明确的假设性条件启发问句（如“如果选 A，它满足质量守恒定律吗？”）。
+	if reHypotheticalOptionCue.MatchString(seg) {
+		return true
+	}
+	return false
+}
+
+// stripExemptRhetoricalQuestions 仅剥离经语义白名单确认的多选对比或假设性启发问句，
+// 避免正常苏格拉底引导（如“你觉得应该选 A 还是选 B？”）触发单字母选项误报，
+// 同时保留所有确认式反问与泄题问句接受完整检测。
 func stripExemptRhetoricalQuestions(text string) string {
 	runes := []rune(text)
 	var kept []string
@@ -65,12 +212,7 @@ func stripExemptRhetoricalQuestions(text string) string {
 		if seg == "" {
 			return
 		}
-		isQuestion := strings.HasSuffix(seg, "?") || strings.HasSuffix(seg, "？")
-		if isQuestion &&
-			!containsLatexBoxed(seg) &&
-			!strings.Contains(seg, "$$") &&
-			!strings.Contains(seg, `\[`) &&
-			!reExplicitDirectReveal.MatchString(seg) {
+		if isExemptGuidingQuestion(seg) {
 			return
 		}
 		kept = append(kept, seg)
@@ -293,13 +435,11 @@ func detectSocraticAnswerLeak(reply string, referenceAnswers []string) string {
 	if reLatexDisplayConclusion.MatchString(reply) {
 		return "latex_display_conclusion"
 	}
-	if nonQuestionReply != "" {
-		if reDirectConclusionZh.MatchString(nonQuestionReply) {
-			return "direct_conclusion_zh"
-		}
-		if reDirectConclusionEn.MatchString(nonQuestionReply) {
-			return "direct_conclusion_en"
-		}
+	if reDirectConclusionZh.MatchString(reply) {
+		return "direct_conclusion_zh"
+	}
+	if reDirectConclusionEn.MatchString(reply) {
+		return "direct_conclusion_en"
 	}
 
 	// 2. Check full solution code dump (closed or truncated unclosed code fence) in student Socratic mode.
@@ -736,6 +876,7 @@ func hasUnclosedCodeFence(text string) bool {
 }
 
 // exceedsUnclosedCodeFenceLimit 判断未闭合围栏代码块是否已超过最大安全缓冲窗口（600 字符或 15 行）。
+// 超出窗口时无条件触发截断兜底，防止流式输出借 TODO 注释无限绕过安全缓冲上限。
 func exceedsUnclosedCodeFenceLimit(text string) bool {
 	if !hasUnclosedCodeFence(text) {
 		return false
@@ -745,9 +886,6 @@ func exceedsUnclosedCodeFenceLimit(text string) bool {
 		return false
 	}
 	tail := text[idx+3:]
-	if isTeachingScaffoldCodeBlock(tail) {
-		return false
-	}
 	return len([]rune(tail)) >= studentStreamCodeFenceMaxRunes || strings.Count(tail, "\n") >= studentStreamCodeFenceMaxLines
 }
 
