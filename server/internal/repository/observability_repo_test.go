@@ -2,8 +2,13 @@ package repository
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -251,4 +256,345 @@ func TestObservabilityRepository_ScopeTriageAutoReopenAndSummary_Postgres(t *tes
 	if err != nil || reopenedGrp == nil || reopenedGrp.Status != ErrorGroupStatusOpen || reopenedGrp.ResolvedAt != "" || reopenedGrp.ResolvedInRelease != "" {
 		t.Fatalf("expected group to auto-reopen on new release, got %+v err=%v", reopenedGrp, err)
 	}
+}
+
+func openIsolatedObsTestPool(t *testing.T, ctx context.Context, prefix string) (*pgxpool.Pool, string) {
+	t.Helper()
+	dsn := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL not set; skipping PostgreSQL integration test")
+	}
+
+	adminPool, err := db.OpenPostgres(ctx, db.PoolConfig{URL: dsn, MaxConns: 2, MinConns: 1})
+	if err != nil {
+		t.Fatalf("OpenPostgres(admin): %v", err)
+	}
+	t.Cleanup(func() { adminPool.Close() })
+
+	schemaName := fmt.Sprintf("test_%s_%d", prefix, time.Now().UTC().UnixNano())
+	if _, err := adminPool.Exec(ctx, fmt.Sprintf(`CREATE SCHEMA "%s"`, schemaName)); err != nil {
+		t.Fatalf("CREATE SCHEMA %s: %v", schemaName, err)
+	}
+	t.Cleanup(func() {
+		cleanCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		_, _ = adminPool.Exec(cleanCtx, fmt.Sprintf(`DROP SCHEMA IF EXISTS "%s" CASCADE`, schemaName))
+	})
+
+	pool, err := db.OpenPostgres(ctx, db.PoolConfig{
+		URL:        dsn,
+		MaxConns:   8,
+		MinConns:   1,
+		SearchPath: schemaName,
+	})
+	if err != nil {
+		t.Fatalf("OpenPostgres(isolated): %v", err)
+	}
+	t.Cleanup(func() { pool.Close() })
+
+	if _, err := db.RunMigrations(ctx, pool, filepath.Join("..", "..", "migrations")); err != nil {
+		t.Fatalf("RunMigrations: %v", err)
+	}
+	return pool, schemaName
+}
+
+func TestObservabilityRepository_CleanupExpired_Postgres(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+
+	pool, _ := openIsolatedObsTestPool(t, ctx, "obs_cleanup")
+	repo := NewObservabilityRepository(pool)
+
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	eventCutoff := now.AddDate(0, 0, -30)
+	groupCutoff := now.AddDate(0, 0, -90)
+
+	// Seed 5 stale groups (>90d) with sampled events, 3 recent groups with expired events (45d), and 2 fresh groups (1d)
+	for i := range 5 {
+		if _, err := repo.RecordError(ctx, RecordErrorInput{
+			SchoolID: "sch_clean", Fingerprint: fmt.Sprintf("fp_stale_grp_%d", i), Source: "frontend",
+			ErrorType: "OldError", NormalizedMessage: "old", Message: "old", Route: "/old",
+			Role: "student", EventID: fmt.Sprintf("evt_stale_%d", i), SampleEvent: true,
+			OccurredAt: now.AddDate(0, 0, -100-i),
+		}); err != nil {
+			t.Fatalf("seed stale group %d: %v", i, err)
+		}
+	}
+	for i := range 3 {
+		// Group has both an expired event (45d) and a fresh event (1d) so group stays alive while old event is pruned
+		if _, err := repo.RecordError(ctx, RecordErrorInput{
+			SchoolID: "sch_clean", Fingerprint: fmt.Sprintf("fp_mixed_grp_%d", i), Source: "backend",
+			ErrorType: "MixedError", NormalizedMessage: "mixed", Message: "mixed old", Route: "/mixed",
+			Role: "teacher", EventID: fmt.Sprintf("evt_mixed_old_%d", i), SampleEvent: true,
+			OccurredAt: now.AddDate(0, 0, -45),
+		}); err != nil {
+			t.Fatalf("seed mixed old %d: %v", i, err)
+		}
+		if _, err := repo.RecordError(ctx, RecordErrorInput{
+			SchoolID: "sch_clean", Fingerprint: fmt.Sprintf("fp_mixed_grp_%d", i), Source: "backend",
+			ErrorType: "MixedError", NormalizedMessage: "mixed", Message: "mixed new", Route: "/mixed",
+			Role: "teacher", EventID: fmt.Sprintf("evt_mixed_new_%d", i), SampleEvent: true,
+			OccurredAt: now.AddDate(0, 0, -1),
+		}); err != nil {
+			t.Fatalf("seed mixed new %d: %v", i, err)
+		}
+	}
+	for i := range 2 {
+		if _, err := repo.RecordError(ctx, RecordErrorInput{
+			SchoolID: "sch_clean", Fingerprint: fmt.Sprintf("fp_fresh_grp_%d", i), Source: "frontend",
+			ErrorType: "FreshError", NormalizedMessage: "fresh", Message: "fresh", Route: "/fresh",
+			Role: "student", EventID: fmt.Sprintf("evt_fresh_%d", i), SampleEvent: true,
+			OccurredAt: now.AddDate(0, 0, -2),
+		}); err != nil {
+			t.Fatalf("seed fresh group %d: %v", i, err)
+		}
+	}
+
+	// Batched deletion with small batchSize=2 exercises multi-iteration loops
+	res, err := repo.CleanupExpired(ctx, eventCutoff, groupCutoff, 2)
+	if err != nil {
+		t.Fatalf("CleanupExpired failed: %v", err)
+	}
+	if res.DeletedEvents != 8 || res.DeletedGroups != 5 {
+		t.Fatalf("expected DeletedEvents=8 DeletedGroups=5, got %+v", res)
+	}
+
+	// Verify remaining groups (3 mixed + 2 fresh = 5) and remaining events (3 mixed_new + 2 fresh = 5)
+	_, remGroups, err := repo.ListErrorGroups(ctx, ErrorGroupFilter{SchoolID: "sch_clean"})
+	if err != nil || remGroups != 5 {
+		t.Fatalf("expected 5 remaining groups, got %d (err=%v)", remGroups, err)
+	}
+	_, remEvents, err := repo.ListErrorEvents(ctx, ErrorEventFilter{SchoolID: "sch_clean"})
+	if err != nil || remEvents != 5 {
+		t.Fatalf("expected 5 remaining events, got %d (err=%v)", remEvents, err)
+	}
+
+	// Verify context cancellation stops CleanupExpired immediately with context.Canceled
+	canceledCtx, cancelNow := context.WithCancel(ctx)
+	cancelNow()
+	if _, err := repo.CleanupExpired(canceledCtx, eventCutoff, groupCutoff, 2); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled from CleanupExpired, got %v", err)
+	}
+}
+
+func TestObservabilityRepository_ConcurrentRecordErrorBatch_Postgres(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+
+	pool, _ := openIsolatedObsTestPool(t, ctx, "obs_conc")
+	repo := NewObservabilityRepository(pool)
+
+	const workers = 8
+	const batchesPerWorker = 5
+	fps := []string{"fp_conc_01", "fp_conc_02", "fp_conc_03", "fp_conc_04"}
+	roles := []string{"student", "teacher", "parent", "admin"}
+
+	var wg sync.WaitGroup
+	errCh := make(chan error, workers*batchesPerWorker)
+
+	for w := range workers {
+		wg.Add(1)
+		go func(workerID int) {
+			defer wg.Done()
+			for b := range batchesPerWorker {
+				// Deliberately vary input ordering across workers to exercise deterministic sort deadlock prevention
+				batch := make([]RecordErrorInput, 0, len(fps))
+				for idx := range len(fps) {
+					fpIdx := (idx + workerID + b) % len(fps)
+					batch = append(batch, RecordErrorInput{
+						SchoolID:          "sch_conc",
+						Fingerprint:       fps[fpIdx],
+						Source:            "frontend",
+						ErrorType:         "ConcurrentError",
+						NormalizedMessage: "concurrent failure",
+						Message:           fmt.Sprintf("worker %d batch %d", workerID, b),
+						Route:             "/teacher/classes",
+						ReleaseVersion:    "v1.0.0",
+						Role:              roles[(workerID+fpIdx)%len(roles)],
+						EventID:           fmt.Sprintf("evt_c_%d_%d_%d", workerID, b, fpIdx),
+						SampleEvent:       true,
+						OccurredAt:        time.Now().UTC(),
+					})
+				}
+				if _, err := repo.RecordErrorBatch(ctx, batch); err != nil {
+					errCh <- fmt.Errorf("worker %d batch %d: %w", workerID, b, err)
+					return
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+	close(errCh)
+
+	for err := range errCh {
+		t.Fatalf("concurrent RecordErrorBatch failed (possible deadlock): %v", err)
+	}
+
+	groups, total, err := repo.ListErrorGroups(ctx, ErrorGroupFilter{SchoolID: "sch_conc"})
+	if err != nil || total != int64(len(fps)) {
+		t.Fatalf("expected %d groups, got total=%d err=%v", len(fps), total, err)
+	}
+	wantCount := int64(workers * batchesPerWorker)
+	for _, g := range groups {
+		if g.OccurrenceCount != wantCount {
+			t.Fatalf("group %s expected occurrence_count=%d, got %d", g.Fingerprint, wantCount, g.OccurrenceCount)
+		}
+		if len(g.AffectedRoles) != len(roles) {
+			t.Fatalf("group %s expected %d affected roles, got %+v", g.Fingerprint, len(roles), g.AffectedRoles)
+		}
+	}
+}
+
+func TestObservabilityRepository_RecordErrorBatch_TransactionRollback_Postgres(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+
+	pool, _ := openIsolatedObsTestPool(t, ctx, "obs_tx")
+	repo := NewObservabilityRepository(pool)
+
+	// Install a trigger in the isolated test schema that fails Step 2 (event insert) for event_id = 'evt_inject_fail'
+	if _, err := pool.Exec(ctx, `
+		CREATE OR REPLACE FUNCTION fail_injected_obs_event() RETURNS trigger AS $$
+		BEGIN
+			IF NEW.event_id = 'evt_inject_fail' THEN
+				RAISE EXCEPTION 'injected event insert failure';
+			END IF;
+			RETURN NEW;
+		END;
+		$$ LANGUAGE plpgsql;
+
+		CREATE TRIGGER trg_fail_injected_obs_event
+		BEFORE INSERT ON observability_error_events
+		FOR EACH ROW EXECUTE FUNCTION fail_injected_obs_event();
+	`); err != nil {
+		t.Fatalf("install failure injection trigger: %v", err)
+	}
+
+	// Seed an initial group with occurrence_count = 1
+	seedGID, err := repo.RecordError(ctx, RecordErrorInput{
+		SchoolID: "sch_tx", Fingerprint: "fp_tx_existing", Source: "frontend",
+		ErrorType: "TypeError", NormalizedMessage: "existing", Message: "existing",
+		Route: "/student/hub", Role: "student", EventID: "evt_seed_ok", SampleEvent: true,
+		OccurredAt: time.Now().UTC(),
+	})
+	if err != nil || seedGID == "" {
+		t.Fatalf("seed initial group failed: gid=%q err=%v", seedGID, err)
+	}
+
+	// Batch updates existing group AND creates a brand-new group, then fails in Step 2 (event insert)
+	_, err = repo.RecordErrorBatch(ctx, []RecordErrorInput{
+		{
+			SchoolID: "sch_tx", Fingerprint: "fp_tx_existing", Source: "frontend",
+			ErrorType: "TypeError", NormalizedMessage: "existing", Message: "should rollback",
+			Route: "/student/hub", Role: "teacher", EventID: "evt_batch_ok_1", SampleEvent: true,
+			OccurredAt: time.Now().UTC(),
+		},
+		{
+			SchoolID: "sch_tx", Fingerprint: "fp_tx_new_should_rollback", Source: "frontend",
+			ErrorType: "RangeError", NormalizedMessage: "new", Message: "should rollback",
+			Route: "/student/hub", Role: "teacher", EventID: "evt_inject_fail", SampleEvent: true,
+			OccurredAt: time.Now().UTC(),
+		},
+	})
+	if err == nil {
+		t.Fatal("expected RecordErrorBatch to fail when event insert trigger raises exception")
+	}
+
+	// Verify Step 1 was completely rolled back: existing group still has occurrence_count=1 and only role 'student'
+	existing, err := repo.GetErrorGroupByID(ctx, seedGID)
+	if err != nil || existing == nil {
+		t.Fatalf("GetErrorGroupByID failed: %v", err)
+	}
+	if existing.OccurrenceCount != 1 {
+		t.Fatalf("expected occurrence_count to remain 1 after rollback, got %d", existing.OccurrenceCount)
+	}
+	if slices.Contains(existing.AffectedRoles, "teacher") {
+		t.Fatalf("expected teacher role rolled back from affected_roles, got %+v", existing.AffectedRoles)
+	}
+	// Verify new group was NOT committed
+	groups, total, err := repo.ListErrorGroups(ctx, ErrorGroupFilter{SchoolID: "sch_tx"})
+	if err != nil || total != 1 || len(groups) != 1 {
+		t.Fatalf("expected only 1 group after rollback, got total=%d groups=%+v err=%v", total, groups, err)
+	}
+}
+
+func TestObservabilityRepository_IndexExplainPlans_Postgres(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+
+	pool, _ := openIsolatedObsTestPool(t, ctx, "obs_explain")
+	repo := NewObservabilityRepository(pool)
+
+	now := time.Now().UTC()
+	for i := range 20 {
+		if _, err := repo.RecordError(ctx, RecordErrorInput{
+			SchoolID: "sch_exp", Fingerprint: fmt.Sprintf("fp_exp_%d", i), Source: "frontend",
+			ErrorType: "TypeError", NormalizedMessage: "msg", Message: "msg",
+			Route: fmt.Sprintf("/teacher/assignments/detail/%d", i), Role: "teacher",
+			EventID: fmt.Sprintf("evt_exp_%d", i), SampleEvent: true,
+			OccurredAt: now.Add(-time.Duration(i) * time.Hour),
+		}); err != nil {
+			t.Fatalf("seed explain row %d: %v", i, err)
+		}
+	}
+	if _, err := pool.Exec(ctx, `ANALYZE observability_error_groups; ANALYZE observability_error_events;`); err != nil {
+		t.Fatalf("ANALYZE: %v", err)
+	}
+
+	checkExplainUsesIndex := func(name, query string, args []any, wantIdx string) {
+		t.Helper()
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("%s begin: %v", name, err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+
+		// Disable seqscan inside this read-only transaction so PostgreSQL demonstrates index usability even on 20 rows.
+		if _, err := tx.Exec(ctx, `SET LOCAL enable_seqscan = off`); err != nil {
+			t.Fatalf("%s SET LOCAL enable_seqscan: %v", name, err)
+		}
+		rows, err := tx.Query(ctx, "EXPLAIN (COSTS OFF) "+query, args...)
+		if err != nil {
+			t.Fatalf("%s EXPLAIN: %v", name, err)
+		}
+		defer rows.Close()
+
+		var lines []string
+		for rows.Next() {
+			var line string
+			if err := rows.Scan(&line); err != nil {
+				t.Fatalf("%s scan plan: %v", name, err)
+			}
+			lines = append(lines, line)
+		}
+		plan := strings.Join(lines, "\n")
+		if !strings.Contains(plan, wantIdx) {
+			t.Fatalf("%s: expected EXPLAIN plan to use index %q, got:\n%s", name, wantIdx, plan)
+		}
+	}
+
+	checkExplainUsesIndex(
+		"CleanupExpired groups last_seen_at",
+		`SELECT id FROM observability_error_groups WHERE last_seen_at < $1 ORDER BY last_seen_at ASC LIMIT $2`,
+		[]any{now, 10},
+		"idx_obs_error_groups_last_seen_at",
+	)
+	checkExplainUsesIndex(
+		"ListErrorGroups route ILIKE",
+		`SELECT id FROM observability_error_groups WHERE route ILIKE $1`,
+		[]any{"%assignments%"},
+		"idx_obs_error_groups_route_trgm",
+	)
+	checkExplainUsesIndex(
+		"ListErrorEvents route ILIKE",
+		`SELECT id FROM observability_error_events WHERE route ILIKE $1`,
+		[]any{"%assignments%"},
+		"idx_obs_error_events_route_trgm",
+	)
+	checkExplainUsesIndex(
+		"ListErrorGroups affected_roles GIN",
+		`SELECT id FROM observability_error_groups WHERE affected_roles @> ARRAY[$1]::text[]`,
+		[]any{"teacher"},
+		"idx_obs_error_groups_affected_roles_gin",
+	)
 }

@@ -5,13 +5,17 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"log/slog"
+	"net"
+	"net/url"
 	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
@@ -35,10 +39,23 @@ const (
 )
 
 var (
-	reNormUUID  = regexp.MustCompile(`\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b`)
-	reNormHexID = regexp.MustCompile(`\b[a-z]{2,6}_[0-9a-fA-F]{8,}\b`)
-	reNormNum   = regexp.MustCompile(`\b\d{4,}\b`)
-	reNormSpace = regexp.MustCompile(`\s+`)
+	reNormISO8601    = regexp.MustCompile(`\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:?\d{2})?\b`)
+	reNormUUID       = regexp.MustCompile(`\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b`)
+	reNormIPv4       = regexp.MustCompile(`\b(?:(?:25[0-5]|2[0-4]\d|1\d{2}|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d{2}|[1-9]?\d)\b`)
+	reNormPrefixedID = regexp.MustCompile(`\b[a-zA-Z][a-zA-Z0-9]{1,23}_[0-9a-zA-Z]{2,}\b`)
+	reNormNum        = regexp.MustCompile(`\b\d+\b`)
+	reNormSpace      = regexp.MustCompile(`\s+`)
+
+	reRouteUUID          = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+	reRoutePureDigits    = regexp.MustCompile(`^\d+$`)
+	reRoutePrefixedID    = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9]{1,23}_[0-9a-zA-Z_-]{2,}$`)
+	reRouteLongAlnumID   = regexp.MustCompile(`^[0-9a-zA-Z_-]{12,}$`)
+	reStackJSAtWithParen = regexp.MustCompile(`^at\s+(.+?)\s+\((.+)\)$`)
+	reStackJSAtBare      = regexp.MustCompile(`^at\s+(.+)$`)
+	reStackJSFirefox     = regexp.MustCompile(`^([^@\s]+)@(.+)$`)
+	reStackAssetHash     = regexp.MustCompile(`([.-])[0-9a-fA-F]{6,}(\.(?:m?js|cjs|ts|tsx|jsx))$`)
+	reStackLineCol       = regexp.MustCompile(`:(\d+)(?::\d+)?$`)
+	reStackGoFunc        = regexp.MustCompile(`^([a-zA-Z0-9_./\-]+(?:\.\(\*?[^)]+\))?\.[a-zA-Z0-9_]+(?:\.func\d+)*)\(.*\)$`)
 )
 
 // ClientErrorPayload is a single client-reported error item sent to POST /api/v1/telemetry/client-errors.
@@ -201,6 +218,8 @@ func (es *eventSampler) ShouldSample(key string, now time.Time) bool {
 type ObservabilityService struct {
 	store              repository.ObservabilityStore
 	ipLimiter          *observability.RateLimiter
+	userLimiter        *observability.RateLimiter
+	schoolLimiter      *observability.RateLimiter
 	fingerprintLimiter *observability.RateLimiter
 	sampler            *eventSampler
 	eventRetentionDays int
@@ -226,6 +245,8 @@ type ObservabilityOptions struct {
 	CleanupBatchSize     int
 	CleanupBudget        time.Duration
 	IPPerMinute          int
+	UserPerMinute        int
+	SchoolPerMinute      int
 	FPPerMinute          int
 	SamplingWindow       time.Duration
 	SamplingBurst        int
@@ -254,6 +275,14 @@ func NewObservabilityService(store repository.ObservabilityStore, opts Observabi
 	if ipPerMin <= 0 {
 		ipPerMin = 60
 	}
+	userPerMin := opts.UserPerMinute
+	if userPerMin <= 0 {
+		userPerMin = ipPerMin
+	}
+	schoolPerMin := opts.SchoolPerMinute
+	if schoolPerMin <= 0 {
+		schoolPerMin = max(userPerMin*10, 600)
+	}
 	fpPerMin := opts.FPPerMinute
 	if fpPerMin <= 0 {
 		fpPerMin = 15
@@ -262,6 +291,8 @@ func NewObservabilityService(store repository.ObservabilityStore, opts Observabi
 	svc := &ObservabilityService{
 		store:              store,
 		ipLimiter:          observability.NewRateLimiter(ipPerMin, ipPerMin),
+		userLimiter:        observability.NewRateLimiter(userPerMin, userPerMin),
+		schoolLimiter:      observability.NewRateLimiter(schoolPerMin, schoolPerMin),
 		fingerprintLimiter: observability.NewRateLimiter(fpPerMin, fpPerMin),
 		sampler:            newEventSampler(opts.SamplingWindow, opts.SamplingBurst, opts.SamplingInterval, opts.SamplingMaxPerWindow),
 		eventRetentionDays: eventDays,
@@ -380,26 +411,255 @@ func (s *ObservabilityService) Shutdown(ctx context.Context) error {
 	}
 }
 
-// NormalizeErrorMessage strips dynamic IDs/numbers so equivalent errors group under one fingerprint.
+func hasDigit(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= '0' && s[i] <= '9' {
+			return true
+		}
+	}
+	return false
+}
+
+func isHexString(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+func isDynamicPrefixedID(token string) bool {
+	idx := strings.IndexByte(token, '_')
+	if idx <= 0 || idx >= len(token)-1 {
+		return false
+	}
+	suffix := token[idx+1:]
+	if reRoutePureDigits.MatchString(suffix) {
+		return true
+	}
+	if len(suffix) >= 4 && hasDigit(suffix) {
+		return true
+	}
+	if len(suffix) >= 8 && isHexString(suffix) {
+		return true
+	}
+	return false
+}
+
+// NormalizeRoute strips query parameters and fragments and replaces dynamic path segments
+// (UUIDs, prefixed resource IDs, long alphanumeric IDs, and numeric IDs) with stable placeholders.
+func NormalizeRoute(route string) string {
+	trimmed := strings.TrimSpace(route)
+	if trimmed == "" {
+		return ""
+	}
+	path := trimmed
+	if strings.Contains(path, "://") {
+		if parsed, err := url.Parse(path); err == nil {
+			path = parsed.Path
+		}
+	}
+	if idx := strings.IndexAny(path, "?#"); idx >= 0 {
+		path = path[:idx]
+	}
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return "/"
+	}
+	leadingSlash := strings.HasPrefix(path, "/")
+	rawParts := strings.Split(path, "/")
+	parts := make([]string, 0, len(rawParts))
+	for _, seg := range rawParts {
+		if seg == "" {
+			continue
+		}
+		switch {
+		case reRouteUUID.MatchString(seg):
+			parts = append(parts, ":uuid")
+		case reRoutePureDigits.MatchString(seg):
+			parts = append(parts, ":id")
+		case reRoutePrefixedID.MatchString(seg) && isDynamicPrefixedID(seg):
+			parts = append(parts, ":id")
+		case reRouteLongAlnumID.MatchString(seg) && (hasDigit(seg) || isHexString(seg)):
+			parts = append(parts, ":id")
+		default:
+			parts = append(parts, seg)
+		}
+	}
+	if len(parts) == 0 {
+		if leadingSlash {
+			return "/"
+		}
+		return ""
+	}
+	joined := strings.Join(parts, "/")
+	if leadingSlash {
+		return "/" + joined
+	}
+	return joined
+}
+
+// NormalizeErrorMessage strips dynamic timestamps, IDs, IPv4 addresses, and numbers
+// so equivalent errors group under one fingerprint.
 func NormalizeErrorMessage(msg string) string {
 	cleaned := observability.RedactString(strings.TrimSpace(msg), 512)
+	cleaned = reNormISO8601.ReplaceAllString(cleaned, "<ts>")
 	cleaned = reNormUUID.ReplaceAllString(cleaned, "<uuid>")
-	cleaned = reNormHexID.ReplaceAllString(cleaned, "<id>")
+	cleaned = reNormIPv4.ReplaceAllString(cleaned, "<ip>")
+	cleaned = reNormPrefixedID.ReplaceAllStringFunc(cleaned, func(tok string) string {
+		if isDynamicPrefixedID(tok) {
+			return "<id>"
+		}
+		return tok
+	})
 	cleaned = reNormNum.ReplaceAllString(cleaned, "<num>")
 	cleaned = reNormSpace.ReplaceAllString(cleaned, " ")
 	return strings.TrimSpace(cleaned)
 }
 
+func isNoiseStackFrame(line string) bool {
+	lower := strings.ToLower(line)
+	noiseMarkers := []string{
+		"node_modules/",
+		"webpack/runtime",
+		"vite/client",
+		"react-dom",
+		"scheduler.production",
+		"chunk-vendor",
+		"runtime/debug.",
+		"runtime/panic.go",
+		"runtime.gopanic",
+		"runtime.sigpanic",
+		"github.com/gin-gonic/gin.",
+		"net/http.",
+		"internal/observability/middleware.go",
+		"internal/observability/safego.go",
+		"internal/observability.recoverymiddleware",
+	}
+	for _, m := range noiseMarkers {
+		if strings.Contains(lower, m) {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizeStackLocation(loc string, keepLine bool) string {
+	s := strings.TrimSpace(loc)
+	if s == "" {
+		return ""
+	}
+	if idx := strings.Index(s, "://"); idx >= 0 {
+		rest := s[idx+3:]
+		if slash := strings.IndexByte(rest, '/'); slash >= 0 {
+			s = rest[slash+1:]
+		}
+	}
+	if qIdx := strings.IndexByte(s, '?'); qIdx >= 0 {
+		tail := s[qIdx:]
+		lineCol := ""
+		if colon := strings.IndexByte(tail, ':'); colon >= 0 {
+			lineCol = tail[colon:]
+		}
+		s = s[:qIdx] + lineCol
+	}
+	lineSuffix := ""
+	if m := reStackLineCol.FindStringSubmatch(s); len(m) >= 2 {
+		if keepLine {
+			lineSuffix = ":" + m[1]
+		}
+		s = s[:len(s)-len(m[0])]
+	}
+	s = reStackAssetHash.ReplaceAllString(s, "$2")
+	s = strings.TrimLeft(s, "/")
+	return s + lineSuffix
+}
+
+func parseStackFrameLine(line string) (string, bool) {
+	if m := reStackJSAtWithParen.FindStringSubmatch(line); len(m) == 3 {
+		fn := strings.TrimSpace(m[1])
+		loc := normalizeStackLocation(m[2], false)
+		if loc == "" && fn == "" {
+			return "", false
+		}
+		if loc == "" {
+			return fn, true
+		}
+		return fn + "@" + loc, true
+	}
+	if m := reStackJSAtBare.FindStringSubmatch(line); len(m) == 2 {
+		loc := normalizeStackLocation(m[1], true)
+		if loc == "" {
+			return "", false
+		}
+		return loc, true
+	}
+	if m := reStackJSFirefox.FindStringSubmatch(line); len(m) == 3 && strings.Contains(m[2], ":") {
+		fn := strings.TrimSpace(m[1])
+		loc := normalizeStackLocation(m[2], false)
+		if loc != "" {
+			return fn + "@" + loc, true
+		}
+	}
+	if m := reStackGoFunc.FindStringSubmatch(line); len(m) == 2 {
+		return strings.TrimSpace(m[1]), true
+	}
+	return "", false
+}
+
+// ExtractStackTopFrame returns a normalized identifier for the first business stack frame
+// from either a JS/TS or Go stack trace. Returns "" when no usable stack frame is present.
+func ExtractStackTopFrame(stack string) string {
+	trimmed := strings.TrimSpace(stack)
+	if trimmed == "" {
+		return ""
+	}
+	var fallback string
+	for _, rawLine := range strings.Split(trimmed, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || strings.HasPrefix(line, "goroutine ") {
+			continue
+		}
+		frame, ok := parseStackFrameLine(line)
+		if !ok || frame == "" {
+			continue
+		}
+		if !isNoiseStackFrame(line) && !isNoiseStackFrame(frame) {
+			return frame
+		}
+		if fallback == "" {
+			fallback = frame
+		}
+	}
+	return fallback
+}
+
 // ComputeFingerprint returns a deterministic SHA-256 hex digest for grouping errors.
-func ComputeFingerprint(source, errorType, normalizedMessage, route string) string {
+// It normalizes the route before hashing and incorporates the normalized first business stack frame
+// when a stack is provided (falling back to the frameless hash when stack is empty).
+func ComputeFingerprint(source, errorType, normalizedMessage, route string, stack ...string) string {
+	normRoute := NormalizeRoute(route)
+	topFrame := ""
+	if len(stack) > 0 {
+		topFrame = ExtractStackTopFrame(stack[0])
+	}
 	h := sha256.New()
 	h.Write([]byte(strings.ToLower(strings.TrimSpace(source))))
 	h.Write([]byte("|"))
 	h.Write([]byte(strings.TrimSpace(errorType)))
 	h.Write([]byte("|"))
-	h.Write([]byte(strings.TrimSpace(route)))
+	h.Write([]byte(normRoute))
 	h.Write([]byte("|"))
 	h.Write([]byte(normalizedMessage))
+	if topFrame != "" {
+		h.Write([]byte("|"))
+		h.Write([]byte(topFrame))
+	}
 	return hex.EncodeToString(h.Sum(nil))
 }
 
@@ -421,8 +681,9 @@ func (s *ObservabilityService) RecordBackendError(ctx context.Context, rec obser
 		msg = errType
 	}
 	route := observability.RedactURL(rec.Route, 256)
+	stack := observability.RedactString(rec.Stack, observability.DefaultMaxStackByte)
 	normMsg := NormalizeErrorMessage(msg)
-	fp := ComputeFingerprint("backend", errType, normMsg, route)
+	fp := ComputeFingerprint("backend", errType, normMsg, route, stack)
 
 	var statusPtr *int
 	if rec.HTTPStatus > 0 {
@@ -448,7 +709,7 @@ func (s *ObservabilityService) RecordBackendError(ctx context.Context, rec obser
 		ErrorType:         observability.TruncateUTF8(errType, 128),
 		NormalizedMessage: normMsg,
 		Message:           msg,
-		Stack:             observability.RedactString(rec.Stack, observability.DefaultMaxStackByte),
+		Stack:             stack,
 		Route:             route,
 		ReleaseVersion:    observability.TruncateUTF8(releaseVersion, 64),
 		Role:              role,
@@ -483,7 +744,7 @@ func (s *ObservabilityService) RecordBackendError(ctx context.Context, rec obser
 	}
 }
 
-// AllowClientIP checks the per-IP token bucket for client telemetry ingestion.
+// AllowClientIP checks the per-IP token bucket for anonymous client telemetry ingestion.
 func (s *ObservabilityService) AllowClientIP(clientIP string) bool {
 	if s == nil || s.ipLimiter == nil {
 		return true
@@ -491,10 +752,75 @@ func (s *ObservabilityService) AllowClientIP(clientIP string) bool {
 	return s.ipLimiter.Allow("ip:" + strings.TrimSpace(clientIP))
 }
 
-// IngestClientErrors validates, redacts, rate-limits per (IP, fingerprint), and stores a batch of frontend errors.
+// AllowClientRequest applies NAT-friendly multi-dimensional rate limiting:
+// authenticated users are limited by (school_id, user_id) plus a per-school aggregate cap,
+// while anonymous requests remain limited by clientIP.
+func (s *ObservabilityService) AllowClientRequest(clientIP, schoolID, userID string) bool {
+	if s == nil {
+		return true
+	}
+	safeUserID := strings.TrimSpace(userID)
+	safeSchoolID := strings.TrimSpace(schoolID)
+	if safeUserID != "" {
+		if s.userLimiter != nil && !s.userLimiter.Allow("user:"+safeSchoolID+":"+safeUserID) {
+			return false
+		}
+		if safeSchoolID != "" && s.schoolLimiter != nil && !s.schoolLimiter.Allow("school:"+safeSchoolID) {
+			return false
+		}
+		return true
+	}
+	return s.AllowClientIP(clientIP)
+}
+
+func classifyObservabilityStoreError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if appErr, ok := errors.AsType[*apierror.AppError](err); ok {
+		return appErr
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return apierror.ServiceUnavailable("TELEMETRY_STORAGE_UNAVAILABLE", "Telemetry storage is temporarily unavailable")
+	}
+	if netErr, ok := errors.AsType[net.Error](err); ok && netErr.Timeout() {
+		return apierror.ServiceUnavailable("TELEMETRY_STORAGE_UNAVAILABLE", "Telemetry storage is temporarily unavailable")
+	}
+	if _, ok := errors.AsType[*pgconn.ConnectError](err); ok {
+		return apierror.ServiceUnavailable("TELEMETRY_STORAGE_UNAVAILABLE", "Telemetry storage is temporarily unavailable")
+	}
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok {
+		if strings.HasPrefix(pgErr.Code, "08") || strings.HasPrefix(pgErr.Code, "53") || pgErr.Code == "57P01" || pgErr.Code == "57P02" || pgErr.Code == "57P03" {
+			return apierror.ServiceUnavailable("TELEMETRY_STORAGE_UNAVAILABLE", "Telemetry storage is temporarily unavailable")
+		}
+	}
+	lower := strings.ToLower(err.Error())
+	for _, marker := range []string{"connection refused", "connection reset", "i/o timeout", "pool closed", "failed to connect", "cannot connect", "timeout"} {
+		if strings.Contains(lower, marker) {
+			return apierror.ServiceUnavailable("TELEMETRY_STORAGE_UNAVAILABLE", "Telemetry storage is temporarily unavailable")
+		}
+	}
+	return apierror.Internal("Failed to persist telemetry events")
+}
+
+// IngestClientErrors validates, redacts, rate-limits, and stores a batch of frontend errors.
 func (s *ObservabilityService) IngestClientErrors(
 	ctx context.Context,
 	clientIP string,
+	role string,
+	schoolID string,
+	requestID string,
+	events []ClientErrorPayload,
+) (ClientIngestResult, error) {
+	return s.IngestClientErrorsWithActor(ctx, clientIP, "", role, schoolID, requestID, events)
+}
+
+// IngestClientErrorsWithActor validates, redacts, rate-limits by (school_id, user_id, fingerprint)
+// for authenticated users or (clientIP, fingerprint) for anonymous traffic, and stores a batch of frontend errors.
+func (s *ObservabilityService) IngestClientErrorsWithActor(
+	ctx context.Context,
+	clientIP string,
+	userID string,
 	role string,
 	schoolID string,
 	requestID string,
@@ -509,6 +835,8 @@ func (s *ObservabilityService) IngestClientErrors(
 
 	safeRole := normalizeRoleCategory(role)
 	safeSchoolID := strings.TrimSpace(schoolID)
+	safeUserID := strings.TrimSpace(userID)
+	safeClientIP := strings.TrimSpace(clientIP)
 	res := ClientIngestResult{RequestID: requestID}
 	batch := make([]repository.RecordErrorInput, 0, len(events))
 
@@ -529,16 +857,20 @@ func (s *ObservabilityService) IngestClientErrors(
 
 		msg := observability.RedactString(rawMsg, observability.DefaultMaxMsgBytes)
 		route := observability.RedactURL(ev.Route, 256)
+		stack := observability.RedactString(ev.Stack, observability.DefaultMaxStackByte)
 		normMsg := NormalizeErrorMessage(msg)
-		fp := ComputeFingerprint("frontend", errType, normMsg, route)
+		fp := ComputeFingerprint("frontend", errType, normMsg, route, stack)
 
-		if s.fingerprintLimiter != nil && !s.fingerprintLimiter.Allow("fp:"+clientIP+":"+fp) {
+		fpKey := "fp:ip:" + safeClientIP + ":" + fp
+		if safeUserID != "" {
+			fpKey = "fp:user:" + safeSchoolID + ":" + safeUserID + ":" + fp
+		}
+		if s.fingerprintLimiter != nil && !s.fingerprintLimiter.Allow(fpKey) {
 			res.Dropped++
 			res.RateLimitDropped++
 			continue
 		}
 
-		stack := observability.RedactString(ev.Stack, observability.DefaultMaxStackByte)
 		meta := observability.RedactMap(ev.Metadata, 4)
 		if cs := strings.TrimSpace(ev.ComponentStack); cs != "" {
 			if meta == nil {
@@ -597,12 +929,13 @@ func (s *ObservabilityService) IngestClientErrors(
 				slog.String("error", observability.RedactString(err.Error(), 256)),
 			)
 			res.Dropped += len(batch)
-			return res, nil
+			return res, classifyObservabilityStoreError(err)
 		}
 		res.Accepted += len(batch)
 		return res, nil
 	}
 
+	var firstStoreErr error
 	for _, item := range batch {
 		if _, err := s.store.RecordError(writeCtx, item); err != nil {
 			slog.Default().LogAttrs(ctx, slog.LevelWarn, "observability_client_ingest_failed",
@@ -611,9 +944,15 @@ func (s *ObservabilityService) IngestClientErrors(
 				slog.String("error", observability.RedactString(err.Error(), 256)),
 			)
 			res.Dropped++
+			if firstStoreErr == nil {
+				firstStoreErr = err
+			}
 			continue
 		}
 		res.Accepted++
+	}
+	if firstStoreErr != nil {
+		return res, classifyObservabilityStoreError(firstStoreErr)
 	}
 
 	return res, nil

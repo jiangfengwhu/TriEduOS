@@ -4,14 +4,18 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 )
@@ -703,5 +707,199 @@ func TestObservabilityServiceIngestDropClassification(t *testing.T) {
 	}
 	if rlRes.Accepted != 1 || rlRes.Dropped != 1 || rlRes.ValidationDropped != 0 || rlRes.RateLimitDropped != 1 {
 		t.Fatalf("expected Accepted=1 RateLimitDropped=1, got %+v", rlRes)
+	}
+}
+
+func TestNormalizeRouteAndMessageAndStackTopFrame(t *testing.T) {
+	// 1. Route normalization: query params, fragments, UUIDs, prefixed resource IDs (short/long/base36), pure numeric IDs
+	r1 := NormalizeRoute("/teacher/classes/cls_a1b2c3d4/assignments/550e8400-e29b-41d4-a716-446655440000/submissions/42?page=2&sort=desc#top")
+	r2 := NormalizeRoute("https://eduos.297782.xyz/teacher/classes/assignment_k9x2m8p1q/assignments/11111111-2222-3333-4444-555555555555/submissions/999?tab=review")
+	wantRoute := "/teacher/classes/:id/assignments/:uuid/submissions/:id"
+	if r1 != wantRoute || r2 != wantRoute {
+		t.Fatalf("expected normalized route %q, got r1=%q r2=%q", wantRoute, r1, r2)
+	}
+	// Static snake_case route segments must not be collapsed into :id
+	if got := NormalizeRoute("/teacher/lesson_plans/k12_roster/error_groups"); got != "/teacher/lesson_plans/k12_roster/error_groups" {
+		t.Fatalf("expected static snake_case route preserved, got %q", got)
+	}
+
+	// 2. Message normalization: ISO8601 timestamps, IPv4, 1-3 digit numbers, long-prefix base36 IDs, UUIDs
+	m1 := NormalizeErrorMessage("Timeout at 2026-12-26T23:43:09.123Z from 192.168.1.10 on assignment_k9x2m8p1q attempt 3 (code 504) uuid 550e8400-e29b-41d4-a716-446655440000")
+	m2 := NormalizeErrorMessage("Timeout at 2026-01-02T08:05:01+08:00 from 10.0.42.99 on submission_9z8y7x6w5 attempt 12 (code 502) uuid 11111111-2222-3333-4444-555555555555")
+	if m1 != m2 {
+		t.Fatalf("expected identical normalized messages, got:\n  m1=%q\n  m2=%q", m1, m2)
+	}
+	if !strings.Contains(m1, "<ts>") || !strings.Contains(m1, "<ip>") || !strings.Contains(m1, "<id>") || !strings.Contains(m1, "<num>") || !strings.Contains(m1, "<uuid>") {
+		t.Fatalf("expected all placeholder categories in normalized message, got %q", m1)
+	}
+
+	// 3. Stack top frame extraction: skips vendor/runtime noise and normalizes Vite build hashes
+	jsStackA := strings.Join([]string{
+		"TypeError: Cannot read properties of undefined (reading 'id')",
+		"    at renderWithHooks (https://eduos.example.com/node_modules/react-dom/cjs/react-dom.production.min.js:100:20)",
+		"    at AssignmentDetail (https://eduos.example.com/assets/AssignmentDetail-a1b2c3d4.js:42:18)",
+		"    at App (https://eduos.example.com/assets/index-deadbeef.js:10:5)",
+	}, "\n")
+	jsStackASameBuildDiffHash := strings.Join([]string{
+		"TypeError: Cannot read properties of undefined (reading 'id')",
+		"    at AssignmentDetail (https://eduos.example.com/assets/AssignmentDetail-99887766.js:51:9)",
+	}, "\n")
+	jsStackB := strings.Join([]string{
+		"TypeError: Cannot read properties of undefined (reading 'id')",
+		"    at GradeBookPanel (https://eduos.example.com/assets/GradeBookPanel-a1b2c3d4.js:19:7)",
+	}, "\n")
+
+	if fA1, fA2 := ExtractStackTopFrame(jsStackA), ExtractStackTopFrame(jsStackASameBuildDiffHash); fA1 != fA2 || fA1 != "AssignmentDetail@assets/AssignmentDetail.js" {
+		t.Fatalf("expected identical normalized JS business top frame, got %q vs %q", fA1, fA2)
+	}
+	if fB := ExtractStackTopFrame(jsStackB); fB != "GradeBookPanel@assets/GradeBookPanel.js" {
+		t.Fatalf("unexpected JS top frame B: %q", fB)
+	}
+
+	goStack := strings.Join([]string{
+		"goroutine 42 [running]:",
+		"runtime/debug.Stack()",
+		"\t/usr/local/go/src/runtime/debug/stack.go:24 +0x5e",
+		"runtime.gopanic({0x1234, 0xc0001234})",
+		"\t/usr/local/go/src/runtime/panic.go:770 +0x132",
+		"github.com/jiangfengwhu/TriEduOS/server/internal/handler.(*ClassHandler).Create(0xc0001234, 0xc0005678)",
+		"\t/app/TriEduOS/server/internal/handler/class_handler.go:112 +0x2a0",
+	}, "\n")
+	if got := ExtractStackTopFrame(goStack); got != "github.com/jiangfengwhu/TriEduOS/server/internal/handler.(*ClassHandler).Create" {
+		t.Fatalf("unexpected Go business top frame: %q", got)
+	}
+
+	// 4. ComputeFingerprint: converges dynamic route/message, separates distinct top frames, falls back when stack is empty
+	fpDynamic1 := ComputeFingerprint("frontend", "TypeError", m1, r1, jsStackA)
+	fpDynamic2 := ComputeFingerprint("frontend", "TypeError", m2, r2, jsStackASameBuildDiffHash)
+	if fpDynamic1 != fpDynamic2 {
+		t.Fatalf("expected equivalent dynamic errors with same top frame to share fingerprint: %q vs %q", fpDynamic1, fpDynamic2)
+	}
+	fpDiffFrame := ComputeFingerprint("frontend", "TypeError", m1, r1, jsStackB)
+	if fpDiffFrame == fpDynamic1 {
+		t.Fatalf("expected different stack top frames on same route to produce distinct fingerprints")
+	}
+	fpNoStack1 := ComputeFingerprint("frontend", "TypeError", m1, r1)
+	fpNoStack2 := ComputeFingerprint("frontend", "TypeError", m1, r1, "")
+	if fpNoStack1 != fpNoStack2 || fpNoStack1 == fpDynamic1 {
+		t.Fatalf("expected empty stack fallback consistency and separation from stacked fingerprint")
+	}
+}
+
+func TestObservabilityServiceNATMultiDimensionalRateLimiting(t *testing.T) {
+	store := newMemObservabilityStore()
+	svc := NewObservabilityService(store, ObservabilityOptions{
+		IPPerMinute:     1,
+		UserPerMinute:   2,
+		SchoolPerMinute: 3,
+		FPPerMinute:     1,
+	})
+	t.Cleanup(func() { _ = svc.Shutdown(context.Background()) })
+
+	natIP := "203.0.113.55"
+
+	// Two authenticated users behind the same campus NAT IP have independent user & (school, user, fp) buckets
+	if !svc.AllowClientRequest(natIP, "sch_campus", "usr_student_1") {
+		t.Fatal("expected first request for usr_student_1 to be allowed")
+	}
+	if !svc.AllowClientRequest(natIP, "sch_campus", "usr_student_2") {
+		t.Fatal("expected first request for usr_student_2 behind same NAT IP to be allowed")
+	}
+	if !svc.AllowClientRequest(natIP, "sch_campus", "usr_student_1") {
+		t.Fatal("expected second request for usr_student_1 to be allowed")
+	}
+	// 4th request for sch_campus exceeds SchoolPerMinute=3 aggregate cap even for a fresh user
+	if svc.AllowClientRequest(natIP, "sch_campus", "usr_student_3") {
+		t.Fatal("expected per-school aggregate cap (3/min) to block 4th request in sch_campus")
+	}
+	// Another school behind the same NAT IP is unaffected
+	if !svc.AllowClientRequest(natIP, "sch_other", "usr_other_1") {
+		t.Fatal("expected another school behind same NAT IP to be allowed")
+	}
+
+	// Anonymous traffic on the same IP still uses strict IPPerMinute=1
+	if !svc.AllowClientRequest(natIP, "", "") {
+		t.Fatal("expected first anonymous request on NAT IP to be allowed")
+	}
+	if svc.AllowClientRequest(natIP, "", "") {
+		t.Fatal("expected second anonymous request on NAT IP to be rate-limited")
+	}
+
+	// Fingerprint rate limiting isolates authenticated users behind the same NAT IP
+	ev := []ClientErrorPayload{{ErrorType: "TypeError", Message: "same error", Route: "/student/hub"}}
+	r1, err := svc.IngestClientErrorsWithActor(context.Background(), natIP, "usr_student_1", "student", "sch_campus", "req-nat-1", ev)
+	if err != nil || r1.Accepted != 1 {
+		t.Fatalf("expected usr_student_1 event accepted, got res=%+v err=%v", r1, err)
+	}
+	r2, err := svc.IngestClientErrorsWithActor(context.Background(), natIP, "usr_student_2", "student", "sch_campus", "req-nat-2", ev)
+	if err != nil || r2.Accepted != 1 {
+		t.Fatalf("expected usr_student_2 same-fingerprint event behind same NAT IP accepted, got res=%+v err=%v", r2, err)
+	}
+	// Repeat by usr_student_1 exceeds FPPerMinute=1
+	r1Repeat, err := svc.IngestClientErrorsWithActor(context.Background(), natIP, "usr_student_1", "student", "sch_campus", "req-nat-3", ev)
+	if err != nil || r1Repeat.Accepted != 0 || r1Repeat.RateLimitDropped != 1 {
+		t.Fatalf("expected repeat by usr_student_1 rate-limited, got res=%+v err=%v", r1Repeat, err)
+	}
+}
+
+type failingBatchObsStore struct {
+	*memObservabilityStore
+	batchErr error
+}
+
+func (f *failingBatchObsStore) RecordErrorBatch(_ context.Context, _ []repository.RecordErrorInput) ([]string, error) {
+	return nil, f.batchErr
+}
+
+func TestObservabilityServiceIngestPropagatesStoreErrors(t *testing.T) {
+	cases := []struct {
+		name       string
+		storeErr   error
+		wantStatus int
+		wantCode   string
+	}{
+		{
+			name:       "deadline exceeded maps to 503",
+			storeErr:   context.DeadlineExceeded,
+			wantStatus: http.StatusServiceUnavailable,
+			wantCode:   "TELEMETRY_STORAGE_UNAVAILABLE",
+		},
+		{
+			name:       "pg connection exception maps to 503",
+			storeErr:   &pgconn.PgError{Code: "08006", Message: "connection failure"},
+			wantStatus: http.StatusServiceUnavailable,
+			wantCode:   "TELEMETRY_STORAGE_UNAVAILABLE",
+		},
+		{
+			name:       "generic db error maps to 500",
+			storeErr:   errors.New("constraint violation on events insert"),
+			wantStatus: http.StatusInternalServerError,
+			wantCode:   "INTERNAL_ERROR",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &failingBatchObsStore{
+				memObservabilityStore: newMemObservabilityStore(),
+				batchErr:              tc.storeErr,
+			}
+			svc := NewObservabilityService(store, ObservabilityOptions{IPPerMinute: 100, FPPerMinute: 100})
+			t.Cleanup(func() { _ = svc.Shutdown(context.Background()) })
+
+			_, err := svc.IngestClientErrorsWithActor(context.Background(), "10.0.0.1", "usr_1", "teacher", "sch_1", "req-err-1", []ClientErrorPayload{
+				{ErrorType: "TypeError", Message: "boom", Route: "/teacher/classes"},
+			})
+			if err == nil {
+				t.Fatalf("expected error from IngestClientErrorsWithActor, got nil")
+			}
+			appErr, ok := errors.AsType[*apierror.AppError](err)
+			if !ok {
+				t.Fatalf("expected *apierror.AppError, got %T (%v)", err, err)
+			}
+			if appErr.Status != tc.wantStatus || appErr.Code != tc.wantCode {
+				t.Fatalf("expected status=%d code=%q, got status=%d code=%q", tc.wantStatus, tc.wantCode, appErr.Status, appErr.Code)
+			}
+		})
 	}
 }

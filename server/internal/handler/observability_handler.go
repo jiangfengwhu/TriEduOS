@@ -88,7 +88,16 @@ func (h *ObservabilityHandler) RegisterRoutes(api *gin.RouterGroup) {
 
 func (h *ObservabilityHandler) ingestClientErrors(c *gin.Context) {
 	clientIP := strings.TrimSpace(c.ClientIP())
-	if !h.svc.AllowClientIP(clientIP) {
+	role := "anonymous"
+	schoolID := ""
+	userID := ""
+	if user := h.currentUser(c); user != nil {
+		role = user.Role
+		schoolID = strings.TrimSpace(user.SchoolID)
+		userID = strings.TrimSpace(user.ID)
+	}
+
+	if !h.svc.AllowClientRequest(clientIP, schoolID, userID) {
 		h.writeError(c, apierror.TooManyRequests("TELEMETRY_RATE_LIMITED", "Too many telemetry requests"))
 		return
 	}
@@ -133,16 +142,10 @@ func (h *ObservabilityHandler) ingestClientErrors(c *gin.Context) {
 		events = []service.ClientErrorPayload{single}
 	}
 
-	role := "anonymous"
-	schoolID := ""
-	if user := h.currentUser(c); user != nil {
-		role = user.Role
-		schoolID = strings.TrimSpace(user.SchoolID)
-	}
-
-	res, err := h.svc.IngestClientErrors(
+	res, err := h.svc.IngestClientErrorsWithActor(
 		c.Request.Context(),
 		clientIP,
+		userID,
 		role,
 		schoolID,
 		observability.RequestIDFromGin(c),
