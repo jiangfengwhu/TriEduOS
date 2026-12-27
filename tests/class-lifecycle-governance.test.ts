@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { roleBadgeLabel } from "../src/client/components/teacher/ClassLifecycleModals";
-import { ApiError } from "../src/client/lib/api";
+import { ApiError, setUnauthorizedHandler } from "../src/client/lib/api";
 import {
   addClassTeacher,
   archiveClass,
@@ -22,6 +22,7 @@ import {
 const originalFetch = globalThis.fetch;
 
 afterEach(() => {
+  setUnauthorizedHandler(null);
   globalThis.fetch = originalFetch;
   vi.restoreAllMocks();
 });
@@ -130,14 +131,14 @@ describe("Wave 20-B Class Collaborators & Lifecycle Governance", () => {
     expect(result.blob.size).toBeGreaterThan(0);
   });
 
-  it("exportClassStudentsCsv reuses API_BASE and parseErrorPayload to throw ApiError", async () => {
+  it("exportClassStudentsCsv reuses requestBlob to throw ApiError and trigger 401 unauthorizedHandler", async () => {
     const src = readFileSync(
       resolve(process.cwd(), "src/client/lib/class-lifecycle-api.ts"),
       "utf8",
     );
     expect(src).not.toMatch(/\bconst\s+API_BASE\b/);
-    expect(src).toContain("API_BASE");
-    expect(src).toContain("parseErrorPayload");
+    expect(src).not.toMatch(/\bfetch\s*\(/);
+    expect(src).toContain("requestBlob");
 
     let requestedUrl = "";
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
@@ -185,5 +186,24 @@ describe("Wave 20-B Class Collaborators & Lifecycle Governance", () => {
         err.message === "Export failed (500)"
       );
     });
+
+    const onUnauthorized = vi.fn();
+    setUnauthorizedHandler(onUnauthorized);
+    globalThis.fetch = vi.fn(async () => {
+      return new Response(
+        JSON.stringify({ error: { code: "UNAUTHORIZED", message: "登录已过期" } }),
+        { status: 401, headers: { "Content-Type": "application/json", "X-Request-ID": "req-csv-401" } },
+      );
+    }) as typeof fetch;
+
+    await expect(exportClassStudentsCsv("cls_unauth")).rejects.toSatisfy((err: unknown) => {
+      return (
+        err instanceof ApiError &&
+        err.status === 401 &&
+        err.code === "UNAUTHORIZED" &&
+        err.requestId === "req-csv-401"
+      );
+    });
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
   });
 });

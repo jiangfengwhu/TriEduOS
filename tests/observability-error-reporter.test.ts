@@ -6,6 +6,9 @@ import { ErrorBoundary } from "../src/client/components/ui/ErrorBoundary";
 import {
   ApiError,
   fetchCurrentUser,
+  parseExamToAssignmentApi,
+  setUnauthorizedHandler,
+  streamAIChat,
   streamAgentRunEventsApi,
   uploadStorageFile,
 } from "../src/client/lib/api";
@@ -34,6 +37,7 @@ describe("Frontend errorReporter SDK & API observability loop", () => {
   });
 
   afterEach(() => {
+    setUnauthorizedHandler(null);
     __resetErrorReporterForTests();
     globalThis.fetch = originalFetch;
     vi.useRealTimers();
@@ -554,6 +558,164 @@ describe("Frontend errorReporter SDK & API observability loop", () => {
     expect(events[0]?.route).toContain("/classes/cls_42/students/export");
     expect(events[1]?.errorType).toBe("ApiNetworkError");
     expect(events[1]?.route).toContain("/classes/cls_42/students/export");
+  });
+
+  it("routes parseExamToAssignmentApi through requestFormData with ApiError, X-Request-ID, 401 handler, and 5xx/network telemetry", async () => {
+    const telemetryBodies: Array<{
+      events: Array<{
+        errorType: string;
+        requestId?: string;
+        httpStatus?: number;
+        route?: string;
+      }>;
+    }> = [];
+    const seenCalls: Array<{ url: string; headers?: HeadersInit }> = [];
+    let mode: "server500" | "unauth401" | "network" = "server500";
+
+    globalThis.fetch = vi.fn().mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/telemetry/client-errors")) {
+        telemetryBodies.push(JSON.parse(String(init?.body ?? "{}")));
+        return new Response(null, { status: 202 });
+      }
+      seenCalls.push({ url, headers: init?.headers });
+      if (mode === "network") {
+        throw new TypeError("Failed to upload exam");
+      }
+      if (mode === "unauth401") {
+        return new Response(
+          JSON.stringify({ error: { code: "SESSION_EXPIRED", message: "会话已过期" } }),
+          {
+            status: 401,
+            headers: {
+              "Content-Type": "application/json",
+              "X-Request-ID": "req-exam-401",
+            },
+          },
+        );
+      }
+      return new Response(
+        JSON.stringify({ error: { code: "EXAM_PARSE_FAILED", message: "试卷解析服务异常" } }),
+        {
+          status: 502,
+          headers: {
+            "Content-Type": "application/json",
+            "X-Request-ID": "req-exam-502",
+          },
+        },
+      );
+    }) as unknown as typeof fetch;
+
+    const file = new File(["exam-bytes"], "midterm.pdf", { type: "application/pdf" });
+
+    // 1. 5xx error with X-Request-ID and X-AI-BYOK header
+    try {
+      await parseExamToAssignmentApi({ file, apiKey: "sk-user-byok" });
+      expect.unreachable("should throw ApiError");
+    } catch (err) {
+      expect(err).toBeInstanceOf(ApiError);
+      expect((err as ApiError).status).toBe(502);
+      expect((err as ApiError).code).toBe("EXAM_PARSE_FAILED");
+      expect((err as ApiError).requestId).toBe("req-exam-502");
+    }
+    expect(seenCalls[0]?.url).toBe("/api/ai/assignments/parse-exam");
+    expect((seenCalls[0]?.headers as Record<string, string>)?.["X-AI-BYOK"]).toBe("1");
+
+    // 2. 401 triggers unauthorizedHandler
+    const onUnauthorized = vi.fn();
+    setUnauthorizedHandler(onUnauthorized);
+    mode = "unauth401";
+    try {
+      await parseExamToAssignmentApi({ file });
+      expect.unreachable("should throw ApiError");
+    } catch (err) {
+      expect(err).toBeInstanceOf(ApiError);
+      expect((err as ApiError).status).toBe(401);
+      expect((err as ApiError).requestId).toBe("req-exam-401");
+    }
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+
+    // 3. Network failure reports ApiNetworkError
+    mode = "network";
+    await expect(parseExamToAssignmentApi({ file })).rejects.toThrow("Failed to upload exam");
+
+    flushErrorReports(false);
+    const events = telemetryBodies.flatMap((b) => b.events);
+    expect(events).toHaveLength(2);
+    expect(events[0]?.errorType).toBe("ApiServerError");
+    expect(events[0]?.httpStatus).toBe(502);
+    expect(events[0]?.requestId).toBe("req-exam-502");
+    expect(events[0]?.route).toContain("/ai/assignments/parse-exam");
+    expect(events[1]?.errorType).toBe("ApiNetworkError");
+    expect(events[1]?.route).toContain("/ai/assignments/parse-exam");
+  });
+
+  it("reports 5xx with X-Request-ID and preserves SSE_STREAM_ERROR code in streamSSEPost", async () => {
+    const telemetryBodies: Array<{
+      events: Array<{
+        errorType: string;
+        requestId?: string;
+        httpStatus?: number;
+        route?: string;
+        metadata?: Record<string, unknown>;
+      }>;
+    }> = [];
+    let mode: "server500" | "streamBreak" = "server500";
+
+    globalThis.fetch = vi.fn().mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/telemetry/client-errors")) {
+        telemetryBodies.push(JSON.parse(String(init?.body ?? "{}")));
+        return new Response(null, { status: 202 });
+      }
+      if (mode === "streamBreak") {
+        const brokenStream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.error(new Error("socket closed mid-stream"));
+          },
+        });
+        return new Response(brokenStream, {
+          status: 200,
+          headers: {
+            "Content-Type": "text/event-stream",
+            "X-Request-ID": "req-sse-break",
+          },
+        });
+      }
+      return new Response(
+        JSON.stringify({ error: { code: "AI_UPSTREAM_503", message: "模型服务暂不可用" } }),
+        {
+          status: 503,
+          headers: {
+            "Content-Type": "application/json",
+            "X-Request-ID": "req-sse-503",
+          },
+        },
+      );
+    }) as unknown as typeof fetch;
+
+    try {
+      await streamAIChat({ messages: [{ role: "user", content: "hi" }] });
+      expect.unreachable("should throw ApiError");
+    } catch (err) {
+      expect(err).toBeInstanceOf(ApiError);
+      expect((err as ApiError).status).toBe(503);
+      expect((err as ApiError).code).toBe("AI_UPSTREAM_503");
+      expect((err as ApiError).requestId).toBe("req-sse-503");
+    }
+
+    mode = "streamBreak";
+    await expect(
+      streamAIChat({ messages: [{ role: "user", content: "hi" }] }),
+    ).rejects.toThrow("socket closed mid-stream");
+
+    flushErrorReports(false);
+    const events = telemetryBodies.flatMap((b) => b.events);
+    expect(events).toHaveLength(2);
+    expect(events[0]?.httpStatus).toBe(503);
+    expect(events[0]?.requestId).toBe("req-sse-503");
+    expect(events[1]?.requestId).toBe("req-sse-break");
+    expect(events[1]?.metadata?.code).toBe("SSE_STREAM_ERROR");
   });
 
   it("verifies React 19 dedup, PDF load/render error reporting, and Agent SSE disconnect reporting wiring", () => {
