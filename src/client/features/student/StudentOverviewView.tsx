@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
   Bell,
@@ -13,6 +13,8 @@ import {
   Target,
 } from "lucide-react";
 import type {
+  ClassroomHighlightItem,
+  ParentEncouragementItem,
   StudentEncouragementsResponse,
   StudentHubResponse,
   WorkspaceDashboardResponse,
@@ -52,10 +54,47 @@ import {
   type TutorLaunchContext,
 } from "./shared";
 
+export interface StudentNotificationFocus {
+  targetEntityId: string | null;
+  category?: string | null;
+  nonce: number;
+}
+
+export interface EncouragementFocusResolution {
+  mode: "highlight" | "encouragement" | "wall";
+  itemId: string | null;
+}
+
+export const ENCOURAGEMENT_HIGHLIGHT_DURATION_MS = 2000;
+
+export function resolveEncouragementFocusTarget(
+  targetEntityId: string | null | undefined,
+  highlights: ClassroomHighlightItem[],
+  recentEncouragements: ParentEncouragementItem[],
+): EncouragementFocusResolution {
+  const normalized = (targetEntityId ?? "").trim();
+  if (!normalized) {
+    return { mode: "wall", itemId: null };
+  }
+  const matchedHighlight = highlights.find((h) => h.id === normalized);
+  if (matchedHighlight) {
+    return { mode: "highlight", itemId: matchedHighlight.id };
+  }
+  const matchedEnc = recentEncouragements.find(
+    (e) => e.id === normalized || e.targetId === normalized,
+  );
+  if (matchedEnc) {
+    return { mode: "encouragement", itemId: matchedEnc.id };
+  }
+  return { mode: "wall", itemId: null };
+}
+
 export interface StudentOverviewViewProps {
   workspace: WorkspaceDashboardResponse | null;
   hub: StudentHubResponse | null;
   encouragements: StudentEncouragementsResponse | null;
+  notificationFocus?: StudentNotificationFocus | null;
+  onClearNotificationFocus?: () => void;
   onNavigateTab: (tab: StudentTabId) => void;
   onOpenAssignment: (assignmentId: string) => void;
   onOpenMistakeReview: () => void;
@@ -80,6 +119,8 @@ export function StudentOverviewView({
   workspace,
   hub,
   encouragements,
+  notificationFocus,
+  onClearNotificationFocus,
   onNavigateTab,
   onOpenAssignment,
   onOpenMistakeReview,
@@ -90,6 +131,94 @@ export function StudentOverviewView({
 }: StudentOverviewViewProps) {
   const { guardWrite } = useStudentSandboxWriteGuard();
   const [ackedIds, setAckedIds] = useState<Record<string, boolean>>({});
+  const [highlightedTarget, setHighlightedTarget] = useState<EncouragementFocusResolution | null>(
+    null,
+  );
+  const encouragementWallRef = useRef<HTMLDivElement | null>(null);
+  const highlightItemRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const encouragementItemRefs = useRef<Record<string, HTMLDivElement | null>>({});
+
+  const allHighlights = useMemo(() => encouragements?.highlights ?? [], [encouragements?.highlights]);
+  const allRecentEncouragements = useMemo(
+    () => encouragements?.recentEncouragements ?? [],
+    [encouragements?.recentEncouragements],
+  );
+
+  useEffect(() => {
+    if (!notificationFocus) return;
+    const resolved = resolveEncouragementFocusTarget(
+      notificationFocus.targetEntityId,
+      allHighlights,
+      allRecentEncouragements,
+    );
+    setHighlightedTarget(resolved);
+
+    const scrollTarget = () => {
+      let node: HTMLElement | null = null;
+      if (resolved.mode === "highlight" && resolved.itemId) {
+        node = highlightItemRefs.current[resolved.itemId] ?? null;
+      } else if (resolved.mode === "encouragement" && resolved.itemId) {
+        node = encouragementItemRefs.current[resolved.itemId] ?? null;
+      }
+      if (!node) {
+        node = encouragementWallRef.current;
+      }
+      if (node && typeof node.scrollIntoView === "function") {
+        node.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    };
+
+    const rafId =
+      typeof window !== "undefined" && typeof window.requestAnimationFrame === "function"
+        ? window.requestAnimationFrame(scrollTarget)
+        : null;
+    if (rafId === null) {
+      scrollTarget();
+    }
+
+    const timer = setTimeout(() => {
+      setHighlightedTarget(null);
+      onClearNotificationFocus?.();
+    }, ENCOURAGEMENT_HIGHLIGHT_DURATION_MS);
+
+    return () => {
+      if (rafId !== null && typeof window !== "undefined") {
+        window.cancelAnimationFrame(rafId);
+      }
+      clearTimeout(timer);
+    };
+  }, [
+    notificationFocus,
+    allHighlights,
+    allRecentEncouragements,
+    onClearNotificationFocus,
+  ]);
+
+  const visibleHighlights = useMemo(() => {
+    const base = allHighlights.slice(0, 3);
+    if (
+      highlightedTarget?.mode === "highlight" &&
+      highlightedTarget.itemId &&
+      !base.some((h) => h.id === highlightedTarget.itemId)
+    ) {
+      const target = allHighlights.find((h) => h.id === highlightedTarget.itemId);
+      if (target) return [target, ...base.slice(0, 2)];
+    }
+    return base;
+  }, [allHighlights, highlightedTarget]);
+
+  const visibleEncouragements = useMemo(() => {
+    const base = allRecentEncouragements.slice(0, 3);
+    if (
+      highlightedTarget?.mode === "encouragement" &&
+      highlightedTarget.itemId &&
+      !base.some((e) => e.id === highlightedTarget.itemId)
+    ) {
+      const target = allRecentEncouragements.find((e) => e.id === highlightedTarget.itemId);
+      if (target) return [target, ...base.slice(0, 2)];
+    }
+    return base;
+  }, [allRecentEncouragements, highlightedTarget]);
 
   const studentName = workspace?.currentUser.displayName ?? "同学";
   const schoolName = workspace?.school.name ?? "三元示范学校";
@@ -577,7 +706,14 @@ export function StudentOverviewView({
         </div>
 
         {/* 右侧：老师/家长鼓励贴纸区 */}
-        <div className="flex flex-col gap-4 lg:col-span-5">
+        <div
+          ref={encouragementWallRef}
+          className={`flex flex-col gap-4 rounded-md transition-colors duration-300 lg:col-span-5 ${
+            highlightedTarget?.mode === "wall" ? "ring-2 ring-red/70 bg-red/5 p-1.5" : ""
+          }`}
+          data-testid="student-encouragement-wall"
+          data-highlighted={highlightedTarget?.mode === "wall" ? "true" : "false"}
+        >
           <Paper stock="index-card" seed="student-encouragement-wall" className="space-y-4 p-5">
             <div className="flex items-start justify-between gap-3">
               <div>
@@ -608,41 +744,73 @@ export function StudentOverviewView({
             </div>
 
             <div className="space-y-3">
-              {(encouragements?.highlights ?? []).slice(0, 2).map((item) => (
-                <StickyNote key={item.id} color="pink" seed={`hl-${item.id}`} tilt>
-                  <StickyNoteTitle className="flex items-center justify-between text-sm font-bold">
-                    <span>课堂闪光点 · {item.labelZh}</span>
-                    <Stamp
-                      text={`+${item.delta}`}
-                      shape="round"
-                      ink="red"
-                      size={36}
-                      tilt={-6}
-                      seed={`hl-stamp-${item.id}`}
-                    />
-                  </StickyNoteTitle>
-                  <StickyNoteContent className="text-xs leading-relaxed">
-                    {item.comment || "课堂表现专注，积极参与小组讨论！"}
-                  </StickyNoteContent>
-                  <StickyNoteFooter className="text-xs text-ink-muted">
-                    {item.teacherName} 老师 · {formatShortDate(item.createdAt)}
-                  </StickyNoteFooter>
-                </StickyNote>
-              ))}
+              {visibleHighlights.map((item) => {
+                const isHighlighted =
+                  highlightedTarget?.mode === "highlight" && highlightedTarget.itemId === item.id;
+                return (
+                  <div
+                    key={item.id}
+                    ref={(el) => {
+                      highlightItemRefs.current[item.id] = el;
+                    }}
+                    data-testid={`student-highlight-item-${item.id}`}
+                    data-highlighted={isHighlighted ? "true" : "false"}
+                    className={`rounded-md transition-colors duration-300 ${
+                      isHighlighted ? "ring-2 ring-red/70 bg-red/5 p-1.5" : ""
+                    }`}
+                  >
+                    <StickyNote color="pink" seed={`hl-${item.id}`} tilt>
+                      <StickyNoteTitle className="flex items-center justify-between text-sm font-bold">
+                        <span>课堂闪光点 · {item.labelZh}</span>
+                        <Stamp
+                          text={`+${item.delta}`}
+                          shape="round"
+                          ink="red"
+                          size={36}
+                          tilt={-6}
+                          seed={`hl-stamp-${item.id}`}
+                        />
+                      </StickyNoteTitle>
+                      <StickyNoteContent className="text-xs leading-relaxed">
+                        {item.comment || "课堂表现专注，积极参与小组讨论！"}
+                      </StickyNoteContent>
+                      <StickyNoteFooter className="text-xs text-ink-muted">
+                        {item.teacherName} 老师 · {formatShortDate(item.createdAt)}
+                      </StickyNoteFooter>
+                    </StickyNote>
+                  </div>
+                );
+              })}
 
-              {(encouragements?.recentEncouragements ?? []).slice(0, 2).map((enc) => (
-                <StickyNote key={enc.id} color="yellow" seed={`enc-${enc.id}`} tilt>
-                  <StickyNoteTitle className="text-sm font-bold">
-                    来自 {enc.parentName} 的鼓励便签
-                  </StickyNoteTitle>
-                  <StickyNoteContent className="text-xs leading-relaxed">
-                    {enc.note || "今天的进步真让人开心，注意劳逸结合！"}
-                  </StickyNoteContent>
-                </StickyNote>
-              ))}
+              {visibleEncouragements.map((enc) => {
+                const isHighlighted =
+                  highlightedTarget?.mode === "encouragement" &&
+                  highlightedTarget.itemId === enc.id;
+                return (
+                  <div
+                    key={enc.id}
+                    ref={(el) => {
+                      encouragementItemRefs.current[enc.id] = el;
+                    }}
+                    data-testid={`student-encouragement-item-${enc.id}`}
+                    data-highlighted={isHighlighted ? "true" : "false"}
+                    className={`rounded-md transition-colors duration-300 ${
+                      isHighlighted ? "ring-2 ring-red/70 bg-red/5 p-1.5" : ""
+                    }`}
+                  >
+                    <StickyNote color="yellow" seed={`enc-${enc.id}`} tilt>
+                      <StickyNoteTitle className="text-sm font-bold">
+                        来自 {enc.parentName} 的鼓励便签
+                      </StickyNoteTitle>
+                      <StickyNoteContent className="text-xs leading-relaxed">
+                        {enc.note || "今天的进步真让人开心，注意劳逸结合！"}
+                      </StickyNoteContent>
+                    </StickyNote>
+                  </div>
+                );
+              })}
 
-              {(encouragements?.highlights?.length ?? 0) === 0 &&
-              (encouragements?.recentEncouragements?.length ?? 0) === 0 ? (
+              {visibleHighlights.length === 0 && visibleEncouragements.length === 0 ? (
                 <StickyNote color="yellow" seed="enc-default" tilt>
                   <StickyNoteTitle className="text-sm font-bold">学习小纸条</StickyNoteTitle>
                   <StickyNoteContent className="text-xs leading-relaxed">
