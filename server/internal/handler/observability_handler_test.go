@@ -710,3 +710,132 @@ func TestObservabilityHandlerNATMultiUserAndStorageFailureStatusCodes(t *testing
 		}
 	})
 }
+
+func TestObservabilityHandlerPurePlatformSuperAdminSystemScope(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	store := &stubObsStore{}
+	svc := service.NewObservabilityService(store, service.ObservabilityOptions{
+		IPPerMinute: 100,
+		FPPerMinute: 100,
+	})
+	t.Cleanup(func() { _ = svc.Shutdown(context.Background()) })
+
+	sessions := &handlerTestSessionStore{
+		users: map[string]*auth.AuthUser{
+			auth.HashSessionToken("platform-super-tok"): {
+				ID:       "usr_platform_super",
+				Email:    "platform-ops@eduos.example.com",
+				Role:     "admin",
+				SchoolID: "",
+			},
+			auth.HashSessionToken("nosch-unauth-tok"): {
+				ID:       "usr_nosch_unauth",
+				Email:    "nobody@eduos.example.com",
+				Role:     "admin",
+				SchoolID: "",
+			},
+		},
+	}
+	authenticator := auth.NewAuthenticator(auth.DefaultSessionCookieName, sessions)
+	h := NewObservabilityHandler(svc, authenticator, true)
+	h.SetSystemScopeAccess(false, []string{"platform-ops@eduos.example.com"}, nil)
+
+	r := gin.New()
+	r.Use(observability.RequestIDMiddleware())
+	h.RegisterRoutes(r.Group("/api"))
+
+	sysGroupID, _ := store.RecordError(context.Background(), repository.RecordErrorInput{
+		SchoolID: "", Fingerprint: "fp_sys_preauth_001", Source: "frontend", ErrorType: "PreAuthError",
+		Message: "login page crash", Route: "/login", ReleaseVersion: "rel_200", Role: "anonymous",
+		EventID: "evt_sys_preauth", SampleEvent: true, OccurredAt: time.Now().UTC(),
+	})
+	sch1GroupID, _ := store.RecordError(context.Background(), repository.RecordErrorInput{
+		SchoolID: "sch_1", Fingerprint: "fp_sch1_tenant_001", Source: "backend", ErrorType: "TenantError",
+		Message: "school 1 error", Route: "/api/classes", ReleaseVersion: "rel_200", Role: "teacher",
+		RequestID: "req_sch1_tenant", SampleEvent: true, OccurredAt: time.Now().UTC(),
+	})
+
+	// 1. Whitelisted school-less platform admin omitting scope defaults to scope=system -> 200 (only system group)
+	reqDefault := httptest.NewRequest(http.MethodGet, "/api/v1/observability/errors/groups", nil)
+	reqDefault.Header.Set("Authorization", "Bearer platform-super-tok")
+	wDefault := httptest.NewRecorder()
+	r.ServeHTTP(wDefault, reqDefault)
+	if wDefault.Code != http.StatusOK {
+		t.Fatalf("expected 200 for whitelisted platform admin default scope, got %d body=%s", wDefault.Code, wDefault.Body.String())
+	}
+	var listResp struct {
+		Groups               []repository.ObservabilityErrorGroup `json:"groups"`
+		Total                int64                                `json:"total"`
+		CanAccessSystemScope bool                                 `json:"canAccessSystemScope"`
+	}
+	if err := json.Unmarshal(wDefault.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if listResp.Total != 1 || !listResp.CanAccessSystemScope || len(listResp.Groups) != 1 || listResp.Groups[0].ID != sysGroupID {
+		t.Fatalf("expected only system group %q, got %+v", sysGroupID, listResp)
+	}
+
+	// 2. Explicit scope=system -> 200
+	reqSys := httptest.NewRequest(http.MethodGet, "/api/v1/observability/errors/groups?scope=system", nil)
+	reqSys.Header.Set("Authorization", "Bearer platform-super-tok")
+	wSys := httptest.NewRecorder()
+	r.ServeHTTP(wSys, reqSys)
+	if wSys.Code != http.StatusOK {
+		t.Fatalf("expected 200 for platform admin scope=system, got %d body=%s", wSys.Code, wSys.Body.String())
+	}
+
+	// 3. Explicit scope=school for school-less platform admin -> 403 SCHOOL_SCOPE_REQUIRED
+	reqSchool := httptest.NewRequest(http.MethodGet, "/api/v1/observability/errors/groups?scope=school", nil)
+	reqSchool.Header.Set("Authorization", "Bearer platform-super-tok")
+	wSchool := httptest.NewRecorder()
+	r.ServeHTTP(wSchool, reqSchool)
+	if wSchool.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for school-less platform admin requesting scope=school, got %d body=%s", wSchool.Code, wSchool.Body.String())
+	}
+
+	// 4. Platform admin can inspect & patch system group -> 200
+	reqSysDetail := httptest.NewRequest(http.MethodGet, "/api/v1/observability/errors/groups/"+sysGroupID, nil)
+	reqSysDetail.Header.Set("Authorization", "Bearer platform-super-tok")
+	wSysDetail := httptest.NewRecorder()
+	r.ServeHTTP(wSysDetail, reqSysDetail)
+	if wSysDetail.Code != http.StatusOK {
+		t.Fatalf("expected 200 for platform admin system group detail, got %d body=%s", wSysDetail.Code, wSysDetail.Body.String())
+	}
+
+	reqSysPatch := httptest.NewRequest(http.MethodPatch, "/api/v1/observability/errors/groups/"+sysGroupID, strings.NewReader(`{"status":"resolved","resolvedInRelease":"rel_201"}`))
+	reqSysPatch.Header.Set("Content-Type", "application/json")
+	reqSysPatch.Header.Set("Authorization", "Bearer platform-super-tok")
+	wSysPatch := httptest.NewRecorder()
+	r.ServeHTTP(wSysPatch, reqSysPatch)
+	if wSysPatch.Code != http.StatusOK {
+		t.Fatalf("expected 200 for platform admin PATCH system group, got %d body=%s", wSysPatch.Code, wSysPatch.Body.String())
+	}
+
+	// 5. Fail-closed: school-less platform admin cannot inspect or patch tenant school group -> 404
+	reqTenantDetail := httptest.NewRequest(http.MethodGet, "/api/v1/observability/errors/groups/"+sch1GroupID, nil)
+	reqTenantDetail.Header.Set("Authorization", "Bearer platform-super-tok")
+	wTenantDetail := httptest.NewRecorder()
+	r.ServeHTTP(wTenantDetail, reqTenantDetail)
+	if wTenantDetail.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for school-less platform admin accessing tenant group detail, got %d body=%s", wTenantDetail.Code, wTenantDetail.Body.String())
+	}
+
+	reqTenantPatch := httptest.NewRequest(http.MethodPatch, "/api/v1/observability/errors/groups/"+sch1GroupID, strings.NewReader(`{"status":"ignored"}`))
+	reqTenantPatch.Header.Set("Content-Type", "application/json")
+	reqTenantPatch.Header.Set("Authorization", "Bearer platform-super-tok")
+	wTenantPatch := httptest.NewRecorder()
+	r.ServeHTTP(wTenantPatch, reqTenantPatch)
+	if wTenantPatch.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for school-less platform admin patching tenant group, got %d body=%s", wTenantPatch.Code, wTenantPatch.Body.String())
+	}
+
+	// 6. Non-whitelisted school-less admin still receives 403
+	reqUnauth := httptest.NewRequest(http.MethodGet, "/api/v1/observability/errors/groups?scope=system", nil)
+	reqUnauth.Header.Set("Authorization", "Bearer nosch-unauth-tok")
+	wUnauth := httptest.NewRecorder()
+	r.ServeHTTP(wUnauth, reqUnauth)
+	if wUnauth.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-whitelisted school-less admin, got %d body=%s", wUnauth.Code, wUnauth.Body.String())
+	}
+}
+

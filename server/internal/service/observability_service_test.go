@@ -3,10 +3,15 @@ package service
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -903,3 +908,225 @@ func TestObservabilityServiceIngestPropagatesStoreErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestObservabilityServiceFailClosedTenantIsolation(t *testing.T) {
+	store := newMemObservabilityStore()
+	svc := NewObservabilityService(store, ObservabilityOptions{IPPerMinute: 100, FPPerMinute: 100})
+	t.Cleanup(func() { _ = svc.Shutdown(context.Background()) })
+
+	sch1GID, err := store.RecordError(context.Background(), repository.RecordErrorInput{
+		SchoolID: "sch_1", Fingerprint: "fp_tenant_iso_1", Source: "backend", ErrorType: "DBError",
+		NormalizedMessage: "db error", Message: "db error", Route: "/api/classes",
+		ReleaseVersion: "v1.0.0", Role: "teacher", SampleEvent: true, OccurredAt: time.Now().UTC(),
+	})
+	if err != nil {
+		t.Fatalf("seed sch_1 group: %v", err)
+	}
+	sysGID, err := store.RecordError(context.Background(), repository.RecordErrorInput{
+		SchoolID: "", Fingerprint: "fp_sys_iso_1", Source: "frontend", ErrorType: "LoginError",
+		NormalizedMessage: "login error", Message: "login error", Route: "/login",
+		ReleaseVersion: "v1.0.0", Role: "anonymous", SampleEvent: true, OccurredAt: time.Now().UTC(),
+	})
+	if err != nil {
+		t.Fatalf("seed system group: %v", err)
+	}
+
+	// Empty schoolID under school/default scope must fail-closed (return empty, never full table)
+	groups, total, err := svc.ListErrorGroups(context.Background(), repository.ErrorGroupFilter{Scope: repository.ErrorScopeSchool, SchoolID: ""})
+	if err != nil || total != 0 || len(groups) != 0 {
+		t.Fatalf("expected fail-closed empty list for school scope with empty schoolID, got total=%d len=%d err=%v", total, len(groups), err)
+	}
+	summary, err := svc.SummarizeErrorGroups(context.Background(), repository.ErrorGroupFilter{Scope: "", SchoolID: ""})
+	if err != nil || summary.TotalGroups != 0 {
+		t.Fatalf("expected fail-closed zero summary for empty schoolID, got %+v err=%v", summary, err)
+	}
+	events, evTotal, err := svc.ListErrorEvents(context.Background(), repository.ErrorEventFilter{Scope: repository.ErrorScopeSchool, SchoolID: ""})
+	if err != nil || evTotal != 0 || len(events) != 0 {
+		t.Fatalf("expected fail-closed empty events for empty schoolID, got total=%d len=%d err=%v", evTotal, len(events), err)
+	}
+
+	// Empty schoolID with allowSystemScope=true can inspect system group, but gets 404 on tenant group
+	if detail, err := svc.GetErrorGroupDetailScoped(context.Background(), "", true, sysGID, 10, 0); err != nil || detail == nil || detail.Group.ID != sysGID {
+		t.Fatalf("expected system group detail for platform admin, got detail=%+v err=%v", detail, err)
+	}
+	if _, err := svc.GetErrorGroupDetailScoped(context.Background(), "", true, sch1GID, 10, 0); err == nil {
+		t.Fatalf("expected 404 for school-less platform admin inspecting tenant group")
+	} else if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Status != http.StatusNotFound {
+		t.Fatalf("expected 404 AppError, got %v", err)
+	}
+	if _, _, err := svc.UpdateErrorGroupStatus(context.Background(), "", true, sch1GID, repository.ErrorGroupStatusResolved, "usr_ops", "v1.0.1"); err == nil {
+		t.Fatalf("expected 404 for school-less platform admin updating tenant group")
+	} else if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Status != http.StatusNotFound {
+		t.Fatalf("expected 404 AppError, got %v", err)
+	}
+}
+
+func TestObservabilityServiceWebhookAlerting(t *testing.T) {
+	t.Run("unconfigured webhook is graceful no-op", func(t *testing.T) {
+		store := newMemObservabilityStore()
+		svc := NewObservabilityService(store, ObservabilityOptions{
+			AlertConfig: &ObservabilityAlertConfig{WebhookURL: ""},
+		})
+		t.Cleanup(func() { _ = svc.Shutdown(context.Background()) })
+		if svc.alerter.enabled() {
+			t.Fatalf("expected alerter to be disabled when WebhookURL is empty")
+		}
+		svc.RecordBackendError(context.Background(), observability.ServerErrorRecord{
+			ErrorType:  "InternalError",
+			Message:    "noop test",
+			HTTPStatus: 500,
+			SchoolID:   "sch_1",
+		})
+	})
+
+	t.Run("triggers new_error_group, cooldown dedup, reopened_error_group, 5xx_spike, queue_drop with HMAC and redaction", func(t *testing.T) {
+		var mu sync.Mutex
+		var received []ObservabilityAlertPayload
+		var signatures []string
+		var rawBodies [][]byte
+
+		secret := "test-webhook-secret-2026"
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			var payload ObservabilityAlertPayload
+			_ = json.Unmarshal(body, &payload)
+			mu.Lock()
+			received = append(received, payload)
+			signatures = append(signatures, r.Header.Get("X-TriEduOS-Signature"))
+			rawBodies = append(rawBodies, body)
+			mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer srv.Close()
+
+		store := newMemObservabilityStore()
+		svc := NewObservabilityService(store, ObservabilityOptions{
+			IPPerMinute: 100,
+			FPPerMinute: 100,
+			AlertConfig: &ObservabilityAlertConfig{
+				WebhookURL:           srv.URL,
+				WebhookSecret:        secret,
+				Cooldown:             10 * time.Minute,
+				ServerErrorWindow:    5 * time.Minute,
+				ServerErrorThreshold: 3,
+				DropThreshold:        2,
+				HTTPTimeout:          2 * time.Second,
+				Environment:          "test",
+			},
+			AlertHTTPClient: srv.Client(),
+		})
+
+		// 1. Trigger new_error_group + 5xx_spike (3 backend 500 errors of same fingerprint)
+		// Same fingerprint must only fire new_error_group ONCE (cooldown dedup), and 5xx_spike ONCE on the 3rd error.
+		for range 4 {
+			svc.RecordBackendError(context.Background(), observability.ServerErrorRecord{
+				ErrorType:      "DatabaseError",
+				Message:        "failed for alice@school.edu phone 13800138000 Bearer secret_jwt_token apiKey=sk-secretkey1234567890",
+				Route:          "/api/v1/classes?token=secret123",
+				ReleaseVersion: "rel_1",
+				HTTPStatus:     500,
+				SchoolID:       "sch_alert",
+			})
+		}
+
+		// Wait for backend worker to persist group so we can resolve it
+		deadline := time.Now().Add(2 * time.Second)
+		var groupID string
+		for time.Now().Before(deadline) {
+			groups, _, _ := svc.ListErrorGroups(context.Background(), repository.ErrorGroupFilter{SchoolID: "sch_alert"})
+			if len(groups) == 1 {
+				groupID = groups[0].ID
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if groupID == "" {
+			t.Fatalf("expected backend error group to be persisted")
+		}
+
+		// 2. Resolve the group in rel_1, then send the same error in rel_2 -> triggers reopened_error_group
+		if _, _, err := svc.UpdateErrorGroupStatus(context.Background(), "sch_alert", false, groupID, repository.ErrorGroupStatusResolved, "usr_admin", "rel_1"); err != nil {
+			t.Fatalf("UpdateErrorGroupStatus resolved: %v", err)
+		}
+		svc.RecordBackendError(context.Background(), observability.ServerErrorRecord{
+			ErrorType:      "DatabaseError",
+			Message:        "failed for alice@school.edu phone 13800138000 Bearer secret_jwt_token apiKey=sk-secretkey1234567890",
+			Route:          "/api/v1/classes?token=secret123",
+			ReleaseVersion: "rel_2",
+			HTTPStatus:     500,
+			SchoolID:       "sch_alert",
+		})
+
+		// 3. Simulate queue drop reaching DropThreshold=2
+		svc.alerter.observeQueueDrop(2, defaultObsQueueSize)
+
+		// Flush all queued alerts cleanly via Shutdown
+		if err := svc.Shutdown(context.Background()); err != nil {
+			t.Fatalf("Shutdown: %v", err)
+		}
+
+		mu.Lock()
+		defer mu.Unlock()
+		counts := map[string]int{}
+		for i, p := range received {
+			counts[p.AlertType]++
+			// Verify HMAC-SHA256 signature
+			mac := hmac.New(sha256.New, []byte(secret))
+			mac.Write(rawBodies[i])
+			wantSig := "sha256=" + hex.EncodeToString(mac.Sum(nil))
+			if signatures[i] != wantSig {
+				t.Fatalf("alert %d (%s): signature mismatch got=%q want=%q", i, p.AlertType, signatures[i], wantSig)
+			}
+			// Verify strict PII/secret redaction
+			bodyStr := string(rawBodies[i])
+			for _, leaked := range []string{"alice@school.edu", "13800138000", "secret_jwt_token", "sk-secretkey1234567890", "secret123"} {
+				if strings.Contains(bodyStr, leaked) {
+					t.Fatalf("alert %s leaked sensitive string %q: %s", p.AlertType, leaked, bodyStr)
+				}
+			}
+		}
+
+		if counts["new_error_group"] != 1 {
+			t.Fatalf("expected exactly 1 new_error_group alert (cooldown dedup), got %+v", counts)
+		}
+		if counts["5xx_spike"] != 1 {
+			t.Fatalf("expected exactly 1 5xx_spike alert (cooldown dedup), got %+v", counts)
+		}
+		if counts["reopened_error_group"] != 1 {
+			t.Fatalf("expected exactly 1 reopened_error_group alert, got %+v", counts)
+		}
+		if counts["queue_drop"] != 1 {
+			t.Fatalf("expected exactly 1 queue_drop alert, got %+v", counts)
+		}
+	})
+
+	t.Run("failing webhook does not block RecordBackendError", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		defer srv.Close()
+
+		store := newMemObservabilityStore()
+		svc := NewObservabilityService(store, ObservabilityOptions{
+			AlertConfig: &ObservabilityAlertConfig{
+				WebhookURL:  srv.URL,
+				HTTPTimeout: 1 * time.Second,
+			},
+			AlertHTTPClient: srv.Client(),
+		})
+		start := time.Now()
+		svc.RecordBackendError(context.Background(), observability.ServerErrorRecord{
+			ErrorType:  "UpstreamError",
+			Message:    "boom",
+			HTTPStatus: 502,
+			SchoolID:   "sch_1",
+		})
+		if elapsed := time.Since(start); elapsed > 100*time.Millisecond {
+			t.Fatalf("RecordBackendError took too long (%v); alerting must be async", elapsed)
+		}
+		if err := svc.Shutdown(context.Background()); err != nil {
+			t.Fatalf("Shutdown: %v", err)
+		}
+	})
+}
+

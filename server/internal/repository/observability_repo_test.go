@@ -598,3 +598,26 @@ func TestObservabilityRepository_IndexExplainPlans_Postgres(t *testing.T) {
 		"idx_obs_error_groups_affected_roles_gin",
 	)
 }
+
+func TestBuildErrorGroupWhereFailClosed(t *testing.T) {
+	whereDefault, argsDefault := buildErrorGroupWhere(ErrorGroupFilter{Scope: "", SchoolID: ""})
+	if !strings.Contains(whereDefault, "1 = 0") || len(argsDefault) != 0 {
+		t.Fatalf("expected fail-closed 1 = 0 for empty scope+schoolID, got where=%q args=%v", whereDefault, argsDefault)
+	}
+
+	whereSchoolEmpty, argsSchoolEmpty := buildErrorGroupWhere(ErrorGroupFilter{Scope: ErrorScopeSchool, SchoolID: ""})
+	if !strings.Contains(whereSchoolEmpty, "1 = 0") || len(argsSchoolEmpty) != 0 {
+		t.Fatalf("expected fail-closed 1 = 0 for school scope with empty schoolID, got where=%q args=%v", whereSchoolEmpty, argsSchoolEmpty)
+	}
+
+	whereSystem, _ := buildErrorGroupWhere(ErrorGroupFilter{Scope: ErrorScopeSystem, SchoolID: ""})
+	if !strings.Contains(whereSystem, "school_id = ''") {
+		t.Fatalf("expected school_id = '' for system scope, got where=%q", whereSystem)
+	}
+
+	whereSchoolBound, argsSchoolBound := buildErrorGroupWhere(ErrorGroupFilter{Scope: ErrorScopeSchool, SchoolID: "sch_1"})
+	if !strings.Contains(whereSchoolBound, "school_id = $1") || len(argsSchoolBound) != 1 || argsSchoolBound[0] != "sch_1" {
+		t.Fatalf("expected school_id = $1 for bound school scope, got where=%q args=%v", whereSchoolBound, argsSchoolBound)
+	}
+}
+
