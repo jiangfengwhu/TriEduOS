@@ -4,10 +4,12 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  ClipboardCheck,
   Edit3,
   Filter,
   Lock,
   Plus,
+  Printer,
   RotateCcw,
   Sparkles,
   Trash2,
@@ -66,6 +68,13 @@ import { Label } from "@/components/ui/label";
 import { Paper } from "@/components/ui/paper";
 import { Progress } from "@/components/ui/progress";
 import { Seal } from "@/components/ui/seal";
+import { PrintableWorksheetDialog } from "@/features/shared/PrintableWorksheetDialog";
+import { WorksheetBackfillDialog } from "@/features/shared/WorksheetBackfillDialog";
+import {
+  filterMistakesForWorksheetPreset,
+  mistakeItemToWorksheetSnapshot,
+  type PrintWorksheetBatchRecord,
+} from "@/lib/paper-scan-worksheet-api";
 import {
   Select,
   SelectContent,
@@ -374,6 +383,10 @@ export function StudentMistakesView({
   const [editingItem, setEditingItem] = useState<MistakeNotebookItem | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<MistakeNotebookItem | null>(null);
   const [savingForm, setSavingForm] = useState(false);
+  const [worksheetDialogOpen, setWorksheetDialogOpen] = useState(false);
+  const [worksheetPreset, setWorksheetPreset] = useState<"due_today" | "week_unmastered" | "all_unmastered">("due_today");
+  const [backfillDialogOpen, setBackfillDialogOpen] = useState(false);
+  const [activeBackfillBatch, setActiveBackfillBatch] = useState<PrintWorksheetBatchRecord | null>(null);
 
   // Quick paste stem bar in catalog
   const [quickPasteText, setQuickPasteText] = useState("");
@@ -961,6 +974,30 @@ export function StudentMistakesView({
                 <span>问苏格拉底助教</span>
               </Button>
             ) : null}
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-testid="student-print-worksheet-btn"
+              onClick={() => {
+                const dueItems = filterMistakesForWorksheetPreset(mistakes, "due_today");
+                setWorksheetPreset(dueItems.length > 0 ? "due_today" : "all_unmastered");
+                setWorksheetDialogOpen(true);
+              }}
+            >
+              <Printer className="size-4 text-ink-you" />
+              <span>打印巩固卷</span>
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-testid="student-backfill-worksheet-btn"
+              onClick={() => setBackfillDialogOpen(true)}
+            >
+              <ClipboardCheck className="size-4 text-green" />
+              <span>纸面重做回填</span>
+            </Button>
             <Button type="button" size="sm" onClick={() => openCreateDialog()}>
               <Plus className="size-4" />
               <span>新增错题卡</span>
@@ -1758,6 +1795,44 @@ export function StudentMistakesView({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      {/* 学生个人 A4 错题巩固卷打印弹窗 */}
+      <PrintableWorksheetDialog
+        open={worksheetDialogOpen}
+        onOpenChange={setWorksheetDialogOpen}
+        role="student"
+        scopeType="student_mistakes"
+        defaultTitle={
+          worksheetPreset === "due_today"
+            ? "今日到期错题巩固卷"
+            : worksheetPreset === "week_unmastered"
+              ? "本周未掌握错题巩固卷"
+              : "个人错题巩固练习卷"
+        }
+        subtitle="支持按今日到期或本周未掌握快速组卷，附独立参考答案页，纸面重做后可一键回填掌握进度。"
+        studentUserId={studentId ?? undefined}
+        items={(
+          filterMistakesForWorksheetPreset(mistakes, worksheetPreset).length > 0
+            ? filterMistakesForWorksheetPreset(mistakes, worksheetPreset)
+            : filteredMistakes
+        ).map(mistakeItemToWorksheetSnapshot)}
+        onOpenBackfill={(batch) => {
+          setActiveBackfillBatch(batch);
+          setBackfillDialogOpen(true);
+        }}
+      />
+
+      {/* 纸面重做结果回填弹窗 */}
+      <WorksheetBackfillDialog
+        open={backfillDialogOpen}
+        onOpenChange={setBackfillDialogOpen}
+        role="student"
+        studentId={studentId ?? undefined}
+        initialBatch={activeBackfillBatch}
+        onBackfilled={() => {
+          void loadData();
+        }}
+      />
     </div>
   );
 }

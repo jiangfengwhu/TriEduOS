@@ -487,11 +487,20 @@ func ValidateUndoReviewWindow(reviewedAt, now time.Time) bool {
 	return now.Sub(reviewedAt) <= undoReviewWindow
 }
 
+func (s *MistakeService) ReviewMistakeForStudent(ctx context.Context, studentUserID, studentSchoolID, mistakeID string, rating int, elapsedMs *int, source string) (map[string]any, error) {
+	syntheticStudent := &auth.AuthUser{
+		ID:       studentUserID,
+		SchoolID: studentSchoolID,
+		Role:     "student",
+	}
+	return s.ReviewMistake(ctx, syntheticStudent, mistakeID, rating, elapsedMs, source)
+}
+
 func (s *MistakeService) ReviewMistake(ctx context.Context, student *auth.AuthUser, mistakeID string, rating int, elapsedMs *int, source string) (map[string]any, error) {
 	if rating < 1 || rating > 4 {
 		return nil, apierror.BadRequest("VALIDATION_ERROR", "rating must be 1 (Again), 2 (Hard), 3 (Good), or 4 (Easy)")
 	}
-	if source != "practice" {
+	if source != "practice" && source != "paper_worksheet" {
 		source = "flashcard"
 	}
 	elapsedMs = clampElapsedMs(elapsedMs)

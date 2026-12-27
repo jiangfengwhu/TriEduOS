@@ -6,10 +6,12 @@ import {
   CheckCircle2,
   ChevronDown,
   ClipboardCheck,
+  FileScan,
   FileUp,
   History,
   MessageSquareQuote,
   Plus,
+  Printer,
   RefreshCw,
   RotateCcw,
   Search,
@@ -35,6 +37,7 @@ import type {
 import {
   createClassAssignment,
   deleteAssignment,
+  fetchClassMistakesAnalyticsApi,
   fetchTextbookDetail,
   fetchTextbooks,
   generateAssignmentAI,
@@ -58,6 +61,9 @@ import {
 import { useTeacherDraftGuard } from "@/hooks/useTeacherDraftGuard";
 import { InlineStructuredDraftShell } from "@/features/agent/InlineStructuredDraftShell";
 import { ClassCommentThread } from "@/features/shared/ClassCommentThread";
+import { PrintableWorksheetDialog } from "@/features/shared/PrintableWorksheetDialog";
+import { PaperScanArchiveDialog } from "./PaperScanArchiveDialog";
+import type { PrintWorksheetItemSnapshot } from "@/lib/paper-scan-worksheet-api";
 import {
   buildPreGradeDraft,
   cleanPolishedComment,
@@ -457,6 +463,12 @@ export function TeacherAssignmentsView({
   const [releaseDialogOpen, setReleaseDialogOpen] = useState(false);
   const [returnDialogOpen, setReturnDialogOpen] = useState(false);
   const [returnReason, setReturnReason] = useState("请补充关键推导步骤后重新提交。");
+  const [paperScanOpen, setPaperScanOpen] = useState(false);
+  const [batchPreGrading, setBatchPreGrading] = useState(false);
+  const [batchPreGradeProgress, setBatchPreGradeProgress] = useState("");
+  const [classWorksheetOpen, setClassWorksheetOpen] = useState(false);
+  const [classWorksheetItems, setClassWorksheetItems] = useState<PrintWorksheetItemSnapshot[]>([]);
+  const [loadingClassWorksheet, setLoadingClassWorksheet] = useState(false);
 
   // Inline grading comment AI polish state (采纳 / 重写 / 撤销)
   const [polishingComment, setPolishingComment] = useState(false);
@@ -958,6 +970,7 @@ export function TeacherAssignmentsView({
       const defaultDue = buildDefaultAssignmentDueAt();
       const baseline = createEmptyAssignmentDraftBaseline(defaultDue);
       setEditingAsg(null);
+      setFormAllowComments(true);
       applyDraftSnapshotToForm(baseline);
       setDraftBaseline(baseline);
       setRubricExpanded(false);
@@ -1276,6 +1289,87 @@ export function TeacherAssignmentsView({
     }
   };
 
+  const handleBatchAiPreGrade = async (sourceList?: SubmissionItem[]) => {
+    if (!gradingAssignment || !guardWrite("批量 AI 预批")) return;
+    const pool = sourceList ?? submissions;
+    const targets = pool.filter(
+      (s) =>
+        s.id &&
+        !s.id.startsWith("pending_") &&
+        (s.status === "submitted" || s.status === "late" || s.submissionSource === "paper_scan") &&
+        s.status !== "graded",
+    );
+    if (targets.length === 0) {
+      toast.info("当前没有待预批的线上或纸质扫卷提交记录");
+      return;
+    }
+    setBatchPreGrading(true);
+    let succeeded = 0;
+    try {
+      const providerConfig = getActiveProviderRequestConfig(loadClientAISettings());
+      for (let i = 0; i < targets.length; i++) {
+        const sub = targets[i];
+        setBatchPreGradeProgress(`预批中 (${i + 1}/${targets.length})`);
+        try {
+          const res = await requestAIGradeSuggestion(sub.id, {
+            ...providerConfig,
+            locale: "zh-CN",
+          });
+          succeeded++;
+          setSubmissions((prev) =>
+            prev.map((item) =>
+              item.id === sub.id
+                ? {
+                    ...item,
+                    aiSuggestedScore: res.suggestion.suggestedScore,
+                    aiFeedback: res.suggestion,
+                  }
+                : item,
+            ),
+          );
+        } catch {
+          // 单份失败继续处理其余答卷，不中断批量预批
+        }
+      }
+      if (succeeded > 0) {
+        toast.success(`已完成 ${succeeded}/${targets.length} 份答卷的 AI 预批，可逐份复核后放分入库`);
+      } else {
+        toast.info("视觉预批服务暂未配置或已降级，请直接进行人工红笔批改");
+      }
+    } finally {
+      setBatchPreGrading(false);
+      setBatchPreGradeProgress("");
+    }
+  };
+
+  const handleOpenClassMistakesWorksheet = async () => {
+    if (!activeClass?.id) {
+      toast.error("请先选择一个教学班级");
+      return;
+    }
+    setLoadingClassWorksheet(true);
+    try {
+      const res = await fetchClassMistakesAnalyticsApi(activeClass.id, { limit: 30 });
+      const mapped: PrintWorksheetItemSnapshot[] = (res.frequentMistakes ?? []).map((fm) => ({
+        id: fm.id,
+        subject: fm.subject || activeClass.subject || "综合",
+        knowledgePoint: fm.knowledgePoint,
+        questionText: fm.questionText,
+        correctAnswer: fm.correctAnswer || "",
+        errorReasons: fm.errorReasons ?? [],
+        difficulty: fm.difficulty,
+        studentRatio: fm.studentRatio,
+        mistakeCount: fm.mistakeCount,
+      }));
+      setClassWorksheetItems(mapped);
+      setClassWorksheetOpen(true);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "加载班级高频错题失败");
+    } finally {
+      setLoadingClassWorksheet(false);
+    }
+  };
+
   // ==================== 分屏红笔批改工作台 ====================
   if (gradingAssignment) {
     const pendingCount = submissions.filter((s) => s.status !== "graded").length;
@@ -1317,6 +1411,11 @@ export function TeacherAssignmentsView({
                     className="gap-1.5"
                   >
                     <span>{sub.studentName}</span>
+                    {sub.submissionSource === "paper_scan" ? (
+                      <Badge variant="outline" className="text-xs">
+                        纸质扫卷
+                      </Badge>
+                    ) : null}
                     {sub.status === "graded" ? (
                       <Badge variant="secondary" className="tabular-nums text-xs">
                         {sub.score}分
@@ -1832,15 +1931,38 @@ export function TeacherAssignmentsView({
               </p>
             </div>
           </div>
-          <Stamp
-            text={`已批 ${submissions.length - pendingCount}/${submissions.length}`}
-            shape="rect"
-            ink="red"
-            w={92}
-            h={28}
-            tilt={-2}
-            seed="grading-progress-stamp"
-          />
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-testid="open-paper-scan-archive-btn"
+              onClick={() => setPaperScanOpen(true)}
+            >
+              <FileScan className="size-4 text-ink-you" />
+              <span>批量扫卷归档</span>
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={batchPreGrading}
+              data-testid="batch-ai-pregrade-btn"
+              onClick={() => void handleBatchAiPreGrade()}
+            >
+              <Sparkles className="size-4 text-marker" />
+              <span>{batchPreGrading ? batchPreGradeProgress || "批量预批中..." : "批量 AI 预批"}</span>
+            </Button>
+            <Stamp
+              text={`已批 ${submissions.length - pendingCount}/${submissions.length}`}
+              shape="rect"
+              ink="red"
+              w={92}
+              h={28}
+              tilt={-2}
+              seed="grading-progress-stamp"
+            />
+          </div>
         </Paper>
 
         {/* Desktop Resizable Split Screen */}
@@ -1902,6 +2024,21 @@ export function TeacherAssignmentsView({
             </DialogFooter>
           </DialogContent>
         </Dialog>
+          <PaperScanArchiveDialog
+            open={paperScanOpen}
+            onOpenChange={setPaperScanOpen}
+            assignmentId={gradingAssignment.id}
+            assignmentTitle={gradingAssignment.titleZh}
+            onArchived={(_count, runBatchAiAfter) => {
+              void listAssignmentSubmissions(gradingAssignment.id).then((res) => {
+                const refreshed = res.submissions ?? [];
+                setSubmissions(refreshed);
+                if (runBatchAiAfter) {
+                  void handleBatchAiPreGrade(refreshed);
+                }
+              });
+            }}
+          />
       </div>
     );
   }
@@ -1919,6 +2056,17 @@ export function TeacherAssignmentsView({
         >
           <Trash2 className="size-4" />
           <span>作业回收站</span>
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={loadingClassWorksheet}
+          data-testid="open-class-mistakes-worksheet-btn"
+          onClick={() => void handleOpenClassMistakesWorksheet()}
+        >
+          <Printer className="size-4 text-ink-you" />
+          <span>{loadingClassWorksheet ? "加载错题中..." : "打印全班讲评卷"}</span>
         </Button>
         <Button
           type="button"
@@ -3101,6 +3249,19 @@ export function TeacherAssignmentsView({
             void loadAssignments(activeClass.id);
           }
         }}
+      />
+
+      {/* 全班高频错题 A4 讲评卷打印弹窗 */}
+      <PrintableWorksheetDialog
+        open={classWorksheetOpen}
+        onOpenChange={setClassWorksheetOpen}
+        role="teacher"
+        scopeType="class_mistakes"
+        defaultTitle={`${activeClass?.className || "班级"} · 高频错题讲评卷`}
+        subtitle="基于班级未掌握高频错题自动生成 A4 学生作答卷与独立分页的教师参考答案/错因汇总页。"
+        classId={activeClass?.id}
+        className={activeClass?.className}
+        items={classWorksheetItems}
       />
     </div>
   );
