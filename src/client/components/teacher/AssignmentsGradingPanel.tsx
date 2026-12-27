@@ -35,6 +35,7 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type SubmitEvent } from "react";
+import { IndexCard, Paper, Stamp, StickyNote } from "../looseleaf";
 import type {
   AgentFocusedEntity,
   AIGradeSuggestion,
@@ -107,8 +108,8 @@ import {
   localDateTimeInputToIsoUtc,
   matchStudyGroupsForLayer,
 } from "../../lib/assignment-deadline";
-import { CommentBankModal } from "./CommentBankModal";
-import { QuestionBankPickerModal } from "./QuestionBankPickerModal";
+import { CommentBankModal, type CommentBankPrefillDraft } from "./CommentBankModal";
+import { QuestionBankPickerModal, type QuestionBankPrefillDraft } from "./QuestionBankPickerModal";
 import { RubricLibraryModal } from "./RubricLibraryModal";
 import { StudyGroupsDrawer } from "./StudyGroupsDrawer";
 import { SubmissionVersionComparePanel } from "./SubmissionVersionComparePanel";
@@ -155,9 +156,16 @@ export function computeAdoptedTotalScore(
 }
 
 export function shouldAutoApplyBatchSuggestion(
-  sug: Pick<AIGradeSuggestion, "usedFallback"> | null | undefined,
+  sug:
+    | Pick<AIGradeSuggestion, "usedFallback"> &
+        Partial<Pick<AIGradeSuggestion, "degraded" | "emptySubmissionGuard" | "model">>
+    | null
+    | undefined,
 ): boolean {
-  return Boolean(sug && !sug.usedFallback);
+  if (!sug) return false;
+  if (sug.usedFallback || sug.degraded || sug.emptySubmissionGuard) return false;
+  if (sug.model === "deterministic-empty-guard") return false;
+  return true;
 }
 
 const STEM_SNIPPETS = {
@@ -299,6 +307,12 @@ export function AssignmentsGradingPanel({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [assignmentType, setAssignmentType] = useState<AssignmentCategory>("homework");
   const [questionBankOpen, setQuestionBankOpen] = useState(false);
+  const [questionBankPrefillDraft, setQuestionBankPrefillDraft] =
+    useState<QuestionBankPrefillDraft | null>(null);
+  const [questionBankRefreshKey, setQuestionBankRefreshKey] = useState(0);
+  const [commentBankOpen, setCommentBankOpen] = useState(false);
+  const [commentBankPrefillDraft, setCommentBankPrefillDraft] =
+    useState<CommentBankPrefillDraft | null>(null);
   const [collectingToBank, setCollectingToBank] = useState(false);
   const [titleZh, setTitleZh] = useState("");
   const [titleEn, setTitleEn] = useState("");
@@ -560,7 +574,8 @@ export function AssignmentsGradingPanel({
     sourceId: "teacher-assignments-grading",
     contextLayer: gradingAgentContext,
     targetTab: "grading",
-    formKeys: ["assignment"],
+    formKeys: ["assignment", "question_bank_collect", "comment_template"],
+    isReady: classes.length > 0,
     captureSnapshot: () => ({
       drawerOpen,
       editingId,
@@ -574,6 +589,10 @@ export function AssignmentsGradingPanel({
       targetClassIds,
       maxScore,
       knowledgePointsText,
+      questionBankOpen,
+      questionBankPrefillDraft,
+      commentBankOpen,
+      commentBankPrefillDraft,
     }),
     restoreSnapshot: (snap) => {
       setDrawerOpen(snap.drawerOpen);
@@ -588,8 +607,70 @@ export function AssignmentsGradingPanel({
       setTargetClassIds(snap.targetClassIds);
       setMaxScore(snap.maxScore);
       setKnowledgePointsText(snap.knowledgePointsText);
+      setQuestionBankOpen(snap.questionBankOpen);
+      setQuestionBankPrefillDraft(snap.questionBankPrefillDraft);
+      setCommentBankOpen(snap.commentBankOpen);
+      setCommentBankPrefillDraft(snap.commentBankPrefillDraft);
     },
-    onApplyDraft: (values) => {
+    onApplyDraft: (values, meta) => {
+      if (meta.formKey === "question_bank_collect") {
+        const subjectCode =
+          typeof values.subjectCode === "string" && values.subjectCode.trim()
+            ? values.subjectCode.trim()
+            : selectedClass?.subject;
+        const difficulty =
+          values.difficulty === "easy" ||
+          values.difficulty === "medium" ||
+          values.difficulty === "hard"
+            ? values.difficulty
+            : undefined;
+        const knowledgePoints = Array.isArray(values.knowledgePoints)
+          ? values.knowledgePoints.map(String).map((s) => s.trim()).filter(Boolean)
+          : undefined;
+        const stem =
+          typeof values.questionText === "string" && values.questionText.trim()
+            ? values.questionText.trim()
+            : typeof values.stem === "string" && values.stem.trim()
+              ? values.stem.trim()
+              : undefined;
+        const answerKey =
+          typeof values.answerKey === "string" && values.answerKey.trim()
+            ? values.answerKey.trim()
+            : undefined;
+        const assignmentId =
+          typeof values.assignmentId === "string" && values.assignmentId.trim()
+            ? values.assignmentId.trim()
+            : undefined;
+        setQuestionBankPrefillDraft({
+          draftId: meta.draftId,
+          subjectCode,
+          difficulty,
+          knowledgePoints,
+          stem,
+          answerKey,
+          assignmentId,
+        });
+        setQuestionBankOpen(true);
+        return true;
+      }
+      if (meta.formKey === "comment_template") {
+        const category =
+          typeof values.category === "string" && values.category.trim()
+            ? values.category.trim()
+            : "general";
+        const content =
+          typeof values.content === "string" ? values.content : "";
+        const isPinned =
+          typeof values.isPinned === "boolean" ? values.isPinned : false;
+        setCommentBankPrefillDraft({
+          draftId: meta.draftId,
+          category,
+          content,
+          isPinned,
+        });
+        setCommentBankOpen(true);
+        return true;
+      }
       if (typeof values.classId === "string" && values.classId.trim()) {
         setSelectedClassId(values.classId.trim());
       }
@@ -683,7 +764,6 @@ export function AssignmentsGradingPanel({
   const [selectedQuestionId, setSelectedQuestionId] = useState<string | null>(null);
   const [savingPerQuestion, setSavingPerQuestion] = useState(false);
   const [commentTemplates, setCommentTemplates] = useState<TeacherCommentTemplate[]>([]);
-  const [commentBankOpen, setCommentBankOpen] = useState(false);
   const [aiSuggestions, setAiSuggestions] = useState<Record<string, AIGradeSuggestion>>({});
   const [gradeNotice, setGradeNotice] = useState<string | null>(null);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
@@ -1051,13 +1131,22 @@ export function AssignmentsGradingPanel({
   }, [selectedClassId, loadAssignments]);
 
   useAgentWorkspaceRefresh(
-    ["assignments"],
-    () => {
-      if (selectedClassId) {
+    ["assignments", "comment_templates", "question_bank"],
+    (detail) => {
+      if (detail.domains.includes("assignments") && selectedClassId) {
         void loadAssignments(selectedClassId);
       }
+      if (detail.domains.includes("comment_templates")) {
+        void listCommentTemplatesApi()
+          .then((res) => setCommentTemplates(res.templates || []))
+          .catch(() => {
+            // Non-blocking refresh
+          });
+      }
+      if (detail.domains.includes("question_bank")) {
+        setQuestionBankRefreshKey((k) => k + 1);
+      }
     },
-    Boolean(selectedClassId),
   );
 
   useEffect(() => {
@@ -2052,6 +2141,7 @@ export function AssignmentsGradingPanel({
     let completed = 0;
     let appliedCount = 0;
     let fallbackCount = 0;
+    let emptyGuardCount = 0;
 
     async function worker() {
       while (cursor < candidates.length && !batchCancelRef.current) {
@@ -2075,6 +2165,11 @@ export function AssignmentsGradingPanel({
               }
               setDraftRubricScores((prev) => ({ ...prev, [sub.id]: rubricMap }));
             }
+          } else if (
+            suggestion.emptySubmissionGuard ||
+            suggestion.model === "deterministic-empty-guard"
+          ) {
+            emptyGuardCount += 1;
           } else {
             fallbackCount += 1;
           }
@@ -2091,11 +2186,21 @@ export function AssignmentsGradingPanel({
 
     await Promise.all([worker(), worker()]);
     setBatchAiProgress(null);
-    if (!batchCancelRef.current && fallbackCount > 0) {
+    if (!batchCancelRef.current && (fallbackCount > 0 || emptyGuardCount > 0)) {
+      const reviewReasonsZh: string[] = [];
+      const reviewReasonsEn: string[] = [];
+      if (emptyGuardCount > 0) {
+        reviewReasonsZh.push(`${emptyGuardCount} 份触发空卷保护未自动回填 0 分`);
+        reviewReasonsEn.push(`${emptyGuardCount} empty-submission guard item(s) skipped from auto-filling 0`);
+      }
+      if (fallbackCount > 0) {
+        reviewReasonsZh.push(`${fallbackCount} 份因 AI 降级未自动覆盖草稿`);
+        reviewReasonsEn.push(`${fallbackCount} fallback template(s) skipped`);
+      }
       setGradeNotice(
         locale === "zh-CN"
-          ? `批量预批改完成：已填入 ${appliedCount} 份有效 AI 建议；另有 ${fallbackCount} 份因 AI 降级未自动覆盖草稿，请人工核对。`
-          : `Batch pre-grading finished: applied ${appliedCount} valid AI suggestion(s); skipped auto-fill for ${fallbackCount} fallback template(s) requiring manual review.`,
+          ? `批量预批改完成：已填入 ${appliedCount} 份有效 AI 建议；另有 ${reviewReasonsZh.join("、")}，请人工复核。`
+          : `Batch pre-grading finished: applied ${appliedCount} valid AI suggestion(s); ${reviewReasonsEn.join("; ")}, requiring manual review.`,
       );
     }
   }
@@ -2551,7 +2656,7 @@ export function AssignmentsGradingPanel({
       {(workspaceView === "list" || !activeAssignment) && (
       <section
         data-testid="assignments-view-list"
-        className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-4 shadow-2xs"
+        className="ll-paper rounded-2xl border border-[var(--ll-border)] p-4 shadow-2xs"
       >
         {loading ? (
           <CardListSkeleton count={3} />
@@ -2585,16 +2690,18 @@ export function AssignmentsGradingPanel({
             {assignments.map((asg) => {
               const isSelected = activeAssignment?.id === asg.id;
               return (
-                <div
+                <IndexCard
                   key={asg.id}
+                  ribbon={isSelected ? "pen" : "accent"}
+                  ruled={false}
                   onClick={() => {
                     void handleSelectAssignmentWithGuard(asg);
                     setWorkspaceView("grading");
                   }}
-                  className={`group flex cursor-pointer flex-col justify-between rounded-xl border p-3.5 transition ${
+                  className={`ll-pressable group flex cursor-pointer flex-col justify-between ${
                     isSelected
-                      ? "border-[var(--role-primary)] bg-[var(--role-soft)]/55 ring-1 ring-[var(--role-border)]"
-                      : "border-[var(--surface-border)] bg-[var(--surface-muted)]/45 hover:border-[var(--role-border)] hover:bg-[var(--surface-card)]"
+                      ? "border-[var(--role-primary)] ring-1 ring-[var(--role-border)]"
+                      : "hover:border-[var(--role-border)]"
                   }`}
                 >
                   <div>
@@ -2723,7 +2830,7 @@ export function AssignmentsGradingPanel({
                       {t.teacher.asgSubmittedPrefix} {asg.submittedCount ?? 0}/{asg.totalStudents ?? 0}
                     </span>
                   </div>
-                </div>
+                </IndexCard>
               );
             })}
           </ContentFadeIn>
@@ -3336,42 +3443,42 @@ export function AssignmentsGradingPanel({
                   <div className="flex min-h-0 flex-1 flex-col">
                     <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto p-4">
                     {/* Student Header + One-Click AI Grade */}
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--surface-border-subtle)] pb-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--ll-border)] pb-3">
                       <div>
-                        <div className="flex items-center gap-2">
-                          <h4 className="text-base font-bold text-[var(--ink-primary)]">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h4 className="font-serif text-base font-bold text-[var(--ink-primary)]">
                             {pick(sub.studentName, sub.studentNameEn)}
                           </h4>
                           {(sub.status === "late" || sub.isLate) && (
-                            <span className="rounded-full bg-rose-100 px-2 py-0.5 text-xs font-semibold text-rose-700">
+                            <Stamp tone="red">
                               {t.assignmentPolicy.lateBadge}
-                            </span>
+                            </Stamp>
                           )}
                           {sub.latePenaltyApplied !== undefined && sub.latePenaltyApplied > 0 && (
-                            <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-800 tabular-nums">
+                            <Stamp tone="amber" className="tabular-nums">
                               {t.assignmentPolicy.latePenaltyBadge.replace(
                                 "{percent}",
                                 String(sub.latePenaltyApplied),
                               )}
-                            </span>
+                            </Stamp>
                           )}
                           {sub.status === "graded" && (
-                            <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-700">
+                            <Stamp tone="green">
                               {t.common.submissionGraded}
-                            </span>
+                            </Stamp>
                           )}
                           {sub.status === "graded" && sub.gradeReleaseStatus === "draft" && (
-                            <span
-                              className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-800"
+                            <Stamp
+                              tone="amber"
                               data-testid="submission-draft-release-badge"
                             >
                               草稿待发布
-                            </span>
+                            </Stamp>
                           )}
                           {sub.status === "graded" && sub.gradeReleaseStatus === "released" && activeAssignment.gradeReleasePolicy === "manual" && (
-                            <span className="rounded-full bg-sky-100 px-2 py-0.5 text-xs font-semibold text-sky-700">
+                            <Stamp tone="blue">
                               已放分
-                            </span>
+                            </Stamp>
                           )}
                         </div>
                         <p className="mt-0.5 text-xs text-[var(--ink-muted)] tabular-nums">
@@ -3418,7 +3525,7 @@ export function AssignmentsGradingPanel({
                             type="button"
                             disabled={aiGradingSubId === sub.id}
                             onClick={() => void handleOneClickAIGrade(sub)}
-                            className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[var(--role-primary)] to-sky-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-2xs transition hover:opacity-95 disabled:opacity-50"
+                            className="ll-pressable inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[var(--role-primary)] to-sky-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-2xs transition hover:opacity-95 disabled:opacity-50"
                           >
                             <Sparkles className="h-3.5 w-3.5" />
                             <span>
@@ -3430,6 +3537,17 @@ export function AssignmentsGradingPanel({
                         )}
                       </div>
                     </div>
+
+                    {/* Split-Screen Looseleaf Desk: Left = Student Answer Paper Sheet, Right = Red-Pen Grading Card */}
+                    <div
+                      className={
+                        !isVirtualPending || Boolean(aiSug)
+                          ? "grid gap-4 xl:grid-cols-12"
+                          : "space-y-3.5"
+                      }
+                    >
+                    <div className={!isVirtualPending || Boolean(aiSug) ? "space-y-3.5 xl:col-span-7" : "space-y-3.5"}>
+                    <Paper variant="ruled" punchedMargin className="space-y-3.5 p-4">
 
                     {/* Mixed Quiz Objective Auto-Grading Retention Banner */}
                     {sub.autoObjectiveSummary && sub.autoObjectiveSummary.totalObjective > 0 && (
@@ -3705,6 +3823,17 @@ export function AssignmentsGradingPanel({
                         )}
                       </div>
                     )}
+
+                    </Paper>
+                    </div>
+
+                    {(!isVirtualPending || Boolean(aiSug)) && (
+                    <div className="space-y-3.5 xl:col-span-5">
+                    <StickyNote
+                      color="pink"
+                      title={locale === "zh-CN" ? "红笔批改卡" : "Red-Pen Grading Sheet"}
+                      className="space-y-3.5"
+                    >
 
                     {/* AI Grade Suggestion Side-by-Side Comparison Card (Non-Destructive) */}
                     {aiSug && (
@@ -3982,10 +4111,10 @@ export function AssignmentsGradingPanel({
 
                     {/* Score & Feedback Inputs */}
                     {!isVirtualPending && (
-                      <div className="space-y-3 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-3.5">
-                        <div className="grid gap-3 sm:grid-cols-4">
-                          <div>
-                            <label className="mb-1 block text-xs font-semibold text-[var(--ink-secondary)]">
+                      <div className="space-y-3 rounded-xl border border-[var(--ll-border)] bg-[var(--surface-card)] p-3.5">
+                        <div className="space-y-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <label className="text-xs font-semibold text-[var(--ink-secondary)]">
                               {t.teacher.subScoreLabel} (/{activeAssignment.maxScore})
                             </label>
                             <input
@@ -3997,10 +4126,10 @@ export function AssignmentsGradingPanel({
                               onChange={(e) =>
                                 setDraftScores((prev) => ({ ...prev, [sub.id]: e.target.value }))
                               }
-                              className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-2 text-base font-bold text-[var(--role-soft-ink)] tabular-nums focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                              className="w-28 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-1.5 text-right text-base font-bold text-[var(--role-soft-ink)] tabular-nums focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                             />
                           </div>
-                          <div className="sm:col-span-3">
+                          <div>
                             <div className="mb-1 flex flex-wrap items-center justify-between gap-1.5">
                               <label className="text-xs font-semibold text-[var(--ink-secondary)]">
                                 {t.teacher.subFeedbackLabel}
@@ -4057,6 +4186,11 @@ export function AssignmentsGradingPanel({
                         </div>
                       </div>
                     )}
+
+                    </StickyNote>
+                    </div>
+                    )}
+                    </div>
                     </div>
 
                     {/* Sticky Bottom Action Bar with Restrained Keyboard Shortcut Micro-Hints */}
@@ -4114,7 +4248,7 @@ export function AssignmentsGradingPanel({
                                 ? t.common.saving
                                 : t.teacher.subSaveAndNextBtn}
                             </span>
-                            <kbd className="hidden rounded bg-white/15 px-1 py-0.5 font-mono text-xs font-medium text-white/95 md:inline">
+                            <kbd className="hidden rounded bg-black/20 px-1 py-0.5 font-mono text-xs font-medium text-white/95 md:inline">
                               ⌘/Ctrl+Enter
                             </kbd>
                           </button>
@@ -5698,7 +5832,7 @@ export function AssignmentsGradingPanel({
               type="button"
               onClick={() => setLightboxUrl(null)}
               aria-label={t.common.closeDialog}
-              className="fixed right-5 top-5 rounded-full bg-white/15 p-2 text-white hover:bg-white/25"
+              className="fixed right-5 top-5 rounded-full bg-black/45 p-2 text-white hover:bg-black/60"
             >
               <X className="h-5 w-5" />
             </button>
@@ -5863,6 +5997,18 @@ export function AssignmentsGradingPanel({
         defaultSubject={selectedClass?.subject}
         currentUserId={currentUserId}
         currentUserRole={currentUserRole}
+        prefillDraft={questionBankPrefillDraft}
+        refreshKey={questionBankRefreshKey}
+        prefillBanner={
+          asgDraftConsumer.appliedDraft?.formKey === "question_bank_collect" ? (
+            <AiPrefillBanner
+              appliedDraft={asgDraftConsumer.appliedDraft}
+              canUndo={asgDraftConsumer.canUndo}
+              onUndo={asgDraftConsumer.undoDraft}
+              onDismiss={asgDraftConsumer.dismissBanner}
+            />
+          ) : null
+        }
         onClose={() => setQuestionBankOpen(false)}
         onImportQuestions={(picked) => {
           setQuestions((prev) => [...prev, ...picked]);
@@ -5882,6 +6028,17 @@ export function AssignmentsGradingPanel({
         open={commentBankOpen}
         locale={locale}
         templates={commentTemplates}
+        prefillDraft={commentBankPrefillDraft}
+        prefillBanner={
+          asgDraftConsumer.appliedDraft?.formKey === "comment_template" ? (
+            <AiPrefillBanner
+              appliedDraft={asgDraftConsumer.appliedDraft}
+              canUndo={asgDraftConsumer.canUndo}
+              onUndo={asgDraftConsumer.undoDraft}
+              onDismiss={asgDraftConsumer.dismissBanner}
+            />
+          ) : null
+        }
         onClose={() => setCommentBankOpen(false)}
         onTemplatesChange={setCommentTemplates}
       />

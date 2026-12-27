@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Pin, Plus, Trash2, X } from "lucide-react";
 import {
   createCommentTemplateApi,
@@ -9,10 +9,19 @@ import { Dialog } from "../ui/Dialog";
 import { EmptyState } from "../ui/EmptyState";
 import type { Locale, TeacherCommentTemplate } from "../../../shared/types";
 
+export interface CommentBankPrefillDraft {
+  draftId: string;
+  category?: string;
+  content?: string;
+  isPinned?: boolean;
+}
+
 interface CommentBankModalProps {
   open: boolean;
   locale: Locale;
   templates: TeacherCommentTemplate[];
+  prefillDraft?: CommentBankPrefillDraft | null;
+  prefillBanner?: ReactNode;
   onClose: () => void;
   onTemplatesChange: (templates: TeacherCommentTemplate[]) => void;
 }
@@ -28,6 +37,8 @@ export function CommentBankModal({
   open,
   locale,
   templates,
+  prefillDraft,
+  prefillBanner,
   onClose,
   onTemplatesChange,
 }: CommentBankModalProps) {
@@ -37,6 +48,26 @@ export function CommentBankModal({
   const [isPinned, setIsPinned] = useState(false);
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open || !prefillDraft) return;
+    if (prefillDraft.category) {
+      const normalized =
+        prefillDraft.category === "correction" ? "revision" : prefillDraft.category;
+      if (CATEGORIES.some((c) => c.id === normalized)) {
+        setCategory(normalized);
+      } else {
+        setCategory("general");
+      }
+    }
+    if (typeof prefillDraft.content === "string") {
+      setContent(prefillDraft.content);
+    }
+    if (typeof prefillDraft.isPinned === "boolean") {
+      setIsPinned(prefillDraft.isPinned);
+    }
+    setErrorMsg(null);
+  }, [open, prefillDraft]);
 
   const handleAdd = async () => {
     const trimmed = content.trim();
@@ -105,6 +136,7 @@ export function CommentBankModal({
         </div>
 
         <div className="space-y-4 overflow-y-auto p-5">
+          {prefillBanner}
           {errorMsg && (
             <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
               {errorMsg}
@@ -221,7 +253,7 @@ export function CommentBankModal({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg bg-slate-800 px-4 py-1.5 text-xs font-medium text-white hover:bg-slate-700"
+            className="rounded-lg bg-[var(--role-primary)] px-4 py-1.5 text-xs font-medium text-white hover:bg-[var(--role-primary-hover)]"
           >
             {zh ? "完成" : "Done"}
           </button>

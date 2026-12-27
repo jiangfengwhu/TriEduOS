@@ -5,6 +5,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it } from "vitest";
 import { AppShell } from "../src/client/components/AppShell";
 import { ParentWorkbenchShell } from "../src/client/components/parent/ParentWorkbenchShell";
+import { ConfirmProvider } from "../src/client/components/ui/ConfirmDialog";
+import { WorkspaceModulesDrawer } from "../src/client/components/WorkspaceModulesDrawer";
 import {
   deriveWeakKnowledgePointsTop3,
   StudentProgressPanel,
@@ -14,18 +16,27 @@ import { I18nProvider } from "../src/client/i18n/context";
 import { createDefaultAISettings } from "../src/client/lib/ai-settings";
 import {
   ALL_FEATURE_FLAG_KEYS,
+  buildFeatureFlagsStorageKey,
+  clearFeatureFlagRuntimeState,
+  clearStoredFeatureFlagOverrides,
   DEFAULT_FEATURE_FLAGS_BY_ROLE,
   FEATURE_FLAG_METADATA,
+  FEATURE_FLAGS_STORAGE_KEY,
   getFeatureFlags,
+  getToggleableFeatureFlagKeysForRole,
   resetFeatureFlagOverrides,
   resolveEffectiveFeatureRole,
+  setActiveFeatureFlagUserId,
   setFeatureFlagOverrides,
+  setStoredFeatureFlagOverride,
 } from "../src/client/lib/featureFlags";
 import { ThemeProvider } from "../src/client/theme/context";
+import { ParentWorkspace } from "../src/client/views/ParentWorkspace";
 import type {
   AuthUser,
   StudentKnowledgeMasterySummary,
   StudentProgressResponse,
+  WorkspaceDashboardResponse,
   WorkspaceRole,
 } from "../src/shared/types";
 
@@ -203,6 +214,7 @@ const sampleKnowledgeMastery: StudentKnowledgeMasterySummary = {
 };
 
 afterEach(() => {
+  clearFeatureFlagRuntimeState();
   resetFeatureFlagOverrides();
 });
 
@@ -231,7 +243,7 @@ describe("Progressive Disclosure Feature Flags Registry", () => {
       expect(flags.enableKnowledgeGraphDag).toBe(false);
       expect(flags.enableOerJsonImport).toBe(false);
       expect(flags.enableSchoolAutoSchedule).toBe(false);
-      expect(flags.enableClassroomToolkit).toBe(false);
+      expect(flags.enableClassroomToolkit).toBe(true);
       expect(flags.enableInlineAdminOps).toBe(false);
     }
 
@@ -440,5 +452,216 @@ describe("Progressive Disclosure UI Gating & Lazy Folding", () => {
 
     const smokeSrc = readSource("e2e/trirole-smoke.mjs");
     expect(smokeSrc).not.toContain('tab: "textbooks"');
+  });
+
+  it("isolates persisted feature flag overrides per userId and ignores legacy global storage key", () => {
+    const store = new Map<string, string>();
+    const mockLocalStorage: Storage = {
+      get length() {
+        return store.size;
+      },
+      clear() {
+        store.clear();
+      },
+      getItem(key: string) {
+        return store.has(key) ? (store.get(key) ?? null) : null;
+      },
+      key(index: number) {
+        return Array.from(store.keys())[index] ?? null;
+      },
+      removeItem(key: string) {
+        store.delete(key);
+      },
+      setItem(key: string, value: string) {
+        store.set(key, String(value));
+      },
+    };
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    (globalThis as { window?: unknown }).window = {
+      localStorage: mockLocalStorage,
+      location: { search: "" },
+    };
+
+    try {
+      // Legacy global key must not leak into user-scoped reads
+      mockLocalStorage.setItem(
+        FEATURE_FLAGS_STORAGE_KEY,
+        JSON.stringify({ enableOerJsonImport: true, enableParentTextbooksNav: true }),
+      );
+      expect(getFeatureFlags("teacher", { userId: "usr_teacher_a" }).enableOerJsonImport).toBe(false);
+      expect(getFeatureFlags("parent", { userId: "usr_parent_a" }).enableParentTextbooksNav).toBe(false);
+
+      // User A enables OER JSON import and disables classroom toolkit
+      setStoredFeatureFlagOverride("enableOerJsonImport", true, "usr_teacher_a");
+      setStoredFeatureFlagOverride("enableClassroomToolkit", false, "usr_teacher_a");
+
+      expect(mockLocalStorage.getItem(buildFeatureFlagsStorageKey("usr_teacher_a")!)).toContain(
+        "enableOerJsonImport",
+      );
+      expect(getFeatureFlags("teacher", { userId: "usr_teacher_a" }).enableOerJsonImport).toBe(true);
+      expect(getFeatureFlags("teacher", { userId: "usr_teacher_a" }).enableClassroomToolkit).toBe(false);
+
+      // User B sees clean teacher defaults without cross-account leakage
+      expect(getFeatureFlags("teacher", { userId: "usr_teacher_b" }).enableOerJsonImport).toBe(false);
+      expect(getFeatureFlags("teacher", { userId: "usr_teacher_b" }).enableClassroomToolkit).toBe(true);
+
+      // Active user scope fallback works when userId argument is omitted
+      setActiveFeatureFlagUserId("usr_teacher_a");
+      expect(getFeatureFlags("teacher").enableOerJsonImport).toBe(true);
+      setActiveFeatureFlagUserId("usr_teacher_b");
+      expect(getFeatureFlags("teacher").enableOerJsonImport).toBe(false);
+
+      // Clearing User A overrides removes User A key and legacy global key without affecting User B
+      setStoredFeatureFlagOverride("enableSchoolAutoSchedule", true, "usr_teacher_b");
+      clearStoredFeatureFlagOverrides("usr_teacher_a");
+      expect(mockLocalStorage.getItem(buildFeatureFlagsStorageKey("usr_teacher_a")!)).toBeNull();
+      expect(mockLocalStorage.getItem(FEATURE_FLAGS_STORAGE_KEY)).toBeNull();
+      expect(getFeatureFlags("teacher", { userId: "usr_teacher_b" }).enableSchoolAutoSchedule).toBe(true);
+    } finally {
+      clearFeatureFlagRuntimeState();
+      if (prevWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window;
+      } else {
+        (globalThis as { window?: unknown }).window = prevWindow;
+      }
+    }
+  });
+
+  it("renders WorkspaceModulesDrawer with strict role isolation and Looseleaf controls intact", () => {
+    expect(getToggleableFeatureFlagKeysForRole("teacher")).toEqual([
+      "enableClassroomToolkit",
+      "enableSchoolAutoSchedule",
+      "enableOerJsonImport",
+      "enableInlineAdminOps",
+    ]);
+    expect(getToggleableFeatureFlagKeysForRole("parent")).toEqual(["enableParentTextbooksNav"]);
+    expect(getToggleableFeatureFlagKeysForRole("student")).not.toContain("enableInlineAdminOps");
+    expect(getToggleableFeatureFlagKeysForRole("parent")).not.toContain("enableClassroomToolkit");
+
+    const teacherDrawerHtml = renderToStaticMarkup(
+      createElement(
+        ThemeProvider,
+        null,
+        createElement(
+          I18nProvider,
+          null,
+          createElement(WorkspaceModulesDrawer, {
+            open: true,
+            onClose: () => {},
+            role: "teacher",
+            userId: "usr_teacher_1",
+            displayName: "林梅老师",
+          }),
+        ),
+      ),
+    );
+    expect(teacherDrawerHtml).toContain('data-testid="workspace-modules-drawer"');
+    expect(teacherDrawerHtml).toContain("工作台模块");
+    expect(teacherDrawerHtml).toContain("仅对当前账号（林梅老师）本地生效");
+    expect(teacherDrawerHtml).toContain('data-testid="workspace-module-card-enableClassroomToolkit"');
+    expect(teacherDrawerHtml).toContain('data-testid="workspace-module-default-badge-enableClassroomToolkit"');
+    expect(teacherDrawerHtml).toContain('data-testid="workspace-module-card-enableSchoolAutoSchedule"');
+    expect(teacherDrawerHtml).not.toContain('data-testid="workspace-module-card-enableParentTextbooksNav"');
+
+    const parentDrawerHtml = renderToStaticMarkup(
+      createElement(
+        ThemeProvider,
+        null,
+        createElement(
+          I18nProvider,
+          null,
+          createElement(WorkspaceModulesDrawer, {
+            open: true,
+            onClose: () => {},
+            role: "parent",
+            userId: "usr_parent_1",
+            displayName: "林妈妈",
+          }),
+        ),
+      ),
+    );
+    expect(parentDrawerHtml).toContain('data-testid="workspace-module-card-enableParentTextbooksNav"');
+    expect(parentDrawerHtml).not.toContain('data-testid="workspace-module-card-enableClassroomToolkit"');
+    expect(parentDrawerHtml).not.toContain('data-testid="workspace-module-card-enableInlineAdminOps"');
+
+    // Verify Phase 1 Looseleaf controls remain present in AppShell
+    const appShellHtml = renderAppShell("teacher");
+    expect(appShellHtml).toContain('data-testid="desktop-sidebar-toggle"');
+    expect(appShellHtml).toContain('data-testid="topbar-focus-mode-toggle"');
+    expect(appShellHtml).toContain('data-testid="mobile-workspace-modules-btn"');
+  });
+
+  it("renders ParentWorkspace fallback guidance card when activeTab is textbooks and enableParentTextbooksNav is false", () => {
+    const parentDashboard = {
+      school: { id: "s1", name: "实验学校", nameEn: "Lab School" },
+      currentUser: {
+        id: "usr_parent_guard",
+        role: "parent",
+        displayName: "林妈妈",
+        displayNameEn: "Ms. Lin",
+      },
+      classes: [],
+      linkedChildren: [],
+      announcements: [],
+      assignments: [],
+      recentSubmissions: [],
+      stats: {
+        primaryCount: 0,
+        secondaryCount: 0,
+        tertiaryValue: "100%",
+      },
+    } as unknown as WorkspaceDashboardResponse;
+
+    const disabledHtml = renderToStaticMarkup(
+      createElement(
+        ThemeProvider,
+        null,
+        createElement(
+          I18nProvider,
+          null,
+          createElement(
+            ConfirmProvider,
+            null,
+            createElement(ParentWorkspace, {
+              activeTab: "textbooks",
+              dashboard: parentDashboard,
+              aiSettings: mockAISettings,
+              onSelectChild: () => {},
+              onRefresh: async () => {},
+              onChangeTab: () => {},
+            }),
+          ),
+        ),
+      ),
+    );
+    expect(disabledHtml).toContain('data-testid="parent-textbooks-disabled-guard"');
+    expect(disabledHtml).toContain('data-testid="parent-textbooks-fallback-overview-btn"');
+    expect(disabledHtml).toContain('data-testid="parent-textbooks-enable-module-btn"');
+    expect(disabledHtml).toContain("开启教材与课标模块");
+
+    setFeatureFlagOverrides({ enableParentTextbooksNav: true });
+    const enabledHtml = renderToStaticMarkup(
+      createElement(
+        ThemeProvider,
+        null,
+        createElement(
+          I18nProvider,
+          null,
+          createElement(
+            ConfirmProvider,
+            null,
+            createElement(ParentWorkspace, {
+              activeTab: "textbooks",
+              dashboard: parentDashboard,
+              aiSettings: mockAISettings,
+              onSelectChild: () => {},
+              onRefresh: async () => {},
+              onChangeTab: () => {},
+            }),
+          ),
+        ),
+      ),
+    );
+    expect(enabledHtml).not.toContain('data-testid="parent-textbooks-disabled-guard"');
   });
 });

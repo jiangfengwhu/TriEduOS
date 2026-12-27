@@ -1405,8 +1405,14 @@ export async function parseExamToAssignmentApi(
   if (payload.apiKey) formData.append("apiKey", payload.apiKey);
   if (payload.baseUrl) formData.append("baseUrl", payload.baseUrl);
 
+  const headers: Record<string, string> = {};
+  if (payload.apiKey && payload.apiKey.trim()) {
+    headers["X-AI-BYOK"] = "1";
+  }
+
   const response = await fetch("/api/ai/assignments/parse-exam", {
     method: "POST",
+    headers,
     body: formData,
     credentials: "include",
   });

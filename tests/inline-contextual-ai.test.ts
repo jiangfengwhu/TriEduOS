@@ -155,6 +155,7 @@ describe("Inline Contextual AI Architecture", () => {
 
     for (const relPath of [
       "src/client/components/agent/InlineContextualAgentBar.tsx",
+      "src/client/components/agent/InlineContextualAgentExpandedThread.tsx",
       "src/client/components/textbooks/InlineReadingCompanionOverlay.tsx",
     ]) {
       const src = readSrc(relPath);

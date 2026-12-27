@@ -10,6 +10,10 @@ import type {
   TimetableOverrideType,
 } from "../../shared/types";
 import { formatLocalDateTime } from "./datetime";
+import {
+  isTabReachableForRole,
+  type TabReachabilityFeatureFlags,
+} from "./notification-router";
 
 const ORDERED_DAYS: DayOfWeek[] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
@@ -22,15 +26,22 @@ export const VALID_PARENT_TABS = new Set([
 ]);
 
 /**
- * Validates parent notification targetView against the supported parent tab whitelist,
- * normalizing legacy aliases (e.g. "reports" -> "weekly-reports") and falling back to
- * "overview" on unknown values so parent navigation never lands on a blank screen.
+ * Validates parent notification targetView against the supported parent tab whitelist and
+ * active feature flags, normalizing legacy aliases (e.g. "reports" -> "weekly-reports")
+ * and falling back to "overview" on unknown or disabled values so parent navigation never
+ * lands on a blank screen.
  */
-export function resolveParentNotificationTab(targetView: string | null | undefined): string {
+export function resolveParentNotificationTab(
+  targetView: string | null | undefined,
+  options?: {
+    featureFlags?: TabReachabilityFeatureFlags | null;
+    userId?: string | null;
+  },
+): string {
   const normalized = targetView?.trim() ?? "";
   if (!normalized) return "overview";
   if (normalized === "reports") return "weekly-reports";
-  if (VALID_PARENT_TABS.has(normalized)) return normalized;
+  if (isTabReachableForRole("parent", normalized, options)) return normalized;
   return "overview";
 }
 

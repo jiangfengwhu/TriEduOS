@@ -61,6 +61,12 @@ describe("notification-router: role-aware deep-link routing", () => {
     expect(ann.tab).toBe("attendance");
     expect(ann.targetEntityId).toBe("ann-9");
     expect(resolveNotificationNavigation("parent", "unknown_view").tab).toBe("overview");
+    expect(resolveNotificationNavigation("parent", "textbooks", "stu-1").tab).toBe("overview");
+    expect(
+      resolveNotificationNavigation("parent", "textbooks", "stu-1", undefined, {
+        featureFlags: { enableParentTextbooksNav: true },
+      }).tab,
+    ).toBe("textbooks");
   });
 
   it("maps student assignments to homework and guarantees valid tabs for all roles", () => {

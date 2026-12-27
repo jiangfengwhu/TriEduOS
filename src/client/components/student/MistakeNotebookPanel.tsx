@@ -52,7 +52,10 @@ import type {
   StudentAssignmentDetail,
   StudentPracticeSession,
 } from "../../../shared/types";
-import { useWorkspaceDraftConsumer } from "../../agent/useWorkspaceDraftConsumer";
+import {
+  useAgentWorkspaceRefresh,
+  useWorkspaceDraftConsumer,
+} from "../../agent/useWorkspaceDraftConsumer";
 import { AiPrefillBanner } from "../agent/AiPrefillBanner";
 import { DividerRule, FolderTab, IndexCard, Paper, Stamp } from "../looseleaf";
 import { useI18n } from "../../i18n/context";
@@ -2267,6 +2270,11 @@ export function MistakeNotebookPanel({
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  useAgentWorkspaceRefresh(["mistakes"], () => {
+    void loadData();
+    void onRefresh?.();
+  });
 
   const allRevealed =
     mistakes.length > 0 && mistakes.every((m) => Boolean(revealedIds[m.id]));

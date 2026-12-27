@@ -383,14 +383,12 @@ func (p *AnthropicProvider) ChatStream(ctx context.Context, req ChatRequest, onD
 		partialJSON  strings.Builder
 	}
 	streamedToolCalls := make(map[int]*streamedAnthropicToolCall)
-	bufferLeadingText := shouldBufferToolLeadingText(req.Tools, req.ToolChoice)
-	var bufferedDeltas []string
 
 	secrets := collectRequestSecrets(apiKey, []string{p.apiKey})
 	var sb strings.Builder
 	var inputTokens, outputTokens int
 	var cachedTokens, cacheCreationTokens int
-	var ttftMs int64
+	var upstreamTTFTMs, clientTTFTMs int64
 	rawStopReason := ""
 	err = consumeSSEStream(ctx, resp.Body, "Anthropic stream error", func(eventType, dataStr string) error {
 		var evt struct {
@@ -443,6 +441,9 @@ func (p *AnthropicProvider) ChatStream(ctx context.Context, req ChatRequest, onD
 			}
 			return fmt.Errorf("Anthropic stream error: %s", SanitizeSecrets(msg, secrets...))
 		}
+		if upstreamTTFTMs == 0 {
+			upstreamTTFTMs = elapsedTTFTMs(streamStartedAt)
+		}
 		switch evt.Type {
 		case "message_start":
 			if evt.Message != nil && evt.Message.Usage != nil {
@@ -470,9 +471,6 @@ func (p *AnthropicProvider) ChatStream(ctx context.Context, req ChatRequest, onD
 				if evt.ContentBlock.Input != nil {
 					entry.initialInput = evt.ContentBlock.Input
 				}
-				if bufferLeadingText && len(bufferedDeltas) > 0 {
-					bufferedDeltas = nil
-				}
 			}
 		case "content_block_delta":
 			if evt.Delta != nil {
@@ -485,20 +483,13 @@ func (p *AnthropicProvider) ChatStream(ctx context.Context, req ChatRequest, onD
 					if evt.Delta.PartialJSON != "" {
 						entry.partialJSON.WriteString(evt.Delta.PartialJSON)
 					}
-					if bufferLeadingText && len(bufferedDeltas) > 0 {
-						bufferedDeltas = nil
-					}
 				} else if evt.Delta.Text != "" {
-					if ttftMs == 0 {
-						ttftMs = elapsedTTFTMs(streamStartedAt)
-					}
 					sb.WriteString(evt.Delta.Text)
 					if onDelta != nil && len(streamedToolCalls) == 0 {
-						if bufferLeadingText {
-							bufferedDeltas = append(bufferedDeltas, evt.Delta.Text)
-						} else {
-							onDelta(evt.Delta.Text)
+						if clientTTFTMs == 0 {
+							clientTTFTMs = elapsedTTFTMs(streamStartedAt)
 						}
+						onDelta(evt.Delta.Text)
 					}
 				}
 			}
@@ -521,6 +512,10 @@ func (p *AnthropicProvider) ChatStream(ctx context.Context, req ChatRequest, onD
 		}
 		return nil
 	})
+	ttftMs := clientTTFTMs
+	if ttftMs == 0 {
+		ttftMs = upstreamTTFTMs
+	}
 	if err != nil {
 		partialReply := strings.TrimSpace(sb.String())
 		if partialReply != "" || inputTokens > 0 || outputTokens > 0 || cachedTokens > 0 || cacheCreationTokens > 0 || ttftMs > 0 || len(streamedToolCalls) > 0 {
@@ -530,6 +525,8 @@ func (p *AnthropicProvider) ChatStream(ctx context.Context, req ChatRequest, onD
 			}
 			partial := buildInvocationResult(partialReply, model, req.Messages, inputTokens, outputTokens, effectiveTotal, nil, "")
 			partial.TTFTMs = ttftMs
+			partial.UpstreamTTFTMs = upstreamTTFTMs
+			partial.ClientTTFTMs = clientTTFTMs
 			partial.CachedTokens = cachedTokens
 			partial.CacheCreationTokens = cacheCreationTokens
 			return partial, err
@@ -578,14 +575,11 @@ func (p *AnthropicProvider) ChatStream(ctx context.Context, req ChatRequest, onD
 	if reply == "" && len(toolCalls) == 0 {
 		return InvocationResult{}, fmt.Errorf("Anthropic returned an empty response")
 	}
-	if bufferLeadingText && len(toolCalls) == 0 && onDelta != nil {
-		for _, delta := range bufferedDeltas {
-			onDelta(delta)
-		}
-	}
 	finishReason := mapAnthropicStopReason(rawStopReason, len(toolCalls) > 0)
 	res := buildInvocationResult(reply, model, req.Messages, inputTokens, outputTokens, inputTokens+outputTokens, toolCalls, finishReason)
 	res.TTFTMs = ttftMs
+	res.UpstreamTTFTMs = upstreamTTFTMs
+	res.ClientTTFTMs = clientTTFTMs
 	res.CachedTokens = cachedTokens
 	res.CacheCreationTokens = cacheCreationTokens
 	return res, nil

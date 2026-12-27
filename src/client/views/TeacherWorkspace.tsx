@@ -56,6 +56,7 @@ import type {
 } from "../../shared/types";
 import { useAgentContextBridge } from "../agent/useAgentContextBridge";
 import { InlineContextualAgentBar } from "../components/agent/InlineContextualAgentBar";
+import { FolderTab, IndexCard, Paper, Stamp, StickyNote } from "../components/looseleaf";
 import { useWorkspaceFocusMode } from "../hooks/useWorkspaceFocusMode";
 import {
   ClassCollaboratorsDrawer,
@@ -208,6 +209,7 @@ export function TeacherWorkspace({
   const isAdmin = authUserRole === "admin" || dashboard.currentUser.role === "admin";
   const featureFlags = useFeatureFlags(
     resolveEffectiveFeatureRole("teacher", authUserRole ?? dashboard.currentUser.role),
+    dashboard.currentUser.id,
   );
   const [adminOpsMenuOpen, setAdminOpsMenuOpen] = useState(false);
   const confirm = useConfirm();
@@ -1180,26 +1182,25 @@ export function TeacherWorkspace({
         <section
           data-testid="teacher-focus-strip"
           aria-label={locale === "en" ? "Focus Mode Strip" : "专注模式状态栏"}
-          className="print-hidden flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--role-border)] bg-[var(--surface-card)] px-4 py-2 shadow-2xs"
+          className="ll-paper print-hidden flex flex-wrap items-center justify-between gap-2 px-4 py-2"
         >
           <div className="flex min-w-0 items-center gap-2.5">
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-0.5 text-xs font-semibold text-[var(--role-soft-ink)]">
-              <span className="h-2 w-2 rounded-full bg-[var(--role-primary)]" aria-hidden="true" />
+            <Stamp tone="blue">
               {locale === "en" ? "Focus Mode" : "专注模式"}
-            </span>
-            <h1 className="truncate text-sm font-bold tracking-tight text-[var(--ink-primary)]">
+            </Stamp>
+            <h1 className="truncate text-sm font-bold tracking-tight text-[var(--ll-ink)]">
               {subpageTitle}
             </h1>
           </div>
           <div className="flex items-center gap-2.5">
-            <span className="hidden text-xs text-[var(--ink-muted)] sm:inline">
+            <span className="hidden text-xs text-[var(--ll-ink-muted)] sm:inline">
               {locale === "en" ? "Press Esc to exit" : "按 Esc 快速退出"}
             </span>
             <button
               type="button"
               data-testid="teacher-focus-exit-btn"
               onClick={exitTeacherFocusMode}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-1 text-xs font-semibold text-[var(--ink-primary)] transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] hover:text-[var(--role-soft-ink)]"
+              className="ll-pressable inline-flex items-center gap-1.5 rounded-lg border border-[var(--ll-border)] bg-[var(--ll-paper-pad)] px-2.5 py-1 text-xs font-semibold text-[var(--ll-ink)] hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] hover:text-[var(--role-soft-ink)]"
             >
               <Minimize2 className="h-3.5 w-3.5" />
               <span>{locale === "en" ? "Exit Focus" : "退出专注"}</span>
@@ -1209,7 +1210,7 @@ export function TeacherWorkspace({
       ) : isOverview ? (
         <section
           data-testid="teacher-overview-header"
-          className="rounded-2xl border border-[var(--teacher-hero-border)] bg-[var(--role-primary)] bg-[image:var(--teacher-hero-bg)] px-5 py-4 text-white shadow-sm"
+          className="rounded-[var(--ll-radius-paper)] border border-[var(--teacher-hero-border)] bg-[var(--role-primary)] bg-[image:var(--teacher-hero-bg)] px-5 py-4 text-white shadow-[var(--ll-shadow-paper)]"
         >
           <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
             <div className="min-w-0 flex-1">
@@ -1225,7 +1226,7 @@ export function TeacherWorkspace({
                 type="button"
                 aria-expanded={overviewStatsExpanded}
                 onClick={() => setOverviewStatsExpanded((prev) => !prev)}
-                className="inline-flex items-center gap-1 rounded-xl bg-slate-950/25 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-slate-950/35"
+                className="ll-pressable inline-flex items-center gap-1 rounded-xl border border-white/20 bg-black/20 px-3 py-1.5 text-xs font-medium text-white hover:bg-black/30"
               >
                 {overviewStatsExpanded ? (
                   <ChevronUp className="h-3.5 w-3.5" />
@@ -1245,8 +1246,8 @@ export function TeacherWorkspace({
                   onClick={handleQuickNewAssignment}
                   className={
                     isSandbox
-                      ? "pointer-events-none inline-flex items-center gap-1.5 rounded-xl border border-white/20 bg-white/15 px-3.5 py-1.5 text-xs font-semibold text-white/65 select-none"
-                      : "inline-flex items-center gap-1.5 rounded-xl border border-white/25 bg-[var(--surface-card)] px-3.5 py-1.5 text-xs font-semibold text-[var(--ink-primary)] shadow-2xs transition hover:bg-[var(--surface-hover)]"
+                      ? "pointer-events-none inline-flex items-center gap-1.5 rounded-xl border border-white/20 bg-black/20 px-3.5 py-1.5 text-xs font-semibold text-white/65 select-none"
+                      : "ll-pressable inline-flex items-center gap-1.5 rounded-xl border border-[var(--ll-border)] bg-[var(--ll-paper)] px-3.5 py-1.5 text-xs font-semibold text-[var(--ll-ink)] shadow-[var(--ll-shadow-card)] hover:bg-[var(--ll-paper-elevated)]"
                   }
                 >
                   {isSandbox ? (
@@ -1274,16 +1275,16 @@ export function TeacherWorkspace({
             </div>
           ) : (
             <div className="mt-3 flex flex-wrap items-center gap-2 text-xs font-medium text-white tabular-nums">
-              <span className="rounded-full border border-white/15 bg-slate-950/25 px-2.5 py-0.5">
+              <span className="rounded-full border border-white/15 bg-black/20 px-2.5 py-0.5">
                 {t.teacher.statClasses} {dashboard.stats.primaryCount}
               </span>
-              <span className="rounded-full border border-white/15 bg-slate-950/25 px-2.5 py-0.5">
+              <span className="rounded-full border border-white/15 bg-black/20 px-2.5 py-0.5">
                 {t.teacher.statAssignments} {dashboard.stats.secondaryCount}
               </span>
-              <span className="rounded-full border border-white/15 bg-slate-950/25 px-2.5 py-0.5">
+              <span className="rounded-full border border-white/15 bg-black/20 px-2.5 py-0.5">
                 {t.teacher.statAttendance} {dashboard.stats.tertiaryValue}
               </span>
-              <span className="rounded-full border border-white/15 bg-slate-950/25 px-2.5 py-0.5">
+              <span className="rounded-full border border-white/15 bg-black/20 px-2.5 py-0.5">
                 {t.teacher.statAnnouncements} {dashboard.stats.quaternaryCount}
               </span>
             </div>
@@ -1292,13 +1293,18 @@ export function TeacherWorkspace({
       ) : (
         <section
           data-testid="teacher-subpage-header"
-          className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-4 py-2.5 shadow-2xs"
+          className="ll-paper px-4 py-2.5"
         >
           <div className="flex flex-wrap items-center justify-between gap-2.5">
-            <div className="flex min-w-0 items-center gap-3">
-              <h1 className="truncate text-sm font-bold tracking-tight text-[var(--ink-primary)] sm:text-base">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <h1 className="truncate text-sm font-bold tracking-tight text-[var(--ll-ink)] sm:text-base">
                 {subpageTitle}
               </h1>
+              {activeClassObj && (
+                <Stamp tone="ink" className="hidden sm:inline-flex">
+                  {pick(activeClassObj.className, activeClassObj.classNameEn)}
+                </Stamp>
+              )}
             </div>
             <div className="flex items-center gap-2">
               {supportsFocusMode && (
@@ -1306,7 +1312,7 @@ export function TeacherWorkspace({
                   type="button"
                   data-testid="teacher-focus-mode-toggle"
                   onClick={toggleTeacherFocusMode}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)] transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] hover:text-[var(--role-soft-ink)]"
+                  className="ll-pressable inline-flex items-center gap-1.5 rounded-lg border border-[var(--ll-border)] bg-[var(--ll-paper-pad)] px-2.5 py-1 text-xs font-medium text-[var(--ll-ink-soft)] hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] hover:text-[var(--role-soft-ink)]"
                 >
                   <Maximize2 className="h-3.5 w-3.5" />
                   <span>{locale === "en" ? "Focus Mode" : "专注模式"}</span>
@@ -1316,7 +1322,7 @@ export function TeacherWorkspace({
                 type="button"
                 aria-expanded={subtabStatsExpanded}
                 onClick={() => setSubtabStatsExpanded((prev) => !prev)}
-                className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                className="ll-pressable inline-flex items-center gap-1 rounded-lg border border-[var(--ll-border)] bg-[var(--ll-paper-pad)] px-2.5 py-1 text-xs font-medium text-[var(--ll-ink-soft)] hover:bg-[var(--ll-paper-2)] hover:text-[var(--ll-ink)]"
               >
                 {subtabStatsExpanded ? (
                   <ChevronUp className="h-3.5 w-3.5" />
@@ -1330,28 +1336,28 @@ export function TeacherWorkspace({
             </div>
           </div>
           {showExpandedStats && (
-            <div className="mt-2.5 grid grid-cols-2 gap-2.5 border-t border-[var(--surface-border)] pt-2.5 sm:grid-cols-4">
-              <div className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2">
-                <p className="text-xs text-[var(--ink-muted)]">{t.teacher.statClasses}</p>
-                <p className="mt-0.5 text-base font-bold text-[var(--ink-primary)] tabular-nums">
+            <div className="mt-2.5 grid grid-cols-2 gap-2.5 border-t border-[var(--ll-border-subtle)] pt-2.5 sm:grid-cols-4">
+              <div className="rounded-lg border border-[var(--ll-border)] bg-[var(--ll-paper-pad)] px-3 py-2">
+                <p className="text-xs text-[var(--ll-ink-muted)]">{t.teacher.statClasses}</p>
+                <p className="mt-0.5 text-base font-bold text-[var(--ll-ink)] tabular-nums">
                   {dashboard.stats.primaryCount}
                 </p>
               </div>
-              <div className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2">
-                <p className="text-xs text-[var(--ink-muted)]">{t.teacher.statAssignments}</p>
-                <p className="mt-0.5 text-base font-bold text-[var(--ink-primary)] tabular-nums">
+              <div className="rounded-lg border border-[var(--ll-border)] bg-[var(--ll-paper-pad)] px-3 py-2">
+                <p className="text-xs text-[var(--ll-ink-muted)]">{t.teacher.statAssignments}</p>
+                <p className="mt-0.5 text-base font-bold text-[var(--ll-ink)] tabular-nums">
                   {dashboard.stats.secondaryCount}
                 </p>
               </div>
-              <div className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2">
-                <p className="text-xs text-[var(--ink-muted)]">{t.teacher.statAttendance}</p>
-                <p className="mt-0.5 text-base font-bold text-[var(--tone-success-ink)] tabular-nums">
+              <div className="rounded-lg border border-[var(--ll-border)] bg-[var(--ll-paper-pad)] px-3 py-2">
+                <p className="text-xs text-[var(--ll-ink-muted)]">{t.teacher.statAttendance}</p>
+                <p className="mt-0.5 text-base font-bold text-[var(--ll-stamp-green)] tabular-nums">
                   {dashboard.stats.tertiaryValue}
                 </p>
               </div>
-              <div className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2">
-                <p className="text-xs text-[var(--ink-muted)]">{t.teacher.statAnnouncements}</p>
-                <p className="mt-0.5 text-base font-bold text-[var(--ink-primary)] tabular-nums">
+              <div className="rounded-lg border border-[var(--ll-border)] bg-[var(--ll-paper-pad)] px-3 py-2">
+                <p className="text-xs text-[var(--ll-ink-muted)]">{t.teacher.statAnnouncements}</p>
+                <p className="mt-0.5 text-base font-bold text-[var(--ll-ink)] tabular-nums">
                   {dashboard.stats.quaternaryCount}
                 </p>
               </div>
@@ -1501,12 +1507,139 @@ export function TeacherWorkspace({
             </section>
           )}
 
-          <div className="grid gap-6 xl:grid-cols-2">
-            <section className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-5 shadow-2xs">
-              <div className="mb-4 flex items-center gap-2">
-                <Users className="h-5 w-5 text-[var(--role-primary)]" />
-                <h2 className="text-base font-semibold text-[var(--ink-primary)]">{t.teacher.classesTitle}</h2>
+          {/* Today's Teacher Desk Sticky Notes: Immediate High-Frequency Actions */}
+          <div
+            data-testid="teacher-desk-sticky-row"
+            className="grid gap-4 md:grid-cols-3"
+          >
+            <StickyNote
+              color="yellow"
+              title={
+                <span className="flex items-center justify-between gap-2">
+                  <span>{locale === "en" ? "Today's Grading Queue" : "今日待批改作业"}</span>
+                  <Stamp tone={dashboard.assignments.length > 0 ? "amber" : "green"}>
+                    {dashboard.assignments.length}
+                  </Stamp>
+                </span>
+              }
+            >
+              <p className="text-xs text-[var(--ll-ink-soft)]">
+                {dashboard.assignments.length > 0
+                  ? locale === "en"
+                    ? `${dashboard.assignments.length} active assignment(s) ready for review and red-pen feedback.`
+                    : `当前有 ${dashboard.assignments.length} 项作业待查看或红笔批改，点击直达分屏批改台。`
+                  : locale === "en"
+                    ? "All caught up! Create a new assignment whenever ready."
+                    : "暂无待批作业，随时可以布置新作业。"}
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setGradingSubtab("assignments");
+                  onChangeTab?.("grading");
+                }}
+                className="ll-pressable mt-2.5 inline-flex items-center gap-1 rounded-lg border border-[var(--ll-border-strong)] bg-[var(--ll-paper-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--ll-ink)] hover:border-[var(--role-border)] hover:text-[var(--role-soft-ink)]"
+              >
+                <ClipboardCheck className="h-3.5 w-3.5 text-[var(--ll-pen)]" />
+                <span>{locale === "en" ? "Open Grading Studio" : "进入批改台"}</span>
+                <ArrowRight className="h-3 w-3" />
+              </button>
+            </StickyNote>
+
+            <StickyNote
+              color="blue"
+              title={
+                <span className="flex items-center justify-between gap-2">
+                  <span>{locale === "en" ? "Lesson Prep Sheet" : "活页备课桌"}</span>
+                  <Stamp tone="blue">
+                    {activeClassObj
+                      ? formatGradeLevel(activeClassObj.gradeLevel, locale)
+                      : locale === "en"
+                        ? "Ready"
+                        : "就绪"}
+                  </Stamp>
+                </span>
+              }
+            >
+              <p className="text-xs text-[var(--ll-ink-soft)]">
+                {activeClassObj
+                  ? locale === "en"
+                    ? `Active class: ${pick(activeClassObj.className, activeClassObj.classNameEn)}. Open your looseleaf lesson canvas.`
+                    : `当前默认班级：${pick(activeClassObj.className, activeClassObj.classNameEn)}，快速打开活页教案纸。`
+                  : locale === "en"
+                    ? "Draft structured or rich-text lesson plans with AI slash commands."
+                    : "支持活页教案富文本写作、划词 AI 润色与教材错题引用。"}
+              </p>
+              <button
+                type="button"
+                onClick={() => onChangeTab?.("lesson-prep")}
+                className="ll-pressable mt-2.5 inline-flex items-center gap-1 rounded-lg border border-[var(--ll-border-strong)] bg-[var(--ll-paper-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--ll-ink)] hover:border-[var(--role-border)] hover:text-[var(--role-soft-ink)]"
+              >
+                <Sparkles className="h-3.5 w-3.5 text-[var(--ll-pen)]" />
+                <span>{locale === "en" ? "Start Lesson Prep" : "开始今日备课"}</span>
+                <ArrowRight className="h-3 w-3" />
+              </button>
+            </StickyNote>
+
+            <StickyNote
+              color="green"
+              title={
+                <span className="flex items-center justify-between gap-2">
+                  <span>{locale === "en" ? "Classroom & Schedule" : "进班上课与课表"}</span>
+                  <Stamp tone="green">{dashboard.stats.tertiaryValue}</Stamp>
+                </span>
+              }
+            >
+              <p className="text-xs text-[var(--ll-ink-soft)]">
+                {locale === "en"
+                  ? "Jump into today's timetable, roll-call attendance, or classroom praise toolkit."
+                  : "快速查看本周课表、进班点名考勤或打开课堂点名表扬工具箱。"}
+              </p>
+              <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setClassesSubtab("timetable");
+                    onChangeTab?.("classes");
+                  }}
+                  className="ll-pressable inline-flex items-center gap-1 rounded-lg border border-[var(--ll-border-strong)] bg-[var(--ll-paper-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--ll-ink)] hover:border-[var(--role-border)] hover:text-[var(--role-soft-ink)]"
+                >
+                  <CalendarClock className="h-3.5 w-3.5 text-[var(--ll-stamp-green)]" />
+                  <span>{t.teacher.subtabTimetable}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setClassesSubtab("attendance");
+                    onChangeTab?.("classes");
+                  }}
+                  className="ll-pressable inline-flex items-center gap-1 rounded-lg border border-[var(--ll-border-strong)] bg-[var(--ll-paper-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--ll-ink)] hover:border-[var(--role-border)] hover:text-[var(--role-soft-ink)]"
+                >
+                  <Calendar className="h-3.5 w-3.5 text-[var(--ll-pen)]" />
+                  <span>{t.teacher.subtabAttendance}</span>
+                </button>
               </div>
+            </StickyNote>
+          </div>
+
+          <div className="grid gap-6 xl:grid-cols-2">
+            <IndexCard
+              ribbon="pen"
+              ruled={false}
+              header={
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Users className="h-4 w-4 text-[var(--ll-pen)]" />
+                    <h2 className="text-sm font-semibold text-[var(--ll-ink)] sm:text-base">
+                      {t.teacher.classesTitle}
+                    </h2>
+                  </div>
+                  <Stamp tone="blue" className="tabular-nums">
+                    {dashboard.classes.length}
+                  </Stamp>
+                </div>
+              }
+            >
               {dashboard.classes.length === 0 ? (
                 <EmptyState
                   illustration="schedule"
@@ -1519,7 +1652,7 @@ export function TeacherWorkspace({
                         setClassesSubtab("roster");
                         onChangeTab?.("classes");
                       }}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-[var(--role-primary-hover)]"
+                      className="ll-pressable inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[var(--role-primary-hover)]"
                     >
                       <PlusCircle className="h-3.5 w-3.5" />
                       <span>{t.teacher.onboardingCreateClassCta}</span>
@@ -1528,32 +1661,45 @@ export function TeacherWorkspace({
                 />
               ) : (
                 <div className="space-y-2.5">
-                  {(showAllOverviewClasses ? dashboard.classes : dashboard.classes.slice(0, 3)).map((cls) => (
-                    <div
-                      key={cls.id}
-                      className="flex items-center justify-between rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/65 p-3"
-                    >
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <span className="rounded-full bg-[var(--role-soft)] px-2 py-0.5 text-xs font-semibold text-[var(--role-soft-ink)]">
-                            {stageLabel(cls.stage)}
-                          </span>
-                          <span className="text-sm font-semibold text-[var(--ink-primary)]">
-                            {pick(cls.className, cls.classNameEn)}
-                          </span>
+                  {(showAllOverviewClasses ? dashboard.classes : dashboard.classes.slice(0, 3)).map((cls) => {
+                    const isDefault = cls.id === effectiveClassId;
+                    return (
+                      <button
+                        key={cls.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedClassId(cls.id);
+                          setClassesSubtab("roster");
+                          onChangeTab?.("classes");
+                        }}
+                        className={`ll-pressable flex w-full items-center justify-between rounded-xl border p-3 text-left ${
+                          isDefault
+                            ? "border-[var(--role-border)] bg-[var(--role-soft)]/70"
+                            : "border-[var(--ll-border-subtle)] bg-[var(--ll-paper-note)] hover:border-[var(--role-border)] hover:bg-[var(--ll-paper-elevated)]"
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Stamp tone={isDefault ? "blue" : "ink"}>
+                              {stageLabel(cls.stage)}
+                            </Stamp>
+                            <span className="truncate text-sm font-semibold text-[var(--ll-ink)]">
+                              {pick(cls.className, cls.classNameEn)}
+                            </span>
+                          </div>
+                          <p className="mt-1 text-xs text-[var(--ll-ink-muted)]">{cls.academicYear}</p>
                         </div>
-                        <p className="mt-1 text-xs text-[var(--ink-muted)]">{cls.academicYear}</p>
-                      </div>
-                      <span className="text-xs font-medium text-[var(--ink-secondary)] tabular-nums">
-                        {cls.studentCount} {t.common.studentsUnit}
-                      </span>
-                    </div>
-                  ))}
+                        <span className="shrink-0 text-xs font-semibold text-[var(--ll-ink-soft)] tabular-nums">
+                          {cls.studentCount} {t.common.studentsUnit}
+                        </span>
+                      </button>
+                    );
+                  })}
                   {dashboard.classes.length > 3 && (
                     <button
                       type="button"
                       onClick={() => setShowAllOverviewClasses((v) => !v)}
-                      className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] py-1.5 text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                      className="ll-pressable w-full rounded-xl border border-[var(--ll-border)] bg-[var(--ll-paper-pad)] py-1.5 text-xs font-medium text-[var(--ll-ink-soft)] hover:bg-[var(--ll-paper-2)] hover:text-[var(--ll-ink)]"
                     >
                       {showAllOverviewClasses
                         ? locale === "en"
@@ -1566,12 +1712,19 @@ export function TeacherWorkspace({
                   )}
                 </div>
               )}
-            </section>
+            </IndexCard>
 
-            <section className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-5 shadow-2xs">
-              <div className="mb-4 flex items-center gap-2">
-                <ClipboardCheck className="h-5 w-5 text-[var(--role-primary)]" />
-                <h2 className="text-base font-semibold text-[var(--ink-primary)]">{t.teacher.gradingTitle}</h2>
+            <Paper variant="ruled" elevation="card" className="p-5">
+              <div className="mb-4 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <ClipboardCheck className="h-4 w-4 text-[var(--ll-accent)]" />
+                  <h2 className="text-sm font-semibold text-[var(--ll-ink)] sm:text-base">
+                    {t.teacher.gradingTitle}
+                  </h2>
+                </div>
+                <Stamp tone="amber" className="tabular-nums">
+                  {dashboard.assignments.length}
+                </Stamp>
               </div>
               {dashboard.assignments.length === 0 ? (
                 <EmptyState
@@ -1582,7 +1735,7 @@ export function TeacherWorkspace({
                     <button
                       type="button"
                       onClick={handleQuickNewAssignment}
-                      className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--role-border)] bg-[var(--role-soft)] px-3.5 py-2 text-xs font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90"
+                      className="ll-pressable inline-flex items-center gap-1.5 rounded-xl border border-[var(--role-border)] bg-[var(--role-soft)] px-3.5 py-2 text-xs font-semibold text-[var(--role-soft-ink)] hover:opacity-90"
                     >
                       <span>{t.teacher.onboardingCreateAssignmentCta}</span>
                       <ArrowRight className="h-3.5 w-3.5" />
@@ -1590,20 +1743,20 @@ export function TeacherWorkspace({
                   }
                 />
               ) : (
-                <div className="space-y-3">
+                <div className="space-y-2.5">
                   {dashboard.assignments.map((asg) => (
                     <button
                       key={asg.id}
                       type="button"
                       onClick={() => handleOpenAssignmentGrading(asg.id)}
-                      className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-3.5 text-left transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)]/40"
+                      className="ll-pressable w-full rounded-xl border border-[var(--ll-border)] bg-[var(--ll-paper-elevated)]/95 p-3.5 text-left hover:border-[var(--role-border)] hover:bg-[var(--role-soft)]/45"
                     >
                       <div className="flex items-start justify-between gap-2">
-                        <div>
-                          <p className="text-sm font-semibold text-[var(--ink-primary)]">
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-semibold text-[var(--ll-ink)]">
                             {pick(asg.titleZh, asg.titleEn)}
                           </p>
-                          <p className="mt-0.5 text-xs text-[var(--ink-secondary)]">
+                          <p className="mt-0.5 truncate text-xs text-[var(--ll-ink-muted)]">
                             {pick(asg.courseNameZh, asg.courseNameEn)}
                           </p>
                         </div>
@@ -1624,7 +1777,7 @@ export function TeacherWorkspace({
                   ))}
                 </div>
               )}
-            </section>
+            </Paper>
           </div>
         </div>
       )}
@@ -1714,48 +1867,33 @@ export function TeacherWorkspace({
             testId="teacher-classes-inline-ai"
           />
 
-          {/* Sub-tab Switcher */}
-          <div className="inline-flex flex-wrap gap-1 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-1 shadow-2xs">
-            <button
-              type="button"
+          {/* Sub-tab Switcher (Looseleaf Folder Tabs) */}
+          <div className="ll-paper-pad inline-flex flex-wrap gap-1 rounded-xl border p-1 shadow-[var(--ll-shadow-card)]">
+            <FolderTab
+              active={classesSubtab === "roster"}
+              icon={<Users className="h-3.5 w-3.5" />}
               onClick={() => setClassesSubtab("roster")}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
-                classesSubtab === "roster"
-                  ? "bg-[var(--role-primary)] text-white shadow-2xs"
-                  : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-              }`}
             >
-              <Users className="h-3.5 w-3.5" />
-              <span>{t.teacher.subtabClassesRoster}</span>
-            </button>
-            <button
-              type="button"
+              {t.teacher.subtabClassesRoster}
+            </FolderTab>
+            <FolderTab
+              active={classesSubtab === "attendance"}
+              icon={<Calendar className="h-3.5 w-3.5" />}
               onClick={() => setClassesSubtab("attendance")}
               onMouseEnter={() => void loadAttendanceTimetablePanel()}
               onFocus={() => void loadAttendanceTimetablePanel()}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
-                classesSubtab === "attendance"
-                  ? "bg-[var(--role-primary)] text-white shadow-2xs"
-                  : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-              }`}
             >
-              <Calendar className="h-3.5 w-3.5" />
-              <span>{t.teacher.subtabAttendance}</span>
-            </button>
-            <button
-              type="button"
+              {t.teacher.subtabAttendance}
+            </FolderTab>
+            <FolderTab
+              active={classesSubtab === "timetable"}
+              icon={<CalendarClock className="h-3.5 w-3.5" />}
               onClick={() => setClassesSubtab("timetable")}
               onMouseEnter={() => void loadAttendanceTimetablePanel()}
               onFocus={() => void loadAttendanceTimetablePanel()}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
-                classesSubtab === "timetable"
-                  ? "bg-[var(--role-primary)] text-white shadow-2xs"
-                  : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-              }`}
             >
-              <CalendarClock className="h-3.5 w-3.5" />
-              <span>{t.teacher.subtabTimetable}</span>
-            </button>
+              {t.teacher.subtabTimetable}
+            </FolderTab>
           </div>
 
           {classesSubtab === "roster" && (() => {
@@ -2699,35 +2837,25 @@ export function TeacherWorkspace({
       {/* Assignments, AI Grading & Gradebook */}
       {activeTab === "grading" && (
         <div className="space-y-3">
-          <div className="inline-flex flex-wrap gap-1 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-1 shadow-2xs">
-            <button
-              type="button"
+          <div className="ll-paper-pad inline-flex flex-wrap gap-1 rounded-xl border p-1 shadow-[var(--ll-shadow-card)]">
+            <FolderTab
+              active={gradingSubtab === "assignments"}
+              icon={<ClipboardCheck className="h-3.5 w-3.5" />}
               onClick={() => setGradingSubtab("assignments")}
               onMouseEnter={() => void loadAssignmentsGradingPanel()}
               onFocus={() => void loadAssignmentsGradingPanel()}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
-                gradingSubtab === "assignments"
-                  ? "bg-[var(--role-primary)] text-white shadow-2xs"
-                  : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-              }`}
             >
-              <ClipboardCheck className="h-3.5 w-3.5" />
-              <span>{t.teacher.subtabAssignments}</span>
-            </button>
-            <button
-              type="button"
+              {t.teacher.subtabAssignments}
+            </FolderTab>
+            <FolderTab
+              active={gradingSubtab === "gradebook"}
+              icon={<BarChart3 className="h-3.5 w-3.5" />}
               onClick={() => setGradingSubtab("gradebook")}
               onMouseEnter={() => void loadGradebookPanel()}
               onFocus={() => void loadGradebookPanel()}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
-                gradingSubtab === "gradebook"
-                  ? "bg-[var(--role-primary)] text-white shadow-2xs"
-                  : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-              }`}
             >
-              <BarChart3 className="h-3.5 w-3.5" />
-              <span>{t.teacher.subtabGradebook}</span>
-            </button>
+              {t.teacher.subtabGradebook}
+            </FolderTab>
           </div>
 
           {gradingSubtab === "assignments" && (
@@ -3714,7 +3842,7 @@ export function TeacherWorkspace({
 
 function StatCard({ label, value }: { label: string; value: string }) {
   return (
-    <div className="rounded-xl border border-white/15 bg-slate-950/25 px-4 py-3 backdrop-blur-xs">
+    <div className="rounded-xl border border-white/15 bg-black/20 px-4 py-3 backdrop-blur-xs">
       <p className="text-xs font-medium text-white/95">{label}</p>
       <p className="mt-1 text-2xl font-bold text-white tabular-nums">{value}</p>
     </div>

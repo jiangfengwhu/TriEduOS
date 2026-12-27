@@ -26,6 +26,7 @@ import type {
   StudentBehaviorTotal,
 } from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
+import { useAgentWorkspaceRefresh } from "../../agent/useWorkspaceDraftConsumer";
 import {
   awardClassroomBehavior,
   createBehaviorRule,
@@ -37,6 +38,7 @@ import {
 } from "../../lib/api";
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import { Sheet } from "../ui/Sheet";
+import { FolderTab, Paper } from "../looseleaf";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { EmptyState } from "../ui/EmptyState";
 
@@ -526,6 +528,16 @@ export function ClassroomToolkitDrawer({
     }
   }, [open, classId, loadBehaviorSummary, loadStudyGroups, initialStudyGroups]);
 
+  useAgentWorkspaceRefresh(
+    ["behavior"],
+    () => {
+      if (classId) {
+        void loadBehaviorSummary();
+      }
+    },
+    Boolean(open && classId),
+  );
+
   const validStudentIdSet = useMemo(
     () => new Set(students.map((s) => s.studentId)),
     [students],
@@ -730,7 +742,7 @@ export function ClassroomToolkitDrawer({
       labelledBy={titleId}
       closeOnEscape={!confirmingRuleDelete}
       maxWidthClassName={fullscreen ? "max-w-none" : "max-w-2xl"}
-      panelClassName={`flex h-full flex-col bg-[var(--surface-elevated)] shadow-[var(--shadow-elevated)] transition-[max-width] duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-inset ${
+      panelClassName={`ll-paper flex h-full flex-col shadow-[var(--shadow-elevated)] transition-[max-width] duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-inset ${
         fullscreen ? "w-full" : "w-full max-w-2xl"
       }`}
     >
@@ -772,7 +784,7 @@ export function ClassroomToolkitDrawer({
         </div>
 
         {/* Tool Tabs */}
-        <div className="flex flex-wrap gap-1.5 border-b border-[var(--surface-border)] bg-[var(--surface-muted)]/80 px-5 py-2.5">
+        <div className="flex flex-wrap items-end gap-1.5 border-b border-[var(--ll-border)] bg-[var(--ll-paper-pad)] px-5 pt-2.5">
           {(
             [
               { key: "random", label: t.classroomOps.toolkitTabRandom, icon: Dices },
@@ -784,19 +796,15 @@ export function ClassroomToolkitDrawer({
             const Icon = tab.icon;
             const active = activeTab === tab.key;
             return (
-              <button
+              <FolderTab
                 key={tab.key}
-                type="button"
+                active={active}
                 onClick={() => setActiveTab(tab.key)}
-                className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
-                  active
-                    ? "bg-[var(--role-primary)] text-white shadow-2xs"
-                    : "bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
-                }`}
+                icon={<Icon className="h-3.5 w-3.5" />}
+                className="text-xs font-semibold"
               >
-                <Icon className="h-3.5 w-3.5" />
-                <span>{tab.label}</span>
-              </button>
+                {tab.label}
+              </FolderTab>
             );
           })}
         </div>
@@ -838,8 +846,9 @@ export function ClassroomToolkitDrawer({
                 </span>
               </div>
 
-              <div
-                className={`flex flex-col items-center justify-center rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/50 text-center ${
+              <Paper
+                variant="ruled"
+                className={`flex flex-col items-center justify-center text-center ${
                   fullscreen ? "min-h-[320px] p-10" : "min-h-[210px] p-6"
                 }`}
               >
@@ -892,7 +901,7 @@ export function ClassroomToolkitDrawer({
                 ) : (
                   <p className="text-sm text-[var(--ink-muted)]">{t.classroomOps.randomPickBtn}</p>
                 )}
-              </div>
+              </Paper>
 
               <div className="flex items-center justify-center gap-2.5">
                 <button
@@ -1382,7 +1391,7 @@ export function ClassroomToolkitDrawer({
                       type="button"
                       disabled={creatingRule || !newRuleZh.trim()}
                       onClick={() => void handleCreateRule()}
-                      className="inline-flex items-center gap-1 rounded-lg bg-slate-800 px-2.5 py-1 text-xs font-semibold text-white hover:bg-slate-700 disabled:opacity-50"
+                      className="ll-pressable inline-flex items-center gap-1 rounded-lg bg-[var(--role-primary)] px-2.5 py-1 text-xs font-semibold text-white hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
                     >
                       <Plus className="h-3.5 w-3.5" />
                       <span>{t.classroomOps.behaviorRuleCreateBtn}</span>

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   BookOpen,
   CheckSquare,
@@ -30,12 +30,25 @@ import type {
   SchoolQuestionItem,
 } from "../../../shared/types";
 
+export interface QuestionBankPrefillDraft {
+  draftId: string;
+  subjectCode?: string;
+  difficulty?: SchoolQuestionItem["difficulty"];
+  knowledgePoints?: string[];
+  stem?: string;
+  answerKey?: string;
+  assignmentId?: string;
+}
+
 interface QuestionBankPickerModalProps {
   open: boolean;
   locale: Locale;
   defaultSubject?: string;
   currentUserId?: string;
   currentUserRole?: string;
+  prefillDraft?: QuestionBankPrefillDraft | null;
+  prefillBanner?: ReactNode;
+  refreshKey?: number;
   onClose: () => void;
   onImportQuestions: (questions: AssignmentQuestion[]) => void;
 }
@@ -72,12 +85,16 @@ export function QuestionBankPickerModal({
   defaultSubject,
   currentUserId,
   currentUserRole,
+  prefillDraft,
+  prefillBanner,
+  refreshKey = 0,
   onClose,
   onImportQuestions,
 }: QuestionBankPickerModalProps) {
   const zh = locale === "zh-CN";
   const featureFlags = useFeatureFlags(
     resolveEffectiveFeatureRole("teacher", currentUserRole),
+    currentUserId,
   );
   // Panel focus & Escape handled by Radix Dialog
   const [sourceTab, setSourceTab] = useState<"school" | "oer">("school");
@@ -183,6 +200,32 @@ export function QuestionBankPickerModal({
   };
 
   useEffect(() => {
+    if (!open || !prefillDraft) return;
+    setSourceTab("school");
+    setShowCreateSchoolForm(true);
+    if (prefillDraft.subjectCode) {
+      setNewSubject(prefillDraft.subjectCode);
+      setSubjectFilter(prefillDraft.subjectCode);
+    }
+    if (
+      prefillDraft.difficulty === "easy" ||
+      prefillDraft.difficulty === "medium" ||
+      prefillDraft.difficulty === "hard"
+    ) {
+      setNewDifficulty(prefillDraft.difficulty);
+    }
+    if (Array.isArray(prefillDraft.knowledgePoints) && prefillDraft.knowledgePoints.length > 0) {
+      setNewKnowledgePoints(prefillDraft.knowledgePoints.join(", "));
+    }
+    if (prefillDraft.stem) {
+      setNewStem(prefillDraft.stem);
+    }
+    if (prefillDraft.answerKey) {
+      setNewAnswerKey(prefillDraft.answerKey);
+    }
+  }, [open, prefillDraft]);
+
+  useEffect(() => {
     if (!open) return;
     const controller = new AbortController();
     if (sourceTab === "school") {
@@ -192,7 +235,7 @@ export function QuestionBankPickerModal({
     }
     return () => controller.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, sourceTab, difficultyFilter]);
+  }, [open, sourceTab, difficultyFilter, refreshKey]);
 
   const filteredOerQuestions = useMemo(() => {
     const kw = keyword.trim().toLowerCase();
@@ -424,6 +467,7 @@ export function QuestionBankPickerModal({
 
         {/* Tabs & Filter bar */}
         <div className="space-y-3 border-b border-[var(--surface-border)] bg-[var(--surface-card)] px-5 py-3">
+          {prefillBanner}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="inline-flex rounded-xl bg-[var(--surface-muted)] p-1">
               <button
@@ -529,7 +573,7 @@ export function QuestionBankPickerModal({
                   if (sourceTab === "school") void loadSchoolQuestions();
                   else void loadOerData();
                 }}
-                className="rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-700"
+                className="rounded-lg bg-[var(--role-primary)] px-3 py-1.5 text-xs font-medium text-white hover:bg-[var(--role-primary-hover)]"
               >
                 {zh ? "筛选" : "Filter"}
               </button>

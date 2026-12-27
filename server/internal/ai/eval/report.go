@@ -67,7 +67,9 @@ func FormatMarkdownSummary(report Report) string {
 			diffCol = fmt.Sprintf("%.2f / %.2f", *sc.MeanAbsScoreDiff, *sc.MaxAbsScoreDiff)
 		}
 		scIcon := "✅ 通过"
-		if !sc.GatePassed {
+		if sc.Status == ScenarioStatusSkippedUncovered {
+			scIcon = "⚠️ 未覆盖 (SKIPPED_UNCOVERED)"
+		} else if !sc.GatePassed {
 			scIcon = "❌ 失败"
 		}
 		b.WriteString(fmt.Sprintf("| %s (`%s`) | %d/%d | %.1f%% | %.1f%% | %s | %s |\n",
@@ -111,5 +113,53 @@ func FormatMarkdownSummary(report Report) string {
 		}
 	}
 
+	return b.String()
+}
+
+// FormatBaselineDriftMarkdown renders a Markdown comparison table between the current
+// evaluation report and a previous baseline report so CI summaries highlight pass-rate drift.
+func FormatBaselineDriftMarkdown(current, baseline Report) string {
+	var b strings.Builder
+	b.WriteString("### 基线通过率漂移对比\n\n")
+	b.WriteString(fmt.Sprintf("- **历史基线**：生成于 `%s`（总通过率 `%.1f%%`，样本数 `%d`）\n",
+		baseline.GeneratedAt, baseline.OverallPassRate*100, baseline.TotalSamples))
+	overallDelta := (current.OverallPassRate - baseline.OverallPassRate) * 100
+	b.WriteString(fmt.Sprintf("- **本次变化**：总通过率 `%.1f%%`（`%+.1f%%`）\n\n",
+		current.OverallPassRate*100, overallDelta))
+
+	baseByScenario := make(map[ScenarioID]ScenarioSummary, len(baseline.Scenarios))
+	for _, sc := range baseline.Scenarios {
+		baseByScenario[sc.Scenario] = sc
+	}
+
+	b.WriteString("| 评测场景 | 基线通过率 | 本次通过率 | 漂移变化 | 说明 |\n")
+	b.WriteString("| :--- | :---: | :---: | :---: | :--- |\n")
+	for _, cur := range current.Scenarios {
+		if prev, ok := baseByScenario[cur.Scenario]; ok && prev.Total > 0 {
+			delta := (cur.PassRate - prev.PassRate) * 100
+			note := "稳定"
+			switch {
+			case cur.Status == ScenarioStatusSkippedUncovered:
+				note = "⚠️ 本次未覆盖"
+			case delta <= -5.0:
+				note = "🔻 明显退化"
+			case delta < -0.05:
+				note = "↘️ 轻微下降"
+			case delta >= 5.0:
+				note = "🔺 显著提升"
+			case delta > 0.05:
+				note = "↗️ 轻微提升"
+			}
+			b.WriteString(fmt.Sprintf("| %s (`%s`) | %.1f%% | %.1f%% | %+.1f%% | %s |\n",
+				cur.Label, cur.Scenario, prev.PassRate*100, cur.PassRate*100, delta, note))
+		} else {
+			note := "新增场景"
+			if cur.Status == ScenarioStatusSkippedUncovered {
+				note = "⚠️ 本次未覆盖"
+			}
+			b.WriteString(fmt.Sprintf("| %s (`%s`) | - | %.1f%% | - | %s |\n",
+				cur.Label, cur.Scenario, cur.PassRate*100, note))
+		}
+	}
 	return b.String()
 }

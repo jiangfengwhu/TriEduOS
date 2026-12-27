@@ -9,6 +9,7 @@ import {
   HeartHandshake,
   HelpCircle,
   KeyRound,
+  LayoutGrid,
   Library,
   Lock,
   LogOut,
@@ -49,6 +50,7 @@ import type { NavItem } from "../AppShell";
 import { NotificationCenterPopover } from "../NotificationCenterPopover";
 import { SandboxReadOnlyBanner } from "../SandboxReadOnlyBanner";
 import { WorkspaceBreadcrumbs } from "../WorkspaceBreadcrumbs";
+import { WorkspaceModulesDrawer } from "../WorkspaceModulesDrawer";
 
 const LazyCommandCenterDialog = lazy(() =>
   import("../CommandCenterDialog").then((m) => ({ default: m.CommandCenterDialog })),
@@ -132,7 +134,8 @@ export function ParentWorkbenchShell({
 }: ParentWorkbenchShellProps) {
   const { locale, setLocale, t, pick } = useI18n();
   const { theme, setTheme, density, setDensity } = useTheme();
-  const featureFlags = useFeatureFlags(resolveEffectiveFeatureRole(role, authUser.role));
+  const effectiveFeatureRole = resolveEffectiveFeatureRole(role, authUser.role);
+  const featureFlags = useFeatureFlags(effectiveFeatureRole, authUser.id);
   const showDevShortcutsRef = useRef(featureFlags.showDevShortcuts);
   showDevShortcutsRef.current = featureFlags.showDevShortcuts;
   const agentActions = useOptionalGlobalAgentActions();
@@ -143,6 +146,7 @@ export function ParentWorkbenchShell({
 
   const [childMenuOpen, setChildMenuOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [modulesDrawerOpen, setModulesDrawerOpen] = useState(false);
   const [commandCenterOpen, setCommandCenterOpen] = useState(false);
   const commandCenterOpenRef = useRef(commandCenterOpen);
   commandCenterOpenRef.current = commandCenterOpen;
@@ -196,6 +200,7 @@ export function ParentWorkbenchShell({
   useEffect(() => {
     setChildMenuOpen(false);
     setAccountMenuOpen(false);
+    setModulesDrawerOpen(false);
     setCommandCenterOpen(false);
     setShortcutHelpOpen(false);
   }, [authUser.id, role]);
@@ -922,6 +927,20 @@ export function ParentWorkbenchShell({
 
                   {/* Tools & Account Actions */}
                   <div className="py-1">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="workspace-modules-menu-btn"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        setModulesDrawerOpen(true);
+                      }}
+                      className="flex w-full items-center gap-2 px-3.5 py-2 text-left text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--role-primary)]"
+                    >
+                      <LayoutGrid className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
+                      <span>{t.workspaceModules.menuEntry}</span>
+                    </button>
+
                     {featureFlags.showTopbarAiSettings && (
                       <button
                         type="button"
@@ -1111,8 +1130,9 @@ export function ParentWorkbenchShell({
               activeTab={activeTab}
               activeTabLabel={
                 desktopNavItems.find((item) => item.id === activeTab)?.label ??
-                desktopNavItems[0]?.label ??
-                activeTab
+                (activeTab === "textbooks"
+                  ? t.nav.parent.textbooks
+                  : (desktopNavItems[0]?.label ?? activeTab))
               }
               contextLabel={activeEntityLabel ?? activeChildName}
               onClearContext={activeEntityLabel ? onClearEntityFocus : undefined}
@@ -1192,6 +1212,15 @@ export function ParentWorkbenchShell({
           />
         </Suspense>
       )}
+
+      {/* Workspace Modules Drawer (Per-User Feature Flag Settings) */}
+      <WorkspaceModulesDrawer
+        open={modulesDrawerOpen}
+        onClose={() => setModulesDrawerOpen(false)}
+        role={effectiveFeatureRole}
+        userId={authUser.id}
+        displayName={displayName}
+      />
     </div>
   );
 }

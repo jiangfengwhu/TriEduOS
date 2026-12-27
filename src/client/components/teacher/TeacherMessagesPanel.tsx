@@ -20,10 +20,14 @@ import type {
   HomeSchoolContactParent,
   SchoolClassSummary,
 } from "../../../shared/types";
-import { useWorkspaceDraftConsumer } from "../../agent/useWorkspaceDraftConsumer";
+import {
+  useAgentWorkspaceRefresh,
+  useWorkspaceDraftConsumer,
+} from "../../agent/useWorkspaceDraftConsumer";
 import { AiPrefillBanner } from "../agent/AiPrefillBanner";
 import { InlineContextualAgentBar } from "../agent/InlineContextualAgentBar";
 import { InlineAIPolishTextarea } from "../common/InlineAIPolishTextarea";
+import { Stamp } from "../looseleaf";
 import {
   applyHomeSchoolDraftFields,
   useHomeSchoolMessaging,
@@ -534,6 +538,10 @@ export function TeacherMessagesPanel({
 
   useVisibilityPolling(syncSilent, 15_000, true);
 
+  useAgentWorkspaceRefresh(["messages"], () => {
+    syncSilent();
+  });
+
   const relationshipLabel = (rel: "mother" | "father" | "guardian") => {
     if (rel === "mother") return t.parent.relMother;
     if (rel === "father") return t.parent.relFather;
@@ -542,7 +550,7 @@ export function TeacherMessagesPanel({
 
   return (
     <div className="space-y-3">
-      <section className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-4 py-2.5 shadow-2xs">
+      <section className="ll-paper flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-[var(--ll-border)] px-4 py-2.5 shadow-2xs">
         <div className="flex items-center gap-2">
           <MessageSquareHeart className="h-4 w-4 text-[var(--role-soft-ink)]" />
           <h2 className="text-sm font-semibold text-[var(--ink-primary)]">{t.teacher.messagesTitle}</h2>
@@ -658,7 +666,7 @@ export function TeacherMessagesPanel({
         {/* Left: Bound Parents of Enrolled Students */}
         <aside
           data-testid="teacher-messages-roster-pane"
-          className={`k12-card-surface min-w-0 rounded-2xl p-4 lg:col-span-4 ${
+          className={`k12-card-surface min-w-0 rounded-2xl p-4 lg:col-span-4 ll-paper ${
             mobileDetailVisible ? "hidden lg:block" : "block"
           }`}
         >
@@ -690,7 +698,7 @@ export function TeacherMessagesPanel({
                   <span
                     className={`rounded-full px-1.5 py-0.5 text-xs font-bold tabular-nums ${
                       unreadOnly
-                        ? "bg-slate-950/25 text-white"
+                        ? "bg-black/20 text-white"
                         : "bg-[var(--badge-unread-bg)] text-[var(--badge-unread-ink)]"
                     }`}
                   >
@@ -772,7 +780,7 @@ export function TeacherMessagesPanel({
         {/* Right: Conversation Thread */}
         <section
           data-testid="teacher-messages-thread-pane"
-          className={`k12-card-surface flex min-h-[480px] max-h-[680px] min-w-0 flex-col rounded-2xl lg:col-span-8 ${
+          className={`k12-card-surface flex min-h-[480px] max-h-[680px] min-w-0 flex-col rounded-2xl lg:col-span-8 ll-paper ${
             mobileDetailVisible ? "flex" : "hidden lg:flex"
           }`}
         >
@@ -782,7 +790,7 @@ export function TeacherMessagesPanel({
             </div>
           ) : (
             <>
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--surface-border)] px-4 py-3.5 sm:px-5">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--ll-border)] bg-[var(--ll-paper-pad)]/50 px-4 py-3.5 sm:px-5">
                 <div className="flex min-w-0 items-center gap-2.5">
                   <button
                     type="button"
@@ -794,7 +802,7 @@ export function TeacherMessagesPanel({
                     <span>{t.common.backToList}</span>
                   </button>
                   <div className="min-w-0">
-                    <h3 className="truncate text-sm font-bold text-[var(--ink-primary)]">
+                    <h3 className="truncate font-serif text-sm font-bold text-[var(--ink-primary)]">
                       {pick(activeContact.parentName, activeContact.parentNameEn)}
                     </h3>
                     <p className="truncate text-xs text-[var(--ink-secondary)]">
@@ -805,9 +813,9 @@ export function TeacherMessagesPanel({
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
-                  <span className="hidden text-xs text-[var(--ink-muted)] sm:inline">
+                  <Stamp tone="ink" className="hidden sm:inline-flex">
                     {activeContact.parentEmail}
-                  </span>
+                  </Stamp>
                 </div>
               </div>
 

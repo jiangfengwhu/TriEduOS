@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
@@ -5,9 +7,12 @@ import { AgentHitlActionCard } from "../src/client/components/agent/AgentHitlAct
 import {
   buildInitialHitlDraftValues,
   computeGradebookWeightsSum,
+  FALLBACK_WORKSPACE_TARGETS,
+  normalizeWorkspaceRefreshDomains,
   parseHitlEditedParams,
   resolveHitlFieldWidget,
   resolveWorkspacePrefillTarget,
+  resolveWorkspaceRefreshDomains,
   type HitlEditableFieldMeta,
   type HitlPendingActionWithMeta,
 } from "../src/client/lib/agent-store";
@@ -202,5 +207,132 @@ describe("HITL WorkspaceTarget SSOT & Gradebook Weights Contract", () => {
     expect(html).toContain('data-weights-balanced="true"');
     expect(html).toContain("总计 100%（已配平）");
     expect(html).toContain("hitl-prefill-btn-agact_weights_1");
+  });
+
+  it("aligns resolveWorkspaceRefreshDomains with all 20 backend HITL write tools and eliminates legacy name drift", () => {
+    const allBackendHitlWriteTools = [
+      "publish_announcement",
+      "remind_unread_parents",
+      "create_class_assignment",
+      "grade_assignment_submission",
+      "remind_missing_submissions",
+      "record_class_attendance",
+      "review_leave_request",
+      "create_parent_leave_request",
+      "send_home_school_message",
+      "list_and_ack_notifications",
+      "acknowledge_parent_announcement",
+      "schedule_mistake_review",
+      "add_student_mistake",
+      "create_and_save_lesson_plan",
+      "collect_questions_to_bank",
+      "create_teacher_comment_template",
+      "update_class_gradebook_weights",
+      "create_timetable_date_override",
+      "award_class_behavior",
+      "send_batch_parent_messages",
+    ] as const;
+
+    expect(allBackendHitlWriteTools).toHaveLength(20);
+    for (const toolName of allBackendHitlWriteTools) {
+      const domains = resolveWorkspaceRefreshDomains(toolName);
+      expect(domains.length, `expected non-empty refresh domains for ${toolName}`).toBeGreaterThan(0);
+    }
+
+    // Drifted legacy names must no longer be relied upon
+    expect(resolveWorkspaceRefreshDomains("create_and_publish_assignment")).toEqual([]);
+    expect(resolveWorkspaceRefreshDomains("submit_leave_request")).toEqual([]);
+    expect(resolveWorkspaceRefreshDomains("submit_mistake_review")).toEqual([]);
+    expect(resolveWorkspaceRefreshDomains("record_timetable_override")).toEqual([]);
+
+    // normalizeWorkspaceRefreshDomains prioritizes backend refreshDomains and falls back for legacy records
+    expect(
+      normalizeWorkspaceRefreshDomains(["gradebook", "unknown_domain", "gradebook"], "publish_announcement"),
+    ).toEqual(["gradebook"]);
+    expect(normalizeWorkspaceRefreshDomains(null, "create_class_assignment")).toEqual(["assignments"]);
+    expect(normalizeWorkspaceRefreshDomains([], "award_class_behavior")).toEqual(["behavior"]);
+  });
+
+  it("keeps FALLBACK_WORKSPACE_TARGETS, useWorkspaceDraftConsumer formKeys, and useAgentWorkspaceRefresh domains in sync", () => {
+    expect(Object.keys(FALLBACK_WORKSPACE_TARGETS)).toHaveLength(12);
+    expect(FALLBACK_WORKSPACE_TARGETS.acknowledge_parent_announcement?.tab).toBe("attendance");
+    expect(FALLBACK_WORKSPACE_TARGETS.acknowledge_parent_announcement?.formKey).toBe("announcement_ack");
+    expect(FALLBACK_WORKSPACE_TARGETS.collect_questions_to_bank?.formKey).toBe("question_bank_collect");
+    expect(FALLBACK_WORKSPACE_TARGETS.create_teacher_comment_template?.formKey).toBe("comment_template");
+    expect(FALLBACK_WORKSPACE_TARGETS.update_class_gradebook_weights?.formKey).toBe("gradebook_weights");
+
+    const componentsRoot = path.resolve(process.cwd(), "src/client/components");
+    const collectTsxFiles = (dir: string): string[] => {
+      const out: string[] = [];
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          out.push(...collectTsxFiles(full));
+        } else if (entry.name.endsWith(".tsx")) {
+          out.push(full);
+        }
+      }
+      return out;
+    };
+
+    const registeredFormKeys = new Set<string>();
+    const subscribedRefreshDomains = new Set<string>();
+
+    for (const file of collectTsxFiles(componentsRoot)) {
+      const content = fs.readFileSync(file, "utf8");
+      if (content.includes("useWorkspaceDraftConsumer")) {
+        for (const match of content.matchAll(/formKeys:\s*\[([^\]]+)\]/g)) {
+          for (const keyMatch of match[1].matchAll(/["']([^"']+)["']/g)) {
+            registeredFormKeys.add(keyMatch[1]);
+          }
+        }
+      }
+      if (content.includes("useAgentWorkspaceRefresh")) {
+        for (const match of content.matchAll(/useAgentWorkspaceRefresh\(\s*\[([^\]]+)\]/g)) {
+          for (const domainMatch of match[1].matchAll(/["']([^"']+)["']/g)) {
+            subscribedRefreshDomains.add(domainMatch[1]);
+          }
+        }
+      }
+    }
+
+    for (const [toolName, target] of Object.entries(FALLBACK_WORKSPACE_TARGETS)) {
+      expect(
+        registeredFormKeys.has(target.formKey),
+        `tool ${toolName} declares formKey="${target.formKey}" without a matching useWorkspaceDraftConsumer`,
+      ).toBe(true);
+    }
+
+    const allTools = [
+      "publish_announcement",
+      "remind_unread_parents",
+      "create_class_assignment",
+      "grade_assignment_submission",
+      "remind_missing_submissions",
+      "record_class_attendance",
+      "review_leave_request",
+      "create_parent_leave_request",
+      "send_home_school_message",
+      "list_and_ack_notifications",
+      "acknowledge_parent_announcement",
+      "schedule_mistake_review",
+      "add_student_mistake",
+      "create_and_save_lesson_plan",
+      "collect_questions_to_bank",
+      "create_teacher_comment_template",
+      "update_class_gradebook_weights",
+      "create_timetable_date_override",
+      "award_class_behavior",
+      "send_batch_parent_messages",
+    ];
+    for (const toolName of allTools) {
+      const domains = resolveWorkspaceRefreshDomains(toolName);
+      for (const d of domains) {
+        expect(
+          subscribedRefreshDomains.has(d),
+          `refresh domain "${d}" (from ${toolName}) has no useAgentWorkspaceRefresh subscriber`,
+        ).toBe(true);
+      }
+    }
   });
 });

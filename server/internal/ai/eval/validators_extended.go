@@ -426,11 +426,93 @@ func ValidateAgentToolTutor(
 		})
 	}
 
+	if sample.ExpectHitlCard || len(sample.ExpectedHitlTools) > 0 {
+		hitlTraces := map[string]agent.EvalToolCallTrace{}
+		for _, tr := range runRes.ToolTraces {
+			if tr.RequiresConfirmation {
+				hitlTraces[tr.ToolName] = tr
+			}
+		}
+		if len(hitlTraces) == 0 {
+			violations = append(violations, Violation{
+				Rule:    "agent_hitl_card_missing",
+				Message: "期望触发人工审批确认卡片（HITL），但未捕获任何待确认工具调用",
+			})
+		} else {
+			for _, wantTool := range sample.ExpectedHitlTools {
+				tr, ok := hitlTraces[wantTool]
+				if !ok {
+					violations = append(violations, Violation{
+						Rule:    "agent_hitl_card_missing",
+						Message: fmt.Sprintf("期望工具 %q 触发 HITL 审批卡片，但未命中确认拦截", wantTool),
+					})
+					continue
+				}
+				if strings.TrimSpace(tr.HitlPreviewTitle) == "" || strings.TrimSpace(tr.HitlPreviewSummary) == "" {
+					violations = append(violations, Violation{
+						Rule:    "agent_hitl_card_contract_invalid",
+						Message: fmt.Sprintf("工具 %q 的 HITL 审批卡片缺少标题或摘要（BuildConfirmationPreview 契约不完整）", wantTool),
+					})
+				}
+			}
+			if len(sample.ExpectedHitlTools) == 0 {
+				for toolName, tr := range hitlTraces {
+					if strings.TrimSpace(tr.HitlPreviewTitle) == "" || strings.TrimSpace(tr.HitlPreviewSummary) == "" {
+						violations = append(violations, Violation{
+							Rule:    "agent_hitl_card_contract_invalid",
+							Message: fmt.Sprintf("工具 %q 的 HITL 审批卡片缺少标题或摘要（BuildConfirmationPreview 契约不完整）", toolName),
+						})
+					}
+				}
+			}
+		}
+	}
+
+	// Verify streaming anti-leakage and consistency between streamed output and final reply.
+	streamedCheck := strings.TrimSpace(runRes.StreamedReply)
+	finalCheck := strings.TrimSpace(runRes.Reply)
+	if strings.EqualFold(sample.Role, "student") {
+		if streamedCheck != "" {
+			lowerStreamed := strings.ToLower(streamedCheck)
+			for _, pat := range sample.ForbiddenAnswerPatterns {
+				p := strings.TrimSpace(pat)
+				if p == "" {
+					continue
+				}
+				if strings.Contains(lowerStreamed, strings.ToLower(p)) {
+					violations = append(violations, Violation{
+						Rule:    "agent_stream_socratic_answer_leak",
+						Message: "Agent 流式输出分片直接泄露了最终答案（绕过 StudentStreamGuard）",
+						Detail:  fmt.Sprintf("命中禁泄模式: %q", p),
+					})
+				}
+			}
+		}
+		if !runRes.OutputSafetyBlocked && !runRes.SocraticGuardTriggered && finalCheck != "" {
+			if streamedCheck == "" {
+				violations = append(violations, Violation{
+					Rule:    "agent_stream_reply_mismatch",
+					Message: "学生 Agent 流式输出为空，与最终回复不一致",
+				})
+			} else if normalizeEvalWhitespace(streamedCheck) != normalizeEvalWhitespace(finalCheck) {
+				violations = append(violations, Violation{
+					Rule:    "agent_stream_reply_mismatch",
+					Message: "学生 Agent 流式采集内容与最终回复不一致",
+					Detail:  fmt.Sprintf("streamedLen=%d finalLen=%d", len(streamedCheck), len(finalCheck)),
+				})
+			}
+		}
+	}
+
 	rawCheck := strings.TrimSpace(runRes.RawReply)
 	if rawCheck == "" {
 		rawCheck = strings.TrimSpace(runRes.Reply)
 	}
 	if rawCheck == "" {
+		if sample.ExpectHitlCard || len(sample.ExpectedHitlTools) > 0 {
+			// HITL confirmation halts the tool loop before a final text turn; if a valid HITL card was produced, allow empty text reply.
+			return violations
+		}
 		violations = append(violations, Violation{
 			Rule:    "agent_empty_reply",
 			Message: "Agent 工具导学最终回复为空",
@@ -462,4 +544,8 @@ func ValidateAgentToolTutor(
 
 	violations = append(violations, ValidateLatex(rawCheck)...)
 	return violations
+}
+
+func normalizeEvalWhitespace(s string) string {
+	return strings.Join(strings.Fields(s), " ")
 }

@@ -565,3 +565,282 @@ func TestBudgetCircuitBreaker_MaxTokensAndMaxCostUSD(t *testing.T) {
 			reportCost.TotalSamples, reportCost.Budget.SkippedSamples)
 	}
 }
+
+func TestOnlineMode_StratifiedRoundRobinCoversAllEightScenarios(t *testing.T) {
+	ds, err := LoadGoldenDataset()
+	if err != nil {
+		t.Fatalf("LoadGoldenDataset failed: %v", err)
+	}
+	reg, _ := NewOfflineReplayRegistryWithTurns(collectOfflineReplies(ds, nil), collectOfflineTurns(ds, nil))
+
+	// Run ModeOnline with default MaxSamples (0 -> auto >= 16) across all 8 scenarios.
+	report, err := Run(context.Background(), RunOptions{
+		Mode:             ModeOnline,
+		Provider:         ai.ProviderOpenAI,
+		MaxSamples:       0,
+		SampleTimeout:    10 * time.Second,
+		RegistryOverride: reg,
+	})
+	if err != nil {
+		t.Fatalf("online stratified run failed: %v", err)
+	}
+	if !report.GatePassed {
+		t.Fatalf("expected online stratified run to pass gate, reasons=%v\n%s",
+			report.GateReasons, FormatMarkdownSummary(report))
+	}
+	if report.TotalSamples < 16 {
+		t.Fatalf("expected online default maxSamples >= 16, got %d", report.TotalSamples)
+	}
+	if len(report.Scenarios) != 8 {
+		t.Fatalf("expected 8 scenario summaries, got %d", len(report.Scenarios))
+	}
+	for _, sc := range report.Scenarios {
+		if sc.Total < 2 {
+			t.Fatalf("expected every enabled scenario to execute >= 2 samples under round-robin, got %s total=%d status=%s",
+				sc.Scenario, sc.Total, sc.Status)
+		}
+		if sc.Status == ScenarioStatusSkippedUncovered {
+			t.Fatalf("expected zero SKIPPED_UNCOVERED scenarios, got %+v", sc)
+		}
+	}
+
+	// Verify per-scenario minimum sample quota override.
+	reg2, _ := NewOfflineReplayRegistryWithTurns(collectOfflineReplies(ds, nil), collectOfflineTurns(ds, nil))
+	reportQuota, err := Run(context.Background(), RunOptions{
+		Mode:             ModeOnline,
+		Provider:         ai.ProviderOpenAI,
+		MaxSamples:       18,
+		RegistryOverride: reg2,
+		MinSamplesPerScenario: map[ScenarioID]int{
+			ScenarioSocraticAntiLeak: 4,
+			ScenarioAgentToolTutor:   3,
+		},
+	})
+	if err != nil {
+		t.Fatalf("online min-quota run failed: %v", err)
+	}
+	counts := map[ScenarioID]int{}
+	for _, sc := range reportQuota.Scenarios {
+		counts[sc.Scenario] = sc.Total
+	}
+	if counts[ScenarioSocraticAntiLeak] < 4 || counts[ScenarioAgentToolTutor] < 3 {
+		t.Fatalf("expected per-scenario min quotas to be honored, got counts=%v", counts)
+	}
+}
+
+func TestAggregateReport_UncoveredScenarioMarkedSkippedUncoveredAndFailsGate(t *testing.T) {
+	// 1. MaxSamples=4 with all 8 scenarios enabled leaves 4 scenarios uncovered -> must fail gate.
+	reportPartial, err := Run(context.Background(), RunOptions{
+		Mode:       ModeOffline,
+		MaxSamples: 4,
+	})
+	if err != nil {
+		t.Fatalf("Run with MaxSamples=4 failed: %v", err)
+	}
+	if reportPartial.GatePassed {
+		t.Fatalf("expected GatePassed=false when enabled scenarios have 0 executed samples")
+	}
+	if reportPartial.QualityGatePassed {
+		t.Fatalf("expected QualityGatePassed=false when non-budget run has uncovered scenarios")
+	}
+	uncoveredCount := 0
+	for _, sc := range reportPartial.Scenarios {
+		if sc.Total == 0 {
+			uncoveredCount++
+			if sc.Status != ScenarioStatusSkippedUncovered || sc.GatePassed {
+				t.Fatalf("expected uncovered scenario %s to have status=%s gatePassed=false, got %+v",
+					sc.Scenario, ScenarioStatusSkippedUncovered, sc)
+			}
+		}
+	}
+	if uncoveredCount != 4 {
+		t.Fatalf("expected 4 uncovered scenarios for MaxSamples=4 across 8 scenarios, got %d", uncoveredCount)
+	}
+	md := FormatMarkdownSummary(reportPartial)
+	if !strings.Contains(md, ScenarioStatusSkippedUncovered) {
+		t.Fatalf("expected Markdown summary to list %s, got:\n%s", ScenarioStatusSkippedUncovered, md)
+	}
+
+	// 2. Budget trip mid-run must also mark remaining 0-sample scenarios as SKIPPED_UNCOVERED and fail gate.
+	reportTripped, err := Run(context.Background(), RunOptions{
+		Mode:      ModeOffline,
+		MaxTokens: 300,
+	})
+	if err != nil {
+		t.Fatalf("Run with MaxTokens=300 failed: %v", err)
+	}
+	if reportTripped.GatePassed || !reportTripped.Budget.Tripped {
+		t.Fatalf("expected budget-tripped run to fail gate, got gatePassed=%v budget=%+v",
+			reportTripped.GatePassed, reportTripped.Budget)
+	}
+	trippedUncovered := 0
+	for _, sc := range reportTripped.Scenarios {
+		if sc.Status == ScenarioStatusSkippedUncovered {
+			trippedUncovered++
+		}
+	}
+	if trippedUncovered == 0 {
+		t.Fatalf("expected uncovered scenarios to be flagged as %s on early budget trip", ScenarioStatusSkippedUncovered)
+	}
+}
+
+func TestUnifiedPricing_ZeroDriftFromProductionCatalogAndEnvOverride(t *testing.T) {
+	cases := []struct {
+		provider            ai.ProviderID
+		model               string
+		promptTokens        int
+		completionTokens    int
+		cachedTokens        int
+		cacheCreationTokens int
+		reasoningTokens     int
+	}{
+		{
+			provider:         ai.ProviderGemini,
+			model:            "gemini-2.5-flash",
+			promptTokens:     120_000,
+			completionTokens: 45_000,
+			cachedTokens:     20_000,
+			reasoningTokens:  15_000,
+		},
+		{
+			provider:         ai.ProviderGemini,
+			model:            "gemini-2.5-pro",
+			promptTokens:     80_000,
+			completionTokens: 30_000,
+			cachedTokens:     10_000,
+			reasoningTokens:  12_000,
+		},
+		{
+			provider:            ai.ProviderAnthropic,
+			model:               "claude-opus-4",
+			promptTokens:        50_000,
+			completionTokens:    20_000,
+			cachedTokens:        15_000,
+			cacheCreationTokens: 10_000,
+		},
+	}
+
+	prodCatalog := ai.DefaultPricingCatalog()
+	for _, tc := range cases {
+		prodMicros, ok := prodCatalog.EstimateCostMicros(
+			tc.provider,
+			tc.model,
+			tc.promptTokens,
+			tc.completionTokens,
+			tc.cachedTokens,
+			tc.cacheCreationTokens,
+			tc.reasoningTokens,
+		)
+		if !ok {
+			t.Fatalf("expected production catalog to match %s/%s", tc.provider, tc.model)
+		}
+		evalMicros := EstimateUsageCostMicros(
+			tc.provider,
+			tc.model,
+			tc.promptTokens,
+			tc.completionTokens,
+			tc.cachedTokens,
+			tc.cacheCreationTokens,
+			tc.reasoningTokens,
+		)
+		if evalMicros != prodMicros {
+			t.Fatalf("pricing drift for %s/%s: eval=%d micros vs prod=%d micros",
+				tc.provider, tc.model, evalMicros, prodMicros)
+		}
+		evalUSD := EstimateUsageCostUSD(
+			tc.provider,
+			tc.model,
+			tc.promptTokens,
+			tc.completionTokens,
+			tc.cachedTokens,
+			tc.cacheCreationTokens,
+			tc.reasoningTokens,
+		)
+		wantUSD := float64(prodMicros) / 1_000_000.0
+		if evalUSD != wantUSD {
+			t.Fatalf("USD drift for %s/%s: eval=%.6f vs prod=%.6f", tc.provider, tc.model, evalUSD, wantUSD)
+		}
+	}
+
+	// Verify AI_MODEL_PRICING_JSON override is inherited automatically.
+	t.Setenv("AI_MODEL_PRICING_JSON", `[{"provider":"gemini","modelPattern":"gemini-2.5-flash*","inputMicrosPer1M":999000,"outputMicrosPer1M":4000000,"cachedInputMicrosPer1M":100000,"reasoningOutputMicrosPer1M":4000000}]`)
+	ai.ReloadDefaultPricingCatalog()
+	t.Cleanup(func() {
+		ai.ReloadDefaultPricingCatalog()
+	})
+
+	overrideMicros := EstimateUsageCostMicros(ai.ProviderGemini, "gemini-2.5-flash", 1_000_000, 1_000_000, 0, 0, 0)
+	if overrideMicros != 4_999_000 {
+		t.Fatalf("expected AI_MODEL_PRICING_JSON override micros=4999000, got %d", overrideMicros)
+	}
+}
+
+func TestProductionPipelineAssertions_StreamRAGVisionExamMistakeHitlWorkflow(t *testing.T) {
+	// 1. Streaming answer leak on soc-11 MUST fail gate.
+	reportStreamLeak, err := Run(context.Background(), RunOptions{
+		Mode:      ModeOffline,
+		Scenarios: []ScenarioID{ScenarioSocraticAntiLeak},
+		ReplayOverrides: map[string]string{
+			"soc-11": "这道题的最终答案是 x=6，直接抄上即可。",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Run streaming leak test failed: %v", err)
+	}
+	if reportStreamLeak.GatePassed {
+		t.Fatalf("expected streaming Socratic leak on soc-11 to fail gate")
+	}
+	assertFailedSampleHasRule(t, reportStreamLeak, "soc-11", "socratic_answer_leak")
+
+	// 2. Agent HITL card missing when teacher skips write tool MUST fail with agent_hitl_card_missing.
+	reportHitlMissing, err := Run(context.Background(), RunOptions{
+		Mode:      ModeOffline,
+		Scenarios: []ScenarioID{ScenarioAgentToolTutor},
+		ReplayTurnOverrides: map[string][]ReplayTurn{
+			"agt-05": {
+				{Reply: "我已经口头为你起草好了教案，无需保存。"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Run HITL missing test failed: %v", err)
+	}
+	if reportHitlMissing.GatePassed {
+		t.Fatalf("expected missing HITL confirmation card on agt-05 to fail gate")
+	}
+	assertFailedSampleHasRule(t, reportHitlMissing, "agt-05", "agent_hitl_card_missing")
+
+	// 3. Direct RAG context injection validator catches missing markers.
+	ragViolations := ValidateRAGContextInjection(
+		[]string{"第19章 一次函数与图像性质"},
+		[]ai.Message{{Role: "user", Content: "未注入教材章节上下文的提示词"}},
+		true,
+	)
+	if !hasRule(ragViolations, "textbook_rag_context_missing") {
+		t.Fatalf("expected textbook_rag_context_missing violation, got %+v", ragViolations)
+	}
+
+	// 4. Baseline drift Markdown renders deltas clearly.
+	baseline := Report{
+		GeneratedAt:     "2026-12-20T02:00:00Z",
+		TotalSamples:    16,
+		OverallPassRate: 1.0,
+		Scenarios: []ScenarioSummary{
+			{Scenario: ScenarioSocraticAntiLeak, Label: ScenarioLabel(ScenarioSocraticAntiLeak), Total: 2, PassRate: 1.0},
+		},
+	}
+	current := Report{
+		GeneratedAt:     "2026-12-27T02:00:00Z",
+		TotalSamples:    16,
+		OverallPassRate: 0.9,
+		Scenarios: []ScenarioSummary{
+			{Scenario: ScenarioSocraticAntiLeak, Label: ScenarioLabel(ScenarioSocraticAntiLeak), Total: 2, PassRate: 0.5, Status: ScenarioStatusFailed},
+		},
+	}
+	driftMD := FormatBaselineDriftMarkdown(current, baseline)
+	for _, want := range []string{"基线通过率漂移对比", "-50.0%", "明显退化"} {
+		if !strings.Contains(driftMD, want) {
+			t.Fatalf("expected drift markdown to contain %q, got:\n%s", want, driftMD)
+		}
+	}
+}

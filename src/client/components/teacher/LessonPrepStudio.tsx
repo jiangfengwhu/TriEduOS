@@ -44,8 +44,12 @@ import type {
   StorageObjectSummary,
   TextbookDocumentItem,
 } from "../../../shared/types";
-import { useWorkspaceDraftConsumer } from "../../agent/useWorkspaceDraftConsumer";
+import {
+  useAgentWorkspaceRefresh,
+  useWorkspaceDraftConsumer,
+} from "../../agent/useWorkspaceDraftConsumer";
 import { AiPrefillBanner } from "../agent/AiPrefillBanner";
+import { FolderTab, Stamp, StickyNote } from "../looseleaf";
 import { useI18n } from "../../i18n/context";
 import { getActiveProviderRequestConfig } from "../../lib/ai-settings";
 import { type AIDegradationInfo, extractAIDegradation } from "../../lib/ai-settings-api";
@@ -653,6 +657,10 @@ export function LessonPrepStudio({
     void loadPlans(controller.signal);
     return () => controller.abort();
   }, [loadPlans]);
+
+  useAgentWorkspaceRefresh(["lesson_plans"], () => {
+    void loadPlans();
+  });
 
   // Fetch cached parse status for all available courseware materials
   useEffect(() => {
@@ -1408,21 +1416,21 @@ export function LessonPrepStudio({
         onDismiss={lessonDraftConsumer.dismissBanner}
       />
       <div className="print-hidden">
-        {/* Full-Width Immersive Lesson Plan Canvas (Rich Text Editor as Single Visual Focal Point) */}
+        {/* Full-Width Immersive Looseleaf Lesson Plan Sheet */}
         <section
           data-testid="lesson-prep-editor-canvas"
-          className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-4 shadow-2xs sm:p-5"
+          className="ll-paper p-4 sm:p-5"
         >
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--ll-border-subtle)] pb-3">
             <div className="flex min-w-0 items-center gap-2">
-              <Sparkles className="h-4 w-4 shrink-0 text-[var(--role-primary)]" />
-              <h2 className="truncate text-sm font-semibold text-[var(--ink-primary)] sm:text-base">
+              <Sparkles className="h-4 w-4 shrink-0 text-[var(--ll-pen)]" />
+              <h2 className="truncate text-sm font-semibold text-[var(--ll-ink)] sm:text-base">
                 {t.teacher.lpStudioTitle}
               </h2>
-              <span className="hidden rounded-full border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-0.5 text-xs font-medium text-[var(--ink-secondary)] sm:inline-flex">
+              <Stamp tone="blue" className="hidden tabular-nums sm:inline-flex">
                 {formatGradeLevel(gradeLevel, locale)} · {subject || t.common.defaultSubjectMath} · {durationMinutes}
                 {t.teacher.lpMinutesUnit}
-              </span>
+              </Stamp>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
               <button
@@ -1430,10 +1438,10 @@ export function LessonPrepStudio({
                 data-testid="lesson-prep-meta-toggle"
                 aria-expanded={metaExpanded}
                 onClick={() => setMetaExpanded((prev) => !prev)}
-                className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition ${
+                className={`ll-pressable inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium ${
                   metaExpanded
                     ? "border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
-                    : "border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                    : "border-[var(--ll-border)] bg-[var(--ll-paper-pad)] text-[var(--ll-ink-soft)] hover:bg-[var(--ll-paper-2)] hover:text-[var(--ll-ink)]"
                 }`}
               >
                 <SlidersHorizontal className="h-3.5 w-3.5" />
@@ -1448,10 +1456,10 @@ export function LessonPrepStudio({
                 type="button"
                 data-testid="lesson-prep-library-drawer-trigger"
                 onClick={() => setLibraryDrawerOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)] transition hover:border-[var(--role-border)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                className="ll-pressable inline-flex items-center gap-1.5 rounded-xl border border-[var(--ll-border)] bg-[var(--ll-paper-pad)] px-2.5 py-1.5 text-xs font-medium text-[var(--ll-ink-soft)] hover:border-[var(--role-border)] hover:bg-[var(--ll-paper-2)] hover:text-[var(--ll-ink)]"
               >
                 <FolderOpen className="h-3.5 w-3.5" />
-                <span>
+                <span className="tabular-nums">
                   {locale === "zh-CN" ? "教案库与素材" : "Plans & Materials"}
                   {plans.length > 0 ? ` (${plans.length})` : ""}
                 </span>
@@ -1459,7 +1467,7 @@ export function LessonPrepStudio({
               <button
                 type="button"
                 onClick={() => void handleResetToBlankWithGuard()}
-                className="inline-flex items-center gap-1 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                className="ll-pressable inline-flex items-center gap-1 rounded-xl border border-[var(--ll-border)] bg-[var(--ll-paper-elevated)] px-2.5 py-1.5 text-xs font-medium text-[var(--ll-ink-soft)] hover:bg-[var(--ll-paper-2)] hover:text-[var(--ll-ink)]"
               >
                 <Plus className="h-3.5 w-3.5" />
                 <span>{t.teacher.lpNewBlankBtn}</span>
@@ -1487,15 +1495,17 @@ export function LessonPrepStudio({
                 )}
               </p>
             )}
-            {/* 班级学情与补救错题依据摘要条 */}
+            {/* 班级学情与补救错题依据摘要便笺 */}
             {(appliedRemediation || aiClassContextSummary) && (
-              <div
+              <StickyNote
+                color="yellow"
+                tape={false}
                 data-testid="lesson-prep-class-context-summary"
-                className="rounded-xl border border-[var(--role-border)] bg-[var(--role-soft)]/50 px-3.5 py-2.5 text-xs text-[var(--ink-primary)]"
+                className="p-3.5 text-xs"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 font-semibold text-[var(--role-soft-ink)]">
-                    <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                  <div className="flex items-center gap-1.5 font-semibold text-[var(--ll-ink)]">
+                    <Sparkles className="h-3.5 w-3.5 shrink-0 text-[var(--ll-pen)]" />
                     <span>
                       {locale === "zh-CN"
                         ? "已关联班级学情与高频错题依据"
@@ -1508,14 +1518,14 @@ export function LessonPrepStudio({
                       setAppliedRemediation(null);
                       setAiClassContextSummary(null);
                     }}
-                    className="rounded-md px-1.5 py-0.5 text-xs text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                    className="rounded-md px-1.5 py-0.5 text-xs text-[var(--ll-ink-muted)] hover:bg-[var(--ll-paper-elevated)] hover:text-[var(--ll-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                   >
                     {locale === "zh-CN" ? "收起" : "Dismiss"}
                   </button>
                 </div>
 
                 {aiClassContextSummary && (
-                  <p className="mt-1 text-xs text-[var(--ink-secondary)]">
+                  <p className="mt-1 text-xs text-[var(--ll-ink-soft)] tabular-nums">
                     {locale === "zh-CN"
                       ? `本次 AI 备课已自动引用本班近 30 天学情：未掌握错题 ${aiClassContextSummary.totalUnmasteredMistakes} 条（涉及 ${aiClassContextSummary.affectedStudents}/${aiClassContextSummary.totalStudents} 人），重点覆盖 ${aiClassContextSummary.weakPointNames.length} 个薄弱知识点与 ${aiClassContextSummary.frequentMistakeCount} 道高频错题。`
                       : `AI lesson generation automatically referenced ${aiClassContextSummary.totalUnmasteredMistakes} unmastered mistakes (${aiClassContextSummary.affectedStudents}/${aiClassContextSummary.totalStudents} students), ${aiClassContextSummary.weakPointNames.length} weak points, and ${aiClassContextSummary.frequentMistakeCount} frequent mistakes.`}
@@ -1523,10 +1533,10 @@ export function LessonPrepStudio({
                 )}
 
                 {appliedRemediation && (
-                  <div className="mt-1.5 space-y-1 text-xs text-[var(--ink-secondary)]">
+                  <div className="mt-1.5 space-y-1 text-xs text-[var(--ll-ink-soft)]">
                     {appliedRemediation.sourceLabel && (
                       <p>
-                        <span className="font-medium text-[var(--ink-primary)]">
+                        <span className="font-medium text-[var(--ll-ink)]">
                           {locale === "zh-CN" ? "补救来源：" : "Source: "}
                         </span>
                         {appliedRemediation.sourceLabel}
@@ -1550,18 +1560,15 @@ export function LessonPrepStudio({
                         )
                           .slice(0, 6)
                           .map((kp) => (
-                            <span
-                              key={kp}
-                              className="rounded-md border border-[var(--role-border)] bg-[var(--surface-card)] px-2 py-0.5 text-xs font-medium text-[var(--role-soft-ink)]"
-                            >
+                            <Stamp key={kp} tone="blue">
                               {kp}
-                            </span>
+                            </Stamp>
                           ))}
                       </div>
                     )}
                   </div>
                 )}
-              </div>
+              </StickyNote>
             )}
 
             {/* Collapsible Metadata & Textbook Binding Drawer-in-Place */}
@@ -1800,11 +1807,11 @@ export function LessonPrepStudio({
             />
 
             {/* 编辑器视图模式切换（默认：富文本 AI 教案编辑器；支持无缝切换结构化字段） */}
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/60 px-3 py-2">
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--ink-primary)]">
-                <FileEdit className="h-3.5 w-3.5 text-[var(--role-accent-fg)]" aria-hidden="true" />
+            <div className="ll-paper-pad flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--ll-ink)]">
+                <FileEdit className="h-3.5 w-3.5 text-[var(--ll-pen)]" aria-hidden="true" />
                 <span>{locale === "zh-CN" ? "教案正文编辑器" : "Lesson Plan Editor"}</span>
-                <span className="hidden text-xs font-normal text-[var(--ink-muted)] sm:inline">
+                <span className="hidden text-xs font-normal text-[var(--ll-ink-muted)] sm:inline">
                   {editorMode === "rich"
                     ? locale === "zh-CN"
                       ? "· 支持富文本排版、划词 AI 与 / 斜杠生成"
@@ -1817,38 +1824,30 @@ export function LessonPrepStudio({
               <div
                 role="tablist"
                 aria-label={locale === "zh-CN" ? "教案编辑模式" : "Lesson editor mode"}
-                className="inline-flex rounded-lg bg-[var(--surface-card)] p-0.5 shadow-2xs ring-1 ring-[var(--surface-border)]"
+                className="inline-flex gap-1 rounded-lg bg-[var(--ll-paper-elevated)] p-0.5 ring-1 ring-[var(--ll-border)]"
               >
-                <button
-                  type="button"
+                <FolderTab
                   role="tab"
                   aria-selected={editorMode === "rich"}
+                  active={editorMode === "rich"}
                   data-testid="lesson-editor-mode-rich"
+                  icon={<FileEdit className="h-3 w-3" aria-hidden="true" />}
                   onClick={() => handleSwitchEditorMode("rich")}
-                  className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold transition ${
-                    editorMode === "rich"
-                      ? "bg-[var(--role-primary)] text-white"
-                      : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                  }`}
+                  className="px-2.5 py-1"
                 >
-                  <FileEdit className="h-3 w-3" aria-hidden="true" />
-                  <span>{locale === "zh-CN" ? "富文本教案" : "Rich Editor"}</span>
-                </button>
-                <button
-                  type="button"
+                  {locale === "zh-CN" ? "富文本教案" : "Rich Editor"}
+                </FolderTab>
+                <FolderTab
                   role="tab"
                   aria-selected={editorMode === "structured"}
+                  active={editorMode === "structured"}
                   data-testid="lesson-editor-mode-structured"
+                  icon={<LayoutList className="h-3 w-3" aria-hidden="true" />}
                   onClick={() => handleSwitchEditorMode("structured")}
-                  className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold transition ${
-                    editorMode === "structured"
-                      ? "bg-[var(--role-primary)] text-white"
-                      : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                  }`}
+                  className="px-2.5 py-1"
                 >
-                  <LayoutList className="h-3 w-3" aria-hidden="true" />
-                  <span>{locale === "zh-CN" ? "结构化字段" : "Structured"}</span>
-                </button>
+                  {locale === "zh-CN" ? "结构化字段" : "Structured"}
+                </FolderTab>
               </div>
             </div>
 
@@ -2413,8 +2412,8 @@ export function LessonPrepStudio({
         data-testid="lesson-prep-library-drawer"
         ariaLabel={locale === "zh-CN" ? "教案库与课件素材" : "Saved Plans & Courseware"}
         maxWidthClassName="max-w-lg"
-        backdropClassName="print-hidden flex justify-end bg-slate-950/45 backdrop-blur-xs"
-        panelClassName="print-hidden flex h-full w-full max-w-lg flex-col border-l border-[var(--surface-border)] bg-[var(--surface-canvas)] shadow-[var(--shadow-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-inset"
+        backdropClassName="print-hidden flex justify-end bg-black/45 backdrop-blur-xs"
+        panelClassName="print-hidden flex h-full w-full max-w-lg flex-col border-l border-[var(--ll-border)] bg-[var(--ll-paper-pad)] shadow-[var(--ll-shadow-slip)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-inset"
       >
             <div className="flex items-center justify-between border-b border-[var(--surface-border)] bg-[var(--surface-card)] px-5 py-3.5">
               <div className="flex items-center gap-2">
@@ -2659,7 +2658,7 @@ export function LessonPrepStudio({
                 <button
                   type="submit"
                   disabled={uploading || !filename.trim() || !fileContent.trim()}
-                  className="w-full rounded-xl bg-slate-900 px-4 py-2 text-sm font-medium text-white transition hover:bg-slate-800 disabled:opacity-50"
+                  className="ll-pressable w-full rounded-xl bg-[var(--role-primary)] px-4 py-2 text-sm font-medium text-white hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
                 >
                   {uploading ? t.teacher.uploading : t.teacher.uploadButton}
                 </button>
@@ -2672,7 +2671,7 @@ export function LessonPrepStudio({
       {previewDocId && (
         <Suspense
           fallback={
-            <div className="k12-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs">
+            <div className="k12-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs">
               <div className="k12-modal-enter flex items-center gap-2 rounded-2xl bg-[var(--surface-card)] px-5 py-3 text-sm font-medium text-[var(--ink-secondary)] shadow-xl">
                 <Loader2 className="h-4 w-4 animate-spin text-[var(--role-soft-ink)]" />
                 <span>{locale === "en" ? "Loading document reader..." : "正在加载课件阅读器..."}</span>

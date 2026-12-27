@@ -73,6 +73,14 @@ describe("Exam parse, read-only sandbox tour, and cold-start UX contracts", () =
     expect(src).toContain('data-testid="teacher-empty-sample-preview"');
   });
 
+  it("parseExamToAssignmentApi attaches X-AI-BYOK header when personal apiKey is provided", () => {
+    const src = fs.readFileSync(
+      path.resolve(process.cwd(), "src/client/lib/api.ts"),
+      "utf8",
+    );
+    expect(src).toContain('headers["X-AI-BYOK"] = "1"');
+  });
+
   it("has 1:1 zh-CN and en translations for sandbox tour, exam import, and cold-start previews", () => {
     expect(zhCN.auth.sandboxTourTitle).toContain("沙盒");
     expect(en.auth.sandboxTourTitle.toLowerCase()).toContain("sandbox");

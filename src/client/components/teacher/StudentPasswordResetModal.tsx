@@ -155,7 +155,7 @@ export function StudentPasswordResetModal({
                   </span>
                 </button>
               </div>
-              <div className="rounded-xl border border-[var(--surface-border)] bg-slate-900 px-3.5 py-2.5 font-mono text-xs break-all text-amber-200 select-all">
+              <div className="rounded-xl border border-[var(--ll-border)] bg-[var(--ll-paper-pad)] px-3.5 py-2.5 font-mono text-xs break-all font-semibold text-[var(--ink-primary)] select-all">
                 {issued.token}
               </div>
             </div>

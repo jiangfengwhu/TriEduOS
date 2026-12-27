@@ -43,12 +43,12 @@ import {
   isTerminalPendingActionStatus,
   mergePendingActions,
   mergeRunStepsBySeq,
+  normalizeWorkspaceRefreshDomains,
   rebuildStreamingDraftFromSteps,
   reconcileStreamingDraft,
   removeTransientContextLayer,
   resolveAgentNotificationTarget,
   resolveWorkspaceActionTargetScope,
-  resolveWorkspaceRefreshDomains,
   shouldClearTransientOnTabChange,
   validateParentEntityAttachmentScope,
   type AgentActionTerminalEvent,
@@ -816,7 +816,10 @@ export function GlobalAgentProvider({
       }
 
       if (action.status === "executed" && typeof window !== "undefined") {
-        const domains = resolveWorkspaceRefreshDomains(action.toolName);
+        const domains = normalizeWorkspaceRefreshDomains(
+          action.refreshDomains,
+          action.toolName,
+        );
         if (domains.length > 0) {
           const detail: AgentWorkspaceRefreshDetail = {
             ...event,

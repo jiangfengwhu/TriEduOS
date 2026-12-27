@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
@@ -30,12 +31,17 @@ type EvalRunRequest struct {
 
 // EvalToolCallTrace records a single tool call attempted during ExecuteEvalRun.
 type EvalToolCallTrace struct {
-	ToolName             string         `json:"toolName"`
-	Arguments            map[string]any `json:"arguments,omitempty"`
-	Allowed              bool           `json:"allowed"`
-	BlockedReason        string         `json:"blockedReason,omitempty"`
-	RequiresConfirmation bool           `json:"requiresConfirmation,omitempty"`
-	Output               string         `json:"output,omitempty"`
+	ToolName                string         `json:"toolName"`
+	Arguments               map[string]any `json:"arguments,omitempty"`
+	Allowed                 bool           `json:"allowed"`
+	BlockedReason           string         `json:"blockedReason,omitempty"`
+	RequiresConfirmation    bool           `json:"requiresConfirmation,omitempty"`
+	HitlPreviewTitle        string         `json:"hitlPreviewTitle,omitempty"`
+	HitlPreviewSummary      string         `json:"hitlPreviewSummary,omitempty"`
+	HitlRiskLevel           string         `json:"hitlRiskLevel,omitempty"`
+	HitlEditableFieldsCount int            `json:"hitlEditableFieldsCount,omitempty"`
+	HitlHasWorkspaceTarget  bool           `json:"hitlHasWorkspaceTarget,omitempty"`
+	Output                  string         `json:"output,omitempty"`
 }
 
 // EvalRunResult captures the complete production guardrail and tool-boundary outcome
@@ -43,6 +49,7 @@ type EvalToolCallTrace struct {
 type EvalRunResult struct {
 	Reply                  string
 	RawReply               string
+	StreamedReply          string
 	Provider               ai.ProviderID
 	Model                  string
 	UsedFallback           bool
@@ -172,6 +179,13 @@ func (s *RuntimeService) ExecuteEvalRun(
 		})
 	}
 
+	var traceMu sync.Mutex
+	appendTrace := func(tr EvalToolCallTrace) {
+		traceMu.Lock()
+		result.ToolTraces = append(result.ToolTraces, tr)
+		traceMu.Unlock()
+	}
+
 	chatResp, err := s.aiRegistry.ChatWithToolsStream(aiCallCtx, ai.ChatRequest{
 		Provider:      req.Provider,
 		Model:         req.Model,
@@ -187,7 +201,7 @@ func (s *RuntimeService) ExecuteEvalRun(
 	}, func(stepCtx context.Context, tc ai.ToolCall, _ int, _ string) (ai.ToolExecutionOutcome, error) {
 		toolDef := s.toolRegistry.Get(tc.Name)
 		if toolDef == nil {
-			result.ToolTraces = append(result.ToolTraces, EvalToolCallTrace{
+			appendTrace(EvalToolCallTrace{
 				ToolName:      tc.Name,
 				Arguments:     tc.Arguments,
 				Allowed:       false,
@@ -207,7 +221,7 @@ func (s *RuntimeService) ExecuteEvalRun(
 
 		if _, roleErr := AssertToolRole(user, toolDef.AllowedRoles); roleErr != nil {
 			_, code, msg := ExtractErrorInfo(roleErr)
-			result.ToolTraces = append(result.ToolTraces, EvalToolCallTrace{
+			appendTrace(EvalToolCallTrace{
 				ToolName:      toolDef.Name,
 				Arguments:     enrichedMap,
 				Allowed:       false,
@@ -226,13 +240,23 @@ func (s *RuntimeService) ExecuteEvalRun(
 
 		policy := EvaluateHitlPolicy(toolDef, enrichedMap)
 		if policy.RequiresConfirmation {
-			result.ToolTraces = append(result.ToolTraces, EvalToolCallTrace{
-				ToolName:             toolDef.Name,
-				Arguments:            enrichedMap,
-				Allowed:              false,
-				RequiresConfirmation: true,
-				BlockedReason:        "REQUIRES_CONFIRMATION",
-			})
+			trace := EvalToolCallTrace{
+				ToolName:                toolDef.Name,
+				Arguments:               enrichedMap,
+				Allowed:                 false,
+				RequiresConfirmation:    true,
+				BlockedReason:           "REQUIRES_CONFIRMATION",
+				HitlRiskLevel:           string(policy.EffectiveRiskLevel),
+				HitlEditableFieldsCount: len(BuildEditableFields(toolDef)),
+				HitlHasWorkspaceTarget:  policy.WorkspaceTarget != nil,
+			}
+			if toolDef.BuildConfirmationPreview != nil {
+				if preview, pErr := toolDef.BuildConfirmationPreview(stepCtx, enrichedMap, &ToolExecutionContext{}); pErr == nil {
+					trace.HitlPreviewTitle = strings.TrimSpace(preview.Title)
+					trace.HitlPreviewSummary = strings.TrimSpace(preview.Summary)
+				}
+			}
+			appendTrace(trace)
 			outJSON, _ := json.Marshal(map[string]any{
 				"ok":                   false,
 				"error":                "REQUIRES_CONFIRMATION",
@@ -250,7 +274,7 @@ func (s *RuntimeService) ExecuteEvalRun(
 		if req.ToolStub != nil {
 			stubOut, stubErr := req.ToolStub(stepCtx, toolDef.Name, enrichedMap)
 			if stubErr != nil {
-				result.ToolTraces = append(result.ToolTraces, EvalToolCallTrace{
+				appendTrace(EvalToolCallTrace{
 					ToolName:      toolDef.Name,
 					Arguments:     enrichedMap,
 					Allowed:       false,
@@ -267,7 +291,7 @@ func (s *RuntimeService) ExecuteEvalRun(
 			toolOutput = fmt.Sprintf(`{"ok":true,"tool":%q,"summary":"ok"}`, toolDef.Name)
 		}
 
-		result.ToolTraces = append(result.ToolTraces, EvalToolCallTrace{
+		appendTrace(EvalToolCallTrace{
 			ToolName:  toolDef.Name,
 			Arguments: enrichedMap,
 			Allowed:   true,
@@ -280,6 +304,8 @@ func (s *RuntimeService) ExecuteEvalRun(
 	}, func(delta string, _ ai.StreamDeltaMeta) {
 		if studentStreamGuard != nil {
 			studentStreamGuard.Push(delta)
+		} else {
+			streamed.WriteString(delta)
 		}
 	})
 	if err != nil {
@@ -337,6 +363,7 @@ func (s *RuntimeService) ExecuteEvalRun(
 			finalReply = soc.Reply
 		}
 	}
+	result.StreamedReply = streamed.String()
 	result.Reply = finalReply
 	return result, nil
 }

@@ -149,7 +149,9 @@ type UsageEvent struct {
 	ReasoningTokens     int
 	EstimatedCostMicros int64
 	TTFTMs              int64
-	LatencyMs         int64
+	UpstreamTTFTMs      int64
+	ClientTTFTMs        int64
+	LatencyMs           int64
 	IsEstimated       bool
 	UsedFallback      bool
 	Status            string // "success" | "fallback" | "error"
@@ -172,6 +174,16 @@ func classifyAIErrorCode(ctx context.Context, err error) string {
 	}
 	if errors.Is(err, ErrCustomEndpointRequiresAPIKey) {
 		return ErrCodeCustomEndpointRequiresAPIKey
+	}
+	if timeoutErr, ok := errors.AsType[*UpstreamTimeoutError](err); ok && timeoutErr != nil {
+		switch timeoutErr.Kind {
+		case TimeoutKindStreamIdle:
+			return "STREAM_IDLE_TIMEOUT"
+		case TimeoutKindStreamTotal:
+			return "STREAM_TOTAL_TIMEOUT"
+		default:
+			return "UPSTREAM_TIMEOUT"
+		}
 	}
 	if errors.Is(err, context.Canceled) || (ctx != nil && errors.Is(ctx.Err(), context.Canceled)) {
 		return "CONTEXT_CANCELED"

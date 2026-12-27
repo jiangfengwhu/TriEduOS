@@ -21,6 +21,7 @@ import type {
   WorkspaceRole,
 } from "../../shared/types";
 import { useI18n } from "../i18n/context";
+import { useAgentWorkspaceRefresh } from "../agent/useWorkspaceDraftConsumer";
 import {
   fetchNotificationPreferencesApi,
   fetchNotificationsApi,
@@ -155,6 +156,10 @@ export function NotificationCenterPopover({
       setPrefsLoading(false);
     }
   }, [t]);
+
+  useAgentWorkspaceRefresh(["notifications"], () => {
+    void loadNotifications();
+  });
 
   useEffect(() => {
     if (!open) return;

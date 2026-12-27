@@ -278,7 +278,7 @@ function EventMetadataBlock({
           </p>
           <pre
             data-testid="diagnostics-event-component-stack"
-            className="max-h-32 overflow-auto rounded-md border border-[var(--surface-border)] bg-slate-950 p-2 font-mono text-xs leading-relaxed text-slate-100"
+            className="max-h-32 overflow-auto rounded-md border border-[var(--ll-border)] bg-[var(--ll-paper-pad)] p-2 font-mono text-xs leading-relaxed text-[var(--ink-primary)]"
           >
             {formatted.componentStack}
           </pre>
@@ -609,7 +609,7 @@ export function AdminErrorDiagnosticsPanel({ isAdmin }: AdminErrorDiagnosticsPan
       <div className="rounded-2xl border border-[var(--role-primary)]/20 bg-gradient-to-r from-[var(--role-primary)] to-[var(--role-primary-hover)] p-5 text-white shadow-sm">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="flex items-start gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/15 text-white">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-black/20 text-white">
               <ShieldAlert className="h-5 w-5" />
             </div>
             <div>
@@ -617,7 +617,7 @@ export function AdminErrorDiagnosticsPanel({ isAdmin }: AdminErrorDiagnosticsPan
                 <h2 className="text-base font-bold tracking-tight">
                   {isZh ? "系统异常诊断与错误日志检索" : "System Error Diagnostics"}
                 </h2>
-                <span className="rounded-full bg-white/15 px-2.5 py-0.5 text-xs font-semibold">
+                <span className="rounded-full bg-black/20 px-2.5 py-0.5 text-xs font-semibold">
                   {isZh ? "仅管理员可见" : "Admin Only"}
                 </span>
               </div>
@@ -633,7 +633,7 @@ export function AdminErrorDiagnosticsPanel({ isAdmin }: AdminErrorDiagnosticsPan
             type="button"
             onClick={() => void loadGroups()}
             disabled={groupsLoading}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-white/25 bg-white/10 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 disabled:opacity-60"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-white/25 bg-black/20 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-black/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 disabled:opacity-60"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${groupsLoading ? "animate-spin" : ""}`} />
             <span>{isZh ? "刷新诊断数据" : "Refresh"}</span>
@@ -642,7 +642,7 @@ export function AdminErrorDiagnosticsPanel({ isAdmin }: AdminErrorDiagnosticsPan
 
         {/* Status Summary KPI Strip (Server-side full aggregate across all matching groups) */}
         <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
-          <div className="rounded-xl bg-white/10 px-3.5 py-2.5 backdrop-blur-xs">
+          <div className="rounded-xl bg-black/20 px-3.5 py-2.5 backdrop-blur-xs">
             <p className="text-xs text-blue-100">{isZh ? "异常分组数" : "Error Groups"}</p>
             <p
               data-testid="diagnostics-kpi-total-groups"
@@ -651,7 +651,7 @@ export function AdminErrorDiagnosticsPanel({ isAdmin }: AdminErrorDiagnosticsPan
               {summary.totalGroups}
             </p>
           </div>
-          <div className="rounded-xl bg-white/10 px-3.5 py-2.5 backdrop-blur-xs">
+          <div className="rounded-xl bg-black/20 px-3.5 py-2.5 backdrop-blur-xs">
             <p className="text-xs text-blue-100">
               {isZh ? "累计触发次数" : "Total Occurrences"}
             </p>
@@ -662,7 +662,7 @@ export function AdminErrorDiagnosticsPanel({ isAdmin }: AdminErrorDiagnosticsPan
               {summary.totalOccurrences}
             </p>
           </div>
-          <div className="rounded-xl bg-white/10 px-3.5 py-2.5 backdrop-blur-xs">
+          <div className="rounded-xl bg-black/20 px-3.5 py-2.5 backdrop-blur-xs">
             <p className="text-xs text-blue-100">
               {isZh ? "前端 / 后端分组" : "Frontend / Backend"}
             </p>
@@ -671,7 +671,7 @@ export function AdminErrorDiagnosticsPanel({ isAdmin }: AdminErrorDiagnosticsPan
               {summary.backendGroups}
             </p>
           </div>
-          <div className="rounded-xl bg-white/10 px-3.5 py-2.5 backdrop-blur-xs">
+          <div className="rounded-xl bg-black/20 px-3.5 py-2.5 backdrop-blur-xs">
             <p className="text-xs text-blue-100">{isZh ? "最近上报版本" : "Latest Release"}</p>
             <p className="mt-0.5 truncate font-mono text-sm font-semibold leading-7">
               {summary.latestRelease}
@@ -840,7 +840,7 @@ export function AdminErrorDiagnosticsPanel({ isAdmin }: AdminErrorDiagnosticsPan
                     </div>
                     <EventMetadataBlock metadata={ev.metadata} isZh={isZh} />
                     {ev.stack && (
-                      <pre className="mt-2 max-h-40 overflow-auto rounded-lg border border-[var(--surface-border)] bg-slate-950 p-2.5 font-mono text-xs leading-relaxed text-slate-100">
+                      <pre className="mt-2 max-h-40 overflow-auto rounded-lg border border-[var(--ll-border)] bg-[var(--ll-paper-pad)] p-2.5 font-mono text-xs leading-relaxed text-[var(--ink-primary)]">
                         {sanitizeErrorText(ev.stack, 3000)}
                       </pre>
                     )}
@@ -1275,7 +1275,7 @@ export function AdminErrorDiagnosticsPanel({ isAdmin }: AdminErrorDiagnosticsPan
                 type="button"
                 onClick={() => setSelectedGroupId(null)}
                 aria-label={t.common.closeDialog}
-                className="rounded-lg p-1.5 text-white/80 transition hover:bg-white/15 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80"
+                className="rounded-lg p-1.5 text-white/80 transition hover:bg-black/25 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -1471,7 +1471,7 @@ export function AdminErrorDiagnosticsPanel({ isAdmin }: AdminErrorDiagnosticsPan
                         <p className="mb-1 text-xs font-semibold text-[var(--ink-secondary)]">
                           {isZh ? "样本堆栈（已脱敏）" : "Sample Stack (Sanitized)"}
                         </p>
-                        <pre className="max-h-52 overflow-auto rounded-lg border border-[var(--surface-border)] bg-slate-950 p-3 font-mono text-xs leading-relaxed text-slate-100">
+                        <pre className="max-h-52 overflow-auto rounded-lg border border-[var(--ll-border)] bg-[var(--ll-paper-pad)] p-3 font-mono text-xs leading-relaxed text-[var(--ink-primary)]">
                           {sanitizeErrorText(groupDetail.group.sampleStack, 4000)}
                         </pre>
                       </div>
@@ -1536,7 +1536,7 @@ export function AdminErrorDiagnosticsPanel({ isAdmin }: AdminErrorDiagnosticsPan
                           </p>
                           <EventMetadataBlock metadata={ev.metadata} isZh={isZh} />
                           {ev.stack && (
-                            <pre className="mt-2 max-h-36 overflow-auto rounded-lg bg-slate-950 p-2.5 font-mono text-xs text-slate-100">
+                            <pre className="mt-2 max-h-36 overflow-auto rounded-lg border border-[var(--ll-border)] bg-[var(--ll-paper-pad)] p-2.5 font-mono text-xs text-[var(--ink-primary)]">
                               {sanitizeErrorText(ev.stack, 2500)}
                             </pre>
                           )}

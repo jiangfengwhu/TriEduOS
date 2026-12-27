@@ -83,6 +83,45 @@ func (e *UpstreamHTTPError) IsRetryable() bool {
 	return e != nil && IsRetryableStatusCode(e.StatusCode)
 }
 
+// UpstreamTimeoutKind classifies internal upstream/stream timeouts (distinct from caller context cancellation).
+type UpstreamTimeoutKind string
+
+const (
+	TimeoutKindUpstreamRequest UpstreamTimeoutKind = "upstream_timeout"
+	TimeoutKindStreamIdle      UpstreamTimeoutKind = "stream_idle_timeout"
+	TimeoutKindStreamTotal     UpstreamTimeoutKind = "stream_total_timeout"
+)
+
+// UpstreamTimeoutError represents an internal upstream request timeout, SSE idle timeout,
+// or stream total timeout where the caller context was NOT canceled. It is retryable when
+// safe (e.g. non-stream or before any streamed text is emitted) and always counts toward
+// circuit-breaker failure accounting.
+type UpstreamTimeoutError struct {
+	Label     string
+	Kind      UpstreamTimeoutKind
+	Timeout   time.Duration
+	Detail    string
+	Retryable bool
+}
+
+func (e *UpstreamTimeoutError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if e.Detail != "" {
+		return fmt.Sprintf("%s: %s", e.Label, e.Detail)
+	}
+	if e.Timeout > 0 {
+		return fmt.Sprintf("%s: %s after %v", e.Label, e.Kind, e.Timeout)
+	}
+	return fmt.Sprintf("%s: %s", e.Label, e.Kind)
+}
+
+// IsRetryable reports whether this internal timeout is eligible for automatic retry.
+func (e *UpstreamTimeoutError) IsRetryable() bool {
+	return e != nil && e.Retryable
+}
+
 // aiRequestError wraps a transport/request error with pre-sanitized message text and retry classification,
 // exposing only context cancellation/deadline errors via Unwrap so secrets can never leak.
 type aiRequestError struct {
@@ -120,6 +159,9 @@ func IsRetryableError(err error) bool {
 	if err == nil {
 		return false
 	}
+	if timeoutErr, ok := errors.AsType[*UpstreamTimeoutError](err); ok {
+		return timeoutErr.IsRetryable()
+	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
@@ -143,6 +185,9 @@ func IsRetryableError(err error) bool {
 func isTransientTransportError(err error) bool {
 	if err == nil {
 		return false
+	}
+	if timeoutErr, ok := errors.AsType[*UpstreamTimeoutError](err); ok {
+		return timeoutErr.IsRetryable()
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
@@ -179,6 +224,9 @@ func isTransientTransportError(err error) bool {
 		strings.Contains(lower, "broken pipe") ||
 		strings.Contains(lower, "tls handshake timeout") ||
 		strings.Contains(lower, "timeout awaiting response headers") ||
+		strings.Contains(lower, "stream idle timeout") ||
+		strings.Contains(lower, "stream total timeout") ||
+		strings.Contains(lower, "upstream timeout") ||
 		strings.Contains(lower, "unexpected eof") ||
 		strings.Contains(lower, "connection refused")
 }

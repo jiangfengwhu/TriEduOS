@@ -10,7 +10,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
@@ -39,10 +41,54 @@ const (
 // and defaultStreamIdleTimeout between frames.
 var defaultNonStreamTimeout = 90 * time.Second
 
-// defaultStreamIdleTimeout bounds the maximum silence between consecutive SSE lines/frames
-// during streaming responses, preventing indefinite hangs while allowing arbitrarily long
-// streams that continue emitting data.
+// defaultStreamIdleTimeout bounds the maximum silence between consecutive valid SSE data
+// events during streaming responses, preventing indefinite hangs while allowing long streams
+// that continue emitting valid payloads.
 var defaultStreamIdleTimeout = 60 * time.Second
+
+// defaultStreamTotalTimeout bounds the maximum total lifetime of a streaming AI request
+// (from handshake through full SSE consumption), complementing defaultStreamIdleTimeout so
+// slow-drip or hung-heartbeat streams cannot hold goroutines or concurrency slots forever.
+// Overridable via AI_STREAM_TOTAL_TIMEOUT.
+var defaultStreamTotalTimeout = 10 * time.Minute
+
+func resolveStreamTotalTimeout() time.Duration {
+	if raw := strings.TrimSpace(os.Getenv("AI_STREAM_TOTAL_TIMEOUT")); raw != "" {
+		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+			return d
+		}
+	}
+	return defaultStreamTotalTimeout
+}
+
+type streamDeadlineReader interface {
+	streamDeadline() (deadline time.Time, timeout time.Duration, timedOut func() bool)
+}
+
+type streamTimeoutReadCloser struct {
+	io.ReadCloser
+	cancelOnce sync.Once
+	cancel     context.CancelFunc
+	deadline   time.Time
+	timeout    time.Duration
+	streamCtx  context.Context
+}
+
+func (s *streamTimeoutReadCloser) Close() error {
+	err := s.ReadCloser.Close()
+	s.cancelOnce.Do(func() {
+		if s.cancel != nil {
+			s.cancel()
+		}
+	})
+	return err
+}
+
+func (s *streamTimeoutReadCloser) streamDeadline() (time.Time, time.Duration, func() bool) {
+	return s.deadline, s.timeout, func() bool {
+		return s.streamCtx != nil && errors.Is(s.streamCtx.Err(), context.DeadlineExceeded)
+	}
+}
 
 // defaultHTTPTransport returns a tuned clone of http.DefaultTransport for external AI API calls,
 // protected with an SSRF-safe DialContext that validates resolved IPs before dialing.
@@ -135,21 +181,68 @@ func buildUpstreamHTTPError(errorLabel string, statusCode int, rawBody []byte, h
 }
 
 func wrapTransportError(errorLabel string, err error, secrets []string) error {
-	var ctxErr error
+	return wrapTransportErrorWithCaller(nil, errorLabel, err, secrets, TimeoutKindUpstreamRequest, 0)
+}
+
+func wrapTransportErrorWithCaller(
+	callerCtx context.Context,
+	errorLabel string,
+	err error,
+	secrets []string,
+	timeoutKind UpstreamTimeoutKind,
+	timeout time.Duration,
+) error {
+	if callerCtx != nil && callerCtx.Err() != nil {
+		ctxErr := callerCtx.Err()
+		return &aiRequestError{
+			msg:       fmt.Sprintf("%s: %s", errorLabel, SanitizeSecrets(err.Error(), secrets...)),
+			retryable: false,
+			ctxErr:    ctxErr,
+		}
+	}
 	if errors.Is(err, context.Canceled) {
-		ctxErr = context.Canceled
-	} else if errors.Is(err, context.DeadlineExceeded) {
-		ctxErr = context.DeadlineExceeded
+		return &aiRequestError{
+			msg:       fmt.Sprintf("%s: %s", errorLabel, SanitizeSecrets(err.Error(), secrets...)),
+			retryable: false,
+			ctxErr:    context.Canceled,
+		}
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		if timeoutKind != "" && timeout > 0 {
+			detail := fmt.Sprintf("upstream timeout after %v", timeout)
+			if timeoutKind == TimeoutKindStreamTotal {
+				detail = fmt.Sprintf("stream total timeout after %v", timeout)
+			}
+			return &UpstreamTimeoutError{
+				Label:     errorLabel,
+				Kind:      timeoutKind,
+				Timeout:   timeout,
+				Detail:    detail,
+				Retryable: true,
+			}
+		}
+		return &aiRequestError{
+			msg:       fmt.Sprintf("%s: %s", errorLabel, SanitizeSecrets(err.Error(), secrets...)),
+			retryable: false,
+			ctxErr:    context.DeadlineExceeded,
+		}
 	}
 	return &aiRequestError{
 		msg:       fmt.Sprintf("%s: %s", errorLabel, SanitizeSecrets(err.Error(), secrets...)),
-		retryable: ctxErr == nil && isTransientTransportError(err),
-		ctxErr:    ctxErr,
+		retryable: isTransientTransportError(err),
 	}
 }
 
-func sendAIHTTPRequestWithPayload(ctx context.Context, req aiHTTPRequest, payload []byte, secrets []string) (*http.Response, error) {
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, req.Endpoint, bytes.NewReader(payload))
+func sendAIHTTPRequestWithPayload(
+	callerCtx context.Context,
+	reqCtx context.Context,
+	req aiHTTPRequest,
+	payload []byte,
+	secrets []string,
+	timeoutKind UpstreamTimeoutKind,
+	timeout time.Duration,
+) (*http.Response, error) {
+	httpReq, err := http.NewRequestWithContext(reqCtx, http.MethodPost, req.Endpoint, bytes.NewReader(payload))
 	if err != nil {
 		return nil, &aiRequestError{
 			msg:       fmt.Sprintf("%s: %s", req.ErrorLabel, SanitizeSecrets(err.Error(), secrets...)),
@@ -168,7 +261,7 @@ func sendAIHTTPRequestWithPayload(ctx context.Context, req aiHTTPRequest, payloa
 
 	resp, err := resolveHTTPClient(req.Client).Do(httpReq)
 	if err != nil {
-		return nil, wrapTransportError(req.ErrorLabel, err, secrets)
+		return nil, wrapTransportErrorWithCaller(callerCtx, req.ErrorLabel, err, secrets, timeoutKind, timeout)
 	}
 	return resp, nil
 }
@@ -178,9 +271,10 @@ func sendAIHTTPRequestWithPayload(ctx context.Context, req aiHTTPRequest, payloa
 // exponential backoff + full jitter and Retry-After support), and sanitized error formatting.
 func doAIJSONRequest(ctx context.Context, req aiHTTPRequest, dest any) error {
 	reqCtx := ctx
-	if defaultNonStreamTimeout > 0 {
+	nonStreamTimeout := defaultNonStreamTimeout
+	if nonStreamTimeout > 0 {
 		var cancel context.CancelFunc
-		reqCtx, cancel = context.WithTimeout(ctx, defaultNonStreamTimeout)
+		reqCtx, cancel = context.WithTimeout(ctx, nonStreamTimeout)
 		defer cancel()
 	}
 
@@ -193,15 +287,15 @@ func doAIJSONRequest(ctx context.Context, req aiHTTPRequest, dest any) error {
 
 	for attempt := 0; attempt <= policy.MaxRetries; attempt++ {
 		if reqCtx != nil && reqCtx.Err() != nil {
-			return wrapTransportError(req.ErrorLabel, reqCtx.Err(), secrets)
+			return wrapTransportErrorWithCaller(ctx, req.ErrorLabel, reqCtx.Err(), secrets, TimeoutKindUpstreamRequest, nonStreamTimeout)
 		}
 
-		resp, sendErr := sendAIHTTPRequestWithPayload(reqCtx, req, payload, secrets)
+		resp, sendErr := sendAIHTTPRequestWithPayload(ctx, reqCtx, req, payload, secrets, TimeoutKindUpstreamRequest, nonStreamTimeout)
 		if sendErr != nil {
 			if attempt < policy.MaxRetries && (reqCtx == nil || reqCtx.Err() == nil) && IsRetryableError(sendErr) {
 				delay := computeRetryDelay(attempt, policy, 0, false)
 				if waitErr := sleepWithContext(reqCtx, delay); waitErr != nil {
-					return wrapTransportError(req.ErrorLabel, waitErr, secrets)
+					return wrapTransportErrorWithCaller(ctx, req.ErrorLabel, waitErr, secrets, TimeoutKindUpstreamRequest, nonStreamTimeout)
 				}
 				continue
 			}
@@ -211,11 +305,11 @@ func doAIJSONRequest(ctx context.Context, req aiHTTPRequest, dest any) error {
 		rawBody, readErr := io.ReadAll(io.LimitReader(resp.Body, maxJSONResponseBytes))
 		_ = resp.Body.Close()
 		if readErr != nil {
-			wrappedReadErr := wrapTransportError(req.ErrorLabel, readErr, secrets)
+			wrappedReadErr := wrapTransportErrorWithCaller(ctx, req.ErrorLabel, readErr, secrets, TimeoutKindUpstreamRequest, nonStreamTimeout)
 			if attempt < policy.MaxRetries && (reqCtx == nil || reqCtx.Err() == nil) && IsRetryableError(wrappedReadErr) {
 				delay := computeRetryDelay(attempt, policy, 0, false)
 				if waitErr := sleepWithContext(reqCtx, delay); waitErr != nil {
-					return wrapTransportError(req.ErrorLabel, waitErr, secrets)
+					return wrapTransportErrorWithCaller(ctx, req.ErrorLabel, waitErr, secrets, TimeoutKindUpstreamRequest, nonStreamTimeout)
 				}
 				continue
 			}
@@ -227,7 +321,7 @@ func doAIJSONRequest(ctx context.Context, req aiHTTPRequest, dest any) error {
 			if attempt < policy.MaxRetries && (reqCtx == nil || reqCtx.Err() == nil) && httpErr.IsRetryable() {
 				delay := computeRetryDelay(attempt, policy, httpErr.RetryAfter, httpErr.HasRetryAfter)
 				if waitErr := sleepWithContext(reqCtx, delay); waitErr != nil {
-					return wrapTransportError(req.ErrorLabel, waitErr, secrets)
+					return wrapTransportErrorWithCaller(ctx, req.ErrorLabel, waitErr, secrets, TimeoutKindUpstreamRequest, nonStreamTimeout)
 				}
 				continue
 			}
@@ -244,9 +338,11 @@ func doAIJSONRequest(ctx context.Context, req aiHTTPRequest, dest any) error {
 	return fmt.Errorf("%s: request failed after retries", req.ErrorLabel)
 }
 
-// doAIStreamRequest sends a streaming POST request without imposing a hard non-stream timeout.
+// doAIStreamRequest sends a streaming POST request bounded by a configurable stream total timeout
+// (defaultStreamTotalTimeout / AI_STREAM_TOTAL_TIMEOUT) rather than the shorter non-stream timeout.
 // Transient connection or 429/5xx handshake errors are retried with exponential backoff + full jitter
-// and Retry-After support; once a 2xx response is returned, no mid-stream retries are performed.
+// and Retry-After support; once a 2xx response is returned, resp.Body is wrapped so closing it
+// releases the stream timeout context cleanly.
 func doAIStreamRequest(ctx context.Context, req aiHTTPRequest) (*http.Response, error) {
 	req.AcceptSSE = true
 	secrets := collectRequestSecrets(req.Secret, req.ExtraSecrets)
@@ -256,20 +352,37 @@ func doAIStreamRequest(ctx context.Context, req aiHTTPRequest) (*http.Response, 
 	}
 	policy := normalizeRetryPolicy(req.Retry)
 
+	totalTimeout := resolveStreamTotalTimeout()
+	streamCtx := ctx
+	var cancelStream context.CancelFunc
+	var streamDeadline time.Time
+	if totalTimeout > 0 {
+		streamCtx, cancelStream = context.WithTimeout(ctx, totalTimeout)
+		streamDeadline = time.Now().Add(totalTimeout)
+	}
+	cancelOnError := func() {
+		if cancelStream != nil {
+			cancelStream()
+		}
+	}
+
 	for attempt := 0; attempt <= policy.MaxRetries; attempt++ {
-		if ctx != nil && ctx.Err() != nil {
-			return nil, wrapTransportError(req.ErrorLabel, ctx.Err(), secrets)
+		if streamCtx != nil && streamCtx.Err() != nil {
+			cancelOnError()
+			return nil, wrapTransportErrorWithCaller(ctx, req.ErrorLabel, streamCtx.Err(), secrets, TimeoutKindStreamTotal, totalTimeout)
 		}
 
-		resp, sendErr := sendAIHTTPRequestWithPayload(ctx, req, payload, secrets)
+		resp, sendErr := sendAIHTTPRequestWithPayload(ctx, streamCtx, req, payload, secrets, TimeoutKindStreamTotal, totalTimeout)
 		if sendErr != nil {
-			if attempt < policy.MaxRetries && (ctx == nil || ctx.Err() == nil) && IsRetryableError(sendErr) {
+			if attempt < policy.MaxRetries && (streamCtx == nil || streamCtx.Err() == nil) && IsRetryableError(sendErr) {
 				delay := computeRetryDelay(attempt, policy, 0, false)
-				if waitErr := sleepWithContext(ctx, delay); waitErr != nil {
-					return nil, wrapTransportError(req.ErrorLabel, waitErr, secrets)
+				if waitErr := sleepWithContext(streamCtx, delay); waitErr != nil {
+					cancelOnError()
+					return nil, wrapTransportErrorWithCaller(ctx, req.ErrorLabel, waitErr, secrets, TimeoutKindStreamTotal, totalTimeout)
 				}
 				continue
 			}
+			cancelOnError()
 			return nil, sendErr
 		}
 
@@ -277,18 +390,30 @@ func doAIStreamRequest(ctx context.Context, req aiHTTPRequest) (*http.Response, 
 			rawErr, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
 			_ = resp.Body.Close()
 			httpErr := buildUpstreamHTTPError(req.ErrorLabel, resp.StatusCode, rawErr, resp.Header, secrets...)
-			if attempt < policy.MaxRetries && (ctx == nil || ctx.Err() == nil) && httpErr.IsRetryable() {
+			if attempt < policy.MaxRetries && (streamCtx == nil || streamCtx.Err() == nil) && httpErr.IsRetryable() {
 				delay := computeRetryDelay(attempt, policy, httpErr.RetryAfter, httpErr.HasRetryAfter)
-				if waitErr := sleepWithContext(ctx, delay); waitErr != nil {
-					return nil, wrapTransportError(req.ErrorLabel, waitErr, secrets)
+				if waitErr := sleepWithContext(streamCtx, delay); waitErr != nil {
+					cancelOnError()
+					return nil, wrapTransportErrorWithCaller(ctx, req.ErrorLabel, waitErr, secrets, TimeoutKindStreamTotal, totalTimeout)
 				}
 				continue
 			}
+			cancelOnError()
 			return nil, httpErr
 		}
 
+		if cancelStream != nil {
+			resp.Body = &streamTimeoutReadCloser{
+				ReadCloser: resp.Body,
+				cancel:     cancelStream,
+				deadline:   streamDeadline,
+				timeout:    totalTimeout,
+				streamCtx:  streamCtx,
+			}
+		}
 		return resp, nil
 	}
+	cancelOnError()
 	return nil, fmt.Errorf("%s: stream connection failed after retries", req.ErrorLabel)
 }
 
@@ -372,6 +497,28 @@ func consumeSSEStream(
 		}()
 	}
 
+	var totalTimer *time.Timer
+	var totalTimerCh <-chan time.Time
+	var totalTimeout time.Duration
+	var streamTimedOut func() bool
+	if dr, ok := r.(streamDeadlineReader); ok {
+		deadline, configuredTimeout, timedOutFn := dr.streamDeadline()
+		totalTimeout = configuredTimeout
+		streamTimedOut = timedOutFn
+		if configuredTimeout > 0 {
+			remaining := max(time.Until(deadline), 0)
+			totalTimer = time.NewTimer(remaining)
+			totalTimerCh = totalTimer.C
+		}
+	} else if configuredTimeout := resolveStreamTotalTimeout(); configuredTimeout > 0 {
+		totalTimeout = configuredTimeout
+		totalTimer = time.NewTimer(configuredTimeout)
+		totalTimerCh = totalTimer.C
+	}
+	if totalTimer != nil {
+		defer totalTimer.Stop()
+	}
+
 	var ctxDone <-chan struct{}
 	if ctx != nil {
 		ctxDone = ctx.Done()
@@ -383,9 +530,24 @@ func consumeSSEStream(
 		case <-ctxDone:
 			closeReader()
 			return ctx.Err()
+		case <-totalTimerCh:
+			closeReader()
+			return &UpstreamTimeoutError{
+				Label:     streamErrLabel,
+				Kind:      TimeoutKindStreamTotal,
+				Timeout:   totalTimeout,
+				Detail:    fmt.Sprintf("stream total timeout after %v", totalTimeout),
+				Retryable: true,
+			}
 		case <-timerCh:
 			closeReader()
-			return fmt.Errorf("%s: stream idle timeout after %v", streamErrLabel, idleTimeout)
+			return &UpstreamTimeoutError{
+				Label:     streamErrLabel,
+				Kind:      TimeoutKindStreamIdle,
+				Timeout:   idleTimeout,
+				Detail:    fmt.Sprintf("stream idle timeout after %v", idleTimeout),
+				Retryable: true,
+			}
 		case item, open := <-lineCh:
 			if !open {
 				if ctx != nil && ctx.Err() != nil {
@@ -398,11 +560,19 @@ func consumeSSEStream(
 					return ctx.Err()
 				}
 				if item.err != nil {
+					if streamTimedOut != nil && streamTimedOut() {
+						return &UpstreamTimeoutError{
+							Label:     streamErrLabel,
+							Kind:      TimeoutKindStreamTotal,
+							Timeout:   totalTimeout,
+							Detail:    fmt.Sprintf("stream total timeout after %v", totalTimeout),
+							Retryable: true,
+						}
+					}
 					return fmt.Errorf("%s: %w", streamErrLabel, item.err)
 				}
 				return nil
 			}
-			resetIdle()
 
 			line := strings.TrimSpace(item.text)
 			if line == "" {
@@ -423,6 +593,8 @@ func consumeSSEStream(
 			if data == "" || data == "[DONE]" {
 				continue
 			}
+			// 仅在跳过空行、SSE 注释心跳行与非负载行并收到有效 data: 事件后才重置空闲计时。
+			resetIdle()
 			if onEvent != nil {
 				if err := onEvent(currentEvent, data); err != nil {
 					closeReader()

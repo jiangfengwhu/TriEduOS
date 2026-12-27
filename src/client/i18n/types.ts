@@ -28,6 +28,22 @@ export interface TranslationDictionary {
     focusModeEnter: string;
     focusModeExit: string;
   };
+  workspaceModules: {
+    menuEntry: string;
+    drawerTitle: string;
+    drawerSubtitle: string;
+    localOnlyNotice: string;
+    defaultOnBadge: string;
+    customizedBadge: string;
+    toggleAriaLabel: string;
+    resetDefaultsBtn: string;
+    doneBtn: string;
+    emptyState: string;
+    parentTextbooksDisabledTitle: string;
+    parentTextbooksDisabledDesc: string;
+    parentTextbooksBackToOverviewBtn: string;
+    parentTextbooksEnableModuleBtn: string;
+  };
   locale: {
     label: string;
     zhCN: string;
