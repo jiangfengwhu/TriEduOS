@@ -41,7 +41,6 @@ import {
   returnSubmissionForRevision,
   updateAssignment,
 } from "@/api";
-import { InlineContextualAgentBar } from "@/features/agent/InlineContextualAgentBar";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -108,9 +107,7 @@ import { Textarea } from "@/components/ui/textarea";
 import {
   ClassContextBar,
   formatShortDate,
-  handleTeacherAgentCardAction,
   LooseleafSectionSkeleton,
-  shouldRefreshOnAgentActionUpdate,
   useSandboxWriteGuard,
   type TeacherTabId,
 } from "./shared";
@@ -151,9 +148,6 @@ export function TeacherAssignmentsView({
   initialAssignments,
   selectedClassId,
   onSelectClassId,
-  currentUserId,
-  onNavigateTab,
-  onRefreshWorkspace,
   initialGradingAssignmentId,
   onClearInitialGrading,
   initialAction,
@@ -1175,39 +1169,6 @@ export function TeacherAssignmentsView({
           </div>
         )}
       </Paper>
-
-      <InlineContextualAgentBar
-        role="teacher"
-        sectionLabel="作业与红笔批改"
-        activeTab="assignments"
-        classId={activeClass?.id ?? null}
-        classNameLabel={activeClass?.className}
-        userId={currentUserId || null}
-        entities={[
-          ...(activeClass
-            ? [{ type: "class" as const, id: activeClass.id, label: activeClass.className }]
-            : []),
-          ...(editingAsg
-            ? [{ type: "assignment" as const, id: editingAsg.id, label: editingAsg.titleZh }]
-            : assignments[0]
-              ? [{ type: "assignment" as const, id: assignments[0].id, label: assignments[0].titleZh }]
-              : []),
-        ]}
-        contextSummary={`当前班级：${activeClass?.className ?? "全部班级"} · 共 ${assignments.length} 份作业`}
-        quickPrompts={[
-          "帮我出一套 5 道二次函数分层课后练习（含参考答案）",
-          "把这份作业的评分量规拆分为 3 个便于学生自查的维度",
-        ]}
-        onCardAction={(card, action) => handleTeacherAgentCardAction(card, action, onNavigateTab)}
-        onActionUpdated={(action) => {
-          if (shouldRefreshOnAgentActionUpdate(action)) {
-            if (activeClass?.id) {
-              void loadAssignments(activeClass.id);
-            }
-            onRefreshWorkspace?.();
-          }
-        }}
-      />
 
       {/* 单一同屏作业发布抽屉（内置校本题库与 AI 试卷解析插槽，无跨弹窗接力） */}
       <Sheet open={editorOpen} onOpenChange={setEditorOpen}>

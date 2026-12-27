@@ -10,7 +10,6 @@ import {
   Users,
 } from "lucide-react";
 import type { WorkspaceDashboardResponse } from "@shared/types";
-import { InlineContextualAgentBar } from "@/features/agent/InlineContextualAgentBar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Folder, FolderContent, FolderTab, FolderTabs } from "@/components/ui/folder";
@@ -36,8 +35,6 @@ import { Tally } from "@/components/ui/tally";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import {
   formatShortDate,
-  handleTeacherAgentCardAction,
-  shouldRefreshOnAgentActionUpdate,
   type TeacherTabId,
 } from "./shared";
 
@@ -58,7 +55,6 @@ export function TeacherOverviewView({
   onNavigateTab,
   onOpenGradingForAssignment,
   onOpenToolkitSheet,
-  onRefreshWorkspace,
 }: TeacherOverviewViewProps) {
   const classes = workspace?.classes ?? [];
   const assignments = workspace?.assignments ?? [];
@@ -68,10 +64,6 @@ export function TeacherOverviewView({
 
   const pendingAssignments = assignments.filter((a) => a.status === "published");
   const totalStudents = classes.reduce((sum, cls) => sum + (cls.studentCount ?? 0), 0);
-
-  const contextSummary = workspace
-    ? `${workspace.school?.name ?? "本校"} · ${classes.length} 个授课班级（共 ${totalStudents} 名学生）· ${pendingAssignments.length} 份进行中作业`
-    : "教师教学书桌总览";
 
   return (
     <div className="flex flex-col gap-6">
@@ -500,42 +492,6 @@ export function TeacherOverviewView({
           </Paper>
         </div>
       </div>
-
-      {/* 嵌入式上下文 AI 条 */}
-      <InlineContextualAgentBar
-        role="teacher"
-        sectionLabel="教学书桌总览"
-        activeTab="overview"
-        classId={activeClass?.id ?? null}
-        classNameLabel={activeClass?.className}
-        userId={workspace?.currentUser?.id ?? null}
-        entities={
-          activeClass
-            ? [
-                {
-                  type: "class",
-                  id: activeClass.id,
-                  label: activeClass.className,
-                  ...(activeClass.subject ? { sublabel: activeClass.subject } : {}),
-                },
-              ]
-            : []
-        }
-        contextSummary={contextSummary}
-        quickPrompts={[
-          "根据本周作业和出勤情况，帮我列出今天最优先处理的 3 件教务事项",
-          "帮我给九年级一班起草一条温馨的周末复习与作业提交提醒",
-          "针对当前授课班级，建议一个 5 分钟课堂导入破冰活动",
-        ]}
-        onCardAction={(card, action) =>
-          handleTeacherAgentCardAction(card, action, onNavigateTab, onOpenGradingForAssignment)
-        }
-        onActionUpdated={(action) => {
-          if (shouldRefreshOnAgentActionUpdate(action)) {
-            onRefreshWorkspace?.();
-          }
-        }}
-      />
     </div>
   );
 }

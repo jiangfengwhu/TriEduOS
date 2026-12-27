@@ -56,7 +56,7 @@ import { AppShell, type ShellCommandGroup, type ShellNavItem } from "@/features/
 import {
   AGENT_WORKSPACE_ACTION_EVENT,
   type AgentWorkspaceActionEventDetail,
-} from "@/features/agent/InlineContextualAgentBar";
+} from "@/features/agent/GlobalAssistantContext";
 
 const AuthScreen = lazy(() =>
   import("@/features/auth/AuthScreen").then((m) => ({ default: m.AuthScreen })),

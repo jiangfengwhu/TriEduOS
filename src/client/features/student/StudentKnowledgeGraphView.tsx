@@ -13,7 +13,6 @@ import type {
   StudentProgressResponse,
 } from "@shared/types";
 import { fetchStudentKnowledgeGraph, fetchStudentProgress } from "@/api";
-import { InlineContextualAgentBar } from "@/features/agent/InlineContextualAgentBar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -51,9 +50,7 @@ import { Stamp } from "@/components/ui/stamp";
 import { StickyNote, StickyNoteContent, StickyNoteTitle } from "@/components/ui/sticky-note";
 import { Tally } from "@/components/ui/tally";
 import {
-  handleStudentAgentCardAction,
   masteryBandLabel,
-  shouldRefreshOnStudentActionUpdate,
   StudentSectionSkeleton,
   type StudentTabId,
   type TutorLaunchContext,
@@ -84,13 +81,8 @@ const SUBJECT_CHART_CONFIG: ChartConfig = {
 };
 
 export function StudentKnowledgeGraphView({
-  userId = null,
-  studentId = null,
-  studentName = null,
   onNavigateMistakes,
   onLaunchTutor,
-  onNavigateTab,
-  onRefreshHub,
 }: StudentKnowledgeGraphViewProps) {
   const [loading, setLoading] = useState(true);
   const [subject, setSubject] = useState<string>("all");
@@ -410,45 +402,6 @@ export function StudentKnowledgeGraphView({
           </StickyNote>
         </div>
       </div>
-
-      <InlineContextualAgentBar
-        role="student"
-        sectionLabel="知识图谱与成长档案"
-        activeTab="knowledge-graph"
-        userId={userId}
-        studentId={studentId ?? userId}
-        studentName={studentName}
-        entities={
-          selectedNode
-            ? [
-                {
-                  type: "knowledge_node",
-                  id: selectedNode.id,
-                  label: selectedNode.nameZh,
-                  sublabel: selectedNode.subjectZh,
-                },
-              ]
-            : groupedNodes.weak[0]
-              ? [
-                  {
-                    type: "knowledge_node",
-                    id: groupedNodes.weak[0].id,
-                    label: groupedNodes.weak[0].nameZh,
-                    sublabel: groupedNodes.weak[0].subjectZh,
-                  },
-                ]
-              : []
-        }
-        contextSummary={`共 ${summary.totalNodes} 个知识节点，已掌握 ${summary.mastered} 个，待加强 ${summary.weak} 个`}
-        defaultExpanded={false}
-        onCardAction={(card, action) => handleStudentAgentCardAction(card, action, onNavigateTab)}
-        onActionUpdated={(action) => {
-          if (shouldRefreshOnStudentActionUpdate(action)) {
-            void loadData(subject);
-            onRefreshHub?.();
-          }
-        }}
-      />
 
       {/* 右侧活页知识点详情抽屉 */}
       <Sheet

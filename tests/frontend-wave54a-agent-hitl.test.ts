@@ -11,7 +11,7 @@ import {
   extractChangedHitlEditedParams,
   formatHitlExpiryCountdown,
 } from "../src/client/features/agent/AgentHitlActionCard";
-import { shouldBlockPersistentAgentFallback } from "../src/client/features/agent/InlineContextualAgentBar";
+import { shouldBlockPersistentAgentFallback } from "../src/client/features/agent/GlobalPersonalAssistant";
 import {
   AGENT_WORKSPACE_REFRESH_EVENT,
   type AgentWorkspaceRefreshDetail,
@@ -246,7 +246,7 @@ describe("Wave 54A：前后端流式生命周期加固与 HITL 审批卡片原�
     });
   });
 
-  describe("2. InlineContextualAgentBar 错误边界、停止联动、续跑与卸载清理契约", () => {
+  describe("2. GlobalPersonalAssistant 错误边界、停止联动、续跑与卸载清理契约", () => {
     it("shouldBlockPersistentAgentFallback 严格拦截 EXAM_LOCKED、429、409、500+ 及已产出部分内容的任务", () => {
       expect(
         shouldBlockPersistentAgentFallback({ code: "EXAM_IN_PROGRESS_AI_LOCKED", status: 403 }),
@@ -263,8 +263,8 @@ describe("Wave 54A：前后端流式生命周期加固与 HITL 审批卡片原�
       expect(shouldBlockPersistentAgentFallback({ status: 404, message: "Not Found" }, false)).toBe(false);
     });
 
-    it("InlineContextualAgentBar 绑定 cancelAgentRunApi、onSnapshot、跨轮重置与 HITL 自动续跑", () => {
-      const src = readClient("features/agent/InlineContextualAgentBar.tsx");
+    it("GlobalPersonalAssistant 绑定 cancelAgentRunApi、onSnapshot、跨轮重置与 HITL 自动续跑", () => {
+      const src = readClient("features/agent/GlobalPersonalAssistant.tsx");
       expect(src).toContain("cancelAgentRunApi");
       expect(src).toContain("activeRunIdRef");
       expect(src).toContain("onSnapshot:");

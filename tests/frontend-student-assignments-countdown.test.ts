@@ -100,9 +100,6 @@ vi.mock("@/components/ui/stamp", () => ({
     ),
 }));
 
-vi.mock("@/features/agent/InlineContextualAgentBar", () => ({
-  InlineContextualAgentBar: passthrough("div"),
-}));
 vi.mock("@/components/ui/alert", () => ({
   Alert: passthrough("div"),
   AlertDescription: passthrough("div"),

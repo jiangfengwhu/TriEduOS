@@ -20,7 +20,6 @@ import type {
   WorkspaceDashboardResponse,
 } from "@shared/types";
 import { acknowledgeAnnouncement } from "@/api";
-import { InlineContextualAgentBar } from "@/features/agent/InlineContextualAgentBar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
@@ -46,9 +45,7 @@ import {
 import { Tally } from "@/components/ui/tally";
 import {
   formatShortDate,
-  handleStudentAgentCardAction,
   masteryBandLabel,
-  shouldRefreshOnStudentActionUpdate,
   useStudentSandboxWriteGuard,
   type StudentTabId,
   type TutorLaunchContext,
@@ -269,8 +266,6 @@ export function StudentOverviewView({
     dailyGoal && dailyGoal.total > 0
       ? Math.min(100, Math.round((dailyGoal.completed / dailyGoal.total) * 100))
       : 0;
-
-  const contextSummary = `${schoolName} · ${className} · 待完成作业 ${pendingAssignments.length} 项 · 今日待复习错题 ${dueMistakesCount} 道`;
 
   const handleAcknowledge = async (announcementId: string) => {
     if (!guardWrite("确认已读班级公告")) return;
@@ -822,38 +817,6 @@ export function StudentOverviewView({
           </Paper>
         </div>
       </div>
-
-      {/* 5. 嵌入式上下文 AI 条 */}
-      <InlineContextualAgentBar
-        role="student"
-        sectionLabel="学生自习本"
-        activeTab="overview"
-        userId={workspace?.currentUser?.id ?? null}
-        studentId={workspace?.currentUser?.id ?? null}
-        studentName={studentName}
-        classId={hub?.enrolledClasses?.[0]?.id ?? workspace?.currentUser?.classId ?? null}
-        classNameLabel={className}
-        entities={[
-          ...(pendingAssignments[0]
-            ? [
-                {
-                  type: "assignment" as const,
-                  id: pendingAssignments[0].id,
-                  label: pendingAssignments[0].titleZh,
-                },
-              ]
-            : []),
-        ]}
-        contextSummary={contextSummary}
-        onCardAction={(card, action) =>
-          handleStudentAgentCardAction(card, action, onNavigateTab, onOpenAssignment)
-        }
-        onActionUpdated={(action) => {
-          if (shouldRefreshOnStudentActionUpdate(action)) {
-            onRefreshHub?.();
-          }
-        }}
-      />
     </div>
   );
 }

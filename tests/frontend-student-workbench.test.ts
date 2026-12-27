@@ -57,18 +57,29 @@ describe("学生端工作台（StudentWorkbench）7 大核心场景", () => {
     expect(textbooksSrc).toContain('data-student-view="textbook-reader"');
   });
 
-  it("学生端核心学习视图挂载嵌入式 InlineContextualAgentBar 且共享守卫拦截只读沙盒写操作", () => {
-    const inlineViews = [
+  it("学生端学习视图已移除页底 InlineContextualAgentBar，保留苏格拉底助教与教材页边伴学，并接入全局个人助手上下文与考试锁定", () => {
+    const studentViews = [
       "features/student/StudentOverviewView.tsx",
       "features/student/StudentAssignmentsView.tsx",
       "features/student/StudentMistakesView.tsx",
       "features/student/StudentKnowledgeGraphView.tsx",
     ];
-    for (const file of inlineViews) {
+    for (const file of studentViews) {
       const src = readClient(file);
-      expect(src, `${file} 未挂载 InlineContextualAgentBar`).toContain("<InlineContextualAgentBar");
-      expect(src).toContain('role="student"');
+      expect(src, `${file} 不应残留 InlineContextualAgentBar`).not.toContain("<InlineContextualAgentBar");
+      expect(src, `${file} 不应残留 data-inline-contextual-ai`).not.toContain("data-inline-contextual-ai");
     }
+
+    const wbSrc = readClient("features/workspaces/StudentWorkbench.tsx");
+    expect(wbSrc).toContain("useRegisterAssistantContext");
+    expect(wbSrc).toContain("handleStudentAgentCardAction");
+
+    const assignmentsSrc = readClient("features/student/StudentAssignmentsView.tsx");
+    expect(assignmentsSrc).toContain("useRegisterAssistantContext");
+    expect(assignmentsSrc).toContain("isExamLocked");
+
+    const textbooksSrc = readClient("features/student/StudentTextbooksView.tsx");
+    expect(textbooksSrc).toContain("InlineReadingCompanionOverlay");
 
     const sharedSrc = readClient("features/student/shared.tsx");
     expect(sharedSrc).toContain("useIsSandbox");

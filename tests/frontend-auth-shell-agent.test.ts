@@ -50,6 +50,7 @@ describe("新版认证页（AuthScreen）、全局外壳（AppShell）与嵌入�
       "data-testid={`nav-item-${role}-${item.id}`}",
       'data-testid="app-shell-account-menu"',
       'data-testid="app-shell-header"',
+      'data-testid="app-shell-assistant-trigger"',
       'data-testid="app-shell-command-trigger"',
       'data-testid="app-shell-theme-toggle"',
       'data-testid="app-shell-main"',
@@ -58,11 +59,14 @@ describe("新版认证页（AuthScreen）、全局外壳（AppShell）与嵌入�
       expect(src, `AppShell 缺少语义标识: ${id}`).toContain(id);
     }
 
-    // 排版密度、快捷键、只读沙盒横幅、全局个人 AI 弹窗与事件监听
+    // 排版密度、快捷键（⌘K / ⌘J）、只读沙盒横幅、全局个人助手、全局个人 AI 弹窗与事件监听
     expect(src).toContain('value: "calm"');
     expect(src).toContain('value: "default"');
     expect(src).toContain('value: "compact"');
     expect(src).toContain("CommandDialog");
+    expect(src).toContain("GlobalAssistantProvider");
+    expect(src).toContain("GlobalPersonalAssistant");
+    expect(src).toContain("⌘J");
     expect(src).toContain("PersonalAISettingsDialog");
     expect(src).toContain("OPEN_AI_SETTINGS_EVENT");
     expect(src).toContain("SANDBOX_READ_ONLY");
@@ -85,21 +89,23 @@ describe("新版认证页（AuthScreen）、全局外壳（AppShell）与嵌入�
     expect(src).toContain("custom");
   });
 
-  it("InlineContextualAgentBar、AgentGenUICards、AgentHitlActionCard 与 AgentExecutionTrace 协同完整", () => {
-    const barSrc = readFeature("agent/InlineContextualAgentBar.tsx");
+  it("GlobalPersonalAssistant、AgentGenUICards、AgentHitlActionCard 与 AgentExecutionTrace 协同完整", () => {
+    const assistantSrc = readFeature("agent/GlobalPersonalAssistant.tsx");
     const cardsSrc = readFeature("agent/AgentGenUICards.tsx");
     const hitlSrc = readFeature("agent/AgentHitlActionCard.tsx");
     const traceSrc = readFeature("agent/AgentExecutionTrace.tsx");
 
-    expect(barSrc).toContain('data-inline-contextual-ai="true"');
-    expect(barSrc).toContain("SANDBOX_READ_ONLY");
-    expect(barSrc).toContain("createAgentRunApi");
-    expect(barSrc).toContain("streamAgentRunEventsApi");
-    expect(barSrc).toContain("streamContextualAIChat");
-    expect(barSrc).toContain("AgentExecutionTrace");
-    expect(barSrc).toContain("AgentGenUICards");
-    expect(barSrc).toContain("AgentHitlActionCard");
-    expect(barSrc).toContain("PromptInput");
+    expect(assistantSrc).toContain('data-testid="global-personal-assistant"');
+    expect(assistantSrc).toContain('data-testid="global-assistant-context-capsule"');
+    expect(assistantSrc).not.toContain('data-inline-contextual-ai="true"');
+    expect(assistantSrc).toContain("SANDBOX_READ_ONLY");
+    expect(assistantSrc).toContain("createAgentRunApi");
+    expect(assistantSrc).toContain("streamAgentRunEventsApi");
+    expect(assistantSrc).toContain("streamContextualAIChat");
+    expect(assistantSrc).toContain("AgentExecutionTrace");
+    expect(assistantSrc).toContain("AgentGenUICards");
+    expect(assistantSrc).toContain("AgentHitlActionCard");
+    expect(assistantSrc).toContain("PromptInput");
 
     expect(cardsSrc).toContain('data-agent-genui-cards="true"');
     expect(cardsSrc).toContain("StickyNote");

@@ -127,6 +127,8 @@ describe("Wave 56B：下线空转功能开关抽屉、精简全局壳层并统�
         expect(html).not.toContain("功能开关");
         expect(html).not.toContain("书桌偏好");
         expect(html).toContain('aria-label="刷新工作台数据"');
+        // 全三端顶栏均常驻全局个人助手入口（⌘J）
+        expect(html).toContain('data-testid="app-shell-assistant-trigger"');
       }
 
       // 教师与管理员可见顶栏高频入口
@@ -204,7 +206,7 @@ describe("Wave 56B：下线空转功能开关抽屉、精简全局壳层并统�
     it("全前端仅保留单一 PersonalAISettingsDialog：StudentSettingsDialog、助教条内联表单与教师独立表单均已移除或收口", () => {
       const studentSharedSrc = readClient("features/student/shared.tsx");
       const studentWbSrc = readClient("features/workspaces/StudentWorkbench.tsx");
-      const agentBarSrc = readClient("features/agent/InlineContextualAgentBar.tsx");
+      const agentBarSrc = readClient("features/agent/GlobalPersonalAssistant.tsx");
       const teacherSysSrc = readClient("features/teacher/TeacherSystemSettingsView.tsx");
 
       // 学生端：移除重复弹窗，统一调用 openAISettingsModal("personal")
