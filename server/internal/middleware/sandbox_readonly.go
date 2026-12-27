@@ -10,8 +10,9 @@ import (
 
 // SandboxReadOnlyMiddleware strictly blocks all mutating HTTP requests and AI quota-consuming
 // write endpoints for read-only sandbox tour sessions (user.IsSandbox == true).
-// Only safe read methods (GET, HEAD, OPTIONS) and explicit sandbox session lifecycle endpoints
-// (/api/auth/logout, /api/auth/sandbox-tour) are permitted.
+// Only safe read methods (GET, HEAD, OPTIONS) and explicit sandbox session lifecycle /
+// authentication upgrade endpoints (/api/auth/logout, /api/auth/sandbox-tour, /api/auth/login,
+// /api/auth/register, /api/auth/accounts/switch, /api/auth/demo) are permitted.
 func SandboxReadOnlyMiddleware(authenticator *auth.Authenticator) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if c == nil || c.Request == nil {
@@ -24,8 +25,13 @@ func SandboxReadOnlyMiddleware(authenticator *auth.Authenticator) gin.HandlerFun
 			return
 		}
 
-		path := c.Request.URL.Path
-		if path == "/api/auth/logout" || path == "/api/auth/sandbox-tour" {
+		switch c.Request.URL.Path {
+		case "/api/auth/logout",
+			"/api/auth/sandbox-tour",
+			"/api/auth/login",
+			"/api/auth/register",
+			"/api/auth/accounts/switch",
+			"/api/auth/demo":
 			c.Next()
 			return
 		}

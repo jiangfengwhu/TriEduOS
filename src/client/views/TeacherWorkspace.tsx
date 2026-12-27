@@ -18,6 +18,7 @@ import {
   KeyRound,
   Link2,
   Loader2,
+  Lock,
   Maximize2,
   Minimize2,
   Pencil,
@@ -132,6 +133,8 @@ const AdminErrorDiagnosticsPanel = lazy(loadAdminErrorDiagnosticsPanel);
 const AdminAIGovernancePanel = lazy(loadAdminAIGovernancePanel);
 const RecycleBinPanel = lazy(loadRecycleBinPanel);
 import { useI18n } from "../i18n/context";
+import { useIsSandbox } from "../context/SandboxContext";
+import { SandboxWriteGuard } from "../components/SandboxWriteGuard";
 import {
   batchGenerateClassParentLinks,
   createClass,
@@ -201,6 +204,7 @@ export function TeacherWorkspace({
   onConsumeNotificationFocus,
 }: TeacherWorkspaceProps) {
   const { locale, t, pick } = useI18n();
+  const isSandbox = useIsSandbox();
   const isAdmin = authUserRole === "admin" || dashboard.currentUser.role === "admin";
   const featureFlags = useFeatureFlags(
     resolveEffectiveFeatureRole("teacher", authUserRole ?? dashboard.currentUser.role),
@@ -1232,14 +1236,27 @@ export function TeacherWorkspace({
                   {overviewStatsExpanded ? t.teacher.collapseStatsBtn : t.teacher.expandStatsBtn}
                 </span>
               </button>
-              <button
-                type="button"
-                onClick={handleQuickNewAssignment}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-white/25 bg-[var(--surface-card)] px-3.5 py-1.5 text-xs font-semibold text-[var(--ink-primary)] shadow-2xs transition hover:bg-[var(--surface-hover)]"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                <span>{t.teacher.quickNewAssignmentBtn}</span>
-              </button>
+              <SandboxWriteGuard hint={t.auth.sandboxReadOnlyCreateAssignmentHint}>
+                <button
+                  type="button"
+                  data-testid="teacher-hero-new-assignment-btn"
+                  disabled={isSandbox}
+                  aria-disabled={isSandbox || undefined}
+                  onClick={handleQuickNewAssignment}
+                  className={
+                    isSandbox
+                      ? "pointer-events-none inline-flex items-center gap-1.5 rounded-xl border border-white/20 bg-white/15 px-3.5 py-1.5 text-xs font-semibold text-white/65 select-none"
+                      : "inline-flex items-center gap-1.5 rounded-xl border border-white/25 bg-[var(--surface-card)] px-3.5 py-1.5 text-xs font-semibold text-[var(--ink-primary)] shadow-2xs transition hover:bg-[var(--surface-hover)]"
+                  }
+                >
+                  {isSandbox ? (
+                    <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                  ) : (
+                    <Plus className="h-3.5 w-3.5" />
+                  )}
+                  <span>{isSandbox ? `+ ${t.teacher.quickNewAssignmentBtn}` : t.teacher.quickNewAssignmentBtn}</span>
+                </button>
+              </SandboxWriteGuard>
             </div>
           </div>
           {overviewStatsExpanded ? (

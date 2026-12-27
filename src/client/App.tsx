@@ -16,6 +16,7 @@ import { ErrorBoundary } from "./components/ui/ErrorBoundary";
 import { InlineErrorAlert } from "./components/ui/InlineErrorAlert";
 import { ContentFadeIn, WorkspaceSkeleton } from "./components/ui/Skeleton";
 import { SonnerToaster } from "./components/ui/SonnerToaster";
+import { SandboxProvider } from "./context/SandboxContext";
 import { useNetworkStatus } from "./hooks/useNetworkStatus";
 import { I18nProvider, useI18n } from "./i18n/context";
 import {
@@ -45,6 +46,7 @@ import {
   logoutAllAccounts,
   removeSavedAccount,
   setUnauthorizedHandler,
+  startSandboxTour,
   switchSavedAccount,
 } from "./lib/api";
 import {
@@ -911,7 +913,9 @@ function TriEduOSAppInner() {
   async function handleSwitchDemoRole(nextRole: WorkspaceRole) {
     setError(null);
     try {
-      const res = await loginDemoAccount(nextRole);
+      const res = authUser?.isSandbox
+        ? await startSandboxTour(nextRole)
+        : await loginDemoAccount(nextRole);
       handleAuthenticated(res.user, { resetUrl: true });
     } catch (err) {
       setError(getLocalizedErrorInfo(err, t, t.common.actionFailed));
@@ -1210,6 +1214,7 @@ function TriEduOSAppInner() {
     authUser,
     role,
     onSwitchDemoRole: (nextRole: WorkspaceRole) => void handleSwitchDemoRole(nextRole),
+    onUpgradeFromSandbox: () => void handleSignOut(),
     onSignOut: () => void handleSignOut(),
     onSignOutAll: () => void handleSignOutAll(),
     savedAccounts,
@@ -1533,33 +1538,38 @@ function TriEduOSAppInner() {
         </div>
       }
     >
-      <LazyGlobalAgentProvider
-        authUser={authUser}
-        role={role}
-        activeTab={activeTab}
-        selectedChildId={selectedChildId}
-        aiSettings={aiSettings}
-        onChangeTab={handleChangeTab}
-        onSelectChild={(studentId) => setSelectedChildId(studentId)}
-        onOpenAISettings={() => handleOpenAIModal("school")}
+      <SandboxProvider
+        isSandbox={Boolean(authUser.isSandbox)}
+        onUpgradeToAuth={() => void handleSignOut()}
       >
-        {networkBanner}
-        {role === "parent" ? (
-          <LazyParentWorkbenchShell
-            {...shellSharedProps}
-            onSelectChild={(studentId) => setSelectedChildId(studentId)}
-            unreadByChild={unreadByChild}
-            onRequestBindChild={() => setParentDrawerAction({ type: "bind", seq: Date.now() })}
-            onRequestManageChildren={() =>
-              setParentDrawerAction({ type: "manage", seq: Date.now() })
-            }
-          >
-            {workspaceBody}
-          </LazyParentWorkbenchShell>
-        ) : (
-          <LazyAppShell {...shellSharedProps}>{workspaceBody}</LazyAppShell>
-        )}
-      </LazyGlobalAgentProvider>
+        <LazyGlobalAgentProvider
+          authUser={authUser}
+          role={role}
+          activeTab={activeTab}
+          selectedChildId={selectedChildId}
+          aiSettings={aiSettings}
+          onChangeTab={handleChangeTab}
+          onSelectChild={(studentId) => setSelectedChildId(studentId)}
+          onOpenAISettings={() => handleOpenAIModal("school")}
+        >
+          {networkBanner}
+          {role === "parent" ? (
+            <LazyParentWorkbenchShell
+              {...shellSharedProps}
+              onSelectChild={(studentId) => setSelectedChildId(studentId)}
+              unreadByChild={unreadByChild}
+              onRequestBindChild={() => setParentDrawerAction({ type: "bind", seq: Date.now() })}
+              onRequestManageChildren={() =>
+                setParentDrawerAction({ type: "manage", seq: Date.now() })
+              }
+            >
+              {workspaceBody}
+            </LazyParentWorkbenchShell>
+          ) : (
+            <LazyAppShell {...shellSharedProps}>{workspaceBody}</LazyAppShell>
+          )}
+        </LazyGlobalAgentProvider>
+      </SandboxProvider>
     </Suspense>
   );
 }

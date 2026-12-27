@@ -48,6 +48,7 @@ import type { GlobalSearchItem } from "../lib/search-api";
 import { useTheme, type AppearanceTheme } from "../theme/context";
 import { AccountSwitcherSection } from "./AccountSwitcherSection";
 import { NotificationCenterPopover } from "./NotificationCenterPopover";
+import { SandboxReadOnlyBanner } from "./SandboxReadOnlyBanner";
 import { Avatar, AvatarFallback } from "./ui/Avatar";
 import { Badge } from "./ui/Badge";
 import { Separator } from "./ui/Separator";
@@ -73,6 +74,7 @@ interface AppShellProps {
   authUser: AuthUser;
   role: WorkspaceRole;
   onSwitchDemoRole: (role: WorkspaceRole) => void;
+  onUpgradeFromSandbox?: () => void;
   onSignOut: () => void;
   onSignOutAll?: () => void;
   savedAccounts?: SavedAccountItem[];
@@ -109,6 +111,7 @@ export function AppShell({
   authUser,
   role,
   onSwitchDemoRole,
+  onUpgradeFromSandbox,
   onSignOut,
   onSignOutAll,
   savedAccounts = [],
@@ -592,11 +595,19 @@ export function AppShell({
               <p className="truncate text-sm font-semibold tracking-tight text-[var(--ink-primary)]">
                 {displayName}
               </p>
-              {authUser.isDemo && (
+              {authUser.isSandbox ? (
+                <Badge
+                  variant="warning"
+                  data-testid="sidebar-sandbox-badge"
+                  className="shrink-0 text-xs"
+                >
+                  {t.auth.sandboxBadge}
+                </Badge>
+              ) : authUser.isDemo ? (
                 <Badge variant="warning" className="shrink-0 text-xs">
                   {t.auth.demoBadge}
                 </Badge>
-              )}
+              ) : null}
             </div>
             <p className="truncate text-xs text-[var(--ink-muted)]">
               {dashboard?.currentUser.className
@@ -850,8 +861,8 @@ export function AppShell({
             </div>
           </div>
 
-          {/* Demo Persona Switcher (shown in Demo Mode) or Active Role Pill */}
-          {authUser.isDemo ? (
+          {/* Demo / Sandbox Persona Switcher or Active Role Pill */}
+          {authUser.isDemo || authUser.isSandbox ? (
             <div
               className="hidden shrink-0 items-center rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-1 md:flex"
               role="tablist"
@@ -1236,8 +1247,8 @@ export function AppShell({
           </div>
         </div>
 
-        {/* Mobile Demo Persona Switcher */}
-        {authUser.isDemo && (
+        {/* Mobile Demo / Sandbox Persona Switcher */}
+        {(authUser.isDemo || authUser.isSandbox) && (
           <div
             role="tablist"
             aria-label={t.roles.switchWorkspace}
@@ -1263,6 +1274,15 @@ export function AppShell({
           </div>
         )}
       </header>
+
+      {/* Global Read-Only Sandbox Banner */}
+      {authUser.isSandbox && (
+        <SandboxReadOnlyBanner
+          role={role}
+          onSwitchRole={onSwitchDemoRole}
+          onUpgradeToAuth={onUpgradeFromSandbox ?? onSignOut}
+        />
+      )}
 
       {/* Mobile Overlay Backdrop */}
       {mobileMenuOpen && (
