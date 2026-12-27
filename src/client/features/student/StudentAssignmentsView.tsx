@@ -247,6 +247,12 @@ export function isStemAssignment(
 
 const DRAFT_AUTOSAVE_DEBOUNCE_MS = 1500;
 
+export function canOpenStudentPrivateComments(
+  assignment: Pick<StudentAssignmentDetail, "submissionId" | "submissionStatus">,
+): boolean {
+  return Boolean(assignment.submissionId && assignment.submissionStatus !== "pending");
+}
+
 function getStatusStamp(asg: StudentAssignmentDetail): {
   text: string;
   labelZh: string;
@@ -990,6 +996,7 @@ export function StudentAssignmentsView({
             data-testid="student-assignment-comments-section"
           >
             <ClassCommentThread
+              key={`assignment-${activeAssignment.id}`}
               targetType="assignment"
               targetId={activeAssignment.id}
               variant="student"
@@ -1000,8 +1007,9 @@ export function StudentAssignmentsView({
               guardWrite={guardWrite}
               testIdPrefix="student-asg-public-comments"
             />
-            {activeAssignment.submissionId ? (
+            {canOpenStudentPrivateComments(activeAssignment) && activeAssignment.submissionId ? (
               <ClassCommentThread
+                key={`submission-${activeAssignment.submissionId}`}
                 targetType="submission"
                 targetId={activeAssignment.submissionId}
                 variant="student"

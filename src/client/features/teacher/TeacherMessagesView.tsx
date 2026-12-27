@@ -276,6 +276,7 @@ export function TeacherMessagesView({
     setEditingAnn(null);
     setAnnTitle("");
     setAnnBody("");
+    setAnnAllowComments(true);
     setAnnDialogOpen(true);
   };
 
@@ -660,6 +661,7 @@ export function TeacherMessagesView({
                     </p>
                     <div className="mt-3">
                       <ClassCommentThread
+                        key={`announcement-${ann.id}`}
                         targetType="announcement"
                         targetId={ann.id}
                         variant="teacher"
@@ -689,6 +691,7 @@ export function TeacherMessagesView({
         <TabsContent value="class-qa" className="mt-4">
           {activeClass ? (
             <ClassCommentThread
+              key={`class_qa-${activeClass.id}`}
               targetType="class_qa"
               targetId={activeClass.id}
               variant="teacher"

@@ -148,6 +148,13 @@ export function ClassCommentThread({
     setAllowComments(initialAllowComments);
   }, [initialAllowComments]);
 
+  useEffect(() => {
+    setDraft("");
+    setReplyTo(null);
+    setComments([]);
+    setLoadedOnce(false);
+  }, [targetId, targetType]);
+
   const loadComments = useCallback(async () => {
     if (!targetId) return;
     setLoading(true);
