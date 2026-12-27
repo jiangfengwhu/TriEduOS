@@ -2,6 +2,7 @@ import { useCallback, useState } from "react";
 import { HeartHandshake, Link2, Lock, Sparkles, UserPlus } from "lucide-react";
 import { redeemParentLinkCode } from "@/api";
 import { useIsSandbox } from "@/core";
+import { InlineContextualAgentBar } from "@/features/agent/InlineContextualAgentBar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
@@ -230,15 +231,27 @@ export interface ParentUnlinkedGuideProps {
   parentName: string;
   schoolName: string;
   onOpenLinkDialog: () => void;
+  activeTab?: ParentTabId;
 }
+
+export const PARENT_COLD_START_QUICK_PROMPTS = [
+  "如何向班主任或孩子获取亲子关联码并完成绑定？",
+  "绑定孩子前，家长伴学手账可以如何帮我建立低焦虑家庭对话？",
+  "帮我起草一条向班主任咨询亲子关联码的礼貌家校沟通留言",
+];
 
 export function ParentUnlinkedGuide({
   parentName,
   schoolName,
   onOpenLinkDialog,
+  activeTab = "overview",
 }: ParentUnlinkedGuideProps) {
   return (
-    <div className="flex flex-col gap-6" data-parent-unlinked-guide="true">
+    <div
+      className="flex flex-col gap-6"
+      data-parent-unlinked-guide="true"
+      data-parent-view={activeTab}
+    >
       <Paper stock="paper" rules="ruled" seed="parent-unlinked-hero" className="p-6 sm:p-8">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-2">
@@ -272,7 +285,7 @@ export function ParentUnlinkedGuide({
         </div>
 
         <div className="mt-6 flex flex-wrap items-center gap-4">
-          <Button type="button" onClick={onOpenLinkDialog}>
+          <Button type="button" data-testid="parent-unlinked-open-link-btn" onClick={onOpenLinkDialog}>
             <UserPlus className="size-4" />
             <span>输入关联码绑定孩子</span>
           </Button>
@@ -281,6 +294,15 @@ export function ParentUnlinkedGuide({
           </Callout>
         </div>
       </Paper>
+
+      {/* 未绑定孩子冷启动态下依然挂载嵌入式上下文 AI 助教条 */}
+      <InlineContextualAgentBar
+        role="parent"
+        sectionLabel="家校伴学冷启动向导"
+        contextSummary={`${schoolName} · ${parentName}（尚未关联孩子账号，可先咨询亲子绑定方式、温暖伴学指南或家校沟通话术）`}
+        quickPrompts={PARENT_COLD_START_QUICK_PROMPTS}
+        usePersistentAgent
+      />
 
       {/* 周报预览示例卡 */}
       <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
