@@ -22,7 +22,12 @@ import {
   reconcileStreamingDraft,
 } from "../src/client/lib/agent-store";
 import { createDefaultAISettings } from "../src/client/lib/ai-settings";
-import { streamAgentRunEventsApi } from "../src/client/lib/api";
+import {
+  ApiError,
+  setUnauthorizedHandler,
+  streamAIChat,
+  streamAgentRunEventsApi,
+} from "../src/client/lib/api";
 import { createKeyedDeltaBatcher } from "../src/client/lib/rafBatcher";
 import type {
   AgentContextPayload,
@@ -608,5 +613,105 @@ describe("streamAgentRunEventsApi SSE CRLF framing and UTF-8 tail decoding", () 
     expect(steps).toHaveLength(1);
     expect(steps[0].payload?.delta).toBe("中文边界测试");
     expect(result.lastSeq).toBe(2);
+  });
+});
+
+describe("streamSSEPost (streamAIChat) CRLF framing, UTF-8 tail decoding, and error pipeline", () => {
+  afterEach(() => {
+    setUnauthorizedHandler(null);
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("parses CRLF frames and flushes trailing multi-byte UTF-8 Chinese characters cleanly", async () => {
+    const encoder = new TextEncoder();
+    const frame1 = `event: delta\r\ndata: ${JSON.stringify({ delta: "你好，世界！" })}\r\n\r\n`;
+    const frame2 = `event: delta\r\ndata: ${JSON.stringify({ delta: "分段流式输出" })}\r\n\r\n`;
+    // Trailing done frame without trailing \r\n\r\n ending with multi-byte Chinese characters
+    const frame3 = `event: done\r\ndata: ${JSON.stringify({
+      reply: "你好，世界！分段流式输出末尾汉字完整解码",
+      provider: "openai",
+      model: "gpt-4o-mini",
+    })}`;
+
+    const fullBytes = encoder.encode(frame1 + frame2 + frame3);
+    const frame1Len = encoder.encode(frame1).length;
+    const chineseIdx = fullBytes.indexOf(encoder.encode("世")[0]);
+    expect(chineseIdx).toBeGreaterThan(0);
+
+    const chunks = [
+      fullBytes.slice(0, chineseIdx + 1), // splits 3-byte UTF-8 '世' after 1st byte
+      fullBytes.slice(chineseIdx + 1, frame1Len - 1), // splits \r\n\r | \n
+      fullBytes.slice(frame1Len - 1, fullBytes.length - 2), // splits last 2 bytes of trailing frame
+      fullBytes.slice(fullBytes.length - 2),
+    ];
+
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of chunks) {
+          controller.enqueue(chunk);
+        }
+        controller.close();
+      },
+    });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        return new Response(stream, {
+          status: 200,
+          headers: { "content-type": "text/event-stream; charset=utf-8" },
+        });
+      }),
+    );
+
+    const deltas: string[] = [];
+    const res = await streamAIChat(
+      {
+        messages: [{ role: "user", content: "测试流式输出" }],
+      },
+      {
+        onDelta: (delta) => deltas.push(delta),
+      },
+    );
+
+    expect(deltas).toEqual(["你好，世界！", "分段流式输出"]);
+    expect(res.reply).toBe("你好，世界！分段流式输出末尾汉字完整解码");
+  });
+
+  it("throws ApiError with requestId and invokes unauthorizedHandler on 401 in streamSSEPost", async () => {
+    const onUnauthorized = vi.fn();
+    setUnauthorizedHandler(onUnauthorized);
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        return new Response(
+          JSON.stringify({ error: { code: "UNAUTHORIZED", message: "请重新登录" } }),
+          {
+            status: 401,
+            headers: {
+              "Content-Type": "application/json",
+              "X-Request-ID": "req-sse-401",
+            },
+          },
+        );
+      }),
+    );
+
+    await expect(
+      streamAIChat({
+        messages: [{ role: "user", content: "hello" }],
+      }),
+    ).rejects.toSatisfy((err: unknown) => {
+      return (
+        err instanceof ApiError &&
+        err.status === 401 &&
+        err.code === "UNAUTHORIZED" &&
+        err.message === "请重新登录" &&
+        err.requestId === "req-sse-401"
+      );
+    });
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
   });
 });
