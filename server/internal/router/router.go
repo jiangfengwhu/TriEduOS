@@ -311,9 +311,14 @@ func New(deps Dependencies) *gin.Engine {
 	recycleBinHandler := handler.NewRecycleBinHandler(recycleBinSvc, deps.Authenticator, isProd)
 
 	// Phase 3A AI handler
+	aiCustomInstrRepo := repository.NewAICustomInstructionsRepository(deps.DB)
+	aiCustomInstrSvc := service.NewAICustomInstructionsService(aiCustomInstrRepo)
+	aiSvc.SetCustomInstructionsService(aiCustomInstrSvc)
+
 	aiHandler := handler.NewAIHandler(aiSvc, deps.Authenticator, isProd)
 	aiHandler.SetGovernor(aiGovernor)
 	aiHandler.SetSchoolSettingsService(schoolAISvc)
+	aiHandler.SetCustomInstructionsService(aiCustomInstrSvc)
 	aiHandler.SetMeteringStore(aiMeteringStore)
 	aiHandler.SetMeteringService(aiMeteringSvc)
 	aiHandler.SetErrorRecorder(obsSvc)
@@ -323,23 +328,24 @@ func New(deps Dependencies) *gin.Engine {
 	agentRuntime := deps.AgentRuntime
 	if agentRuntime == nil {
 		bundle := &agent.ServiceBundle{
-			Pool:          deps.DB,
-			AuthRepo:      authRepo,
-			ClassRepo:     classRepo,
-			CommRepo:      commRepo,
-			TextbookRepo:  textbookRepo,
-			AuthSvc:       authSvc,
-			ClassSvc:      classSvc,
-			AttendanceSvc:      attSvc,
-			TimetableSvc:       ttSvc,
-			BehaviorSvc:        behaviorSvc,
-			CommSvc:            commSvc,
-			TextbookSvc:   textbookSvc,
-			AssignmentSvc:      asgSvc,
-			MistakeSvc:         mistakeSvc,
-			AISvc:              aiSvc,
-			TeacherWorkflowSvc: twSvc,
-			RecycleBinSvc:      recycleBinSvc,
+			Pool:                  deps.DB,
+			AuthRepo:              authRepo,
+			ClassRepo:             classRepo,
+			CommRepo:              commRepo,
+			TextbookRepo:          textbookRepo,
+			AuthSvc:               authSvc,
+			ClassSvc:              classSvc,
+			AttendanceSvc:         attSvc,
+			TimetableSvc:          ttSvc,
+			BehaviorSvc:           behaviorSvc,
+			CommSvc:               commSvc,
+			TextbookSvc:           textbookSvc,
+			AssignmentSvc:         asgSvc,
+			MistakeSvc:            mistakeSvc,
+			AISvc:                 aiSvc,
+			CustomInstructionsSvc: aiCustomInstrSvc,
+			TeacherWorkflowSvc:    twSvc,
+			RecycleBinSvc:         recycleBinSvc,
 		}
 		agentRuntime = agent.NewRuntimeService(aiRegistry, deps.AgentToolRegistry, bundle)
 	}

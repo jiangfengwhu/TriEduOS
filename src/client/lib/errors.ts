@@ -12,7 +12,15 @@ export interface LocalizedErrorInfo {
 
 export const OPEN_AI_SETTINGS_EVENT = "trieduos:open-ai-settings";
 
-export type AISettingsModalTab = "school" | "personal";
+export type AISettingsModalTab = "school" | "personal" | "instructions";
+
+let pendingAISettingsTab: AISettingsModalTab | null = null;
+
+export function consumePendingAISettingsTab(): AISettingsModalTab | null {
+  const next = pendingAISettingsTab;
+  pendingAISettingsTab = null;
+  return next;
+}
 
 export function isAIDailyQuotaExceededError(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
@@ -24,6 +32,7 @@ export function isAIDailyQuotaExceededError(error: unknown): boolean {
 }
 
 export function openAISettingsModal(tab: AISettingsModalTab = "personal"): void {
+  pendingAISettingsTab = tab;
   if (typeof window === "undefined") return;
   window.dispatchEvent(
     new CustomEvent<{ tab: AISettingsModalTab }>(OPEN_AI_SETTINGS_EVENT, {

@@ -1766,9 +1766,21 @@ func (s *RuntimeService) CreateRun(ctx context.Context, user *auth.AuthUser, in 
 	}
 	timeoutAt := now.Add(time.Duration(timeoutSec) * time.Second)
 
-	historyMessages := make([]ai.Message, 0, 12)
-	if in.AgentContext != nil {
-		authRole, safeAgentCtx := s.prepareSanitizedAgentContext(ctx, user, in.AgentContext)
+	historyMessages := make([]ai.Message, 0, 14)
+	authRole, safeAgentCtx := s.prepareSanitizedAgentContext(ctx, user, in.AgentContext)
+	if s.services != nil && s.services.CustomInstructionsSvc != nil {
+		classIDForInstr := ""
+		if safeAgentCtx != nil {
+			classIDForInstr = safeAgentCtx.ClassID
+		}
+		if instrMsg := s.services.CustomInstructionsSvc.ResolveEffectiveInstructionsBlock(ctx, user, authRole, locale, classIDForInstr); instrMsg != "" {
+			historyMessages = append(historyMessages, ai.Message{
+				Role:    "system",
+				Content: instrMsg,
+			})
+		}
+	}
+	if safeAgentCtx != nil {
 		if ctxContent := service.BuildSanitizedAgentContextMessage(authRole, locale, safeAgentCtx); ctxContent != "" {
 			historyMessages = append(historyMessages, ai.Message{
 				Role:    "system",
