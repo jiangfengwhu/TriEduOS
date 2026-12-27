@@ -28,6 +28,7 @@ import { useTheme, type AppearanceTheme } from "../../theme/context";
 import { EChartsBox } from "../charts/EChartsBox";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
 import { CardListSkeleton, ContentFadeIn } from "../ui/Skeleton";
+import { FolderTab, IndexCard, Paper, Stamp } from "../looseleaf";
 import type { TutorLaunchContext } from "./SocraticTutorPanel";
 
 const KnowledgeGraphPanel = lazy(() => import("./KnowledgeGraphPanel"));
@@ -214,58 +215,52 @@ export function StudentProgressPanel({
   return (
     <div className="space-y-6">
       {/* View Switcher: Analytics vs Knowledge Map & Practice (DAG gated by enableKnowledgeGraphDag) */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--student-soft-border)] bg-[var(--surface-card)] px-4 py-3 shadow-2xs">
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
+      <Paper
+        variant="plain"
+        elevation="slip"
+        className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <FolderTab
             data-testid="student-progress-tab-analytics"
+            active={effectiveTab === "analytics"}
+            icon={<BarChart3 className="h-3.5 w-3.5" />}
             onClick={() => setActiveTab("analytics")}
-            className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
-              effectiveTab === "analytics"
-                ? "bg-[var(--role-primary)] text-white shadow-2xs"
-                : "bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-            }`}
           >
-            <BarChart3 className="h-3.5 w-3.5" />
-            <span>{isEn ? "Analytics & Action Plan" : "学情统计与薄弱点"}</span>
-          </button>
+            {isEn ? "Analytics & Action Plan" : "学情统计与薄弱点"}
+          </FolderTab>
           {featureFlags.enableKnowledgeGraphDag && (
-            <button
-              type="button"
+            <FolderTab
               data-testid="student-progress-tab-knowledge"
+              active={effectiveTab === "knowledge"}
+              icon={<GitBranch className="h-3.5 w-3.5" />}
               onClick={() => setActiveTab("knowledge")}
-              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
-                effectiveTab === "knowledge"
-                  ? "bg-[var(--role-primary)] text-white shadow-2xs"
-                  : "bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-              }`}
             >
-              <GitBranch className="h-3.5 w-3.5" />
-              <span>{isEn ? "Knowledge Map & Practice" : "学习路径图与巩固题库"}</span>
-            </button>
+              {isEn ? "Knowledge Map & Practice" : "学习路径图与巩固题库"}
+            </FolderTab>
           )}
         </div>
 
         {progress.statistics && effectiveTab === "analytics" && (
-          <div className="flex flex-wrap items-center gap-1.5 text-xs font-medium text-[var(--ink-secondary)] tabular-nums">
-            <span className="rounded-lg bg-emerald-50 px-2 py-0.5 text-emerald-800">
+          <div className="flex flex-wrap items-center gap-1.5 text-xs font-medium text-[var(--ll-ink-soft)] tabular-nums">
+            <Stamp tone="green">
               {isEn ? "Median" : "中位数"} {progress.statistics.median}%
-            </span>
-            <span className="rounded-lg bg-[var(--surface-muted)] px-2 py-0.5">
+            </Stamp>
+            <span className="rounded-md border border-[var(--ll-border-subtle)] bg-[var(--ll-paper-2)] px-2 py-0.5">
               {isEn ? "Spread" : "波动幅度"} {progress.statistics.stdDev}
             </span>
-            <span className="rounded-lg bg-[var(--surface-muted)] px-2 py-0.5">
+            <span className="rounded-md border border-[var(--ll-border-subtle)] bg-[var(--ll-paper-2)] px-2 py-0.5">
               {isEn ? "Mid-Range" : "中间分差"} {progress.statistics.iqr}
             </span>
             {progress.scoreTrendStats && (
-              <span
-                className={`rounded-lg px-2 py-0.5 font-semibold ${
+              <Stamp
+                tone={
                   progress.scoreTrendStats.direction === "improving"
-                    ? "bg-emerald-100 text-emerald-800"
+                    ? "green"
                     : progress.scoreTrendStats.direction === "declining"
-                      ? "bg-rose-100 text-rose-700"
-                      : "bg-amber-100 text-amber-800"
-                }`}
+                      ? "red"
+                      : "amber"
+                }
               >
                 {progress.scoreTrendStats.direction === "improving"
                   ? isEn
@@ -278,11 +273,11 @@ export function StudentProgressPanel({
                     : isEn
                       ? "Trend: Stable"
                       : "趋势：保持平稳"}
-              </span>
+              </Stamp>
             )}
           </div>
         )}
-      </div>
+      </Paper>
 
       {featureFlags.enableKnowledgeGraphDag && effectiveTab === "knowledge" ? (
         <Suspense
@@ -304,9 +299,10 @@ export function StudentProgressPanel({
       ) : (
         <>
           {/* Lightweight Top 3 Weak Knowledge Points Action List (Default Daily Retention View) */}
-          <section
+          <IndexCard
+            ribbon="amber"
             data-testid="student-weak-points-top3"
-            className="rounded-2xl border border-[var(--student-soft-border)] bg-[var(--surface-card)] p-5 shadow-2xs"
+            className="p-5"
           >
             <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -454,7 +450,7 @@ export function StudentProgressPanel({
                 })}
               </div>
             )}
-          </section>
+          </IndexCard>
 
           {/* Top KPI Cards (Emerald / Teal / Amber Student Semantic Palette) */}
           <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
