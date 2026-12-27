@@ -117,6 +117,14 @@ export function flattenTextbookChapters(nodes: TextbookChapterNode[]): TextbookC
   return result;
 }
 
+export function hasTextbookPdf(textbook: TextbookSummary | null | undefined): boolean {
+  if (!textbook) return false;
+  if (typeof textbook.hasPdf === "boolean") {
+    return textbook.hasPdf;
+  }
+  return Boolean(textbook.pdfUrl?.trim() || textbook.pdfFilename?.trim());
+}
+
 export function TeacherLessonPrepView({
   classes,
   selectedClassId,
@@ -605,8 +613,21 @@ export function TeacherLessonPrepView({
 
   // Lazily fetch chapter text chunks when a chapter is selected in the reader drawer
   useEffect(() => {
-    if (!libraryOpen || libraryTab !== "textbook" || !activeTextbook || !activeChapter) {
+    if (
+      !libraryOpen ||
+      libraryTab !== "textbook" ||
+      !activeTextbook ||
+      !activeChapter ||
+      (activeChapter.textbookId && activeChapter.textbookId !== activeTextbook.id)
+    ) {
       setChapterChunks([]);
+      setLoadingChapterChunks(false);
+      return;
+    }
+    if (!hasTextbookPdf(activeTextbook)) {
+      textbookDocIdCacheRef.current.set(activeTextbook.id, null);
+      setChapterChunks([]);
+      setLoadingChapterChunks(false);
       return;
     }
     const controller = new AbortController();
@@ -1238,7 +1259,14 @@ export function TeacherLessonPrepView({
 
                           <div className="space-y-2">
                             <p className="font-hand text-xs font-bold text-ink-muted">章节正文内容</p>
-                            {loadingChapterChunks ? (
+                            {!hasTextbookPdf(activeTextbook) ? (
+                              <p
+                                className="text-xs leading-relaxed text-ink-muted"
+                                data-testid="lesson-textbook-no-pdf-hint"
+                              >
+                                该教材暂未配置电子书 PDF，当前仅展示结构化章节大纲、学习目标与核心知识点，可直接点击上方按钮摘录到教案。
+                              </p>
+                            ) : loadingChapterChunks ? (
                               <p className="py-4 text-center text-xs text-ink-muted">
                                 正在加载教材章节正文...
                               </p>

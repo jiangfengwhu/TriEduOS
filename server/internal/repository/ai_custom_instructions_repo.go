@@ -128,13 +128,13 @@ func (r *AICustomInstructionsRepository) ListAccessibleClasses(ctx context.Conte
 		args  []any
 	)
 	if user.Role == ClassRoleAdmin {
-		query = `SELECT id, name, grade_level FROM grades_classes WHERE school_id = $1 ORDER BY grade_level ASC, name ASC, id ASC`
+		query = `SELECT id, class_name, grade_level FROM grades_classes WHERE school_id = $1 ORDER BY grade_level ASC, class_name ASC, id ASC`
 		args = []any{user.SchoolID}
 	} else {
-		query = `SELECT gc.id, gc.name, gc.grade_level
+		query = `SELECT gc.id, gc.class_name, gc.grade_level
 			FROM grades_classes gc
 			WHERE ` + TeacherClassAccessPredicate("gc", "$2", "$1", true) + `
-			ORDER BY gc.grade_level ASC, gc.name ASC, gc.id ASC`
+			ORDER BY gc.grade_level ASC, gc.class_name ASC, gc.id ASC`
 		args = []any{user.SchoolID, user.ID}
 	}
 
@@ -161,7 +161,7 @@ func (r *AICustomInstructionsRepository) ListInstructions(ctx context.Context, s
 	}
 	rows, err := r.pool.Query(ctx, `
 		SELECT ci.id, ci.school_id, ci.user_id, ci.scope, ci.class_id,
-		       COALESCE(gc.name, ''),
+		       COALESCE(gc.class_name, ''),
 		       ci.content, ci.is_enabled, ci.created_at, ci.updated_at
 		FROM ai_custom_instructions ci
 		LEFT JOIN grades_classes gc
@@ -206,7 +206,7 @@ func (r *AICustomInstructionsRepository) GetEffectiveInstructions(
 	}
 	cleanClassID := strings.TrimSpace(classID)
 	rows, err := r.pool.Query(ctx, `
-		SELECT ci.scope, ci.content, COALESCE(gc.name, '')
+		SELECT ci.scope, ci.content, COALESCE(gc.class_name, '')
 		FROM ai_custom_instructions ci
 		LEFT JOIN grades_classes gc
 		  ON ci.scope = 'class' AND gc.id = ci.class_id AND gc.school_id = ci.school_id
@@ -268,7 +268,7 @@ func (r *AICustomInstructionsRepository) UpsertInstruction(ctx context.Context, 
 		return AICustomInstruction{}, err
 	}
 	if out.Scope == InstructionScopeClass && out.ClassID != "" {
-		_ = r.pool.QueryRow(ctx, `SELECT name FROM grades_classes WHERE id = $1 AND school_id = $2`, out.ClassID, out.SchoolID).Scan(&out.ClassName)
+		_ = r.pool.QueryRow(ctx, `SELECT class_name FROM grades_classes WHERE id = $1 AND school_id = $2`, out.ClassID, out.SchoolID).Scan(&out.ClassName)
 	}
 	return out, nil
 }
