@@ -632,6 +632,9 @@ func buildErrorGroupWhere(filter ErrorGroupFilter) (string, []any) {
 	default:
 		if sid != "" {
 			where = append(where, "school_id = "+addArg(sid))
+		} else {
+			// Fail-closed: school scope without a bound schoolID must never fall back to a full-table query.
+			where = append(where, "1 = 0")
 		}
 	}
 
@@ -873,6 +876,9 @@ func (r *ObservabilityRepository) ListErrorEvents(ctx context.Context, filter Er
 	default:
 		if sid != "" {
 			where = append(where, "school_id = "+addArg(sid))
+		} else {
+			// Fail-closed: school scope without a bound schoolID must never fall back to a full-table query.
+			where = append(where, "1 = 0")
 		}
 	}
 
