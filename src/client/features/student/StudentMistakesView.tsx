@@ -53,7 +53,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
-import { FlipCard, FlipCardBack, FlipCardFront } from "@/components/ui/flip-card";
+import { FlipCard, FlipCardBack, FlipCardFront, FlipCardTrigger } from "@/components/ui/flip-card";
 import {
   IndexCard,
   IndexCardContent,
@@ -120,17 +120,209 @@ const MASTERY_STAMPS: Record<MistakeMasteryStatus, string> = {
   mastered: "MASTERED",
 };
 
+export interface InferredMistakeFields {
+  subject?: string;
+  knowledgePoint?: string;
+  cleanedQuestion: string;
+}
+
+const SUBJECT_RULES: Array<{
+  subject: string;
+  keywords: Array<{ pattern: RegExp; kp: string }>;
+  fallbackPattern: RegExp;
+}> = [
+  {
+    subject: "数学",
+    keywords: [
+      { pattern: /二次函数|抛物线|顶点式/, kp: "二次函数与抛物线" },
+      { pattern: /一元二次方程|判别式|求根公式|韦达定理/, kp: "一元二次方程" },
+      { pattern: /三角函数|\bsin\b|\bcos\b|\btan\b/i, kp: "三角函数" },
+      { pattern: /勾股定理|相似三角形|全等三角形|等腰三角形|直角三角形/, kp: "三角形与几何证明" },
+      { pattern: /圆周角|切线|垂径定理|扇形/, kp: "圆的性质与证明" },
+      { pattern: /不等式|解集/, kp: "不等式与解集" },
+      { pattern: /因式分解|配方法/, kp: "因式分解与配方法" },
+      { pattern: /导数|极值|单调性/, kp: "导数与函数单调性" },
+      { pattern: /数列|等差数列|等比数列/, kp: "数列通项与求和" },
+      { pattern: /概率|排列组合|期望/, kp: "概率与统计" },
+      { pattern: /向量|坐标/, kp: "平面向量与坐标" },
+    ],
+    fallbackPattern: /方程|函数|几何|求证|解得|f\(x\)|x\^2|x²|√|∠|△/i,
+  },
+  {
+    subject: "物理",
+    keywords: [
+      { pattern: /牛顿第[一二三]定律|加速度|受力分析/, kp: "牛顿运动定律与受力分析" },
+      { pattern: /欧姆定律|串并联|电阻|电压|电流|电功率|电路/, kp: "电路与欧姆定律" },
+      { pattern: /动能|势能|机械能守恒|功和功率/, kp: "功与机械能守恒" },
+      { pattern: /浮力|阿基米德|压强/, kp: "压强与浮力" },
+      { pattern: /匀速直线|匀变速|位移|v-t/i, kp: "直线运动规律" },
+      { pattern: /折射|反射|凸透镜|成像/, kp: "光学折射与成像" },
+      { pattern: /摩擦力|弹力|重力/, kp: "力学基础与摩擦力" },
+    ],
+    fallbackPattern: /牛顿|焦耳|安培|伏特|m\/s|Ω|磁场|电磁感应/i,
+  },
+  {
+    subject: "化学",
+    keywords: [
+      { pattern: /化学方程式|配平/, kp: "化学方程式配平与计算" },
+      { pattern: /氧化还原|化合价/, kp: "氧化还原反应" },
+      { pattern: /酸碱|中和反应|\bpH\b/i, kp: "酸碱中和与 pH" },
+      { pattern: /离子方程式|沉淀|电解质/, kp: "离子反应与沉淀" },
+      { pattern: /物质的量|摩尔|\bmol\b/i, kp: "物质的量与摩尔计算" },
+      { pattern: /置换反应|分解反应|复分解/, kp: "基本化学反应类型" },
+    ],
+    fallbackPattern: /H2O|CO2|NaOH|HCl|H2SO4|化学式|溶液|质量分数/i,
+  },
+  {
+    subject: "英语",
+    keywords: [
+      { pattern: /定语从句|relative clause/i, kp: "定语从句" },
+      { pattern: /宾语从句|状语从句/, kp: "复合句与从句" },
+      { pattern: /虚拟语气|subjunctive/i, kp: "虚拟语气" },
+      { pattern: /被动语态|passive voice/i, kp: "被动语态" },
+      { pattern: /现在完成时|过去完成时|一般过去时|时态/, kp: "动词时态辨析" },
+      { pattern: /非谓语|不定式|动名词/, kp: "非谓语动词" },
+      { pattern: /阅读理解|完形填空|短文改错/, kp: "阅读与完形综合" },
+    ],
+    fallbackPattern: /\b(choose|correct|sentence|grammar|translate|because|although|which|whose)\b/i,
+  },
+  {
+    subject: "语文",
+    keywords: [
+      { pattern: /文言文|实词|虚词|古今异义/, kp: "文言文阅读与翻译" },
+      { pattern: /古诗|诗词|赏析|意象/, kp: "古诗词鉴赏" },
+      { pattern: /比喻|拟人|排比|修辞/, kp: "修辞手法与表达效果" },
+      { pattern: /病句|语病|成语/, kp: "语言文字运用" },
+      { pattern: /议论文|论点|论据/, kp: "议论文阅读" },
+      { pattern: /记叙文|人物形象|主旨/, kp: "现代文阅读理解" },
+    ],
+    fallbackPattern: /默写|段意|中心思想|散文|小说/,
+  },
+  {
+    subject: "生物",
+    keywords: [
+      { pattern: /光合作用|呼吸作用|叶绿体|线粒体/, kp: "光合作用与细胞呼吸" },
+      { pattern: /有丝分裂|减数分裂|染色体/, kp: "细胞分裂与遗传" },
+      { pattern: /基因|\bDNA\b|\bRNA\b|转录|翻译/i, kp: "遗传信息与基因表达" },
+      { pattern: /生态系统|食物链|食物网/, kp: "生态系统结构与功能" },
+      { pattern: /反射弧|神经调节|激素/, kp: "生命活动调节" },
+    ],
+    fallbackPattern: /细胞|酶|渗透压|免疫|种群/,
+  },
+  {
+    subject: "历史",
+    keywords: [
+      { pattern: /条约|辛亥革命|抗日战争|五四运动/, kp: "中国近现代史" },
+      { pattern: /工业革命|启蒙运动|文艺复兴/, kp: "世界近代史" },
+      { pattern: /变法|朝代|中央集权|科举/, kp: "中国古代政治制度" },
+    ],
+    fallbackPattern: /史料|年代|统治|改革|王朝/,
+  },
+  {
+    subject: "地理",
+    keywords: [
+      { pattern: /季风|气候|气压带|风带/, kp: "大气环流与气候" },
+      { pattern: /等高线|地形|板块|地貌/, kp: "地形地貌与地质作用" },
+      { pattern: /洋流|水循环|河流/, kp: "水循环与洋流" },
+      { pattern: /经纬度|时区|昼夜长短/, kp: "地球运动与经纬网" },
+    ],
+    fallbackPattern: /海拔|降水|纬度|经度|自然带/,
+  },
+];
+
+/**
+ * 轻量前端规则解析：从粘贴或输入的题干中抽取学科与知识点默认值。
+ */
+export function inferMistakeFieldsFromStem(rawText: string): InferredMistakeFields {
+  const cleanedQuestion = rawText.trim();
+  if (!cleanedQuestion) {
+    return { cleanedQuestion: "" };
+  }
+
+  let subject: string | undefined;
+  let knowledgePoint: string | undefined;
+
+  // 1. 显式学科标签：[数学] / 【物理】 / 学科：化学
+  const explicitSubjectMatch = cleanedQuestion.match(
+    /(?:[[【]\s*(数学|物理|化学|英语|语文|生物|历史|地理)\s*[\]】]|(?:学科|科目)\s*[:：]\s*(数学|物理|化学|英语|语文|生物|历史|地理))/,
+  );
+  if (explicitSubjectMatch) {
+    subject = explicitSubjectMatch[1] || explicitSubjectMatch[2];
+  }
+
+  // 2. 显式知识点标签：知识点：xxx / 考点：xxx
+  const explicitKpMatch = cleanedQuestion.match(/(?:知识点|考点)\s*[:：]\s*([^\s，,。；;]{2,24})/);
+  if (explicitKpMatch) {
+    knowledgePoint = explicitKpMatch[1].trim();
+  }
+
+  // 3. 关键词规则匹配学科与知识点
+  for (const rule of SUBJECT_RULES) {
+    for (const kw of rule.keywords) {
+      if (kw.pattern.test(cleanedQuestion)) {
+        if (!subject) subject = rule.subject;
+        if (!knowledgePoint) knowledgePoint = kw.kp;
+        break;
+      }
+    }
+    if (subject && knowledgePoint) break;
+    if (!subject && rule.fallbackPattern.test(cleanedQuestion)) {
+      subject = rule.subject;
+    }
+  }
+
+  // 4. 纯英文长句兜底判定英语
+  if (!subject) {
+    const englishWords = cleanedQuestion.match(/[A-Za-z]{2,}/g) ?? [];
+    if (englishWords.length >= 6) {
+      subject = "英语";
+    }
+  }
+
+  // 5. 若有学科但未命中具体知识点，提取首句短摘要作为默认知识点
+  if (!knowledgePoint && cleanedQuestion.length >= 4) {
+    const stripped = cleanedQuestion
+      .replace(/^[[【]\s*(?:数学|物理|化学|英语|语文|生物|历史|地理)\s*[\]】]\s*/, "")
+      .replace(/^(?:学科|科目)\s*[:：]\s*(?:数学|物理|化学|英语|语文|生物|历史|地理)\s*/, "")
+      .trim();
+    const firstClause = stripped.split(/[\n。？！?!；;]/)[0]?.trim() ?? "";
+    if (firstClause.length >= 2) {
+      knowledgePoint = firstClause.length > 18 ? `${firstClause.slice(0, 18)}…` : firstClause;
+    }
+  }
+
+  return { subject, knowledgePoint, cleanedQuestion };
+}
+
+function isKeyboardInputTarget(target: EventTarget | null): boolean {
+  if (!target || typeof target !== "object") return false;
+  const el = target as {
+    tagName?: string;
+    isContentEditable?: boolean;
+    closest?: (selector: string) => unknown;
+  };
+  const tag = (el.tagName ?? "").toUpperCase();
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable) {
+    return true;
+  }
+  if (typeof el.closest === "function") {
+    return Boolean(el.closest("input, textarea, select, [contenteditable='true']"));
+  }
+  return false;
+}
+
 const RATING_META: Array<{
   rating: FsrsRating;
+  shortcut: string;
   label: string;
   stamp: string;
   ink: "red" | "ink" | "ink-you" | "green";
   fallbackInterval: string;
 }> = [
-  { rating: 1, label: "重来", stamp: "AGAIN", ink: "red", fallbackInterval: "10 分钟后" },
-  { rating: 2, label: "困难", stamp: "HARD", ink: "ink", fallbackInterval: "1 天后" },
-  { rating: 3, label: "良好", stamp: "GOOD", ink: "ink-you", fallbackInterval: "3 天后" },
-  { rating: 4, label: "简单", stamp: "EASY", ink: "green", fallbackInterval: "7 天后" },
+  { rating: 1, shortcut: "1", label: "重来", stamp: "AGAIN", ink: "red", fallbackInterval: "10 分钟后" },
+  { rating: 2, shortcut: "2", label: "困难", stamp: "HARD", ink: "ink", fallbackInterval: "1 天后" },
+  { rating: 3, shortcut: "3", label: "良好", stamp: "GOOD", ink: "ink-you", fallbackInterval: "3 天后" },
+  { rating: 4, shortcut: "4", label: "简单", stamp: "EASY", ink: "green", fallbackInterval: "7 天后" },
 ];
 
 export function StudentMistakesView({
@@ -169,6 +361,16 @@ export function StudentMistakesView({
   const [deleteTarget, setDeleteTarget] = useState<MistakeNotebookItem | null>(null);
   const [savingForm, setSavingForm] = useState(false);
 
+  // Quick paste stem bar in catalog
+  const [quickPasteText, setQuickPasteText] = useState("");
+
+  // Inline reflection editing state on catalog cards
+  const [inlineNoteId, setInlineNoteId] = useState<string | null>(null);
+  const [inlineNoteDraft, setInlineNoteDraft] = useState("");
+  const [savingInlineNote, setSavingInlineNote] = useState(false);
+  const cancelInlineNoteRef = useRef(false);
+  const savingInlineNoteRef = useRef(false);
+
   // Form fields
   const [formSubject, setFormSubject] = useState("数学");
   const [formKnowledgePoint, setFormKnowledgePoint] = useState("");
@@ -178,6 +380,9 @@ export function StudentMistakesView({
   const [formErrorReason, setFormErrorReason] = useState("");
   const [formDifficulty, setFormDifficulty] = useState<MistakeDifficulty>("medium");
   const [formNotes, setFormNotes] = useState("");
+  const [formSubjectTouched, setFormSubjectTouched] = useState(false);
+  const [formKpTouched, setFormKpTouched] = useState(false);
+  const [autoDetectedHint, setAutoDetectedHint] = useState<string | null>(null);
 
   useEffect(() => {
     if (initialMode) {
@@ -240,66 +445,123 @@ export function StudentMistakesView({
     [guardWrite, loadData],
   );
 
-  // Ctrl+Z / Cmd+Z keyboard shortcut to undo last review rating
+  const handleRateCard = useCallback(
+    async (rating: FsrsRating) => {
+      if (!activeReviewCard || reviewing) return;
+      if (!guardWrite("提交错题复习记忆评分")) return;
+
+      setReviewing(true);
+      const elapsedMs = Math.max(500, Date.now() - cardShownAtRef.current);
+      try {
+        const res = await reviewStudentMistake(activeReviewCard.id, { rating, elapsedMs });
+        const undoInfo: LastUndoRecord | null =
+          res.reviewLog && res.previousSnapshot
+            ? {
+                mistakeId: activeReviewCard.id,
+                reviewLogId: res.reviewLog.id,
+                previousSnapshot: res.previousSnapshot,
+                mistakeTitle: activeReviewCard.knowledgePoint || activeReviewCard.subject,
+              }
+            : null;
+
+        setLastUndo(undoInfo);
+        setReviewedInSession((n) => n + 1);
+        setDueQueue((prev) => prev.slice(1));
+        setMistakes((prev) =>
+          prev.map((m) => (m.id === activeReviewCard.id ? res.mistake : m)),
+        );
+
+        const ratingLabel = RATING_META.find((r) => r.rating === rating)?.label ?? "已评分";
+        toast.success(`已记录「${ratingLabel}」，系统已规划下次记忆巩固时间`, {
+          action: undoInfo
+            ? {
+                label: "撤销 (Ctrl+Z)",
+                onClick: () => void handleUndoReview(undoInfo),
+              }
+            : undefined,
+        });
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "提交记忆评分失败");
+      } finally {
+        setReviewing(false);
+      }
+    },
+    [activeReviewCard, guardWrite, handleUndoReview, reviewing],
+  );
+
+  // Full keyboard review flow: Space to flip, 1-4 to rate, Ctrl/Cmd+Z to undo (ignored on inputs/dialogs)
   useEffect(() => {
     if (typeof window === "undefined") return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (mode !== "review" || !lastUndo) return;
+      if (mode !== "review" || formOpen || Boolean(deleteTarget) || inlineNoteId !== null) return;
+      if (isKeyboardInputTarget(e.target)) return;
+
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+        if (!lastUndo) return;
         e.preventDefault();
         void handleUndoReview(lastUndo);
+        return;
+      }
+
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (!activeReviewCard) return;
+
+      if (e.code === "Space" || e.key === " ") {
+        e.preventDefault();
+        setFlipped((prev) => !prev);
+        return;
+      }
+
+      if (e.key === "1" || e.key === "2" || e.key === "3" || e.key === "4") {
+        if (reviewing) return;
+        e.preventDefault();
+        void handleRateCard(Number(e.key) as FsrsRating);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleUndoReview, lastUndo, mode]);
+  }, [
+    activeReviewCard,
+    deleteTarget,
+    formOpen,
+    handleRateCard,
+    handleUndoReview,
+    inlineNoteId,
+    lastUndo,
+    mode,
+    reviewing,
+  ]);
 
-  const handleRateCard = async (rating: FsrsRating) => {
-    if (!activeReviewCard || reviewing) return;
-    if (!guardWrite("提交错题复习记忆评分")) return;
+  const applyStemPrefill = useCallback(
+    (rawText: string, forceOverride = false) => {
+      const inferred = inferMistakeFieldsFromStem(rawText);
+      const detectedParts: string[] = [];
+      if (inferred.subject && (forceOverride || !formSubjectTouched)) {
+        setFormSubject(inferred.subject);
+        detectedParts.push(inferred.subject);
+      }
+      if (inferred.knowledgePoint && (forceOverride || !formKpTouched)) {
+        setFormKnowledgePoint(inferred.knowledgePoint);
+        detectedParts.push(inferred.knowledgePoint);
+      }
+      setAutoDetectedHint(detectedParts.length > 0 ? detectedParts.join(" · ") : null);
+    },
+    [formKpTouched, formSubjectTouched],
+  );
 
-    setReviewing(true);
-    const elapsedMs = Math.max(500, Date.now() - cardShownAtRef.current);
-    try {
-      const res = await reviewStudentMistake(activeReviewCard.id, { rating, elapsedMs });
-      const undoInfo: LastUndoRecord | null =
-        res.reviewLog && res.previousSnapshot
-          ? {
-              mistakeId: activeReviewCard.id,
-              reviewLogId: res.reviewLog.id,
-              previousSnapshot: res.previousSnapshot,
-              mistakeTitle: activeReviewCard.knowledgePoint || activeReviewCard.subject,
-            }
-          : null;
-
-      setLastUndo(undoInfo);
-      setReviewedInSession((n) => n + 1);
-      setDueQueue((prev) => prev.slice(1));
-      setMistakes((prev) =>
-        prev.map((m) => (m.id === activeReviewCard.id ? res.mistake : m)),
-      );
-
-      const ratingLabel = RATING_META.find((r) => r.rating === rating)?.label ?? "已评分";
-      toast.success(`已记录「${ratingLabel}」，系统已规划下次记忆巩固时间`, {
-        action: undoInfo
-          ? {
-              label: "撤销 (Ctrl+Z)",
-              onClick: () => void handleUndoReview(undoInfo),
-            }
-          : undefined,
-      });
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "提交记忆评分失败");
-    } finally {
-      setReviewing(false);
-    }
-  };
-
-  const openCreateDialog = () => {
+  const openCreateDialog = (prefillStem = "") => {
     setEditingItem(null);
-    setFormSubject("数学");
-    setFormKnowledgePoint("");
-    setFormQuestionText("");
+    setFormSubjectTouched(false);
+    setFormKpTouched(false);
+    const inferred = prefillStem.trim() ? inferMistakeFieldsFromStem(prefillStem) : null;
+    setFormSubject(inferred?.subject || "数学");
+    setFormKnowledgePoint(inferred?.knowledgePoint || "");
+    setFormQuestionText(inferred?.cleanedQuestion || "");
+    setAutoDetectedHint(
+      inferred && (inferred.subject || inferred.knowledgePoint)
+        ? [inferred.subject, inferred.knowledgePoint].filter(Boolean).join(" · ")
+        : null,
+    );
     setFormStudentAnswer("");
     setFormCorrectAnswer("");
     setFormErrorReason("");
@@ -310,6 +572,9 @@ export function StudentMistakesView({
 
   const openEditDialog = (item: MistakeNotebookItem) => {
     setEditingItem(item);
+    setFormSubjectTouched(true);
+    setFormKpTouched(true);
+    setAutoDetectedHint(null);
     setFormSubject(item.subject);
     setFormKnowledgePoint(item.knowledgePoint);
     setFormQuestionText(item.questionText);
@@ -319,6 +584,53 @@ export function StudentMistakesView({
     setFormDifficulty(item.difficulty);
     setFormNotes(item.notes);
     setFormOpen(true);
+  };
+
+  const startInlineReflectionEdit = (item: MistakeNotebookItem) => {
+    cancelInlineNoteRef.current = false;
+    setInlineNoteId(item.id);
+    setInlineNoteDraft(item.notes ?? "");
+  };
+
+  const cancelInlineReflectionEdit = () => {
+    cancelInlineNoteRef.current = true;
+    setInlineNoteId(null);
+    setInlineNoteDraft("");
+  };
+
+  const commitInlineReflectionEdit = async (item: MistakeNotebookItem) => {
+    if (cancelInlineNoteRef.current) {
+      cancelInlineNoteRef.current = false;
+      return;
+    }
+    if (savingInlineNoteRef.current || inlineNoteId !== item.id) return;
+
+    const nextNotes = inlineNoteDraft.trim();
+    const prevNotes = (item.notes ?? "").trim();
+    if (nextNotes === prevNotes) {
+      setInlineNoteId(null);
+      return;
+    }
+
+    if (!guardWrite("原位更新个人反思")) {
+      setInlineNoteId(null);
+      return;
+    }
+
+    savingInlineNoteRef.current = true;
+    setSavingInlineNote(true);
+    try {
+      const res = await updateStudentMistake(item.id, { notes: nextNotes });
+      setMistakes((prev) => prev.map((m) => (m.id === item.id ? res.mistake : m)));
+      setDueQueue((prev) => prev.map((m) => (m.id === item.id ? res.mistake : m)));
+      setInlineNoteId(null);
+      toast.success("已更新个人反思");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "保存个人反思失败");
+    } finally {
+      savingInlineNoteRef.current = false;
+      setSavingInlineNote(false);
+    }
   };
 
   const handleSaveMistake = async (e: React.SyntheticEvent<HTMLFormElement>) => {
@@ -429,11 +741,11 @@ export function StudentMistakesView({
           <div className="space-y-1">
             <h1 className="font-hand text-2xl font-bold text-ink">活页错题本与科学间隔复习</h1>
             <p className="text-sm text-ink-muted">
-              用翻卡自测巩固记忆，按遗忘曲线自动排期；支持 Ctrl+Z 随时撤销上一次自评
+              用翻卡自测巩固记忆，按遗忘曲线自动排期；支持 Space 翻卡、1-4 评分与 Ctrl+Z 撤销
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <Button type="button" size="sm" onClick={openCreateDialog}>
+            <Button type="button" size="sm" onClick={() => openCreateDialog()}>
               <Plus className="size-4" />
               <span>新增错题卡</span>
             </Button>
@@ -455,6 +767,43 @@ export function StudentMistakesView({
 
           {/* =================== 错题活页目录 =================== */}
           <TabsContent value="catalog" className="mt-4 space-y-4">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!quickPasteText.trim()) return;
+                openCreateDialog(quickPasteText);
+                setQuickPasteText("");
+              }}
+              className="flex flex-wrap items-center gap-2 rounded-sm border border-line-soft bg-paper-shade/35 p-2.5"
+            >
+              <Input
+                value={quickPasteText}
+                onChange={(e) => setQuickPasteText(e.target.value)}
+                onPaste={(e) => {
+                  const pasted = e.clipboardData?.getData("text")?.trim();
+                  if (pasted && pasted.length >= 6) {
+                    e.preventDefault();
+                    openCreateDialog(pasted);
+                    setQuickPasteText("");
+                  }
+                }}
+                placeholder="粘贴或输入错题题干，自动识别学科与知识点并预填新卡..."
+                className="min-w-0 flex-1 text-sm"
+                aria-label="粘贴题干快速建卡"
+                data-testid="quick-paste-stem-input"
+              />
+              <Button
+                type="submit"
+                size="sm"
+                variant="outline"
+                disabled={!quickPasteText.trim()}
+                data-testid="quick-paste-stem-submit"
+              >
+                <Sparkles className="size-3.5" />
+                <span>智能预填建卡</span>
+              </Button>
+            </form>
+
             <Collapsible open={filterOpen} onOpenChange={setFilterOpen}>
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <Input
@@ -577,9 +926,49 @@ export function StudentMistakesView({
                           错因自查：{item.errorReason}
                         </p>
                       ) : null}
-                      {item.notes ? (
-                        <p className="text-xs text-ink-muted">个人反思：{item.notes}</p>
-                      ) : null}
+                      {inlineNoteId === item.id ? (
+                        <div className="space-y-1">
+                          <Label
+                            htmlFor={`inline-note-${item.id}`}
+                            className="text-xs text-ink-muted"
+                          >
+                            个人反思（Enter 或失焦保存，Esc 取消）
+                          </Label>
+                          <Input
+                            id={`inline-note-${item.id}`}
+                            value={inlineNoteDraft}
+                            autoFocus
+                            disabled={savingInlineNote}
+                            data-testid={`inline-reflection-input-${item.id}`}
+                            placeholder="写下避坑提醒..."
+                            className="h-8 text-xs"
+                            onChange={(e) => setInlineNoteDraft(e.target.value)}
+                            onBlur={() => void commitInlineReflectionEdit(item)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Escape") {
+                                e.preventDefault();
+                                cancelInlineReflectionEdit();
+                              } else if (e.key === "Enter" && !e.nativeEvent?.isComposing) {
+                                e.preventDefault();
+                                void commitInlineReflectionEdit(item);
+                              }
+                            }}
+                          />
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => startInlineReflectionEdit(item)}
+                          data-testid={`inline-reflection-trigger-${item.id}`}
+                          className="group flex w-full items-start justify-between gap-2 rounded-sm border border-transparent px-2 py-1 text-left text-xs text-ink-muted transition-colors hover:border-line-soft hover:bg-paper-shade/40 hover:text-ink"
+                          title="点击行内编辑个人反思"
+                        >
+                          <span className="min-w-0 flex-1">
+                            个人反思：{item.notes || "点击直接记录避坑反思..."}
+                          </span>
+                          <Edit3 className="mt-0.5 size-3 shrink-0 opacity-60 group-hover:opacity-100" />
+                        </button>
+                      )}
                       <p className="text-xs text-ink-muted">
                         下次复习：{formatShortDate(item.dueAt || item.fsrs?.dueAt)}
                       </p>
@@ -594,7 +983,7 @@ export function StudentMistakesView({
                           onClick={() => openEditDialog(item)}
                         >
                           <Edit3 className="size-3.5" />
-                          <span>编辑笔记</span>
+                          <span>编辑详情</span>
                         </Button>
                         <Button
                           type="button"
@@ -678,19 +1067,49 @@ export function StudentMistakesView({
                 <FlipCard
                   flipped={flipped}
                   onFlippedChange={setFlipped}
+                  trigger={false}
                   label="翻转查看错题解析与反思"
                   className="h-80 w-full max-w-2xl sm:h-96"
                 >
                   <FlipCardFront
                     seed={`flip-front-${activeReviewCard.id}`}
-                    className="items-start justify-between p-6 text-left font-sans text-base"
+                    onClick={() => setFlipped((prev) => !prev)}
+                    className="cursor-pointer items-start justify-between p-6 text-left font-sans text-base"
                   >
                     <div className="flex w-full items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2">
                         <Badge variant="outline">{activeReviewCard.subject}</Badge>
                         <Badge variant="secondary">{activeReviewCard.knowledgePoint}</Badge>
                       </div>
-                      <span className="text-xs text-ink-muted">点击卡片翻面看解析</span>
+                      <div className="flex items-center gap-1.5">
+                        {onLaunchTutor ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            data-testid="review-front-ask-tutor"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onLaunchTutor({
+                                subject: activeReviewCard.subject,
+                                knowledgePoint: activeReviewCard.knowledgePoint,
+                                mistakeId: activeReviewCard.id,
+                                prompt: `这道关于「${activeReviewCard.knowledgePoint}」的错题我卡壳了：${activeReviewCard.questionText}，请用提问带我理顺思路。`,
+                              });
+                            }}
+                          >
+                            <Sparkles className="size-3.5" />
+                            <span>问助教</span>
+                          </Button>
+                        ) : null}
+                        <FlipCardTrigger
+                          overlay={false}
+                          onClick={(e) => e.stopPropagation()}
+                          className="rounded-sm border border-line-soft px-2 py-0.5 text-xs text-ink-muted hover:text-ink"
+                        >
+                          翻面 (Space)
+                        </FlipCardTrigger>
+                      </div>
                     </div>
 
                     <div className="my-auto space-y-3 py-2">
@@ -705,20 +1124,50 @@ export function StudentMistakesView({
                     </div>
 
                     <div className="flex w-full items-center justify-between text-xs text-ink-muted">
-                      <span>先在脑中回想解题第一步，再轻点翻开背面</span>
+                      <span>先在脑中回想解题第一步，点击卡片或按 Space 翻开背面</span>
                       <span>第 {reviewedInSession + 1} 张</span>
                     </div>
                   </FlipCardFront>
 
                   <FlipCardBack
                     seed={`flip-back-${activeReviewCard.id}`}
-                    className="items-start justify-between p-6 text-left font-sans text-base"
+                    onClick={() => setFlipped((prev) => !prev)}
+                    className="cursor-pointer items-start justify-between p-6 text-left font-sans text-base"
                   >
                     <div className="flex w-full items-center justify-between gap-2">
                       <span className="font-hand text-base font-bold text-ink-you">
                         标准解析与个人反思
                       </span>
-                      <Badge variant="outline">{activeReviewCard.knowledgePoint}</Badge>
+                      <div className="flex items-center gap-1.5">
+                        <Badge variant="outline">{activeReviewCard.knowledgePoint}</Badge>
+                        {onLaunchTutor ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            data-testid="review-back-ask-tutor"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onLaunchTutor({
+                                subject: activeReviewCard.subject,
+                                knowledgePoint: activeReviewCard.knowledgePoint,
+                                mistakeId: activeReviewCard.id,
+                                prompt: `这道关于「${activeReviewCard.knowledgePoint}」的错题我看了参考解析仍不够透彻：${activeReviewCard.questionText}，请帮我进一步拆解关键步骤。`,
+                              });
+                            }}
+                          >
+                            <Sparkles className="size-3.5" />
+                            <span>问助教</span>
+                          </Button>
+                        ) : null}
+                        <FlipCardTrigger
+                          overlay={false}
+                          onClick={(e) => e.stopPropagation()}
+                          className="rounded-sm border border-line-soft px-2 py-0.5 text-xs text-ink-muted hover:text-ink"
+                        >
+                          翻回 (Space)
+                        </FlipCardTrigger>
+                      </div>
                     </div>
 
                     <div className="my-auto space-y-3 py-2 text-sm">
@@ -743,7 +1192,7 @@ export function StudentMistakesView({
                     </div>
 
                     <div className="text-xs text-ink-muted">
-                      根据刚才的回忆流畅度，点击下方 4 档印章按钮记录掌握情况
+                      按数字键 1-4 或点击下方 4 档印章按钮记录掌握情况（Space 翻面 · Ctrl+Z 撤销）
                     </div>
                   </FlipCardBack>
                 </FlipCard>
@@ -751,7 +1200,7 @@ export function StudentMistakesView({
                 {/* 4 档记忆自评印章按钮 */}
                 <div className="w-full space-y-2">
                   <p className="text-center text-xs text-ink-muted">
-                    记忆自评印章（选定后自动计算下一次巩固间隔）
+                    记忆自评印章（快捷键：Space 翻卡 · 1-4 对应 4 档评分 · Ctrl+Z 撤销）
                   </p>
                   <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                     {RATING_META.map((meta) => {
@@ -762,6 +1211,7 @@ export function StudentMistakesView({
                           type="button"
                           variant="outline"
                           disabled={reviewing}
+                          data-testid={`review-rate-btn-${meta.rating}`}
                           onClick={() => void handleRateCard(meta.rating)}
                           className="flex h-auto flex-col items-center gap-1.5 py-3"
                         >
@@ -774,8 +1224,11 @@ export function StudentMistakesView({
                             tilt={-2}
                             seed={`rate-stamp-${meta.rating}`}
                           />
-                          <span className="font-hand text-sm font-bold text-ink">
-                            {meta.label}
+                          <span className="flex items-center gap-1.5 font-hand text-sm font-bold text-ink">
+                            <span>{meta.label}</span>
+                            <kbd className="rounded border border-line-soft bg-paper-shade/60 px-1.5 py-0.5 font-mono text-xs leading-none text-ink-muted">
+                              {meta.shortcut}
+                            </kbd>
                           </span>
                           <span className="text-xs text-ink-muted">
                             {preview?.intervalLabelZh || meta.fallbackInterval}
@@ -862,13 +1315,49 @@ export function StudentMistakesView({
           </DialogHeader>
 
           <form onSubmit={(e) => void handleSaveMistake(e)} className="space-y-3.5">
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Label htmlFor="mistake-q">
+                  原题题干{!editingItem ? "（粘贴或输入后自动识别学科与知识点）" : ""}
+                </Label>
+                {!editingItem && autoDetectedHint ? (
+                  <Badge variant="secondary" className="text-xs" data-testid="stem-prefill-hint">
+                    已智能预填：{autoDetectedHint}
+                  </Badge>
+                ) : null}
+              </div>
+              <Textarea
+                id="mistake-q"
+                rows={3}
+                value={formQuestionText}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setFormQuestionText(val);
+                  if (!editingItem) {
+                    applyStemPrefill(val);
+                  }
+                }}
+                onPaste={(e) => {
+                  if (editingItem) return;
+                  const pasted = e.clipboardData?.getData("text");
+                  if (pasted) {
+                    applyStemPrefill(pasted, true);
+                  }
+                }}
+                placeholder="粘贴或输入原题内容，例如：【物理】质量为 2kg 的物体在水平拉力下做匀加速直线运动..."
+              />
+            </div>
+
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <Label htmlFor="mistake-subject">学科</Label>
                 <Input
                   id="mistake-subject"
                   value={formSubject}
-                  onChange={(e) => setFormSubject(e.target.value)}
+                  onChange={(e) => {
+                    setFormSubjectTouched(true);
+                    setFormSubject(e.target.value);
+                  }}
                   placeholder="数学 / 物理 / 英语"
                 />
               </div>
@@ -895,19 +1384,11 @@ export function StudentMistakesView({
               <Input
                 id="mistake-kp"
                 value={formKnowledgePoint}
-                onChange={(e) => setFormKnowledgePoint(e.target.value)}
+                onChange={(e) => {
+                  setFormKpTouched(true);
+                  setFormKnowledgePoint(e.target.value);
+                }}
                 placeholder="例如：二次函数顶点式与配方法"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <Label htmlFor="mistake-q">原题题干</Label>
-              <Textarea
-                id="mistake-q"
-                rows={3}
-                value={formQuestionText}
-                onChange={(e) => setFormQuestionText(e.target.value)}
-                placeholder="输入原题内容..."
               />
             </div>
 

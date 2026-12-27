@@ -7,12 +7,10 @@ import {
   ChevronLeft,
   ChevronRight,
   FileUp,
-  Highlighter,
   ListTree,
   MessageSquarePlus,
   Plus,
   Sparkles,
-  StickyNote as StickyNoteIcon,
   Trash2,
   ZoomIn,
   ZoomOut,
@@ -314,9 +312,8 @@ export function StudentTextbooksView() {
   const [currentPage, setCurrentPage] = useState(1);
   const [pageInput, setPageInput] = useState("1");
   const [zoom, setZoom] = useState(100);
-  const [highlightMode, setHighlightMode] = useState(false);
   const [tocOpen, setTocOpen] = useState(false);
-  const [notesSheetOpen, setNotesSheetOpen] = useState(false);
+  const [notesTab, setNotesTab] = useState<"page" | "all">("page");
   const [selectedExcerpt, setSelectedExcerpt] = useState("");
 
   // Add annotation form
@@ -408,6 +405,7 @@ export function StudentTextbooksView() {
     setCurrentPage(1);
     setPageInput("1");
     setZoom(100);
+    setNotesTab("page");
     setSelectedExcerpt("");
     setPageChunkCache({});
     pageChunkCacheRef.current = {};
@@ -742,26 +740,6 @@ export function StudentTextbooksView() {
               <ZoomIn className="size-4" />
             </Button>
 
-            <Button
-              type="button"
-              size="sm"
-              variant={highlightMode ? "default" : "outline"}
-              onClick={() => setHighlightMode((v) => !v)}
-            >
-              <Highlighter className="size-4" />
-              <span>{highlightMode ? "批注模式已开" : "批注高亮"}</span>
-            </Button>
-
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => setNotesSheetOpen(true)}
-            >
-              <StickyNoteIcon className="size-4" />
-              <span>笔记 ({annotations.length})</span>
-            </Button>
-
             <InlineReadingCompanionOverlay
               textbookTitle={activeBook.titleZh}
               currentPage={currentPage}
@@ -834,101 +812,165 @@ export function StudentTextbooksView() {
                         )}
                       </div>
                     )}
-
-                    {highlightMode ? (
-                      <div className="mt-6 rounded-sm border border-dashed p-3 text-xs opacity-85">
-                        批注高亮模式已开启：划选上方正文文字会自动填入右侧便签摘录，随时记录心得。
-                      </div>
-                    ) : null}
                   </div>
                 </article>
               </div>
             </div>
 
-            {/* 右侧页边便签批注栏 */}
-            <div className="flex flex-col gap-4 lg:col-span-4">
-              <Paper stock="index-card" seed="pdf-margin-form" className="space-y-3 p-4">
-                <div className="flex items-center justify-between">
-                  <h3 className="flex items-center gap-1.5 font-hand text-base font-bold text-ink">
-                    <MessageSquarePlus className="size-4 text-marker" />
-                    <span>第 {currentPage} 页便签批注</span>
-                  </h3>
-                  <Badge variant="outline">{pageAnnotations.length} 条</Badge>
-                </div>
+            {/* 右侧单栏统一批注区：支持「本页批注 / 全书笔记」切换 */}
+            <div className="flex flex-col gap-4 lg:col-span-4" data-testid="textbook-notes-sidebar">
+              <Tabs
+                value={notesTab}
+                onValueChange={(v) => setNotesTab(v as "page" | "all")}
+                className="w-full"
+              >
+                <TabsList className="grid w-full grid-cols-2">
+                  <TabsTrigger value="page" data-testid="notes-tab-page">
+                    本页批注 ({pageAnnotations.length})
+                  </TabsTrigger>
+                  <TabsTrigger value="all" data-testid="notes-tab-all">
+                    全书笔记 ({annotations.length})
+                  </TabsTrigger>
+                </TabsList>
+              </Tabs>
 
-                <form onSubmit={(e) => void handleCreateAnnotation(e)} className="space-y-2.5">
-                  {selectedExcerpt ? (
-                    <div className="rounded-sm border border-line-soft bg-paper-shade/50 px-2.5 py-1.5 text-xs text-ink-soft">
-                      摘录：「{selectedExcerpt.slice(0, 70)}」
+              {notesTab === "page" ? (
+                <>
+                  <Paper stock="index-card" seed="pdf-margin-form" className="space-y-3 p-4">
+                    <div className="flex items-center justify-between">
+                      <h3 className="flex items-center gap-1.5 font-hand text-base font-bold text-ink">
+                        <MessageSquarePlus className="size-4 text-marker" />
+                        <span>第 {currentPage} 页便签批注</span>
+                      </h3>
+                      <Badge variant="outline">{pageAnnotations.length} 条</Badge>
                     </div>
-                  ) : null}
 
-                  <Textarea
-                    rows={3}
-                    value={noteContent}
-                    onChange={(e) => setNoteContent(e.target.value)}
-                    placeholder="记下你的重点理解、推导步骤或疑问..."
-                  />
-
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <Select
-                      value={noteColor}
-                      onValueChange={(v) => setNoteColor(v as AnnotationColor)}
-                    >
-                      <SelectTrigger className="h-8 w-28 text-xs" aria-label="便签颜色">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="yellow">暖黄便签</SelectItem>
-                        <SelectItem value="blue">天蓝便签</SelectItem>
-                        <SelectItem value="green">青绿便签</SelectItem>
-                        <SelectItem value="pink">浅粉便签</SelectItem>
-                      </SelectContent>
-                    </Select>
-
-                    <Button type="submit" size="sm" disabled={savingNote}>
-                      {savingNote ? "保存中..." : "贴上便签"}
-                    </Button>
-                  </div>
-                </form>
-              </Paper>
-
-              <div className="space-y-3">
-                {pageAnnotations.length === 0 ? (
-                  <p className="text-center text-xs text-ink-muted">
-                    本页暂无批注便签，写一条学习笔记贴在页边吧。
-                  </p>
-                ) : (
-                  pageAnnotations.map((ann) => (
-                    <StickyNote
-                      key={ann.id}
-                      color={ANNOTATION_COLOR_MAP[ann.color] ?? "yellow"}
-                      seed={`pdf-ann-${ann.id}`}
-                      tilt={false}
-                    >
-                      <StickyNoteTitle className="flex items-center justify-between text-xs font-bold">
-                        <span className="truncate">{ann.highlightText || `P.${ann.pageNumber}`}</span>
-                        <Button
-                          type="button"
-                          size="icon"
-                          variant="ghost"
-                          className="size-6"
-                          aria-label="删除批注"
-                          onClick={() => void handleDeleteAnnotation(ann)}
+                    <form onSubmit={(e) => void handleCreateAnnotation(e)} className="space-y-2.5">
+                      {selectedExcerpt ? (
+                        <div
+                          className="rounded-sm border border-line-soft bg-paper-shade/50 px-2.5 py-1.5 text-xs text-ink-soft"
+                          data-testid="selected-excerpt-preview"
                         >
-                          <Trash2 className="size-3.5 text-red" />
+                          摘录：「{selectedExcerpt.slice(0, 70)}」
+                        </div>
+                      ) : null}
+
+                      <Textarea
+                        rows={3}
+                        value={noteContent}
+                        onChange={(e) => setNoteContent(e.target.value)}
+                        placeholder="划选正文自动摘录，在此记下你的重点理解、推导步骤或疑问..."
+                      />
+
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <Select
+                          value={noteColor}
+                          onValueChange={(v) => setNoteColor(v as AnnotationColor)}
+                        >
+                          <SelectTrigger className="h-8 w-28 text-xs" aria-label="便签颜色">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="yellow">暖黄便签</SelectItem>
+                            <SelectItem value="blue">天蓝便签</SelectItem>
+                            <SelectItem value="green">青绿便签</SelectItem>
+                            <SelectItem value="pink">浅粉便签</SelectItem>
+                          </SelectContent>
+                        </Select>
+
+                        <Button type="submit" size="sm" disabled={savingNote}>
+                          {savingNote ? "保存中..." : "贴上便签"}
                         </Button>
-                      </StickyNoteTitle>
-                      <StickyNoteContent className="text-sm leading-relaxed">
-                        {ann.noteContent}
-                      </StickyNoteContent>
-                      <StickyNoteFooter className="text-xs text-ink-muted">
-                        第 {ann.pageNumber} 页批注
-                      </StickyNoteFooter>
-                    </StickyNote>
-                  ))
-                )}
-              </div>
+                      </div>
+                    </form>
+                  </Paper>
+
+                  <div className="space-y-3">
+                    {pageAnnotations.length === 0 ? (
+                      <p className="text-center text-xs text-ink-muted">
+                        本页暂无批注便签，划选正文或直接写一条学习笔记贴在页边吧。
+                      </p>
+                    ) : (
+                      pageAnnotations.map((ann) => (
+                        <StickyNote
+                          key={ann.id}
+                          color={ANNOTATION_COLOR_MAP[ann.color] ?? "yellow"}
+                          seed={`pdf-ann-${ann.id}`}
+                          tilt={false}
+                        >
+                          <StickyNoteTitle className="flex items-center justify-between text-xs font-bold">
+                            <span className="truncate">{ann.highlightText || `P.${ann.pageNumber}`}</span>
+                            <Button
+                              type="button"
+                              size="icon"
+                              variant="ghost"
+                              className="size-6"
+                              aria-label="删除批注"
+                              onClick={() => void handleDeleteAnnotation(ann)}
+                            >
+                              <Trash2 className="size-3.5 text-red" />
+                            </Button>
+                          </StickyNoteTitle>
+                          <StickyNoteContent className="text-sm leading-relaxed">
+                            {ann.noteContent}
+                          </StickyNoteContent>
+                          <StickyNoteFooter className="text-xs text-ink-muted">
+                            第 {ann.pageNumber} 页批注
+                          </StickyNoteFooter>
+                        </StickyNote>
+                      ))
+                    )}
+                  </div>
+                </>
+              ) : (
+                <div className="space-y-3" data-testid="all-book-notes-list">
+                  {annotations.length === 0 ? (
+                    <Paper stock="slip" seed="all-ann-empty" className="p-4 text-center text-xs text-ink-muted">
+                      全书还没有批注笔记，切回「本页批注」记下第一条吧。
+                    </Paper>
+                  ) : (
+                    annotations.map((ann) => (
+                      <Paper
+                        key={ann.id}
+                        stock="slip"
+                        seed={`all-ann-${ann.id}`}
+                        className="space-y-1.5 p-3.5 transition-colors hover:bg-paper-shade/40"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            data-testid={`all-note-jump-${ann.id}`}
+                            className="h-7 px-2 text-xs font-bold text-ink-you"
+                            onClick={() => goToPage(ann.pageNumber)}
+                          >
+                            跳转第 {ann.pageNumber} 页
+                          </Button>
+                          <Button
+                            type="button"
+                            size="icon"
+                            variant="ghost"
+                            className="size-7"
+                            aria-label="删除批注"
+                            onClick={() => void handleDeleteAnnotation(ann)}
+                          >
+                            <Trash2 className="size-3.5 text-red" />
+                          </Button>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => goToPage(ann.pageNumber)}
+                          className="w-full space-y-1 text-left"
+                        >
+                          <p className="text-xs text-ink-muted">{ann.highlightText}</p>
+                          <p className="text-sm text-ink">{ann.noteContent}</p>
+                        </button>
+                      </Paper>
+                    ))
+                  )}
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -983,56 +1025,6 @@ export function StudentTextbooksView() {
                     </Paper>
                   );
                 })
-              )}
-            </div>
-          </SheetContent>
-        </Sheet>
-
-        {/* 全书笔记抽屉 Sheet */}
-        <Sheet open={notesSheetOpen} onOpenChange={setNotesSheetOpen}>
-          <SheetContent side="right" className="w-full overflow-y-auto sm:max-w-md">
-            <SheetHeader>
-              <SheetTitle className="font-hand text-xl">全书批注便签汇总</SheetTitle>
-              <SheetDescription>共 {annotations.length} 条批注，点击即可跳回对应页码。</SheetDescription>
-            </SheetHeader>
-            <div className="mt-5 space-y-3">
-              {annotations.length === 0 ? (
-                <p className="text-sm text-ink-muted">还没有写下批注笔记。</p>
-              ) : (
-                annotations.map((ann) => (
-                  <Paper
-                    key={ann.id}
-                    stock="slip"
-                    seed={`all-ann-${ann.id}`}
-                    className="space-y-1.5 p-3.5"
-                  >
-                    <div className="flex items-center justify-between">
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        className="h-7 px-2 text-xs font-bold text-ink-you"
-                        onClick={() => {
-                          goToPage(ann.pageNumber);
-                          setNotesSheetOpen(false);
-                        }}
-                      >
-                        跳转第 {ann.pageNumber} 页
-                      </Button>
-                      <Button
-                        type="button"
-                        size="icon"
-                        variant="ghost"
-                        className="size-7"
-                        onClick={() => void handleDeleteAnnotation(ann)}
-                      >
-                        <Trash2 className="size-3.5 text-red" />
-                      </Button>
-                    </div>
-                    <p className="text-xs text-ink-muted">{ann.highlightText}</p>
-                    <p className="text-sm text-ink">{ann.noteContent}</p>
-                  </Paper>
-                ))
               )}
             </div>
           </SheetContent>

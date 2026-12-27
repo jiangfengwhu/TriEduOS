@@ -3,6 +3,8 @@ import {
   ArrowLeft,
   BookMarked,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   FileUp,
   Lock,
@@ -213,6 +215,34 @@ const STEM_SYMBOLS = [
   "→",
 ] as const;
 
+const STEM_SUBJECT_PATTERN =
+  /数学|物理|化学|生物|科学|几何|代数|函数|方程|力学|电学|微积分|数理|理工|math|physics|chemistry|biology|science|stem|algebra|geometry|calculus/i;
+
+const NON_STEM_SUBJECT_PATTERN =
+  /语文|英语|历史|地理|政治|道德与法治|音乐|美术|体育|写作|作文|chinese|english|history|geography|literature|politics/i;
+
+/**
+ * 根据作业的课程、班级与标题元数据判断是否为理科作业，以决定 STEM 符号栏是否默认展开。
+ */
+export function isStemAssignment(
+  asg: Pick<
+    StudentAssignmentDetail,
+    "courseNameZh" | "courseNameEn" | "className" | "classNameEn" | "titleZh" | "titleEn"
+  >,
+): boolean {
+  const courseClassMeta = `${asg.courseNameZh ?? ""} ${asg.courseNameEn ?? ""} ${asg.className ?? ""} ${asg.classNameEn ?? ""}`;
+  if (STEM_SUBJECT_PATTERN.test(courseClassMeta)) {
+    return true;
+  }
+  if (NON_STEM_SUBJECT_PATTERN.test(courseClassMeta)) {
+    return false;
+  }
+  const titleMeta = `${asg.titleZh ?? ""} ${asg.titleEn ?? ""}`;
+  return STEM_SUBJECT_PATTERN.test(titleMeta);
+}
+
+const DRAFT_AUTOSAVE_DEBOUNCE_MS = 1500;
+
 function getStatusStamp(asg: StudentAssignmentDetail): {
   text: string;
   labelZh: string;
@@ -272,6 +302,9 @@ export function StudentAssignmentsView({
   const [activeQuestionId, setActiveQuestionId] = useState<string | null>(null);
   const [draftStatus, setDraftStatus] = useState<"idle" | "saving" | "saved">("idle");
   const [draftSavedAt, setDraftSavedAt] = useState<string | null>(null);
+  const [draftDirtyVersion, setDraftDirtyVersion] = useState(0);
+  const draftDirtyVersionRef = useRef(0);
+  const [stemBarOpen, setStemBarOpen] = useState(false);
   const [submitConfirmOpen, setSubmitConfirmOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -316,6 +349,9 @@ export function StudentAssignmentsView({
     setAttachmentKey(cloud?.attachmentKey ?? activeAssignment.submissionAttachmentKey ?? null);
     setDraftStatus("idle");
     setDraftSavedAt(activeAssignment.draftUpdatedAt ?? null);
+    draftDirtyVersionRef.current = 0;
+    setDraftDirtyVersion(0);
+    setStemBarOpen(isStemAssignment(activeAssignment));
     setTabSwitchWarnings(0);
     setActiveQuestionId(activeAssignment.questions?.[0]?.id ?? null);
 
@@ -467,6 +503,11 @@ export function StudentAssignmentsView({
     }
   };
 
+  const markDraftDirty = useCallback(() => {
+    draftDirtyVersionRef.current += 1;
+    setDraftDirtyVersion(draftDirtyVersionRef.current);
+  }, []);
+
   const handleSaveDraft = useCallback(
     async (silent = false) => {
       if (!activeAssignment || !isEditable) return;
@@ -474,6 +515,7 @@ export function StudentAssignmentsView({
         if (!silent) guardWrite("保存作业草稿");
         return;
       }
+      const saveVersion = draftDirtyVersionRef.current;
       setDraftStatus("saving");
       try {
         const res = await saveAssignmentDraft(activeAssignment.id, {
@@ -484,6 +526,10 @@ export function StudentAssignmentsView({
         });
         setDraftStatus("saved");
         setDraftSavedAt(res.draftUpdatedAt);
+        if (draftDirtyVersionRef.current === saveVersion) {
+          draftDirtyVersionRef.current = 0;
+          setDraftDirtyVersion(0);
+        }
         if (!silent) toast.success("草稿已自动同步到云端活页本");
       } catch (err) {
         setDraftStatus("idle");
@@ -495,6 +541,24 @@ export function StudentAssignmentsView({
     [activeAssignment, answerText, attachmentKey, guardWrite, isEditable, isSandbox, quizAnswers],
   );
 
+  // 区分初始 hydrate 与用户编辑：用户修改答案/附件停顿 1.5 秒后静默自动保存（沙箱只读态静默跳过）
+  useEffect(() => {
+    if (
+      !activeAssignment ||
+      !isEditable ||
+      isSandbox ||
+      submitting ||
+      autoSubmitInFlightRef.current ||
+      draftDirtyVersion === 0
+    ) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      void handleSaveDraft(true);
+    }, DRAFT_AUTOSAVE_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [activeAssignment, draftDirtyVersion, handleSaveDraft, isEditable, isSandbox, submitting]);
+
   const handleInsertSymbol = (symbol: string) => {
     if (!isEditable) return;
     if (activeQuestionId && activeAssignment?.questions?.length) {
@@ -505,6 +569,7 @@ export function StudentAssignmentsView({
     } else {
       setAnswerText((prev) => `${prev}${symbol}`);
     }
+    markDraftDirty();
   };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -519,6 +584,7 @@ export function StudentAssignmentsView({
         scopeId: activeAssignment.id,
       });
       setAttachmentKey(uploaded.object.key);
+      markDraftDirty();
       toast.success(`已上传附件：${file.name}`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "附件上传失败");
@@ -528,42 +594,55 @@ export function StudentAssignmentsView({
     }
   };
 
+  const handleUnsubmit = useCallback(
+    async (targetAssignmentId?: string) => {
+      const idToUnsubmit = targetAssignmentId ?? activeAssignment?.id;
+      if (!idToUnsubmit) return;
+      if (!guardWrite("撤回已提交作业")) return;
+      try {
+        await unsubmitStudentAssignment(idToUnsubmit);
+        toast.success("已撤回作业，可继续修改后重新提交");
+        onRefreshHub?.();
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "撤回提交失败");
+      }
+    },
+    [activeAssignment?.id, guardWrite, onRefreshHub],
+  );
+
   const handleConfirmSubmit = async () => {
     if (!activeAssignment || submitting || autoSubmitInFlightRef.current) return;
     if (!guardWrite("提交作业")) {
       setSubmitConfirmOpen(false);
       return;
     }
+    const submittedAssignmentId = activeAssignment.id;
+    const allowUndoToast = !isExamLocked;
     setSubmitting(true);
     try {
       const formattedQuizAnswers = Object.entries(quizAnswers).map(([questionId, answer]) => ({
         questionId,
         answer,
       }));
-      await submitStudentAssignment(activeAssignment.id, {
+      await submitStudentAssignment(submittedAssignmentId, {
         content: answerText.trim(),
         quizAnswers: formattedQuizAnswers.length > 0 ? formattedQuizAnswers : undefined,
         attachmentKey,
       });
-      toast.success("作业已成功提交，等待老师红笔批阅");
+      toast.success("作业已成功提交，等待老师红笔批阅", {
+        action: allowUndoToast
+          ? {
+              label: "撤回修改",
+              onClick: () => void handleUnsubmit(submittedAssignmentId),
+            }
+          : undefined,
+      });
       setSubmitConfirmOpen(false);
       onRefreshHub?.();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "提交作业失败");
     } finally {
       setSubmitting(false);
-    }
-  };
-
-  const handleUnsubmit = async () => {
-    if (!activeAssignment) return;
-    if (!guardWrite("撤回已提交作业")) return;
-    try {
-      await unsubmitStudentAssignment(activeAssignment.id);
-      toast.success("已撤回作业，可继续修改后重新提交");
-      onRefreshHub?.();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "撤回提交失败");
     }
   };
 
@@ -614,8 +693,15 @@ export function StudentAssignmentsView({
     const rubricScores = activeAssignment.rubricScores ?? [];
     const questionGrades = activeAssignment.questionGrades ?? [];
     const answeredCount = questions.filter((q) => (quizAnswers[q.id] ?? "").trim().length > 0).length;
+    const unansweredCount =
+      questions.length > 0
+        ? Math.max(0, questions.length - answeredCount)
+        : answerText.trim().length > 0
+          ? 0
+          : 1;
     const progressPct =
       questions.length > 0 ? Math.round((answeredCount / questions.length) * 100) : answerText.trim() ? 100 : 0;
+    const canDirectSubmit = progressPct === 100 && unansweredCount === 0 && !isExamLocked;
 
     return (
       <div className="flex flex-col gap-6" data-student-view="assignment-sheet">
@@ -846,24 +932,46 @@ export function StudentAssignmentsView({
 
           <Separator />
 
-          {/* STEM 公式快捷符号栏 */}
+          {/* STEM 公式快捷符号栏（理科默认展开，非理科默认收起） */}
           {isEditable ? (
-            <div className="space-y-2">
-              <p className="text-xs font-bold text-ink-muted">STEM 数理公式快捷符号栏（点击插入）</p>
-              <div className="flex flex-wrap gap-1.5">
-                {STEM_SYMBOLS.map((sym) => (
-                  <Button
-                    key={sym}
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="h-7 min-w-8 px-2 font-mono text-xs"
-                    onClick={() => handleInsertSymbol(sym)}
-                  >
-                    {sym}
-                  </Button>
-                ))}
+            <div className="space-y-2" data-testid="stem-toolbar-section">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-bold text-ink-muted">
+                  STEM 数理公式快捷符号栏（点击插入）
+                </p>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 px-2 text-xs text-ink-muted"
+                  aria-expanded={stemBarOpen}
+                  data-testid="stem-toolbar-toggle"
+                  onClick={() => setStemBarOpen((open) => !open)}
+                >
+                  <span>{stemBarOpen ? "收起公式栏" : "展开公式栏"}</span>
+                  {stemBarOpen ? (
+                    <ChevronUp className="size-3.5" />
+                  ) : (
+                    <ChevronDown className="size-3.5" />
+                  )}
+                </Button>
               </div>
+              {stemBarOpen ? (
+                <div className="flex flex-wrap gap-1.5" data-testid="stem-symbols-panel">
+                  {STEM_SYMBOLS.map((sym) => (
+                    <Button
+                      key={sym}
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-7 min-w-8 px-2 font-mono text-xs"
+                      onClick={() => handleInsertSymbol(sym)}
+                    >
+                      {sym}
+                    </Button>
+                  ))}
+                </div>
+              ) : null}
             </div>
           ) : null}
 
@@ -905,6 +1013,7 @@ export function StudentAssignmentsView({
                         onValueChange={(val) => {
                           setActiveQuestionId(q.id);
                           setQuizAnswers((prev) => ({ ...prev, [q.id]: val }));
+                          markDraftDirty();
                         }}
                         disabled={!isEditable}
                         className="space-y-2"
@@ -941,6 +1050,7 @@ export function StudentAssignmentsView({
                                     ...prev,
                                     [q.id]: Array.from(nextSet).sort().join(","),
                                   }));
+                                  markDraftDirty();
                                 }}
                               />
                               <Label htmlFor={`${q.id}-${optKey}`} className="cursor-pointer text-sm">
@@ -956,6 +1066,7 @@ export function StudentAssignmentsView({
                         onValueChange={(val) => {
                           setActiveQuestionId(q.id);
                           setQuizAnswers((prev) => ({ ...prev, [q.id]: val }));
+                          markDraftDirty();
                         }}
                         disabled={!isEditable}
                         className="flex flex-wrap gap-6"
@@ -973,9 +1084,10 @@ export function StudentAssignmentsView({
                       <Textarea
                         value={currentVal}
                         onFocus={() => setActiveQuestionId(q.id)}
-                        onChange={(e) =>
-                          setQuizAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))
-                        }
+                        onChange={(e) => {
+                          setQuizAnswers((prev) => ({ ...prev, [q.id]: e.target.value }));
+                          markDraftDirty();
+                        }}
                         disabled={!isEditable}
                         rows={3}
                         placeholder="在此写下你的解题步骤与答案..."
@@ -1000,7 +1112,10 @@ export function StudentAssignmentsView({
               id="student-assignment-essay"
               value={answerText}
               onFocus={() => setActiveQuestionId(null)}
-              onChange={(e) => setAnswerText(e.target.value)}
+              onChange={(e) => {
+                setAnswerText(e.target.value);
+                markDraftDirty();
+              }}
               disabled={!isEditable}
               rows={5}
               placeholder="在这里写出你的解题思路、推导过程或作业心得..."
@@ -1040,9 +1155,20 @@ export function StudentAssignmentsView({
                   </Button>
                 ) : null}
                 {isEditable ? (
-                  <Button type="button" onClick={() => setSubmitConfirmOpen(true)}>
+                  <Button
+                    type="button"
+                    data-testid="submit-assignment-btn"
+                    disabled={submitting}
+                    onClick={() => {
+                      if (canDirectSubmit) {
+                        void handleConfirmSubmit();
+                      } else {
+                        setSubmitConfirmOpen(true);
+                      }
+                    }}
+                  >
                     <Send className="size-4" />
-                    <span>提交活页答卷</span>
+                    <span>{submitting ? "正在提交..." : "提交活页答卷"}</span>
                   </Button>
                 ) : null}
               </div>
@@ -1050,13 +1176,21 @@ export function StudentAssignmentsView({
           </div>
         </Paper>
 
-        {/* 提交前二次确认 AlertDialog */}
+        {/* 提交前二次确认 AlertDialog（存在未作答题或限时测验手动交卷时提示） */}
         <AlertDialog open={submitConfirmOpen} onOpenChange={setSubmitConfirmOpen}>
           <AlertDialogContent>
             <AlertDialogHeader>
-              <AlertDialogTitle>确认提交这份活页答卷吗？</AlertDialogTitle>
+              <AlertDialogTitle>
+                {unansweredCount > 0
+                  ? `还有 ${unansweredCount} 道题未作答，确认提交吗？`
+                  : "确认提交这份活页答卷吗？"}
+              </AlertDialogTitle>
               <AlertDialogDescription>
-                提交后老师将收到你的答卷并开始批阅。请确认所有必填题目与解题过程均已检查无误。
+                {unansweredCount > 0
+                  ? questions.length > 0
+                    ? `当前已完成 ${answeredCount} / ${questions.length} 题，仍有 ${unansweredCount} 道未作答题。提交后老师将收到你的答卷并开始批阅。`
+                    : "当前作答区尚未填写内容。提交后老师将收到你的答卷并开始批阅。"
+                  : "提交后老师将收到你的答卷并开始批阅。请确认所有必填题目与解题过程均已检查无误。"}
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
