@@ -642,34 +642,66 @@ func sanitizeExtractedPDFText(raw string) (string, bool) {
 // AlignChaptersWithPDFPages aligns textbook_chapters start_page/end_page against extracted PDF page texts
 // and returns updated chapters (preserving existing StartPage/EndPage when no heading match is found).
 func AlignChaptersWithPDFPages(chapters []repository.TextbookChapter, pages []PDFExtractedPage) []repository.TextbookChapter {
+	return alignChaptersWithPDFPages(chapters, pages, NormalizeKnowledgePointName)
+}
+
+func alignChaptersWithPDFPages(
+	chapters []repository.TextbookChapter,
+	pages []PDFExtractedPage,
+	normalize func(string) string,
+) []repository.TextbookChapter {
 	aligned := make([]repository.TextbookChapter, len(chapters))
 	copy(aligned, chapters)
 	if len(chapters) == 0 || len(pages) == 0 {
 		return aligned
 	}
+	if normalize == nil {
+		normalize = NormalizeKnowledgePointName
+	}
+
+	type normalizedPDFPage struct {
+		pageNumber int
+		normText   string
+	}
+	normPages := make([]normalizedPDFPage, 0, len(pages))
+	for _, pg := range pages {
+		if pg.IsScanned || pg.Text == "" {
+			continue
+		}
+		normText := normalize(pg.Text)
+		if normText == "" {
+			continue
+		}
+		normPages = append(normPages, normalizedPDFPage{
+			pageNumber: pg.PageNumber,
+			normText:   normText,
+		})
+	}
 
 	detectedStart := make(map[string]int)
 	for i := range aligned {
 		ch := aligned[i]
-		normTitle := NormalizeKnowledgePointName(ch.TitleZh)
-		normCode := NormalizeKnowledgePointName(ch.Code)
-		if utf8.RuneCountInString(normTitle) < 2 && utf8.RuneCountInString(normCode) < 2 {
+		normTitle := normalize(ch.TitleZh)
+		normCode := normalize(ch.Code)
+		titleRunes := utf8.RuneCountInString(normTitle)
+		codeRunes := utf8.RuneCountInString(normCode)
+		if titleRunes < 2 && codeRunes < 2 {
 			continue
 		}
-		for _, pg := range pages {
-			if pg.IsScanned || pg.Text == "" {
-				continue
-			}
-			normPage := NormalizeKnowledgePointName(pg.Text)
+		titlePrefix := ""
+		if normTitle != "" {
+			titlePrefix = truncateRunes(normTitle, 4)
+		}
+		for _, pg := range normPages {
 			matched := false
-			if utf8.RuneCountInString(normTitle) >= 2 && strings.Contains(normPage, normTitle) {
+			if titleRunes >= 2 && strings.Contains(pg.normText, normTitle) {
 				matched = true
-			} else if utf8.RuneCountInString(normCode) >= 2 && strings.Contains(normPage, normCode) &&
-				(normTitle == "" || strings.Contains(normPage, truncateRunes(normTitle, 4))) {
+			} else if codeRunes >= 2 && strings.Contains(pg.normText, normCode) &&
+				(normTitle == "" || strings.Contains(pg.normText, titlePrefix)) {
 				matched = true
 			}
 			if matched {
-				detectedStart[ch.ID] = pg.PageNumber
+				detectedStart[ch.ID] = pg.pageNumber
 				break
 			}
 		}

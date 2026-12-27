@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -15,8 +16,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/db"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
@@ -737,6 +740,411 @@ func TestServeTextbookPDF_WarmupUsesFallbackGDriveURL(t *testing.T) {
 	}
 	if !bytes.Equal(cached.Body, gdrivePDF) {
 		t.Errorf("cached PDF body mismatch: got %q, want %q", string(cached.Body), string(gdrivePDF))
+	}
+}
+
+type countingTextbookStore struct {
+	storage.Store
+	getCalls atomic.Int32
+	onGet    func()
+}
+
+func (c *countingTextbookStore) Get(ctx context.Context, key string) (*storage.ObjectData, error) {
+	c.getCalls.Add(1)
+	if c.onGet != nil {
+		c.onGet()
+	}
+	return c.Store.Get(ctx, key)
+}
+
+type sqlQueryTracer struct {
+	mu      sync.Mutex
+	queries []string
+}
+
+func (tr *sqlQueryTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	tr.mu.Lock()
+	tr.queries = append(tr.queries, data.SQL)
+	tr.mu.Unlock()
+	return ctx
+}
+
+func (tr *sqlQueryTracer) TraceQueryEnd(_ context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {}
+
+func (tr *sqlQueryTracer) Reset() {
+	tr.mu.Lock()
+	tr.queries = nil
+	tr.mu.Unlock()
+}
+
+func (tr *sqlQueryTracer) Snapshot() []string {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	out := make([]string, len(tr.queries))
+	copy(out, tr.queries)
+	return out
+}
+
+func TestBuiltinTextbookSingleParseSharing_PG16(t *testing.T) {
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL not set; skipping PostgreSQL 16 single-parse sharing test")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatalf("connect db: %v", err)
+	}
+	defer pool.Close()
+
+	if _, err := db.RunMigrations(ctx, pool, "../../migrations"); err != nil {
+		t.Fatalf("run migrations: %v", err)
+	}
+
+	var uploaderID string
+	if err := pool.QueryRow(ctx, `SELECT id FROM users LIMIT 1`).Scan(&uploaderID); err != nil {
+		t.Fatalf("load demo user: %v", err)
+	}
+
+	tbID := "tb_pep_g9_math_1"
+	r2Key := "builtin-textbooks/" + tbID + ".pdf"
+	schools := []string{"sch_share_perf_1", "sch_share_perf_2", "sch_share_perf_3"}
+	docIDs := []string{"doc_share_perf_1", "doc_share_perf_2", "doc_share_perf_3"}
+
+	for i, schID := range schools {
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO schools (id, name, name_en, code)
+			 VALUES ($1, $2, $2, $3) ON CONFLICT (id) DO NOTHING`,
+			schID, fmt.Sprintf("Share Perf School %d", i+1), fmt.Sprintf("SPF%d", i+1),
+		); err != nil {
+			t.Fatalf("seed school %s: %v", schID, err)
+		}
+	}
+	defer func() {
+		for _, docID := range docIDs {
+			_, _ = pool.Exec(ctx, `DELETE FROM textbook_document_chunks WHERE document_id = $1`, docID)
+			_, _ = pool.Exec(ctx, `DELETE FROM textbook_documents WHERE id = $1`, docID)
+		}
+		for _, schID := range schools {
+			_, _ = pool.Exec(ctx, `DELETE FROM schools WHERE id = $1`, schID)
+		}
+	}()
+
+	pdfBytes := buildTestPDF([]struct {
+		text       string
+		compressed bool
+		rawStream  []byte
+	}{
+		{text: "第21章 一元二次方程 概念与解法 配方法与求根公式"},
+		{text: "第22章 二次函数 抛物线顶点坐标与对称轴性质"},
+	})
+
+	baseStore, err := storage.NewLocalStorage(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewLocalStorage: %v", err)
+	}
+	if _, err := baseStore.Put(ctx, r2Key, pdfBytes, "application/pdf", "g9_math.pdf"); err != nil {
+		t.Fatalf("store.Put: %v", err)
+	}
+
+	resetDocs := func() {
+		for i, docID := range docIDs {
+			_, _ = pool.Exec(ctx, `DELETE FROM textbook_document_chunks WHERE document_id = $1`, docID)
+			_, err := pool.Exec(ctx,
+				`INSERT INTO textbook_documents (
+				   id, school_id, uploader_user_id, textbook_id, r2_key, filename, mime_type, file_size,
+				   source_type, parse_status, page_count, is_scanned, scanned_pages_json, outline_json,
+				   summary_text, word_count, created_at, updated_at
+				 ) VALUES ($1, $2, $3, $4, $5, 'g9_math.pdf', 'application/pdf', $6, 'textbook', 'pending', 0, 0, '[]', '[]', '', 0, NOW(), NOW())
+				 ON CONFLICT (school_id, r2_key) DO UPDATE SET
+				   id = EXCLUDED.id, word_count = 0, page_count = 0, parse_status = 'pending', deleted_at = NULL`,
+				docID, schools[i], uploaderID, tbID, r2Key, len(pdfBytes),
+			)
+			if err != nil {
+				t.Fatalf("seed doc %s: %v", docID, err)
+			}
+		}
+	}
+
+	verifyAllIndexed := func(phase string) {
+		for _, docID := range docIDs {
+			var wordCount int
+			var parseStatus string
+			if err := pool.QueryRow(ctx, `SELECT word_count, parse_status FROM textbook_documents WHERE id = $1`, docID).Scan(&wordCount, &parseStatus); err != nil {
+				t.Fatalf("[%s] query doc %s: %v", phase, docID, err)
+			}
+			if wordCount <= 0 || parseStatus != "ready" {
+				t.Fatalf("[%s] expected doc %s indexed (wordCount>0, status=ready), got wordCount=%d status=%q", phase, docID, wordCount, parseStatus)
+			}
+			var chunkCount int
+			if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM textbook_document_chunks WHERE document_id = $1`, docID).Scan(&chunkCount); err != nil {
+				t.Fatalf("[%s] count chunks for %s: %v", phase, docID, err)
+			}
+			if chunkCount == 0 {
+				t.Fatalf("[%s] expected chunks > 0 for %s", phase, docID)
+			}
+		}
+	}
+
+	// 1. indexExistingBuiltinDocuments should read & extract PDF exactly once for all 3 schools.
+	resetDocs()
+	store1 := &countingTextbookStore{Store: baseStore}
+	var extractCalls1 atomic.Int32
+	svc1 := NewTextbookService(repository.NewTextbookRepository(pool), repository.NewClassRepository(pool), store1)
+	svc1.extractPDFTextPagesFn = func(data []byte, maxPages int) PDFExtractionResult {
+		extractCalls1.Add(1)
+		return ExtractPDFTextPages(data, maxPages)
+	}
+	svc1.indexExistingBuiltinDocuments(ctx, tbID, r2Key)
+
+	if got := store1.getCalls.Load(); got != 1 {
+		t.Fatalf("indexExistingBuiltinDocuments: expected store.Get called 1 time, got %d", got)
+	}
+	if got := extractCalls1.Load(); got != 1 {
+		t.Fatalf("indexExistingBuiltinDocuments: expected ExtractPDFTextPages called 1 time, got %d", got)
+	}
+	verifyAllIndexed("indexExistingBuiltinDocuments")
+
+	// 2. Concurrent triggerBuiltinTextbookIndex across 3 schools should deduplicate by textbookID
+	// and still read & extract PDF exactly once while indexing all 3 documents.
+	resetDocs()
+	storeStarted := make(chan struct{})
+	releaseStore := make(chan struct{})
+	var closeOnce sync.Once
+	store2 := &countingTextbookStore{
+		Store: baseStore,
+		onGet: func() {
+			closeOnce.Do(func() { close(storeStarted) })
+			<-releaseStore
+		},
+	}
+	var extractCalls2 atomic.Int32
+	svc2 := NewTextbookService(repository.NewTextbookRepository(pool), repository.NewClassRepository(pool), store2)
+	svc2.extractPDFTextPagesFn = func(data []byte, maxPages int) PDFExtractionResult {
+		extractCalls2.Add(1)
+		return ExtractPDFTextPages(data, maxPages)
+	}
+
+	svc2.triggerBuiltinTextbookIndex(ctx, docIDs[0], tbID, schools[0])
+	<-storeStarted
+	svc2.triggerBuiltinTextbookIndex(ctx, docIDs[1], tbID, schools[1])
+	svc2.triggerBuiltinTextbookIndex(ctx, docIDs[2], tbID, schools[2])
+	close(releaseStore)
+
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		var indexedCount int
+		_ = pool.QueryRow(ctx, `SELECT COUNT(*) FROM textbook_documents WHERE id = ANY($1) AND word_count > 0`, docIDs).Scan(&indexedCount)
+		if indexedCount == len(docIDs) {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	if got := store2.getCalls.Load(); got != 1 {
+		t.Fatalf("concurrent triggerBuiltinTextbookIndex: expected store.Get called 1 time, got %d", got)
+	}
+	if got := extractCalls2.Load(); got != 1 {
+		t.Fatalf("concurrent triggerBuiltinTextbookIndex: expected ExtractPDFTextPages called 1 time, got %d", got)
+	}
+	verifyAllIndexed("concurrent triggerBuiltinTextbookIndex")
+}
+
+func TestBulkWriteQueryCount_BuiltinAndBYOD_PG16(t *testing.T) {
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL not set; skipping PostgreSQL 16 bulk write query count test")
+	}
+	ctx := context.Background()
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatalf("parse pgx config: %v", err)
+	}
+	tracer := &sqlQueryTracer{}
+	cfg.ConnConfig.Tracer = tracer
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatalf("connect db: %v", err)
+	}
+	defer pool.Close()
+
+	if _, err := db.RunMigrations(ctx, pool, "../../migrations"); err != nil {
+		t.Fatalf("run migrations: %v", err)
+	}
+
+	var schoolID, uploaderID string
+	if err := pool.QueryRow(ctx, `SELECT id, school_id FROM users LIMIT 1`).Scan(&uploaderID, &schoolID); err != nil {
+		t.Fatalf("load demo user/school: %v", err)
+	}
+
+	baseStore, err := storage.NewLocalStorage(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewLocalStorage: %v", err)
+	}
+	cStore := &countingTextbookStore{Store: baseStore}
+	svc := NewTextbookService(repository.NewTextbookRepository(pool), repository.NewClassRepository(pool), cStore)
+
+	// 1. Builtin textbook with 300 pages -> single UNNEST batch chunk insert & at most 1 UNNEST chapter update.
+	tbID := "tb_pep_g9_math_1"
+	r2Key := "builtin-textbooks/" + tbID + ".pdf"
+	docID := "doc_bulk_builtin_300"
+	if _, err := baseStore.Put(ctx, r2Key, []byte("%PDF-1.7\n%synthetic-300p\n%%EOF\n"), "application/pdf", "g9_math.pdf"); err != nil {
+		t.Fatalf("store.Put: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO textbook_documents (
+		   id, school_id, uploader_user_id, textbook_id, r2_key, filename, mime_type, file_size,
+		   source_type, parse_status, page_count, is_scanned, scanned_pages_json, outline_json,
+		   summary_text, word_count, created_at, updated_at
+		 ) VALUES ($1, $2, $3, $4, $5, 'g9_math.pdf', 'application/pdf', 1024, 'textbook', 'ready', 0, 0, '[]', '[]', '', 0, NOW(), NOW())
+		 ON CONFLICT (school_id, r2_key) DO UPDATE SET page_count = 0, word_count = 0, deleted_at = NULL`,
+		docID, schoolID, uploaderID, tbID, r2Key,
+	); err != nil {
+		t.Fatalf("seed builtin doc: %v", err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT id FROM textbook_documents WHERE school_id = $1 AND r2_key = $2`, schoolID, r2Key).Scan(&docID); err != nil {
+		t.Fatalf("resolve builtin docID: %v", err)
+	}
+	defer func() {
+		_, _ = pool.Exec(ctx, `DELETE FROM textbook_document_chunks WHERE document_id = $1`, docID)
+		_, _ = pool.Exec(ctx, `DELETE FROM textbook_documents WHERE id = $1`, docID)
+	}()
+
+	pages300 := make([]PDFExtractedPage, 300)
+	for i := range pages300 {
+		pages300[i] = PDFExtractedPage{
+			PageNumber: i + 1,
+			Text:       fmt.Sprintf("第 %d 页 数学教材正文内容，包含核心概念与例题解析。", i+1),
+		}
+	}
+	// Put headings on new page numbers so AlignChaptersWithPDFPages produces chapter page updates.
+	pages300[11].Text = "第21章 一元二次方程 概念与解法例题"
+	pages300[51].Text = "第22章 二次函数 抛物线顶点坐标与性质"
+	// Save & restore chapter start_page/end_page after test.
+	var origU21SP, origU21EP, origU22SP, origU22EP *int
+	_ = pool.QueryRow(ctx, `SELECT start_page, end_page FROM textbook_chapters WHERE id = 'ch_pep_g9_m1_u21'`).Scan(&origU21SP, &origU21EP)
+	_ = pool.QueryRow(ctx, `SELECT start_page, end_page FROM textbook_chapters WHERE id = 'ch_pep_g9_m1_u22'`).Scan(&origU22SP, &origU22EP)
+	defer func() {
+		_, _ = pool.Exec(ctx, `UPDATE textbook_chapters SET start_page = $1, end_page = $2 WHERE id = 'ch_pep_g9_m1_u21'`, origU21SP, origU21EP)
+		_, _ = pool.Exec(ctx, `UPDATE textbook_chapters SET start_page = $1, end_page = $2 WHERE id = 'ch_pep_g9_m1_u22'`, origU22SP, origU22EP)
+	}()
+	svc.extractPDFTextPagesFn = func(_ []byte, _ int) PDFExtractionResult {
+		return PDFExtractionResult{
+			PageCount: 300,
+			Pages:     pages300,
+			WordCount: 6000,
+		}
+	}
+
+	tracer.Reset()
+	if err := svc.IndexBuiltinTextbookDocument(ctx, docID, tbID, schoolID); err != nil {
+		t.Fatalf("IndexBuiltinTextbookDocument(300p): %v", err)
+	}
+	var builtinChunkInserts, builtinChapterUpdates int
+	for _, q := range tracer.Snapshot() {
+		if strings.Contains(q, "INSERT INTO textbook_document_chunks") {
+			builtinChunkInserts++
+			if !strings.Contains(q, "UNNEST(") {
+				t.Fatalf("expected UNNEST batch INSERT for textbook_document_chunks, got: %s", q)
+			}
+		}
+		if strings.Contains(q, "UPDATE textbook_chapters") {
+			builtinChapterUpdates++
+			if !strings.Contains(q, "UNNEST(") {
+				t.Fatalf("expected UNNEST batch UPDATE for textbook_chapters, got: %s", q)
+			}
+		}
+	}
+	if builtinChunkInserts != 1 {
+		t.Fatalf("expected 1 batched chunk INSERT for 300 pages, got %d", builtinChunkInserts)
+	}
+	if builtinChapterUpdates != 1 {
+		t.Fatalf("expected 1 batched chapter UPDATE via UNNEST, got %d", builtinChapterUpdates)
+	}
+	var persistedBuiltinChunks int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM textbook_document_chunks WHERE document_id = $1`, docID).Scan(&persistedBuiltinChunks); err != nil {
+		t.Fatalf("count builtin chunks: %v", err)
+	}
+	if persistedBuiltinChunks != 300 {
+		t.Fatalf("expected 300 persisted builtin chunks, got %d", persistedBuiltinChunks)
+	}
+
+	// 2. RegisterAndParseDocument (BYOD) with 300 chunks -> single UNNEST batch chunk insert.
+	teacher := &auth.AuthUser{
+		ID:       uploaderID,
+		SchoolID: schoolID,
+		Role:     "teacher",
+	}
+	byodKey := fmt.Sprintf("schools/%s/textbook-docs/%s/bulk_test_300.pdf", schoolID, uploaderID)
+	preparsed := make([]PreparsedChunkInput, 300)
+	for i := range preparsed {
+		preparsed[i] = PreparsedChunkInput{
+			PageNumber: i + 1,
+			Heading:    fmt.Sprintf("课件第 %d 页", i+1),
+			Content:    fmt.Sprintf("BYOD 课件第 %d 页正文内容，用于批量写库验证。", i+1),
+		}
+	}
+
+	tracer.Reset()
+	detail, err := svc.RegisterAndParseDocument(ctx, teacher, ParseDocumentInput{
+		R2Key:           byodKey,
+		Filename:        "bulk_test_300.pdf",
+		MimeType:        "application/pdf",
+		FileSize:        4096,
+		SourceType:      "courseware",
+		PreparsedChunks: preparsed,
+		PageCount:       300,
+	})
+	if err != nil {
+		t.Fatalf("RegisterAndParseDocument(300 chunks): %v", err)
+	}
+	docItem, ok := detail["document"].(*repository.TextbookDocumentItem)
+	if !ok || docItem == nil {
+		t.Fatalf("unexpected document payload: %#v", detail["document"])
+	}
+	defer func() {
+		_, _ = pool.Exec(ctx, `DELETE FROM textbook_document_chunks WHERE document_id = $1`, docItem.ID)
+		_, _ = pool.Exec(ctx, `DELETE FROM textbook_documents WHERE id = $1`, docItem.ID)
+	}()
+
+	var byodChunkInserts int
+	for _, q := range tracer.Snapshot() {
+		if strings.Contains(q, "INSERT INTO textbook_document_chunks") {
+			byodChunkInserts++
+			if !strings.Contains(q, "UNNEST(") {
+				t.Fatalf("expected UNNEST batch INSERT for BYOD chunks, got: %s", q)
+			}
+		}
+	}
+	if byodChunkInserts != 1 {
+		t.Fatalf("expected 1 batched chunk INSERT for 300 BYOD chunks, got %d", byodChunkInserts)
+	}
+	var persistedBYODChunks int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM textbook_document_chunks WHERE document_id = $1`, docItem.ID).Scan(&persistedBYODChunks); err != nil {
+		t.Fatalf("count BYOD chunks: %v", err)
+	}
+	if persistedBYODChunks != 300 {
+		t.Fatalf("expected 300 persisted BYOD chunks, got %d", persistedBYODChunks)
+	}
+
+	// 3. Unauthorized overwrite attempt by another teacher must fail fast before store.Get.
+	cStore.getCalls.Store(0)
+	otherTeacher := &auth.AuthUser{
+		ID:       "usr_other_teacher_for_precheck",
+		SchoolID: schoolID,
+		Role:     "teacher",
+	}
+	_, err = svc.RegisterAndParseDocument(ctx, otherTeacher, ParseDocumentInput{
+		R2Key:      byodKey,
+		Filename:   "bulk_test_300.pdf",
+		MimeType:   "application/pdf",
+		SourceType: "courseware",
+	})
+	if err == nil {
+		t.Fatalf("expected FORBIDDEN when another teacher attempts to overwrite existing BYOD document")
+	}
+	if cStore.getCalls.Load() != 0 {
+		t.Fatalf("expected store.Get not to be called when pre-check rejects overwrite, got %d calls", cStore.getCalls.Load())
 	}
 }
 

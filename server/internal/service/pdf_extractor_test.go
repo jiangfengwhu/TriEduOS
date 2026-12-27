@@ -186,3 +186,186 @@ func TestAlignChaptersAndBuildChapterBoundChunks(t *testing.T) {
 		t.Fatalf("expected page 31 chunk to be bound to ch_u22, got %+v", chunks[3].ChapterID)
 	}
 }
+
+func legacyAlignChaptersWithPDFPagesForTest(chapters []repository.TextbookChapter, pages []PDFExtractedPage) []repository.TextbookChapter {
+	aligned := make([]repository.TextbookChapter, len(chapters))
+	copy(aligned, chapters)
+	if len(chapters) == 0 || len(pages) == 0 {
+		return aligned
+	}
+
+	detectedStart := make(map[string]int)
+	for i := range aligned {
+		ch := aligned[i]
+		normTitle := NormalizeKnowledgePointName(ch.TitleZh)
+		normCode := NormalizeKnowledgePointName(ch.Code)
+		if len([]rune(normTitle)) < 2 && len([]rune(normCode)) < 2 {
+			continue
+		}
+		for _, pg := range pages {
+			if pg.IsScanned || pg.Text == "" {
+				continue
+			}
+			normPage := NormalizeKnowledgePointName(pg.Text)
+			matched := false
+			if len([]rune(normTitle)) >= 2 && bytes.Contains([]byte(normPage), []byte(normTitle)) {
+				matched = true
+			} else if len([]rune(normCode)) >= 2 && bytes.Contains([]byte(normPage), []byte(normCode)) &&
+				(normTitle == "" || bytes.Contains([]byte(normPage), []byte(truncateRunes(normTitle, 4)))) {
+				matched = true
+			}
+			if matched {
+				detectedStart[ch.ID] = pg.PageNumber
+				break
+			}
+		}
+	}
+
+	maxPage := pages[len(pages)-1].PageNumber
+	for i := range aligned {
+		if sp, ok := detectedStart[aligned[i].ID]; ok && sp > 0 {
+			p := sp
+			aligned[i].StartPage = &p
+		}
+	}
+
+	for i := range aligned {
+		if aligned[i].StartPage == nil || *aligned[i].StartPage <= 0 {
+			continue
+		}
+		if _, wasDetected := detectedStart[aligned[i].ID]; !wasDetected && aligned[i].EndPage != nil && *aligned[i].EndPage >= *aligned[i].StartPage {
+			continue
+		}
+		nextStart := maxPage + 1
+		for j := i + 1; j < len(aligned); j++ {
+			if aligned[j].StartPage != nil && *aligned[j].StartPage > *aligned[i].StartPage {
+				if aligned[j].ParentID == nil ||
+					(aligned[i].ParentID != nil && *aligned[i].ParentID == *aligned[j].ParentID) {
+					nextStart = *aligned[j].StartPage
+					break
+				}
+			}
+		}
+		ep := max(*aligned[i].StartPage, nextStart-1)
+		aligned[i].EndPage = &ep
+	}
+	return aligned
+}
+
+func buildLargeAlignmentFixture(numChapters, numPages int) ([]repository.TextbookChapter, []PDFExtractedPage) {
+	chapters := make([]repository.TextbookChapter, 0, numChapters)
+	pages := make([]PDFExtractedPage, 0, numPages)
+
+	for p := 1; p <= numPages; p++ {
+		if p%25 == 0 {
+			pages = append(pages, PDFExtractedPage{PageNumber: p, IsScanned: true})
+			continue
+		}
+		pages = append(pages, PDFExtractedPage{
+			PageNumber: p,
+			Text:       fmt.Sprintf("第 %d 页 正文内容：数学概念讲解、例题分析与课后练习题。", p),
+		})
+	}
+
+	unitIdx := 0
+	var currentUnitID string
+	for i := 0; i < numChapters; i++ {
+		if i%4 == 0 {
+			unitIdx++
+			currentUnitID = fmt.Sprintf("ch_u_%02d", unitIdx)
+			ch := repository.TextbookChapter{
+				ID:       currentUnitID,
+				NodeType: "unit",
+				Code:     fmt.Sprintf("第%d章", unitIdx),
+				TitleZh:  fmt.Sprintf("专题单元%02d核心知识", unitIdx),
+			}
+			chapters = append(chapters, ch)
+			targetPage := min(numPages-1, i*3+2)
+			if !pages[targetPage-1].IsScanned {
+				pages[targetPage-1].Text = fmt.Sprintf("%s %s 本章引言与目标", ch.Code, ch.TitleZh)
+			}
+		} else {
+			parentCopy := currentUnitID
+			secNum := i % 4
+			ch := repository.TextbookChapter{
+				ID:       fmt.Sprintf("%s_s_%d", currentUnitID, secNum),
+				ParentID: &parentCopy,
+				NodeType: "section",
+				Code:     fmt.Sprintf("%d.%d", unitIdx, secNum),
+				TitleZh:  fmt.Sprintf("第%d章第%d节函数与方程探究", unitIdx, secNum),
+			}
+			chapters = append(chapters, ch)
+			targetPage := min(numPages-1, i*3+2)
+			if !pages[targetPage-1].IsScanned && i%10 != 9 {
+				pages[targetPage-1].Text = fmt.Sprintf("%s %s 课堂探究与例题讲解", ch.Code, ch.TitleZh)
+			}
+		}
+	}
+	return chapters, pages
+}
+
+func TestAlignChaptersWithPDFPages_PrecomputesPageNormalizationOnceAndMatchesLegacy(t *testing.T) {
+	chapters, pages := buildLargeAlignmentFixture(80, 300)
+
+	want := legacyAlignChaptersWithPDFPagesForTest(chapters, pages)
+	got := AlignChaptersWithPDFPages(chapters, pages)
+
+	if len(got) != len(want) {
+		t.Fatalf("len(got)=%d, want %d", len(got), len(want))
+	}
+	for i := range want {
+		wSP, gSP := -1, -1
+		if want[i].StartPage != nil {
+			wSP = *want[i].StartPage
+		}
+		if got[i].StartPage != nil {
+			gSP = *got[i].StartPage
+		}
+		wEP, gEP := -1, -1
+		if want[i].EndPage != nil {
+			wEP = *want[i].EndPage
+		}
+		if got[i].EndPage != nil {
+			gEP = *got[i].EndPage
+		}
+		if wSP != gSP || wEP != gEP {
+			t.Fatalf("chapter %s mismatch: got (%d,%d), want (%d,%d)", want[i].ID, gSP, gEP, wSP, wEP)
+		}
+	}
+
+	pageTextSet := make(map[string]int)
+	expectedReadablePages := 0
+	for _, pg := range pages {
+		if !pg.IsScanned && pg.Text != "" {
+			pageTextSet[pg.Text]++
+			expectedReadablePages++
+		}
+	}
+
+	pageNormCalls := 0
+	chapterNormCalls := 0
+	countingNormalize := func(s string) string {
+		if _, isPage := pageTextSet[s]; isPage {
+			pageNormCalls++
+		} else {
+			chapterNormCalls++
+		}
+		return NormalizeKnowledgePointName(s)
+	}
+
+	_ = alignChaptersWithPDFPages(chapters, pages, countingNormalize)
+	if pageNormCalls != expectedReadablePages {
+		t.Fatalf("expected each readable page to be normalized exactly once (%d calls), got %d", expectedReadablePages, pageNormCalls)
+	}
+	if chapterNormCalls != len(chapters)*2 {
+		t.Fatalf("expected chapter title+code normalization calls=%d, got %d", len(chapters)*2, chapterNormCalls)
+	}
+}
+
+func BenchmarkAlignChaptersWithPDFPages_80Chapters300Pages(b *testing.B) {
+	chapters, pages := buildLargeAlignmentFixture(80, 300)
+	b.ResetTimer()
+	for b.Loop() {
+		_ = AlignChaptersWithPDFPages(chapters, pages)
+	}
+}

@@ -509,104 +509,185 @@ func buildOutlineFromChapters(chapters []repository.TextbookChapter) []DocumentO
 	return outline
 }
 
-// indexExistingBuiltinDocuments triggers indexing for any unindexed textbook_documents bound to cacheKey.
-func (s *TextbookService) indexExistingBuiltinDocuments(ctx context.Context, textbookID, cacheKey string) {
+const (
+	textbookBulkBatchSize        = 500
+	maxBuiltinIndexTargetScanCap = 500
+)
+
+type builtinDocTarget struct {
+	id       string
+	schoolID string
+}
+
+type chapterPageUpdate struct {
+	id        string
+	startPage *int
+	endPage   *int
+}
+
+type documentChunkInsertRow struct {
+	ID         string
+	ChunkIndex int
+	PageNumber int
+	ChapterID  *string
+	Heading    string
+	Content    string
+	NotesText  string
+}
+
+type builtinTextbookParseResult struct {
+	pageCount      int
+	isScannedInt   int
+	scannedJSON    string
+	outlineJSON    string
+	summaryText    string
+	wordCount      int
+	fileSize       int64
+	parseStatus    string
+	chunks         []BuiltinTextbookChunk
+	chapterUpdates []chapterPageUpdate
+}
+
+func bulkUpdateTextbookChapterPages(ctx context.Context, tx pgx.Tx, updates []chapterPageUpdate) error {
+	if len(updates) == 0 {
+		return nil
+	}
+	for start := 0; start < len(updates); start += textbookBulkBatchSize {
+		end := min(start+textbookBulkBatchSize, len(updates))
+		batch := updates[start:end]
+		ids := make([]string, len(batch))
+		startPages := make([]*int, len(batch))
+		endPages := make([]*int, len(batch))
+		for i, u := range batch {
+			ids[i] = u.id
+			startPages[i] = u.startPage
+			endPages[i] = u.endPage
+		}
+		if _, err := tx.Exec(
+			ctx,
+			`UPDATE textbook_chapters AS tc
+			 SET start_page = v.start_page,
+			     end_page = v.end_page
+			 FROM UNNEST($1::text[], $2::integer[], $3::integer[]) AS v(id, start_page, end_page)
+			 WHERE tc.id = v.id`,
+			ids, startPages, endPages,
+		); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func bulkInsertDocumentChunks(ctx context.Context, tx pgx.Tx, docID string, rows []documentChunkInsertRow, now time.Time) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	for start := 0; start < len(rows); start += textbookBulkBatchSize {
+		end := min(start+textbookBulkBatchSize, len(rows))
+		batch := rows[start:end]
+		ids := make([]string, len(batch))
+		chunkIndices := make([]int, len(batch))
+		pageNumbers := make([]int, len(batch))
+		chapterIDs := make([]*string, len(batch))
+		headings := make([]string, len(batch))
+		contents := make([]string, len(batch))
+		notesTexts := make([]string, len(batch))
+		for i, row := range batch {
+			ids[i] = row.ID
+			chunkIndices[i] = row.ChunkIndex
+			pageNumbers[i] = row.PageNumber
+			chapterIDs[i] = row.ChapterID
+			headings[i] = row.Heading
+			contents[i] = row.Content
+			notesTexts[i] = row.NotesText
+		}
+		if _, err := tx.Exec(
+			ctx,
+			`INSERT INTO textbook_document_chunks (
+			   id, document_id, chunk_index, page_number, chapter_id,
+			   heading, content, notes_text, is_ocr, created_at
+			 )
+			 SELECT
+			   t.id, $1::text, t.chunk_index, t.page_number, t.chapter_id,
+			   t.heading, t.content, t.notes_text, 0, $2::timestamptz
+			 FROM UNNEST(
+			   $3::text[], $4::integer[], $5::integer[], $6::text[],
+			   $7::text[], $8::text[], $9::text[]
+			 ) AS t(id, chunk_index, page_number, chapter_id, heading, content, notes_text)`,
+			docID, now, ids, chunkIndices, pageNumbers, chapterIDs, headings, contents, notesTexts,
+		); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *TextbookService) extractPDFTextPages(data []byte, maxPages int) PDFExtractionResult {
+	if s.extractPDFTextPagesFn != nil {
+		return s.extractPDFTextPagesFn(data, maxPages)
+	}
+	return ExtractPDFTextPages(data, maxPages)
+}
+
+func (s *TextbookService) queryUnindexedBuiltinDocuments(ctx context.Context, cacheKey string) ([]builtinDocTarget, error) {
 	if s.repo == nil || s.repo.Pool() == nil {
-		return
+		return nil, nil
 	}
 	rows, err := s.repo.Pool().Query(
 		ctx,
 		`SELECT id, school_id FROM textbook_documents
-		 WHERE r2_key = $1 AND word_count = 0
-		 LIMIT 10`,
-		cacheKey,
+		 WHERE r2_key = $1 AND word_count = 0 AND deleted_at IS NULL
+		 ORDER BY created_at ASC
+		 LIMIT $2`,
+		cacheKey, maxBuiltinIndexTargetScanCap,
 	)
 	if err != nil {
-		return
+		return nil, err
 	}
-	type docTarget struct {
-		id       string
-		schoolID string
-	}
-	targets := make([]docTarget, 0)
+	defer rows.Close()
+
+	targets := make([]builtinDocTarget, 0)
 	for rows.Next() {
-		var t docTarget
+		var t builtinDocTarget
 		if rows.Scan(&t.id, &t.schoolID) == nil {
 			targets = append(targets, t)
 		}
 	}
-	rows.Close()
-	for _, t := range targets {
-		_ = s.IndexBuiltinTextbookDocument(ctx, t.id, textbookID, t.schoolID)
-	}
+	return targets, nil
 }
 
-// triggerBuiltinTextbookIndex runs IndexBuiltinTextbookDocument asynchronously without blocking
-// OpenBuiltinTextbookReader's first-screen response.
-func (s *TextbookService) triggerBuiltinTextbookIndex(ctx context.Context, docID, textbookID, schoolID string) {
-	if s.store == nil || s.repo == nil || s.repo.Pool() == nil {
-		return
-	}
-	key := docID + ":" + textbookID
-	s.indexMu.Lock()
-	if s.indexInFlight == nil {
-		s.indexInFlight = make(map[string]struct{})
-	}
-	if _, running := s.indexInFlight[key]; running {
-		s.indexMu.Unlock()
-		return
-	}
-	s.indexInFlight[key] = struct{}{}
-	s.indexMu.Unlock()
-
-	baseCtx := observability.WithRequestID(context.Background(), observability.RequestIDFromContext(ctx))
-	observability.SafeGo(baseCtx, "textbook-pdf-index", observability.ErrorRecorderFunc(func(errCtx context.Context, rec observability.ServerErrorRecord) {
-		if r := s.getErrorRecorder(); r != nil {
-			r.RecordBackendError(errCtx, rec)
+func mergeBuiltinDocTargets(seen map[string]struct{}, lists ...[]builtinDocTarget) []builtinDocTarget {
+	merged := make([]builtinDocTarget, 0)
+	for _, list := range lists {
+		for _, t := range list {
+			if t.id == "" || t.schoolID == "" {
+				continue
+			}
+			if _, ok := seen[t.id]; ok {
+				continue
+			}
+			seen[t.id] = struct{}{}
+			merged = append(merged, t)
 		}
-	}), func() {
-		defer func() {
-			s.indexMu.Lock()
-			delete(s.indexInFlight, key)
-			s.indexMu.Unlock()
-		}()
-		idxCtx, cancel := context.WithTimeout(baseCtx, 2*time.Minute)
-		defer cancel()
-		if err := s.IndexBuiltinTextbookDocument(idxCtx, docID, textbookID, schoolID); err != nil {
-			slog.WarnContext(idxCtx, "textbook_pdf_index_failed",
-				slog.String("docId", docID),
-				slog.String("textbookId", textbookID),
-				slog.Any("error", err),
-			)
-		}
-	})
+	}
+	return merged
 }
 
-// IndexBuiltinTextbookDocument reads the locally cached built-in textbook PDF, extracts real page
-// count & clean text, aligns chapter page ranges, and idempotently writes chapter-bound RAG chunks
-// into textbook_document_chunks while updating textbook_documents metadata.
-func (s *TextbookService) IndexBuiltinTextbookDocument(ctx context.Context, docID, textbookID, schoolID string) error {
-	if s.store == nil || s.repo == nil || s.repo.Pool() == nil {
-		return nil
-	}
-	cacheKey, err := storage.BuildBuiltinTextbookKey(textbookID)
-	if err != nil {
-		return err
-	}
+func (s *TextbookService) parseBuiltinTextbook(ctx context.Context, textbookID, cacheKey string) (*builtinTextbookParseResult, error) {
 	obj, err := s.store.Get(ctx, cacheKey)
 	if err != nil || obj == nil || len(obj.Body) == 0 {
-		return nil
+		return nil, nil
 	}
 	if err := validatePDFMagic(obj.Body); err != nil {
-		return err
+		return nil, err
 	}
 
 	tb, _, flatChapters, err := s.repo.GetTextbookDetail(ctx, textbookID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	extracted := ExtractPDFTextPages(obj.Body, maxBuiltinPDFParsePages)
+	extracted := s.extractPDFTextPages(obj.Body, maxBuiltinPDFParsePages)
 	alignedChapters := AlignChaptersWithPDFPages(flatChapters, extracted.Pages)
 	outline := buildOutlineFromChapters(alignedChapters)
 	chunks := BuildChapterBoundChunks(extracted.Pages, alignedChapters, tb.TitleZh)
@@ -639,31 +720,77 @@ func (s *TextbookService) IndexBuiltinTextbookDocument(ctx context.Context, docI
 		}
 	}
 
-	now := time.Now().UTC()
+	chapterUpdates := make([]chapterPageUpdate, 0)
+	for i := range alignedChapters {
+		ac := alignedChapters[i]
+		if ac.StartPage == nil || *ac.StartPage <= 0 {
+			continue
+		}
+		orig := flatChapters[i]
+		changed := orig.StartPage == nil || *orig.StartPage != *ac.StartPage ||
+			(ac.EndPage != nil && (orig.EndPage == nil || *orig.EndPage != *ac.EndPage))
+		if changed {
+			chapterUpdates = append(chapterUpdates, chapterPageUpdate{
+				id:        ac.ID,
+				startPage: ac.StartPage,
+				endPage:   ac.EndPage,
+			})
+		}
+	}
+
+	return &builtinTextbookParseResult{
+		pageCount:      max(extracted.PageCount, 1),
+		isScannedInt:   isScannedInt,
+		scannedJSON:    string(scannedJSON),
+		outlineJSON:    string(outlineJSON),
+		summaryText:    summaryText,
+		wordCount:      extracted.WordCount,
+		fileSize:       int64(len(obj.Body)),
+		parseStatus:    parseStatus,
+		chunks:         chunks,
+		chapterUpdates: chapterUpdates,
+	}, nil
+}
+
+func (s *TextbookService) applyBuiltinChapterUpdates(ctx context.Context, updates []chapterPageUpdate) error {
+	if len(updates) == 0 {
+		return nil
+	}
+	return repository.WithTxInternal(
+		ctx,
+		s.repo.Pool(),
+		"Failed to start textbook chapter page update transaction",
+		"Failed to commit textbook chapter page updates",
+		func(tx pgx.Tx) error {
+			return bulkUpdateTextbookChapterPages(ctx, tx, updates)
+		},
+	)
+}
+
+func (s *TextbookService) persistBuiltinDocumentIndex(
+	ctx context.Context,
+	target builtinDocTarget,
+	parsed *builtinTextbookParseResult,
+	now time.Time,
+) error {
+	chunkRows := make([]documentChunkInsertRow, len(parsed.chunks))
+	for i, ch := range parsed.chunks {
+		chunkRows[i] = documentChunkInsertRow{
+			ID:         auth.NewID("dch", 10),
+			ChunkIndex: i,
+			PageNumber: ch.PageNumber,
+			ChapterID:  ch.ChapterID,
+			Heading:    ch.Heading,
+			Content:    ch.Content,
+		}
+	}
+
 	return repository.WithTxInternal(
 		ctx,
 		s.repo.Pool(),
 		"Failed to start textbook indexing transaction",
 		"Failed to commit textbook indexing",
 		func(tx pgx.Tx) error {
-			// Update chapter start_page / end_page when aligned from real PDF headings
-			for i := range alignedChapters {
-				ac := alignedChapters[i]
-				if ac.StartPage == nil || *ac.StartPage <= 0 {
-					continue
-				}
-				orig := flatChapters[i]
-				changed := orig.StartPage == nil || *orig.StartPage != *ac.StartPage ||
-					(ac.EndPage != nil && (orig.EndPage == nil || *orig.EndPage != *ac.EndPage))
-				if changed {
-					_, _ = tx.Exec(
-						ctx,
-						`UPDATE textbook_chapters SET start_page = $1, end_page = $2 WHERE id = $3`,
-						ac.StartPage, ac.EndPage, ac.ID,
-					)
-				}
-			}
-
 			if _, err := tx.Exec(
 				ctx,
 				`UPDATE textbook_documents
@@ -677,29 +804,228 @@ func (s *TextbookService) IndexBuiltinTextbookDocument(ctx context.Context, docI
 				     parse_status = $8,
 				     updated_at = $9
 				 WHERE id = $10 AND school_id = $11`,
-				max(extracted.PageCount, 1), isScannedInt, string(scannedJSON), string(outlineJSON),
-				summaryText, extracted.WordCount, int64(len(obj.Body)), parseStatus, now, docID, schoolID,
+				parsed.pageCount, parsed.isScannedInt, parsed.scannedJSON, parsed.outlineJSON,
+				parsed.summaryText, parsed.wordCount, parsed.fileSize, parsed.parseStatus, now,
+				target.id, target.schoolID,
 			); err != nil {
 				return apierror.Internal("Failed to update textbook document index metadata")
 			}
 
-			if _, err := tx.Exec(ctx, `DELETE FROM textbook_document_chunks WHERE document_id = $1`, docID); err != nil {
+			if _, err := tx.Exec(ctx, `DELETE FROM textbook_document_chunks WHERE document_id = $1`, target.id); err != nil {
 				return apierror.Internal("Failed to clear stale textbook chunks")
 			}
-			for i, ch := range chunks {
-				if _, err := tx.Exec(
-					ctx,
-					`INSERT INTO textbook_document_chunks (
-					   id, document_id, chunk_index, page_number, chapter_id, heading, content, notes_text, is_ocr, created_at
-					 ) VALUES ($1, $2, $3, $4, $5, $6, $7, '', 0, $8)`,
-					auth.NewID("dch", 10), docID, i, ch.PageNumber, ch.ChapterID, ch.Heading, ch.Content, now,
-				); err != nil {
-					return apierror.Internal("Failed to insert textbook document chunk")
-				}
+			if err := bulkInsertDocumentChunks(ctx, tx, target.id, chunkRows, now); err != nil {
+				return apierror.Internal("Failed to insert textbook document chunk")
 			}
 			return nil
 		},
 	)
+}
+
+func (s *TextbookService) indexBuiltinTextbookTargets(
+	ctx context.Context,
+	textbookID, cacheKey string,
+	initialTargets []builtinDocTarget,
+	drainPendingKey string,
+) error {
+	if s.store == nil || s.repo == nil || s.repo.Pool() == nil {
+		return nil
+	}
+
+	seen := make(map[string]struct{}, len(initialTargets))
+	targets := mergeBuiltinDocTargets(seen, initialTargets)
+	if dbTargets, err := s.queryUnindexedBuiltinDocuments(ctx, cacheKey); err == nil {
+		targets = append(targets, mergeBuiltinDocTargets(seen, dbTargets)...)
+	}
+	if len(targets) == 0 && drainPendingKey == "" {
+		return nil
+	}
+
+	parsed, err := s.parseBuiltinTextbook(ctx, textbookID, cacheKey)
+	if err != nil || parsed == nil {
+		return err
+	}
+
+	if len(parsed.chapterUpdates) > 0 {
+		if chErr := s.applyBuiltinChapterUpdates(ctx, parsed.chapterUpdates); chErr != nil {
+			slog.WarnContext(ctx, "textbook_chapter_page_update_failed",
+				slog.String("textbookId", textbookID),
+				slog.Any("error", chErr),
+			)
+		}
+	}
+
+	now := time.Now().UTC()
+	var firstErr error
+	writeBatch := func(batch []builtinDocTarget) {
+		for _, t := range batch {
+			if err := s.persistBuiltinDocumentIndex(ctx, t, parsed, now); err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				slog.WarnContext(ctx, "textbook_pdf_doc_index_failed",
+					slog.String("docId", t.id),
+					slog.String("schoolId", t.schoolID),
+					slog.String("textbookId", textbookID),
+					slog.Any("error", err),
+				)
+			}
+		}
+	}
+
+	writeBatch(targets)
+
+	// Re-check any late-arriving targets for the same textbook while holding the in-flight slot,
+	// reusing the already-parsed result without re-reading or re-parsing the PDF.
+	if drainPendingKey != "" {
+		for {
+			var dbTargets []builtinDocTarget
+			if extra, qErr := s.queryUnindexedBuiltinDocuments(ctx, cacheKey); qErr == nil {
+				dbTargets = extra
+			}
+			s.indexMu.Lock()
+			pending := s.indexPending[drainPendingKey]
+			delete(s.indexPending, drainPendingKey)
+			nextBatch := mergeBuiltinDocTargets(seen, pending, dbTargets)
+			if len(nextBatch) == 0 {
+				delete(s.indexInFlight, drainPendingKey)
+				s.indexMu.Unlock()
+				break
+			}
+			s.indexMu.Unlock()
+			writeBatch(nextBatch)
+		}
+	}
+
+	return firstErr
+}
+
+func (s *TextbookService) enqueueBuiltinIndexTargetLocked(key string, target builtinDocTarget) {
+	if target.id == "" || target.schoolID == "" {
+		return
+	}
+	if s.indexPending == nil {
+		s.indexPending = make(map[string][]builtinDocTarget)
+	}
+	for _, existing := range s.indexPending[key] {
+		if existing.id == target.id {
+			return
+		}
+	}
+	s.indexPending[key] = append(s.indexPending[key], target)
+}
+
+// indexExistingBuiltinDocuments triggers indexing for any unindexed textbook_documents bound to cacheKey
+// using a single PDF read/parse shared across all target documents.
+func (s *TextbookService) indexExistingBuiltinDocuments(ctx context.Context, textbookID, cacheKey string) {
+	if s.store == nil || s.repo == nil || s.repo.Pool() == nil {
+		return
+	}
+	targets, err := s.queryUnindexedBuiltinDocuments(ctx, cacheKey)
+	if err != nil || len(targets) == 0 {
+		return
+	}
+
+	key := strings.TrimSpace(textbookID)
+	if key == "" {
+		key = cacheKey
+	}
+
+	s.indexMu.Lock()
+	if s.indexInFlight == nil {
+		s.indexInFlight = make(map[string]struct{})
+	}
+	if _, running := s.indexInFlight[key]; running {
+		for _, t := range targets {
+			s.enqueueBuiltinIndexTargetLocked(key, t)
+		}
+		s.indexMu.Unlock()
+		return
+	}
+	s.indexInFlight[key] = struct{}{}
+	s.indexMu.Unlock()
+
+	defer func() {
+		s.indexMu.Lock()
+		delete(s.indexInFlight, key)
+		delete(s.indexPending, key)
+		s.indexMu.Unlock()
+	}()
+
+	_ = s.indexBuiltinTextbookTargets(ctx, textbookID, cacheKey, targets, key)
+}
+
+// triggerBuiltinTextbookIndex runs textbook-level deduplicated indexing asynchronously without blocking
+// OpenBuiltinTextbookReader's first-screen response.
+func (s *TextbookService) triggerBuiltinTextbookIndex(ctx context.Context, docID, textbookID, schoolID string) {
+	if s.store == nil || s.repo == nil || s.repo.Pool() == nil {
+		return
+	}
+	key := strings.TrimSpace(textbookID)
+	if key == "" {
+		return
+	}
+	target := builtinDocTarget{id: docID, schoolID: schoolID}
+
+	s.indexMu.Lock()
+	if s.indexInFlight == nil {
+		s.indexInFlight = make(map[string]struct{})
+	}
+	if _, running := s.indexInFlight[key]; running {
+		s.enqueueBuiltinIndexTargetLocked(key, target)
+		s.indexMu.Unlock()
+		return
+	}
+	s.indexInFlight[key] = struct{}{}
+	s.indexMu.Unlock()
+
+	baseCtx := observability.WithRequestID(context.Background(), observability.RequestIDFromContext(ctx))
+	observability.SafeGo(baseCtx, "textbook-pdf-index", observability.ErrorRecorderFunc(func(errCtx context.Context, rec observability.ServerErrorRecord) {
+		if r := s.getErrorRecorder(); r != nil {
+			r.RecordBackendError(errCtx, rec)
+		}
+	}), func() {
+		defer func() {
+			s.indexMu.Lock()
+			delete(s.indexInFlight, key)
+			delete(s.indexPending, key)
+			s.indexMu.Unlock()
+		}()
+		cacheKey, err := storage.BuildBuiltinTextbookKey(textbookID)
+		if err != nil {
+			slog.WarnContext(baseCtx, "textbook_pdf_index_failed",
+				slog.String("docId", docID),
+				slog.String("textbookId", textbookID),
+				slog.Any("error", err),
+			)
+			return
+		}
+		idxCtx, cancel := context.WithTimeout(baseCtx, 2*time.Minute)
+		defer cancel()
+		if err := s.indexBuiltinTextbookTargets(idxCtx, textbookID, cacheKey, []builtinDocTarget{target}, key); err != nil {
+			slog.WarnContext(idxCtx, "textbook_pdf_index_failed",
+				slog.String("docId", docID),
+				slog.String("textbookId", textbookID),
+				slog.Any("error", err),
+			)
+		}
+	})
+}
+
+// IndexBuiltinTextbookDocument reads the locally cached built-in textbook PDF once, extracts real page
+// count & clean text, aligns chapter page ranges, and idempotently writes chapter-bound RAG chunks
+// into textbook_document_chunks for the requested document and any unindexed sibling documents sharing
+// the same r2_key.
+func (s *TextbookService) IndexBuiltinTextbookDocument(ctx context.Context, docID, textbookID, schoolID string) error {
+	if s.store == nil || s.repo == nil || s.repo.Pool() == nil {
+		return nil
+	}
+	cacheKey, err := storage.BuildBuiltinTextbookKey(textbookID)
+	if err != nil {
+		return err
+	}
+	initial := []builtinDocTarget{{id: docID, schoolID: schoolID}}
+	return s.indexBuiltinTextbookTargets(ctx, textbookID, cacheKey, initial, "")
 }
 
 // OpenBuiltinTextbookReader idempotently finds or creates a school-scoped textbook_documents
