@@ -67,10 +67,9 @@ import { InlineContextualAgentBar } from "../agent/InlineContextualAgentBar";
 import { InlineAIPolishTextarea } from "../common/InlineAIPolishTextarea";
 import { useI18n } from "../../i18n/context";
 import { EmptyState } from "../ui/EmptyState";
-import { getActiveProviderRequestConfig, saveClientAISettings } from "../../lib/ai-settings";
+import { getActiveProviderRequestConfig } from "../../lib/ai-settings";
 import { type AIDegradationInfo, extractAIDegradation } from "../../lib/ai-settings-api";
 import { AIFallbackBanner } from "../AIFallbackBanner";
-import { AIProviderModal } from "../AIProviderModal";
 import {
   buildStorageDownloadUrl,
   cloneAssignment,
@@ -115,7 +114,12 @@ import {
   normalizeRubricItems,
 } from "../../lib/rubricUtils";
 import { formatLocalDate, formatLocalDateTime } from "../../lib/datetime";
-import { getLocalizedErrorInfo, getLocalizedErrorMessage, type LocalizedErrorInfo } from "../../lib/errors";
+import {
+  getLocalizedErrorInfo,
+  getLocalizedErrorMessage,
+  OPEN_AI_SETTINGS_EVENT,
+  type LocalizedErrorInfo,
+} from "../../lib/errors";
 import { restoreRecycleBinItem } from "../../lib/recycle-bin-api";
 import { useTeacherDraftGuard } from "../../hooks/useTeacherDraftGuard";
 import { DraftRecoveryBanner } from "./DraftRecoveryBanner";
@@ -164,6 +168,7 @@ interface AssignmentsGradingPanelProps {
   materials: StorageObjectSummary[];
   aiSettings: ClientAISettings;
   onSaveAISettings?: (next: ClientAISettings) => void;
+  onOpenAIModal?: () => void;
   onRefreshDashboard: () => Promise<void>;
   selectedClassId?: string;
   onSelectClassId?: (classId: string) => void;
@@ -233,7 +238,7 @@ export function AssignmentsGradingPanel({
   classes,
   materials,
   aiSettings,
-  onSaveAISettings,
+  onOpenAIModal,
   onRefreshDashboard,
   selectedClassId: controlledClassId,
   onSelectClassId,
@@ -347,7 +352,15 @@ export function AssignmentsGradingPanel({
   const [examPreview, setExamPreview] = useState<ParseExamResponse | null>(null);
   const examFileInputRef = useRef<HTMLInputElement | null>(null);
   const [aiGenDegradation, setAiGenDegradation] = useState<AIDegradationInfo | null>(null);
-  const [aiConfigModalOpen, setAiConfigModalOpen] = useState(false);
+  const handleOpenGlobalAIModal = useCallback(() => {
+    if (onOpenAIModal) {
+      onOpenAIModal();
+    } else if (typeof window !== "undefined") {
+      window.dispatchEvent(
+        new CustomEvent(OPEN_AI_SETTINGS_EVENT, { detail: { tab: "school" } }),
+      );
+    }
+  }, [onOpenAIModal]);
   const [savingAsg, setSavingAsg] = useState(false);
   const [asgNotice, setAsgNotice] = useState<string | null>(null);
   const [asgError, setAsgError] = useState<string | null>(null);
@@ -3692,7 +3705,7 @@ export function AssignmentsGradingPanel({
                               provider={aiSug.provider}
                               model={aiSug.model}
                               canConfigure
-                              onOpenConfig={() => setAiConfigModalOpen(true)}
+                              onOpenConfig={handleOpenGlobalAIModal}
                             />
                           </div>
                         )}
@@ -3703,22 +3716,7 @@ export function AssignmentsGradingPanel({
                             provider={aiGenDegradation.provider}
                             model={aiGenDegradation.model}
                             canConfigure
-                            onOpenConfig={() => setAiConfigModalOpen(true)}
-                          />
-                        )}
-                        {aiConfigModalOpen && (
-                          <AIProviderModal
-                            open={aiConfigModalOpen}
-                            onClose={() => setAiConfigModalOpen(false)}
-                            providersData={null}
-                            aiSettings={aiSettings}
-                            onSaveSettings={(next) => {
-                              if (onSaveAISettings) {
-                                onSaveAISettings(next);
-                              } else {
-                                saveClientAISettings(next, currentUserId);
-                              }
-                            }}
+                            onOpenConfig={handleOpenGlobalAIModal}
                           />
                         )}
                         <div className="flex flex-wrap items-center justify-between gap-2">

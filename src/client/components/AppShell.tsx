@@ -41,6 +41,7 @@ import {
 } from "../agent/GlobalAgentProvider";
 import { useI18n } from "../i18n/context";
 import { isBrowserConfigured } from "../lib/ai-settings";
+import { resolveEffectiveFeatureRole, useFeatureFlags } from "../lib/featureFlags";
 import { OVERLAY_FOCUSABLE_SELECTOR, safeScrollIntoView, useFocusTrap } from "../lib/motion";
 import { isEditableShortcutTarget } from "../lib/shortcut-utils";
 import type { GlobalSearchItem } from "../lib/search-api";
@@ -135,6 +136,9 @@ export function AppShell({
 }: AppShellProps) {
   const { locale, setLocale, t, pick } = useI18n();
   const { theme, setTheme } = useTheme();
+  const featureFlags = useFeatureFlags(resolveEffectiveFeatureRole(role, authUser.role));
+  const showDevShortcutsRef = useRef(featureFlags.showDevShortcuts);
+  showDevShortcutsRef.current = featureFlags.showDevShortcuts;
   const agentActions = useOptionalGlobalAgentActions();
   const agentShell = useOptionalGlobalAgentShell();
   const isExamAILocked = Boolean(agentShell?.examLockState?.locked);
@@ -228,6 +232,7 @@ export function AppShell({
     function handleGlobalShortcut(e: KeyboardEvent) {
       const keyLower = e.key.toLowerCase();
       if ((e.metaKey || e.ctrlKey) && keyLower === "k") {
+        if (!showDevShortcutsRef.current) return;
         e.preventDefault();
         setMobileMenuOpen(false);
         setAccountMenuOpen(false);
@@ -273,6 +278,7 @@ export function AppShell({
         !e.altKey &&
         !isEditableShortcutTarget(e.target)
       ) {
+        if (!showDevShortcutsRef.current) return;
         e.preventDefault();
         setMobileMenuOpen(false);
         setAccountMenuOpen(false);
@@ -500,13 +506,17 @@ export function AppShell({
               section: "parent-core",
               sectionLabel: t.nav.sections.parentCore,
             },
-            {
-              id: "textbooks",
-              label: t.nav.parent.textbooks,
-              icon: <Library className="h-4 w-4 shrink-0" />,
-              section: "parent-reference",
-              sectionLabel: t.nav.sections.parentReference,
-            },
+            ...(featureFlags.enableParentTextbooksNav
+              ? [
+                  {
+                    id: "textbooks",
+                    label: t.nav.parent.textbooks,
+                    icon: <Library className="h-4 w-4 shrink-0" />,
+                    section: "parent-reference",
+                    sectionLabel: t.nav.sections.parentReference,
+                  },
+                ]
+              : []),
           ];
 
   const navSections = navItems.reduce<
@@ -881,44 +891,48 @@ export function AppShell({
 
           {/* Right Controls: ⌘K Command Center + Global AI Trigger + AI Settings + Theme + Locale + Notifications + Account */}
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-            {/* Restrained Architectural Matte ⌘K Command Center Trigger */}
-            <button
-              type="button"
-              data-testid="command-center-trigger"
-              onClick={() => {
-                setMobileMenuOpen(false);
-                setAccountMenuOpen(false);
-                setCommandCenterOpen(true);
-              }}
-              title={`${t.commandCenter.triggerLabel} (⌘K)`}
-              aria-label={`${t.commandCenter.triggerLabel} (⌘K)`}
-              aria-keyshortcuts="Meta+K Control+K"
-              className="inline-flex h-8 shrink-0 items-center gap-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-2 text-xs font-medium whitespace-nowrap text-[var(--ink-muted)] transition hover:border-[var(--role-border)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] sm:px-2.5"
-            >
-              <Search className="h-3.5 w-3.5 shrink-0" />
-              <span className="hidden 2xl:inline">{t.commandCenter.triggerPlaceholder}</span>
-              <kbd className="hidden rounded border border-[var(--surface-border)] bg-[var(--surface-card)] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--ink-secondary)] sm:inline-block">
-                ⌘K
-              </kbd>
-            </button>
+            {/* Restrained Architectural Matte ⌘K Command Center Trigger (Teacher/Admin Desktop Only by Default) */}
+            {featureFlags.showDevShortcuts && (
+              <>
+                <button
+                  type="button"
+                  data-testid="command-center-trigger"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    setAccountMenuOpen(false);
+                    setCommandCenterOpen(true);
+                  }}
+                  title={`${t.commandCenter.triggerLabel} (⌘K)`}
+                  aria-label={`${t.commandCenter.triggerLabel} (⌘K)`}
+                  aria-keyshortcuts="Meta+K Control+K"
+                  className="hidden h-8 shrink-0 items-center gap-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-2 text-xs font-medium whitespace-nowrap text-[var(--ink-muted)] transition hover:border-[var(--role-border)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] sm:px-2.5 lg:inline-flex"
+                >
+                  <Search className="h-3.5 w-3.5 shrink-0" />
+                  <span className="hidden 2xl:inline">{t.commandCenter.triggerPlaceholder}</span>
+                  <kbd className="hidden rounded border border-[var(--surface-border)] bg-[var(--surface-card)] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--ink-secondary)] sm:inline-block">
+                    ⌘K
+                  </kbd>
+                </button>
 
-            {/* 快捷键帮助入口按钮 (?) */}
-            <button
-              type="button"
-              data-testid="shortcut-help-trigger"
-              onClick={() => {
-                setMobileMenuOpen(false);
-                setAccountMenuOpen(false);
-                setCommandCenterOpen(false);
-                setShortcutHelpOpen(true);
-              }}
-              title={`${t.shortcutHelp.triggerLabel} (?)`}
-              aria-label={`${t.shortcutHelp.triggerLabel} (?)`}
-              aria-keyshortcuts="?"
-              className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-transparent text-[var(--ink-muted)] transition hover:border-[var(--surface-border)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] sm:inline-flex"
-            >
-              <HelpCircle className="h-3.5 w-3.5" />
-            </button>
+                {/* 快捷键帮助入口按钮 (?) */}
+                <button
+                  type="button"
+                  data-testid="shortcut-help-trigger"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    setAccountMenuOpen(false);
+                    setCommandCenterOpen(false);
+                    setShortcutHelpOpen(true);
+                  }}
+                  title={`${t.shortcutHelp.triggerLabel} (?)`}
+                  aria-label={`${t.shortcutHelp.triggerLabel} (?)`}
+                  aria-keyshortcuts="?"
+                  className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-transparent text-[var(--ink-muted)] transition hover:border-[var(--surface-border)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] lg:inline-flex"
+                >
+                  <HelpCircle className="h-3.5 w-3.5" />
+                </button>
+              </>
+            )}
 
             {isExamAILocked && (
               <span
@@ -937,20 +951,22 @@ export function AppShell({
               </span>
             )}
 
-            <button
-              type="button"
-              data-testid="topbar-ai-settings-btn"
-              onClick={onOpenAIModal}
-              title={t.ai.friendlyEngineName}
-              aria-label={t.ai.friendlyEngineName}
-              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl border border-transparent px-2 text-xs font-medium whitespace-nowrap text-[var(--ink-secondary)] transition hover:border-[var(--surface-border)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] sm:px-2.5"
-            >
-              {providerIsReady && (
-                <span className="h-1.5 w-1.5 rounded-full bg-[var(--tone-success-ink)]" />
-              )}
-              <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
-              <span className="hidden xl:inline">{t.ai.friendlyEngineName}</span>
-            </button>
+            {featureFlags.showTopbarAiSettings && (
+              <button
+                type="button"
+                data-testid="topbar-ai-settings-btn"
+                onClick={onOpenAIModal}
+                title={t.ai.friendlyEngineName}
+                aria-label={t.ai.friendlyEngineName}
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl border border-transparent px-2 text-xs font-medium whitespace-nowrap text-[var(--ink-secondary)] transition hover:border-[var(--surface-border)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] sm:px-2.5"
+              >
+                {providerIsReady && (
+                  <span className="h-1.5 w-1.5 rounded-full bg-[var(--tone-success-ink)]" />
+                )}
+                <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
+                <span className="hidden xl:inline">{t.ai.friendlyEngineName}</span>
+              </button>
+            )}
 
             {/* Tablet Top-Bar Compact Theme Cycle Button (Mobile < sm uses drawer) */}
             <button

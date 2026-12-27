@@ -25,7 +25,16 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type SubmitEvent } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type SubmitEvent,
+} from "react";
 import { safeScrollIntoView } from "../../lib/motion";
 import {
   DEFAULT_PERIOD_TEMPLATES,
@@ -76,6 +85,7 @@ import {
   updateTimetableSlot,
 } from "../../lib/api";
 import { getLocalizedErrorMessage } from "../../lib/errors";
+import { useFeatureFlags } from "../../lib/featureFlags";
 import {
   buildBulkOverwritePreview,
   buildDefaultAutoScheduleConfigs,
@@ -90,8 +100,11 @@ import type { TimetableWorkerResponse } from "../../workers/timetable-solver.wor
 import { useConfirm } from "../ui/ConfirmDialog";
 import { Dialog } from "../ui/Dialog";
 import { ContentFadeIn, TableSkeleton, TimelineSkeleton } from "../ui/Skeleton";
-import { ClassroomToolkitDrawer } from "./ClassroomToolkitDrawer";
 import { useSelectedClassId } from "./useSelectedClassId";
+
+const LazyClassroomToolkitDrawer = lazy(() =>
+  import("./ClassroomToolkitDrawer").then((m) => ({ default: m.ClassroomToolkitDrawer })),
+);
 
 interface AttendanceTimetablePanelProps {
   mode: "attendance" | "timetable";
@@ -242,6 +255,7 @@ export function AttendanceTimetablePanel({
   const [dayTimetableSlots, setDayTimetableSlots] = useState<TimetableSlot[]>([]);
   const [dayAllRecords, setDayAllRecords] = useState<AttendanceItem[]>([]);
   const [leaveOverwriteWarning, setLeaveOverwriteWarning] = useState<string | null>(null);
+  const featureFlags = useFeatureFlags("teacher");
   const [toolkitOpen, setToolkitOpen] = useState(false);
 
   useEffect(() => {
@@ -1521,15 +1535,17 @@ export function AttendanceTimetablePanel({
                 </span>
               </button>
 
-              <button
-                type="button"
-                data-testid="open-classroom-toolkit-btn"
-                onClick={() => setToolkitOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-3 py-1 text-xs font-semibold text-white hover:bg-[var(--role-primary-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
-              >
-                <Sparkles className="h-3.5 w-3.5" />
-                <span>{t.classroomOps.toolkitOpenBtn}</span>
-              </button>
+              {featureFlags.enableClassroomToolkit && (
+                <button
+                  type="button"
+                  data-testid="open-classroom-toolkit-btn"
+                  onClick={() => setToolkitOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-3 py-1 text-xs font-semibold text-white hover:bg-[var(--role-primary-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>{t.classroomOps.toolkitOpenBtn}</span>
+                </button>
+              )}
             </>
           )}
         </div>
@@ -2149,14 +2165,17 @@ export function AttendanceTimetablePanel({
                 <Upload className="h-3.5 w-3.5" />
                 <span>{t.loop7.timetableCsvImportBtn}</span>
               </button>
-              <button
-                type="button"
-                onClick={openAutoScheduleModal}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[var(--role-primary-hover)]"
-              >
-                <Sparkles className="h-3.5 w-3.5" />
-                <span>{t.loop7.autoScheduleBtn}</span>
-              </button>
+              {featureFlags.enableSchoolAutoSchedule && (
+                <button
+                  type="button"
+                  data-testid="open-auto-schedule-btn"
+                  onClick={openAutoScheduleModal}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[var(--role-primary-hover)]"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>{t.loop7.autoScheduleBtn}</span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -2939,9 +2958,9 @@ export function AttendanceTimetablePanel({
             </div>
           </Dialog>
 
-          {/* Smart Timetable Assistant Modal */}
+          {/* Smart Timetable Assistant Modal (Gated by enableSchoolAutoSchedule) */}
           <Dialog
-            open={autoModalOpen}
+            open={featureFlags.enableSchoolAutoSchedule && autoModalOpen}
             onClose={() => setAutoModalOpen(false)}
             variant="modal"
             ariaLabel={t.loop7.autoScheduleTitle}
@@ -3504,18 +3523,22 @@ export function AttendanceTimetablePanel({
         </div>
       )}
 
-      {/* Classroom Interactive Toolkit Drawer */}
-      <ClassroomToolkitDrawer
-        open={toolkitOpen}
-        onClose={() => setToolkitOpen(false)}
-        classId={selectedClassId}
-        classNameLabel={activeClass ? pick(activeClass.className, activeClass.classNameEn) : ""}
-        students={students}
-        attendanceStatuses={Object.fromEntries(
-          Object.entries(draftStatuses).map(([sid, val]) => [sid, val.status]),
-        )}
-        timetableSlotId={selectedSlotId}
-      />
+      {/* Classroom Interactive Toolkit Drawer (Lazy-loaded & Gated by enableClassroomToolkit) */}
+      {featureFlags.enableClassroomToolkit && toolkitOpen && (
+        <Suspense fallback={null}>
+          <LazyClassroomToolkitDrawer
+            open={toolkitOpen}
+            onClose={() => setToolkitOpen(false)}
+            classId={selectedClassId}
+            classNameLabel={activeClass ? pick(activeClass.className, activeClass.classNameEn) : ""}
+            students={students}
+            attendanceStatuses={Object.fromEntries(
+              Object.entries(draftStatuses).map(([sid, val]) => [sid, val.status]),
+            )}
+            timetableSlotId={selectedSlotId}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

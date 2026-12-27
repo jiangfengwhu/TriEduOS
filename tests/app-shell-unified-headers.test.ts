@@ -6,6 +6,10 @@ import { describe, expect, it } from "vitest";
 import { AppShell } from "../src/client/components/AppShell";
 import { I18nProvider } from "../src/client/i18n/context";
 import { createDefaultAISettings } from "../src/client/lib/ai-settings";
+import {
+  resetFeatureFlagOverrides,
+  setFeatureFlagOverrides,
+} from "../src/client/lib/featureFlags";
 import { ThemeProvider } from "../src/client/theme/context";
 import type { AuthUser, WorkspaceRole } from "../src/shared/types";
 
@@ -57,15 +61,33 @@ function renderShellForRole(role: WorkspaceRole): string {
 }
 
 describe("Unified Three-Role AppShell & Lightweight Workspace Headers", () => {
-  it("consolidates desktop topbar into role avatar menu for teacher, student, and parent while preserving Cmd+K and dual themes", () => {
-    for (const role of ["teacher", "student", "parent"] as const) {
-      const html = renderShellForRole(role);
-      expect(html).toContain('data-testid="desktop-account-menu-btn"');
-      expect(html).toContain('data-testid="command-center-trigger"');
-      expect(html).toContain('data-testid="topbar-ai-settings-btn"');
-      expect(html).toContain(`audit.${role}.20261225@trieduos.test`);
-      // Inline sign-out button is hidden on mobile (< sm) and desktop (lg+)
-      expect(html).toContain("sm:inline-flex lg:hidden");
+  it("consolidates desktop topbar into role avatar menu for teacher, student, and parent while applying progressive disclosure for Cmd+K and BYOK", () => {
+    resetFeatureFlagOverrides();
+    try {
+      for (const role of ["teacher", "student", "parent"] as const) {
+        const html = renderShellForRole(role);
+        expect(html).toContain('data-testid="desktop-account-menu-btn"');
+        expect(html).toContain(`audit.${role}.20261225@trieduos.test`);
+        // Inline sign-out button is hidden on mobile (< sm) and desktop (lg+)
+        expect(html).toContain("sm:inline-flex lg:hidden");
+
+        if (role === "teacher") {
+          expect(html).toContain('data-testid="command-center-trigger"');
+          expect(html).toContain('data-testid="topbar-ai-settings-btn"');
+        } else {
+          expect(html).not.toContain('data-testid="command-center-trigger"');
+          expect(html).not.toContain('data-testid="topbar-ai-settings-btn"');
+        }
+      }
+
+      setFeatureFlagOverrides({ showDevShortcuts: true, showTopbarAiSettings: true });
+      for (const role of ["student", "parent"] as const) {
+        const html = renderShellForRole(role);
+        expect(html).toContain('data-testid="command-center-trigger"');
+        expect(html).toContain('data-testid="topbar-ai-settings-btn"');
+      }
+    } finally {
+      resetFeatureFlagOverrides();
     }
 
     const shellSrc = readSource("src/client/components/AppShell.tsx");

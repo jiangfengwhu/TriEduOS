@@ -54,6 +54,7 @@ import {
   updateParentChildRelationshipApi,
 } from "../lib/api";
 import { getLocalizedErrorMessage } from "../lib/errors";
+import { useFeatureFlags } from "../lib/featureFlags";
 import { safeScrollIntoView } from "../lib/motion";
 import type { NotificationNavigationTarget } from "../lib/notification-router";
 import { buildHomeworkTutoringContext } from "../lib/parent-hub";
@@ -103,6 +104,7 @@ export function ParentWorkspace({
   onConsumeExternalDrawerAction,
 }: ParentWorkspaceProps) {
   const { locale, t, pick } = useI18n();
+  const featureFlags = useFeatureFlags("parent");
   const confirm = useConfirm();
   const agent = useOptionalGlobalAgentActions();
   const linkedChildren = useMemo(() => dashboard.linkedChildren ?? [], [dashboard.linkedChildren]);
@@ -723,16 +725,18 @@ export function ParentWorkspace({
               </p>
             </div>
 
-            {/* Subtle Quick-Entry Pill for Textbooks & Standards */}
-            <button
-              type="button"
-              data-testid="parent-textbooks-quick-entry"
-              onClick={() => onChangeTab?.("textbooks")}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-3 py-1.5 text-xs font-medium text-[var(--ink-secondary)] transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] hover:text-[var(--role-soft-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
-            >
-              <BookOpen className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
-              <span>{locale === "en" ? "Textbooks" : "教材标准"}</span>
-            </button>
+            {/* Subtle Quick-Entry Pill for Textbooks & Standards (Gated by enableParentTextbooksNav) */}
+            {featureFlags.enableParentTextbooksNav && (
+              <button
+                type="button"
+                data-testid="parent-textbooks-quick-entry"
+                onClick={() => onChangeTab?.("textbooks")}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-3 py-1.5 text-xs font-medium text-[var(--ink-secondary)] transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] hover:text-[var(--role-soft-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              >
+                <BookOpen className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
+                <span>{locale === "en" ? "Textbooks" : "教材标准"}</span>
+              </button>
+            )}
           </div>
 
           {/* 多孩家庭顶部快速切换栏：首项提供「全部孩子」聚合入口 */}
@@ -1053,7 +1057,7 @@ export function ParentWorkspace({
         />
       )}
 
-      {activeTab === "textbooks" && (
+      {activeTab === "textbooks" && featureFlags.enableParentTextbooksNav && (
         <Suspense fallback={<CardListSkeleton count={3} />}>
           <ContentFadeIn>
             <TextbookLibraryPanel

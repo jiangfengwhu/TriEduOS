@@ -47,10 +47,9 @@ import type {
 import { useWorkspaceDraftConsumer } from "../../agent/useWorkspaceDraftConsumer";
 import { AiPrefillBanner } from "../agent/AiPrefillBanner";
 import { useI18n } from "../../i18n/context";
-import { getActiveProviderRequestConfig, saveClientAISettings } from "../../lib/ai-settings";
+import { getActiveProviderRequestConfig } from "../../lib/ai-settings";
 import { type AIDegradationInfo, extractAIDegradation } from "../../lib/ai-settings-api";
 import { AIFallbackBanner } from "../AIFallbackBanner";
-import { AIProviderModal } from "../AIProviderModal";
 import {
   createLessonPlan,
   deleteLessonPlan,
@@ -64,7 +63,12 @@ import {
 } from "../../lib/api";
 import { maybePreparseFileInBrowser } from "../../lib/client-doc-parser";
 import { formatGradeLevel, formatLocalDateTime } from "../../lib/datetime";
-import { getLocalizedErrorInfo, getLocalizedErrorMessage, type LocalizedErrorInfo } from "../../lib/errors";
+import {
+  getLocalizedErrorInfo,
+  getLocalizedErrorMessage,
+  OPEN_AI_SETTINGS_EVENT,
+  type LocalizedErrorInfo,
+} from "../../lib/errors";
 import { restoreRecycleBinItem } from "../../lib/recycle-bin-api";
 import { useTeacherDraftGuard } from "../../hooks/useTeacherDraftGuard";
 import { DraftRecoveryBanner } from "./DraftRecoveryBanner";
@@ -173,6 +177,7 @@ interface LessonPrepStudioProps {
   materials: StorageObjectSummary[];
   aiSettings: ClientAISettings;
   onSaveAISettings?: (next: ClientAISettings) => void;
+  onOpenAIModal?: () => void;
   currentUserId?: string;
   schoolId?: string;
   onRefreshDashboard: () => Promise<void>;
@@ -195,7 +200,7 @@ export function LessonPrepStudio({
   classes,
   materials,
   aiSettings,
-  onSaveAISettings,
+  onOpenAIModal,
   currentUserId,
   schoolId,
   onRefreshDashboard,
@@ -395,7 +400,15 @@ export function LessonPrepStudio({
   const [attachmentKeys, setAttachmentKeys] = useState<string[]>([]);
   const [aiMeta, setAiMeta] = useState<{ provider?: string | null; model?: string | null }>({});
   const [aiDegradation, setAiDegradation] = useState<AIDegradationInfo | null>(null);
-  const [aiConfigModalOpen, setAiConfigModalOpen] = useState(false);
+  const handleOpenGlobalAIModal = useCallback(() => {
+    if (onOpenAIModal) {
+      onOpenAIModal();
+    } else if (typeof window !== "undefined") {
+      window.dispatchEvent(
+        new CustomEvent(OPEN_AI_SETTINGS_EVENT, { detail: { tab: "school" } }),
+      );
+    }
+  }, [onOpenAIModal]);
 
   const [generating, setGenerating] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -1783,24 +1796,8 @@ export function LessonPrepStudio({
               provider={aiDegradation?.provider}
               model={aiDegradation?.model}
               canConfigure
-              onOpenConfig={() => setAiConfigModalOpen(true)}
+              onOpenConfig={handleOpenGlobalAIModal}
             />
-
-            {aiConfigModalOpen && (
-              <AIProviderModal
-                open={aiConfigModalOpen}
-                onClose={() => setAiConfigModalOpen(false)}
-                providersData={null}
-                aiSettings={aiSettings}
-                onSaveSettings={(next) => {
-                  if (onSaveAISettings) {
-                    onSaveAISettings(next);
-                  } else {
-                    saveClientAISettings(next, currentUserId);
-                  }
-                }}
-              />
-            )}
 
             {/* 编辑器视图模式切换（默认：富文本 AI 教案编辑器；支持无缝切换结构化字段） */}
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/60 px-3 py-2">

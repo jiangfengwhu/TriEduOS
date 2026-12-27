@@ -170,6 +170,7 @@ import type {
   ParsedWorkbook,
   RosterColumnMapping,
 } from "../lib/roster-import";
+import { resolveEffectiveFeatureRole, useFeatureFlags } from "../lib/featureFlags";
 import { getSubmissionProgressClasses } from "../lib/ui-semantics";
 
 interface TeacherWorkspaceProps {
@@ -178,6 +179,7 @@ interface TeacherWorkspaceProps {
   authUserRole?: AuthUser["role"];
   aiSettings: ClientAISettings;
   onSaveAISettings?: (next: ClientAISettings) => void;
+  onOpenAIModal?: () => void;
   onRefresh: () => Promise<void>;
   onChangeTab?: (tab: string) => void;
   onUnreadChange?: (count: number) => void;
@@ -191,6 +193,7 @@ export function TeacherWorkspace({
   authUserRole,
   aiSettings,
   onSaveAISettings,
+  onOpenAIModal,
   onRefresh,
   onChangeTab,
   onUnreadChange,
@@ -199,6 +202,10 @@ export function TeacherWorkspace({
 }: TeacherWorkspaceProps) {
   const { locale, t, pick } = useI18n();
   const isAdmin = authUserRole === "admin" || dashboard.currentUser.role === "admin";
+  const featureFlags = useFeatureFlags(
+    resolveEffectiveFeatureRole("teacher", authUserRole ?? dashboard.currentUser.role),
+  );
+  const [adminOpsMenuOpen, setAdminOpsMenuOpen] = useState(false);
   const confirm = useConfirm();
   const supportsFocusMode =
     activeTab === "lesson-prep" || activeTab === "grading" || activeTab === "textbooks";
@@ -1636,6 +1643,7 @@ export function TeacherWorkspace({
               materials={dashboard.materials}
               aiSettings={aiSettings}
               onSaveAISettings={onSaveAISettings}
+              onOpenAIModal={onOpenAIModal}
               currentUserId={dashboard.currentUser.id}
               schoolId={dashboard.school.id}
               onRefreshDashboard={onRefresh}
@@ -2712,6 +2720,7 @@ export function TeacherWorkspace({
                 materials={dashboard.materials}
                 aiSettings={aiSettings}
                 onSaveAISettings={onSaveAISettings}
+                onOpenAIModal={onOpenAIModal}
                 onRefreshDashboard={onRefresh}
                 selectedClassId={selectedClassId}
                 onSelectClassId={setSelectedClassId}
@@ -2748,10 +2757,10 @@ export function TeacherWorkspace({
         </div>
       )}
 
-      {/* Class Admin & Announcements (plus Admin-only Error Diagnostics) */}
+      {/* Class Admin & Announcements (plus Admin-only Error Diagnostics / AI Governance) */}
       {activeTab === "admin" && (
         <div className="space-y-3">
-          {isAdmin && (
+          {isAdmin && featureFlags.enableInlineAdminOps && (
             <div className="inline-flex flex-wrap gap-1 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-1 shadow-2xs">
               <button
                 type="button"
@@ -2798,6 +2807,87 @@ export function TeacherWorkspace({
                 <Gauge className="h-3.5 w-3.5" />
                 <span>{t.aiGovernance.subtabLabel}</span>
               </button>
+            </div>
+          )}
+
+          {isAdmin && !featureFlags.enableInlineAdminOps && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              {adminSubtab !== "announcements" ? (
+                <button
+                  type="button"
+                  data-testid="admin-ops-back-announcements"
+                  onClick={() => {
+                    setAdminSubtab("announcements");
+                    setAdminOpsMenuOpen(false);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-3 py-1.5 text-xs font-semibold text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                >
+                  <Settings2 className="h-3.5 w-3.5" />
+                  <span>{locale === "en" ? "Back to Announcements" : "返回通知公告"}</span>
+                </button>
+              ) : (
+                <div />
+              )}
+
+              <div className="relative">
+                <button
+                  type="button"
+                  data-testid="admin-ops-dropdown-trigger"
+                  aria-expanded={adminOpsMenuOpen}
+                  aria-haspopup="menu"
+                  onClick={() => setAdminOpsMenuOpen((open) => !open)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-3 py-1.5 text-xs font-medium text-[var(--ink-secondary)] shadow-2xs transition hover:border-[var(--role-border)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                >
+                  <ShieldAlert className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
+                  <span>{locale === "en" ? "Advanced / Ops Tools" : "高级 / 运维工具"}</span>
+                  <ChevronDown
+                    className={`h-3.5 w-3.5 transition-transform ${adminOpsMenuOpen ? "rotate-180" : ""}`}
+                  />
+                </button>
+
+                {adminOpsMenuOpen && (
+                  <div
+                    role="menu"
+                    data-testid="admin-ops-dropdown-menu"
+                    className="absolute right-0 z-30 mt-1.5 w-52 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-elevated)] p-1 text-xs shadow-lg"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="admin-ops-menu-diagnostics"
+                      onClick={() => {
+                        setAdminSubtab("diagnostics");
+                        setAdminOpsMenuOpen(false);
+                      }}
+                      className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left font-medium transition ${
+                        adminSubtab === "diagnostics"
+                          ? "bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
+                          : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                      }`}
+                    >
+                      <ShieldAlert className="h-3.5 w-3.5" />
+                      <span>{locale === "en" ? "Error Diagnostics" : "异常诊断"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="admin-ops-menu-ai-governance"
+                      onClick={() => {
+                        setAdminSubtab("ai-governance");
+                        setAdminOpsMenuOpen(false);
+                      }}
+                      className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left font-medium transition ${
+                        adminSubtab === "ai-governance"
+                          ? "bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
+                          : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                      }`}
+                    >
+                      <Gauge className="h-3.5 w-3.5" />
+                      <span>{t.aiGovernance.subtabLabel}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
           )}
 

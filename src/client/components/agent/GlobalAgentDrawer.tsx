@@ -61,6 +61,7 @@ import {
   type CardActionExecutionResult,
 } from "../../agent/GlobalAgentProvider";
 import { useI18n } from "../../i18n/context";
+import { resolveEffectiveFeatureRole, useFeatureFlags } from "../../lib/featureFlags";
 import {
   buildContextActionChips,
   buildDynamicQuickPrompts,
@@ -871,6 +872,7 @@ function GlobalAgentDrawerContent({
     sharedTutorSessionId,
     socraticLaunchContext,
   } = useGlobalAgentShell();
+  const featureFlags = useFeatureFlags(resolveEffectiveFeatureRole(role, userRole));
   const {
     sessions,
     activeSessionId,
@@ -1392,17 +1394,37 @@ function GlobalAgentDrawerContent({
     return () => window.clearTimeout(timer);
   }, [showSessionsMenu, sessionSearchInput, searchSessions]);
 
+  const effectiveDrawerMode =
+    role === "student" && !featureFlags.enableDrawerSocraticMirror && drawerMode === "socratic"
+      ? "agent"
+      : drawerMode;
+  const effectiveAgentSubView =
+    !featureFlags.showAgentTasksAudit && agentSubView !== "chat" ? "chat" : agentSubView;
+
+  useEffect(() => {
+    if (role === "student" && !featureFlags.enableDrawerSocraticMirror && drawerMode === "socratic") {
+      setDrawerMode("agent");
+    }
+  }, [role, featureFlags.enableDrawerSocraticMirror, drawerMode, setDrawerMode]);
+
+  useEffect(() => {
+    if (!featureFlags.showAgentTasksAudit && agentSubView !== "chat") {
+      setAgentSubView("chat");
+    }
+  }, [featureFlags.showAgentTasksAudit, agentSubView]);
+
   // Refresh background tasks or audit logs when switching sub-views
   useEffect(() => {
-    if (drawerMode !== "agent") return;
-    if (agentSubView === "tasks") {
+    if (effectiveDrawerMode !== "agent" || !featureFlags.showAgentTasksAudit) return;
+    if (effectiveAgentSubView === "tasks") {
       void refreshBackgroundRuns();
-    } else if (agentSubView === "audit") {
+    } else if (effectiveAgentSubView === "audit") {
       void loadAuditLogs(auditFilterCurrentRun);
     }
   }, [
-    drawerMode,
-    agentSubView,
+    effectiveDrawerMode,
+    effectiveAgentSubView,
+    featureFlags.showAgentTasksAudit,
     auditFilterCurrentRun,
     refreshBackgroundRuns,
     loadAuditLogs,
@@ -1533,8 +1555,8 @@ function GlobalAgentDrawerContent({
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
-            {/* 内联子视图切换（桌面端合并至顶栏减少纵向堆叠） */}
-            {drawerMode === "agent" && (
+            {/* 内联子视图切换（桌面端合并至顶栏减少纵向堆叠；学生与家长默认隐藏 tasks/audit） */}
+            {effectiveDrawerMode === "agent" && featureFlags.showAgentTasksAudit && (
               <div
                 role="tablist"
                 aria-label={t.agent.drawerTitle}
@@ -1688,64 +1710,72 @@ function GlobalAgentDrawerContent({
         {/* Student Mode Switcher (Agent vs Socratic Tutor + Expand to Focus Mode) */}
         {isStudent && (
           <div className="flex items-center justify-between gap-2 border-b border-[var(--surface-border)] bg-[var(--surface-muted)]/40 px-4 py-2 lg:px-5">
-            <div
-              role="tablist"
-              aria-label={isEn ? "Assistant mode" : "助手模式"}
-              onKeyDown={(e) => {
-                if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
-                  e.preventDefault();
-                  const nextMode = drawerMode === "agent" ? "socratic" : "agent";
-                  setDrawerMode(nextMode);
-                  studentModeTabRefs.current[nextMode]?.focus();
-                } else if (e.key === "Home") {
-                  e.preventDefault();
-                  setDrawerMode("agent");
-                  studentModeTabRefs.current.agent?.focus();
-                } else if (e.key === "End") {
-                  e.preventDefault();
-                  setDrawerMode("socratic");
-                  studentModeTabRefs.current.socratic?.focus();
-                }
-              }}
-              className="inline-flex rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-0.5 text-xs font-medium"
-            >
-              <button
-                ref={(el) => {
-                  studentModeTabRefs.current.agent = el;
+            {featureFlags.enableDrawerSocraticMirror ? (
+              <div
+                role="tablist"
+                aria-label={isEn ? "Assistant mode" : "助手模式"}
+                onKeyDown={(e) => {
+                  if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+                    e.preventDefault();
+                    const nextMode = drawerMode === "agent" ? "socratic" : "agent";
+                    setDrawerMode(nextMode);
+                    studentModeTabRefs.current[nextMode]?.focus();
+                  } else if (e.key === "Home") {
+                    e.preventDefault();
+                    setDrawerMode("agent");
+                    studentModeTabRefs.current.agent?.focus();
+                  } else if (e.key === "End") {
+                    e.preventDefault();
+                    setDrawerMode("socratic");
+                    studentModeTabRefs.current.socratic?.focus();
+                  }
                 }}
-                type="button"
-                role="tab"
-                tabIndex={drawerMode === "agent" ? 0 : -1}
-                aria-selected={drawerMode === "agent"}
-                data-testid="agent-mode-tab-agent"
-                onClick={() => setDrawerMode("agent")}
-                className={`rounded-lg px-2.5 py-1 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
-                  drawerMode === "agent"
-                    ? "bg-[var(--role-primary)] text-[var(--role-primary-ink)]"
-                    : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                }`}
+                className="inline-flex rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-0.5 text-xs font-medium"
               >
-                {t.agent.modeAgentTab}
-              </button>
-              <button
-                ref={(el) => {
-                  studentModeTabRefs.current.socratic = el;
-                }}
-                type="button"
-                role="tab"
-                tabIndex={drawerMode === "socratic" ? 0 : -1}
-                aria-selected={drawerMode === "socratic"}
-                data-testid="agent-mode-tab-socratic"
-                onClick={() => setDrawerMode("socratic")}
-                className={`rounded-lg px-2.5 py-1 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
-                  drawerMode === "socratic"
-                    ? "bg-[var(--role-primary)] text-[var(--role-primary-ink)]"
-                    : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                }`}
-              >
-                {t.agent.modeSocraticTab}
-              </button>
-            </div>
+                <button
+                  ref={(el) => {
+                    studentModeTabRefs.current.agent = el;
+                  }}
+                  type="button"
+                  role="tab"
+                  tabIndex={drawerMode === "agent" ? 0 : -1}
+                  aria-selected={drawerMode === "agent"}
+                  data-testid="agent-mode-tab-agent"
+                  onClick={() => setDrawerMode("agent")}
+                  className={`rounded-lg px-2.5 py-1 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                    drawerMode === "agent"
+                      ? "bg-[var(--role-primary)] text-[var(--role-primary-ink)]"
+                      : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                  }`}
+                >
+                  {t.agent.modeAgentTab}
+                </button>
+                <button
+                  ref={(el) => {
+                    studentModeTabRefs.current.socratic = el;
+                  }}
+                  type="button"
+                  role="tab"
+                  tabIndex={drawerMode === "socratic" ? 0 : -1}
+                  aria-selected={drawerMode === "socratic"}
+                  data-testid="agent-mode-tab-socratic"
+                  onClick={() => setDrawerMode("socratic")}
+                  className={`rounded-lg px-2.5 py-1 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                    drawerMode === "socratic"
+                      ? "bg-[var(--role-primary)] text-[var(--role-primary-ink)]"
+                      : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                  }`}
+                >
+                  {t.agent.modeSocraticTab}
+                </button>
+              </div>
+            ) : (
+              <span className="text-[11px] font-medium text-[var(--ink-muted)]">
+                {isEn
+                  ? "Need step-by-step tutoring? Open the full AI Tutor tab."
+                  : "需要分步讲解？前往一级导航「苏格拉底 AI 学伴」"}
+              </span>
+            )}
 
             <button
               type="button"
@@ -1759,8 +1789,8 @@ function GlobalAgentDrawerContent({
           </div>
         )}
 
-        {/* 移动端 Agent Sub-view Switcher（桌面端已内联至顶栏） */}
-        {drawerMode === "agent" && (
+        {/* 移动端 Agent Sub-view Switcher（桌面端已内联至顶栏；受 showAgentTasksAudit 开关控制） */}
+        {effectiveDrawerMode === "agent" && featureFlags.showAgentTasksAudit && (
           <div
             role="tablist"
             aria-label={t.agent.drawerTitle}
@@ -2091,7 +2121,7 @@ function GlobalAgentDrawerContent({
         )}
 
         {/* Body: Socratic Mode (Student) vs Unified Persistent Agent Timeline */}
-        {isStudent && drawerMode === "socratic" ? (
+        {isStudent && featureFlags.enableDrawerSocraticMirror && effectiveDrawerMode === "socratic" ? (
           <div className="flex-1 overflow-y-auto p-3">
             <Suspense
               fallback={
@@ -2115,7 +2145,7 @@ function GlobalAgentDrawerContent({
               />
             </Suspense>
           </div>
-        ) : agentSubView === "tasks" ? (
+        ) : featureFlags.showAgentTasksAudit && effectiveAgentSubView === "tasks" ? (
           <div
             id="agent-subview-panel-tasks"
             role="tabpanel"
@@ -2233,7 +2263,7 @@ function GlobalAgentDrawerContent({
               </div>
             )}
           </div>
-        ) : agentSubView === "audit" ? (
+        ) : featureFlags.showAgentTasksAudit && effectiveAgentSubView === "audit" ? (
           <div
             id="agent-subview-panel-audit"
             role="tabpanel"
