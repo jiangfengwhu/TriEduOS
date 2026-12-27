@@ -15,13 +15,16 @@ describe("Wave 54B: 教师高频教务原位直编与动作型 ⌘K 命令中心
   describe("1. 动作型 ⌘K 命令中心（AppShell + TeacherWorkbench + App）", () => {
     it("AppShell 扩展可选 commandGroups 属性并向后兼容学生端/家长端", () => {
       const shellSrc = readClient("features/shell/AppShell.tsx");
+      const typesSrc = readClient("features/shell/types.ts");
+      const paletteSrc = readClient("features/shell/ShellCommandPalette.tsx");
       const appSrc = readClient("App.tsx");
 
-      expect(shellSrc).toContain("export interface ShellCommandItem");
-      expect(shellSrc).toContain("export interface ShellCommandGroup");
+      expect(typesSrc).toContain("export interface ShellCommandItem");
+      expect(typesSrc).toContain("export interface ShellCommandGroup");
+      expect(shellSrc).toContain("export type { ShellCommandGroup, ShellCommandItem, ShellNavItem }");
       expect(shellSrc).toContain("commandGroups?: ShellCommandGroup[]");
-      expect(shellSrc).toContain("data-testid={`command-group-${group.id}`}");
-      expect(shellSrc).toContain("data-testid={`command-item-${item.id}`}");
+      expect(paletteSrc).toContain("data-testid={`command-group-${group.id}`}");
+      expect(paletteSrc).toContain("data-testid={`command-item-${item.id}`}");
 
       // 仅教师端注入动态命令，学生端与家长端保持 undefined
       expect(appSrc).toContain('commandGroups={role === "teacher" ? teacherCommandGroups : undefined}');

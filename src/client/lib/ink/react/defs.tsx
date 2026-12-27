@@ -3,21 +3,27 @@
 import * as React from "react"
 
 import { GRAINS } from "@/lib/ink/builder"
+import { useInkTextureSchedule, useIdleReady } from "@/lib/ink/react/idle"
 import { PAPER_TILES, inkDefsSvg, svgMaskDefs, svgPatternDefs, textureCssVars, type GrainMaskKind, type PaperTileName } from "@/lib/ink/textures"
 
 export const InkDefs = React.memo(function InkDefs({
   kinds = GRAINS,
   patterns,
+  defer = false,
 }: {
   kinds?: readonly GrainMaskKind[]
   patterns?: boolean | readonly PaperTileName[]
+  defer?: boolean
 }) {
+  const schedule = useInkTextureSchedule()
+  const idleReady = useIdleReady(defer, !schedule.ready)
   const token = React.useRef<object>({})
   const [hidden, setHidden] = React.useState(false)
   const tiles = patterns === true ? "all" : patterns ? patterns.join(",") : ""
-  const html = React.useMemo(() => defsMarkup(kinds, tiles), [kinds, tiles])
+  const html = React.useMemo(() => (idleReady ? defsMarkup(kinds, tiles) : ""), [idleReady, kinds, tiles])
 
   React.useLayoutEffect(() => {
+    if (!idleReady) return
     ensureInkFonts()
     const me = token.current
     const recheck = () => setHidden(first() !== me || hasInjected())
@@ -27,9 +33,9 @@ export const InkDefs = React.memo(function InkDefs({
       instances.delete(me)
       for (const other of instances.values()) queueMicrotask(other)
     }
-  }, [])
+  }, [idleReady])
 
-  if (hidden) return null
+  if (!idleReady || hidden) return null
   return (
     <svg data-ll-defs="" width={0} height={0} style={{ position: "absolute" }} aria-hidden="true" focusable="false">
       <defs dangerouslySetInnerHTML={{ __html: html }} />
@@ -37,7 +43,20 @@ export const InkDefs = React.memo(function InkDefs({
   )
 })
 
-export const InkTiles = React.memo(function InkTiles({ tiles }: { tiles: readonly PaperTileName[] | true }) {
+export const InkTiles = React.memo(function InkTiles({
+  tiles,
+  defer = false,
+  owner = false,
+}: {
+  tiles: readonly PaperTileName[] | true
+  defer?: boolean
+  /** 标记由 InkProvider 顶层统一注入，不受 managedAllTiles 去重跳过 */
+  owner?: boolean
+}) {
+  const schedule = useInkTextureSchedule()
+  const idleReady = useIdleReady(defer, !schedule.ready)
+  if (!idleReady) return null
+  if (!owner && schedule.managedAllTiles) return null
   const names = tiles === true ? (Object.keys(PAPER_TILES) as PaperTileName[]) : tiles
   return (
     <>

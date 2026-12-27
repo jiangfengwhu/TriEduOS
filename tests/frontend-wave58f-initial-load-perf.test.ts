@@ -1,0 +1,288 @@
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { resolve } from "node:path";
+import * as React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { AuthUser } from "@shared/types";
+import { SandboxProvider } from "@/context/SandboxContext";
+import { ThemeProvider } from "@/theme/context";
+import { InkDefs, InkProvider, InkTiles } from "@/lib/ink/react";
+import { scheduleIdle } from "@/lib/ink/react/idle";
+import { PaperDefs } from "@/lib/ink/paper/defs";
+import {
+  GRAIN_KINDS,
+  GRAIN_TILES,
+  PAPER_TILES,
+  svgMaskDefs,
+  svgPatternDefs,
+  textureCssVars,
+  type PaperTileName,
+} from "@/lib/ink/textures";
+import { AppShell } from "@/features/shell/AppShell";
+import { ShellCommandPalette } from "@/features/shell/ShellCommandPalette";
+import { resolveManualChunk } from "../vite.config";
+
+const ROOT = resolve(process.cwd());
+const CLIENT_DIR = resolve(ROOT, "src/client");
+const PUBLIC_TEXTURES_DIR = resolve(ROOT, "public/ink-textures");
+
+function makeUser(role: AuthUser["role"] = "teacher"): AuthUser {
+  return {
+    id: `u_${role}_wave58f`,
+    schoolId: "sch_wave58f",
+    role,
+    displayName: "测试教师",
+    displayNameEn: "Test Teacher",
+    email: "teacher@trieduos.local",
+    preferredLocale: "zh-CN",
+  };
+}
+
+describe("Wave 58F: 首屏纹理静态化空闲异步加载与 AppShell / 命令面板按需懒加载", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    delete (globalThis as { window?: unknown }).window;
+  });
+
+  describe("1. 自托管静态 WebP/PNG 纹理资源与轻量元数据", () => {
+    it("12 张纹理已解包为自托管静态 WebP 及 PNG 回退文件，且生成模块不含 Base64 字符串", () => {
+      const grainGen = readFileSync(resolve(CLIENT_DIR, "lib/ink/textures.generated.ts"), "utf8");
+      const paperGen = readFileSync(resolve(CLIENT_DIR, "lib/ink/textures-paper.generated.ts"), "utf8");
+
+      expect(grainGen).not.toContain("data:image/");
+      expect(paperGen).not.toContain("data:image/");
+
+      let totalWebpBytes = 0;
+      for (const kind of GRAIN_KINDS) {
+        const tile = GRAIN_TILES[kind];
+        expect(tile.uri).toBe(`/ink-textures/grain-${kind}.webp`);
+        expect(tile.fallbackUri).toBe(`/ink-textures/grain-${kind}.png`);
+        const webpPath = resolve(PUBLIC_TEXTURES_DIR, `grain-${kind}.webp`);
+        const pngPath = resolve(PUBLIC_TEXTURES_DIR, `grain-${kind}.png`);
+        expect(existsSync(webpPath), `缺少 WebP 纹理: ${webpPath}`).toBe(true);
+        expect(existsSync(pngPath), `缺少 PNG 回退纹理: ${pngPath}`).toBe(true);
+        totalWebpBytes += statSync(webpPath).size;
+      }
+
+      const paperNames = Object.keys(PAPER_TILES) as PaperTileName[];
+      expect(paperNames).toHaveLength(7);
+      for (const name of paperNames) {
+        const tile = PAPER_TILES[name];
+        expect(tile.uri).toBe(`/ink-textures/paper-${name}.webp`);
+        expect(tile.fallbackUri).toBe(`/ink-textures/paper-${name}.png`);
+        const webpPath = resolve(PUBLIC_TEXTURES_DIR, `paper-${name}.webp`);
+        const pngPath = resolve(PUBLIC_TEXTURES_DIR, `paper-${name}.png`);
+        expect(existsSync(webpPath), `缺少 WebP 纸纹: ${webpPath}`).toBe(true);
+        expect(existsSync(pngPath), `缺少 PNG 回退纸纹: ${pngPath}`).toBe(true);
+        totalWebpBytes += statSync(webpPath).size;
+      }
+
+      // 12 张静态 WebP 总体积显著低于原 272,119 B Base64 PNG 内联字符串
+      expect(totalWebpBytes).toBeLessThan(220_000);
+
+      // SVG 蒙版、SVG 图案与 CSS 变量均指向自托管路径，且保留 PR #336 的 bbox 蒙版优化
+      const maskDefs = svgMaskDefs();
+      expect(maskDefs).toContain('href="/ink-textures/grain-felt.webp"');
+      expect(maskDefs).toContain('x="-0.15" y="-0.15" width="1.3" height="1.3"');
+      expect(maskDefs).not.toContain('maskUnits="userSpaceOnUse"');
+
+      const patternDefs = svgPatternDefs({ tiles: ["relief", "linen"] });
+      expect(patternDefs).toContain('href="/ink-textures/paper-relief.webp"');
+      expect(patternDefs).toContain('href="/ink-textures/paper-linen.webp"');
+
+      const cssVars = textureCssVars(["relief", "linen"]);
+      expect(cssVars).toContain("--ll-tex-relief:url(/ink-textures/paper-relief.webp)");
+      expect(cssVars).toContain("--ll-tex-linen:url(/ink-textures/paper-linen.webp)");
+    });
+  });
+
+  describe("2. 纹理空闲异步注入与 booting 阶段零闪烁降级", () => {
+    it("InkProvider 在 suspendTextures 或 deferTextures 初始态不注入 <svg data-ll-defs> 与 <style>，就绪后正常注入", () => {
+      const suspendedHtml = renderToStaticMarkup(
+        React.createElement(
+          InkProvider,
+          { defs: true, textures: true, deferTextures: true, suspendTextures: true },
+          React.createElement(InkTiles, { tiles: ["linen"] }),
+          React.createElement(PaperDefs, null),
+          React.createElement("div", null, "booting"),
+        ),
+      );
+      expect(suspendedHtml).not.toContain("data-ll-defs");
+      expect(suspendedHtml).not.toContain("data-ll-paper-defs");
+      expect(suspendedHtml).not.toContain("--ll-tex-relief");
+      expect(suspendedHtml).not.toContain("--ll-tex-linen");
+
+      const deferredInitialHtml = renderToStaticMarkup(
+        React.createElement(
+          InkProvider,
+          { defs: true, textures: true, deferTextures: true, suspendTextures: false },
+          React.createElement(InkTiles, { tiles: ["linen"] }),
+          React.createElement("div", null, "auth"),
+        ),
+      );
+      expect(deferredInitialHtml).not.toContain("data-ll-defs");
+      expect(deferredInitialHtml).not.toContain("--ll-tex-relief");
+
+      const immediateHtml = renderToStaticMarkup(
+        React.createElement(
+          InkProvider,
+          { defs: true, textures: true, deferTextures: false, suspendTextures: false },
+          React.createElement(InkTiles, { tiles: ["linen"] }),
+          React.createElement("div", null, "ready"),
+        ),
+      );
+      expect(immediateHtml).toContain("data-ll-defs");
+      expect(immediateHtml).toContain("/ink-textures/grain-felt.webp");
+      expect(immediateHtml).toContain("--ll-tex-relief:url(/ink-textures/paper-relief.webp)");
+      // managedAllTiles 去重保护：linen 变量仅输出一次
+      expect(immediateHtml.match(/--ll-tex-linen:/g)?.length).toBe(1);
+    });
+
+    it("InkDefs 与 PaperDefs 独立传入 defer={true} 时首帧跳过注入", () => {
+      const html = renderToStaticMarkup(
+        React.createElement(
+          React.Fragment,
+          null,
+          React.createElement(InkDefs, { defer: true }),
+          React.createElement(PaperDefs, { defer: true }),
+        ),
+      );
+      expect(html).toBe("");
+    });
+
+    it("scheduleIdle 优先使用 requestIdleCallback，不支持时自动降级为 setTimeout 且支持取消", () => {
+      const idleCallbacks: Array<() => void> = [];
+      const cancelIdleSpy = vi.fn();
+      const requestIdleSpy = vi.fn((cb: () => void) => {
+        idleCallbacks.push(cb);
+        return 42;
+      });
+      Object.defineProperty(globalThis, "window", {
+        value: {
+          requestIdleCallback: requestIdleSpy,
+          cancelIdleCallback: cancelIdleSpy,
+        },
+        configurable: true,
+        writable: true,
+      });
+
+      const onReady = vi.fn();
+      const cancel1 = scheduleIdle(onReady, 1200);
+      expect(requestIdleSpy).toHaveBeenCalledTimes(1);
+      expect(onReady).not.toHaveBeenCalled();
+      idleCallbacks[0]?.();
+      expect(onReady).toHaveBeenCalledTimes(1);
+      cancel1();
+      expect(cancelIdleSpy).toHaveBeenCalledWith(42);
+
+      // 降级为 setTimeout 路径
+      vi.useFakeTimers();
+      Object.defineProperty(globalThis, "window", {
+        value: {},
+        configurable: true,
+        writable: true,
+      });
+      const onFallbackReady = vi.fn();
+      const cancel2 = scheduleIdle(onFallbackReady);
+      expect(onFallbackReady).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(10);
+      expect(onFallbackReady).toHaveBeenCalledTimes(1);
+      cancel2();
+
+      // 取消后不再触发
+      const onCancelled = vi.fn();
+      const cancel3 = scheduleIdle(onCancelled);
+      cancel3();
+      vi.advanceTimersByTime(10);
+      expect(onCancelled).not.toHaveBeenCalled();
+      vi.useRealTimers();
+    });
+  });
+
+  describe("3. 懒加载 AppShell、按需挂载 ShellCommandPalette 与懒加载 Mascot", () => {
+    it("App.tsx 仅在已登录态通过 React.lazy 加载 AppShell，未登录/启动态不静态导入 AppShell", () => {
+      const appSrc = readFileSync(resolve(CLIENT_DIR, "App.tsx"), "utf8");
+
+      // 仅从纯类型模块导入类型，禁止静态值导入 AppShell
+      expect(appSrc).toContain('import type { ShellCommandGroup, ShellNavItem } from "@/features/shell/types"');
+      expect(appSrc).not.toMatch(/import\s+\{[^}]*\bAppShell\b[^}]*\}\s+from\s+["']@\/features\/shell\/AppShell["']/);
+      expect(appSrc).toMatch(/const\s+AppShell\s*=\s*lazy\(/);
+      expect(appSrc).toContain("<Suspense fallback={<ShellFallback />}>");
+      expect(appSrc).toContain("deferTextures");
+      expect(appSrc).toContain("suspendTextures={booting}");
+    });
+
+    it("AppShell 初始未打开命令面板时不加载 ShellCommandPalette / command.tsx，同时保留 ⌘K 快捷键监听", () => {
+      const shellSrc = readFileSync(resolve(CLIENT_DIR, "features/shell/AppShell.tsx"), "utf8");
+      const commandSrc = readFileSync(resolve(CLIENT_DIR, "components/ui/command.tsx"), "utf8");
+
+      // AppShell 顶层不再静态导入 @/components/ui/command
+      expect(shellSrc).not.toContain('@/components/ui/command');
+      expect(shellSrc).toMatch(/const\s+ShellCommandPalette\s*=\s*lazy\(/);
+      expect(shellSrc).toContain('if (key === "k")');
+      expect(shellSrc).toContain("setCommandHasOpened(true)");
+      expect(shellSrc).toContain("{commandHasOpened || commandOpen ? (");
+
+      // command.tsx 中 Mascot 改为按需懒加载
+      expect(commandSrc).not.toMatch(/import\s+\{\s*Mascot\s*\}\s+from\s+["']@\/components\/ui\/mascot["']/);
+      expect(commandSrc).toMatch(/const\s+LazyMascot\s*=\s*React\.lazy\(/);
+
+      // SSR 渲染 AppShell（默认 commandOpen=false）：不渲染命令面板 DOM，但保留 ⌘K 触发按钮
+      const html = renderToStaticMarkup(
+        React.createElement(ThemeProvider, {
+          children: React.createElement(SandboxProvider, {
+            isSandbox: false,
+            onUpgradeToAuth: () => {},
+            children: React.createElement(AppShell, {
+              user: makeUser("teacher"),
+              role: "teacher",
+              schoolName: "三元示范学校",
+              navItems: [{ id: "overview", label: "教学书桌", icon: null }],
+              activeTab: "overview",
+              onSelectTab: () => {},
+              savedAccounts: [],
+              onSwitchAccount: () => {},
+              onRemoveSavedAccount: () => {},
+              onLogout: () => {},
+              onLogoutAll: () => {},
+              children: React.createElement("div", null, "main"),
+            }),
+          }),
+        }),
+      );
+      expect(html).toContain('data-testid="app-shell-command-trigger"');
+      expect(html).not.toContain('data-slot="command"');
+      expect(html).not.toContain('data-slot="command-input"');
+      expect(html).not.toContain("未找到匹配的活页命令");
+    });
+
+    it("ShellCommandPalette 独立渲染时完整保留导航、排版偏好、自定义命令组与 AI 动作契约", () => {
+      const paletteSrc = readFileSync(resolve(CLIENT_DIR, "features/shell/ShellCommandPalette.tsx"), "utf8");
+      expect(paletteSrc).toContain("CommandDialog");
+      expect(paletteSrc).toContain("活页导航");
+      expect(paletteSrc).toContain("纸面与排版偏好");
+      expect(paletteSrc).toContain("全局个人助手");
+      expect(paletteSrc).toContain("onSelectTab(item.id)");
+      expect(paletteSrc).toContain("onSetTheme(");
+      expect(paletteSrc).toContain("onSetDensity(");
+      expect(typeof ShellCommandPalette).toBe("function");
+    });
+  });
+
+  describe("4. Vite 手动分包解耦校验", () => {
+    it("移除 ink-textures 分块规则，解耦 cmdk 与 sonner，并避免 react-slot 拉入整包 vendor-radix", () => {
+      expect(resolveManualChunk("/app/src/client/lib/ink/textures.generated.ts")).toBeUndefined();
+      expect(resolveManualChunk("/app/src/client/lib/ink/textures-paper.generated.ts")).toBeUndefined();
+
+      expect(resolveManualChunk("/app/node_modules/cmdk/dist/index.mjs")).toBe("vendor-cmdk");
+      expect(resolveManualChunk("/app/node_modules/sonner/dist/index.mjs")).toBe("vendor-sonner");
+      expect(resolveManualChunk("/app/node_modules/vaul/dist/index.mjs")).toBe("vendor-vaul");
+
+      expect(resolveManualChunk("/app/node_modules/@radix-ui/react-slot/dist/index.mjs")).toBe("react-vendor");
+      expect(resolveManualChunk("/app/node_modules/@radix-ui/react-compose-refs/dist/index.mjs")).toBe("react-vendor");
+      expect(resolveManualChunk("/app/node_modules/@radix-ui/utils/dist/index.mjs")).toBe("react-vendor");
+      expect(resolveManualChunk("/app/node_modules/@radix-ui/react-dialog/dist/index.mjs")).toBe("vendor-radix");
+    });
+  });
+});

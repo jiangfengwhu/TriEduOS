@@ -7,6 +7,7 @@ import type { Tier } from "@/lib/ink/types"
 import type { PaperTileName } from "@/lib/ink/textures"
 import { InkDefs, InkTiles } from "@/lib/ink/react/defs"
 import { InkContext, type InkContextValue, type InkScopeProps } from "@/lib/ink/react/hooks"
+import { InkTextureScheduleContext, useIdleReady } from "@/lib/ink/react/idle"
 import { DEFAULT_KNOBS, resolveKnobs, stableStringify, type Density, type Dir } from "@/lib/ink/recipes"
 
 export interface InkProviderProps {
@@ -19,6 +20,10 @@ export interface InkProviderProps {
   textures?: boolean | readonly PaperTileName[]
   defs?: boolean
   patterns?: boolean | readonly PaperTileName[]
+  /** 首屏空闲态再异步注入纹理 CSS 变量与 SVG 蒙版定义 */
+  deferTextures?: boolean
+  /** 暂停纹理与 SVG 蒙版注入（例如应用 booting 骨架屏阶段） */
+  suspendTextures?: boolean
   children?: React.ReactNode
 }
 
@@ -43,11 +48,25 @@ const sameKnobs = (a: Knobs, b: Knobs) => a.wobble === b.wobble && a.misreg === 
 
 const ATTRS = ["data-theme", "data-density", "data-motion", "dir"]
 
-export function InkProvider({ tier = "lo", density: densityProp, motion = "system", theme, dir: dirProp, knobs: knobsProp, textures = false, defs = true, patterns, children }: InkProviderProps) {
+export function InkProvider({
+  tier = "lo",
+  density: densityProp,
+  motion = "system",
+  theme,
+  dir: dirProp,
+  knobs: knobsProp,
+  textures = false,
+  defs = true,
+  patterns,
+  deferTextures = false,
+  suspendTextures = false,
+  children,
+}: InkProviderProps) {
   const ref = React.useRef<HTMLDivElement>(null)
   const [css, setCss] = React.useState<Knobs>(DEFAULT_KNOBS)
   const [inheritedDensity, setInheritedDensity] = React.useState<Density>("comfortable")
   const [inheritedDir, setInheritedDir] = React.useState<Dir>("ltr")
+  const texturesReady = useIdleReady(deferTextures, suspendTextures)
 
   React.useLayoutEffect(() => {
     const el = ref.current
@@ -88,14 +107,20 @@ export function InkProvider({ tier = "lo", density: densityProp, motion = "syste
     () => ({ tier, density, dir, motion, knobs, hasProvider: true, hasTextures, scope }),
     [tier, density, dir, motion, knobs, hasTextures, scope],
   )
+  const scheduleValue = React.useMemo(
+    () => ({ ready: texturesReady, managedAllTiles: textures === true }),
+    [texturesReady, textures],
+  )
 
   return (
     <InkContext.Provider value={value}>
-      <div ref={ref} data-ll-scope="" data-density={densityProp} data-motion={motion === "reduced" ? "reduced" : undefined} data-theme={theme} style={wrapperStyle}>
-        {defs ? <InkDefs patterns={patterns} /> : null}
-        {textures ? <InkTiles tiles={textures} /> : null}
-        {children}
-      </div>
+      <InkTextureScheduleContext.Provider value={scheduleValue}>
+        <div ref={ref} data-ll-scope="" data-density={densityProp} data-motion={motion === "reduced" ? "reduced" : undefined} data-theme={theme} style={wrapperStyle}>
+          {defs && texturesReady ? <InkDefs patterns={patterns} /> : null}
+          {textures && texturesReady ? <InkTiles tiles={textures} owner /> : null}
+          {children}
+        </div>
+      </InkTextureScheduleContext.Provider>
     </InkContext.Provider>
   )
 }

@@ -7,13 +7,16 @@ import { Command as CommandPrimitive, useCommandState } from "cmdk"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Icon } from "@/components/ui/icon"
 import { Kbd } from "@/components/ui/kbd"
-import { Mascot } from "@/components/ui/mascot"
 import { Paper, type PaperProps } from "@/components/ui/paper"
 import { Separator } from "@/components/ui/separator"
 import { Spinner } from "@/components/ui/spinner"
 import { useInk, useMergedRef } from "@/lib/ink/react"
 import { commandInputRecipe } from "@/lib/ink/recipes/command-ink"
 import { cn } from "@/lib/utils"
+
+const LazyMascot = React.lazy(() =>
+  import("@/components/ui/mascot").then((m) => ({ default: m.Mascot })),
+)
 
 type CommandSheet = Pick<PaperProps, "stock" | "edge" | "tilt" | "tape" | "tapeKind" | "shadow" | "seed">
 
@@ -185,7 +188,11 @@ function CommandEmpty({ className, children, mascot = true, ...props }: React.Co
   const slot = React.useContext(StatusSlotContext)
   const node = (
     <CommandPrimitive.Empty data-slot="command-empty" className={cn("grid justify-items-center gap-1 px-4 py-5 text-center font-script text-xl leading-tight text-ink-muted", className)} {...props}>
-      {mascot && <Mascot pose="search" size={64} />}
+      {mascot ? (
+        <React.Suspense fallback={<div className="size-16" aria-hidden="true" />}>
+          <LazyMascot pose="search" size={64} />
+        </React.Suspense>
+      ) : null}
       <span>{children}</span>
     </CommandPrimitive.Empty>
   )

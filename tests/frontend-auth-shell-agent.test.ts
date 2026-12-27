@@ -60,10 +60,12 @@ describe("新版认证页（AuthScreen）、全局外壳（AppShell）与嵌入�
     }
 
     // 排版密度、快捷键（⌘K / ⌘J）、只读沙盒横幅、全局个人助手、全局个人 AI 弹窗与事件监听
+    const paletteSrc = readFeature("shell/ShellCommandPalette.tsx");
     expect(src).toContain('value: "calm"');
     expect(src).toContain('value: "default"');
     expect(src).toContain('value: "compact"');
-    expect(src).toContain("CommandDialog");
+    expect(src).toContain("ShellCommandPalette");
+    expect(paletteSrc).toContain("CommandDialog");
     expect(src).toContain("GlobalAssistantProvider");
     expect(src).toContain("GlobalPersonalAssistant");
     expect(src).toContain("⌘J");
