@@ -319,6 +319,7 @@ func New(deps Dependencies) *gin.Engine {
 		agentRuntime = agent.NewRuntimeService(aiRegistry, deps.AgentToolRegistry, bundle)
 	}
 	agentRuntime.SetErrorRecorder(obsSvc)
+	agentRuntime.SetWorkflowQuotaChecker(aiGovernor.CheckBackgroundQuota)
 	if deps.OnAgentRuntimeReady != nil {
 		deps.OnAgentRuntimeReady(agentRuntime)
 	}

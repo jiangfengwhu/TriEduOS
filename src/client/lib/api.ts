@@ -11,6 +11,12 @@ import type {
   AgentRunStepItem,
   AgentSessionDetailResponse,
   AgentSessionItem,
+  AgentWorkflowItem,
+  AgentWorkflowRunItem,
+  AgentWorkflowTemplateInfo,
+  CreateAgentWorkflowRequest,
+  TriggerAgentWorkflowResponse,
+  UpdateAgentWorkflowRequest,
   AIChatRequest,
   AIChatResponse,
   AIGradeSuggestion,
@@ -3407,6 +3413,83 @@ export function cancelAgentActionApi(
       method: "POST",
       body: JSON.stringify(payload),
     },
+  );
+}
+
+export function listAgentWorkflowsApi(
+  params?: { studentId?: string },
+  signal?: AbortSignal,
+): Promise<{ workflows: AgentWorkflowItem[]; templates: AgentWorkflowTemplateInfo[] }> {
+  const qs = new URLSearchParams();
+  if (params?.studentId) qs.set("studentId", params.studentId);
+  const query = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJson<{ workflows: AgentWorkflowItem[]; templates: AgentWorkflowTemplateInfo[] }>(
+    `/agent/workflows${query}`,
+    { signal },
+  );
+}
+
+export function createAgentWorkflowApi(
+  payload: CreateAgentWorkflowRequest,
+): Promise<{ workflow: AgentWorkflowItem }> {
+  return requestJson<{ workflow: AgentWorkflowItem }>(`/agent/workflows`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateAgentWorkflowApi(
+  workflowId: string,
+  payload: UpdateAgentWorkflowRequest,
+): Promise<{ workflow: AgentWorkflowItem }> {
+  return requestJson<{ workflow: AgentWorkflowItem }>(
+    `/agent/workflows/${encodeURIComponent(workflowId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function toggleAgentWorkflowApi(
+  workflowId: string,
+  enabled: boolean,
+): Promise<{ workflow: AgentWorkflowItem }> {
+  return requestJson<{ workflow: AgentWorkflowItem }>(
+    `/agent/workflows/${encodeURIComponent(workflowId)}/toggle`,
+    {
+      method: "POST",
+      body: JSON.stringify({ enabled }),
+    },
+  );
+}
+
+export function deleteAgentWorkflowApi(
+  workflowId: string,
+): Promise<{ deleted: boolean }> {
+  return requestJson<{ deleted: boolean }>(
+    `/agent/workflows/${encodeURIComponent(workflowId)}`,
+    { method: "DELETE" },
+  );
+}
+
+export function listAgentWorkflowRunsApi(
+  workflowId: string,
+  limit = 20,
+  signal?: AbortSignal,
+): Promise<{ runs: AgentWorkflowRunItem[] }> {
+  return requestJson<{ runs: AgentWorkflowRunItem[] }>(
+    `/agent/workflows/${encodeURIComponent(workflowId)}/runs?limit=${encodeURIComponent(String(limit))}`,
+    { signal },
+  );
+}
+
+export function triggerAgentWorkflowApi(
+  workflowId: string,
+): Promise<TriggerAgentWorkflowResponse> {
+  return requestJson<TriggerAgentWorkflowResponse>(
+    `/agent/workflows/${encodeURIComponent(workflowId)}/trigger`,
+    { method: "POST" },
   );
 }
 

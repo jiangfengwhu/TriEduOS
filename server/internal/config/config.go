@@ -43,6 +43,7 @@ const (
 	DefaultObsCleanupBatchSize          = 500
 	DefaultObsCleanupBudget             = 30 * time.Second
 	DefaultAssignmentAutoRemindInterval = 1 * time.Minute
+	DefaultAgentWorkflowScanInterval    = 30 * time.Second
 )
 
 // MailConfig holds pluggable outbound email gateway configuration (SMTP or Resend).
@@ -125,6 +126,7 @@ type Config struct {
 	ObsSystemAdminEmails         []string
 	ObsSystemAdminUserIDs        []string
 	AssignmentAutoRemindInterval time.Duration
+	AgentWorkflowScanInterval    time.Duration
 	AI                           AIConfig
 	Mail                  MailConfig
 }
@@ -211,6 +213,7 @@ func Load() Config {
 	obsSystemAdminEmails := parseCSV(os.Getenv("OBS_SYSTEM_ADMIN_EMAILS"))
 	obsSystemAdminUserIDs := parseCSV(os.Getenv("OBS_SYSTEM_ADMIN_USER_IDS"))
 	assignmentAutoRemindInterval := parsePositiveDuration(os.Getenv("ASSIGNMENT_AUTO_REMIND_INTERVAL"), DefaultAssignmentAutoRemindInterval)
+	agentWorkflowScanInterval := parsePositiveDuration(os.Getenv("AGENT_WORKFLOW_SCAN_INTERVAL"), DefaultAgentWorkflowScanInterval)
 
 	return Config{
 		ListenAddr:            listenAddr,
@@ -241,6 +244,7 @@ func Load() Config {
 		ObsSystemAdminEmails:         obsSystemAdminEmails,
 		ObsSystemAdminUserIDs:        obsSystemAdminUserIDs,
 		AssignmentAutoRemindInterval: assignmentAutoRemindInterval,
+		AgentWorkflowScanInterval:    agentWorkflowScanInterval,
 		AI:                           aiCfg,
 		Mail:                  mailCfg,
 	}

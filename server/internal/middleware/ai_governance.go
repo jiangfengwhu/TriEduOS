@@ -543,6 +543,40 @@ func TakeAIGovernorRelease(c *gin.Context) func() {
 	return func() {}
 }
 
+// CheckBackgroundQuota validates school-level daily platform token quota for background
+// scheduled workflows (bypassing quota when school-level BYOK is active).
+func (g *AIGovernor) CheckBackgroundQuota(ctx context.Context, schoolID, role string) error {
+	if g == nil || g.quotaProvider == nil {
+		return nil
+	}
+	sid := strings.TrimSpace(schoolID)
+	if sid == "" {
+		return nil
+	}
+	if g.hasSchoolBYOK(ctx, sid) {
+		return nil
+	}
+	policy, err := g.getEffectiveQuotaPolicy(ctx, sid, strings.TrimSpace(role))
+	if err != nil || policy == nil || !policy.Enabled || policy.DailyTokenLimit <= 0 {
+		return nil
+	}
+	usedTokens, err := g.getDailyPlatformTokens(ctx, sid, policy.Role, g.now())
+	if err != nil {
+		slog.WarnContext(ctx, "ai_background_daily_usage_lookup_failed",
+			slog.String("school_id", sid),
+			slog.String("error", err.Error()),
+		)
+		return nil
+	}
+	if usedTokens >= policy.DailyTokenLimit {
+		return apierror.TooManyRequests(
+			"AI_DAILY_QUOTA_EXCEEDED",
+			"当前学校或角色今日平台 AI Token 配额已用尽，本次定时工作流已顺延至下一周期。",
+		)
+	}
+	return nil
+}
+
 // Middleware returns a Gin middleware enforcing multi-dimensional AI governance and
 // injecting authenticated CallMeta (school_id, user_id, role, endpoint) into the request context.
 func (g *AIGovernor) Middleware(endpoint string) gin.HandlerFunc {
