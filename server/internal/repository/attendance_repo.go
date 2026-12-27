@@ -251,8 +251,9 @@ func (r *AttendanceRepository) GetClassName(ctx context.Context, classID string)
 	return name, nil
 }
 
-func (r *AttendanceRepository) ListLinkedParentIDsByStudents(ctx context.Context, studentIDs []string) (map[string][]string, error) {
-	if err := RequirePool(r.pool); err != nil {
+// ListLinkedParentIDsByStudents 批量查询一组学生关联的家长用户 ID，按学生 ID 分组返回。
+func ListLinkedParentIDsByStudents(ctx context.Context, pool *pgxpool.Pool, studentIDs []string) (map[string][]string, error) {
+	if err := RequirePool(pool); err != nil {
 		return nil, err
 	}
 	result := make(map[string][]string)
@@ -275,7 +276,7 @@ func (r *AttendanceRepository) ListLinkedParentIDsByStudents(ctx context.Context
 		return result, nil
 	}
 
-	rows, err := r.pool.Query(
+	rows, err := pool.Query(
 		ctx,
 		`SELECT student_user_id, parent_user_id FROM parent_student_links WHERE student_user_id = ANY($1)`,
 		unique,
@@ -293,6 +294,10 @@ func (r *AttendanceRepository) ListLinkedParentIDsByStudents(ctx context.Context
 		result[sid] = append(result[sid], pid)
 	}
 	return result, rows.Err()
+}
+
+func (r *AttendanceRepository) ListLinkedParentIDsByStudents(ctx context.Context, studentIDs []string) (map[string][]string, error) {
+	return ListLinkedParentIDsByStudents(ctx, r.pool, studentIDs)
 }
 
 func (r *AttendanceRepository) BulkInsertHomeSchoolMessages(ctx context.Context, msgs []HomeSchoolMessageInsert) (int, error) {

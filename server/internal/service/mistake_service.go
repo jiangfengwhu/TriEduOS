@@ -736,6 +736,12 @@ type MistakeIngestor interface {
 	AutoIngestMistakes(ctx context.Context, in AutoIngestMistakesInput) (AutoIngestMistakesResult, error)
 }
 
+// BatchMistakeIngestor 为可选批量错题自动收录扩展接口，供批量放分等场景一次性完成全班查重与写回。
+type BatchMistakeIngestor interface {
+	MistakeIngestor
+	AutoIngestMistakesBatch(ctx context.Context, inputs []AutoIngestMistakesInput) (AutoIngestMistakesResult, error)
+}
+
 // AutoIngestMistakesBestEffort invokes MistakeIngestor in a non-blocking, best-effort manner.
 // Failures are logged as structured warnings and never block the primary transaction/request flow.
 func AutoIngestMistakesBestEffort(ctx context.Context, ingestor MistakeIngestor, in AutoIngestMistakesInput, sourceTag string) {
@@ -750,6 +756,41 @@ func AutoIngestMistakesBestEffort(ctx context.Context, ingestor MistakeIngestor,
 			"itemCount", len(in.Items),
 			"error", err,
 		)
+	}
+}
+
+// AutoIngestMistakesBatchBestEffort 优先通过 BatchMistakeIngestor 批量自动收录错题；
+// 当注入对象仅实现原 MistakeIngestor 接口时自动平滑回退为逐条调用，且异常仅记录告警日志不阻断主流程。
+func AutoIngestMistakesBatchBestEffort(ctx context.Context, ingestor MistakeIngestor, inputs []AutoIngestMistakesInput, sourceTag string) {
+	if ingestor == nil || len(inputs) == 0 {
+		return
+	}
+	valid := make([]AutoIngestMistakesInput, 0, len(inputs))
+	totalItems := 0
+	for _, in := range inputs {
+		if strings.TrimSpace(in.StudentUserID) == "" || len(in.Items) == 0 {
+			continue
+		}
+		valid = append(valid, in)
+		totalItems += len(in.Items)
+	}
+	if len(valid) == 0 {
+		return
+	}
+	if batchIngestor, ok := ingestor.(BatchMistakeIngestor); ok {
+		if _, err := batchIngestor.AutoIngestMistakesBatch(ctx, valid); err != nil {
+			slog.Warn(
+				"best-effort batch mistake auto-ingest failed",
+				"source", sourceTag,
+				"batchCount", len(valid),
+				"itemCount", totalItems,
+				"error", err,
+			)
+		}
+		return
+	}
+	for _, in := range valid {
+		AutoIngestMistakesBestEffort(ctx, ingestor, in, sourceTag)
 	}
 }
 
@@ -849,129 +890,359 @@ func shouldEnrichExistingMistakeErrorReason(existingReason, incomingReason strin
 	return cur == "" || cur == defaultSubmissionMistakeErrorReason
 }
 
+const defaultMistakeAutoIngestBatchSize = 500
+
+type preparedMistakeCandidate struct {
+	batchKey      string
+	schoolID      string
+	studentID     string
+	classID       *string
+	courseID      *string
+	assignmentID  *string
+	submissionID  *string
+	subIDTrimmed  string
+	subject       string
+	knowledgePt   string
+	questionText  string
+	studentAnswer string
+	correctAnswer string
+	errorReason   string
+	difficulty    string
+	sourceType    string
+	textbookID    *string
+	chapterID     *string
+}
+
+type existingMistakeSnapshot struct {
+	id            string
+	errorReason   string
+	correctAnswer string
+	fsrsReps      int
+}
+
+type mistakeEnrichUpdate struct {
+	id            string
+	errorReason   string
+	correctAnswer string
+}
+
 // AutoIngestMistakes idempotently inserts wrong questions into student_mistakes with FSRS initial state
 // and due_at = NOW(). Existing mistakes are deduplicated without ever overwriting student notes or
 // existing FSRS review progress (fsrs_reps > 0).
 func (s *MistakeService) AutoIngestMistakes(ctx context.Context, in AutoIngestMistakesInput) (AutoIngestMistakesResult, error) {
+	return s.AutoIngestMistakesBatch(ctx, []AutoIngestMistakesInput{in})
+}
+
+// AutoIngestMistakesBatch 批量幂等自动收录多份学生错题：
+// 先在内存中汇总并批内去重，再按 submission_id/source_type 批量预加载已存在错题，
+// 最后通过 UNNEST 分别批量更新（仅限 fsrs_reps = 0 且不覆盖学生笔记）与批量插入新错题。
+func (s *MistakeService) AutoIngestMistakesBatch(ctx context.Context, inputs []AutoIngestMistakesInput) (AutoIngestMistakesResult, error) {
 	var res AutoIngestMistakesResult
-	if s == nil || s.repo == nil || s.repo.Pool() == nil {
+	if s == nil || s.repo == nil || s.repo.Pool() == nil || len(inputs) == 0 {
 		return res, nil
 	}
-	studentID := strings.TrimSpace(in.StudentUserID)
-	schoolID := strings.TrimSpace(in.SchoolID)
-	if studentID == "" || schoolID == "" || len(in.Items) == 0 {
+
+	totalRawItems := 0
+	for _, in := range inputs {
+		totalRawItems += len(in.Items)
+	}
+	if totalRawItems == 0 {
+		return res, nil
+	}
+
+	candidates := make([]preparedMistakeCandidate, 0, totalRawItems)
+	seenInBatch := make(map[string]struct{}, totalRawItems)
+
+	subStudentSet := make(map[string]struct{})
+	subStudentIDs := make([]string, 0)
+	subIDSet := make(map[string]struct{})
+	subIDs := make([]string, 0)
+
+	srcStudentSet := make(map[string]struct{})
+	srcStudentIDs := make([]string, 0)
+	srcTypeSet := make(map[string]struct{})
+	srcTypes := make([]string, 0)
+
+	for _, in := range inputs {
+		studentID := strings.TrimSpace(in.StudentUserID)
+		schoolID := strings.TrimSpace(in.SchoolID)
+		if studentID == "" || schoolID == "" || len(in.Items) == 0 {
+			continue
+		}
+		for _, item := range in.Items {
+			qText := strings.TrimSpace(item.QuestionText)
+			if qText == "" {
+				continue
+			}
+			sourceType := normalizeMistakeSourceType(item.SourceType)
+			subject := strings.TrimSpace(item.Subject)
+			if subject == "" {
+				subject = "综合"
+			}
+			kp := strings.TrimSpace(item.KnowledgePoint)
+			if kp == "" {
+				kp = subject
+			}
+			diff := normalizeMistakeDifficulty(item.Difficulty)
+			studentAns := strings.TrimSpace(item.StudentAnswer)
+			correctAns := strings.TrimSpace(item.CorrectAnswer)
+			errReason := strings.TrimSpace(item.ErrorReason)
+
+			subID := ""
+			if item.SubmissionID != nil {
+				subID = strings.TrimSpace(*item.SubmissionID)
+			}
+
+			var batchKey string
+			if subID != "" {
+				batchKey = "sub:" + studentID + "\x00" + subID + "\x00" + qText
+			} else {
+				batchKey = "src:" + studentID + "\x00" + sourceType + "\x00" + qText
+			}
+			if _, dup := seenInBatch[batchKey]; dup {
+				res.SkippedCount++
+				continue
+			}
+			seenInBatch[batchKey] = struct{}{}
+
+			candidates = append(candidates, preparedMistakeCandidate{
+				batchKey:      batchKey,
+				schoolID:      schoolID,
+				studentID:     studentID,
+				classID:       item.ClassID,
+				courseID:      item.CourseID,
+				assignmentID:  item.AssignmentID,
+				submissionID:  item.SubmissionID,
+				subIDTrimmed:  subID,
+				subject:       subject,
+				knowledgePt:   kp,
+				questionText:  qText,
+				studentAnswer: studentAns,
+				correctAnswer: correctAns,
+				errorReason:   errReason,
+				difficulty:    diff,
+				sourceType:    sourceType,
+				textbookID:    item.TextbookID,
+				chapterID:     item.ChapterID,
+			})
+
+			if subID != "" {
+				if _, ok := subStudentSet[studentID]; !ok {
+					subStudentSet[studentID] = struct{}{}
+					subStudentIDs = append(subStudentIDs, studentID)
+				}
+				if _, ok := subIDSet[subID]; !ok {
+					subIDSet[subID] = struct{}{}
+					subIDs = append(subIDs, subID)
+				}
+			} else {
+				if _, ok := srcStudentSet[studentID]; !ok {
+					srcStudentSet[studentID] = struct{}{}
+					srcStudentIDs = append(srcStudentIDs, studentID)
+				}
+				if _, ok := srcTypeSet[sourceType]; !ok {
+					srcTypeSet[sourceType] = struct{}{}
+					srcTypes = append(srcTypes, sourceType)
+				}
+			}
+		}
+	}
+
+	if len(candidates) == 0 {
 		return res, nil
 	}
 
 	pool := s.repo.Pool()
-	now := time.Now().UTC()
-	seenInBatch := make(map[string]struct{}, len(in.Items))
+	existingByKey := make(map[string]existingMistakeSnapshot, len(candidates))
 
-	for _, item := range in.Items {
-		qText := strings.TrimSpace(item.QuestionText)
-		if qText == "" {
-			continue
-		}
-		sourceType := normalizeMistakeSourceType(item.SourceType)
-		subject := strings.TrimSpace(item.Subject)
-		if subject == "" {
-			subject = "综合"
-		}
-		kp := strings.TrimSpace(item.KnowledgePoint)
-		if kp == "" {
-			kp = subject
-		}
-		diff := normalizeMistakeDifficulty(item.Difficulty)
-		studentAns := strings.TrimSpace(item.StudentAnswer)
-		correctAns := strings.TrimSpace(item.CorrectAnswer)
-		errReason := strings.TrimSpace(item.ErrorReason)
-
-		subID := ""
-		if item.SubmissionID != nil {
-			subID = strings.TrimSpace(*item.SubmissionID)
-		}
-
-		var batchKey string
-		if subID != "" {
-			batchKey = "sub:" + subID + "\x00" + qText
-		} else {
-			batchKey = "src:" + sourceType + "\x00" + qText
-		}
-		if _, dup := seenInBatch[batchKey]; dup {
-			res.SkippedCount++
-			continue
-		}
-		seenInBatch[batchKey] = struct{}{}
-
-		var (
-			existingID            string
-			existingErrorReason   string
-			existingCorrectAnswer string
-			existingFSRSReps      int
-			lookupErr             error
+	// 1. 批量预加载按 submission_id 去重的已有错题（命中部分索引 idx_student_mistakes_submission_dedupe）
+	if len(subIDs) > 0 {
+		rows, err := pool.Query(
+			ctx,
+			`SELECT id, student_user_id, submission_id, question_text, error_reason, correct_answer, fsrs_reps
+			 FROM student_mistakes
+			 WHERE student_user_id = ANY($1::text[])
+			   AND submission_id IS NOT NULL
+			   AND submission_id = ANY($2::text[])`,
+			subStudentIDs, subIDs,
 		)
-		if subID != "" {
-			lookupErr = pool.QueryRow(
-				ctx,
-				`SELECT id, error_reason, correct_answer, fsrs_reps
-				 FROM student_mistakes
-				 WHERE student_user_id = $1
-				   AND submission_id = $2
-				   AND md5(question_text) = md5($3)
-				   AND question_text = $3
-				 LIMIT 1`,
-				studentID, subID, qText,
-			).Scan(&existingID, &existingErrorReason, &existingCorrectAnswer, &existingFSRSReps)
-		} else {
-			lookupErr = pool.QueryRow(
-				ctx,
-				`SELECT id, error_reason, correct_answer, fsrs_reps
-				 FROM student_mistakes
-				 WHERE student_user_id = $1
-				   AND source_type = $2
-				   AND md5(question_text) = md5($3)
-				   AND question_text = $3
-				 LIMIT 1`,
-				studentID, sourceType, qText,
-			).Scan(&existingID, &existingErrorReason, &existingCorrectAnswer, &existingFSRSReps)
+		if err != nil {
+			return res, err
 		}
+		for rows.Next() {
+			var (
+				snap   existingMistakeSnapshot
+				stuID  string
+				subID  string
+				qText  string
+			)
+			if scanErr := rows.Scan(&snap.id, &stuID, &subID, &qText, &snap.errorReason, &snap.correctAnswer, &snap.fsrsReps); scanErr != nil {
+				rows.Close()
+				return res, scanErr
+			}
+			key := "sub:" + stuID + "\x00" + subID + "\x00" + qText
+			if _, exists := existingByKey[key]; !exists {
+				existingByKey[key] = snap
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return res, err
+		}
+		rows.Close()
+	}
 
-		if lookupErr == nil && existingID != "" {
-			// Strictly preserve student notes and any FSRS review progress (fsrs_reps > 0).
-			enrichReason := shouldEnrichExistingMistakeErrorReason(existingErrorReason, errReason, existingFSRSReps)
-			enrichCorrect := existingFSRSReps == 0 && strings.TrimSpace(existingCorrectAnswer) == "" && correctAns != ""
+	// 2. 批量预加载按 source_type 去重的已有错题（非作业提交来源）
+	if len(srcStudentIDs) > 0 {
+		rows, err := pool.Query(
+			ctx,
+			`SELECT id, student_user_id, source_type, question_text, error_reason, correct_answer, fsrs_reps
+			 FROM student_mistakes
+			 WHERE student_user_id = ANY($1::text[])
+			   AND source_type = ANY($2::text[])`,
+			srcStudentIDs, srcTypes,
+		)
+		if err != nil {
+			return res, err
+		}
+		for rows.Next() {
+			var (
+				snap       existingMistakeSnapshot
+				stuID      string
+				sourceType string
+				qText      string
+			)
+			if scanErr := rows.Scan(&snap.id, &stuID, &sourceType, &qText, &snap.errorReason, &snap.correctAnswer, &snap.fsrsReps); scanErr != nil {
+				rows.Close()
+				return res, scanErr
+			}
+			key := "src:" + stuID + "\x00" + sourceType + "\x00" + qText
+			if _, exists := existingByKey[key]; !exists {
+				existingByKey[key] = snap
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return res, err
+		}
+		rows.Close()
+	}
+
+	// 3. 内存中比对拆分为待补充更新列表与待新增列表，严格保留 notes 与 fsrs_reps > 0 保护规则
+	toUpdate := make([]mistakeEnrichUpdate, 0)
+	seenUpdateID := make(map[string]struct{})
+	toInsert := make([]preparedMistakeCandidate, 0, len(candidates))
+	insertIDs := make([]string, 0, len(candidates))
+
+	for _, cand := range candidates {
+		if existing, found := existingByKey[cand.batchKey]; found && existing.id != "" {
+			enrichReason := shouldEnrichExistingMistakeErrorReason(existing.errorReason, cand.errorReason, existing.fsrsReps)
+			enrichCorrect := existing.fsrsReps == 0 && strings.TrimSpace(existing.correctAnswer) == "" && cand.correctAnswer != ""
 			if enrichReason || enrichCorrect {
-				nextReason := existingErrorReason
+				if _, dupID := seenUpdateID[existing.id]; dupID {
+					res.SkippedCount++
+					continue
+				}
+				seenUpdateID[existing.id] = struct{}{}
+				nextReason := existing.errorReason
 				if enrichReason {
-					nextReason = errReason
+					nextReason = cand.errorReason
 				}
-				nextCorrect := existingCorrectAnswer
+				nextCorrect := existing.correctAnswer
 				if enrichCorrect {
-					nextCorrect = correctAns
+					nextCorrect = cand.correctAnswer
 				}
-				if _, updErr := pool.Exec(
-					ctx,
-					`UPDATE student_mistakes
-					 SET error_reason = $1,
-					     correct_answer = $2,
-					     updated_at = $3
-					 WHERE id = $4 AND fsrs_reps = 0`,
-					nextReason, nextCorrect, now, existingID,
-				); updErr != nil {
-					return res, updErr
-				}
+				toUpdate = append(toUpdate, mistakeEnrichUpdate{
+					id:            existing.id,
+					errorReason:   nextReason,
+					correctAnswer: nextCorrect,
+				})
 				res.UpdatedCount++
 			} else {
 				res.SkippedCount++
 			}
 			continue
 		}
-		if lookupErr != nil && !errors.Is(lookupErr, pgx.ErrNoRows) {
-			return res, lookupErr
-		}
 
 		id := auth.NewID("mst", 10)
-		_, insErr := pool.Exec(
+		toInsert = append(toInsert, cand)
+		insertIDs = append(insertIDs, id)
+	}
+
+	now := time.Now().UTC()
+
+	// 4. 分片批量更新待补充的既有错题（仅当 fsrs_reps = 0）
+	for start := 0; start < len(toUpdate); start += defaultMistakeAutoIngestBatchSize {
+		end := min(start+defaultMistakeAutoIngestBatchSize, len(toUpdate))
+		chunk := toUpdate[start:end]
+		n := len(chunk)
+		ids := make([]string, n)
+		reasons := make([]string, n)
+		corrects := make([]string, n)
+		for i, u := range chunk {
+			ids[i] = u.id
+			reasons[i] = u.errorReason
+			corrects[i] = u.correctAnswer
+		}
+		if _, updErr := pool.Exec(
+			ctx,
+			`UPDATE student_mistakes AS sm
+			 SET error_reason = v.error_reason,
+			     correct_answer = v.correct_answer,
+			     updated_at = $4::timestamptz
+			 FROM UNNEST($1::text[], $2::text[], $3::text[]) AS v(id, error_reason, correct_answer)
+			 WHERE sm.id = v.id
+			   AND sm.fsrs_reps = 0`,
+			ids, reasons, corrects, now,
+		); updErr != nil {
+			return res, updErr
+		}
+	}
+
+	// 5. 分片批量插入新错题
+	for start := 0; start < len(toInsert); start += defaultMistakeAutoIngestBatchSize {
+		end := min(start+defaultMistakeAutoIngestBatchSize, len(toInsert))
+		chunk := toInsert[start:end]
+		chunkIDs := insertIDs[start:end]
+		n := len(chunk)
+
+		schoolIDs := make([]string, n)
+		studentIDs := make([]string, n)
+		classIDs := make([]*string, n)
+		courseIDs := make([]*string, n)
+		assignmentIDs := make([]*string, n)
+		submissionIDs := make([]*string, n)
+		subjects := make([]string, n)
+		kps := make([]string, n)
+		qTexts := make([]string, n)
+		studentAnswers := make([]string, n)
+		correctAnswers := make([]string, n)
+		errorReasons := make([]string, n)
+		difficulties := make([]string, n)
+		sourceTypes := make([]string, n)
+		textbookIDs := make([]*string, n)
+		chapterIDs := make([]*string, n)
+
+		for i, c := range chunk {
+			schoolIDs[i] = c.schoolID
+			studentIDs[i] = c.studentID
+			classIDs[i] = c.classID
+			courseIDs[i] = c.courseID
+			assignmentIDs[i] = c.assignmentID
+			submissionIDs[i] = c.submissionID
+			subjects[i] = c.subject
+			kps[i] = c.knowledgePt
+			qTexts[i] = c.questionText
+			studentAnswers[i] = c.studentAnswer
+			correctAnswers[i] = c.correctAnswer
+			errorReasons[i] = c.errorReason
+			difficulties[i] = c.difficulty
+			sourceTypes[i] = c.sourceType
+			textbookIDs[i] = c.textbookID
+			chapterIDs[i] = c.chapterID
+		}
+
+		if _, insErr := pool.Exec(
 			ctx,
 			`INSERT INTO student_mistakes (
 			   id, school_id, student_user_id, class_id, course_id, assignment_id, submission_id,
@@ -981,24 +1252,32 @@ func (s *MistakeService) AutoIngestMistakes(ctx context.Context, in AutoIngestMi
 			   fsrs_state, fsrs_stability, fsrs_difficulty, fsrs_reps, fsrs_lapses,
 			   fsrs_scheduled_days, fsrs_learning_steps,
 			   created_at, updated_at
-			 ) VALUES (
-			   $1, $2, $3, $4, $5, $6, $7,
-			   $8, $9, $10, $11, $12, $13,
-			   $14, 'unmastered', '', $15, 0,
-			   $16, $17, $18,
+			 )
+			 SELECT
+			   v.id, v.school_id, v.student_user_id, v.class_id, v.course_id, v.assignment_id, v.submission_id,
+			   v.subject, v.knowledge_point, v.question_text, v.student_answer, v.correct_answer, v.error_reason,
+			   v.difficulty, 'unmastered', '', v.source_type, 0,
+			   v.textbook_id, v.chapter_id, $18::timestamptz,
 			   0, 0, 0, 0, 0,
 			   0, 0,
-			   $18, $18
+			   $18::timestamptz, $18::timestamptz
+			 FROM UNNEST(
+			   $1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[],
+			   $8::text[], $9::text[], $10::text[], $11::text[], $12::text[], $13::text[],
+			   $14::text[], $15::text[], $16::text[], $17::text[]
+			 ) AS v(
+			   id, school_id, student_user_id, class_id, course_id, assignment_id, submission_id,
+			   subject, knowledge_point, question_text, student_answer, correct_answer, error_reason,
+			   difficulty, source_type, textbook_id, chapter_id
 			 )`,
-			id, schoolID, studentID, item.ClassID, item.CourseID, item.AssignmentID, item.SubmissionID,
-			subject, kp, qText, studentAns, correctAns, errReason,
-			diff, sourceType, item.TextbookID, item.ChapterID, now,
-		)
-		if insErr != nil {
+			chunkIDs, schoolIDs, studentIDs, classIDs, courseIDs, assignmentIDs, submissionIDs,
+			subjects, kps, qTexts, studentAnswers, correctAnswers, errorReasons,
+			difficulties, sourceTypes, textbookIDs, chapterIDs, now,
+		); insErr != nil {
 			return res, insErr
 		}
-		res.CreatedCount++
-		res.CreatedIDs = append(res.CreatedIDs, id)
+		res.CreatedCount += n
+		res.CreatedIDs = append(res.CreatedIDs, chunkIDs...)
 	}
 
 	return res, nil
