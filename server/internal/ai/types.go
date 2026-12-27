@@ -198,6 +198,8 @@ type UsageMetrics struct {
 	ReasoningTokens     int   `json:"reasoningTokens,omitempty"`
 	EstimatedCostMicros int64 `json:"estimatedCostMicros,omitempty"`
 	TTFTMs              int64 `json:"ttftMs,omitempty"`
+	UpstreamTTFTMs      int64 `json:"upstreamTtftMs,omitempty"`
+	ClientTTFTMs        int64 `json:"clientTtftMs,omitempty"`
 	LatencyMs           int64 `json:"latencyMs"`
 	IsEstimated         bool  `json:"isEstimated,omitempty"`
 	LLMCallsCount       int   `json:"llmCallsCount,omitempty"`
@@ -249,6 +251,8 @@ type InvocationResult struct {
 	CacheCreationTokens int
 	ReasoningTokens     int
 	TTFTMs              int64
+	UpstreamTTFTMs      int64
+	ClientTTFTMs        int64
 	IsEstimated         bool
 	ToolCalls           []ToolCall
 	FinishReason        string
@@ -258,9 +262,20 @@ type InvocationResult struct {
 // DeltaCallback receives streamed text chunks from a provider.
 type DeltaCallback func(delta string)
 
-// StreamDeltaMeta carries metadata about the active provider emitting a chunk.
+const (
+	// StreamStageContent indicates normal incremental assistant text output.
+	StreamStageContent = "content"
+	// StreamStageToolTransition marks the structured boundary after leading thinking text
+	// when the model transitions into tool invocation within the same turn.
+	StreamStageToolTransition = "tool_transition"
+)
+
+// StreamDeltaMeta carries metadata about the active provider emitting a chunk or stage event.
 type StreamDeltaMeta struct {
-	Provider ProviderID
+	Provider  ProviderID
+	Stage     string
+	Step      int
+	ToolCalls []ToolCall
 }
 
 // ToolExecutionOutcome is returned by a ToolExecutor in ChatWithTools (Phase 3B extension point).
@@ -385,20 +400,6 @@ func EstimateTokens(text string) int {
 		}
 	}
 	return int(math.Ceil(tokens))
-}
-
-// shouldBufferToolLeadingText 判断当前流式请求是否需要缓冲工具调用前导文本。
-// 当请求携带工具定义且 ToolChoice 未显式禁用（非 "none"）时返回 true，
-// 避免模型先输出过渡语再触发 tool_calls 或中途异常时提前置位 emittedLive；
-// 无工具定义或显式禁用工具时返回 false，保持即时逐帧发射。
-func shouldBufferToolLeadingText(tools []ToolDefinition, toolChoice any) bool {
-	if len(tools) == 0 {
-		return false
-	}
-	if s, ok := toolChoice.(string); ok && strings.EqualFold(strings.TrimSpace(s), "none") {
-		return false
-	}
-	return true
 }
 
 func EstimatePromptTokens(messages []Message) int {

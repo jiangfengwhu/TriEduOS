@@ -87,6 +87,7 @@ import { EmptyState } from "../ui/EmptyState";
 import { FileUploadDropzone } from "../ui/FileUploadDropzone";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
 import { CardListSkeleton, ContentFadeIn } from "../ui/Skeleton";
+import { Stamp } from "../looseleaf";
 
 const LazyPdfAnnotatorViewer = lazy(() => import("./PdfAnnotatorViewer"));
 
@@ -103,7 +104,7 @@ const COVER_ACCENT_STYLES: Record<string, { spine: string }> = {
   chinese: { spine: "bg-rose-700/80" },
   math: { spine: "bg-sky-700/80" },
   english: { spine: "bg-teal-700/80" },
-  physics: { spine: "bg-slate-600/85" },
+  physics: { spine: "bg-stone-600/85" },
   chemistry: { spine: "bg-emerald-700/80" },
   biology: { spine: "bg-emerald-800/75" },
   history: { spine: "bg-amber-700/80" },
@@ -374,7 +375,10 @@ export function TextbookLibraryPanel({
 
   useAgentContextBridge("textbook-library", textbookBridgeLayer);
 
-  const surfaceClass = role === "parent" ? "parent-editorial-card" : "k12-card-surface";
+  const surfaceClass =
+    role === "parent"
+      ? "ll-paper parent-editorial-card"
+      : "ll-paper k12-card-surface";
 
   useEffect(() => {
     if (!targetClassId && classes.length > 0) {
@@ -1334,18 +1338,18 @@ export function TextbookLibraryPanel({
 
   return (
     <div className="space-y-5">
-      {/* Compact Role-Aware Matte Header Card */}
+      {/* Compact Role-Aware Looseleaf Paper Header */}
       <div className={`${surfaceClass} p-5`}>
         <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
           <div>
-            <div className="inline-flex items-center gap-1.5 rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-0.5 text-xs font-semibold text-[var(--role-soft-ink)]">
-              <BookMarked className="h-3.5 w-3.5 text-[var(--role-primary)]" />
+            <Stamp tone="green" className="gap-1.5">
+              <BookMarked className="h-3.5 w-3.5" />
               <span>{t.textbooks.curriculumBannerBadge}</span>
-            </div>
-            <h2 className="mt-2 text-xl font-bold tracking-tight text-[var(--ink-primary)]">
+            </Stamp>
+            <h2 className="mt-2 font-serif text-xl font-bold tracking-tight text-[var(--ll-ink)]">
               {workbenchHeaderTitle}
             </h2>
-            <p className="mt-1 max-w-3xl text-xs leading-relaxed text-[var(--ink-secondary)] sm:text-sm">
+            <p className="mt-1 max-w-3xl text-xs leading-relaxed text-[var(--ll-ink-soft)] sm:text-sm">
               {workbenchHeaderSubtitle}
             </p>
           </div>
@@ -1354,12 +1358,12 @@ export function TextbookLibraryPanel({
               type="button"
               data-testid="textbook-open-catalog-modal"
               onClick={() => setCatalogModalOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-4 py-2.5 text-xs font-semibold text-white shadow-xs transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1 sm:text-sm"
+              className="inline-flex items-center gap-1.5 rounded-[var(--ll-radius-sm)] bg-[var(--role-primary)] px-4 py-2.5 text-xs font-semibold text-white shadow-xs transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1 sm:text-sm"
             >
               <Plus className="h-4 w-4" />
               <span>{t.textbooks.openCatalogModalBtn}</span>
             </button>
-            <div className="flex items-start gap-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 text-xs leading-relaxed text-[var(--ink-secondary)] md:max-w-xs">
+            <div className="flex items-start gap-2 rounded-[var(--ll-radius-sm)] border border-[var(--ll-border)] bg-[var(--ll-paper-2)] px-3 py-2 text-xs leading-relaxed text-[var(--ll-ink-soft)] md:max-w-xs">
               <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[var(--role-primary)]" />
               <span>{t.textbooks.copyrightNotice}</span>
             </div>
@@ -1690,10 +1694,10 @@ export function TextbookLibraryPanel({
                       <article
                         key={tb.id}
                         data-testid={`workbench-textbook-card-${tb.id}`}
-                        className={`group relative flex flex-col justify-between overflow-hidden rounded-xl border bg-[var(--surface-card)] transition ${
+                        className={`ll-index-card group relative flex flex-col justify-between overflow-hidden bg-[var(--ll-paper)] transition ${
                           selected
                             ? "border-[var(--role-primary)] ring-1 ring-[var(--role-primary)]/40"
-                            : "border-[var(--surface-border)] hover:border-[var(--role-border)]"
+                            : "border-[var(--ll-border)] hover:border-[var(--ll-border-strong)]"
                         }`}
                       >
                         {/* Subtle matte left book spine */}
@@ -2825,8 +2829,8 @@ export function TextbookLibraryPanel({
                     <span
                       className={`rounded-full px-1.5 py-0.2 text-xs tabular-nums ${
                         active
-                          ? "bg-white/20 text-white"
-                          : "bg-[var(--surface-muted)] text-[var(--ink-muted)]"
+                          ? "bg-black/15 text-white"
+                          : "bg-[var(--ll-paper-2)] text-[var(--ll-ink-muted)]"
                       }`}
                     >
                       {region.textbookCount ?? 0}
@@ -3096,7 +3100,7 @@ export function TextbookLibraryPanel({
         <>
           <Suspense
             fallback={
-              <div className="k12-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 text-sm text-white">
+              <div className="k12-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-black/55 text-sm text-white">
                 <Loader2 className="mr-2 h-5 w-5 animate-spin" />
                 {isEn ? "Loading PDF Study Workbench..." : "正在按需加载 PDF 研读工作台…"}
               </div>

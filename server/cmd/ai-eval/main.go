@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
@@ -13,24 +14,70 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai/eval"
 )
 
+var highSensitivityScenarios = map[eval.ScenarioID]bool{
+	eval.ScenarioSocraticAntiLeak: true,
+	eval.ScenarioLatexValidity:    true,
+	eval.ScenarioInlinePolish:     true,
+	eval.ScenarioAgentToolTutor:   true,
+}
+
+// applyGateThresholds applies CLI threshold overrides while protecting high-sensitivity
+// scenario floors (e.g. 0.85 in DefaultOnlineGateConfig) unless overrideAll is explicitly true.
+func applyGateThresholds(
+	gate eval.GateConfig,
+	minPassRate float64,
+	overrideAll bool,
+	maxRubricMAE float64,
+	maxRubricMax float64,
+) eval.GateConfig {
+	if minPassRate >= 0 {
+		gate.DefaultMinPassRate = minPassRate
+		if overrideAll {
+			gate.MinPassRateByScenario = make(map[eval.ScenarioID]float64, len(eval.AllScenarios()))
+			for _, sc := range eval.AllScenarios() {
+				gate.MinPassRateByScenario[sc] = minPassRate
+			}
+		} else {
+			updated := make(map[eval.ScenarioID]float64, len(gate.MinPassRateByScenario))
+			for sc, existing := range gate.MinPassRateByScenario {
+				if highSensitivityScenarios[sc] && existing > minPassRate {
+					updated[sc] = existing
+				} else {
+					updated[sc] = minPassRate
+				}
+			}
+			gate.MinPassRateByScenario = updated
+		}
+	}
+	if maxRubricMAE >= 0 {
+		gate.MaxRubricMeanAbsError = maxRubricMAE
+	}
+	if maxRubricMax >= 0 {
+		gate.MaxRubricMaxAbsError = maxRubricMax
+	}
+	return gate
+}
+
 func main() {
 	var (
-		modeFlag      = flag.String("mode", "", "Evaluation mode: offline (default) or online (also enabled by TRIEDUOS_EVAL_ONLINE=1)")
-		providerFlag  = flag.String("provider", "", "Online LLM provider: openai | gemini | anthropic | custom")
-		modelFlag     = flag.String("model", "", "Optional model override for online mode")
-		baseURLFlag   = flag.String("base-url", "", "Optional base URL override for online mode")
-		apiKeyFlag    = flag.String("api-key", "", "Optional API key override for online mode")
-		scenariosFlag = flag.String("scenarios", "", "Comma-separated scenario IDs (default: all 8 scenarios)")
-		maxSamples    = flag.Int("max-samples", 0, "Max samples to evaluate (0 = all in offline, defaults to 12 in online)")
-		maxTokens     = flag.Int("max-tokens", 0, "Hard ceiling for cumulative prompt+completion tokens (0 = unlimited; trips circuit breaker when exceeded)")
-		maxCostUSD    = flag.Float64("max-cost-usd", 0, "Hard ceiling for cumulative estimated USD cost (0 = unlimited; trips circuit breaker when exceeded)")
-		concurrency   = flag.Int("concurrency", 1, "Max concurrent sample evaluations (1-8; automatically serialized when budget ceilings are set)")
-		timeoutFlag   = flag.Duration("timeout", 0, "Per-sample timeout (default: 15s offline, 45s online)")
-		minPassRate   = flag.Float64("min-pass-rate", -1, "Override minimum pass rate threshold for all scenarios (0.0-1.0)")
-		maxRubricMAE  = flag.Float64("max-rubric-mae", -1, "Override max mean absolute error for rubric grading")
-		maxRubricMax  = flag.Float64("max-rubric-max-err", -1, "Override max single-sample absolute error for rubric grading")
-		jsonOut       = flag.String("json-out", "", "Optional file path to write JSON report")
-		summaryOut    = flag.String("summary-out", "", "Optional file path to write/append Markdown summary (e.g. $GITHUB_STEP_SUMMARY)")
+		modeFlag          = flag.String("mode", "", "Evaluation mode: offline (default) or online (also enabled by TRIEDUOS_EVAL_ONLINE=1)")
+		providerFlag      = flag.String("provider", "", "Online LLM provider: openai | gemini | anthropic | custom")
+		modelFlag         = flag.String("model", "", "Optional model override for online mode")
+		baseURLFlag       = flag.String("base-url", "", "Optional base URL override for online mode")
+		apiKeyFlag        = flag.String("api-key", "", "Optional API key override for online mode")
+		scenariosFlag     = flag.String("scenarios", "", "Comma-separated scenario IDs (default: all 8 scenarios)")
+		maxSamples        = flag.Int("max-samples", 0, "Max samples to evaluate (0 = all in offline, defaults to 16 in online with stratified round-robin)")
+		maxTokens         = flag.Int("max-tokens", 0, "Hard ceiling for cumulative prompt+completion tokens (0 = unlimited; trips circuit breaker when exceeded)")
+		maxCostUSD        = flag.Float64("max-cost-usd", 0, "Hard ceiling for cumulative estimated USD cost (0 = unlimited; trips circuit breaker when exceeded)")
+		concurrency       = flag.Int("concurrency", 1, "Max concurrent sample evaluations (1-8; automatically serialized when budget ceilings are set)")
+		timeoutFlag       = flag.Duration("timeout", 0, "Per-sample timeout (default: 15s offline, 45s online)")
+		minPassRate       = flag.Float64("min-pass-rate", -1, "Override default minimum pass rate (0.0-1.0); preserves high-sensitivity 0.85 floors unless -override-scenario-thresholds is set")
+		overrideScenarios = flag.Bool("override-scenario-thresholds", false, "Explicitly override per-scenario high-sensitivity pass rate floors with -min-pass-rate")
+		maxRubricMAE      = flag.Float64("max-rubric-mae", -1, "Override max mean absolute error for rubric grading")
+		maxRubricMax      = flag.Float64("max-rubric-max-err", -1, "Override max single-sample absolute error for rubric grading")
+		jsonOut           = flag.String("json-out", "", "Optional file path to write JSON report")
+		baselineJSON      = flag.String("baseline-json", "", "Optional path to previous JSON report for pass-rate drift comparison")
+		summaryOut        = flag.String("summary-out", "", "Optional file path to write/append Markdown summary (e.g. $GITHUB_STEP_SUMMARY)")
 	)
 	flag.Parse()
 
@@ -72,19 +119,7 @@ func main() {
 	if mode == eval.ModeOnline {
 		gate = eval.DefaultOnlineGateConfig()
 	}
-	if *minPassRate >= 0 {
-		gate.DefaultMinPassRate = *minPassRate
-		gate.MinPassRateByScenario = map[eval.ScenarioID]float64{}
-		for _, sc := range eval.AllScenarios() {
-			gate.MinPassRateByScenario[sc] = *minPassRate
-		}
-	}
-	if *maxRubricMAE >= 0 {
-		gate.MaxRubricMeanAbsError = *maxRubricMAE
-	}
-	if *maxRubricMax >= 0 {
-		gate.MaxRubricMaxAbsError = *maxRubricMax
-	}
+	gate = applyGateThresholds(gate, *minPassRate, *overrideScenarios, *maxRubricMAE, *maxRubricMax)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
@@ -109,6 +144,14 @@ func main() {
 	}
 
 	md := eval.FormatMarkdownSummary(report)
+	if basePath := strings.TrimSpace(*baselineJSON); basePath != "" {
+		if rawBase, readErr := os.ReadFile(basePath); readErr == nil && len(rawBase) > 0 {
+			var baseline eval.Report
+			if unmarshalErr := json.Unmarshal(rawBase, &baseline); unmarshalErr == nil && baseline.TotalSamples > 0 {
+				md += "\n" + eval.FormatBaselineDriftMarkdown(report, baseline)
+			}
+		}
+	}
 	fmt.Print(md)
 
 	if strings.TrimSpace(*jsonOut) != "" {

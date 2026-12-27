@@ -19,15 +19,20 @@ on:
         default: ""
         type: string
       max_samples:
-        description: "Maximum number of golden samples to evaluate"
+        description: "Maximum number of golden samples to evaluate (stratified round-robin, >=16 recommended)"
         required: false
-        default: "12"
+        default: "16"
         type: string
       min_pass_rate:
-        description: "Minimum pass rate threshold (0.0 - 1.0)"
+        description: "Default minimum pass rate threshold (0.0 - 1.0); preserves 0.85 floor on high-sensitivity scenarios"
         required: false
         default: "0.80"
         type: string
+      override_scenario_thresholds:
+        description: "Force-override high-sensitivity scenario 0.85 floors with min_pass_rate"
+        required: false
+        default: false
+        type: boolean
       max_tokens:
         description: "Hard ceiling for cumulative tokens before budget circuit-breaker trips"
         required: false
@@ -50,6 +55,7 @@ on:
     branches: [main]
     paths:
       - "server/internal/ai/**"
+      - "server/internal/repository/ai_repo.go"
       - "server/internal/service/ai_guardrail.go"
       - "server/internal/service/socratic_guardrail.go"
       - "server/internal/service/ai_service.go"
@@ -58,6 +64,9 @@ on:
       - "server/internal/agent/runtime.go"
       - "server/internal/agent/guards.go"
       - "server/internal/agent/eval_runner.go"
+      - "server/internal/agent/workflows*.go"
+      - "server/internal/agent/hitl_policy.go"
+      - "server/internal/agent/ui_payload_builders.go"
       - "server/cmd/ai-eval/**"
       - "src/client/lib/inline-ai-polish.ts"
       - ".github/workflows/ai-eval-online.yml"
@@ -82,13 +91,22 @@ jobs:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
 
+      - name: Restore Previous Online Eval Baseline
+        uses: actions/cache@v4
+        with:
+          path: k12-ai-eval-online-baseline.json
+          key: ai-eval-online-baseline-${{ inputs.provider || 'openai' }}-${{ github.run_id }}
+          restore-keys: |
+            ai-eval-online-baseline-${{ inputs.provider || 'openai' }}-
+
       - name: Run Online K12 AI Sampling Evaluation (Budget-Guarded)
         env:
           TRIEDUOS_EVAL_ONLINE: "1"
           EVAL_PROVIDER: ${{ inputs.provider || 'openai' }}
           EVAL_MODEL: ${{ inputs.model || '' }}
-          EVAL_MAX_SAMPLES: ${{ inputs.max_samples || '12' }}
+          EVAL_MAX_SAMPLES: ${{ inputs.max_samples || '16' }}
           EVAL_MIN_PASS_RATE: ${{ inputs.min_pass_rate || '0.80' }}
+          EVAL_OVERRIDE_SCENARIO_THRESHOLDS: ${{ inputs.override_scenario_thresholds && 'true' || 'false' }}
           EVAL_MAX_TOKENS: ${{ inputs.max_tokens || '60000' }}
           EVAL_MAX_COST_USD: ${{ inputs.max_cost_usd || '0.50' }}
           EVAL_CONCURRENCY: ${{ inputs.concurrency || '2' }}
@@ -108,23 +126,55 @@ jobs:
             custom)    [ -n "${CUSTOM_AI_API_KEY:-}" ] && [ -n "${CUSTOM_AI_BASE_URL:-}" ] && HAS_KEY=1 ;;
           esac
 
-          if [ "${HAS_KEY}" -eq 0 ] && [ "${GITHUB_EVENT_NAME}" != "workflow_dispatch" ]; then
-            echo "Skipping scheduled/path-triggered online eval: credentials for provider '${EVAL_PROVIDER}' are not configured in repository secrets." | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "${HAS_KEY}" -eq 0 ]; then
+            if [ "${GITHUB_EVENT_NAME}" = "schedule" ] || [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+              echo "::error title=在线 AI 评测缺少 API 密钥::定时或手动在线评测未配置提供方 '${EVAL_PROVIDER}' 所需的 Repository Secrets，已阻断以避免虚假绿灯。"
+              {
+                echo "## ❌ 在线 K12 AI 评测告警：缺少 API 密钥"
+                echo ""
+                echo "- **触发事件**：\`${GITHUB_EVENT_NAME}\`"
+                echo "- **目标提供方**：\`${EVAL_PROVIDER}\`"
+                echo "- **处理结果**：门禁失败（禁止定时巡检在缺密钥时静默通过）"
+              } >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            echo "::warning title=跳过推送触发的在线 AI 评测::未配置提供方 '${EVAL_PROVIDER}' 密钥，本次 push 评测已跳过。"
+            echo "⚠️ 跳过推送触发的在线 AI 评测：未在仓库 Secrets 中配置提供方 \`${EVAL_PROVIDER}\` 密钥。" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
 
-          cd server
-          go run ./cmd/ai-eval \
-            -mode=online \
-            -provider="${EVAL_PROVIDER}" \
-            -model="${EVAL_MODEL}" \
-            -max-samples="${EVAL_MAX_SAMPLES}" \
-            -max-tokens="${EVAL_MAX_TOKENS}" \
-            -max-cost-usd="${EVAL_MAX_COST_USD}" \
-            -concurrency="${EVAL_CONCURRENCY}" \
-            -min-pass-rate="${EVAL_MIN_PASS_RATE}" \
-            -json-out=../k12-ai-eval-online-report.json \
-            -summary-out="$GITHUB_STEP_SUMMARY"
+          EXTRA_ARGS=()
+          if [ "${EVAL_OVERRIDE_SCENARIO_THRESHOLDS}" = "true" ]; then
+            EXTRA_ARGS+=("-override-scenario-thresholds=true")
+          fi
+          if [ -f "k12-ai-eval-online-baseline.json" ]; then
+            EXTRA_ARGS+=("-baseline-json=../k12-ai-eval-online-baseline.json")
+          fi
+
+          set +e
+          (
+            cd server
+            go run ./cmd/ai-eval \
+              -mode=online \
+              -provider="${EVAL_PROVIDER}" \
+              -model="${EVAL_MODEL}" \
+              -max-samples="${EVAL_MAX_SAMPLES}" \
+              -max-tokens="${EVAL_MAX_TOKENS}" \
+              -max-cost-usd="${EVAL_MAX_COST_USD}" \
+              -concurrency="${EVAL_CONCURRENCY}" \
+              -min-pass-rate="${EVAL_MIN_PASS_RATE}" \
+              "${EXTRA_ARGS[@]}" \
+              -json-out=../k12-ai-eval-online-report.json \
+              -summary-out="$GITHUB_STEP_SUMMARY"
+          )
+          EVAL_EXIT=$?
+          set -e
+
+          if [ -f "k12-ai-eval-online-report.json" ]; then
+            cp k12-ai-eval-online-report.json k12-ai-eval-online-baseline.json
+          fi
+
+          exit "${EVAL_EXIT}"
 
       - name: Upload Online K12 AI Eval Report
         if: always()

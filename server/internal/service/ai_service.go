@@ -38,6 +38,12 @@ type ClassMistakesAnalyticsProvider interface {
 	GetClassMistakesAnalytics(ctx context.Context, user *auth.AuthUser, classID string, filter ClassMistakesAnalyticsFilter) (*ClassMistakesAnalyticsResult, error)
 }
 
+// TextbookRAGStore 抽象教材章节上下文与课件切片 RAG 检索，便于生产 AIRepository 与内存评测桩无缝切换。
+type TextbookRAGStore interface {
+	GetTextbookChapterContext(ctx context.Context, textbookID, chapterID string) (*ai.TextbookContextSummary, error)
+	BuildCoursewareContext(ctx context.Context, schoolID string, attachmentKeys []string, textbookID, chapterID string, maxChars int) (string, error)
+}
+
 type AIService struct {
 	registry              *ai.Registry
 	aiRepo                *repository.AIRepository
@@ -46,14 +52,17 @@ type AIService struct {
 	textbookSvc           *TextbookService
 	store                 storage.Store
 	tutorReviewStore      TutorReviewStore
+	textbookRAGStore      TextbookRAGStore
 	classMistakesProvider ClassMistakesAnalyticsProvider
 
 	// Optional hooks for deterministic unit testing without PostgreSQL.
 	persistTutorMessagesFn func(ctx context.Context, studentID, sessionID, userContent, assistantContent string, hintLevel int, provider, model string) (repository.TutorSessionItem, repository.TutorMessageItem, repository.TutorMessageItem, error)
 	saveOCRPageFn          func(ctx context.Context, docID string, chapterID *string, pageNumber int, ocrText string) error
 	getDocDetailFn         func(ctx context.Context, user *auth.AuthUser, docID string) (map[string]any, error)
-	examLockChecker        func(ctx context.Context, user *auth.AuthUser) error
-	classOwnershipChecker  func(ctx context.Context, user *auth.AuthUser, classID string) (bool, error)
+	examLockChecker             func(ctx context.Context, user *auth.AuthUser) error
+	classOwnershipChecker       func(ctx context.Context, user *auth.AuthUser, classID string) (bool, error)
+	getSubmissionGradeContextFn func(ctx context.Context, submissionID string) (*repository.SubmissionGradeContext, error)
+	saveSubmissionAIGradeFn     func(ctx context.Context, submissionID string, suggestion ai.AIGradeSuggestion) error
 }
 
 // SetStorage 注入对象存储实例，用于读取学生作业拍照附件与整卷解析文档。
@@ -78,6 +87,35 @@ func (s *AIService) SetTutorReviewStore(store TutorReviewStore) {
 		return
 	}
 	s.tutorReviewStore = store
+}
+
+// SetTextbookRAGStore 注入教材章节与课件 RAG 检索存储（用于零外部 DB 的评测与单测）。
+func (s *AIService) SetTextbookRAGStore(store TextbookRAGStore) {
+	if s == nil {
+		return
+	}
+	s.textbookRAGStore = store
+}
+
+// SetClassOwnershipChecker 注入班级归属校验钩子（用于零外部 DB 的评测与单测）。
+func (s *AIService) SetClassOwnershipChecker(fn func(ctx context.Context, user *auth.AuthUser, classID string) (bool, error)) {
+	if s == nil {
+		return
+	}
+	s.classOwnershipChecker = fn
+}
+
+func (s *AIService) effectiveTextbookRAGStore() TextbookRAGStore {
+	if s == nil {
+		return nil
+	}
+	if s.textbookRAGStore != nil {
+		return s.textbookRAGStore
+	}
+	if s.aiRepo != nil {
+		return s.aiRepo
+	}
+	return nil
 }
 
 func (s *AIService) effectiveReviewStore() TutorReviewStore {
@@ -642,9 +680,13 @@ func (s *AIService) GenerateLessonPlan(ctx context.Context, user *auth.AuthUser,
 		tbCtx *ai.TextbookContextSummary
 		cwCtx string
 	)
-	if s.aiRepo != nil {
-		tbCtx, _ = s.aiRepo.GetTextbookChapterContext(ctx, tbID, chID)
-		cwCtx, _ = s.aiRepo.BuildCoursewareContext(ctx, user.SchoolID, in.AttachmentKeys, tbID, chID, 6000)
+	if rag := s.effectiveTextbookRAGStore(); rag != nil {
+		schoolID := ""
+		if user != nil {
+			schoolID = user.SchoolID
+		}
+		tbCtx, _ = rag.GetTextbookChapterContext(ctx, tbID, chID)
+		cwCtx, _ = rag.BuildCoursewareContext(ctx, schoolID, in.AttachmentKeys, tbID, chID, 6000)
 	}
 
 	// 自动拉取脱敏后的班级高频错题与 BKT 薄弱点上下文；无错题或查询失败时平滑降级，不阻断备课。
@@ -698,8 +740,18 @@ func (s *AIService) GenerateAssignment(ctx context.Context, user *auth.AuthUser,
 	}
 
 	tbID, chID := derefStr(in.TextbookID), derefStr(in.ChapterID)
-	tbCtx, _ := s.aiRepo.GetTextbookChapterContext(ctx, tbID, chID)
-	cwCtx, _ := s.aiRepo.BuildCoursewareContext(ctx, user.SchoolID, in.AttachmentKeys, tbID, chID, 5000)
+	var (
+		tbCtx *ai.TextbookContextSummary
+		cwCtx string
+	)
+	if rag := s.effectiveTextbookRAGStore(); rag != nil {
+		schoolID := ""
+		if user != nil {
+			schoolID = user.SchoolID
+		}
+		tbCtx, _ = rag.GetTextbookChapterContext(ctx, tbID, chID)
+		cwCtx, _ = rag.BuildCoursewareContext(ctx, schoolID, in.AttachmentKeys, tbID, chID, 5000)
+	}
 
 	in.Subject = strings.TrimSpace(in.Subject)
 	in.Topic = strings.TrimSpace(in.Topic)
@@ -717,7 +769,8 @@ func (s *AIService) GenerateAssignment(ctx context.Context, user *auth.AuthUser,
 }
 
 const (
-	maxSubmissionVisionImageBytes = 4 * 1024 * 1024 // 4 MiB raw image cap (~5.3 MiB base64 data URL)
+	maxSubmissionVisionImageBytes = 4 * 1024 * 1024  // 4 MiB raw image cap (~5.3 MiB base64 data URL)
+	maxSubmissionDocumentBytes    = 10 * 1024 * 1024 // 10 MiB cap for PDF/DOCX submission attachments
 	MaxExamUploadBytes            = 20 * 1024 * 1024
 )
 
@@ -922,14 +975,27 @@ func (s *AIService) GenerateSubmissionAIGrade(ctx context.Context, user *auth.Au
 		return ai.AIGradeSuggestion{}, err
 	}
 
-	subCtx, err := s.aiRepo.GetSubmissionGradeContext(ctx, submissionID)
+	var (
+		subCtx *repository.SubmissionGradeContext
+		err    error
+	)
+	if s.getSubmissionGradeContextFn != nil {
+		subCtx, err = s.getSubmissionGradeContextFn(ctx, submissionID)
+	} else {
+		subCtx, err = s.aiRepo.GetSubmissionGradeContext(ctx, submissionID)
+	}
 	if err != nil {
 		return ai.AIGradeSuggestion{}, err
 	}
 	if subCtx.SchoolID != "" && subCtx.SchoolID != user.SchoolID {
 		return ai.AIGradeSuggestion{}, apierror.Forbidden("FORBIDDEN", "Not authorized to grade this submission")
 	}
-	owns, err := s.classRepo.IsTeacherOfClass(ctx, user, subCtx.ClassID)
+	var owns bool
+	if s.classOwnershipChecker != nil {
+		owns, err = s.classOwnershipChecker(ctx, user, subCtx.ClassID)
+	} else {
+		owns, err = s.classRepo.IsTeacherOfClass(ctx, user, subCtx.ClassID)
+	}
 	if err != nil {
 		return ai.AIGradeSuggestion{}, err
 	}
@@ -967,16 +1033,60 @@ func (s *AIService) GenerateSubmissionAIGrade(ctx context.Context, user *auth.Au
 	}
 	maskedStudentName := pii.Mask(stuName)
 
-	// Load homework photo attachment when present so photo-only submissions route to Vision AI grading.
+	// Unified homework attachment preprocessing & explicit error isolation:
+	// - Object storage failures or empty reads MUST return HTTP 503 (never fall into 0-score empty guard).
+	// - Image attachments route to Vision AI grading.
+	// - PDF / DOCX (and text) attachments extract their text layer safely on the server and merge into SubmissionContent.
+	// - Unreadable/scanned PDF or unsupported attachments return HTTP 422 without persisting a 0-score draft.
 	var imageDataURL string
-	if attachKey := strings.TrimSpace(subCtx.AttachmentKey); attachKey != "" && s.store != nil {
+	attachKey := strings.TrimSpace(subCtx.AttachmentKey)
+	if attachKey != "" {
+		if s.store == nil {
+			return ai.AIGradeSuggestion{}, apierror.ServiceUnavailable("STORAGE_UNAVAILABLE", "对象存储服务暂不可用，无法读取学生作业附件，请稍后重试。")
+		}
 		obj, getErr := s.store.Get(ctx, attachKey)
-		if getErr == nil && obj != nil && len(obj.Body) > 0 {
-			if imgMIME, isImg := detectVisionAttachmentImageMIME(obj.Body, attachKey, obj.ContentType); isImg {
-				if len(obj.Body) > maxSubmissionVisionImageBytes {
-					return ai.AIGradeSuggestion{}, apierror.BadRequest("IMAGE_TOO_LARGE", "作业照片体积超过 4MB 上限，请让学生压缩图片后重新提交。")
+		if getErr != nil || obj == nil || len(obj.Body) == 0 {
+			return ai.AIGradeSuggestion{}, apierror.ServiceUnavailable("ATTACHMENT_STORAGE_ERROR", "读取学生作业附件失败或附件内容为空，请稍后重试；系统未生成 0 分批改建议。")
+		}
+		if imgMIME, isImg := detectVisionAttachmentImageMIME(obj.Body, attachKey, obj.ContentType); isImg {
+			if len(obj.Body) > maxSubmissionVisionImageBytes {
+				return ai.AIGradeSuggestion{}, apierror.BadRequest("IMAGE_TOO_LARGE", "作业照片体积超过 4MB 上限，请让学生压缩图片后重新提交。")
+			}
+			imageDataURL = fmt.Sprintf("data:%s;base64,%s", imgMIME, base64.StdEncoding.EncodeToString(obj.Body))
+		} else {
+			if len(obj.Body) > maxSubmissionDocumentBytes {
+				return ai.AIGradeSuggestion{}, apierror.New(http.StatusUnprocessableEntity, "ATTACHMENT_TOO_LARGE", fmt.Sprintf("作业附件体积超过 %dMB 上限，暂不支持自动解析，请人工批改或上传压缩后的文件。", maxSubmissionDocumentBytes/(1024*1024)))
+			}
+			attachName := attachKey
+			if idx := strings.LastIndex(attachKey, "/"); idx >= 0 && idx+1 < len(attachKey) {
+				attachName = attachKey[idx+1:]
+			}
+			parsedDoc, parseErr := ParseDocumentBytes(obj.Body, attachName, obj.ContentType)
+			if parseErr != nil {
+				return ai.AIGradeSuggestion{}, apierror.New(http.StatusUnprocessableEntity, "UNSUPPORTED_ATTACHMENT_FORMAT", fmt.Sprintf("暂不支持自动解析该附件格式（%s），请人工批改或让学生上传清晰作业照片。", parseErr.Error()))
+			}
+			var docSB strings.Builder
+			for _, ch := range parsedDoc.Chunks {
+				if trimmed := strings.TrimSpace(ch.Content); trimmed != "" {
+					if ch.PageNumber > 0 {
+						docSB.WriteString(fmt.Sprintf("[第 %d 页]\n", ch.PageNumber))
+					}
+					docSB.WriteString(trimmed)
+					docSB.WriteString("\n\n")
 				}
-				imageDataURL = fmt.Sprintf("data:%s;base64,%s", imgMIME, base64.StdEncoding.EncodeToString(obj.Body))
+			}
+			extractedDocText := strings.TrimSpace(docSB.String())
+			if extractedDocText == "" {
+				return ai.AIGradeSuggestion{}, apierror.New(http.StatusUnprocessableEntity, "ATTACHMENT_NO_READABLE_TEXT", "该附件（如纯扫描版 PDF 或空白文档）未检测到可读文字层，暂不支持自动批改，请人工批改或让学生上传清晰作业照片。")
+			}
+			if DetectPromptInjection(extractedDocText) {
+				logGuardrailAudit(ctx, user.ID, user.Role, SafetyCategoryInjection, "flagged_submission_attachment_injection", submissionID)
+			}
+			wrappedDoc := pii.Mask(WrapUntrustedStudentSubmission(extractedDocText, locale))
+			if safeSubmission == "" {
+				safeSubmission = wrappedDoc
+			} else {
+				safeSubmission = safeSubmission + "\n\n" + wrappedDoc
 			}
 		}
 	}
@@ -990,6 +1100,7 @@ func (s *AIService) GenerateSubmissionAIGrade(ctx context.Context, user *auth.Au
 		StudentName:            maskedStudentName,
 		SubmissionContent:      safeSubmission,
 		SubmissionImageDataURL: imageDataURL,
+		HasAttachment:          attachKey != "",
 	})
 	if err != nil {
 		return ai.AIGradeSuggestion{}, mapVisionGradingError(err, cfg.APIKey)
@@ -1002,7 +1113,13 @@ func (s *AIService) GenerateSubmissionAIGrade(ctx context.Context, user *auth.Au
 		suggestion.SuggestedScore = subCtx.MaxScore
 	}
 
-	if err := s.aiRepo.SaveSubmissionAIGrade(ctx, submissionID, suggestion); err != nil {
+	var saveErr error
+	if s.saveSubmissionAIGradeFn != nil {
+		saveErr = s.saveSubmissionAIGradeFn(ctx, submissionID, suggestion)
+	} else {
+		saveErr = s.aiRepo.SaveSubmissionAIGrade(ctx, submissionID, suggestion)
+	}
+	if saveErr != nil {
 		return ai.AIGradeSuggestion{}, apierror.Internal("Failed to save AI grade suggestion")
 	}
 	return suggestion, nil

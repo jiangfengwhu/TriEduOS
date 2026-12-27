@@ -184,7 +184,7 @@ func TestCheckVisionSupport_BYOKTextOnlyBlockedAndCustomGatewayAllowed(t *testin
 }
 
 func TestOpenAI_ToolStreamLeadingTextBufferingAndImmediateWithoutTools(t *testing.T) {
-	t.Run("先输出前导过渡语再返回 tool_calls 时不提前发射给前端回调", func(t *testing.T) {
+	t.Run("先输出前导过渡语再返回 tool_calls 时实时透传并通过结构化阶段事件分隔", func(t *testing.T) {
 		var step atomic.Int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			n := step.Add(1)
@@ -215,34 +215,50 @@ func TestOpenAI_ToolStreamLeadingTextBufferingAndImmediateWithoutTools(t *testin
 			OpenAIModel:     "gpt-4o-mini",
 		}, srv.Client())
 
-		var deltas []string
+		var leadingDeltas []string
+		var finalDeltas []string
+		sawTransition := false
+		var transitionTools []ToolCall
 		resp, err := reg.ChatWithToolsStream(context.Background(), ChatRequest{
 			Provider:      ProviderOpenAI,
 			AllowFallback: new(false),
 			Messages:      []Message{{Role: "user", Content: "查一下周一课表"}},
 			Tools:         []ToolDefinition{{Name: "get_timetable", Description: "查询课表", Parameters: ToolParameterSchema{Type: "object"}}},
 		}, func(_ context.Context, tc ToolCall, _ int, _ string) (ToolExecutionOutcome, error) {
-			// 工具执行时前端回调不应收到任何前导过渡语
-			if len(deltas) != 0 {
-				t.Errorf("HITL/工具执行前不应提前发射前导文本，实际收到: %v", deltas)
+			if !sawTransition {
+				t.Errorf("工具执行前应先收到 StreamStageToolTransition 结构化阶段事件")
+			}
+			if strings.Join(leadingDeltas, "") != "好的，我先帮您查询课表..." {
+				t.Errorf("工具执行前应已实时透传前导思考文本，实际收到: %v", leadingDeltas)
 			}
 			return ToolExecutionOutcome{Output: "周一 08:00 八年级数学"}, nil
-		}, func(delta string, _ StreamDeltaMeta) {
-			deltas = append(deltas, delta)
+		}, func(delta string, meta StreamDeltaMeta) {
+			if meta.Stage == StreamStageToolTransition {
+				sawTransition = true
+				transitionTools = meta.ToolCalls
+				return
+			}
+			if !sawTransition {
+				leadingDeltas = append(leadingDeltas, delta)
+			} else {
+				finalDeltas = append(finalDeltas, delta)
+			}
 		})
 		if err != nil {
 			t.Fatalf("ChatWithToolsStream 失败: %v", err)
 		}
-		joined := strings.Join(deltas, "")
-		if strings.Contains(joined, "我先帮您查询") {
-			t.Fatalf("前导过渡语不应泄露到前端回调: %q", joined)
+		if !sawTransition || len(transitionTools) != 1 || transitionTools[0].Name != "get_timetable" {
+			t.Fatalf("结构化阶段事件异常: saw=%v tools=%+v", sawTransition, transitionTools)
 		}
-		if joined != "周一第一节是八年级数学。" || resp.Reply != "周一第一节是八年级数学。" {
-			t.Fatalf("最终流式回复异常: deltas=%q reply=%q", joined, resp.Reply)
+		if strings.Join(leadingDeltas, "") != "好的，我先帮您查询课表..." {
+			t.Fatalf("前导文本异常: %v", leadingDeltas)
+		}
+		if strings.Join(finalDeltas, "") != "周一第一节是八年级数学。" || resp.Reply != "周一第一节是八年级数学。" {
+			t.Fatalf("最终流式回复异常: finalDeltas=%q reply=%q", strings.Join(finalDeltas, ""), resp.Reply)
 		}
 	})
 
-	t.Run("前导过渡语后发生协议不支持错误时可同轮触发 ReAct 降级", func(t *testing.T) {
+	t.Run("无文本输出前发生协议不支持错误时可同轮触发 ReAct 降级", func(t *testing.T) {
 		var reactHits atomic.Int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			var body map[string]any
@@ -250,8 +266,6 @@ func TestOpenAI_ToolStreamLeadingTextBufferingAndImmediateWithoutTools(t *testin
 			if _, hasTools := body["tools"]; hasTools {
 				w.Header().Set("Content-Type", "text/event-stream")
 				flusher, _ := w.(http.Flusher)
-				_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"正在思考工具调用...\"}}]}\n\n")
-				flusher.Flush()
 				_, _ = fmt.Fprint(w, "event: error\ndata: {\"error\":{\"message\":\"model does not support tools / function calling\"}}\n\n")
 				flusher.Flush()
 				return
@@ -278,7 +292,9 @@ func TestOpenAI_ToolStreamLeadingTextBufferingAndImmediateWithoutTools(t *testin
 		}, func(_ context.Context, _ ToolCall, _ int, _ string) (ToolExecutionOutcome, error) {
 			return ToolExecutionOutcome{Output: "ok"}, nil
 		}, func(delta string, _ StreamDeltaMeta) {
-			deltas = append(deltas, delta)
+			if delta != "" {
+				deltas = append(deltas, delta)
+			}
 		})
 		if err != nil {
 			t.Fatalf("预期同轮 ReAct 降级成功，实际报错: %v", err)
@@ -286,15 +302,12 @@ func TestOpenAI_ToolStreamLeadingTextBufferingAndImmediateWithoutTools(t *testin
 		if reactHits.Load() != 1 {
 			t.Fatalf("预期触发 1 次 ReAct 降级请求，实际为 %d", reactHits.Load())
 		}
-		if strings.Contains(strings.Join(deltas, ""), "正在思考工具调用") {
-			t.Fatalf("前导过渡语不应在错误降级前被发射: %v", deltas)
-		}
-		if resp.Reply != "ReAct 同轮降级成功" {
-			t.Fatalf("降级回复异常: %q", resp.Reply)
+		if resp.Reply != "ReAct 同轮降级成功" || strings.Join(deltas, "") != "ReAct 同轮降级成功" {
+			t.Fatalf("降级回复异常: reply=%q deltas=%v", resp.Reply, deltas)
 		}
 	})
 
-	t.Run("前导过渡语后中途报错时可触发跨厂商故障转移", func(t *testing.T) {
+	t.Run("产生有效输出前报错可触发跨厂商故障转移，已输出部分文本后禁止静默整段重试", func(t *testing.T) {
 		badOpenAI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "text/event-stream")
 			flusher, _ := w.(http.Flusher)
@@ -305,7 +318,9 @@ func TestOpenAI_ToolStreamLeadingTextBufferingAndImmediateWithoutTools(t *testin
 		}))
 		defer badOpenAI.Close()
 
+		var backupHits atomic.Int32
 		backupGemini := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			backupHits.Add(1)
 			w.Header().Set("Content-Type", "text/event-stream")
 			_, _ = fmt.Fprint(w, "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Gemini 故障转移成功\"}]},\"finishReason\":\"STOP\"}]}\n\n")
 		}))
@@ -323,7 +338,7 @@ func TestOpenAI_ToolStreamLeadingTextBufferingAndImmediateWithoutTools(t *testin
 		})
 
 		var deltas []string
-		resp, err := reg.ChatWithToolsStream(context.Background(), ChatRequest{
+		_, err := reg.ChatWithToolsStream(context.Background(), ChatRequest{
 			Provider:      ProviderOpenAI,
 			AllowFallback: new(true),
 			Messages:      []Message{{Role: "user", Content: "分析一下学习进度"}},
@@ -331,20 +346,18 @@ func TestOpenAI_ToolStreamLeadingTextBufferingAndImmediateWithoutTools(t *testin
 		}, func(_ context.Context, _ ToolCall, _ int, _ string) (ToolExecutionOutcome, error) {
 			return ToolExecutionOutcome{Output: "ok"}, nil
 		}, func(delta string, _ StreamDeltaMeta) {
-			deltas = append(deltas, delta)
+			if delta != "" {
+				deltas = append(deltas, delta)
+			}
 		})
-		if err != nil {
-			t.Fatalf("预期跨厂商故障转移成功，实际报错: %v", err)
+		if err == nil {
+			t.Fatalf("已向客户端输出部分文本后中途报错，应返回错误并禁止静默整段降级")
 		}
-		if !resp.UsedFallback || resp.Provider != ProviderGemini {
-			t.Fatalf("预期故障转移至 Gemini，实际 provider=%s usedFallback=%v", resp.Provider, resp.UsedFallback)
+		if backupHits.Load() != 0 {
+			t.Fatalf("已输出部分文本后不应触发备选厂商整段重试，实际 backupHits=%d", backupHits.Load())
 		}
-		joined := strings.Join(deltas, "")
-		if strings.Contains(joined, "容我先想想") {
-			t.Fatalf("主厂商前导文本不应泄露: %q", joined)
-		}
-		if joined != "Gemini 故障转移成功" {
-			t.Fatalf("备选厂商回复异常: %q", joined)
+		if strings.Join(deltas, "") != "容我先想想..." {
+			t.Fatalf("流中断时应保留已实时输出的部分内容，实际=%v", deltas)
 		}
 	})
 
@@ -465,7 +478,8 @@ func TestAnthropic_ChatStreamToolUseAndUnifiedRegistryRouting(t *testing.T) {
 		AnthropicModel:   "claude-3-5-sonnet-latest",
 	}, srv.Client())
 
-	var deltas []string
+	var leadingDeltas, finalDeltas []string
+	var sawTransition bool
 	var capturedTC ToolCall
 	resp, err := reg.ChatWithToolsStream(context.Background(), ChatRequest{
 		Provider:      ProviderAnthropic,
@@ -474,12 +488,23 @@ func TestAnthropic_ChatStreamToolUseAndUnifiedRegistryRouting(t *testing.T) {
 		Tools:         []ToolDefinition{{Name: "get_grade", Description: "查询成绩", Parameters: ToolParameterSchema{Type: "object"}}},
 	}, func(_ context.Context, tc ToolCall, _ int, _ string) (ToolExecutionOutcome, error) {
 		capturedTC = tc
-		if len(deltas) != 0 {
-			t.Errorf("Anthropic 工具调用前导文本不应提前发射: %v", deltas)
+		if !sawTransition {
+			t.Errorf("Anthropic 工具调用前应发射 StreamStageToolTransition 阶段事件")
+		}
+		if strings.Join(leadingDeltas, "") != "我先查一下成绩" {
+			t.Errorf("Anthropic 工具调用前导文本应实时透传，实际: %v", leadingDeltas)
 		}
 		return ToolExecutionOutcome{Output: `{"score":92}`}, nil
-	}, func(delta string, _ StreamDeltaMeta) {
-		deltas = append(deltas, delta)
+	}, func(delta string, meta StreamDeltaMeta) {
+		if meta.Stage == StreamStageToolTransition {
+			sawTransition = true
+			return
+		}
+		if !sawTransition {
+			leadingDeltas = append(leadingDeltas, delta)
+		} else {
+			finalDeltas = append(finalDeltas, delta)
+		}
 	})
 	if err != nil {
 		t.Fatalf("Anthropic ChatWithToolsStream 失败: %v", err)
@@ -490,8 +515,8 @@ func TestAnthropic_ChatStreamToolUseAndUnifiedRegistryRouting(t *testing.T) {
 	if capturedTC.ID != "toolu_01" || capturedTC.Name != "get_grade" || capturedTC.Arguments["studentId"] != "stu-9" {
 		t.Fatalf("Anthropic 流式解析 ToolCall 异常: %+v", capturedTC)
 	}
-	if strings.Join(deltas, "") != "数学成绩为 92 分。" || resp.Reply != "数学成绩为 92 分。" {
-		t.Fatalf("Anthropic 最终回复异常: deltas=%v reply=%q", deltas, resp.Reply)
+	if strings.Join(finalDeltas, "") != "数学成绩为 92 分。" || resp.Reply != "数学成绩为 92 分。" {
+		t.Fatalf("Anthropic 最终回复异常: finalDeltas=%v reply=%q", finalDeltas, resp.Reply)
 	}
 }
 
@@ -524,7 +549,8 @@ func TestGemini_ChatStreamFunctionCallAnd400StructuredFallback(t *testing.T) {
 			GeminiModel:     "gemini-2.5-flash",
 		}, srv.Client())
 
-		var deltas []string
+		var leadingDeltas, finalDeltas []string
+		var sawTransition bool
 		var capturedTC ToolCall
 		resp, err := reg.ChatWithToolsStream(context.Background(), ChatRequest{
 			Provider:      ProviderGemini,
@@ -533,12 +559,23 @@ func TestGemini_ChatStreamFunctionCallAnd400StructuredFallback(t *testing.T) {
 			Tools:         []ToolDefinition{{Name: "list_mistakes", Description: "查询错题", Parameters: ToolParameterSchema{Type: "object"}}},
 		}, func(_ context.Context, tc ToolCall, _ int, _ string) (ToolExecutionOutcome, error) {
 			capturedTC = tc
-			if len(deltas) != 0 {
-				t.Errorf("Gemini 工具调用前导文本不应提前发射: %v", deltas)
+			if !sawTransition {
+				t.Errorf("Gemini 工具调用前应发射 StreamStageToolTransition 阶段事件")
+			}
+			if strings.Join(leadingDeltas, "") != "准备查询错题" {
+				t.Errorf("Gemini 工具调用前导文本应实时透传，实际: %v", leadingDeltas)
 			}
 			return ToolExecutionOutcome{Output: `{"count":3}`}, nil
-		}, func(delta string, _ StreamDeltaMeta) {
-			deltas = append(deltas, delta)
+		}, func(delta string, meta StreamDeltaMeta) {
+			if meta.Stage == StreamStageToolTransition {
+				sawTransition = true
+				return
+			}
+			if !sawTransition {
+				leadingDeltas = append(leadingDeltas, delta)
+			} else {
+				finalDeltas = append(finalDeltas, delta)
+			}
 		})
 		if err != nil {
 			t.Fatalf("Gemini ChatWithToolsStream 失败: %v", err)
@@ -554,8 +591,8 @@ func TestGemini_ChatStreamFunctionCallAnd400StructuredFallback(t *testing.T) {
 		if capturedTC.Name != "list_mistakes" || capturedTC.Arguments["subject"] != "数学" {
 			t.Fatalf("Gemini 流式解析 FunctionCall 异常: %+v", capturedTC)
 		}
-		if strings.Join(deltas, "") != "近期共有 3 道数学错题。" || resp.Reply != "近期共有 3 道数学错题。" {
-			t.Fatalf("Gemini 最终回复异常: deltas=%v reply=%q", deltas, resp.Reply)
+		if strings.Join(finalDeltas, "") != "近期共有 3 道数学错题。" || resp.Reply != "近期共有 3 道数学错题。" {
+			t.Fatalf("Gemini 最终回复异常: finalDeltas=%v reply=%q", finalDeltas, resp.Reply)
 		}
 	})
 

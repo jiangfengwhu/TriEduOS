@@ -28,6 +28,7 @@ import { StudentOverviewPanel } from "../components/student/StudentOverviewPanel
 import { ErrorBoundary } from "../components/ui/ErrorBoundary";
 import { InlineErrorAlert } from "../components/ui/InlineErrorAlert";
 import { CardListSkeleton, ContentFadeIn } from "../components/ui/Skeleton";
+import { Paper, Stamp } from "../components/looseleaf";
 
 const MistakeNotebookPanel = lazy(() =>
   import("../components/student/MistakeNotebookPanel").then((m) => ({
@@ -898,52 +899,56 @@ export function StudentWorkspace({
 
       {/* Slim Focus Strip (Focus Mode) vs Compact Motivational Header (Overview) vs Lightweight Sub-Page Header */}
       {focusMode ? (
-        <section
+        <Paper
+          variant="plain"
+          elevation="slip"
           data-testid="student-focus-strip"
           aria-label={locale === "en" ? "Focus Mode Strip" : "专注模式状态栏"}
-          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--role-border)] bg-[var(--surface-card)] px-4 py-2 shadow-2xs print-hidden"
+          className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 print-hidden"
         >
           <div className="flex min-w-0 items-center gap-2.5">
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-0.5 text-xs font-semibold text-[var(--role-soft-ink)]">
+            <Stamp tone="blue">
               <span
-                className="h-2 w-2 rounded-full bg-[var(--role-primary)]"
+                className="h-2 w-2 rounded-full bg-[var(--ll-pen)]"
                 aria-hidden="true"
               />
               {locale === "en" ? "Focus Mode" : "专注模式"}
-            </span>
-            <h1 className="truncate text-sm font-bold tracking-tight text-[var(--ink-primary)]">
+            </Stamp>
+            <h1 className="truncate text-sm font-bold tracking-tight text-[var(--ll-ink)]">
               {currentFocusTitle}
             </h1>
           </div>
           <div className="flex items-center gap-2.5">
-            <span className="hidden text-xs text-[var(--ink-muted)] sm:inline">
+            <span className="hidden text-xs text-[var(--ll-ink-muted)] sm:inline">
               {locale === "en" ? "Press Esc to exit" : "按 Esc 快速退出"}
             </span>
             <button
               type="button"
               data-testid="student-focus-exit-btn"
               onClick={exitFocusMode}
-              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-1.5 text-xs font-semibold text-[var(--ink-primary)] transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] hover:text-[var(--role-soft-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] sm:min-h-0 sm:px-2.5 sm:py-1"
+              className="ll-pressable inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-[var(--ll-border-strong)] bg-[var(--ll-paper-2)] px-3 py-1.5 text-xs font-semibold text-[var(--ll-ink)] transition hover:border-[var(--ll-pen)] hover:bg-[var(--ll-pen-soft)] hover:text-[var(--ll-pen)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ll-focus)] sm:min-h-0 sm:px-2.5 sm:py-1"
             >
               <Minimize2 className="h-3.5 w-3.5" />
               <span>{locale === "en" ? "Exit Focus" : "退出专注模式"}</span>
             </button>
           </div>
-        </section>
+        </Paper>
       ) : isOverview ? (
-        <section
+        <Paper
+          variant="plain"
+          elevation="paper"
           data-testid="student-overview-header"
-          className="flex flex-col justify-between gap-4 rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-4 py-4 shadow-2xs sm:px-6 lg:flex-row lg:items-center"
+          className="flex flex-col justify-between gap-4 bg-[var(--surface-card)] px-4 py-4 sm:px-6 lg:flex-row lg:items-center"
         >
           {/* Left: Personalized Warm Greeting + Streak & 7-Day Check-in Strip */}
           <div className="min-w-0 flex-1 space-y-2.5">
             <div className="flex flex-col gap-0.5 sm:flex-row sm:flex-wrap sm:items-baseline sm:gap-x-2">
-              <h1 className="text-lg font-bold tracking-tight text-[var(--ink-primary)] sm:text-xl">
+              <h1 className="text-lg font-bold tracking-tight text-[var(--ll-ink)] sm:text-xl">
                 {greetingPrefix}
                 {locale === "en" ? ", " : "，"}
                 {studentDisplayName}
               </h1>
-              <p className="text-xs font-medium text-[var(--ink-secondary)] sm:text-sm">
+              <p className="text-xs font-medium text-[var(--ll-ink-soft)] sm:text-sm">
                 {t.student.greetingEncourage}
               </p>
             </div>
@@ -1178,46 +1183,48 @@ export function StudentWorkspace({
               aria-pressed={focusMode}
               onClick={toggleFocusMode}
               title={locale === "en" ? "Enter Focus Mode (Esc to exit)" : "开启专注模式（按 Esc 退出）"}
-              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-3.5 py-2 text-xs font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] sm:min-h-0 sm:px-3 sm:py-1.5"
+              className="ll-pressable inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-[var(--ll-border-strong)] bg-[var(--ll-pen-soft)] px-3.5 py-2 text-xs font-semibold text-[var(--ll-pen)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ll-focus)] sm:min-h-0 sm:px-3 sm:py-1.5"
             >
               <Focus className="h-3.5 w-3.5" />
               <span>{locale === "en" ? "Focus Mode" : "专注模式"}</span>
             </button>
           </div>
-        </section>
+        </Paper>
       ) : (
-        <section
+        <Paper
+          variant="plain"
+          elevation="slip"
           data-testid="student-subpage-header"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-4 py-2.5 shadow-2xs"
+          className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5"
         >
           <div className="flex items-center gap-2.5">
-            <span className="flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]">
+            <span className="flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--ll-border-strong)] bg-[var(--ll-pen-soft)] text-[var(--ll-pen)]">
               <Sparkles className="h-4 w-4" />
             </span>
-            <h1 className="text-sm font-bold tracking-tight text-[var(--ink-primary)] sm:text-base">
+            <h1 className="text-sm font-bold tracking-tight text-[var(--ll-ink)] sm:text-base">
               {subTabTitle[activeTab] ?? t.student.welcomeTitle}
             </h1>
           </div>
           <div className="flex flex-wrap items-center gap-2 text-xs font-medium tabular-nums">
-            <span className="rounded-full border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2.5 py-0.5 text-[var(--tone-warning-ink)]">
+            <Stamp tone="amber">
               {t.student.statPendingHomework}: {pendingCount}
-            </span>
-            <span className="rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-0.5 text-[var(--role-soft-ink)]">
+            </Stamp>
+            <Stamp tone="blue">
               {t.student.statAvgScore}: {dashboard.stats.tertiaryValue}
-            </span>
+            </Stamp>
             <button
               type="button"
               data-testid="student-focus-mode-toggle"
               aria-pressed={focusMode}
               onClick={toggleFocusMode}
               title={locale === "en" ? "Enter Focus Mode (Esc to exit)" : "开启专注模式（按 Esc 退出）"}
-              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] sm:min-h-0 sm:px-2.5 sm:py-0.5"
+              className="ll-pressable inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-[var(--ll-border-strong)] bg-[var(--ll-pen-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--ll-pen)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ll-focus)] sm:min-h-0 sm:px-2.5 sm:py-0.5"
             >
               <Focus className="h-3.5 w-3.5" />
               <span>{locale === "en" ? "Focus Mode" : "专注模式"}</span>
             </button>
           </div>
-        </section>
+        </Paper>
       )}
 
       {hubError && (

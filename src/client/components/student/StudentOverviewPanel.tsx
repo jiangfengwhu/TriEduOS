@@ -46,6 +46,7 @@ import {
 } from "../../lib/student-daily-flow";
 import { StudentHeroMathVisual } from "../common/EduIllustrations";
 import { InlineContextualAgentBar } from "../agent/InlineContextualAgentBar";
+import { IndexCard, Paper, Stamp, StickyNote } from "../looseleaf";
 import { EmptyState } from "../ui/EmptyState";
 import { CardListSkeleton, ContentFadeIn } from "../ui/Skeleton";
 import type { TutorLaunchContext } from "./SocraticTutorPanel";
@@ -258,15 +259,18 @@ export function StudentOverviewPanel({
         </section>
       )}
 
-      {/* Loop 8: FSRS Spaced Repetition Due Review Reminder (slim single-row strip) */}
+      {/* Loop 8: FSRS Spaced Repetition Due Review Reminder (slim single-row sticky strip) */}
       {dueMistakeCount > 0 && (
-        <section
+        <StickyNote
+          color="yellow"
           data-testid="student-fsrs-due-banner"
-          className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] px-4 py-2.5 shadow-2xs"
+          className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-2.5"
         >
           <div className="flex items-center gap-2.5">
-            <Sparkles className="h-4 w-4 shrink-0 text-[var(--role-primary)]" />
-            <p className="text-xs font-semibold text-[var(--ink-primary)] sm:text-sm">
+            <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--tone-info-bg)] text-[var(--tone-info-ink)]">
+              <Sparkles className="h-4 w-4" />
+            </span>
+            <p className="text-xs font-semibold text-[var(--ll-ink)] sm:text-sm">
               {locale === "en"
                 ? `${dueMistakeCount} mistake(s) due for smart spaced review today`
                 : `今日有 ${dueMistakeCount} 道到期错题待智能间隔复习`}
@@ -275,23 +279,25 @@ export function StudentOverviewPanel({
           <button
             type="button"
             onClick={() => (onOpenDueMistakes ? onOpenDueMistakes() : onOpenTab("mistakes"))}
-            className="inline-flex items-center gap-1 rounded-lg bg-[var(--role-primary)] px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-[var(--role-primary-hover)]"
+            className="ll-pressable inline-flex items-center gap-1 rounded-lg bg-[var(--ll-pen)] px-3 py-1.5 text-xs font-semibold text-[var(--role-primary-ink)] transition hover:bg-[var(--ll-pen-hover)]"
           >
             {locale === "en" ? "Start Review" : "立即去复习"}
             <ArrowRight className="h-3.5 w-3.5" />
           </button>
-        </section>
+        </StickyNote>
       )}
 
       {/* Hero Daily Focus & Unified XP Motivation Card */}
       {!showColdStartJoinCard && (
-        <section
+        <Paper
+          variant="plain"
+          elevation="paper"
           data-testid="student-overview-hero"
-          className="flex flex-col justify-between gap-4 rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-5 shadow-2xs sm:flex-row sm:items-center"
+          className="flex flex-col justify-between gap-4 p-5 sm:flex-row sm:items-center"
         >
           <div className="min-w-0 flex-1 space-y-2">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1 rounded-full bg-[var(--role-primary)] px-2.5 py-0.5 text-xs font-bold text-[var(--role-primary-ink)]">
+              <Stamp tone="blue">
                 <Sparkles className="h-3 w-3" />
                 {heroAssignment
                   ? locale === "en"
@@ -304,11 +310,8 @@ export function StudentOverviewPanel({
                     : locale === "en"
                       ? "Daily Momentum"
                       : "今日学习节奏"}
-              </span>
-              <span
-                data-testid="hero-xp-badge"
-                className="rounded-full border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2.5 py-0.5 text-xs font-bold text-[var(--tone-warning-ink)] tabular-nums"
-              >
+              </Stamp>
+              <Stamp tone="amber" data-testid="hero-xp-badge" className="tabular-nums">
                 {heroAssignment
                   ? `+${STUDENT_XP_REWARDS.assignment} XP`
                   : dueMistakeCount > 0
@@ -316,9 +319,9 @@ export function StudentOverviewPanel({
                     : locale === "en"
                       ? `Homework +${STUDENT_XP_REWARDS.assignment} XP · Review +${STUDENT_XP_REWARDS.mistakeReview} XP`
                       : `完成作业 +${STUDENT_XP_REWARDS.assignment} XP · 掌握错题 +${STUDENT_XP_REWARDS.mistakeReview} XP`}
-              </span>
+              </Stamp>
             </div>
-            <h2 className="text-base font-bold text-[var(--ink-primary)]">
+            <h2 className="text-base font-bold text-[var(--ll-ink)] sm:text-lg">
               {heroAssignment
                 ? formatBilingualText(locale, heroAssignment.titleZh, heroAssignment.titleEn)
                 : dueMistakeCount > 0
@@ -329,7 +332,7 @@ export function StudentOverviewPanel({
                     ? "All priority tasks are up to date"
                     : "当前优先待办已清空，可继续巩固知识图谱"}
             </h2>
-            <p className="text-xs text-[var(--ink-secondary)]">
+            <p className="text-xs text-[var(--ll-ink-soft)]">
               {heroAssignment
                 ? `${formatBilingualText(locale, heroAssignment.courseNameZh, heroAssignment.courseNameEn)} · ${t.common.dueDate}: ${formatLocalDate(heroAssignment.dueAt, locale)}`
                 : dueMistakeCount > 0
@@ -345,7 +348,7 @@ export function StudentOverviewPanel({
                 <button
                   type="button"
                   onClick={() => onOpenAssignment(heroAssignment.id)}
-                  className="btn-3d-emerald inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold text-white"
+                  className="ll-pressable inline-flex items-center gap-1.5 rounded-lg bg-[var(--ll-pen)] px-4 py-2 text-xs font-semibold text-[var(--role-primary-ink)] shadow-xs transition hover:bg-[var(--ll-pen-hover)]"
                 >
                   {heroAssignment.submissionStatus === "returned"
                     ? locale === "en"
@@ -358,7 +361,7 @@ export function StudentOverviewPanel({
                 <button
                   type="button"
                   onClick={() => (onOpenDueMistakes ? onOpenDueMistakes() : onOpenTab("mistakes"))}
-                  className="btn-3d-emerald inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold text-white"
+                  className="ll-pressable inline-flex items-center gap-1.5 rounded-lg bg-[var(--ll-pen)] px-4 py-2 text-xs font-semibold text-[var(--role-primary-ink)] shadow-xs transition hover:bg-[var(--ll-pen-hover)]"
                 >
                   {locale === "en" ? "Start Mistake Review" : "立即复习错题"}
                   <ArrowRight className="h-3.5 w-3.5" />
@@ -367,7 +370,7 @@ export function StudentOverviewPanel({
                 <button
                   type="button"
                   onClick={() => onOpenTab("progress")}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-4 py-2 text-xs font-semibold text-[var(--role-primary-ink)] transition hover:bg-[var(--role-primary-hover)]"
+                  className="ll-pressable inline-flex items-center gap-1.5 rounded-lg bg-[var(--ll-pen)] px-4 py-2 text-xs font-semibold text-[var(--role-primary-ink)] transition hover:bg-[var(--ll-pen-hover)]"
                 >
                   {locale === "en" ? "Open Knowledge Graph" : "查看知识图谱"}
                   <ArrowRight className="h-3.5 w-3.5" />
@@ -378,11 +381,8 @@ export function StudentOverviewPanel({
           <div className="shrink-0 self-center">
             <StudentHeroMathVisual subject={heroSubject} className="h-24 w-32" />
           </div>
-        </section>
+        </Paper>
       )}
-
-      {/* Classroom Highlights & Family Encouragement Journal */}
-      {!showColdStartJoinCard && <StudentEncouragementsCard />}
 
       {/* In-Place Contextual AI Today's Study Plan & Weak-Point Action Card */}
       <InlineContextualAgentBar
@@ -461,164 +461,35 @@ export function StudentOverviewPanel({
         testId="student-overview-inline-ai"
       />
 
-      {/* Real BKT Knowledge Mastery Path */}
-      <section
-        data-testid="student-bkt-mastery-path"
-        className="rounded-2xl border border-[var(--student-soft-border)] bg-[var(--surface-card)] p-5 shadow-2xs"
-      >
-        <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Sparkles className="h-4 w-4 text-emerald-600" />
-            <h2 className="text-sm font-bold text-[var(--ink-primary)]">
-              {locale === "en" ? "Knowledge Mastery Path (BKT)" : "知识点掌握路径"}
-            </h2>
-            {hub?.knowledgeMastery && hub.knowledgeMastery.totalNodes > 0 && (
-              <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700 tabular-nums">
-                {locale === "en"
-                  ? `${hub.knowledgeMastery.masteredCount}/${hub.knowledgeMastery.totalNodes} mastered`
-                  : `已掌握 ${hub.knowledgeMastery.masteredCount}/${hub.knowledgeMastery.totalNodes}`}
-              </span>
-            )}
-          </div>
-          <button
-            type="button"
-            onClick={() => onOpenTab("progress")}
-            className="text-xs font-semibold text-[var(--role-soft-ink)] transition hover:opacity-80"
-          >
-            {locale === "en" ? "View full graph →" : "查看完整图谱 →"}
-          </button>
-        </div>
-
-        {masteryPathNodes.length === 0 ? (
-          <div
-            data-testid="bkt-mastery-empty"
-            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-4 py-3.5 text-xs text-[var(--ink-secondary)]"
-          >
-            <p>
-              {locale === "en"
-                ? "No BKT mastery observations yet. Complete textbook exercises, practice sessions, or graded assignments to build your real mastery path."
-                : "暂无真实知识点掌握观测记录。完成课本习题、变式练习或老师批改作业后，系统将基于 BKT 模型实时点亮你的掌握路径。"}
-            </p>
-            <button
-              type="button"
-              onClick={() => onOpenTab("textbooks")}
-              className="shrink-0 rounded-lg border border-emerald-200 bg-[var(--surface-card)] px-3 py-1.5 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-50"
-            >
-              {locale === "en" ? "Start Practice" : "去做题积累"}
-            </button>
-          </div>
-        ) : (
-          <div className="space-y-3">
-            <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-              {(showAllMasteryNodes ? masteryPathNodes : masteryPathNodes.slice(0, 3)).map((node) => {
-              const badge =
-                node.status === "mastered"
-                  ? {
-                      label: locale === "en" ? "Mastered" : "已掌握",
-                      cls: "bg-emerald-100 text-emerald-800 border-emerald-200",
-                      barCls: "bg-emerald-500",
-                    }
-                  : node.status === "in_progress"
-                    ? {
-                        label: locale === "en" ? "In Progress" : "学习中",
-                        cls: "bg-amber-100 text-amber-800 border-amber-200",
-                        barCls: "bg-amber-500",
-                      }
-                    : {
-                        label: locale === "en" ? "Upcoming" : "待学习",
-                        cls: "bg-[var(--surface-muted)] text-[var(--ink-secondary)] border-[var(--surface-border)]",
-                        barCls: "bg-[var(--surface-border-focus)]",
-                      };
-              return (
-                <div
-                  key={node.id}
-                  data-testid={`mastery-node-${node.status}`}
-                  className="rounded-xl border border-[var(--student-soft-border)] bg-[var(--student-soft-card)] p-3"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <span className="text-xs font-medium text-[var(--role-soft-ink)]">
-                        {node.subjectLabel}
-                      </span>
-                      <p className="truncate text-xs font-bold text-[var(--ink-primary)]">{node.label}</p>
-                    </div>
-                    <span
-                      className={`shrink-0 rounded-full border px-2 py-0.5 text-xs font-semibold ${badge.cls}`}
-                    >
-                      {badge.label}
-                    </span>
-                  </div>
-                  <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-border)]">
-                    <div
-                      className={`h-full rounded-full transition-[width] ${badge.barCls}`}
-                      style={{ width: `${Math.max(6, node.pKnowPercent)}%` }}
-                    />
-                  </div>
-                  <div className="mt-1.5 flex items-center justify-between text-xs text-[var(--ink-muted)] tabular-nums">
-                    <span>
-                      {locale === "en"
-                        ? `Mastery ${node.pKnowPercent}%`
-                        : `掌握度 ${node.pKnowPercent}%`}
-                    </span>
-                    <span>
-                      {locale === "en"
-                        ? `${node.attempts} attempt(s)`
-                        : `观测 ${node.attempts} 次`}
-                    </span>
-                  </div>
-                </div>
-              );
-            })}
-            </div>
-            {masteryPathNodes.length > 3 && (
-              <div className="flex justify-end">
-                <button
-                  type="button"
-                  data-testid="toggle-all-mastery-nodes"
-                  onClick={() => setShowAllMasteryNodes((v) => !v)}
-                  className="text-xs font-semibold text-[var(--ink-secondary)] transition hover:text-[var(--ink-primary)]"
-                >
-                  {showAllMasteryNodes
-                    ? locale === "en"
-                      ? "Show fewer"
-                      : "收起部分节点"
-                    : locale === "en"
-                      ? `Show all ${masteryPathNodes.length} nodes`
-                      : `展开全部 ${masteryPathNodes.length} 个知识点`}
-                </button>
-              </div>
-            )}
-          </div>
-        )}
-      </section>
-
-      {/* Row 1: Balanced 12-Column Layout (7:5 on lg, 8:4 on xl) for Priority Assignments + Notices & Today Schedule */}
+      {/* Row 1: Asymmetric 12-Column Looseleaf Study Desk (Left: Main Looseleaf Paper Tasks; Right: BKT Weak Points, Schedule, Notices & Encouragements) */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-        {/* Left Column: Priority Assignments */}
-        <section className="k12-card-surface rounded-2xl p-5 lg:col-span-7 xl:col-span-8">
-          <div className="mb-4 flex items-center justify-between gap-2">
+        {/* Left Column: Main Looseleaf Paper — Today's Pending Homework & Quizzes */}
+        <Paper
+          variant="plain"
+          elevation="paper"
+          punchedMargin
+          className="p-5 lg:col-span-7 xl:col-span-8"
+        >
+          <div className="mb-4 flex items-center justify-between gap-2 border-b border-[var(--ll-border-subtle)] pb-3">
             <div className="flex flex-wrap items-center gap-2">
-              <ClipboardCheck className="h-5 w-5 text-[var(--role-primary)]" />
-              <h2 className="text-base font-bold text-[var(--ink-primary)]">{t.student.todayTasksTitle}</h2>
+              <ClipboardCheck className="h-5 w-5 text-[var(--ll-pen)]" />
+              <h2 className="text-base font-bold text-[var(--ll-ink)]">{t.student.todayTasksTitle}</h2>
               {assignments.length > 0 && (
-                <span
+                <Stamp
+                  tone={taskCounts.pendingCount > 0 ? "amber" : "green"}
                   data-testid="today-tasks-badge"
-                  className={`rounded-full px-2.5 py-0.5 text-xs font-semibold tabular-nums ${
-                    taskCounts.pendingCount > 0
-                      ? "bg-amber-100 text-amber-800"
-                      : "bg-emerald-50 text-emerald-700"
-                  }`}
+                  className="tabular-nums"
                 >
                   {locale === "en"
                     ? `${taskCounts.pendingCount} pending · ${assignments.length} total`
                     : `待办 ${taskCounts.pendingCount} 项 · 共 ${assignments.length} 项`}
-                </span>
+                </Stamp>
               )}
             </div>
             <button
               type="button"
               onClick={() => onOpenTab("homework")}
-              className="text-xs font-semibold text-[var(--role-soft-ink)] transition hover:opacity-80"
+              className="text-xs font-semibold text-[var(--ll-pen)] transition hover:opacity-80"
             >
               {t.student.viewAllTasks} →
             </button>
@@ -635,41 +506,41 @@ export function StudentOverviewPanel({
                 <button
                   type="button"
                   onClick={() => onOpenTab("homework")}
-                  className="rounded-xl bg-[var(--role-primary)] px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-[var(--role-primary-hover)]"
+                  className="rounded-lg bg-[var(--ll-pen)] px-3 py-1.5 text-xs font-semibold text-[var(--role-primary-ink)] transition hover:bg-[var(--ll-pen-hover)]"
                 >
                   {t.student.viewAllTasks}
                 </button>
               }
             />
           ) : (
-            <ContentFadeIn className="space-y-3.5">
+            <ContentFadeIn className="space-y-3">
               {todayTasks.map((asg) => {
                 const isReturned = asg.submissionStatus === "returned";
                 const isPending = asg.submissionStatus === "pending";
                 const needsAction = isReturned || isPending;
-                const statusBadge = isReturned
+                const statusStamp: { label: string; tone: "red" | "green" | "blue" | "amber" } = isReturned
                   ? {
                       label: locale === "en" ? "Needs Revision" : "待订正",
-                      cls: "bg-rose-100 text-rose-800 border border-rose-300",
+                      tone: "red",
                     }
                   : asg.submissionStatus === "graded"
                     ? {
                         label: t.common.submissionGraded,
-                        cls: "bg-emerald-50 text-emerald-700 border border-emerald-200/70",
+                        tone: "green",
                       }
                     : asg.submissionStatus === "submitted"
                       ? {
                           label: t.common.submissionSubmitted,
-                          cls: "bg-sky-50 text-sky-700 border border-sky-200/70",
+                          tone: "blue",
                         }
                       : asg.submissionStatus === "late"
                         ? {
                             label: t.common.submissionLate,
-                            cls: "bg-rose-50 text-rose-700 border border-rose-200/70",
+                            tone: "red",
                           }
                         : {
                             label: t.common.submissionPending,
-                            cls: "bg-amber-100 text-amber-800 border border-amber-200",
+                            tone: "amber",
                           };
 
                 return (
@@ -684,36 +555,34 @@ export function StudentOverviewPanel({
                         onOpenAssignment(asg.id);
                       }
                     }}
-                    className={`cursor-pointer rounded-xl border p-4 transition ${
+                    className={`ll-paper-slip ll-pressable cursor-pointer p-4 transition ${
                       isReturned
-                        ? "border-rose-300 bg-rose-50/70 hover:border-rose-400"
+                        ? "border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)]/55 hover:border-[var(--ll-stamp-red)]"
                         : isPending
-                          ? "border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] hover:border-[var(--role-border)]"
-                          : "border-[var(--student-soft-border)] bg-[var(--surface-card)] hover:border-[var(--role-border)]"
+                          ? "border-[var(--tone-warning-border)] bg-[var(--ll-paper-note)] hover:border-[var(--ll-pen)]"
+                          : "border-[var(--ll-border)] bg-[var(--ll-paper)] hover:border-[var(--ll-pen)]"
                     }`}
                   >
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="rounded-md border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)] shadow-2xs">
+                          <span className="rounded-md border border-[var(--ll-border)] bg-[var(--ll-paper-2)] px-2 py-0.5 text-xs font-medium text-[var(--ll-ink-soft)]">
                             {asg.assignmentType === "quiz"
                               ? t.student.quizBadge
                               : t.student.homeworkBadge}
                           </span>
-                          <span className="text-xs font-medium text-[var(--role-soft-ink)]">
+                          <span className="text-xs font-semibold text-[var(--ll-pen)]">
                             {pick(asg.courseNameZh, asg.courseNameEn)}
                           </span>
                           {asg.isOverdue && (
-                            <span className="rounded-md border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-2 py-0.5 text-xs font-semibold text-[var(--tone-danger-ink)]">
-                              {t.student.overdueBadge}
-                            </span>
+                            <Stamp tone="red">{t.student.overdueBadge}</Stamp>
                           )}
                         </div>
-                        <h3 className="text-sm font-bold text-[var(--ink-primary)] sm:text-base">
+                        <h3 className="text-sm font-bold text-[var(--ll-ink)] sm:text-base">
                           {pick(asg.titleZh, asg.titleEn)}
                         </h3>
                         {isReturned && asg.returnReason && (
-                          <p className="mt-1 line-clamp-2 rounded-lg border border-rose-200/80 bg-[var(--surface-card)]/80 px-2.5 py-1.5 text-xs text-rose-800">
+                          <p className="mt-1 line-clamp-2 rounded-lg border border-[var(--tone-danger-border)] bg-[var(--ll-paper)] px-2.5 py-1.5 text-xs text-[var(--tone-danger-ink)]">
                             <span className="font-semibold">
                               {locale === "en" ? "Teacher note: " : "打回原因："}
                             </span>
@@ -721,16 +590,14 @@ export function StudentOverviewPanel({
                           </p>
                         )}
                       </div>
-                      <span
-                        className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-semibold ${statusBadge.cls}`}
-                      >
-                        {statusBadge.label}
-                      </span>
+                      <Stamp tone={statusStamp.tone} className="shrink-0">
+                        {statusStamp.label}
+                      </Stamp>
                     </div>
 
                     {needsAction ? (
                       <>
-                        <p className="mt-1.5 inline-flex items-center gap-1 text-xs text-[var(--ink-secondary)] tabular-nums">
+                        <p className="mt-1.5 inline-flex items-center gap-1 text-xs text-[var(--ll-ink-muted)] tabular-nums">
                           <Clock className="h-3.5 w-3.5" />
                           {t.common.dueDate}: {formatLocalDate(asg.dueAt, locale)}
                         </p>
@@ -743,8 +610,8 @@ export function StudentOverviewPanel({
                             }}
                             className={
                               isReturned
-                                ? "rounded-lg bg-rose-600 px-4 py-2 text-xs font-semibold text-white shadow-2xs transition hover:bg-rose-700"
-                                : "btn-3d-emerald rounded-lg px-4 py-2 text-xs font-semibold text-white"
+                                ? "ll-pressable rounded-lg bg-[var(--ll-stamp-red)] px-4 py-2 text-xs font-semibold text-[var(--role-primary-ink)] shadow-2xs transition hover:opacity-90"
+                                : "ll-pressable rounded-lg bg-[var(--ll-pen)] px-4 py-2 text-xs font-semibold text-[var(--role-primary-ink)] shadow-2xs transition hover:bg-[var(--ll-pen-hover)]"
                             }
                           >
                             {isReturned
@@ -762,7 +629,7 @@ export function StudentOverviewPanel({
                                 assignmentId: asg.id,
                               });
                             }}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--role-border)] bg-[var(--surface-card)] px-3.5 py-2 text-xs font-medium text-[var(--role-soft-ink)] transition hover:bg-[var(--role-soft)]"
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--ll-border-strong)] bg-[var(--ll-paper)] px-3.5 py-2 text-xs font-medium text-[var(--ll-pen)] transition hover:bg-[var(--ll-pen-soft)]"
                           >
                             <Sparkles className="h-3.5 w-3.5" />
                             {t.student.askTutorBtn}
@@ -770,16 +637,16 @@ export function StudentOverviewPanel({
                         </div>
                       </>
                     ) : (
-                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ink-secondary)]">
+                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ll-ink-muted)]">
                         <span className="inline-flex items-center gap-1 tabular-nums">
                           <Clock className="h-3.5 w-3.5" />
                           {t.common.dueDate}: {formatLocalDate(asg.dueAt, locale)}
                         </span>
                         <div className="flex items-center gap-2.5">
                           {typeof asg.score === "number" && (
-                            <span className="text-xs font-bold text-[var(--tone-success-ink)] tabular-nums">
+                            <Stamp tone="red" className="tabular-nums">
                               {asg.score}/{asg.maxScore}
-                            </span>
+                            </Stamp>
                           )}
                           <button
                             type="button"
@@ -790,7 +657,7 @@ export function StudentOverviewPanel({
                                 assignmentId: asg.id,
                               });
                             }}
-                            className="inline-flex items-center gap-1 rounded-lg bg-[var(--role-soft)] px-2.5 py-1.5 text-xs font-medium text-[var(--role-soft-ink)] transition hover:opacity-90"
+                            className="inline-flex items-center gap-1 rounded-lg bg-[var(--ll-pen-soft)] px-2.5 py-1.5 text-xs font-medium text-[var(--ll-pen)] transition hover:opacity-90"
                           >
                             <Sparkles className="h-3 w-3" />
                             {t.student.askTutorBtn}
@@ -802,7 +669,7 @@ export function StudentOverviewPanel({
                 );
               })}
               {assignments.length > todayTasks.length && (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3.5 py-2 text-xs text-[var(--ink-secondary)]">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--ll-border)] bg-[var(--ll-paper-2)] px-3.5 py-2 text-xs text-[var(--ll-ink-soft)]">
                   <span className="tabular-nums">
                     {locale === "en"
                       ? `Showing top ${todayTasks.length} of ${assignments.length} assignments (sorted by due date)`
@@ -811,7 +678,7 @@ export function StudentOverviewPanel({
                   <button
                     type="button"
                     onClick={() => onOpenTab("homework")}
-                    className="font-semibold text-[var(--role-soft-ink)] hover:underline"
+                    className="font-semibold text-[var(--ll-pen)] hover:underline"
                   >
                     {t.student.viewAllTasks} →
                   </button>
@@ -819,87 +686,157 @@ export function StudentOverviewPanel({
               )}
             </ContentFadeIn>
           )}
-        </section>
+        </Paper>
 
-        {/* Right Column: Compact Class Notices + Today's Schedule */}
+        {/* Right Column: Index Cards & Sticky Notes (BKT Weak Points, Today's Schedule, Notices, Encouragements) */}
         <div className="space-y-4 lg:col-span-5 xl:col-span-4">
-          {/* Class Latest Notices */}
-          <section className="k12-card-surface rounded-2xl p-4">
-            <div className="mb-3 flex items-center gap-2">
-              <Megaphone className="h-4 w-4 text-[var(--tone-warning-ink)]" />
-              <h2 className="text-sm font-bold text-[var(--ink-primary)]">{t.student.recentNoticesTitle}</h2>
+          {/* Real BKT Knowledge Mastery Path (Top 3 Weak / Active Nodes) */}
+          <IndexCard
+            ribbon="green"
+            data-testid="student-bkt-mastery-path"
+            className="p-4"
+          >
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Sparkles className="h-4 w-4 text-[var(--ll-stamp-green)]" />
+                <h2 className="text-sm font-bold text-[var(--ll-ink)]">
+                  {locale === "en" ? "Knowledge Mastery Path (BKT)" : "知识点掌握路径"}
+                </h2>
+                {hub?.knowledgeMastery && hub.knowledgeMastery.totalNodes > 0 && (
+                  <Stamp tone="green" className="tabular-nums">
+                    {locale === "en"
+                      ? `${hub.knowledgeMastery.masteredCount}/${hub.knowledgeMastery.totalNodes} mastered`
+                      : `已掌握 ${hub.knowledgeMastery.masteredCount}/${hub.knowledgeMastery.totalNodes}`}
+                  </Stamp>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => onOpenTab("progress")}
+                className="text-xs font-semibold text-[var(--ll-pen)] transition hover:opacity-80"
+              >
+                {locale === "en" ? "View full graph →" : "查看完整图谱 →"}
+              </button>
             </div>
-            {announcements.length === 0 ? (
-              <EmptyState illustration="notifications" title={t.common.noData} compact />
+
+            {masteryPathNodes.length === 0 ? (
+              <div
+                data-testid="bkt-mastery-empty"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--ll-border)] bg-[var(--ll-paper-2)] px-3.5 py-3 text-xs text-[var(--ll-ink-soft)]"
+              >
+                <p>
+                  {locale === "en"
+                    ? "No BKT mastery observations yet. Complete textbook exercises, practice sessions, or graded assignments to build your real mastery path."
+                    : "暂无真实知识点掌握观测记录。完成课本习题、变式练习或老师批改作业后，系统将基于 BKT 模型实时点亮你的掌握路径。"}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => onOpenTab("textbooks")}
+                  className="shrink-0 rounded-lg border border-[var(--ll-border-strong)] bg-[var(--ll-paper)] px-3 py-1.5 text-xs font-semibold text-[var(--ll-pen)] transition hover:bg-[var(--ll-pen-soft)]"
+                >
+                  {locale === "en" ? "Start Practice" : "去做题积累"}
+                </button>
+              </div>
             ) : (
               <div className="space-y-2.5">
-                {announcements.slice(0, 3).map((ann) => (
-                  <article
-                    key={ann.id}
-                    className={`rounded-xl border p-3.5 ${
-                      ann.isPinned
-                        ? "border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)]"
-                        : "border-[var(--surface-border-subtle)] bg-[var(--surface-muted)]/60"
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <h3 className="text-xs font-bold leading-snug text-[var(--ink-primary)]">
-                        {formatBilingualText(locale, ann.titleZh, ann.titleEn)}
-                      </h3>
-                      <div className="flex shrink-0 items-center gap-1">
-                        {ann.isPinned && (
-                          <span className="inline-flex items-center gap-0.5 rounded-full bg-[var(--tone-warning-bg)] px-2 py-0.5 text-xs font-semibold text-[var(--tone-warning-ink)]">
-                            <Pin className="h-2.5 w-2.5" />
-                            {t.teacher.annPinnedBadge}
+                {(showAllMasteryNodes ? masteryPathNodes : masteryPathNodes.slice(0, 3)).map((node) => {
+                  const badge =
+                    node.status === "mastered"
+                      ? {
+                          label: locale === "en" ? "Mastered" : "已掌握",
+                          tone: "green" as const,
+                          barCls: "bg-[var(--ll-stamp-green)]",
+                        }
+                      : node.status === "in_progress"
+                        ? {
+                            label: locale === "en" ? "In Progress" : "学习中",
+                            tone: "amber" as const,
+                            barCls: "bg-[var(--ll-stamp-amber)]",
+                          }
+                        : {
+                            label: locale === "en" ? "Upcoming" : "待学习",
+                            tone: "ink" as const,
+                            barCls: "bg-[var(--ll-ink-faint)]",
+                          };
+                  return (
+                    <div
+                      key={node.id}
+                      data-testid={`mastery-node-${node.status}`}
+                      className="rounded-lg border border-[var(--ll-border-subtle)] bg-[var(--ll-paper-2)] p-3"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <span className="text-xs font-medium text-[var(--ll-pen)]">
+                            {node.subjectLabel}
                           </span>
-                        )}
-                        {ann.priority !== "normal" && (
-                          <span
-                            className={`rounded-full px-2 py-0.5 text-xs font-semibold ${
-                              ann.priority === "urgent"
-                                ? "bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)]"
-                                : "border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]"
-                            }`}
-                          >
-                            {ann.priority === "urgent"
-                              ? t.common.priorityUrgent
-                              : t.common.priorityImportant}
-                          </span>
-                        )}
+                          <p className="truncate text-xs font-bold text-[var(--ll-ink)]">{node.label}</p>
+                        </div>
+                        <Stamp tone={badge.tone} className="shrink-0">
+                          {badge.label}
+                        </Stamp>
+                      </div>
+                      <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[var(--ll-border)]">
+                        <div
+                          className={`h-full rounded-full transition-[width] ${badge.barCls}`}
+                          style={{ width: `${Math.max(6, node.pKnowPercent)}%` }}
+                        />
+                      </div>
+                      <div className="mt-1.5 flex items-center justify-between text-xs text-[var(--ll-ink-muted)] tabular-nums">
+                        <span>
+                          {locale === "en"
+                            ? `Mastery ${node.pKnowPercent}%`
+                            : `掌握度 ${node.pKnowPercent}%`}
+                        </span>
+                        <span>
+                          {locale === "en"
+                            ? `${node.attempts} attempt(s)`
+                            : `观测 ${node.attempts} 次`}
+                        </span>
                       </div>
                     </div>
-                    <p className="mt-1.5 text-xs leading-relaxed text-[var(--ink-secondary)]">
-                      {pick(ann.bodyZh, ann.bodyEn)}
-                    </p>
-                    <p className="mt-2 text-xs text-[var(--ink-muted)] tabular-nums">
-                      {pick(ann.authorName, ann.authorNameEn)} ·{" "}
-                      {formatLocalDate(ann.publishedAt, locale)}
-                    </p>
-                  </article>
-                ))}
+                  );
+                })}
+                {masteryPathNodes.length > 3 && (
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      data-testid="toggle-all-mastery-nodes"
+                      onClick={() => setShowAllMasteryNodes((v) => !v)}
+                      className="text-xs font-semibold text-[var(--ll-ink-soft)] transition hover:text-[var(--ll-ink)]"
+                    >
+                      {showAllMasteryNodes
+                        ? locale === "en"
+                          ? "Show fewer"
+                          : "收起部分节点"
+                        : locale === "en"
+                          ? `Show all ${masteryPathNodes.length} nodes`
+                          : `展开全部 ${masteryPathNodes.length} 个知识点`}
+                    </button>
+                  </div>
+                )}
               </div>
             )}
-          </section>
+          </IndexCard>
 
-          {/* Today's Compact Schedule & Socratic AI Prompts */}
-          <section className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-4 shadow-2xs">
+          {/* Today's Compact Schedule */}
+          <IndexCard ribbon="pen" className="p-4">
             <div className="mb-3 flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <Clock className="h-4 w-4 text-[var(--role-primary)]" />
-                <h2 className="text-sm font-bold text-[var(--ink-primary)]">
+                <Clock className="h-4 w-4 text-[var(--ll-pen)]" />
+                <h2 className="text-sm font-bold text-[var(--ll-ink)]">
                   {t.student.todayScheduleAndAiTitle}
                 </h2>
               </div>
               {todaySlots.length > 0 && (
-                <span className="text-xs font-medium text-[var(--ink-muted)] tabular-nums">
+                <span className="text-xs font-medium text-[var(--ll-ink-muted)] tabular-nums">
                   {locale === "en" ? `${todaySlots.length} classes` : `共 ${todaySlots.length} 节`}
                 </span>
               )}
             </div>
 
             {visibleTodaySlots.length === 0 ? (
-              <div className="space-y-2 rounded-lg bg-[var(--surface-muted)] px-3 py-2.5 text-xs text-[var(--ink-secondary)]">
-                <p className="font-medium text-[var(--ink-primary)]">
+              <div className="space-y-2 rounded-lg bg-[var(--ll-paper-2)] px-3 py-2.5 text-xs text-[var(--ll-ink-soft)]">
+                <p className="font-medium text-[var(--ll-ink)]">
                   {locale === "en" ? "No classes scheduled today" : "今日无排课"}
                 </p>
                 <p>{t.student.todayScheduleEmpty}</p>
@@ -935,12 +872,12 @@ export function StudentOverviewPanel({
                         key={slot.id}
                         className={`flex items-start justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
                           isCancelledSlot
-                            ? "border-rose-200/80 bg-rose-50/50 text-rose-800/80"
+                            ? "border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)]/60 text-[var(--tone-danger-ink)]"
                             : status === "in_progress"
                               ? "border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
                               : status === "ended"
-                                ? "border-transparent bg-[var(--surface-muted)] text-[var(--ink-muted)]"
-                                : "border-[var(--surface-border)] bg-[var(--surface-elevated)] text-[var(--ink-primary)]"
+                                ? "border-transparent bg-[var(--ll-paper-2)] text-[var(--ll-ink-muted)]"
+                                : "border-[var(--ll-border-subtle)] bg-[var(--ll-paper)] text-[var(--ll-ink)]"
                         }`}
                       >
                         <div className="min-w-0 flex-1 space-y-0.5">
@@ -948,21 +885,21 @@ export function StudentOverviewPanel({
                             <span
                               className={`font-mono text-xs font-semibold tabular-nums ${
                                 isCancelledSlot || status === "ended"
-                                  ? "line-through text-[var(--ink-muted)]"
+                                  ? "line-through text-[var(--ll-ink-muted)]"
                                   : status === "in_progress"
                                     ? "text-[var(--tone-success-ink)]"
-                                    : "text-[var(--ink-secondary)]"
+                                    : "text-[var(--ll-ink-soft)]"
                               }`}
                             >
                               {slot.startTime}–{slot.endTime}
                             </span>
                             {slot.room && (
-                              <span className="text-xs text-[var(--ink-muted)]">
+                              <span className="text-xs text-[var(--ll-ink-muted)]">
                                 ·{" "}
                                 {slot.originalRoom && slot.originalRoom !== slot.room ? (
                                   <>
                                     <span className="line-through opacity-60">{slot.originalRoom}</span>{" "}
-                                    <span className="font-semibold text-amber-800">{slot.room}</span>
+                                    <span className="font-semibold text-[var(--tone-warning-ink)]">{slot.room}</span>
                                   </>
                                 ) : (
                                   slot.room
@@ -980,13 +917,13 @@ export function StudentOverviewPanel({
                           </div>
                           <p
                             className={`break-words text-xs font-semibold leading-snug ${
-                              isCancelledSlot || status === "ended" ? "line-through text-[var(--ink-muted)]" : ""
+                              isCancelledSlot || status === "ended" ? "line-through text-[var(--ll-ink-muted)]" : ""
                             }`}
                           >
                             {formatBilingualText(locale, slot.subject)}
                           </p>
                           {(subTeacher || slot.overrideReason) && (
-                            <p className="text-xs text-[var(--ink-secondary)]">
+                            <p className="text-xs text-[var(--ll-ink-soft)]">
                               {subTeacher
                                 ? locale === "en"
                                   ? `Sub: ${subTeacher}`
@@ -1000,14 +937,14 @@ export function StudentOverviewPanel({
                         <span
                           className={`mt-0.5 shrink-0 rounded-full px-2 py-0.5 text-xs font-semibold ${
                             isCancelledSlot
-                              ? "bg-rose-100 text-rose-700"
+                              ? "bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)]"
                               : status === "in_progress"
-                                ? "bg-[var(--role-primary)] text-white"
+                                ? "bg-[var(--ll-pen)] text-[var(--role-primary-ink)]"
                                 : status === "ended"
-                                  ? "bg-[var(--surface-card)] text-[var(--ink-muted)]"
+                                  ? "bg-[var(--ll-paper)] text-[var(--ll-ink-muted)]"
                                   : countdownText
                                     ? "bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]"
-                                    : "text-[var(--ink-muted)]"
+                                    : "text-[var(--ll-ink-muted)]"
                           }`}
                         >
                           {isCancelledSlot
@@ -1033,7 +970,7 @@ export function StudentOverviewPanel({
                     type="button"
                     data-testid="toggle-all-today-slots"
                     onClick={() => setShowAllTodaySlots((prev) => !prev)}
-                    className="w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-1.5 text-center text-xs font-semibold text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                    className="w-full rounded-lg border border-[var(--ll-border)] bg-[var(--ll-paper-2)] px-3 py-1.5 text-center text-xs font-semibold text-[var(--ll-ink-soft)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ll-ink)]"
                   >
                     {showAllTodaySlots
                       ? locale === "en"
@@ -1046,8 +983,62 @@ export function StudentOverviewPanel({
                 )}
               </div>
             )}
+          </IndexCard>
 
-          </section>
+          {/* Class Latest Notices */}
+          <IndexCard ribbon="amber" className="p-4">
+            <div className="mb-3 flex items-center gap-2">
+              <Megaphone className="h-4 w-4 text-[var(--ll-stamp-amber)]" />
+              <h2 className="text-sm font-bold text-[var(--ll-ink)]">{t.student.recentNoticesTitle}</h2>
+            </div>
+            {announcements.length === 0 ? (
+              <EmptyState illustration="notifications" title={t.common.noData} compact />
+            ) : (
+              <div className="space-y-2.5">
+                {announcements.slice(0, 3).map((ann) => (
+                  <article
+                    key={ann.id}
+                    className={`rounded-lg border p-3 ${
+                      ann.isPinned
+                        ? "border-[var(--ll-sticky-yellow-border)] bg-[var(--ll-sticky-yellow)]"
+                        : "border-[var(--ll-border-subtle)] bg-[var(--ll-paper-2)]"
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <h3 className="text-xs font-bold leading-snug text-[var(--ll-ink)]">
+                        {formatBilingualText(locale, ann.titleZh, ann.titleEn)}
+                      </h3>
+                      <div className="flex shrink-0 items-center gap-1">
+                        {ann.isPinned && (
+                          <Stamp tone="amber">
+                            <Pin className="h-2.5 w-2.5" />
+                            {t.teacher.annPinnedBadge}
+                          </Stamp>
+                        )}
+                        {ann.priority !== "normal" && (
+                          <Stamp tone={ann.priority === "urgent" ? "red" : "amber"}>
+                            {ann.priority === "urgent"
+                              ? t.common.priorityUrgent
+                              : t.common.priorityImportant}
+                          </Stamp>
+                        )}
+                      </div>
+                    </div>
+                    <p className="mt-1.5 text-xs leading-relaxed text-[var(--ll-ink-soft)]">
+                      {pick(ann.bodyZh, ann.bodyEn)}
+                    </p>
+                    <p className="mt-2 text-xs text-[var(--ll-ink-muted)] tabular-nums">
+                      {pick(ann.authorName, ann.authorNameEn)} ·{" "}
+                      {formatLocalDate(ann.publishedAt, locale)}
+                    </p>
+                  </article>
+                ))}
+              </div>
+            )}
+          </IndexCard>
+
+          {/* Classroom Highlights & Family Encouragement Stickers */}
+          {!showColdStartJoinCard && <StudentEncouragementsCard />}
         </div>
       </div>
 
@@ -1416,7 +1407,7 @@ export function StudentOverviewPanel({
                   type="button"
                   disabled={generatingLink}
                   onClick={() => void handleGenerateParentLinkCode()}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white transition hover:bg-slate-800 disabled:opacity-50"
+                  className="ll-pressable inline-flex items-center gap-1.5 rounded-lg bg-[var(--ll-pen)] px-4 py-2 text-xs font-semibold text-[var(--role-primary-ink)] transition hover:bg-[var(--ll-pen-hover)] disabled:opacity-50"
                 >
                   <Link2 className="h-3.5 w-3.5" />
                   <span>

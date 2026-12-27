@@ -2342,11 +2342,11 @@ export default function PdfAnnotatorViewer({
         !runningOcr && !isAgentDrawerOpen && !tocDrawerOpen && !isMobileNotesDrawerOpen
       }
       maxWidthClassName="max-w-[96vw]"
-      backdropClassName="k12-backdrop-enter flex items-center justify-center bg-slate-950/65 p-1.5 backdrop-blur-xs sm:p-3"
-      panelClassName="k12-modal-enter relative flex h-[94vh] w-full max-w-[1440px] flex-col overflow-hidden rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-primary)] shadow-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2"
+      backdropClassName="k12-backdrop-enter flex items-center justify-center bg-black/60 p-1.5 backdrop-blur-xs sm:p-3"
+      panelClassName="k12-modal-enter relative flex h-[94vh] w-full max-w-[1440px] flex-col overflow-hidden rounded-[var(--ll-radius-sheet)] border border-[var(--ll-border-strong)] bg-[var(--ll-paper)] text-[var(--ll-ink)] shadow-[var(--ll-shadow-sheet)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2"
     >
-      {/* Top Matte Study Toolbar */}
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 sm:px-4">
+      {/* Top Minimalist Looseleaf Study Toolbar */}
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--ll-border)] bg-[var(--ll-paper)] px-3 py-2 sm:px-4">
         <div className="flex min-w-0 items-center gap-2">
           {/* Mobile TOC button */}
           <button
@@ -2612,19 +2612,19 @@ export default function PdfAnnotatorViewer({
                 type="button"
                 aria-label={isEn ? "Close outline backdrop" : "关闭目录遮罩"}
                 onClick={() => setTocDrawerOpen(false)}
-                className="flex-1 bg-slate-950/45 backdrop-blur-[1px]"
+                className="flex-1 bg-black/45 backdrop-blur-[1px]"
               />
             </div>
           )}
 
           {/* Left Sidebar: PDF Bookmarks & Textbook Outline (Desktop, Collapsible) */}
           {leftSidebarOpen && (
-            <aside className="hidden min-h-0 flex-col border-r border-[var(--surface-border)] bg-[var(--surface-muted)] p-3 lg:col-span-3 lg:flex">
+            <aside className="hidden min-h-0 flex-col border-r border-[var(--ll-border)] bg-[var(--ll-paper-2)] p-3 lg:col-span-3 lg:flex">
               <div className="mb-2 flex items-center justify-between">
-                <p className="text-xs font-bold text-[var(--ink-muted)]">
+                <p className="text-xs font-bold text-[var(--ll-ink-muted)]">
                   {isEn ? "Outline & Bookmarks" : "目录与书签"}
                 </p>
-                <span className="font-mono text-xs text-[var(--ink-muted)] tabular-nums">
+                <span className="font-mono text-xs text-[var(--ll-ink-muted)] tabular-nums">
                   {activeOutlineItems.length}
                 </span>
               </div>
@@ -2636,7 +2636,7 @@ export default function PdfAnnotatorViewer({
           <main
             ref={mainScrollRef}
             data-testid="pdf-main-scroll"
-            className={`pdf-scroll-viewport flex h-full min-h-0 flex-col items-center overflow-y-auto overflow-x-auto bg-[var(--surface-canvas)] p-3 sm:p-5 ${centerColSpanClass}`}
+            className={`pdf-scroll-viewport flex h-full min-h-0 flex-col items-center overflow-y-auto overflow-x-auto bg-[var(--ll-desk)] p-3 sm:p-5 ${centerColSpanClass}`}
           >
             {isPdf && !pdfLoadError ? (
               <div
@@ -2720,7 +2720,7 @@ export default function PdfAnnotatorViewer({
                               top: toolbarPos.topCss,
                               left: toolbarPos.leftCss,
                             }}
-                            className="absolute z-20 flex max-w-[92vw] -translate-x-1/2 flex-wrap items-center gap-1 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1.5 shadow-lg"
+                            className="ll-paper-slip absolute z-20 flex max-w-[92vw] -translate-x-1/2 flex-wrap items-center gap-1 rounded-[var(--ll-radius-sm)] border border-[var(--ll-border-strong)] bg-[var(--ll-paper)] px-2.5 py-1.5 shadow-[var(--ll-shadow-sheet)]"
                           >
                             {(Object.keys(COLOR_STYLES) as AnnotationColor[]).map((c) => (
                               <button
@@ -2837,11 +2837,11 @@ export default function PdfAnnotatorViewer({
                 data-testid="pdf-notes-drawer-backdrop"
                 aria-label={isEn ? "Close notes backdrop" : "关闭批注遮罩"}
                 onClick={() => setRightSidebarOpen(false)}
-                className="flex-1 bg-slate-950/45 backdrop-blur-[1px] lg:hidden"
+                className="flex-1 bg-black/45 backdrop-blur-[1px] lg:hidden"
               />
               <aside
                 data-testid="pdf-notes-sidebar"
-                className="flex h-full min-h-0 w-full max-w-[min(22rem,92vw)] flex-col border-l border-[var(--surface-border)] bg-[var(--surface-card)] shadow-2xl lg:w-full lg:max-w-none lg:shadow-none"
+                className="flex h-full min-h-0 w-full max-w-[min(22rem,92vw)] flex-col border-l border-[var(--ll-border)] bg-[var(--ll-paper)] shadow-2xl lg:w-full lg:max-w-none lg:shadow-none"
               >
                 <div className="space-y-2 border-b border-[var(--surface-border)] px-3.5 py-2.5">
                   <div className="flex items-center justify-between gap-2">

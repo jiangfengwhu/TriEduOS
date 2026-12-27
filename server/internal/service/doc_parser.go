@@ -148,6 +148,7 @@ func safeReadZipEntries(data []byte, filter func(name string) bool) (map[string]
 		return nil, fmt.Errorf("Archive exceeds maximum entry limit (%d)", MaxZipEntries)
 	}
 	var totalUncompressed uint64
+	var totalActualRead uint64
 	out := make(map[string][]byte)
 	for _, f := range zr.File {
 		totalUncompressed += f.UncompressedSize64
@@ -161,12 +162,17 @@ func safeReadZipEntries(data []byte, filter func(name string) bool) (map[string]
 		if err != nil {
 			return nil, err
 		}
-		limited := io.LimitReader(rc, MaxZipUncompressedBytes+1)
+		remaining := MaxZipUncompressedBytes - totalActualRead
+		limited := io.LimitReader(rc, int64(remaining)+1)
 		b, readErr := io.ReadAll(limited)
 		_ = rc.Close()
 		if readErr != nil {
 			return nil, readErr
 		}
+		if uint64(len(b)) > remaining {
+			return nil, fmt.Errorf("Archive decompressed content exceeds safety limit (%d MB)", MaxZipUncompressedBytes/(1024*1024))
+		}
+		totalActualRead += uint64(len(b))
 		out[f.Name] = b
 	}
 	return out, nil

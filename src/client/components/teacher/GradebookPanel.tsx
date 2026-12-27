@@ -36,7 +36,11 @@ import type {
   RemediationLessonContext,
   SchoolClassSummary,
 } from "../../../shared/types";
-import { useAgentContextBridge } from "../../agent/useAgentContextBridge";
+import {
+  useAgentWorkspaceRefresh,
+  useWorkspaceDraftConsumer,
+} from "../../agent/useWorkspaceDraftConsumer";
+import { AiPrefillBanner } from "../agent/AiPrefillBanner";
 import { useI18n } from "../../i18n/context";
 import {
   fetchClassGradebook,
@@ -232,9 +236,83 @@ export function GradebookPanel({
     },
     [classes, setSelectedClassId],
   );
-  useAgentContextBridge("teacher-gradebook", gradebookAgentContext, {
+  const weightsDraftConsumer = useWorkspaceDraftConsumer({
+    sourceId: "teacher-gradebook",
+    contextLayer: gradebookAgentContext,
     targetTab: "gradebook",
-    onWorkspaceAction: handleGradebookWorkspaceAction,
+    formKeys: ["gradebook_weights"],
+    isReady: Boolean(selectedClassId && gradebook && !loading),
+    captureSnapshot: () => ({
+      selectedClassId,
+      weightsModalOpen,
+      weightDraft: { ...weightDraft },
+      dropLowestDraft: { ...dropLowestDraft },
+      missingPolicyDraft,
+    }),
+    restoreSnapshot: (snap) => {
+      if (snap.selectedClassId && snap.selectedClassId !== selectedClassId) {
+        setSelectedClassId(snap.selectedClassId);
+      }
+      setWeightsModalOpen(snap.weightsModalOpen);
+      setWeightDraft(snap.weightDraft);
+      setDropLowestDraft(snap.dropLowestDraft);
+      setMissingPolicyDraft(snap.missingPolicyDraft);
+      setWeightsError(null);
+    },
+    onApplyDraft: (values) => {
+      const targetClassId =
+        typeof values.classId === "string" ? values.classId.trim() : "";
+      if (targetClassId && classes.some((c) => c.id === targetClassId)) {
+        setSelectedClassId(targetClassId);
+      }
+      const cfg = gradebook?.weightConfig;
+      const nextWeights: Record<AssignmentCategory, number> = {
+        homework: cfg?.weights?.homework ?? DEFAULT_WEIGHTS.homework,
+        quiz: cfg?.weights?.quiz ?? DEFAULT_WEIGHTS.quiz,
+        midterm: cfg?.weights?.midterm ?? DEFAULT_WEIGHTS.midterm,
+        final: cfg?.weights?.final ?? DEFAULT_WEIGHTS.final,
+        participation: cfg?.weights?.participation ?? DEFAULT_WEIGHTS.participation,
+      };
+      if (values.weights && typeof values.weights === "object" && !Array.isArray(values.weights)) {
+        const rawWeights = values.weights as Record<string, unknown>;
+        const mapped: Partial<Record<AssignmentCategory, number>> = {};
+        let hasValidEntry = false;
+        for (const [rawKey, rawVal] of Object.entries(rawWeights)) {
+          const num = Number(rawVal);
+          if (!Number.isFinite(num) || num < 0) continue;
+          const key = rawKey === "exam" ? "final" : rawKey;
+          if (ASSESSMENT_CATEGORIES.some((c) => c.key === key)) {
+            mapped[key as AssignmentCategory] = num;
+            hasValidEntry = true;
+          }
+        }
+        if (hasValidEntry) {
+          for (const cat of ASSESSMENT_CATEGORIES) {
+            nextWeights[cat.key] = mapped[cat.key] ?? 0;
+          }
+        }
+      }
+      setWeightDraft(nextWeights);
+      setDropLowestDraft({
+        homework: cfg?.dropLowestRules?.homework ?? 0,
+        quiz: cfg?.dropLowestRules?.quiz ?? 0,
+        midterm: cfg?.dropLowestRules?.midterm ?? 0,
+        final: cfg?.dropLowestRules?.final ?? 0,
+        participation: cfg?.dropLowestRules?.participation ?? 0,
+      });
+      if (
+        values.missingCategoryPolicy === "normalize" ||
+        values.missingCategoryPolicy === "zero"
+      ) {
+        setMissingPolicyDraft(values.missingCategoryPolicy);
+      } else {
+        setMissingPolicyDraft(cfg?.missingCategoryPolicy ?? "normalize");
+      }
+      setWeightsError(null);
+      setWeightsModalOpen(true);
+      return true;
+    },
+    onOtherWorkspaceAction: handleGradebookWorkspaceAction,
   });
 
   // Filter / sort state
@@ -291,6 +369,16 @@ export function GradebookPanel({
     void loadGradebook(selectedClassId, controller.signal);
     return () => controller.abort();
   }, [selectedClassId, loadGradebook]);
+
+  useAgentWorkspaceRefresh(
+    ["gradebook", "assignments"],
+    () => {
+      if (selectedClassId) {
+        void loadGradebook(selectedClassId);
+      }
+    },
+    Boolean(selectedClassId),
+  );
 
   const filteredStudents = useMemo(() => {
     if (!gradebook) return [];
@@ -1938,6 +2026,12 @@ export function GradebookPanel({
             </button>
           </div>
           <form onSubmit={handleSaveWeights} className="mt-4 space-y-3">
+            <AiPrefillBanner
+              appliedDraft={weightsDraftConsumer.appliedDraft}
+              canUndo={weightsDraftConsumer.canUndo}
+              onUndo={weightsDraftConsumer.undoDraft}
+              onDismiss={weightsDraftConsumer.dismissBanner}
+            />
             <div className="space-y-2">
               <div className="grid grid-cols-[1fr_auto_auto] items-center gap-3 px-1 text-xs font-semibold text-[var(--ink-muted)]">
                 <span>{isEn ? "Category" : "评估类别"}</span>

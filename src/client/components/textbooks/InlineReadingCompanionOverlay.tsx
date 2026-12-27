@@ -84,11 +84,11 @@ export function InlineReadingCompanionOverlay({
       data-inline-contextual-ai="true"
       role="complementary"
       aria-label={isEn ? "Textbook Reading AI Companion" : "教材伴读 AI 助手"}
-      className="fixed top-14 right-3 bottom-3 z-[60] flex w-[min(430px,calc(100vw-24px))] flex-col overflow-hidden rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] shadow-2xl"
+      className="ll-paper-slip fixed top-14 right-3 bottom-3 z-[60] flex w-[min(430px,calc(100vw-24px))] flex-col overflow-hidden rounded-[var(--ll-radius-sheet)] border border-[var(--ll-border-strong)] bg-[var(--ll-paper)] shadow-[var(--ll-shadow-sheet)]"
     >
-      <div className="flex items-center justify-between gap-2 border-b border-[var(--surface-border)] bg-[var(--surface-muted)]/60 px-3.5 py-2.5">
+      <div className="flex items-center justify-between gap-2 border-b border-[var(--ll-border)] bg-[var(--ll-sticky-yellow)] px-3.5 py-2.5">
         <div className="flex min-w-0 items-center gap-2">
-          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-accent-fg)]">
+          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--ll-radius-xs)] border border-[var(--ll-border-strong)] bg-[var(--ll-paper)] text-[var(--role-accent-fg)]">
             {role === "student" ? (
               <BookOpen className="h-3.5 w-3.5" />
             ) : (
@@ -96,17 +96,17 @@ export function InlineReadingCompanionOverlay({
             )}
           </div>
           <div className="min-w-0">
-            <h2 className="truncate text-xs font-semibold text-[var(--ink-primary)]">
+            <h2 className="truncate text-xs font-semibold text-[var(--ll-ink)]">
               {role === "student"
                 ? isEn
                   ? "Reading Socratic Companion"
-                  : "教材伴读 · 苏格拉底导学"
+                  : "教材伴读 · 书页便签导学"
                 : isEn
                   ? "Reading AI Companion"
-                  : "教材研读 AI 伴读助手"}
+                  : "教材研读 AI 伴读便签"}
             </h2>
             {(socraticContext?.title || activeDocEntity?.label) && (
-              <p className="truncate text-xs text-[var(--ink-muted)]">
+              <p className="truncate text-xs text-[var(--ll-ink-muted)]">
                 {socraticContext?.title ?? activeDocEntity?.label}
               </p>
             )}
@@ -117,13 +117,13 @@ export function InlineReadingCompanionOverlay({
           data-testid="inline-reading-companion-close"
           onClick={() => actions?.closeDrawer()}
           aria-label={isEn ? "Close reading companion" : "关闭教材伴读助手"}
-          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--ll-radius-xs)] border border-[var(--ll-border)] bg-[var(--ll-paper)] text-[var(--ll-ink-soft)] transition hover:bg-[var(--ll-paper-2)] hover:text-[var(--ll-ink)]"
         >
           <X className="h-3.5 w-3.5" />
         </button>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-3">
+      <div className="min-h-0 flex-1 overflow-y-auto bg-[var(--ll-paper)] p-3">
         {role === "student" && aiSettings ? (
           <Suspense
             fallback={

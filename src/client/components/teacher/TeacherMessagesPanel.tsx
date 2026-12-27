@@ -20,7 +20,10 @@ import type {
   HomeSchoolContactParent,
   SchoolClassSummary,
 } from "../../../shared/types";
-import { useWorkspaceDraftConsumer } from "../../agent/useWorkspaceDraftConsumer";
+import {
+  useAgentWorkspaceRefresh,
+  useWorkspaceDraftConsumer,
+} from "../../agent/useWorkspaceDraftConsumer";
 import { AiPrefillBanner } from "../agent/AiPrefillBanner";
 import { InlineContextualAgentBar } from "../agent/InlineContextualAgentBar";
 import { InlineAIPolishTextarea } from "../common/InlineAIPolishTextarea";
@@ -535,6 +538,10 @@ export function TeacherMessagesPanel({
 
   useVisibilityPolling(syncSilent, 15_000, true);
 
+  useAgentWorkspaceRefresh(["messages"], () => {
+    syncSilent();
+  });
+
   const relationshipLabel = (rel: "mother" | "father" | "guardian") => {
     if (rel === "mother") return t.parent.relMother;
     if (rel === "father") return t.parent.relFather;
@@ -661,7 +668,7 @@ export function TeacherMessagesPanel({
           variant="plain"
           elevation="card"
           data-testid="teacher-messages-roster-pane"
-          className={`k12-card-surface min-w-0 rounded-2xl p-4 lg:col-span-4 ${
+          className={`k12-card-surface min-w-0 rounded-2xl p-4 lg:col-span-4 ll-paper ${
             mobileDetailVisible ? "hidden lg:block" : "block"
           }`}
         >
@@ -778,7 +785,7 @@ export function TeacherMessagesPanel({
           variant="ruled"
           elevation="card"
           data-testid="teacher-messages-thread-pane"
-          className={`k12-card-surface flex min-h-[480px] max-h-[680px] min-w-0 flex-col rounded-2xl lg:col-span-8 ${
+          className={`k12-card-surface flex min-h-[480px] max-h-[680px] min-w-0 flex-col rounded-2xl lg:col-span-8 ll-paper ${
             mobileDetailVisible ? "flex" : "hidden lg:flex"
           }`}
         >

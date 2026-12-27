@@ -3,6 +3,7 @@ package ai
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -477,6 +478,8 @@ func (r *Registry) buildChatUsageEvent(
 		ReasoningTokens:     resp.Usage.ReasoningTokens,
 		EstimatedCostMicros: costMicros,
 		TTFTMs:              resp.Usage.TTFTMs,
+		UpstreamTTFTMs:      resp.Usage.UpstreamTTFTMs,
+		ClientTTFTMs:        resp.Usage.ClientTTFTMs,
 		LatencyMs:           latencyMs,
 		IsEstimated:         resp.Usage.IsEstimated,
 		UsedFallback:        resp.UsedFallback,
@@ -738,6 +741,8 @@ func buildChatResponse(
 			ReasoningTokens:     res.ReasoningTokens,
 			EstimatedCostMicros: costMicros,
 			TTFTMs:              res.TTFTMs,
+			UpstreamTTFTMs:      res.UpstreamTTFTMs,
+			ClientTTFTMs:        res.ClientTTFTMs,
 			LatencyMs:           latencyMs,
 			IsEstimated:         res.IsEstimated,
 			LLMCallsCount:       1,
@@ -770,7 +775,17 @@ func shouldRecordCircuitFailure(ctx context.Context, err error) bool {
 	if IsToolProtocolUnsupportedError(err) {
 		return false
 	}
+	if timeoutErr, ok := errors.AsType[*UpstreamTimeoutError](err); ok {
+		return timeoutErr != nil
+	}
 	return IsRetryableError(err)
+}
+
+func isPreOutputRetryableStreamTimeout(err error) bool {
+	if timeoutErr, ok := errors.AsType[*UpstreamTimeoutError](err); ok && timeoutErr != nil {
+		return timeoutErr.IsRetryable()
+	}
+	return false
 }
 
 func (r *Registry) buildFailoverCandidates(prep preparedRequest, origReq ChatRequest) []failoverCandidate {
@@ -1044,24 +1059,64 @@ func (r *Registry) ChatStream(
 				}
 				emittedText.WriteString(chunk)
 				if onDelta != nil {
-					onDelta(chunk, StreamDeltaMeta{Provider: cand.adapter.ID()})
+					onDelta(chunk, StreamDeltaMeta{
+						Provider: cand.adapter.ID(),
+						Stage:    StreamStageContent,
+					})
 				}
 			}
 		}
-		res, streamErr := cand.adapter.ChatStream(ctx, cand.req, emitChunk)
-		if streamErr != nil && !emitted && cand.adapter.ID() != ProviderMock && ctx.Err() == nil && IsContextLengthExceededError(streamErr) {
-			compressedReq := cand.req
-			compressedReq.Messages, _ = TrimMessagesToBudget(cand.req.Messages, cand.adapter.Capabilities().MaxContextTokens, cand.req.MaxTokens, true)
-			res, streamErr = cand.adapter.ChatStream(ctx, compressedReq, emitChunk)
+		var res InvocationResult
+		var streamErr error
+		maxStreamRetries := 0
+		if cand.adapter.ID() != ProviderMock {
+			maxStreamRetries = r.retryPolicy.MaxRetries
+		}
+		for streamAttempt := 0; streamAttempt <= maxStreamRetries; streamAttempt++ {
+			res, streamErr = cand.adapter.ChatStream(ctx, cand.req, emitChunk)
+			if streamErr != nil && !emitted && cand.adapter.ID() != ProviderMock && ctx.Err() == nil && IsContextLengthExceededError(streamErr) {
+				compressedReq := cand.req
+				compressedReq.Messages, _ = TrimMessagesToBudget(cand.req.Messages, cand.adapter.Capabilities().MaxContextTokens, cand.req.MaxTokens, true)
+				res, streamErr = cand.adapter.ChatStream(ctx, compressedReq, emitChunk)
+			}
+			// 仅在尚未向客户端输出任何有效文本前允许对流式超时执行自动重试。
+			if streamErr != nil && !emitted && streamAttempt < maxStreamRetries && ctx.Err() == nil && isPreOutputRetryableStreamTimeout(streamErr) {
+				delay := computeRetryDelay(streamAttempt, r.retryPolicy, 0, false)
+				if waitErr := sleepWithContext(ctx, delay); waitErr != nil {
+					streamErr = waitErr
+					break
+				}
+				continue
+			}
+			break
 		}
 		if streamErr == nil {
 			if useBreaker {
 				r.breakers.RecordSuccessScoped(cand.adapter.ID(), cand.breakerKey)
 			}
 			if !emitted && res.Reply != "" && onDelta != nil {
+				if firstDeltaTTFTMs == 0 {
+					firstDeltaTTFTMs = elapsedTTFTMs(candStartedAt)
+				}
 				EmitTextInChunks(ctx, res.Reply, 24, func(chunk string) {
-					onDelta(chunk, StreamDeltaMeta{Provider: cand.adapter.ID()})
+					onDelta(chunk, StreamDeltaMeta{
+						Provider: cand.adapter.ID(),
+						Stage:    StreamStageContent,
+					})
 				})
+			}
+			if res.ClientTTFTMs <= 0 && firstDeltaTTFTMs > 0 {
+				res.ClientTTFTMs = firstDeltaTTFTMs
+			}
+			if res.UpstreamTTFTMs <= 0 && res.TTFTMs > 0 {
+				res.UpstreamTTFTMs = res.TTFTMs
+			}
+			if res.TTFTMs <= 0 {
+				if res.ClientTTFTMs > 0 {
+					res.TTFTMs = res.ClientTTFTMs
+				} else {
+					res.TTFTMs = res.UpstreamTTFTMs
+				}
 			}
 			usedFallback := !cand.isPrimary || (cand.adapter.ID() == ProviderMock && prep.requestedProvider != ProviderMock)
 			fallbackReason := ""
@@ -1123,6 +1178,12 @@ func (r *Registry) ChatStream(
 				}
 				if res.TotalTokens < res.PromptTokens+res.CompletionTokens {
 					res.TotalTokens = res.PromptTokens + res.CompletionTokens
+				}
+				if res.ClientTTFTMs <= 0 && firstDeltaTTFTMs > 0 {
+					res.ClientTTFTMs = firstDeltaTTFTMs
+				}
+				if res.UpstreamTTFTMs <= 0 && res.TTFTMs > 0 {
+					res.UpstreamTTFTMs = res.TTFTMs
 				}
 				if res.TTFTMs <= 0 && firstDeltaTTFTMs > 0 {
 					res.TTFTMs = firstDeltaTTFTMs
@@ -1352,6 +1413,7 @@ func (r *Registry) TestConnection(ctx context.Context, req TestConnectionRequest
 func (r *Registry) chatToolStep(
 	ctx context.Context,
 	req ChatRequest,
+	step int,
 	forceReactByProvider map[ProviderID]bool,
 	onDelta func(delta string, meta StreamDeltaMeta),
 ) (ChatResponse, bool, bool, error) {
@@ -1491,17 +1553,47 @@ func (r *Registry) chatToolStep(
 				cand.adapter.ID() == ProviderGemini)
 
 		if canStreamTools {
+			candStartedAt := time.Now()
+			var firstDeltaTTFTMs int64
 			emitChunk := func(chunk string) {
 				if chunk != "" {
 					emittedLive = true
-					onDelta(chunk, StreamDeltaMeta{Provider: cand.adapter.ID()})
+					if firstDeltaTTFTMs == 0 {
+						firstDeltaTTFTMs = elapsedTTFTMs(candStartedAt)
+					}
+					onDelta(chunk, StreamDeltaMeta{
+						Provider: cand.adapter.ID(),
+						Stage:    StreamStageContent,
+						Step:     step,
+					})
 				}
 			}
-			res, chatErr = cand.adapter.ChatStream(ctx, cand.req, emitChunk)
-			if chatErr != nil && !emittedLive && ctx.Err() == nil && IsContextLengthExceededError(chatErr) {
-				compressedReq := cand.req
-				compressedReq.Messages, _ = TrimMessagesToBudget(cand.req.Messages, cand.adapter.Capabilities().MaxContextTokens, cand.req.MaxTokens, true)
-				res, chatErr = cand.adapter.ChatStream(ctx, compressedReq, emitChunk)
+			maxStreamRetries := r.retryPolicy.MaxRetries
+			for streamAttempt := 0; streamAttempt <= maxStreamRetries; streamAttempt++ {
+				res, chatErr = cand.adapter.ChatStream(ctx, cand.req, emitChunk)
+				if chatErr != nil && !emittedLive && ctx.Err() == nil && IsContextLengthExceededError(chatErr) {
+					compressedReq := cand.req
+					compressedReq.Messages, _ = TrimMessagesToBudget(cand.req.Messages, cand.adapter.Capabilities().MaxContextTokens, cand.req.MaxTokens, true)
+					res, chatErr = cand.adapter.ChatStream(ctx, compressedReq, emitChunk)
+				}
+				// 仅在尚未输出有效文本前允许对流式超时执行自动重试；一旦已输出部分文本，禁止静默整段重试。
+				if chatErr != nil && !emittedLive && streamAttempt < maxStreamRetries && ctx.Err() == nil && isPreOutputRetryableStreamTimeout(chatErr) {
+					delay := computeRetryDelay(streamAttempt, r.retryPolicy, 0, false)
+					if waitErr := sleepWithContext(ctx, delay); waitErr != nil {
+						chatErr = waitErr
+						break
+					}
+					continue
+				}
+				break
+			}
+			if chatErr == nil {
+				if res.ClientTTFTMs <= 0 && firstDeltaTTFTMs > 0 {
+					res.ClientTTFTMs = firstDeltaTTFTMs
+				}
+				if res.UpstreamTTFTMs <= 0 && res.TTFTMs > 0 {
+					res.UpstreamTTFTMs = res.TTFTMs
+				}
 			}
 		} else {
 			res, chatErr = cand.adapter.Chat(ctx, cand.req)
@@ -1689,6 +1781,8 @@ func (r *Registry) ChatWithToolsStream(
 	var totalCached, totalCacheCreation, totalReasoning int
 	var totalCostMicros int64
 	var firstTTFTMs int64
+	var firstUpstreamTTFTMs int64
+	var firstClientTTFTMs int64
 	var anyEstimated bool
 	var llmCallsCount int
 	lastProvider := requested
@@ -1719,6 +1813,8 @@ func (r *Registry) ChatWithToolsStream(
 					ReasoningTokens:     totalReasoning,
 					EstimatedCostMicros: totalCostMicros,
 					TTFTMs:              firstTTFTMs,
+					UpstreamTTFTMs:      firstUpstreamTTFTMs,
+					ClientTTFTMs:        firstClientTTFTMs,
 					LatencyMs:           maxLatency(startedAt),
 					IsEstimated:         anyEstimated,
 					LLMCallsCount:       llmCallsCount,
@@ -1729,6 +1825,16 @@ func (r *Registry) ChatWithToolsStream(
 		r.emitUsage(ctx, ev, req.APIKey, schoolSecret)
 	}()
 
+	var wrappedOnDelta func(delta string, meta StreamDeltaMeta)
+	if onDelta != nil {
+		wrappedOnDelta = func(delta string, meta StreamDeltaMeta) {
+			if delta != "" && firstClientTTFTMs == 0 {
+				firstClientTTFTMs = elapsedTTFTMs(startedAt)
+			}
+			onDelta(delta, meta)
+		}
+	}
+
 	for step := 1; step <= maxSteps; step++ {
 		stepReq := req
 		stepReq.SessionID = sessionID
@@ -1738,7 +1844,7 @@ func (r *Registry) ChatWithToolsStream(
 		}
 
 		llmCallsCount++
-		stepResp, stepUsedReact, streamedLive, err := r.chatToolStep(ctx, stepReq, forceReactByProvider, onDelta)
+		stepResp, stepUsedReact, streamedLive, err := r.chatToolStep(ctx, stepReq, step, forceReactByProvider, wrappedOnDelta)
 		if err != nil {
 			return ChatResponse{}, err
 		}
@@ -1752,8 +1858,22 @@ func (r *Registry) ChatWithToolsStream(
 		totalCacheCreation += stepResp.Usage.CacheCreationTokens
 		totalReasoning += stepResp.Usage.ReasoningTokens
 		totalCostMicros += stepResp.Usage.EstimatedCostMicros
-		if firstTTFTMs == 0 && stepResp.Usage.TTFTMs > 0 {
-			firstTTFTMs = stepResp.Usage.TTFTMs
+		if firstUpstreamTTFTMs == 0 {
+			if stepResp.Usage.UpstreamTTFTMs > 0 {
+				firstUpstreamTTFTMs = stepResp.Usage.UpstreamTTFTMs
+			} else if stepResp.Usage.TTFTMs > 0 {
+				firstUpstreamTTFTMs = stepResp.Usage.TTFTMs
+			}
+		}
+		if firstClientTTFTMs == 0 && stepResp.Usage.ClientTTFTMs > 0 {
+			firstClientTTFTMs = stepResp.Usage.ClientTTFTMs
+		}
+		if firstTTFTMs == 0 {
+			if firstClientTTFTMs > 0 {
+				firstTTFTMs = firstClientTTFTMs
+			} else if stepResp.Usage.TTFTMs > 0 {
+				firstTTFTMs = stepResp.Usage.TTFTMs
+			}
 		}
 		if stepResp.Usage.IsEstimated {
 			anyEstimated = true
@@ -1779,12 +1899,19 @@ func (r *Registry) ChatWithToolsStream(
 			stepResp.ToolTrace = trace
 			stepResp.UsedFallback = usedFallback
 			stepResp.FallbackReason = fallbackReason
-			if onDelta != nil && !streamedLive && stepResp.Reply != "" {
+			if wrappedOnDelta != nil && !streamedLive && stepResp.Reply != "" {
+				if firstClientTTFTMs == 0 {
+					firstClientTTFTMs = elapsedTTFTMs(startedAt)
+				}
 				if firstTTFTMs == 0 {
-					firstTTFTMs = elapsedTTFTMs(startedAt)
+					firstTTFTMs = firstClientTTFTMs
 				}
 				EmitTextInChunks(ctx, stepResp.Reply, 24, func(chunk string) {
-					onDelta(chunk, StreamDeltaMeta{Provider: stepResp.Provider})
+					wrappedOnDelta(chunk, StreamDeltaMeta{
+						Provider: stepResp.Provider,
+						Stage:    StreamStageContent,
+						Step:     step,
+					})
 				})
 			}
 			stepResp.Usage = UsageMetrics{
@@ -1796,11 +1923,23 @@ func (r *Registry) ChatWithToolsStream(
 				ReasoningTokens:     totalReasoning,
 				EstimatedCostMicros: totalCostMicros,
 				TTFTMs:              firstTTFTMs,
+				UpstreamTTFTMs:      firstUpstreamTTFTMs,
+				ClientTTFTMs:        firstClientTTFTMs,
 				LatencyMs:           maxLatency(startedAt),
 				IsEstimated:         anyEstimated,
 				LLMCallsCount:       llmCallsCount,
 			}
 			return stepResp, nil
+		}
+
+		// 若本轮在触发工具调用前已实时输出思考前导文本，发送结构化阶段转换事件以清晰分隔前导与工具阶段。
+		if streamedLive && wrappedOnDelta != nil {
+			wrappedOnDelta("", StreamDeltaMeta{
+				Provider:  stepResp.Provider,
+				Stage:     StreamStageToolTransition,
+				Step:      step,
+				ToolCalls: stepResp.ToolCalls,
+			})
 		}
 
 		sig := buildToolBatchSignature(stepResp.ToolCalls)
@@ -1825,6 +1964,8 @@ func (r *Registry) ChatWithToolsStream(
 					ReasoningTokens:     totalReasoning,
 					EstimatedCostMicros: totalCostMicros,
 					TTFTMs:              firstTTFTMs,
+					UpstreamTTFTMs:      firstUpstreamTTFTMs,
+					ClientTTFTMs:        firstClientTTFTMs,
 					LatencyMs:           maxLatency(startedAt),
 					IsEstimated:         anyEstimated,
 					LLMCallsCount:       llmCallsCount,
@@ -1870,6 +2011,8 @@ func (r *Registry) ChatWithToolsStream(
 					ReasoningTokens:     totalReasoning,
 					EstimatedCostMicros: totalCostMicros,
 					TTFTMs:              firstTTFTMs,
+					UpstreamTTFTMs:      firstUpstreamTTFTMs,
+					ClientTTFTMs:        firstClientTTFTMs,
 					LatencyMs:           maxLatency(startedAt),
 					IsEstimated:         anyEstimated,
 					LLMCallsCount:       llmCallsCount,
@@ -1887,7 +2030,7 @@ func (r *Registry) ChatWithToolsStream(
 		summaryReq.Tools = nil
 		summaryReq.ToolChoice = "none"
 		llmCallsCount++
-		if finalResp, sumErr := r.ChatStream(withSkipUsageEmit(ctx), summaryReq, onDelta); sumErr == nil && strings.TrimSpace(finalResp.Reply) != "" {
+		if finalResp, sumErr := r.ChatStream(withSkipUsageEmit(ctx), summaryReq, wrappedOnDelta); sumErr == nil && strings.TrimSpace(finalResp.Reply) != "" {
 			finalResp.SessionID = sessionID
 			finalResp.RequestedProvider = requested
 			finalResp.Reply = r.sanitizeErrorText(finalResp.Reply, req.APIKey, schoolSecret)
@@ -1899,8 +2042,22 @@ func (r *Registry) ChatWithToolsStream(
 			if fallbackReason != "" {
 				finalResp.FallbackReason = fallbackReason
 			}
-			if firstTTFTMs == 0 && finalResp.Usage.TTFTMs > 0 {
-				firstTTFTMs = finalResp.Usage.TTFTMs
+			if firstUpstreamTTFTMs == 0 {
+				if finalResp.Usage.UpstreamTTFTMs > 0 {
+					firstUpstreamTTFTMs = finalResp.Usage.UpstreamTTFTMs
+				} else if finalResp.Usage.TTFTMs > 0 {
+					firstUpstreamTTFTMs = finalResp.Usage.TTFTMs
+				}
+			}
+			if firstClientTTFTMs == 0 && finalResp.Usage.ClientTTFTMs > 0 {
+				firstClientTTFTMs = finalResp.Usage.ClientTTFTMs
+			}
+			if firstTTFTMs == 0 {
+				if firstClientTTFTMs > 0 {
+					firstTTFTMs = firstClientTTFTMs
+				} else if finalResp.Usage.TTFTMs > 0 {
+					firstTTFTMs = finalResp.Usage.TTFTMs
+				}
 			}
 			if finalResp.Usage.IsEstimated {
 				anyEstimated = true
@@ -1914,6 +2071,8 @@ func (r *Registry) ChatWithToolsStream(
 				ReasoningTokens:     totalReasoning + finalResp.Usage.ReasoningTokens,
 				EstimatedCostMicros: totalCostMicros + finalResp.Usage.EstimatedCostMicros,
 				TTFTMs:              firstTTFTMs,
+				UpstreamTTFTMs:      firstUpstreamTTFTMs,
+				ClientTTFTMs:        firstClientTTFTMs,
 				LatencyMs:           maxLatency(startedAt),
 				IsEstimated:         anyEstimated,
 				LLMCallsCount:       llmCallsCount,
@@ -1942,6 +2101,8 @@ func (r *Registry) ChatWithToolsStream(
 			ReasoningTokens:     totalReasoning,
 			EstimatedCostMicros: totalCostMicros,
 			TTFTMs:              firstTTFTMs,
+			UpstreamTTFTMs:      firstUpstreamTTFTMs,
+			ClientTTFTMs:        firstClientTTFTMs,
 			LatencyMs:           maxLatency(startedAt),
 			IsEstimated:         anyEstimated,
 			LLMCallsCount:       llmCallsCount,

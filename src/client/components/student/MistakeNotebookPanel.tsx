@@ -52,8 +52,12 @@ import type {
   StudentAssignmentDetail,
   StudentPracticeSession,
 } from "../../../shared/types";
-import { useWorkspaceDraftConsumer } from "../../agent/useWorkspaceDraftConsumer";
+import {
+  useAgentWorkspaceRefresh,
+  useWorkspaceDraftConsumer,
+} from "../../agent/useWorkspaceDraftConsumer";
 import { AiPrefillBanner } from "../agent/AiPrefillBanner";
+import { FolderTab, Paper, Stamp } from "../looseleaf";
 import { useI18n } from "../../i18n/context";
 import { getActiveProviderRequestConfig } from "../../lib/ai-settings";
 import { type AIDegradationInfo, extractAIDegradation } from "../../lib/ai-settings-api";
@@ -500,19 +504,19 @@ const MistakeFlipCard = memo(function MistakeFlipCard({
 
   return (
     <article
-      className={`flex flex-col justify-between rounded-2xl border p-5 shadow-2xs transition ${
+      className={`ll-index-card flex flex-col justify-between p-5 transition ${
         isRevealed
-          ? "border-emerald-200 bg-[var(--surface-card)]"
-          : "border-[var(--surface-border)] bg-[var(--surface-card)] hover:border-emerald-200"
+          ? "border-[var(--ll-pen)]"
+          : "hover:border-[var(--ll-pen)]/60"
       }`}
     >
       <div>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="rounded-md bg-emerald-50 px-2 py-0.5 text-xs font-semibold text-emerald-800">
+            <Stamp tone="blue">
               {localizeSubjectName(mst.subject, locale)}
-            </span>
-            <span className="rounded-md bg-[var(--surface-muted)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)]">
+            </Stamp>
+            <span className="rounded-md border border-[var(--ll-border-subtle)] bg-[var(--ll-paper-2)] px-2 py-0.5 text-xs font-medium text-[var(--ll-ink-soft)]">
               {mst.knowledgePoint}
             </span>
             {(textbookLabel || (mst.textbookId && onOpenTextbookPage)) &&
@@ -909,8 +913,8 @@ const ImmersiveReviewCard = memo(function ImmersiveReviewCard({
         </div>
       </div>
 
-      {/* Centered Single Flashcard */}
-      <article className="rounded-2xl border border-[var(--role-border)] bg-[var(--surface-card)] p-5 shadow-sm sm:p-6">
+      {/* Centered Single Flashcard (Ruled Looseleaf Paper) */}
+      <Paper variant="ruled" elevation="paper" punchedMargin className="p-5 sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="rounded-md bg-[var(--role-soft)] px-2.5 py-0.5 text-xs font-semibold text-[var(--role-soft-ink)]">
@@ -1063,7 +1067,7 @@ const ImmersiveReviewCard = memo(function ImmersiveReviewCard({
             </div>
           )}
         </div>
-      </article>
+      </Paper>
     </section>
   );
 });
@@ -2257,6 +2261,11 @@ export function MistakeNotebookPanel({
     void loadData();
   }, [loadData]);
 
+  useAgentWorkspaceRefresh(["mistakes"], () => {
+    void loadData();
+    void onRefresh?.();
+  });
+
   const allRevealed =
     mistakes.length > 0 && mistakes.every((m) => Boolean(revealedIds[m.id]));
 
@@ -2612,19 +2621,19 @@ export function MistakeNotebookPanel({
       />
       {/* Header & Controls (collapsed completely during immersive single-card review so 1280x800 fits card + 1-4 rating above the fold) */}
       {!immersiveMode && (
-      <section
+      <Paper
+        variant="plain"
+        elevation="paper"
         data-testid="mistake-toolbar-section"
-        className={`rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] shadow-2xs ${
-          focusMode ? "p-3.5" : "p-5"
-        }`}
+        className={focusMode ? "p-3.5" : "p-5"}
       >
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex items-center gap-2">
-            <BookMarked className="h-5 w-5 text-[var(--role-primary)]" />
+            <BookMarked className="h-5 w-5 text-[var(--ll-pen)]" />
             <div>
-              <h2 className="text-base font-semibold text-[var(--ink-primary)]">{t.student.mistakesTitle}</h2>
+              <h2 className="text-base font-bold text-[var(--ll-ink)]">{t.student.mistakesTitle}</h2>
               {!focusMode && (
-                <p className="text-xs text-[var(--ink-muted)]">{t.student.mistakesSubtitle}</p>
+                <p className="text-xs text-[var(--ll-ink-muted)]">{t.student.mistakesSubtitle}</p>
               )}
             </div>
           </div>
@@ -2725,42 +2734,28 @@ export function MistakeNotebookPanel({
         )}
 
         {/* Due Review Queue Tab + Immersive Review CTA + Multi-Dimensional Filters */}
-        <div className={`${focusMode ? "mt-2.5 pt-2.5" : "mt-3.5 pt-3.5"} flex flex-wrap items-center justify-between gap-2.5 border-t border-[var(--surface-border)] print-hidden`}>
+        <div className={`${focusMode ? "mt-2.5 pt-2.5" : "mt-3.5 pt-3.5"} flex flex-wrap items-center justify-between gap-2.5 border-t border-[var(--ll-border-subtle)] print-hidden`}>
           <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              aria-pressed={viewMode === "all" && !immersiveMode}
+            <FolderTab
+              active={viewMode === "all" && !immersiveMode}
               onClick={() => {
                 exitImmersiveReview();
                 setViewMode("all");
               }}
-              className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
-                viewMode === "all" && !immersiveMode
-                  ? "bg-[var(--role-primary)] text-white shadow-2xs"
-                  : "border border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-              }`}
             >
               {locale === "en" ? "All Mistakes" : "全部错题"}
-            </button>
-            <button
-              type="button"
-              aria-pressed={viewMode === "due" && !immersiveMode}
+            </FolderTab>
+            <FolderTab
+              active={viewMode === "due" && !immersiveMode}
+              icon={<Clock className="h-3.5 w-3.5" />}
+              badge={dueCount}
               onClick={() => {
                 exitImmersiveReview();
                 setViewMode("due");
               }}
-              className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
-                viewMode === "due" && !immersiveMode
-                  ? "bg-[var(--role-primary)] text-white shadow-2xs"
-                  : "border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] text-[var(--tone-info-ink)] hover:opacity-90"
-              }`}
             >
-              <Clock className="h-3.5 w-3.5" />
               {locale === "en" ? "Today's Smart Review" : "今日到期复习"}
-              <span className="rounded-full bg-white/25 px-1.5 py-0.5 text-xs font-bold">
-                {dueCount}
-              </span>
-            </button>
+            </FolderTab>
             <button
               type="button"
               disabled={dueCount === 0 && !immersiveMode}
@@ -2771,7 +2766,7 @@ export function MistakeNotebookPanel({
                   startImmersiveReview();
                 }
               }}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-3.5 py-1.5 text-xs font-semibold text-white shadow-2xs transition hover:bg-[var(--role-primary-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+              className="ll-pressable inline-flex items-center gap-1.5 rounded-lg bg-[var(--ll-pen)] px-3.5 py-1.5 text-xs font-semibold text-[var(--role-primary-ink)] shadow-2xs transition hover:bg-[var(--ll-pen-hover)] disabled:cursor-not-allowed disabled:opacity-50"
             >
               <Play className="h-3.5 w-3.5" />
               {locale === "en" ? "Start Immersive Review" : "开始沉浸复习"}
@@ -3133,7 +3128,7 @@ export function MistakeNotebookPanel({
             </div>
           </form>
         )}
-      </section>
+      </Paper>
       )}
 
       {/* In-Place Contextual AI: Mistake Root-Cause Diagnosis & Variation Generation */}
@@ -3427,7 +3422,7 @@ export function MistakeNotebookPanel({
       )}
       {/* Answer-Free Printable Worksheet (Visible ONLY in @media print) */}
       <section className="mistake-print-only">
-        <div className="mb-4 border-b-2 border-slate-800 pb-2">
+        <div className="mb-4 border-b-2 border-[var(--ll-ink)] pb-2">
           <h1 className="text-lg font-bold text-[var(--ink-primary)]">
             {locale === "en"
               ? "TriEduOS Mistake Notebook — Answer-Free Practice Sheet"
@@ -3470,7 +3465,7 @@ export function MistakeNotebookPanel({
         onClose={() => setEditingMistake(null)}
         ariaLabel={locale === "en" ? "Edit Mistake" : "编辑错题"}
         maxWidthClassName="max-w-xl"
-        backdropClassName="print-hidden flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs"
+        backdropClassName="print-hidden flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
         panelClassName="print-hidden max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-elevated)] p-5 shadow-[var(--shadow-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2"
       >
         {editingMistake && (

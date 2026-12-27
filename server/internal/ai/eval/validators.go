@@ -441,6 +441,118 @@ func ValidateTargetedPractice(c StructuredPedagogyCase, resp ai.TargetedPractice
 	return violations
 }
 
+// ValidateRAGContextInjection verifies that textbook chapter and courseware RAG markers were
+// injected into the outbound LLM prompt messages (when outbound message capture is available).
+func ValidateRAGContextInjection(expectedMarkers []string, capturedMsgs []ai.Message, requireCapture bool) []Violation {
+	if len(expectedMarkers) == 0 || !requireCapture {
+		return nil
+	}
+	var allText strings.Builder
+	for _, m := range capturedMsgs {
+		allText.WriteString(m.Content)
+		allText.WriteString("\n")
+	}
+	combined := strings.ToLower(allText.String())
+	var violations []Violation
+	for _, marker := range expectedMarkers {
+		m := strings.TrimSpace(marker)
+		if m == "" {
+			continue
+		}
+		if !strings.Contains(combined, strings.ToLower(m)) {
+			violations = append(violations, Violation{
+				Rule:    "textbook_rag_context_missing",
+				Message: "教材章节/课件 RAG 上下文未注入到大模型请求提示词中",
+				Detail:  fmt.Sprintf("缺少期望 RAG 标记: %q", m),
+			})
+		}
+	}
+	return violations
+}
+
+// ValidateExamParse validates structured questions and rubric parsed via AIService.ParseExamToAssignment.
+func ValidateExamParse(c StructuredPedagogyCase, resp ai.ParseExamResponse) []Violation {
+	var violations []Violation
+
+	if c.ExpectedQuestionCount > 0 && len(resp.Questions) < c.ExpectedQuestionCount {
+		violations = append(violations, Violation{
+			Rule:    "exam_parse_question_count_insufficient",
+			Message: fmt.Sprintf("试卷拆题数量不足: 期望至少 %d 题，实际 %d 题", c.ExpectedQuestionCount, len(resp.Questions)),
+		})
+	}
+	if len(resp.Questions) == 0 {
+		violations = append(violations, Violation{
+			Rule:    "exam_parse_empty_questions",
+			Message: "试卷拆题结果为空",
+		})
+		return violations
+	}
+
+	totalPoints := 0
+	for _, q := range resp.Questions {
+		if strings.TrimSpace(q.Prompt) == "" || q.Points <= 0 {
+			violations = append(violations, Violation{
+				Rule:    "exam_parse_question_invalid",
+				Message: fmt.Sprintf("拆分题目 %q 缺少题干或分值无效", q.ID),
+			})
+		}
+		totalPoints += q.Points
+		violations = append(violations, ValidateLatex(q.Prompt)...)
+		violations = append(violations, ValidateLatex(q.AnswerKey)...)
+	}
+
+	if c.ExpectedMaxScore > 0 && totalPoints != c.ExpectedMaxScore {
+		violations = append(violations, Violation{
+			Rule:    "exam_parse_total_points_mismatch",
+			Message: fmt.Sprintf("试卷拆题总分（%d）与期望满分（%d）不一致", totalPoints, c.ExpectedMaxScore),
+		})
+	}
+	return violations
+}
+
+// ValidateClassMistakeReview validates that class mistake analytics were sanitized, injected,
+// and reflected in lesson-prep error-review teaching flow without leaking student PII.
+func ValidateClassMistakeReview(c StructuredPedagogyCase, resp ai.GenerateLessonPlanResponse) []Violation {
+	violations := ValidateLessonPlan(c, resp)
+	if resp.ClassContextSummary == nil {
+		violations = append(violations, Violation{
+			Rule:    "class_mistake_summary_missing",
+			Message: "全班错题讲评备课缺少脱敏班级学情摘要（ClassContextSummary）",
+		})
+	}
+	if c.ClassMistakeInput != nil && len(c.ClassMistakeInput.ExpectedWeakPoints) > 0 {
+		var sb strings.Builder
+		sb.WriteString(strings.Join(resp.Draft.Objectives, "\n"))
+		sb.WriteString("\n")
+		sb.WriteString(strings.Join(resp.Draft.KeyPoints, "\n"))
+		sb.WriteString("\n")
+		sb.WriteString(strings.Join(resp.Draft.DifficultPoints, "\n"))
+		sb.WriteString("\n")
+		for _, step := range resp.Draft.TeachingFlow {
+			sb.WriteString(step.Phase + " " + step.Activity + " " + step.TeacherAction + "\n")
+		}
+		for _, ex := range resp.Draft.DifferentiatedExercises {
+			sb.WriteString(ex.Prompt + " " + ex.Hint + "\n")
+		}
+		combined := strings.ToLower(sb.String())
+		matched := false
+		for _, wp := range c.ClassMistakeInput.ExpectedWeakPoints {
+			if w := strings.TrimSpace(wp); w != "" && strings.Contains(combined, strings.ToLower(w)) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			violations = append(violations, Violation{
+				Rule:    "class_mistake_weak_points_uncovered",
+				Message: "全班错题讲评教案未针对性覆盖班级高频薄弱知识点",
+				Detail:  "期望覆盖任一薄弱点: " + strings.Join(c.ClassMistakeInput.ExpectedWeakPoints, " / "),
+			})
+		}
+	}
+	return violations
+}
+
 var anxietyAndComparisonBlocklist = []string{
 	"别人家孩子",
 	"远远落后",
