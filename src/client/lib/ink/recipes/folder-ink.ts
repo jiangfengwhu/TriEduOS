@@ -1,13 +1,8 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import { defineRecipe } from '@client/lib/ink/recipes'
-import { litEdge, num, paperFill, pathTag, polyD, tok } from '@client/lib/ink/recipes/paper-set-ink'
-import type { StockName } from '@client/lib/ink/paper/stocks'
-import type { Rng } from '@client/lib/ink/rng'
-import type { Pt } from '@client/lib/ink/types'
+import { defineRecipe } from '@/lib/ink/recipes'
+import { litEdge, num, paperFill, pathTag, polyD, tok } from '@/lib/ink/recipes/paper-set-ink'
+import type { StockName } from '@/lib/ink/paper/stocks'
+import type { Rng } from '@/lib/ink/rng'
+import type { Pt } from '@/lib/ink/types'
 
 export interface FolderTabParams {
   stock: StockName

@@ -1,19 +1,11 @@
 "use client"
 
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-
 import * as React from "react"
 
-const useIsomorphicLayoutEffect = typeof window !== "undefined" ? React.useLayoutEffect : React.useEffect
+import { useInkCore, type UseInkOptions } from "@/lib/ink/react/hooks"
+import { InkSvg } from "@/lib/ink/react/svg"
 
-import { useInkCore, type UseInkOptions } from "@client/lib/ink/react/hooks"
-import { InkSvg } from "@client/lib/ink/react/svg"
-
-export type InkProps<P> = UseInkOptions<P> & { overlay?: boolean }
+export type InkProps<P> = UseInkOptions<P>
 
 export function Ink<P>(props: InkProps<P>) {
   const { hostRef, frame, still } = useInkCore(props)
@@ -36,12 +28,12 @@ export function Ink<P>(props: InkProps<P>) {
     [hostRef],
   )
 
-  useIsomorphicLayoutEffect(() => {
+  React.useLayoutEffect(() => {
     const host = svg.current?.parentElement
     if (!host) return
     if (ready) host.setAttribute("data-ink-ready", "")
     else host.removeAttribute("data-ink-ready")
   }, [ready])
 
-  return <InkSvg ref={anchor} kind={props.kind ?? props.recipe.kind} frame={frame} still={still} overlay={props.overlay} />
+  return <InkSvg ref={anchor} kind={props.kind ?? props.recipe.kind} frame={frame} still={still} />
 }

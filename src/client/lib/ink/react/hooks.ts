@@ -1,32 +1,45 @@
 "use client"
 
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-
 import * as React from "react"
 
-import type { Knobs } from "@client/lib/ink/builder"
-import type { Tier } from "@client/lib/ink/types"
-import { ensureInkDefs } from "@client/lib/ink/react/defs"
-import { inkFrame, type Frame } from "@client/lib/ink/react/cache"
-import { InkSvg } from "@client/lib/ink/react/svg"
+import type { Knobs } from "@/lib/ink/builder"
+import type { Tier } from "@/lib/ink/types"
+import { ensureInkDefs } from "@/lib/ink/react/defs"
+import { inkFrame, type Frame } from "@/lib/ink/react/cache"
+import { InkSvg } from "@/lib/ink/react/svg"
 import {
-  DEFAULT_INK_CONTEXT,
-  InkContext,
-  type InkContextValue,
-  type InkScopeProps,
-} from "@client/lib/ink/react/context"
-import {
-  bucketBox, stableStringify,
+  DEFAULT_KNOBS, bucketBox, stableStringify,
   type Box, type Density, type Dir, type InkLayerName, type Recipe,
-} from "@client/lib/ink/recipes"
+} from "@/lib/ink/recipes"
 
-export { DEFAULT_INK_CONTEXT, InkContext, type InkContextValue, type InkScopeProps }
+export interface InkScopeProps {
+  "data-density"?: Density
+  "data-motion"?: "reduced"
+  "data-theme"?: string
+}
 
 const NO_SCOPE: InkScopeProps = {}
+
+export interface InkContextValue {
+  tier: Tier
+  density: Density
+  dir: Dir
+  motion: "system" | "reduced"
+  knobs: Knobs
+  hasProvider: boolean
+  scope?: InkScopeProps
+}
+
+export const DEFAULT_INK_CONTEXT: InkContextValue = {
+  tier: "lo",
+  density: "comfortable",
+  dir: "ltr",
+  motion: "system",
+  knobs: DEFAULT_KNOBS,
+  hasProvider: false,
+}
+
+export const InkContext = React.createContext<InkContextValue>(DEFAULT_INK_CONTEXT)
 
 export const useInkContext = (): InkContextValue => React.useContext(InkContext)
 export const useInkTier = (): Tier => React.useContext(InkContext).tier

@@ -1,15 +1,10 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import { Ink } from '@client/lib/ink/builder'
-import type { InkResult } from '@client/lib/ink/builder'
-import { n, type PaintKey } from '@client/lib/ink/paint'
-import { clamp, type Rng } from '@client/lib/ink/rng'
-import { noise1 } from '@client/lib/ink/noise'
-import { TAU, polyPath, resample, roundRectPoly } from '@client/lib/ink/geom'
-import type { Pt, Tier } from '@client/lib/ink/types'
+import { Ink } from '@/lib/ink/builder'
+import type { InkResult } from '@/lib/ink/builder'
+import { n, type PaintKey } from '@/lib/ink/paint'
+import { clamp, type Rng } from '@/lib/ink/rng'
+import { noise1 } from '@/lib/ink/noise'
+import { TAU, polyPath, resample, roundRectPoly } from '@/lib/ink/geom'
+import type { Pt, Tier } from '@/lib/ink/types'
 
 const tok = (name: string) => `var(--ll-${name})`
 
@@ -159,12 +154,13 @@ export function tape(seed: string | number, o: TapeOpts = {}): InkResult {
       s += pathTag(dark, { stroke: tok('orange-text'), sw: 0.45, op: 0.2 }) + pathTag(light, { stroke: tok('photo'), sw: 0.5, op: 0.42 })
     }
     const nc = 1 + Math.floor(r.fork('crinkle')() * 2.4)
-    let dark = ''
+    let lit = '', dark = ''
     for (let i = 0; i < nc; i++) {
       const cr = r.fork('c' + i)
       const x = cr.range(0.15, 0.85) * w
       const sl = cr.range(-0.5, 0.5) * h
       const cw = cr.range(1.6, 4.6)
+      lit += `M${num(x - sl / 2)} -1L${num(x + sl / 2)} ${h + 1}`
       dark += `M${num(x - sl / 2 + cw * 0.85)} -1L${num(x + sl / 2 + cw * 0.85)} ${h + 1}`
       s += pathTag(`M${num(x - sl / 2)} -1L${num(x + sl / 2)} ${h + 1}`, { stroke: tok('photo'), sw: cw, op: kind === 'clear' ? 0.5 : 0.2, cap: 'butt' })
     }

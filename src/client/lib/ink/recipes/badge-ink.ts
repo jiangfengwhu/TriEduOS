@@ -1,13 +1,8 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import { blobFill, highlight, wash } from '@client/lib/ink/fills'
-import { pillPoly } from '@client/lib/ink/geom'
-import { tallyLines, box, focusRing, underline, RULER } from '@client/lib/ink/shapes'
-import { defineRecipe } from '@client/lib/ink/recipes'
-import type { PaintKey } from '@client/lib/ink/paint'
+import { blobFill, highlight, wash } from '@/lib/ink/fills'
+import { pillPoly } from '@/lib/ink/geom'
+import { tallyLines, box, focusRing, underline, RULER } from '@/lib/ink/shapes'
+import { defineRecipe } from '@/lib/ink/recipes'
+import type { PaintKey } from '@/lib/ink/paint'
 
 export const badgeVariantList = ['default', 'secondary', 'destructive', 'outline', 'ghost', 'link'] as const
 export const badgeSizeList = ['sm', 'default', 'lg'] as const

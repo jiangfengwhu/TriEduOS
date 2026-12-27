@@ -1,8 +1,3 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
 export type PaintKey =
   | 'ink' | 'ink-soft' | 'ink-you' | 'pencil' | 'pencil-mark' | 'red' | 'green' | 'marker' | 'hi' | 'focus'
   | 'paper' | 'paper-shade' | 'slip' | 'card' | 'graph' | 'kraft' | 'check' | 'photo' | 'desk' | 'desk-deep'

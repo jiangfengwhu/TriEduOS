@@ -1,14 +1,9 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import type { Knobs } from '@client/lib/ink/builder'
-import type { Tier } from '@client/lib/ink/types'
+import type { Knobs } from '@/lib/ink/builder'
+import type { Tier } from '@/lib/ink/types'
 import {
   bucketBox, knobsKey, orderLayers, runCounter, runRecipe, stableStringify,
   type Box, type Density, type Dir, type InkLayerName, type RawFrame, type Recipe,
-} from '@client/lib/ink/recipes'
+} from '@/lib/ink/recipes'
 
 export interface FrameRequest<P> {
   box: Box

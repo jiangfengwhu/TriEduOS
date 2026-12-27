@@ -1,11 +1,6 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import { highlight } from '@client/lib/ink/fills'
-import { defineRecipe } from '@client/lib/ink/recipes'
-import { highlighterPen, overshoot, type HighlightTone, type LineParams } from '@client/lib/ink/recipes/text-marks-ink'
+import { highlight } from '@/lib/ink/fills'
+import { defineRecipe } from '@/lib/ink/recipes'
+import { highlighterPen, overshoot, type HighlightTone, type LineParams } from '@/lib/ink/recipes/text-marks-ink'
 
 export interface HighlightParams extends LineParams {
   tone: HighlightTone

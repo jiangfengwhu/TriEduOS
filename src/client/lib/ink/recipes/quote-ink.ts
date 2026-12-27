@@ -1,15 +1,10 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import { pen as penSpec } from '@client/lib/ink/pens'
-import { defineRecipe } from '@client/lib/ink/recipes'
-import { markRevealId, revealMark } from '@client/lib/ink/recipes/mark-reveal-ink'
-import { markPen, type MarkPen, type MarkWeight } from '@client/lib/ink/recipes/text-marks-ink'
-import type { Rng } from '@client/lib/ink/rng'
-import type { Line, PenName, PenSpec, Pt } from '@client/lib/ink/types'
-import { RULER } from '@client/lib/ink/shapes'
+import { pen as penSpec } from '@/lib/ink/pens'
+import { defineRecipe } from '@/lib/ink/recipes'
+import { markRevealId, revealMark } from '@/lib/ink/recipes/mark-reveal-ink'
+import { markPen, type MarkPen, type MarkWeight } from '@/lib/ink/recipes/text-marks-ink'
+import type { Rng } from '@/lib/ink/rng'
+import type { Line, PenName, PenSpec, Pt } from '@/lib/ink/types'
+import { RULER } from '@/lib/ink/shapes'
 
 export interface QuoteParams {
   tone: MarkPen
