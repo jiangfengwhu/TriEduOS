@@ -669,6 +669,7 @@ export function TeacherWorkbench({
             selectedClassId={effectiveClassId}
             onSelectClassId={setSelectedClassId}
             currentUserId={currentUserId}
+            schoolId={workspace?.school?.id}
             onNavigateTab={handleNavigateTab}
             onRefreshWorkspace={onRefreshWorkspace}
             initialGradingAssignmentId={pendingGradingAssignmentId}

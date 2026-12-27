@@ -1,14 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertTriangle,
   CalendarCheck,
   CalendarDays,
   Check,
   CheckCheck,
   Clock,
+  FileSpreadsheet,
   Pencil,
   Plus,
   Repeat2,
   Trash2,
+  Upload,
   X,
 } from "lucide-react";
 import type {
@@ -17,6 +20,7 @@ import type {
   DayOfWeek,
   LeaveRequest,
   SchoolClassSummary,
+  SchoolTeacherOption,
   TimetableDateOverride,
   TimetableOverrideType,
   TimetableSlot,
@@ -25,6 +29,7 @@ import type {
 type AttendanceStatus = AttendanceItem["status"];
 import {
   bulkMarkAttendance,
+  bulkSaveSchoolTimetable,
   createTimetableOverride,
   createTimetableSlot,
   deleteTimetableOverride,
@@ -33,12 +38,30 @@ import {
   fetchClassLeaveRequests,
   listClassTimetable,
   listClassTimetableOverrides,
+  listSchoolTeachers,
+  listSchoolTimetable,
   reviewClassLeaveRequestApi,
   updateTimetableSlot,
 } from "@/api";
+import { decodeTextBufferAuto, parseCsvMatrix } from "@/lib/roster-import";
+import {
+  isLegacyXlsFile,
+  parseTimetableSheet,
+  parseTimetableXlsxWorkbook,
+  type ParsedTimetableResult,
+  type ParsedTimetableSlotInput,
+} from "@/lib/timetable-import";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import {
   IndexCard,
@@ -69,6 +92,7 @@ import {
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Textarea } from "@/components/ui/textarea";
 import {
   formatDateOnly,
   useSandboxWriteGuard,
@@ -131,6 +155,103 @@ export function resolveOverrideTargetSlot(
 ): TimetableSlot | null {
   if (!targetSlotId) return null;
   return slots.find((slot) => slot.id === targetSlotId) ?? null;
+}
+
+export type SubjectTeacherMatchSource =
+  | "class_history"
+  | "school_history"
+  | "homeroom_fallback"
+  | "manual"
+  | "unassigned";
+
+export interface SubjectTeacherAssignment {
+  teacherUserId: string;
+  source: SubjectTeacherMatchSource;
+}
+
+const SAMPLE_MATRIX_TIMETABLE_CSV = [
+  "节次,周一,周二,周三,周四,周五",
+  "第1节,语文,数学,英语,物理,数学",
+  "第2节,数学,英语,语文,数学,语文",
+  "第3节,英语,物理,数学,语文,英语",
+  "第4节,物理,化学,历史,英语,化学",
+  "第5节,生物,地理,政治,化学,物理",
+  "第6节,体育,音乐,美术,信息,班会",
+  "第7节,数学,语文,物理,英语,数学",
+  "第8节,英语,数学,化学,语文,物理",
+  "第9节,语文自习,数学自习,英语自习,物理自习,综合自习",
+  "第10节,晚自习一,晚自习一,晚自习一,晚自习一,晚自习一",
+  "第11节,晚自习二,晚自习二,晚自习二,晚自习二,晚自习二",
+  "第12节,晚自习三,晚自习三,晚自习三,晚自习三,晚自习三",
+].join("\n");
+
+/**
+ * Derives default subject -> teacher assignments for timetable import preview.
+ * Priority: target class historical schedule -> school-wide historical schedule -> class homeroom teacher.
+ */
+export function buildDefaultSubjectTeacherMap(params: {
+  subjects: string[];
+  classSlots: TimetableSlot[];
+  schoolSlots: TimetableSlot[];
+  homeroomTeacherId?: string;
+}): Record<string, SubjectTeacherAssignment> {
+  const result: Record<string, SubjectTeacherAssignment> = {};
+  const homeroomId = params.homeroomTeacherId?.trim() ?? "";
+
+  for (const subject of params.subjects) {
+    const trimmedSubject = subject.trim();
+    if (!trimmedSubject) continue;
+
+    const classMatch = params.classSlots.find(
+      (s) => s.subject.trim() === trimmedSubject && Boolean(s.teacherUserId?.trim()),
+    );
+    if (classMatch?.teacherUserId?.trim()) {
+      result[trimmedSubject] = {
+        teacherUserId: classMatch.teacherUserId.trim(),
+        source: "class_history",
+      };
+      continue;
+    }
+
+    const schoolMatch = params.schoolSlots.find(
+      (s) => s.subject.trim() === trimmedSubject && Boolean(s.teacherUserId?.trim()),
+    );
+    if (schoolMatch?.teacherUserId?.trim()) {
+      result[trimmedSubject] = {
+        teacherUserId: schoolMatch.teacherUserId.trim(),
+        source: "school_history",
+      };
+      continue;
+    }
+
+    if (homeroomId) {
+      result[trimmedSubject] = {
+        teacherUserId: homeroomId,
+        source: "homeroom_fallback",
+      };
+    } else {
+      result[trimmedSubject] = {
+        teacherUserId: "",
+        source: "unassigned",
+      };
+    }
+  }
+
+  return result;
+}
+
+export function applySubjectTeacherMapToSlots(
+  slots: ParsedTimetableSlotInput[],
+  subjectTeacherMap: Record<string, string>,
+  fallbackTeacherId = "",
+): ParsedTimetableSlotInput[] {
+  return slots.map((slot) => {
+    const mapped = subjectTeacherMap[slot.subject]?.trim();
+    return {
+      ...slot,
+      teacherUserId: mapped || fallbackTeacherId || slot.teacherUserId,
+    };
+  });
 }
 
 interface PendingLeaveBatch {
@@ -198,6 +319,20 @@ export function TeacherAttendanceTimetableView({
   const [selectedLeaveIds, setSelectedLeaveIds] = useState<string[]>([]);
   const pendingLeaveBatchesRef = useRef<Map<string, PendingLeaveBatch>>(new Map());
   const mountedRef = useRef(true);
+
+  // Batch Timetable Import Dialog (strict target class selection + subject-teacher mapping preview)
+  const [importDialogOpen, setImportDialogOpen] = useState(false);
+  const [importTargetClassId, setImportTargetClassId] = useState("");
+  const [importPasteText, setImportPasteText] = useState("");
+  const [importRawRows, setImportRawRows] = useState<string[][] | null>(null);
+  const [importFileName, setImportFileName] = useState("");
+  const [importEncoding, setImportEncoding] = useState<"utf-8" | "gb18030" | undefined>(undefined);
+  const [schoolTeachers, setSchoolTeachers] = useState<SchoolTeacherOption[]>([]);
+  const [schoolTimetableSlots, setSchoolTimetableSlots] = useState<TimetableSlot[]>([]);
+  const [subjectTeacherAssignments, setSubjectTeacherAssignments] = useState<
+    Record<string, SubjectTeacherAssignment>
+  >({});
+  const [importingTimetable, setImportingTimetable] = useState(false);
 
   const loadAll = useCallback(async (classId: string, date: string) => {
     if (!classId) return;
@@ -555,6 +690,200 @@ export function TeacherAttendanceTimetableView({
     );
   };
 
+  // Load school teachers and historical timetable slots when import dialog opens
+  useEffect(() => {
+    if (!importDialogOpen) return;
+    let cancelled = false;
+    void Promise.allSettled([listSchoolTeachers(), listSchoolTimetable()]).then(
+      ([teachersRes, timetableRes]) => {
+        if (cancelled) return;
+        if (teachersRes.status === "fulfilled") {
+          setSchoolTeachers(teachersRes.value.teachers ?? []);
+        }
+        if (timetableRes.status === "fulfilled") {
+          setSchoolTimetableSlots(timetableRes.value.slots ?? []);
+        }
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [importDialogOpen]);
+
+  const importTargetClass = useMemo(
+    () => classes.find((c) => c.id === importTargetClassId) ?? null,
+    [classes, importTargetClassId],
+  );
+
+  const flatSubjectTeacherMap = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const [subject, entry] of Object.entries(subjectTeacherAssignments)) {
+      if (entry.teacherUserId.trim()) {
+        map[subject] = entry.teacherUserId.trim();
+      }
+    }
+    return map;
+  }, [subjectTeacherAssignments]);
+
+  const importPreview = useMemo<ParsedTimetableResult | null>(() => {
+    if (!importRawRows) return null;
+    return parseTimetableSheet(importRawRows, {
+      classes,
+      targetClassId: importTargetClassId || undefined,
+      encoding: importEncoding,
+      subjectTeacherMap: flatSubjectTeacherMap,
+    });
+  }, [importRawRows, classes, importTargetClassId, importEncoding, flatSubjectTeacherMap]);
+
+  // Synchronize default subject -> teacher assignments when target class or parsed subjects change
+  const parsedSubjectsKey = importPreview?.subjects.join("|") ?? "";
+  useEffect(() => {
+    if (!importPreview || importPreview.subjects.length === 0) return;
+    const classHistorySlots = importTargetClassId
+      ? schoolTimetableSlots.filter((s) => s.classId === importTargetClassId)
+      : [];
+    const effectiveClassSlots =
+      classHistorySlots.length > 0
+        ? classHistorySlots
+        : importTargetClassId && importTargetClassId === activeClass?.id
+          ? slots
+          : [];
+    const defaults = buildDefaultSubjectTeacherMap({
+      subjects: importPreview.subjects,
+      classSlots: effectiveClassSlots,
+      schoolSlots: schoolTimetableSlots,
+      homeroomTeacherId: importTargetClass?.homeroomTeacherId,
+    });
+    setSubjectTeacherAssignments((prev) => {
+      const next: Record<string, SubjectTeacherAssignment> = {};
+      for (const subject of importPreview.subjects) {
+        const existing = prev[subject];
+        if (existing?.source === "manual") {
+          next[subject] = existing;
+        } else {
+          next[subject] = defaults[subject] ?? { teacherUserId: "", source: "unassigned" };
+        }
+      }
+      return next;
+    });
+  }, [
+    parsedSubjectsKey,
+    importPreview,
+    importTargetClassId,
+    importTargetClass?.homeroomTeacherId,
+    schoolTimetableSlots,
+    activeClass?.id,
+    slots,
+  ]);
+
+  const openTimetableImportDialog = () => {
+    setImportTargetClassId("");
+    setImportPasteText("");
+    setImportRawRows(null);
+    setImportFileName("");
+    setImportEncoding(undefined);
+    setSubjectTeacherAssignments({});
+    setImportDialogOpen(true);
+  };
+
+  const handleImportFileChange = async (file: File | null) => {
+    if (!file) return;
+    if (isLegacyXlsFile(file.name)) {
+      toast.error("暂不支持旧版 .xls 二进制格式，请先另存为 .xlsx 或 .csv 后上传");
+      return;
+    }
+    try {
+      const buf = new Uint8Array(await file.arrayBuffer());
+      if (file.name.toLowerCase().endsWith(".xlsx")) {
+        const workbook = parseTimetableXlsxWorkbook(buf);
+        const firstSheet = workbook.sheets[0];
+        if (!firstSheet) {
+          toast.error("Excel 文件中未读取到有效工作表");
+          return;
+        }
+        setImportFileName(file.name);
+        setImportEncoding("utf-8");
+        setImportRawRows(firstSheet.rows);
+      } else {
+        const decoded = decodeTextBufferAuto(buf);
+        setImportFileName(file.name);
+        setImportEncoding(decoded.encoding);
+        setImportPasteText(decoded.text);
+        setImportRawRows(parseCsvMatrix(decoded.text));
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "解析课表文件失败");
+    }
+  };
+
+  const handleImportPasteChange = (value: string) => {
+    setImportPasteText(value);
+    setImportFileName("");
+    setImportEncoding("utf-8");
+    setImportRawRows(value.trim() ? parseCsvMatrix(value) : null);
+  };
+
+  const handleFillSampleMatrix = () => {
+    setImportFileName("");
+    setImportEncoding("utf-8");
+    setImportPasteText(SAMPLE_MATRIX_TIMETABLE_CSV);
+    setImportRawRows(parseCsvMatrix(SAMPLE_MATRIX_TIMETABLE_CSV));
+  };
+
+  const handleConfirmTimetableImport = async () => {
+    if (!guardWrite("批量导入班级课表")) return;
+    if (!importTargetClassId) {
+      toast.error("请先选择目标班级后再确认导入");
+      return;
+    }
+    if (!importPreview || importPreview.slots.length === 0 || importPreview.errors.length > 0) {
+      toast.error("当前课表预览存在错误或为空，请修正后再导入");
+      return;
+    }
+    setImportingTimetable(true);
+    try {
+      const payloadSlots = importPreview.slots.map(({ timeInferred: _inferred, ...slot }) => slot);
+      const res = await bulkSaveSchoolTimetable({
+        slots: payloadSlots,
+        replaceClassIds: importPreview.replaceClassIds,
+      });
+      toast.success(`已成功导入 ${res.savedCount ?? payloadSlots.length} 节课表排课`);
+      setImportDialogOpen(false);
+      if (activeClass?.id) {
+        await loadAll(activeClass.id, attendanceDate);
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "批量导入课表失败");
+    } finally {
+      setImportingTimetable(false);
+    }
+  };
+
+  const teacherNameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const teacher of schoolTeachers) {
+      map.set(teacher.id, teacher.displayName);
+    }
+    return map;
+  }, [schoolTeachers]);
+
+  const displayPeriods = useMemo(() => {
+    const map = new Map<string, { label: string; start: string; end: string }>();
+    for (const p of PERIODS) {
+      map.set(p.label, p);
+    }
+    for (const s of slots) {
+      if (s.periodLabel && !map.has(s.periodLabel)) {
+        map.set(s.periodLabel, {
+          label: s.periodLabel,
+          start: s.startTime,
+          end: s.endTime,
+        });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => a.start.localeCompare(b.start));
+  }, [slots]);
+
   const selectedSheetOverrideSlot = useMemo(
     () => resolveOverrideTargetSlot(slots, overrideTargetSlotId),
     [slots, overrideTargetSlotId],
@@ -563,6 +892,16 @@ export function TeacherAttendanceTimetableView({
   return (
     <div className="flex flex-col gap-6">
       <div className="flex flex-wrap items-center justify-end gap-2">
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          data-testid="timetable-open-import-btn"
+          onClick={openTimetableImportDialog}
+        >
+          <Upload className="size-4" />
+          <span>批量导入课表</span>
+        </Button>
         <Button type="button" size="sm" onClick={() => setSlotSheetOpen(true)}>
           <Plus className="size-4" />
           <span>排课与调代课</span>
@@ -620,7 +959,7 @@ export function TeacherAttendanceTimetableView({
                   </div>
                 ))}
 
-                {PERIODS.map((p) => (
+                {displayPeriods.map((p) => (
                   <div key={p.label} className="contents">
                     <div className="flex flex-col justify-center rounded-sm border border-line-soft bg-paper/70 p-2 text-center">
                       <span className="font-hand text-xs font-bold text-ink">{p.label}</span>
@@ -1359,6 +1698,283 @@ export function TeacherAttendanceTimetableView({
           </div>
         </SheetContent>
       </Sheet>
+
+      {/* 二维矩阵 / 长表批量导入课表弹窗（强制显式选班 + 超 10 节外推核对 + 学科任课教师映射） */}
+      <Dialog open={importDialogOpen} onOpenChange={setImportDialogOpen}>
+        <DialogContent
+          className="max-h-[85vh] overflow-y-auto sm:max-w-3xl"
+          data-testid="timetable-import-dialog"
+        >
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <FileSpreadsheet className="size-5 text-ink" />
+              <span>批量导入班级课表（二维矩阵 / 长表）</span>
+            </DialogTitle>
+            <DialogDescription>
+              支持上传 .xlsx / .csv 或粘贴二维矩阵课表；第 11 节及以后若未填时间段将自动按上一节结束时间顺延推算，导入前可按学科核对任课教师。
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4">
+            {/* 强制显式选择目标班级（禁止静默兜底 classes[0]） */}
+            <div className="space-y-1.5 rounded-sm border border-line-soft bg-paper-shade/40 p-3">
+              <Label className="text-xs font-bold text-ink">目标班级（必选，确认后整班覆盖）</Label>
+              <Select
+                value={importTargetClassId}
+                onValueChange={(val) => {
+                  setImportTargetClassId(val);
+                  setSubjectTeacherAssignments({});
+                }}
+              >
+                <SelectTrigger data-testid="timetable-import-class-select">
+                  <SelectValue placeholder="请选择目标班级" />
+                </SelectTrigger>
+                <SelectContent>
+                  {classes.map((cls) => (
+                    <SelectItem key={cls.id} value={cls.id}>
+                      {cls.className}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {!importTargetClassId ? (
+                <p
+                  className="text-xs text-red"
+                  data-testid="timetable-import-class-required-hint"
+                >
+                  请先显式选择目标班级；未选择目标班级前无法执行整班课表导入。
+                </p>
+              ) : null}
+            </div>
+
+            {/* 上传文件或粘贴矩阵文本 */}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5 rounded-sm border border-line-soft bg-paper/75 p-3">
+                <Label htmlFor="tt-import-file" className="text-xs">
+                  方式一：上传课表文件（.xlsx / .csv）
+                </Label>
+                <Input
+                  id="tt-import-file"
+                  type="file"
+                  accept=".xlsx,.csv,.tsv,.txt"
+                  onChange={(e) => void handleImportFileChange(e.target.files?.[0] ?? null)}
+                />
+                {importFileName ? (
+                  <p className="truncate text-xs text-ink-muted">已载入文件：{importFileName}</p>
+                ) : null}
+              </div>
+
+              <div className="space-y-1.5 rounded-sm border border-line-soft bg-paper/75 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <Label htmlFor="tt-import-paste" className="text-xs">
+                    方式二：粘贴二维矩阵 / CSV 课表
+                  </Label>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 px-2 text-xs"
+                    data-testid="timetable-import-sample-btn"
+                    onClick={handleFillSampleMatrix}
+                  >
+                    填充 12 节示例
+                  </Button>
+                </div>
+                <Textarea
+                  id="tt-import-paste"
+                  rows={4}
+                  value={importPasteText}
+                  data-testid="timetable-import-textarea"
+                  onChange={(e) => handleImportPasteChange(e.target.value)}
+                  placeholder="例如：节次,周一,周二,周三,周四,周五&#10;第1节,语文,数学,英语,物理,数学"
+                  className="max-h-32 overflow-y-auto font-mono text-xs"
+                />
+              </div>
+            </div>
+
+            {/* 解析错误列表 */}
+            {importPreview && importPreview.errors.length > 0 ? (
+              <Paper
+                stock="slip"
+                edge="cut"
+                tilt={false}
+                seed="tt-import-errors"
+                data-testid="timetable-import-errors"
+                className="space-y-1.5 border-red/40 p-3"
+              >
+                <p className="flex items-center gap-1.5 font-hand text-sm font-bold text-red">
+                  <AlertTriangle className="size-4" />
+                  <span>解析发现 {importPreview.errors.length} 项待修正问题</span>
+                </p>
+                <ul className="list-disc space-y-1 pl-5 text-xs text-ink-soft">
+                  {importPreview.errors.map((err, idx) => (
+                    <li key={`${err.code}-${err.row}-${idx}`}>{err.message}</li>
+                  ))}
+                </ul>
+              </Paper>
+            ) : null}
+
+            {/* 超 10 节自动外推时段核对提示 */}
+            {importPreview && importPreview.inferredPeriods.length > 0 ? (
+              <Paper
+                stock="slip"
+                edge="cut"
+                tilt={false}
+                seed="tt-import-inferred-periods"
+                data-testid="timetable-import-inferred-notice"
+                className="space-y-1.5 border-ink-you/40 p-3"
+              >
+                <p className="font-hand text-sm font-bold text-ink">
+                  已为超出 10 节的无时间段行自动推算作息（课间 10 分钟 / 课时 45 分钟），请核对：
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {importPreview.inferredPeriods.map((item) => (
+                    <Badge key={`${item.row}-${item.periodLabel}`} variant="secondary" className="text-xs">
+                      {item.periodLabel}：{item.startTime}-{item.endTime}
+                    </Badge>
+                  ))}
+                </div>
+              </Paper>
+            ) : null}
+
+            {/* 学科 -> 任课教师映射预览 */}
+            {importPreview && importPreview.subjects.length > 0 ? (
+              <div
+                className="space-y-2.5 rounded-sm border border-line-soft bg-paper-shade/40 p-3"
+                data-testid="timetable-subject-teacher-map"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="font-hand text-sm font-bold text-ink">
+                      学科-任课教师映射预览（共 {importPreview.subjects.length} 科）
+                    </p>
+                    <p className="text-xs text-ink-muted">
+                      默认优先匹配本班或本校历史排课记录，无匹配时回退至班主任；修改后实时更新待提交排课。
+                    </p>
+                  </div>
+                  <Badge variant="outline" className="tabular-nums text-xs">
+                    预计导入 {importPreview.slots.length} 节
+                  </Badge>
+                </div>
+
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {importPreview.subjects.map((subject) => {
+                    const entry = subjectTeacherAssignments[subject] ?? {
+                      teacherUserId: importTargetClass?.homeroomTeacherId ?? "",
+                      source: "unassigned" as SubjectTeacherMatchSource,
+                    };
+                    const sourceLabel =
+                      entry.source === "class_history"
+                        ? "匹配本班排课"
+                        : entry.source === "school_history"
+                          ? "匹配本校排课"
+                          : entry.source === "homeroom_fallback"
+                            ? "默认班主任（无历史匹配）"
+                            : entry.source === "manual"
+                              ? "已手动指定"
+                              : "未指定教师";
+                    return (
+                      <div
+                        key={subject}
+                        className="flex items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper/85 p-2"
+                      >
+                        <div className="min-w-0">
+                          <p className="truncate font-hand text-sm font-bold text-ink">{subject}</p>
+                          <p className="text-xs text-ink-muted">{sourceLabel}</p>
+                        </div>
+                        <Select
+                          value={entry.teacherUserId || "__unassigned__"}
+                          onValueChange={(val) => {
+                            const nextTeacherId = val === "__unassigned__" ? "" : val;
+                            setSubjectTeacherAssignments((prev) => ({
+                              ...prev,
+                              [subject]: {
+                                teacherUserId: nextTeacherId,
+                                source: "manual",
+                              },
+                            }));
+                          }}
+                        >
+                          <SelectTrigger
+                            className="h-8 w-36 shrink-0 text-xs"
+                            data-testid={`subject-teacher-select-${subject}`}
+                          >
+                            <SelectValue placeholder="选择任课教师" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="__unassigned__">暂不指定</SelectItem>
+                            {schoolTeachers.map((t) => (
+                              <SelectItem key={t.id} value={t.id}>
+                                {t.displayName}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
+
+            {/* 排课明细预览（前 20 条） */}
+            {importPreview && importPreview.slots.length > 0 ? (
+              <div className="max-h-48 overflow-y-auto rounded-sm border border-line-soft bg-paper/80 p-2.5">
+                <p className="mb-2 text-xs font-medium text-ink-muted">
+                  排课预览（共 {importPreview.slots.length} 节，展示前 20 节）
+                </p>
+                <div className="space-y-1 text-xs">
+                  {importPreview.slots.slice(0, 20).map((slot, idx) => (
+                    <div
+                      key={`${slot.dayOfWeek}-${slot.periodLabel}-${slot.subject}-${idx}`}
+                      className="flex flex-wrap items-center justify-between gap-2 border-b border-line-soft/50 py-1 last:border-b-0"
+                    >
+                      <span className="font-mono tabular-nums text-ink">
+                        {WEEKDAY_LABEL_MAP[slot.dayOfWeek]} · {slot.periodLabel}（{slot.startTime}-
+                        {slot.endTime}）
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        {slot.timeInferred ? (
+                          <Badge variant="outline" className="text-xs">
+                            自动推算
+                          </Badge>
+                        ) : null}
+                        <span className="font-bold text-ink">{slot.subject}</span>
+                        <span className="text-ink-muted">
+                          {teacherNameMap.get(slot.teacherUserId) ??
+                            (slot.teacherUserId ? slot.teacherUserId : "未指定")}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+          </div>
+
+          <DialogFooter className="gap-2">
+            <Button type="button" variant="outline" onClick={() => setImportDialogOpen(false)}>
+              取消
+            </Button>
+            <Button
+              type="button"
+              data-testid="timetable-import-confirm-btn"
+              disabled={
+                !importTargetClassId ||
+                !importPreview ||
+                importPreview.slots.length === 0 ||
+                importPreview.errors.length > 0 ||
+                importingTimetable
+              }
+              onClick={() => void handleConfirmTimetableImport()}
+            >
+              {importingTimetable
+                ? "导入中..."
+                : `确认导入 (${importPreview?.slots.length ?? 0} 节)`}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
