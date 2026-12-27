@@ -16,7 +16,7 @@ import type {
 } from "@shared/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import {
   IndexCard,
   IndexCardContent,
@@ -163,7 +163,7 @@ export function StudentOverviewView({
               <span>·</span>
               <span>{className}</span>
               {hub?.dailyActivity?.streakDays ? (
-                <Badge variant="secondary">
+                <Badge variant="secondary" className="ll-num tabular-nums">
                   连续自习 {hub.dailyActivity.streakDays} 天
                 </Badge>
               ) : null}
@@ -202,7 +202,7 @@ export function StudentOverviewView({
               <div className="min-w-0 flex-1 space-y-1.5">
                 <div className="flex items-center justify-between text-xs text-ink-muted">
                   <span className="font-bold text-ink">今日自习小目标</span>
-                  <span>
+                  <span className="ll-num tabular-nums">
                     已完成 {dailyGoal.completed} / {dailyGoal.total} 项（{dailyGoalPercent}%）
                   </span>
                 </div>
@@ -250,7 +250,7 @@ export function StudentOverviewView({
             </StickyNoteTitle>
             <StickyNoteContent className="space-y-2 text-sm leading-relaxed">
               <p>
-                今日共有 <strong className="font-hand text-lg text-ink">{dueMistakesCount}</strong>{" "}
+                今日共有 <strong className="ll-num font-hand text-lg tabular-nums text-ink">{dueMistakesCount}</strong>{" "}
                 道错题进入最佳巩固窗口，建议花 5 分钟完成翻卡自测。
               </p>
             </StickyNoteContent>
@@ -271,7 +271,7 @@ export function StudentOverviewView({
               {pendingAssignments.length > 0 ? (
                 <>
                   <p>
-                    当前有 <strong className="font-hand text-lg text-ink">{pendingAssignments.length}</strong>{" "}
+                    当前有 <strong className="ll-num font-hand text-lg tabular-nums text-ink">{pendingAssignments.length}</strong>{" "}
                     份待完成作业，最近一份：
                   </p>
                   <p className="line-clamp-2 font-bold text-ink">
@@ -360,6 +360,7 @@ export function StudentOverviewView({
         {weakKnowledgeNodes.length === 0 ? (
           <Paper stock="index-card" seed="student-weak-empty" className="p-5">
             <Empty>
+              <EmptyMedia pose="wave" size={84} seed="student-weak-empty-mascot" />
               <EmptyHeader>
                 <EmptyTitle>还没有生成薄弱点记录</EmptyTitle>
                 <EmptyDescription>
@@ -389,7 +390,7 @@ export function StudentOverviewView({
                     <div className="space-y-1">
                       <div className="flex items-center justify-between text-xs text-ink-muted">
                         <span>当前掌握进度</span>
-                        <span className="font-bold text-ink">{percent}%</span>
+                        <span className="ll-num font-bold tabular-nums text-ink">{percent}%</span>
                       </div>
                       <Progress value={percent} />
                     </div>

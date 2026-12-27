@@ -19,9 +19,10 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Paper } from "@/components/ui/paper";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import { Separator } from "@/components/ui/separator";
 import {
   Sheet,
@@ -139,7 +140,7 @@ export function TeacherRecycleBinSheet({
       <Sheet open={open} onOpenChange={onOpenChange}>
         <SheetContent
           side="right"
-          className="w-full overflow-y-auto sm:max-w-lg"
+          className="flex w-full flex-col sm:max-w-lg"
           data-testid="teacher-recycle-bin-sheet"
         >
           <SheetHeader>
@@ -147,7 +148,7 @@ export function TeacherRecycleBinSheet({
             <SheetDescription>{description}</SheetDescription>
           </SheetHeader>
 
-          <div className="mt-4 space-y-4">
+          <ScrollCueContainer direction="vertical" className="mt-4 flex-1 min-h-0" viewportClassName="h-full space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <Tabs
                 value={entityFilter}
@@ -186,6 +187,7 @@ export function TeacherRecycleBinSheet({
             ) : filteredItems.length === 0 ? (
               <Empty seed="module-recycle-empty">
                 <EmptyHeader>
+                  <EmptyMedia doodle="leaf" size={56} />
                   <EmptyTitle>当前分类暂无回收站记录</EmptyTitle>
                   <EmptyDescription>
                     删除的教案、作业或班级公告会暂存于此，方便随时恢复。
@@ -243,7 +245,7 @@ export function TeacherRecycleBinSheet({
                 </div>
               </ScrollArea>
             )}
-          </div>
+          </ScrollCueContainer>
         </SheetContent>
       </Sheet>
 

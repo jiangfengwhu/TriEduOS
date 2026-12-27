@@ -27,7 +27,7 @@ import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { BarChart, ChartContainer, LineChart, type ChartConfig } from "@/components/ui/chart";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import {
   IndexCard,
   IndexCardContent,
@@ -39,6 +39,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Paper } from "@/components/ui/paper";
 import { Quote, QuoteAttribution, QuoteText } from "@/components/ui/quote";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import { Seal } from "@/components/ui/seal";
 import { Separator } from "@/components/ui/separator";
 import { toast } from "@/components/ui/sonner";
@@ -763,6 +764,7 @@ export function ParentWeeklyReportView({
         {weeklyReportDraftShell}
         <Paper stock="paper" rules="ruled" seed="parent-report-empty-sheet" className="p-6 sm:p-8">
           <Empty>
+            <EmptyMedia doodle="sprout" size={78} seed="parent-report-empty-doodle" />
             <EmptyHeader>
               <EmptyTitle>{activeChild.displayName} 尚未生成成长周报</EmptyTitle>
               <EmptyDescription>
@@ -803,19 +805,26 @@ export function ParentWeeklyReportView({
       {/* 历史周报切换与操作栏 */}
       <div className="flex flex-wrap items-center justify-between gap-3 print:hidden">
         {reports.length > 1 ? (
-          <Tabs
-            value={activeReport.id}
-            onValueChange={(val) => setSelectedReportId(val)}
-            className="max-w-full overflow-x-auto"
+          <ScrollCueContainer
+            direction="horizontal"
+            showHorizontalHint
+            hintLabel="左右滑动切换周次"
+            className="max-w-full"
           >
-            <TabsList>
-              {reports.slice(0, 5).map((rep) => (
-                <TabsTrigger key={rep.id} value={rep.id} className="text-xs">
-                  {formatShortDay(rep.weekStart).slice(5)} ~ {formatShortDay(rep.weekEnd).slice(5)}
-                </TabsTrigger>
-              ))}
-            </TabsList>
-          </Tabs>
+            <Tabs
+              value={activeReport.id}
+              onValueChange={(val) => setSelectedReportId(val)}
+              className="w-max"
+            >
+              <TabsList>
+                {reports.slice(0, 5).map((rep) => (
+                  <TabsTrigger key={rep.id} value={rep.id} className="ll-num text-xs tabular-nums">
+                    {formatShortDay(rep.weekStart).slice(5)} ~ {formatShortDay(rep.weekEnd).slice(5)}
+                  </TabsTrigger>
+                ))}
+              </TabsList>
+            </Tabs>
+          </ScrollCueContainer>
         ) : (
           <Badge variant="outline" className="font-hand text-xs">
             当前期次：{formatShortDay(activeReport.weekStart)} 至 {formatShortDay(activeReport.weekEnd)}
@@ -908,10 +917,10 @@ export function ParentWeeklyReportView({
                 <span>本周出勤节奏</span>
               </IndexCardTitle>
             </IndexCardHeader>
-            <IndexCardContent className="font-hand text-3xl font-bold text-ink">
+            <IndexCardContent className="ll-num font-hand text-3xl font-bold tabular-nums text-ink">
               {attendancePct}%
             </IndexCardContent>
-            <IndexCardFooter className="text-xs text-ink-muted">
+            <IndexCardFooter className="ll-num text-xs tabular-nums text-ink-muted">
               准时 {m.presentCount} · 请假 {m.excusedCount}
             </IndexCardFooter>
           </IndexCard>
@@ -923,10 +932,10 @@ export function ParentWeeklyReportView({
                 <span>作业完成度</span>
               </IndexCardTitle>
             </IndexCardHeader>
-            <IndexCardContent className="font-hand text-3xl font-bold text-ink">
+            <IndexCardContent className="ll-num font-hand text-3xl font-bold tabular-nums text-ink">
               {completionPct}%
             </IndexCardContent>
-            <IndexCardFooter className="text-xs text-ink-muted">
+            <IndexCardFooter className="ll-num text-xs tabular-nums text-ink-muted">
               已完成 {m.completedAssignments}/{m.totalAssignments} 份
             </IndexCardFooter>
           </IndexCard>
@@ -938,10 +947,10 @@ export function ParentWeeklyReportView({
                 <span>错题巩固率</span>
               </IndexCardTitle>
             </IndexCardHeader>
-            <IndexCardContent className="font-hand text-3xl font-bold text-ink">
+            <IndexCardContent className="ll-num font-hand text-3xl font-bold tabular-nums text-ink">
               {mistakePct}%
             </IndexCardContent>
-            <IndexCardFooter className="text-xs text-ink-muted">
+            <IndexCardFooter className="ll-num text-xs tabular-nums text-ink-muted">
               已掌握 {m.masteredMistakes} · 复习中 {m.reviewingMistakes}
             </IndexCardFooter>
           </IndexCard>
@@ -953,10 +962,10 @@ export function ParentWeeklyReportView({
                 <span>本周亮点记录</span>
               </IndexCardTitle>
             </IndexCardHeader>
-            <IndexCardContent className="font-hand text-3xl font-bold text-ink">
+            <IndexCardContent className="ll-num font-hand text-3xl font-bold tabular-nums text-ink">
               {activeReport.highlights.length} 条
             </IndexCardContent>
-            <IndexCardFooter className="text-xs text-ink-muted">
+            <IndexCardFooter className="ll-num text-xs tabular-nums text-ink-muted">
               习惯建议 {activeReport.studyHabits.length} 条
             </IndexCardFooter>
           </IndexCard>
@@ -988,6 +997,7 @@ export function ParentWeeklyReportView({
                     data-testid="weekly-report-trend-empty"
                   >
                     <Empty>
+                      <EmptyMedia doodle="sun" size={68} seed="parent-report-trend-empty-doodle" />
                       <EmptyHeader>
                         <EmptyTitle>等待更多周次形成成长趋势</EmptyTitle>
                         <EmptyDescription>

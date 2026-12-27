@@ -239,6 +239,113 @@
   background: linear-gradient(to bottom, transparent, var(--ll-paper));
 }
 
+/* Native mask-image edge fade cues for ScrollCueContainer (zero native scrollbars, preserves sticky & focus) */
+.ll-scroll-cue-viewport {
+  --ll-mask-left: 0px;
+  --ll-mask-right: 0px;
+  --ll-mask-top: 0px;
+  --ll-mask-bottom: 0px;
+}
+
+.ll-scroll-cue-viewport[data-can-scroll-left="true"] {
+  --ll-mask-left: var(--ll-scroll-fade, 24px);
+}
+
+.ll-scroll-cue-viewport[data-can-scroll-right="true"] {
+  --ll-mask-right: var(--ll-scroll-fade, 24px);
+}
+
+.ll-scroll-cue-viewport[data-can-scroll-top="true"] {
+  --ll-mask-top: var(--ll-scroll-fade, 24px);
+}
+
+.ll-scroll-cue-viewport[data-can-scroll-bottom="true"] {
+  --ll-mask-bottom: var(--ll-scroll-fade, 24px);
+}
+
+.ll-scroll-cue-viewport[data-has-x-mask="true"][data-has-y-mask="false"] {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    #000 var(--ll-mask-left),
+    #000 calc(100% - var(--ll-mask-right)),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    #000 var(--ll-mask-left),
+    #000 calc(100% - var(--ll-mask-right)),
+    transparent 100%
+  );
+}
+
+.ll-scroll-cue-viewport[data-has-x-mask="false"][data-has-y-mask="true"] {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    #000 var(--ll-mask-top),
+    #000 calc(100% - var(--ll-mask-bottom)),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    #000 var(--ll-mask-top),
+    #000 calc(100% - var(--ll-mask-bottom)),
+    transparent 100%
+  );
+}
+
+.ll-scroll-cue-viewport[data-has-x-mask="true"][data-has-y-mask="true"] {
+  -webkit-mask-image:
+    linear-gradient(
+      to right,
+      transparent 0,
+      #000 var(--ll-mask-left),
+      #000 calc(100% - var(--ll-mask-right)),
+      transparent 100%
+    ),
+    linear-gradient(
+      to bottom,
+      transparent 0,
+      #000 var(--ll-mask-top),
+      #000 calc(100% - var(--ll-mask-bottom)),
+      transparent 100%
+    );
+  -webkit-mask-composite: source-in;
+  mask-image:
+    linear-gradient(
+      to right,
+      transparent 0,
+      #000 var(--ll-mask-left),
+      #000 calc(100% - var(--ll-mask-right)),
+      transparent 100%
+    ),
+    linear-gradient(
+      to bottom,
+      transparent 0,
+      #000 var(--ll-mask-top),
+      #000 calc(100% - var(--ll-mask-bottom)),
+      transparent 100%
+    );
+  mask-composite: intersect;
+}
+
+.ll-scroll-cue-hint {
+  transition: opacity 180ms ease-out;
+}
+
+[data-motion="reduced"] .ll-scroll-cue-hint {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ll-scroll-cue-hint {
+    transition: none;
+  }
+}
+
 /* Dedicated white paper surface exclusively for PDF textbook page rendering */
 .pdf-page-surface {
   background-color: #ffffff;

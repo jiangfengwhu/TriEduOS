@@ -35,7 +35,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import {
   IndexCard,
   IndexCardContent,
@@ -44,6 +44,7 @@ import {
 } from "@/components/ui/index-card";
 import { Input } from "@/components/ui/input";
 import { Paper } from "@/components/ui/paper";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import { Separator } from "@/components/ui/separator";
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
@@ -622,12 +623,17 @@ export function TeacherGradebookView({
         ) : !gradebook || gradebook.students.length === 0 ? (
           <Empty seed="gradebook-empty">
             <EmptyHeader>
+              <EmptyMedia doodle="book" size={56} />
               <EmptyTitle>成绩册暂无学生记录</EmptyTitle>
               <EmptyDescription>在班级花名册添加学生并发布作业后，成绩矩阵会自动铺开。</EmptyDescription>
             </EmptyHeader>
           </Empty>
         ) : (
-          <div className="overflow-x-auto">
+          <ScrollCueContainer
+            direction="horizontal"
+            showHorizontalHint
+            hintLabel="左右滑动查看全部作业列"
+          >
             <Table data-testid="teacher-gradebook-table">
               <TableHeader>
                 <TableRow>
@@ -700,8 +706,9 @@ export function TeacherGradebookView({
                               />
                             ) : (
                               <div className="inline-flex items-center justify-center gap-0.5">
-                                <button
+                                <Button
                                   type="button"
+                                  variant="ghost"
                                   aria-busy={isSaving}
                                   onClick={() => {
                                     skipBlurCommitRef.current = false;
@@ -716,7 +723,7 @@ export function TeacherGradebookView({
                                             : "",
                                     });
                                   }}
-                                  className={`inline-flex min-w-12 items-center justify-center gap-1 rounded-sm px-2 py-1 text-sm hover:bg-paper-shade ${
+                                  className={`h-auto min-w-12 justify-center gap-1 rounded-sm px-2 py-1 font-sans text-sm font-normal hover:bg-paper-shade ${
                                     isSaving ? "opacity-80" : ""
                                   }`}
                                 >
@@ -738,20 +745,22 @@ export function TeacherGradebookView({
                                       aria-label="单元格保存中"
                                     />
                                   ) : null}
-                                </button>
+                                </Button>
                                 {onOpenGradingCell ? (
-                                  <button
+                                  <Button
                                     type="button"
+                                    variant="ghost"
+                                    size="icon-sm"
                                     title="查看并红笔批改该生答卷"
                                     aria-label={`查看 ${stu.displayName} 的《${asg.titleZh}》批改卷面`}
                                     data-testid={`gradebook-open-paper-${stu.studentId}-${asg.id}`}
                                     onClick={() =>
                                       onOpenGradingCell(asg.id, stu.studentId, activeClass?.id)
                                     }
-                                    className="rounded-sm p-1 text-ink-muted hover:bg-paper-shade hover:text-red"
+                                    className="size-7 rounded-sm p-1 text-ink-muted hover:bg-paper-shade hover:text-red"
                                   >
                                     <FilePenLine className="size-3.5" />
-                                  </button>
+                                  </Button>
                                 ) : null}
                               </div>
                             )}
@@ -766,7 +775,7 @@ export function TeacherGradebookView({
                 })}
               </TableBody>
             </Table>
-          </div>
+          </ScrollCueContainer>
         )}
       </Paper>
 

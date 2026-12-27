@@ -1,0 +1,1096 @@
+import { useCallback, useEffect, useMemo, useState, type ChangeEvent } from "react";
+import {
+  AlertTriangle,
+  Building2,
+  CheckCircle2,
+  Copy,
+  Download,
+  FileSpreadsheet,
+  Link2,
+  Mail,
+  RefreshCw,
+  Search,
+  Shield,
+  ShieldOff,
+  Upload,
+  UserMinus,
+  UserPlus,
+  Users,
+  XCircle,
+} from "lucide-react";
+import {
+  batchImportTeachersCsv,
+  buildTeacherImportCsvTemplate,
+  getLocalizedErrorInfo,
+  getTeacherHandoverPreview,
+  listAdminStaff,
+  offboardTeacher,
+  provisionTeacher,
+  reissueTeacherInvite,
+  revokeTeacherInvite,
+  updateStaffRole,
+  type BatchImportTeachersResult,
+  type InviteDeliveryInfo,
+  type StaffMemberSummary,
+  type StaffStatus,
+  type TeacherHandoverPreview,
+} from "@/api";
+import { useI18n } from "@/core";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import {
+  IndexCard,
+  IndexCardContent,
+  IndexCardHeader,
+  IndexCardTitle,
+} from "@/components/ui/index-card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Paper } from "@/components/ui/paper";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Separator } from "@/components/ui/separator";
+import { toast } from "@/components/ui/sonner";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { Textarea } from "@/components/ui/textarea";
+
+export interface SchoolStaffManagementPanelProps {
+  currentUserId: string;
+  guardWrite: (actionLabel: string) => boolean;
+}
+
+function renderStatusBadge(status: StaffStatus, t: ReturnType<typeof useI18n>["t"]) {
+  switch (status) {
+    case "active":
+      return <Badge variant="secondary">{t.staffOnboarding.statusActive}</Badge>;
+    case "unclaimed":
+      return <Badge variant="outline">{t.staffOnboarding.statusUnclaimed}</Badge>;
+    case "suspended":
+      return <Badge variant="destructive">{t.staffOnboarding.statusSuspended}</Badge>;
+    case "inactive":
+    default:
+      return <Badge variant="outline">{t.staffOnboarding.statusInactive}</Badge>;
+  }
+}
+
+export function SchoolStaffManagementPanel({
+  currentUserId,
+  guardWrite,
+}: SchoolStaffManagementPanelProps) {
+  const { t, locale } = useI18n();
+  const [staff, setStaff] = useState<StaffMemberSummary[]>([]);
+  const [mailConfigured, setMailConfigured] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<StaffStatus | "all">("all");
+  const [busyActionId, setBusyActionId] = useState<string | null>(null);
+
+  // Single teacher provision dialog state
+  const [provisionOpen, setProvisionOpen] = useState(false);
+  const [provName, setProvName] = useState("");
+  const [provNameEn, setProvNameEn] = useState("");
+  const [provEmail, setProvEmail] = useState("");
+  const [provEmployeeNo, setProvEmployeeNo] = useState("");
+  const [provPhone, setProvPhone] = useState("");
+  const [provSubjects, setProvSubjects] = useState("");
+  const [provSubmitting, setProvSubmitting] = useState(false);
+  const [lastIssuedInvite, setLastIssuedInvite] = useState<{
+    displayName: string;
+    email: string;
+    invite: InviteDeliveryInfo;
+  } | null>(null);
+
+  // CSV batch import dialog state
+  const [csvOpen, setCsvOpen] = useState(false);
+  const [csvText, setCsvText] = useState("");
+  const [csvBusy, setCsvBusy] = useState(false);
+  const [csvResult, setCsvResult] = useState<BatchImportTeachersResult | null>(null);
+
+  // Offboard & handover dialog state
+  const [offboardTarget, setOffboardTarget] = useState<StaffMemberSummary | null>(null);
+  const [handoverPreview, setHandoverPreview] = useState<TeacherHandoverPreview | null>(null);
+  const [handoverLoading, setHandoverLoading] = useState(false);
+  const [offboardStatus, setOffboardStatus] = useState<"inactive" | "suspended">("inactive");
+  const [offboardSuccessorId, setOffboardSuccessorId] = useState<string>("");
+  const [offboardReason, setOffboardReason] = useState("");
+  const [offboardSubmitting, setOffboardSubmitting] = useState(false);
+
+  const loadStaff = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await listAdminStaff({
+        q: searchQuery.trim() || undefined,
+        status: statusFilter,
+        limit: 200,
+      });
+      setStaff(res.staff ?? []);
+      setMailConfigured(Boolean(res.mailConfigured));
+    } catch (err) {
+      const info = getLocalizedErrorInfo(err, t, "加载教职工列表失败");
+      toast.error(info.message);
+    } finally {
+      setLoading(false);
+    }
+  }, [searchQuery, statusFilter, t]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void loadStaff();
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [loadStaff]);
+
+  const counts = useMemo(() => {
+    let active = 0;
+    let unclaimed = 0;
+    let deactivated = 0;
+    for (const m of staff) {
+      if (m.status === "active") active++;
+      else if (m.status === "unclaimed") unclaimed++;
+      else deactivated++;
+    }
+    return { total: staff.length, active, unclaimed, deactivated };
+  }, [staff]);
+
+  const activeSuccessorCandidates = useMemo(() => {
+    if (!offboardTarget) return [];
+    return staff.filter((m) => m.status === "active" && m.id !== offboardTarget.id);
+  }, [offboardTarget, staff]);
+
+  async function copyToClipboard(text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast.success(t.staffOnboarding.copiedLinkToast);
+    } catch {
+      toast.error("复制失败，请手动选中链接复制。");
+    }
+  }
+
+  function handleDownloadTemplate() {
+    const content = buildTeacherImportCsvTemplate();
+    const blob = new Blob([content], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "trieduos-teachers-template.csv";
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }
+
+  function handleCsvFileUpload(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        setCsvText(reader.result);
+        setCsvResult(null);
+      }
+    };
+    reader.readAsText(file, "utf-8");
+    event.target.value = "";
+  }
+
+  async function handleProvisionSubmit() {
+    if (!guardWrite("开通教师账号")) return;
+    if (!provName.trim() || !provEmail.trim()) {
+      toast.error("请填写教师姓名与有效电子邮箱。");
+      return;
+    }
+    setProvSubmitting(true);
+    try {
+      const subjects = provSubjects
+        .split(/[,，、;；]/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const res = await provisionTeacher({
+        displayName: provName.trim(),
+        displayNameEn: provNameEn.trim() || undefined,
+        email: provEmail.trim(),
+        employeeNo: provEmployeeNo.trim() || undefined,
+        phone: provPhone.trim() || undefined,
+        subjects,
+        preferredLocale: locale === "en" ? "en" : "zh-CN",
+      });
+      setLastIssuedInvite({
+        displayName: res.staff.displayName,
+        email: res.staff.email,
+        invite: res.invite,
+      });
+      setProvName("");
+      setProvNameEn("");
+      setProvEmail("");
+      setProvEmployeeNo("");
+      setProvPhone("");
+      setProvSubjects("");
+      toast.success(
+        res.invite.mailSent
+          ? `已开通 ${res.staff.displayName} 并发送激活邮件。`
+          : `已开通 ${res.staff.displayName}，请复制下方一次性激活链接发送给教师。`,
+      );
+      void loadStaff();
+    } catch (err) {
+      const info = getLocalizedErrorInfo(err, t, "开通教师账号失败");
+      toast.error(info.message);
+    } finally {
+      setProvSubmitting(false);
+    }
+  }
+
+  async function handleCsvImport(dryRun: boolean) {
+    if (!dryRun && !guardWrite("批量导入教师")) return;
+    if (!csvText.trim()) {
+      toast.error("请先上传 CSV 文件或粘贴 CSV 内容。");
+      return;
+    }
+    setCsvBusy(true);
+    try {
+      const res = await batchImportTeachersCsv({ csvText, dryRun });
+      setCsvResult(res);
+      if (dryRun) {
+        toast.success(`预校验完成：可导入 ${res.validCount} 条，重复 ${res.duplicateCount} 条，异常 ${res.invalidCount} 条。`);
+      } else {
+        toast.success(`批量导入完成：成功开通 ${res.createdCount} 名教师。`);
+        void loadStaff();
+      }
+    } catch (err) {
+      const info = getLocalizedErrorInfo(err, t, "CSV 导入校验失败");
+      toast.error(info.message);
+    } finally {
+      setCsvBusy(false);
+    }
+  }
+
+  async function handleReissueInvite(member: StaffMemberSummary) {
+    if (!guardWrite("重发激活链接")) return;
+    setBusyActionId(`reissue:${member.id}`);
+    try {
+      const res = await reissueTeacherInvite(member.id);
+      setLastIssuedInvite({
+        displayName: res.staff.displayName,
+        email: res.staff.email,
+        invite: res.invite,
+      });
+      toast.success(
+        res.invite.mailSent
+          ? `已向 ${res.staff.email} 重新发送激活邮件。`
+          : `已重新生成 ${res.staff.displayName} 的一次性激活链接。`,
+      );
+      void loadStaff();
+    } catch (err) {
+      toast.error(getLocalizedErrorInfo(err, t, "重发激活邀请失败").message);
+    } finally {
+      setBusyActionId(null);
+    }
+  }
+
+  async function handleRevokeInvite(member: StaffMemberSummary) {
+    if (!guardWrite("撤销激活邀请")) return;
+    setBusyActionId(`revoke:${member.id}`);
+    try {
+      await revokeTeacherInvite(member.id);
+      toast.success(`已撤销 ${member.displayName} 的待激活链接。`);
+      void loadStaff();
+    } catch (err) {
+      toast.error(getLocalizedErrorInfo(err, t, "撤销激活邀请失败").message);
+    } finally {
+      setBusyActionId(null);
+    }
+  }
+
+  async function handleToggleAdminRole(member: StaffMemberSummary) {
+    if (!guardWrite("变更管理员权限")) return;
+    const nextRole = member.role === "admin" ? "teacher" : "admin";
+    setBusyActionId(`role:${member.id}`);
+    try {
+      await updateStaffRole(member.id, nextRole);
+      toast.success(
+        nextRole === "admin"
+          ? `已授予 ${member.displayName} 学校管理员权限。`
+          : `已收回 ${member.displayName} 的学校管理员权限。`,
+      );
+      void loadStaff();
+    } catch (err) {
+      toast.error(getLocalizedErrorInfo(err, t, "角色变更失败").message);
+    } finally {
+      setBusyActionId(null);
+    }
+  }
+
+  async function openOffboardDialog(member: StaffMemberSummary) {
+    setOffboardTarget(member);
+    setOffboardStatus("inactive");
+    setOffboardSuccessorId("");
+    setOffboardReason("");
+    setHandoverPreview(null);
+    setHandoverLoading(true);
+    try {
+      const preview = await getTeacherHandoverPreview(member.id);
+      setHandoverPreview(preview);
+    } catch (err) {
+      toast.error(getLocalizedErrorInfo(err, t, "加载班级与课程交接清单失败").message);
+    } finally {
+      setHandoverLoading(false);
+    }
+  }
+
+  async function handleConfirmOffboard() {
+    if (!offboardTarget) return;
+    if (!guardWrite("离职停用与班级交接")) return;
+    if (handoverPreview?.requiresSuccessor && !offboardSuccessorId) {
+      toast.error(t.staffOnboarding.offboardSuccessorRequiredWarning);
+      return;
+    }
+    setOffboardSubmitting(true);
+    try {
+      const res = await offboardTeacher(offboardTarget.id, {
+        status: offboardStatus,
+        successorId: offboardSuccessorId || undefined,
+        reason: offboardReason.trim() || undefined,
+      });
+      toast.success(
+        `已完成停用与交接：吊销 ${res.revokedSessions} 个会话，移交 ${res.transferredHomeroomClasses} 个班主任班级与 ${res.transferredCourses} 门课程。`,
+      );
+      setOffboardTarget(null);
+      setHandoverPreview(null);
+      void loadStaff();
+    } catch (err) {
+      toast.error(getLocalizedErrorInfo(err, t, "离职停用与交接失败").message);
+    } finally {
+      setOffboardSubmitting(false);
+    }
+  }
+
+  return (
+    <div className="space-y-5" data-testid="school-staff-management-panel">
+      {/* KPI Summary Cards */}
+      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <IndexCard seed="staff-kpi-total" hole>
+          <IndexCardHeader>
+            <IndexCardTitle className="text-xs text-ink-muted">{t.staffOnboarding.kpiTotal}</IndexCardTitle>
+          </IndexCardHeader>
+          <IndexCardContent className="font-hand text-3xl font-bold tabular-nums text-ink">
+            {counts.total}
+          </IndexCardContent>
+        </IndexCard>
+        <IndexCard seed="staff-kpi-active" hole>
+          <IndexCardHeader>
+            <IndexCardTitle className="text-xs text-ink-muted">{t.staffOnboarding.kpiActive}</IndexCardTitle>
+          </IndexCardHeader>
+          <IndexCardContent className="font-hand text-3xl font-bold tabular-nums text-ink">
+            {counts.active}
+          </IndexCardContent>
+        </IndexCard>
+        <IndexCard seed="staff-kpi-unclaimed" hole>
+          <IndexCardHeader>
+            <IndexCardTitle className="text-xs text-ink-muted">{t.staffOnboarding.kpiUnclaimed}</IndexCardTitle>
+          </IndexCardHeader>
+          <IndexCardContent className="font-hand text-3xl font-bold tabular-nums text-ink-you">
+            {counts.unclaimed}
+          </IndexCardContent>
+        </IndexCard>
+        <IndexCard seed="staff-kpi-offboarded" hole>
+          <IndexCardHeader>
+            <IndexCardTitle className="text-xs text-ink-muted">{t.staffOnboarding.kpiDeactivated}</IndexCardTitle>
+          </IndexCardHeader>
+          <IndexCardContent className="font-hand text-3xl font-bold tabular-nums text-ink-muted">
+            {counts.deactivated}
+          </IndexCardContent>
+        </IndexCard>
+      </div>
+
+      {/* Latest Issued Activation Link Banner */}
+      {lastIssuedInvite?.invite.activationUrl ? (
+        <Alert data-testid="staff-issued-activation-banner">
+          <Link2 className="size-4" />
+          <AlertTitle>
+            一次性激活链接已签发 · {lastIssuedInvite.displayName}（{lastIssuedInvite.email}）
+          </AlertTitle>
+          <AlertDescription className="mt-2 space-y-2">
+            <p className="text-xs text-ink-muted">
+              {lastIssuedInvite.invite.mailSent
+                ? "系统已同步发送激活邮件；您也可以直接复制下方链接转发给教师（有效期 72 小时，仅限单次激活）。"
+                : lastIssuedInvite.invite.mailWarning ||
+                  "当前未配置邮件服务，请复制下方一次性激活链接发送给教师（有效期 72 小时，仅限单次激活）。"}
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <Input
+                readOnly
+                value={lastIssuedInvite.invite.activationUrl}
+                className="flex-1 font-mono text-xs"
+                data-testid="staff-issued-activation-url"
+              />
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => void copyToClipboard(lastIssuedInvite.invite.activationUrl!)}
+              >
+                <Copy className="size-3.5" />
+                <span>{t.staffOnboarding.copyLinkBtn}</span>
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => setLastIssuedInvite(null)}
+              >
+                关闭
+              </Button>
+            </div>
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
+      {/* Main Directory Paper */}
+      <Paper stock="ledger" rules="ledger" seed="staff-directory-paper" className="p-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="flex items-center gap-1.5 font-hand text-xl font-bold text-ink">
+                <Users className="size-5 text-ink-you" />
+                <span>{t.staffOnboarding.panelTitle}</span>
+              </h3>
+              <Badge variant={mailConfigured ? "secondary" : "outline"} className="gap-1">
+                <Mail className="size-3" />
+                <span>
+                  {mailConfigured
+                    ? t.staffOnboarding.mailConfiguredBadge
+                    : t.staffOnboarding.mailUnconfiguredBadge}
+                </span>
+              </Badge>
+            </div>
+            <p className="mt-1 text-xs text-ink-muted">{t.staffOnboarding.panelSubtitle}</p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              data-testid="staff-open-provision-btn"
+              onClick={() => setProvisionOpen(true)}
+            >
+              <UserPlus className="size-4" />
+              <span>{t.staffOnboarding.provisionSingleBtn}</span>
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-testid="staff-open-csv-btn"
+              onClick={() => {
+                setCsvResult(null);
+                setCsvOpen(true);
+              }}
+            >
+              <FileSpreadsheet className="size-4" />
+              <span>{t.staffOnboarding.batchImportBtn}</span>
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              disabled={loading}
+              onClick={() => void loadStaff()}
+            >
+              <RefreshCw className={`size-4 ${loading ? "animate-spin" : ""}`} />
+            </Button>
+          </div>
+        </div>
+
+        <Separator className="my-4" />
+
+        {/* Search & Status Filter Bar */}
+        <div className="mb-4 flex flex-wrap items-center gap-3">
+          <div className="relative min-w-[220px] flex-1">
+            <Search className="pointer-events-none absolute top-2.5 left-2.5 size-4 text-ink-muted" />
+            <Input
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={t.staffOnboarding.searchPlaceholder}
+              className="pl-8"
+              data-testid="staff-search-input"
+            />
+          </div>
+          <Select
+            value={statusFilter}
+            onValueChange={(v) => setStatusFilter(v as StaffStatus | "all")}
+          >
+            <SelectTrigger className="w-[180px]" data-testid="staff-status-filter">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">{t.staffOnboarding.statusAll}</SelectItem>
+              <SelectItem value="active">{t.staffOnboarding.statusActive}</SelectItem>
+              <SelectItem value="unclaimed">{t.staffOnboarding.statusUnclaimed}</SelectItem>
+              <SelectItem value="inactive">{t.staffOnboarding.statusInactive}</SelectItem>
+              <SelectItem value="suspended">{t.staffOnboarding.statusSuspended}</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+
+        {loading && staff.length === 0 ? (
+          <div className="py-10 text-center text-sm text-ink-muted">正在加载本校教职工花名册...</div>
+        ) : staff.length === 0 ? (
+          <Empty seed="staff-empty">
+            <EmptyHeader>
+              <EmptyTitle>暂无匹配的教职工记录</EmptyTitle>
+              <EmptyDescription>
+                可点击右上角「开通教师账号」或「CSV 批量导入」为本校教师开通账号。
+              </EmptyDescription>
+            </EmptyHeader>
+          </Empty>
+        ) : (
+          <div className="overflow-x-auto">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>教职工 / 邮箱</TableHead>
+                  <TableHead>工号 / 学科</TableHead>
+                  <TableHead>角色</TableHead>
+                  <TableHead>状态</TableHead>
+                  <TableHead>名下班级与课程</TableHead>
+                  <TableHead className="text-right">操作</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {staff.map((member) => {
+                  const isSelf = member.id === currentUserId;
+                  return (
+                    <TableRow key={member.id} data-testid={`staff-row-${member.id}`}>
+                      <TableCell>
+                        <div className="font-hand font-bold text-ink">
+                          {member.displayName}
+                          {isSelf ? (
+                            <span className="ml-1.5 text-xs font-normal text-ink-muted">(当前账号)</span>
+                          ) : null}
+                        </div>
+                        <div className="font-mono text-xs text-ink-muted">{member.email}</div>
+                      </TableCell>
+                      <TableCell className="text-xs">
+                        <div className="font-mono text-ink">{member.employeeNo || "—"}</div>
+                        {member.subjects.length > 0 ? (
+                          <div className="mt-0.5 text-ink-muted">{member.subjects.join(" / ")}</div>
+                        ) : null}
+                      </TableCell>
+                      <TableCell>
+                        <Badge variant={member.role === "admin" ? "default" : "outline"}>
+                          {member.role === "admin" ? "学校管理员" : "任课教师"}
+                        </Badge>
+                      </TableCell>
+                      <TableCell>{renderStatusBadge(member.status, t)}</TableCell>
+                      <TableCell className="text-xs text-ink-muted">
+                        <div>班主任 {member.homeroomClassCount} · 协作 {member.collaboratorClassCount}</div>
+                        <div>任教课程 {member.courseCount}</div>
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <div className="flex flex-wrap items-center justify-end gap-1.5">
+                          {member.status === "unclaimed" ? (
+                            <>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={busyActionId !== null}
+                                onClick={() => void handleReissueInvite(member)}
+                              >
+                                <Link2 className="size-3.5" />
+                                <span>{t.staffOnboarding.reissueInviteBtn}</span>
+                              </Button>
+                              {member.hasPendingInvite ? (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="ghost"
+                                  disabled={busyActionId !== null}
+                                  onClick={() => void handleRevokeInvite(member)}
+                                >
+                                  <XCircle className="size-3.5" />
+                                  <span>{t.staffOnboarding.revokeInviteBtn}</span>
+                                </Button>
+                              ) : null}
+                            </>
+                          ) : null}
+
+                          {member.status === "active" ? (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={busyActionId !== null}
+                              onClick={() => void handleToggleAdminRole(member)}
+                            >
+                              {member.role === "admin" ? (
+                                <>
+                                  <ShieldOff className="size-3.5" />
+                                  <span>{t.staffOnboarding.revokeAdminBtn}</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Shield className="size-3.5" />
+                                  <span>{t.staffOnboarding.grantAdminBtn}</span>
+                                </>
+                              )}
+                            </Button>
+                          ) : null}
+
+                          {member.status === "active" || member.status === "unclaimed" ? (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              className="text-red"
+                              disabled={busyActionId !== null}
+                              data-testid={`staff-offboard-btn-${member.id}`}
+                              onClick={() => void openOffboardDialog(member)}
+                            >
+                              <UserMinus className="size-3.5" />
+                              <span>{t.staffOnboarding.offboardBtn}</span>
+                            </Button>
+                          ) : null}
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          </div>
+        )}
+      </Paper>
+
+      {/* Single Teacher Provisioning Dialog */}
+      <Dialog open={provisionOpen} onOpenChange={setProvisionOpen}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 font-hand text-xl">
+              <UserPlus className="size-5 text-ink-you" />
+              <span>{t.staffOnboarding.provisionSingleBtn}</span>
+            </DialogTitle>
+            <DialogDescription>
+              创建待激活（unclaimed）教师档案并签发 72 小时一次性激活令牌。
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="grid gap-3 py-2">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="grid gap-1.5">
+                <Label htmlFor="prov-name">教师姓名 *</Label>
+                <Input
+                  id="prov-name"
+                  value={provName}
+                  onChange={(e) => setProvName(e.target.value)}
+                  placeholder="例如：张敏"
+                  data-testid="provision-teacher-name"
+                />
+              </div>
+              <div className="grid gap-1.5">
+                <Label htmlFor="prov-name-en">英文名（选填）</Label>
+                <Input
+                  id="prov-name-en"
+                  value={provNameEn}
+                  onChange={(e) => setProvNameEn(e.target.value)}
+                  placeholder="Min Zhang"
+                />
+              </div>
+            </div>
+            <div className="grid gap-1.5">
+              <Label htmlFor="prov-email">电子邮箱 *</Label>
+              <Input
+                id="prov-email"
+                type="email"
+                value={provEmail}
+                onChange={(e) => setProvEmail(e.target.value)}
+                placeholder="teacher@school.edu.cn"
+                data-testid="provision-teacher-email"
+              />
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="grid gap-1.5">
+                <Label htmlFor="prov-emp">工号（选填）</Label>
+                <Input
+                  id="prov-emp"
+                  value={provEmployeeNo}
+                  onChange={(e) => setProvEmployeeNo(e.target.value)}
+                  placeholder="T2026001"
+                />
+              </div>
+              <div className="grid gap-1.5">
+                <Label htmlFor="prov-phone">手机号（选填）</Label>
+                <Input
+                  id="prov-phone"
+                  value={provPhone}
+                  onChange={(e) => setProvPhone(e.target.value)}
+                  placeholder="13800138000"
+                />
+              </div>
+            </div>
+            <div className="grid gap-1.5">
+              <Label htmlFor="prov-subjects">任教学科（用逗号分隔，选填）</Label>
+              <Input
+                id="prov-subjects"
+                value={provSubjects}
+                onChange={(e) => setProvSubjects(e.target.value)}
+                placeholder="数学, 物理"
+              />
+            </div>
+          </div>
+
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setProvisionOpen(false)}>
+              取消
+            </Button>
+            <Button
+              type="button"
+              disabled={provSubmitting}
+              data-testid="provision-teacher-submit"
+              onClick={() => void handleProvisionSubmit()}
+            >
+              {provSubmitting ? "开通中..." : "确认开通并生成激活链接"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* CSV Batch Import Dialog */}
+      <Dialog open={csvOpen} onOpenChange={setCsvOpen}>
+        <DialogContent className="max-h-[88vh] overflow-y-auto sm:max-w-3xl">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 font-hand text-xl">
+              <FileSpreadsheet className="size-5 text-ink-you" />
+              <span>{t.staffOnboarding.batchImportBtn}</span>
+            </DialogTitle>
+            <DialogDescription>
+              下载标准 CSV 模板填写教师姓名、邮箱、工号与学科，支持先预校验再批量开通。
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4 py-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Button type="button" size="sm" variant="outline" onClick={handleDownloadTemplate}>
+                <Download className="size-3.5" />
+                <span>{t.staffOnboarding.downloadTemplateBtn}</span>
+              </Button>
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-line-soft px-3 py-1.5 text-xs font-medium text-ink hover:bg-paper-shade">
+                <Upload className="size-3.5" />
+                <span>选择 CSV 文件</span>
+                <input
+                  type="file"
+                  accept=".csv,text/csv"
+                  className="hidden"
+                  onChange={handleCsvFileUpload}
+                />
+              </label>
+            </div>
+
+            <div className="grid gap-1.5">
+              <Label htmlFor="csv-textarea">CSV 内容（首行为表头：姓名,邮箱,工号,任教学科）</Label>
+              <Textarea
+                id="csv-textarea"
+                rows={6}
+                className="font-mono text-xs"
+                value={csvText}
+                onChange={(e) => {
+                  setCsvText(e.target.value);
+                  setCsvResult(null);
+                }}
+                placeholder={"姓名,邮箱,工号,任教学科\n张敏,zhang.min@school.edu.cn,T2026001,数学;物理"}
+                data-testid="csv-import-textarea"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={csvBusy || !csvText.trim()}
+                data-testid="csv-import-dryrun-btn"
+                onClick={() => void handleCsvImport(true)}
+              >
+                {csvBusy ? "校验中..." : "逐行预校验"}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                disabled={csvBusy || !csvText.trim()}
+                data-testid="csv-import-commit-btn"
+                onClick={() => void handleCsvImport(false)}
+              >
+                {csvBusy ? "导入中..." : "确认批量开通"}
+              </Button>
+            </div>
+
+            {csvResult ? (
+              <div className="space-y-3 rounded-sm border border-line-soft bg-paper-shade/40 p-3.5">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <Badge variant="secondary">总行数：{csvResult.totalRows}</Badge>
+                  <Badge variant="secondary">
+                    {csvResult.dryRun ? `可导入：${csvResult.validCount}` : `已开通：${csvResult.createdCount}`}
+                  </Badge>
+                  <Badge variant="outline">重复：{csvResult.duplicateCount}</Badge>
+                  <Badge variant={csvResult.invalidCount > 0 ? "destructive" : "outline"}>
+                    异常：{csvResult.invalidCount}
+                  </Badge>
+                </div>
+
+                <div className="max-h-64 overflow-y-auto">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>行号</TableHead>
+                        <TableHead>姓名</TableHead>
+                        <TableHead>邮箱</TableHead>
+                        <TableHead>校验/导入结果</TableHead>
+                        <TableHead className="text-right">激活链接</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {csvResult.rows.map((row) => (
+                        <TableRow key={`${row.rowNumber}-${row.email}`}>
+                          <TableCell className="font-mono text-xs">{row.rowNumber}</TableCell>
+                          <TableCell className="text-xs font-medium">{row.displayName || "—"}</TableCell>
+                          <TableCell className="font-mono text-xs">{row.email || "—"}</TableCell>
+                          <TableCell className="text-xs">
+                            {row.status === "created" ? (
+                              <span className="inline-flex items-center gap-1 text-emerald-700">
+                                <CheckCircle2 className="size-3.5" />
+                                {row.mailSent ? "已开通并发送邮件" : "已开通待激活"}
+                              </span>
+                            ) : row.status === "valid" ? (
+                              <span className="text-emerald-700">校验通过（可导入）</span>
+                            ) : row.status === "duplicate" ? (
+                              <span className="text-amber-700">重复跳过（{row.reason}）</span>
+                            ) : (
+                              <span className="text-red">格式异常（{row.reason}）</span>
+                            )}
+                          </TableCell>
+                          <TableCell className="text-right">
+                            {row.activationUrl ? (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => void copyToClipboard(row.activationUrl!)}
+                              >
+                                <Copy className="size-3.5" />
+                                <span>复制</span>
+                              </Button>
+                            ) : (
+                              <span className="text-xs text-ink-muted">—</span>
+                            )}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              </div>
+            ) : null}
+          </div>
+
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setCsvOpen(false)}>
+              关闭
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Offboard & Class/Course Handover Dialog */}
+      <Dialog
+        open={Boolean(offboardTarget)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setOffboardTarget(null);
+            setHandoverPreview(null);
+          }
+        }}
+      >
+        <DialogContent className="max-h-[88vh] overflow-y-auto sm:max-w-xl">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 font-hand text-xl">
+              <Building2 className="size-5 text-red" />
+              <span>{t.staffOnboarding.offboardTitle}</span>
+            </DialogTitle>
+            <DialogDescription>{t.staffOnboarding.offboardDesc}</DialogDescription>
+          </DialogHeader>
+
+          {offboardTarget ? (
+            <div className="space-y-4 py-2">
+              <div className="rounded-sm border border-line-soft bg-paper-shade/40 p-3 text-xs">
+                <div className="font-hand text-sm font-bold text-ink">
+                  目标教职工：{offboardTarget.displayName}（{offboardTarget.email}）
+                </div>
+                <div className="mt-1 text-ink-muted">
+                  角色：{offboardTarget.role === "admin" ? "学校管理员" : "任课教师"} · 当前状态：{offboardTarget.status}
+                </div>
+              </div>
+
+              {handoverLoading ? (
+                <div className="py-4 text-center text-xs text-ink-muted">
+                  正在盘点该教师名下的班主任班级、协作班级与任教课程...
+                </div>
+              ) : handoverPreview ? (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-3 gap-2 text-center text-xs">
+                    <div className="rounded-sm border border-line-soft p-2">
+                      <div className="text-ink-muted">班主任班级</div>
+                      <div className="mt-0.5 font-hand text-xl font-bold text-ink">
+                        {handoverPreview.homeroomClasses.length}
+                      </div>
+                    </div>
+                    <div className="rounded-sm border border-line-soft p-2">
+                      <div className="text-ink-muted">协作班级</div>
+                      <div className="mt-0.5 font-hand text-xl font-bold text-ink">
+                        {handoverPreview.collaboratorClasses.length}
+                      </div>
+                    </div>
+                    <div className="rounded-sm border border-line-soft p-2">
+                      <div className="text-ink-muted">任教课程</div>
+                      <div className="mt-0.5 font-hand text-xl font-bold text-ink">
+                        {handoverPreview.courses.length}
+                      </div>
+                    </div>
+                  </div>
+
+                  {handoverPreview.requiresSuccessor ? (
+                    <Alert variant="destructive">
+                      <AlertTriangle className="size-4" />
+                      <AlertTitle>需要指定接任教师</AlertTitle>
+                      <AlertDescription>
+                        {t.staffOnboarding.offboardSuccessorRequiredWarning}
+                      </AlertDescription>
+                    </Alert>
+                  ) : null}
+
+                  {handoverPreview.homeroomClasses.length > 0 ? (
+                    <div className="text-xs">
+                      <div className="mb-1 font-medium text-ink">待移交班主任班级：</div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {handoverPreview.homeroomClasses.map((c) => (
+                          <Badge key={c.classId} variant="outline">
+                            {c.className} ({c.academicYear})
+                          </Badge>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {handoverPreview.courses.length > 0 ? (
+                    <div className="text-xs">
+                      <div className="mb-1 font-medium text-ink">待移交任教课程：</div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {handoverPreview.courses.map((crs) => (
+                          <Badge key={crs.courseId} variant="outline">
+                            {crs.nameZh} ({crs.code})
+                          </Badge>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+
+              <div className="grid gap-3">
+                <div className="grid gap-1.5">
+                  <Label>{t.staffOnboarding.offboardStatusLabel}</Label>
+                  <Select
+                    value={offboardStatus}
+                    onValueChange={(v) => setOffboardStatus(v as "inactive" | "suspended")}
+                  >
+                    <SelectTrigger data-testid="offboard-status-select">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="inactive">离职停用 (inactive)</SelectItem>
+                      <SelectItem value="suspended">暂停账号 (suspended)</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                <div className="grid gap-1.5">
+                  <Label>
+                    {t.staffOnboarding.offboardSuccessorLabel}
+                    {handoverPreview?.requiresSuccessor ? " *" : "（选填）"}
+                  </Label>
+                  <Select
+                    value={offboardSuccessorId || "__none__"}
+                    onValueChange={(v) => setOffboardSuccessorId(v === "__none__" ? "" : v)}
+                  >
+                    <SelectTrigger data-testid="offboard-successor-select">
+                      <SelectValue placeholder="选择同校在职接任教师..." />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {!handoverPreview?.requiresSuccessor ? (
+                        <SelectItem value="__none__">不指定接任人（名下无待交接课程/班主任班级）</SelectItem>
+                      ) : null}
+                      {activeSuccessorCandidates.map((cand) => (
+                        <SelectItem key={cand.id} value={cand.id}>
+                          {cand.displayName}（{cand.email}）
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                <div className="grid gap-1.5">
+                  <Label htmlFor="offboard-reason">停用/交接备注（写入安全审计日志，选填）</Label>
+                  <Input
+                    id="offboard-reason"
+                    value={offboardReason}
+                    onChange={(e) => setOffboardReason(e.target.value)}
+                    placeholder="例如：学期末调岗离任"
+                  />
+                </div>
+              </div>
+            </div>
+          ) : null}
+
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setOffboardTarget(null)}>
+              取消
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={
+                offboardSubmitting ||
+                handoverLoading ||
+                Boolean(handoverPreview?.requiresSuccessor && !offboardSuccessorId)
+              }
+              data-testid="offboard-confirm-submit"
+              onClick={() => void handleConfirmOffboard()}
+            >
+              {offboardSubmitting ? "正在执行事务交接..." : t.staffOnboarding.offboardConfirmBtn}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

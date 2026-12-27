@@ -51,10 +51,11 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Paper } from "@/components/ui/paper";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
 import {
@@ -419,7 +420,11 @@ export function ParentTimetableNoticesView({
           />
         </div>
 
-        <div className="overflow-x-auto">
+        <ScrollCueContainer
+          direction="horizontal"
+          showHorizontalHint
+          hintLabel="左右滑动查看完整课表"
+        >
           <Table>
             <TableHeader>
               <TableRow>
@@ -433,18 +438,19 @@ export function ParentTimetableNoticesView({
                       data-date-key={dateKey}
                       data-is-today={isToday ? "true" : "false"}
                     >
-                      <button
+                      <Button
                         type="button"
+                        variant="ghost"
                         data-testid={`timetable-day-leave-${day.key}`}
                         data-leave-date={dateKey}
                         data-leave-slot="full_day"
                         aria-label={`为 ${day.label}（${dateKey}）发起全天请假`}
                         title={`点击为 ${day.label}（${dateKey}）发起全天请假`}
                         onClick={() => openLeaveDialogForDate(dateKey, "full_day")}
-                        className="flex w-full items-center gap-1.5 rounded-sm px-1 py-0.5 text-left transition-colors hover:bg-paper-shade/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring print:pointer-events-none"
+                        className="flex h-auto w-full justify-start gap-1.5 rounded-sm px-1 py-0.5 text-left font-normal transition-colors hover:bg-paper-shade/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring print:pointer-events-none"
                       >
                         <span>{day.label}</span>
-                        <span className="text-xs font-normal text-ink-muted">
+                        <span className="ll-num text-xs font-normal tabular-nums text-ink-muted">
                           {dateKey.slice(5)}
                         </span>
                         {isToday ? (
@@ -452,7 +458,7 @@ export function ParentTimetableNoticesView({
                             今日
                           </Badge>
                         ) : null}
-                      </button>
+                      </Button>
                     </TableHead>
                   );
                 })}
@@ -476,15 +482,16 @@ export function ParentTimetableNoticesView({
                     const durationLabel = inferredDuration === "afternoon" ? "下午" : "上午";
                     return (
                       <TableCell key={day.key} className="min-w-32 align-top">
-                        <button
+                        <Button
                           type="button"
+                          variant="ghost"
                           data-testid={`timetable-slot-leave-${day.key}-${slot.id}`}
                           data-leave-date={dateKey}
                           data-leave-slot={inferredDuration}
                           aria-label={`针对 ${day.label} ${slot.subject}（${durationLabel}）发起请假`}
                           title={`点击针对 ${day.label} ${durationLabel}（${slot.subject}）发起请假`}
                           onClick={() => openLeaveDialogForDate(dateKey, inferredDuration)}
-                          className="block w-full rounded-sm text-left transition-transform hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring print:pointer-events-none"
+                          className="block h-auto w-full rounded-sm p-0 text-left font-normal whitespace-normal transition-transform hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring print:pointer-events-none"
                         >
                           <Paper
                             stock="slip"
@@ -513,7 +520,7 @@ export function ParentTimetableNoticesView({
                                 />
                               ) : null}
                             </div>
-                            <p className="text-xs text-ink-muted">
+                            <p className="ll-num text-xs tabular-nums text-ink-muted">
                               {slot.startTime}-{slot.endTime}
                             </p>
                             <p className="text-xs text-ink-soft">
@@ -521,7 +528,7 @@ export function ParentTimetableNoticesView({
                               {slot.room || "本班"}
                             </p>
                           </Paper>
-                        </button>
+                        </Button>
                       </TableCell>
                     );
                   })}
@@ -529,7 +536,7 @@ export function ParentTimetableNoticesView({
               ))}
             </TableBody>
           </Table>
-        </div>
+        </ScrollCueContainer>
       </Paper>
 
       {/* 请假审批进度（移除重复考勤四宫格，宽幅展示审批状态） */}
@@ -551,6 +558,7 @@ export function ParentTimetableNoticesView({
 
         {leaveRequests.length === 0 ? (
           <Empty>
+            <EmptyMedia doodle="heart" size={72} seed="parent-leave-empty-doodle" />
             <EmptyHeader>
               <EmptyTitle>暂无请假记录</EmptyTitle>
               <EmptyDescription>
@@ -741,21 +749,22 @@ export function ParentTimetableNoticesView({
                   {LEAVE_TYPE_OPTIONS.map((opt) => {
                     const selected = leaveType === opt.value;
                     return (
-                      <button
+                      <Button
                         key={opt.value}
                         type="button"
+                        variant="ghost"
                         role="radio"
                         aria-checked={selected}
                         data-testid={`leave-type-option-${opt.value}`}
                         onClick={() => setLeaveType(opt.value)}
-                        className={`flex-1 rounded-full px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                        className={`h-auto flex-1 rounded-full px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                           selected
                             ? "bg-ink text-paper shadow-xs"
                             : "text-ink-soft hover:text-ink"
                         }`}
                       >
                         {opt.label}
-                      </button>
+                      </Button>
                     );
                   })}
                 </div>
@@ -772,21 +781,22 @@ export function ParentTimetableNoticesView({
                   {LEAVE_DURATION_OPTIONS.map((opt) => {
                     const selected = durationSlot === opt.value;
                     return (
-                      <button
+                      <Button
                         key={opt.value}
                         type="button"
+                        variant="ghost"
                         role="radio"
                         aria-checked={selected}
                         data-testid={`leave-slot-option-${opt.value}`}
                         onClick={() => setDurationSlot(opt.value)}
-                        className={`flex-1 rounded-full px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                        className={`h-auto flex-1 rounded-full px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                           selected
                             ? "bg-ink text-paper shadow-xs"
                             : "text-ink-soft hover:text-ink"
                         }`}
                       >
                         {opt.label}
-                      </button>
+                      </Button>
                     );
                   })}
                 </div>
@@ -840,15 +850,17 @@ export function ParentTimetableNoticesView({
                 aria-label="常用请假事由快捷选项"
               >
                 {LEAVE_REASON_QUICK_CHIPS.map((chip, idx) => (
-                  <button
+                  <Button
                     key={chip}
                     type="button"
+                    variant="ghost"
+                    size="xs"
                     data-testid={`leave-reason-chip-${idx}`}
                     onClick={() => setReason((prev) => applyLeaveReasonChip(prev, chip))}
-                    className="rounded-full border border-line-soft bg-paper-shade/60 px-2.5 py-1 text-xs text-ink-soft transition-colors hover:border-ink-you/60 hover:bg-paper hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className="h-auto rounded-full border border-line-soft bg-paper-shade/60 px-2.5 py-1 text-xs font-normal text-ink-soft transition-colors hover:border-ink-you/60 hover:bg-paper hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     {chip}
-                  </button>
+                  </Button>
                 ))}
               </div>
               <Textarea

@@ -21,6 +21,7 @@ import { useIsSandbox } from "@/core";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Paper } from "@/components/ui/paper";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import { toast } from "@/components/ui/sonner";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -476,20 +477,21 @@ export function LessonInlineEditor({
           ) : (
             <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
               {filteredSlashCommands.map((cmd, idx) => (
-                <button
+                <Button
                   key={cmd.id}
                   type="button"
+                  variant="ghost"
                   data-testid={`${testIdPrefix}-slash-${cmd.id}`}
                   onClick={() => handleTriggerSlashCommand(cmd.id, cmd.labelZh)}
-                  className={`flex flex-col items-start rounded-sm border px-2.5 py-2 text-left ${
+                  className={`h-auto w-full flex-col items-start justify-start gap-0.5 rounded-sm border px-2.5 py-2 text-left font-normal whitespace-normal ${
                     idx === slashHighlightIdx
-                      ? "border-ink-you bg-paper-shade/80"
+                      ? "border-ink-you bg-paper-shade/80 hover:bg-paper-shade/80"
                       : "border-line-soft bg-paper/70 hover:bg-paper-shade/50"
                   }`}
                 >
                   <span className="text-xs font-bold text-ink">/{cmd.labelZh}</span>
                   <span className="text-xs text-ink-muted">{cmd.descriptionZh}</span>
-                </button>
+                </Button>
               ))}
             </div>
           )}
@@ -628,9 +630,13 @@ export function LessonInlineEditor({
             </div>
           </div>
 
-          <div className="max-h-64 overflow-y-auto rounded-sm border border-line-soft bg-paper-shade/40 p-3 text-sm leading-relaxed whitespace-pre-wrap text-ink">
+          <ScrollCueContainer
+            direction="vertical"
+            className="rounded-sm border border-line-soft bg-paper-shade/40"
+            viewportClassName="max-h-64 p-3 text-sm leading-relaxed whitespace-pre-wrap text-ink"
+          >
             {previewText || "正在结合当前课题与学情原位生成教案草稿..."}
-          </div>
+          </ScrollCueContainer>
         </Paper>
       ) : null}
     </div>

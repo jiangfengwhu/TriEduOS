@@ -28,7 +28,7 @@ import {
 } from "@/api";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import {
   IndexCard,
   IndexCardContent,
@@ -37,6 +37,8 @@ import {
   IndexCardTitle,
 } from "@/components/ui/index-card";
 import { Paper } from "@/components/ui/paper";
+import { Reveal } from "@/components/ui/reveal";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import {
   Select,
   SelectContent,
@@ -471,12 +473,13 @@ export function TeacherAgentWorkflowsPanel({
       ) : templates.length === 0 ? (
         <Empty>
           <EmptyHeader>
+            <EmptyMedia doodle="light-bulb" size={56} />
             <EmptyTitle>暂无可用定时工作流模板</EmptyTitle>
             <EmptyDescription>当前角色暂未配置可启用的教学自动化模板。</EmptyDescription>
           </EmptyHeader>
         </Empty>
       ) : (
-        <div className="grid grid-cols-1 gap-4">
+        <Reveal effect="soak" threshold={0.01} className="grid grid-cols-1 gap-4">
           {templates.map((tpl) => {
             const workflow = findWorkflowForTemplate(tpl.templateType);
             const isEnabled = Boolean(workflow?.enabled);
@@ -618,7 +621,7 @@ export function TeacherAgentWorkflowsPanel({
               </IndexCard>
             );
           })}
-        </div>
+        </Reveal>
       )}
     </div>
   );
@@ -645,7 +648,7 @@ export function TeacherAgentWorkflowsSheet({
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
         side="right"
-        className="w-full overflow-y-auto sm:max-w-xl"
+        className="flex w-full flex-col sm:max-w-xl"
         data-testid="teacher-agent-workflows-sheet"
       >
         <SheetHeader className="pb-2">
@@ -654,14 +657,14 @@ export function TeacherAgentWorkflowsSheet({
             一键启停每日作业催交汇总与每周班级薄弱点预警简报，随时查看执行摘要。
           </SheetDescription>
         </SheetHeader>
-        <div className="px-4 pb-6">
+        <ScrollCueContainer direction="vertical" className="flex-1 min-h-0" viewportClassName="h-full px-4 pb-6">
           <TeacherAgentWorkflowsPanel
             classes={classes}
             selectedClassId={selectedClassId}
             onSelectClassId={onSelectClassId}
             onRefreshWorkspace={onRefreshWorkspace}
           />
-        </div>
+        </ScrollCueContainer>
       </SheetContent>
     </Sheet>
   );

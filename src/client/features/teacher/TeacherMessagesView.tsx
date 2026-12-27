@@ -47,7 +47,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -68,6 +68,7 @@ import {
   PromptInputTools,
 } from "@/components/ui/prompt-input";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import { Separator } from "@/components/ui/separator";
 import {
   Sheet,
@@ -395,6 +396,7 @@ export function TeacherMessagesView({
                   {filteredContacts.length === 0 ? (
                     <Empty seed="contacts-empty">
                       <EmptyHeader>
+                        <EmptyMedia doodle="paper-plane" size={56} />
                         <EmptyTitle>暂无联系人</EmptyTitle>
                         <EmptyDescription>家长绑定学生后将自动出现在此活页通讯录。</EmptyDescription>
                       </EmptyHeader>
@@ -406,16 +408,17 @@ export function TeacherMessagesView({
                           activeContact?.parentId === c.parentId &&
                           activeContact?.studentId === c.studentId;
                         return (
-                          <button
+                          <Button
                             key={`${c.studentId}-${c.parentId}`}
                             type="button"
+                            variant="ghost"
                             onClick={() => {
                               setActiveContactSync(c);
                               setMobileShowDetail(true);
                             }}
-                            className={`flex items-start gap-2.5 rounded-sm border p-3 text-left ${
+                            className={`h-auto w-full items-start justify-start gap-2.5 rounded-sm border p-3 text-left font-normal whitespace-normal ${
                               selected
-                                ? "border-ink-you bg-paper-shade/80"
+                                ? "border-ink-you bg-paper-shade/80 hover:bg-paper-shade/80"
                                 : "border-line-soft bg-paper/70 hover:bg-paper-shade/50"
                             }`}
                           >
@@ -447,7 +450,7 @@ export function TeacherMessagesView({
                                 </p>
                               ) : null}
                             </div>
-                          </button>
+                          </Button>
                         );
                       })}
                     </div>
@@ -462,6 +465,7 @@ export function TeacherMessagesView({
                 {!activeContact ? (
                   <Empty seed="letter-select-empty" className="m-auto">
                     <EmptyHeader>
+                      <EmptyMedia doodle="cup" size={56} />
                       <EmptyTitle>选择一位家长开始书信沟通</EmptyTitle>
                       <EmptyDescription>从左侧活页通讯录点选联系人，随时同步学习亮点与关怀。</EmptyDescription>
                     </EmptyHeader>
@@ -516,14 +520,16 @@ export function TeacherMessagesView({
                                             <div className="flex items-center justify-between gap-3 text-xs text-ink-muted">
                                               <span>{formatShortDate(msg.createdAt)}</span>
                                               {isMine && !msg.isRecalled ? (
-                                                <button
+                                                <Button
                                                   type="button"
+                                                  variant="ghost"
+                                                  size="sm"
                                                   onClick={() => void handleRecallMessage(msg.id)}
-                                                  className="inline-flex items-center gap-0.5 hover:text-red"
+                                                  className="h-auto gap-0.5 px-1 py-0 font-sans text-xs font-normal text-ink-muted hover:bg-transparent hover:text-red"
                                                 >
                                                   <Undo2 className="size-3" />
                                                   <span>撤回</span>
-                                                </button>
+                                                </Button>
                                               ) : null}
                                             </div>
                                           </BubbleContent>
@@ -580,6 +586,7 @@ export function TeacherMessagesView({
             {announcements.length === 0 ? (
               <Empty seed="ann-empty">
                 <EmptyHeader>
+                  <EmptyMedia doodle="star" size={56} />
                   <EmptyTitle>暂无班级公告</EmptyTitle>
                   <EmptyDescription>点击右上角「发布班级公告」，支持置顶、家长已读回执与一键催读。</EmptyDescription>
                 </EmptyHeader>
@@ -741,12 +748,12 @@ export function TeacherMessagesView({
 
       {/* 公告已读回执统计 Sheet */}
       <Sheet open={receiptsOpen} onOpenChange={setReceiptsOpen}>
-        <SheetContent side="right" className="w-full overflow-y-auto sm:max-w-md">
+        <SheetContent side="right" className="flex w-full flex-col sm:max-w-md">
           <SheetHeader>
             <SheetTitle>已读回执统计</SheetTitle>
             <SheetDescription>{receiptsTitle}</SheetDescription>
           </SheetHeader>
-          <div className="mt-5 space-y-4">
+          <ScrollCueContainer direction="vertical" className="mt-5 flex-1 min-h-0" viewportClassName="h-full space-y-4">
             {!receiptsData ? (
               <p className="text-sm text-ink-muted">正在加载已读回执明细...</p>
             ) : (
@@ -786,7 +793,7 @@ export function TeacherMessagesView({
                 </div>
               </>
             )}
-          </div>
+          </ScrollCueContainer>
         </SheetContent>
       </Sheet>
 

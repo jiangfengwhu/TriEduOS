@@ -87,6 +87,7 @@ import {
   PromptInputTools,
   type PromptInputActiveTrigger,
 } from "@/components/ui/prompt-input";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
 import { AgentExecutionTrace } from "./AgentExecutionTrace";
@@ -1802,9 +1803,11 @@ export function GlobalPersonalAssistant({
 
       {/* 历史会话列表与逐会话 Markdown 导出菜单 */}
       {historyOpen ? (
-        <div
+        <ScrollCueContainer
+          direction="vertical"
           data-testid="global-assistant-history-panel"
-          className="max-h-56 space-y-2 overflow-y-auto border-b border-line-soft bg-paper-shade/55 px-4 py-2.5"
+          className="border-b border-line-soft bg-paper-shade/55"
+          viewportClassName="max-h-56 space-y-2 px-4 py-2.5"
         >
           <div className="flex items-center justify-between gap-2">
             <span className="font-hand text-xs font-bold text-ink">历史会话</span>
@@ -1836,14 +1839,15 @@ export function GlobalPersonalAssistant({
                         : "border-line-soft bg-paper/70 hover:border-line"
                     }`}
                   >
-                    <button
+                    <Button
                       type="button"
-                      className="min-w-0 flex-1 truncate text-left font-medium text-ink"
+                      variant="ghost"
+                      className="h-auto min-w-0 flex-1 justify-start truncate px-1 py-0.5 text-left font-sans text-xs font-medium text-ink hover:bg-transparent"
                       onClick={() => void loadSessionById(sess.id)}
                       title={sess.title || "未命名会话"}
                     >
                       {sess.title || "未命名会话"}
-                    </button>
+                    </Button>
                     <Button
                       type="button"
                       variant="ghost"
@@ -1862,7 +1866,7 @@ export function GlobalPersonalAssistant({
               })}
             </ul>
           )}
-        </div>
+        </ScrollCueContainer>
       ) : null}
 
       {/* 自动上下文感知胶囊 */}
@@ -1911,7 +1915,11 @@ export function GlobalPersonalAssistant({
       </div>
 
       {/* 主体对话与结果滚动区 */}
-      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-3">
+      <ScrollCueContainer
+        direction="vertical"
+        className="flex min-h-0 flex-1 flex-col"
+        viewportClassName="flex min-h-0 flex-1 flex-col gap-3 px-4 py-3"
+      >
         {isExamLocked ? (
           <div
             role="alert"
@@ -2280,7 +2288,7 @@ export function GlobalPersonalAssistant({
             </div>
           </div>
         ) : null}
-      </div>
+      </ScrollCueContainer>
 
       {/* 底部输入区 */}
       <div className="border-t border-line-soft bg-paper px-3.5 py-3">
@@ -2370,9 +2378,10 @@ export function GlobalPersonalAssistant({
             ) : null}
 
             <div className="mt-1 border-t border-line-soft pt-1">
-              <button
+              <Button
                 type="button"
-                className="flex w-full items-center gap-1.5 rounded-sm px-2.5 py-1.5 text-left text-xs font-medium text-ink-you hover:bg-paper-shade/60"
+                variant="ghost"
+                className="h-auto w-full justify-start gap-1.5 rounded-sm px-2.5 py-1.5 text-left font-sans text-xs font-medium text-ink-you hover:bg-paper-shade/60"
                 data-testid="assistant-slash-manage-btn"
                 onClick={() => {
                   setSlashTrigger(null);
@@ -2383,7 +2392,7 @@ export function GlobalPersonalAssistant({
                 <span>
                   {locale === "en" ? "Manage Instructions & Prompts" : "管理指令与模板"}
                 </span>
-              </button>
+              </Button>
             </div>
           </PromptInputSuggestions>
 

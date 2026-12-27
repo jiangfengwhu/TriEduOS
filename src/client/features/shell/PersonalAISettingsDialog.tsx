@@ -268,36 +268,40 @@ export function PersonalAISettingsDialog({
           role="tablist"
           aria-label="AI 设置页签"
         >
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="xs"
             role="tab"
             aria-selected={activeTab === "quota"}
             data-testid="ai-dialog-tab-quota"
             onClick={() => setActiveTab("quota")}
             className={
               activeTab === "quota"
-                ? "flex flex-1 items-center justify-center gap-1.5 rounded-sm bg-paper px-3 py-1.5 text-xs font-medium text-ink shadow-xs"
-                : "flex flex-1 items-center justify-center gap-1.5 rounded-sm px-3 py-1.5 text-xs text-ink-muted hover:text-ink"
+                ? "flex h-auto flex-1 items-center justify-center gap-1.5 rounded-sm bg-paper px-3 py-1.5 text-xs font-medium text-ink shadow-xs"
+                : "flex h-auto flex-1 items-center justify-center gap-1.5 rounded-sm px-3 py-1.5 text-xs font-normal text-ink-muted hover:text-ink"
             }
           >
             <Sparkles className="size-3.5" />
             <span>配额与模型</span>
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
+            variant="ghost"
+            size="xs"
             role="tab"
             aria-selected={activeTab === "instructions"}
             data-testid="ai-dialog-tab-instructions"
             onClick={() => setActiveTab("instructions")}
             className={
               activeTab === "instructions"
-                ? "flex flex-1 items-center justify-center gap-1.5 rounded-sm bg-paper px-3 py-1.5 text-xs font-medium text-ink shadow-xs"
-                : "flex flex-1 items-center justify-center gap-1.5 rounded-sm px-3 py-1.5 text-xs text-ink-muted hover:text-ink"
+                ? "flex h-auto flex-1 items-center justify-center gap-1.5 rounded-sm bg-paper px-3 py-1.5 text-xs font-medium text-ink shadow-xs"
+                : "flex h-auto flex-1 items-center justify-center gap-1.5 rounded-sm px-3 py-1.5 text-xs font-normal text-ink-muted hover:text-ink"
             }
           >
             <SlidersHorizontal className="size-3.5" />
             <span>指令与提示词</span>
-          </button>
+          </Button>
         </div>
 
         {activeTab === "instructions" ? (
@@ -411,9 +415,10 @@ export function PersonalAISettingsDialog({
           {canUseByok ? (
             <div className="space-y-3" data-testid="ai-dialog-byok-section">
               {userRole === "teacher" ? (
-                <button
+                <Button
                   type="button"
-                  className="flex w-full items-center justify-between rounded-sm border border-line-soft bg-paper-shade/30 px-3 py-2 text-left text-xs font-medium text-ink"
+                  variant="ghost"
+                  className="flex h-auto w-full items-center justify-between rounded-sm border border-line-soft bg-paper-shade/30 px-3 py-2 text-left text-xs font-medium text-ink"
                   onClick={() => setShowTeacherByok((prev) => !prev)}
                   data-testid="ai-dialog-teacher-byok-toggle"
                 >
@@ -426,7 +431,7 @@ export function PersonalAISettingsDialog({
                   ) : (
                     <ChevronDown className="size-4 text-ink-muted" />
                   )}
-                </button>
+                </Button>
               ) : null}
 
               {showTeacherByok ? (

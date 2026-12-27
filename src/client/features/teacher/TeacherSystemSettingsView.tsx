@@ -13,6 +13,7 @@ import {
   Search,
   ShieldAlert,
   Trash2,
+  Users,
 } from "lucide-react";
 import type { AIProviderId, UserRole } from "@shared/types";
 import {
@@ -59,7 +60,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { CodeBlock } from "@/components/ui/code-block";
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import {
   IndexCard,
   IndexCardContent,
@@ -77,6 +78,7 @@ import {
 } from "@/components/ui/pagination";
 import { Paper } from "@/components/ui/paper";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import {
   Select,
   SelectContent,
@@ -110,6 +112,7 @@ import {
   getDefaultModelForProvider,
 } from "../shell/PersonalAISettingsDialog";
 import { SchoolPlanAndQuotaPanel } from "./SchoolPlanAndQuotaPanel";
+import { SchoolStaffManagementPanel } from "./SchoolStaffManagementPanel";
 
 export interface TeacherSystemSettingsViewProps {
   userId: string;
@@ -767,12 +770,13 @@ function AdminObservabilityWorkbench({
             ) : groups.length === 0 && !loadingGroups ? (
               <Empty seed="obs-groups-empty">
                 <EmptyHeader>
+                  <EmptyMedia doodle="key" size={56} />
                   <EmptyTitle>当前筛选条件下无运行异常</EmptyTitle>
                   <EmptyDescription>系统运行平稳，或可尝试放宽状态/时间/版本筛选条件。</EmptyDescription>
                 </EmptyHeader>
               </Empty>
             ) : (
-              <div className="overflow-x-auto">
+              <ScrollCueContainer direction="horizontal">
                 <Table>
                   <TableHeader>
                     <TableRow>
@@ -903,7 +907,7 @@ function AdminObservabilityWorkbench({
                     })}
                   </TableBody>
                 </Table>
-              </div>
+              </ScrollCueContainer>
             )}
 
             {/* 分页条 */}
@@ -999,12 +1003,13 @@ function AdminObservabilityWorkbench({
             ) : eventsList.length === 0 && eventsSearched && !loadingEvents ? (
               <Empty seed="obs-events-empty">
                 <EmptyHeader>
+                  <EmptyMedia doodle="light-bulb" size={56} />
                   <EmptyTitle>未找到匹配的错误事件</EmptyTitle>
                   <EmptyDescription>请检查 requestId / eventId 拼写或切换诊断范围后重试。</EmptyDescription>
                 </EmptyHeader>
               </Empty>
             ) : (
-              <div className="overflow-x-auto">
+              <ScrollCueContainer direction="horizontal">
                 <Table>
                   <TableHeader>
                     <TableRow>
@@ -1061,7 +1066,7 @@ function AdminObservabilityWorkbench({
                     ))}
                   </TableBody>
                 </Table>
-              </div>
+              </ScrollCueContainer>
             )}
 
             {eventsTotal > OBSERVABILITY_PAGE_SIZE ? (
@@ -1600,8 +1605,14 @@ export function TeacherSystemSettingsView({
         </div>
       </Paper>
 
-      <Tabs defaultValue="ai-settings" className="w-full">
+      <Tabs defaultValue={isAdmin ? "staff" : "ai-settings"} className="w-full">
         <TabsList className="w-full flex-wrap sm:w-auto">
+          {isAdmin ? (
+            <TabsTrigger value="staff" className="gap-1.5" data-testid="system-tab-staff">
+              <Users className="size-4" />
+              <span>教职工管理与开通交接</span>
+            </TabsTrigger>
+          ) : null}
           <TabsTrigger value="ai-settings" className="gap-1.5">
             <KeyRound className="size-4" />
             <span>BYOK 与学校 AI 配置</span>
@@ -1615,6 +1626,12 @@ export function TeacherSystemSettingsView({
             <span>AI 配额与系统诊断</span>
           </TabsTrigger>
         </TabsList>
+
+        {isAdmin ? (
+          <TabsContent value="staff" className="mt-4">
+            <SchoolStaffManagementPanel currentUserId={userId} guardWrite={guardWrite} />
+          </TabsContent>
+        ) : null}
 
         {/* BYOK 与学校 AI 配置 */}
         <TabsContent value="ai-settings" className="mt-4">
@@ -1774,12 +1791,13 @@ export function TeacherSystemSettingsView({
             {recycleItems.length === 0 ? (
               <Empty seed="recycle-empty">
                 <EmptyHeader>
+                  <EmptyMedia doodle="leaf" size={56} />
                   <EmptyTitle>回收站空空如也</EmptyTitle>
                   <EmptyDescription>目前没有待恢复或待清理的删除项。</EmptyDescription>
                 </EmptyHeader>
               </Empty>
             ) : (
-              <div className="overflow-x-auto">
+              <ScrollCueContainer direction="horizontal">
                 <Table>
                   <TableHeader>
                     <TableRow>
@@ -1826,7 +1844,7 @@ export function TeacherSystemSettingsView({
                     ))}
                   </TableBody>
                 </Table>
-              </div>
+              </ScrollCueContainer>
             )}
           </Paper>
         </TabsContent>

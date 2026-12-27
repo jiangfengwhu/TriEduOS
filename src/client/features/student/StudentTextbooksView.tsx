@@ -51,6 +51,7 @@ import {
 } from "@/lib/textbook-chunks-api";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import {
   Dialog,
   DialogContent,
@@ -59,7 +60,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import {
   IndexCard,
   IndexCardContent,
@@ -654,7 +655,13 @@ export function StudentTextbooksView({ onLaunchTutor }: StudentTextbooksViewProp
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
             {/* 中央 PDF 实体纸面渲染画布（保持 .pdf-page-surface 清晰白底） + 原位解析浮卡 */}
             <div className="space-y-4 lg:col-span-8">
-              <div className="overflow-x-auto rounded-sm border border-line-soft bg-paper-shade/40 p-4 sm:p-6">
+              <ScrollCueContainer
+                direction="horizontal"
+                showHorizontalHint
+                hintLabel="左右滑动浏览页面"
+                className="rounded-sm border border-line-soft bg-paper-shade/40"
+                viewportClassName="p-4 sm:p-6"
+              >
                 <article
                   className="pdf-page-surface mx-auto min-h-[34rem] max-w-3xl rounded-sm border border-line-soft p-6 sm:p-10"
                   style={{ fontSize: `${Math.round((zoom / 100) * 15)}px` }}
@@ -712,7 +719,7 @@ export function StudentTextbooksView({ onLaunchTutor }: StudentTextbooksViewProp
                     )}
                   </div>
                 </article>
-              </div>
+              </ScrollCueContainer>
 
               {/* 划词 / 选页原位解析浮卡：概念拆解 / 考点提炼 / 一键收错题 / 转至全局助手 */}
               <TextbookInlineAnalysisCard
@@ -894,14 +901,15 @@ export function StudentTextbooksView({ onLaunchTutor }: StudentTextbooksViewProp
                             <Trash2 className="size-3.5 text-red" />
                           </Button>
                         </div>
-                        <button
+                        <Button
                           type="button"
+                          variant="ghost"
                           onClick={() => goToPage(ann.pageNumber)}
-                          className="w-full space-y-1 text-left"
+                          className="block h-auto w-full space-y-1 p-0 text-left font-normal whitespace-normal"
                         >
                           <p className="text-xs text-ink-muted">{ann.highlightText}</p>
                           <p className="text-sm text-ink">{ann.noteContent}</p>
-                        </button>
+                        </Button>
                       </Paper>
                     ))
                   )}
@@ -913,12 +921,12 @@ export function StudentTextbooksView({ onLaunchTutor }: StudentTextbooksViewProp
 
         {/* 章节目录抽屉 Sheet */}
         <Sheet open={tocOpen} onOpenChange={setTocOpen}>
-          <SheetContent side="left" className="w-full overflow-y-auto sm:max-w-md">
+          <SheetContent side="left" className="flex w-full flex-col overflow-hidden sm:max-w-md">
             <SheetHeader>
               <SheetTitle className="font-hand text-xl">教材章节目录与书签</SheetTitle>
               <SheetDescription>点击章节快速跳页，随时贴上或取消章节书签。</SheetDescription>
             </SheetHeader>
-            <div className="mt-5 space-y-2.5">
+            <ScrollCueContainer direction="vertical" className="mt-5 min-h-0 flex-1" viewportClassName="h-full space-y-2.5 pr-1">
               {flatChapters.length === 0 ? (
                 <p className="text-sm text-ink-muted">本书暂无结构化目录，可直接使用页码跳转。</p>
               ) : (
@@ -932,19 +940,20 @@ export function StudentTextbooksView({ onLaunchTutor }: StudentTextbooksViewProp
                       seed={`toc-${ch.id}`}
                       className="flex items-center justify-between gap-2 p-3"
                     >
-                      <button
+                      <Button
                         type="button"
+                        variant="ghost"
                         onClick={() => {
                           goToPage(targetPage);
                           setTocOpen(false);
                         }}
-                        className="min-w-0 flex-1 text-left"
+                        className="block h-auto min-w-0 flex-1 p-0 text-left font-normal whitespace-normal"
                       >
                         <p className="truncate font-hand text-sm font-bold text-ink">
                           {ch.code} {ch.titleZh}
                         </p>
-                        <p className="text-xs text-ink-muted">第 {targetPage} 页起</p>
-                      </button>
+                        <p className="ll-num text-xs tabular-nums text-ink-muted">第 {targetPage} 页起</p>
+                      </Button>
                       <Button
                         type="button"
                         size="icon"
@@ -962,7 +971,7 @@ export function StudentTextbooksView({ onLaunchTutor }: StudentTextbooksViewProp
                   );
                 })
               )}
-            </div>
+            </ScrollCueContainer>
           </SheetContent>
         </Sheet>
       </div>
@@ -1025,6 +1034,7 @@ export function StudentTextbooksView({ onLaunchTutor }: StudentTextbooksViewProp
       ) : filteredShelf.length === 0 ? (
         <Paper stock="index-card" seed="bookshelf-empty" className="p-8">
           <Empty>
+            <EmptyMedia pose="sketch" size={84} seed="bookshelf-empty-mascot" />
             <EmptyHeader>
               <EmptyTitle>书架上还没有摆放教材</EmptyTitle>
               <EmptyDescription>
@@ -1206,7 +1216,7 @@ export function StudentTextbooksView({ onLaunchTutor }: StudentTextbooksViewProp
               />
             </div>
 
-            <div className="max-h-64 space-y-2 overflow-y-auto pr-1">
+            <ScrollCueContainer direction="vertical" viewportClassName="max-h-64 space-y-2 pr-1">
               {catalogBooks
                 .filter((b) => {
                   const q = catalogQuery.trim().toLowerCase();
@@ -1240,7 +1250,7 @@ export function StudentTextbooksView({ onLaunchTutor }: StudentTextbooksViewProp
                     </Button>
                   </Paper>
                 ))}
-            </div>
+            </ScrollCueContainer>
           </div>
 
           <DialogFooter className="flex-wrap justify-between gap-2">

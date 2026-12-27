@@ -123,6 +123,7 @@ type Config struct {
 	StaticDir             string
 	JWTSecret             string
 	SessionCookieName     string
+	SchoolBootstrapToken  string
 	EnableDemoLogin       bool
 	EnableSandboxTour     bool
 	TrustedProxies        []string
@@ -159,6 +160,7 @@ func Load() Config {
 	staticDir := firstNonEmpty(os.Getenv("STATIC_DIR"), DefaultStaticDir)
 	jwtSecret := firstNonEmpty(os.Getenv("JWT_SECRET"), os.Getenv("SESSION_SECRET"), DefaultJWTSecret)
 	sessionCookieName := firstNonEmpty(os.Getenv("SESSION_COOKIE_NAME"), DefaultSessionCookieName)
+	schoolBootstrapToken := strings.TrimSpace(os.Getenv("SCHOOL_BOOTSTRAP_TOKEN"))
 	isProd := strings.EqualFold(strings.TrimSpace(appEnv), "production") || strings.EqualFold(ginMode, "release")
 	enableDemoLogin := parseBool(os.Getenv("ENABLE_DEMO_LOGIN"), !isProd)
 	enableSandboxTour := parseBool(os.Getenv("ENABLE_SANDBOX_TOUR"), !isProd)
@@ -248,6 +250,7 @@ func Load() Config {
 		StaticDir:             staticDir,
 		JWTSecret:             jwtSecret,
 		SessionCookieName:     sessionCookieName,
+		SchoolBootstrapToken:  schoolBootstrapToken,
 		EnableDemoLogin:       enableDemoLogin,
 		EnableSandboxTour:     enableSandboxTour,
 		TrustedProxies:        trustedProxies,
