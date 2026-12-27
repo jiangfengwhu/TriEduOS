@@ -18,6 +18,8 @@ import {
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Paper } from "@/components/ui/paper";
+import { Reveal } from "@/components/ui/reveal";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Stamp } from "@/components/ui/stamp";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -591,40 +593,42 @@ export function ParentWorkbench({
                   <span className="font-hand">伴学子女：</span>
                 </div>
 
-                <Tabs
-                  value={activeChild.studentId}
-                  onValueChange={handleSelectChild}
-                  className="max-w-full overflow-x-auto"
-                >
-                  <TabsList>
-                    {childrenList.map((child) => {
-                      const unread = unreadByChild[child.studentId] ?? 0;
-                      return (
-                        <TabsTrigger
-                          key={child.studentId}
-                          value={child.studentId}
-                          className="gap-2"
-                        >
-                          <span className="font-hand font-bold">{child.displayName}</span>
-                          <span className="hidden text-xs text-ink-muted sm:inline">
-                            {child.className || relationshipLabel(child.relationship)}
-                          </span>
-                          {unread > 0 ? (
-                            <Stamp
-                              text={`${unread}`}
-                              shape="round"
-                              ink="red"
-                              w={22}
-                              h={22}
-                              tilt={0}
-                              seed={`child-unread-${child.studentId}`}
-                            />
-                          ) : null}
-                        </TabsTrigger>
-                      );
-                    })}
-                  </TabsList>
-                </Tabs>
+                <ScrollCueContainer direction="horizontal" className="max-w-full">
+                  <Tabs
+                    value={activeChild.studentId}
+                    onValueChange={handleSelectChild}
+                    className="w-max"
+                  >
+                    <TabsList>
+                      {childrenList.map((child) => {
+                        const unread = unreadByChild[child.studentId] ?? 0;
+                        return (
+                          <TabsTrigger
+                            key={child.studentId}
+                            value={child.studentId}
+                            className="gap-2"
+                          >
+                            <span className="font-hand font-bold">{child.displayName}</span>
+                            <span className="hidden text-xs text-ink-muted sm:inline">
+                              {child.className || relationshipLabel(child.relationship)}
+                            </span>
+                            {unread > 0 ? (
+                              <Stamp
+                                text={`${unread}`}
+                                shape="round"
+                                ink="red"
+                                w={22}
+                                h={22}
+                                tilt={0}
+                                seed={`child-unread-${child.studentId}`}
+                              />
+                            ) : null}
+                          </TabsTrigger>
+                        );
+                      })}
+                    </TabsList>
+                  </Tabs>
+                </ScrollCueContainer>
               </div>
 
               <Button
@@ -683,39 +687,43 @@ export function ParentWorkbench({
           <Suspense fallback={<ParentViewFallback />}>
             {isActiveTabLoading ? (
               <ParentViewFallback />
-            ) : safeTab === "weekly-report" ? (
-              <ParentWeeklyReportView
-                key={activeChild.studentId}
-                activeChild={activeChild}
-                reports={scopedReports}
-                onReportsChanged={handleReportsChanged}
-              />
-            ) : safeTab === "timetable" ? (
-              <ParentTimetableNoticesView
-                key={activeChild.studentId}
-                activeChild={activeChild}
-                hub={scopedHub}
-                leaveRequests={scopedLeaveRequests}
-                onLeaveRequestsChanged={handleLeaveRequestsChanged}
-                onRefreshChildHub={handleRefreshHub}
-              />
-            ) : safeTab === "messages" ? (
-              <ParentMessagesView
-                key={activeChild.studentId}
-                activeChild={activeChild}
-                currentUserId={workspace?.currentUser.id ?? ""}
-                teachers={scopedTeachers}
-                onRefreshThreads={handleRefreshThreads}
-              />
             ) : (
-              <ParentOverviewView
-                key={activeChild.studentId}
-                workspace={workspace}
-                activeChild={activeChild}
-                hub={scopedHub}
-                onNavigateTab={handleNavigateTab}
-                onRefreshChildHub={handleRefreshHub}
-              />
+              <Reveal key={`${activeChild.studentId}-${safeTab}`} effect="soak" threshold={0.01}>
+                {safeTab === "weekly-report" ? (
+                  <ParentWeeklyReportView
+                    key={activeChild.studentId}
+                    activeChild={activeChild}
+                    reports={scopedReports}
+                    onReportsChanged={handleReportsChanged}
+                  />
+                ) : safeTab === "timetable" ? (
+                  <ParentTimetableNoticesView
+                    key={activeChild.studentId}
+                    activeChild={activeChild}
+                    hub={scopedHub}
+                    leaveRequests={scopedLeaveRequests}
+                    onLeaveRequestsChanged={handleLeaveRequestsChanged}
+                    onRefreshChildHub={handleRefreshHub}
+                  />
+                ) : safeTab === "messages" ? (
+                  <ParentMessagesView
+                    key={activeChild.studentId}
+                    activeChild={activeChild}
+                    currentUserId={workspace?.currentUser.id ?? ""}
+                    teachers={scopedTeachers}
+                    onRefreshThreads={handleRefreshThreads}
+                  />
+                ) : (
+                  <ParentOverviewView
+                    key={activeChild.studentId}
+                    workspace={workspace}
+                    activeChild={activeChild}
+                    hub={scopedHub}
+                    onNavigateTab={handleNavigateTab}
+                    onRefreshChildHub={handleRefreshHub}
+                  />
+                )}
+              </Reveal>
             )}
           </Suspense>
         </>

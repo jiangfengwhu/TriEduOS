@@ -37,6 +37,7 @@ import {
 } from "@/components/ui/index-card";
 import { Paper } from "@/components/ui/paper";
 import { Progress } from "@/components/ui/progress";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import { Seal } from "@/components/ui/seal";
 import { Stamp } from "@/components/ui/stamp";
 import {
@@ -347,7 +348,7 @@ function TimetableConflictPreviewCard(props: AgentCardRendererProps) {
       ) : null}
 
       {days.length > 0 ? (
-        <div className="overflow-x-auto">
+        <ScrollCueContainer direction="horizontal">
           <Table>
             <TableHeader>
               <TableRow>
@@ -387,7 +388,7 @@ function TimetableConflictPreviewCard(props: AgentCardRendererProps) {
               })}
             </TableBody>
           </Table>
-        </div>
+        </ScrollCueContainer>
       ) : null}
 
       <CardActionsAndFollowUps
@@ -955,7 +956,7 @@ function AssignmentGradingListCard(props: AgentCardRendererProps) {
       <CardMetricsGrid cardId={cardId} metrics={computedMetrics} />
 
       {submissions.length > 0 ? (
-        <div className="overflow-x-auto">
+        <ScrollCueContainer direction="horizontal">
           <Table>
             <TableHeader>
               <TableRow>
@@ -1001,7 +1002,7 @@ function AssignmentGradingListCard(props: AgentCardRendererProps) {
               })}
             </TableBody>
           </Table>
-        </div>
+        </ScrollCueContainer>
       ) : null}
 
       <CardActionsAndFollowUps
@@ -1524,7 +1525,7 @@ function TimetableOverridesCard(props: AgentCardRendererProps) {
       <CardMetricsGrid cardId={cardId} metrics={computedMetrics} />
 
       {overrides.length > 0 ? (
-        <div className="overflow-x-auto">
+        <ScrollCueContainer direction="horizontal">
           <Table>
             <TableHeader>
               <TableRow>
@@ -1559,7 +1560,7 @@ function TimetableOverridesCard(props: AgentCardRendererProps) {
               })}
             </TableBody>
           </Table>
-        </div>
+        </ScrollCueContainer>
       ) : (
         <p className="text-xs text-ink-muted">当前周期暂无临时调代课或停课记录，按常规课表上课即可。</p>
       )}

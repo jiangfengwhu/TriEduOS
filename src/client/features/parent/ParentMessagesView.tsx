@@ -14,7 +14,7 @@ import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Bubble, BubbleContent, BubbleGroup } from "@/components/ui/bubble";
 import { Button } from "@/components/ui/button";
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import {
   MessageScroller,
   MessageScrollerButton,
@@ -190,6 +190,7 @@ export function ParentMessagesView({
       {teachers.length === 0 ? (
         <Paper stock="paper" seed="parent-messages-empty" className="p-8">
           <Empty>
+            <EmptyMedia doodle="paper-plane" size={76} seed="parent-messages-empty-doodle" />
             <EmptyHeader>
               <EmptyTitle>暂未匹配到任课老师</EmptyTitle>
               <EmptyDescription>
@@ -217,17 +218,18 @@ export function ParentMessagesView({
               {teachers.map((teacher) => {
                 const isSelected = selectedTeacher?.teacherId === teacher.teacherId;
                 return (
-                  <button
+                  <Button
                     key={teacher.teacherId}
                     type="button"
+                    variant="ghost"
                     onClick={() => handleSelectTeacher(teacher)}
-                    className={`w-full rounded-sm border p-3 text-left ${
+                    className={`h-auto w-full justify-start rounded-sm border p-3 text-left font-normal whitespace-normal ${
                       isSelected
                         ? "border-ink bg-paper shadow-xs"
                         : "border-line-soft bg-paper/75 hover:bg-paper"
                     }`}
                   >
-                    <div className="flex items-start justify-between gap-2">
+                    <div className="flex w-full items-start justify-between gap-2">
                       <div className="flex min-w-0 items-center gap-2.5">
                         <Avatar className="size-9 shrink-0">
                           <AvatarFallback>{teacher.displayName.slice(0, 2)}</AvatarFallback>
@@ -258,7 +260,7 @@ export function ParentMessagesView({
                         {teacher.lastMessagePreview}
                       </p>
                     ) : null}
-                  </button>
+                  </Button>
                 );
               })}
             </div>

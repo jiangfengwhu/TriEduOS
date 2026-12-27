@@ -49,6 +49,7 @@ import { setErrorReporterContext } from "@/lib/errorReporter";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { Desk } from "@/components/ui/desk";
 import { Paper } from "@/components/ui/paper";
+import { Reveal } from "@/components/ui/reveal";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Toaster, toast } from "@/components/ui/sonner";
 import type { ShellCommandGroup, ShellNavItem } from "@/features/shell/types";
@@ -701,6 +702,7 @@ function AppContent() {
               commandGroups={role === "teacher" ? teacherCommandGroups : undefined}
             >
               <Suspense fallback={<WorkbenchFallback />}>
+                <Reveal key={`${user.id}-${role}`} effect="soak" threshold={0.01}>
                 {role === "student" ? (
                   <ErrorBoundary
                     scope="student-workbench"
@@ -757,6 +759,7 @@ function AppContent() {
                     />
                   </ErrorBoundary>
                 )}
+                </Reveal>
               </Suspense>
             </AppShell>
           </Suspense>

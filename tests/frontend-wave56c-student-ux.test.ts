@@ -343,6 +343,7 @@ vi.mock("@/components/ui/empty", () => ({
   Empty: passthrough("div"),
   EmptyDescription: passthrough("div"),
   EmptyHeader: passthrough("div"),
+  EmptyMedia: passthrough("div"),
   EmptyTitle: passthrough("div"),
 }));
 vi.mock("@/components/ui/index-card", () => ({

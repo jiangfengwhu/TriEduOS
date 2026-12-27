@@ -23,6 +23,7 @@ import { Input } from "@/components/ui/input";
 import { Paper } from "@/components/ui/paper";
 import { Progress } from "@/components/ui/progress";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import { Seal } from "@/components/ui/seal";
 import { Separator } from "@/components/ui/separator";
 import {
@@ -411,19 +412,19 @@ export function TeacherClassroomToolkitSheet({
 }) {
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent side="right" className="w-full overflow-y-auto sm:max-w-xl">
+      <SheetContent side="right" className="flex w-full flex-col sm:max-w-xl">
         <SheetHeader>
           <SheetTitle>课堂工具箱与表扬印章</SheetTitle>
           <SheetDescription>随机翻牌点名、讨论倒计时、即席分组与小红花表扬印章。</SheetDescription>
         </SheetHeader>
-        <div className="mt-4">
+        <ScrollCueContainer direction="vertical" className="mt-4 flex-1 min-h-0" viewportClassName="h-full">
           <TeacherClassroomToolkit
             classes={classes}
             selectedClassId={selectedClassId}
             onSelectClassId={onSelectClassId}
             compact
           />
-        </div>
+        </ScrollCueContainer>
       </SheetContent>
     </Sheet>
   );

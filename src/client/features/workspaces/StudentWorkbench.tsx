@@ -17,6 +17,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Paper } from "@/components/ui/paper";
+import { Reveal } from "@/components/ui/reveal";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useRegisterAssistantContext } from "@/features/agent/GlobalAssistantContext";
 import { StudentOverviewView } from "@/features/student/StudentOverviewView";
@@ -394,65 +395,67 @@ export function StudentWorkbench({
       ) : null}
 
       <Suspense fallback={<StudentViewFallback />}>
-        {normalizedTab === "assignments" ? (
-          <StudentAssignmentsView
-            assignments={effectiveAssignments}
-            userId={currentUserId}
-            studentId={currentUserId}
-            studentName={currentStudentName}
-            initialAssignmentId={pendingAssignmentId}
-            onClearInitialAssignment={() => setPendingAssignmentId(null)}
-            onRefreshHub={handleRefreshAll}
-            onNavigateTab={handleNavigateTab}
-            onNavigateMistakes={() => onSelectTab("mistakes")}
-            onLaunchTutor={handleLaunchTutor}
-            onExamLockChange={setExamLocked}
-          />
-        ) : normalizedTab === "mistakes" ? (
-          <StudentMistakesView
-            userId={currentUserId}
-            studentId={currentUserId}
-            studentName={currentStudentName}
-            initialMode={pendingMistakeMode}
-            onClearInitialMode={() => setPendingMistakeMode(undefined)}
-            onLaunchTutor={handleLaunchTutor}
-            onNavigateTab={handleNavigateTab}
-            onRefreshHub={handleRefreshAll}
-          />
-        ) : normalizedTab === "tutor" ? (
-          <StudentTutorView
-            variant="page"
-            activeTab={normalizedTab}
-            activeTabLabel={activeTabLabel}
-            examLocked={examLocked}
-            launchContext={tutorLaunchCtx}
-            onClearLaunchContext={() => setTutorLaunchCtx(null)}
-            activeSessionId={activeTutorSessionId}
-            onActiveSessionChange={setActiveTutorSessionId}
-          />
-        ) : normalizedTab === "textbooks" ? (
-          <StudentTextbooksView onLaunchTutor={handleLaunchTutor} />
-        ) : normalizedTab === "schedule" ? (
-          <StudentScheduleNoticesView
-            timetable={hub?.timetable ?? []}
-            announcements={effectiveAnnouncements}
-            encouragements={encouragements}
-            notificationFocus={effectiveNotificationFocus}
-            onClearNotificationFocus={handleClearFocus}
-            onRefreshHub={handleRefreshAll}
-          />
-        ) : (
-          <StudentOverviewView
-            workspace={workspace}
-            hub={hub}
-            encouragements={encouragements}
-            onNavigateTab={handleNavigateTab}
-            onOpenAssignment={handleOpenAssignment}
-            onOpenMistakeReview={handleOpenMistakeReview}
-            onOpenKnowledgeMastery={handleOpenKnowledgeMastery}
-            onLaunchTutor={handleLaunchTutor}
-          />
-        )}
+        <Reveal key={normalizedTab} effect="soak" threshold={0.01}>
+          {normalizedTab === "assignments" ? (
+            <StudentAssignmentsView
+              assignments={effectiveAssignments}
+              userId={currentUserId}
+              studentId={currentUserId}
+              studentName={currentStudentName}
+              initialAssignmentId={pendingAssignmentId}
+              onClearInitialAssignment={() => setPendingAssignmentId(null)}
+              onRefreshHub={handleRefreshAll}
+              onNavigateTab={handleNavigateTab}
+              onNavigateMistakes={() => onSelectTab("mistakes")}
+              onLaunchTutor={handleLaunchTutor}
+              onExamLockChange={setExamLocked}
+            />
+          ) : normalizedTab === "mistakes" ? (
+            <StudentMistakesView
+              userId={currentUserId}
+              studentId={currentUserId}
+              studentName={currentStudentName}
+              initialMode={pendingMistakeMode}
+              onClearInitialMode={() => setPendingMistakeMode(undefined)}
+              onLaunchTutor={handleLaunchTutor}
+              onNavigateTab={handleNavigateTab}
+              onRefreshHub={handleRefreshAll}
+            />
+          ) : normalizedTab === "tutor" ? (
+            <StudentTutorView
+              variant="page"
+              activeTab={normalizedTab}
+              activeTabLabel={activeTabLabel}
+              examLocked={examLocked}
+              launchContext={tutorLaunchCtx}
+              onClearLaunchContext={() => setTutorLaunchCtx(null)}
+              activeSessionId={activeTutorSessionId}
+              onActiveSessionChange={setActiveTutorSessionId}
+            />
+          ) : normalizedTab === "textbooks" ? (
+            <StudentTextbooksView onLaunchTutor={handleLaunchTutor} />
+          ) : normalizedTab === "schedule" ? (
+            <StudentScheduleNoticesView
+              timetable={hub?.timetable ?? []}
+              announcements={effectiveAnnouncements}
+              encouragements={encouragements}
+              notificationFocus={effectiveNotificationFocus}
+              onClearNotificationFocus={handleClearFocus}
+              onRefreshHub={handleRefreshAll}
+            />
+          ) : (
+            <StudentOverviewView
+              workspace={workspace}
+              hub={hub}
+              encouragements={encouragements}
+              onNavigateTab={handleNavigateTab}
+              onOpenAssignment={handleOpenAssignment}
+              onOpenMistakeReview={handleOpenMistakeReview}
+              onOpenKnowledgeMastery={handleOpenKnowledgeMastery}
+              onLaunchTutor={handleLaunchTutor}
+            />
+          )}
+        </Reveal>
       </Suspense>
 
       {/* 全局加入班级邀请码弹窗 */}

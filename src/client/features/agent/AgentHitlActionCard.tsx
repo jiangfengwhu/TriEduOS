@@ -570,14 +570,16 @@ export function AgentHitlActionCard({
               <Badge key={`${tag}-${idx}`} variant="secondary" className="gap-1 text-xs">
                 <span>{tag}</span>
                 {!disabled ? (
-                  <button
+                  <Button
                     type="button"
+                    variant="ghost"
+                    size="icon-xs"
                     aria-label={`移除 ${tag}`}
-                    className="inline-flex items-center hover:text-red"
+                    className="size-4 p-0 hover:text-red"
                     onClick={() => updateFieldDraft(field.name, tags.filter((_, i) => i !== idx))}
                   >
                     <X className="size-3" />
-                  </button>
+                  </Button>
                 ) : null}
               </Badge>
             ))}

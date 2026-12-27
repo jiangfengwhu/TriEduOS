@@ -245,6 +245,7 @@ vi.mock("@/components/ui/empty", () => ({
   Empty: passthrough("div"),
   EmptyDescription: passthrough("p"),
   EmptyHeader: passthrough("div"),
+  EmptyMedia: passthrough("div"),
   EmptyTitle: passthrough("h3"),
 }));
 vi.mock("@/components/ui/input", () => ({ Input: passthrough("input") }));

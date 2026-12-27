@@ -15,6 +15,7 @@ import type { ClassStudentSummary, WorkspaceDashboardResponse } from "@shared/ty
 import { listClassStudents } from "@/api";
 import { Button } from "@/components/ui/button";
 import { Paper } from "@/components/ui/paper";
+import { Reveal } from "@/components/ui/reveal";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/sonner";
 import {
@@ -638,6 +639,7 @@ export function TeacherWorkbench({
       ) : null}
 
       <Suspense fallback={<TeacherViewFallback />}>
+        <Reveal key={activeTab} effect="soak" threshold={0.01}>
         {activeTab === "classes" ? (
           <TeacherClassesView
             initialClasses={classes}
@@ -730,6 +732,7 @@ export function TeacherWorkbench({
             onRefreshWorkspace={onRefreshWorkspace}
           />
         )}
+        </Reveal>
       </Suspense>
 
       {/* 全局快捷课堂工具箱抽屉 */}

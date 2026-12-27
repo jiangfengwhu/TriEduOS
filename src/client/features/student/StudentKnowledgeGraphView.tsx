@@ -21,7 +21,7 @@ import {
   ChartContainer,
   type ChartConfig,
 } from "@/components/ui/chart";
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import {
   IndexCard,
   IndexCardContent,
@@ -31,6 +31,7 @@ import {
 } from "@/components/ui/index-card";
 import { Paper } from "@/components/ui/paper";
 import { Progress } from "@/components/ui/progress";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import {
   Select,
   SelectContent,
@@ -270,6 +271,7 @@ export function StudentKnowledgeGraphView({
 
           {nodes.length === 0 ? (
             <Empty>
+              <EmptyMedia pose="search" size={84} seed="student-kg-empty-mascot" />
               <EmptyHeader>
                 <EmptyTitle>当前学科暂无知识点图谱</EmptyTitle>
                 <EmptyDescription>
@@ -308,11 +310,12 @@ export function StudentKnowledgeGraphView({
                       {lane.items.map((node) => {
                         const pct = Math.round(Math.max(0, Math.min(1, node.pKnow)) * 100);
                         return (
-                          <button
+                          <Button
                             key={node.id}
                             type="button"
+                            variant="ghost"
                             onClick={() => setSelectedNode(node)}
-                            className="w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                            className="block h-auto w-full p-0 text-left font-normal whitespace-normal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                           >
                             <IndexCard seed={`kg-node-${node.id}`} hole>
                               <IndexCardHeader className="flex flex-row items-start justify-between gap-2 pb-2">
@@ -334,13 +337,13 @@ export function StudentKnowledgeGraphView({
                               </IndexCardHeader>
                               <IndexCardContent className="space-y-1.5 pt-0">
                                 <Progress value={pct} />
-                                <div className="flex items-center justify-between text-xs text-ink-muted">
+                                <div className="ll-num flex items-center justify-between text-xs tabular-nums text-ink-muted">
                                   <span>练习 {node.attempts} 次</span>
                                   <span>关联错题 {node.mistakeCount ?? 0} 道</span>
                                 </div>
                               </IndexCardContent>
                             </IndexCard>
-                          </button>
+                          </Button>
                         );
                       })}
                     </div>
@@ -448,9 +451,9 @@ export function StudentKnowledgeGraphView({
           if (!open) setSelectedNode(null);
         }}
       >
-        <SheetContent side="right" className="w-full overflow-y-auto sm:max-w-md">
+        <SheetContent side="right" className="flex w-full flex-col overflow-hidden sm:max-w-md">
           {selectedNode ? (
-            <>
+            <ScrollCueContainer direction="vertical" className="min-h-0 flex-1" viewportClassName="h-full pr-1">
               <SheetHeader>
                 <SheetTitle className="font-hand text-xl">{selectedNode.nameZh}</SheetTitle>
                 <SheetDescription>
@@ -559,7 +562,7 @@ export function StudentKnowledgeGraphView({
                   )}
                 </div>
               </div>
-            </>
+            </ScrollCueContainer>
           ) : null}
         </SheetContent>
       </Sheet>

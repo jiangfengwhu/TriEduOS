@@ -48,12 +48,13 @@ import { useRegisterAssistantContext } from "@/features/agent/GlobalAssistantCon
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Notebook, NotebookTitle } from "@/components/ui/notebook";
 import { Paper } from "@/components/ui/paper";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import {
   Select,
   SelectContent,
@@ -967,16 +968,17 @@ export function TeacherLessonPrepView({
                         key={tb.id}
                         className="flex items-center justify-between gap-2 rounded-sm border border-line-soft px-3 py-2 text-xs hover:bg-paper-shade/60"
                       >
-                        <button
+                        <Button
                           type="button"
+                          variant="ghost"
                           onClick={() => setSelectedTextbookId(chosen ? "" : tb.id)}
-                          className="min-w-0 flex-1 text-left"
+                          className="h-auto min-w-0 flex-1 flex-col items-start justify-start p-0 text-left font-sans text-xs font-normal hover:bg-transparent"
                         >
-                          <span className="block truncate font-medium text-ink">{tb.titleZh}</span>
+                          <span className="block w-full truncate font-medium text-ink">{tb.titleZh}</span>
                           {tb.publisher ? (
-                            <span className="block truncate text-ink-muted">{tb.publisher}</span>
+                            <span className="block w-full truncate text-ink-muted">{tb.publisher}</span>
                           ) : null}
-                        </button>
+                        </Button>
                         <div className="flex shrink-0 items-center gap-1">
                           {chosen ? <Badge variant="secondary">已关联</Badge> : null}
                           <Button
@@ -1007,7 +1009,7 @@ export function TeacherLessonPrepView({
       <Sheet open={libraryOpen} onOpenChange={setLibraryOpen}>
         <SheetContent
           side="right"
-          className="w-full overflow-y-auto sm:max-w-2xl"
+          className="flex w-full flex-col sm:max-w-2xl"
           data-testid="lesson-reference-drawer"
         >
           <SheetHeader>
@@ -1017,10 +1019,10 @@ export function TeacherLessonPrepView({
             </SheetDescription>
           </SheetHeader>
 
+          <ScrollCueContainer direction="vertical" className="mt-4 flex-1 min-h-0" viewportClassName="h-full">
           <Tabs
             value={libraryTab}
             onValueChange={(v) => setLibraryTab(v as "plans" | "textbook")}
-            className="mt-4"
           >
             <TabsList className="w-full">
               <TabsTrigger value="plans" className="flex-1 gap-1.5" data-testid="lesson-drawer-tab-plans">
@@ -1058,6 +1060,7 @@ export function TeacherLessonPrepView({
               {plans.length === 0 ? (
                 <Empty seed="lesson-plans-empty">
                   <EmptyHeader>
+                    <EmptyMedia doodle="pencil" size={56} />
                     <EmptyTitle>教案库暂无历史记录</EmptyTitle>
                     <EmptyDescription>保存当前活页后，教案会自动归档至此。</EmptyDescription>
                   </EmptyHeader>
@@ -1073,16 +1076,17 @@ export function TeacherLessonPrepView({
                       seed={`lp-item-${p.id}`}
                       className="flex items-start justify-between gap-2 p-3.5"
                     >
-                      <button
+                      <Button
                         type="button"
-                        className="min-w-0 flex-1 text-left"
+                        variant="ghost"
+                        className="h-auto min-w-0 flex-1 flex-col items-start justify-start p-0 text-left font-normal whitespace-normal hover:bg-transparent"
                         onClick={() => selectLessonPlan(p)}
                       >
-                        <p className="truncate font-hand text-sm font-bold text-ink">{p.topic}</p>
+                        <p className="w-full truncate font-hand text-sm font-bold text-ink">{p.topic}</p>
                         <p className="mt-0.5 text-xs text-ink-muted">
                           {p.subject} · {p.durationMinutes} 分钟 · 更新于 {formatShortDate(p.updatedAt)}
                         </p>
-                      </button>
+                      </Button>
                       <Button
                         type="button"
                         size="sm"
@@ -1102,6 +1106,7 @@ export function TeacherLessonPrepView({
               {availableTextbooks.length === 0 ? (
                 <Empty seed="lesson-textbooks-empty">
                   <EmptyHeader>
+                    <EmptyMedia doodle="book" size={56} />
                     <EmptyTitle>暂无可阅读的电子教材</EmptyTitle>
                     <EmptyDescription>
                       请先为班级绑定电子教材，绑定后即可在备课抽屉内直接对照章节目录与正文。
@@ -1148,16 +1153,17 @@ export function TeacherLessonPrepView({
                             {flatChapters.map((ch) => {
                               const isCurrent = ch.id === activeChapter?.id;
                               return (
-                                <button
+                                <Button
                                   key={ch.id}
                                   type="button"
+                                  variant="ghost"
                                   data-testid={`lesson-textbook-chapter-${ch.id}`}
                                   onClick={() => setSelectedChapterId(ch.id)}
-                                  className={`flex w-full items-center justify-between gap-2 rounded-sm px-2.5 py-1.5 text-left text-xs ${
-                                    ch.nodeType === "section" ? "pl-5" : "font-bold"
+                                  className={`h-auto w-full items-center justify-between gap-2 rounded-sm px-2.5 py-1.5 text-left font-sans text-xs ${
+                                    ch.nodeType === "section" ? "pl-5 font-normal" : "font-bold"
                                   } ${
                                     isCurrent
-                                      ? "bg-paper-shade text-ink"
+                                      ? "bg-paper-shade text-ink hover:bg-paper-shade"
                                       : "text-ink-soft hover:bg-paper-shade/60"
                                   }`}
                                 >
@@ -1171,7 +1177,7 @@ export function TeacherLessonPrepView({
                                       {ch.endPage && ch.endPage !== ch.startPage ? `-${ch.endPage}` : ""}
                                     </span>
                                   ) : null}
-                                </button>
+                                </Button>
                               );
                             })}
                           </div>
@@ -1269,6 +1275,7 @@ export function TeacherLessonPrepView({
               )}
             </TabsContent>
           </Tabs>
+          </ScrollCueContainer>
         </SheetContent>
       </Sheet>
 
