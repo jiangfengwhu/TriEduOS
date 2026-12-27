@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ShieldCheck, UserPlus, Users } from "lucide-react";
 import type {
   HomeSchoolContactTeacher,
@@ -29,6 +29,7 @@ import {
   relationshipLabel,
   type ParentTabId,
 } from "@/features/parent/shared";
+import { scopeParentHubForChild } from "@/lib/parent-hub";
 
 const ParentMessagesView = lazy(() =>
   import("@/features/parent/ParentMessagesView").then((m) => ({ default: m.ParentMessagesView })),
@@ -95,6 +96,8 @@ export function ParentWorkbench({
   );
   const [linkDialogOpen, setLinkDialogOpen] = useState(false);
   const [unreadByChild, setUnreadByChild] = useState<Record<string, number>>({});
+  const [dataStudentId, setDataStudentId] = useState<string>("");
+  const [loadingChildData, setLoadingChildData] = useState<boolean>(false);
   const [hub, setHub] = useState<ParentChildHubResponse | null>(null);
   const [reports, setReports] = useState<ParentWeeklyReportWithChecklist[]>([]);
   const [leaveRequests, setLeaveRequests] = useState<LeaveRequest[]>([]);
@@ -104,6 +107,16 @@ export function ParentWorkbench({
     if (childrenList.length === 0) return null;
     return childrenList.find((c) => c.studentId === selectedChildId) ?? childrenList[0];
   }, [childrenList, selectedChildId]);
+
+  const activeStudentId = activeChild?.studentId ?? "";
+  const requestSeqRef = useRef<number>(0);
+  const activeStudentIdRef = useRef<string>(activeStudentId);
+
+  const isCurrentChildData = Boolean(activeStudentId) && dataStudentId === activeStudentId;
+  const scopedHub = isCurrentChildData ? scopeParentHubForChild(hub, activeStudentId) : null;
+  const scopedReports = isCurrentChildData ? reports : [];
+  const scopedLeaveRequests = isCurrentChildData ? leaveRequests : [];
+  const scopedTeachers = isCurrentChildData ? teachers : [];
 
   const { tab: safeTab, degradedFromTextbooks } = useMemo(
     () => normalizeParentTab(activeTab),
@@ -117,45 +130,131 @@ export function ParentWorkbench({
     }
   }, [degradedFromTextbooks, onSelectTab]);
 
-  const loadChildData = useCallback(async (studentId: string) => {
-    if (!studentId) return;
-    const [hubRes, reportsRes, leaveRes, threadsRes, unreadRes] = await Promise.allSettled([
-      fetchParentChildHub(studentId),
-      listParentWeeklyReports(studentId),
-      fetchParentLeaveRequests(studentId),
-      fetchParentThreads(studentId),
-      fetchParentUnreadSummary(),
-    ]);
+  const loadChildData = useCallback(
+    async (studentId: string, options?: { resetBeforeLoad?: boolean }) => {
+      if (!studentId) return;
+      const resetBeforeLoad = options?.resetBeforeLoad ?? false;
+      const seq = ++requestSeqRef.current;
+      activeStudentIdRef.current = studentId;
 
-    if (hubRes.status === "fulfilled") {
-      setHub(hubRes.value);
-    }
-    if (reportsRes.status === "fulfilled") {
-      setReports(reportsRes.value.reports ?? []);
-    }
-    if (leaveRes.status === "fulfilled") {
-      setLeaveRequests(leaveRes.value.leaveRequests ?? []);
-    }
-    if (threadsRes.status === "fulfilled") {
-      setTeachers(threadsRes.value.teachers ?? []);
-    }
-    if (unreadRes.status === "fulfilled") {
-      setUnreadByChild(unreadRes.value.unreadByChild ?? {});
-    }
-  }, []);
+      if (resetBeforeLoad) {
+        setDataStudentId(studentId);
+        setHub(null);
+        setReports([]);
+        setLeaveRequests([]);
+        setTeachers([]);
+        setLoadingChildData(true);
+      }
+
+      const [hubRes, reportsRes, leaveRes, threadsRes, unreadRes] = await Promise.allSettled([
+        fetchParentChildHub(studentId),
+        listParentWeeklyReports(studentId),
+        fetchParentLeaveRequests(studentId),
+        fetchParentThreads(studentId),
+        fetchParentUnreadSummary(),
+      ]);
+
+      // 严格丢弃已过期或已切换子女的晚到异步响应，杜绝跨子女状态覆盖
+      if (seq !== requestSeqRef.current || studentId !== activeStudentIdRef.current) {
+        return;
+      }
+
+      setDataStudentId(studentId);
+
+      if (hubRes.status === "fulfilled") {
+        setHub(scopeParentHubForChild(hubRes.value, studentId));
+      } else if (resetBeforeLoad) {
+        setHub(null);
+      }
+
+      if (reportsRes.status === "fulfilled") {
+        setReports(reportsRes.value.reports ?? []);
+      } else if (resetBeforeLoad) {
+        setReports([]);
+      }
+
+      if (leaveRes.status === "fulfilled") {
+        setLeaveRequests(leaveRes.value.leaveRequests ?? []);
+      } else if (resetBeforeLoad) {
+        setLeaveRequests([]);
+      }
+
+      if (threadsRes.status === "fulfilled") {
+        setTeachers(threadsRes.value.teachers ?? []);
+      } else if (resetBeforeLoad) {
+        setTeachers([]);
+      }
+
+      if (unreadRes.status === "fulfilled") {
+        setUnreadByChild(unreadRes.value.unreadByChild ?? {});
+      }
+
+      setLoadingChildData(false);
+    },
+    [],
+  );
 
   useEffect(() => {
-    if (activeChild?.studentId) {
-      void loadChildData(activeChild.studentId);
+    activeStudentIdRef.current = activeStudentId;
+    if (!activeStudentId) {
+      requestSeqRef.current += 1;
+      setDataStudentId("");
+      setHub(null);
+      setReports([]);
+      setLeaveRequests([]);
+      setTeachers([]);
+      setLoadingChildData(false);
+      return;
     }
-  }, [activeChild?.studentId, loadChildData]);
+
+    void loadChildData(activeStudentId, { resetBeforeLoad: true });
+
+    return () => {
+      requestSeqRef.current += 1;
+    };
+  }, [activeStudentId, loadChildData]);
+
+  const handleSelectChild = useCallback(
+    (nextStudentId: string) => {
+      setSelectedChildId(nextStudentId);
+      if (nextStudentId && nextStudentId !== activeStudentIdRef.current) {
+        requestSeqRef.current += 1;
+        activeStudentIdRef.current = nextStudentId;
+        setDataStudentId(nextStudentId);
+        setHub(null);
+        setReports([]);
+        setLeaveRequests([]);
+        setTeachers([]);
+        setLoadingChildData(true);
+      }
+    },
+    [],
+  );
+
+  const handleReportsChanged = useCallback(
+    (nextReports: ParentWeeklyReportWithChecklist[]) => {
+      if (activeStudentId && activeStudentIdRef.current === activeStudentId) {
+        setReports(nextReports);
+      }
+    },
+    [activeStudentId],
+  );
+
+  const handleLeaveRequestsChanged = useCallback(
+    (nextLeaveRequests: LeaveRequest[]) => {
+      if (activeStudentId && activeStudentIdRef.current === activeStudentId) {
+        setLeaveRequests(nextLeaveRequests);
+      }
+    },
+    [activeStudentId],
+  );
 
   const handleRefreshAll = useCallback(() => {
-    if (activeChild?.studentId) {
-      void loadChildData(activeChild.studentId);
+    if (activeStudentId) {
+      void loadChildData(activeStudentId, { resetBeforeLoad: false });
     }
     onRefreshWorkspace?.();
-  }, [activeChild?.studentId, loadChildData, onRefreshWorkspace]);
+  }, [activeStudentId, loadChildData, onRefreshWorkspace]);
 
   const handleNavigateTab = useCallback(
     (nextTab: ParentTabId) => {
@@ -208,7 +307,7 @@ export function ParentWorkbench({
 
               <Tabs
                 value={activeChild.studentId}
-                onValueChange={(id) => setSelectedChildId(id)}
+                onValueChange={handleSelectChild}
                 className="max-w-full overflow-x-auto"
               >
                 <TabsList>
@@ -254,34 +353,40 @@ export function ParentWorkbench({
             </Button>
           </Paper>
 
-          {/* 4 大核心子场景分发 */}
+          {/* 4 大核心子场景分发（按 activeChild.studentId 严格隔离实例生命周期） */}
           <Suspense fallback={<ParentViewFallback />}>
-            {safeTab === "weekly-report" ? (
+            {loadingChildData && !scopedHub ? (
+              <ParentViewFallback />
+            ) : safeTab === "weekly-report" ? (
               <ParentWeeklyReportView
+                key={activeChild.studentId}
                 activeChild={activeChild}
-                reports={reports}
-                onReportsChanged={setReports}
+                reports={scopedReports}
+                onReportsChanged={handleReportsChanged}
               />
             ) : safeTab === "timetable" ? (
               <ParentTimetableNoticesView
+                key={activeChild.studentId}
                 activeChild={activeChild}
-                hub={hub}
-                leaveRequests={leaveRequests}
-                onLeaveRequestsChanged={setLeaveRequests}
+                hub={scopedHub}
+                leaveRequests={scopedLeaveRequests}
+                onLeaveRequestsChanged={handleLeaveRequestsChanged}
                 onRefreshChildHub={handleRefreshAll}
               />
             ) : safeTab === "messages" ? (
               <ParentMessagesView
+                key={activeChild.studentId}
                 activeChild={activeChild}
                 currentUserId={workspace?.currentUser.id ?? ""}
-                teachers={teachers}
+                teachers={scopedTeachers}
                 onRefreshThreads={handleRefreshAll}
               />
             ) : (
               <ParentOverviewView
+                key={activeChild.studentId}
                 workspace={workspace}
                 activeChild={activeChild}
-                hub={hub}
+                hub={scopedHub}
                 onNavigateTab={handleNavigateTab}
                 onRefreshChildHub={handleRefreshAll}
               />

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   BookOpenCheck,
   CalendarHeart,
@@ -50,6 +50,26 @@ const SUBJECT_CHART_CONFIG = {
   completionPct: { label: "学科完成率 (%)", color: "var(--ll-marker)" },
 } satisfies ChartConfig;
 
+/**
+ * 格式化周报副标题统计周期与生成日期：
+ * - 当 `weekStart === weekEnd` 时仅展示单日；
+ * - 当 `createdAt` 与 `weekEnd` 为同一天时自动去重，避免出现「2026-12-17 ~ 2026-12-23 · 2026-12-23」。
+ */
+export function formatWeeklyReportSubtitlePeriod(
+  weekStart?: string | null,
+  weekEnd?: string | null,
+  createdAt?: string | null,
+): string {
+  const startDay = formatShortDay(weekStart);
+  const endDay = formatShortDay(weekEnd);
+  const period = startDay === endDay ? startDay : `${startDay} ~ ${endDay}`;
+  const createdDay = createdAt ? formatShortDay(createdAt) : "";
+  if (createdDay && createdDay !== "—" && createdDay !== endDay) {
+    return `${period} · 生成于 ${createdDay}`;
+  }
+  return period;
+}
+
 export function ParentWeeklyReportView({
   activeChild,
   reports,
@@ -59,6 +79,11 @@ export function ParentWeeklyReportView({
   const [selectedReportId, setSelectedReportId] = useState<string | null>(null);
   const [generating, setGenerating] = useState(false);
   const [checklistOverrides, setChecklistOverrides] = useState<Record<string, string[]>>({});
+
+  useEffect(() => {
+    setSelectedReportId(null);
+    setChecklistOverrides({});
+  }, [activeChild.studentId]);
 
   const activeReport = useMemo(() => {
     if (reports.length === 0) return null;
@@ -71,16 +96,15 @@ export function ParentWeeklyReportView({
 
   const trendData = useMemo(() => {
     if (reports.length === 0) {
-      return [
-        { week: "第1周", attendancePct: 96, completionPct: 88 },
-        { week: "第2周", attendancePct: 100, completionPct: 92 },
-        { week: "本周", attendancePct: 100, completionPct: 95 },
-      ];
+      return [];
     }
     const ordered = [...reports].reverse().slice(-6);
     if (ordered.length === 1) {
       const cur = ordered[0];
       const prev = cur.metricsSnapshot.previousPeriod;
+      if (!prev) {
+        return [];
+      }
       const curComp =
         cur.metricsSnapshot.totalAssignments > 0
           ? Math.round(
@@ -89,13 +113,13 @@ export function ParentWeeklyReportView({
             )
           : 100;
       const prevComp =
-        prev && prev.totalAssignments > 0
+        prev.totalAssignments > 0
           ? Math.round((prev.completedAssignments / prev.totalAssignments) * 100)
-          : Math.max(70, curComp - 6);
+          : 100;
       return [
         {
-          week: prev ? formatShortDay(prev.weekStart).slice(5) : "上周",
-          attendancePct: Math.round((prev?.attendanceRate ?? 0.95) * 100),
+          week: formatShortDay(prev.weekStart).slice(5),
+          attendancePct: Math.round((prev.attendanceRate ?? 0.95) * 100),
           completionPct: prevComp,
         },
         {
@@ -263,9 +287,13 @@ export function ParentWeeklyReportView({
       >
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1.5">
-            <p className="text-xs text-ink-muted">
+            <p className="text-xs text-ink-muted" data-testid="weekly-report-subtitle">
               家校成长周报 · {activeChild.displayName}（{activeChild.className}）·{" "}
-              {formatShortDay(activeReport.weekStart)} ~ {formatShortDay(activeReport.weekEnd)}
+              {formatWeeklyReportSubtitlePeriod(
+                activeReport.weekStart,
+                activeReport.weekEnd,
+                activeReport.createdAt,
+              )}
             </p>
             <h2 className="font-hand text-2xl font-bold text-ink sm:text-3xl">
               {activeReport.title}
@@ -370,15 +398,31 @@ export function ParentWeeklyReportView({
                 </IndexCardTitle>
               </IndexCardHeader>
               <IndexCardContent>
-                <ChartContainer config={GROWTH_CHART_CONFIG} className="h-56 w-full">
-                  <LineChart
-                    data={trendData}
-                    xKey="week"
-                    series={["attendancePct", "completionPct"]}
-                    showGrid
-                    label="多周出勤与作业完成趋势"
-                  />
-                </ChartContainer>
+                {trendData.length >= 2 ? (
+                  <ChartContainer config={GROWTH_CHART_CONFIG} className="h-56 w-full">
+                    <LineChart
+                      data={trendData}
+                      xKey="week"
+                      series={["attendancePct", "completionPct"]}
+                      showGrid
+                      label="多周出勤与作业完成趋势"
+                    />
+                  </ChartContainer>
+                ) : (
+                  <div
+                    className="flex h-56 items-center justify-center p-4"
+                    data-testid="weekly-report-trend-empty"
+                  >
+                    <Empty>
+                      <EmptyHeader>
+                        <EmptyTitle>等待更多周次形成成长趋势</EmptyTitle>
+                        <EmptyDescription>
+                          积累 2 期及以上成长周报后，将在此自动绘制多周出勤与作业完成趋势曲线；您可以点击右上角「生成新一期周报」补充最新周报。
+                        </EmptyDescription>
+                      </EmptyHeader>
+                    </Empty>
+                  </div>
+                )}
               </IndexCardContent>
             </IndexCard>
           </div>
