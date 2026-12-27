@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ArrowRight,
   Award,
@@ -20,6 +20,7 @@ import type {
   WorkspaceDashboardResponse,
 } from "@shared/types";
 import { sendParentEncouragement } from "@/api";
+import { scopeParentHubForChild } from "@/lib/parent-hub";
 import { InlineContextualAgentBar } from "@/features/agent/InlineContextualAgentBar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -93,7 +94,19 @@ export function ParentOverviewView({
   );
   const [noteDraft, setNoteDraft] = useState("");
 
-  const assignmentSummary = hub?.assignmentSummary ?? {
+  useEffect(() => {
+    setSendingId(null);
+    setOptimisticReactions({});
+    setNoteDialogHighlight(null);
+    setNoteDraft("");
+  }, [activeChild.studentId]);
+
+  const scopedHub = useMemo(
+    () => scopeParentHubForChild(hub, activeChild.studentId),
+    [activeChild.studentId, hub],
+  );
+
+  const assignmentSummary = scopedHub?.assignmentSummary ?? {
     total: activeChild.totalAssignments ?? workspace?.childSummary?.totalAssignments ?? 0,
     completed: activeChild.completedAssignments ?? workspace?.childSummary?.completedAssignments ?? 0,
     graded: 0,
@@ -110,13 +123,13 @@ export function ParentOverviewView({
       : 100;
 
   const attendanceRate = Math.round(
-    (hub?.attendanceSummary?.rate ??
+    (scopedHub?.attendanceSummary?.rate ??
       activeChild.attendanceRate ??
       workspace?.childSummary?.attendanceRate ??
       1) * 100,
   );
 
-  const mistakesSummary = hub?.mistakesSummary ?? {
+  const mistakesSummary = scopedHub?.mistakesSummary ?? {
     total: 0,
     mastered: 0,
     reviewing: 0,
@@ -131,15 +144,15 @@ export function ParentOverviewView({
       : Math.round((mistakesSummary.masteryRate ?? 0) * 100);
 
   const highlights: ClassroomHighlightItem[] = useMemo(() => {
-    return hub?.classroomHighlights?.items ?? [];
-  }, [hub?.classroomHighlights?.items]);
+    return scopedHub?.classroomHighlights?.items ?? [];
+  }, [scopedHub?.classroomHighlights?.items]);
 
   const timeline: ParentTimelineEvent[] = useMemo(() => {
-    return (hub?.timeline ?? []).slice(0, 6);
-  }, [hub?.timeline]);
+    return (scopedHub?.timeline ?? []).slice(0, 6);
+  }, [scopedHub?.timeline]);
 
   const weeklyPraiseCount =
-    hub?.classroomHighlights?.weeklyPraiseCount ?? highlights.length;
+    scopedHub?.classroomHighlights?.weeklyPraiseCount ?? highlights.length;
 
   const handleQuickReaction = async (
     item: ClassroomHighlightItem,
@@ -275,7 +288,7 @@ export function ParentOverviewView({
                   <span>近期出勤状态</span>
                 </span>
                 <Tally
-                  count={Math.max(1, Math.min(15, hub?.attendanceSummary?.present ?? 5))}
+                  count={Math.max(1, Math.min(15, scopedHub?.attendanceSummary?.present ?? 5))}
                   size="sm"
                   tone="green"
                   seed="parent-attendance-tally"
@@ -286,13 +299,13 @@ export function ParentOverviewView({
               <div className="flex items-baseline gap-2">
                 <span className="font-hand text-3xl font-bold text-ink">{attendanceRate}%</span>
                 <span className="text-xs text-ink-muted">
-                  正常出勤 {hub?.attendanceSummary?.present ?? 0} 次
+                  正常出勤 {scopedHub?.attendanceSummary?.present ?? 0} 次
                 </span>
               </div>
               <Progress value={attendanceRate} aria-label="出勤率" />
             </IndexCardContent>
             <IndexCardFooter className="flex items-center justify-between text-xs text-ink-muted">
-              <span>请假 {hub?.attendanceSummary?.excused ?? 0} 次</span>
+              <span>请假 {scopedHub?.attendanceSummary?.excused ?? 0} 次</span>
               <Button
                 type="button"
                 variant="ghost"

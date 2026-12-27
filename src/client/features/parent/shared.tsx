@@ -2,6 +2,7 @@ import { useCallback, useState } from "react";
 import { HeartHandshake, Link2, Lock, Sparkles, UserPlus } from "lucide-react";
 import { redeemParentLinkCode } from "@/api";
 import { useIsSandbox } from "@/core";
+import { normalizeDateKey } from "@/lib/parent-hub";
 import { InlineContextualAgentBar } from "@/features/agent/InlineContextualAgentBar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -94,6 +95,8 @@ export function formatParentDate(value?: string | null): string {
 
 export function formatShortDay(value?: string | null): string {
   if (!value) return "—";
+  const directKey = normalizeDateKey(value);
+  if (directKey) return directKey;
   const d = new Date(value);
   if (Number.isNaN(d.getTime())) return value.slice(0, 10);
   const y = d.getFullYear();

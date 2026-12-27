@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowLeft, Lock, Mail, RotateCcw, UserCheck } from "lucide-react";
 import type {
   HomeSchoolContactTeacher,
@@ -59,31 +59,54 @@ export function ParentMessagesView({
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
 
+  const threadReqSeqRef = useRef<number>(0);
+  const activeStudentIdRef = useRef<string>(activeChild.studentId);
+
+  // 切换子女时清空当前选中的教师会话与未发送草稿，确保发信对象始终归属当前子女
+  useEffect(() => {
+    threadReqSeqRef.current += 1;
+    activeStudentIdRef.current = activeChild.studentId;
+    setSelectedTeacherId(null);
+    setMobileShowDetail(false);
+    setMessages([]);
+    setLoadingMessages(false);
+    setDraft("");
+    setSending(false);
+  }, [activeChild.studentId]);
+
   const selectedTeacher =
     teachers.find((t) => t.teacherId === selectedTeacherId) ?? teachers[0] ?? null;
 
   const loadMessages = useCallback(
-    async (teacherId: string) => {
+    async (studentId: string, teacherId: string) => {
+      const seq = ++threadReqSeqRef.current;
       setLoadingMessages(true);
       try {
-        const res = await fetchParentThreadMessages(activeChild.studentId, teacherId);
+        const res = await fetchParentThreadMessages(studentId, teacherId);
+        if (seq !== threadReqSeqRef.current || activeStudentIdRef.current !== studentId) {
+          return;
+        }
         setMessages(res.messages ?? []);
       } catch {
         // keep current list on offline/mock fallback
       } finally {
-        setLoadingMessages(false);
+        if (seq === threadReqSeqRef.current && activeStudentIdRef.current === studentId) {
+          setLoadingMessages(false);
+        }
       }
     },
-    [activeChild.studentId],
+    [],
   );
 
   useEffect(() => {
     if (!selectedTeacher) {
+      threadReqSeqRef.current += 1;
       setMessages([]);
+      setLoadingMessages(false);
       return;
     }
-    void loadMessages(selectedTeacher.teacherId);
-  }, [loadMessages, selectedTeacher]);
+    void loadMessages(activeChild.studentId, selectedTeacher.teacherId);
+  }, [activeChild.studentId, loadMessages, selectedTeacher]);
 
   const handleSelectTeacher = (teacher: HomeSchoolContactTeacher) => {
     setSelectedTeacherId(teacher.teacherId);
@@ -95,24 +118,31 @@ export function ParentMessagesView({
     if (!body || !selectedTeacher) return;
     if (!guardWrite("发送家校信笺")) return;
 
+    const targetStudentId = activeChild.studentId;
+    const targetTeacherId = selectedTeacher.teacherId;
+
     setSending(true);
     try {
       const res = await sendParentThreadMessageApi(
-        activeChild.studentId,
-        selectedTeacher.teacherId,
+        targetStudentId,
+        targetTeacherId,
         {
           classId: selectedTeacher.classId,
           body,
         },
       );
-      setMessages((prev) => [...prev, res.message]);
-      setDraft("");
+      if (activeStudentIdRef.current === targetStudentId) {
+        setMessages((prev) => [...prev, res.message]);
+        setDraft("");
+      }
       toast.success(`已寄给 ${selectedTeacher.displayName} 老师`);
       onRefreshThreads?.();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "发送信笺失败");
     } finally {
-      setSending(false);
+      if (activeStudentIdRef.current === targetStudentId) {
+        setSending(false);
+      }
     }
   };
 

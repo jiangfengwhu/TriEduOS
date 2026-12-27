@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Bell,
   CalendarDays,
@@ -22,6 +22,14 @@ import {
   cancelParentLeaveRequestApi,
   createParentLeaveRequestApi,
 } from "@/api";
+import {
+  getDayOfWeekFromDateKey,
+  getWeekDateKeys,
+  mergeTimetableSlotsWithOverrides,
+  resolveParentTodayDateKey,
+  scopeParentHubForChild,
+  type EffectiveTimetableSlot,
+} from "@/lib/parent-hub";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -100,14 +108,6 @@ const LEAVE_STATUS_META: Record<
   cancelled: { label: "已撤回", stamp: "CANCELLED", ink: "ink" },
 };
 
-function todayIsoDate(): string {
-  const d = new Date();
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${y}-${m}-${day}`;
-}
-
 export function ParentTimetableNoticesView({
   activeChild,
   hub,
@@ -116,28 +116,83 @@ export function ParentTimetableNoticesView({
   onRefreshChildHub,
 }: ParentTimetableNoticesViewProps) {
   const { isSandbox, guardWrite } = useParentSandboxWriteGuard();
+  const scopedHub = useMemo(
+    () => scopeParentHubForChild(hub, activeChild.studentId),
+    [activeChild.studentId, hub],
+  );
+  const todayDateKey = useMemo(
+    () => resolveParentTodayDateKey(scopedHub?.todayDateKey),
+    [scopedHub?.todayDateKey],
+  );
+  const todayDay = useMemo(() => getDayOfWeekFromDateKey(todayDateKey), [todayDateKey]);
+  const weekDateKeys = useMemo(() => getWeekDateKeys(todayDateKey), [todayDateKey]);
+
   const [noticeFilter, setNoticeFilter] = useState<"all" | "unread" | "pinned">("all");
   const [ackedIds, setAckedIds] = useState<Record<string, boolean>>({});
   const [leaveDialogOpen, setLeaveDialogOpen] = useState(false);
   const [leaveType, setLeaveType] = useState<LeaveType>("sick");
   const [durationSlot, setDurationSlot] = useState<LeaveDurationSlot>("full_day");
-  const [startDate, setStartDate] = useState(() => todayIsoDate());
-  const [endDate, setEndDate] = useState(() => todayIsoDate());
+  const [startDate, setStartDate] = useState(() => todayDateKey);
+  const [endDate, setEndDate] = useState(() => todayDateKey);
+  const [startDateDirty, setStartDateDirty] = useState(false);
+  const [endDateDirty, setEndDateDirty] = useState(false);
   const [reason, setReason] = useState("");
   const [submittingLeave, setSubmittingLeave] = useState(false);
   const [cancelTarget, setCancelTarget] = useState<LeaveRequest | null>(null);
 
-  const timetable: StudentTimetableSlot[] = useMemo(() => hub?.timetable ?? [], [hub?.timetable]);
-  const announcements: AnnouncementItem[] = useMemo(
-    () => hub?.announcements ?? [],
-    [hub?.announcements],
+  // 切换子女时清空未提交请假弹窗、筛选与回执勾选状态，防止跨子女串台
+  useEffect(() => {
+    setNoticeFilter("all");
+    setAckedIds({});
+    setLeaveDialogOpen(false);
+    setLeaveType("sick");
+    setDurationSlot("full_day");
+    setStartDateDirty(false);
+    setEndDateDirty(false);
+    setReason("");
+    setCancelTarget(null);
+  }, [activeChild.studentId]);
+
+  // hub.todayDateKey 异步到达且用户尚未手工编辑时，同步服务端时区默认起止日期
+  useEffect(() => {
+    if (!startDateDirty) {
+      setStartDate(todayDateKey);
+    }
+    if (!endDateDirty) {
+      setEndDate(todayDateKey);
+    }
+  }, [todayDateKey, startDateDirty, endDateDirty]);
+
+  const timetable: StudentTimetableSlot[] = useMemo(
+    () => scopedHub?.timetable ?? [],
+    [scopedHub?.timetable],
   );
+  const announcements: AnnouncementItem[] = useMemo(
+    () => scopedHub?.announcements ?? [],
+    [scopedHub?.announcements],
+  );
+
+  const effectiveSlotsByDay = useMemo(() => {
+    const byDay = new Map<string, EffectiveTimetableSlot[]>();
+    for (const day of WEEKDAYS) {
+      const baseSlots = timetable.filter((slot) => slot.dayOfWeek === day.key);
+      const merged = mergeTimetableSlotsWithOverrides(
+        baseSlots,
+        scopedHub?.timetableOverrides,
+        weekDateKeys[day.key],
+      );
+      byDay.set(day.key, merged);
+    }
+    return byDay;
+  }, [scopedHub?.timetableOverrides, timetable, weekDateKeys]);
 
   const periodLabels = useMemo(() => {
     const seen = new Map<string, string>();
-    for (const s of timetable) {
-      if (!seen.has(s.periodLabel)) {
-        seen.set(s.periodLabel, s.startTime);
+    for (const slots of effectiveSlotsByDay.values()) {
+      for (const s of slots) {
+        if (!seen.has(s.periodLabel)) {
+          seen.set(s.periodLabel, s.startTime);
+        }
       }
     }
     if (seen.size === 0) {
@@ -146,15 +201,17 @@ export function ParentTimetableNoticesView({
     return Array.from(seen.entries())
       .sort((a, b) => a[1].localeCompare(b[1]))
       .map(([label]) => label);
-  }, [timetable]);
+  }, [effectiveSlotsByDay]);
 
   const slotMap = useMemo(() => {
-    const map = new Map<string, StudentTimetableSlot>();
-    for (const slot of timetable) {
-      map.set(`${slot.dayOfWeek}-${slot.periodLabel}`, slot);
+    const map = new Map<string, EffectiveTimetableSlot>();
+    for (const [dayKey, slots] of effectiveSlotsByDay.entries()) {
+      for (const slot of slots) {
+        map.set(`${dayKey}-${slot.periodLabel}`, slot);
+      }
     }
     return map;
-  }, [timetable]);
+  }, [effectiveSlotsByDay]);
 
   const filteredAnnouncements = useMemo(() => {
     return announcements.filter((ann) => {
@@ -187,7 +244,7 @@ export function ParentTimetableNoticesView({
     setSubmittingLeave(true);
     try {
       const res = await createParentLeaveRequestApi(activeChild.studentId, {
-        classId: hub?.enrolledClasses?.[0]?.id,
+        classId: scopedHub?.enrolledClasses?.[0]?.id,
         leaveType,
         durationSlot,
         startDate,
@@ -196,6 +253,10 @@ export function ParentTimetableNoticesView({
       });
       onLeaveRequestsChanged?.([res.leaveRequest, ...leaveRequests]);
       setReason("");
+      setStartDate(todayDateKey);
+      setEndDate(todayDateKey);
+      setStartDateDirty(false);
+      setEndDateDirty(false);
       setLeaveDialogOpen(false);
       toast.success("请假条已递交班主任，等待审批");
       onRefreshChildHub?.();
@@ -225,11 +286,15 @@ export function ParentTimetableNoticesView({
     }
   };
 
-  const att = hub?.attendanceSummary;
+  const att = scopedHub?.attendanceSummary;
   const attendanceRate = Math.round((att?.rate ?? activeChild.attendanceRate ?? 1) * 100);
 
   return (
-    <div className="flex flex-col gap-6" data-parent-view="timetable">
+    <div
+      className="flex flex-col gap-6"
+      data-parent-view="timetable"
+      data-today-date-key={todayDateKey}
+    >
       {/* 顶部纸眉与发起请假入口 */}
       <Paper stock="paper" rules="ruled" seed="parent-timetable-header" className="p-5 sm:p-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
@@ -274,9 +339,29 @@ export function ParentTimetableNoticesView({
             <TableHeader>
               <TableRow>
                 <TableHead className="w-20">节次</TableHead>
-                {WEEKDAYS.map((day) => (
-                  <TableHead key={day.key}>{day.label}</TableHead>
-                ))}
+                {WEEKDAYS.map((day) => {
+                  const dateKey = weekDateKeys[day.key];
+                  const isToday = day.key === todayDay;
+                  return (
+                    <TableHead
+                      key={day.key}
+                      data-date-key={dateKey}
+                      data-is-today={isToday ? "true" : "false"}
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <span>{day.label}</span>
+                        <span className="text-xs font-normal text-ink-muted">
+                          {dateKey.slice(5)}
+                        </span>
+                        {isToday ? (
+                          <Badge variant="secondary" className="px-1.5 py-0 text-xs">
+                            今日
+                          </Badge>
+                        ) : null}
+                      </div>
+                    </TableHead>
+                  );
+                })}
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -582,7 +667,10 @@ export function ParentTimetableNoticesView({
                   id="leave-start-date"
                   type="date"
                   value={startDate}
-                  onChange={(e) => setStartDate(e.target.value)}
+                  onChange={(e) => {
+                    setStartDate(e.target.value);
+                    setStartDateDirty(true);
+                  }}
                   required
                 />
               </div>
@@ -592,7 +680,10 @@ export function ParentTimetableNoticesView({
                   id="leave-end-date"
                   type="date"
                   value={endDate}
-                  onChange={(e) => setEndDate(e.target.value)}
+                  onChange={(e) => {
+                    setEndDate(e.target.value);
+                    setEndDateDirty(true);
+                  }}
                   required
                 />
               </div>
