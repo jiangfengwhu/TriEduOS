@@ -958,6 +958,7 @@ export interface AIGradeSuggestion {
   usedFallback: boolean;
   degraded?: boolean;
   degradeReason?: string;
+  emptySubmissionGuard?: boolean;
 }
 
 export interface QuestionScoreItem {

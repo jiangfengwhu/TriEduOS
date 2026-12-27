@@ -908,6 +908,10 @@ func (h *AIHandler) parseExamToAssignment(c *gin.Context) {
 		}
 	}
 
+	if ai.IsRequireBYOK(c.Request.Context()) && strings.TrimSpace(in.APIKey) == "" {
+		h.writeError(c, apierror.Forbidden(ai.ErrCodeBYOKRequired, "检测到请求声明使用自有 API Key（BYOK），但未提供有效的个人 apiKey，请填写后重试。"))
+		return
+	}
 	if err := h.validateOptionalBaseURL(in.BaseURL); err != nil {
 		h.writeError(c, err)
 		return

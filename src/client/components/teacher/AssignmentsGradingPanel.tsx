@@ -155,9 +155,16 @@ export function computeAdoptedTotalScore(
 }
 
 export function shouldAutoApplyBatchSuggestion(
-  sug: Pick<AIGradeSuggestion, "usedFallback"> | null | undefined,
+  sug:
+    | Pick<AIGradeSuggestion, "usedFallback"> &
+        Partial<Pick<AIGradeSuggestion, "degraded" | "emptySubmissionGuard" | "model">>
+    | null
+    | undefined,
 ): boolean {
-  return Boolean(sug && !sug.usedFallback);
+  if (!sug) return false;
+  if (sug.usedFallback || sug.degraded || sug.emptySubmissionGuard) return false;
+  if (sug.model === "deterministic-empty-guard") return false;
+  return true;
 }
 
 const STEM_SNIPPETS = {
@@ -2052,6 +2059,7 @@ export function AssignmentsGradingPanel({
     let completed = 0;
     let appliedCount = 0;
     let fallbackCount = 0;
+    let emptyGuardCount = 0;
 
     async function worker() {
       while (cursor < candidates.length && !batchCancelRef.current) {
@@ -2075,6 +2083,11 @@ export function AssignmentsGradingPanel({
               }
               setDraftRubricScores((prev) => ({ ...prev, [sub.id]: rubricMap }));
             }
+          } else if (
+            suggestion.emptySubmissionGuard ||
+            suggestion.model === "deterministic-empty-guard"
+          ) {
+            emptyGuardCount += 1;
           } else {
             fallbackCount += 1;
           }
@@ -2091,11 +2104,21 @@ export function AssignmentsGradingPanel({
 
     await Promise.all([worker(), worker()]);
     setBatchAiProgress(null);
-    if (!batchCancelRef.current && fallbackCount > 0) {
+    if (!batchCancelRef.current && (fallbackCount > 0 || emptyGuardCount > 0)) {
+      const reviewReasonsZh: string[] = [];
+      const reviewReasonsEn: string[] = [];
+      if (emptyGuardCount > 0) {
+        reviewReasonsZh.push(`${emptyGuardCount} 份触发空卷保护未自动回填 0 分`);
+        reviewReasonsEn.push(`${emptyGuardCount} empty-submission guard item(s) skipped from auto-filling 0`);
+      }
+      if (fallbackCount > 0) {
+        reviewReasonsZh.push(`${fallbackCount} 份因 AI 降级未自动覆盖草稿`);
+        reviewReasonsEn.push(`${fallbackCount} fallback template(s) skipped`);
+      }
       setGradeNotice(
         locale === "zh-CN"
-          ? `批量预批改完成：已填入 ${appliedCount} 份有效 AI 建议；另有 ${fallbackCount} 份因 AI 降级未自动覆盖草稿，请人工核对。`
-          : `Batch pre-grading finished: applied ${appliedCount} valid AI suggestion(s); skipped auto-fill for ${fallbackCount} fallback template(s) requiring manual review.`,
+          ? `批量预批改完成：已填入 ${appliedCount} 份有效 AI 建议；另有 ${reviewReasonsZh.join("、")}，请人工复核。`
+          : `Batch pre-grading finished: applied ${appliedCount} valid AI suggestion(s); ${reviewReasonsEn.join("; ")}, requiring manual review.`,
       );
     }
   }
