@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   BookOpen,
+  Bot,
   Check,
   ChevronsUpDown,
   Command as CommandIcon,
@@ -80,6 +81,7 @@ import {
 import { Stamp } from "@/components/ui/stamp";
 import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { PersonalAISettingsDialog } from "./PersonalAISettingsDialog";
 
 export interface ShellNavItem {
   id: string;
@@ -146,6 +148,7 @@ export function AppShell({
   const { onUpgradeToAuth } = useSandbox();
   const [commandOpen, setCommandOpen] = useState(false);
   const [flagsOpen, setFlagsOpen] = useState(false);
+  const [aiSettingsOpen, setAiSettingsOpen] = useState(false);
 
   const effectiveFlagRole = user.role === "admin" ? "admin" : role;
   const featureFlags = useFeatureFlags(effectiveFlagRole, user.id);
@@ -242,6 +245,15 @@ export function AppShell({
                     >
                       <SlidersHorizontal className="size-4" />
                       <span>功能开关抽屉</span>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                  <SidebarMenuItem>
+                    <SidebarMenuButton
+                      tooltip="个人 BYOK AI 配置"
+                      onClick={() => setAiSettingsOpen(true)}
+                    >
+                      <Bot className="size-4" />
+                      <span>个人 AI 配置</span>
                     </SidebarMenuButton>
                   </SidebarMenuItem>
                 </SidebarMenu>
@@ -578,6 +590,15 @@ export function AppShell({
                 <SlidersHorizontal className="size-4" />
                 <span>打开渐进式功能开关抽屉</span>
               </CommandItem>
+              <CommandItem
+                onSelect={() => {
+                  setCommandOpen(false);
+                  setAiSettingsOpen(true);
+                }}
+              >
+                <Bot className="size-4" />
+                <span>个人 BYOK AI 配置与配额</span>
+              </CommandItem>
             </CommandGroup>
           </CommandList>
         </CommandDialog>
@@ -637,6 +658,13 @@ export function AppShell({
             </div>
           </SheetContent>
         </Sheet>
+
+        {/* Global Personal BYOK AI Settings Dialog */}
+        <PersonalAISettingsDialog
+          open={aiSettingsOpen}
+          onOpenChange={setAiSettingsOpen}
+          userId={user.id}
+        />
       </SidebarProvider>
     </TooltipProvider>
   );
