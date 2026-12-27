@@ -1,24 +1,33 @@
 /* ==========================================================================
- * TriEduOS Looseleaf Paper-and-Ink Design System Foundation
+ * TriEduOS Looseleaf Paper-and-Ink Design System Foundation (Phase 1B)
  *
- * Metaphor: Warm archival looseleaf desk, fountain-pen ink, ruled index cards,
- * stitched notepad sidebar, sticky notes, and tactile grading stamps.
+ * Adapted from kevintngo/looseleaf (MIT License)
+ * Copyright (c) 2026 Looseleaf contributors — https://github.com/kevintngo/looseleaf
+ *
+ * Metaphor: Warm archival looseleaf desk, fountain-pen ink, hand-drawn
+ * <svg data-ink> outlines, ruled index cards, stitched notepad sidebar,
+ * sticky notes, wax seals, and tactile grading stamps.
  *
  * Strict invariants:
  * - Light (day paper & ink) and Dark (warm night desk & deep ink paper) maintain
  *   100% custom property key parity.
  * - All foreground/background pairs satisfy WCAG 2.1 AA (>= 4.5:1 normal text).
  * - Visual density tokens support `calm`, `default` (implicit), and `compact`.
- * - Reduced motion respects `prefers-reduced-motion: reduce`.
+ * - Reduced motion respects `prefers-reduced-motion: reduce` and `[data-motion="reduced"]`.
  * ========================================================================== */
+
+@custom-variant calm (&:where([data-density="calm"], [data-density="calm"] *));
+@custom-variant compact (&:where([data-density="compact"], [data-density="compact"] *));
 
 :root,
 [data-theme="light"] {
   /* Desk & Paper Surfaces */
   --ll-desk: #dce0d8;
+  --ll-desk-deep: #c4ccc0;
   --ll-desk-dot: rgba(42, 36, 32, 0.08);
   --ll-paper: #f8f5ee;
   --ll-paper-2: #ece6da;
+  --ll-paper-shade: #ece6da;
   --ll-paper-note: #fbf8f1;
   --ll-paper-index: #fbf6e9;
   --ll-paper-pad: #f5efe0;
@@ -26,12 +35,25 @@
   --ll-paper-kraft: #dcc8a3;
   --ll-paper-elevated: #fdfbf6;
 
+  /* Upstream Looseleaf Stock Aliases */
+  --ll-slip: #fbf8f1;
+  --ll-card: #fbf6e9;
+  --ll-graph: #f4f7ef;
+  --ll-kraft: #dcc8a3;
+  --ll-check: #dfe9d8;
+  --ll-pad: #f5efe0;
+  --ll-photo: #fffdf6;
+
   /* Ink Hierarchy (all >= 5.6:1 on --ll-paper) */
   --ll-ink: #2a2420;
   --ll-ink-soft: #4a423b;
   --ll-ink-muted: #5e544b;
   --ll-ink-faint: #6a6056;
   --ll-ink-on-dark: #ffffff;
+  --ll-ink-you: #2c4f9e;
+  --ll-pencil: #5c564f;
+  --ll-pencil-text: #554f48;
+  --ll-pencil-mark: #8e887f;
 
   /* Pen, Marker, Stamp & Ruling Pigments */
   --ll-pen: #2c4f9e;
@@ -40,6 +62,18 @@
   --ll-accent: #b5492c;
   --ll-accent-hover: #963a21;
   --ll-accent-soft: #faeee8;
+  --ll-red: #b53a27;
+  --ll-green: #285e3c;
+  --ll-marker: #c9582b;
+  --ll-orange-text: #9e4823;
+  --ll-hi: #f8dc4c;
+  --ll-hi-deep: #8f6b09;
+  --ll-hi-select: rgba(248, 220, 76, 0.52);
+  --ll-selection-text: #2a2420;
+  --ll-link: #2c4f9e;
+  --ll-link-hover: #1f3b7a;
+  --ll-check-ink: #285e3c;
+  --ll-check-no: #a93624;
   --ll-stamp-red: #a93624;
   --ll-stamp-red-bg: #faeae7;
   --ll-stamp-green: #285e3c;
@@ -51,17 +85,41 @@
   --ll-highlighter: #f8dc4c;
   --ll-highlighter-soft: rgba(248, 220, 76, 0.36);
 
+  /* Expressive Sticker & Doodle Pigments */
+  --ll-tomato: #d94134;
+  --ll-tangerine: #d97e1e;
+  --ll-lemon: #ebd042;
+  --ll-grass: #469645;
+  --ll-teal: #248f83;
+  --ll-sky: #3487c4;
+  --ll-grape: #7859bf;
+  --ll-bubblegum: #d96a9a;
+
   /* Paper Ruling & Binding Lines */
   --ll-rule-blue: rgba(114, 152, 194, 0.34);
+  --ll-rule-red: rgba(204, 102, 88, 0.42);
+  --ll-pad-rule: #b2c3dc;
+  --ll-check-rule: #7fa37c;
   --ll-rule-graph: rgba(112, 146, 118, 0.22);
   --ll-margin-red: rgba(204, 102, 88, 0.42);
   --ll-border: #d9d0c1;
   --ll-border-strong: #bfb29e;
   --ll-border-subtle: #e7dfd1;
+  --ll-line: #8e887f;
+  --ll-line-soft: rgba(142, 136, 127, 0.55);
   --ll-punch-hole: #d5d9d1;
   --ll-punch-rim: rgba(42, 36, 32, 0.16);
   --ll-tape: rgba(243, 232, 196, 0.72);
   --ll-tape-border: rgba(186, 166, 122, 0.38);
+  --ll-tape-edge: rgba(140, 135, 120, 0.38);
+  --ll-wet-ink-from: #15110e;
+  --ll-shade: 58 44 30;
+  --ll-umber: rgb(58 44 30);
+  --ll-blend: multiply;
+  --ll-riso: #c9582b;
+  --ll-stamp-fill: rgba(201, 88, 43, 0.42);
+  --ll-stamp-fill-red: rgba(181, 58, 39, 0.24);
+  --ll-stamp-fill-green: rgba(40, 94, 60, 0.22);
 
   /* Sticky Note Paper Tints */
   --ll-sticky-yellow: #fbf0b8;
@@ -79,7 +137,13 @@
   --ll-focus: #2c4f9e;
   --ll-focus-ring: rgba(44, 79, 158, 0.28);
 
-  /* Layered Physical Paper Shadows */
+  /* Layered Physical Paper Shadows & Light */
+  --ll-shadow-k: 1;
+  --ll-shadow-hair: 0 1px 1.5px rgb(var(--ll-shade) / calc(0.16 * var(--ll-shadow-k)));
+  --ll-shadow-loose: 0 1px 2px rgb(var(--ll-shade) / calc(0.12 * var(--ll-shadow-k))), 0 6px 16px -2px rgb(var(--ll-shade) / calc(0.12 * var(--ll-shadow-k)));
+  --ll-shadow-lift: 0 1px 1.5px rgb(var(--ll-shade) / calc(0.2 * var(--ll-shadow-k))), 0 7px 16px -4px rgb(var(--ll-shade) / calc(0.2 * var(--ll-shadow-k)));
+  --ll-shadow-pad: 0 1px 1.5px rgb(var(--ll-shade) / calc(0.18 * var(--ll-shadow-k))), 0 10px 20px -8px rgb(var(--ll-shade) / calc(0.22 * var(--ll-shadow-k)));
+  --ll-shadow-check: 0 1px 1.5px rgb(var(--ll-shade) / calc(0.22 * var(--ll-shadow-k))), 0 6px 12px -5px rgb(var(--ll-shade) / calc(0.24 * var(--ll-shadow-k)));
   --ll-shadow-paper:
     0 1px 0 rgba(255, 255, 255, 0.85) inset,
     0 1px 2px rgba(42, 36, 32, 0.08),
@@ -97,6 +161,12 @@
     0 8px 18px -8px rgba(42, 36, 32, 0.18);
   --ll-shadow-press:
     0 1px 2px rgba(42, 36, 32, 0.12) inset;
+  --ll-drop-sheet: drop-shadow(0 1px 0.75px rgb(var(--ll-shade) / calc(0.2 * var(--ll-shadow-k)))) drop-shadow(0 8px 10px rgb(var(--ll-shade) / calc(0.12 * var(--ll-shadow-k))));
+  --ll-drop-sticker: drop-shadow(0 1px 0.6px rgb(var(--ll-shade) / calc(0.24 * var(--ll-shadow-k)))) drop-shadow(0 3px 3px rgb(var(--ll-shade) / calc(0.14 * var(--ll-shadow-k))));
+  --ll-paper-light: linear-gradient(135deg, rgb(255 255 255 / 0.36), rgb(255 255 255 / 0) 44%, rgb(var(--ll-shade) / 0.035));
+  --ll-desk-vignette: radial-gradient(ellipse 120% 100% at 50% 40%, transparent 60%, rgb(var(--ll-shade) / 0.05));
+  --ll-overlay-dim: radial-gradient(ellipse 90% 80% at 50% 38%, rgb(var(--ll-shade) / 0.16), rgb(var(--ll-shade) / 0.24) 55%, rgb(var(--ll-shade) / 0.36));
+  --ll-sticky-sheen: linear-gradient(to bottom, rgb(255 252 235 / 0.16), transparent 30%, transparent 78%, rgb(120 92 20 / 0.07));
 
   /* Density Spacing Tokens (Default) */
   --ll-space-shell-x: 1.5rem;
@@ -114,9 +184,11 @@
 [data-theme="dark"] {
   /* Warm Night Desk & Deep Ink Paper Surfaces */
   --ll-desk: #141210;
+  --ll-desk-deep: #0e0c0a;
   --ll-desk-dot: rgba(243, 236, 225, 0.06);
   --ll-paper: #201c18;
   --ll-paper-2: #28231e;
+  --ll-paper-shade: #28231e;
   --ll-paper-note: #24201b;
   --ll-paper-index: #26211b;
   --ll-paper-pad: #1b1814;
@@ -124,20 +196,45 @@
   --ll-paper-kraft: #352c22;
   --ll-paper-elevated: #2c2620;
 
+  /* Upstream Looseleaf Stock Aliases (Warm Night) */
+  --ll-slip: #24201b;
+  --ll-card: #26211b;
+  --ll-graph: #1d221c;
+  --ll-kraft: #352c22;
+  --ll-check: #1f2820;
+  --ll-pad: #1b1814;
+  --ll-photo: #2c2620;
+
   /* Warm Parchment Ink Hierarchy (all >= 5.4:1 on --ll-paper) */
   --ll-ink: #f3ece1;
   --ll-ink-soft: #d7cdc0;
   --ll-ink-muted: #b6aa9b;
   --ll-ink-faint: #9d9081;
   --ll-ink-on-dark: #ffffff;
+  --ll-ink-you: #8ab0f2;
+  --ll-pencil: #c4b9aa;
+  --ll-pencil-text: #b6aa9b;
+  --ll-pencil-mark: #7d7265;
 
-  /* Pen, Marker, Stamp & Ruling Pigments */
+  /* Pen, Marker, Stamp & Ruling Pigments (WCAG AA >= 4.5:1 on --ll-paper) */
   --ll-pen: #8ab0f2;
   --ll-pen-hover: #a5c3f7;
   --ll-pen-soft: #202a3d;
   --ll-accent: #eb8b6c;
   --ll-accent-hover: #f3a48a;
   --ll-accent-soft: #35211b;
+  --ll-red: #f08d7d;
+  --ll-green: #7fd19c;
+  --ll-marker: #eb8b6c;
+  --ll-orange-text: #f0a47c;
+  --ll-hi: #d6b93c;
+  --ll-hi-deep: #f0ba6a;
+  --ll-hi-select: rgba(214, 185, 60, 0.28);
+  --ll-selection-text: #f3ece1;
+  --ll-link: #8ab0f2;
+  --ll-link-hover: #a5c3f7;
+  --ll-check-ink: #7fd19c;
+  --ll-check-no: #f08d7d;
   --ll-stamp-red: #f08d7d;
   --ll-stamp-red-bg: #39201c;
   --ll-stamp-green: #7fd19c;
@@ -149,17 +246,41 @@
   --ll-highlighter: #d6b93c;
   --ll-highlighter-soft: rgba(214, 185, 60, 0.22);
 
+  /* Expressive Sticker & Doodle Pigments (Warm Night Luminous) */
+  --ll-tomato: #f08475;
+  --ll-tangerine: #f2b163;
+  --ll-lemon: #ebd067;
+  --ll-grass: #7fd18a;
+  --ll-teal: #6cc9bd;
+  --ll-sky: #7dbef0;
+  --ll-grape: #b59be8;
+  --ll-bubblegum: #f29ec2;
+
   /* Paper Ruling & Binding Lines */
   --ll-rule-blue: rgba(138, 176, 242, 0.16);
+  --ll-rule-red: rgba(240, 141, 125, 0.28);
+  --ll-pad-rule: #3a475c;
+  --ll-check-rule: #35523d;
   --ll-rule-graph: rgba(127, 209, 156, 0.12);
   --ll-margin-red: rgba(240, 141, 125, 0.28);
   --ll-border: #3a322a;
   --ll-border-strong: #52473c;
   --ll-border-subtle: #2e2822;
+  --ll-line: #7d7265;
+  --ll-line-soft: rgba(125, 114, 101, 0.45);
   --ll-punch-hole: #141210;
   --ll-punch-rim: rgba(243, 236, 225, 0.14);
   --ll-tape: rgba(94, 82, 62, 0.55);
   --ll-tape-border: rgba(164, 145, 114, 0.3);
+  --ll-tape-edge: rgba(186, 168, 138, 0.35);
+  --ll-wet-ink-from: #ffffff;
+  --ll-shade: 0 0 0;
+  --ll-umber: rgb(0 0 0);
+  --ll-blend: normal;
+  --ll-riso: #eb8b6c;
+  --ll-stamp-fill: rgba(235, 139, 108, 0.32);
+  --ll-stamp-fill-red: rgba(240, 141, 125, 0.24);
+  --ll-stamp-fill-green: rgba(127, 209, 156, 0.22);
 
   /* Sticky Note Paper Tints (Warm Night) */
   --ll-sticky-yellow: #342e1b;
@@ -177,7 +298,13 @@
   --ll-focus: #8ab0f2;
   --ll-focus-ring: rgba(138, 176, 242, 0.34);
 
-  /* Layered Physical Paper Shadows */
+  /* Layered Physical Paper Shadows & Light */
+  --ll-shadow-k: 1.4;
+  --ll-shadow-hair: 0 1px 2px rgba(0, 0, 0, 0.36);
+  --ll-shadow-loose: 0 2px 6px rgba(0, 0, 0, 0.36), 0 10px 22px -6px rgba(0, 0, 0, 0.48);
+  --ll-shadow-lift: 0 2px 6px rgba(0, 0, 0, 0.42), 0 10px 24px -6px rgba(0, 0, 0, 0.54);
+  --ll-shadow-pad: 0 2px 6px rgba(0, 0, 0, 0.38), 0 12px 26px -8px rgba(0, 0, 0, 0.52);
+  --ll-shadow-check: 0 2px 6px rgba(0, 0, 0, 0.38), 0 8px 18px -6px rgba(0, 0, 0, 0.46);
   --ll-shadow-paper:
     0 1px 0 rgba(255, 248, 236, 0.05) inset,
     0 2px 6px rgba(0, 0, 0, 0.36),
@@ -195,6 +322,12 @@
     0 10px 22px -8px rgba(0, 0, 0, 0.52);
   --ll-shadow-press:
     0 1px 3px rgba(0, 0, 0, 0.45) inset;
+  --ll-drop-sheet: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.48)) drop-shadow(0 10px 16px rgba(0, 0, 0, 0.44));
+  --ll-drop-sticker: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.52)) drop-shadow(0 4px 6px rgba(0, 0, 0, 0.36));
+  --ll-paper-light: linear-gradient(145deg, rgb(255 248 236 / 0.05), rgb(255 248 236 / 0) 48%, rgb(0 0 0 / 0.12));
+  --ll-desk-vignette: radial-gradient(ellipse 120% 100% at 50% 40%, transparent 55%, rgba(0, 0, 0, 0.28));
+  --ll-overlay-dim: radial-gradient(ellipse 90% 80% at 50% 38%, rgba(0, 0, 0, 0.42), rgba(0, 0, 0, 0.58) 55%, rgba(0, 0, 0, 0.72));
+  --ll-sticky-sheen: linear-gradient(to bottom, rgb(255 248 236 / 0.05), transparent 32%, transparent 78%, rgb(0 0 0 / 0.14));
 
   /* Density Spacing Tokens (Default) */
   --ll-space-shell-x: 1.5rem;
@@ -210,10 +343,82 @@
 }
 
 /* ==========================================================================
+ * Theme-Invariant Looseleaf Ink Engine Knobs, Motion & Z-Scale
+ * ========================================================================== */
+
+:root {
+  --ll-wobble: 1;
+  --ll-stroke-fine: 1.55;
+  --ll-stroke-brush: 2.9;
+  --ll-bleed: 6;
+  --ll-bleed-loop: 11;
+  --ll-bleed-focus: 10;
+  --ll-misreg-sm: 3.2;
+  --ll-misreg-md: 4.6;
+  --ll-misreg-lg: 6;
+  --ll-misreg-k: 1;
+  --ll-jitter-k: 1;
+  --ll-tilt-max: 2deg;
+  --ll-tilt-turn: 0.6deg;
+  --ll-hover-tilt: -0.7deg;
+  --ll-hover-misreg: 0.35;
+  --ll-press-misreg: -0.78;
+  --ll-press-sink: 1px;
+  --ll-grain: 1;
+
+  --ll-hit: 40px;
+  --ll-hit-min: 24px;
+  --ll-ink-room: 0.2em;
+
+  --ll-ease-out: ease-out;
+  --ll-ease-in: ease-in;
+  --ll-ease-settle: cubic-bezier(0.2, 0.9, 0.25, 1.12);
+  --ll-ease-pop: cubic-bezier(0.2, 0.9, 0.3, 1.15);
+  --ll-ease-dialog: cubic-bezier(0.2, 0.85, 0.25, 1.08);
+
+  --ll-z-shadow: -2;
+  --ll-z-sheet: -1;
+  --ll-z-ink: 1;
+  --ll-z-prop: 3;
+  --ll-z-raised: 8;
+
+  --ll-peel-angle: -14deg;
+  --ll-wipe-r: 100%;
+  --ll-wipe-l: -4%;
+  --ll-boil-strip: 66px;
+  --ll-draw-delay: 0s;
+  --ll-motion: 1;
+  --ll-sheet-radius: var(--ll-radius-paper);
+
+  --ll-tex-relief: none;
+  --ll-tex-slip: none;
+  --ll-tex-fibre: none;
+  --ll-tex-cloud: none;
+  --ll-tex-mottle: none;
+  --ll-tex-linen: none;
+  --ll-tex-kraft: none;
+}
+
+:root,
+[data-motion] {
+  --ll-dur-press: calc(0.09s * var(--ll-motion));
+  --ll-dur-hover: calc(0.12s * var(--ll-motion));
+  --ll-dur-fade: calc(0.15s * var(--ll-motion));
+  --ll-dur-pop: calc(0.18s * var(--ll-motion));
+  --ll-dur-sheet: calc(0.3s * var(--ll-motion));
+  --ll-dur-drop: calc(0.34s * var(--ll-motion));
+  --ll-dur-toss: calc(0.44s * var(--ll-motion));
+  --ll-dur-soak: calc(0.52s * var(--ll-motion));
+  --ll-dur-boil: calc(0.48s * var(--ll-motion));
+  --ll-dur-draw: calc(0.6s * var(--ll-motion));
+}
+
+/* ==========================================================================
  * Three Visual Densities: calm / default / compact
  * ========================================================================== */
 
-html[data-density="calm"] {
+html[data-density="calm"],
+[data-density="calm"] {
   --ll-space-shell-x: 2rem;
   --ll-space-shell-y: 2rem;
   --ll-space-card-pad: 1.5rem;
@@ -221,9 +426,18 @@ html[data-density="calm"] {
   --ll-space-nav-item-y: 0.625rem;
   --ll-control-h: 2.625rem;
   --ll-line-height-body: 1.68;
+  --ll-hit: 28px;
+  --ll-wobble: 0.55;
+  --ll-stroke-fine: 1;
+  --ll-stroke-brush: 1.6;
+  --ll-misreg-k: 0;
+  --ll-jitter-k: 0;
+  --ll-tilt-max: 0deg;
+  --ll-tilt-turn: 0deg;
 }
 
-html[data-density="compact"] {
+html[data-density="compact"],
+[data-density="compact"] {
   --ll-space-shell-x: 1rem;
   --ll-space-shell-y: 0.875rem;
   --ll-space-card-pad: 0.8125rem;
@@ -231,28 +445,316 @@ html[data-density="compact"] {
   --ll-space-nav-item-y: 0.375rem;
   --ll-control-h: 2.0625rem;
   --ll-line-height-body: 1.46;
+  --ll-hit: 32px;
 }
 
 /* ==========================================================================
- * Looseleaf Desk & Paper Material Utilities
+ * Looseleaf Hand-Drawn <svg data-ink> Motion Keyframes
  * ========================================================================== */
 
-.ll-desk-surface {
+@keyframes ll-soak {
+  from {
+    color: var(--ll-wet-ink-from);
+    opacity: 0.15;
+    text-shadow: 0 0 1.4px color-mix(in srgb, var(--ll-wet-ink-from) 55%, transparent);
+  }
+  55% {
+    opacity: 0.9;
+    text-shadow: 0 0 0.6px color-mix(in srgb, var(--ll-wet-ink-from) 30%, transparent);
+  }
+  to {
+    opacity: 1;
+    text-shadow: none;
+  }
+}
+
+@keyframes ll-drop {
+  0% {
+    opacity: 0;
+    transform: translateY(-20px) rotate(-1.8deg) scale(1.03);
+  }
+  62% {
+    opacity: 1;
+    transform: translateY(2px) rotate(0.3deg) scale(0.996);
+  }
+  100% {
+    transform: none;
+  }
+}
+
+@keyframes ll-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.76) rotate(-4deg);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.05) rotate(1deg);
+  }
+  100% {
+    transform: none;
+  }
+}
+
+@keyframes ll-peel {
+  from {
+    transform: none;
+  }
+  to {
+    transform: translate(-1px, -2px) rotate(var(--ll-peel-angle));
+  }
+}
+
+@keyframes ll-boil {
+  from {
+    background-position-x: 0;
+  }
+  to {
+    background-position-x: calc(var(--ll-boil-strip) * -1);
+  }
+}
+
+@keyframes ll-draw {
+  from {
+    stroke-dashoffset: 1;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes ll-wipe {
+  from {
+    clip-path: inset(-10% var(--ll-wipe-r, 100%) -10% var(--ll-wipe-l, -4%));
+  }
+  to {
+    clip-path: inset(-10% -4% -10% -4%);
+  }
+}
+
+/* ==========================================================================
+ * Looseleaf <svg data-ink> Engine Core Rules
+ * ========================================================================== */
+
+@layer components {
+  svg[data-ink] {
+    overflow: visible;
+    pointer-events: none;
+    user-select: none;
+    -webkit-user-select: none;
+    isolation: isolate;
+  }
+
+  :where([data-ink-host], .ll-ink-host) {
+    position: relative;
+    isolation: isolate;
+  }
+
+  :where(svg[data-ink] [data-layer]:not([data-layer="rest"])) {
+    opacity: 0;
+    visibility: hidden;
+    transform-box: fill-box;
+    transform-origin: 50% 50%;
+    transition:
+      opacity var(--ll-dur-press) var(--ll-ease-out),
+      scale var(--ll-dur-press) var(--ll-ease-out),
+      rotate var(--ll-dur-press) var(--ll-ease-out),
+      translate var(--ll-dur-press) var(--ll-ease-out),
+      visibility 0s linear var(--ll-dur-press);
+  }
+
+  :where(svg[data-ink] [data-layer="checked"], svg[data-ink] [data-layer="indeterminate"]) {
+    scale: 0.9;
+    rotate: -3deg;
+  }
+
+  :where(svg[data-ink] [data-hide-on]) {
+    transition:
+      opacity var(--ll-dur-fade) var(--ll-ease-out),
+      visibility 0s;
+  }
+
+  :where(svg[data-ink]) {
+    transition: rotate var(--ll-dur-hover) var(--ll-ease-settle);
+  }
+
+  :where(svg[data-ink] [data-part], svg[data-ink] [data-layer="rest"]) {
+    transition: translate var(--ll-dur-hover) var(--ll-ease-settle);
+  }
+
+  svg[data-ink]:not(:has([data-layer="rest"])) :is([data-layer="disabled"], [data-layer="invalid"], [data-layer="checked"], [data-layer="indeterminate"], [data-layer="open"], [data-layer="busy"]) {
+    opacity: 1;
+    visibility: visible;
+    scale: none;
+    rotate: none;
+  }
+
+  svg[data-ink] [data-layer][data-on]:not([data-layer="rest"]) {
+    opacity: 1;
+    visibility: visible;
+    scale: none;
+    rotate: none;
+  }
+
+  @media (hover: hover) {
+    :hover:where(:not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))) > svg[data-ink] [data-layer="hover"] {
+      opacity: 1;
+      visibility: visible;
+      transition:
+        opacity var(--ll-dur-fade) var(--ll-ease-out),
+        visibility 0s;
+    }
+    :hover:where(:not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))) > svg[data-ink]:where(:has([data-layer="hover"]):not([data-still])) {
+      rotate: var(--ll-hover-tilt);
+    }
+    :hover:where(:not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))) > svg[data-ink]:where(:has([data-layer="hover"])) [data-part="fill"] {
+      translate: calc(var(--mx, 0) * var(--ll-hover-misreg) * 1px) calc(var(--my, 0) * var(--ll-hover-misreg) * 1px);
+    }
+    :hover:where(:not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))) > svg[data-ink] [data-hide-on~="hover"] {
+      opacity: 0;
+      visibility: hidden;
+      transition:
+        opacity var(--ll-dur-press) var(--ll-ease-out),
+        visibility 0s linear var(--ll-dur-press);
+    }
+  }
+
+  :is(:active:where(:not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))), [data-pressed]:not([data-pressed="false"])) > svg[data-ink] [data-layer="pressed"] {
+    opacity: 1;
+    visibility: visible;
+    transition:
+      opacity var(--ll-dur-press) var(--ll-ease-out),
+      visibility 0s;
+  }
+
+  :is(:active:where(:not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))), [data-pressed]:not([data-pressed="false"])) > svg[data-ink] [data-layer="rest"] {
+    translate: calc(var(--ll-press-sink) * 0.6) var(--ll-press-sink);
+    transition: translate var(--ll-dur-press) var(--ll-ease-out);
+  }
+
+  :is(:focus-visible, [data-focus-visible], :has(> :is(input, textarea, select):focus-visible), [data-ink-focus="within"]:has(:focus-visible)) > svg[data-ink] [data-layer="focus"] {
+    opacity: 1;
+    visibility: visible;
+    transition:
+      opacity var(--ll-dur-fade) var(--ll-ease-out),
+      visibility 0s;
+  }
+
+  :is(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]), :has(> :is(input, textarea, select, button):disabled)) > svg[data-ink] [data-layer="disabled"] {
+    opacity: 1;
+    visibility: visible;
+    transition:
+      opacity var(--ll-dur-fade) var(--ll-ease-out),
+      visibility 0s;
+  }
+
+  :is([data-invalid]:not([data-invalid="false"]), [aria-invalid="true"], :has(> :is(input, textarea, select)[aria-invalid="true"])) > svg[data-ink] [data-layer="invalid"] {
+    opacity: 1;
+    visibility: visible;
+    transition:
+      opacity var(--ll-dur-fade) var(--ll-ease-out),
+      visibility 0s;
+  }
+
+  :is([data-state="checked"], [data-state="on"], [data-state="active"], [aria-checked="true"], [aria-pressed="true"], [aria-selected="true"], [data-checked]:not([data-checked="false"]), [data-selected]:not([data-selected="false"]), :has(> input:checked)) > svg[data-ink] [data-layer="checked"] {
+    opacity: 1;
+    visibility: visible;
+    scale: none;
+    rotate: none;
+    transition:
+      opacity var(--ll-dur-fade) var(--ll-ease-out),
+      scale var(--ll-dur-pop) var(--ll-ease-pop),
+      rotate var(--ll-dur-pop) var(--ll-ease-pop),
+      visibility 0s;
+  }
+
+  :is([data-state="open"], [aria-expanded="true"]) > svg[data-ink] [data-layer="open"] {
+    opacity: 1;
+    visibility: visible;
+    transition:
+      opacity var(--ll-dur-fade) var(--ll-ease-out),
+      visibility 0s;
+  }
+
+  svg[data-ink="sheet"] {
+    rotate: clamp(calc(var(--ll-tilt-max) * -1), var(--ll-tilt, 0deg), var(--ll-tilt-max));
+  }
+
+  /* Paper face & shadow layers rendered by SheetLayers */
+  .ll-face {
+    position: absolute;
+    z-index: var(--ll-z-sheet);
+    pointer-events: none;
+    background-color: var(--ll-stock, var(--ll-paper));
+    background-image:
+      linear-gradient(
+        color-mix(in srgb, var(--ll-stock, var(--ll-paper)) var(--ll-veil, 0%), transparent),
+        color-mix(in srgb, var(--ll-stock, var(--ll-paper)) var(--ll-veil, 0%), transparent)
+      ),
+      var(--ll-tex-paper, var(--ll-tex-fibre), var(--ll-tex-relief), var(--ll-tex-cloud)),
+      var(--ll-paper-light);
+    background-size: 100% 100%, var(--ll-tex-paper-size, 240px 240px, 192px 192px, 720px 720px), 100% 100%;
+    background-position: 0 0, var(--ll-tex-paper-pos, 0 0, 0 0, 0 0), 0 0;
+    clip-path: var(--ll-face-path);
+    rotate: clamp(calc(var(--ll-tilt-max) * -1), var(--ll-tilt, 0deg), var(--ll-tilt-max));
+    transition: rotate var(--ll-dur-sheet) var(--ll-ease-settle);
+  }
+
+  .ll-face-shadow {
+    position: absolute;
+    z-index: var(--ll-z-sheet);
+    pointer-events: none;
+    rotate: clamp(calc(var(--ll-tilt-max) * -1), var(--ll-tilt, 0deg), var(--ll-tilt-max));
+    transition: rotate var(--ll-dur-sheet) var(--ll-ease-settle);
+  }
+
+  [data-theme="dark"] .ll-face {
+    background-image: var(--ll-paper-light);
+    background-size: 100% 100%;
+  }
+
+  /* Subtle dark-mode SVG ink line clarity enhancement */
+  [data-theme="dark"] svg[data-ink] {
+    mix-blend-mode: normal;
+  }
+}
+
+/* ==========================================================================
+ * Looseleaf Desk, Paper Material & Utility Classes
+ * ========================================================================== */
+
+.ll-desk-surface,
+.ll-desk {
   background-color: var(--ll-desk);
-  background-image: radial-gradient(var(--ll-desk-dot) 1px, transparent 1px);
-  background-size: 20px 20px;
+  background-image:
+    var(--ll-desk-vignette),
+    radial-gradient(var(--ll-desk-dot) 1px, transparent 1px);
+  background-size: 100% 100%, 20px 20px;
 }
 
 .ll-paper {
-  background-color: var(--ll-paper);
+  position: relative;
+  isolation: isolate;
+  background-color: var(--ll-stock, var(--ll-paper));
+  background-image: var(--ll-paper-light);
   border: 1px solid var(--ll-border);
   border-radius: var(--ll-radius-paper);
-  box-shadow: var(--ll-shadow-paper);
+  box-shadow: var(--ll-sheet-shadow, var(--ll-shadow-paper));
   color: var(--ll-ink);
 }
 
+.ll-paper[data-edge]:not([data-edge="cut"]) {
+  background-color: transparent;
+  background-image: none;
+  border-color: transparent;
+  box-shadow: none;
+}
+
 .ll-paper-slip {
+  position: relative;
+  isolation: isolate;
   background-color: var(--ll-paper-note);
+  background-image: var(--ll-paper-light);
   border: 1px solid var(--ll-border);
   border-radius: var(--ll-radius-paper);
   box-shadow: var(--ll-shadow-slip);
@@ -260,6 +762,8 @@ html[data-density="compact"] {
 }
 
 .ll-paper-ruled {
+  position: relative;
+  isolation: isolate;
   background-color: var(--ll-paper-note);
   background-image: repeating-linear-gradient(
     to bottom,
@@ -276,6 +780,8 @@ html[data-density="compact"] {
 }
 
 .ll-paper-graph {
+  position: relative;
+  isolation: isolate;
   background-color: var(--ll-paper-graph);
   background-image:
     linear-gradient(to right, var(--ll-rule-graph) 1px, transparent 1px),
@@ -294,6 +800,8 @@ html[data-density="compact"] {
 }
 
 .ll-paper-kraft {
+  position: relative;
+  isolation: isolate;
   background-color: var(--ll-paper-kraft);
   border: 1px solid var(--ll-border-strong);
   border-radius: var(--ll-radius-paper);
@@ -317,6 +825,8 @@ html[data-density="compact"] {
 }
 
 .ll-index-card {
+  position: relative;
+  isolation: isolate;
   background-color: var(--ll-paper-index);
   background-image: repeating-linear-gradient(
     to bottom,
@@ -332,8 +842,11 @@ html[data-density="compact"] {
 }
 
 .ll-sticky {
+  position: relative;
+  isolation: isolate;
   border-radius: 0.375rem;
   box-shadow: var(--ll-shadow-sticky);
+  background-image: var(--ll-sticky-sheen);
   color: var(--ll-ink);
   transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 180ms ease;
 }
@@ -343,6 +856,8 @@ html[data-density="compact"] {
 }
 
 .ll-stamp {
+  position: relative;
+  isolation: isolate;
   display: inline-flex;
   align-items: center;
   gap: 0.25rem;
@@ -351,11 +866,12 @@ html[data-density="compact"] {
   border-radius: 0.375rem;
   font-weight: 700;
   letter-spacing: 0.02em;
-  line-height: 1.1;
+  line-height: 1.15;
 }
 
 .ll-folder-tab {
   position: relative;
+  isolation: isolate;
   border-radius: 0.5rem 0.5rem 0.25rem 0.25rem;
   transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
 }
@@ -374,14 +890,142 @@ html[data-density="compact"] {
   transform: translateY(0.5px);
 }
 
-/* Reduced motion guard for Looseleaf micro-motion */
+/* Upstream Looseleaf Utility Helpers */
+.ll-ink-room {
+  padding-inline-end: var(--ll-ink-room);
+  margin-inline-end: calc(var(--ll-ink-room) * -1);
+}
+
+.ll-riso {
+  text-shadow: calc(0.055em * var(--ll-misreg-k)) calc(0.045em * var(--ll-misreg-k)) 0 var(--ll-riso);
+}
+
+.ll-num {
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+.ll-multiply {
+  mix-blend-mode: var(--ll-blend);
+}
+
+.ll-swipe {
+  background-color: var(--ll-hi-select);
+  color: var(--ll-selection-text);
+  border-radius: 3px 8px 4px 9px / 8px 3px 9px 4px;
+}
+
+.ll-tilt-1 { --ll-tilt: -0.6deg; }
+.ll-tilt-2 { --ll-tilt: 0.45deg; }
+.ll-tilt-3 { --ll-tilt: -1.1deg; }
+.ll-tilt-4 { --ll-tilt: 0.8deg; }
+.ll-tilt-5 { --ll-tilt: -0.3deg; }
+.ll-tilt-6 { --ll-tilt: 1.2deg; }
+
+.ll-tilt-layer {
+  rotate: clamp(calc(var(--ll-tilt-max) * -1), var(--ll-tilt, 0deg), var(--ll-tilt-max));
+}
+
+.ll-tooth-cold {
+  --ll-tex-paper: var(--ll-tex-fibre), var(--ll-tex-relief), var(--ll-tex-cloud);
+  --ll-tex-paper-size: 240px 240px, 192px 192px, 720px 720px;
+}
+
+.ll-tooth-fine {
+  --ll-tex-paper: var(--ll-tex-fibre), var(--ll-tex-slip), var(--ll-tex-cloud);
+  --ll-tex-paper-size: 240px 240px, 128px 128px, 720px 720px;
+}
+
+.ll-tooth-kraft {
+  --ll-tex-paper: var(--ll-tex-fibre), var(--ll-tex-kraft), var(--ll-tex-cloud);
+  --ll-tex-paper-size: 240px 240px, 192px 96px, 720px 720px;
+}
+
+.ll-sheet-slip { --ll-sheet-shadow: var(--ll-shadow-slip); }
+.ll-sheet-card { --ll-sheet-shadow: var(--ll-shadow-card); }
+.ll-sheet-pad { --ll-sheet-shadow: var(--ll-shadow-pad); }
+.ll-sheet-check { --ll-sheet-shadow: var(--ll-shadow-check); }
+.ll-sheet-sticky { --ll-sheet-shadow: var(--ll-shadow-sticky); }
+
+.ll-drop-sheet { filter: var(--ll-drop-sheet); }
+.ll-drop-sticker { filter: var(--ll-drop-sticker); }
+
+.ll-draw {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 0;
+  animation: ll-draw var(--ll-dur-draw) var(--ll-ease-out) var(--ll-draw-delay) both;
+}
+
+.ll-boil {
+  animation: ll-boil var(--ll-dur-boil) steps(3) infinite;
+}
+
+.ll-hand-jitter :where(.ll-w, [style*="--jy"]) {
+  display: inline-block;
+  padding-inline-end: 0.25em;
+  margin-inline-end: -0.25em;
+  translate: 0 calc(var(--jy, 0px) * var(--ll-jitter-k));
+  rotate: calc(var(--jr, 0deg) * var(--ll-jitter-k));
+  opacity: calc(1 - (1 - var(--jo, 1)) * var(--ll-jitter-k));
+}
+
+.font-hand {
+  font-family: var(--font-hand);
+}
+
+.font-script {
+  font-family: var(--font-script);
+}
+
+.font-type {
+  font-family: var(--font-type);
+}
+
+/* ==========================================================================
+ * Reduced Motion & Forced Colors Accessibility Guards
+ * ========================================================================== */
+
 @media (prefers-reduced-motion: reduce) {
+  :root {
+    --ll-motion: 0;
+    --ll-jitter-k: 0;
+  }
+
   .ll-sticky,
   .ll-sticky:hover,
   .ll-pressable,
   .ll-pressable:active,
-  .ll-folder-tab {
+  .ll-folder-tab,
+  svg[data-ink],
+  svg[data-ink] [data-layer],
+  .ll-face,
+  .ll-face-shadow {
     transform: none !important;
+    rotate: none !important;
     transition: none !important;
+    animation: none !important;
+  }
+}
+
+[data-motion="reduced"] {
+  --ll-motion: 0;
+  --ll-jitter-k: 0;
+}
+
+[data-motion="reduced"] svg[data-ink],
+[data-motion="reduced"] svg[data-ink] [data-layer],
+[data-motion="reduced"] .ll-face,
+[data-motion="reduced"] .ll-sticky {
+  transition-duration: 0.01ms !important;
+  animation-duration: 0.01ms !important;
+}
+
+@media (forced-colors: active) {
+  svg[data-ink]:not([data-ink="doodle"], [data-ink="stamp"], [data-ink="seal"], [data-ink="tape"], [data-ink-keep]) {
+    display: none;
+  }
+
+  .ll-paper {
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
   }
 }

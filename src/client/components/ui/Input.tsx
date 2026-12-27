@@ -1,5 +1,10 @@
 import { forwardRef, type InputHTMLAttributes, type ReactNode } from "react";
+import { UiInkFrame } from "../../lib/ink/react/ui-ink-frame";
+import type { UiFrameParams } from "../../lib/ink/recipes/ui-frame-ink";
 import { cn } from "../../lib/utils";
+
+const INPUT_INK_PARAMS: UiFrameParams = { corner: 10, tone: "pencil", subtle: true };
+const INPUT_INVALID_INK_PARAMS: UiFrameParams = { corner: 10, tone: "danger", subtle: false };
 
 export type InputSize = "xs" | "sm" | "default";
 
@@ -59,8 +64,23 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
       className,
     );
 
-    const inputNode =
-      !leadingIcon && !trailingSlot ? (
+    const inputNode = (
+      <div className="group/input relative flex w-full items-center">
+        <UiInkFrame params={isInvalid ? INPUT_INVALID_INK_PARAMS : INPUT_INK_PARAMS}
+          kind="input"
+          overlay
+        />
+        {leadingIcon && (
+          <span
+            aria-hidden="true"
+            className={cn(
+              "pointer-events-none absolute inset-y-0 left-0 flex items-center text-[var(--ink-muted)] transition-colors duration-150 group-focus-within/input:text-[var(--role-primary)]",
+              inputSize === "xs" ? "pl-2.5" : "pl-3.5",
+            )}
+          >
+            {leadingIcon}
+          </span>
+        )}
         <input
           ref={ref}
           id={id}
@@ -70,33 +90,11 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
           className={baseInputClass}
           {...props}
         />
-      ) : (
-        <div className="group/input relative flex items-center">
-          {leadingIcon && (
-            <span
-              aria-hidden="true"
-              className={cn(
-                "pointer-events-none absolute inset-y-0 left-0 flex items-center text-[var(--ink-muted)] transition-colors duration-150 group-focus-within/input:text-[var(--role-primary)]",
-                inputSize === "xs" ? "pl-2.5" : "pl-3.5",
-              )}
-            >
-              {leadingIcon}
-            </span>
-          )}
-          <input
-            ref={ref}
-            id={id}
-            type={type}
-            aria-invalid={isInvalid || undefined}
-            aria-describedby={describedBy}
-            className={baseInputClass}
-            {...props}
-          />
-          {trailingSlot && (
-            <div className="absolute inset-y-0 right-0 flex items-center">{trailingSlot}</div>
-          )}
-        </div>
-      );
+        {trailingSlot && (
+          <div className="absolute inset-y-0 right-0 flex items-center">{trailingSlot}</div>
+        )}
+      </div>
+    );
 
     if (!errorMessage && !helperText) {
       return inputNode;

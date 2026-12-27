@@ -6,7 +6,11 @@ import {
   type HTMLAttributes,
   type ReactNode,
 } from "react";
+import { UiInkFrame } from "../../lib/ink/react/ui-ink-frame";
+import type { UiFrameParams } from "../../lib/ink/recipes/ui-frame-ink";
 import { cn } from "../../lib/utils";
+
+const DIALOG_INK_PARAMS: UiFrameParams = { corner: 12, tone: "pencil", subtle: true };
 
 export type DialogVariant = "modal" | "drawer" | "lightbox";
 
@@ -42,6 +46,7 @@ export const DialogContent = forwardRef<
     )}
     {...props}
   >
+    <UiInkFrame params={DIALOG_INK_PARAMS} kind="dialog" overlay />
     {children}
   </DialogPrimitive.Content>
 ));
@@ -233,11 +238,14 @@ export function Dialog({
               }
             }}
             className={cn(
-              "pointer-events-auto motion-reduce:animate-none",
+              "pointer-events-auto relative motion-reduce:animate-none",
               panelMotionClass,
               panelClassName ?? defaultPanelClass,
             )}
           >
+            {variant === "modal" && (
+              <UiInkFrame params={DIALOG_INK_PARAMS} kind="dialog" overlay />
+            )}
             {children}
           </DialogPrimitive.Content>
         </div>

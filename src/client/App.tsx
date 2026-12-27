@@ -1,6 +1,6 @@
 import { AlertTriangle, CheckCircle2, Wifi, WifiOff, X } from "lucide-react";
 import { MotionConfig } from "motion/react";
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import type {
   AIProvidersResponse,
@@ -89,7 +89,8 @@ import {
   prefetchParentChildHub,
   prefetchStudentHub,
 } from "./lib/workspace-prefetch";
-import { ThemeProvider } from "./theme/context";
+import { InkProvider } from "./lib/ink";
+import { ThemeProvider, useTheme } from "./theme/context";
 
 export interface BadgeSummaryPollCallbacks {
   setUnreadNotificationCount: (count: number) => void;
@@ -1582,16 +1583,56 @@ function TriEduOSAppInner() {
   );
 }
 
+function TriEduOSInkBridge({ children }: { children: ReactNode }) {
+  const { theme, density } = useTheme();
+  const [reducedMotion, setReducedMotion] = useState<boolean>(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return false;
+    }
+    return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  });
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mql = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const update = (e?: MediaQueryListEvent) => {
+      setReducedMotion(typeof e?.matches === "boolean" ? e.matches : mql.matches);
+    };
+    update();
+    if (typeof mql.addEventListener === "function") {
+      mql.addEventListener("change", update);
+      return () => mql.removeEventListener("change", update);
+    }
+    return undefined;
+  }, []);
+
+  const inkDensity = density === "calm" || density === "compact" ? density : "comfortable";
+
+  return (
+    <InkProvider
+      theme={theme}
+      density={inkDensity}
+      motion={reducedMotion ? "reduced" : "system"}
+      defs
+      textures
+    >
+      {children}
+    </InkProvider>
+  );
+}
+
 export function App() {
   return (
     <MotionConfig reducedMotion="user">
       <ThemeProvider>
-        <I18nProvider>
-          <ConfirmProvider>
-            <TriEduOSAppInner />
-            <SonnerToaster />
-          </ConfirmProvider>
-        </I18nProvider>
+        <TriEduOSInkBridge>
+          <I18nProvider>
+            <ConfirmProvider>
+              <TriEduOSAppInner />
+              <SonnerToaster />
+            </ConfirmProvider>
+          </I18nProvider>
+        </TriEduOSInkBridge>
       </ThemeProvider>
     </MotionConfig>
   );
