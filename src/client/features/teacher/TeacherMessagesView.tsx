@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   BellRing,
@@ -115,7 +115,16 @@ export function TeacherMessagesView({
   const [contacts, setContacts] = useState<HomeSchoolContactParent[]>([]);
   const [searchContact, setSearchContact] = useState("");
   const [activeContact, setActiveContact] = useState<HomeSchoolContactParent | null>(null);
+  const activeContactRef = useRef<HomeSchoolContactParent | null>(null);
+  const loadSeqRef = useRef(0);
+  const threadSeqRef = useRef(0);
+  const prevClassIdRef = useRef<string | undefined>(activeClass?.id);
   const [mobileShowDetail, setMobileShowDetail] = useState(false);
+
+  const setActiveContactSync = useCallback((next: HomeSchoolContactParent | null) => {
+    activeContactRef.current = next;
+    setActiveContact(next);
+  }, []);
   const [threadMessages, setThreadMessages] = useState<HomeSchoolThreadMessage[]>([]);
   const [messageDraft, setMessageDraft] = useState("");
   const [sendingMsg, setSendingMsg] = useState(false);
@@ -139,31 +148,49 @@ export function TeacherMessagesView({
   const [receiptsTitle, setReceiptsTitle] = useState("");
 
   const loadData = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     const [threadsRes, annRes] = await Promise.allSettled([
       fetchTeacherMessageThreads(activeClass?.id),
       listAnnouncements(activeClass?.id),
     ]);
+    if (seq !== loadSeqRef.current) return;
     if (threadsRes.status === "fulfilled") {
       const list = threadsRes.value.contacts ?? [];
       setContacts(list);
-      if (list.length > 0 && !activeContact) {
-        setActiveContact(list[0]);
+      if (list.length > 0 && !activeContactRef.current) {
+        setActiveContactSync(list[0]);
       }
     }
     if (annRes.status === "fulfilled") {
       setAnnouncements(annRes.value.announcements ?? []);
     }
-  }, [activeClass?.id, activeContact]);
+  }, [activeClass?.id, setActiveContactSync]);
 
   useEffect(() => {
+    if (prevClassIdRef.current !== activeClass?.id) {
+      prevClassIdRef.current = activeClass?.id;
+      threadSeqRef.current += 1;
+      setActiveContactSync(null);
+      setThreadMessages([]);
+    }
     void loadData();
-  }, [loadData]);
+  }, [activeClass?.id, loadData, setActiveContactSync]);
+
+  useEffect(() => {
+    return () => {
+      loadSeqRef.current += 1;
+      threadSeqRef.current += 1;
+    };
+  }, []);
 
   const loadThread = useCallback(async (contact: HomeSchoolContactParent) => {
+    const seq = ++threadSeqRef.current;
     try {
       const res = await fetchTeacherThreadMessages(contact.studentId, contact.parentId);
+      if (seq !== threadSeqRef.current) return;
       setThreadMessages(res.messages ?? []);
     } catch {
+      if (seq !== threadSeqRef.current) return;
       setThreadMessages([]);
     }
   }, []);
@@ -380,7 +407,7 @@ export function TeacherMessagesView({
                             key={`${c.studentId}-${c.parentId}`}
                             type="button"
                             onClick={() => {
-                              setActiveContact(c);
+                              setActiveContactSync(c);
                               setMobileShowDetail(true);
                             }}
                             className={`flex items-start gap-2.5 rounded-sm border p-3 text-left ${
