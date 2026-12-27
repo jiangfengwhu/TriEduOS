@@ -33,7 +33,7 @@ import {
 } from "../lib/search-api";
 import { isAbortError } from "../lib/useAsyncResource";
 import { useTheme } from "../theme/context";
-import { Badge } from "./ui/Badge";
+import { DividerRule, Stamp } from "./looseleaf";
 import {
   CommandDialog,
   CommandEmpty,
@@ -467,14 +467,14 @@ export function CommandCenterDialog({
                 </span>
                 <span className="min-w-0 flex-1 truncate font-medium">{item.label}</span>
                 {typeof item.badgeCount === "number" && item.badgeCount > 0 && (
-                  <Badge variant="danger" className="px-1.5 py-0 text-xs">
+                  <Stamp tone="red" className="tabular-nums">
                     {item.badgeCount > 99 ? "99+" : item.badgeCount}
-                  </Badge>
+                  </Stamp>
                 )}
                 {isCurrent ? (
-                  <Badge variant="role" className="px-1.5 py-0 text-xs">
+                  <Stamp tone="blue">
                     {t.commandCenter.currentBadge}
-                  </Badge>
+                  </Stamp>
                 ) : (
                   <ArrowRight className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)] opacity-60" />
                 )}
@@ -622,9 +622,9 @@ export function CommandCenterDialog({
               </span>
               <span className="min-w-0 flex-1 truncate font-medium">{item.label}</span>
               {density === item.id && (
-                <Badge variant="role" className="px-1.5 py-0 text-xs">
+                <Stamp tone="blue">
                   {t.commandCenter.currentBadge}
-                </Badge>
+                </Stamp>
               )}
             </CommandItem>
           ))}
@@ -667,7 +667,8 @@ export function CommandCenterDialog({
       </CommandList>
 
       {/* Looseleaf Index Card Keyboard Shortcut Footer */}
-      <div className="flex items-center justify-between border-t border-[var(--ll-border)] bg-[var(--ll-paper-pad)] px-3.5 py-2 text-xs text-[var(--ink-muted)]">
+      <DividerRule />
+      <div className="flex items-center justify-between bg-[var(--ll-paper-pad)] px-3.5 py-2 text-xs text-[var(--ink-muted)]">
         <div className="flex items-center gap-3">
           <span className="inline-flex items-center gap-1">
             <kbd className="rounded border border-[var(--surface-border)] bg-[var(--surface-card)] px-1 py-0.5 font-mono text-xs">

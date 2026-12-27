@@ -26,6 +26,7 @@ import {
 } from "../../agent/GlobalAgentProvider";
 import { useI18n } from "../../i18n/context";
 import { safeScrollIntoView } from "../../lib/motion";
+import { DividerRule, Paper, Stamp } from "../looseleaf";
 import type { InlinePendingCommand } from "./InlineContextualAgentExpandedThread";
 
 const loadExpandedThread = () => import("./InlineContextualAgentExpandedThread");
@@ -137,7 +138,7 @@ export function InlineContextualAgentBar({
   const agentActions = useOptionalGlobalAgentActions();
   const agentShell = useOptionalGlobalAgentShell();
 
-  const containerRef = useRef<HTMLElement | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const requestIdRef = useRef(0);
 
   const [expanded, setExpanded] = useState(defaultExpanded);
@@ -256,20 +257,24 @@ export function InlineContextualAgentBar({
 
   if (isExamAILocked) {
     return (
-      <section
-        ref={containerRef}
+      <Paper
+        as="section"
+        variant="pad"
+        elevation="flat"
         data-testid={`${testId}-exam-locked`}
         data-inline-contextual-ai="true"
         data-inline-slot={slotId}
-        className={`flex items-center gap-2 rounded-[var(--ll-radius-card)] border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-3.5 py-2.5 text-xs font-medium text-[var(--tone-warning-ink)] ${className}`}
+        className={`flex items-center gap-2 border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-3.5 py-2.5 text-xs font-medium text-[var(--tone-warning-ink)] ${className}`}
       >
-        <Lock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-        <span>
-          {isEn
-            ? "Timed quiz in progress — contextual AI assistance is temporarily locked."
-            : "限时测验进行中，当前模块的原位 AI 辅助已自动锁定。"}
-        </span>
-      </section>
+        <div ref={containerRef} className="flex items-center gap-2">
+          <Lock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>
+            {isEn
+              ? "Timed quiz in progress — contextual AI assistance is temporarily locked."
+              : "限时测验进行中，当前模块的原位 AI 辅助已自动锁定。"}
+          </span>
+        </div>
+      </Paper>
     );
   }
 
@@ -281,22 +286,25 @@ export function InlineContextualAgentBar({
   const shouldMountExpandedThread = expanded || isRunning;
 
   return (
-    <section
-      ref={containerRef}
+    <Paper
+      as="section"
+      variant={expanded ? "plain" : "pad"}
+      elevation={expanded ? "card" : "flat"}
       data-testid={testId}
       data-inline-contextual-ai="true"
       data-inline-slot={slotId}
       data-inline-ai-focus-target="true"
       data-inline-ai-expanded={expanded ? "true" : "false"}
       aria-label={title}
-      className={`rounded-[var(--ll-radius-card)] border border-l-[3px] border-l-[var(--role-primary)] transition-[background-color,border-color,box-shadow] duration-150 ${
+      className={`border-l-[3px] border-l-[var(--role-primary)] transition-[background-color,border-color,box-shadow] duration-150 ${
         expanded
           ? compact
-            ? "border-[var(--ll-border-strong)] bg-[var(--ll-paper-note)] p-3 shadow-[var(--ll-shadow-card)]"
-            : "border-[var(--ll-border-strong)] bg-[var(--ll-paper-note)] p-3.5 shadow-[var(--ll-shadow-card)]"
-          : "border-[var(--ll-border)] bg-[var(--ll-paper-pad)]/75 px-3 py-2"
+            ? "p-3"
+            : "p-3.5"
+          : "px-3 py-2"
       } ${className}`}
     >
+      <div ref={containerRef}>
       {/* Quiet Looseleaf Margin Annotation Strip + Lightweight Intent Capsules */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div
@@ -318,13 +326,14 @@ export function InlineContextualAgentBar({
                 {title}
               </h3>
               {socraticGuardrail && (
-                <span
+                <Stamp
+                  tone="blue"
                   data-testid={`${testId}-socratic-badge`}
-                  className="ll-stamp inline-flex items-center gap-1 border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-0.5 text-xs font-semibold text-[var(--role-soft-ink)]"
+                  className="inline-flex items-center gap-1"
                 >
                   <ShieldCheck className="h-2.5 w-2.5" aria-hidden="true" />
                   {isEn ? "Socratic Hints Only" : "苏格拉底引导 · 不直接给答案"}
-                </span>
+                </Stamp>
               )}
             </div>
             {expanded && subtitle && (
@@ -421,8 +430,9 @@ export function InlineContextualAgentBar({
           data-testid={`${testId}-body`}
           aria-live="polite"
           hidden={!expanded}
-          className={expanded ? "mt-3 border-t border-[var(--ll-border)] pt-3" : "hidden"}
+          className={expanded ? "mt-3" : "hidden"}
         >
+          {expanded && <DividerRule className="mb-3" />}
           <InlineThreadLoadErrorBoundary
             key={loadRetryNonce}
             fallback={
@@ -487,6 +497,7 @@ export function InlineContextualAgentBar({
           </InlineThreadLoadErrorBoundary>
         </div>
       )}
-    </section>
+      </div>
+    </Paper>
   );
 }

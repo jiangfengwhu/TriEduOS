@@ -53,11 +53,10 @@ import type { GlobalSearchItem } from "../lib/search-api";
 import { useTheme, type AppearanceTheme } from "../theme/context";
 import { useWorkspaceFocusMode } from "../hooks/useWorkspaceFocusMode";
 import { AccountSwitcherSection } from "./AccountSwitcherSection";
+import { DividerRule, FolderTab, Paper, Stamp } from "./looseleaf";
 import { NotificationCenterPopover } from "./NotificationCenterPopover";
 import { SandboxReadOnlyBanner } from "./SandboxReadOnlyBanner";
 import { Avatar, AvatarFallback } from "./ui/Avatar";
-import { Badge } from "./ui/Badge";
-import { Separator } from "./ui/Separator";
 import { WorkspaceBreadcrumbs } from "./WorkspaceBreadcrumbs";
 import { WorkspaceModulesDrawer } from "./WorkspaceModulesDrawer";
 
@@ -595,7 +594,7 @@ export function AppShell({
   const sidebarContent = (
     <div className="space-y-3">
       {/* Looseleaf Notepad Persona & Navigation Directory */}
-      <div className="ll-paper-pad rounded-[var(--ll-radius-paper)] border border-[var(--ll-border)] p-2.5 shadow-[var(--ll-shadow-card)]">
+      <Paper variant="pad" elevation="card" className="p-2.5">
         <div className="flex items-center gap-2.5 px-1.5 py-1">
           <Avatar size="sm" className="border-[var(--role-border)] bg-[var(--role-soft)]">
             <AvatarFallback className="bg-[var(--role-soft)] text-[var(--role-soft-ink)]">
@@ -608,17 +607,17 @@ export function AppShell({
                 {displayName}
               </p>
               {authUser.isSandbox ? (
-                <Badge
-                  variant="warning"
+                <Stamp
+                  tone="amber"
                   data-testid="sidebar-sandbox-badge"
-                  className="shrink-0 text-xs"
+                  className="shrink-0"
                 >
                   {t.auth.sandboxBadge}
-                </Badge>
+                </Stamp>
               ) : authUser.isDemo ? (
-                <Badge variant="warning" className="shrink-0 text-xs">
+                <Stamp tone="amber" className="shrink-0">
                   {t.auth.demoBadge}
-                </Badge>
+                </Stamp>
               ) : null}
             </div>
             <p className="truncate text-xs text-[var(--ink-muted)]">
@@ -634,7 +633,7 @@ export function AppShell({
           </div>
         </div>
 
-        <Separator className="my-2.5" />
+        <DividerRule className="my-2.5" />
 
         {/* Role Navigation (IA-grouped: high-frequency workflows vs resources/management) */}
         <nav aria-label={t.roles[role]} className="space-y-3">
@@ -658,32 +657,31 @@ export function AppShell({
                   const active = activeTab === item.id;
                   return (
                     <li key={item.id}>
-                      <button
+                      <FolderTab
                         type="button"
+                        active={active}
                         aria-current={active ? "page" : undefined}
+                        icon={item.icon}
+                        badge={
+                          typeof item.badgeCount === "number" && item.badgeCount > 0 ? (
+                            <span
+                              data-testid={`nav-badge-${item.id}`}
+                              className="inline-flex min-w-[20px] shrink-0 items-center justify-center rounded-full border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-1.5 py-0.5 text-xs font-semibold leading-none text-[var(--tone-danger-ink)] tabular-nums"
+                            >
+                              {item.badgeCount > 99 ? "99+" : item.badgeCount}
+                            </span>
+                          ) : undefined
+                        }
                         onClick={() => {
                           onChangeTab(item.id);
                           setMobileMenuOpen(false);
                         }}
-                        className={`ll-folder-tab flex w-full items-center justify-between gap-2 border px-2.5 py-[var(--ll-space-nav-item-y)] text-left text-[13px] font-medium cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
-                          active
-                            ? navActiveAccent[role]
-                            : "border-transparent text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                        className={`w-full justify-start px-2.5 py-[var(--ll-space-nav-item-y)] text-left text-[13px] ${
+                          active ? navActiveAccent[role] : ""
                         }`}
                       >
-                        <span className="flex min-w-0 items-center gap-2.5">
-                          {item.icon}
-                          <span className="truncate">{item.label}</span>
-                        </span>
-                        {typeof item.badgeCount === "number" && item.badgeCount > 0 && (
-                          <span
-                            data-testid={`nav-badge-${item.id}`}
-                            className="inline-flex min-w-[20px] shrink-0 items-center justify-center rounded-full border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-1.5 py-0.5 text-xs font-semibold leading-none text-[var(--tone-danger-ink)] tabular-nums"
-                          >
-                            {item.badgeCount > 99 ? "99+" : item.badgeCount}
-                          </span>
-                        )}
-                      </button>
+                        {item.label}
+                      </FolderTab>
                     </li>
                   );
                 })}
@@ -691,7 +689,7 @@ export function AppShell({
             </div>
           ))}
         </nav>
-      </div>
+      </Paper>
 
       {/* Mobile Drawer Footer Utilities (Appearance + Language + Account Security + Sign Out) */}
       <div className="space-y-2 border-t border-[var(--surface-border)] pt-3 lg:hidden">

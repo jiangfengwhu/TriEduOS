@@ -10,7 +10,7 @@ import {
   useFeatureFlags,
   type FeatureFlagRole,
 } from "../lib/featureFlags";
-import { Badge } from "./ui/Badge";
+import { DividerRule, IndexCard, Stamp } from "./looseleaf";
 import { Button } from "./ui/Button";
 import { Sheet, SheetBody, SheetFooter } from "./ui/Sheet";
 import { Switch } from "./ui/Switch";
@@ -50,7 +50,7 @@ export function WorkspaceModulesDrawer({
       panelClassName="flex h-full w-full max-w-[460px] flex-col border-l border-[var(--ll-border)] bg-[var(--ll-paper-elevated)] text-[var(--ink-primary)] shadow-[var(--ll-shadow-slip)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-inset"
     >
       {/* Drawer Header */}
-      <div className="shrink-0 border-b border-[var(--ll-border-subtle)] bg-[var(--ll-paper-elevated)] px-6 pt-5 pb-4">
+      <div className="shrink-0 bg-[var(--ll-paper-elevated)] px-6 pt-5 pb-4">
         <div className="flex items-start justify-between gap-4">
           <div className="min-w-0">
             <h2
@@ -86,6 +86,7 @@ export function WorkspaceModulesDrawer({
             {t.workspaceModules.localOnlyNotice.replace("{name}", displayName)}
           </span>
         </div>
+        <DividerRule className="mt-4" />
       </div>
 
       {/* Role-Filtered Module Cards */}
@@ -104,10 +105,11 @@ export function WorkspaceModulesDrawer({
             const isCustomized = enabled !== defaultEnabled;
 
             return (
-              <div
+              <IndexCard
                 key={key}
+                ribbon={isCustomized ? "amber" : enabled ? "accent" : "pen"}
                 data-testid={`workspace-module-card-${key}`}
-                className="flex items-start justify-between gap-4 rounded-[var(--ll-radius-card)] border border-[var(--ll-border)] bg-[var(--surface-card)] p-4 shadow-[var(--ll-shadow-card)] transition-colors hover:border-[var(--ll-border-strong)]"
+                className="flex items-start justify-between gap-4 p-4 transition-colors"
               >
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
@@ -115,22 +117,20 @@ export function WorkspaceModulesDrawer({
                       {title}
                     </h3>
                     {defaultEnabled && (
-                      <Badge
-                        variant="role"
+                      <Stamp
+                        tone="blue"
                         data-testid={`workspace-module-default-badge-${key}`}
-                        className="text-xs"
                       >
                         {t.workspaceModules.defaultOnBadge}
-                      </Badge>
+                      </Stamp>
                     )}
                     {isCustomized && (
-                      <Badge
-                        variant="warning"
+                      <Stamp
+                        tone="amber"
                         data-testid={`workspace-module-customized-badge-${key}`}
-                        className="text-xs"
                       >
                         {t.workspaceModules.customizedBadge}
-                      </Badge>
+                      </Stamp>
                     )}
                   </div>
                   <p className="mt-1.5 text-xs leading-relaxed text-[var(--ink-secondary)]">
@@ -150,7 +150,7 @@ export function WorkspaceModulesDrawer({
                   data-testid={`workspace-module-switch-${key}`}
                   className="mt-0.5"
                 />
-              </div>
+              </IndexCard>
             );
           })
         )}

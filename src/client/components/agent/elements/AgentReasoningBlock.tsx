@@ -2,6 +2,7 @@ import { Brain, ChevronDown, ChevronRight, Loader2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useI18n } from "../../../i18n/context";
 import { cn } from "../../../lib/utils";
+import { DividerRule, Paper, Stamp } from "../../looseleaf";
 
 export interface AgentReasoningBlockProps {
   content: string;
@@ -31,13 +32,12 @@ export function AgentReasoningBlock({
   if (!content.trim() && !isStreaming) return null;
 
   return (
-    <div
+    <Paper
+      variant="pad"
+      elevation="flat"
       data-testid="agent-reasoning-block"
       data-streaming={isStreaming ? "true" : "false"}
-      className={cn(
-        "overflow-hidden rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/55 text-xs",
-        className,
-      )}
+      className={cn("overflow-hidden text-xs", className)}
     >
       <button
         type="button"
@@ -66,16 +66,19 @@ export function AgentReasoningBlock({
             {isStreaming ? t.agent.reasoningStreaming : t.agent.reasoningDone}
           </span>
         </span>
-        <span className="shrink-0 rounded-full border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-0.5 text-xs font-medium text-[var(--ink-muted)]">
+        <Stamp tone="ink" className="shrink-0">
           {t.agent.reasoningTitle}
-        </span>
+        </Stamp>
       </button>
 
       {expanded && content.trim() && (
-        <div className="border-t border-[var(--surface-border)] bg-[var(--surface-card)]/60 px-3 py-2.5 text-xs leading-relaxed whitespace-pre-wrap text-[var(--ink-secondary)]">
-          {content}
-        </div>
+        <>
+          <DividerRule className="mx-3" />
+          <div className="bg-[var(--surface-card)]/60 px-3 py-2.5 text-xs leading-relaxed whitespace-pre-wrap text-[var(--ink-secondary)]">
+            {content}
+          </div>
+        </>
       )}
-    </div>
+    </Paper>
   );
 }

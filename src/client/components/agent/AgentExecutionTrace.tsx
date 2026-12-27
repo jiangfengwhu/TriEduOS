@@ -11,6 +11,7 @@ import {
 import { useId, useState } from "react";
 import type { AgentRunStatus, AgentRunStepItem } from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
+import { DividerRule, Paper, Stamp } from "../looseleaf";
 import { filterResidualTraceSteps } from "./agentRunSteps";
 
 interface AgentExecutionTraceProps {
@@ -79,58 +80,53 @@ export function AgentExecutionTrace({
               aria-hidden="true"
             />
           ),
-          pillClass:
-            "bg-[var(--tone-info-bg)] text-[var(--tone-info-ink)] border-[var(--tone-info-border)]",
+          tone: "blue" as const,
         };
       case "queued":
         return {
           label: t.agent.traceStatusQueued,
           icon: <Clock className="h-3.5 w-3.5 text-[var(--ink-muted)]" />,
-          pillClass:
-            "bg-[var(--tone-neutral-bg)] text-[var(--tone-neutral-ink)] border-[var(--tone-neutral-border)]",
+          tone: "ink" as const,
         };
       case "awaiting_confirmation":
         return {
           label: t.agent.traceStatusAwaiting,
           icon: <ShieldAlert className="h-3.5 w-3.5 text-[var(--tone-warning-ink)]" />,
-          pillClass:
-            "bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)] border-[var(--tone-warning-border)]",
+          tone: "amber" as const,
         };
       case "completed":
         return {
           label: t.agent.traceStatusCompleted,
           icon: <CheckCircle2 className="h-3.5 w-3.5 text-[var(--tone-success-ink)]" />,
-          pillClass:
-            "bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)] border-[var(--tone-success-border)]",
+          tone: "green" as const,
         };
       case "failed":
         return {
           label: t.agent.traceStatusFailed,
           icon: <AlertTriangle className="h-3.5 w-3.5 text-[var(--tone-danger-ink)]" />,
-          pillClass:
-            "bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)] border-[var(--tone-danger-border)]",
+          tone: "red" as const,
         };
       case "cancelled":
         return {
           label: t.agent.traceStatusCancelled,
           icon: <AlertTriangle className="h-3.5 w-3.5 text-[var(--ink-muted)]" />,
-          pillClass:
-            "bg-[var(--tone-neutral-bg)] text-[var(--tone-neutral-ink)] border-[var(--tone-neutral-border)]",
+          tone: "ink" as const,
         };
       case "timed_out":
         return {
           label: t.agent.traceStatusTimedOut,
           icon: <Clock className="h-3.5 w-3.5 text-[var(--tone-danger-ink)]" />,
-          pillClass:
-            "bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)] border-[var(--tone-danger-border)]",
+          tone: "red" as const,
         };
     }
   })();
 
   return (
-    <div
+    <Paper
+      variant="pad"
+      elevation="flat"
       data-testid="agent-execution-trace"
-      className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/50 text-xs"
+      className="text-xs"
     >
       <button
         type="button"
@@ -151,18 +147,15 @@ export function AgentExecutionTrace({
             ({t.agent.traceStepsCount.replace("{count}", String(visibleSteps.length))})
           </span>
         </span>
-        <span
-          className={`shrink-0 rounded-full border px-2 py-0.5 text-xs font-semibold ${statusMeta.pillClass}`}
-        >
+        <Stamp tone={statusMeta.tone} className="shrink-0">
           {statusMeta.label}
-        </span>
+        </Stamp>
       </button>
 
       {expanded && visibleSteps.length > 0 && (
-        <ol
-          id={stepsListId}
-          className="space-y-1.5 border-t border-[var(--surface-border)] px-3 py-2.5"
-        >
+        <>
+          <DividerRule className="mx-3" />
+          <ol id={stepsListId} className="space-y-1.5 px-3 py-2.5">
           {visibleSteps.map((step) => {
             const isTool = step.stepType === "tool_call" || step.stepType === "tool_result";
             const isError = step.stepType === "error";
@@ -233,8 +226,9 @@ export function AgentExecutionTrace({
               </li>
             );
           })}
-        </ol>
+          </ol>
+        </>
       )}
-    </div>
+    </Paper>
   );
 }

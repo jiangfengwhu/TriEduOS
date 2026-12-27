@@ -23,6 +23,12 @@ import type {
 } from "../../shared/types";
 import { useOptionalGlobalAgentActions } from "../agent/GlobalAgentProvider";
 import { useAgentContextBridge } from "../agent/useAgentContextBridge";
+import {
+  DividerRule,
+  FolderTab,
+  Paper,
+  Stamp,
+} from "../components/looseleaf";
 import { ParentLinkChildCard } from "../components/parent/ParentLinkChildCard";
 import type { ParentMessagingDraft } from "../components/parent/ParentMessagingPanel";
 import { ParentOverviewTimelinePanel } from "../components/parent/ParentOverviewTimelinePanel";
@@ -694,9 +700,13 @@ export function ParentWorkspace({
     <div className="space-y-3.5 sm:space-y-5">
       {/* Low-Anxiety Matte Growth Journal Header (Overview) vs Single-Row Neutral Context Bar (Sub-pages) */}
       {isOverview ? (
-        <section
+        <Paper
+          as="section"
+          variant="plain"
+          elevation="paper"
+          punchedMargin
           data-testid="parent-growth-journal-header"
-          className="parent-journal-card print-hidden rounded-2xl p-4 sm:p-5 lg:p-6"
+          className="print-hidden py-4 pr-4 pl-14 sm:py-5 sm:pr-5 sm:pl-16 lg:py-6 lg:pr-6 lg:pl-16"
         >
           {/* Top Row: Calm Eyebrow, Personalized Title & Textbooks Quick-Entry Pill */}
           <div className="flex items-start justify-between gap-3">
@@ -715,13 +725,14 @@ export function ParentWorkspace({
                       : t.parent.welcomeTitle}
                 </h1>
                 {!isAllChildrenView && activeChildName && activeChildClass && (
-                  <span
+                  <Stamp
+                    tone="amber"
                     data-testid="parent-hero-child-badge"
-                    className="hidden items-center gap-1 rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-0.5 text-xs font-medium text-[var(--role-soft-ink)] sm:inline-flex"
+                    className="hidden sm:inline-flex"
                   >
                     <UserCheck className="h-3 w-3 shrink-0" />
                     <span>{activeChildClass}</span>
-                  </span>
+                  </Stamp>
                 )}
               </div>
               <p className="mt-1 hidden max-w-2xl text-xs leading-relaxed text-[var(--ink-secondary)] sm:block">
@@ -735,7 +746,7 @@ export function ParentWorkspace({
                 type="button"
                 data-testid="parent-textbooks-quick-entry"
                 onClick={() => onChangeTab?.("textbooks")}
-                className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-3 py-1.5 text-xs font-medium text-[var(--ink-secondary)] transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] hover:text-[var(--role-soft-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--ll-border)] bg-[var(--parent-card-sub)] px-3 py-1.5 text-xs font-medium text-[var(--ink-secondary)] transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] hover:text-[var(--role-soft-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
               >
                 <BookOpen className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
                 <span>{locale === "en" ? "Textbooks" : "教材标准"}</span>
@@ -743,62 +754,56 @@ export function ParentWorkspace({
             )}
           </div>
 
-          {/* 多孩家庭顶部快速切换栏：首项提供「全部孩子」聚合入口 */}
+          {/* 多孩家庭顶部快速切换栏：采用 Looseleaf FolderTab 索引标签 */}
           {hasMultipleChildren && (
             <div
               data-testid="parent-overview-child-switcher"
               className="mt-3 flex flex-wrap items-center gap-1.5"
             >
-              <button
-                type="button"
+              <FolderTab
                 data-testid="parent-switch-all-children-btn"
+                active={isAllChildrenView}
                 aria-pressed={isAllChildrenView}
                 onClick={handleSelectAllChildren}
-                className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
-                  isAllChildrenView
-                    ? "border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
-                    : "border-[var(--surface-border)] bg-[var(--parent-card-sub)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                }`}
+                icon={<Users className="h-3.5 w-3.5 shrink-0" />}
+                badge={linkedChildren.length}
+                className="shrink-0 whitespace-nowrap"
               >
-                <Users className="h-3.5 w-3.5 shrink-0" />
-                <span>{t.parent.allChildrenTab}</span>
-                <span className="rounded-full bg-[var(--surface-card)] px-1.5 py-0.2 text-xs font-bold text-[var(--ink-secondary)] tabular-nums">
-                  {linkedChildren.length}
-                </span>
-              </button>
+                {t.parent.allChildrenTab}
+              </FolderTab>
               {linkedChildren.map((child) => {
                 const isActive = !isAllChildrenView && child.studentId === activeChildId;
                 const childUnread = unreadByChild?.[child.studentId] ?? 0;
                 return (
-                  <button
+                  <FolderTab
                     key={child.studentId}
-                    type="button"
                     data-testid={`parent-overview-child-btn-${child.studentId}`}
+                    active={isActive}
                     aria-pressed={isActive}
                     onClick={() => handleSelectSpecificChild(child.studentId)}
-                    className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
-                      isActive
-                        ? "border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
-                        : "border-[var(--surface-border)] bg-[var(--parent-card-sub)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                    }`}
+                    icon={<UserCheck className="h-3 w-3 shrink-0" />}
+                    badge={
+                      childUnread > 0 ? (
+                        <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--badge-unread-bg)] px-1 text-xs font-bold leading-none text-[var(--badge-unread-ink)]">
+                          {childUnread}
+                        </span>
+                      ) : undefined
+                    }
+                    className="shrink-0 whitespace-nowrap"
                   >
-                    <UserCheck className="h-3 w-3 shrink-0" />
-                    <span>{pick(child.displayName, child.displayNameEn)}</span>
-                    {childUnread > 0 && (
-                      <span className="inline-flex min-w-[16px] items-center justify-center rounded-full bg-[var(--badge-unread-bg)] px-1 py-0.2 text-xs font-bold text-[var(--badge-unread-ink)] tabular-nums">
-                        {childUnread}
-                      </span>
-                    )}
-                  </button>
+                    {pick(child.displayName, child.displayNameEn)}
+                  </FolderTab>
                 );
               })}
             </div>
           )}
 
+          <DividerRule className="my-3.5 sm:my-4" />
+
           {/* Soft Warm-Mineral Single-Row Progress Summary Strip */}
           <div
             data-testid="parent-progress-summary-strip"
-            className="mt-3.5 grid grid-cols-3 divide-x divide-[var(--surface-border)] rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-2 py-2.5 sm:mt-4 sm:px-3 sm:py-3"
+            className="grid grid-cols-3 divide-x divide-[var(--ll-border-subtle)] rounded-[var(--ll-radius-card)] border border-[var(--ll-border-subtle)] bg-[var(--parent-card-sub)] px-2 py-2.5 sm:px-3 sm:py-3"
           >
             <button
               type="button"
@@ -863,11 +868,13 @@ export function ParentWorkspace({
 
           {/* Expandable Child Bind / Manage Drawers (Opened on demand from Topbar or Subpage Controls) */}
           {(showBindDrawer || showManageDrawer) && childDrawers}
-        </section>
+        </Paper>
       ) : focusMode && supportsFocusMode ? (
-        <div
+        <Paper
+          variant="plain"
+          elevation="card"
           data-testid="parent-focus-strip"
-          className="print-hidden flex items-center justify-between gap-3 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-4 py-2 shadow-2xs"
+          className="print-hidden flex items-center justify-between gap-3 px-4 py-2"
         >
           <div className="flex min-w-0 items-center gap-2">
             <Focus className="h-4 w-4 shrink-0 text-[var(--role-primary)]" />
@@ -875,28 +882,28 @@ export function ParentWorkspace({
               {subpageTitle}
             </h1>
             {activeChildName && (
-              <span
-                data-testid="parent-hero-child-badge"
-                className="rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-0.5 text-xs font-medium text-[var(--role-soft-ink)]"
-              >
+              <Stamp tone="amber" data-testid="parent-hero-child-badge">
                 {activeChildName}
-              </span>
+              </Stamp>
             )}
           </div>
           <button
             type="button"
             data-testid="parent-focus-exit-btn"
             onClick={exitFocusMode}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-1 text-xs font-semibold text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[var(--ll-border)] bg-[var(--surface-muted)] px-2.5 py-1 text-xs font-semibold text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
           >
             <Minimize2 className="h-3.5 w-3.5" />
             {locale === "en" ? "Exit Focus (Esc)" : "退出专注 (Esc)"}
           </button>
-        </div>
+        </Paper>
       ) : (
-        <section
+        <Paper
+          as="section"
+          variant="plain"
+          elevation="card"
           data-testid="parent-subpage-header"
-          className="print-hidden rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-4 py-2.5 shadow-2xs"
+          className="print-hidden px-4 py-2.5"
         >
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -909,58 +916,53 @@ export function ParentWorkspace({
 
               {linkedChildren.length > 1 ? (
                 <>
-                  <div className="hidden h-4 w-px bg-[var(--surface-border)] sm:block" />
+                  <div className="hidden h-4 w-px bg-[var(--ll-border)] sm:block" />
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <button
-                      type="button"
+                    <FolderTab
                       data-testid="parent-subpage-all-children-btn"
+                      active={false}
                       onClick={handleSelectAllChildren}
-                      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-0.5 text-xs font-semibold text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                      icon={<Users className="h-3 w-3 shrink-0" />}
+                      className="shrink-0 whitespace-nowrap"
                     >
-                      <Users className="h-3 w-3 shrink-0" />
-                      <span>{t.parent.allChildrenTab}</span>
-                    </button>
+                      {t.parent.allChildrenTab}
+                    </FolderTab>
                     {linkedChildren.map((child) => {
                       const isActive = child.studentId === activeChildId;
                       const childUnread = unreadByChild?.[child.studentId] ?? 0;
                       return (
-                        <button
+                        <FolderTab
                           key={child.studentId}
-                          type="button"
                           data-testid={isActive ? "parent-hero-child-badge" : undefined}
+                          active={isActive}
                           onClick={() => handleSelectSpecificChild(child.studentId)}
-                          className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
-                            isActive
-                              ? "border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
-                              : "border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                          }`}
+                          icon={<UserCheck className="h-3 w-3 shrink-0" />}
+                          badge={
+                            childUnread > 0 ? (
+                              <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--badge-unread-bg)] px-1 text-xs font-bold leading-none text-[var(--badge-unread-ink)]">
+                                {childUnread}
+                              </span>
+                            ) : undefined
+                          }
+                          className="shrink-0 whitespace-nowrap"
                         >
-                          <UserCheck className="h-3 w-3 shrink-0" />
-                          <span>{pick(child.displayName, child.displayNameEn)}</span>
-                          {childUnread > 0 && (
-                            <span className="inline-flex min-w-[16px] items-center justify-center rounded-full bg-[var(--badge-unread-bg)] px-1 py-0.2 text-xs font-bold text-[var(--badge-unread-ink)] tabular-nums">
-                              {childUnread}
-                            </span>
-                          )}
-                        </button>
+                          {pick(child.displayName, child.displayNameEn)}
+                        </FolderTab>
                       );
                     })}
                   </div>
                 </>
               ) : (
                 activeChildName && (
-                  <span
-                    data-testid="parent-hero-child-badge"
-                    className="inline-flex items-center gap-1 rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-0.5 text-xs font-semibold text-[var(--role-soft-ink)]"
-                  >
+                  <Stamp tone="amber" data-testid="parent-hero-child-badge">
                     <UserCheck className="h-3 w-3 shrink-0" />
                     <span>{activeChildName}</span>
                     {activeChildClass && (
-                      <span className="hidden text-xs font-normal text-[var(--ink-secondary)] sm:inline">
+                      <span className="hidden text-xs font-normal opacity-80 sm:inline">
                         · {activeChildClass}
                       </span>
                     )}
-                  </span>
+                  </Stamp>
                 )
               )}
             </div>
@@ -972,7 +974,7 @@ export function ParentWorkspace({
                   data-testid="parent-focus-mode-toggle"
                   onClick={toggleFocusMode}
                   aria-pressed={focusMode}
-                  className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-1 text-xs font-semibold text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                  className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--ll-border)] bg-[var(--surface-muted)] px-2.5 py-1 text-xs font-semibold text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                 >
                   <Focus className="h-3.5 w-3.5 shrink-0" />
                   <span>{locale === "en" ? "Focus Mode" : "专注阅读"}</span>
@@ -987,7 +989,7 @@ export function ParentWorkspace({
                       setShowBindDrawer((prev) => !prev);
                       setShowManageDrawer(false);
                     }}
-                    className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-dashed border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-1 text-xs font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90"
+                    className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-dashed border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-1 text-xs font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                   >
                     {showBindDrawer ? (
                       <>
@@ -1010,7 +1012,7 @@ export function ParentWorkspace({
                       setManageError(null);
                       setManageNotice(null);
                     }}
-                    className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-1 text-xs font-semibold text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                    className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--ll-border)] bg-[var(--surface-muted)] px-2 py-1 text-xs font-semibold text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                   >
                     <Settings2 className="h-3.5 w-3.5 shrink-0" />
                     <span className="hidden sm:inline">
@@ -1023,7 +1025,7 @@ export function ParentWorkspace({
           </div>
 
           {linkedChildren.length > 0 && childDrawers}
-        </section>
+        </Paper>
       )}
 
       <ErrorBoundary
@@ -1066,10 +1068,13 @@ export function ParentWorkspace({
       )}
 
       {activeTab === "textbooks" && !featureFlags.enableParentTextbooksNav && (
-        <section
+        <Paper
+          as="section"
+          variant="pad"
+          elevation="card"
           data-testid="parent-textbooks-disabled-guard"
           aria-labelledby="parent-textbooks-disabled-title"
-          className="ll-paper-pad mx-auto my-4 max-w-2xl rounded-[var(--ll-radius-paper)] border border-[var(--ll-border)] p-6 shadow-[var(--ll-shadow-card)] sm:p-8"
+          className="mx-auto my-4 max-w-2xl p-6 sm:p-8"
         >
           <div className="flex flex-col items-start gap-4 sm:flex-row sm:items-center">
             <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]">
@@ -1087,7 +1092,8 @@ export function ParentWorkspace({
               </p>
             </div>
           </div>
-          <div className="mt-6 flex flex-wrap items-center gap-3 border-t border-[var(--ll-border-subtle)] pt-5">
+          <DividerRule className="my-5" />
+          <div className="flex flex-wrap items-center gap-3">
             <Button
               type="button"
               variant="outline"
@@ -1115,7 +1121,7 @@ export function ParentWorkspace({
               <span>{t.workspaceModules.parentTextbooksEnableModuleBtn}</span>
             </Button>
           </div>
-        </section>
+        </Paper>
       )}
 
       {activeTab === "textbooks" && featureFlags.enableParentTextbooksNav && (

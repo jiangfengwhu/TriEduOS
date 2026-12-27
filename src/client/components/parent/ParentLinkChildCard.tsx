@@ -7,6 +7,7 @@ import {
   clearPendingCodeFromBrowser,
   readPendingLinkCodeFromStorage,
 } from "../../lib/invite-codes";
+import { DividerRule, Paper } from "../looseleaf";
 
 interface ParentLinkChildCardProps {
   onChildLinked?: (studentId: string) => Promise<void> | void;
@@ -64,7 +65,7 @@ export function ParentLinkChildCard({
   }
 
   return (
-    <section className="parent-editorial-card rounded-2xl p-5">
+    <Paper as="section" variant="plain" elevation="card" className="p-5">
       <div className="flex items-start justify-between gap-3">
         <div>
           <div className="flex items-center gap-2">
@@ -79,14 +80,16 @@ export function ParentLinkChildCard({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg px-2.5 py-1 text-xs font-medium text-[var(--ink-muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+            className="rounded-lg px-2.5 py-1 text-xs font-medium text-[var(--ink-muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
           >
             {t.parent.closeBindDrawerBtn}
           </button>
         )}
       </div>
 
-      <form onSubmit={handleRedeemLinkCode} className="mt-3.5 flex flex-wrap items-center gap-2.5">
+      <DividerRule className="my-3.5" />
+
+      <form onSubmit={handleRedeemLinkCode} className="flex flex-wrap items-center gap-2.5">
         <input
           type="text"
           value={linkCode}
@@ -120,6 +123,6 @@ export function ParentLinkChildCard({
         </p>
       )}
       {linkError && <p className="mt-2.5 text-xs font-medium text-[var(--tone-danger-ink)]">{linkError}</p>}
-    </section>
+    </Paper>
   );
 }

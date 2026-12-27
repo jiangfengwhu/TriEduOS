@@ -1,5 +1,6 @@
 import { BookOpenCheck, CalendarDays, HeartHandshake, Sparkles } from "lucide-react";
 import { useI18n } from "../../../i18n/context";
+import { IndexCard } from "../../looseleaf";
 import { AgentCardActionBar } from "../AgentCardActionBar";
 import type { SpecializedCardProps } from "./TimetableConflictPreviewCard";
 
@@ -68,9 +69,10 @@ export default function CompanionOverviewCard({
   ) as TutorSummary | null;
 
   return (
-    <div
+    <IndexCard
+      ribbon="accent"
       data-testid="agent-card-companion-overview"
-      className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-3 shadow-2xs"
+      className="p-3"
     >
       <div className="flex items-start justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5">
@@ -185,6 +187,6 @@ export default function CompanionOverviewCard({
       )}
 
       <AgentCardActionBar card={card} onAction={onAction} onFollowUp={onFollowUp} />
-    </div>
+    </IndexCard>
   );
 }

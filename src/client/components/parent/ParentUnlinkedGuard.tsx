@@ -1,6 +1,7 @@
 import { BookOpen, CheckCircle2, Sparkles } from "lucide-react";
 import { useState } from "react";
 import { useI18n } from "../../i18n/context";
+import { Callout, IndexCard, Paper, Stamp } from "../looseleaf";
 import { ParentLinkChildCard } from "./ParentLinkChildCard";
 
 export interface ParentUnlinkedGuardProps {
@@ -16,21 +17,19 @@ export function ParentUnlinkedGuard({ onChildLinked }: ParentUnlinkedGuardProps)
       {onChildLinked ? (
         <ParentLinkChildCard onChildLinked={onChildLinked} />
       ) : (
-        <section className="rounded-2xl border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] p-5 text-sm text-[var(--tone-warning-ink)]">
+        <Callout tone="blue" className="text-sm">
           {t.parent.noLinkedChildren}
-        </section>
+        </Callout>
       )}
 
-      <section className="parent-editorial-card rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-5">
+      <Paper as="section" variant="plain" elevation="card" className="p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <BookOpen className="h-4 w-4 text-[var(--role-primary)]" />
             <h3 className="text-sm font-semibold text-[var(--ink-primary)]">
               {t.parent.sampleWeeklyReportTitle}
             </h3>
-            <span className="rounded-full bg-[var(--role-soft)] px-2 py-0.5 text-xs font-medium text-[var(--role-soft-ink)]">
-              {t.parent.sampleWeeklyReportBadge}
-            </span>
+            <Stamp tone="amber">{t.parent.sampleWeeklyReportBadge}</Stamp>
           </div>
           <button
             type="button"
@@ -48,9 +47,11 @@ export function ParentUnlinkedGuard({ onChildLinked }: ParentUnlinkedGuardProps)
         </div>
 
         {showSampleReport && (
-          <div
+          <IndexCard
+            ribbon="amber"
+            ruled
             data-testid="parent-sample-weekly-report-card"
-            className="mt-4 space-y-3 rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] p-4"
+            className="mt-4 space-y-3 bg-[var(--parent-card-sub)] p-4"
           >
             <p className="text-xs leading-relaxed text-[var(--ink-primary)]">
               {t.parent.sampleWeeklyReportSummary}
@@ -65,12 +66,12 @@ export function ParentUnlinkedGuard({ onChildLinked }: ParentUnlinkedGuardProps)
                 <span>{t.parent.sampleWeeklyReportHighlight2}</span>
               </li>
             </ul>
-            <div className="rounded-lg border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-3 py-2 text-xs leading-relaxed text-[var(--tone-success-ink)]">
+            <Callout tone="green" className="text-xs leading-relaxed">
               {t.parent.sampleWeeklyReportNextStep}
-            </div>
-          </div>
+            </Callout>
+          </IndexCard>
         )}
-      </section>
+      </Paper>
     </div>
   );
 }

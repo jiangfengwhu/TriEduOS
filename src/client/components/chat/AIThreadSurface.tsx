@@ -16,6 +16,7 @@ import {
   type UIEventHandler,
 } from "react";
 import { cn } from "../../lib/utils";
+import { Paper } from "../looseleaf";
 import { RichContentRenderer } from "../ui/RichContentRenderer";
 
 export interface AIThreadMessageRenderContext {
@@ -71,14 +72,16 @@ function DefaultUserMessage({ compact }: { compact: boolean }) {
   if (!text) return null;
   return (
     <div className="flex justify-end">
-      <div
+      <Paper
+        variant="plain"
+        elevation="flat"
         className={cn(
-          "max-w-[85%] rounded-2xl border border-[var(--role-primary-hover)] bg-[var(--role-primary)] text-[var(--role-primary-ink)]",
+          "max-w-[85%] rounded-2xl border-[var(--role-primary-hover)] bg-[var(--role-primary)] text-[var(--role-primary-ink)]",
           compact ? "px-3 py-1.5 text-xs" : "px-4 py-2.5 text-sm leading-relaxed",
         )}
       >
         <RichContentRenderer content={text} inverted compact={compact} />
-      </div>
+      </Paper>
     </div>
   );
 }
@@ -89,14 +92,16 @@ function DefaultAssistantMessage({ compact }: { compact: boolean }) {
   if (!text) return null;
   return (
     <div className="flex justify-start">
-      <div
+      <Paper
+        variant="plain"
+        elevation="card"
         className={cn(
-          "max-w-[92%] rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-primary)]",
+          "max-w-[92%] text-[var(--ink-primary)]",
           compact ? "px-3 py-2 text-xs leading-relaxed" : "px-4 py-3 text-sm leading-relaxed",
         )}
       >
         <RichContentRenderer content={text} compact={compact} />
-      </div>
+      </Paper>
     </div>
   );
 }

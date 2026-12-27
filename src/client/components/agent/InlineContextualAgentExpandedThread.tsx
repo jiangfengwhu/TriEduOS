@@ -25,6 +25,7 @@ import {
   type HitlWorkspacePrefillTarget,
 } from "../../lib/agent-store";
 import { AIThreadSurface } from "../chat/AIThreadSurface";
+import { DividerRule, Paper } from "../looseleaf";
 import { RichContentRenderer } from "../ui/RichContentRenderer";
 import { AgentExecutionTrace } from "./AgentExecutionTrace";
 import { AgentHitlActionCard } from "./AgentHitlActionCard";
@@ -344,7 +345,7 @@ export function InlineContextualAgentExpandedThread({
   const renderInlineAssistantMessage = useCallback(() => {
     if (!hasTriggeredLocally) return null;
     return (
-      <div className="ll-paper-ruled space-y-2.5 rounded-[var(--ll-radius-card)] border border-[var(--ll-border)] p-3.5 shadow-[var(--ll-shadow-card)]">
+      <Paper variant="ruled" elevation="card" className="space-y-2.5 p-3.5">
         {/* Execution Trace */}
         {activeRunSteps.length > 0 && (
           <AgentExecutionTrace
@@ -396,7 +397,9 @@ export function InlineContextualAgentExpandedThread({
 
         {/* Result Action Footer (Adopt / Copy / Retry / Collapse) */}
         {!isRunning && (displayOutput || activeRun?.status === "failed") && (
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--surface-border)] pt-2">
+          <>
+            <DividerRule />
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
             <div className="flex flex-wrap items-center gap-1.5">
               {onApplyResult && displayOutput && (
                 <button
@@ -460,8 +463,9 @@ export function InlineContextualAgentExpandedThread({
               {isEn ? "Hide" : "收起"}
             </button>
           </div>
+          </>
         )}
-      </div>
+      </Paper>
     );
   }, [
     activePendingActions,

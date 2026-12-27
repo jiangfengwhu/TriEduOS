@@ -45,6 +45,14 @@ import { localizeSubjectName } from "../../lib/subject";
 import { isGradePendingReleaseForViewer } from "../../lib/rubricUtils";
 import { EmptyState } from "../ui/EmptyState";
 import { InlineContextualAgentBar } from "../agent/InlineContextualAgentBar";
+import {
+  DividerRule,
+  FolderTab,
+  IndexCard,
+  Paper,
+  Seal,
+  Stamp,
+} from "../looseleaf";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
 import { ContentFadeIn, TimelineSkeleton } from "../ui/Skeleton";
 import { TutorReviewSection } from "../tutor/TutorReviewSection";
@@ -709,9 +717,9 @@ export function ParentOverviewTimelinePanel({
         )}
 
         {unifiedLoading && !unifiedFeed ? (
-          <div className="parent-editorial-card rounded-2xl p-5">
+          <Paper variant="plain" elevation="card" className="p-5">
             <TimelineSkeleton count={4} />
-          </div>
+          </Paper>
         ) : unifiedError && !unifiedFeed ? (
           <InlineErrorAlert
             message={unifiedError}
@@ -721,94 +729,88 @@ export function ParentOverviewTimelinePanel({
         ) : unifiedFeed ? (
           <ContentFadeIn className="space-y-4 sm:space-y-5">
             {/* 跨子女快捷筛选与各子女考勤概览条 */}
-            <section
+            <Paper
+              as="section"
+              variant="plain"
+              elevation="card"
               data-testid="parent-unified-summary-strip"
-              className="parent-editorial-card rounded-2xl p-3.5 sm:p-4"
+              className="p-3.5 sm:p-4"
             >
               <div className="flex flex-wrap items-center justify-between gap-2.5">
                 <div
                   data-testid="parent-unified-child-filter"
                   className="flex flex-wrap items-center gap-1.5"
                 >
-                  <button
-                    type="button"
+                  <FolderTab
                     data-testid="parent-unified-filter-all"
+                    active={unifiedChildFilter === "all"}
                     aria-pressed={unifiedChildFilter === "all"}
                     onClick={() => setUnifiedChildFilter("all")}
-                    className={`rounded-full px-3 py-1 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
-                      unifiedChildFilter === "all"
-                        ? "bg-[var(--parent-accent-bg)] text-[var(--parent-accent-ink)] shadow-2xs"
-                        : "bg-[var(--parent-soft-pill)] text-[var(--parent-soft-pill-ink)] hover:bg-[var(--surface-hover)]"
-                    }`}
+                    badge={unifiedFeed.children.length}
                   >
-                    {t.parent.allChildrenTab} ({unifiedFeed.children.length})
-                  </button>
+                    {t.parent.allChildrenTab}
+                  </FolderTab>
                   {unifiedFeed.children.map((child) => {
                     const active = unifiedChildFilter === child.studentId;
                     return (
-                      <button
+                      <FolderTab
                         key={child.studentId}
-                        type="button"
                         data-testid={`parent-unified-filter-${child.studentId}`}
+                        active={active}
                         aria-pressed={active}
                         onClick={() => setUnifiedChildFilter(child.studentId)}
-                        className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
-                          active
-                            ? "bg-[var(--parent-accent-bg)] text-[var(--parent-accent-ink)] shadow-2xs"
-                            : "bg-[var(--parent-soft-pill)] text-[var(--parent-soft-pill-ink)] hover:bg-[var(--surface-hover)]"
-                        }`}
                       >
                         <span>{pick(child.displayName, child.displayNameEn)}</span>
-                        <span className="text-xs opacity-80">
+                        <span className="text-xs opacity-75">
                           · {pick(child.className, child.classNameEn)}
                         </span>
-                      </button>
+                      </FolderTab>
                     );
                   })}
                 </div>
               </div>
 
               {unifiedFeed.attendanceSummaries.length > 0 && (
-                <div className="mt-3 grid gap-2 border-t border-[var(--surface-border)] pt-3 sm:grid-cols-2 lg:grid-cols-3">
-                  {unifiedFeed.attendanceSummaries.map((att) => (
-                    <button
-                      key={att.studentId}
-                      type="button"
-                      onClick={() => onSelectChildFromFeed?.(att.studentId)}
-                      className="flex items-center justify-between gap-2 rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-3 py-2 text-left text-xs transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
-                    >
-                      <div className="min-w-0">
-                        <p className="truncate font-semibold text-[var(--ink-primary)]">
-                          {pick(att.childName, att.childNameEn)}
-                        </p>
-                        <p className="truncate text-xs text-[var(--ink-muted)]">
-                          {pick(att.className, att.classNameEn)}
-                        </p>
-                      </div>
-                      <div className="flex shrink-0 items-center gap-1.5 tabular-nums">
-                        <span
-                          className={`rounded-full px-2 py-0.5 text-xs font-semibold ${
-                            att.absent > 0
-                              ? "bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)]"
-                              : att.late > 0
-                                ? "bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]"
-                                : "bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
-                          }`}
-                        >
-                          {t.parent.statAttendanceRate} {att.rate}%
-                        </span>
-                      </div>
-                    </button>
-                  ))}
-                </div>
+                <>
+                  <DividerRule className="my-3" />
+                  <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                    {unifiedFeed.attendanceSummaries.map((att) => (
+                      <button
+                        key={att.studentId}
+                        type="button"
+                        onClick={() => onSelectChildFromFeed?.(att.studentId)}
+                        className="flex items-center justify-between gap-2 rounded-xl border border-[var(--ll-border-subtle)] bg-[var(--parent-card-sub)] px-3 py-2 text-left text-xs transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                      >
+                        <div className="min-w-0">
+                          <p className="truncate font-semibold text-[var(--ink-primary)]">
+                            {pick(att.childName, att.childNameEn)}
+                          </p>
+                          <p className="truncate text-xs text-[var(--ink-muted)]">
+                            {pick(att.className, att.classNameEn)}
+                          </p>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1.5 tabular-nums">
+                          <Stamp
+                            tone={att.absent > 0 ? "red" : att.late > 0 ? "amber" : "green"}
+                          >
+                            {t.parent.statAttendanceRate} {att.rate}%
+                          </Stamp>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </>
               )}
-            </section>
+            </Paper>
 
             <div className="grid gap-6 xl:grid-cols-12">
               {/* 左侧 (7/12)：跨子女聚合时间线 */}
-              <section
+              <Paper
+                as="section"
+                variant="ruled"
+                elevation="card"
                 data-testid="parent-unified-timeline"
-                className="parent-editorial-card min-w-0 rounded-2xl p-5 sm:p-6 xl:col-span-7"
+                className="min-w-0 p-5 sm:p-6 xl:col-span-7"
               >
                 <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-2">
@@ -818,7 +820,7 @@ export function ParentOverviewTimelinePanel({
                     </h2>
                   </div>
 
-                  <div className="flex flex-wrap gap-1 rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] p-1">
+                  <div className="flex flex-wrap gap-1.5">
                     {(
                       [
                         { id: "all", label: t.parent.timelineFilterAll },
@@ -828,18 +830,13 @@ export function ParentOverviewTimelinePanel({
                         { id: "announcement", label: t.parent.timelineFilterAnnouncements },
                       ] as const
                     ).map((item) => (
-                      <button
+                      <FolderTab
                         key={item.id}
-                        type="button"
+                        active={timelineFilter === item.id}
                         onClick={() => setTimelineFilter(item.id)}
-                        className={`rounded-lg px-2.5 py-1 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
-                          timelineFilter === item.id
-                            ? "bg-[var(--parent-accent-bg)] text-[var(--parent-accent-ink)] shadow-2xs"
-                            : "text-[var(--ink-secondary)] hover:bg-[var(--surface-card)] hover:text-[var(--ink-primary)]"
-                        }`}
                       >
                         {item.label}
-                      </button>
+                      </FolderTab>
                     ))}
                   </div>
                 </div>
@@ -865,12 +862,7 @@ export function ParentOverviewTimelinePanel({
                   <div className="space-y-5">
                     {groupedTimeline.map((group) => (
                       <div key={group.key}>
-                        <div className="mb-2.5 flex items-center gap-2">
-                          <span className="rounded-full bg-[var(--parent-soft-pill)] px-2.5 py-0.5 text-xs font-bold text-[var(--parent-soft-pill-ink)]">
-                            {group.label}
-                          </span>
-                          <div className="h-px flex-1 bg-[var(--surface-border)]" />
-                        </div>
+                        <DividerRule label={group.label} className="mb-2.5" />
                         <div className="relative space-y-3 pl-6 before:absolute before:top-2 before:bottom-2 before:left-[9px] before:w-[2px] before:bg-[var(--role-border)]">
                           {group.items.map((event) => {
                             const isAbnormal = Boolean(event.actionHint);
@@ -1007,14 +999,17 @@ export function ParentOverviewTimelinePanel({
                     ))}
                   </div>
                 )}
-              </section>
+              </Paper>
 
               {/* 右侧 (5/12)：跨子女今日待办作业清单 */}
               <div className="min-w-0 space-y-5 xl:col-span-5">
-                <section
+                <Paper
+                  as="section"
+                  variant="plain"
+                  elevation="card"
                   id="parent-assignments-section"
                   data-testid="parent-unified-todo-list"
-                  className="parent-editorial-card rounded-2xl p-5"
+                  className="p-5"
                 >
                   <div className="mb-3 flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
@@ -1023,9 +1018,9 @@ export function ParentOverviewTimelinePanel({
                         {t.parent.unifiedTodoTitle}
                       </h2>
                     </div>
-                    <span className="rounded-full bg-[var(--parent-soft-pill)] px-2.5 py-0.5 text-xs font-bold text-[var(--parent-soft-pill-ink)] tabular-nums">
+                    <Stamp tone="amber" className="tabular-nums">
                       {filteredUnifiedTodos.length}
-                    </span>
+                    </Stamp>
                   </div>
 
                   {filteredUnifiedTodos.length === 0 ? (
@@ -1096,7 +1091,7 @@ export function ParentOverviewTimelinePanel({
                       ))}
                     </div>
                   )}
-                </section>
+                </Paper>
               </div>
             </div>
           </ContentFadeIn>
@@ -1120,9 +1115,9 @@ export function ParentOverviewTimelinePanel({
       )}
 
       {loading && !hub ? (
-        <div className="parent-editorial-card rounded-2xl p-5">
+        <Paper variant="plain" elevation="card" className="p-5">
           <TimelineSkeleton count={4} />
-        </div>
+        </Paper>
       ) : hubError && !hub ? (
         <InlineErrorAlert
           message={hubError}
@@ -1135,26 +1130,35 @@ export function ParentOverviewTimelinePanel({
         <ContentFadeIn className="space-y-4 sm:space-y-5">
           {/* Today's Companion Snapshot Strip */}
           {todaySummary && (
-            <section
+            <Paper
+              as="section"
+              variant="plain"
+              elevation="card"
               data-testid="parent-today-companion-strip"
-              className="parent-editorial-card rounded-2xl p-3.5 sm:p-4"
+              className="p-3.5 sm:p-4"
             >
               <div className="flex flex-wrap items-center justify-between gap-2.5">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <Calendar className="h-4 w-4 text-[var(--role-primary)]" />
                   <h2 className="text-sm font-bold text-[var(--ink-primary)]">
                     {t.parent.todayCompanionTitle}
                   </h2>
-                  <span
+                  <Stamp
+                    tone={
+                      todaySummary.todayAttendance?.status === "present"
+                        ? "green"
+                        : todaySummary.todayAttendance?.status === "absent"
+                          ? "red"
+                          : "amber"
+                    }
                     data-testid="parent-today-attendance-badge"
-                    className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${todayAttendanceMeta.cls}`}
                   >
                     {t.parent.todayAttendanceLabel}: {todayAttendanceMeta.label}
-                  </span>
+                  </Stamp>
                   {todaySummary.todayAttendanceAnomalies.length > 0 && (
-                    <span
+                    <Stamp
+                      tone="amber"
                       data-testid="parent-today-attendance-anomalies"
-                      className="rounded-full border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2.5 py-0.5 text-xs font-medium text-[var(--tone-warning-ink)]"
                     >
                       {t.parent.todayAttendanceAnomalyPeriods.replace(
                         "{periods}",
@@ -1162,7 +1166,7 @@ export function ParentOverviewTimelinePanel({
                           .map((rec) => rec.periodLabel?.trim() || t.parent.attendanceFullDayLabel)
                           .join(locale === "en" ? ", " : "、"),
                       )}
-                    </span>
+                    </Stamp>
                   )}
                 </div>
                 {onQuickLeave && (
@@ -1178,7 +1182,9 @@ export function ParentOverviewTimelinePanel({
                 )}
               </div>
 
-              <div className="mt-2.5 grid gap-3 border-t border-[var(--surface-border)] pt-2.5 md:grid-cols-2 md:divide-x md:divide-[var(--surface-border)]">
+              <DividerRule className="my-2.5" />
+
+              <div className="grid gap-3 md:grid-cols-2 md:divide-x md:divide-[var(--ll-border-subtle)]">
                 {/* Today's Timetable Preview */}
                 <div className="min-w-0">
                   <div className="flex items-center justify-between gap-2 text-xs">
@@ -1271,7 +1277,7 @@ export function ParentOverviewTimelinePanel({
                   )}
                 </div>
               </div>
-            </section>
+            </Paper>
           )}
 
           {/* Today's Classroom Highlights & Parent Encouragement Card */}
@@ -1295,9 +1301,12 @@ export function ParentOverviewTimelinePanel({
 
           <div className="grid gap-6 xl:grid-cols-12">
           {/* Left Column (7/12): Grouped Growth Timeline with Vertical Rail */}
-          <section
+          <Paper
+            as="section"
+            variant="ruled"
+            elevation="card"
             id="parent-timeline-section"
-            className="parent-editorial-card min-w-0 rounded-2xl p-5 sm:p-6 xl:col-span-7"
+            className="min-w-0 p-5 sm:p-6 xl:col-span-7"
           >
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2">
@@ -1305,7 +1314,7 @@ export function ParentOverviewTimelinePanel({
                 <h2 className="text-base font-bold text-[var(--ink-primary)]">{t.parent.timelineTitle}</h2>
               </div>
 
-              <div className="flex flex-wrap gap-1 rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] p-1">
+              <div className="flex flex-wrap gap-1.5">
                 {(
                   [
                     { id: "all", label: t.parent.timelineFilterAll },
@@ -1315,18 +1324,13 @@ export function ParentOverviewTimelinePanel({
                     { id: "announcement", label: t.parent.timelineFilterAnnouncements },
                   ] as const
                 ).map((item) => (
-                  <button
+                  <FolderTab
                     key={item.id}
-                    type="button"
+                    active={timelineFilter === item.id}
                     onClick={() => setTimelineFilter(item.id)}
-                    className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
-                      timelineFilter === item.id
-                        ? "bg-[var(--parent-accent-bg)] text-[var(--parent-accent-ink)] shadow-2xs"
-                        : "text-[var(--ink-secondary)] hover:bg-[var(--surface-card)] hover:text-[var(--ink-primary)]"
-                    }`}
                   >
                     {item.label}
-                  </button>
+                  </FolderTab>
                 ))}
               </div>
             </div>
@@ -1352,12 +1356,7 @@ export function ParentOverviewTimelinePanel({
               <div className="space-y-5">
                 {groupedTimeline.map((group) => (
                   <div key={group.key}>
-                    <div className="mb-2.5 flex items-center gap-2">
-                      <span className="rounded-full bg-[var(--parent-soft-pill)] px-2.5 py-0.5 text-xs font-bold text-[var(--parent-soft-pill-ink)]">
-                        {group.label}
-                      </span>
-                      <div className="h-px flex-1 bg-[var(--surface-border)]" />
-                    </div>
+                    <DividerRule label={group.label} className="mb-2.5" />
                     <div className="relative space-y-3 pl-6 before:absolute before:top-2 before:bottom-2 before:left-[9px] before:w-[2px] before:bg-[var(--role-border)]">
                       {group.items.map((event) => {
                         const isAbnormal = Boolean(event.actionHint);
@@ -1488,19 +1487,19 @@ export function ParentOverviewTimelinePanel({
                 ))}
               </div>
             )}
-          </section>
+          </Paper>
 
           {/* Right Column (5/12): Weekly Report Promo + Mistake Mastery Drill-Down + Homework & Grades */}
           <div className="min-w-0 space-y-5 xl:col-span-5">
             {/* Editorial Weekly AI Report Promo Card */}
             {onOpenWeeklyReports && (
-              <section className="parent-report-card rounded-2xl p-5 shadow-2xs">
+              <Paper as="section" variant="pad" elevation="card" tape="top" className="p-5">
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
-                    <span className="inline-flex items-center gap-1 rounded-full bg-[var(--parent-accent-bg)] px-2.5 py-0.5 text-xs font-bold tracking-wide text-[var(--parent-accent-ink)]">
-                      <Sparkles className="h-3 w-3 text-[var(--parent-accent-ink)]" />
+                    <Stamp tone="amber">
+                      <Sparkles className="h-3 w-3" />
                       {t.parent.weeklyPromoTag}
-                    </span>
+                    </Stamp>
                     <h2 className="mt-2 text-base font-bold text-[var(--ink-primary)]">
                       {t.parent.weeklyPromoTitle}
                     </h2>
@@ -1508,20 +1507,28 @@ export function ParentOverviewTimelinePanel({
                       {t.parent.weeklyPromoDesc}
                     </p>
                   </div>
+                  <Seal
+                    variant="scallop"
+                    tone="tangerine"
+                    size={52}
+                    text={locale === "en" ? "WEEKLY" : "周报"}
+                    decorative
+                    className="hidden shrink-0 sm:inline-flex"
+                  />
                 </div>
                 <button
                   type="button"
                   onClick={onOpenWeeklyReports}
-                  className="mt-3.5 inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-3.5 py-2 text-xs font-semibold text-[var(--role-primary-ink)] shadow-2xs transition hover:bg-[var(--role-primary-hover)]"
+                  className="mt-3.5 inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-3.5 py-2 text-xs font-semibold text-[var(--role-primary-ink)] shadow-2xs transition hover:bg-[var(--role-primary-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                 >
                   <span>{t.parent.weeklyPromoCta}</span>
                   <ArrowRight className="h-3.5 w-3.5" />
                 </button>
-              </section>
+              </Paper>
             )}
 
             {/* Mistake Mastery Card with Subject Localization & Progressive Disclosure */}
-            <section id="parent-mistakes-section" className="parent-editorial-card rounded-2xl p-5">
+            <IndexCard ribbon="amber" id="parent-mistakes-section" className="p-5">
               <button
                 type="button"
                 data-testid="parent-mistakes-toggle"
@@ -1695,12 +1702,15 @@ export function ParentOverviewTimelinePanel({
               )}
                 </div>
               )}
-            </section>
+            </IndexCard>
 
             {/* Homework & Quiz Grades + Tiered Collapsible Groups & Subject Filter */}
-            <section
+            <Paper
+              as="section"
+              variant="plain"
+              elevation="card"
               id="parent-assignments-section"
-              className="parent-editorial-card rounded-2xl p-5"
+              className="p-5"
             >
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
@@ -1718,32 +1728,24 @@ export function ParentOverviewTimelinePanel({
                   {/* Subject Filter Pills */}
                   {groupedHomework.subjects.length > 1 && (
                     <div className="flex flex-wrap gap-1.5">
-                      <button
-                        type="button"
+                      <FolderTab
+                        active={selectedHomeworkSubject === "all"}
                         onClick={() => setSelectedHomeworkSubject("all")}
-                        className={`rounded-full px-2.5 py-1 text-xs font-semibold transition ${
-                          selectedHomeworkSubject === "all"
-                            ? "bg-[var(--parent-accent-bg)] text-[var(--parent-accent-ink)] shadow-2xs"
-                            : "bg-[var(--parent-soft-pill)] text-[var(--parent-soft-pill-ink)] hover:bg-[var(--surface-hover)]"
-                        }`}
+                        badge={hub.assignments.length}
                       >
-                        {t.parent.homeworkFilterAllSubjects} ({hub.assignments.length})
-                      </button>
+                        {t.parent.homeworkFilterAllSubjects}
+                      </FolderTab>
                       {groupedHomework.subjects.map((sub) => {
                         const active = selectedHomeworkSubject === sub.key;
                         return (
-                          <button
+                          <FolderTab
                             key={sub.key}
-                            type="button"
+                            active={active}
                             onClick={() => setSelectedHomeworkSubject(sub.key)}
-                            className={`rounded-full px-2.5 py-1 text-xs font-semibold transition ${
-                              active
-                                ? "bg-[var(--parent-accent-bg)] text-[var(--parent-accent-ink)] shadow-2xs"
-                                : "bg-[var(--parent-soft-pill)] text-[var(--parent-soft-pill-ink)] hover:bg-[var(--surface-hover)]"
-                            }`}
+                            badge={sub.count}
                           >
-                            {pick(sub.labelZh, sub.labelEn)} ({sub.count})
-                          </button>
+                            {pick(sub.labelZh, sub.labelEn)}
+                          </FolderTab>
                         );
                       })}
                     </div>
@@ -1821,13 +1823,14 @@ export function ParentOverviewTimelinePanel({
                   })}
                 </div>
               )}
-            </section>
+            </Paper>
 
             {/* Personal Classroom Behavior Points & Feedback (Privacy-Scoped to Bound Child Only) */}
-            <section
+            <IndexCard
+              ribbon="green"
               id="parent-behavior-section"
               data-testid="parent-behavior-section"
-              className={`parent-editorial-card rounded-2xl p-5 transition ${
+              className={`p-5 transition ${
                 highlightedEntityId === "parent-behavior-section"
                   ? "ring-2 ring-[var(--role-primary)]/40"
                   : ""
@@ -1935,7 +1938,7 @@ export function ParentOverviewTimelinePanel({
                   </div>
                 </div>
               )}
-            </section>
+            </IndexCard>
 
             {/* AI Tutor Read-Only Review & Safety Guardrail Section */}
             <TutorReviewSection

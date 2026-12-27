@@ -44,6 +44,7 @@ import {
 import { isAbortError } from "../../lib/useAsyncResource";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { Dialog } from "../ui/Dialog";
+import { DividerRule, FolderTab, IndexCard, Paper, Stamp } from "../looseleaf";
 import { FileUploadDropzone } from "../ui/FileUploadDropzone";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
 import { CardListSkeleton, ContentFadeIn } from "../ui/Skeleton";
@@ -484,18 +485,18 @@ export function ParentTimetableNoticesPanel({
     if (overrideType === "cancelled") {
       return {
         label: t.parent.timetableOverrideCancelled,
-        cls: "bg-[var(--tone-neutral-bg)] text-[var(--tone-neutral-ink)]",
+        tone: "ink" as const,
       };
     }
     if (overrideType === "substitute") {
       return {
         label: t.parent.timetableOverrideSubstitute,
-        cls: "bg-[var(--tone-info-bg)] text-[var(--tone-info-ink)]",
+        tone: "blue" as const,
       };
     }
     return {
       label: t.parent.timetableOverrideReschedule,
-      cls: "bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]",
+      tone: "amber" as const,
     };
   };
 
@@ -525,9 +526,9 @@ export function ParentTimetableNoticesPanel({
             {slot.subject}
           </p>
           {ovBadge && (
-            <span className={`rounded-full px-1.5 py-0.5 text-xs font-semibold ${ovBadge.cls}`}>
+            <Stamp tone={ovBadge.tone}>
               {ovBadge.label}
-            </span>
+            </Stamp>
           )}
         </div>
         <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-[var(--ink-muted)]">
@@ -571,11 +572,12 @@ export function ParentTimetableNoticesPanel({
   };
 
   const leaveSectionElement = (
-    <section
+    <Paper
+      as="section"
       ref={leaveSectionRef}
-      className={`rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] shadow-2xs ${
-        isLeaveSectionCompact ? "px-5 py-3.5" : "p-5"
-      }`}
+      variant="plain"
+      elevation="card"
+      className={isLeaveSectionCompact ? "px-5 py-3.5" : "p-5"}
     >
       <div
         className={`flex flex-wrap items-center justify-between gap-2 ${
@@ -635,14 +637,14 @@ export function ParentTimetableNoticesPanel({
         ) : (
           <div className="space-y-2.5">
             {leaveRequests.map((lr) => {
-              const statusBadge =
+              const statusTone: "green" | "red" | "ink" | "amber" =
                 lr.status === "approved"
-                  ? "bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
+                  ? "green"
                   : lr.status === "rejected"
-                    ? "bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)]"
+                    ? "red"
                     : lr.status === "cancelled"
-                      ? "bg-[var(--tone-neutral-bg)] text-[var(--tone-neutral-ink)]"
-                      : "bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]";
+                      ? "ink"
+                      : "amber";
               const statusText =
                 lr.status === "approved"
                   ? l9.leaveStatusApproved
@@ -675,9 +677,9 @@ export function ParentTimetableNoticesPanel({
                           {durationSlotLabel(lr.durationSlot)}
                         </span>
                       )}
-                      <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${statusBadge}`}>
+                      <Stamp tone={statusTone}>
                         {statusText}
-                      </span>
+                      </Stamp>
                     </div>
 
                     {/* Visual Approval Progress Stepper */}
@@ -753,7 +755,7 @@ export function ParentTimetableNoticesPanel({
             })}
           </div>
         ))}
-    </section>
+    </Paper>
   );
 
   return (
@@ -769,11 +771,12 @@ export function ParentTimetableNoticesPanel({
       )}
 
       {/* Weekly Timetable */}
-      <section className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-5 shadow-2xs">
-        <div className="mb-4 flex items-center gap-2">
+      <Paper as="section" variant="graph" elevation="card" className="p-5">
+        <div className="mb-3 flex items-center gap-2">
           <Calendar className="h-5 w-5 text-[var(--role-primary)]" />
           <h2 className="text-base font-semibold text-[var(--ink-primary)]">{t.parent.timetableTitle}</h2>
         </div>
+        <DividerRule className="mb-4" />
 
         {groupedTimetable.length === 0 ? (
           <p className="text-sm text-[var(--ink-muted)]">{t.parent.timetableEmpty}</p>
@@ -786,29 +789,20 @@ export function ParentTimetableNoticesPanel({
                   const isSelected = activeMobileDayGroup?.day === group.day;
                   const isToday = group.day === todayDay;
                   return (
-                    <button
+                    <FolderTab
                       key={group.day}
                       type="button"
+                      active={isSelected}
                       onClick={() => setSelectedMobileDay(group.day)}
-                      className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
-                        isSelected
-                          ? "border-[var(--role-primary)] bg-[var(--role-primary)] text-[var(--role-primary-ink)]"
-                          : "border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)]"
-                      }`}
+                      className="shrink-0 whitespace-nowrap"
                     >
                       <span>{dayLabel(group.day)}</span>
                       {isToday && (
-                        <span
-                          className={`rounded-full px-1.5 py-0.5 text-xs ${
-                            isSelected
-                              ? "bg-[var(--role-primary-ink)]/20 text-[var(--role-primary-ink)]"
-                              : "bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]"
-                          }`}
-                        >
+                        <Stamp tone="amber" className="ml-1">
                           {t.common.todayBadge}
-                        </span>
+                        </Stamp>
                       )}
-                    </button>
+                    </FolderTab>
                   );
                 })}
               </div>
@@ -835,9 +829,9 @@ export function ParentTimetableNoticesPanel({
                     <div className="mb-2.5 flex items-center justify-between gap-1">
                       <p className="text-xs font-bold text-[var(--role-soft-ink)]">{dayLabel(group.day)}</p>
                       {isToday && (
-                        <span className="whitespace-nowrap rounded-full border border-[var(--tone-warning-border)] bg-[var(--surface-card)] px-1.5 py-0.5 text-xs font-semibold text-[var(--tone-warning-ink)]">
+                        <Stamp tone="amber" className="whitespace-nowrap">
                           {t.common.todayBadge}
-                        </span>
+                        </Stamp>
                       )}
                     </div>
                     <div className="space-y-2">
@@ -849,7 +843,7 @@ export function ParentTimetableNoticesPanel({
             </div>
           </>
         )}
-      </section>
+      </Paper>
 
       {/* Leave Requests Section (rendered above notices when active records exist) */}
       {!isLeaveSectionCompact && leaveSectionElement}
@@ -1053,8 +1047,8 @@ export function ParentTimetableNoticesPanel({
 
       {/* Attendance & Announcements */}
       <div className="grid gap-6 lg:grid-cols-2">
-        <section className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-5 shadow-2xs">
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+        <IndexCard ribbon="green" className="p-5">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div>
               <div className="flex items-center gap-2">
                 <CalendarCheck className="h-5 w-5 text-[var(--role-primary)]" />
@@ -1066,10 +1060,11 @@ export function ParentTimetableNoticesPanel({
                 {t.parent.attendanceWindowHint}
               </p>
             </div>
-            <span className="rounded-full bg-[var(--tone-success-bg)] px-2.5 py-0.5 text-xs font-semibold text-[var(--tone-success-ink)] tabular-nums">
+            <Stamp tone="green" className="tabular-nums">
               {hub.attendanceSummary.rate}%
-            </span>
+            </Stamp>
           </div>
+          <DividerRule className="mb-4" />
 
           <div className="mb-4 grid grid-cols-4 gap-2 text-center text-xs tabular-nums">
             <div className="rounded-xl bg-[var(--tone-success-bg)] p-2">
@@ -1127,13 +1122,14 @@ export function ParentTimetableNoticesPanel({
               ))
             )}
           </div>
-        </section>
+        </IndexCard>
 
-        <section className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-5 shadow-2xs">
-          <div className="mb-4 flex items-center gap-2">
+        <Paper as="section" variant="plain" elevation="card" className="p-5">
+          <div className="mb-3 flex items-center gap-2">
             <Megaphone className="h-5 w-5 text-[var(--role-primary)]" />
             <h2 className="text-base font-semibold text-[var(--ink-primary)]">{t.parent.noticesTitle}</h2>
           </div>
+          <DividerRule className="mb-4" />
           {ackError && (
             <p className="mb-3 rounded-lg border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-3 py-2 text-xs font-medium text-[var(--tone-danger-ink)]">
               {ackError}
@@ -1162,15 +1158,15 @@ export function ParentTimetableNoticesPanel({
                       </h3>
                       <div className="flex shrink-0 items-center gap-1">
                         {ann.updatedAt && (
-                          <span className="rounded-full bg-[var(--tone-info-bg)] px-2 py-0.5 text-xs font-semibold text-[var(--tone-info-ink)]">
+                          <Stamp tone="blue">
                             {t.loop7.announcementUpdatedBadge}
-                          </span>
+                          </Stamp>
                         )}
                         {ann.isPinned && (
-                          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--tone-warning-bg)] px-2 py-0.5 text-xs font-semibold text-[var(--tone-warning-ink)]">
+                          <Stamp tone="amber" className="inline-flex shrink-0 items-center gap-1">
                             <Pin className="h-3 w-3" />
                             {t.teacher.annPinnedBadge}
-                          </span>
+                          </Stamp>
                         )}
                       </div>
                     </div>
@@ -1196,7 +1192,7 @@ export function ParentTimetableNoticesPanel({
                         {formatLocalDate(ann.publishedAt, locale)}
                       </p>
                       {isAcked ? (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-[var(--tone-success-bg)] px-2.5 py-0.5 text-xs font-semibold text-[var(--tone-success-ink)] tabular-nums">
+                        <Stamp tone="green" className="inline-flex items-center gap-1 tabular-nums">
                           <CheckCircle2 className="h-3.5 w-3.5" />
                           <span>{t.parent.receiptConfirmedBadge}</span>
                           {ackTime && (
@@ -1204,7 +1200,7 @@ export function ParentTimetableNoticesPanel({
                               · {formatLocalDate(ackTime, locale)}
                             </span>
                           )}
-                        </span>
+                        </Stamp>
                       ) : (
                         <button
                           type="button"
@@ -1226,7 +1222,7 @@ export function ParentTimetableNoticesPanel({
               })
             )}
           </div>
-        </section>
+        </Paper>
       </div>
 
       {/* Compact Leave Section rendered below Notices when no leave records exist */}

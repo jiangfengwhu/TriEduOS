@@ -208,7 +208,7 @@ export function PhotoCaptureModal({
             </label>
           ) : (
             <div className="space-y-4">
-              <div className="relative h-80 w-full overflow-hidden rounded-xl bg-slate-950">
+              <div className="relative h-80 w-full overflow-hidden rounded-xl bg-black/90">
                 <div
                   className="h-full w-full"
                   style={{

@@ -1,6 +1,7 @@
 import { AlertTriangle } from "lucide-react";
 import { createContext, useCallback, useContext, useId, useRef, useState, type ReactNode } from "react";
 import { useI18n } from "../../i18n/context";
+import { DividerRule } from "../looseleaf";
 import { Dialog } from "./Dialog";
 
 export interface ConfirmOptions {
@@ -75,7 +76,8 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
               </div>
             </div>
 
-            <div className="mt-6 flex items-center justify-end gap-2.5 border-t border-[var(--surface-border-subtle)] pt-4">
+            <DividerRule className="mt-6 mb-4" />
+            <div className="flex items-center justify-end gap-2.5">
               <button
                 type="button"
                 onClick={() => handleClose(false)}
@@ -88,7 +90,7 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
                 onClick={() => handleClose(true)}
                 className={`rounded-xl px-4 py-2 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                   isDanger
-                    ? "border border-[var(--tone-danger-border)] bg-rose-700 text-white hover:bg-rose-800"
+                    ? "border border-[var(--tone-danger-border)] bg-[var(--tone-danger-ink)] text-[var(--ink-inverse)] hover:opacity-90"
                     : "k12-btn-primary text-white"
                 }`}
               >

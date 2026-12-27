@@ -1,5 +1,6 @@
 import { Award, Sparkles, Star } from "lucide-react";
 import { useI18n } from "../../../i18n/context";
+import { IndexCard, Stamp } from "../../looseleaf";
 import { AgentCardActionBar } from "../AgentCardActionBar";
 import type { SpecializedCardProps } from "./TimetableConflictPreviewCard";
 
@@ -33,9 +34,10 @@ export default function BehaviorPraiseCard({
   const truncated = payload.truncated === true;
 
   return (
-    <div
+    <IndexCard
+      ribbon="green"
       data-testid="agent-card-behavior-praise"
-      className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-3 shadow-2xs"
+      className="p-3"
     >
       <div className="flex items-start justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5">
@@ -44,10 +46,10 @@ export default function BehaviorPraiseCard({
             {card.title || (isEn ? "Classroom Praise & Growth" : "课堂表扬与成长点滴")}
           </h4>
         </div>
-        <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-2 py-0.5 text-xs font-semibold tabular-nums text-[var(--tone-success-ink)]">
+        <Stamp tone="green" className="inline-flex shrink-0 items-center gap-1 tabular-nums">
           <Star className="h-2.5 w-2.5" aria-hidden="true" />
           <span>{isEn ? `${totalPoints} pts` : `成长积分 ${totalPoints}`}</span>
-        </span>
+        </Stamp>
       </div>
 
       {card.summary && (
@@ -118,6 +120,6 @@ export default function BehaviorPraiseCard({
       )}
 
       <AgentCardActionBar card={card} onAction={onAction} onFollowUp={onFollowUp} />
-    </div>
+    </IndexCard>
   );
 }

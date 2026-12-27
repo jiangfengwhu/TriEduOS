@@ -217,11 +217,11 @@ describe("Looseleaf Paper-and-Ink Design System (Phase 1)", () => {
     const appShell = readFile("src/client/components/AppShell.tsx");
     expect(appShell).toContain('data-testid="desktop-sidebar-toggle"');
     expect(appShell).toContain('data-testid="topbar-focus-mode-toggle"');
-    expect(appShell).toContain("ll-folder-tab");
+    expect(appShell).toMatch(/FolderTab|ll-folder-tab/);
     expect(appShell).toContain("desktop-density-");
 
     const parentShell = readFile("src/client/components/parent/ParentWorkbenchShell.tsx");
-    expect(parentShell).toContain("ll-folder-tab");
+    expect(parentShell).toMatch(/FolderTab|ll-folder-tab/);
     expect(parentShell).toContain("parent-density-");
 
     const commandCenter = readFile("src/client/components/CommandCenterDialog.tsx");

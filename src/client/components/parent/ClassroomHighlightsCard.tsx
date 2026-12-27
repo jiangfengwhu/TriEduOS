@@ -19,6 +19,7 @@ import { useI18n } from "../../i18n/context";
 import { deleteParentEncouragement, sendParentEncouragement } from "../../lib/api";
 import { formatLocalDateTime } from "../../lib/datetime";
 import { localizeSubjectName } from "../../lib/subject";
+import { DividerRule, Paper, Stamp, StickyNote } from "../looseleaf";
 
 const MAX_NOTE_CHARS = 80;
 
@@ -363,25 +364,30 @@ export function ClassroomHighlightsCard({
   }
 
   return (
-    <section
+    <Paper
+      as="section"
+      variant="plain"
+      elevation="card"
+      tape="top"
       id="parent-classroom-highlights"
       data-testid="parent-classroom-highlights-card"
-      className={`rounded-2xl border border-[var(--role-border)] border-l-4 border-l-[var(--role-primary)] bg-[var(--parent-card-sub)] p-4 shadow-2xs transition sm:p-5 ${
+      className={`p-4 transition sm:p-5 ${
         isCardHighlighted ? "ring-2 ring-[var(--role-primary)]/40" : ""
       }`}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--surface-border)] pb-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5">
         <div className="flex flex-wrap items-center gap-2">
           <Sparkles className="h-4 w-4 shrink-0 text-[var(--role-primary)]" />
           <h2 className="text-sm font-bold text-[var(--ink-primary)]">
             {t.parent.classroomHighlightsTitle}
           </h2>
-          <span
+          <Stamp
+            tone="amber"
             data-testid="classroom-highlights-weekly-badge"
-            className="rounded-full border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2.5 py-0.5 text-xs font-semibold text-[var(--tone-warning-ink)] tabular-nums"
+            className="tabular-nums"
           >
             {t.parent.classroomHighlightsWeeklyBadge.replace("{count}", String(weeklyCount))}
-          </span>
+          </Stamp>
         </div>
 
         {extraCount > 0 && onFilterTimelinePraise && (
@@ -395,10 +401,14 @@ export function ClassroomHighlightsCard({
         )}
       </div>
 
+      <DividerRule />
+
       {!featured ? (
-        <div
+        <StickyNote
+          color="yellow"
+          tape={false}
           data-testid="classroom-highlights-empty"
-          className="mt-3.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-4 py-3.5"
+          className="mt-3.5 px-4 py-3.5"
         >
           <p className="text-sm font-semibold text-[var(--ink-primary)]">
             {t.parent.classroomHighlightsEmptyTitle}
@@ -406,14 +416,14 @@ export function ClassroomHighlightsCard({
           <p className="mt-1 text-xs leading-relaxed text-[var(--ink-secondary)]">
             {t.parent.classroomHighlightsEmptyHint}
           </p>
-        </div>
+        </StickyNote>
       ) : (
-        <div className="mt-4 flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
-          <div className="min-w-0 flex-1 space-y-2">
+        <div className="mt-3.5 flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
+          <StickyNote color="yellow" tape={false} className="min-w-0 flex-1 space-y-2 p-3.5">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="rounded-full border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2.5 py-0.5 text-xs font-semibold text-[var(--tone-warning-ink)] tabular-nums">
+              <Stamp tone="amber" className="tabular-nums">
                 {pick(featured.labelZh, featured.labelEn || featured.labelZh)} +{featured.delta}
-              </span>
+              </Stamp>
               {metaParts.length > 0 && (
                 <span className="text-xs font-medium text-[var(--ink-muted)] tabular-nums">
                   {metaParts.join(" · ")}
@@ -427,7 +437,7 @@ export function ClassroomHighlightsCard({
                   ? `Recognized in class for ${featured.labelEn || featured.labelZh}.`
                   : `老师在课堂中给予了「${featured.labelZh}」正向表扬。`}
             </p>
-          </div>
+          </StickyNote>
 
           <div className="shrink-0 lg:max-w-[440px]">
             <ParentEncouragementBar
@@ -442,6 +452,6 @@ export function ClassroomHighlightsCard({
           </div>
         </div>
       )}
-    </section>
+    </Paper>
   );
 }

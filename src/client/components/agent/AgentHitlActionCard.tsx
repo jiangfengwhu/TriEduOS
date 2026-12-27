@@ -13,6 +13,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { AgentPendingActionItem, WorkspaceRole } from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
+import { DividerRule, IndexCard, Stamp } from "../looseleaf";
 import {
   buildInitialHitlDraftValues,
   computeGradebookWeightsSum,
@@ -469,31 +470,31 @@ export function AgentHitlActionCard({
       case "executed":
       case "confirmed":
         return (
-          <span className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-2 py-0.5 text-xs font-bold text-[var(--tone-success-ink)]">
+          <Stamp tone="green" className="inline-flex items-center gap-1">
             <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
             {t.agent.hitlStatusExecuted}
-          </span>
+          </Stamp>
         );
       case "rejected":
         return (
-          <span className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-neutral-border)] bg-[var(--tone-neutral-bg)] px-2 py-0.5 text-xs font-bold text-[var(--tone-neutral-ink)]">
+          <Stamp tone="ink" className="inline-flex items-center gap-1">
             <XCircle className="h-3 w-3" aria-hidden="true" />
             {t.agent.hitlStatusRejected}
-          </span>
+          </Stamp>
         );
       case "expired":
         return (
-          <span className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-neutral-border)] bg-[var(--tone-neutral-bg)] px-2 py-0.5 text-xs font-bold text-[var(--ink-muted)]">
+          <Stamp tone="ink" className="inline-flex items-center gap-1">
             <AlertTriangle className="h-3 w-3" aria-hidden="true" />
             {t.agent.hitlStatusExpired}
-          </span>
+          </Stamp>
         );
       default:
         return (
-          <span className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-2 py-0.5 text-xs font-bold text-[var(--tone-danger-ink)]">
+          <Stamp tone="red" className="inline-flex items-center gap-1">
             <AlertTriangle className="h-3 w-3" aria-hidden="true" />
             {t.agent.hitlStatusFailed}
-          </span>
+          </Stamp>
         );
     }
   })();
@@ -502,16 +503,17 @@ export function AgentHitlActionCard({
     ? isHighRisk
       ? "border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)]/55"
       : "border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)]/55"
-    : "border-[var(--surface-border)] bg-[var(--surface-card)]";
+    : "";
 
   return (
-    <article
+    <IndexCard
+      ribbon={isPending ? (isHighRisk ? "red" : "amber") : "pen"}
       id={`agent-hitl-card-${action.id}`}
       data-testid={`agent-hitl-card-${action.id}`}
       data-hitl-status={effectiveStatus}
       data-hitl-risk={action.riskLevel}
       aria-label={action.title}
-      className={`rounded-2xl border p-3.5 text-xs shadow-xs transition ${
+      className={`p-3.5 text-xs transition ${
         highlighted ? "ring-2 ring-[var(--role-primary)] ring-offset-1" : ""
       } ${cardSurfaceClass}`}
     >
@@ -1192,7 +1194,9 @@ export function AgentHitlActionCard({
 
       {/* Action Buttons or Outcome Notice */}
       {isPending ? (
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--surface-border)] pt-2.5">
+        <>
+          <DividerRule className="mt-3 mb-2.5" />
+          <div className="flex flex-wrap items-center justify-between gap-2">
           {workspaceTarget && onOpenInWorkspace ? (
             <button
               type="button"
@@ -1250,7 +1254,8 @@ export function AgentHitlActionCard({
               </span>
             </button>
           </div>
-        </div>
+          </div>
+        </>
       ) : isExpired ? (
         <div
           data-testid={`hitl-expired-panel-${action.id}`}
@@ -1287,6 +1292,6 @@ export function AgentHitlActionCard({
               : action.errorMessage || t.agent.hitlStatusFailed}
         </div>
       )}
-    </article>
+    </IndexCard>
   );
 }

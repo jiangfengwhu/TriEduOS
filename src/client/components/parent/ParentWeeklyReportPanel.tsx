@@ -43,6 +43,16 @@ import { isAbortError } from "../../lib/useAsyncResource";
 import { useTheme } from "../../theme/context";
 import { InlineContextualAgentBar } from "../agent/InlineContextualAgentBar";
 import { EChartsBox } from "../charts/EChartsBox";
+import {
+  DividerRule,
+  FolderTab,
+  IndexCard,
+  Paper,
+  Quote,
+  QuoteText,
+  Seal,
+  Stamp,
+} from "../looseleaf";
 import { RichContentRenderer } from "../ui/RichContentRenderer";
 import { EmptyState } from "../ui/EmptyState";
 import { CardListSkeleton, ContentFadeIn } from "../ui/Skeleton";
@@ -908,7 +918,12 @@ export function ParentWeeklyReportPanel({
   return (
     <div className="space-y-5">
       {/* Compact Top Reading Bar with On-Demand History & Generator Toggles */}
-      <section className="parent-editorial-card print-hidden rounded-2xl px-4 py-3 sm:px-5">
+      <Paper
+        as="section"
+        variant="plain"
+        elevation="card"
+        className="print-hidden px-4 py-3 sm:px-5"
+      >
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex items-center gap-2">
             <Sparkles className="h-4 w-4 text-[var(--role-primary)]" />
@@ -916,9 +931,9 @@ export function ParentWeeklyReportPanel({
               {t.parent.weeklyReportTitle}
             </h2>
             {reports.length > 0 && (
-              <span className="rounded-full border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)] tabular-nums">
+              <Stamp tone="amber" className="tabular-nums">
                 {reports.length}
-              </span>
+              </Stamp>
             )}
           </div>
 
@@ -1053,15 +1068,18 @@ export function ParentWeeklyReportPanel({
           </p>
         )}
         {error && <p className="mt-2.5 text-xs font-medium text-[var(--tone-warning-ink)]">{error}</p>}
-      </section>
+      </Paper>
 
       {/* Main Report Grid (Centered editorial view by default; expands to split grid when History is opened) */}
       <div className={showHistoryList ? "grid gap-6 xl:grid-cols-12" : "mx-auto max-w-4xl"}>
         {/* On-Demand Past Reports List */}
         {showHistoryList && (
-        <aside
+        <Paper
+          as="aside"
+          variant="plain"
+          elevation="card"
           data-testid="weekly-report-history-panel"
-          className="parent-editorial-card print-hidden rounded-2xl p-4 xl:col-span-4"
+          className="print-hidden p-4 xl:col-span-4"
         >
           <div className="mb-3 flex items-center gap-2">
             <FileText className="h-4 w-4 text-[var(--role-primary)]" />
@@ -1109,27 +1127,41 @@ export function ParentWeeklyReportPanel({
               })}
             </ContentFadeIn>
           )}
-        </aside>
+        </Paper>
         )}
 
-        {/* Active Report Detail (Magazine Editorial Print Surface) */}
+        {/* Active Report Detail (Looseleaf Home-School Growth Letter Print Surface) */}
         <div className={showHistoryList ? "xl:col-span-8" : ""}>
           {!activeReport || !m ? (
             <div className="space-y-5">
-              <section className="parent-editorial-card rounded-2xl p-8 text-center text-sm text-[var(--ink-secondary)]">
+              <Paper as="section" variant="plain" elevation="card" className="p-8 text-center text-sm text-[var(--ink-secondary)]">
                 {t.parent.weeklyReportEmpty}
-              </section>
+              </Paper>
               <div className="print-hidden">{inlineAiBar}</div>
             </div>
           ) : (
-            <section className="parent-editorial-card print-report-surface space-y-6 rounded-2xl p-5 sm:p-7">
+            <Paper
+              as="section"
+              variant="plain"
+              elevation="paper"
+              punchedMargin
+              className="print-report-surface space-y-6 py-5 pr-5 pl-14 sm:py-7 sm:pr-7 sm:pl-16"
+            >
               {/* Magazine Header & Copy/Print Actions */}
-              <div className="border-b border-[var(--surface-border)] pb-5">
+              <div className="pb-1">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
-                    <span className="inline-flex items-center gap-1 rounded-full bg-[var(--parent-soft-pill)] px-2.5 py-0.5 text-xs font-bold text-[var(--parent-soft-pill-ink)]">
-                      {t.parent.weeklyPromoTag}
-                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Stamp tone="amber">{t.parent.weeklyPromoTag}</Stamp>
+                      <Seal
+                        variant="scallop"
+                        tone="tangerine"
+                        size={48}
+                        text={isEn ? "BRIEF" : "成长信"}
+                        decorative
+                        className="hidden sm:inline-flex"
+                      />
+                    </div>
                     <h3 className="mt-2 text-xl font-bold tracking-tight text-[var(--ink-primary)]">
                       {activeReport.title}
                     </h3>
@@ -1227,10 +1259,14 @@ export function ParentWeeklyReportPanel({
                 </div>
               </div>
 
+              <DividerRule />
+
               {/* Multi-Week Longitudinal Growth Trend Card */}
-              <div
+              <Paper
+                variant="graph"
+                elevation="flat"
                 data-testid="parent-weekly-trend-card"
-                className="rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] p-4 sm:p-5"
+                className="p-4 sm:p-5"
               >
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
@@ -1251,25 +1287,20 @@ export function ParentWeeklyReportPanel({
                     <div
                       role="tablist"
                       aria-label={isEn ? "Focus metric" : "切换聚焦指标"}
-                      className="print-hidden flex flex-wrap items-center gap-1 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-1"
+                      className="print-hidden flex flex-wrap items-center gap-1.5"
                     >
                       {trendTabs.map((tab) => {
                         const active = trendFocus === tab.id;
                         return (
-                          <button
+                          <FolderTab
                             key={tab.id}
-                            type="button"
                             role="tab"
+                            active={active}
                             aria-selected={active}
                             onClick={() => setTrendFocus(tab.id)}
-                            className={`whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-medium transition ${
-                              active
-                                ? "bg-[var(--role-primary)] text-[var(--role-primary-ink)] shadow-2xs"
-                                : "text-[var(--ink-secondary)] hover:bg-[var(--parent-card-sub)] hover:text-[var(--ink-primary)]"
-                            }`}
                           >
                             {tab.label}
-                          </button>
+                          </FolderTab>
                         );
                       })}
                     </div>
@@ -1354,7 +1385,7 @@ export function ParentWeeklyReportPanel({
                     </div>
                   </div>
                 )}
-              </div>
+              </Paper>
 
               {/* Gentle Fallback Notice when AI narrative service was unavailable */}
               {(activeReport.usedFallback || activeReport.degraded) && (
@@ -1376,14 +1407,14 @@ export function ParentWeeklyReportPanel({
               )}
 
               {/* Editorial Summary Pullquote */}
-              <div className="rounded-xl border border-[var(--surface-border)] bg-[var(--role-soft)] p-4 sm:p-5">
+              <Quote className="p-4 sm:p-5">
                 <h4 className="text-xs font-bold text-[var(--parent-soft-pill-ink)]">
                   {t.parent.weeklyReportSummaryTitle}
                 </h4>
-                <div className="mt-2 text-sm leading-7 text-[var(--ink-primary)]">
+                <QuoteText className="mt-2 text-sm leading-7 text-[var(--ink-primary)]">
                   <RichContentRenderer content={activeReport.summary} />
-                </div>
-              </div>
+                </QuoteText>
+              </Quote>
 
               {/* 3 Structured Warm Insight Cards (Low-Anxiety Palette) */}
               <div className="grid gap-4 md:grid-cols-3">
@@ -1391,27 +1422,29 @@ export function ParentWeeklyReportPanel({
                   title={t.parent.weeklyReportHighlightsTitle}
                   icon={<TrendingUp className="h-4 w-4 text-[var(--tone-success-ink)]" />}
                   items={activeReport.highlights}
-                  accent="border-[var(--tone-success-border)] bg-[var(--tone-success-bg)]"
+                  ribbon="green"
                 />
                 <InsightListCard
                   title={t.parent.weeklyGrowthOpportunitiesTitle}
                   subtitle={t.parent.weeklyGrowthOpportunitiesHint}
                   icon={<Compass className="h-4 w-4 text-[var(--tone-warning-ink)]" />}
                   items={activeReport.weakPoints}
-                  accent="border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)]"
+                  ribbon="amber"
                 />
                 <InsightListCard
                   title={t.parent.weeklyReportHabitsTitle}
                   icon={<HeartHandshake className="h-4 w-4 text-[var(--tone-info-ink)]" />}
                   items={activeReport.studyHabits}
-                  accent="border-[var(--tone-info-border)] bg-[var(--tone-info-bg)]"
+                  ribbon="accent"
                 />
               </div>
 
               {/* Actionable Family Companion Micro-Action Checklist */}
-              <div
+              <Paper
+                variant="pad"
+                elevation="card"
                 data-testid="parent-weekly-action-checklist"
-                className="rounded-2xl border border-[var(--role-border)] bg-[var(--role-soft)] p-4 sm:p-5"
+                className="p-4 sm:p-5"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
@@ -1421,7 +1454,7 @@ export function ParentWeeklyReportPanel({
                     </h4>
                   </div>
                   {actionItems.length > 0 && (
-                    <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--role-border)] bg-[var(--surface-card)] px-2.5 py-0.5 text-xs font-semibold text-[var(--parent-soft-pill-ink)] tabular-nums">
+                    <Stamp tone="green" className="tabular-nums">
                       {syncingChecklist ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--role-primary)]" />
                       ) : (
@@ -1430,7 +1463,7 @@ export function ParentWeeklyReportPanel({
                       {isEn
                         ? `${completedActionsCount}/${actionItems.length} Checked`
                         : `本周伴学打卡 ${completedActionsCount}/${actionItems.length}`}
-                    </span>
+                    </Stamp>
                   )}
                 </div>
 
@@ -1592,13 +1625,14 @@ export function ParentWeeklyReportPanel({
                     })}
                   </div>
                 )}
-              </div>
+              </Paper>
 
               {/* In-place AI Family Companion Bar inside Weekly Report */}
-              <div className="print-hidden mt-4 border-t border-[var(--surface-border)] pt-4">
+              <div className="print-hidden pt-2">
+                <DividerRule className="mb-4" />
                 {inlineAiBar}
               </div>
-            </section>
+            </Paper>
           )}
         </div>
       </div>
@@ -1641,7 +1675,7 @@ function MetricBadge({
           : "text-[var(--ink-secondary)]";
 
   return (
-    <div className="rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-3 py-2.5">
+    <IndexCard ribbon="pen" className="px-3 py-2.5">
       <p className="text-xs font-medium text-[var(--ink-secondary)]">{label}</p>
       <p className="mt-0.5 text-base font-bold text-[var(--ink-primary)] tabular-nums">{value}</p>
       <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-[var(--surface-border)]">
@@ -1654,7 +1688,7 @@ function MetricBadge({
         <p className={`mt-1 text-xs font-semibold tabular-nums ${deltaTone}`}>{deltaText}</p>
       )}
       {subtext && <p className="mt-1 text-xs text-[var(--ink-secondary)] tabular-nums">{subtext}</p>}
-    </div>
+    </IndexCard>
   );
 }
 
@@ -1663,16 +1697,16 @@ function InsightListCard({
   subtitle,
   icon,
   items,
-  accent,
+  ribbon,
 }: {
   title: string;
   subtitle?: string;
   icon: React.ReactNode;
   items: string[];
-  accent: string;
+  ribbon: "green" | "amber" | "accent";
 }) {
   return (
-    <div className={`rounded-xl border p-4 ${accent}`}>
+    <IndexCard ribbon={ribbon} className="p-4">
       <div className="mb-2 flex items-center gap-2">
         {icon}
         <h4 className="text-xs font-bold text-[var(--ink-primary)]">{title}</h4>
@@ -1690,6 +1724,6 @@ function InsightListCard({
           </li>
         ))}
       </ul>
-    </div>
+    </IndexCard>
   );
 }

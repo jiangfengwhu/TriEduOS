@@ -9,6 +9,7 @@ import {
 import { useState } from "react";
 import { useI18n } from "../../../i18n/context";
 import { cn } from "../../../lib/utils";
+import { DividerRule, Paper, Stamp } from "../../looseleaf";
 import type { AgentToolCallSummary } from "../useAgentExternalStoreRuntime";
 
 export interface AgentToolCallCardProps {
@@ -53,31 +54,27 @@ export function AgentToolCallCard({
               aria-hidden="true"
             />
           ),
-          badgeClass:
-            "border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] text-[var(--tone-info-ink)]",
+          tone: "blue" as const,
         }
       : toolCall.status === "error"
         ? {
             label: t.agent.toolError,
             icon: <AlertTriangle className="h-3 w-3 text-[var(--tone-danger-ink)]" />,
-            badgeClass:
-              "border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)]",
+            tone: "red" as const,
           }
         : {
             label: t.agent.toolCompleted,
             icon: <CheckCircle2 className="h-3 w-3 text-[var(--tone-success-ink)]" />,
-            badgeClass:
-              "border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]",
+            tone: "green" as const,
           };
 
   return (
-    <div
+    <Paper
+      variant="plain"
+      elevation="flat"
       data-testid="agent-tool-card"
       data-tool-status={toolCall.status}
-      className={cn(
-        "overflow-hidden rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] text-xs",
-        className,
-      )}
+      className={cn("overflow-hidden text-xs", className)}
     >
       <button
         type="button"
@@ -113,20 +110,17 @@ export function AgentToolCallCard({
               {toolCall.durationMs}ms
             </span>
           )}
-          <span
-            className={cn(
-              "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-semibold",
-              statusMeta.badgeClass,
-            )}
-          >
+          <Stamp tone={statusMeta.tone} className="inline-flex items-center gap-1">
             {statusMeta.icon}
             <span>{statusMeta.label}</span>
-          </span>
+          </Stamp>
         </span>
       </button>
 
       {expanded && hasDetails && (
-        <div className="space-y-2 border-t border-[var(--surface-border)] bg-[var(--surface-muted)]/40 px-3 py-2.5">
+        <>
+          <DividerRule className="mx-3" />
+          <div className="space-y-2 bg-[var(--surface-muted)]/40 px-3 py-2.5">
           {toolCall.args && Object.keys(toolCall.args).length > 0 && (
             <div>
               <p className="mb-1 text-xs font-semibold text-[var(--ink-muted)]">
@@ -148,8 +142,9 @@ export function AgentToolCallCard({
               </pre>
             </div>
           )}
-        </div>
+          </div>
+        </>
       )}
-    </div>
+    </Paper>
   );
 }

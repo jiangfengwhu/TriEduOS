@@ -1,6 +1,7 @@
 import { BookOpen, FileText, Layers, School, User } from "lucide-react";
 import { useI18n } from "../../../i18n/context";
 import { cn } from "../../../lib/utils";
+import { Paper } from "../../looseleaf";
 import type { AgentSourceItem } from "../useAgentExternalStoreRuntime";
 
 export interface AgentSourcesBarProps {
@@ -32,12 +33,11 @@ export function AgentSourcesBar({ sources, className }: AgentSourcesBarProps) {
   if (sources.length === 0) return null;
 
   return (
-    <div
+    <Paper
+      variant="pad"
+      elevation="flat"
       data-testid="agent-sources-bar"
-      className={cn(
-        "flex flex-wrap items-center gap-1.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/45 px-2.5 py-2",
-        className,
-      )}
+      className={cn("flex flex-wrap items-center gap-1.5 px-2.5 py-2", className)}
     >
       <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--ink-muted)]">
         <Layers className="h-3 w-3" />
@@ -53,6 +53,6 @@ export function AgentSourcesBar({ sources, className }: AgentSourcesBarProps) {
           <span className="truncate">{src.label}</span>
         </span>
       ))}
-    </div>
+    </Paper>
   );
 }

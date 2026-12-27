@@ -19,6 +19,7 @@ import { localizeSubjectName } from "../../lib/subject";
 import { isAbortError } from "../../lib/useAsyncResource";
 import { useVisibilityPolling } from "../../lib/useVisibilityPolling";
 import { HomeSchoolThreadView } from "../messaging/HomeSchoolThreadView";
+import { DividerRule, Paper, Stamp } from "../looseleaf";
 import { EmptyState } from "../ui/EmptyState";
 import { CardListSkeleton, ContentFadeIn } from "../ui/Skeleton";
 import { ParentUnlinkedGuard } from "./ParentUnlinkedGuard";
@@ -311,8 +312,11 @@ export function ParentMessagingPanel({
       />
       <div className="grid gap-6 lg:grid-cols-12">
       {/* Left: Eligible Teachers List */}
-      <aside
-        className={`parent-editorial-card min-w-0 rounded-2xl p-4 lg:col-span-4 ${
+      <Paper
+        as="aside"
+        variant="plain"
+        elevation="card"
+        className={`min-w-0 p-4 lg:col-span-4 ${
           mobileThreadOpen ? "hidden lg:block" : "block"
         }`}
       >
@@ -334,6 +338,7 @@ export function ParentMessagingPanel({
             <span>{refreshing ? t.parent.chatRefreshingBtn : t.parent.chatRefreshBtn}</span>
           </button>
         </div>
+        <DividerRule className="mb-3" />
 
         {loadingThreads ? (
           <CardListSkeleton count={3} />
@@ -371,9 +376,9 @@ export function ParentMessagingPanel({
                     </div>
                   </div>
                   {teacher.unreadCount > 0 && (
-                    <span className="shrink-0 rounded-full bg-[var(--badge-unread-bg)] px-2 py-0.5 text-xs font-bold text-[var(--badge-unread-ink)] tabular-nums">
+                    <Stamp tone="amber" className="shrink-0 tabular-nums">
                       {teacher.unreadCount} {t.parent.chatUnreadBadge}
-                    </span>
+                    </Stamp>
                   )}
                 </div>
                 {getTeacherSubjects(teacher).length > 0 && (
@@ -390,11 +395,14 @@ export function ParentMessagingPanel({
             ))}
           </ContentFadeIn>
         )}
-      </aside>
+      </Paper>
 
       {/* Right: Conversation Thread */}
-      <section
-        className={`parent-editorial-card flex min-h-[480px] max-h-[680px] min-w-0 flex-col rounded-2xl lg:col-span-8 ${
+      <Paper
+        as="section"
+        variant="ruled"
+        elevation="card"
+        className={`flex min-h-[480px] max-h-[680px] min-w-0 flex-col lg:col-span-8 ${
           mobileThreadOpen ? "flex" : "hidden lg:flex"
         }`}
       >
@@ -410,7 +418,7 @@ export function ParentMessagingPanel({
               </div>
             )}
             {/* Thread Header */}
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--surface-border)] px-4 py-3.5 sm:px-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3.5 sm:px-5">
               <div className="flex min-w-0 items-center gap-2.5">
                 <button
                   type="button"
@@ -447,6 +455,7 @@ export function ParentMessagingPanel({
                 </button>
               </div>
             </div>
+            <DividerRule className="mx-4 sm:mx-5" />
 
             <HomeSchoolThreadView
               variant="parent"
@@ -483,7 +492,7 @@ export function ParentMessagingPanel({
             />
           </>
         )}
-      </section>
+      </Paper>
       </div>
     </div>
   );

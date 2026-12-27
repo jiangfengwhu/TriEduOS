@@ -47,6 +47,7 @@ import { isEditableShortcutTarget } from "../../lib/shortcut-utils";
 import { useTheme, type AppearanceTheme } from "../../theme/context";
 import { AccountSwitcherSection } from "../AccountSwitcherSection";
 import type { NavItem } from "../AppShell";
+import { FolderTab, Stamp } from "../looseleaf";
 import { NotificationCenterPopover } from "../NotificationCenterPopover";
 import { SandboxReadOnlyBanner } from "../SandboxReadOnlyBanner";
 import { WorkspaceBreadcrumbs } from "../WorkspaceBreadcrumbs";
@@ -744,20 +745,21 @@ export function ParentWorkbenchShell({
                       <p className="truncate font-semibold text-[var(--ink-primary)]">{displayName}</p>
                       <div className="flex shrink-0 items-center gap-1">
                         {authUser.isSandbox ? (
-                          <span
+                          <Stamp
+                            tone="amber"
                             data-testid="parent-sandbox-badge"
-                            className="shrink-0 rounded-full border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2 py-0.5 text-xs font-semibold text-[var(--tone-warning-ink)]"
+                            className="shrink-0"
                           >
                             {t.auth.sandboxBadge}
-                          </span>
+                          </Stamp>
                         ) : authUser.isDemo ? (
-                          <span className="shrink-0 rounded-full border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2 py-0.5 text-xs font-semibold text-[var(--tone-warning-ink)]">
+                          <Stamp tone="amber" className="shrink-0">
                             {t.auth.demoBadge}
-                          </span>
+                          </Stamp>
                         ) : null}
-                        <span className="shrink-0 rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-0.5 text-xs font-semibold text-[var(--role-soft-ink)]">
+                        <Stamp tone="blue" className="shrink-0">
                           {t.roles.parent}
-                        </span>
+                        </Stamp>
                       </div>
                     </div>
                     <p className="mt-0.5 truncate text-xs text-[var(--ink-muted)]">
@@ -1045,29 +1047,28 @@ export function ParentWorkbenchShell({
                 .map((item) => {
                   const active = activeTab === item.id;
                   return (
-                    <button
+                    <FolderTab
                       key={item.id}
                       type="button"
+                      active={active}
                       data-testid={`parent-desktop-nav-${item.id}`}
                       aria-current={active ? "page" : undefined}
+                      icon={item.icon}
+                      badge={
+                        typeof item.badgeCount === "number" && item.badgeCount > 0 ? (
+                          <span
+                            data-testid={`nav-badge-${item.id}`}
+                            className="inline-flex min-w-[18px] shrink-0 items-center justify-center rounded-full bg-[var(--role-primary)] px-1.5 py-0.5 text-xs font-semibold leading-none text-[var(--role-primary-ink)] tabular-nums"
+                          >
+                            {item.badgeCount > 99 ? "99+" : item.badgeCount}
+                          </span>
+                        ) : undefined
+                      }
                       onClick={() => onChangeTab(item.id)}
-                      className={`ll-folder-tab inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap border px-3.5 py-1.5 text-xs font-medium cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
-                        active
-                          ? "border-[var(--role-border)] bg-[var(--role-soft)] font-semibold text-[var(--role-soft-ink)] shadow-[var(--ll-shadow-card)]"
-                          : "border-transparent text-[var(--ink-secondary)] hover:border-[var(--ll-border)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                      }`}
+                      className="shrink-0 whitespace-nowrap px-3.5"
                     >
-                      {item.icon}
-                      <span>{item.label}</span>
-                      {typeof item.badgeCount === "number" && item.badgeCount > 0 && (
-                        <span
-                          data-testid={`nav-badge-${item.id}`}
-                          className="inline-flex min-w-[18px] shrink-0 items-center justify-center rounded-full bg-[var(--role-primary)] px-1.5 py-0.5 text-xs font-semibold leading-none text-[var(--role-primary-ink)] tabular-nums"
-                        >
-                          {item.badgeCount > 99 ? "99+" : item.badgeCount}
-                        </span>
-                      )}
-                    </button>
+                      {item.label}
+                    </FolderTab>
                   );
                 })}
             </div>
@@ -1084,21 +1085,18 @@ export function ParentWorkbenchShell({
                   .map((item) => {
                     const active = activeTab === item.id;
                     return (
-                      <button
+                      <FolderTab
                         key={item.id}
                         type="button"
+                        active={active}
                         data-testid={`parent-desktop-nav-${item.id}`}
                         aria-current={active ? "page" : undefined}
+                        icon={item.icon}
                         onClick={() => onChangeTab(item.id)}
-                        className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
-                          active
-                            ? "border-[var(--role-border)] bg-[var(--role-soft)] font-semibold text-[var(--role-soft-ink)]"
-                            : "border-[var(--surface-border-subtle)] bg-[var(--surface-muted)]/60 text-[var(--ink-secondary)] hover:border-[var(--surface-border)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                        }`}
+                        className="shrink-0 whitespace-nowrap px-3"
                       >
-                        {item.icon}
-                        <span>{item.label}</span>
-                      </button>
+                        {item.label}
+                      </FolderTab>
                     );
                   })}
               </div>
