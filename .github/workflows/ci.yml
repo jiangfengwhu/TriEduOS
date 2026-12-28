@@ -86,9 +86,26 @@ jobs:
         env:
           TEST_DATABASE_URL: postgres://trieduos:trieduos_ci_password@127.0.0.1:5432/trieduos_test?sslmode=disable
         run: |
+          set -euo pipefail
           cd server
           go vet ./...
-          go test -v -race ./...
+          set +e
+          go test -v -race ./... 2>&1 | tee /tmp/go-test-pg16.log
+          test_exit=${PIPESTATUS[0]}
+          set -e
+          if [ "${test_exit}" -ne 0 ]; then
+            echo "=== Go Test Failure Summary (PostgreSQL 16) ==="
+            grep -E "^--- FAIL:|^FAIL[[:space:]]|panic:" /tmp/go-test-pg16.log || true
+            if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+              {
+                echo "### ❌ Go Test Failure Summary (PostgreSQL 16)"
+                echo '```text'
+                grep -E "^--- FAIL:|^FAIL[[:space:]]|panic:" /tmp/go-test-pg16.log || true
+                echo '```'
+              } >> "${GITHUB_STEP_SUMMARY}"
+            fi
+            exit "${test_exit}"
+          fi
 
   k12-ai-eval:
     name: K12 AI Teaching Eval Gate (Offline)
@@ -128,7 +145,7 @@ jobs:
           path: k12-ai-eval-report.json
 
   trirole-smoke:
-    name: Playwright Tri-Role 18-Entry Zero-Error Smoke
+    name: Playwright Tri-Role 19-Entry Zero-Error Smoke
     runs-on: ubuntu-latest
 
     services:
@@ -194,7 +211,7 @@ jobs:
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium
 
-      - name: Start server & run 18-entry zero-error availability smoke suite
+      - name: Start server & run 19-entry zero-error availability smoke suite
         env:
           APP_ENV: development
           LISTEN_ADDR: 127.0.0.1:8787

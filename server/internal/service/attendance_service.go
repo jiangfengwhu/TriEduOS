@@ -458,11 +458,11 @@ func (s *AttendanceService) BulkUpsertAttendanceForSlot(
 	entries []BulkAttendanceEntry,
 	notifyGuardiansOnAnomaly bool,
 ) (*ClassAttendanceResponse, error) {
-	if !isoDateRegex.MatchString(recordDate) {
-		return nil, apierror.BadRequest("INVALID_DATE", "recordDate must be in YYYY-MM-DD format")
-	}
 	if _, err := s.ensureTeacherCanAccessAttendance(ctx, user, classID, recordDate); err != nil {
 		return nil, err
+	}
+	if !isoDateRegex.MatchString(recordDate) {
+		return nil, apierror.BadRequest("INVALID_DATE", "recordDate must be in YYYY-MM-DD format")
 	}
 	if len(entries) == 0 {
 		return nil, apierror.BadRequest("VALIDATION_ERROR", "records must be a non-empty array")

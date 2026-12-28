@@ -2,7 +2,7 @@
 /**
  * TriEduOS Looseleaf 三端 19 入口 Playwright E2E 冒烟与 WCAG 2.1 AA 对比度审计脚本
  *
- * 覆盖教师端（9 入口）、学生端（6 入口：知识掌握已合入错题与学情，保留沉浸式苏格拉底导学）、家长端（4 入口）共 19 个新版 Looseleaf 工作台入口：
+ * 覆盖教师端（8 入口，含成绩册与校级运维台）、学生端（6 入口：知识掌握已合入错题与学情，保留沉浸式苏格拉底导学）、家长端（5 入口，含教材与学情标准）共 19 个新版 Looseleaf 工作台入口：
  *   - 支持本地/CI 演示登录（npm run test:smoke）与线上真实账密模式（npm run test:smoke:live）；
  *   - 兼容未绑定孩子的线上家长冷启动账号（cold-start）；
  *   - 运行时门禁断言：0 pageerror、0 console.error、0 HTTP 5xx、0 ErrorBoundary、
@@ -75,8 +75,21 @@ export const TRI_ROLE_ENTRIES = [
       { id: "classes", labelZh: "班级花名册", labelEn: "Class Roster" },
       { id: "lesson-prep", labelZh: "活页备课", labelEn: "Lesson Prep" },
       { id: "assignments", labelZh: "作业与成绩", labelEn: "Assignments & Grades" },
+      {
+        id: "gradebook",
+        labelZh: "成绩册与分析",
+        labelEn: "Gradebook & Analytics",
+        parentTabId: "assignments",
+        subNavSelector: '[data-testid="teacher-subnav-gradebook"]',
+      },
       { id: "timetable", labelZh: "课表与考勤", labelEn: "Timetable & Attendance" },
       { id: "messages", labelZh: "家校书信", labelEn: "Home-School Messages" },
+      {
+        id: "system",
+        labelZh: "校级运维与AI治理",
+        labelEn: "School Ops & AI Governance",
+        adminOnly: true,
+      },
     ],
   },
   {
@@ -113,6 +126,7 @@ export const TRI_ROLE_ENTRIES = [
       { id: "weekly-report", labelZh: "成长周报", labelEn: "Weekly Report" },
       { id: "timetable", labelZh: "课表与通知", labelEn: "Timetable & Notices" },
       { id: "messages", labelZh: "家校信箱", labelEn: "Home-School Inbox" },
+      { id: "textbooks", labelZh: "教材与学情标准", labelEn: "Textbooks & Standards" },
     ],
   },
 ];
@@ -1188,6 +1202,7 @@ async function loginRole(page, baseUrl, roleSpec, roleAuth, timeoutMs, settleMs)
 
 async function inspectSingleEntry({
   page,
+  baseUrl,
   roleSpec,
   item,
   isInitialTab,
@@ -1219,10 +1234,41 @@ async function inspectSingleEntry({
 
   try {
     if (!isInitialTab) {
-      const navBtn = page.locator(`[data-testid="nav-item-${roleSpec.role}-${item.id}"]`).first();
-      await navBtn.waitFor({ state: "visible", timeout: timeoutMs });
-      await navBtn.click();
-      await waitForSettle(page, settleMs);
+      if (item.subNavSelector) {
+        const subBtn = page.locator(item.subNavSelector).first();
+        const subVisible = await subBtn.isVisible().catch(() => false);
+        if (!subVisible && item.parentTabId) {
+          const parentBtn = page
+            .locator(`[data-testid="nav-item-${roleSpec.role}-${item.parentTabId}"]`)
+            .first();
+          await parentBtn.waitFor({ state: "visible", timeout: timeoutMs });
+          await parentBtn.click();
+          await waitForSettle(page, settleMs);
+        }
+        await subBtn.waitFor({ state: "visible", timeout: timeoutMs });
+        await subBtn.click();
+        await waitForSettle(page, settleMs);
+      } else if (item.adminOnly) {
+        const navBtn = page.locator(`[data-testid="nav-item-${roleSpec.role}-${item.id}"]`).first();
+        const hasAdminNav = await navBtn
+          .waitFor({ state: "visible", timeout: Math.min(timeoutMs, 1500) })
+          .then(() => true)
+          .catch(() => false);
+        if (hasAdminNav) {
+          await navBtn.click();
+          await waitForSettle(page, settleMs);
+        } else {
+          // 非管理员账号无权看到 nav-item-teacher-system，直接验证深链 /teacher/system 安全回退零报错
+          const targetUrl = `${String(baseUrl || "").replace(/\/+$/, "")}/${roleSpec.role}/${item.id}`;
+          await page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: timeoutMs });
+          await waitForSettle(page, settleMs);
+        }
+      } else {
+        const navBtn = page.locator(`[data-testid="nav-item-${roleSpec.role}-${item.id}"]`).first();
+        await navBtn.waitFor({ state: "visible", timeout: timeoutMs });
+        await navBtn.click();
+        await waitForSettle(page, settleMs);
+      }
     }
 
     const eb = await detectErrorBoundaryUI(page);
@@ -1416,6 +1462,7 @@ async function runRoleWithRetry({
         const item = roleSpec.navItems[i];
         const result = await inspectSingleEntry({
           page,
+          baseUrl,
           roleSpec,
           item,
           isInitialTab: i === 0,
@@ -1524,7 +1571,7 @@ export async function runTriRoleSmoke(argv = process.argv.slice(2), env = proces
         "",
         "Options:",
         "  --live                 Default SMOKE_BASE_URL to https://eduos.297782.xyz and require credential login",
-        "  --dry-run              Print resolved configuration & 20 target entries without launching Chromium",
+        "  --dry-run              Print resolved configuration & 19 target entries without launching Chromium",
         "  --availability-only    Run runtime zero-error availability gate only (default)",
         "  --contrast-audit       Run WCAG 2.1 AA contrast audit and fail on contrast violations",
         "  --mode=<mode>          Explicit gate mode: availability | contrast | all",

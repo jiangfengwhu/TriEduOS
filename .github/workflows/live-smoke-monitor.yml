@@ -2,7 +2,7 @@ name: Live Production Tri-Role Smoke Monitor (eduos.297782.xyz)
 
 on:
   schedule:
-    - cron: "0 * * * *"
+    - cron: "17 * * * *"
   workflow_dispatch:
     inputs:
       base_url:
@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   live-trirole-smoke:
-    name: Hourly Read-Only 18-Entry Availability Smoke Monitor
+    name: Hourly Read-Only 19-Entry Availability Smoke Monitor
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -75,7 +75,7 @@ jobs:
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium
 
-      - name: Run Live Tri-Role 18-Entry Smoke Check
+      - name: Run Live Tri-Role 19-Entry Smoke Check
         id: live_smoke
         env:
           SMOKE_BASE_URL: ${{ inputs.base_url || 'https://eduos.297782.xyz' }}
@@ -102,7 +102,7 @@ jobs:
           path: e2e/artifacts
 
       - name: Send Failure Alert (Webhook + Dedup GitHub Issue)
-        if: always() && steps.live_smoke.outcome == 'failure'
+        if: failure()
         env:
           ALERT_WEBHOOK_URL: ${{ secrets.ALERT_WEBHOOK_URL }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

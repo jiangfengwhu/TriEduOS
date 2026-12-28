@@ -369,6 +369,7 @@ func setupContractSmokeEnv(t *testing.T) *contractSmokeEnv {
 	textbookRepo := repository.NewTextbookRepository(pool)
 	asgRepo := repository.NewAssignmentRepository(pool)
 	obsRepo := repository.NewObservabilityRepository(pool)
+	auditRepo := repository.NewAuditRepository(pool)
 
 	authSvc := service.NewAuthService(authRepo, classRepo)
 	textbookSvc := service.NewTextbookService(textbookRepo, classRepo, localStore)
@@ -377,12 +378,14 @@ func setupContractSmokeEnv(t *testing.T) *contractSmokeEnv {
 		IPPerMinute: 120,
 		FPPerMinute: 2,
 	})
+	auditSvc := service.NewAuditService(auditRepo)
 	t.Cleanup(func() { _ = obsSvc.Shutdown(context.Background()) })
 
 	authHandler := NewAuthHandler(authSvc, authenticator, false, &stubMailer{configured: false, provider: "none"}, "http://127.0.0.1:8787", nil)
 	textbookHandler := NewTextbookHandler(textbookSvc, authenticator, false)
 	asgHandler := NewAssignmentHandler(asgSvc, authenticator, false)
 	obsHandler := NewObservabilityHandler(obsSvc, authenticator, false)
+	obsHandler.SetAuditService(auditSvc)
 
 	engine := gin.New()
 	engine.Use(observability.RequestIDMiddleware(), gin.Recovery())
@@ -779,6 +782,100 @@ func TestContractSmoke_LivePostgresEndpoints(t *testing.T) {
 		events := assertJSONNonNullArray(t, eventsBody, "events", "GET /api/v1/observability/errors/events")
 		if len(events) != 1 {
 			t.Fatalf("expected 1 matching event for evt_contract_single_1, got %d", len(events))
+		}
+
+		// 5g. PATCH /api/v1/observability/errors/groups/:groupId contract:
+		// non-admin 403, invalid status 400, valid status transitions (open -> resolved -> ignored -> open) 200 + persistence + audit logs.
+		patchPath := "/api/v1/observability/errors/groups/" + firstGroupID
+		for role, tok := range map[string]string{"teacher": teacherTok, "student": studentTok} {
+			forbidPatchRec := env.doJSONWithHeaders(http.MethodPatch, patchPath, map[string]any{
+				"status": "resolved",
+			}, tok, map[string]string{
+				observability.RequestIDHeader: "req-contract-patch-forbid-" + role,
+			})
+			assertErrorRequestIDContract(
+				forbidPatchRec,
+				http.StatusForbidden,
+				"FORBIDDEN",
+				"req-contract-patch-forbid-"+role,
+				"nonAdminPatchGroup("+role+")",
+			)
+		}
+
+		invalidStatusRec := env.doJSONWithHeaders(http.MethodPatch, patchPath, map[string]any{
+			"status": "invalid_status",
+		}, adminTok, map[string]string{
+			observability.RequestIDHeader: "req-contract-patch-invalid-status",
+		})
+		assertErrorRequestIDContract(
+			invalidStatusRec,
+			http.StatusBadRequest,
+			"INVALID_STATUS",
+			"req-contract-patch-invalid-status",
+			"adminPatchGroupInvalidStatus",
+		)
+
+		transitions := []struct {
+			status            string
+			resolvedInRelease string
+		}{
+			{status: repository.ErrorGroupStatusResolved, resolvedInRelease: "v2026.12.28"},
+			{status: repository.ErrorGroupStatusIgnored},
+			{status: repository.ErrorGroupStatusOpen},
+		}
+		for _, tc := range transitions {
+			payload := map[string]any{"status": tc.status}
+			if tc.resolvedInRelease != "" {
+				payload["resolvedInRelease"] = tc.resolvedInRelease
+			}
+			patchRec := env.doJSON(http.MethodPatch, patchPath, payload, adminTok)
+			if patchRec.Code != http.StatusOK {
+				t.Fatalf("admin PATCH %s status=%s failed (%d): %s", patchPath, tc.status, patchRec.Code, patchRec.Body.String())
+			}
+			patchBody := env.decodeJSON(patchRec.Body.Bytes())
+			patchedGroup, ok := patchBody["group"].(map[string]any)
+			if !ok {
+				t.Fatalf("PATCH %s status=%s: expected group object, got %T", patchPath, tc.status, patchBody["group"])
+			}
+			if got := assertJSONNonEmptyString(t, patchedGroup, "status", "PATCH group("+tc.status+")"); got != tc.status {
+				t.Fatalf("PATCH %s: expected status=%q, got %q", patchPath, tc.status, got)
+			}
+			if tc.resolvedInRelease != "" {
+				if gotRel := assertJSONNonEmptyString(t, patchedGroup, "resolvedInRelease", "PATCH group("+tc.status+")"); gotRel != tc.resolvedInRelease {
+					t.Fatalf("PATCH %s: expected resolvedInRelease=%q, got %q", patchPath, tc.resolvedInRelease, gotRel)
+				}
+				assertJSONNonEmptyString(t, patchedGroup, "resolvedBy", "PATCH group("+tc.status+")")
+			}
+
+			// Verify persisted status via subsequent GET
+			verifyRec := env.doJSON(http.MethodGet, patchPath, nil, adminTok)
+			if verifyRec.Code != http.StatusOK {
+				t.Fatalf("GET %s after PATCH status=%s failed (%d): %s", patchPath, tc.status, verifyRec.Code, verifyRec.Body.String())
+			}
+			verifyBody := env.decodeJSON(verifyRec.Body.Bytes())
+			persistedGroup, ok := verifyBody["group"].(map[string]any)
+			if !ok {
+				t.Fatalf("GET %s after PATCH: expected group object, got %T", patchPath, verifyBody["group"])
+			}
+			if got := assertJSONNonEmptyString(t, persistedGroup, "status", "GET persisted group("+tc.status+")"); got != tc.status {
+				t.Fatalf("GET %s after PATCH: expected persisted status=%q, got %q", patchPath, tc.status, got)
+			}
+		}
+
+		// Verify audit logs were persisted for all 3 error group status updates
+		var auditCount int
+		if err := env.pool.QueryRow(
+			context.Background(),
+			`SELECT COUNT(*) FROM security_audit_logs
+			 WHERE action = 'observability.error_group.status_update'
+			   AND resource_type = 'observability_error_group'
+			   AND resource_id = $1`,
+			firstGroupID,
+		).Scan(&auditCount); err != nil {
+			t.Fatalf("query observability status update audit logs failed: %v", err)
+		}
+		if auditCount < len(transitions) {
+			t.Fatalf("expected at least %d audit log rows for observability.error_group.status_update on %s, got %d", len(transitions), firstGroupID, auditCount)
 		}
 	})
 }
