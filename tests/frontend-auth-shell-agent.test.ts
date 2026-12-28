@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { AgentRunItem, AgentRunStatus } from "@shared/types";
@@ -21,9 +21,18 @@ function readFeature(relPath: string): string {
   return readFileSync(resolve(FEATURES_DIR, relPath), "utf8");
 }
 
+function readFeatureDir(relDir: string): string {
+  const dirPath = resolve(FEATURES_DIR, relDir);
+  return readdirSync(dirPath)
+    .filter((name) => name.endsWith(".ts") || name.endsWith(".tsx"))
+    .sort()
+    .map((name) => readFileSync(resolve(dirPath, name), "utf8"))
+    .join("\n");
+}
+
 describe("新版认证页（AuthScreen）、全局外壳（AppShell）与嵌入式 Agent 体系", () => {
   it("AuthScreen 覆盖登录、注册、演示账号与 30 秒只读沙盒的全部语义 data-testid", () => {
-    const src = readFeature("auth/AuthScreen.tsx");
+    const src = readFeatureDir("auth");
 
     const requiredTestIds = [
       'data-testid="auth-screen"',

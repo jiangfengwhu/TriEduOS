@@ -782,6 +782,23 @@ export function getAuthRecoveryStatus(): Promise<AuthRecoveryStatusResponse> {
   return requestJson<AuthRecoveryStatusResponse>("/auth/recovery-status");
 }
 
+export function requestPasswordReset(email: string): Promise<{ ok: boolean }> {
+  return requestJson<{ ok: boolean }>("/auth/forgot-password", {
+    method: "POST",
+    body: JSON.stringify({ email }),
+  });
+}
+
+export function resetPassword(payload: {
+  token: string;
+  newPassword: string;
+}): Promise<{ ok: boolean }> {
+  return requestJson<{ ok: boolean }>("/auth/reset-password", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
 export function issueStudentPasswordResetToken(
   studentId: string,
 ): Promise<StudentPasswordResetTokenResponse> {
