@@ -4148,9 +4148,69 @@ export interface TeacherCommentTemplate {
   category: string;
   content: string;
   isPinned: boolean;
-  sortOrder: number;
+  usageCount?: number;
+  sortOrder?: number;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface CommentTemplateInput {
+  category?: string;
+  content: string;
+  isPinned?: boolean;
+}
+
+export interface UpdateCommentTemplateInput {
+  category?: string;
+  content?: string;
+  isPinned?: boolean;
+}
+
+export type RubricTemplateScope = "personal" | "school";
+
+export interface RubricTemplateItem {
+  id: string;
+  schoolId: string;
+  creatorUserId: string;
+  creatorName?: string;
+  scope: RubricTemplateScope;
+  subjectCode: string;
+  gradeLevel?: number | null;
+  title: string;
+  description: string;
+  items: AssignmentRubricItem[];
+  totalPoints: number;
+  sourceAssignmentId?: string | null;
+  usageCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RubricTemplateListFilter {
+  scope?: "all" | RubricTemplateScope;
+  subjectCode?: string;
+  q?: string;
+}
+
+export interface CreateRubricTemplatePayload {
+  scope?: RubricTemplateScope;
+  subjectCode?: string;
+  gradeLevel?: number | null;
+  title: string;
+  description?: string;
+  items: AssignmentRubricItem[];
+  sourceAssignmentId?: string | null;
+}
+
+export type UpdateRubricTemplatePayload = Partial<CreateRubricTemplatePayload>;
+
+export interface CollectRubricFromAssignmentPayload {
+  assignmentId: string;
+  title?: string;
+  description?: string;
+  scope?: RubricTemplateScope;
+  subjectCode?: string;
+  gradeLevel?: number | null;
 }
 
 export interface QuestionAnalyticsOptionItem {

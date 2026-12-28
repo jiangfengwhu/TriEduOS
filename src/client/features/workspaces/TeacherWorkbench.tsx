@@ -854,6 +854,7 @@ export function TeacherWorkbench({
             selectedClassId={effectiveClassId}
             onSelectClassId={setSelectedClassId}
             currentUserId={currentUserId}
+            currentUserRole={workspace?.currentUser?.role}
             schoolId={workspace?.school?.id}
             onNavigateTab={handleNavigateTab}
             onRefreshWorkspace={onRefreshWorkspace}
