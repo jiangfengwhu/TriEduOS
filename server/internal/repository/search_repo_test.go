@@ -1006,3 +1006,59 @@ func TestSearchRepository_Postgres_ParentMultiChildScoping(t *testing.T) {
 		}
 	})
 }
+
+func TestSearchAssignmentsSQL_FiltersFutureScheduledForStudentAndParentOnly(t *testing.T) {
+	studentSQL := buildSearchAssignmentsSQL("student", "")
+	for _, must := range []string{
+		"a.deleted_at IS NULL",
+		"a.status != 'draft'",
+		"a.publish_at IS NULL OR a.publish_at <= NOW()",
+	} {
+		if !strings.Contains(studentSQL, must) {
+			t.Errorf("student assignment search SQL missing %q:\n%s", must, studentSQL)
+		}
+	}
+
+	parentSQL := buildSearchAssignmentsSQL("parent", "")
+	for _, must := range []string{
+		"a.deleted_at IS NULL",
+		"a.status != 'draft'",
+		"a.publish_at IS NULL OR a.publish_at <= NOW()",
+	} {
+		if !strings.Contains(parentSQL, must) {
+			t.Errorf("parent assignment search SQL missing %q:\n%s", must, parentSQL)
+		}
+	}
+
+	parentScopedSQL := buildSearchAssignmentsSQL("parent", "usr_stu_1")
+	if !strings.Contains(parentScopedSQL, "AND psl.student_user_id = $5") {
+		t.Errorf("scoped parent assignment search SQL missing child filter:\n%s", parentScopedSQL)
+	}
+	if !strings.Contains(parentScopedSQL, "a.publish_at IS NULL OR a.publish_at <= NOW()") {
+		t.Errorf("scoped parent assignment search SQL missing publish_at guard:\n%s", parentScopedSQL)
+	}
+
+	// 教师与管理员仍可搜索自己管理的定时/草稿作业，不受发布时间过滤限制
+	for _, staffRole := range []string{"teacher", "admin"} {
+		staffSQL := buildSearchAssignmentsSQL(staffRole, "")
+		if strings.Contains(staffSQL, "publish_at <= NOW()") {
+			t.Errorf("%s assignment search SQL should NOT filter out scheduled assignments:\n%s", staffRole, staffSQL)
+		}
+		if strings.Contains(staffSQL, "a.status != 'draft'") {
+			t.Errorf("%s assignment search SQL should NOT filter out draft assignments:\n%s", staffRole, staffSQL)
+		}
+	}
+}
+
+func TestResolveAnnouncementSearchTargetTab(t *testing.T) {
+	if got := resolveAnnouncementSearchTargetTab("parent"); got != "timetable" {
+		t.Fatalf("resolveAnnouncementSearchTargetTab(parent) = %q, want %q", got, "timetable")
+	}
+	if got := resolveAnnouncementSearchTargetTab("student"); got != "overview" {
+		t.Fatalf("resolveAnnouncementSearchTargetTab(student) = %q, want %q", got, "overview")
+	}
+	if got := resolveAnnouncementSearchTargetTab("teacher"); got != "admin" {
+		t.Fatalf("resolveAnnouncementSearchTargetTab(teacher) = %q, want %q", got, "admin")
+	}
+}
+

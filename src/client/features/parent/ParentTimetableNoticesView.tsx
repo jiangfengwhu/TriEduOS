@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Bell,
   CalendarDays,
@@ -117,9 +117,18 @@ export interface ParentTimetableNoticesViewProps {
   activeChild: LinkedChildSummary;
   hub: ParentChildHubResponse | null;
   leaveRequests: LeaveRequest[];
+  leaveRequestsLoading?: boolean;
   onLeaveRequestsChanged?: (items: LeaveRequest[]) => void;
   onRefreshChildHub?: () => void;
+  notificationFocus?: {
+    targetEntityId: string | null;
+    category?: string | null;
+    nonce: number;
+  } | null;
+  onClearNotificationFocus?: () => void;
 }
+
+const FOCUS_HIGHLIGHT_DURATION_MS = 4500;
 
 const WEEKDAYS: Array<{ key: "Mon" | "Tue" | "Wed" | "Thu" | "Fri"; label: string }> = [
   { key: "Mon", label: "周一" },
@@ -143,8 +152,11 @@ export function ParentTimetableNoticesView({
   activeChild,
   hub,
   leaveRequests,
+  leaveRequestsLoading = false,
   onLeaveRequestsChanged,
   onRefreshChildHub,
+  notificationFocus,
+  onClearNotificationFocus,
 }: ParentTimetableNoticesViewProps) {
   const { isSandbox, guardWrite } = useParentSandboxWriteGuard();
   const scopedHub = useMemo(
@@ -171,6 +183,10 @@ export function ParentTimetableNoticesView({
   const [reason, setReason] = useState("");
   const [submittingLeave, setSubmittingLeave] = useState(false);
   const [cancelTarget, setCancelTarget] = useState<LeaveRequest | null>(null);
+  const [highlightedNoticeId, setHighlightedNoticeId] = useState<string | null>(null);
+  const [highlightedLeaveId, setHighlightedLeaveId] = useState<string | null>(null);
+  const noticeRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const leaveRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
   // 切换子女时清空未提交请假弹窗、筛选与回执勾选状态，防止跨子女串台
   useEffect(() => {
@@ -184,6 +200,8 @@ export function ParentTimetableNoticesView({
     setEndDateDirty(false);
     setReason("");
     setCancelTarget(null);
+    setHighlightedNoticeId(null);
+    setHighlightedLeaveId(null);
   }, [activeChild.studentId]);
 
   // hub.todayDateKey 异步到达且用户尚未手工编辑时，同步服务端时区默认起止日期
@@ -258,6 +276,89 @@ export function ParentTimetableNoticesView({
       return true;
     });
   }, [ackedIds, announcements, noticeFilter]);
+
+  // 深链与通知聚焦：等待当前子女切片数据就绪后精准滚动并短暂高亮目标公告或请假记录
+  useEffect(() => {
+    const targetId = notificationFocus?.targetEntityId?.trim();
+    if (!targetId) return;
+
+    const matchedNotice = scopedHub ? announcements.find((ann) => ann.id === targetId) : undefined;
+    if (matchedNotice) {
+      const isVisible = filteredAnnouncements.some((ann) => ann.id === targetId);
+      if (!isVisible && noticeFilter !== "all") {
+        setNoticeFilter("all");
+        return;
+      }
+      setHighlightedNoticeId(targetId);
+      setHighlightedLeaveId(null);
+
+      const scrollTarget = () => {
+        const node = noticeRefs.current[targetId];
+        if (node && typeof node.scrollIntoView === "function") {
+          node.scrollIntoView({ behavior: "smooth", block: "center" });
+        }
+      };
+      const rafId =
+        typeof window !== "undefined" && typeof window.requestAnimationFrame === "function"
+          ? window.requestAnimationFrame(scrollTarget)
+          : null;
+      if (rafId === null) scrollTarget();
+
+      const timer = setTimeout(() => {
+        setHighlightedNoticeId(null);
+        onClearNotificationFocus?.();
+      }, FOCUS_HIGHLIGHT_DURATION_MS);
+
+      return () => {
+        if (rafId !== null && typeof window !== "undefined") {
+          window.cancelAnimationFrame(rafId);
+        }
+        clearTimeout(timer);
+      };
+    }
+
+    const matchedLeave = !leaveRequestsLoading
+      ? leaveRequests.find((req) => req.id === targetId)
+      : undefined;
+    if (matchedLeave) {
+      setHighlightedLeaveId(targetId);
+      setHighlightedNoticeId(null);
+
+      const scrollTarget = () => {
+        const node = leaveRefs.current[targetId];
+        if (node && typeof node.scrollIntoView === "function") {
+          node.scrollIntoView({ behavior: "smooth", block: "center" });
+        }
+      };
+      const rafId =
+        typeof window !== "undefined" && typeof window.requestAnimationFrame === "function"
+          ? window.requestAnimationFrame(scrollTarget)
+          : null;
+      if (rafId === null) scrollTarget();
+
+      const timer = setTimeout(() => {
+        setHighlightedLeaveId(null);
+        onClearNotificationFocus?.();
+      }, FOCUS_HIGHLIGHT_DURATION_MS);
+
+      return () => {
+        if (rafId !== null && typeof window !== "undefined") {
+          window.cancelAnimationFrame(rafId);
+        }
+        clearTimeout(timer);
+      };
+    }
+    return undefined;
+  }, [
+    announcements,
+    filteredAnnouncements,
+    leaveRequests,
+    leaveRequestsLoading,
+    noticeFilter,
+    notificationFocus,
+    onClearNotificationFocus,
+    scopedHub,
+  ]);
 
   const openLeaveDialogForDate = (dateKey: string, slot: LeaveDurationSlot) => {
     setStartDate(dateKey);
@@ -571,9 +672,22 @@ export function ParentTimetableNoticesView({
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             {leaveRequests.map((req) => {
               const meta = LEAVE_STATUS_META[req.status] ?? LEAVE_STATUS_META.pending;
+              const isHighlighted = highlightedLeaveId === req.id;
               return (
-                <Paper
+                <div
                   key={req.id}
+                  ref={(el) => {
+                    leaveRefs.current[req.id] = el;
+                  }}
+                  data-leave-id={req.id}
+                  data-highlighted={isHighlighted ? "true" : undefined}
+                  className={
+                    isHighlighted
+                      ? "rounded-sm ring-2 ring-marker ring-offset-2 ring-offset-paper"
+                      : undefined
+                  }
+                >
+                <Paper
                   stock="slip"
                   seed={`leave-card-${req.id}`}
                   className="space-y-2 p-4"
@@ -621,6 +735,7 @@ export function ParentTimetableNoticesView({
                     </div>
                   ) : null}
                 </Paper>
+                </div>
               );
             })}
           </div>
@@ -676,9 +791,22 @@ export function ParentTimetableNoticesView({
           <div className="space-y-3">
             {filteredAnnouncements.map((ann) => {
               const isAcked = Boolean(ann.acknowledgedByMe || ackedIds[ann.id]);
+              const isHighlighted = highlightedNoticeId === ann.id;
               return (
-                <Paper
+                <div
                   key={ann.id}
+                  ref={(el) => {
+                    noticeRefs.current[ann.id] = el;
+                  }}
+                  data-announcement-id={ann.id}
+                  data-highlighted={isHighlighted ? "true" : undefined}
+                  className={
+                    isHighlighted
+                      ? "rounded-sm ring-2 ring-marker ring-offset-2 ring-offset-paper"
+                      : undefined
+                  }
+                >
+                <Paper
                   stock="slip"
                   seed={`p-notice-${ann.id}`}
                   className="space-y-2 p-4"
@@ -732,6 +860,7 @@ export function ParentTimetableNoticesView({
                     />
                   </div>
                 </Paper>
+                </div>
               );
             })}
           </div>

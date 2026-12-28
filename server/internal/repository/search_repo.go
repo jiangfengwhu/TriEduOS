@@ -415,20 +415,16 @@ func (r *SearchRepository) searchClasses(
 	return items, rows.Err()
 }
 
-func (r *SearchRepository) searchAssignments(
-	ctx context.Context,
-	user *auth.AuthUser,
-	pattern string,
-	limit int,
-	studentID string,
-) ([]SearchResultItem, error) {
-	var (
-		sqlQuery string
-		args     []any
-	)
-	switch user.Role {
+// publishedAssignmentVisibilityFilterSQL 统一学生端与家长端作业检索可见性口径：
+// 过滤软删、草稿以及尚未到达定时发布时间（publish_at > NOW()）的作业，与 GetChildHub / GetUnifiedParentFeed / parentVisibleAssignmentFilterSQL 保持一致。
+const publishedAssignmentVisibilityFilterSQL = `AND a.deleted_at IS NULL
+			  AND a.status != 'draft'
+			  AND (a.publish_at IS NULL OR a.publish_at <= NOW())`
+
+func buildSearchAssignmentsSQL(role string, studentID string) string {
+	switch role {
 	case "admin":
-		sqlQuery = `
+		return `
 			SELECT a.id, a.class_id, a.title_zh, a.title_en, a.description_zh,
 			       gc.class_name, gc.class_name_en, '' AS child_student_id
 			FROM assignments a
@@ -443,9 +439,8 @@ func (r *SearchRepository) searchAssignments(
 			  )
 			ORDER BY a.due_at DESC
 			LIMIT $3`
-		args = []any{user.SchoolID, pattern, limit}
 	case "teacher":
-		sqlQuery = `
+		return `
 			SELECT DISTINCT a.id, a.class_id, a.title_zh, a.title_en, a.description_zh,
 			       gc.class_name, gc.class_name_en, '' AS child_student_id
 			FROM assignments a
@@ -464,9 +459,8 @@ func (r *SearchRepository) searchAssignments(
 			  )
 			ORDER BY a.title_zh ASC
 			LIMIT $4`
-		args = []any{user.SchoolID, user.ID, pattern, limit}
 	case "student":
-		sqlQuery = `
+		return `
 			SELECT DISTINCT a.id, a.class_id, a.title_zh, a.title_en, a.description_zh,
 			       gc.class_name, gc.class_name_en, '' AS child_student_id
 			FROM assignments a
@@ -474,8 +468,7 @@ func (r *SearchRepository) searchAssignments(
 			JOIN grades_classes gc ON gc.id = a.class_id
 			WHERE gc.school_id = $1
 			  AND ce.student_user_id = $2
-			  AND a.deleted_at IS NULL
-			  AND a.status != 'draft'
+			  ` + publishedAssignmentVisibilityFilterSQL + `
 			  AND (a.target_student_ids_jsonb = '[]'::jsonb OR a.target_student_ids_jsonb ? $2)
 			  AND (
 			    a.title_zh ILIKE $3 ESCAPE '\'
@@ -485,15 +478,12 @@ func (r *SearchRepository) searchAssignments(
 			  )
 			ORDER BY a.title_zh ASC
 			LIMIT $4`
-		args = []any{user.SchoolID, user.ID, pattern, limit}
 	case "parent":
 		childScopeClause := ""
-		args = []any{user.SchoolID, user.ID, pattern, limit}
-		if studentID != "" {
+		if strings.TrimSpace(studentID) != "" {
 			childScopeClause = "\n\t\t\t  AND psl.student_user_id = $5"
-			args = append(args, studentID)
 		}
-		sqlQuery = `
+		return `
 			SELECT DISTINCT ON (a.id) a.id, a.class_id, a.title_zh, a.title_en, a.description_zh,
 			       gc.class_name, gc.class_name_en, psl.student_user_id
 			FROM parent_student_links psl
@@ -502,8 +492,7 @@ func (r *SearchRepository) searchAssignments(
 			JOIN grades_classes gc ON gc.id = ce.class_id AND gc.school_id = $1
 			JOIN assignments a ON a.class_id = gc.id
 			WHERE psl.parent_user_id = $2` + childScopeClause + `
-			  AND a.deleted_at IS NULL
-			  AND a.status != 'draft'
+			  ` + publishedAssignmentVisibilityFilterSQL + `
 			  AND (a.target_student_ids_jsonb = '[]'::jsonb OR a.target_student_ids_jsonb ? psl.student_user_id)
 			  AND (
 			    a.title_zh ILIKE $3 ESCAPE '\'
@@ -513,6 +502,44 @@ func (r *SearchRepository) searchAssignments(
 			  )
 			ORDER BY a.id, a.due_at DESC
 			LIMIT $4`
+	default:
+		return ""
+	}
+}
+
+func resolveAnnouncementSearchTargetTab(role string) string {
+	switch role {
+	case "student":
+		return "overview"
+	case "parent":
+		return "timetable"
+	default:
+		return "admin"
+	}
+}
+
+func (r *SearchRepository) searchAssignments(
+	ctx context.Context,
+	user *auth.AuthUser,
+	pattern string,
+	limit int,
+	studentID string,
+) ([]SearchResultItem, error) {
+	sqlQuery := buildSearchAssignmentsSQL(user.Role, studentID)
+	if sqlQuery == "" {
+		return nil, nil
+	}
+	var args []any
+	switch user.Role {
+	case "admin":
+		args = []any{user.SchoolID, pattern, limit}
+	case "teacher", "student":
+		args = []any{user.SchoolID, user.ID, pattern, limit}
+	case "parent":
+		args = []any{user.SchoolID, user.ID, pattern, limit}
+		if strings.TrimSpace(studentID) != "" {
+			args = append(args, studentID)
+		}
 	default:
 		return nil, nil
 	}
@@ -663,12 +690,7 @@ func (r *SearchRepository) searchAnnouncements(
 	}
 	defer rows.Close()
 
-	targetTab := "admin"
-	if user.Role == "student" {
-		targetTab = "overview"
-	} else if user.Role == "parent" {
-		targetTab = "attendance"
-	}
+	targetTab := resolveAnnouncementSearchTargetTab(user.Role)
 
 	items := make([]SearchResultItem, 0)
 	for rows.Next() {

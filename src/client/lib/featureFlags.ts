@@ -142,8 +142,8 @@ export const FEATURE_FLAG_METADATA: Record<FeatureFlagKey, FeatureFlagMetadata> 
     cleanupPlan: "若家长端教材库访问率持续低于 3%，于评估期结束后移除家长侧 textbooks 路由与入口。",
     titleZh: "教材与学情标准",
     titleEn: "Textbooks & Standards",
-    descriptionZh: "在家长端一级导航中显示「教材与学情标准」与 PDF 批注器入口。",
-    descriptionEn: "Show Textbooks & Standards nav item and PDF annotator in Parent workspace.",
+    descriptionZh: "在家长端一级导航中显示只读「教材与学情标准」视图入口。",
+    descriptionEn: "Show read-only Textbooks & Standards nav item in Parent workspace.",
   },
   enableStemWorkbench: {
     key: "enableStemWorkbench",
@@ -246,6 +246,7 @@ export const DEFAULT_FEATURE_FLAGS_BY_ROLE: Record<FeatureFlagRole, FeatureFlags
   },
   parent: {
     ...BASE_DISABLED_FLAGS,
+    enableParentTextbooksNav: true,
   },
 };
 
@@ -343,7 +344,7 @@ function readUrlSearchOverrides(search?: string): FeatureFlagOverrides {
     typeof search === "string"
       ? search
       : typeof window !== "undefined"
-        ? window.location.search
+        ? (window.location?.search ?? "")
         : "";
   if (!effectiveSearch) return {};
   try {
@@ -422,7 +423,7 @@ export function getFeatureFlags(
 
 function subscribeFeatureFlags(callback: () => void): () => void {
   listeners.add(callback);
-  if (typeof window !== "undefined") {
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
     const handleStorage = (event: StorageEvent) => {
       if (
         event.key === null ||
@@ -437,7 +438,7 @@ function subscribeFeatureFlags(callback: () => void): () => void {
     window.addEventListener("storage", handleStorage);
     return () => {
       listeners.delete(callback);
-      window.removeEventListener("storage", handleStorage);
+      window.removeEventListener?.("storage", handleStorage);
     };
   }
   return () => {
@@ -450,7 +451,7 @@ function getCachedFeatureFlagsSnapshot(
   userId?: string | null,
 ): FeatureFlags {
   const resolvedUserId = resolveFeatureFlagUserId(userId);
-  const search = typeof window !== "undefined" ? window.location.search : "";
+  const search = typeof window !== "undefined" ? (window.location?.search ?? "") : "";
   const cacheKey = `${role}::${resolvedUserId ?? ""}::${search}`;
   const cached = snapshotCache.get(cacheKey);
   if (cached && cached.version === snapshotVersion) {

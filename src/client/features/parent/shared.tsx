@@ -8,6 +8,11 @@ import type {
 import { redeemParentLinkCode } from "@/api";
 import { useIsSandbox } from "@/core";
 import { normalizeDateKey } from "@/lib/parent-hub";
+import {
+  isTabReachableForRole,
+  normalizeTabAliasForRole,
+  type TabReachabilityOptions,
+} from "@/lib/notification-router";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
@@ -41,12 +46,13 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
 
-export type ParentTabId = "overview" | "weekly-report" | "timetable" | "messages";
+export type ParentTabId = "overview" | "weekly-report" | "timetable" | "messages" | "textbooks";
 
 export function handleParentAgentCardAction(
   _card: AgentResultCard,
   action: AgentResultCardAction,
   onNavigateTab?: (tab: ParentTabId) => void,
+  options?: TabReachabilityOptions,
 ): boolean {
   if (action.kind !== "navigate" || !action.payload || typeof action.payload !== "object") {
     return false;
@@ -55,7 +61,7 @@ export function handleParentAgentCardAction(
   if (!rawTab || !onNavigateTab) {
     return false;
   }
-  const { tab } = normalizeParentTab(rawTab);
+  const { tab } = normalizeParentTab(rawTab, options);
   onNavigateTab(tab);
   return true;
 }
@@ -70,22 +76,28 @@ export interface NormalizedParentTabResult {
 }
 
 /**
- * 家长端路由规范化与 textbooks 深链安全降级守卫：
- * 当未启用家长教材权限或外部深链直达 `textbooks` 时，安全降级回伴学手账总览（overview），绝不落入空白页。
+ * 家长端路由规范化与 textbooks 深链动态开关守卫：
+ * - 统一复用 `normalizeTabAliasForRole("parent", ...)` 对齐旧别名（weekly-reports/reports/attendance/schedule/notices/communication）；
+ * - `textbooks` 页签受 `enableParentTextbooksNav` 功能开关控制，默认开启只读教材视图；显式关闭时安全降级回伴学手账总览（overview），绝不落入空白页。
  */
-export function normalizeParentTab(tab: string | null | undefined): NormalizedParentTabResult {
-  const raw = (tab ?? "").trim().toLowerCase();
-  if (raw === "textbooks") {
+export function normalizeParentTab(
+  tab: string | null | undefined,
+  options?: TabReachabilityOptions,
+): NormalizedParentTabResult {
+  const canonical = normalizeTabAliasForRole("parent", tab);
+  if (canonical === "textbooks") {
+    if (isTabReachableForRole("parent", "textbooks", options)) {
+      return { tab: "textbooks", degradedFromTextbooks: false };
+    }
     return { tab: "overview", degradedFromTextbooks: true };
   }
-  if (raw === "weekly-report" || raw === "weekly-reports" || raw === "reports") {
-    return { tab: "weekly-report", degradedFromTextbooks: false };
-  }
-  if (raw === "timetable" || raw === "attendance" || raw === "schedule") {
-    return { tab: "timetable", degradedFromTextbooks: false };
-  }
-  if (raw === "messages" || raw === "communication") {
-    return { tab: "messages", degradedFromTextbooks: false };
+  if (
+    canonical === "weekly-report" ||
+    canonical === "timetable" ||
+    canonical === "messages" ||
+    canonical === "overview"
+  ) {
+    return { tab: canonical, degradedFromTextbooks: false };
   }
   return { tab: "overview", degradedFromTextbooks: false };
 }

@@ -36,6 +36,7 @@ import {
   type ParentTabId,
 } from "@/features/parent/shared";
 import { scopeParentHubForChild } from "@/lib/parent-hub";
+import { useFeatureFlags } from "@/lib/featureFlags";
 
 const ParentMessagesView = lazy(() =>
   import("@/features/parent/ParentMessagesView").then((m) => ({ default: m.ParentMessagesView })),
@@ -48,6 +49,11 @@ const ParentTimetableNoticesView = lazy(() =>
 const ParentWeeklyReportView = lazy(() =>
   import("@/features/parent/ParentWeeklyReportView").then((m) => ({
     default: m.ParentWeeklyReportView,
+  })),
+);
+const ParentTextbooksView = lazy(() =>
+  import("@/features/parent/ParentTextbooksView").then((m) => ({
+    default: m.ParentTextbooksView,
   })),
 );
 
@@ -106,6 +112,8 @@ export function getRequiredSlicesForParentTab(tab: ParentTabId): readonly Parent
       return ["hub", "leaveRequests"];
     case "messages":
       return ["threads", "unreadSummary"];
+    case "textbooks":
+      return [];
     case "overview":
     default:
       return ["hub", "unreadSummary"];
@@ -118,6 +126,13 @@ export interface ParentWorkbenchProps {
   onSelectTab: (tab: string) => void;
   onRefreshWorkspace?: () => void;
   focusedChildStudentId?: { studentId: string; nonce: number } | null;
+  notificationFocus?: {
+    targetEntityId: string | null;
+    category?: string | null;
+    nonce: number;
+  } | null;
+  onClearNotificationFocus?: () => void;
+  onRefreshBadges?: () => void;
 }
 
 export function ParentWorkbench({
@@ -126,6 +141,9 @@ export function ParentWorkbench({
   onSelectTab,
   onRefreshWorkspace,
   focusedChildStudentId,
+  notificationFocus,
+  onClearNotificationFocus,
+  onRefreshBadges,
 }: ParentWorkbenchProps) {
   const childrenList = useMemo<LinkedChildSummary[]>(() => {
     if (workspace?.linkedChildren && workspace.linkedChildren.length > 0) {
@@ -187,9 +205,14 @@ export function ParentWorkbench({
   const scopedLeaveRequests = isCurrentChildData ? leaveRequests : [];
   const scopedTeachers = isCurrentChildData ? teachers : [];
 
+  const parentFeatureFlags = useFeatureFlags("parent", workspace?.currentUser?.id);
   const { tab: safeTab, degradedFromTextbooks } = useMemo(
-    () => normalizeParentTab(activeTab),
-    [activeTab],
+    () =>
+      normalizeParentTab(activeTab, {
+        featureFlags: parentFeatureFlags,
+        userId: workspace?.currentUser?.id,
+      }),
+    [activeTab, parentFeatureFlags, workspace?.currentUser?.id],
   );
 
   // 家长端 textbooks 深链自动降级回伴学总览的安全守卫
@@ -511,7 +534,8 @@ export function ParentWorkbench({
   const handleRefreshHub = useCallback(() => {
     if (!activeStudentId) return;
     void loadHub(activeStudentId, { background: true });
-  }, [activeStudentId, loadHub]);
+    onRefreshBadges?.();
+  }, [activeStudentId, loadHub, onRefreshBadges]);
 
   const handleRetryHub = useCallback(() => {
     if (!activeStudentId) return;
@@ -561,6 +585,9 @@ export function ParentWorkbench({
     if (safeTab === "messages") {
       return loadingSlices.threads;
     }
+    if (safeTab === "textbooks") {
+      return false;
+    }
     return loadingSlices.hub && !scopedHub;
   }, [
     loadingSlices.hub,
@@ -600,7 +627,11 @@ export function ParentWorkbench({
       onCardAction: (
         card: Parameters<typeof handleParentAgentCardAction>[0],
         action: Parameters<typeof handleParentAgentCardAction>[1],
-      ) => handleParentAgentCardAction(card, action, handleNavigateTab),
+      ) =>
+        handleParentAgentCardAction(card, action, handleNavigateTab, {
+          featureFlags: parentFeatureFlags,
+          userId: workspace?.currentUser?.id,
+        }),
       onActionUpdated: (action: Parameters<typeof shouldRefreshOnParentActionUpdate>[0]) => {
         if (shouldRefreshOnParentActionUpdate(action)) {
           handleRefreshAll();
@@ -611,6 +642,8 @@ export function ParentWorkbench({
       activeChild,
       handleNavigateTab,
       handleRefreshAll,
+      parentFeatureFlags,
+      workspace?.currentUser?.id,
       workspace?.currentUser.displayName,
       workspace?.school.name,
     ],
@@ -823,10 +856,20 @@ export function ParentWorkbench({
                       activeChild={activeChild}
                       hub={scopedHub}
                       leaveRequests={scopedLeaveRequests}
+                      leaveRequestsLoading={loadingSlices.leaveRequests}
                       onLeaveRequestsChanged={handleLeaveRequestsChanged}
                       onRefreshChildHub={handleRefreshHub}
+                      notificationFocus={notificationFocus}
+                      onClearNotificationFocus={onClearNotificationFocus}
                     />
                   </div>
+                ) : safeTab === "textbooks" ? (
+                  <ParentTextbooksView
+                    key={activeChild.studentId}
+                    activeChild={activeChild}
+                    notificationFocus={notificationFocus}
+                    onClearNotificationFocus={onClearNotificationFocus}
+                  />
                 ) : safeTab === "messages" ? (
                   <div className="flex flex-col gap-4">
                     {sliceErrors.threads ? (
@@ -871,6 +914,8 @@ export function ParentWorkbench({
                     onRetryHub={handleRetryHub}
                     onNavigateTab={handleNavigateTab}
                     onRefreshChildHub={handleRefreshHub}
+                    notificationFocus={notificationFocus}
+                    onClearNotificationFocus={onClearNotificationFocus}
                   />
                 )}
               </Reveal>

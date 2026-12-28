@@ -12,22 +12,19 @@ import type {
 import { formatLocalDateTime } from "./datetime";
 import {
   isTabReachableForRole,
+  normalizeTabAliasForRole,
+  WORKSPACE_TAB_IDS_BY_ROLE,
   type TabReachabilityFeatureFlags,
 } from "./notification-router";
 
 const ORDERED_DAYS: DayOfWeek[] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
-export const VALID_PARENT_TABS = new Set([
-  "overview",
-  "weekly-reports",
-  "attendance",
-  "communication",
-  "textbooks",
-]);
+export const VALID_PARENT_TABS = new Set<string>(WORKSPACE_TAB_IDS_BY_ROLE.parent);
 
 /**
  * Validates parent notification targetView against the supported parent tab whitelist and
- * active feature flags, normalizing legacy aliases (e.g. "reports" -> "weekly-reports")
+ * active feature flags, normalizing legacy aliases (e.g. "weekly-reports"/"reports" -> "weekly-report",
+ * "attendance"/"schedule"/"notices" -> "timetable", "communication" -> "messages")
  * and falling back to "overview" on unknown or disabled values so parent navigation never
  * lands on a blank screen.
  */
@@ -38,10 +35,9 @@ export function resolveParentNotificationTab(
     userId?: string | null;
   },
 ): string {
-  const normalized = targetView?.trim() ?? "";
-  if (!normalized) return "overview";
-  if (normalized === "reports") return "weekly-reports";
-  if (isTabReachableForRole("parent", normalized, options)) return normalized;
+  const canonical = normalizeTabAliasForRole("parent", targetView);
+  if (!canonical) return "overview";
+  if (isTabReachableForRole("parent", canonical, options)) return canonical;
   return "overview";
 }
 
