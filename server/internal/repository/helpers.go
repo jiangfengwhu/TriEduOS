@@ -37,6 +37,10 @@ func RequirePool(pool *pgxpool.Pool) error {
 	return nil
 }
 
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
 type txBeginner interface {
 	Begin(ctx context.Context) (pgx.Tx, error)
 }
