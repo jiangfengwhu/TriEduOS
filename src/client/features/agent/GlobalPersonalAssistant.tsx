@@ -10,6 +10,8 @@ import {
 } from "react";
 import {
   AlertTriangle,
+  AtSign,
+  Check,
   CheckCircle2,
   Clock,
   Copy,
@@ -25,6 +27,7 @@ import {
   Send,
   SlidersHorizontal,
   Sparkles,
+  X,
 } from "lucide-react";
 import type {
   AgentCitationItem,
@@ -70,12 +73,25 @@ import {
   downloadMarkdownFile,
   type AgentMarkdownRound,
 } from "@/lib/agent-markdown-export";
-import { isRunActiveStatus } from "@/lib/agent-store";
+import { getEntityKey, isRunActiveStatus } from "@/lib/agent-store";
 import {
+  applyMentionSelection,
   formatSlashCommandDisplay,
+  getSearchEntityGroupLabel,
+  mapSearchItemToAgentEntity,
+  markEntityManuallyAttached,
+  MAX_MANUAL_ATTACHED_ENTITIES,
+  MENTION_SEARCH_DEBOUNCE_MS,
+  mergeContextEntities,
   mergeSlashCommands,
+  mergeUniqueAgentEntities,
   type SlashCommandItem,
 } from "@/lib/composer-commands";
+import {
+  searchGlobalEntities,
+  type GlobalSearchGroup,
+  type GlobalSearchItem,
+} from "@/lib/search-api";
 import { createKeyedDeltaBatcher, type KeyedDeltaBatcher } from "@/lib/rafBatcher";
 import { Badge } from "@/components/ui/badge";
 import { Bubble, BubbleContent, BubbleGroup } from "@/components/ui/bubble";
@@ -354,6 +370,7 @@ export const ROLE_QUICK_PROMPTS: Record<WorkspaceRole, string[]> = {
 export interface AssistantComposerHandle {
   setDraft: (nextDraft: string) => void;
   focus: (moveCaretToEnd?: boolean) => void;
+  resetMentionState?: () => void;
 }
 
 export interface AssistantComposerProps {
@@ -364,6 +381,11 @@ export interface AssistantComposerProps {
   isExamLocked: boolean;
   isSandbox: boolean;
   customTemplates: AIPromptTemplateItem[];
+  studentId?: string | null;
+  pageEntities?: readonly AgentFocusedEntity[];
+  manualEntities?: readonly AgentFocusedEntity[];
+  onAttachEntity?: (entity: AgentFocusedEntity) => void;
+  onRemoveEntity?: (entityKey: string) => void;
   onSubmitPrompt: (rawText: string) => void;
   onStop: () => void;
   onOpenInstructionsManager: () => void;
@@ -379,6 +401,11 @@ export const AssistantComposer = memo(
       isExamLocked,
       isSandbox,
       customTemplates,
+      studentId = null,
+      pageEntities,
+      manualEntities = [],
+      onAttachEntity,
+      onRemoveEntity,
       onSubmitPrompt,
       onStop,
       onOpenInstructionsManager,
@@ -387,9 +414,61 @@ export const AssistantComposer = memo(
   ) {
     const [draft, setDraft] = useState("");
     const [slashTrigger, setSlashTrigger] = useState<PromptInputActiveTrigger | null>(null);
+    const [mentionTrigger, setMentionTrigger] = useState<PromptInputActiveTrigger | null>(null);
+    const [mentionGroups, setMentionGroups] = useState<GlobalSearchGroup[]>([]);
+    const [mentionLoading, setMentionLoading] = useState(false);
+    const [mentionError, setMentionError] = useState<string | null>(null);
     const textareaRef = useRef<HTMLTextAreaElement | null>(null);
     const draftRef = useRef(draft);
     draftRef.current = draft;
+    const mentionAbortRef = useRef<AbortController | null>(null);
+    const mentionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    const abortMentionSearch = useCallback(() => {
+      if (mentionTimerRef.current !== null) {
+        clearTimeout(mentionTimerRef.current);
+        mentionTimerRef.current = null;
+      }
+      if (mentionAbortRef.current) {
+        mentionAbortRef.current.abort();
+        mentionAbortRef.current = null;
+      }
+    }, []);
+
+    const resetMentionState = useCallback(() => {
+      abortMentionSearch();
+      setMentionTrigger(null);
+      setMentionGroups([]);
+      setMentionLoading(false);
+      setMentionError(null);
+    }, [abortMentionSearch]);
+
+    useEffect(() => {
+      return () => {
+        abortMentionSearch();
+      };
+    }, [abortMentionSearch]);
+
+    const focusTextareaAt = useCallback((pos: number) => {
+      const applyCaret = () => {
+        const el = textareaRef.current;
+        if (!el) return;
+        el.focus();
+        try {
+          el.setSelectionRange(pos, pos);
+          if (typeof el.dispatchEvent === "function" && typeof Event === "function") {
+            el.dispatchEvent(new Event("select", { bubbles: true }));
+          }
+        } catch {
+          // 容忍不支持 setSelectionRange 或 Event 的环境
+        }
+      };
+      if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+        window.requestAnimationFrame(applyCaret);
+      } else {
+        applyCaret();
+      }
+    }, []);
 
     useImperativeHandle(
       ref,
@@ -398,6 +477,7 @@ export const AssistantComposer = memo(
           setDraft(nextDraft);
           if (!nextDraft) {
             setSlashTrigger(null);
+            resetMentionState();
           }
         },
         focus: (moveCaretToEnd = false) => {
@@ -420,9 +500,93 @@ export const AssistantComposer = memo(
             applyFocus();
           }
         },
+        resetMentionState,
       }),
-      [],
+      [resetMentionState],
     );
+
+    const isMentionOpen = mentionTrigger !== null;
+    const mentionQuery = mentionTrigger?.query ?? "";
+
+    // 监听 `@` 触发查询词：250ms 防抖 + AbortController 调用跨实体搜索；沙盒模式与空词不发起远程请求
+    useEffect(() => {
+      abortMentionSearch();
+
+      if (!isMentionOpen) {
+        setMentionGroups([]);
+        setMentionLoading(false);
+        setMentionError(null);
+        return;
+      }
+
+      const trimmed = mentionQuery.trim();
+      if (isSandbox || !trimmed) {
+        setMentionGroups([]);
+        setMentionLoading(false);
+        setMentionError(null);
+        return;
+      }
+
+      setMentionLoading(true);
+      setMentionError(null);
+
+      mentionTimerRef.current = setTimeout(() => {
+        mentionTimerRef.current = null;
+        const controller = new AbortController();
+        mentionAbortRef.current = controller;
+
+        void searchGlobalEntities(trimmed, {
+          limit: 5,
+          ...(role === "parent" && studentId ? { studentId } : {}),
+          signal: controller.signal,
+        })
+          .then((res) => {
+            if (controller.signal.aborted) return;
+            const nonEmptyGroups = (res.groups ?? []).filter(
+              (group) => Array.isArray(group.items) && group.items.length > 0,
+            );
+            setMentionGroups(nonEmptyGroups);
+            setMentionLoading(false);
+          })
+          .catch((err: unknown) => {
+            if (
+              controller.signal.aborted ||
+              (err instanceof Error && err.name === "AbortError")
+            ) {
+              return;
+            }
+            setMentionGroups([]);
+            setMentionError(
+              locale === "en"
+                ? "Unable to search entities right now. Please try again."
+                : "暂时无法检索跨页实体，请稍后重试。",
+            );
+            setMentionLoading(false);
+          });
+      }, MENTION_SEARCH_DEBOUNCE_MS);
+
+      return () => {
+        abortMentionSearch();
+      };
+    }, [abortMentionSearch, isMentionOpen, isSandbox, locale, mentionQuery, role, studentId]);
+
+    const attachedEntityKeys = useMemo(
+      () => new Set(manualEntities.map((ent) => getEntityKey(ent))),
+      [manualEntities],
+    );
+
+    const quickPageEntities = useMemo(() => {
+      const valid = (pageEntities ?? []).filter(
+        (ent) => Boolean(ent.id?.trim()) && Boolean(ent.label?.trim()),
+      );
+      const q = mentionQuery.trim().toLowerCase();
+      if (!q) return valid;
+      return valid.filter((ent) => {
+        const label = ent.label.toLowerCase();
+        const sublabel = (ent.sublabel ?? "").toLowerCase();
+        return label.includes(q) || sublabel.includes(q);
+      });
+    }, [mentionQuery, pageEntities]);
 
     const mergedSlashCommands = useMemo(
       () => mergeSlashCommands(role, locale, slashTrigger?.query ?? "", customTemplates),
@@ -461,24 +625,288 @@ export const AssistantComposer = memo(
       [isSandbox, locale, slashTrigger],
     );
 
+    const handleSelectMentionEntity = useCallback(
+      (entity: AgentFocusedEntity) => {
+        onAttachEntity?.(markEntityManuallyAttached(entity));
+        if (mentionTrigger) {
+          const { nextValue, nextCaret } = applyMentionSelection(draftRef.current, {
+            kind: "mention",
+            query: mentionTrigger.query,
+            start: mentionTrigger.from,
+            end: mentionTrigger.to,
+          });
+          setDraft(nextValue);
+          focusTextareaAt(nextCaret);
+        }
+        resetMentionState();
+      },
+      [focusTextareaAt, mentionTrigger, onAttachEntity, resetMentionState],
+    );
+
+    const handleSelectMentionItem = useCallback(
+      (item: GlobalSearchItem) => {
+        handleSelectMentionEntity(mapSearchItemToAgentEntity(item, locale));
+      },
+      [handleSelectMentionEntity, locale],
+    );
+
+    const handleInsertMentionTrigger = useCallback(() => {
+      if (isExamLocked) return;
+      const el = textareaRef.current;
+      const current = draftRef.current;
+      const start =
+        el && typeof el.selectionStart === "number" ? el.selectionStart : current.length;
+      const end = el && typeof el.selectionEnd === "number" ? el.selectionEnd : start;
+      const before = current.slice(0, start);
+      const after = current.slice(end);
+      const needsSpace =
+        before.length > 0 && !/[\s,，。、;；:：!！?？(（[【{「『]$/.test(before);
+      const insert = needsSpace ? " @" : "@";
+      const nextDraft = `${before}${insert}${after}`;
+      const nextCaret = before.length + insert.length;
+      setDraft(nextDraft);
+      focusTextareaAt(nextCaret);
+    }, [focusTextareaAt, isExamLocked]);
+
     const handleTriggerChange = useCallback((t: PromptInputActiveTrigger | null) => {
       setSlashTrigger(t?.char === "/" ? t : null);
+      setMentionTrigger(t?.char === "@" ? t : null);
     }, []);
 
     return (
       <div className="border-t border-line-soft bg-paper px-3.5 py-3">
+        {manualEntities.length > 0 ? (
+          <div
+            data-testid="assistant-manual-entities-bar"
+            className="mb-2 flex flex-wrap items-center gap-1.5"
+            aria-label={locale === "en" ? "Referenced context entities" : "已手动引用的实体上下文"}
+          >
+            <span className="text-xs font-medium text-ink-muted">
+              {locale === "en"
+                ? `Cited (${manualEntities.length}/${MAX_MANUAL_ATTACHED_ENTITIES})`
+                : `已引用 (${manualEntities.length}/${MAX_MANUAL_ATTACHED_ENTITIES})`}
+            </span>
+            {manualEntities.map((ent) => {
+              const key = getEntityKey(ent);
+              return (
+                <span
+                  key={key}
+                  data-testid="assistant-manual-entity-pill"
+                  data-entity-key={key}
+                  className="inline-flex max-w-[200px] items-center gap-1 rounded-sm border border-ink-you/40 bg-paper-shade/80 px-2 py-0.5 text-xs text-ink"
+                >
+                  <AtSign className="size-3 shrink-0 text-ink-you" />
+                  <span className="truncate font-medium" title={ent.label}>
+                    {ent.label}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid={`assistant-manual-entity-remove-${ent.type}-${ent.id}`}
+                    aria-label={
+                      locale === "en"
+                        ? `Remove referenced entity ${ent.label}`
+                        : `移除引用实体 ${ent.label}`
+                    }
+                    className="ml-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-ink-muted hover:bg-paper hover:text-ink"
+                    onClick={() => onRemoveEntity?.(key)}
+                  >
+                    <X className="size-3" />
+                  </button>
+                </span>
+              );
+            })}
+          </div>
+        ) : null}
+
         <PromptInput
           value={draft}
           onValueChange={setDraft}
           status={status}
           onStop={onStop}
           onSubmit={onSubmitPrompt}
-          triggers={["/"]}
+          triggers={["/", "@"]}
           onTriggerChange={handleTriggerChange}
           stock="paper"
           seed={`global-prompt-input-${role}`}
           className="w-full"
         >
+          <PromptInputSuggestions trigger="@" data-testid="assistant-mention-popover">
+            {isSandbox ? (
+              <div className="space-y-1.5">
+                <div
+                  data-testid="assistant-mention-sandbox-notice"
+                  className="rounded-sm bg-paper-shade/70 px-2.5 py-2 text-xs leading-relaxed text-ink-muted"
+                >
+                  {locale === "en"
+                    ? "Cross-page search is unavailable in read-only sandbox mode. You can attach entities from the current page below."
+                    : "只读沙盒模式暂不支持跨页远程检索，可直接引用下方当前页面已感知的实体。"}
+                </div>
+                {quickPageEntities.length > 0 ? (
+                  <div className="space-y-0.5" data-testid="assistant-mention-page-entities">
+                    <div className="px-2.5 py-1 text-xs font-medium text-ink-muted">
+                      {locale === "en" ? "Current Page Context" : "当前页可快捷引用"}
+                    </div>
+                    {quickPageEntities.map((ent) => {
+                      const key = getEntityKey(ent);
+                      const isAttached = attachedEntityKeys.has(key);
+                      return (
+                        <PromptInputSuggestion
+                          key={key}
+                          onSelect={() => handleSelectMentionEntity(ent)}
+                          data-testid={`mention-page-entity-${ent.type}-${ent.id}`}
+                          className="flex-col items-start gap-0.5 rounded-sm py-1.5"
+                        >
+                          <div className="flex w-full items-center justify-between gap-2">
+                            <span className="truncate text-xs font-medium text-ink">
+                              {ent.label}
+                            </span>
+                            {isAttached ? (
+                              <span
+                                data-testid={`mention-attached-badge-${ent.type}-${ent.id}`}
+                                className="inline-flex shrink-0 items-center gap-0.5 rounded bg-paper-shade px-1.5 py-0.5 text-xs font-medium text-ink-you"
+                              >
+                                <Check className="size-2.5" />
+                                {locale === "en" ? "Attached" : "已挂载"}
+                              </span>
+                            ) : null}
+                          </div>
+                          {ent.sublabel ? (
+                            <span className="line-clamp-1 text-xs text-ink-muted">
+                              {ent.sublabel}
+                            </span>
+                          ) : null}
+                        </PromptInputSuggestion>
+                      );
+                    })}
+                  </div>
+                ) : null}
+              </div>
+            ) : !mentionQuery.trim() ? (
+              <div className="space-y-1.5">
+                <div
+                  data-testid="assistant-mention-empty-hint"
+                  className="px-2.5 py-1.5 text-xs text-ink-muted"
+                >
+                  {locale === "en"
+                    ? "Type keywords to search classes, students, assignments, textbooks, or mistakes..."
+                    : "输入关键词检索班级、学生、作业、教材或错题..."}
+                </div>
+                {quickPageEntities.length > 0 ? (
+                  <div className="space-y-0.5" data-testid="assistant-mention-page-entities">
+                    <div className="px-2.5 py-1 text-xs font-medium text-ink-muted">
+                      {locale === "en" ? "Current Page Context" : "当前页可快捷引用"}
+                    </div>
+                    {quickPageEntities.map((ent) => {
+                      const key = getEntityKey(ent);
+                      const isAttached = attachedEntityKeys.has(key);
+                      return (
+                        <PromptInputSuggestion
+                          key={key}
+                          onSelect={() => handleSelectMentionEntity(ent)}
+                          data-testid={`mention-page-entity-${ent.type}-${ent.id}`}
+                          className="flex-col items-start gap-0.5 rounded-sm py-1.5"
+                        >
+                          <div className="flex w-full items-center justify-between gap-2">
+                            <span className="truncate text-xs font-medium text-ink">
+                              {ent.label}
+                            </span>
+                            {isAttached ? (
+                              <span
+                                data-testid={`mention-attached-badge-${ent.type}-${ent.id}`}
+                                className="inline-flex shrink-0 items-center gap-0.5 rounded bg-paper-shade px-1.5 py-0.5 text-xs font-medium text-ink-you"
+                              >
+                                <Check className="size-2.5" />
+                                {locale === "en" ? "Attached" : "已挂载"}
+                              </span>
+                            ) : null}
+                          </div>
+                          {ent.sublabel ? (
+                            <span className="line-clamp-1 text-xs text-ink-muted">
+                              {ent.sublabel}
+                            </span>
+                          ) : null}
+                        </PromptInputSuggestion>
+                      );
+                    })}
+                  </div>
+                ) : null}
+              </div>
+            ) : mentionLoading ? (
+              <div
+                data-testid="assistant-mention-loading"
+                className="px-3 py-2 text-xs text-ink-muted"
+              >
+                {locale === "en" ? "Searching cross-page entities..." : "正在检索跨页实体..."}
+              </div>
+            ) : mentionError ? (
+              <div
+                data-testid="assistant-mention-error"
+                className="px-3 py-2 text-xs text-red"
+              >
+                {mentionError}
+              </div>
+            ) : mentionGroups.length === 0 ? (
+              <div
+                data-testid="assistant-mention-no-results"
+                className="px-3 py-2 text-xs text-ink-muted"
+              >
+                {locale === "en"
+                  ? "No matching entities found. Try another keyword."
+                  : "未找到匹配的跨页实体，请尝试其他关键词。"}
+              </div>
+            ) : (
+              <div className="space-y-1.5" data-testid="assistant-mention-results">
+                {mentionGroups.map((group) => (
+                  <div
+                    key={group.entityType}
+                    className="space-y-0.5"
+                    data-testid={`mention-group-${group.entityType}`}
+                  >
+                    <div className="px-2.5 py-1 text-xs font-medium text-ink-muted">
+                      {getSearchEntityGroupLabel(group.entityType, locale)}
+                    </div>
+                    {group.items.map((item) => {
+                      const mapped = mapSearchItemToAgentEntity(item, locale);
+                      const key = getEntityKey(mapped);
+                      const isAttached = attachedEntityKeys.has(key);
+                      const title = locale === "en" && item.titleEn ? item.titleEn : item.title;
+                      const subtitle =
+                        locale === "en" && item.subtitleEn ? item.subtitleEn : item.subtitle;
+                      return (
+                        <PromptInputSuggestion
+                          key={`${item.entityType}-${item.id}`}
+                          onSelect={() => handleSelectMentionItem(item)}
+                          data-testid={`mention-item-${item.entityType}-${item.id}`}
+                          className="flex-col items-start gap-0.5 rounded-sm py-1.5"
+                        >
+                          <div className="flex w-full items-center justify-between gap-2">
+                            <span className="truncate text-xs font-medium text-ink">
+                              {title}
+                            </span>
+                            {isAttached ? (
+                              <span
+                                data-testid={`mention-attached-badge-${item.entityType}-${item.id}`}
+                                className="inline-flex shrink-0 items-center gap-0.5 rounded bg-paper-shade px-1.5 py-0.5 text-xs font-medium text-ink-you"
+                              >
+                                <Check className="size-2.5" />
+                                {locale === "en" ? "Attached" : "已挂载"}
+                              </span>
+                            ) : null}
+                          </div>
+                          {subtitle ? (
+                            <span className="line-clamp-1 text-xs text-ink-muted">
+                              {subtitle}
+                            </span>
+                          ) : null}
+                        </PromptInputSuggestion>
+                      );
+                    })}
+                  </div>
+                ))}
+              </div>
+            )}
+          </PromptInputSuggestions>
+
           <PromptInputSuggestions trigger="/" data-testid="assistant-slash-popover">
             {customSlashCommands.length > 0 ? (
               <div className="space-y-0.5 pb-1" data-testid="assistant-slash-my-templates">
@@ -578,13 +1006,28 @@ export const AssistantComposer = memo(
               placeholder={
                 isExamLocked
                   ? "限时测验进行中，交卷后恢复提问..."
-                  : `结合「${sectionLabel}」向全局个人助手提问（输入 / 调用模板，Enter 发送）...`
+                  : locale === "en"
+                    ? `Ask assistant about "${sectionLabel}" (@ to mention, / for templates, Enter to send)...`
+                    : `结合「${sectionLabel}」向全局个人助手提问（输入 @ 引用实体，/ 调用模板，Enter 发送）...`
               }
               aria-label="向全局个人助手提问"
             />
           </PromptInputBody>
           <PromptInputFooter>
             <PromptInputTools>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={isExamLocked}
+                className="h-6 gap-1 px-1.5 text-xs text-ink-muted hover:text-ink"
+                data-testid="assistant-mention-trigger-btn"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={handleInsertMentionTrigger}
+              >
+                <AtSign className="size-3" />
+                <span>{locale === "en" ? "Mention" : "引用"}</span>
+              </Button>
               <Button
                 type="button"
                 variant="ghost"
@@ -597,9 +1040,13 @@ export const AssistantComposer = memo(
                 <span>{locale === "en" ? "Instructions" : "指令与模板"}</span>
               </Button>
               <span className="text-xs text-ink-muted">
-                {role === "student"
-                  ? "跨页助手 · 输入 / 唤起模板"
-                  : "跨页连续会话 · 输入 / 唤起模板 · ⌘J 呼出"}
+                {locale === "en"
+                  ? role === "student"
+                    ? "Cross-page · @ Mention · / Templates"
+                    : "Cross-page · @ Mention · / Templates · ⌘J"
+                  : role === "student"
+                    ? "跨页助手 · @ 引用 · / 模板"
+                    : "跨页连续会话 · @ 引用 · / 模板 · ⌘J"}
               </span>
             </PromptInputTools>
             <PromptInputSubmit disabled={isExamLocked} />
@@ -842,7 +1289,10 @@ export function GlobalPersonalAssistant({
   const [highlightedRunId, setHighlightedRunId] = useState<string | null>(null);
   const [highlightedActionId, setHighlightedActionId] = useState<string | null>(null);
   const [customTemplates, setCustomTemplates] = useState<AIPromptTemplateItem[]>([]);
+  const [manualEntities, setManualEntities] = useState<AgentFocusedEntity[]>([]);
   const [isMobileViewport, setIsMobileViewport] = useState(false);
+  const manualEntitiesRef = useRef<AgentFocusedEntity[]>(manualEntities);
+  manualEntitiesRef.current = manualEntities;
 
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
@@ -923,7 +1373,9 @@ export function GlobalPersonalAssistant({
       setRunCitations([]);
       setPendingActions([]);
       setErrorState(null);
+      setManualEntities([]);
       composerRef.current?.setDraft("");
+      composerRef.current?.resetMentionState?.();
       setLastPrompt("");
       setInvokingActionId(null);
       setHistoryOpen(false);
@@ -1020,7 +1472,31 @@ export function GlobalPersonalAssistant({
     }
   }, [isSandbox, sectionLabel]);
 
+  const handleAttachManualEntity = useCallback(
+    (entity: AgentFocusedEntity) => {
+      const normalized = markEntityManuallyAttached(entity);
+      const key = getEntityKey(normalized);
+      const current = manualEntitiesRef.current;
+      const alreadyExists = current.some((ent) => getEntityKey(ent) === key);
+      if (!alreadyExists && current.length >= MAX_MANUAL_ATTACHED_ENTITIES) {
+        toast.info(
+          locale === "en"
+            ? `Up to ${MAX_MANUAL_ATTACHED_ENTITIES} referenced entities per conversation. Remove one before adding another.`
+            : `单次对话最多挂载 ${MAX_MANUAL_ATTACHED_ENTITIES} 个引用实体，请先移除部分实体后再添加。`,
+        );
+        return;
+      }
+      setManualEntities((prev) => mergeUniqueAgentEntities(prev, normalized));
+    },
+    [locale],
+  );
+
+  const handleRemoveManualEntity = useCallback((entityKey: string) => {
+    setManualEntities((prev) => prev.filter((ent) => getEntityKey(ent) !== entityKey));
+  }, []);
+
   const buildAgentContextPayload = useCallback((): AgentContextPayload => {
+    const mergedEntities = mergeContextEntities(entities, manualEntities);
     return {
       role,
       activeTab: activeTab?.trim() || sectionLabel,
@@ -1029,10 +1505,21 @@ export function GlobalPersonalAssistant({
       ...(classNameLabel ? { className: classNameLabel } : {}),
       ...(studentId ? { studentId } : {}),
       ...(studentName ? { studentName } : {}),
-      ...(entities && entities.length > 0 ? { entities } : {}),
+      ...(mergedEntities.length > 0 ? { entities: mergedEntities } : {}),
       ...(contextSummary ? { summary: contextSummary } : {}),
     };
-  }, [activeTab, classId, classNameLabel, contextSummary, entities, role, sectionLabel, studentId, studentName]);
+  }, [
+    activeTab,
+    classId,
+    classNameLabel,
+    contextSummary,
+    entities,
+    manualEntities,
+    role,
+    sectionLabel,
+    studentId,
+    studentName,
+  ]);
 
   const handleSend = useCallback(
     async (rawText: string) => {
@@ -1283,6 +1770,8 @@ export function GlobalPersonalAssistant({
             if (isSessionStudentScopeConflictError(extractedAgentErr)) {
               // 作用域冲突（HTTP 409 / SESSION_STUDENT_SCOPE_CONFLICT）：严禁静默降级至无状态聊天
               setSessionId(undefined);
+              setManualEntities([]);
+              composerRef.current?.resetMentionState?.();
               setErrorState({
                 code: extractedAgentErr.code || "SESSION_STUDENT_SCOPE_CONFLICT",
                 status: extractedAgentErr.status ?? 409,
@@ -2050,6 +2539,8 @@ export function GlobalPersonalAssistant({
           const extracted = extractInlineAIErrorState(err);
           if (isSessionStudentScopeConflictError(extracted)) {
             setSessionId(undefined);
+            setManualEntities([]);
+            composerRef.current?.resetMentionState?.();
             setErrorState({
               code: extracted.code || "SESSION_STUDENT_SCOPE_CONFLICT",
               status: extracted.status ?? 409,
@@ -2256,6 +2747,8 @@ export function GlobalPersonalAssistant({
                   setRunCitations([]);
                   setPendingActions([]);
                   setErrorState(null);
+                  setManualEntities([]);
+                  composerRef.current?.resetMentionState?.();
                   setInvokingActionId(null);
                   setHighlightedRunId(null);
                   setHighlightedActionId(null);
@@ -2720,7 +3213,7 @@ export function GlobalPersonalAssistant({
         </MessageScroller>
       </MessageScrollerProvider>
 
-      {/* 底部输入区：独立 AssistantComposer 隔离击键与斜杠指令态 */}
+      {/* 底部输入区：独立 AssistantComposer 隔离击键与斜杠/@ 引用态 */}
       <AssistantComposer
         ref={composerRef}
         role={role}
@@ -2730,6 +3223,11 @@ export function GlobalPersonalAssistant({
         isExamLocked={isExamLocked}
         isSandbox={isSandbox}
         customTemplates={customTemplates}
+        studentId={studentId}
+        pageEntities={entities}
+        manualEntities={manualEntities}
+        onAttachEntity={handleAttachManualEntity}
+        onRemoveEntity={handleRemoveManualEntity}
         onSubmitPrompt={handleComposerSubmit}
         onStop={handleStop}
         onOpenInstructionsManager={openInstructionsManager}

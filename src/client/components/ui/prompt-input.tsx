@@ -11,8 +11,11 @@ import { promptInputBodyRecipe } from "@/lib/ink/recipes/prompt-input-ink"
 import { cn } from "@/lib/utils"
 
 type PromptInputStatus = "ready" | "submitted" | "streaming" | "error"
-type PromptInputTrigger = string | { char: string; atStart?: boolean }
+type PromptInputTrigger = string | { char: string; atStart?: boolean; boundary?: RegExp }
 type PromptInputActiveTrigger = { char: string; query: string; from: number; to: number }
+
+const DEFAULT_MENTION_BOUNDARY = /[\s,，。、;；:：!！?？(（[【{「『]/
+const DEFAULT_TRIGGER_BOUNDARY = /\s/
 
 type PromptInputContextValue = {
   value: string
@@ -38,6 +41,7 @@ type PromptInputContextValue = {
   activeId: string | null
   setActiveId: (id: string | null) => void
   composing: React.RefObject<boolean>
+  setIsComposing: (value: boolean) => void
 }
 
 const PromptInputContext = React.createContext<PromptInputContextValue | null>(null)
@@ -48,17 +52,36 @@ function usePromptInput(): PromptInputContextValue {
   return c
 }
 
-function detectTrigger(value: string, caret: number, triggers: readonly PromptInputTrigger[]): PromptInputActiveTrigger | null {
-  if (!triggers.length || caret < 1 || caret > value.length) return null
-  let start = caret
-  while (start > 0 && !/\s/.test(value[start - 1])) start--
-  const word = value.slice(start, caret)
+function detectTrigger(
+  value: string,
+  caret: number,
+  triggers: readonly PromptInputTrigger[],
+  isComposing = false,
+): PromptInputActiveTrigger | null {
+  if (isComposing || !triggers.length || caret < 1 || caret > value.length) return null
+  const prefix = value.slice(0, caret)
+  let best: PromptInputActiveTrigger | null = null
   for (const t of triggers) {
     const char = typeof t === "string" ? t : t.char
+    if (!char) continue
     const atStart = typeof t === "string" ? false : !!t.atStart
-    if (char && word.startsWith(char) && (!atStart || start === 0)) return { char, query: word.slice(char.length), from: start, to: caret }
+    const boundary =
+      typeof t === "string"
+        ? char === "@"
+          ? DEFAULT_MENTION_BOUNDARY
+          : DEFAULT_TRIGGER_BOUNDARY
+        : (t.boundary ?? (char === "@" ? DEFAULT_MENTION_BOUNDARY : DEFAULT_TRIGGER_BOUNDARY))
+    const idx = prefix.lastIndexOf(char)
+    if (idx === -1) continue
+    if (atStart && idx !== 0) continue
+    if (idx > 0 && !boundary.test(prefix[idx - 1])) continue
+    const query = prefix.slice(idx + char.length)
+    if (/\s/.test(query) || query.length > 50) continue
+    if (!best || idx > best.from) {
+      best = { char, query, from: idx, to: caret }
+    }
   }
-  return null
+  return best
 }
 
 const KEYFRAMES = `
@@ -113,6 +136,7 @@ function PromptInput({
   const [dismissed, setDismissed] = React.useState<{ from: number; char: string } | null>(null)
   const [list, setList] = React.useState<HTMLElement | null>(null)
   const [activeId, setActiveId] = React.useState<string | null>(null)
+  const [isComposing, setIsComposing] = React.useState(false)
   const formRef = React.useRef<HTMLFormElement | null>(null)
   const textareaRef = React.useRef<HTMLTextAreaElement | null>(null)
   const composing = React.useRef(false)
@@ -128,7 +152,10 @@ function PromptInput({
     [controlled, onValueChange]
   )
 
-  const found = React.useMemo(() => detectTrigger(value, caret, triggers), [value, caret, triggers])
+  const found = React.useMemo(
+    () => detectTrigger(value, caret, triggers, isComposing),
+    [value, caret, triggers, isComposing],
+  )
   const trigger = found && dismissed && dismissed.from === found.from && dismissed.char === found.char ? null : found
   const lastTrigger = React.useRef<PromptInputActiveTrigger | null>(null)
   React.useEffect(() => {
@@ -176,7 +203,7 @@ function PromptInput({
   const stop = React.useCallback(() => onStop?.(), [onStop])
 
   const ctx = React.useMemo<PromptInputContextValue>(
-    () => ({ value, setValue, status, busy, disabled, allowEmpty, lockWhileStreaming, submitOn, flight, textareaRef, submit, stop, focus, trigger, setCaret, replaceTrigger, dismissTrigger, listId, list, setList, activeId, setActiveId, composing }),
+    () => ({ value, setValue, status, busy, disabled, allowEmpty, lockWhileStreaming, submitOn, flight, textareaRef, submit, stop, focus, trigger, setCaret, replaceTrigger, dismissTrigger, listId, list, setList, activeId, setActiveId, composing, setIsComposing }),
     [value, setValue, status, busy, disabled, allowEmpty, lockWhileStreaming, submitOn, flight, submit, stop, focus, trigger, replaceTrigger, dismissTrigger, listId, list, activeId]
   )
 
@@ -243,6 +270,7 @@ function PromptInputTextarea({
   onSelect,
   onCompositionStart,
   onCompositionEnd,
+  onFocus,
   onBlur,
   placeholder = "what are we making?",
   name = "message",
@@ -298,6 +326,11 @@ function PromptInputTextarea({
         className
       )}
       onChange={(e) => {
+        const nativeComposing = Boolean((e.nativeEvent as InputEvent | undefined)?.isComposing)
+        if (nativeComposing && !c.composing.current) {
+          c.composing.current = true
+          c.setIsComposing(true)
+        }
         c.setValue(e.currentTarget.value)
         c.setCaret(e.currentTarget.selectionStart ?? e.currentTarget.value.length)
         onChange?.(e)
@@ -306,26 +339,40 @@ function PromptInputTextarea({
         c.setCaret(e.currentTarget.selectionStart ?? 0)
         onSelect?.(e)
       }}
+      onFocus={(e) => {
+        if (e?.currentTarget) {
+          c.setCaret(e.currentTarget.selectionStart ?? e.currentTarget.value.length)
+        }
+        onFocus?.(e)
+      }}
       onCompositionStart={(e) => {
         c.composing.current = true
+        c.setIsComposing(true)
         onCompositionStart?.(e)
       }}
       onCompositionEnd={(e) => {
         c.composing.current = false
+        c.setIsComposing(false)
+        if (e?.currentTarget) {
+          c.setCaret(e.currentTarget.selectionStart ?? e.currentTarget.value.length)
+        }
         onCompositionEnd?.(e)
       }}
       onBlur={(e) => {
         c.composing.current = false
+        c.setIsComposing(false)
         onBlur?.(e)
       }}
       onKeyDown={(e) => {
         onKeyDown?.(e)
         if (e.defaultPrevented) return
         if (e.nativeEvent.isComposing || c.composing.current || e.key === "Process") return
+        if (e.key === "Escape" && c.trigger && c.list?.isConnected) {
+          return void (e.preventDefault(), c.dismissTrigger())
+        }
         if (optionsOpen) {
           if (e.key === "ArrowDown") return void (e.preventDefault(), move(1))
           if (e.key === "ArrowUp") return void (e.preventDefault(), move(-1))
-          if (e.key === "Escape") return void (e.preventDefault(), c.dismissTrigger())
           if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
             const active = options().find((o) => o.id === c.activeId) ?? options()[0]
             if (active) return void (e.preventDefault(), active.click())
@@ -497,6 +544,7 @@ export {
   PromptInputSubmit,
   PromptInputSuggestions,
   PromptInputSuggestion,
+  detectTrigger,
   usePromptInput,
 }
 export type { PromptInputProps, PromptInputStatus, PromptInputTrigger, PromptInputActiveTrigger, PromptInputContextValue }
