@@ -325,6 +325,58 @@ export function backfillPrintWorksheetApi(
 // ==================== 纯函数工具（便于单测） ====================
 
 export const PAPER_SCAN_POLL_INTERVAL_MS = 1500;
+export const PAPER_SCAN_POLL_MAX_CONSECUTIVE_FAILURES = 3;
+export const PAPER_SCAN_POLL_TIMEOUT_MS = 180_000;
+const PAPER_SCAN_POLL_MAX_BACKOFF_MS = 12_000;
+
+export function computePaperScanPollDelayMs(consecutiveFailures: number): number {
+  if (!Number.isFinite(consecutiveFailures) || consecutiveFailures <= 0) {
+    return PAPER_SCAN_POLL_INTERVAL_MS;
+  }
+  const exponent = Math.min(Math.floor(consecutiveFailures), 6);
+  return Math.min(
+    PAPER_SCAN_POLL_INTERVAL_MS * Math.pow(2, exponent),
+    PAPER_SCAN_POLL_MAX_BACKOFF_MS,
+  );
+}
+
+export function pickRecoverablePaperScanBatch(
+  batches: ReadonlyArray<PaperScanBatchRecord> | null | undefined,
+): PaperScanBatchRecord | null {
+  if (!batches || batches.length === 0) return null;
+  const recoverable = batches.filter(
+    (b) => b.status === "processing" || b.status === "draft",
+  );
+  if (recoverable.length === 0) return null;
+  return [...recoverable].sort((a, b) => {
+    const aTime = Date.parse(a.updatedAt || a.createdAt || "");
+    const bTime = Date.parse(b.updatedAt || b.createdAt || "");
+    const safeA = Number.isNaN(aTime) ? 0 : aTime;
+    const safeB = Number.isNaN(bTime) ? 0 : bTime;
+    return safeB - safeA;
+  })[0] ?? null;
+}
+
+export function isPdfScanPage(
+  page: Pick<PaperScanPageRecord, "contentType" | "filename">,
+): boolean {
+  const ct = (page.contentType || "").toLowerCase();
+  if (ct.includes("pdf")) return true;
+  return (page.filename || "").trim().toLowerCase().endsWith(".pdf");
+}
+
+export function isLocalWorksheetBatch(
+  batch: Pick<PrintWorksheetBatchRecord, "id"> | null | undefined,
+): boolean {
+  return Boolean(batch?.id && batch.id.startsWith("local_"));
+}
+
+export function filterServerWorksheetBatches(
+  batches: ReadonlyArray<PrintWorksheetBatchRecord> | null | undefined,
+): PrintWorksheetBatchRecord[] {
+  if (!batches || batches.length === 0) return [];
+  return batches.filter((b) => Boolean(b.studentUserId) && !isLocalWorksheetBatch(b));
+}
 
 export function isPaperScanBatchProcessing(
   batch: Pick<PaperScanBatchRecord, "status"> | null | undefined,
