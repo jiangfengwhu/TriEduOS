@@ -258,6 +258,7 @@ function AppShellAssistantDrawer({
           userId={userId}
           locale={assistantContext.locale}
           quickPrompts={assistantContext.quickPrompts}
+          prioritySlashIntents={assistantContext.prioritySlashIntents}
           isExamLocked={assistantContext.isExamLocked}
           pendingPrompt={pendingPrompt}
           onConsumePendingPrompt={consumePendingPrompt}

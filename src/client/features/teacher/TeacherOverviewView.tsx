@@ -191,8 +191,9 @@ export function TeacherOverviewView({
 
         <Separator className="my-5" />
 
-        {/* 关键指标索引卡 */}
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        {/* 关键指标索引卡（容器查询：助手停靠压缩宽度时自动由 4 列降为 2 列） */}
+        <div className="@container" data-testid="teacher-overview-kpi-container">
+          <div className="grid grid-cols-1 gap-4 @md:grid-cols-2 @4xl:grid-cols-4">
           <IndexCard seed="t-ov-stat-1" hole className="cursor-pointer" onClick={() => onNavigateTab("classes")}>
             <IndexCardHeader>
               <IndexCardTitle className="flex items-center justify-between text-sm text-ink-muted">
@@ -258,6 +259,7 @@ export function TeacherOverviewView({
               已读回执与家校私信一站处理
             </IndexCardFooter>
           </IndexCard>
+          </div>
         </div>
       </Paper>
 

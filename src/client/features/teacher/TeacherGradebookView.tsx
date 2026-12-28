@@ -99,6 +99,10 @@ import {
   useSandboxWriteGuard,
   type TeacherTabId,
 } from "./shared";
+import {
+  useTeacherViewAssistantContext,
+  type TeacherViewAssistantContextInput,
+} from "./useTeacherViewAssistantContext";
 
 export interface TeacherGradebookViewProps {
   classes: SchoolClassSummary[];
@@ -533,7 +537,7 @@ const GradebookCell = memo(function GradebookCell({
               />
             ) : cell?.score !== null && cell?.score !== undefined ? (
               <>
-                <span className="font-mono font-bold text-ink">{cell.score}</span>
+                <span className="font-mono font-bold tabular-nums text-ink">{cell.score}</span>
                 {cell.isDraftGrade ? (
                   <Stamp
                     text="草稿"
@@ -546,7 +550,7 @@ const GradebookCell = memo(function GradebookCell({
                 ) : null}
               </>
             ) : (
-              <span className="text-ink-muted">--</span>
+              <span className="font-mono tabular-nums text-ink-muted">--</span>
             )}
             {isSaving ? (
               <Loader2 className="size-3 animate-spin text-ink-muted" aria-label="单元格保存中" />
@@ -1004,6 +1008,52 @@ export function TeacherGradebookView({
     };
   }, [activeCellKey]);
 
+  const gradebookAssistantInput = useMemo<TeacherViewAssistantContextInput>(() => {
+    const focusedStu = activeCellCoords
+      ? gradebook?.students.find((s) => s.studentId === activeCellCoords.studentId) ?? null
+      : null;
+    const focusedAsg = activeCellCoords
+      ? gradebook?.assignments.find((a) => a.id === activeCellCoords.assignmentId) ?? null
+      : null;
+
+    return {
+      view: "gradebook",
+      activeClass: activeClass
+        ? {
+            id: activeClass.id,
+            className: activeClass.className,
+            subject: activeClass.subject,
+            studentCount: activeClass.studentCount,
+          }
+        : null,
+      studentCount: gradebook?.students.length ?? 0,
+      assignmentCount: gradebook?.assignments.length ?? 0,
+      draftAssignmentCount: draftAssignmentIds.length,
+      classAveragePercent: gradebook?.classAveragePercent ?? null,
+      isWeightedConfigured,
+      focusedStudent: focusedStu
+        ? {
+            id: focusedStu.studentId,
+            name: focusedStu.displayName,
+          }
+        : null,
+      focusedAssignment: focusedAsg
+        ? {
+            id: focusedAsg.id,
+            title: focusedAsg.titleZh,
+            maxScore: focusedAsg.maxScore,
+          }
+        : null,
+    };
+  }, [
+    activeCellCoords,
+    activeClass,
+    draftAssignmentIds.length,
+    gradebook,
+    isWeightedConfigured,
+  ]);
+  useTeacherViewAssistantContext(gradebookAssistantInput);
+
   const handleStartCellEdit = useCallback((cellKey: string) => {
     setActiveCellKey(cellKey);
   }, []);
@@ -1243,8 +1293,9 @@ export function TeacherGradebookView({
         ) : (
           <ScrollCueContainer
             direction="horizontal"
+            controlsPlacement="top"
             showHorizontalHint
-            hintLabel="左右滑动查看全部作业列"
+            hintLabel="左右切换作业列"
           >
             <Table data-testid="teacher-gradebook-table">
               <TableHeader>

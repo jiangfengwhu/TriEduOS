@@ -90,6 +90,7 @@ export interface AssistantPageContext {
   entities?: AgentFocusedEntity[];
   contextSummary?: string;
   quickPrompts?: string[];
+  prioritySlashIntents?: string[];
   isExamLocked?: boolean;
   onCardAction?: (card: AgentResultCard, action: AgentResultCardAction) => boolean | void;
   onActionUpdated?: (action: AgentPendingActionItem) => void;
@@ -287,6 +288,10 @@ export function areAssistantContextPatchesShallowEqual(
     }
     if (key === "quickPrompts") {
       if (!areStringListsShallowEqual(prev.quickPrompts, next.quickPrompts)) return false;
+      continue;
+    }
+    if (key === "prioritySlashIntents") {
+      if (!areStringListsShallowEqual(prev.prioritySlashIntents, next.prioritySlashIntents)) return false;
       continue;
     }
     if (!Object.is(prev[key], next[key])) return false;

@@ -81,6 +81,10 @@ import {
   useSandboxWriteGuard,
   type TeacherTabId,
 } from "./shared";
+import {
+  useTeacherViewAssistantContext,
+  type TeacherViewAssistantContextInput,
+} from "./useTeacherViewAssistantContext";
 import { TeacherRecycleBinSheet } from "./TeacherRecycleBinSheet";
 
 export interface TeacherMessagesViewProps {
@@ -199,6 +203,51 @@ export function TeacherMessagesView({
   const [receiptsOpen, setReceiptsOpen] = useState(false);
   const [receiptsData, setReceiptsData] = useState<AnnouncementReceiptsResponse | null>(null);
   const [receiptsTitle, setReceiptsTitle] = useState("");
+
+  const messagesAssistantInput = useMemo<TeacherViewAssistantContextInput>(() => {
+    const unreadContactCount = contacts.filter((c) => (c.unreadCount ?? 0) > 0).length;
+    return {
+      view: "messages",
+      activeClass: activeClass
+        ? {
+            id: activeClass.id,
+            className: activeClass.className,
+            subject: activeClass.subject,
+            studentCount: activeClass.studentCount,
+          }
+        : null,
+      contactCount: contacts.length,
+      unreadContactCount,
+      announcementCount: announcements.length,
+      activeContact: activeContact
+        ? {
+            studentId: activeContact.studentId,
+            studentName: activeContact.studentName,
+            parentId: activeContact.parentId,
+            parentName: activeContact.parentName,
+            unreadCount: activeContact.unreadCount,
+          }
+        : null,
+      activeReceipt:
+        receiptsOpen && receiptsData
+          ? {
+              announcementId: receiptsData.announcementId,
+              title: receiptsTitle || "班级公告",
+              readCount: receiptsData.acknowledgedCount,
+              unreadCount: receiptsData.unacknowledged?.length ?? 0,
+            }
+          : null,
+    };
+  }, [
+    activeClass,
+    activeContact,
+    announcements.length,
+    contacts,
+    receiptsData,
+    receiptsOpen,
+    receiptsTitle,
+  ]);
+  useTeacherViewAssistantContext(messagesAssistantInput);
 
   const loadData = useCallback(async () => {
     const seq = ++loadSeqRef.current;
@@ -487,7 +536,7 @@ export function TeacherMessagesView({
       </div>
 
       <Tabs defaultValue="letters" className="w-full">
-        <TabsList>
+        <TabsList layout="scroll" className="w-full max-w-full sm:w-fit">
           <TabsTrigger value="letters" className="gap-1.5">
             <Mail className="size-4" />
             <span>家校书信 ({contacts.length})</span>

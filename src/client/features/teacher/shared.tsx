@@ -111,11 +111,13 @@ export function ClassContextBar({
   classes,
   selectedClassId,
   onSelectClassId,
+  middle,
   extra,
 }: {
   classes: SchoolClassSummary[];
   selectedClassId: string;
   onSelectClassId: (classId: string) => void;
+  middle?: React.ReactNode;
   extra?: React.ReactNode;
 }) {
   const isSandbox = useIsSandbox();
@@ -127,16 +129,19 @@ export function ClassContextBar({
       edge="cut"
       tilt={false}
       seed="teacher-class-context-bar"
-      className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+      className="flex flex-wrap items-center gap-2 px-3 py-2 sm:gap-2.5 sm:px-3.5 sm:py-2"
     >
-      <div className="flex flex-wrap items-center gap-3">
-        <div className="flex items-center gap-1.5 text-sm font-bold text-ink">
-          <School className="size-4 text-ink-you" />
+      <div className="order-1 flex min-w-0 flex-1 items-center gap-2 sm:flex-none">
+        <div className="hidden shrink-0 items-center gap-1.5 text-xs font-bold text-ink md:flex">
+          <School className="size-3.5 text-ink-you" />
           <span>当前授课班级</span>
         </div>
         {classes.length > 0 ? (
           <Select value={currentClass?.id ?? ""} onValueChange={onSelectClassId}>
-            <SelectTrigger className="w-full sm:w-auto sm:min-w-64 sm:max-w-sm" aria-label="切换当前授课班级">
+            <SelectTrigger
+              className="h-8 min-w-0 flex-1 text-xs sm:w-auto sm:flex-none sm:min-w-52 sm:max-w-xs"
+              aria-label="切换当前授课班级"
+            >
               <SelectValue placeholder="选择班级" />
             </SelectTrigger>
             <SelectContent>
@@ -148,16 +153,25 @@ export function ClassContextBar({
             </SelectContent>
           </Select>
         ) : (
-          <Badge variant="outline">暂无班级</Badge>
+          <Badge variant="outline" className="shrink-0">暂无班级</Badge>
         )}
         {isSandbox ? (
-          <Badge variant="secondary" className="gap-1 text-xs">
+          <Badge variant="secondary" className="hidden shrink-0 gap-1 text-xs sm:inline-flex">
             <Lock className="size-3" />
             只读沙盒预览
           </Badge>
         ) : null}
       </div>
-      {extra ? <div className="flex flex-wrap items-center gap-2">{extra}</div> : null}
+      {middle ? (
+        <div className="order-3 flex w-full min-w-0 items-center sm:order-2 sm:w-auto">
+          {middle}
+        </div>
+      ) : null}
+      {extra ? (
+        <div className="order-2 flex shrink-0 flex-wrap items-center gap-1.5 sm:order-3 sm:ml-auto sm:gap-2">
+          {extra}
+        </div>
+      ) : null}
     </Paper>
   );
 }

@@ -190,6 +190,7 @@ export interface GlobalPersonalAssistantProps {
   userId?: string | null;
   locale?: Locale;
   quickPrompts?: string[];
+  prioritySlashIntents?: readonly string[];
   isExamLocked?: boolean;
   usePersistentAgent?: boolean;
   pendingPrompt?: AssistantPendingPrompt | null;
@@ -423,6 +424,7 @@ export interface AssistantComposerProps {
   isExamLocked: boolean;
   isSandbox: boolean;
   customTemplates: AIPromptTemplateItem[];
+  prioritySlashIntents?: readonly string[];
   studentId?: string | null;
   pageEntities?: readonly AgentFocusedEntity[];
   manualEntities?: readonly AgentFocusedEntity[];
@@ -444,6 +446,7 @@ export const AssistantComposer = memo(
       isExamLocked,
       isSandbox,
       customTemplates,
+      prioritySlashIntents,
       studentId = null,
       pageEntities,
       manualEntities = [],
@@ -700,8 +703,15 @@ export const AssistantComposer = memo(
     }, [mentionQuery, pageEntities]);
 
     const mergedSlashCommands = useMemo(
-      () => mergeSlashCommands(role, locale, slashTrigger?.query ?? "", customTemplates),
-      [role, locale, slashTrigger?.query, customTemplates],
+      () =>
+        mergeSlashCommands(
+          role,
+          locale,
+          slashTrigger?.query ?? "",
+          customTemplates,
+          prioritySlashIntents,
+        ),
+      [role, locale, slashTrigger?.query, customTemplates, prioritySlashIntents],
     );
     const customSlashCommands = useMemo(
       () => mergedSlashCommands.filter((cmd) => cmd.source === "custom"),
@@ -1654,6 +1664,7 @@ export function GlobalPersonalAssistant({
   userId = null,
   locale = "zh-CN",
   quickPrompts: customQuickPrompts,
+  prioritySlashIntents,
   isExamLocked = false,
   usePersistentAgent = true,
   pendingPrompt = null,
@@ -3685,6 +3696,7 @@ export function GlobalPersonalAssistant({
         isExamLocked={isExamLocked}
         isSandbox={isSandbox}
         customTemplates={customTemplates}
+        prioritySlashIntents={prioritySlashIntents}
         studentId={studentId}
         pageEntities={entities}
         manualEntities={manualEntities}

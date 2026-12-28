@@ -29,26 +29,31 @@ function Tabs({ className, orientation = "horizontal", ...props }: React.Compone
 }
 
 const tabsListVariants = cva(
-  "group/tabs-list inline-flex w-fit max-w-full items-end justify-center text-muted-foreground aria-[orientation=horizontal]:h-10 aria-[orientation=horizontal]:justify-start aria-[orientation=horizontal]:overflow-x-auto aria-[orientation=horizontal]:overscroll-x-contain aria-[orientation=vertical]:h-fit aria-[orientation=vertical]:flex-col aria-[orientation=vertical]:items-stretch",
+  "group/tabs-list inline-flex w-fit max-w-full items-end justify-center text-muted-foreground aria-[orientation=horizontal]:min-h-10 aria-[orientation=horizontal]:h-auto aria-[orientation=horizontal]:justify-start aria-[orientation=horizontal]:overflow-x-auto aria-[orientation=horizontal]:overscroll-x-contain aria-[orientation=vertical]:h-fit aria-[orientation=vertical]:flex-col aria-[orientation=vertical]:items-stretch",
   {
     variants: {
       variant: {
         default: "gap-1",
         line: "gap-1",
       },
+      layout: {
+        scroll: "aria-[orientation=horizontal]:scroll-smooth",
+        wrap: "aria-[orientation=horizontal]:flex-wrap aria-[orientation=horizontal]:overflow-x-visible",
+      },
     },
     defaultVariants: {
       variant: "default",
+      layout: "scroll",
     },
   }
 )
 
-function TabsList({ className, variant = "default", ...props }: React.ComponentProps<typeof TabsPrimitive.List> & VariantProps<typeof tabsListVariants>) {
+function TabsList({ className, variant = "default", layout = "scroll", ...props }: React.ComponentProps<typeof TabsPrimitive.List> & VariantProps<typeof tabsListVariants>) {
   const ctx = React.useContext(TabsContext)
   const value = React.useMemo(() => ({ ...ctx, variant: variant ?? "default" }), [ctx, variant])
   return (
     <TabsContext.Provider value={value}>
-      <TabsPrimitive.List data-slot="tabs-list" data-variant={variant} className={cn(tabsListVariants({ variant }), className)} {...props} />
+      <TabsPrimitive.List data-slot="tabs-list" data-variant={variant} data-layout={layout} className={cn(tabsListVariants({ variant, layout }), className)} {...props} />
     </TabsContext.Provider>
   )
 }

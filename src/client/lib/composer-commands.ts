@@ -375,6 +375,76 @@ export const SLASH_COMMANDS: readonly SlashCommandItem[] = [
     keywords: ["考勤", "请假", "审批", "缺勤", "attendance", "leave"],
     toolIntent: "list_leave_requests",
   },
+  {
+    id: "teacher-question-analytics",
+    command: "逐题分析",
+    commandEn: "question-analytics",
+    labelZh: "作业逐题得分率分析",
+    labelEn: "Assignment Question Analytics",
+    descriptionZh: "统计当前作业逐题得分率与高频错因，辅助讲评",
+    descriptionEn: "Analyze per-question accuracy and frequent error patterns for the current assignment",
+    templateZh: "请分析当前作业的逐题得分率与高频错因，并给出课堂讲评重点：",
+    templateEn: "Analyze per-question accuracy and frequent mistakes for the current assignment: ",
+    roles: ["teacher"],
+    keywords: ["逐题", "错因", "得分率", "批改", "讲评", "question", "analytics", "grading"],
+    toolIntent: "get_assignment_question_analytics",
+  },
+  {
+    id: "teacher-grade-submission",
+    command: "草拟评语",
+    commandEn: "draft-feedback",
+    labelZh: "批改与评语草拟",
+    labelEn: "Draft Grading Feedback",
+    descriptionZh: "结合当前学生答卷生成鼓励性、针对性的红笔评语",
+    descriptionEn: "Draft constructive, targeted grading feedback for the focused student submission",
+    templateZh: "请结合当前聚焦学生的答卷表现，草拟一段具体且具鼓励性的红笔评语与改进建议：",
+    templateEn: "Draft specific, encouraging grading feedback and next-step advice for the focused student submission: ",
+    roles: ["teacher"],
+    keywords: ["评语", "批改", "红笔", "打分", "grade", "feedback", "rubric"],
+    toolIntent: "grade_assignment_submission",
+  },
+  {
+    id: "teacher-gradebook-weight",
+    command: "成绩册诊断",
+    commandEn: "gradebook-audit",
+    labelZh: "成绩分布与权重/免考",
+    labelEn: "Gradebook Weights & Excused Audit",
+    descriptionZh: "诊断成绩波动、核查草稿未发布列并协助配置权重或免考",
+    descriptionEn: "Audit score distribution, unpublished drafts, weights, or excused entries",
+    templateZh: "请结合当前成绩册分析成绩分布、异常波动学生，并检查是否需要调整权重或标记免考：",
+    templateEn: "Audit the current gradebook distribution, score anomalies, weight settings, or excused entries: ",
+    roles: ["teacher"],
+    keywords: ["成绩册", "权重", "免考", "均分", "草稿", "gradebook", "weight", "excused"],
+    toolIntent: "set_gradebook_weights",
+  },
+  {
+    id: "teacher-parent-communicate",
+    command: "家校催读沟通",
+    commandEn: "parent-outreach",
+    labelZh: "家校沟通与未读催读",
+    labelEn: "Parent Outreach & Unread Reminder",
+    descriptionZh: "针对当前会话草拟温和私信，或对公告未读家长发起礼貌催读",
+    descriptionEn: "Draft a warm parent message or remind parents who have not read an announcement",
+    templateZh: "请结合当前家校会话或公告回执，帮我草拟温和清晰的家长沟通话术或未读催读提醒：",
+    templateEn: "Draft a warm parent message or polite unread announcement reminder based on the current context: ",
+    roles: ["teacher", "admin"],
+    keywords: ["家校", "私信", "催读", "回执", "群发", "家长", "parent", "message", "remind"],
+    toolIntent: "remind_unread_parents",
+  },
+  {
+    id: "teacher-student-profile-360",
+    command: "学情画像",
+    commandEn: "student-360",
+    labelZh: "学生 360° 学情画像",
+    labelEn: "Student 360° Learning Profile",
+    descriptionZh: "综合成绩、考勤、错题与作业表现生成学生全景画像与分组建议",
+    descriptionEn: "Generate a holistic 360° student learning profile and study group recommendation",
+    templateZh: "请调取当前聚焦学生的 360° 学情画像，总结优势学科、薄弱环节与分层辅导建议：",
+    templateEn: "Retrieve the 360° learning profile for the focused student(s) with strengths, gaps, and grouping advice: ",
+    roles: ["teacher", "admin"],
+    keywords: ["画像", "360", "学生", "分层", "分组", "花名册", "profile", "student", "group"],
+    toolIntent: "get_student_profile_360",
+  },
 
   // ---- 学生指令 ----
   {
@@ -525,13 +595,14 @@ export function mapCustomPromptTemplateToSlashCommand(
 }
 
 /**
- * 合并用户自定义提示词模板与内置 SLASH_COMMANDS，并按置顶优先、我的模板优先、前缀匹配优先排序。
+ * 合并用户自定义提示词模板与内置 SLASH_COMMANDS，并按置顶优先、我的模板优先、当前视图关联指令优先、前缀匹配优先排序。
  */
 export function mergeSlashCommands(
   role: UserRole,
   locale: Locale,
   query = "",
   customTemplates: readonly AIPromptTemplateItem[] = [],
+  priorityToolIntents: readonly string[] = [],
 ): SlashCommandItem[] {
   const customItems = customTemplates.map((tpl) => mapCustomPromptTemplateToSlashCommand(tpl, role));
   const builtinItems = SLASH_COMMANDS.filter((cmd) => cmd.roles.includes(role)).map((cmd) => ({
@@ -541,6 +612,13 @@ export function mergeSlashCommands(
 
   const combined = [...customItems, ...builtinItems];
   const q = query.trim().toLowerCase();
+  const priorityIndexMap = new Map<string, number>();
+  priorityToolIntents.forEach((intent, idx) => {
+    const clean = intent.trim();
+    if (clean && !priorityIndexMap.has(clean)) {
+      priorityIndexMap.set(clean, idx);
+    }
+  });
 
   const matched = q
     ? combined.filter((cmd) => {
@@ -576,6 +654,12 @@ export function mergeSlashCommands(
       if (aStarts !== bStarts) return aStarts - bStarts;
     }
 
+    if (priorityIndexMap.size > 0 && a.source !== "custom" && b.source !== "custom") {
+      const aRank = a.toolIntent ? (priorityIndexMap.get(a.toolIntent) ?? Number.MAX_SAFE_INTEGER) : Number.MAX_SAFE_INTEGER;
+      const bRank = b.toolIntent ? (priorityIndexMap.get(b.toolIntent) ?? Number.MAX_SAFE_INTEGER) : Number.MAX_SAFE_INTEGER;
+      if (aRank !== bRank) return aRank - bRank;
+    }
+
     if (a.source === "custom" && b.source === "custom") {
       return (b.useCount ?? 0) - (a.useCount ?? 0);
     }
@@ -585,15 +669,16 @@ export function mergeSlashCommands(
 
 /**
  * 按当前用户角色（teacher / student / parent / admin）与关键词实时过滤斜杠指令。
- * 可选传入用户自定义模板列表，自动合并并按置顶优先排序。
+ * 可选传入用户自定义模板列表与当前视图优先工具意图列表，自动合并并按置顶优先排序。
  */
 export function getSlashCommandsForRole(
   role: UserRole,
   locale: Locale,
   query = "",
   customTemplates: readonly AIPromptTemplateItem[] = [],
+  priorityToolIntents: readonly string[] = [],
 ): SlashCommandItem[] {
-  return mergeSlashCommands(role, locale, query, customTemplates);
+  return mergeSlashCommands(role, locale, query, customTemplates, priorityToolIntents);
 }
 
 /**
