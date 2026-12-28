@@ -18,6 +18,7 @@ import (
 type AuthHandler struct {
 	baseHandler
 	authSvc               *service.AuthService
+	oauthSvc              *service.OAuthService
 	enableDemoLogin       bool
 	enableSandboxTour     bool
 	mailer                mail.Mailer
@@ -60,6 +61,13 @@ func (h *AuthHandler) SetSandboxTourEnabled(enabled bool) {
 	}
 }
 
+// SetOAuthService attaches the configurable OIDC/OAuth2 SSO service.
+func (h *AuthHandler) SetOAuthService(oauthSvc *service.OAuthService) {
+	if h != nil {
+		h.oauthSvc = oauthSvc
+	}
+}
+
 func (h *AuthHandler) RegisterRoutes(api *gin.RouterGroup) {
 	rl := h.rateLimiters
 	if rl == nil {
@@ -87,7 +95,17 @@ func (h *AuthHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.POST("/auth/change-password", h.authenticator.RequireAuth(), rl.ChangePassword, h.ChangePassword)
 	api.PATCH("/auth/profile", h.authenticator.RequireAuth(), h.UpdateProfile)
 	api.GET("/auth/sessions", h.authenticator.RequireAuth(), h.ListSessions)
+	api.DELETE("/auth/sessions/:sessionId", h.authenticator.RequireAuth(), h.RevokeSession)
+	api.POST("/auth/sessions/:sessionId/revoke", h.authenticator.RequireAuth(), h.RevokeSession)
 	api.POST("/auth/sessions/revoke-all", h.authenticator.RequireAuth(), h.RevokeAllSessions)
+
+	// OIDC/OAuth2 SSO & External Identity Binding
+	api.GET("/auth/oauth/providers", h.ListOAuthProviders)
+	api.GET("/auth/oauth/:provider/start", h.authenticator.OptionalAuth(), h.StartOAuth)
+	api.GET("/auth/oauth/:provider/callback", h.HandleOAuthCallback)
+	api.GET("/auth/identities", h.authenticator.RequireAuth(), h.ListUserIdentities)
+	api.POST("/auth/identities/:provider/bind/start", h.authenticator.RequireAuth(), h.StartOAuthBind)
+	api.DELETE("/auth/identities/:provider", h.authenticator.RequireAuth(), h.UnbindUserIdentity)
 
 	// Parent-Student Link Codes & Multi-Child Management
 	api.POST("/parent-links/codes", h.authenticator.RequireAuth("student", "teacher", "admin"), h.CreateParentLinkCode)
@@ -647,6 +665,25 @@ func (h *AuthHandler) ListSessions(c *gin.Context) {
 	currentToken := h.authenticator.ExtractToken(c.Request)
 	res, err := h.authSvc.ListActiveSessions(c.Request.Context(), user, currentToken)
 	h.writeJSON(c, http.StatusOK, res, err)
+}
+
+func (h *AuthHandler) RevokeSession(c *gin.Context) {
+	user := h.currentUser(c)
+	sessionID := c.Param("sessionId")
+	currentToken := h.authenticator.ExtractToken(c.Request)
+	res, err := h.authSvc.RevokeSessionByID(c.Request.Context(), user, sessionID, currentToken)
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+	if res.IsCurrent {
+		c.Header("Set-Cookie", auth.BuildClearSessionCookie(h.authenticator.CookieName(), c.Request))
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"ok":        true,
+		"sessionId": res.SessionID,
+		"isCurrent": res.IsCurrent,
+	})
 }
 
 func (h *AuthHandler) RevokeAllSessions(c *gin.Context) {

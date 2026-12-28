@@ -215,7 +215,16 @@ func (s *StaffService) createSession(ctx context.Context, userID string) (string
 	}
 	tokenHash := auth.HashSessionToken(token)
 	id := auth.NewID("ses", 12)
-	expiresAt := s.now().Add(sessionTTL)
+	now := s.now()
+	expiresAt := now.Add(sessionTTL)
+	if metaStore, ok := s.sessions.(sessionMetadataStore); ok {
+		reqMeta := AuditRequestMetaFromContext(ctx)
+		sessionMeta := auth.ParseSessionMetadata(reqMeta.UserAgent, reqMeta.IPAddress)
+		if err := metaStore.CreateSessionWithMeta(ctx, id, userID, tokenHash, expiresAt, sessionMeta, now); err != nil {
+			return "", err
+		}
+		return token, nil
+	}
 	if err := s.sessions.CreateSession(ctx, id, userID, tokenHash, expiresAt); err != nil {
 		return "", err
 	}

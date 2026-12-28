@@ -33,10 +33,28 @@ type UserWithCredentials struct {
 }
 
 type SessionRow struct {
-	ID        string
-	TokenHash string
-	CreatedAt time.Time
-	ExpiresAt time.Time
+	ID               string
+	TokenHash        string
+	DeviceType       string
+	BrowserName      string
+	OSName           string
+	ClientIP         string
+	UserAgentSummary string
+	LastActiveAt     *time.Time
+	CreatedAt        time.Time
+	ExpiresAt        time.Time
+}
+
+type UserIdentityRow struct {
+	ID              string
+	UserID          string
+	Provider        string
+	ProviderSubject string
+	Email           string
+	EmailVerified   bool
+	DisplayName     string
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
 }
 
 type VaultSessionRow struct {
@@ -1071,15 +1089,67 @@ func (r *AuthRepository) EnsureDemoUser(ctx context.Context, demoUser auth.AuthU
 }
 
 func (r *AuthRepository) CreateSession(ctx context.Context, id, userID, tokenHash string, expiresAt time.Time) error {
+	return r.CreateSessionWithMeta(ctx, id, userID, tokenHash, expiresAt, auth.SessionMetadata{}, time.Now().UTC())
+}
+
+func (r *AuthRepository) CreateSessionWithMeta(
+	ctx context.Context,
+	id, userID, tokenHash string,
+	expiresAt time.Time,
+	meta auth.SessionMetadata,
+	now time.Time,
+) error {
 	if err := RequirePool(r.pool); err != nil {
 		return err
 	}
+	nowUTC := now.UTC()
 	_, err := r.pool.Exec(
 		ctx,
-		`INSERT INTO user_sessions (id, user_id, token_hash, expires_at) VALUES ($1, $2, $3, $4)`,
+		`INSERT INTO user_sessions (
+		   id, user_id, token_hash, expires_at,
+		   device_type, browser_name, os_name, client_ip, user_agent_summary, last_active_at
+		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
 		id, userID, tokenHash, expiresAt.UTC(),
+		strings.TrimSpace(meta.DeviceType),
+		strings.TrimSpace(meta.BrowserName),
+		strings.TrimSpace(meta.OSName),
+		strings.TrimSpace(meta.ClientIP),
+		strings.TrimSpace(meta.UserAgentSummary),
+		nowUTC,
 	)
 	return err
+}
+
+func (r *AuthRepository) RevokeSessionByID(ctx context.Context, userID, sessionID string, now time.Time) (*SessionRow, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	var s SessionRow
+	err := r.pool.QueryRow(
+		ctx,
+		`UPDATE user_sessions
+		 SET revoked_at = $1
+		 WHERE id = $2
+		   AND user_id = $3
+		   AND revoked_at IS NULL
+		 RETURNING id, token_hash,
+		           COALESCE(device_type, ''), COALESCE(browser_name, ''), COALESCE(os_name, ''),
+		           COALESCE(client_ip, ''), COALESCE(user_agent_summary, ''),
+		           last_active_at, created_at, expires_at`,
+		now.UTC(), sessionID, userID,
+	).Scan(
+		&s.ID, &s.TokenHash,
+		&s.DeviceType, &s.BrowserName, &s.OSName,
+		&s.ClientIP, &s.UserAgentSummary,
+		&s.LastActiveAt, &s.CreatedAt, &s.ExpiresAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &s, nil
 }
 
 func (r *AuthRepository) RevokeSessionByHash(ctx context.Context, tokenHash string, now time.Time) error {
@@ -1122,10 +1192,13 @@ func (r *AuthRepository) ListActiveSessions(ctx context.Context, userID string, 
 	}
 	rows, err := r.pool.Query(
 		ctx,
-		`SELECT id, token_hash, created_at, expires_at
+		`SELECT id, token_hash,
+		        COALESCE(device_type, ''), COALESCE(browser_name, ''), COALESCE(os_name, ''),
+		        COALESCE(client_ip, ''), COALESCE(user_agent_summary, ''),
+		        last_active_at, created_at, expires_at
 		 FROM user_sessions
 		 WHERE user_id = $1 AND revoked_at IS NULL AND expires_at > $2
-		 ORDER BY created_at DESC`,
+		 ORDER BY COALESCE(last_active_at, created_at) DESC, created_at DESC`,
 		userID, now.UTC(),
 	)
 	if err != nil {
@@ -1136,7 +1209,12 @@ func (r *AuthRepository) ListActiveSessions(ctx context.Context, userID string, 
 	var result []SessionRow
 	for rows.Next() {
 		var s SessionRow
-		if err := rows.Scan(&s.ID, &s.TokenHash, &s.CreatedAt, &s.ExpiresAt); err != nil {
+		if err := rows.Scan(
+			&s.ID, &s.TokenHash,
+			&s.DeviceType, &s.BrowserName, &s.OSName,
+			&s.ClientIP, &s.UserAgentSummary,
+			&s.LastActiveAt, &s.CreatedAt, &s.ExpiresAt,
+		); err != nil {
 			return nil, err
 		}
 		result = append(result, s)
@@ -2170,4 +2248,129 @@ func (r *AuthRepository) ListLinkedChildren(ctx context.Context, parentUserID st
 		})
 	}
 	return results, rows.Err()
+}
+
+func (r *AuthRepository) FindUserIdentity(ctx context.Context, provider, providerSubject string) (*UserIdentityRow, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	var row UserIdentityRow
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT id, user_id, provider, provider_subject,
+		        COALESCE(email, ''), email_verified, COALESCE(display_name, ''),
+		        created_at, updated_at
+		 FROM user_identities
+		 WHERE provider = $1 AND provider_subject = $2
+		 LIMIT 1`,
+		strings.ToLower(strings.TrimSpace(provider)),
+		strings.TrimSpace(providerSubject),
+	).Scan(
+		&row.ID, &row.UserID, &row.Provider, &row.ProviderSubject,
+		&row.Email, &row.EmailVerified, &row.DisplayName,
+		&row.CreatedAt, &row.UpdatedAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &row, nil
+}
+
+func (r *AuthRepository) ListUserIdentities(ctx context.Context, userID string) ([]UserIdentityRow, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	rows, err := r.pool.Query(
+		ctx,
+		`SELECT id, user_id, provider, provider_subject,
+		        COALESCE(email, ''), email_verified, COALESCE(display_name, ''),
+		        created_at, updated_at
+		 FROM user_identities
+		 WHERE user_id = $1
+		 ORDER BY created_at ASC`,
+		userID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var result []UserIdentityRow
+	for rows.Next() {
+		var row UserIdentityRow
+		if err := rows.Scan(
+			&row.ID, &row.UserID, &row.Provider, &row.ProviderSubject,
+			&row.Email, &row.EmailVerified, &row.DisplayName,
+			&row.CreatedAt, &row.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		result = append(result, row)
+	}
+	return result, rows.Err()
+}
+
+func (r *AuthRepository) CreateUserIdentity(ctx context.Context, row UserIdentityRow) error {
+	if err := RequirePool(r.pool); err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	createdAt := row.CreatedAt
+	if createdAt.IsZero() {
+		createdAt = now
+	}
+	updatedAt := row.UpdatedAt
+	if updatedAt.IsZero() {
+		updatedAt = now
+	}
+	_, err := r.pool.Exec(
+		ctx,
+		`INSERT INTO user_identities (
+		   id, user_id, provider, provider_subject, email, email_verified, display_name, created_at, updated_at
+		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+		row.ID,
+		row.UserID,
+		strings.ToLower(strings.TrimSpace(row.Provider)),
+		strings.TrimSpace(row.ProviderSubject),
+		strings.ToLower(strings.TrimSpace(row.Email)),
+		row.EmailVerified,
+		strings.TrimSpace(row.DisplayName),
+		createdAt.UTC(),
+		updatedAt.UTC(),
+	)
+	return err
+}
+
+func (r *AuthRepository) DeleteUserIdentity(ctx context.Context, userID, provider string) (bool, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return false, err
+	}
+	tag, err := r.pool.Exec(
+		ctx,
+		`DELETE FROM user_identities WHERE user_id = $1 AND provider = $2`,
+		userID, strings.ToLower(strings.TrimSpace(provider)),
+	)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+func (r *AuthRepository) HasPasswordCredential(ctx context.Context, userID string) (bool, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return false, err
+	}
+	var exists bool
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT EXISTS (
+		   SELECT 1 FROM user_credentials
+		   WHERE user_id = $1 AND COALESCE(password_hash, '') <> ''
+		 )`,
+		userID,
+	).Scan(&exists)
+	return exists, err
 }

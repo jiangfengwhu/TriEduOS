@@ -17,6 +17,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/handler"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/mail"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/middleware"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/oauth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
@@ -293,6 +294,10 @@ func New(deps Dependencies) *gin.Engine {
 	)
 	authHandler.SetDemoLoginEnabled(deps.Config.EnableDemoLogin)
 	authHandler.SetSandboxTourEnabled(deps.Config.EnableSandboxTour)
+	oauthRegistry := oauth.NewRegistry(deps.Config.OAuth, nil)
+	oauthSvc := service.NewOAuthService(oauthRegistry, oauth.NewStateStore(0), authRepo, authSvc)
+	oauthSvc.SetAuditService(auditSvc)
+	authHandler.SetOAuthService(oauthSvc)
 	staffRepo := repository.NewStaffRepository(deps.DB)
 	staffSvc := service.NewStaffService(
 		staffRepo,

@@ -1,5 +1,7 @@
 import type {
   ActiveSessionsResponse,
+  OAuthProvidersResponse,
+  UserIdentitiesResponse,
   AgentAuditLogItem,
   AgentContextPayload,
   AgentPendingActionItem,
@@ -3018,6 +3020,15 @@ export function fetchActiveSessionsApi(
   return requestJson<ActiveSessionsResponse>("/auth/sessions", { signal });
 }
 
+export function revokeSessionApi(
+  sessionId: string,
+): Promise<{ ok: boolean; sessionId: string; isCurrent: boolean }> {
+  return requestJson<{ ok: boolean; sessionId: string; isCurrent: boolean }>(
+    `/auth/sessions/${encodeURIComponent(sessionId)}`,
+    { method: "DELETE" },
+  );
+}
+
 export function revokeAllSessionsApi(
   keepCurrent: boolean,
 ): Promise<{ ok: boolean; keepCurrent: boolean }> {
@@ -3025,6 +3036,90 @@ export function revokeAllSessionsApi(
     method: "POST",
     body: JSON.stringify({ keepCurrent }),
   });
+}
+
+export function fetchOAuthProvidersApi(
+  signal?: AbortSignal,
+): Promise<OAuthProvidersResponse> {
+  return requestJson<OAuthProvidersResponse>("/auth/oauth/providers", { signal });
+}
+
+export function buildOAuthStartUrl(provider: string, returnTo = "/"): string {
+  const qs = new URLSearchParams({ mode: "login" });
+  if (returnTo && returnTo.startsWith("/") && !returnTo.startsWith("//")) {
+    qs.set("returnTo", returnTo);
+  }
+  return `${API_BASE}/auth/oauth/${encodeURIComponent(provider)}/start?${qs.toString()}`;
+}
+
+export function fetchUserIdentitiesApi(
+  signal?: AbortSignal,
+): Promise<UserIdentitiesResponse> {
+  return requestJson<UserIdentitiesResponse>("/auth/identities", { signal });
+}
+
+export function startOAuthBindApi(
+  provider: string,
+  returnTo = "/",
+): Promise<{ provider: string; authUrl: string }> {
+  const qs = new URLSearchParams();
+  if (returnTo && returnTo.startsWith("/") && !returnTo.startsWith("//")) {
+    qs.set("returnTo", returnTo);
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJson<{ provider: string; authUrl: string }>(
+    `/auth/identities/${encodeURIComponent(provider)}/bind/start${suffix}`,
+    { method: "POST" },
+  );
+}
+
+export function unbindUserIdentityApi(
+  provider: string,
+): Promise<{ ok: boolean; provider: string }> {
+  return requestJson<{ ok: boolean; provider: string }>(
+    `/auth/identities/${encodeURIComponent(provider)}`,
+    { method: "DELETE" },
+  );
+}
+
+export function getOAuthProviderDisplayName(provider?: string | null): string {
+  switch ((provider ?? "").trim().toLowerCase()) {
+    case "google":
+      return "Google";
+    case "microsoft":
+      return "Microsoft";
+    case "wechat":
+      return "微信";
+    case "dingtalk":
+      return "钉钉";
+    default:
+      return provider?.trim() || "第三方账号";
+  }
+}
+
+export function formatOAuthErrorMessage(
+  code?: string | null,
+  provider?: string | null,
+): string {
+  const name = getOAuthProviderDisplayName(provider);
+  switch ((code ?? "").trim().toUpperCase()) {
+    case "OAUTH_ACCOUNT_NOT_LINKED":
+      return `该 ${name} 账号尚未绑定站内账号（或邮箱未通过验证）。请先使用账号密码或学号登录，并在「账号安全与设备」中手动绑定。`;
+    case "OAUTH_STATE_INVALID":
+      return `${name} 登录状态已失效或已被使用，请重新点击免登按钮发起授权。`;
+    case "OAUTH_NONCE_MISMATCH":
+      return `${name} 身份令牌安全校验失败，请重新发起登录。`;
+    case "OAUTH_ACCESS_DENIED":
+      return `您已取消 ${name} 授权登录，可随时重新尝试或使用密码登录。`;
+    case "OAUTH_PROVIDER_DISABLED":
+      return `${name} 免登服务当前未启用，请使用账号密码或学号登录。`;
+    case "OAUTH_IDENTITY_ALREADY_BOUND":
+      return `该 ${name} 账号已绑定到其他站内用户，请先解绑或切换对应账号。`;
+    case "OAUTH_PROVIDER_ALREADY_BOUND":
+      return `当前账号已绑定 ${name}，如需更换请先解绑原账号。`;
+    default:
+      return `${name} 免登回调失败，请重新尝试或改用账号密码登录。`;
+  }
 }
 
 export function fetchNotificationsApi(
